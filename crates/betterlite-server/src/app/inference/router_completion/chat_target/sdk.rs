@@ -23,8 +23,9 @@ use betterlite_sdk::completion_request::ports::{
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 
 use super::dispatch::calls_for;
-use super::{ChatTarget, Leg, model_info_id, seconds};
+use super::{ChatTarget, Leg, model_info_id};
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick as _};
+use crate::app::inference::router_completion::deadlines::{ordinary_timeout, seconds};
 
 // Only the end-user fallback and user-agent tags are needed. Never copy credentials or the rest of the body.
 fn logged_proxy_request(request: &RequestMap) -> Json {
@@ -150,18 +151,18 @@ impl ModelMetadata for ChatTarget {
 }
 
 // The SDK deadline and the HTTP client must agree on the merged timeout, including on a retry.
-fn apply_timeout(request: &RequestMap, deployment: &mut ChatDeployment) -> Result<(), CallError> {
-    let stream_timeout = if model_info_id(request).is_some()
+pub(super) fn apply_timeout(
+    request: &RequestMap,
+    deployment: &mut ChatDeployment,
+) -> Result<(), CallError> {
+    let value = if model_info_id(request).is_some()
         && matches!(request.get("stream"), Some(Json::Bool(true)))
+        && let Some(stream) = seconds(request, "stream_timeout")?
     {
-        seconds(request, "stream_timeout")?
+        stream
+    } else if let Some(ordinary) = ordinary_timeout(request, None)? {
+        ordinary
     } else {
-        None
-    };
-    let Some(value) = stream_timeout
-        .or(seconds(request, "timeout")?)
-        .or(seconds(request, "request_timeout")?)
-    else {
         return Ok(());
     };
     deployment.timeout = value
@@ -179,7 +180,6 @@ impl ChatTarget {
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
         let mut deployment = self.pick(&request)?;
-        apply_timeout(&request, &mut deployment)?;
         let calls = calls_for(&self.client.calls, &mut deployment, &mut request);
         let bridge = self.client.bridge();
         let deadline = Deadline(deployment.timeout);

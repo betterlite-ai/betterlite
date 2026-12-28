@@ -24,7 +24,6 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
 
-use super::deadlines::seconds;
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
@@ -161,22 +160,25 @@ impl DeploymentPick for ChatTarget {
     fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
         let wanted = model_info_id(request);
         let startup = &self.client.calls.executor.deployments;
-        if let Some(id) = wanted
+        let mut picked = if let Some(id) = wanted
             && let Some(found) = startup
                 .iter()
                 .find(|deployment| deployment.model_id == id)
                 .or_else(|| startup.get(*self.rows.startup.get(id)?))
         {
-            return Ok(for_attempt(found, request));
-        }
-        let mut row = row_of(request, wanted)?;
-        // A direct call must never inherit a configured row's mock, TLS settings or provider credentials.
-        if wanted.is_none() {
-            row.model_info.id = Some((self.client.calls.executor.next_id)().to_string());
-        }
-        self.rows
-            .resolve(&row, request)
-            .map_err(|error| row_error(&self.client, &row.model_name, error))
+            for_attempt(found, request)
+        } else {
+            let mut row = row_of(request, wanted);
+            // A direct call must never inherit a configured row's mock, TLS settings or provider credentials.
+            if wanted.is_none() {
+                row.model_info.id = Some((self.client.calls.executor.next_id)().to_string());
+            }
+            self.rows
+                .resolve(&row, request)
+                .map_err(|error| row_error(&self.client, &row.model_name, error))?
+        };
+        sdk::apply_timeout(request, &mut picked)?;
+        Ok(picked)
     }
 }
 
@@ -222,7 +224,7 @@ pub(in crate::app::inference) fn record_attempt(
 }
 
 // the picked row read back from the attempt's kwargs, which _update_kwargs_with_deployment merged its litellm_params into
-fn row_of(request: &RequestMap, id: Option<&str>) -> Result<ModelDeployment, CallError> {
+fn row_of(request: &RequestMap, id: Option<&str>) -> ModelDeployment {
     let model = text(request, "model");
     let model_name = model_group(request)
         .or_else(|| model.clone())
@@ -232,7 +234,7 @@ fn row_of(request: &RequestMap, id: Option<&str>) -> Result<ModelDeployment, Cal
         Some(Json::Null | Json::Number(_) | Json::Text(_) | Json::List(_) | Json::Object(_))
         | None => None,
     };
-    Ok(ModelDeployment {
+    ModelDeployment {
         model_name,
         litellm_params: LiteLlmParams {
             ssl_verify,
@@ -240,8 +242,8 @@ fn row_of(request: &RequestMap, id: Option<&str>) -> Result<ModelDeployment, Cal
             api_base: text(request, "api_base"),
             api_key: text(request, "api_key").map(SecretString::from),
             api_version: text(request, "api_version"),
-            timeout: seconds(request, "timeout")?.map(|value| value.0),
-            stream_timeout: seconds(request, "stream_timeout")?.map(|value| value.0),
+            timeout: None,
+            stream_timeout: None,
             max_retries: None,
             rpm: None,
             tpm: None,
@@ -251,7 +253,7 @@ fn row_of(request: &RequestMap, id: Option<&str>) -> Result<ModelDeployment, Cal
             id: id.map(str::to_owned),
             access_groups: Vec::new(),
         },
-    })
+    }
 }
 
 // an invalid deployment raises inside litellm.acompletion, so a row that does not resolve answers resolve_with's error

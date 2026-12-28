@@ -51,23 +51,51 @@ impl TimedClients {
         }
     }
 
-    // User routers omit request_timeout from their typed entries. Live deployments have no section index.
-    fn configured(&self, deployment: &Deployment) -> Result<DeploymentTimeouts, CallError> {
+    // Live deployments have no section index, even if an old startup row used the same id.
+    fn loaded(&self, deployment: &Deployment) -> DeploymentTimeouts {
         let info = &deployment.model_info;
-        let loaded = if let Some(Json::Text(id)) = info.get("id")
+        if let Some(Json::Text(id)) = info.get("id")
             && !matches!(info.get("db_model"), Some(Json::Bool(true)))
         {
             self.deployments.get(id).copied().unwrap_or_default()
         } else {
             DeploymentTimeouts::default()
-        };
-        let params = &deployment.litellm_params;
-        Ok(DeploymentTimeouts {
-            timeout: seconds(params, "timeout")?.or(loaded.timeout),
-            request_timeout: seconds(params, "request_timeout")?.or(loaded.request_timeout),
-            stream_timeout: seconds(params, "stream_timeout")?.or(loaded.stream_timeout),
-        })
+        }
     }
+
+    fn attempt_timeout(
+        &self,
+        deployment: &Deployment,
+        request: &RequestMap,
+        router: &RouterTimeouts,
+        stream: bool,
+    ) -> Result<Seconds, CallError> {
+        let loaded = self.loaded(deployment);
+        let defaults = select_timeouts(&RequestTimeouts::default(), &loaded, router);
+        let params = &deployment.litellm_params;
+        if stream {
+            if let Some(value) = seconds(request, "stream_timeout")? {
+                return Ok(value);
+            }
+            if let Some(value) = seconds(params, "stream_timeout")?.or(defaults.stream) {
+                return Ok(value);
+            }
+        }
+        if let Some(value) = ordinary_timeout(request, None)? {
+            return Ok(value);
+        }
+        Ok(ordinary_timeout(params, loaded.timeout)?.unwrap_or(defaults.non_stream))
+    }
+}
+
+pub(super) fn ordinary_timeout(
+    fields: &RequestMap,
+    loaded: Option<Seconds>,
+) -> Result<Option<Seconds>, CallError> {
+    if let Some(value) = seconds(fields, "timeout")?.or(loaded) {
+        return Ok(Some(value));
+    }
+    seconds(fields, "request_timeout")
 }
 
 // Database sync and file loading can leave resolved environment references as text.
@@ -90,19 +118,13 @@ impl DeploymentClients for TimedClients {
     // This is the last step before finish_arguments merges the caller's keys into the deployment.
     fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
         self.inner.update(deployment, request)?;
-        let caller = RequestTimeouts {
-            stream: matches!(request.get("stream"), Some(Json::Bool(true))),
-            timeout: seconds(request, "timeout")?,
-            request_timeout: seconds(request, "request_timeout")?,
-            stream_timeout: seconds(request, "stream_timeout")?,
-        };
-        let configured = self.configured(deployment)?;
+        let stream = matches!(request.get("stream"), Some(Json::Bool(true)));
         let applied = self.inner.source.current()?.applied_settings();
         let router = applied.router_timeouts(self.timeouts);
-        let selected = select_timeouts(&caller, &configured, &router);
-        let number = Number::from_f64(selected.attempt.0)
+        let selected = self.attempt_timeout(deployment, request, &router, stream)?;
+        let number = Number::from_f64(selected.0)
             .ok_or_else(|| RouterError::from("timeout must be finite"))?;
-        if caller.stream {
+        if stream {
             request.insert("stream_timeout".to_owned(), Json::Number(number.clone()));
         }
         request.insert("timeout".to_owned(), Json::Number(number));

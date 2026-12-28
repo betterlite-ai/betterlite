@@ -19,6 +19,7 @@ use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, Deployment};
 use rstest::rstest;
+use serde_json::Number;
 
 use super::{ANSWER, assert_bearer, installed, target, upsert};
 use crate::app::inference::attempt_metadata::tests::logging;
@@ -36,6 +37,8 @@ use crate::state::ServerState;
 #[case::deployment_default("timeout: 0.1", "", true)]
 #[case::deployment_request("request_timeout: 0.1", "", true)]
 #[case::caller_over_deployment_request("request_timeout: 0.1", r#","request_timeout":5"#, false)]
+#[case::unused_stream_timeout("timeout: 5", r#","stream_timeout":-1.0"#, false)]
+#[case::unused_request_timeout("timeout: 0.1", r#","timeout":5,"request_timeout":-1.0"#, false)]
 #[tokio::test]
 async fn assembled_router_selects_timeout_before_merging_deployment_params(
     #[case] deployment: &str,
@@ -67,6 +70,33 @@ async fn assembled_router_selects_timeout_before_merging_deployment_params(
     }
     assert_bearer(upstream, "configured");
     assert_eq!(state.executor.deployments[0].timeout, startup);
+}
+
+#[tokio::test]
+async fn live_row_ignores_invalid_timeouts_outside_the_selected_precedence_chain() {
+    let response = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(response, Duration::ZERO).unwrap();
+    let state = installed(upstream.address);
+    let router = router_completion(&state).unwrap().completion;
+    let params = format!(
+        r#"{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"live-key","timeout":-1,"stream_timeout":-1,"request_timeout":-1}}"#,
+        upstream.address
+    );
+    upsert(
+        &state.shared.router,
+        DeploymentSpec {
+            model_name: "live".to_owned(),
+            model_info: serde_json::from_str(r#"{"id":"live-entry","db_model":true}"#).unwrap(),
+            litellm_params: serde_json::from_str(&params).unwrap(),
+            extra: RequestMap::new(),
+        },
+    );
+    let mut request = chat_request();
+    request.insert("model".to_owned(), Json::Text("live".to_owned()));
+    request.insert("timeout".to_owned(), Json::Number(Number::from(5_u32)));
+    let result = router.acompletion(request, None, None).await.unwrap();
+    assert!(matches!(result, AsyncAnswer::Response(_)));
+    assert_bearer(upstream, "live-key");
 }
 
 #[tokio::test]
@@ -351,10 +381,10 @@ async fn routed_stream_keeps_the_selected_clients_slot_and_stream_deadline() {
         model_name: "chat".to_owned(),
         model_info: serde_json::from_str(r#"{"id":"dep-one"}"#).unwrap(),
         litellm_params: serde_json::from_str(
-            r#"{"model":"openai/gpt-4o","timeout":5,"stream_timeout":0.75,"max_parallel_requests":1}"#
+            r#"{"model":"openai/gpt-4o","timeout":-1,"stream_timeout":0.75,"max_parallel_requests":1}"#
         ).unwrap(),
     };
-    let mut request = serde_json::from_str(r#"{"stream":true,"request_timeout":0.1}"#).unwrap();
+    let mut request = serde_json::from_str(r#"{"stream":true,"request_timeout":-1}"#).unwrap();
     clients.update(&deployment, &mut request).unwrap();
     let expected = serde_json::from_str::<Json>("0.75").unwrap();
     assert_eq!(request.get("timeout"), Some(&expected));
