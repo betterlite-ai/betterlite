@@ -15,6 +15,8 @@ enum Setting {
     ApiKey,
     Headers,
     OpenrouterKey,
+    EdenaiApiBase,
+    EdenaiApiKey,
     OpenrouterApiBase,
     OpenrouterApiKey,
     OrApiKey,
@@ -32,7 +34,9 @@ const GLOBALS: &str = "litellm_settings:\n  api_base: http://global:4000\n  api_
 const EMPTY_GLOBALS: &str =
     "litellm_settings:\n  api_base: \"\"\n  api_key: \"\"\n  openrouter_key: \"\"\n  headers: {}\n";
 
-const ENVIRONMENT: [(&str, &str); 10] = [
+const ENVIRONMENT: [(&str, &str); 12] = [
+    ("EDENAI_API_BASE", "https://eden/v3"),
+    ("EDENAI_API_KEY", "sk-eden"),
     ("OPENROUTER_API_BASE", "http://openrouter:8000/api/v1"),
     ("OPENROUTER_API_KEY", "sk-openrouter-env"),
     ("OR_API_KEY", "sk-or-env"),
@@ -73,6 +77,8 @@ fn read(settings: &Settings, setting: Setting) -> Option<String> {
         Setting::ApiKey => secret(&settings.api_key),
         Setting::Headers => settings.headers.as_ref().map(header_text),
         Setting::OpenrouterKey => secret(&settings.openrouter_key),
+        Setting::EdenaiApiBase => environment.edenai_api_base.clone(),
+        Setting::EdenaiApiKey => secret(&environment.edenai_api_key),
         Setting::OpenrouterApiBase => environment.openrouter_api_base.clone(),
         Setting::OpenrouterApiKey => secret(&environment.openrouter_api_key),
         Setting::OrApiKey => secret(&environment.or_api_key),
@@ -91,6 +97,8 @@ fn read(settings: &Settings, setting: Setting) -> Option<String> {
 #[case::litellm_settings_api_key(Setting::ApiKey)]
 #[case::litellm_settings_headers(Setting::Headers)]
 #[case::litellm_settings_openrouter_key(Setting::OpenrouterKey)]
+#[case::edenai_base(Setting::EdenaiApiBase)]
+#[case::edenai_key(Setting::EdenaiApiKey)]
 #[case::openrouter_api_base(Setting::OpenrouterApiBase)]
 #[case::openrouter_api_key(Setting::OpenrouterApiKey)]
 #[case::or_api_key(Setting::OrApiKey)]
@@ -110,6 +118,8 @@ fn gateway_provider_keys_default_to_none(#[case] setting: Setting) {
 #[case::api_key(Setting::ApiKey, "sk-global")]
 #[case::headers(Setting::Headers, "x-scope=tenant")]
 #[case::openrouter_key(Setting::OpenrouterKey, "sk-openrouter-global")]
+#[case::edenai_base(Setting::EdenaiApiBase, "https://eden/v3")]
+#[case::edenai_key(Setting::EdenaiApiKey, "sk-eden")]
 #[case::openrouter_api_base(Setting::OpenrouterApiBase, "http://openrouter:8000/api/v1")]
 #[case::openrouter_api_key(Setting::OpenrouterApiKey, "sk-openrouter-env")]
 #[case::or_api_key(Setting::OrApiKey, "sk-or-env")]
@@ -133,6 +143,8 @@ fn gateway_provider_keys_reads_every_setting_at_once(
 #[case::api_key(Setting::ApiKey)]
 #[case::headers(Setting::Headers)]
 #[case::openrouter_key(Setting::OpenrouterKey)]
+#[case::edenai_base(Setting::EdenaiApiBase)]
+#[case::edenai_key(Setting::EdenaiApiKey)]
 #[case::openrouter_api_base(Setting::OpenrouterApiBase)]
 #[case::openrouter_api_key(Setting::OpenrouterApiKey)]
 #[case::or_api_key(Setting::OrApiKey)]

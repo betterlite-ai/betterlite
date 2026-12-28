@@ -6,7 +6,7 @@ use rstest::rstest;
 
 use crate::gateway_provider_dispatch::context::DispatchSettings;
 use crate::gateway_provider_dispatch::models::{
-    ModelsError, ModelsRequest, ModelsResponse, ModelsTransport, get_models,
+    ModelsError, ModelsRequest, ModelsResponse, ModelsTransport, edenai_models, get_models,
 };
 
 use super::support::{Fixture, secret};
@@ -213,4 +213,26 @@ fn a_transport_failure_names_the_underlying_message() {
         error.to_string(),
         "the models request failed: connection refused"
     );
+}
+
+#[test]
+fn edenai_models_uses_public_listing_and_prefixes_ids() {
+    let mut fixture = Fixture::new();
+    fixture.settings.environment.edenai_api_base = Some("https://eden/v3".to_owned());
+    fixture.settings.environment.edenai_api_key = Some(secret("unused"));
+    let transport = Transport::replying(200, r#"{"data":[{"id":"openai/gpt-4o"}]}"#);
+    let settings = DispatchSettings::from(&fixture.settings);
+    assert_eq!(
+        edenai_models(&transport, None, settings).unwrap(),
+        ["edenai/openai/gpt-4o"]
+    );
+    assert_eq!(transport.only_url(), "https://eden/v3/models");
+    let failed = Transport::replying(429, "slow down");
+    let Err(ModelsError::Eden(error)) = edenai_models(&failed, Some("https://other"), settings)
+    else {
+        panic!("expected Eden status");
+    };
+    assert_eq!(failed.only_url(), "https://other/models");
+    assert_eq!(error.status_code, 429);
+    assert_eq!(error.message, "slow down");
 }

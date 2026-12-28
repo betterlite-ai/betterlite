@@ -1,3 +1,7 @@
+use betterlite_models::utf8_text::decode_replacing_invalid;
+use betterlite_openai::edenai_chat::{self, CatalogReply};
+use betterlite_openai::edenai_common::{EdenAiEnv, EdenAiError};
+use betterlite_openai::openai_base_config::Headers;
 use std::error::Error;
 
 use betterlite_openai::vercel_ai_gateway::models::{models_url, parse_models};
@@ -30,6 +34,8 @@ where
 {
     #[error(transparent)]
     Reply(#[from] VercelModelsError),
+    #[error(transparent)]
+    Eden(#[from] EdenAiError),
     #[error("the models request failed: {source}")]
     Request {
         #[source]
@@ -54,4 +60,22 @@ where
         .get(&request)
         .map_err(|source| ModelsError::Request { source })?;
     Ok(parse_models(response.status, &response.body)?)
+}
+
+pub fn edenai_models<T: ModelsTransport>(
+    transport: &T,
+    api_base: Option<&str>,
+    settings: DispatchSettings<'_>,
+) -> Result<Vec<String>, ModelsError<T::Error>> {
+    let request = ModelsRequest {
+        url: edenai_chat::models_url(api_base, &EdenAiEnv::from(settings)),
+    };
+    let reply = transport
+        .get(&request)
+        .map_err(|source| ModelsError::Request { source })?;
+    Ok(edenai_chat::get_models(&CatalogReply {
+        status: reply.status,
+        headers: &Headers::new(),
+        text: &decode_replacing_invalid(&reply.body),
+    })?)
 }

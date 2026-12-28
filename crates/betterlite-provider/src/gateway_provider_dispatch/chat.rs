@@ -1,9 +1,11 @@
 use betterlite_context::chat_config_selection::tags::ChatConfigTag;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json as LogJson;
+use betterlite_openai::edenai_common::{EdenAiEnv, PROVIDER, resolve_api_base, resolve_api_key};
 use betterlite_openai::vercel_ai_gateway::DEFAULT_API_BASE as VERCEL_DEFAULT_API_BASE;
 use betterlite_prompts::arguments::json::{Json, Object};
 use secrecy::SecretString;
+use serde::Serialize;
 
 use crate::agent_platform_dispatch::context::headers_or_global;
 
@@ -24,13 +26,14 @@ pub(super) const OPENROUTER_TITLE: &str = "X-Title";
 // LiteLLM's dispatch arms for the gateway providers; the skip keeps the exhaustive no-op arm within clippy's line limit
 #[rustfmt::skip]
 #[must_use]
-pub fn dispatch<R>(
+pub fn dispatch<R: Serialize>(
     tag: ChatConfigTag,
     context: &DispatchContext<'_>,
     handler: &(dyn ChatCompletionHandler<Reply = R> + Sync),
     log: &mut LogContext<'_, '_>,
 ) -> Option<Result<R, DispatchError>> {
     match tag {
+        ChatConfigTag::EdenAiChat => Some(edenai(context, handler, log)),
         ChatConfigTag::Openrouter => Some(complete(context, handler, log, &Gateway::OPENROUTER)),
         ChatConfigTag::VercelAiGateway => Some(complete(context, handler, log, &Gateway::VERCEL)),
         ChatConfigTag::A2a | ChatConfigTag::Ai21Chat | ChatConfigTag::AiohttpOpenAiChat | ChatConfigTag::AmazonNovaChat | ChatConfigTag::Anthropic | ChatConfigTag::AnthropicText
@@ -39,7 +42,7 @@ pub fn dispatch<R>(
         | ChatConfigTag::BytezChat | ChatConfigTag::Cerebras | ChatConfigTag::ChatGpt | ChatConfigTag::Clarifai | ChatConfigTag::CloudflareChat | ChatConfigTag::CodestralTextCompletion
         | ChatConfigTag::CohereChat | ChatConfigTag::CohereV2Chat | ChatConfigTag::CometApi | ChatConfigTag::CompactifAiChat
         | ChatConfigTag::DashScopeChat | ChatConfigTag::DataRobot | ChatConfigTag::Databricks | ChatConfigTag::DeepInfra | ChatConfigTag::DeepSeekChat
-        | ChatConfigTag::DockerModelRunnerChat | ChatConfigTag::EdenAiChat | ChatConfigTag::EmpowerChat | ChatConfigTag::FalAiChat | ChatConfigTag::FeatherlessAi
+        | ChatConfigTag::DockerModelRunnerChat | ChatConfigTag::EmpowerChat | ChatConfigTag::FalAiChat | ChatConfigTag::FeatherlessAi
         | ChatConfigTag::FireworksAi | ChatConfigTag::FriendliaiChat | ChatConfigTag::GaladrielChat | ChatConfigTag::GdcGemini | ChatConfigTag::GenAiHubOrchestration
         | ChatConfigTag::GigaChat | ChatConfigTag::GithubChat | ChatConfigTag::GithubCopilot | ChatConfigTag::GoogleAiStudioGemini | ChatConfigTag::GradientAi
         | ChatConfigTag::GroqChat | ChatConfigTag::HerokuChat | ChatConfigTag::HostedVllmChat | ChatConfigTag::HuggingFaceChat | ChatConfigTag::HyperbolicChat
@@ -189,4 +192,24 @@ pub(super) fn merge_config(
         }
     }
     Ok(())
+}
+
+fn edenai<R: Serialize>(
+    context: &DispatchContext<'_>,
+    handler: &(dyn ChatCompletionHandler<Reply = R> + Sync),
+    log: &mut LogContext<'_, '_>,
+) -> Result<R, DispatchError> {
+    let env = EdenAiEnv::from(context.settings);
+    let mut call = CompletionCall::from_context(context);
+    call.api_base = Some(resolve_api_base(context.api_base, &env));
+    let key = first_secret([context.api_key, context.settings.api_key]);
+    call.api_key = resolve_api_key(key.as_ref(), &env);
+    call.custom_llm_provider = PROVIDER.to_owned();
+    call.headers = headers_or_global(call.headers, context.settings.headers);
+    let reply = handler.complete(&call)?;
+    let original = serde_json::to_value(&reply)
+        .and_then(serde_json::from_value)
+        .map_err(|source| DispatchError::Encode { source })?;
+    logging::post(log, context.messages, original)?;
+    Ok(reply)
 }
