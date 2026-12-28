@@ -60,16 +60,43 @@ fn endpoint_video_empty_provider_id_default() {
 }
 
 #[rstest]
-#[case::page(r#"{"data":[]}"#, "200 OK")]
+#[case::page(r#"{"data":[],"has_more":false}"#, "200 OK")]
+#[case::provider(r#"{"data":[],"_hidden_params":{"origin":"provider"}}"#, "200 OK")]
 #[case::error(r#"{"error":{"message":"denied"}}"#, "400 Bad Request")]
-fn endpoint_video_list_route(#[case] body: &str, #[case] status: &str) {
+fn endpoint_blocking_video_list(#[case] body: &str, #[case] status: &str) {
     let (result, line, _) = resource(
-        "avideo_list",
+        "video_list",
         r#"{"model":"openai/sora-2","model_info":{"id":"east"},"litellm_metadata":{"model_group":"public"}}"#,
         body,
         status,
     );
     assert!(line.starts_with("GET /v1/videos "));
+    let GenericOutcome::Json(Json::Object(page)) = result.unwrap() else {
+        panic!("expected a video list response");
+    };
+    assert_eq!(page, arguments(body));
+}
+
+#[rstest]
+#[case::page(r#"{"data":[]}"#, "200 OK")]
+#[case::error(r#"{"error":{"message":"denied"}}"#, "400 Bad Request")]
+fn endpoint_video_list_route(#[case] body: &str, #[case] status: &str) {
+    Python::initialize();
+    let server = serve(
+        reply(status, &[("content-type", "application/json")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let settings = format!(
+        r#"{{"num_retries":0,"model_list":[{{"model_name":"public","model_info":{{"id":"east"}},"litellm_params":{{"model":"openai/sora-2","api_base":"http://{}/v1","api_key":"sk-test"}}}}]}}"#,
+        server.address
+    );
+    let (built, caches) = assemble_endpoints(&settings);
+    let router = from_assembled(built, caches).unwrap();
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let args = arguments(r#"{"model":"public"}"#);
+    let result = get_runtime().block_on(endpoints.0.factory.call("avideo_list", args));
+    assert!(server.finish().unwrap().line.starts_with("GET /v1/videos "));
     let GenericOutcome::Json(Json::Object(page)) = result.unwrap() else {
         panic!("expected a video list response");
     };

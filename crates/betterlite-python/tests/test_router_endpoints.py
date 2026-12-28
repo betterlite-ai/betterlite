@@ -12,18 +12,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import FunctionType, MethodType
 from typing import Protocol
 
+import batch_server as batch
 import httpx
 import pytest
 import test_text_completion as text
-from batch_server import (
-    BATCH_ID,
-    BATCH_PATH,
-    ENDPOINT,
-    INPUT_FILE_ID,
-    WINDOW,
-    BatchServer,
-    parameter_rows,
-)
+import vector_server as vector
 from endpoint_server import GOOD_KEY, EndpointServer
 from pydantic import InstanceOf, JsonValue, TypeAdapter
 from responses_server import DELTAS, GOOD_MODEL, RESPONSES_PATH, ResponsesServer
@@ -32,15 +25,8 @@ from test_containers_crud import CONTAINER, CONTAINER_NAME, CONTAINERS_PATH, Con
 from test_containers_files import CONTAINER_ID, FILE_ID, FileServer
 from test_file_calls import FILES_PATH, FileCallServer
 from test_native_router_call import RouterServer
+from test_videos_calls import VideoServer
 from typing_extensions import TypedDict
-from vector_server import (
-    SEARCH_PATH,
-    SEARCH_QUERY,
-    STORE_ID,
-    STORE_PATH,
-    VectorServer,
-    search_payload,
-)
 
 import betterlite
 from betterlite._completion.arguments import JSON_OBJECT, MESSAGES, SessionLike
@@ -155,7 +141,7 @@ def test_names_signatures() -> None:
     for name in names:
         asynchronous = inspect.iscoroutinefunction(methods[name])
         assert inspect.iscoroutinefunction(actual[name]) == asynchronous
-        assert parameter_rows(inspect.signature(actual[name])) == parameter_rows(
+        assert batch.parameter_rows(inspect.signature(actual[name])) == batch.parameter_rows(
             inspect.signature(methods[name]),
         )
 
@@ -306,15 +292,15 @@ def test_calls_images() -> None:
 
 
 def test_calls_retrieve_batch() -> None:
-    with BatchServer() as server:
+    with batch.BatchServer() as server:
         router = router_for(server.url, "gpt-4o")
-        match asyncio.run(router.aretrieve_batch("public", batch_id=BATCH_ID)):
+        match asyncio.run(router.aretrieve_batch("public", batch_id=batch.BATCH_ID)):
             case LiteLLMBatch() as result:
-                assert result.id == BATCH_ID
+                assert result.id == batch.BATCH_ID
             case object():
                 pytest.fail("expected a batch")
         (call,) = server.calls
-        assert call["path"] == f"{BATCH_PATH}/{BATCH_ID}"
+        assert call["path"] == f"{batch.BATCH_PATH}/{batch.BATCH_ID}"
 
 
 @pytest.mark.parametrize("kind", ["unknown_endpoint", "aocr", "aspeech", "get_interaction"])
@@ -381,29 +367,30 @@ def test_calls_text_timeout() -> None:
 
 
 def test_calls_vector_search() -> None:
-    with VectorServer() as server:
+    with vector.VectorServer() as server:
         router = router_for(server.url, "gpt-4o")
         limit = 4
         results = (
             asyncio.run(router.avector_store_search(
-                model="public", vector_store_id=STORE_ID, query=SEARCH_QUERY,
+                model="public", vector_store_id=vector.STORE_ID, query=vector.SEARCH_QUERY,
             )),
             router.vector_store_search(
-                model="public", vector_store_id=STORE_ID, query=SEARCH_QUERY, max_num_results=limit,
+                model="public", vector_store_id=vector.STORE_ID, query=vector.SEARCH_QUERY,
+                max_num_results=limit,
             ),
         )
         for result in results:
             match result:
                 case dict():
                     assert set(result) == {"object", "search_query", "data"}
-                    assert result["data"] == search_payload()["data"]
+                    assert result["data"] == vector.search_payload()["data"]
                 case object():
                     pytest.fail("expected vector search data")
         first, second = server.calls
         assert second["body"]["max_num_results"] == limit
         for call in (first, second):
-            assert call["path"] == SEARCH_PATH
-            assert call["body"]["query"] == SEARCH_QUERY
+            assert call["path"] == vector.SEARCH_PATH
+            assert call["body"]["query"] == vector.SEARCH_QUERY
             assert "api_key" not in call["body"]
             assert "litellm_metadata" not in call["body"]
 
@@ -477,35 +464,34 @@ def test_calls_text_stream(*, complete: bool) -> None:
 
 
 def test_calls_batch_operations() -> None:
-    with BatchServer() as create, ListServer() as pages:
+    with batch.BatchServer() as create, ListServer() as pages:
         router = router_for(create.url, GOOD_MODEL)
         timeout = httpx.Timeout(6, connect=2)
         asyncio.run(router.acreate_batch(
-            "public", input_file_id=INPUT_FILE_ID, endpoint=ENDPOINT,
-            completion_window=WINDOW, timeout=timeout,
+            "public", input_file_id=batch.INPUT_FILE_ID, endpoint=batch.ENDPOINT,
+            completion_window=batch.WINDOW, timeout=timeout,
         ))
-        asyncio.run(router.aretrieve_batch("public", batch_id=BATCH_ID, timeout=timeout))
-        assert [call["path"] for call in create.calls] == [BATCH_PATH, f"{BATCH_PATH}/{BATCH_ID}"]
+        asyncio.run(router.aretrieve_batch("public", batch_id=batch.BATCH_ID, timeout=timeout))
+        item = f"{batch.BATCH_PATH}/{batch.BATCH_ID}"
+        assert [call["path"] for call in create.calls] == [batch.BATCH_PATH, item]
         listing = router_for(pages.url, GOOD_MODEL)
         page = JSON_OBJECT.validate_python(asyncio.run(listing.alist_batches(
             "public", extra_headers={"x-trace": "batch"}, extra_body={"note": "batch"},
         )))
         assert MESSAGES.validate_python(page["data"])
-        asyncio.run(listing.acancel_batch("public", batch_id=BATCH_ID, timeout=timeout))
-        assert [call["path"] for call in pages.calls] == [
-            BATCH_PATH, f"{BATCH_PATH}/{BATCH_ID}/cancel",
-        ]
+        asyncio.run(listing.acancel_batch("public", batch_id=batch.BATCH_ID, timeout=timeout))
+        assert [call["path"] for call in pages.calls] == [batch.BATCH_PATH, f"{item}/cancel"]
 
 
 async def sdk_call(router: RouterEndpoints, operation: str, **kwargs: CallValue) -> Answer:
     match operation:
         case "create":
             return await router.acreate_batch(
-                "public", input_file_id=INPUT_FILE_ID, endpoint=ENDPOINT, completion_window=WINDOW,
-                **kwargs,
+                "public", input_file_id=batch.INPUT_FILE_ID, endpoint=batch.ENDPOINT,
+                completion_window=batch.WINDOW, **kwargs,
             )
         case "cancel":
-            return await router.acancel_batch("public", batch_id=BATCH_ID, **kwargs)
+            return await router.acancel_batch("public", batch_id=batch.BATCH_ID, **kwargs)
         case "list":
             return await router.alist_batches("public", **kwargs)
         case "file":
@@ -515,7 +501,7 @@ async def sdk_call(router: RouterEndpoints, operation: str, **kwargs: CallValue)
         case "moderation":
             return await router.amoderation(model="public", input="hi")
         case str():
-            return await router.aretrieve_batch("public", batch_id=BATCH_ID, **kwargs)
+            return await router.aretrieve_batch("public", batch_id=batch.BATCH_ID, **kwargs)
 
 
 @pytest.mark.parametrize(("operation", "fallback"), [
@@ -645,11 +631,11 @@ def test_calls_vertex_upload() -> None:
 
 
 def test_calls_vector_create() -> None:
-    with VectorServer() as server:
+    with vector.VectorServer() as server:
         router = router_for(server.url, GOOD_MODEL)
         asyncio.run(router.avector_store_create("public", name="docs"))
         (sent,) = server.calls
-        assert sent["path"] == STORE_PATH
+        assert sent["path"] == vector.STORE_PATH
         assert sent["body"]["name"] == "docs"
 
 
@@ -723,7 +709,7 @@ def test_calls_rate_limit_headers(*, moderation: bool) -> None:
             pending = router.amoderation(model="public", input="hi")
         else:
             pending = router.avector_store_search(
-                model="public", vector_store_id=STORE_ID, query=SEARCH_QUERY,
+                model="public", vector_store_id=vector.STORE_ID, query=vector.SEARCH_QUERY,
             )
         with pytest.raises(RateLimitError) as raised:
             asyncio.run(pending)
@@ -740,7 +726,7 @@ def test_calls_rate_limit_headers(*, moderation: bool) -> None:
 def test_calls_vector_bad_request() -> None:
     with rejecting_provider(429) as router, pytest.raises(BadRequestError) as raised:
         asyncio.run(router.avector_store_search(
-            model="public", vector_store_id=STORE_ID, query=SEARCH_QUERY,
+            model="public", vector_store_id=vector.STORE_ID, query=vector.SEARCH_QUERY,
         ))
     check_bodyless(raised.value, HTTPStatus.TOO_MANY_REQUESTS)
 
@@ -776,7 +762,7 @@ def test_calls_wrapped_timeout(operation: str) -> None:
             pending = router.aimage_edit(model="public", image=b"image", prompt="cat")
         else:
             pending = router.avector_store_search(
-                model="public", vector_store_id=STORE_ID, query=SEARCH_QUERY,
+                model="public", vector_store_id=vector.STORE_ID, query=vector.SEARCH_QUERY,
             )
         with pytest.raises(Timeout) as raised:
             asyncio.run(pending)
@@ -810,11 +796,23 @@ def test_calls_video_error(operation: str, arguments: dict[str, CallValue]) -> N
     check_bodyless(raised.value, HTTPStatus.BAD_REQUEST)
 
 
+def test_calls_video_list() -> None:
+    with closing(VideoServer()) as server:
+        router = router_for(server.url, "sora-2")
+        page = JSON_OBJECT.validate_python(router.video_list(model="public"))
+        listed = JSON_OBJECT.validate_python(asyncio.run(router.avideo_list(model="public")))
+    assert "_hidden_params" not in page
+    assert listed.pop("_hidden_params")
+    assert page == listed
+    assert page["data"]
+
+
 def test_calls_video_get_errors() -> None:
     expected = {
         "error": {"message": "rejected", "type": "bad_input", "param": "input", "code": "denied"},
     }
     with rejecting_provider(400, "sora-2", kind="bad_input") as router:
+        assert router.video_list(model="public") == expected
         content = asyncio.run(router.avideo_content(model="public", video_id="vid-1"))
         listed = asyncio.run(router.avideo_list(model="public"))
     assert content == json.dumps(expected).encode()
