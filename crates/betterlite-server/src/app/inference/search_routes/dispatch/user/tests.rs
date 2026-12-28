@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::error::Error as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -13,6 +14,7 @@ use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolL
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
+use betterlite_sdk::router_completion::types::timeout::TimeoutError;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, AsyncAttempt, RouterError};
 use rand::rngs::StdRng;
 use rand::{Rng as _, SeedableRng as _};
@@ -71,6 +73,44 @@ impl AsyncAttempt for Exhausted {
     }
 }
 
+async fn run_exhausted(user: &UserRouter, request: &str) -> (RouterError, usize) {
+    let args = serde_json::from_str(request).unwrap();
+    let caller = Arc::new(master_caller().principal.source_key.0.unwrap());
+    let run = SearchSteps::fallback_run(&user.calls.completion, args, caller);
+    let attempt = Arc::new(Exhausted::default());
+    let Err(error) = user
+        .search_fallbacks
+        .run(Box::new(run), Arc::<Exhausted>::clone(&attempt))
+        .await
+    else {
+        panic!("an exhausted attempt cannot return a search response");
+    };
+    (error, attempt.0.load(Ordering::Relaxed))
+}
+
+#[tokio::test]
+async fn expired_search_deadline_preserves_its_source_before_dispatch() {
+    let user = search_with_tools(r#"{"timeout":0}"#).await;
+    let (error, attempts) = run_exhausted(&user, r#"{"model":"web"}"#).await;
+    assert_eq!(attempts, 0);
+    assert_eq!(error.class.metadata().status_code, 408);
+    assert!(error.source().is_some());
+    assert_eq!(
+        error.routing_timeout.as_deref(),
+        Some(&TimeoutError::DeadlineExpired)
+    );
+}
+
+#[tokio::test]
+async fn ordinary_attempts_do_not_delegate_nested_search_fallbacks() {
+    let user = search_with_tools(
+        r#"{"fallbacks":[{"primary":[{"model":"secondary","fallbacks":["web"]}]}]}"#,
+    )
+    .await;
+    let (_, attempts) = run_exhausted(&user, r#"{"model":"primary","num_retries":0}"#).await;
+    assert_eq!(attempts, 2);
+}
+
 #[tokio::test]
 async fn outer_walk_counts_configured_tools_but_has_no_retries_left() {
     let config = r#"{"search_tools":[
@@ -86,19 +126,11 @@ async fn outer_walk_counts_configured_tools_but_has_no_retries_left() {
     let router = user.router.get().unwrap();
     assert_eq!(router.search_tools.matching("web").unwrap().len(), 2);
     assert!(router.search_tools.matching("absent").is_err());
-    let request = serde_json::from_str(r#"{"model":"web","num_retries":2}"#).unwrap();
-    let caller = Arc::new(master_caller().principal.source_key.0.unwrap());
-    let run = SearchSteps::fallback_run(&user.calls.completion, request, caller);
-    let attempt = Arc::new(Exhausted::default());
     let random = &source.state.executor.random;
     let mut expected = StdRng::seed_from_u64(42);
     *random.lock().unwrap() = expected.clone();
-    let result = user
-        .search_fallbacks
-        .run(Box::new(run), Arc::<Exhausted>::clone(&attempt))
-        .await;
-    assert!(result.is_err());
-    assert_eq!(attempt.0.load(Ordering::Relaxed), 1);
+    let (_, attempts) = run_exhausted(&user, r#"{"model":"web","num_retries":2}"#).await;
+    assert_eq!(attempts, 1);
     let _fork = StdRng::from_rng(&mut expected);
     assert_eq!(random.lock().unwrap().next_u64(), expected.next_u64());
 }
