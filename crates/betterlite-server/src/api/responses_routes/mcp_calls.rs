@@ -1,7 +1,7 @@
 use super::{chat::BridgedReply, dispatch::Dispatched, handler::placed, provider::Provider};
 use crate::app::mcp::{llm_tools::McpLlmTools, state::McpState};
 use async_trait::async_trait;
-use betterlite_auth::admitted_key::key_identity;
+use betterlite_auth::source_auth::source_identity;
 use betterlite_core::api::{
     api_boundaries::ApiLimits,
     responses_create::{
@@ -88,21 +88,26 @@ impl Provider {
         call: &ResponsesCreateCall,
         gateway: &dyn CreateInterception<()>,
     ) -> Option<ResponsesCreateCall> {
-        let tools = call
-            .tools
-            .as_ref()?
+        let tools = call.tools.as_ref()?;
+        if !tools
             .iter()
-            .map(|tool| value_from_prompt(&tool.0))
-            .collect::<Vec<_>>();
-        if !gateway.mcp_requested(Some(&tools)) {
+            .any(|tool| gateway.mcp_requested(Some(&[value_from_prompt(&tool.0)])))
+        {
             return None;
         }
         let mut copy = call.clone();
         copy.kwargs.shift_remove("user_api_key_auth");
-        let mut identity = ParameterMap::new();
-        if let Some(user) = key_identity(&self.auth).user_id {
-            identity.insert("user_id".to_owned(), JsonValue::Text(user.to_owned()));
-        }
+        let key = source_identity(&self.auth);
+        let identity = [
+            ("user_id", key.user_id),
+            ("team_id", key.team_id),
+            ("end_user_id", key.end_user_id),
+            ("org_id", key.org_id),
+            ("agent_id", key.agent_id),
+        ]
+        .into_iter()
+        .filter_map(|(name, id)| Some((name.to_owned(), JsonValue::Text(id?.to_owned()))))
+        .collect();
         let bucket = copy
             .kwargs
             .entry("litellm_metadata".to_owned())

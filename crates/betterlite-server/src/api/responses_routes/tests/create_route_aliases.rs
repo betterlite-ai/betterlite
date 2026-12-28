@@ -270,6 +270,33 @@ async fn assert_chat_exchange(app: Router, streaming: bool) {
     }
 }
 
+#[tokio::test]
+async fn mcp_execution_identity() {
+    use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+    use betterlite_core::api::responses_create::call::ResponsesCreateCall;
+    use serde_json::json;
+
+    let mut provider = continuation_for("127.0.0.1:8000".parse().unwrap()).provider;
+    let fields = serde_json::from_value(json!({
+        "user_id":"member","team_id":"ops","end_user_id":"customer",
+        "api_key":"sk-sensitive","object_permission":{"object_permission_id":"private"}
+    }))
+    .unwrap();
+    provider.auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    let call: ResponsesCreateCall = serde_json::from_value(json!({
+        "input":"go","model":"gpt-4o","tools":[{"type":"mcp","server_label":"alpha","server_url":"https://gateway.example/mcp/alpha"}],
+        "kwargs":{"user_api_key_auth":{"team_id":"untrusted"},"litellm_metadata":{"user_api_key_auth":{"user_id":"fake"}}}
+    })).unwrap();
+    let gateway = provider.interception();
+    let admitted = provider.admitted(&call, &gateway).unwrap();
+    assert!(!admitted.kwargs.contains_key("user_api_key_auth"));
+    let metadata = serde_json::to_value(admitted.kwargs.get("litellm_metadata").unwrap()).unwrap();
+    assert_eq!(
+        metadata["user_api_key_auth"],
+        json!({"user_id":"member","team_id":"ops","end_user_id":"customer"})
+    );
+}
+
 fn continuation_for(address: SocketAddr) -> Continuation {
     let config = ConfigLoader { lookup: BTreeMap::<String, String>::new() }.load(&format!(
         "model_list:\n  - model_name: gpt-4o\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{address}/v1', api_key: sk-provider}}\n"
