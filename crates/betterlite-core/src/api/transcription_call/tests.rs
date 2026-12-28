@@ -31,9 +31,7 @@ use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
-use betterlite_openai::api::audio_file_input::decoder::{
-    AudioDecodeLimits, AudioDurationDecoder, NativeAudioDecoder,
-};
+use betterlite_openai::api::audio_file_input::decoder::{AudioDecodeLimits, NativeAudioDecoder};
 use betterlite_openai::api::audio_file_input::{
     AudioFile, AudioTuple, AuthorizedAudioFiles, TupleContent,
 };
@@ -721,7 +719,7 @@ struct Harness {
     bundled: ModelCatalog,
     names: BTreeSet<String>,
     files: Files,
-    decoder: Option<Box<dyn AudioDurationDecoder + Sync>>,
+    decoder: Option<NativeAudioDecoder>,
     redactor: Redactor,
     logging: Mutex<LoggingState>,
     dispatch: Recorder,
@@ -749,9 +747,9 @@ impl Harness {
             bundled: ModelCatalog::default(),
             names: BTreeSet::new(),
             files: Files,
-            decoder: Some(Box::new(NativeAudioDecoder {
+            decoder: Some(NativeAudioDecoder {
                 limits: AudioDecodeLimits::default(),
-            })),
+            }),
             redactor,
             logging: Mutex::new(logging),
             dispatch: Recorder::default(),
@@ -775,8 +773,10 @@ impl Harness {
             files: &self.files,
             decoder: self
                 .decoder
-                .as_deref()
-                .map_or(DurationDecoder::Unavailable, DurationDecoder::Available),
+                .as_ref()
+                .map_or(DurationDecoder::Unavailable, |decoder| {
+                    DurationDecoder::Available(decoder)
+                }),
             redactor: &self.redactor,
             logging: Some(&self.logging),
             identify: fixed_boundary,

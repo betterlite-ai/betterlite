@@ -33,8 +33,7 @@ impl OpenAiSpeech {
         let base = live_value(secrets, &tiers, &names, ReadAs::Secret).await?;
         Ok(base
             .as_ref()
-            .map(SecretString::expose_secret)
-            .unwrap_or(DEFAULT_OPENAI_API_BASE)
+            .map_or(DEFAULT_OPENAI_API_BASE, SecretString::expose_secret)
             .to_owned())
     }
 
@@ -106,9 +105,7 @@ where
     ) -> Result<BinaryContent, SpeechCallError> {
         let Some(SpeechVoice::Name(name)) = &branch.voice else {
             return Err(SpeechCallError::BadRequest {
-                message: String::from(
-                    "'voice' is required to be passed as a string for OpenAI TTS",
-                ),
+                message: "'voice' is required to be passed as a string for OpenAI TTS".to_owned(),
             });
         };
         let call = branch.call;
