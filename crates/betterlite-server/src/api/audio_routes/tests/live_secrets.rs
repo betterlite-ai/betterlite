@@ -35,7 +35,7 @@ environment_variables: {{OPENAI_API_KEY: local, OPENAI_BASE_URL: '{base}/fallbac
     configured_routes(config, hosted, reader, None)
 }
 
-fn keyed_form(key: &str) -> (String, Vec<u8>) {
+fn keyed_form(name: &str, filename: Option<&str>, key: &str) -> (String, Vec<u8>) {
     multipart(&[
         Part {
             name: "model",
@@ -44,8 +44,8 @@ fn keyed_form(key: &str) -> (String, Vec<u8>) {
             value: b"whisper",
         },
         Part {
-            name: "api_key",
-            filename: None,
+            name,
+            filename,
             content_type: None,
             value: key.as_bytes(),
         },
@@ -135,7 +135,11 @@ async fn live_multipart_key_skips_the_manager_and_stays_out_of_the_form() {
     let (base, mut server) = serve(upstream.clone()).await;
     let reader = Arc::new(RecordingReader::default());
     set_key(&reader, "unused");
-    upload(routes(&base, Some(KEY), &reader), keyed_form("caller-key")).await;
+    upload(
+        routes(&base, Some(KEY), &reader),
+        keyed_form("api_key", None, "caller-key"),
+    )
+    .await;
     server.shutdown().await;
     let calls = upstream.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
@@ -144,6 +148,41 @@ async fn live_multipart_key_skips_the_manager_and_stays_out_of_the_form() {
     assert!(form.contains("whisper-1"));
     assert!(!form.contains("caller-key"));
     assert!(!form.contains("api_key"));
+    assert!(reader.reads.lock().unwrap().is_empty());
+}
+
+#[rstest]
+#[case::list("api_key[]", None)]
+#[case::upload("api_key", Some("credential.txt"))]
+#[tokio::test]
+async fn live_multipart_rejects_non_text_keys_before_lookup(
+    #[case] name: &str,
+    #[case] filename: Option<&str>,
+) {
+    let reader = Arc::new(RecordingReader::default());
+    set_key(&reader, "managed");
+    let state = routes("http://127.0.0.1:9", None, &reader);
+    let (content_type, payload) = keyed_form(name, filename, "private-value");
+    let response = post(
+        state,
+        TRANSCRIPTION,
+        &[("content-type", &content_type)],
+        None,
+        Body::from(payload),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error = body_json(response).await;
+    assert_eq!(
+        error.pointer("/error/param").unwrap().as_str(),
+        Some("api_key")
+    );
+    assert_eq!(
+        error.pointer("/error/type").unwrap().as_str(),
+        Some("invalid_request_error")
+    );
+    assert_eq!(error.pointer("/error/code").unwrap().as_str(), Some("400"));
+    assert!(!error.to_string().contains("private-value"));
     assert!(reader.reads.lock().unwrap().is_empty());
 }
 
@@ -168,8 +207,8 @@ environment_variables: {{OPENAI_BASE_URL: '{base}/fallback/v1'}}"
     let config = config_with(&source, &[]);
     let state = configured_routes(config, None, &reader, None);
     upload(state.clone(), transcription_form("whisper")).await;
-    upload(state.clone(), keyed_form("caller-key")).await;
-    upload(state, keyed_form("")).await;
+    upload(state.clone(), keyed_form("api_key", None, "caller-key")).await;
+    upload(state, keyed_form("api_key", None, "")).await;
     server.shutdown().await;
     let calls = upstream.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 3);
@@ -228,6 +267,19 @@ async fn live_speech_rejects_non_text_scopes_before_lookup(#[case] field: &str) 
     let error = body_json(response).await;
     assert_eq!(error.pointer("/error/param").unwrap().as_str(), Some(field));
     assert!(reader.reads.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn live_speech_reports_missing_credentials_after_scope_reads() {
+    let reader = Arc::new(RecordingReader::default());
+    let source = "model_list:\n  - model_name: tts\n    litellm_params: {model: openai/tts-1, api_base: 'http://127.0.0.1:9/v1'}";
+    let state = configured_routes(config_with(source, &[]), None, &reader, None);
+    let response = post_json(state, SPEECH, SPEECH_BODY).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let error = body_json(response).await;
+    let message = error.pointer("/error/message").unwrap().as_str().unwrap();
+    assert!(message.contains("api_key client option"));
+    assert_eq!(*reader.reads.lock().unwrap(), [KEY, ORGANIZATION, PROJECT]);
 }
 
 #[tokio::test]

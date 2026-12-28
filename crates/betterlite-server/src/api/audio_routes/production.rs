@@ -27,6 +27,7 @@ use betterlite_core::api::speech_call::error::SpeechCallError;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http::tls::{TlsError, apply_policy};
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::files::error::StatusError;
@@ -105,13 +106,28 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         &self,
         call: TranscriptionCallInput<'_>,
     ) -> Result<ServedTranscription, AudioFailure> {
+        let key = match call.data.get("api_key") {
+            None | Some(Json::Null) => None,
+            Some(Json::Text(value)) => Some(SecretString::from(value.as_str())),
+            Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+                return Err(AudioFailure::Other(generic_failure(
+                    String::from("the transcription request has an invalid api_key"),
+                    Some(String::from("invalid_request_error")),
+                    Some(String::from("api_key")),
+                    Some(400),
+                    None,
+                )));
+            }
+        };
         let (executor, state) = self.executor.resources();
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
         let attempt = match cached::lookup(&self.cache, state, deployment, &call).await {
             Lookup::Hit(served) => return Ok(*served),
             Lookup::Call(attempt) => attempt,
         };
-        let served = self.provider_transcription(deployment, call).await?;
+        let served = self
+            .provider_transcription(deployment, call, key.as_ref())
+            .await?;
         cached::store(attempt.as_deref(), &served);
         Ok(served)
     }
@@ -122,6 +138,7 @@ impl<Context> ProductionCalls<Context> {
         &self,
         deployment: &ChatDeployment,
         call: TranscriptionCallInput<'_>,
+        key: Option<&SecretString>,
     ) -> Result<ServedTranscription, AudioFailure>
     where
         Context: AudioContext,
@@ -154,7 +171,7 @@ impl<Context> ProductionCalls<Context> {
             return transcription::served(answer, deployment);
         }
         if let Some(model) = openai_model(deployment, TRANSCRIPTION_PROVIDERS)? {
-            return serve_transcription(executor, state, deployment, model, call).await;
+            return serve_transcription(self.executor.as_ref(), deployment, model, call, key).await;
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
         transcription::transcription(server, call, deployment).await

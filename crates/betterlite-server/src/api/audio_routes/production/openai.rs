@@ -33,7 +33,6 @@ use super::{
 };
 use crate::api::audio_routes::calls::{
     AudioFailure, ServedTranscription, SpeechCallInput, TranscriptionCallInput, generic_failure,
-    text_field,
 };
 use crate::state::ServerState;
 
@@ -160,25 +159,18 @@ fn transcription_request<'model>(
     }
 }
 
-pub(super) async fn serve_transcription(
-    executor: &ChatExecutor,
-    state: Option<&ServerState>,
+pub(super) async fn serve_transcription<Context: AudioContext>(
+    context: &Context,
     deployment: &ChatDeployment,
     model: &str,
     call: TranscriptionCallInput<'_>,
+    key: Option<&SecretString>,
 ) -> Result<ServedTranscription, AudioFailure> {
+    let (executor, state) = context.resources();
     let request = transcription_request(model, &call);
     let rows = &executor.deployments;
     let index = rows.iter().position(|row| ptr::addr_eq(row, deployment));
-    let key = text_field(call.data, "api_key").map(SecretString::from);
-    let base = connection(
-        deployment,
-        state,
-        index,
-        Endpoint::Transcription,
-        key.as_ref(),
-    )
-    .await?;
+    let base = connection(deployment, state, index, Endpoint::Transcription, key).await?;
     let exchange = TranscriptionCall {
         input: call.upload.filename.clone(),
         file: call.upload,
