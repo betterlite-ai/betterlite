@@ -21,11 +21,19 @@ use axum::{
     response::Response,
 };
 use betterlite_auth::auth_errors::conversion::AuthFailure;
+use betterlite_auth::auth_read::table::AuthReadError;
+use betterlite_auth::auth_team_lookup::ports::{StoreAnswer, TeamStore, TeamStoreError};
+use betterlite_config::types::Config;
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_failures::deadline::{DbLookupDeadlineExceeded, DbLookupError};
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
+use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_guardrails::mcp_jwt_signer::{JwtSigner, signer_settings::SignerOptions};
-use betterlite_http_fixture::{reply::reply, server::serve};
+use betterlite_http_fixture::{
+    reply::reply,
+    server::{Serving, serve},
+};
 use betterlite_mcp::gateway_authorize::contract::native_client_auth_contract;
 use betterlite_mcp::gateway_dcr::{
     contracts::{GATEWAY_DCR_CLIENT_ID_PREFIX, TOKEN_EXCHANGE_GRANT_TYPE},
@@ -100,11 +108,14 @@ async fn discovery_never_waits_for_a_pending_body(#[case] path: &str) {
     assert_eq!(reply.unwrap().unwrap().status(), StatusCode::OK);
 }
 
+#[rstest]
+#[case::introspection("/introspect")]
+#[case::named_server("/.well-known/token")]
 #[tokio::test(start_paused = true)]
-async fn introspection_stops_reading_a_stalled_form_at_the_deadline() {
+async fn stalled_forms_stop_at_the_deadline(#[case] path: &str) {
     let state = state_for(&empty_config());
     let pending = stream::pending::<Result<String, std::io::Error>>();
-    let request = Request::post("/introspect")
+    let request = Request::post(path)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(Body::from_stream(pending))
         .unwrap();
@@ -175,14 +186,7 @@ enum TeamCase {
     Fallback,
 }
 
-fn exchange_app(
-    db: &AgentDatabase,
-    jwks_url: String,
-    teams: TeamCase,
-) -> (Arc<ServerState>, Router, String) {
-    let mut config = empty_config();
-    config.general_settings.master_key = Some(SecretString::from(MASTER));
-    config.general_settings.cipher.signing_key = Some(SecretString::from("signing"));
+fn configure_exchange(config: &mut Config, jwks_url: String, teams: TeamCase) {
     let sections = &mut config.sections;
     sections.auth_backend_dispatch.enable_jwt_auth.0 = true;
     // The configuration enables database-backed dispatch. state_over supplies the actual pool.
@@ -205,6 +209,17 @@ fn exchange_app(
         .push("/token".to_owned());
     sections.trusted_network.use_x_forwarded_for = true;
     sections.trusted_network.mcp_trusted_proxy_ranges = Some(vec!["10.0.0.0/8".to_owned()]);
+}
+
+fn exchange_app(
+    db: &AgentDatabase,
+    jwks_url: String,
+    teams: TeamCase,
+) -> (Arc<ServerState>, Router, String) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from(MASTER));
+    config.general_settings.cipher.signing_key = Some(SecretString::from("signing"));
+    configure_exchange(&mut config, jwks_url, teams);
     let stores = RoutedStores::writer_only(Arc::new(db.store()));
     let state = state_over(&config, Some(stores));
     assert!(!state.shared.proxy_logging.premium_user());
@@ -249,18 +264,86 @@ async fn issued_team(response: Response) -> String {
     body.team_id
 }
 
+fn signing_keys() -> Serving {
+    let key = include_str!("../../../../state/jwt_auth/fixtures/key.json");
+    let body = format!(r#"{{"keys":[{key}]}}"#);
+    serve(
+        reply("200 OK", &[("content-type", "application/json")], &body),
+        Duration::ZERO,
+    )
+    .unwrap()
+}
+
+struct AliasTimeout;
+
+#[async_trait]
+impl TeamStore for AliasTimeout {
+    async fn find_team(&self, id: &str, _writer: bool) -> StoreAnswer<Option<JsonData>> {
+        if id == "Red" {
+            return Ok(None);
+        }
+        assert_eq!(id, "team-1");
+        let deadline = DbLookupDeadlineExceeded {
+            lookup: "team".to_owned(),
+            deadline_seconds: 1.0,
+            cause: None,
+        };
+        let read = AuthReadError::Lookup(DbLookupError::Deadline(deadline));
+        Err(TeamStoreError::Read(Box::new(read)))
+    }
+    async fn find_by_alias(&self, _alias: &str) -> StoreAnswer<Vec<JsonData>> {
+        panic!("the alias is cached")
+    }
+    async fn find_access_group(&self, _id: &str, _writer: bool) -> StoreAnswer<Option<JsonData>> {
+        panic!("team selection failed before access groups")
+    }
+}
+
+#[tokio::test]
+async fn cached_alias_keeps_the_required_team_id_timeout() {
+    let db = AgentDatabase::start().await;
+    let jwks = signing_keys();
+    let url = format!("http://{}/jwks", jwks.address);
+    let (state, router, id) = exchange_app(&db, url, TeamCase::Standard);
+    // Keep the installed identity reader on its live store and isolate the selection lookup.
+    let mut live = build(&state).unwrap();
+    live.teams = build(&state).unwrap().teams;
+    let lookup = Arc::get_mut(&mut live.teams).unwrap();
+    lookup.database.as_mut().unwrap().store = Arc::new(AliasTimeout);
+    let cached = LiteLLMTeamTableCachedObj {
+        team: serde_json::from_str(r#"{"team_id":"team-1","team_alias":"Red"}"#).unwrap(),
+        last_refreshed_at: None,
+    };
+    lookup
+        .cache
+        .write_team("team_alias:Red", &cached, 60.0)
+        .await
+        .unwrap();
+    assert!(
+        lookup
+            .cache
+            .read_team("team_id:team-1")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let team = state.jwt_team_authorization.compose(&state, &live);
+    let response = exchange(&router, &id, "Red", "https://public.test:4443").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let refused: Refused = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(refused.error, "temporarily_unavailable");
+    jwks.finish().unwrap();
+    drop((team, live, router, state));
+    db.close().await;
+}
+
 #[tokio::test]
 async fn signed_jwt_exchanges_select_the_requested_teams_behind_a_trusted_ingress() {
     let db = AgentDatabase::start().await;
     db.run(r#"INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias) VALUES ('red','Red'),('blue','Blue'),('other','Other');
         INSERT INTO "LiteLLM_UserTable" (user_id,user_role,teams) VALUES ('user-1','internal_user','{red,blue}')"#).await;
-    let key = include_str!("../../../../state/jwt_auth/fixtures/key.json");
-    let body = format!(r#"{{"keys":[{key}]}}"#);
-    let jwks = serve(
-        reply("200 OK", &[("content-type", "application/json")], &body),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let jwks = signing_keys();
     let (state, router, id) = exchange_app(
         &db,
         format!("http://{}/jwks", jwks.address),
@@ -395,13 +478,7 @@ async fn team_header_bytes_and_uncached_team_outages_follow_jwt_auth() {
     db.run(r#"INSERT INTO "LiteLLM_TeamTable" (team_id,team_alias) VALUES
         ('red',chr(195)||chr(169)),('other',chr(233));
         INSERT INTO "LiteLLM_UserTable" (user_id,user_role,teams) VALUES ('user-1','internal_user','{red}')"#).await;
-    let key = include_str!("../../../../state/jwt_auth/fixtures/key.json");
-    let body = format!(r#"{{"keys":[{key}]}}"#);
-    let jwks = serve(
-        reply("200 OK", &[("content-type", "application/json")], &body),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let jwks = signing_keys();
     let (state, router, id) = exchange_app(
         &db,
         format!("http://{}/jwks", jwks.address),
@@ -433,13 +510,7 @@ async fn skipped_claim_team_outage_does_not_replace_an_unknown_organization_alia
         r#"INSERT INTO "LiteLLM_UserTable" (user_id,user_role) VALUES ('user-1','internal_user')"#,
     )
     .await;
-    let key = include_str!("../../../../state/jwt_auth/fixtures/key.json");
-    let keys = format!(r#"{{"keys":[{key}]}}"#);
-    let jwks = serve(
-        reply("200 OK", &[("content-type", "application/json")], &keys),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let jwks = signing_keys();
     let url = format!("http://{}/jwks", jwks.address);
     let (state, router, id) = exchange_app(&db, url, TeamCase::Fallback);
     let offline = AgentDatabase::start().await;
@@ -461,18 +532,24 @@ async fn skipped_claim_team_outage_does_not_replace_an_unknown_organization_alia
     db.close().await;
 }
 
+#[rstest]
+#[case::body("/introspect", "token=opaque&client_id=browser")]
+#[case::query("/introspect?client_id=browser", "token=opaque")]
 #[tokio::test]
-async fn introspection_uses_the_failure_hook_replacement() {
+async fn introspection_uses_the_failure_hook_replacement(
+    #[case] path: &str,
+    #[case] form: &'static str,
+) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from(MASTER));
     let state = state_for(&config);
     *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse {
-        when: |_| true,
+        when: |call| matches!(call.request_data.get("client_id"), Some(Json::Text(id)) if id == "browser"),
         param: "credential",
     }));
-    let request = Request::post("/introspect")
+    let request = Request::post(path)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from("token=opaque"))
+        .body(Body::from(form))
         .unwrap();
     let response = app(&state).oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
@@ -538,13 +615,7 @@ async fn introspection_buffers_only_the_allowed_bytes(
 #[tokio::test]
 async fn skipped_team_outage_does_not_replace_the_final_membership_denial() {
     let db = AgentDatabase::start().await;
-    let key = include_str!("../../../../state/jwt_auth/fixtures/key.json");
-    let keys = format!(r#"{{"keys":[{key}]}}"#);
-    let jwks = serve(
-        reply("200 OK", &[("content-type", "application/json")], &keys),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let jwks = signing_keys();
     let (state, router, id) = exchange_app(
         &db,
         format!("http://{}/jwks", jwks.address),
@@ -582,7 +653,7 @@ async fn policy_hook_sees_the_submitted_fields(
     config.general_settings.master_key = Some(SecretString::from(MASTER));
     let state = state_for(&config);
     *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse {
-        when: |fields| matches!(fields.get("model_list"), Some(Json::Text(model)) if model == "foo"),
+        when: |call| matches!(call.request_data.get("model_list"), Some(Json::Text(model)) if model == "foo"),
         param: "credential",
     }));
     let request = Request::post("/introspect?model_list=bar")
@@ -608,7 +679,8 @@ async fn policy_hook_sees_form_metadata_after_client_enrichment(
     config.general_settings.master_key = Some(SecretString::from(MASTER));
     let state = state_for(&config);
     *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse {
-        when: |fields| {
+        when: |call| {
+            let fields = call.request_data;
             let Some(Json::Object(metadata)) = fields.get("metadata") else {
                 return false;
             };
@@ -633,9 +705,16 @@ async fn policy_hook_sees_form_metadata_after_client_enrichment(
     assert_eq!(response.status(), expected);
 }
 
+#[rstest]
+#[case::query_only(None)]
+#[case::excluded(Some("/token"))]
 #[tokio::test]
-async fn introspection_defers_invalid_json_before_merging_query_policy_fields() {
+async fn introspection_defers_invalid_json_before_merging_query_policy_fields(
+    #[case] allowed: Option<&str>,
+) {
     let mut config = empty_config();
+    config.sections.auth_request_policy.allowed_routes =
+        allowed.map(|route| vec![route.to_owned()]);
     config.general_settings.master_key = Some(SecretString::from(MASTER));
     let state = state_for(&config);
     let request = Request::post("/introspect?model_list=foo")

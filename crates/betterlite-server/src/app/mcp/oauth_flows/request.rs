@@ -9,7 +9,7 @@ use axum::{
     Router,
     body::{Body, Bytes},
     extract::{ConnectInfo, Request, State},
-    http::StatusCode,
+    http::{Method, StatusCode},
     middleware::{Next, from_fn_with_state},
     response::{IntoResponse as _, Response},
 };
@@ -91,7 +91,9 @@ pub async fn with_request_context(
     let base_url = base.resolve(&request);
     let limit = max_body_bytes(&request);
     let (parts, stream) = request.into_parts();
-    let (bytes, body) = if parts.uri.path().starts_with("/.well-known/") {
+    let discovery = matches!(parts.method, Method::GET | Method::HEAD)
+        && parts.uri.path().starts_with("/.well-known/");
+    let (bytes, body) = if discovery {
         (Bytes::new(), stream)
     } else {
         let read = timeout(Duration::from_secs(30), read_body(stream, limit));

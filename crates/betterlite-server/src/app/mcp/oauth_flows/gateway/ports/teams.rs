@@ -24,14 +24,17 @@ use betterlite_server_management::jwt_auth::{
     admin::AdminUsers, backend::Backend, settings::ClaimSettings, verification::JwtAuthentication,
 };
 use std::sync::{Mutex, PoisonError};
-
 // Header selection conceals lookup failures as membership denials. Retain the original cause only for this exchange.
-type Cause = Arc<Mutex<Option<(String, DbError)>>>;
+#[derive(Default)]
+pub(super) struct Lookups {
+    miss: Option<String>,
+    pub(super) failure: Option<(String, String, DbError)>,
+}
+type Cause = Arc<Mutex<Lookups>>;
 struct Reads {
     store: Arc<dyn TeamStore>,
     cause: Cause,
 }
-
 pub(super) fn database_fault(error: &TeamStoreError) -> Option<DbError> {
     let TeamStoreError::Read(read) = error else {
         return None;
@@ -53,14 +56,19 @@ pub(super) fn database_fault(error: &TeamStoreError) -> Option<DbError> {
         cause: None,
     })
 }
-
 #[async_trait]
 impl TeamStore for Reads {
     async fn find_team(&self, id: &str, writer: bool) -> StoreAnswer<Option<JsonData>> {
         let result = self.store.find_team(id, writer).await;
         let fault = result.as_ref().err().and_then(database_fault);
-        *self.cause.lock().unwrap_or_else(PoisonError::into_inner) =
-            fault.map(|error| (id.to_owned(), error));
+        let mut reads = self.cause.lock().unwrap_or_else(PoisonError::into_inner);
+        // Only a missing provisional ID leads to alias resolution and an immediate required ID read.
+        let alias = reads.miss.take();
+        reads.failure = fault.map(|error| {
+            let header = alias.unwrap_or_else(|| id.to_owned());
+            (id.to_owned(), header, error)
+        });
+        reads.miss = matches!(result, Ok(None)).then(|| id.to_owned());
         result
     }
     async fn find_by_alias(&self, alias: &str) -> StoreAnswer<Vec<JsonData>> {

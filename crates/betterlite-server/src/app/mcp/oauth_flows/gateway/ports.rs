@@ -89,7 +89,6 @@ impl TokenExchangeInputs for Exchange {
         self.0
     }
 }
-
 #[derive(Clone)]
 pub struct Access {
     pub state: Arc<OnceCell<Weak<ServerState>>>,
@@ -111,7 +110,7 @@ impl AuthorizeSubjectToken for Access {
         let owner = self.state.get().ok_or_else(unavailable)?;
         let state = owner.upgrade().ok_or_else(unavailable)?;
         let install = state.jwt_auth.install(&state);
-        install.await.map_err(|error| denial(&error))?;
+        install.await.map_err(|error| denial(&error, None))?;
         let cause = Arc::default();
         let backend = teams::backend(&state, &cause).ok_or_else(unavailable)?;
         let empty = JsonObject::new();
@@ -124,16 +123,8 @@ impl AuthorizeSubjectToken for Access {
         };
         let verification = backend.jwt(SecretString::from(subject_token), request);
         let authorized = verification.await.map_err(|error| {
-            let failure = errors::denied(error);
-            let last = cause.lock().unwrap_or_else(PoisonError::into_inner).take();
-            let mut rejected = denial(&failure);
-            if let Some((id, fault)) = last
-                && let AuthFailure::Proxy { exception, .. } = failure.as_ref()
-                && required_team(exception, &id)
-            {
-                rejected.database_cause = Some(fault);
-            }
-            rejected
+            let mut reads = cause.lock().unwrap_or_else(PoisonError::into_inner);
+            denial(&errors::denied(error), Some(&mut reads))
         })?;
         let identity = source_identity(&authorized.token);
         Ok(AuthorizedSubject {
@@ -143,20 +134,16 @@ impl AuthorizeSubjectToken for Access {
         })
     }
 }
-
 // TeamUnavailable has the same public exception as TeamNotFound, or a masked header denial.
-fn required_team(exception: &ProxyException, id: &str) -> bool {
-    let team_id = id.to_owned();
-    let header_value = team_id.clone();
+fn required_team(exception: &ProxyException, team_id: String, header_value: String) -> bool {
     let absent = TeamLookupError::TeamNotFound { team_id };
     let header = TeamSelectionError::HeaderTeamMembershipDenied { header_value };
     [TeamSelectionError::Lookup(Box::new(absent)), header]
         .into_iter()
         .any(|error| error.into_proxy_exception() == *exception)
 }
-
 // B4663 logs the reason. Keep request and database details out of it.
-fn denial(failure: &AuthFailure) -> SubjectTokenDenial {
+fn denial(failure: &AuthFailure, reads: Option<&mut teams::Lookups>) -> SubjectTokenDenial {
     let mut database_cause = None;
     let source = if let AuthFailure::Database(cause) = failure {
         database_cause = Some(cause.clone());
@@ -165,7 +152,14 @@ fn denial(failure: &AuthFailure) -> SubjectTokenDenial {
         let status = *status_code;
         DenialSource::Http { status }
     } else {
-        let code = as_proxy_exception(failure).exception().code.clone();
+        let public = as_proxy_exception(failure);
+        let exception = public.exception();
+        if let Some((id, header, fault)) = reads.and_then(|trace| trace.failure.take())
+            && required_team(exception, id, header)
+        {
+            database_cause = Some(fault);
+        }
+        let code = exception.code.clone();
         DenialSource::Proxy { code }
     };
     SubjectTokenDenial {

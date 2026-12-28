@@ -1,4 +1,4 @@
-use super::{Access, Arc, AuthFailure, ServerState, errors};
+use super::{Access, Arc, AuthFailure, ServerState, errors::missing};
 use crate::auth::{
     auth_errors::FailureContext, auth_identity::AuthContext, auth_key_lookup::authenticator_for,
     failures::stage_failure_response, route_match::decoded_route_path,
@@ -10,28 +10,21 @@ use betterlite_auth::auth_errors::request_state::BodySource as _;
 use betterlite_auth::auth_headers::credential::SECURITY_KEY_HEADERS;
 use betterlite_auth::auth_route_patterns::canonical;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::request_destination::parameters::populate_request_parameters as populate;
-use betterlite_error::proxy_exception::ProxyException;
+use betterlite_core::api::{api_boundaries::ApiLimits, request_body::normalize_media_type};
+use betterlite_error::{openai::body::OpenaiErrorBody, proxy_exception::ProxyException};
+use betterlite_models::decisions::Json;
 use betterlite_server_mcp::mcp::oauth_routes::ports::{RequestParts, RouteAuth};
-use betterlite_server_mcp::mcp::oauth_routes::wire::query_parameters;
+use betterlite_server_mcp::mcp::oauth_routes::wire::{header_text, query_parameters};
+use form_urlencoded::Serializer;
 use http::{HeaderValue, Request, header, request::Parts};
 use serde::Deserialize;
 use std::collections::BTreeMap;
-
 #[derive(Deserialize)]
 struct Envelope {
-    error: Rejection,
+    error: OpenaiErrorBody,
 }
-#[derive(Deserialize)]
-struct Rejection {
-    message: String,
-    r#type: String,
-    param: Option<String>,
-    code: String,
-}
-
 // Denied.failure precedes the failure hook and deferred parse errors. Only the response is final.
 pub(super) async fn rejection(response: Response) -> AuthFailure {
     let status_code = response.status().as_u16();
@@ -39,12 +32,13 @@ pub(super) async fn rejection(response: Response) -> AuthFailure {
     let body = to_bytes(response.into_body(), limit).await;
     if let Ok(bytes) = body
         && let Ok(Envelope { error }) = serde_json::from_slice(&bytes)
+        && let (Some(message), Some(kind), Some(code)) = (error.message, error.kind, error.code)
     {
         let exception = ProxyException {
-            message: error.message,
-            error_type: error.r#type,
+            message,
+            error_type: kind,
             param: error.param,
-            openai_code: Some(error.code),
+            openai_code: Some(code),
             code: status_code.to_string(),
             headers: BTreeMap::new(),
             provider_specific_fields: BTreeMap::new(),
@@ -93,7 +87,6 @@ impl Access {
         Ok(original)
     }
 }
-
 fn policy_route(parts: &Parts) -> String {
     let path = parts.uri.path();
     let decoded = decoded_route_path(path);
@@ -106,72 +99,78 @@ fn policy_route(parts: &Parts) -> String {
     let url_path = decoded.as_deref().unwrap_or(path);
     canonical::get_request_route(&canonical::RequestRouteSource { scope, url_path })
 }
-
-// The browser dependency calls the credential builder with populated fields and the wire body's size.
-type Prepared = (Request<Body>, Option<FailureContext>);
-fn prepare(mut input: Request<Body>, json: Bytes, size: usize, hook: FailureContext) -> Prepared {
-    let endpoint = input.uri().path().rsplit('/').next();
-    if !matches!(endpoint, Some("authorize" | "token")) {
-        return (input, None);
+fn credentials(check: Preflight<'_>, json: Bytes, raw: Option<Bytes>) -> serde_json::Result<Body> {
+    if let Some(bytes) = raw {
+        return Ok(Body::from(bytes));
     }
-    if let Some(keys) = authenticator_for(input.extensions()) {
-        input.extensions_mut().insert(keys);
+    let media = header_text(check.headers, "content-type").unwrap_or_default();
+    if normalize_media_type(&media) != "application/x-www-form-urlencoded" {
+        return Ok(Body::from(json));
     }
-    // The full HTTP state and failure hook belong to the original request, not the internal JSON.
-    input.extensions_mut().remove::<Arc<ServerState>>();
-    let headers = input.headers_mut();
-    let media = HeaderValue::from_static("application/json");
-    headers.insert(header::CONTENT_TYPE, media);
-    let length = headers.get(header::CONTENT_LENGTH);
-    if length.is_none_or(HeaderValue::is_empty) {
-        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+    let mut form = Serializer::new(String::new());
+    for (name, value) in check.body {
+        if let Json::Text(text) = value {
+            form.append_pair(name, text);
+        } else {
+            form.append_pair(name, &serde_json::to_string(value)?);
+        }
     }
-    (input.map(|_| Body::from(json)), Some(hook))
+    Ok(Body::from(form.finish()))
 }
-
-async fn policy(
-    raw: Request<Bytes>,
-    state: &Arc<ServerState>,
-    data: &RequestData,
-) -> Result<Prepared, AuthFailure> {
+type Prepared = Result<(Request<Body>, Option<FailureContext>), AuthFailure>;
+async fn policy(state: &Arc<ServerState>, raw: Request<Bytes>, data: &RequestData) -> Prepared {
     let (mut parts, bytes) = raw.into_parts();
-    let route_name = policy_route(&parts);
-    let route = route_name.as_str();
+    let route = policy_route(&parts);
+    parts.extensions.insert(Arc::clone(state));
+    if route != "/introspect" || parts.extensions.get::<UserAPIKeyAuth>().is_none() {
+        parts.extensions.remove::<AuthContext>();
+    }
     let mut source = Source {
         parts: &parts,
         bytes: &bytes,
         state,
     };
-    let body = if route == "/introspect"
-        && let Ok(fields) = source.read_body().await
-    {
-        let query = query_parameters(parts.uri.query());
-        populate(&fields, data, &query, route)
-    } else {
-        data.clone()
-    };
-    if route != "/introspect" || parts.extensions.get::<UserAPIKeyAuth>().is_none() {
+    let Ok(fields) = source.read_body().await else {
         parts.extensions.remove::<AuthContext>();
-    }
-    parts.extensions.insert(Arc::clone(state));
-    let check = preflight(Preflight {
+        return Ok((Request::from_parts(parts, Body::from(bytes)), None));
+    };
+    let body = populate(&fields, data, &query_parameters(parts.uri.query()), &route);
+    let invalid = |error: serde_json::Error| *missing(&error.to_string());
+    let json = Bytes::from(serde_json::to_vec(&body).map_err(invalid)?);
+    let mut view = Request::from_parts(parts.clone(), Body::empty());
+    *view.uri_mut() = route.parse().unwrap_or_else(|_| parts.uri.clone());
+    let context = FailureContext::of(&view, Some(&json));
+    let check = Preflight {
         state,
-        route,
+        route: &route,
         headers: &parts.headers,
         body: &body,
         bytes: &bytes,
-    });
-    let size = bytes.len();
-    let input = Request::from_parts(parts, Body::from(bytes));
-    let json = Bytes::from(
-        serde_json::to_vec(&body).map_err(|error| *errors::missing(&error.to_string()))?,
-    );
-    let context = FailureContext::of(&input, Some(&json));
-    if let Err(failure) = check {
-        let response = context.respond(&failure, stage_failure_response).await;
-        return Err(rejection(response).await);
+    };
+    if let Err(failure) = preflight(check) {
+        return Err(rejection(context.respond(&failure, stage_failure_response).await).await);
     }
-    Ok(prepare(input, json, size, context))
+    let original = (fields == body).then(|| bytes.clone());
+    let payload = credentials(check, json, original).map_err(invalid)?;
+    let hook = prepare(&mut parts, bytes.len(), state).then_some(context);
+    Ok((Request::from_parts(parts, payload), hook))
+}
+fn prepare(parts: &mut Parts, size: usize, state: &ServerState) -> bool {
+    let headers = &mut parts.headers;
+    let limit = state.auth_request_policy.settings.max_request_size_mb;
+    let length = headers.get(header::CONTENT_LENGTH);
+    if limit.is_some() && length.is_none_or(HeaderValue::is_empty) {
+        headers.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+    }
+    let endpoint = parts.uri.path().rsplit('/').next();
+    if !matches!(endpoint, Some("authorize" | "token")) {
+        return false;
+    }
+    if let Some(keys) = authenticator_for(&parts.extensions) {
+        parts.extensions.insert(keys);
+    }
+    parts.extensions.remove::<Arc<ServerState>>();
+    true
 }
 impl RouteAuth for Access {
     async fn authenticate(
@@ -180,7 +179,7 @@ impl RouteAuth for Access {
         api_key: &str,
         request_data: &RequestData,
     ) -> Result<UserAPIKeyAuth, AuthFailure> {
-        let unavailable = || *errors::missing("OAuth authentication unavailable");
+        let unavailable = || *missing("OAuth authentication unavailable");
         let owner = self.state.get().ok_or_else(unavailable)?;
         let state = owner.upgrade().ok_or_else(unavailable)?;
         let custom = &state.auth_headers.settings.custom_key_header_name;
@@ -189,7 +188,7 @@ impl RouteAuth for Access {
             message: error.to_string(),
             param: None,
         })?;
-        let (input, context) = policy(raw, &state, request_data).await?;
+        let (input, context) = policy(&state, raw, request_data).await?;
         let master = state.config.general_settings.master_key.clone();
         let check = authorize(state, master, input, stage_failure_response);
         let checked = match Box::pin(check).await {

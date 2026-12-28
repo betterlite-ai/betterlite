@@ -12,9 +12,10 @@ use crate::auth::{
     },
 };
 use crate::routes::tests::{empty_config, state_for};
-use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
+use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest, PostCustomAuth};
 use async_trait::async_trait;
 use betterlite_auth::auth_errors::conversion::{AuthFailure, ClientFailure, as_proxy_exception};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::{
     auth_org_lookup::error::{OrgLookupError, proxy_exception},
     auth_read::table::AuthReadError,
@@ -47,11 +48,15 @@ fn only_required_team_failures_retain_a_database_cause() {
     let unknown = OrgLookupError::AliasNotFound {
         org_alias: "red".to_owned(),
     };
-    assert!(required_team(&lookup, "red"));
-    assert!(required_team(&membership, "red"));
-    assert!(!required_team(&membership, "blue"));
-    assert!(!required_team(&lookup, "blue"));
-    assert!(!required_team(&proxy_exception(&unknown), "red"));
+    let matches_team = |exception, id: &str, header: &str| {
+        required_team(exception, id.to_owned(), header.to_owned())
+    };
+    assert!(matches_team(&lookup, "red", "red"));
+    assert!(matches_team(&membership, "red", "red"));
+    assert!(matches_team(&membership, "blue", "red"));
+    assert!(!matches_team(&membership, "red", "blue"));
+    assert!(!matches_team(&lookup, "blue", "red"));
+    assert!(!matches_team(&proxy_exception(&unknown), "red", "red"));
 }
 
 #[test]
@@ -66,19 +71,25 @@ fn subject_denial_preserves_database_cause_without_logging_it() {
     };
     let read = AuthReadError::Lookup(DbLookupError::Database(cause.clone()));
     let failure = TeamStoreError::Read(Box::new(read));
-    let rejected = denial(&AuthFailure::Database(database_fault(&failure).unwrap()));
+    let rejected = denial(
+        &AuthFailure::Database(database_fault(&failure).unwrap()),
+        None,
+    );
     assert_eq!(rejected.database_cause, Some(cause));
     assert!(!rejected.reason.contains("private details"));
 }
 
 #[test]
 fn subject_denial_preserves_http_status_without_logging_details() {
-    let rejected = denial(&AuthFailure::Http {
-        detail: "private details".to_owned(),
-        param: None,
-        status_code: 502,
-        invalid_virtual_key: false,
-    });
+    let rejected = denial(
+        &AuthFailure::Http {
+            detail: "private details".to_owned(),
+            param: None,
+            status_code: 502,
+            invalid_virtual_key: false,
+        },
+        None,
+    );
     assert_eq!(rejected.source, DenialSource::Http { status: 502 });
     assert!(!rejected.reason.contains("private details"));
 }
@@ -262,6 +273,7 @@ async fn explicit_authorization_header_cannot_be_borrowed_from_a_cookie() {
 #[tokio::test]
 async fn populated_authorize_query_does_not_count_as_body_bytes() {
     let mut config = empty_config();
+    config.sections.auth_request_policy.max_request_size_mb = Some(0.000_012_f64);
     config.general_settings.master_key = Some(SecretString::from("sk-master"));
     config.sections.request_size_limit.max_request_size_mb = Some(0.000_012_f64);
     let state = state_for(&config);
@@ -297,17 +309,36 @@ async fn browser_policy_matches_the_decoded_server_id() {
         .unwrap();
 }
 
-struct BrowserCredential;
+struct BrowserCredential {
+    headers: HeaderMap,
+    fields: RequestData,
+    route: String,
+}
+
+impl BrowserCredential {
+    fn verify(&self, request: &CustomRequest<'_>) {
+        assert_eq!(request.route, self.route);
+        assert_eq!(request.body, &self.fields);
+        assert_eq!(request.headers, &self.headers);
+    }
+}
+
+#[async_trait]
+impl PostCustomAuth for BrowserCredential {
+    async fn check(
+        &self,
+        auth: UserAPIKeyAuth,
+        request: CustomRequest<'_>,
+    ) -> Result<UserAPIKeyAuth, AuthFailure> {
+        self.verify(&request);
+        Ok(auth)
+    }
+}
 
 #[async_trait]
 impl CustomAuth for BrowserCredential {
     async fn authenticate(&self, request: CustomRequest<'_>) -> Result<JsonData, AuthFailure> {
-        assert_eq!(request.route, "/v1/mcp/server/oauth/docs/token");
-        let expected: RequestData = serde_json::from_str(
-            r#"{"client_id":"browser","server_id":"docs","grant_type":"refresh_token"}"#,
-        )
-        .unwrap();
-        assert_eq!(request.body, &expected);
+        self.verify(&request);
         Ok(JsonData::Object(BTreeMap::from([(
             "user_id".to_owned(),
             JsonData::String("browser-user".to_owned()),
@@ -315,22 +346,47 @@ impl CustomAuth for BrowserCredential {
     }
 }
 
+#[rstest]
+#[case::form(
+    "token",
+    r#"{"server_id":"docs","client_id":"browser","grant_type":"refresh_token"}"#
+)]
+#[case::query("authorize", r#"{"server_id":"docs","client_id":"browser"}"#)]
 #[tokio::test]
-async fn browser_custom_auth_receives_populated_fields_with_a_small_wire_limit() {
+async fn browser_custom_auth_receives_populated_fields_with_a_small_wire_limit(
+    #[case] endpoint: &str,
+    #[case] fields: &str,
+) {
     let mut config = empty_config();
     config.sections.request_size_limit.max_request_size_mb = Some(0.000_03_f64);
-    config.sections.auth_request_policy.max_request_size_mb = Some(0.000_03_f64);
+    config.sections.virtual_key_auth.post_checks = true;
+    let mut request = browser(&format!("{endpoint}?client_id=browser"));
+    if endpoint == "authorize" {
+        request.method = "GET".to_owned();
+        request.headers.remove(header::CONTENT_TYPE);
+    } else {
+        config.sections.auth_request_policy.max_request_size_mb = Some(0.000_03_f64);
+        request
+            .headers
+            .insert(header::CONTENT_LENGTH, HeaderValue::from_static("24"));
+    }
+    request.headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer sk-session"),
+    );
     let mut state = state_for(&config);
-    Arc::get_mut(&mut state).unwrap().virtual_key_auth.custom = Some(Arc::new(BrowserCredential));
+    let data: RequestData = serde_json::from_str(fields).unwrap();
+    let hook = Arc::new(BrowserCredential {
+        headers: request.headers.clone(),
+        fields: data.clone(),
+        route: request.uri.path().to_owned(),
+    });
+    let slot = &mut Arc::get_mut(&mut state).unwrap().virtual_key_auth;
+    slot.custom = Some(Arc::<BrowserCredential>::clone(&hook));
+    slot.post = Some(hook);
     let area = McpState::shared(&state);
-    let request = browser("token?client_id=browser");
-    let data = serde_json::from_str(
-        r#"{"server_id":"docs","client_id":"browser","grant_type":"refresh_token"}"#,
-    )
-    .unwrap();
-    let token = area
-        .oauth
-        .route_auth
+    let auth = &area.oauth.route_auth;
+    let token = auth
         .authenticate(&request, "Bearer sk-session", &data)
         .await
         .unwrap();
@@ -344,7 +400,8 @@ async fn browser_credential_failure_hook_receives_route_and_query_fields() {
     config.sections.request_size_limit.max_request_size_mb = Some(0.000_012_f64);
     let state = state_for(&config);
     *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse {
-        when: |fields| {
+        when: |call| {
+            let fields = call.request_data;
             matches!(fields.get("server_id"), Some(Json::Text(server)) if server == "docs")
                 && matches!(fields.get("client_id"), Some(Json::Text(client)) if client == "browser")
         },
@@ -364,6 +421,46 @@ async fn browser_credential_failure_hook_receives_route_and_query_fields() {
     let response = as_proxy_exception(&failure);
     assert_eq!(response.exception().code, "403");
     assert_eq!(response.exception().param.as_deref(), Some("client_id"));
+}
+
+#[rstest]
+#[case::registration("register", "POST")]
+#[case::encoded("authorize", "GET")]
+#[tokio::test]
+async fn denial_hook_sees_the_registration_id_and_decoded_browser_route(
+    #[case] endpoint: &str,
+    #[case] method: &str,
+) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-master"));
+    let state = state_for(&config);
+    *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse {
+        when: |call| {
+            matches!(call.request_data.get("server_id"), Some(Json::Text(id)) if id == "docs")
+                && matches!(
+                    call.route,
+                    "/v1/mcp/server/oauth/docs/register" | "/v1/mcp/server/oauth/docs/authorize"
+                )
+        },
+        param: "server_id",
+    }));
+    let area = McpState::shared(&state);
+    let mut request = browser(endpoint);
+    request.method = method.to_owned();
+    if method == "GET" {
+        request.uri = "/v1/mcp/server/oauth/%64ocs/authorize".parse().unwrap();
+    }
+    request.headers.remove(header::CONTENT_TYPE);
+    let data = serde_json::from_str(r#"{"server_id":"docs"}"#).unwrap();
+    let failure = area
+        .oauth
+        .route_auth
+        .authenticate(&request, "", &data)
+        .await
+        .unwrap_err();
+    let public = as_proxy_exception(&failure);
+    assert_eq!(public.exception().code, "403");
+    assert_eq!(public.exception().param.as_deref(), Some("server_id"));
 }
 
 #[tokio::test]

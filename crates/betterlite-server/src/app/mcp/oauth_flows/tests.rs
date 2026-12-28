@@ -40,14 +40,14 @@ use std::time::Duration;
 const CURSOR: &str = "cursor://anysphere.cursor-mcp/oauth/callback";
 
 pub(super) struct Refuse {
-    pub(super) when: fn(&RequestData) -> bool,
+    pub(super) when: fn(&FailureHookCall<'_>) -> bool,
     pub(super) param: &'static str,
 }
 
 #[async_trait]
 impl AuthFailureHook for Refuse {
     async fn transform(&self, call: FailureHookCall<'_>) -> Result<Option<AuthFailure>, HookError> {
-        Ok((self.when)(call.request_data).then(|| AuthFailure::Http {
+        Ok((self.when)(&call).then(|| AuthFailure::Http {
             detail: "access forbidden".to_owned(),
             param: Some(self.param.to_owned()),
             status_code: 403,
