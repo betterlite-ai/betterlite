@@ -1,20 +1,24 @@
 import asyncio
 import importlib
 import inspect
+import logging
 from collections.abc import Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from http import HTTPStatus
+from threading import Event
 from types import FunctionType
 from typing import Final, Protocol
 
 import pytest
 import test_native_router_cooldown as cooldown
 from batch_server import parameter_rows
-from completion_server import GOOD_KEY, GOOD_MODEL, CompletionServer
+from completion_server import GOOD_KEY, GOOD_MODEL, CompletionRequest, CompletionServer
 from fastapi.encoders import jsonable_encoder
 from pydantic import JsonValue
 from test_model_info import REFERENCE_COST
 from test_router_calls import reply
+from typing_extensions import override
 
 import betterlite
 from betterlite import Router
@@ -183,6 +187,38 @@ def test_read_access_groups(routers: tuple[Router, Peer]) -> None:
         model_name="red", model_access_group="staff"
     )
     assert router.get_model_access_groups(model_access_group="free") == {"free": ["red"]}
+
+
+class WaitingProvider(CompletionServer):
+    def __init__(self) -> None:
+        self.started = Event()
+        self.release = Event()
+        super().__init__()
+
+    @override
+    def record(self, path: str, headers: dict[str, str], body: CompletionRequest) -> None:
+        super().record(path, headers, body)
+        self.started.set()
+        self.release.wait(timeout=10)
+
+
+def test_read_during_completion() -> None:
+    with WaitingProvider() as server, ThreadPoolExecutor(max_workers=1) as pool:
+        entries: list[dict[str, JsonValue]] = [{
+            "model_name": "red",
+            "litellm_params": {
+                "model": f"openai/{GOOD_MODEL}", "api_base": server.url, "api_key": GOOD_KEY,
+            },
+        }]
+        router = Router(entries)
+        messages: list[dict[str, JsonValue]] = [{"role": "user", "content": "hi"}]
+        future = pool.submit(router.completion, "red", messages)
+        try:
+            assert server.started.wait(timeout=10)
+            assert router.get_model_names() == ["red"]
+        finally:
+            server.release.set()
+        assert reply(future.result()).model == GOOD_MODEL
 
 
 def compare_catalog(router: Router, reference: Peer) -> None:
@@ -543,6 +579,23 @@ def test_select_override(red_pair: Router) -> None:
     assert result["model_info"]["id"] == "red-1"
 
 
+def test_select_warning(red_pair: Router, caplog: pytest.LogCaptureFixture) -> None:
+    logger = logging.getLogger("LiteLLM Router")
+    options: dict[str, JsonValue] = {"routing_strategy": "lar1"}
+    logger.addHandler(caplog.handler)
+    try:
+        with caplog.at_level(logging.WARNING, logger=logger.name):
+            red_pair.get_available_deployment("red", request_kwargs=options)
+            assert "lar1" in caplog.text
+            assert "simple-shuffle" in caplog.text
+            caplog.clear()
+            asyncio.run(red_pair.async_get_available_deployment("red", options))
+            assert "lar1" in caplog.text
+            assert "latency-based-routing" in caplog.text
+    finally:
+        logger.removeHandler(caplog.handler)
+
+
 @pytest.fixture(autouse=False)
 def ranked_router() -> Router:
     router = Router()
@@ -588,12 +641,22 @@ def test_select_usage() -> None:
         ))
     router.update_settings(routing_strategy="usage-based-routing")
     assert router.get_available_deployment("pool", input="hello")["model_info"]["id"] == "a"
+    kwargs_only = router.get_available_deployment("pool", request_kwargs={"input": "many words"})
+    assert kwargs_only["model_info"]["id"] == "a"
     answer = router.get_available_deployment("pool", input="several words in this request")
     assert answer["model_info"]["id"] == "b"
     router.delete_deployment("b")
     router.update_settings(routing_strategy="latency-based-routing")
     with pytest.raises(RouterRateLimitError):
         router.get_available_deployment("pool", input="many words")
+    router.update_settings(
+        routing_strategy="simple-shuffle", fallbacks=[{"*": ["pool"]}],
+        routing_groups=[RoutingGroup(
+            group_name="slow", models=["pool"], routing_strategy="latency-based-routing",
+        )],
+    )
+    with pytest.raises(RouterRateLimitError):
+        router.get_available_deployment("unknown", input="many words")
 
 
 def test_select_lar1(ranked_router: Router) -> None:
@@ -677,6 +740,14 @@ def test_settings_priority_alias(routers: tuple[Router, Peer]) -> None:
     assert router.get_available_deployment("pool")["model_info"]["id"] == "blue-1"
     router.update_settings(model_group_alias=None, routing_groups=[new])
     assert router.get_available_deployment("pool")["model_info"]["id"] == "red-1"
+    router.add_deployment(Deployment(
+        model_name="pool", litellm_params={"model": "openai/gpt-4o"}, model_info={"id": "real"},
+    ))
+    assert router.get_available_deployment("pool")["model_info"]["id"] == "real"
+    with pytest.raises(ValueError, match="Priority"):
+        router.update_settings(routing_strategy="usage-based-routing")
+    router.delete_deployment("real")
+    assert router.get_available_deployment("pool")["model_info"]["id"] == "red-1"
 
 
 def test_select_lar1_override(red_pair: Router) -> None:
@@ -708,10 +779,13 @@ def test_select_group_tags(
         model_name="pool", model_info={"id": "policy", **policy},
         litellm_params={"model": "openai/gpt-4o", "order": 3},
     ))
-    ranked_router.update_settings(enable_tag_filtering=default_enabled)
+    virtual = RoutingGroup(group_name="virtual", models=["pool"], routing_strategy="simple-shuffle")
+    ranked_router.update_settings(enable_tag_filtering=default_enabled, routing_groups=[virtual])
     options: dict[str, JsonValue] = {"metadata": {"tags": ["deep"]}}
     answer = asyncio.run(ranked_router.async_get_available_deployment("pool", options))
     assert answer["model_info"]["id"] == expected
+    expanded = asyncio.run(ranked_router.async_get_available_deployment("virtual", options))
+    assert expanded["model_info"]["id"] == ("deep" if default_enabled else "cloud-smart")
 
 
 @pytest.mark.parametrize(("tags", "metadata", "allow"), [
