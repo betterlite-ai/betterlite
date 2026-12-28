@@ -5,13 +5,14 @@ use betterlite_core::api::video_router_calls::types::VideoCallKind::{
     self, Content, CreateCharacter, Edit, Extension, Generation, GetCharacter, List, Remix, Status,
 };
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply};
+use betterlite_core::operation::video_edit::Job as EditJob;
 use betterlite_core::operation::video_generation::Job;
 use betterlite_error::error::ErrorClass;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_video::executor::VideoEntry;
 use opentelemetry::Context;
 
-use super::VideoSession::{self, Jobs, Selected};
+use super::VideoSession::{self, Edits, Jobs, Selected};
 
 pub(super) struct Entry(pub(super) VideoCallKind);
 
@@ -49,9 +50,14 @@ impl VideoEntry for Entry {
             (Selected(sdk), GetCharacter) => {
                 sdk.avideo_get_character(&deployment_id()?, args).await
             }
-            (Selected(sdk), Edit) => sdk.avideo_edit(&deployment_id()?, args).await,
-            (Selected(sdk), Extension) => sdk.avideo_extension(&deployment_id()?, args).await,
-            (Jobs(_), CreateCharacter | GetCharacter | Edit | Extension)
+            (Edits(sdk), Edit) => sdk.invoke(EditJob::Edit, args).await,
+            (Edits(sdk), Extension) => sdk.invoke(EditJob::Extension, args).await,
+            (
+                Edits(_),
+                CreateCharacter | GetCharacter | Generation | List | Status | Content | Remix,
+            )
+            | (Selected(_), Edit | Extension)
+            | (Jobs(_), CreateCharacter | GetCharacter | Edit | Extension)
             | (Selected(_), Generation | List | Status | Content | Remix) => return Err(missing()),
         };
         result.map_err(class)

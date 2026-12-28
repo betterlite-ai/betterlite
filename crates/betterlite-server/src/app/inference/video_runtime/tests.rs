@@ -3,8 +3,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use crate::api::video_content_remix_routes::tests::captured;
 use axum::Router;
-use axum::body::Body;
+use axum::body::{Body, to_bytes};
+use axum::http::StatusCode;
 use axum::http::{Request, request::Builder};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -12,10 +14,17 @@ use betterlite_config::types::Config;
 use betterlite_core::api::video_router_calls::route::VideoRouteView as _;
 use betterlite_core::api::video_router_calls::types::VideoCallKind;
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
+use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
 use betterlite_openai::openai_video_identifiers::ids::{
     encode_character_id, encode_video_id_with_provider,
 };
+use rstest::rstest;
+use secrecy::SecretString;
+use std::time::Duration;
 use tokio_util::task::TaskTracker;
+use tower::ServiceExt as _;
 
 use super::VideoRuntime;
 use crate::app::inference::router_calls::router_calls;
@@ -67,22 +76,43 @@ async fn boot(config: &Config) -> (Router, Arc<ServerState>) {
         .unwrap()
 }
 
+#[rstest]
+#[case::edit(VideoCallKind::Edit, "old")]
+#[case::rotation(VideoCallKind::Extension, "fixed")]
 #[tokio::test]
-async fn shared_view_reload() {
-    let (_app, state) = boot(&config("http://localhost", Deployment::OpenAi("first"), "")).await;
+async fn shared_view_reload(#[case] kind: VideoCallKind, #[case] original_id: &str) {
+    let answer = reply("200 OK", &[("content-type", "application/json")], JOB);
+    let stale = serve(answer.clone(), Duration::ZERO).unwrap();
+    let next = serve(answer, Duration::ZERO).unwrap();
+    let original = format!("http://{}", stale.address);
+    let mut source = config(&original, Deployment::OpenAi("first"), "");
+    let row = source.model_list.first_mut().unwrap();
+    row.model_info.id = Some(original_id.to_owned());
+    row.litellm_params.api_key = Some(SecretString::from("old-key"));
+    let (app, state) = boot(&source).await;
     let runtime = VideoRuntime::build(&state).unwrap().unwrap();
     assert!(runtime.view.is_recognized_model("first"));
-    let (_other, replacement) = boot(&config(
-        "http://localhost",
-        Deployment::OpenAi("second"),
-        "",
-    ))
-    .await;
+    let base = format!("http://{}", next.address);
+    let (_other, replacement) = boot(&config(&base, Deployment::OpenAi("cinema"), "")).await;
     let current = state.shared.router.get().unwrap();
     *current.catalog.write().unwrap() = replacement.shared.router.get().unwrap().catalog_snapshot();
     assert!(!runtime.view.model_names_has("first"));
-    assert!(runtime.view.model_names_has("second"));
-    assert_eq!(runtime.resolve("fixed").unwrap().as_deref(), Some("second"));
+    assert!(runtime.view.model_names_has("cinema"));
+    assert_eq!(runtime.resolve("fixed").unwrap().as_deref(), Some("cinema"));
+    let response = app.oneshot(request(kind)).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    let sent = captured(next).await.unwrap();
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer cinema-key")
+    );
+    assert!(matches!(
+        captured(stale).await,
+        Err(FixtureError::NoRequest)
+    ));
 }
 
 const JOB: &str =

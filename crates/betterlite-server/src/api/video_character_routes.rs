@@ -23,7 +23,7 @@ use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
 use crate::api::response_tail::logging_view;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_management_read::caller::CallerView;
-use crate::app::inference::video_runtime::{VideoRuntime, VideoSession};
+use crate::app::inference::video_runtime::{VideoRuntime, VideoRuntimeError, VideoSession};
 use crate::app::pass_through::llm_pipeline::views::RouteViews;
 use crate::auth::auth_identity::AuthContext;
 use crate::passthrough_saas_routes::body::request_body_bytes;
@@ -48,6 +48,7 @@ type Setup = Shared<BoxFuture<'static, Option<Arc<Routes>>>>;
 pub(crate) struct Routes {
     pub(crate) server: Arc<ServerState>,
     pub(crate) pre_call: Arc<dyn PreCall<UserAPIKeyAuth>>,
+    pub(crate) runtime: Result<Option<VideoRuntime>, VideoRuntimeError>,
     pub(crate) standby: Option<Arc<ProxyRouter>>,
     pub(crate) dispatch: Dispatch,
 }
@@ -81,7 +82,14 @@ async fn handle(State(init): State<Setup>, id: Option<Path<String>>, mut req: Re
         let (parts, _) = req.into_parts();
         let key = caller(&parts)?;
         let state = init.await.ok_or_else(|| Box::new(internal_error()))?;
-        let catalog = state.catalog()?;
+        let runtime = state.runtime.as_ref().map_err(|error| {
+            tracing::error!(%error, "video character calls unavailable");
+            Box::new(internal_error())
+        })?;
+        let catalog = match runtime {
+            Some(_) => state.catalog()?,
+            None => None,
+        };
         let input = match id {
             None => input::create(&parts, &bytes),
             Some(Path(raw)) => {
@@ -92,6 +100,7 @@ async fn handle(State(init): State<Setup>, id: Option<Path<String>>, mut req: Re
         }?;
         let call = Call {
             state: &state,
+            runtime: runtime.as_ref(),
             parts: &parts,
             key: &key,
             catalog,
@@ -103,6 +112,7 @@ async fn handle(State(init): State<Setup>, id: Option<Path<String>>, mut req: Re
 
 struct Call<'request> {
     state: &'request Routes,
+    runtime: Option<&'request VideoRuntime>,
     parts: &'request Parts,
     key: &'request UserAPIKeyAuth,
     catalog: Option<Arc<Catalog>>,
@@ -154,17 +164,13 @@ fn operation(call: &Call<'_>, data: &Object, file: Option<VideoUpload>, log: Log
         team_id: team_id.clone(),
         logging: Mutex::new(Some(log)),
     });
-    let sdk = VideoSession::Selected(Arc::<Calls>::clone(&adapter));
-    let routing = match call.parts.extensions.get::<VideoRuntime>() {
-        Some(runtime) => Some(Routing {
+    let routing = call.runtime.map(|runtime| {
+        let sdk = VideoSession::Selected(Arc::<Calls>::clone(&adapter));
+        Routing {
             view: Arc::<RouteViews>::clone(&runtime.view),
             calls: runtime.bind(sdk, data, team_id.as_deref()),
-        }),
-        None => call.catalog.as_ref().map(|catalog| Routing {
-            view: Arc::<Catalog>::clone(catalog),
-            calls: Arc::<Calls>::clone(&adapter),
-        }),
-    };
+        }
+    });
     let entry = VideoCreateCharacterRequest {
         args: VideoCallArgs {
             fields: data.clone(),

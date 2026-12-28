@@ -1,3 +1,4 @@
+pub(crate) mod deployment;
 mod entries;
 mod studio;
 mod tests;
@@ -30,6 +31,7 @@ use self::entries::Entry;
 use self::studio::Providers;
 use super::router_calls::error::RouterCallsError;
 use super::router_calls::{CallExecutors, router_calls};
+use crate::api::video_edit_extension_routes::EditSession;
 use crate::app::pass_through::llm_pipeline::views::RouteViews;
 use crate::state::ServerState;
 
@@ -111,6 +113,7 @@ pub(crate) fn jobs(
 pub(crate) enum VideoSession {
     Jobs(Arc<dyn Direct>),
     Selected(Arc<dyn VideoRouterCalls>),
+    Edits(EditSession),
 }
 
 // The SDK carries request logging state, which must stay outside the generic call's JSON arguments.
