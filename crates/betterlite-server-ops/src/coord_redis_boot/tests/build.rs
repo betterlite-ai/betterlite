@@ -7,8 +7,7 @@ use secrecy::ExposeSecret as _;
 
 use super::support::{environment, live, no_environment, params, wiring};
 use crate::coord_redis_boot::build::{
-    build_from_env, build_from_live_environment, build_usage_redis, env_family,
-    env_has_redis_target, usage_family,
+    build_from_live_environment, build_usage_redis, env_family, env_has_redis_target, usage_family,
 };
 use crate::coord_redis_boot::error::CoordRedisError;
 
@@ -19,7 +18,7 @@ fn environment_nodes(port: u16) -> String {
 #[test]
 fn usage_family_prefers_params_nodes_over_environment() {
     let block = params(r#"{"startup_nodes": [{"host": "10.0.0.1", "port": 6379}]}"#);
-    let env = environment(&[("REDIS_CLUSTER_NODES", &environment_nodes(6380))]);
+    let env = environment(&[("REDIS_CLUSTER_NODES", "not json")]);
     let family = usage_family(&block, &env).expect("the family resolves");
     assert_eq!(family, RedisCacheFamily::Cluster);
 }
@@ -228,7 +227,8 @@ async fn build_usage_redis_drops_null_parameters() {
 
 #[tokio::test]
 async fn build_from_env_returns_none_without_a_target() {
-    let cache = build_from_env(&wiring(), &no_environment())
+    let env = environment(&[("REDIS_PORT", "6380"), ("REDIS_SOCKET_TIMEOUT", "invalid")]);
+    let cache = build_from_live_environment(&wiring(), &live(env))
         .await
         .expect("no target is not an error");
     assert!(cache.is_none());
@@ -244,7 +244,7 @@ async fn build_from_env_builds_from_the_environment() {
         ("REDIS_SOCKET_TIMEOUT", "1"),
         ("REDIS_SOCKET_CONNECT_TIMEOUT", "1"),
     ]);
-    let cache = build_from_env(&wiring(), &env)
+    let cache = build_from_live_environment(&wiring(), &live(env))
         .await
         .expect("the environment client builds")
         .expect("the environment names a target");
@@ -262,7 +262,7 @@ async fn build_from_env_honors_a_configured_socket_timeout() {
         ("REDIS_PORT", &port.to_string()),
         ("REDIS_SOCKET_TIMEOUT", "1.5"),
     ]);
-    let cache = build_from_env(&wiring(), &env)
+    let cache = build_from_live_environment(&wiring(), &live(env))
         .await
         .expect("the environment client builds")
         .expect("the environment names a target");
@@ -278,7 +278,7 @@ async fn build_from_env_rejects_a_malformed_socket_timeout() {
         ("REDIS_PORT", &port.to_string()),
         ("REDIS_SOCKET_TIMEOUT", "soon"),
     ]);
-    let error = build_from_env(&wiring(), &env)
+    let error = build_from_live_environment(&wiring(), &live(env))
         .await
         .err()
         .expect("the timeout text does not parse");
@@ -297,7 +297,7 @@ async fn build_from_env_keeps_the_default_socket_timeout_when_unset() {
         ("REDIS_HOST", "127.0.0.1"),
         ("REDIS_PORT", &port.to_string()),
     ]);
-    let cache = build_from_env(&wiring(), &env)
+    let cache = build_from_live_environment(&wiring(), &live(env))
         .await
         .expect("the environment client builds")
         .expect("the environment names a target");
@@ -313,7 +313,7 @@ async fn build_from_env_keeps_the_default_socket_timeout_for_an_empty_value() {
         ("REDIS_PORT", &port.to_string()),
         ("REDIS_SOCKET_TIMEOUT", ""),
     ]);
-    let cache = build_from_env(&wiring(), &env)
+    let cache = build_from_live_environment(&wiring(), &live(env))
         .await
         .expect("an empty timeout counts as unset")
         .expect("the environment names a target");
@@ -364,7 +364,7 @@ async fn build_from_env_builds_a_cluster_from_environment_nodes() {
     let refused = RefusedPort::bind().unwrap();
     let port = refused.address.port();
     let env = environment(&[("REDIS_CLUSTER_NODES", &environment_nodes(port))]);
-    let cache = build_from_env(&wiring(), &env)
+    let cache = build_from_live_environment(&wiring(), &live(env))
         .await
         .expect("the environment cluster builds")
         .expect("the node list names a target");
@@ -374,7 +374,7 @@ async fn build_from_env_builds_a_cluster_from_environment_nodes() {
 #[tokio::test]
 async fn build_from_env_reports_a_malformed_node_list() {
     let env = environment(&[("REDIS_CLUSTER_NODES", "not json")]);
-    let error = build_from_env(&wiring(), &env)
+    let error = build_from_live_environment(&wiring(), &live(env))
         .await
         .err()
         .expect("the node list does not parse");

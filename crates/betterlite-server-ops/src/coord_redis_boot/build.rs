@@ -9,7 +9,7 @@ use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use betterlite_redis::redis_connection_settings::model::scalars::FloatOrText;
 use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
 use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
-use betterlite_redis::redis_connection_settings::secret_reads::read_through_manager;
+use betterlite_redis::redis_connection_settings::secret_reads::{ReadProbe, read_through_manager};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
 use secrecy::ExposeSecret as _;
@@ -52,10 +52,9 @@ pub fn env_family<E>(env: &E) -> Result<RedisCacheFamily, CoordRedisError>
 where
     E: EnvironmentLookup + ?Sized,
 {
-    let Some(text) = node_list(env, REDIS_CLUSTER_NODES) else {
-        return Ok(RedisCacheFamily::Standalone);
-    };
-    cluster_family(&text)
+    node_list(env, REDIS_CLUSTER_NODES)
+        .as_deref()
+        .map_or(Ok(RedisCacheFamily::Standalone), cluster_family)
 }
 
 fn cluster_family(text: &str) -> Result<RedisCacheFamily, CoordRedisError> {
@@ -108,20 +107,18 @@ pub async fn usage_reads(
             None => RedisCacheFamily::Standalone,
         }
     };
-    let request = usage_cache_request(params, family)?;
-    let (environment, resolved) = read_through_manager(secrets, |probe| {
-        replay_client(request.overrides.clone(), probe)
-    })
-    .await?;
+    let overrides = usage_overrides(params)?;
+    let (environment, resolved) =
+        read_through_manager(secrets, |probe| replay_client(overrides.clone(), probe)).await?;
     resolved?;
     Ok((environment, family))
 }
 
-fn replay_client<E>(overrides: RedisOverrides, env: &E) -> Result<(), RedisCacheWiringError>
-where
-    E: EnvironmentLookup,
-{
-    resolve_redis_kwargs(overrides, ClientKind::Async, env)
+fn replay_client(
+    overrides: RedisOverrides,
+    probe: &ReadProbe<'_>,
+) -> Result<(), RedisCacheWiringError> {
+    resolve_redis_kwargs(overrides, ClientKind::Async, probe)
         .map(drop)
         .map_err(RedisCacheError::from)
         .map_err(RedisCacheWiringError::from)
@@ -133,58 +130,53 @@ pub async fn build_usage_redis(
     secrets: &LiveSecrets,
 ) -> Result<RedisCache, CoordRedisError> {
     let (environment, family) = usage_reads(params, secrets).await?;
-    let request = usage_cache_request(params, family)?;
+    let request = RedisCacheRequest {
+        overrides: usage_overrides(params)?,
+        family,
+        namespace: params
+            .extra
+            .get("namespace")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned),
+        redis_flush_size: params
+            .extra
+            .get("redis_flush_size")
+            .and_then(JsonValue::as_u64)
+            .and_then(|size| usize::try_from(size).ok()),
+    };
     wiring
         .build(request, &environment)
         .await
         .map_err(CoordRedisError::from)
 }
 
-pub async fn build_from_env(
-    wiring: &RedisCacheWiring,
-    env: &BTreeMap<String, String>,
-) -> Result<Option<RedisCache>, CoordRedisError> {
-    let Some(request) = environment_request(env)? else {
-        return Ok(None);
-    };
-    let cache = wiring.build(request, env).await?;
-    Ok(Some(cache))
-}
-
-// proxy_server.py asks get_secret for the target names and stops there when none is set, so the replay checks presence before it resolves
 pub async fn build_from_live_environment(
     wiring: &RedisCacheWiring,
     secrets: &LiveSecrets,
 ) -> Result<Option<RedisCache>, CoordRedisError> {
-    let (environment, replayed) = read_through_manager(secrets, |probe| {
-        let request = environment_request(probe)?;
-        if let Some(client) = &request {
-            replay_client(client.overrides.clone(), probe)?;
-        }
-        Ok::<_, CoordRedisError>(request)
-    })
-    .await?;
-    let Some(client) = replayed? else {
-        return Ok(None);
-    };
-    Ok(Some(wiring.build(client, &environment).await?))
+    let (environment, request) = read_through_manager(secrets, environment_request).await?;
+    match request? {
+        Some(client) => Ok(Some(wiring.build(client, &environment).await?)),
+        None => Ok(None),
+    }
 }
 
-// litellm passes every REDIS_* connection value as an explicit kwarg, so a configured socket timeout reaches the client instead of the cache's five second default.
-fn environment_request<E>(env: &E) -> Result<Option<RedisCacheRequest>, CoordRedisError>
-where
-    E: EnvironmentLookup + ?Sized,
-{
-    if !env_has_redis_target(env) {
+fn environment_request(
+    probe: &ReadProbe<'_>,
+) -> Result<Option<RedisCacheRequest>, CoordRedisError> {
+    if !env_has_redis_target(probe) {
         return Ok(None);
     }
-    let family = env_family(env)?;
+    let family = env_family(probe)?;
     let mut overrides = RedisOverrides::default();
+    // The inferred client passes a configured timeout as an explicit kwarg, overriding the cache default.
     overrides.socket_timeout.get_or_insert_with(|| {
-        env.lookup(REDIS_SOCKET_TIMEOUT)
+        probe
+            .lookup(REDIS_SOCKET_TIMEOUT)
             .filter(|text| !text.trim().is_empty())
             .map_or(CACHE_TIMEOUT, FloatOrText::Text)
     });
+    replay_client(overrides.clone(), probe)?;
     Ok(Some(RedisCacheRequest {
         overrides,
         family,
@@ -194,10 +186,7 @@ where
 }
 
 // litellm hands RedisCache every model_dump field, so the cache's own namespace and flush size come from the block and the client never sees them.
-fn usage_cache_request(
-    params: &CoordinationRedisParams,
-    family: RedisCacheFamily,
-) -> Result<RedisCacheRequest, CoordRedisError> {
+fn usage_overrides(params: &CoordinationRedisParams) -> Result<RedisOverrides, CoordRedisError> {
     let mut carried = params.clone();
     carried.password = None;
     carried.url = None;
@@ -223,20 +212,7 @@ fn usage_cache_request(
     overrides
         .sentinel_password
         .clone_from(&params.sentinel_password);
-    Ok(RedisCacheRequest {
-        overrides,
-        family,
-        namespace: params
-            .extra
-            .get("namespace")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned),
-        redis_flush_size: params
-            .extra
-            .get("redis_flush_size")
-            .and_then(JsonValue::as_u64)
-            .and_then(|size| usize::try_from(size).ok()),
-    })
+    Ok(overrides)
 }
 
 // An empty, zero, false or null JSON value in REDIS_CLUSTER_NODES names no nodes, so it selects the plain client.

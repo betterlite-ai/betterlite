@@ -33,7 +33,7 @@ pub(super) fn wiring_failure(error: RedisCacheWiringError) -> CacheReinitError {
     }
 }
 
-// build_from_env reports the same redis settings and client failures a plain Redis backend does
+// The coordination fallback reports the same Redis settings and client failures as a plain Redis backend.
 pub(super) fn build_failure(error: CoordRedisError) -> CacheReinitError {
     let redis = match error {
         CoordRedisError::ClusterNodes { source } => {
