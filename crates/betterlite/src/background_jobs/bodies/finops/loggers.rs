@@ -20,7 +20,6 @@ use betterlite_server_spend::finops::vantage::export::{VantageExportLogger, Vant
 use betterlite_server_spend::finops::vantage::export_schedule::init_vantage_background_job;
 use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
 use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
-use betterlite_server_spend::finops::vantage_settings::{VANTAGE_CALLBACK, is_vantage_setup};
 
 use super::super::super::ports::ExportJob;
 use super::super::trigger::{interval_trigger, schedule_trigger};
@@ -86,12 +85,7 @@ where
         finish_job(capture, init_focus_export_job(loggers.as_slice(), capture))
     }
 
-    pub(super) async fn vantage_job(&self, names: &[String]) -> Option<ExportJob> {
-        let setup = is_vantage_setup(self.database_client(), names, &self.vantage_loggers);
-        if !setup.await {
-            return None;
-        }
-        self.ensure_vantage_logger(names);
+    pub(super) fn vantage_job(&self) -> Option<ExportJob> {
         let capture = VantageCapture(Mutex::new(None));
         let init = init_vantage_background_job(&self.vantage_loggers, &capture);
         finish_job(&capture, init)
@@ -178,24 +172,27 @@ where
         }));
     }
 
-    pub(super) fn ensure_vantage_logger(&self, names: &[String]) {
-        if !names.iter().any(|name| name == VANTAGE_CALLBACK)
-            || self
-                .vantage_loggers
-                .has_registered_in(VantageCallbackList::Callbacks)
+    pub(super) fn ensure_vantage_logger(
+        &self,
+        params: VantageLoggerParams,
+        lists: &[VantageCallbackList],
+    ) {
+        if lists
+            .iter()
+            .all(|list| self.vantage_loggers.has_registered_in(*list))
         {
             return;
         }
-        let deps = self.focus_logger_deps();
-        match VantageLogger::new(&self.environment, VantageLoggerParams::default(), deps) {
-            Ok(logger) => {
-                let export_logger: Arc<dyn VantageExportLogger> = Arc::new(logger);
-                self.vantage_loggers
-                    .register(export_logger, VantageCallbackList::Callbacks);
-            }
+        let created = VantageLogger::new(&self.environment, params, self.focus_logger_deps());
+        let logger: Arc<dyn VantageExportLogger> = match created {
+            Ok(logger) => Arc::new(logger),
             Err(error) => {
                 tracing::error!(%error, "the Vantage logger could not be created");
+                return;
             }
+        };
+        for &list in lists {
+            self.vantage_loggers.register(Arc::clone(&logger), list);
         }
     }
 }
