@@ -2,35 +2,31 @@ import inspect
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from typing import Final, Literal, Protocol, TypeVar
+from typing import Final, Literal, TypeVar
 
 from pydantic import JsonValue, TypeAdapter
+from typing_extensions import override
 
 import betterlite
 from betterlite import _router_types as models
 from betterlite._completion.arguments import CallValue
+from betterlite._completion.classes import Chat
 from betterlite._native import NativeRouterEndpoints
 from betterlite._router import settings
-from betterlite._router.calls import RouterCalls, native_errors
+from betterlite._router.calls import Messages, RouterCalls, RouterStream, native_errors
+from betterlite._router.endpoint_table import prepare_chat
 from betterlite._router.endpoints import RouterEndpoints
 from betterlite._router_types import RetryPolicy, RouterGeneralSettings, RouterModelGroupAliasItem
 from betterlite._settings.env import env_number
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.types.router import CatalogRow, DeploymentCatalog
+from betterlite.types.utils import ModelResponse
 
 __all__ = ["Router"]
 
 _DEFAULT_RETRIES: Final = 2
 _Deployment = TypeVar("_Deployment", models.DeploymentTypedDict, CatalogRow)
 _KEY: Final[TypeAdapter[str]] = TypeAdapter(str)
-
-
-class _ArgumentNames(Protocol):
-    @property
-    def args(self) -> list[str]: ...
-
-    @property
-    def kwonlyargs(self) -> list[str]: ...
 
 
 class Router(RouterCalls, RouterEndpoints):
@@ -42,21 +38,16 @@ class Router(RouterCalls, RouterEndpoints):
         assistants_config: models.AssistantsTypedDict | None = None,
         search_tools: list[models.SearchToolTypedDict] | None = None,
         guardrail_list: list[models.GuardrailTypedDict] | None = None,
-        redis_url: str | None = None,
-        redis_host: str | None = None,
+        redis_url: str | None = None, redis_host: str | None = None,
         redis_port: int | None = None,
-        redis_password: str | None = None,
-        redis_db: int | None = None,
+        redis_password: str | None = None, redis_db: int | None = None,
         cache_responses: bool | None = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L787
         cache_kwargs: dict[str, JsonValue] = {},  # noqa: B006  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L788
         caching_groups: list[tuple[str, ...]] | None = None,
-        client_ttl: int = 3600,
-        polling_interval: float | None = None,
+        client_ttl: int = 3600, polling_interval: float | None = None,
         default_priority: int | None = None,
-        num_retries: int | None = None,
-        max_fallbacks: int | None = None,
-        timeout: float | None = None,
-        stream_timeout: float | None = None,
+        num_retries: int | None = None, max_fallbacks: int | None = None,
+        timeout: float | None = None, stream_timeout: float | None = None,
         default_litellm_params: Mapping[str, CallValue] | None = None,
         default_max_parallel_requests: int | None = None,
         set_verbose: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L801
@@ -113,7 +104,7 @@ class Router(RouterCalls, RouterEndpoints):
             settings.CONTENT_FALLBACKS, content_policy_fallbacks,
             betterlite.content_policy_fallbacks,
         )
-        self.timeout, self.request_timeout, native_timeout = settings.timeouts(timeout)
+        self.timeout, self.request_timeout, native_timeout, attempt = settings.timeouts(timeout)
         options = settings.RouterOptions(
             set_verbose=set_verbose, debug_level=debug_level,
             ignore_invalid_deployments=ignore_invalid_deployments,
@@ -138,21 +129,19 @@ class Router(RouterCalls, RouterEndpoints):
         )
         self.deployment_latency_map: dict[str, int] = {}
         text = settings.settings_text(
-            _SIGNATURE,
-            model_list=model_list, latencies=self.deployment_latency_map,
+            _SIGNATURE, model_list=model_list, latencies=self.deployment_latency_map,
             redis_url=redis_url, redis_host=redis_host, redis_port=redis_port,
             redis_password=redis_password, redis_db=redis_db,
             cache_responses=cache_responses, cache_kwargs=cache_kwargs,
             caching_groups=caching_groups, client_ttl=client_ttl, polling_interval=polling_interval,
             default_priority=default_priority, num_retries=retries,
             max_fallbacks=betterlite.max_fallbacks if max_fallbacks is None else max_fallbacks,
-            timeout=native_timeout, stream_timeout=stream_timeout,
+            timeout=native_timeout, stream_timeout=stream_timeout, attempt_timeout=attempt,
             default_litellm_params=default_litellm_params,
             default_fallbacks=default_fallbacks, fallbacks=self.fallbacks,
             context_window_fallbacks=self.context_window_fallbacks,
             content_policy_fallbacks=self.content_policy_fallbacks,
-            model_group_alias=model_group_alias,
-            retry_after=retry_after, retry_policy=retry_policy,
+            model_group_alias=model_group_alias, retry_after=retry_after, retry_policy=retry_policy,
             model_group_retry_policy=model_group_retry_policy, allowed_fails=allowed_fails,
             allowed_fails_policy=allowed_fails_policy, cooldown_time=cooldown_time,
             disable_cooldowns=disable_cooldowns, routing_strategy=self.routing_strategy,
@@ -161,8 +150,7 @@ class Router(RouterCalls, RouterEndpoints):
             router_general_settings=router_general_settings,
             # ast-grep-ignore: no-long-names
             health_check_staleness_threshold=health_check_staleness_threshold,
-            enable_weighted_failover=enable_weighted_failover,
-            **options,
+            enable_weighted_failover=enable_weighted_failover, **options,
         )
         with native_errors():
             native = settings.native_router(text, TOOL_CALLS)
@@ -171,9 +159,8 @@ class Router(RouterCalls, RouterEndpoints):
 
         self._init_state(DeploymentCatalog(text))
         self._apply_options(options)
-        self.default_litellm_params: dict[str, CallValue] = (
-            {} if default_litellm_params is None else deepcopy(dict(default_litellm_params))
-        )
+        self.default_litellm_params = settings.call_defaults(default_litellm_params, self.timeout)
+        self.chat = Chat(settings.call_values(self.default_litellm_params), router_obj=self)
         self.num_retries = _DEFAULT_RETRIES if retries is None else retries
         self.retry_policy = (
             None if retry_policy is None else RetryPolicy.model_validate(retry_policy)
@@ -195,9 +182,9 @@ class Router(RouterCalls, RouterEndpoints):
         if self.cache_responses and betterlite.cache is None:
             betterlite.cache = betterlite.Cache(type="local")
         self.cache_kwargs = deepcopy(cache_kwargs)
-        self.model_group_alias: dict[str, str | RouterModelGroupAliasItem] = (
-            {} if model_group_alias is None else deepcopy(model_group_alias)
-        )
+        if model_group_alias is None:
+            model_group_alias = {}
+        self.model_group_alias = deepcopy(model_group_alias)
         self.model_group_retry_policy = deepcopy(model_group_retry_policy)
         self.routing_strategy_args = deepcopy(routing_strategy_args)
         self.router_general_settings = (
@@ -218,14 +205,10 @@ class Router(RouterCalls, RouterEndpoints):
         self.tag_filtering_match_any = options["tag_filtering_match_any"]
         self.tag_routing_prefix = options["tag_routing_prefix"]
         self.assistants_config = options["assistants_config"]
-        tools, guards = options["search_tools"], options["guardrail_list"]
+        tools, guards = deepcopy(options["search_tools"]), deepcopy(options["guardrail_list"])
         plugins = options["plugins"]
-        self.search_tools: list[models.SearchToolTypedDict] = (
-            [] if tools is None else deepcopy(tools)
-        )
-        self.guardrail_list: list[models.GuardrailTypedDict] = (
-            [] if guards is None else deepcopy(guards)
-        )
+        self.search_tools: list[models.SearchToolTypedDict] = [] if tools is None else tools
+        self.guardrail_list: list[models.GuardrailTypedDict] = [] if guards is None else guards
         self.default_max_parallel_requests = options["default_max_parallel_requests"]
         self.routing_plugins: list[models.RoutingPlugin] = [] if plugins is None else list(plugins)
         self.deployment_affinity_ttl_seconds = options["deployment_affinity_ttl_seconds"]
@@ -254,12 +237,8 @@ class Router(RouterCalls, RouterEndpoints):
         self.complexity_routers: settings.Strategies = {}
         self.adaptive_routers: settings.Strategies = {}
         self.quality_routers: settings.Strategies = {}
-        self.router_budget_logger = None
-        self.leastbusy_logger = None
-        self.lowesttpm_logger = None
-        self.lowesttpm_logger_v2 = None
-        self.lowestlatency_logger = None
-        self.lowestcost_logger = None
+        self.router_budget_logger = self.leastbusy_logger = self.lowestcost_logger = None
+        self.lowesttpm_logger = self.lowesttpm_logger_v2 = self.lowestlatency_logger = None
         self.default_deployment: CatalogRow | None = None
         self.access_groups: dict[str, list[str]] | None = None
         self.total_calls: defaultdict[str, int] = defaultdict(int)
@@ -267,10 +246,33 @@ class Router(RouterCalls, RouterEndpoints):
         self.success_calls: defaultdict[str, int] = defaultdict(int)
         self.deployment_stats: dict[str, dict[str, JsonValue]] = {}
 
+    def _prepare_chat(self, model: str | None, kwargs: dict[str, CallValue]) -> str:
+        if model is None:
+            raise ValueError("A model is required for router chat")
+        group = self.model_name_to_deployment_indices.get(model)
+        params = self.model_list[group[0]]["litellm_params"] if group and len(group) == 1 else None
+        prepare_chat(kwargs, self.default_litellm_params, self.request_timeout, params)
+        return model
+
+    @override
+    def completion(
+        self, model: str | None, messages: Messages, **kwargs: CallValue,
+    ) -> ModelResponse | RouterStream:
+        group = self._prepare_chat(model, kwargs)
+        return super().completion(group, messages, **kwargs)
+
+    @override
+    async def acompletion(
+        self, model: str | None, messages: Messages, stream: CallValue = None, **kwargs: CallValue,
+    ) -> ModelResponse | RouterStream:
+        kwargs["stream"] = stream
+        group = self._prepare_chat(model, kwargs)
+        del kwargs["stream"]
+        return await super().acompletion(group, messages, stream=stream is True, **kwargs)
+
     @staticmethod
     def get_valid_args() -> list[str]:
-        spec: _ArgumentNames = inspect.getfullargspec(Router.__init__)
-        return [name for name in spec.args + spec.kwonlyargs if name != "self"]
+        return [name for name in _SIGNATURE.parameters if name != "self"]
 
     def apply_default_settings(self) -> None:
         pass

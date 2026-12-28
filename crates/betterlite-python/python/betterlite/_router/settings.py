@@ -5,45 +5,28 @@ from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from typing import Annotated, Final, Literal, Protocol, TypeAlias
 
-from pydantic import (
-    BaseModel,
-    BeforeValidator,
-    ConfigDict,
-    InstanceOf,
-    JsonValue,
-    TypeAdapter,
-    with_config,
-)
+import pydantic
+from pydantic import BaseModel, BeforeValidator, ConfigDict, InstanceOf, JsonValue, TypeAdapter
 from typing_extensions import NotRequired, TypedDict
 
 import betterlite
 from betterlite import _router_types as models
-from betterlite._completion.arguments import (
-    JSON,
-    CallValue,
-    is_response_format_class,
-    response_format_value,
-    timeout_value,
-)
+from betterlite._completion import arguments
+from betterlite._completion.arguments import JSON, JSON_OBJECT, CallValue, response_format_value
 from betterlite._completion.errors import UnsupportedCallArgumentError
 from betterlite._native import NativeRouter, NativeToolCalls
-from betterlite._router.endpoint_table import BIAS
-from betterlite._router_types import (
-    AlertingConfig,
-    AllowedFailsPolicy,
-    RetryPolicy,
-    RouterGeneralSettings,
-    RoutingStrategy,
-)
+from betterlite._router.endpoint_table import logit_bias_value
+from betterlite._router_types import RouterGeneralSettings, RoutingStrategy
 from betterlite._settings.env import env_bool, env_str
-from betterlite.types.utils import ModelResponse
+from betterlite.types.utils import ModelResponse, ModelResponseStream
 from betterlite.types.utils.base import InitValue
 from betterlite.types.utils.pricing import CustomPricingLiteLLMParams
 
 __all__ = [
     "CONTENT_FALLBACKS", "CONTEXT_FALLBACKS", "DEFAULT_GENERAL", "DEFAULT_TIMEOUT",
-    "FALLBACKS", "RouterOptions", "Strategies", "fallback_list", "native_router",
-    "normalize_strategy", "ptu_pricing", "settings_text", "timeouts", "zero_pricing",
+    "FALLBACKS", "RouterOptions", "Strategies", "call_defaults", "call_values", "fallback_list",
+    "native_router", "normalize_strategy", "ptu_pricing", "settings_text", "timeouts",
+    "zero_pricing",
 ]
 
 DEFAULT_GENERAL: Final[RouterGeneralSettings] = RouterGeneralSettings()
@@ -72,20 +55,12 @@ _CallConverter: TypeAlias = Callable[[CallValue], JsonValue]
 _Params: TypeAlias = dict[str, _ResponseValue | type[BaseModel] | InstanceOf[Exception]]
 
 
-def _logit_bias(value: CallValue) -> dict[str, JsonValue]:
-    fields = BIAS.validate_python(value, strict=True)
-    return {str(key): bias for key, bias in fields.items()}
-
-
 def _normalize_bias(params: Mapping[str, CallValue]) -> Mapping[str, CallValue]:
-    match params:
-        case {"logit_bias": bias} if bias is not None:
-            return {**params, "logit_bias": _logit_bias(bias)}
-        case object():
-            return params
+    bias = params.get("logit_bias")
+    return params if bias is None else {**params, "logit_bias": logit_bias_value(bias)}
 
 
-@with_config(ConfigDict(extra="allow", hide_input_in_errors=True))
+@pydantic.with_config(ConfigDict(extra="allow", hide_input_in_errors=True))
 class _InputRow(TypedDict):
     model_name: str
     litellm_params: Annotated[_Params, BeforeValidator(_normalize_bias)]
@@ -131,7 +106,7 @@ class RouterOptions(TypedDict):
     health_check_ignore_transient_errors: bool
     background_health_check_model_groups: Sequence[str] | None  # ast-grep-ignore: no-long-names
     provider_budget_config: dict[str, JsonValue] | None
-    alerting_config: AlertingConfig | None
+    alerting_config: models.AlertingConfig | None
 
 
 def fallback_list(
@@ -143,7 +118,24 @@ def fallback_list(
     return deepcopy(supplied)
 
 
-def timeouts(timeout: float | None) -> tuple[float, float | None, float | None]:
+def call_defaults(supplied: Mapping[str, CallValue] | None, timeout: float) -> dict[str, CallValue]:
+    # SDK exceptions cannot be reconstructed by deepcopy. Keep Python mocks for request encoding.
+    params: dict[str, CallValue] = {} if supplied is None else dict(supplied)
+    match params.get("mock_response"):
+        case ModelResponseStream() | Exception() as mock:
+            copied = deepcopy(params, {id(mock): mock})
+        case object():
+            copied = deepcopy(params)
+    copied.setdefault("timeout", timeout)
+    copied.setdefault("max_retries", 0)
+    metadata = copied.get("metadata")
+    fields = JSON_OBJECT.validate_python({} if metadata is None else metadata)
+    fields.setdefault("caching_groups", None)
+    copied["metadata"] = fields
+    return copied
+
+
+def timeouts(timeout: float | None) -> tuple[float, float | None, float | None, float | None]:
     configured: float | None = betterlite.request_timeout
     raw = env_str("REQUEST_TIMEOUT", "")
     if not betterlite.request_timeout_explicitly_set and configured == DEFAULT_TIMEOUT:
@@ -153,8 +145,8 @@ def timeouts(timeout: float | None) -> tuple[float, float | None, float | None]:
     # Native routing treats the environment as a stream deadline only with a constructor timeout.
     native = timeout if raw or configured is None else configured
     if timeout is None:
-        return DEFAULT_TIMEOUT if configured is None else configured, None, native
-    return timeout, configured, native
+        return DEFAULT_TIMEOUT if configured is None else configured, None, native, None
+    return timeout, configured, native, None if raw else configured
 
 
 def ptu_pricing(info: dict[str, JsonValue]) -> bool:
@@ -184,7 +176,7 @@ def zero_pricing(params: dict[str, JsonValue]) -> None:
 def _deployment_param(
     key: str, value: CallValue, latencies: dict[str, int] | None,
 ) -> JsonValue:
-    if is_response_format_class(value):
+    if arguments.is_response_format_class(value):
         if key != "response_format":
             raise ValueError(f"Unsupported model_list.litellm_params.{key}")
         return response_format_value(value)
@@ -220,21 +212,29 @@ def _deployments(
 
 
 _CALL_CONVERTERS: Final[dict[str, _CallConverter]] = {
-    "logit_bias": _logit_bias,
+    "logit_bias": logit_bias_value,
     "response_format": response_format_value,
-    "request_timeout": timeout_value,
-    "timeout": timeout_value,
+    "request_timeout": arguments.timeout_value,
+    "timeout": arguments.timeout_value,
 }
-_MOCK_RESPONSE: Final[TypeAdapter[_ResponseValue]] = TypeAdapter(_ResponseValue)
 
 
-def _call_value(key: str, value: CallValue) -> _ResponseValue:
-    convert = None if value is None else _CALL_CONVERTERS.get(key)
-    adapter = _MOCK_RESPONSE if key == "mock_response" else JSON
+def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
+    fields: dict[str, JsonValue] = {}
+    key = "default_litellm_params"
     try:
-        return adapter.validate_python(value) if convert is None else convert(value)
+        for key, value in params.items():
+            match value:
+                case ModelResponseStream() | Exception() if key == "mock_response":
+                    continue
+                case ModelResponse() if key == "mock_response":
+                    fields[key] = value.model_dump(exclude_none=True)
+                case object():
+                    convert = None if value is None else _CALL_CONVERTERS.get(key)
+                    fields[key] = JSON.validate_python(value) if convert is None else convert(value)
     except (TypeError, ValueError, UnsupportedCallArgumentError) as error:
         raise ValueError(f"Unsupported default_litellm_params.{key}") from error
+    return fields
 
 
 def normalize_strategy(strategy: RoutingStrategy | str | None) -> str | None:
@@ -250,7 +250,7 @@ def _model_value(value: CallValue) -> JsonValue:
         case RoutingStrategy():
             return normalize_strategy(value)
         case (
-            RetryPolicy() | AllowedFailsPolicy() | AlertingConfig()
+            models.RetryPolicy() | models.AllowedFailsPolicy() | models.AlertingConfig()
             | RouterGeneralSettings() | models.RoutingGroup() | ModelResponse()
         ):
             return value.model_dump(exclude_none=True)
@@ -263,24 +263,23 @@ def settings_text(
     model_list: Sequence[Mapping[str, CallValue]] | None = None,
     latencies: dict[str, int] | None = None,
     default_litellm_params: Mapping[str, CallValue] | None = None,
+    attempt_timeout: float | None = None,
     **values: _Setting,
 ) -> str:
     fields: dict[str, _Setting] = {}
     if model_list is not None:
         fields["model_list"] = _deployments(model_list, latencies)
-    if default_litellm_params is not None:
-        fields["default_litellm_params"] = {
-            key: _call_value(key, value) for key, value in default_litellm_params.items()
-        }
+    defaults = call_values({} if default_litellm_params is None else default_litellm_params)
+    if attempt_timeout is not None:
+        defaults["stream_timeout"] = attempt_timeout
+    if defaults or default_litellm_params is not None:
+        fields["default_litellm_params"] = defaults
     for name, value in values.items():
         parameter: _Parameter = signature.parameters[name]
         if value is None or value == parameter.default:
             continue
-        if name in _CALLBACKS:
-            # Rust rejects these keys by name. Python callbacks cannot cross the JSON boundary.
-            fields[name] = True
-        else:
-            fields[name] = value
+        # Rust rejects callbacks by name. Python callbacks cannot cross the JSON boundary.
+        fields[name] = True if name in _CALLBACKS else value
     if betterlite.allowed_fails != _DEFAULT_ALLOWED_FAILS:
         fields["litellm_allowed_fails"] = betterlite.allowed_fails
     return _encode(fields)

@@ -24,6 +24,7 @@ from betterlite._router import calls
 from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._text.text import sync_answer, text_from_chat, text_stream
 from betterlite.batches._create_retrieve import LiteLLMBatch
+from betterlite.passthrough.timeout_utils import resolve_llm_passthrough_timeout
 from betterlite.types import utils as u
 from betterlite.types.containers import main as ct
 from betterlite.types.llms.openai import OpenAIFileObject, OpenAIModerationResponse
@@ -107,14 +108,48 @@ def encode_upload(value: JsonValue, blobs: list[bytes], key: str) -> JsonValue:
             raise TypeError("expected a file or a list of files")
 
 
+def logit_bias_value(value: CallValue) -> dict[str, JsonValue]:
+    fields = BIAS.validate_python(value, strict=True)
+    return {str(key): bias for key, bias in fields.items()}
+
+
+def prepare_chat(
+    kwargs: dict[str, CallValue], defaults: dict[str, CallValue],
+    attempt: float | None, deployment: dict[str, JsonValue] | None,
+) -> None:
+    stream = kwargs.get("stream")
+    if stream is not None and stream is not True and stream is not False:
+        raise ValueError("stream must be a boolean")
+    if stream is True and attempt is not None:
+        kwargs["timeout"] = resolve_llm_passthrough_timeout(kwargs, deployment, None, attempt)
+    if "mock_response" in kwargs:
+        return
+    match defaults.get("mock_response"):
+        case u.ModelResponseStream() as mock:
+            if stream is True and len(mock.choices) == 1 and mock.choices[0].delta.content:
+                kwargs["mock_response"] = mock.choices[0].delta.content
+                return
+            kwargs["mock_response"] = u.ModelResponse(
+                model=mock.model, id=mock.id, created=mock.created,
+                choices=[{
+                    "index": choice.index, "finish_reason": choice.finish_reason,
+                    "message": {"role": "assistant", "content": choice.delta.content},
+                } for choice in mock.choices],
+            )
+        case Exception() as failure:
+            kwargs["mock_response"] = failure
+        case object():
+            pass
+
+
 def text_arguments(kwargs: dict[str, TextValue]) -> dict[str, CallValue]:
     arguments: dict[str, CallValue] = {}
     for key, value in kwargs.items():
         match value:
+            case dict() if key == "logit_bias":
+                arguments[key] = logit_bias_value(value)
             case dict():
-                adapter = BIAS if key == "logit_bias" else JSON_OBJECT
-                fields = adapter.validate_python(value, strict=True)
-                arguments[key] = {str(name): item for name, item in fields.items()}
+                arguments[key] = JSON_OBJECT.validate_python(value, strict=True)
             case object():
                 arguments[key] = value
     arguments["_litellm_drop_params"] = betterlite.drop_params

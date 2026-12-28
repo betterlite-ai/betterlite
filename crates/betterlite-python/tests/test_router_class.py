@@ -14,12 +14,13 @@ import httpx
 import pytest
 import test_native_router_cooldown as cooldown
 from batch_server import parameter_rows
-from completion_server import BROKEN_MODEL, GOOD_KEY, GOOD_MODEL, CompletionServer
+from completion_server import BROKEN_MODEL, GOOD_KEY, GOOD_MODEL, CompletionServer, model_response
 from endpoint_server import EndpointServer
 from pydantic import JsonValue
 from test_model_info import REFERENCE_COST
-from test_native_router_call import deployment
-from test_router_calls import Answer, reply
+from test_native_router_call import RouterServer, deployment
+from test_router_calls import PROMPT, Answer, reply
+from test_router_defaults import DEADLINE, stream_deadlines
 from typing_extensions import override
 
 import betterlite
@@ -29,15 +30,17 @@ import betterlite._router_types as router_models
 from betterlite import Router
 from betterlite import router as public_router
 from betterlite._completion.arguments import JSON_OBJECT, CallValue, response_format_value
+from betterlite._completion.classes import Chat
+from betterlite._completion.completion import settle_outcome
 from betterlite._custom_routing import CustomRoutingStrategyBase
 from betterlite._native import NativeError, NativeRouterEndpoints
 from betterlite._router.settings import normalize_strategy, settings_text
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.caching import Cache, LiteLLMCacheType, disable_cache
-from betterlite.exceptions import InternalServerError
+from betterlite.exceptions import BadRequestError, ContextWindowExceededError, InternalServerError
 from betterlite.types import router as router_types
 from betterlite.types.router import AlertingConfig, AllowedFailsPolicy, RouterGeneralSettings
-from betterlite.types.utils import EmbeddingResponse, ModelResponse
+from betterlite.types.utils import EmbeddingResponse, ModelResponse, ModelResponseStream
 
 
 class ReferencePatterns(Protocol):
@@ -53,7 +56,12 @@ class ReferenceRouter(Protocol):
     model_id_to_deployment_index_map: dict[str, int]  # ast-grep-ignore: no-long-names
     model_name_to_deployment_indices: dict[str, list[int]]  # ast-grep-ignore: no-long-names
 
-    def __init__(self, model_list: list[dict[str, JsonValue]]) -> None: ...
+    default_litellm_params: dict[str, JsonValue]
+
+    def __init__(
+        self, model_list: list[dict[str, JsonValue]], *, timeout: float | None = None,
+        default_litellm_params: dict[str, JsonValue] | None = None,
+    ) -> None: ...
 
     def discard(self) -> None: ...
 
@@ -328,6 +336,37 @@ def test_build_endpoint() -> None:
     assert JSON_OBJECT.validate_json(sent["body"])["input"] == ["hello"]
 
 
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_build_chat(*, asynchronous: bool) -> None:
+    with RouterServer(delay=3) as server:
+        entry = deployment("chat", f"openai/{GOOD_MODEL}", server.url, GOOD_KEY)
+        params = JSON_OBJECT.validate_python(entry["litellm_params"])
+        entry["litellm_params"] = {**params, "timeout": 2}
+        defaults: dict[str, JsonValue] = {"acompletion": asynchronous}
+        router = Router([entry], timeout=12, num_retries=0, default_litellm_params=defaults)
+        assert router.chat.__class__ is Chat
+        assert router.chat.completions.router_obj is router
+        assert router.chat.params["timeout"] == router.timeout
+        outcome = router.chat.completions.create(messages=PROMPT, model="chat")
+        assert inspect.isawaitable(outcome) is asynchronous
+        assert model_response(asyncio.run(settle_outcome(outcome))).model == GOOD_MODEL
+        assert defaults == {"acompletion": asynchronous}
+
+
+@pytest.mark.parametrize("params", [
+    {"temperature": 0.2},
+    {"timeout": 8, "max_retries": 3, "metadata": {"source": "client"}},
+])
+def test_build_call_defaults(params: dict[str, JsonValue]) -> None:
+    expected = REFERENCE.Router([], timeout=12, default_litellm_params=deepcopy(params))
+    try:
+        router = Router(timeout=12, default_litellm_params=params)
+        assert router.default_litellm_params == expected.default_litellm_params
+        assert router.chat.params == expected.default_litellm_params
+    finally:
+        expected.discard()
+
+
 def test_build_defaults() -> None:
     first = Router()
     first.fallbacks.append({"primary": ["backup"]})
@@ -346,13 +385,14 @@ def test_build_defaults() -> None:
         second.model_list, second.fallbacks, second.context_window_fallbacks,
         second.content_policy_fallbacks, second.search_tools, second.guardrail_list,
         second.routing_plugins,
-        second.default_litellm_params, second.model_group_alias, second.model_group_retry_policy,
+        second.model_group_alias, second.model_group_retry_policy,
         second.routing_strategy_args, second.cache_kwargs, second.auto_routers,
         second.adaptive_routers, second.complexity_routers, second.quality_routers,
         second.team_pattern_routers, second.pattern_router.patterns,
     ):
         assert not empty
     assert second.router_general_settings == RouterGeneralSettings()
+    assert "user" not in second.default_litellm_params
     assert second.num_retries == RETRIES
 
 
@@ -436,7 +476,7 @@ def test_build_package_timeout(
     assert inherited["timeout"] == configured
     assert separate["timeout"] == explicit.request_timeout
     assert "default_litellm_params" not in inherited
-    assert "default_litellm_params" not in separate
+    assert separate["default_litellm_params"] == {"stream_timeout": configured}
     monkeypatch.setenv("REQUEST_TIMEOUT", str(configured))
     assert Router(timeout=5).request_timeout == configured
     assert recorded[-1] == {"timeout": 5}
@@ -491,6 +531,20 @@ def test_build_timeouts(
     assert "timeout" not in recorded[-2]
 
 
+def test_build_direct_deadlines(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REQUEST_TIMEOUT", str(DEADLINE))
+    betterlite.request_timeout = DEFAULT_TIMEOUT
+    betterlite.request_timeout_explicitly_set = False
+    expected = (DEADLINE, DEADLINE, 10, 2)
+    assert asyncio.run(stream_deadlines("chat")) == pytest.approx(expected, abs=1)
+
+
+def test_build_package_deadlines(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("REQUEST_TIMEOUT", raising=False)
+    betterlite.request_timeout = DEADLINE
+    assert asyncio.run(stream_deadlines("generic")) == pytest.approx((7, DEADLINE), abs=1)
+
+
 def test_build_explicit_settings() -> None:
     params: dict[str, JsonValue] = {"temperature": 0, "timeout": 8.0}
     router = Router(
@@ -502,7 +556,9 @@ def test_build_explicit_settings() -> None:
     params.clear()
     assert router.cache_responses is True
     assert router.default_priority == 1
-    assert router.default_litellm_params == {"temperature": 0, "timeout": 8.0}
+    assert router.default_litellm_params == {
+        "temperature": 0, "timeout": 8.0, "max_retries": 0, "metadata": {"caching_groups": None},
+    }
     assert router.context_window_fallbacks == [{"small": ["large"]}]
     assert router.content_policy_fallbacks == [{"first": ["second"]}]
     assert router.allowed_fails_policy == AllowedFailsPolicy(TimeoutErrorAllowedFails=1)
@@ -568,6 +624,26 @@ def test_settings_validation() -> None:
         Router(fallbacks=[{"first": ["fallback"], "second": ["fallback"]}])
     with pytest.raises(ValueError, match="dictionary"):
         Router(content_policy_fallbacks=["invalid"])
+
+
+@pytest.mark.parametrize("mock", [
+    ModelResponseStream(choices=[{"delta": {"content": "hello"}}]),
+    ContextWindowExceededError("too long", "gpt-4o", "openai"),
+])
+def test_build_mock_defaults(
+    mock: ModelResponseStream | ContextWindowExceededError, provider: CompletionServer,
+) -> None:
+    entry = deployment("chat", f"openai/{GOOD_MODEL}", provider.url, GOOD_KEY)
+    router = Router([entry], num_retries=0, default_litellm_params={"mock_response": mock})
+    assert router.default_litellm_params["mock_response"] is mock
+    match mock:
+        case ModelResponseStream():
+            result = router.chat.completions.create(messages=PROMPT, model="chat")
+            assert model_response(result).choices[0].message.content == "hello"
+        case ContextWindowExceededError():
+            with pytest.raises(BadRequestError, match="too long"):
+                asyncio.run(router.acompletion("chat", PROMPT))
+    assert not provider.calls
 
 
 def test_settings_deployment_mock() -> None:
