@@ -70,7 +70,7 @@ pub enum ReplyError {
     Json(#[from] serde_json::Error),
 }
 
-fn rejected(status: u16, media_type: Option<String>, source: ReplyError) -> GrantError {
+const fn rejected(status: u16, media_type: Option<String>, source: ReplyError) -> GrantError {
     GrantError::Authentication {
         status,
         sdk_status: None,
@@ -205,7 +205,7 @@ pub fn retry_delay(
     if status < 400 || (seconds.is_none() && !retryable) {
         return Ok(None);
     }
-    let (places, shift) = seconds.as_ref().map_or((3, 321), |_| (0, 324));
+    let (places, shift) = seconds.as_ref().map_or((3, 321_i32), |_| (0, 324_i32));
     let aliases = ["retry-after-ms", "x-ms-retry-after-ms"];
     let Some(value) = seconds.or_else(|| aliases.into_iter().find_map(header)) else {
         return Ok(Some(backoff));

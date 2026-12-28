@@ -435,7 +435,7 @@ fn replays_grant_retry_corpus() {
                 "decimal" | "signed" => Some(Duration::from_millis(1250)),
                 "fraction" => Some(Duration::from_millis(500)),
                 "exponent" => Some(Duration::from_millis(100)),
-                "precise" => Some(Duration::from_nanos(9_007_199_254_740_995)),
+                "precise" => Some(Duration::from_nanos(0x0020_0000_0000_0003)),
                 "subnormal" => Some(Duration::ZERO),
                 "underflow" | "negative_infinity" | "nan" => Some(Duration::from_millis(1600)),
                 "maximum" | "overflow" | "infinity" | "huge_power" => Some(Duration::MAX),

@@ -291,7 +291,7 @@ const BACKOFF: Duration = Duration::from_millis(1600);
 #[case::balanced("1000000000000000000000000000000e-30", Some(Duration::from_secs(1)))]
 #[case::precise(
     "9007199254740995e-9",
-    Some(Duration::from_nanos(9_007_199_254_740_995))
+    Some(Duration::from_nanos(0x0020_0000_0000_0003))
 )]
 #[case::large("20000000000.125", Some(Duration::new(20_000_000_000, 125_000_000)))]
 #[case::nanosecond_rounding("1.6e-9", Some(Duration::from_nanos(2)))]
@@ -320,7 +320,7 @@ fn azure_retry_after(#[case] raw: &str, #[case] expected: Option<Duration>) {
 }
 
 #[rstest]
-#[case::precise("9007199254740995e-6", Duration::from_nanos(9_007_199_254_740_995))]
+#[case::precise("9007199254740995e-6", Duration::from_nanos(0x0020_0000_0000_0003))]
 #[case::fraction("1.234567", Duration::from_nanos(1_234_567))]
 #[case::tiny("1e-29", Duration::ZERO)]
 #[case::underflow("2e-321", BACKOFF)]
