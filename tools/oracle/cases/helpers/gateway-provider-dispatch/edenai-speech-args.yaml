@@ -1,0 +1,14 @@
+kind: helper
+name: edenai-speech-args
+call:
+  b8311:
+    op: speech
+    provider: edenai
+    model: openai/tts-1
+    input: hello
+    voice: alloy
+    api_base: "{{upstream}}/v3"
+    api_key: sk-edenai
+    optional_params: {response_format: mp3, speed: 2}
+env: {}
+compare: {ignore: []}

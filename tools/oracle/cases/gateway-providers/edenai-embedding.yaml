@@ -1,0 +1,13 @@
+kind: helper
+name: edenai-embedding
+call:
+  b8311:
+    op: embedding
+    provider: edenai
+    model: openai/text-embedding-3-small
+    input: hello
+    api_base: "{{upstream}}/v1"
+    api_key: sk-passed
+    env: {EDENAI_API_KEY: sk-env}
+env: {}
+compare: {ignore: []}

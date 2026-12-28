@@ -1,0 +1,14 @@
+kind: helper
+name: edenai-chat
+call:
+  b8311:
+    op: chat
+    provider: edenai
+    model: openai/gpt-4o-mini
+    messages: [{role: user, content: hi}]
+    api_base: "{{upstream}}/v1"
+    api_key: sk-passed
+    optional_params: {temperature: 1}
+    env: {EDENAI_API_KEY: sk-env}
+env: {}
+compare: {ignore: []}
