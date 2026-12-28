@@ -10,7 +10,11 @@ use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::database_availability::chain::Chain;
 use betterlite_db::database_availability::projection::service_unavailable_error;
 use betterlite_db::database_faults::native::is_native_transport_error;
+use betterlite_db::database_faults::{DbError as DatabaseFault, ErrorType};
+use betterlite_db::postgres_store::errors::DbError;
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use deadpool_postgres::PoolError;
+use tokio_postgres::error::DbError as PostgresDiagnostic;
 
 use crate::api::container_file_requests::{
     ContainerFileDownload, ContainerFileRequestError as Failure, ContainerProcessingBody,
@@ -18,7 +22,7 @@ use crate::api::container_file_requests::{
 };
 use crate::api::container_routes::error::ContainerRouteError;
 use crate::api::llm_api_exception::response::failure_response;
-use crate::api::vector_file_routes::failure::detail_response;
+use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::state::ServerState;
 
 pub(super) fn render<T: IntoResponse>(parts: &Parts, result: Result<T, Failure>) -> Response {
@@ -34,8 +38,11 @@ pub(super) fn render<T: IntoResponse>(parts: &Parts, result: Result<T, Failure>)
         }
         Err(Failure::AccessDenied(ContainerOwnershipError::Table(TableError::Database(
             source,
-        )))) if is_native_transport_error(&source) => {
-            let outage = service_unavailable_error(&Chain::default());
+        )))) => {
+            let Some(chain) = lookup_outage(&source) else {
+                return internal_error();
+            };
+            let outage = service_unavailable_error(&chain);
             let error = ErrorObject {
                 message: outage.message,
                 error_type: WireField::Text(outage.error_type.to_owned()),
@@ -56,6 +63,48 @@ pub(super) fn render<T: IntoResponse>(parts: &Parts, result: Result<T, Failure>)
             detail_response(400, &error.to_string())
         }
     }
+}
+
+fn lookup_outage(native: &DbError) -> Option<Chain> {
+    let (error_type, message, meta_code) = if is_native_transport_error(native) {
+        (ErrorType::Connect, String::new(), None)
+    } else {
+        let diagnostic = postgres_diagnostic(native)?;
+        (
+            ErrorType::RawQuery,
+            diagnostic.message().to_owned(),
+            Some(diagnostic.code().code().to_owned()),
+        )
+    };
+    let chain = Chain::from_error(&DatabaseFault {
+        error_type,
+        message,
+        code: None,
+        meta_code,
+        traceback_modules: Vec::new(),
+        cause: None,
+    });
+    chain.find_outage()?;
+    Some(chain)
+}
+
+// Display omits the message that distinguishes outages from other errors with the same SQLSTATE.
+fn postgres_diagnostic(native: &DbError) -> Option<&PostgresDiagnostic> {
+    let driver = match native {
+        DbError::SqlState { source, .. }
+        | DbError::UniqueViolation { source, .. }
+        | DbError::Backend { source } => &source.driver,
+        DbError::Pool { source } => {
+            let PoolError::Backend(backend) = &source.driver else {
+                return None;
+            };
+            backend
+        }
+        DbError::NoDbConnected | DbError::InvalidRecord { .. } | DbError::CreateNull => {
+            return None;
+        }
+    };
+    driver.as_db_error()
 }
 
 impl IntoResponse for ContainerFileDownload {
