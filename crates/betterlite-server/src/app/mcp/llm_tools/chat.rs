@@ -10,7 +10,7 @@ use betterlite_core::{
     api::{
         chat_mcp_loop::{
             error::ChatMcpError,
-            records::{ChatMcpLoopResult as Reply, CompletionTransport},
+            records::{ChatMcpLoopResult as Reply, Completion, CompletionTransport},
         },
         chat_mcp_plans::records::{ChatMcpPlansInput, ChatMcpPlansResult, InitialCall},
         responses_mcp_selection::{ports::McpServerRegistry as _, tools::should_use_mcp_gateway},
@@ -55,10 +55,8 @@ impl ChatMcpCall {
         &self,
     ) -> Result<(ChatMcpPlansResult<Json>, Reply<'static>, CallContext), ChatFailure> {
         let plan = self.runner.plan(&self.input).await.map_err(failure)?;
-        if plan
-            .discovery
-            .as_ref()
-            .is_some_and(|d| d.allowed_server_names.is_empty())
+        if let Some(discovery) = &plan.discovery
+            && discovery.allowed_server_names.is_empty()
         {
             let names = gateway_server_names(self.input.tools.as_deref().unwrap_or_default());
             if !names.is_empty() {
@@ -158,6 +156,20 @@ impl CompletionTransport for ChatMcpCall {
     }
 }
 
+fn add_listing(plan: &ChatMcpPlansResult<Json>, response: &mut Completion) {
+    if plan.follow_up.is_some() || plan.openai_tools.is_empty() {
+        return;
+    }
+    let tools = serde_json::json!(plan.openai_tools);
+    for choice in &mut response.choices {
+        let extra = &mut choice.message.passthrough;
+        let key = "provider_specific_fields".to_owned();
+        let fields = extra.entry(key).or_insert_with(|| serde_json::json!({}));
+        if let Some(map) = fields.as_object_mut() {
+            map.insert("mcp_list_tools".to_owned(), tools.clone());
+        }
+    }
+}
 #[async_trait]
 impl ChatCall for ChatMcpCall {
     fn prepare(&self, request: &ChatRequest) -> Result<ControlOptions, ChatFailure> {
@@ -170,27 +182,11 @@ impl ChatCall for ChatMcpCall {
     ) -> Result<ChatCompletionAnswer, ChatFailure> {
         let start = Instant::now();
         let (plan, first, context) = self.begin().await?;
-        let Reply::Completion(mut response) = self
-            .runner
-            .run_loop(&plan, first, self, &context)
-            .await
-            .map_err(failure)?
-        else {
+        let result = self.runner.run_loop(&plan, first, self, &context).await;
+        let Reply::Completion(mut response) = result.map_err(failure)? else {
             return Err(ChatFailure::Mismatched);
         };
-        if plan.follow_up.is_none() && !plan.openai_tools.is_empty() {
-            for choice in &mut response.choices {
-                let extra = &mut choice.message.passthrough;
-                let key = "provider_specific_fields".to_owned();
-                let fields = extra.entry(key).or_insert_with(|| serde_json::json!({}));
-                if let Some(map) = fields.as_object_mut() {
-                    map.insert(
-                        "mcp_list_tools".to_owned(),
-                        serde_json::json!(plan.openai_tools),
-                    );
-                }
-            }
-        }
+        add_listing(&plan, &mut response);
         Ok(ChatCompletionAnswer {
             body: serde_json::to_vec(&response).map_err(failure)?,
             upstream_time: start.elapsed(),
