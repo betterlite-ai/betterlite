@@ -26,6 +26,8 @@ use super::runtime_sink::is_row_transport_failure;
 use super::source::{ConfigSource, read_config};
 use super::state::{OverlayDatabase, OverlayState, STORE_SECTIONS};
 use super::tracebacks::follow_tracebacks;
+use crate::background_jobs::register::reloads::storage_override;
+use crate::deployment_sync::ports::{ConfigParamError, ConfigParams};
 
 const RELOAD_ATTEMPTS: u32 = 3;
 
@@ -124,17 +126,84 @@ pub(super) fn settings_changed(current: &ProxyConfigState, before: &ProxyConfigS
         || current.snapshot != before.snapshot
 }
 
+struct OverlayConfigParams<'db>(&'db OverlayDatabase);
+
+#[async_trait]
+impl ConfigParams for OverlayConfigParams<'_> {
+    async fn prefetch(&self, _names: &[&str]) {}
+
+    async fn read(&self, name: &str) -> Result<Option<JsonValue>, ConfigParamError> {
+        self.0
+            .rows
+            .config_param(name)
+            .await
+            .map_err(|source| ConfigParamError {
+                name: name.to_owned(),
+                source: Box::new(source),
+            })
+    }
+}
+
+fn flag_from_environment(name: &str, environment: &BTreeMap<String, String>) -> bool {
+    let Some(text) = environment.get(name) else {
+        return false;
+    };
+    match betterlite_env::flag(name, text) {
+        Ok(Some(enabled)) => enabled,
+        Ok(None) => false,
+        Err(error) => {
+            tracing::debug!(%error, "the store_model_in_db environment value is invalid");
+            false
+        }
+    }
+}
+
+fn yaml_store_model_flag(
+    staged: &ProxyConfigState,
+    environment: &BTreeMap<String, String>,
+) -> bool {
+    let Some(JsonValue::String(value)) = staged.general_settings.get("store_model_in_db") else {
+        return false;
+    };
+    match value.strip_prefix("os.environ/") {
+        Some(name) => flag_from_environment(name, environment),
+        None => matches!(
+            betterlite_env::flag("general_settings.store_model_in_db", value),
+            Ok(Some(true))
+        ),
+    }
+}
+
+async fn storage_enabled(
+    staged: &ProxyConfigState,
+    environment: &BTreeMap<String, String>,
+    database: Option<&OverlayDatabase>,
+) -> bool {
+    if staged.store_model_in_db_enabled()
+        || yaml_store_model_flag(staged, environment)
+        || flag_from_environment("STORE_MODEL_IN_DB", environment)
+    {
+        return true;
+    }
+    let Some(database) = database else {
+        return false;
+    };
+    storage_override(&OverlayConfigParams(database)).await
+}
+
 async fn stage_reload(
     parts: &OverlayParts,
     staged: &mut ProxyConfigState,
 ) -> Result<ConfigWithBaseline, OverlayError> {
     let initial = parts.environment.lock().await.clone();
     let file_config = read_config(&parts.source, &initial, &parts.workers).await?;
-    let stored = match parts.database.as_ref().filter(|_| staged.store_model_in_db) {
+    reload_stores(staged, &file_config)?;
+    let enabled = storage_enabled(staged, &initial, parts.database.as_ref()).await;
+    staged.store_model_in_db = enabled;
+    let stored = match parts.database.as_ref().filter(|_| enabled) {
         Some(backed) => Some((backed, fetch_db_rows(backed).await?)),
         None => None,
     };
-    reload_stores(staged, &file_config)?;
     let mut shared = parts.environment.lock().await.clone();
     let mut state = parts.state.lock().await;
     let written = apply_db_rows(&mut state, staged, stored, &mut shared);

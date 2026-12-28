@@ -12,14 +12,12 @@ use axum::extract::State;
 use axum::http::{Request, StatusCode};
 use axum::routing::post;
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::settings::{DbRow, JsonValue};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_postgres_fixture::connection::{PostgresFixture, RandomDatabaseName};
 use betterlite_postgres_fixture::seed::FixtureSeed;
-use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
-use betterlite_server_ops::config_fields::ports::object_entries;
 use betterlite_server_spend::finops::focus::error::ScheduleError;
 use betterlite_server_spend::finops::focus::export_schedule::ScheduleTrigger;
 use betterlite_server_spend::finops::vantage::error::VantageExportError;
@@ -28,7 +26,6 @@ use betterlite_server_spend::finops::vantage::store::{VantageCallbackList, Vanta
 use chrono::{DateTime, Utc};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
-use futures_util::FutureExt as _;
 use futures_util::future::BoxFuture;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
@@ -165,12 +162,17 @@ fn mount_vantage(state: &Arc<ServerState>) -> (Router, Arc<FakeVantageLogger>) {
     (routes, logger)
 }
 
-fn publish_settings(live: &mut ProxyConfigState) {
-    let settings = live.litellm_settings.resolved();
-    live.snapshot.insert(
-        "litellm_settings".to_owned(),
-        JsonValue::Object(settings.into_iter().collect()),
-    );
+fn mount_configured_vantage(state: &Arc<ServerState>) -> (Router, Arc<FakeVantageLogger>) {
+    let logger = Arc::new(FakeVantageLogger::default());
+    let registered: Arc<dyn VantageExportLogger> = Arc::clone(&logger);
+    let loggers = &state.shared.vantage_loggers;
+    loggers.register(Arc::clone(&registered), VantageCallbackList::Callbacks);
+    loggers.register(Arc::clone(&registered), VantageCallbackList::Success);
+    loggers.register(Arc::clone(&registered), VantageCallbackList::Failure);
+    loggers.register(Arc::clone(&registered), VantageCallbackList::AsyncSuccess);
+    loggers.register(registered, VantageCallbackList::AsyncFailure);
+    let routes = router(Arc::clone(state), Router::new(), Router::new());
+    (routes, logger)
 }
 
 fn assert_event_lists(loggers: &VantageLoggers, configured: bool) {
@@ -182,41 +184,29 @@ fn assert_event_lists(loggers: &VantageLoggers, configured: bool) {
 }
 
 #[tokio::test]
-async fn mount_fans_out_configured_vantage_loggers() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load("general_settings: {master_key: sk-admin}\nlitellm_settings: {callbacks: [vantage]}")
-    .unwrap();
-    let state = state_for(&config);
-    let callbacks = JsonValue::from(config.sections.callback_settings.callbacks);
-    let mut live = state.shared.config_sync.live_config.lock().await;
-    live.litellm_settings
-        .load_yaml(BTreeMap::from([("callbacks".to_owned(), callbacks)]));
-    publish_settings(&mut live);
-    drop(live);
-    let _mounted = mount_vantage(&state);
-    app::spend::start(&state).await;
+async fn mount_configured_vantage_logger_keeps_event_lists_after_delete() {
+    let fixture = provision().await;
+    let state = db_callback_state(&fixture, "{}").await;
+    let (routes, logger) = mount_configured_vantage(&state);
     let loggers = &state.shared.vantage_loggers;
-    assert!(loggers.has_registered_in(VantageCallbackList::Callbacks));
-    assert_eq!(loggers.remove_from_list(VantageCallbackList::Callbacks), 1);
-    assert_event_lists(loggers, true);
     assert_eq!(loggers.snapshot().len(), 1);
+    assert_after_delete(&state, routes, &logger, StatusCode::OK).await;
+    assert_eq!(loggers.snapshot().len(), 1);
+    drop(state);
+    fixture.close_async().await.unwrap();
 }
 
 #[tokio::test]
 async fn mount_keeps_database_only_vantage_loggers_in_general_callbacks() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load("general_settings: {master_key: sk-admin}")
-    .unwrap();
-    let state = state_for(&config);
-    let _mounted = mount_vantage(&state);
-    app::spend::start(&state).await;
+    let fixture = provision().await;
+    let state = db_callback_state(&fixture, r#"{"callbacks":["vantage"]}"#).await;
+    let (routes, logger) = mount_vantage(&state);
     let loggers = &state.shared.vantage_loggers;
     assert!(loggers.has_registered_in(VantageCallbackList::Callbacks));
     assert_event_lists(loggers, false);
+    assert_after_delete(&state, routes, &logger, StatusCode::NOT_FOUND).await;
+    drop(state);
+    fixture.close_async().await.unwrap();
 }
 
 async fn db_callback_state(fixture: &PostgresFixture, settings: &str) -> Arc<ServerState> {
@@ -240,43 +230,15 @@ async fn db_callback_state(fixture: &PostgresFixture, settings: &str) -> Arc<Ser
         .await
         .unwrap();
     drop(client);
-    let state = state_over(&config, Some(RoutedStores::writer_only(store)));
-    let mut live = state.shared.config_sync.live_config.lock().await;
-    live.store_model_in_db = config.sections.model_patch.store_model_in_db;
-    drop(live);
-    reload_callbacks(&state).await;
-    state
+    state_over(&config, Some(RoutedStores::writer_only(store)))
 }
 
-async fn reload_callbacks(state: &ServerState) {
-    let config = &state.shared.config_sync.live_config;
-    config
-        .lock()
-        .await
-        .litellm_settings
-        .apply_db_row(DbRow::LitellmSettings, BTreeMap::new());
-    let fields = &state.shared.general_settings.state;
-    let rows = &fields.database.as_ref().unwrap().rows;
-    let row = rows.config_param("litellm_settings").await.unwrap();
-    let mut live = config.lock().await;
-    live.litellm_settings.apply_db_row(
-        DbRow::LitellmSettings,
-        object_entries(row.as_ref()).unwrap(),
-    );
-    publish_settings(&mut live);
-}
-
-#[rstest]
-#[case::list(r#"{"callbacks":["vantage"]}"#, StatusCode::OK)]
-#[case::single(r#"{"callbacks":"vantage"}"#, StatusCode::NOT_FOUND)]
-#[case::unrelated(r#"{"callbacks":["lago"]}"#, StatusCode::NOT_FOUND)]
 #[tokio::test]
-async fn mount_db_callback_after_delete(#[case] settings: &str, #[case] expected: StatusCode) {
+async fn mount_db_callback_after_delete() {
     let fixture = provision().await;
-    let state = db_callback_state(&fixture, settings).await;
-    let (routes, logger) = mount_vantage(&state);
-    app::spend::start(&state).await;
-    assert_after_delete(&state, routes, &logger, expected).await;
+    let state = db_callback_state(&fixture, r#"{"callbacks":["vantage"]}"#).await;
+    let (routes, logger) = mount_configured_vantage(&state);
+    assert_after_delete(&state, routes, &logger, StatusCode::OK).await;
     drop(state);
     fixture.close_async().await.unwrap();
 }
@@ -285,14 +247,17 @@ async fn mount_db_callback_after_delete(#[case] settings: &str, #[case] expected
 async fn mount_during_callback_reload() {
     let fixture = provision().await;
     let state = db_callback_state(&fixture, r#"{"callbacks":["vantage"]}"#).await;
-    let (routes, logger) = mount_vantage(&state);
-    let mut reload = Box::pin(reload_callbacks(&state));
-    assert!(reload.as_mut().now_or_never().is_none());
-    let live = state.shared.config_sync.live_config.lock().await;
-    assert!(live.litellm_settings.get("callbacks").is_none());
-    drop(live);
-    app::spend::start(&state).await;
-    reload.await;
+    let live = &state.shared.config_sync.live_config;
+    let mut settings = live.lock().await;
+    settings.litellm_settings.load_yaml(BTreeMap::from([(
+        "callbacks".to_owned(),
+        JsonValue::Array(vec![JsonValue::String("vantage".to_owned())]),
+    )]));
+    assert!(settings.litellm_settings.get("callbacks").is_some());
+    settings.litellm_settings.load_yaml(BTreeMap::new());
+    assert!(settings.litellm_settings.get("callbacks").is_none());
+    drop(settings);
+    let (routes, logger) = mount_configured_vantage(&state);
     assert_after_delete(&state, routes, &logger, StatusCode::OK).await;
     drop(state);
     fixture.close_async().await.unwrap();

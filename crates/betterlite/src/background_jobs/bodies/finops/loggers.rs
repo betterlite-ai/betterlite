@@ -20,7 +20,7 @@ use betterlite_server_spend::finops::vantage::export::{VantageExportLogger, Vant
 use betterlite_server_spend::finops::vantage::export_schedule::init_vantage_background_job;
 use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
 use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
-use betterlite_server_spend::finops::vantage_settings::{VANTAGE_CALLBACK, is_vantage_setup};
+use betterlite_server_spend::finops::vantage_settings::{VANTAGE_CALLBACK, is_vantage_setup_in_db};
 
 use super::super::super::ports::ExportJob;
 use super::super::trigger::{interval_trigger, schedule_trigger};
@@ -87,8 +87,12 @@ where
     }
 
     pub(super) async fn vantage_job(&self, names: &[String]) -> Option<ExportJob> {
-        let setup = is_vantage_setup(self.database_client(), names, &self.vantage_loggers);
-        if !setup.await {
+        let configured = names.iter().any(|callback| callback == VANTAGE_CALLBACK);
+        let in_database = match self.database_client() {
+            Some(client) => is_vantage_setup_in_db(Some(client)).await,
+            None => false,
+        };
+        if !configured && !in_database {
             return None;
         }
         self.ensure_vantage_logger(names);
@@ -191,7 +195,17 @@ where
             Ok(logger) => {
                 let export_logger: Arc<dyn VantageExportLogger> = Arc::new(logger);
                 self.vantage_loggers
-                    .register(export_logger, VantageCallbackList::Callbacks);
+                    .register(Arc::clone(&export_logger), VantageCallbackList::Callbacks);
+                self.vantage_loggers
+                    .register(Arc::clone(&export_logger), VantageCallbackList::Success);
+                self.vantage_loggers
+                    .register(Arc::clone(&export_logger), VantageCallbackList::Failure);
+                self.vantage_loggers.register(
+                    Arc::clone(&export_logger),
+                    VantageCallbackList::AsyncSuccess,
+                );
+                self.vantage_loggers
+                    .register(export_logger, VantageCallbackList::AsyncFailure);
             }
             Err(error) => {
                 tracing::error!(%error, "the Vantage logger could not be created");

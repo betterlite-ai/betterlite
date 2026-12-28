@@ -9,9 +9,7 @@ use betterlite_server_spend::finops::mavvrik::export::MavvrikEngineFactory;
 use betterlite_server_spend::finops::vantage::export::VantageLogger;
 use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
 use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
-use betterlite_server_spend::finops::vantage_settings::{
-    is_vantage_setup_in_config, is_vantage_setup_in_db,
-};
+use betterlite_server_spend::finops::vantage_settings::{VANTAGE_CALLBACK, is_vantage_setup_in_db};
 
 use super::super::super::ports::{
     ExportJob, SpendExportKind, SpendExportSetup, SpendExports, VantageSetup,
@@ -30,12 +28,15 @@ where
 {
     async fn setup(&self) -> SpendExportSetup {
         let names = (self.names)().await;
-        let in_config = is_vantage_setup_in_config(&names, &self.vantage_loggers);
+        let configured = names.iter().any(|callback| callback == VANTAGE_CALLBACK);
+        if configured {
+            self.ensure_vantage_logger(&names);
+        }
         let in_database = match self.database_client() {
             Some(client) => is_vantage_setup_in_db(Some(client)).await,
             None => false,
         };
-        let vantage = match (in_config, in_database) {
+        let vantage = match (configured, in_database) {
             (false, false) => VantageSetup::Absent,
             (true, false) => VantageSetup::InConfig,
             (false, true) => VantageSetup::InDatabase,

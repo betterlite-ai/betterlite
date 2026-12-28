@@ -2,17 +2,14 @@ use std::sync::Arc;
 
 use axum::Router;
 use betterlite_config::loader::EnvironmentLookup;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_spend::finops::cloudzero_routes::state::CloudZeroRoutesState;
-use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
 use betterlite_server_spend::finops::vantage_exports::ExportState;
 use betterlite_server_spend::finops::vantage_routes::VantageRoutesState;
-use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
 use betterlite_server_spend::finops::{cloudzero_routes, vantage_exports, vantage_routes};
 
 use crate::routes::with_request_timeout;
 use crate::state::ServerState;
-use crate::state::shared::{Shared, shared_stores};
+use crate::state::shared::shared_stores;
 
 mod tests;
 
@@ -60,33 +57,4 @@ pub(crate) fn mount(router: Router, state: &ServerState) -> Router {
             environment,
         }));
     router.merge(with_request_timeout(endpoints))
-}
-
-pub(super) async fn start(shared: &Shared) {
-    let loggers = &shared.vantage_loggers;
-    if !loggers.has_registered_in(VantageCallbackList::Callbacks) {
-        return;
-    }
-    // A reload clears the settings store while fetching rows, but keeps the last resolved snapshot.
-    let live = shared.config_sync.live_config.lock().await;
-    let configured = live
-        .snapshot
-        .get("litellm_settings")
-        .and_then(|settings| settings.get("callbacks"))
-        .and_then(JsonValue::as_array)
-        .is_some_and(|names| {
-            names
-                .iter()
-                .any(|name| name.as_str() == Some(VANTAGE_CALLBACK))
-        });
-    drop(live);
-    if !configured {
-        return;
-    }
-    for logger in loggers.snapshot() {
-        loggers.register(Arc::clone(&logger), VantageCallbackList::Success);
-        loggers.register(Arc::clone(&logger), VantageCallbackList::Failure);
-        loggers.register(Arc::clone(&logger), VantageCallbackList::AsyncSuccess);
-        loggers.register(logger, VantageCallbackList::AsyncFailure);
-    }
 }
