@@ -10,14 +10,14 @@ use betterlite_azure::azure_hosted_identity::request::{
 };
 use betterlite_azure::azure_managed_identity::imds::ImdsTransport;
 use betterlite_azure::azure_username_password::transport::{
-    HttpRequest as PasswordRequest, Transport as PasswordTransport,
+    GrantReply, HttpRequest as PasswordRequest, Transport as PasswordTransport,
 };
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use http::Method;
 use http::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret as _, SecretSlice, SecretString};
 use tokio::runtime::Handle;
 use url::Url;
 
@@ -102,10 +102,15 @@ impl AzureHttp {
         })
     }
 
-    fn form_exchange(&self, request: Exchange<'_>) -> io::Result<HttpReply> {
-        let response = self.exchange(request)?;
-        let (status, body) = text_reply(response.status, response.body)?;
-        Ok(HttpReply { status, body })
+    fn password_exchange(&self, request: &PasswordRequest) -> io::Result<UpstreamResponse> {
+        self.exchange(Exchange {
+            method: request_method(request.method),
+            url: &request.url,
+            query: request.query.clone(),
+            headers: header_map(request.headers.clone())?,
+            body: form_body(&request.form),
+            deadline: TOKEN_TIMEOUT,
+        })
     }
 }
 
@@ -138,6 +143,12 @@ fn text_reply(status: u16, body: Vec<u8>) -> io::Result<(u16, SecretString)> {
     let text = String::from_utf8(body)
         .map_err(|source| io::Error::new(io::ErrorKind::InvalidData, source))?;
     Ok((status, SecretString::from(text)))
+}
+
+fn content_type(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(CONTENT_TYPE)
+        .map(|value| value.as_bytes().iter().copied().map(char::from).collect())
 }
 
 // HTTP header bytes outside ASCII are ISO-8859-1, as http.client reads them
@@ -192,13 +203,17 @@ impl ClientSecretTransport for AzureHttp {
 
 impl PasswordTransport for AzureHttp {
     fn send(&self, request: &PasswordRequest) -> io::Result<HttpReply> {
-        self.form_exchange(Exchange {
-            method: request_method(request.method),
-            url: &request.url,
-            query: request.query.clone(),
-            headers: header_map(request.headers.clone())?,
-            body: form_body(&request.form),
-            deadline: TOKEN_TIMEOUT,
+        let response = self.password_exchange(request)?;
+        let (status, body) = text_reply(response.status, response.body)?;
+        Ok(HttpReply { status, body })
+    }
+
+    fn send_grant(&self, request: &PasswordRequest) -> io::Result<GrantReply> {
+        let response = self.password_exchange(request)?;
+        Ok(GrantReply {
+            status: response.status,
+            content_type: content_type(&response.headers),
+            body: SecretSlice::from(response.body),
         })
     }
 }
@@ -209,7 +224,7 @@ impl OidcTransport for AzureHttp {
             .iter()
             .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
             .collect();
-        let reply = self.form_exchange(Exchange {
+        let reply = self.exchange(Exchange {
             method: Method::POST,
             url,
             query: Vec::new(),
@@ -217,10 +232,8 @@ impl OidcTransport for AzureHttp {
             body: form_body(&fields),
             deadline: TOKEN_TIMEOUT,
         })?;
-        Ok(OidcReply {
-            status: reply.status,
-            body: reply.body,
-        })
+        let (status, body) = text_reply(reply.status, reply.body)?;
+        Ok(OidcReply { status, body })
     }
 }
 
@@ -252,10 +265,7 @@ impl HostedTransport for AzureHttp {
                 "the managed identity endpoint returned HTTP status {status}"
             )));
         }
-        let content_type = response
-            .headers
-            .get(CONTENT_TYPE)
-            .map(|value| value.as_bytes().iter().copied().map(char::from).collect());
+        let content_type = content_type(&response.headers);
         let (_status, body) = text_reply(status, response.body)?;
         Ok(HostedResponse { content_type, body })
     }

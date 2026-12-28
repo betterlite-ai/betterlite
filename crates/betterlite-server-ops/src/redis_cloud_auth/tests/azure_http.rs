@@ -44,6 +44,8 @@ async fn record_http(
             HeaderName::from_static("content-type"),
             HeaderValue::from_static(content_type),
         );
+    } else {
+        response.headers_mut().remove("content-type");
     }
     response.headers_mut().insert(
         HeaderName::from_static("x-ms-error-code"),
@@ -178,6 +180,45 @@ async fn azure_http_the_password_transport_posts_the_form() {
     let seen = server.seen.lock().unwrap().clone();
     assert_eq!(seen[0].method, "POST");
     assert!(seen[0].body.contains("username=user%40example.com"));
+}
+
+mod azure_http {
+    use rstest::rstest;
+    use secrecy::ExposeSecret as _;
+
+    use super::{
+        HttpMethod, PasswordRequest, PasswordTransport as _, azure_http, http_server, run_blocking,
+    };
+
+    #[rstest]
+    #[case::binary(200, Some("application/octet-stream"))]
+    #[case::text(403, Some("text/plain; charset=utf-8"))]
+    #[case::json(429, Some("Application/Problem+Json"))]
+    #[case::absent(401, None)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn password_grant_reply(#[case] status: u16, #[case] media: Option<&'static str>) {
+        let body = r#"{"error":"invalid_grant"}"#;
+        let server = http_server(status, body, media).await;
+        let transport = azure_http();
+        let request = PasswordRequest {
+            method: HttpMethod::Post,
+            url: format!("{}/token", server.base),
+            query: Vec::new(),
+            headers: Vec::new(),
+            form: vec![("grant_type".to_owned(), "password".to_owned())],
+        };
+        let reply = run_blocking(move || transport.send_grant(&request))
+            .await
+            .unwrap();
+        assert_eq!(reply.status, status);
+        assert_eq!(reply.content_type.as_deref(), media);
+        assert_eq!(reply.body.expose_secret(), body.as_bytes());
+        assert!(!format!("{reply:?}").contains("invalid_grant"));
+        let seen = server.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].method, "POST");
+        assert_eq!(seen[0].body, "grant_type=password");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
