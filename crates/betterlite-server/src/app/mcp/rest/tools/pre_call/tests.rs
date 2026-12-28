@@ -18,19 +18,19 @@ use std::{collections::BTreeMap, sync::Arc};
 
 #[rstest]
 #[case::unauthorized_opt_out(
-    "general_settings: {user_header_name: X-User}",
+    "general_settings: {user_header_name: X-User, mcp_client_side_auth_header_name: X-Client-Token}",
     "gateway.example",
     "{}",
     None
 )]
 #[case::host_is_key(
-    "general_settings: {user_header_name: X-User, litellm_key_header_name: Host}",
+    "general_settings: {user_header_name: X-User, litellm_key_header_name: Host, mcp_client_side_auth_header_name: X-Client-Token}",
     "localhost",
     r#"{"metadata":{"allow_client_message_redaction_opt_out":true}}"#,
     Some("true")
 )]
 #[case::team_opt_out(
-    "general_settings: {user_header_name: X-User}",
+    "general_settings: {user_header_name: X-User, mcp_client_side_auth_header_name: X-Client-Token}",
     "gateway.example",
     r#"{"team_metadata":{"allow_client_message_redaction_opt_out":true}}"#,
     Some("true")
@@ -67,11 +67,27 @@ async fn pre_call_filters_live_credentials(
         .header(AUTHORIZATION, "Bearer gateway-key")
         .header(HOST, "gateway.example")
         .header("X-Vendor-Token", "upstream-secret")
+        .header("X-Client-Token", "client-secret")
+        .header("X-MCP-toolsrv-Authorization", "scoped-secret")
+        .header("X-MCP-Servers", "toolsrv")
+        .header("X-MCP-Access-Groups", "inventory")
         .header("X-User", "owner")
         .header(redaction_header, "true")
         .body(())
         .unwrap()
         .into_parts();
+    let mut filtered = parts.headers.clone();
+    step.ports.filter_headers(&mut filtered).await;
+    for name in [
+        AUTHORIZATION.as_str(),
+        "x-vendor-token",
+        "x-client-token",
+        "x-mcp-toolsrv-authorization",
+    ] {
+        assert!(!filtered.contains_key(name));
+    }
+    assert_eq!(filtered["x-mcp-servers"], "toolsrv");
+    assert_eq!(filtered["x-mcp-access-groups"], "inventory");
     let key =
         UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(auth).unwrap())).unwrap();
     let output = step
