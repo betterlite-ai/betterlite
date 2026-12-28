@@ -154,6 +154,10 @@ description: >-
   empty-export cases stay; these exact omission/limit forms are the page contract.
 scope:
   paths:
+    - "crates/betterlite/src/db_config_overlay/port.rs"
+    - "crates/betterlite/src/background_jobs/register/reloads.rs"
+    - "crates/betterlite/src/background_jobs/bodies/finops/loggers.rs"
+    - "crates/betterlite/src/background_jobs/bodies/finops/setup.rs"
     - "crates/betterlite-server-spend/src/finops/vantage_routes/handlers.rs"
     - "crates/betterlite-server/src/routes/login/session.rs"
     - "crates/betterlite-server/src/app/inference/response_cache/tests.rs"
