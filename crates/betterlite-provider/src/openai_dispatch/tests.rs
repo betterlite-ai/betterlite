@@ -652,3 +652,25 @@ fn separate_stop_when_assembling_usage(#[case] include_usage: bool, #[case] repo
     assert!(stop.contains(r#""finish_reason":"length""#));
     assert_eq!(frames.len(), if include_usage { 2 } else { 1 });
 }
+
+#[rstest]
+#[case::trace_only("", None)]
+#[case::with_citation(r#","citations":["a"]"#, Some("a"))]
+fn grafted_trace_keeps_other_provider_fields(#[case] fields: &str, #[case] citation: Option<&str>) {
+    let choice = format!(
+        r#"[{{"index":0,"delta":{{"provider_specific_fields":{{"trace":{{"action":"NONE"}}{fields}}}}}}}]"#
+    );
+    let priced = event(&choice, r#"{"cost":0.5}"#);
+    let mut usage = Accumulator::default();
+    let (frame, _) = usage
+        .push(priced.as_bytes(), "up", UsageMode::Grafted)
+        .unwrap();
+    let visible = serde_json::to_value(frame.unwrap()).unwrap();
+    assert_eq!(visible.pointer("/trace/action").unwrap(), "NONE");
+    let provider = visible.pointer("/choices/0/delta/provider_specific_fields");
+    assert_eq!(provider.is_some(), citation.is_some());
+    if let Some(expected) = citation {
+        assert_eq!(provider.unwrap().pointer("/citations/0").unwrap(), expected);
+    }
+    assert!(visible.get("usage").is_none());
+}
