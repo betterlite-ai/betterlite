@@ -3,7 +3,7 @@ use std::panic::Location;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_logging::logging_metadata::exception::ExceptionFacts;
 use betterlite_server_management::key_management::error::{CaughtFailure, DetailValue};
@@ -13,8 +13,6 @@ use crate::api::proxy_endpoint_support::{
     CaughtException, FailureFacts, HttpFailure, handle_exception_on_proxy,
 };
 use crate::error_body::ModelError;
-use crate::key_create::error::KeyCreateError;
-use crate::key_policy_fields::unique_alias::AliasUniquenessError;
 use crate::management_effects::wrapper::ManagementFailure;
 use crate::sso_login_entry::response;
 use crate::state::ServerState;
@@ -56,11 +54,6 @@ fn render_service(failure: &CaughtFailure) -> Response {
 }
 
 #[derive(Serialize)]
-struct DetailError<'detail> {
-    detail: ErrorMessage<'detail>,
-}
-
-#[derive(Serialize)]
 struct ErrorMessage<'detail> {
     error: &'detail str,
 }
@@ -72,7 +65,7 @@ fn detail_response(status: u16, detail: &DetailValue) -> Response {
         DetailValue::Text(text) => ModelError::Detail(code, text.clone()).into_response(),
         DetailValue::Error(message) => (
             code,
-            Json(DetailError {
+            Json(DetailBody {
                 detail: ErrorMessage { error: message },
             }),
         )
@@ -123,62 +116,4 @@ pub(super) fn caught_proxy(state: &ServerState, failure: &CaughtFailure) -> Prox
         }),
     };
     handle_exception_on_proxy(exception, None, &*state.proxy_diagnostics.notices, None)
-}
-
-// A ProxyException keeps its wire type, param and code through LiteLLM's catch; everything else becomes an HTTPException.
-impl From<KeyCreateError> for CaughtFailure {
-    fn from(error: KeyCreateError) -> Self {
-        match error {
-            KeyCreateError::Access(access) => Self::from(access),
-            KeyCreateError::Guard(guard) => Self::from(guard),
-            KeyCreateError::Delegation(delegation) => Self::from(delegation),
-            KeyCreateError::Policy(policy) => Self::from(policy),
-            KeyCreateError::Alias(proxy) => Self::Proxy(proxy),
-            KeyCreateError::AliasUniqueness(AliasUniquenessError::Duplicate(proxy)) => {
-                Self::Proxy(proxy)
-            }
-            other @ (KeyCreateError::Limits(_)
-            | KeyCreateError::Estimate(_)
-            | KeyCreateError::Budget(_)
-            | KeyCreateError::Permission(_)
-            | KeyCreateError::AliasUniqueness(AliasUniquenessError::Database(_))
-            | KeyCreateError::Persistence(_)
-            | KeyCreateError::Decode(_)
-            | KeyCreateError::Http { .. }
-            | KeyCreateError::Internal { .. }
-            | KeyCreateError::WrongType { .. }
-            | KeyCreateError::MissingBudgetId) => status_failure(&other),
-        }
-    }
-}
-
-fn status_failure(error: &KeyCreateError) -> CaughtFailure {
-    match error.failure() {
-        Some((status, detail)) => CaughtFailure::Http {
-            status,
-            detail: detail_value(detail, &error.to_string()),
-        },
-        None => exception_failure(error.to_string()),
-    }
-}
-
-// The detail is the HTTPException's string or its {"error": message} mapping; anything else keeps the message B773 built.
-fn detail_value(detail: JsonData, fallback: &str) -> DetailValue {
-    match detail {
-        JsonData::Object(fields) => match fields.get("error") {
-            Some(JsonData::String(text)) => DetailValue::Error(text.clone()),
-            Some(
-                JsonData::Null
-                | JsonData::Bool(_)
-                | JsonData::Number(_)
-                | JsonData::Array(_)
-                | JsonData::Object(_),
-            )
-            | None => DetailValue::Error(fallback.to_owned()),
-        },
-        JsonData::String(text) => DetailValue::Text(text),
-        JsonData::Null | JsonData::Bool(_) | JsonData::Number(_) | JsonData::Array(_) => {
-            DetailValue::Error(fallback.to_owned())
-        }
-    }
 }

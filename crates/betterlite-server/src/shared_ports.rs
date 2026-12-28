@@ -5,4 +5,4 @@ mod error;
 pub mod secrets;
 pub mod settings;
 
-mod tests;
+pub(crate) mod tests;

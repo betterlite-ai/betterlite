@@ -6,7 +6,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::queues::pod_lock::PodLockManager;
 use betterlite_db::spend_flush::redis::jobs::{DailyTagSpendFlush, SpendUpdateJob};
 use betterlite_db::spend_flush::redis::leader::dispatch::SpendUpdateTransactionHandler;
-use betterlite_server::spend::runtime::SpendRuntime;
+use betterlite_server::spend::runtime::SpendRuntimeSlot;
 use tokio_util::task::TaskTracker;
 
 use super::super::inputs::LockedJobFactory;
@@ -18,10 +18,8 @@ use super::ports::{ResetPhasePort, SpendFlushPassPort, SpendLogsPort};
 use crate::job_scheduler::{BoxFuture, JobFn};
 
 pub(super) mod fallback_stats;
-pub(super) mod key_rotation;
 pub(super) mod periodic_reload;
 pub mod spend_cleanup;
-pub(super) mod ui_session_cleanup;
 
 pub(super) fn deps_job<D, F, Fut>(deps: Arc<D>, run: F) -> JobFn
 where
@@ -36,19 +34,19 @@ where
 }
 
 pub(super) fn spend_handles(inputs: &JobBodyInputs) -> (JobFn, JobFn, Option<StartTask>) {
-    let runtime = inputs.spend_runtime.as_ref();
-    let use_redis = runtime.is_some_and(|rt| rt.settings.use_redis_transaction_buffer);
+    let slot = &inputs.spend_runtime;
     let logs = Arc::clone(&inputs.spend_flush.logs);
     let update_spend = spend_update_job(
         Arc::clone(&inputs.spend_flush.redis_pass),
         Arc::clone(&inputs.spend_flush.memory_pass),
         Arc::clone(&logs),
-        use_redis,
+        Arc::clone(slot),
     );
     let update_daily_tag_spend = flush_job(
+        Arc::clone(slot),
         Arc::clone(&inputs.spend_flush.redis_tags),
         Arc::clone(&inputs.spend_flush.memory_tags),
-        move |redis_port, memory_port| {
+        |redis_port, memory_port, use_redis| {
             let redis = TagAdapter(redis_port);
             let memory = TagAdapter(memory_port);
             async move {
@@ -62,21 +60,20 @@ pub(super) fn spend_handles(inputs: &JobBodyInputs) -> (JobFn, JobFn, Option<Sta
     (
         update_spend,
         update_daily_tag_spend,
-        monitor_start(runtime, logs),
+        Some(monitor_start(Arc::clone(slot), logs)),
     )
 }
 
-fn monitor_start(
-    slot: Option<&Arc<SpendRuntime>>,
-    logs: Arc<dyn SpendLogsPort>,
-) -> Option<StartTask> {
-    let runtime = slot?;
-    if runtime.settings.writer.disable_spend_logs != Some(false) {
-        return None;
-    }
-    let owned = Arc::clone(runtime);
+fn monitor_start(slot: SpendRuntimeSlot, logs: Arc<dyn SpendLogsPort>) -> StartTask {
     let service = Arc::new(LogsAdapter(logs));
-    Some(Arc::new(move || {
+    Arc::new(move || {
+        let Some(owned) = slot.get() else {
+            tracing::debug!("no spend runtime for the spend log size monitor");
+            return;
+        };
+        if owned.settings.writer.disable_spend_logs != Some(false) {
+            return;
+        }
         if let Err(error) = owned.monitor.start(
             Arc::clone(&service),
             Arc::clone(&owned.logs),
@@ -84,20 +81,23 @@ fn monitor_start(
         ) {
             tracing::warn!(%error, "the spend log size monitor did not start");
         }
-    }))
+    })
 }
 
-fn flush_job<R, M, F, Fut>(redis: Arc<R>, memory: Arc<M>, run: F) -> JobFn
+fn flush_job<R, M, F, Fut>(slot: SpendRuntimeSlot, redis: Arc<R>, memory: Arc<M>, run: F) -> JobFn
 where
     R: Send + Sync + ?Sized + 'static,
     M: Send + Sync + ?Sized + 'static,
-    F: Fn(Arc<R>, Arc<M>) -> Fut + Send + Sync + 'static,
+    F: Fn(Arc<R>, Arc<M>, bool) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
     Arc::new(move || -> BoxFuture<'static, ()> {
         let redis_port = Arc::clone(&redis);
         let memory_port = Arc::clone(&memory);
-        Box::pin(run(redis_port, memory_port))
+        let use_redis = slot
+            .get()
+            .is_some_and(|runtime| runtime.settings.use_redis_transaction_buffer);
+        Box::pin(run(redis_port, memory_port, use_redis))
     })
 }
 
@@ -105,24 +105,29 @@ fn spend_update_job(
     redis_pass: Arc<dyn SpendFlushPassPort>,
     memory_pass: Arc<dyn SpendFlushPassPort>,
     logs: Arc<dyn SpendLogsPort>,
-    use_redis: bool,
+    slot: SpendRuntimeSlot,
 ) -> JobFn {
-    flush_job(redis_pass, memory_pass, move |redis_port, memory_port| {
-        let logs_port = Arc::clone(&logs);
-        async move {
-            let redis = FlushPassAdapter(redis_port);
-            let memory = FlushPassAdapter(memory_port);
-            let logs_adapter = LogsAdapter(logs_port);
-            let balance = SpendUpdateTransactionHandler::select(use_redis, &redis, &memory);
-            let job = SpendUpdateJob {
-                balance,
-                logs: &logs_adapter,
-            };
-            if let Err(error) = job.update_spend().await {
-                tracing::error!(%error, "the spend update job failed");
+    flush_job(
+        slot,
+        redis_pass,
+        memory_pass,
+        move |redis_port, memory_port, use_redis| {
+            let logs_port = Arc::clone(&logs);
+            async move {
+                let redis = FlushPassAdapter(redis_port);
+                let memory = FlushPassAdapter(memory_port);
+                let logs_adapter = LogsAdapter(logs_port);
+                let balance = SpendUpdateTransactionHandler::select(use_redis, &redis, &memory);
+                let job = SpendUpdateJob {
+                    balance,
+                    logs: &logs_adapter,
+                };
+                if let Err(error) = job.update_spend().await {
+                    tracing::error!(%error, "the spend update job failed");
+                }
             }
-        }
-    })
+        },
+    )
 }
 
 struct BudgetResetDeps {

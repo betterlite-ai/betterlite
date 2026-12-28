@@ -147,6 +147,24 @@ field_tests! { entity, EntityRollupRow, "fixtures/entity.json";
 field_tests! { daily_row, DailyActivityRow, "fixtures/daily_row.json";
     (false, false) => [daily_row_field_id, daily_row_field_date, daily_row_field_api_key, daily_row_field_prompt_tokens, daily_row_field_completion_tokens, daily_row_field_cache_read_input_tokens, daily_row_field_cache_creation_input_tokens, daily_row_field_compression_saved_tokens, daily_row_field_compression_savings_spend, daily_row_field_prompt_caching_savings_spend, daily_row_field_gateway_injected_caching_savings_spend, daily_row_field_autorouter_savings_spend, daily_row_field_spend, daily_row_field_api_requests, daily_row_field_successful_requests, daily_row_field_failed_requests, daily_row_field_total_response_time_ms, daily_row_field_timed_requests];
     (true, false) => [daily_row_field_model, daily_row_field_model_group, daily_row_field_custom_llm_provider, daily_row_field_mcp_namespaced_tool_name, daily_row_field_endpoint];
+    (true, true) => [daily_row_field_entity_id];
+}
+#[test]
+fn daily_row_entity_id_omitted_when_none() {
+    let row =
+        serde_json::from_str::<DailyActivityRow>(include_str!("fixtures/daily_row.json")).unwrap();
+    assert_eq!(row.entity_id, None);
+    let encoded = serde_json::to_string(&row).unwrap();
+    assert!(!encoded.contains("entity_id"));
+}
+#[test]
+fn daily_row_entity_id_round_trips_when_present() {
+    let fixture = include_str!("fixtures/daily_row.json")
+        .replace("\"entity_id\": null", "\"entity_id\": \"team-a\"");
+    let row = serde_json::from_str::<DailyActivityRow>(&fixture).unwrap();
+    assert_eq!(row.entity_id.as_deref(), Some("team-a"));
+    let encoded = serde_json::to_string(&row).unwrap();
+    assert!(encoded.contains("\"entity_id\":\"team-a\""));
 }
 #[rstest]
 #[case::daily(ExportType::Daily, "daily")]

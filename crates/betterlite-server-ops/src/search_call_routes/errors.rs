@@ -4,6 +4,7 @@ use axum::Json as AxumJson;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_team_lookup::error::{Detail, TeamLookupError};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::{
     ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
 };
@@ -59,12 +60,6 @@ fn lookup_answer(error: &TeamLookupError) -> Response {
     (status_code, AxumJson(DetailBody { detail })).into_response()
 }
 
-// Starlette's HTTPException body: the detail under its own key, at the answer's status
-#[derive(Serialize)]
-pub(super) struct DetailBody {
-    pub(super) detail: Json,
-}
-
 // otel_unhandled_exception_handler: a failure outside LiteLLM's typed handlers answers this generic 500
 pub(super) fn unhandled_internal() -> Response {
     let body = InternalBody {
@@ -95,7 +90,8 @@ pub(super) fn exception_from_hook(error: &ProxyHookError) -> ProxyException {
         ProxyHookError::Http { status, detail } => exception_with(*status, detail.clone()),
         ProxyHookError::GuardrailRaised {
             message, status, ..
-        } => exception_with(*status, message.clone()),
+        }
+        | ProxyHookError::Provider { status, message } => exception_with(*status, message.clone()),
         ProxyHookError::RejectedRequest { message, .. } => exception_with(400, message.clone()),
         ProxyHookError::SensitiveDataRoute(route) => exception_with(500, route.to_string()),
         ProxyHookError::ModifyResponse(modified) => exception_with(500, modified.message.clone()),

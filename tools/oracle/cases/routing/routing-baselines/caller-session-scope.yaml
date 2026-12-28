@@ -1,0 +1,135 @@
+kind: probe
+name: routing-baselines-caller-session-scope
+probes:
+- clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+  samples: []
+  operation:
+    routing_baselines:
+      caller_hash: caller-hash
+      request_id: req-1
+      catalog:
+        claude-opus-5:
+          litellm_provider: anthropic
+          mode: chat
+          max_tokens: 8192
+          max_input_tokens: 200000
+          max_output_tokens: 8192
+          input_cost_per_token: 5e-06
+          output_cost_per_token: 2.5e-05
+          cache_read_input_token_cost: 5e-07
+          cache_creation_input_token_cost: 6.25e-06
+          prompt_cache_min_tokens: 512
+      deployments:
+      - {model_name: opus-group, model: anthropic/claude-opus-5, id: opus-deployment, api_key: test-selected, api_base: https://api.anthropic.com}
+      route:
+        router_name: test-router
+        baseline_model: anthropic/claude-opus-5
+        baseline_deployment_id: opus-deployment
+      steps:
+      - {kind: select, status_code: 200, provider: anthropic, body: '{"model":"claude-opus-5","max_tokens":5,"messages":[{"role":"user","content":[{"type":"text","text":"hello","cache_control":{"type":"ephemeral"}}]},{"role":"assistant","content":"world"},{"role":"user","content":[{"type":"text","text":"again","cache_control":{"type":"ephemeral"}}]}]}', now_millis: 90000, started_millis: 90000, session: baseline-session}
+      - {kind: finish, status_code: 200, provider: anthropic, body: '{"model":"claude-opus-5","max_tokens":5,"messages":[{"role":"user","content":[{"type":"text","text":"hello","cache_control":{"type":"ephemeral"}}]},{"role":"assistant","content":"world"},{"role":"user","content":[{"type":"text","text":"again","cache_control":{"type":"ephemeral"}}]}]}', now_millis: 110000, started_millis: 90000, completion_millis: 95000, session: baseline-session, router_model_id: opus-deployment, prompt_tokens: 20000, completion_tokens: 10}
+- clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+  samples: []
+  operation:
+    routing_baselines:
+      caller_hash: caller-hash
+      request_id: req-1
+      catalog:
+        claude-opus-5:
+          litellm_provider: anthropic
+          mode: chat
+          max_tokens: 8192
+          max_input_tokens: 200000
+          max_output_tokens: 8192
+          input_cost_per_token: 5e-06
+          output_cost_per_token: 2.5e-05
+          cache_read_input_token_cost: 5e-07
+          cache_creation_input_token_cost: 6.25e-06
+          prompt_cache_min_tokens: 512
+      deployments:
+      - {model_name: opus-group, model: anthropic/claude-opus-5, id: opus-deployment, api_key: test-selected, api_base: https://api.anthropic.com}
+      route:
+        router_name: test-router
+        baseline_model: anthropic/claude-opus-5
+        baseline_deployment_id: opus-deployment
+      steps:
+      - {kind: select, status_code: 200, provider: anthropic, body: '{"model":"claude-opus-5","max_tokens":5,"messages":[{"role":"user","content":"hello"}]}', now_millis: 90000, started_millis: 90000}
+- clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+  samples: []
+  operation:
+    routing_baselines:
+      caller_hash: caller-hash
+      request_id: req-1
+      catalog:
+        claude-opus-5:
+          litellm_provider: anthropic
+          mode: chat
+          max_tokens: 8192
+          max_input_tokens: 200000
+          max_output_tokens: 8192
+          input_cost_per_token: 5e-06
+          output_cost_per_token: 2.5e-05
+          cache_read_input_token_cost: 5e-07
+          cache_creation_input_token_cost: 6.25e-06
+          prompt_cache_min_tokens: 512
+      deployments:
+      - {model_name: opus-group, model: anthropic/claude-opus-5, id: opus-deployment, api_key: test-selected, api_base: https://api.anthropic.com}
+      route:
+        router_name: test-router
+        baseline_model: anthropic/claude-opus-5
+        baseline_deployment_id: opus-deployment
+      steps:
+      - {kind: select, status_code: 200, provider: anthropic, body: '{"model":"claude-opus-5","max_tokens":5,"messages":[{"role":"user","content":"hello"}]}', now_millis: 90000, started_millis: 90000, session: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
+- clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+  samples: []
+  operation:
+    routing_baselines:
+      caller_hash: caller-hash
+      request_id: req-1
+      catalog:
+        claude-opus-5:
+          litellm_provider: anthropic
+          mode: chat
+          max_tokens: 8192
+          max_input_tokens: 200000
+          max_output_tokens: 8192
+          input_cost_per_token: 5e-06
+          output_cost_per_token: 2.5e-05
+          cache_read_input_token_cost: 5e-07
+          cache_creation_input_token_cost: 6.25e-06
+          prompt_cache_min_tokens: 512
+      deployments:
+      - {model_name: opus-group, model: anthropic/claude-opus-5, id: opus-deployment, api_key: test-selected, api_base: https://api.anthropic.com}
+      route:
+        router_name: test-router
+        baseline_model: anthropic/claude-opus-5
+        baseline_deployment_id: opus-deployment
+      steps:
+      - {kind: select, status_code: 200, provider: anthropic, body: '{"model":"claude-opus-5","max_tokens":5,"messages":[{"role":"user","content":"hello"}]}', now_millis: 90000, started_millis: 90000, session: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
+- clock: {unix_millis: 1700000000000, monotonic_millis: 0}
+  samples: []
+  operation:
+    routing_baselines:
+      caller_hash: caller-hash
+      request_id: req-1
+      catalog:
+        claude-opus-5:
+          litellm_provider: anthropic
+          mode: chat
+          max_tokens: 8192
+          max_input_tokens: 200000
+          max_output_tokens: 8192
+          input_cost_per_token: 5e-06
+          output_cost_per_token: 2.5e-05
+          cache_read_input_token_cost: 5e-07
+          cache_creation_input_token_cost: 6.25e-06
+          prompt_cache_min_tokens: 512
+      deployments:
+      - {model_name: opus-group, model: anthropic/claude-opus-5, id: opus-deployment, api_key: test-selected, api_base: https://api.anthropic.com}
+      route:
+        router_name: test-router
+        baseline_model: anthropic/claude-opus-5
+        baseline_deployment_id: opus-deployment
+      steps:
+      - {kind: select, status_code: 200, provider: anthropic, body: '{"model":"anthropic/claude-opus-5","max_tokens":5,"messages":[{"role":"user","content":[{"type":"text","text":"hello","cache_control":{"type":"ephemeral"}}]},{"role":"assistant","content":"world"},{"role":"user","content":[{"type":"text","text":"again","cache_control":{"type":"ephemeral"}}]}]}', now_millis: 90000, started_millis: 90000, session: baseline-session, router_model_id: opus-deployment}
+      - {kind: finish, status_code: 200, provider: anthropic, body: '{"model":"anthropic/claude-opus-5","max_tokens":5,"messages":[{"role":"user","content":[{"type":"text","text":"hello","cache_control":{"type":"ephemeral"}}]},{"role":"assistant","content":"world"},{"role":"user","content":[{"type":"text","text":"again","cache_control":{"type":"ephemeral"}}]}]}', now_millis: 110000, started_millis: 90000, completion_millis: 95000, session: baseline-session, router_model_id: opus-deployment, prompt_tokens: 20000, completion_tokens: 10}

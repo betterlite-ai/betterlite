@@ -29,8 +29,13 @@ description: >-
   every tag. Move OpenAiParameters' OpenAI branch (the model family, the config tag and the capability flags it reads
   from the cost map, the base model through CapabilityQuery.base_model) into chat_params as the OpenAI arms, delete
   OpenAiParameters, and let its callers (proxy_router/model_info.rs, B10543's proxy_router/pre_call_inputs.rs and
-  parameters tests, the server's proxy_router/source.rs and utility_routes/supported_params.rs) use ChatParams; add
-  betterlite-provider to crates/betterlite-router-ports/Cargo.toml.
+  parameters tests, the server's proxy_router/source.rs and utility_routes/supported_params.rs, and B8802's
+  StreamOptions adapter in app/inference/pre_call/adapters.rs, so the pre-call's stream usage support check reads
+  every provider's list as _litellm_model_supports_stream_options does) use ChatParams; add
+  betterlite-provider to crates/betterlite-router-ports/Cargo.toml. Test the adapter in app/inference/pre_call/tests.rs
+  as stream_options_check_reads_chat_params: an azure/gpt-4o deployment answers true, since AzureOpenAIConfig lists
+  stream_options (azure/chat/gpt_transformation.py L110), and an anthropic/claude-sonnet-4-5 deployment answers
+  false, since AnthropicConfig does not.
 
 
   This task fills the arms whose list a provider crate already exports: OpenAI and the Azure OpenAI configs (the
@@ -64,6 +69,9 @@ scope:
   - Cargo.lock
   - crates/betterlite-server/src/proxy_router/source.rs
   - crates/betterlite-server/src/utility_routes/supported_params.rs
+  - crates/betterlite-server/src/app/inference/pre_call/adapters.rs
+  - crates/betterlite-server/src/app/inference/pre_call/tests.rs
+  - crates/betterlite-server/src/app/inference/pre_call/tests/**
   - tools/oracle/cases/helpers/chat-params/**
   - tools/oracle/fuzz/corpus/helper_case/chat-params-*
   - tools/oracle/src/helpers/provider/b10542.rs
@@ -80,10 +88,11 @@ references:
 dod:
 - text: ChatParams answers LiteLLM's get_supported_openai_params for the chat request type for the OpenAI, Azure, Anthropic, Bedrock, Vertex and Gemini configs, the base_model union included, and names every other tag in one arm.
   proof: [oracle, helper-python, helper-case-corpus, chat-params-tests]
-- text: OpenAiParameters is gone, and get_model_info, the model group info, /utils/supported_openai_params and the router's ParamSupport read ChatParams.
-  proof: [one-param-source, regressions]
+- text: OpenAiParameters is gone, and get_model_info, the model group info, /utils/supported_openai_params, the router's ParamSupport and the pre-call's StreamOptionsCheck read ChatParams.
+  proof: [one-param-source, regressions, stream-options-check]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^api::chat_params::/) | test(/^app::inference::pre_call::/) | test(/^proxy_router::/) | test(/^utility_routes::/)'
   commands:
   - id: chat-params-tests
     why: a filled chat config arm answers None or the wrong family's list
@@ -103,6 +112,9 @@ checks:
       test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- "tools/oracle/fuzz/corpus/helper_case/chat-params-*")"
       && grep -lE 'b10542"?:' tools/oracle/fuzz/corpus/helper_case/chat-params-*
       && cargo nextest run --locked -p betterlite-oracle-groups --features betterlite-oracle-groups/betterlite-oracle-provider --no-tests=fail -E 'test(replays_the_helper_case_corpus)'
+  - id: stream-options-check
+    why: the pre-call's StreamOptionsCheck still reads the OpenAI-only source
+    run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::pre_call::tests::stream_options_check_reads_chat_params$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::pre_call::/)'
   - id: regressions
     why: the shared source changed a model info, group info, utility route or pre-call input answer it should not
     run: >-

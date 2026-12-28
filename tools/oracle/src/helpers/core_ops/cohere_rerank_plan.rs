@@ -6,7 +6,7 @@ use betterlite_openai::cohere_rerank::{
     CohereRerankError, RerankParams, RerankVersion, complete_url, map_rerank_params,
     request_headers, transform_rerank_request, transform_rerank_response,
 };
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -35,7 +35,7 @@ struct Call {
     api_base: Option<String>,
     api_key: Option<String>,
     headers: BTreeMap<String, String>,
-    settings: Settings,
+    settings: CaseSettings,
     options: RerankParams,
     non_default: RerankParams,
     responses: Vec<Reply>,
@@ -48,6 +48,32 @@ struct Reply {
     body: String,
 }
 
+// the answers COHERE_API_KEY and CO_API_KEY give the leaf, beside the module's litellm.cohere_key; serde's flatten refuses deny_unknown_fields
+#[derive(Deserialize)]
+struct CaseSettings {
+    #[serde(default)]
+    cohere_api_key: Option<SecretString>,
+    #[serde(default)]
+    co_api_key: Option<SecretString>,
+    #[serde(flatten)]
+    module: Settings,
+}
+
+impl CaseSettings {
+    // get_secret_str("COHERE_API_KEY") or get_secret_str("CO_API_KEY") or litellm.cohere_key, an empty env answer reading the next
+    fn headers(
+        &self,
+        caller: &BTreeMap<String, String>,
+        api_key: Option<&SecretString>,
+    ) -> Result<BTreeMap<String, String>, CohereRerankError> {
+        let environment_key = [&self.cohere_api_key, &self.co_api_key]
+            .into_iter()
+            .flatten()
+            .find(|secret| !secret.expose_secret().is_empty());
+        request_headers(caller, api_key, environment_key, &self.module)
+    }
+}
+
 pub(crate) struct Op;
 
 impl Helper for Op {
@@ -58,8 +84,10 @@ impl Helper for Op {
         for call in &input.calls {
             let key = call.api_key.as_deref().map(SecretString::from);
             let mapped = map_rerank_params(call.version, &call.options, &call.non_default);
-            let headers =
-                request_headers(&call.headers, key.as_ref(), &call.settings).or_value_error()?;
+            let headers = call
+                .settings
+                .headers(&call.headers, key.as_ref())
+                .or_value_error()?;
             let body =
                 transform_rerank_request(call.version, &call.model, &mapped).or_value_error()?;
             for reply in &call.responses {

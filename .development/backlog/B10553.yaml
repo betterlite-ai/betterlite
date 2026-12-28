@@ -1,13 +1,13 @@
 id: B10553
 milestone: M8 platform
 title: The router assembly hands RouterCompletion B336's compaction adapter
-status: todo
+status: done
 depends_on: [B336, B10548]
 file: tasks/B10553-assembly-compaction-adapter.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4430

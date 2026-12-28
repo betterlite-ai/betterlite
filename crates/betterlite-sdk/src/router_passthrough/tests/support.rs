@@ -1,3 +1,4 @@
+use crate::router_completion::tests::{NoMetadata, TestLookup};
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
@@ -5,6 +6,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput;
 use betterlite_core::api::passthrough_call::success::PassthroughLog;
@@ -41,13 +43,14 @@ use crate::call_wrapper::target::CallTarget;
 use crate::router_call_contract::error::{FailureCause, GenericError};
 use crate::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use crate::router_completion::ports::{
-    Compaction, DeploymentClients, ErrorStamps, FallbackRuns, FallbackStreamHelpers,
-    PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers, StreamWrappers,
+    CallCompaction, Compaction, DeploymentClients, ErrorStamps, FallbackRuns,
+    FallbackStreamHelpers, PromptManagement, ReasoningSteps, RouterMetrics, Routing, Schedulers,
+    StreamWrappers,
 };
 use crate::router_completion::types::{
     AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, PreparedHidden,
-    RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer, SyncAttempt,
-    SyncBridge,
+    PromptCalls, RouterError, RouterService, RouterStream, Selection, StreamTakeover, SyncAnswer,
+    SyncAttempt, SyncBridge,
 };
 use crate::router_completion::{RouterCompletion, RouterCompletionParts, RouterSettings};
 use crate::router_generic::ports::{
@@ -171,6 +174,8 @@ pub(crate) fn generic_request(args: RequestMap) -> GenericRequest {
     GenericRequest {
         call_type: String::from(ALLM_PASSTHROUGH_ROUTE),
         args,
+        logging: None,
+        caller: None,
     }
 }
 
@@ -394,7 +399,9 @@ impl RecordingExecutor {
 #[async_trait]
 impl GenericCallExecutor for RecordingExecutor {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let GenericRequest { call_type, args } = request;
+        let GenericRequest {
+            call_type, args, ..
+        } = request;
         self.calls
             .lock()
             .expect("the call log lock is not poisoned")
@@ -448,6 +455,7 @@ pub(crate) fn router_with(
 fn completion_parts() -> RouterCompletionParts {
     RouterCompletionParts {
         routing: Arc::new(NoDeployment),
+        api_base: Arc::new(TestLookup),
         stamps: Arc::new(Unused),
         fallbacks: Arc::new(Unused),
         helpers: Arc::new(Unused),
@@ -462,6 +470,7 @@ fn completion_parts() -> RouterCompletionParts {
             runtime: Handle::current(),
         },
         clock: Arc::new(Unused),
+        metadata: Arc::new(NoMetadata),
         bridge: Arc::new(Unused),
         async_target: Arc::new(Unused),
         sync_target: Arc::new(Unused),
@@ -625,13 +634,33 @@ impl ReasoningSteps for Unused {
     }
 }
 
-#[async_trait]
+// generic_call_with_fallbacks opens one handle per call, and the passthrough rule leaves it unused
 impl Compaction for Unused {
+    fn begin(&self, _surface: &str) -> Arc<dyn CallCompaction> {
+        Arc::new(Self)
+    }
+}
+
+#[async_trait]
+impl CallCompaction for Unused {
+    async fn arm(
+        &self,
+        _group: &str,
+        _request: &RequestMap,
+        _messages: &Json,
+        _caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<(), RouterError> {
+        panic!("the passthrough route arms no compaction")
+    }
+
+    fn pending(&self, _request: &RequestMap) -> bool {
+        panic!("the passthrough route selects no deployment")
+    }
+
     async fn compact(
         &self,
         _deployment: &Deployment,
         _request: RequestMap,
-        _surface: &str,
     ) -> Result<RequestMap, RouterError> {
         panic!("the passthrough route selects no deployment")
     }
@@ -683,8 +712,10 @@ impl DeploymentClients for Unused {
         &self,
         _deployment: &Deployment,
         _request: &RequestMap,
-    ) -> Option<Box<dyn DeploymentSlot>> {
-        panic!("the passthrough route selects no deployment")
+    ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError> {
+        Err(RouterError::from(
+            "the passthrough route selects no deployment",
+        ))
     }
 }
 
@@ -694,7 +725,11 @@ impl PromptManagement for Unused {
         panic!("the passthrough route never reaches prompt management")
     }
 
-    async fn factory(&self, _request: RequestMap) -> Result<AsyncAnswer, RouterError> {
+    async fn factory(
+        &self,
+        _calls: PromptCalls<'_>,
+        _request: RequestMap,
+    ) -> Result<AsyncAnswer, RouterError> {
         panic!("the passthrough route never reaches prompt management")
     }
 }
@@ -790,7 +825,7 @@ impl MessagesCall for Unused {
     async fn call(
         &self,
         _input: MessagesNativeCallInput,
-    ) -> Result<MessagesCallAnswer, ErrorClass> {
+    ) -> Result<MessagesCallAnswer, GenericError> {
         panic!("the passthrough route is not anthropic_messages")
     }
 }

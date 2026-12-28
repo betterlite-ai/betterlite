@@ -4,14 +4,12 @@ use betterlite_config::sections::fallback_plans::chains::{
 };
 use betterlite_config::sections::settings::{DbRow, SettingsStore};
 use betterlite_config::types::Config;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
-use betterlite_db::postgres_store::session::PostgresStore;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::resource_repository::config::decode_config_json;
 use betterlite_db::resource_repository::config::{ConfigError, ConfigRepository};
-use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
+use betterlite_models::source::CatalogStore;
 use betterlite_router::fallback_plans::chains::{ProviderNames, get_fallback_model_group};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -20,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tokio::sync::{OnceCell, Semaphore, watch};
 pub mod error;
+mod tests;
 use self::error::FallbackError as Failure;
 const ROW: &str = "router_settings";
 type Plans = BTreeMap<Kind, Vec<Entry>>;
@@ -57,24 +56,19 @@ pub trait Repository: Send + Sync {
     async fn read(&self) -> Result<Option<JsonData>, ConfigError>;
     async fn write(&self, data: JsonData) -> Result<(), ConfigError>;
 }
-fn config_row<'db>(db: &'db PostgresStore, available: &'db Availability) -> ConfigRepository<'db> {
-    let client = PrismaClient {
-        writer: db,
-        reader: db,
-        availability: available,
-    };
-    ConfigRepository::new(Some(client), true)
-}
+// the config row keeps LiteLLM's use_writer=True over the routed client
 #[async_trait]
-impl Repository for PostgresStore {
+impl Repository for RoutedStores {
     async fn read(&self) -> Result<Option<JsonData>, ConfigError> {
-        let availability = Availability::default();
-        let row = config_row(self, &availability).get_param(ROW).await?;
+        let row = ConfigRepository::new(Some(self.client()), true)
+            .get_param(ROW)
+            .await?;
         Ok(row.map(|param| param.param_value))
     }
     async fn write(&self, data: JsonData) -> Result<(), ConfigError> {
-        let availability = Availability::default();
-        config_row(self, &availability).set_param(ROW, data).await?;
+        ConfigRepository::new(Some(self.client()), true)
+            .set_param(ROW, data)
+            .await?;
         Ok(())
     }
 }
@@ -88,11 +82,18 @@ pub struct Service {
     live: OnceCell<Snapshot>,
     writer: Semaphore,
     registry: JSONProviderRegistry,
-    catalog: Arc<ModelCatalog>,
+    // the provider of a bare model name comes from the map the store holds when the lookup runs
+    model_cost: Arc<CatalogStore>,
 }
 impl Service {
     #[must_use]
-    pub fn new(config: &Config, yaml: SettingsStore, store: Store, models: Models) -> Self {
+    pub fn new(
+        config: &Config,
+        yaml: SettingsStore,
+        store: Store,
+        models: Models,
+        model_cost: Arc<CatalogStore>,
+    ) -> Self {
         let plans = &config.sections.fallback_plans;
         Self {
             initial: BTreeMap::from([
@@ -106,7 +107,7 @@ impl Service {
             live: OnceCell::new(),
             writer: Semaphore::new(1),
             registry: JSONProviderRegistry::load(),
-            catalog: BundledCatalog::default().get(),
+            model_cost,
         }
     }
     async fn load(&self) -> Result<(SettingsStore, Plans), Failure> {
@@ -138,8 +139,9 @@ impl Service {
     pub async fn get(&self, model: &str, kind: Kind) -> Outcome {
         let models = self.models.as_ref().ok_or(Failure::NoRouter)?;
         let live = self.live.get_or_init(|| self.restore()).await;
+        let model_cost = self.model_cost.load();
         let names = ProviderNames {
-            catalog: &self.catalog,
+            catalog: &model_cost.catalog,
             known_model_names: models,
             custom_providers: &BTreeSet::new(),
             environment: &BTreeMap::new(),

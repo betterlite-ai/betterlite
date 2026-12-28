@@ -1,0 +1,13 @@
+kind: helper
+name: a2a-forwarding-headers-trace-id
+call:
+  b4788:
+    operation: forwarding_headers
+    caller_identity:
+      - [X-LiteLLM-User-Id, user-1]
+    trace_id: trace-1
+    agent_extra_headers: null
+    backend_auth: null
+env: {}
+compare:
+  ignore: []

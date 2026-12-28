@@ -141,6 +141,7 @@ dod:
     proof: [config-regression]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^api::/) | test(/^routes::realtime::/) | test(/^app::inference::router_calls::/) | test(/^realtime_calls::/)'
   commands:
     - id: http-live-tests
       why: a realtime HTTP call still reads a section copy, or reads past a set value

@@ -1,0 +1,109 @@
+# With the premiumUser branch exposed the add and edit forms send auth as a Boolean; without it they leave auth out and
+# the stored value stays, which on create is the declared default true. PassThroughGuardrailsSection sends a name-keyed
+# mapping: a guardrail with chosen fields carries request_fields and response_fields arrays, an untouched one is null.
+# The edit modal drops an emptied selection, so the stored mapping survives that edit. The names come from the config.
+name: ui-passthrough-settings-guardrail-and-auth-form
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+  guardrails:
+    - guardrail_name: pt-fields
+      litellm_params: {guardrail: tool_policy, mode: pre_call}
+    - guardrail_name: pt-whole
+      litellm_params: {guardrail: tool_policy, mode: pre_call}
+env: {ORACLE_CASE_GROUP: ui-passthrough-settings-guardrail-and-auth-form}
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  # premium branch on: auth goes as true, and both guardrails are chosen
+  - request:
+      method: POST
+      path: /config/pass_through_endpoint
+      headers: &admin {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body:
+        path: /ui-pt-guard
+        target: https://guard.example.invalid/search
+        include_subpath: true
+        headers: {x-api-key: sk-pt-guard-dummy-1234}
+        auth: true
+        guardrails:
+          pt-fields: {request_fields: [query, "documents[*]"], response_fields: ["results[*]"]}
+          pt-whole: null
+    captures: [{name: guard, source: {body: {pointer: /endpoints/0/id}}}]
+    compare: &row0
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /endpoints/0/id, why: each gateway mints its own uuid for the saved row}]
+  # premium branch off: no auth key and no guardrail
+  - request:
+      method: POST
+      path: /config/pass_through_endpoint
+      headers: *admin
+      body:
+        path: /ui-pt-open
+        target: https://open.example.invalid/hook
+        include_subpath: true
+        headers: {x-hook-name: pt-open}
+    captures: [{name: open, source: {body: {pointer: /endpoints/0/id}}}]
+    compare: *row0
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: *admin, body: null}
+    compare: &rows
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /endpoints/0/id, why: each gateway mints its own uuid for the saved row}
+        - {pointer: /endpoints/1/id, why: each gateway mints its own uuid for the saved row}
+  # the premium edit switches auth off and clears the guardrail selection, which the modal leaves out of the body
+  - request:
+      method: POST
+      path: "/config/pass_through_endpoint/{{capture:guard:query}}"
+      headers: *admin
+      body:
+        path: /ui-pt-guard
+        target: https://guard.example.invalid/search
+        headers: {x-api-key: sk-pt-guard-dummy-1234}
+        include_subpath: true
+        cost_per_request: 0
+        auth: false
+    compare: *row0
+  # the edit without the premium branch sends no auth, and picks one guardrail with no fields
+  - request:
+      method: POST
+      path: "/config/pass_through_endpoint/{{capture:open:query}}"
+      headers: *admin
+      body:
+        path: /ui-pt-open
+        target: https://open.example.invalid/hook
+        headers: {x-hook-name: pt-open}
+        include_subpath: true
+        cost_per_request: 0
+        guardrails: {pt-whole: null}
+    compare: *row0
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /endpoints/0/id, why: each gateway mints its own uuid for the saved row}
+        - {pointer: /endpoints/1/id, why: each gateway mints its own uuid for the saved row}
+      expected_difference:
+        - pointer: /endpoints/0/auth
+          reference: false
+          rust: false
+          why: the premium edit sent auth false over the stored true
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3666-L3676
+        - pointer: /endpoints/0/guardrails/pt-fields/request_fields/1
+          reference: "documents[*]"
+          rust: "documents[*]"
+          why: an edit without guardrails keeps the stored mapping and its field lists
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/pass_through_endpoints/pass_through_endpoints.py#L3666-L3676
+        - pointer: /endpoints/1/auth
+          reference: true
+          rust: true
+          why: a create without auth stores the declared default true, and the later edit sent none
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_types.py#L2532-L2535

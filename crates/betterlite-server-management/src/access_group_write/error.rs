@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_invalidation::error::InvalidationError;
 use betterlite_db::database_faults::native::is_native_transport_error;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
 use serde::Serialize;
 use thiserror::Error;
@@ -106,11 +107,6 @@ where
         links = links.saturating_add(1);
     }
     false
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
 }
 
 #[derive(Serialize)]

@@ -1,0 +1,145 @@
+id: B10582
+title: The interaction transports run the provider's access step before they build a request, and hand its token to every credentialed config method
+description: >-
+  LiteLLM's VertexAIInteractionsConfig mints a Google access token inside validate_environment, get_complete_url and
+  each by-id transform (vertex_ai/interactions/transformation.py L65-L149: _mint, _target, validate_environment,
+  get_complete_url, _interaction_by_id_request), through VertexBase's synchronous cache lookup. betterlite's interaction
+  traits keep those methods synchronous (CreateInteractionConfig in crates/betterlite-http/src/interactions/create.rs,
+  GetInteractionConfig in get.rs, InteractionLifecycleConfig in lifecycle.rs), while every Vertex mint in betterlite is
+  async (betterlite-vertex vertex_interactions/mint.rs MintAccessToken, token_cache.rs get_access_token), so no Vertex
+  config can implement them. This task adds one access step the transports run before they prepare a request, the
+  way GenAI's GenerateContentHttpConfig::auth_token_and_url (betterlite-core api/genai_http) resolves its token ahead of
+  the URL, and hands its answer to the sync methods as a typed field. B10583's Vertex config mints there; the Gemini
+  config answers no access.
+
+
+  The step. Module `interactions::base::access` (crates/betterlite-http/src/interactions/base/access.rs, declared with
+  `pub mod access;` in base.rs). `ProviderAccess { pub token: SecretString, pub project: String }` (Clone, Debug), the
+  two values Vertex's _mint returns. `pub type AccessFuture<'call, Error> = Pin<Box<dyn Future<Output =
+  Result<Option<ProviderAccess>, Error>> + Send + 'call>>`, Send by decisions/2026-11-18-provider-futures-send.md.
+  `pub trait InteractionAccess: ErrorClasses` with `fn access<'call>(&'call self, litellm_params: &'call Params) ->
+  AccessFuture<'call, Self::Error>` for the async transports and `fn access_blocking(&self, litellm_params: &Params)
+  -> Result<Option<ProviderAccess>, Self::Error>` for the blocking ones, the send and send_blocking pair
+  betterlite-secret-managers already uses (secret_read_dispatch/reqwest_exchange.rs L85-L95). CreateInteractionConfig,
+  GetInteractionConfig and InteractionLifecycleConfig take InteractionAccess as a supertrait.
+
+
+  The records. EnvironmentRequest and InteractionIdRequest (get.rs) and CompleteUrlRequest (create.rs) get `access:
+  Option<&'request ProviderAccess>` beside the api_key B10559 added. create's prepare and provider_requests, get's
+  prepare and lifecycle's prepare take the resolved access and pass it into every literal they build. TransformRequest
+  gets no field: transform_request reads no credential at the pin (gemini/interactions/transformation.py L161-L252).
+
+
+  The transports. Each runs the step once, after it picks its client and before prepare, which keeps LiteLLM's order:
+  the client, then validate_environment's mint, then api_base (http_handler.py L131-L148 and L365-L381). The async
+  create (create/asynchronous.rs), get (get/asynchronous.rs) and the lifecycle handler's connect-then-exchange
+  (lifecycle/asynchronous.rs) await `config.access(request.litellm_params)`; the blocking create, get, delete and cancel
+  (the synchronous.rs files) call access_blocking. An access error is the config's own error class
+  (CreateInteractionError::Provider, GetInteractionError::Provider, LifecycleError::Provider), before any pre-call
+  record and any upstream request. One access per call stands for LiteLLM's two or three mints, whose later ones the
+  token cache answers with the same token and project.
+
+
+  The post-call record. agents_delete_versions.rs keeps a private record_post_call (L197-L205) that writes
+  original_response and additional_args into Logging.model_call_details, as LiteLLM's post_call does. Move it onto
+  Logging in base.rs as `pub fn record_post_call(&mut self, original_response: &str, additional_args: Params)` beside
+  record_pre_call, and call it from agents_delete_versions with an empty map; B10583's transform_response calls it with
+  {"complete_input_dict": {}} (gemini/interactions/transformation.py L262-L265), so no second copy is written.
+
+
+  Implementors. Every config that implements one of the three traits gets an InteractionAccess impl answering Ok(None)
+  from both methods: the fixtures in betterlite-http's create/tests/support.rs, get/tests.rs and
+  lifecycle/tests/support.rs, and betterlite-core's api/interactions/get/tests/support.rs,
+  lifecycle/tests/support.rs and B3499's create/tests/support.rs. Nothing under tools/oracle/src implements them
+  (grep before you start; if one does, it gets the same impl and goes in this task's scope).
+
+
+  Tests, each named access_<what>. betterlite-http create::tests (a new tests/access.rs declared in create/tests.rs):
+  a fixture whose access answers token minted-token and project fixture-project records the access that
+  validate_environment and get_complete_url see, sync and async, and the mock upstream receives the URL the fixture
+  built from that project; access runs once and before validate_environment; an access error answers the provider
+  error with no upstream request and no pre_call record. get::tests and lifecycle::tests (delete and cancel) check the
+  same through EnvironmentRequest and InteractionIdRequest, in new child files (get/tests/access.rs declared in
+  get/tests.rs, which already holds 752 of its 1000 lines, and lifecycle/tests/access.rs), and that the blocking transports call access_blocking while
+  the async ones call access. base::tests: record_post_call writes original_response as text and the given
+  additional_args, and agents_delete_versions' tests still see the same two keys.
+scope:
+  paths:
+    - crates/betterlite-http/src/interactions/base.rs
+    - crates/betterlite-http/src/interactions/base/access.rs
+    - crates/betterlite-http/src/interactions/base/tests.rs
+    - crates/betterlite-http/src/interactions/agents_delete_versions.rs
+    - crates/betterlite-http/src/interactions/agents_delete_versions/**
+    - crates/betterlite-http/src/interactions/create.rs
+    - crates/betterlite-http/src/interactions/create/**
+    - crates/betterlite-http/src/interactions/get.rs
+    - crates/betterlite-http/src/interactions/get/**
+    - crates/betterlite-http/src/interactions/lifecycle.rs
+    - crates/betterlite-http/src/interactions/lifecycle/**
+    - crates/betterlite-core/src/api/interactions/create/tests.rs
+    - crates/betterlite-core/src/api/interactions/create/tests/**
+    - crates/betterlite-core/src/api/interactions/get/tests.rs
+    - crates/betterlite-core/src/api/interactions/get/tests/**
+    - crates/betterlite-core/src/api/interactions/lifecycle/tests.rs
+    - crates/betterlite-core/src/api/interactions/lifecycle/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/vertex_ai/interactions/transformation.py#L65-L149
+    why: The Vertex config mints in validate_environment, get_complete_url and every by-id transform, the calls the access step stands for.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/http_handler.py#L131-L148
+    why: The create handler picks the client, then validate_environment, then get_complete_url, the order the step keeps.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/interactions/http_handler.py#L365-L381
+    why: The get handler reads api_base only after validate_environment has minted.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/interactions/transformation.py#L254-L280
+    why: transform_response's post_call with complete_input_dict {}, the second caller of the moved record_post_call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/litellm_logging.py#L1555-L1564
+    why: post_call writes original_response and additional_args into model_call_details.
+dod:
+  - text: >-
+      InteractionAccess is a supertrait of the three interaction config traits, and every async transport awaits its
+      access step and every blocking one calls access_blocking, once per call and before validate_environment.
+    proof: [access-tests]
+  - text: >-
+      The access answer reaches validate_environment, get_complete_url and the get, delete and cancel transforms through
+      the typed access field, and an access error ends the call before any pre-call record or upstream request.
+    proof: [access-tests]
+  - text: Logging.record_post_call is the one post-call record, and agents_delete_versions uses it.
+    proof: [post-call-tests]
+  - text: The interaction, agent transport and core interaction tests still pass on the new supertrait.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: access-tests
+      why: a transport skips the access step, runs it in the wrong place or form, or the access never reaches a config method
+      run: >-
+        cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^interactions::create::tests::.*access_/)'
+        && cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^interactions::get::tests::.*access_/)'
+        && cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^interactions::lifecycle::tests::.*access_/)'
+    - id: post-call-tests
+      why: the post-call record is still private to the agents transport or writes other keys
+      run: >-
+        if grep -q 'fn record_post_call' crates/betterlite-http/src/interactions/agents_delete_versions.rs; then exit 1; fi
+        && cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^interactions::base::tests::.*post_call/)'
+    - id: regressions
+      why: the supertrait or the new record field broke an interaction, agent transport or core interaction test
+      run: >-
+        grep -q 'pub trait InteractionAccess' crates/betterlite-http/src/interactions/base/access.rs
+        && cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^interactions::/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^api::interactions::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The Vertex mint itself, its blocking form and the Gemini config that answers no access: B10583."
+  - "The typed api_key on the same records: B10559, which lands first."
+  - "The managed-agents traits (agents_create_read.rs, agents_delete_versions.rs AgentsConfig): Gemini-only at the pin, no Vertex arm, so they get no access step; only record_post_call moves out of agents_delete_versions."
+  - "core's BaseInteractionsAPIConfig and its contract records (api/interactions/contract): no transport calls them, so they get no access field."
+pitfalls:
+  - "access_blocking runs in the blocking transports, which already refuse to work inside a runtime because reqwest::blocking does; a config's blocking form must answer an error there, never block_on inside a runtime."
+  - "The pre-call record still logs the empty api_key LiteLLM logs; never write ProviderAccess.token into it or into model_call_details."
+  - "lifecycle's async handler splits connect and exchange; run the step between them, once per operation, so delete and cancel each mint once."
+  - "SecretString's Debug hides the token, so a test that checks the access reached the config reads it with expose_secret."
+review_level: security
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

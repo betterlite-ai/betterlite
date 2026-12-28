@@ -39,8 +39,7 @@ description: >-
   betterlite-tokenizer's runtime_counter(config, client, bundled catalog); strategy from
   routing/strategy_dispatch.rs strategy_from_config over router_settings.routing_strategy; enable_pre_call_checks from
   config.sections.static_eligibility; drop_params from config.sections.drop_params (litellm.drop_params); cooldown the
-  Runtime's `cooldowns` (B10403's CooldownPolicyService, which implements B10402's SetCooldown) and cooldown_time from
-  routing/cooldown_decisions.rs cooldown_policy; content_policy_fallbacks and fallback_groups (the default fallbacks
+  Runtime's `cooldowns` (B10403's CooldownPolicyService, which implements B10402's SetCooldown) and cooldown_time `Seconds(config.sections.cooldown_decisions.cooldown_time)`, the value the policy holds (cooldown_policy moves from routing/cooldown_decisions.rs to betterlite-router in B10616, so read the section, which stays where it is); content_policy_fallbacks and fallback_groups (the default fallbacks
   B399's gate counts as an available content-policy target, _has_content_policy_fallback, router.py L8450-L8467) as
   config.sections.fallback_plans resolves them; tool_calls a `CallerToolCalls` in
   router_completion/tool_calls.rs, the server's implementation of B8630's ToolCallViews: it holds
@@ -99,6 +98,7 @@ description: >-
   cases; B10418 and B10419 prove it over HTTP.
 scope:
   paths:
+  - "crates/betterlite-server/src/routing/routing_timeouts/tests.rs"
   - crates/betterlite-server/src/app/inference/router_completion.rs
   - crates/betterlite-server/src/app/inference/router_completion/**
   - crates/betterlite-server/src/state/shared.rs
@@ -107,6 +107,20 @@ scope:
   - crates/betterlite-config/src/sections/fallback_plans/**
   - crates/betterlite-config/src/sections/routing_timeouts.rs
   - crates/betterlite-config/src/sections/routing_timeouts/**
+  - crates/betterlite-router-ports/src/completion_ports/fallbacks.rs
+  - crates/betterlite-router/src/fallback_plans/tests.rs
+  - crates/betterlite-router/src/catalog_queries/tests.rs
+  - crates/betterlite-router/src/fallback_attempts/tests.rs
+  - crates/betterlite-router/src/search_tool_routing/tests.rs
+  - crates/betterlite-auth/src/auth_model_lists/tests.rs
+  - crates/betterlite-server-management/src/model_listing/tests/info.rs
+  - tools/oracle/src/helpers/server/auth_model_lists.rs
+  - tools/oracle/src/router_probes/fallback_attempts.rs
+  - tools/oracle/src/router_probes/fallback_plans.rs
+  - crates/betterlite-router/src/search_tool_routing/tests/**
+  - crates/betterlite-router-ports/src/call_ports/tests.rs
+  - crates/betterlite-router-ports/src/call_ports/tests/pure_cases.rs
+  - crates/betterlite-router-ports/src/call_ports/tests/messages_cases.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6992-L7004
@@ -138,6 +152,7 @@ dod:
   proof: [assembly-home]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^app::inference::router_completion::/) | test(/^sections::fallback_plans::tests::/) | test(/^sections::routing_timeouts::tests::/)'
   commands:
   - id: assembly-tests
     why: RouterCompletion cannot be assembled from the startup router, or the handle source, the queue or the Runtime check does not reach the parts

@@ -179,17 +179,19 @@ where
     }
 
     // update_response_metadata for the success paths, which hold the final response
-    fn update_metadata(&self, outcome: &CallOutcome) {
+    async fn update_metadata(&self, outcome: &mut CallOutcome) {
         steps::update_metadata(
             self.wrapper,
             self.logging.as_ref(),
             &CallView {
+                call_type: &self.call_type,
                 request: &self.request,
                 model: self.model.as_deref(),
             },
             steps::times(self.start, self.end, self.wrapper.clock.as_ref()),
             outcome,
-        );
+        )
+        .await;
     }
 
     // the deployment hooks may convert the request, so the logging object follows the hook's stream value

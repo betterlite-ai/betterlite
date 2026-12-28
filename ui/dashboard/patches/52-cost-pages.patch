@@ -1,0 +1,186 @@
+diff --git a/ui/litellm-dashboard/src/app/(dashboard)/cost-optimization/_components/PromptCompressionTab.tsx b/ui/litellm-dashboard/src/app/(dashboard)/cost-optimization/_components/PromptCompressionTab.tsx
+--- a/ui/litellm-dashboard/src/app/(dashboard)/cost-optimization/_components/PromptCompressionTab.tsx
++++ b/ui/litellm-dashboard/src/app/(dashboard)/cost-optimization/_components/PromptCompressionTab.tsx
+@@ -182,19 +182,5 @@
+                 </FormField>
+               </FieldGroup>
+-              <div className="mt-6 mb-4 rounded-lg border border-warning/20 bg-warning/10 p-3">
+-                <p className="text-sm text-warning">
+-                  Applying compression to all requests is available to all users. Enabling it selectively per key or
+-                  team is a LiteLLM Enterprise feature. Get a trial key{" "}
+-                  <a
+-                    href="https://www.litellm.ai/#pricing"
+-                    target="_blank"
+-                    rel="noopener noreferrer"
+-                    className="underline"
+-                  >
+-                    here
+-                  </a>
+-                </p>
+-              </div>
+-              <div className="flex justify-end">
++              <div className="mt-6 flex justify-end">
+                 <Button type="submit" disabled={isSaving}>
+                   {isSaving && <UiLoadingSpinner className="size-4" />}
+diff --git a/ui/litellm-dashboard/src/components/cloudzero_export_modal.integration.test.tsx b/ui/litellm-dashboard/src/components/cloudzero_export_modal.integration.test.tsx
+--- a/ui/litellm-dashboard/src/components/cloudzero_export_modal.integration.test.tsx
++++ b/ui/litellm-dashboard/src/components/cloudzero_export_modal.integration.test.tsx
+@@ -9,10 +9,10 @@
+ }));
+
+-vi.mock("@/components/networking", () => ({
+-  getGlobalLitellmHeaderName: () => "Authorization",
+-}));
++vi.mock("@/components/networking", async () => {
++  const { createApiClient } = await import("@/lib/http/client");
++  return { apiClient: createApiClient({ getBaseUrl: () => "", getAuthHeaderName: () => "Authorization" }) };
++});
+
+-const jsonResponse = (status: number, body: unknown) =>
+-  ({ ok: status >= 200 && status < 300, status, json: async () => body }) as Response;
++const jsonResponse = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
+
+ const bodyOf = (call: unknown[]) => JSON.parse((call[1] as RequestInit).body as string);
+diff --git a/ui/litellm-dashboard/src/components/cloudzero_export_modal.tsx b/ui/litellm-dashboard/src/components/cloudzero_export_modal.tsx
+--- a/ui/litellm-dashboard/src/components/cloudzero_export_modal.tsx
++++ b/ui/litellm-dashboard/src/components/cloudzero_export_modal.tsx
+@@ -2,5 +2,7 @@
+ import { CircleCheck, FileDown } from "lucide-react";
+ import { z } from "zod/v4";
+-import { getGlobalLitellmHeaderName } from "@/components/networking";
++import { apiClient } from "@/components/networking";
++import { ApiError, extractProxyErrorMessage } from "@/lib/http/client";
++import { resolveLogoSrc } from "@/lib/assetPaths";
+ import { toast } from "@/lib/toast";
+ import { Alert, AlertDescription, AlertTitle } from "@/components/shared/Alert";
+@@ -29,7 +31,11 @@
+
+ interface CloudZeroSettingsView {
+-  api_key_masked: string;
+-  connection_id: string;
+-  status: string;
++  api_key_masked: string | null;
++  connection_id: string | null;
++  status: string | null;
++}
++
++interface CloudZeroMessage {
++  message?: string;
+ }
+
+@@ -56,25 +62,17 @@
+     setSettingsLoading(true);
+     try {
+-      const response = await fetch("/cloudzero/settings", {
+-        method: "GET",
+-        headers: {
+-          [getGlobalLitellmHeaderName()]: `Bearer ${accessToken}`,
+-          "Content-Type": "application/json",
+-        },
+-      });
+-
+-      if (response.ok) {
+-        const settings = await response.json();
++      const settings = await apiClient.get<CloudZeroSettingsView>("/cloudzero/settings", { accessToken });
++      // The proxy answers null fields until CloudZero is set up, so the first save still goes to /cloudzero/init
++      if (settings.api_key_masked || settings.connection_id) {
+         setExistingSettings(settings);
+         // Pre-populate form with existing settings (except masked API key)
+-        form.setValue("connection_id", settings.connection_id);
+-      } else if (response.status !== 404) {
+-        // 404 means no settings configured yet, which is fine
+-        const errorData = await response.json();
+-        toast.fromError(`Failed to load existing settings: ${errorData.error || "Unknown error"}`);
++        form.setValue("connection_id", settings.connection_id ?? "");
+       }
+     } catch (error) {
+-      console.error("Error loading CloudZero settings:", error);
+-      toast.fromError("Failed to load existing settings");
++      // 404 means no settings configured yet, which is fine
++      if (!(error instanceof ApiError && error.status === 404)) {
++        console.error("Error loading CloudZero settings:", error);
++        toast.fromError(`Failed to load existing settings: ${extractProxyErrorMessage(error)}`);
++      }
+     } finally {
+       setSettingsLoading(false);
+@@ -99,30 +97,15 @@
+       };
+
+-      const response = await fetch(endpoint, {
+-        method,
+-        headers: {
+-          [getGlobalLitellmHeaderName()]: `Bearer ${accessToken}`,
+-          "Content-Type": "application/json",
+-        },
+-        body: JSON.stringify(payload),
++      const data = await apiClient.request<CloudZeroMessage>(method, endpoint, { accessToken, body: payload });
++      toast.success(data.message || "CloudZero settings saved successfully");
++      setExistingSettings({
++        api_key_masked: values.api_key.substring(0, 4) + "****" + values.api_key.slice(-4),
++        connection_id: values.connection_id,
++        status: "configured",
+       });
+-
+-      const data = await response.json();
+-
+-      if (response.ok) {
+-        toast.success(data.message || "CloudZero settings saved successfully");
+-        setExistingSettings({
+-          api_key_masked: values.api_key.substring(0, 4) + "****" + values.api_key.slice(-4),
+-          connection_id: values.connection_id,
+-          status: "configured",
+-        });
+-        return true;
+-      } else {
+-        toast.fromError(data.error || "Failed to save CloudZero settings");
+-        return false;
+-      }
++      return true;
+     } catch (error) {
+       console.error("Error saving CloudZero settings:", error);
+-      toast.fromError("Failed to save CloudZero settings");
++      toast.fromError(error instanceof ApiError ? error.message : "Failed to save CloudZero settings");
+       return false;
+     } finally {
+@@ -139,27 +122,16 @@
+     setExportLoading(true);
+     try {
+-      const response = await fetch("/cloudzero/export", {
+-        method: "POST",
+-        headers: {
+-          [getGlobalLitellmHeaderName()]: `Bearer ${accessToken}`,
+-          "Content-Type": "application/json",
+-        },
+-        body: JSON.stringify({
++      const data = await apiClient.post<CloudZeroMessage>("/cloudzero/export", {
++        accessToken,
++        body: {
+           limit: 100000,
+           operation: "replace_hourly",
+-        }),
++        },
+       });
+-
+-      const data = await response.json();
+-
+-      if (response.ok) {
+-        toast.success(data.message || "Export to CloudZero completed successfully");
+-        onClose();
+-      } else {
+-        toast.fromError(data.error || "Failed to export to CloudZero");
+-      }
++      toast.success(data.message || "Export to CloudZero completed successfully");
++      onClose();
+     } catch (error) {
+       console.error("Error exporting to CloudZero:", error);
+-      toast.fromError("Failed to export to CloudZero");
++      toast.fromError(error instanceof ApiError ? error.message : "Failed to export to CloudZero");
+     } finally {
+       setExportLoading(false);
+@@ -212,5 +184,5 @@
+         <div className="flex items-center gap-2">
+           <img
+-            src="/cloudzero.png"
++            src={resolveLogoSrc("/cloudzero.png")}
+             alt="CloudZero"
+             className="w-5 h-5"

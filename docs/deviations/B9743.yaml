@@ -1,0 +1,28 @@
+task: B9743
+deviations:
+  - what: >-
+      The CloudZero export modal sends its settings read, init, settings update and export through the
+      dashboard's shared apiClient, so every call goes to the discovered proxy base with the discovered
+      auth header name, instead of root-relative fetch calls; its CloudZero logo src goes through
+      resolveLogoSrc and follows the server root path.
+    why: >-
+      A root-relative fetch reaches the dashboard's own origin, so the modal breaks on every deployment
+      where the API is not served at the page's origin root (a server root path, NEXT_PUBLIC_BASE_URL or a
+      worker URL), while every other CloudZero call already uses the proxy base.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/cloudzero_export_modal.tsx#L49-L166
+  - what: >-
+      The CloudZero export modal treats a settings reply with neither api_key_masked nor connection_id as
+      unconfigured, as useCloudZeroSettings already does, so the first save posts /cloudzero/init.
+    why: >-
+      GET /cloudzero/settings answers 200 with null fields until CloudZero is set up, so the modal took that
+      object as existing settings, hid the form and went straight to POST /cloudzero/export, which fails
+      while nothing is configured; initial setup from this modal could never succeed.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/cloudzero_export_modal.tsx#L66-L116
+  - what: >-
+      The Prompt Compression tab no longer shows the box that calls per-key or per-team compression a
+      LiteLLM Enterprise feature and links to a trial key; the form, its fields and the admin-only guardrail
+      create route stay as they are.
+    why: >-
+      README decision of 2026-10-24 has no paid tier, so the cost pages carry no subscription advertisements.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/app/(dashboard)/cost-optimization/_components/PromptCompressionTab.tsx#L184-L197
+kept_bugs: []

@@ -2,9 +2,10 @@
 
 use std::collections::BTreeMap;
 
+use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::{DEFAULT_ALEPH_ALPHA_BASE, Settings};
+use super::{CustomProviderItem, DEFAULT_ALEPH_ALPHA_BASE, Settings};
 use crate::loader::{ConfigError, ConfigLoader};
 
 fn key(secret: &SecretString) -> &str {
@@ -17,6 +18,7 @@ fn configured_settings() -> Settings {
         aleph_alpha_api_key: None,
         alephalpha_api_key: None,
         aleph_alpha_api_base: Some(String::from("https://env.example/complete")),
+        custom_provider_map: Vec::new(),
     }
 }
 
@@ -262,14 +264,54 @@ fn debug_hides_every_key_spelling() {
     assert!(!debug.contains("marker-tight-key"));
 }
 
-#[test]
-fn custom_provider_map_stays_unsupported() {
-    let error = ConfigLoader {
+// LiteLLM builds its list in config order and keeps duplicates, and item["provider"] fails on an entry without a key
+#[rstest]
+#[case::in_order_with_duplicates(
+    "litellm_settings:\n  custom_provider_map:\n    - {provider: my-llm, custom_handler: handlers.first}\n    - {provider: other, custom_handler: handlers.other}\n    - {provider: my-llm, custom_handler: handlers.last}\n",
+    Ok(vec![
+        ("my-llm", "handlers.first"),
+        ("other", "handlers.other"),
+        ("my-llm", "handlers.last"),
+    ])
+)]
+#[case::empty("litellm_settings:\n  custom_provider_map: []\n", Ok(Vec::new()))]
+#[case::no_provider(
+    "litellm_settings:\n  custom_provider_map:\n    - {provider: my-llm, custom_handler: handlers.first}\n    - {custom_handler: handlers.second}\n",
+    Err("litellm_settings.custom_provider_map[1] needs both provider and custom_handler")
+)]
+#[case::no_handler(
+    "litellm_settings:\n  custom_provider_map:\n    - {provider: my-llm}\n",
+    Err("litellm_settings.custom_provider_map[0] needs both provider and custom_handler")
+)]
+fn custom_provider_map_loads(
+    #[case] yaml: &str,
+    #[case] expected: Result<Vec<(&str, &str)>, &str>,
+) {
+    let loaded = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load("litellm_settings:\n  custom_provider_map: []\n")
-    .expect_err("the map has no reader yet");
-    assert!(matches!(error, ConfigError::Unsupported { .. }));
+    .load(yaml);
+    match (loaded, expected) {
+        (Ok(config), Ok(entries)) => {
+            let items: Vec<CustomProviderItem> = entries
+                .into_iter()
+                .map(|(provider, custom_handler)| CustomProviderItem {
+                    provider: provider.to_owned(),
+                    custom_handler: custom_handler.to_owned(),
+                })
+                .collect();
+            assert_eq!(
+                config.sections.proxy_custom_dispatch.custom_provider_map,
+                items
+            );
+        }
+        (Err(error), Err(message)) => {
+            assert!(matches!(error, ConfigError::Yaml { .. }));
+            assert!(error.to_string().contains(message));
+        }
+        (Ok(_), Err(message)) => panic!("the map loaded where it fails with {message}"),
+        (Err(error), Ok(_)) => panic!("the map failed to load: {error}"),
+    }
 }
 
 fn empty_config(environment: BTreeMap<String, String>) -> Settings {

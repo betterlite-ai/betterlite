@@ -11,8 +11,8 @@ use betterlite_auth::auth_request_models::sources::{
 };
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::model_catalog_lookup::alias::resolve_model_group_alias;
 
-use super::alias::resolve_model_group_alias;
 use super::rewrite::{Markers, RewriteRule};
 use crate::state::ServerState;
 

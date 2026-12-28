@@ -1,20 +1,29 @@
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::Request;
+use axum::extract::{Query, Request, State};
 use axum::http::{Method, StatusCode};
+use axum::response::IntoResponse;
+use axum::routing::get;
 use betterlite_auth::auth_identity::records::{
     CredentialRef, NetworkContext, Principal, SourceKey, UserIdentity,
 };
 use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType, Role};
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
 use betterlite_db::postgres_store::errors::DbError;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::prometheus_query::daily_spend::PrometheusDailySpend;
-use chrono::NaiveDate;
+use chrono::{DateTime, Days, NaiveDate};
 use rust_decimal::Decimal;
 use serde::Deserialize;
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use crate::auth::auth_identity::AuthContext;
@@ -28,6 +37,9 @@ use crate::spend::totals::state::TotalsState;
 use crate::spend::totals::store::{TotalsStore, TotalsStoreError};
 
 type Fetched<Row> = Result<Vec<Row>, TotalsStoreError>;
+
+pub(super) const GLOBAL_QUERY: &str = "sum(delta(litellm_spend_metric_total[1d]))";
+pub(super) const PROMETHEUS_DAYS: &str = r#"{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[[1724025600,"1.5"],[1724112000,"2"]]}]}}"#;
 
 #[derive(Clone, Copy)]
 pub(super) enum FakeFailure {
@@ -252,11 +264,14 @@ pub(super) struct Reply {
     pub(super) body: Vec<u8>,
 }
 
-pub(super) async fn call(
-    uri: &str,
-    identity: Option<&Principal>,
-    state: TotalsState<FakePrometheus>,
-) -> Reply {
+pub(super) async fn call<S>(uri: &str, identity: Option<&Principal>, state: TotalsState<S>) -> Reply
+where
+    S: DailySpendSource + 'static,
+{
+    respond(super::super::routes(state), uri, identity).await
+}
+
+pub(super) async fn respond(application: Router, uri: &str, identity: Option<&Principal>) -> Reply {
     let mut request = Request::builder()
         .method(Method::GET)
         .uri(uri)
@@ -267,10 +282,6 @@ pub(super) async fn call(
             principal: holder.clone(),
         });
     }
-    reply(super::super::routes(state), request).await
-}
-
-async fn reply(application: Router, request: Request<Body>) -> Reply {
     let response = application.oneshot(request).await.unwrap();
     let status = response.status();
     let body = to_bytes(response.into_body(), usize::MAX)
@@ -434,4 +445,78 @@ pub(super) struct ValidationIssue {
     pub(super) kind: String,
     pub(super) loc: Vec<String>,
     pub(super) msg: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RangeQuery {
+    query: String,
+    start: String,
+    end: String,
+    step: String,
+}
+
+pub(super) struct PrometheusServer {
+    address: SocketAddr,
+    request: mpsc::Receiver<RangeQuery>,
+    tasks: JoinSet<()>,
+}
+
+impl PrometheusServer {
+    pub(super) fn environment(&self) -> BTreeMap<String, String> {
+        BTreeMap::from([(
+            "PROMETHEUS_URL".to_owned(),
+            format!("http://{}", self.address),
+        )])
+    }
+
+    pub(super) async fn assert_query(mut self, expected: &str) {
+        self.tasks.shutdown().await;
+        let sent = self.request.try_recv().unwrap();
+        assert_eq!(sent.query, expected);
+        assert_eq!(sent.step, "86400");
+        assert!(sent.start.ends_with("+00:00"));
+        assert!(sent.end.ends_with("+00:00"));
+        let start = DateTime::parse_from_rfc3339(&sent.start).unwrap();
+        let end = DateTime::parse_from_rfc3339(&sent.end).unwrap();
+        assert_eq!(end.checked_sub_days(Days::new(30)), Some(start));
+    }
+
+    pub(super) async fn assert_unused(mut self) {
+        self.tasks.shutdown().await;
+        assert!(self.request.is_empty());
+    }
+}
+
+async fn query_range(
+    State(sender): State<mpsc::Sender<RangeQuery>>,
+    method: Method,
+    Query(params): Query<RangeQuery>,
+) -> impl IntoResponse {
+    assert_eq!(method, Method::GET);
+    sender.try_send(params).unwrap();
+    ([("content-type", "application/json")], PROMETHEUS_DAYS)
+}
+
+pub(super) async fn prometheus_server() -> PrometheusServer {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sender, request) = mpsc::channel(1);
+    let application = Router::new()
+        .route("/api/v1/query_range", get(query_range))
+        .with_state(sender);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move {
+        axum::serve(listener, application).await.unwrap();
+    });
+    PrometheusServer {
+        address,
+        request,
+        tasks,
+    }
+}
+
+pub(super) fn outbound_client() -> ProxiedClient {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    ProxiedClient::outbound(&Arc::new(policy)).unwrap()
 }

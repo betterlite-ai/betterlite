@@ -1,0 +1,74 @@
+kind: http_scenario
+name: get-response-encoding
+config: |-
+  model_list:
+    - model_name: m1
+      litellm_params:
+        model: openai/sora-2
+        api_base: "{{upstream}}/v1"
+        api_key: sk-upstream
+      model_info: {id: dep1}
+  general_settings: {master_key: sk-test, completion_model: m1}
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: encoded-id
+    request:
+      method: GET
+      path: /v1/videos/characters/character_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDpkZXAxO2NoYXJhY3Rlcl9pZDpjaGFyX2FiYw==
+      headers: {authorization: Bearer sk-test}
+      body: null
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: char_abc, object: character, created_at: 12, name: hero}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: plain-id
+    request:
+      method: GET
+      path: /v1/videos/characters/char_9
+      headers: {authorization: Bearer sk-test}
+      body: null
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: char_abc, object: character, created_at: 12, name: hero}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: unknown-deployment
+    request:
+      method: GET
+      path: /v1/videos/characters/character_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOm9wZW5haTttb2RlbF9pZDp1bmtub3duO2NoYXJhY3Rlcl9pZDpjaGFyX2FiYw==
+      headers: {authorization: Bearer sk-test}
+      body: null
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: char_abc, object: character, created_at: 12, name: hero}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []
+  - name: decoded-provider-wins-on-return
+    request:
+      method: GET
+      path: /v1/videos/characters/character_bGl0ZWxsbTpjdXN0b21fbGxtX3Byb3ZpZGVyOmdlbWluaTttb2RlbF9pZDpkZXAxO2NoYXJhY3Rlcl9pZDpjaGFyX2FiYw==
+      headers: {authorization: Bearer sk-test, custom-llm-provider: openai}
+      body: null
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: char_abc, object: character, created_at: 12, name: hero}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore: []

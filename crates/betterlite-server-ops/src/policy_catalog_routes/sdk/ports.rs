@@ -33,7 +33,7 @@ use betterlite_sdk::completion_request::ports::{
     ModelMetadata, ParameterMappingRequest, PricingRegistration, PromptManagement,
     PromptManagementError, PromptOutcome, PromptRequest, ProviderLookup, TimeoutRequest,
 };
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::{DateTime, FixedOffset, Local};
 use serde_json::value::RawValue;
 use tokio::time::sleep;
 use uuid::Uuid;
@@ -165,8 +165,10 @@ impl ModelFacts for SdkSuggestModel {
     }
 }
 
-// Direct suggestions have no managed prompts, request pricing, callbacks or streaming.
-pub(super) struct Runtime(pub(super) Instant);
+// Direct calls have no managed prompts, custom prices or callback hooks.
+pub struct Runtime {
+    pub start: Instant,
+}
 impl IdSource for Runtime {
     fn next_call_id(&self) -> String {
         Uuid::new_v4().to_string()
@@ -174,10 +176,10 @@ impl IdSource for Runtime {
 }
 impl WrapperClock for Runtime {
     fn now(&self) -> DateTime<FixedOffset> {
-        Utc::now().fixed_offset()
+        Local::now().fixed_offset()
     }
     fn monotonic(&self) -> Duration {
-        self.0.elapsed()
+        self.start.elapsed()
     }
 }
 #[async_trait]
@@ -200,12 +202,13 @@ impl FakeStreamPort for Runtime {
 impl CompletionLogging for Runtime {
     fn update_environment(&self, _update: &EnvironmentUpdate<'_>) {}
 }
-impl CompletionTimeout for Runtime {
+pub struct Deadline(pub Duration);
+impl CompletionTimeout for Deadline {
     fn resolve(
         &self,
         _request: &TimeoutRequest<'_>,
     ) -> Result<PreparedTimeout, CompletionRequestError> {
-        Ok(PreparedTimeout::Seconds(6000.0))
+        Ok(PreparedTimeout::Seconds(self.0.as_secs_f64()))
     }
 }
 #[async_trait]

@@ -215,6 +215,7 @@ impl ChatBridge<()> for NoBridge {
     ) -> Result<Created<()>, BridgeError> {
         Err(BridgeError {
             message: String::from("an async create case does not bridge"),
+            class: None,
         })
     }
 }

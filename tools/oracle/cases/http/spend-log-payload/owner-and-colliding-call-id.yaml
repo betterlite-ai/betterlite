@@ -1,0 +1,83 @@
+name: b8663-payload-owner-and-colliding-call-id
+config: |
+  general_settings:
+    master_key: oracle-b8663-payload
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: alice}, {user_id: bob}]
+    keys:
+      - {token: sk-payload-alice, user_id: alice, role: internal_user}
+      - {token: sk-payload-bob, user_id: bob, role: internal_user}
+    dashboard:
+      logs:
+        - request_id: provider-alice
+          litellm_call_id: shared-call
+          call_type: acompletion
+          start_time: "2026-07-14 08:00:00"
+          end_time: "2026-07-14 08:00:01"
+          key_index: 0
+          user: alice
+          messages: [{role: user, content: Alice question}]
+          response: {id: alice-answer}
+          proxy_server_request: {body: {model: alice-model}}
+        - request_id: provider-bob
+          litellm_call_id: shared-call
+          call_type: acompletion
+          start_time: "2026-07-14 09:00:00"
+          end_time: "2026-07-14 09:00:01"
+          key_index: 1
+          user: bob
+          messages: [{role: user, content: Bob question}]
+          response: {id: bob-answer}
+          proxy_server_request: {body: {model: bob-model}}
+        - request_id: second-alice
+          litellm_call_id: provider-bob
+          call_type: acompletion
+          start_time: "2026-07-14 10:00:00"
+          end_time: "2026-07-14 10:00:01"
+          key_index: 0
+          user: alice
+          messages: [{role: user, content: Another Alice question}]
+          response: {id: second-answer}
+          proxy_server_request: {body: {model: second-model}}
+steps:
+  - request:
+      method: GET
+      path: /spend/logs/ui/shared-call
+      headers: &alice {authorization: Bearer sk-payload-alice}
+      body: null
+    compare: &payload {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /spend/logs/ui/shared-call
+      headers: &bob {authorization: Bearer sk-payload-bob}
+      body: null
+    compare: *payload
+  # The primary id wins only among rows this caller can see.
+  - request:
+      method: GET
+      path: /spend/logs/ui/provider-bob
+      headers: *alice
+      body: null
+    compare: *payload
+  - request:
+      method: GET
+      path: /spend/logs/ui/provider-bob
+      headers: {authorization: Bearer oracle-b8663-payload}
+      body: null
+    compare: *payload
+  - request:
+      method: GET
+      path: /spend/logs/ui/provider-alice
+      headers: *bob
+      body: null
+    compare: *payload
+  # Callback bounds exclude the stored row's day, but the owner still gets the database payload.
+  - request:
+      method: GET
+      path: /spend/logs/ui/provider-alice?start_date=2026-07-15%2000:00:00&end_date=2026-07-16%2000:00:00
+      headers: *alice
+      body: null
+    compare: *payload

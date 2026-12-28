@@ -1,0 +1,18 @@
+# LiteLLMRoutes.public_routes grants a read-only identity for the mock even with a master key configured.
+name: config-admin-config-yaml-no-key
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /config/yaml
+  headers:
+    content-type: application/json
+  body: {}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

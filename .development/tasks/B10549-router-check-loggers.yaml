@@ -59,6 +59,7 @@ dod:
   proof: [registration-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^routing::model_rate_limits::logger::/) | test(/^app::inference::router_completion::tests::/)'
   commands:
   - id: logger-tests
     why: the model rate limit logger misses a success or a failure, or counts on a second ModelRateLimits

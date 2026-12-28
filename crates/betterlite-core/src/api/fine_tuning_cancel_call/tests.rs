@@ -19,7 +19,10 @@ use super::{
     FineTuningCancelError, FineTuningCancelTarget, FineTuningCancelValues,
     FineTuningOptionalParams, OpenAiFineTuningCancel, OptionalTimeout, resolve_timeout,
 };
+use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
 use crate::api::resource_sdk_settings::timeout::{FineTuningTimeout, StructuredTimeout};
+
+mod live_secrets;
 
 // what a provider branch received, owned: the shared values and the settings it resolved
 #[derive(Debug, Clone, PartialEq)]
@@ -210,9 +213,17 @@ fn recorded_calls(calls: &Arc<Mutex<Vec<Recorded>>>) -> Vec<Recorded> {
 }
 
 // the one call a provider branch received from a run that answered
-async fn first_call(settings: Settings, call: FineTuningCancelCall) -> Recorded {
+async fn first_call(
+    settings: Settings,
+    call: FineTuningCancelCall,
+    environment: &[(&str, &str)],
+) -> Recorded {
     let (dispatch, calls) = scripted();
-    let service = FineTuningCancel { dispatch, settings };
+    let service = FineTuningCancel {
+        dispatch,
+        settings,
+        secrets: environment_only(environment),
+    };
     service.run(&call).await.expect("the provider answered");
     recorded_calls(&calls).pop().expect("one recorded call")
 }
@@ -234,7 +245,7 @@ fn expected_values() -> RecordedValues {
 
 // the timeout a run resolved for the branch, whatever the branch is
 async fn resolved_timeout(params: FineTuningOptionalParams) -> FineTuningTimeout {
-    let entry = first_call(base_settings(), call(Some("openai"), params)).await;
+    let entry = first_call(base_settings(), call(Some("openai"), params), &[]).await;
     values(&entry).timeout
 }
 
@@ -243,7 +254,7 @@ async fn resolved_timeout(params: FineTuningOptionalParams) -> FineTuningTimeout
 #[case::azure("azure")]
 #[tokio::test]
 async fn cancel_reaches_the_declared_provider_branch(#[case] provider: &str) {
-    let entry = first_call(base_settings(), call(Some(provider), base_params())).await;
+    let entry = first_call(base_settings(), call(Some(provider), base_params()), &[]).await;
     let branch = match provider {
         "openai" => matches!(&entry, Recorded::OpenAi { .. }),
         _ => matches!(&entry, Recorded::Azure { .. }),
@@ -256,13 +267,14 @@ async fn cancel_reaches_the_declared_provider_branch(#[case] provider: &str) {
 async fn cancel_defaults_to_openai_and_keeps_a_null_provider_unsupported() {
     let mut defaulted = call(Some("openai"), base_params());
     defaulted.custom_llm_provider = super::default_provider();
-    let entry = first_call(base_settings(), defaulted).await;
+    let entry = first_call(base_settings(), defaulted, &[]).await;
     assert!(matches!(&entry, Recorded::OpenAi { .. }));
 
     let (dispatch, calls) = scripted();
     let service = FineTuningCancel {
         dispatch,
         settings: base_settings(),
+        secrets: environment_only(&[]),
     };
     let error = service
         .run(&call(None, base_params()))
@@ -304,6 +316,7 @@ async fn a_null_provider_decodes_to_none_and_stays_unsupported() {
     let service = FineTuningCancel {
         dispatch,
         settings: base_settings(),
+        secrets: environment_only(&[]),
     };
     let error = service
         .run(&decoded)
@@ -350,7 +363,7 @@ async fn cancel_prefers_call_parameters_over_settings(#[case] provider: &str) {
     params.api_key = Some(SecretString::from("sk-param".to_owned()));
     params.organization = Some("org-param".to_owned());
     params.api_version = Some("2024-02-02".to_owned());
-    let entry = first_call(settings, call(Some(provider), params)).await;
+    let entry = first_call(settings, call(Some(provider), params), &[]).await;
     match &entry {
         Recorded::OpenAi {
             api_base,
@@ -387,7 +400,7 @@ async fn cancel_reads_the_proxy_wide_settings_the_environment_filled() {
         openai_organization: Some("org-openai".to_owned()),
         ..base_settings()
     };
-    let entry = first_call(settings, call(Some("openai"), base_params())).await;
+    let entry = first_call(settings, call(Some("openai"), base_params()), &[]).await;
     let Recorded::OpenAi {
         api_base,
         api_key,
@@ -404,7 +417,7 @@ async fn cancel_reads_the_proxy_wide_settings_the_environment_filled() {
 
 #[tokio::test]
 async fn cancel_falls_back_to_the_openai_default_base() {
-    let entry = first_call(base_settings(), call(Some("openai"), base_params())).await;
+    let entry = first_call(base_settings(), call(Some("openai"), base_params()), &[]).await;
     let Recorded::OpenAi { api_base, .. } = &entry else {
         panic!("openai takes its branch");
     };
@@ -412,13 +425,17 @@ async fn cancel_falls_back_to_the_openai_default_base() {
 }
 
 #[tokio::test]
-async fn cancel_reads_the_azure_base_and_version_from_the_settings() {
-    let settings = Settings {
-        azure_api_base: Some("https://azure.example".to_owned()),
-        azure_api_version: Some("2024-05-01".to_owned()),
-        ..base_settings()
-    };
-    let entry = first_call(settings, call(Some("azure"), base_params())).await;
+async fn cancel_azure_base_and_version() {
+    let environment = &[
+        ("AZURE_API_BASE", "https://azure.example"),
+        ("AZURE_API_VERSION", "2024-05-01"),
+    ];
+    let entry = first_call(
+        base_settings(),
+        call(Some("azure"), base_params()),
+        environment,
+    )
+    .await;
     let Recorded::Azure {
         api_base,
         api_version,
@@ -438,12 +455,12 @@ async fn cancel_reads_the_openai_version_and_azure_organization_only_from_the_ca
         organization: Some("org-settings".to_owned()),
         ..base_settings()
     };
-    let entry = first_call(settings.clone(), call(Some("openai"), base_params())).await;
+    let entry = first_call(settings.clone(), call(Some("openai"), base_params()), &[]).await;
     let Recorded::OpenAi { api_version, .. } = &entry else {
         panic!("openai takes its branch");
     };
     assert_eq!(api_version, &None);
-    let azure_entry = first_call(settings, call(Some("azure"), base_params())).await;
+    let azure_entry = first_call(settings, call(Some("azure"), base_params()), &[]).await;
     let Recorded::Azure { organization, .. } = &azure_entry else {
         panic!("azure takes its branch");
     };
@@ -451,22 +468,21 @@ async fn cancel_reads_the_openai_version_and_azure_organization_only_from_the_ca
 }
 
 #[rstest]
-#[case::azure_openai_key(Some("azure-openai".to_owned()), None, Some("azure-openai"))]
-#[case::azure_api_key(None, Some("azure-key".to_owned()), Some("azure-key"))]
-#[case::azure_configured_key(Some("azure-openai".to_owned()), Some("azure-key".to_owned()), Some("azure-openai"))]
-#[case::azure_key_unset(None, None, None)]
+#[case::azure_openai_key(&[("AZURE_OPENAI_API_KEY", "azure-openai")], Some("azure-openai"))]
+#[case::azure_api_key(&[("AZURE_API_KEY", "azure-key")], Some("azure-key"))]
+#[case::azure_configured_key(&[("AZURE_OPENAI_API_KEY", "azure-openai"), ("AZURE_API_KEY", "azure-key")], Some("azure-openai"))]
+#[case::azure_key_unset(&[], None)]
 #[tokio::test]
 async fn cancel_reads_the_azure_key_chain(
-    #[case] openai_key: Option<String>,
-    #[case] api_key: Option<String>,
+    #[case] environment: &[(&str, &str)],
     #[case] expected: Option<&str>,
 ) {
-    let settings = Settings {
-        azure_openai_api_key: openai_key.map(SecretString::from),
-        azure_api_key: api_key.map(SecretString::from),
-        ..base_settings()
-    };
-    let entry = first_call(settings, call(Some("azure"), base_params())).await;
+    let entry = first_call(
+        base_settings(),
+        call(Some("azure"), base_params()),
+        environment,
+    )
+    .await;
     let Recorded::Azure {
         api_key: recorded_key,
         ..
@@ -532,6 +548,7 @@ async fn cancel_rejects_a_timeout_that_is_not_a_number() {
     let service = FineTuningCancel {
         dispatch,
         settings: base_settings(),
+        secrets: environment_only(&[]),
     };
     let error = service
         .run(&call(Some("openai"), params))
@@ -549,6 +566,7 @@ async fn cancel_fails_a_bad_timeout_before_an_unsupported_provider() {
     let service = FineTuningCancel {
         dispatch,
         settings: base_settings(),
+        secrets: environment_only(&[]),
     };
     let error = service
         .run(&call(Some("vertex_ai"), params))
@@ -580,7 +598,7 @@ async fn cancel_keeps_the_structured_timeout_only_where_the_provider_declares_it
         write: Some(2.0_f64),
         pool: Some(3.0_f64),
     }));
-    let entry = first_call(base_settings(), call(provider, params)).await;
+    let entry = first_call(base_settings(), call(provider, params), &[]).await;
     assert_eq!(values(&entry).timeout, expected);
 }
 
@@ -627,7 +645,7 @@ fn cancel_defaults_the_phases_read_timeout_when_the_provider_drops_them() {
 async fn cancel_reads_a_true_only_async_flag(#[case] flag: Option<Json>, #[case] expected: bool) {
     let mut request = call(Some("openai"), base_params());
     request.acancel_fine_tuning_job = flag;
-    let entry = first_call(base_settings(), request).await;
+    let entry = first_call(base_settings(), request, &[]).await;
     assert_eq!(values(&entry).is_async, expected);
 }
 
@@ -635,7 +653,7 @@ async fn cancel_reads_a_true_only_async_flag(#[case] flag: Option<Json>, #[case]
 async fn cancel_hands_the_supplied_client_to_openai_only() {
     let mut request = call(Some("openai"), base_params());
     request.client = Some(Box::new(SuppliedClient));
-    let entry = first_call(base_settings(), request).await;
+    let entry = first_call(base_settings(), request, &[]).await;
     let Recorded::OpenAi { has_client, .. } = &entry else {
         panic!("openai takes its branch");
     };
@@ -644,7 +662,7 @@ async fn cancel_hands_the_supplied_client_to_openai_only() {
     // the azure branch has no client field at all, so a supplied client is dropped
     let mut azure_request = call(Some("azure"), base_params());
     azure_request.client = Some(Box::new(SuppliedClient));
-    let azure_entry = first_call(base_settings(), azure_request).await;
+    let azure_entry = first_call(base_settings(), azure_request, &[]).await;
     assert!(matches!(&azure_entry, Recorded::Azure { .. }));
 }
 
@@ -652,7 +670,7 @@ async fn cancel_hands_the_supplied_client_to_openai_only() {
 async fn cancel_passes_max_retries_to_the_branch() {
     let mut params = base_params();
     params.max_retries = Some(3);
-    let entry = first_call(base_settings(), call(Some("openai"), params)).await;
+    let entry = first_call(base_settings(), call(Some("openai"), params), &[]).await;
     assert_eq!(values(&entry).max_retries, Some(3));
 }
 
@@ -665,7 +683,7 @@ async fn cancel_keeps_the_public_extras_and_the_azure_token_out_of_the_branch() 
         "ad-token".to_owned(),
     )]));
     request.params.azure_ad_token = Some(SecretString::from("ad-token".to_owned()));
-    let entry = first_call(base_settings(), request).await;
+    let entry = first_call(base_settings(), request, &[]).await;
     // the recorded branch carries no header, body or token: those fields do not exist on it
     let Recorded::Azure {
         api_base,
@@ -693,6 +711,7 @@ async fn cancel_rejects_a_provider_it_has_no_branch_for(#[case] provider: &str) 
     let service = FineTuningCancel {
         dispatch,
         settings: base_settings(),
+        secrets: environment_only(&[]),
     };
     let error = service
         .run(&call(Some(provider), base_params()))

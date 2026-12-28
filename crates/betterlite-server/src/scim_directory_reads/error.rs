@@ -5,7 +5,8 @@ use thiserror::Error;
 
 use super::query::ScimListQueryError;
 use crate::error_body::json_error;
-use betterlite_server_management::key_list::query::{QueryIssue, ValidationBody};
+use betterlite_error::envelope::DetailBody;
+use betterlite_server_management::key_list::query::QueryIssue;
 use betterlite_server_management::scim_projections::error::ProjectionError;
 
 #[derive(Debug, Error)]
@@ -42,7 +43,7 @@ pub fn directory_failure(error: &ScimDirectoryError) -> Response {
 // FastAPI rejects a query value before the handler, so its validation detail replaces the proxy envelope
 #[must_use]
 pub fn query_failure(errors: &[ScimListQueryError]) -> Response {
-    let detail = errors
+    let detail: Vec<QueryIssue> = errors
         .iter()
         .map(|error| QueryIssue {
             kind: error.issue_type(),
@@ -50,6 +51,6 @@ pub fn query_failure(errors: &[ScimListQueryError]) -> Response {
             msg: String::from(error.message()),
         })
         .collect();
-    let body = ValidationBody { detail };
+    let body = DetailBody { detail };
     (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
 }

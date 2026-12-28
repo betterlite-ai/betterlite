@@ -1,0 +1,4 @@
+{
+  "litellm_metadata":null, "metadata":{"routing_decision":"old"},
+  "_alias_marker_forwarded_params":["timeout"], "timeout":0, "standard_callback_dynamic_params":{"turn_off_message_logging":true}
+}

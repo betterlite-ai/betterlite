@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_server_management::team_member_writes::error::MemberWriteError;
 use serde::Serialize;
@@ -8,11 +9,6 @@ use serde::Serialize;
 #[derive(Serialize)]
 struct ErrorDetail {
     error: String,
-}
-
-#[derive(Serialize)]
-struct DetailBody<T> {
-    detail: T,
 }
 
 #[derive(Serialize)]
@@ -40,11 +36,6 @@ struct QueryIssue {
     msg: &'static str,
 }
 
-#[derive(Serialize)]
-struct QueryBody {
-    detail: [QueryIssue; 1],
-}
-
 // FastAPI validates a query parameter before the handler runs, so a missing team_id never reaches it.
 pub(super) fn missing_query() -> Response {
     let issue = QueryIssue {
@@ -54,7 +45,7 @@ pub(super) fn missing_query() -> Response {
     };
     (
         StatusCode::UNPROCESSABLE_ENTITY,
-        Json(QueryBody { detail: [issue] }),
+        Json(DetailBody { detail: [issue] }),
     )
         .into_response()
 }

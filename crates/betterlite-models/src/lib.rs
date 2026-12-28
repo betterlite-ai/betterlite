@@ -11,7 +11,7 @@ pub mod capture_rate;
 pub mod catalog;
 pub mod catalog_generalizations;
 pub mod cloudzero_endpoints;
-pub(crate) mod code_interpreter_config;
+pub mod code_interpreter_config;
 pub mod compatible_api_selection;
 pub mod controls;
 pub mod cost_breakdown;

@@ -4,6 +4,8 @@ use betterlite_models::capture_rate::settings::SpendCaptureProvider;
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
 use serde::Serialize;
+use speedate::{Date, DateTime, DateTimeConfig, TimeConfig};
+use strum::EnumMessage as _;
 
 pub const DEFAULT_THRESHOLD: &str = "0.9";
 
@@ -73,23 +75,60 @@ fn date_parameter(
         issues.push(missing(name));
         return None;
     };
-    let parsed = strict_date(value);
-    if parsed.is_none() {
+    let date = if let Ok(calendar) = Date::parse_str_rfc3339(value) {
+        calendar
+    } else {
+        date_from_datetime(value, name, issues)?
+    };
+    // Both speedate and chrono allow year zero, but Python's date starts at year one.
+    if date.year == 0 {
         issues.push(ValidationIssue {
-            kind: "date_from_datetime_parsing",
+            kind: "date_parsing",
             loc: ["query", name],
-            msg: "Input should be a valid date or datetime".to_owned(),
+            msg: "Input should be a valid date in the format YYYY-MM-DD, year 0 is out of range"
+                .to_owned(),
         });
+        return None;
     }
-    parsed
+    NaiveDate::from_ymd_opt(
+        i32::from(date.year),
+        u32::from(date.month),
+        u32::from(date.day),
+    )
 }
 
-// pydantic reads the calendar form only: four digits, two, two.
-fn strict_date(value: &str) -> Option<NaiveDate> {
-    let [_, _, _, _, b'-', _, _, b'-', _, _] = value.as_bytes() else {
-        return None;
+fn date_from_datetime(
+    value: &str,
+    name: &'static str,
+    issues: &mut Vec<ValidationIssue>,
+) -> Option<Date> {
+    let time = TimeConfig::builder()
+        .microseconds_precision_overflow_behavior("truncate".parse().ok()?)
+        .build();
+    let config = DateTimeConfig::builder().time_config(time).build();
+    let parsed = match DateTime::parse_str_with_config(value, &config) {
+        Ok(datetime) => datetime,
+        Err(error) => {
+            let reason = error.get_documentation().unwrap_or("invalid date");
+            issues.push(ValidationIssue {
+                kind: "date_from_datetime_parsing",
+                loc: ["query", name],
+                msg: format!("Input should be a valid date or datetime, {reason}"),
+            });
+            return None;
+        }
     };
-    NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()
+    // Pydantic checks the local clock before discarding the offset.
+    if parsed.time.total_seconds() != 0 || parsed.time.microsecond != 0 {
+        issues.push(ValidationIssue {
+            kind: "date_from_datetime_inexact",
+            loc: ["query", name],
+            msg: "Datetimes provided to dates should have zero time - e.g. be exact dates"
+                .to_owned(),
+        });
+        return None;
+    }
+    Some(parsed.date)
 }
 
 fn provider_parameter(
@@ -101,7 +140,7 @@ fn provider_parameter(
     };
     if value != "openai" {
         issues.push(ValidationIssue {
-            kind: "enum",
+            kind: "literal_error",
             loc: ["query", "provider"],
             msg: "Input should be 'openai'".to_owned(),
         });

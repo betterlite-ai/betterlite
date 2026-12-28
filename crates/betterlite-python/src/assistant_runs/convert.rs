@@ -214,7 +214,8 @@ pub(crate) fn run_error(
         timeout @ (AssistantRunError::Timeout(_)
         | AssistantRunError::InvalidTimeout { .. }
         | AssistantRunError::InvalidTimeoutText { .. }
-        | AssistantRunError::InvalidExtraBody) => {
+        | AssistantRunError::InvalidExtraBody
+        | AssistantRunError::Secret(_)) => {
             let negative = matches!(timeout, AssistantRunError::InvalidTimeout { .. });
             let (message, status) = if negative {
                 (String::from(TIMEOUT_MESSAGE), Some(TIMEOUT_STATUS))

@@ -1,1 +1,65 @@
+pub mod callback;
+mod reload;
+pub mod startup;
+mod tests;
 
+use std::sync::{Arc, PoisonError, RwLock};
+
+use betterlite_server_guardrails::guardrails::callback_caps::traits::{
+    ProxyCallback, ProxyCallbackSource,
+};
+use futures_util::future::{BoxFuture, ready};
+
+use self::callback::SemanticFilterCallback;
+use crate::hooks::mcp_semantic_filter::SemanticToolFilterHook;
+
+// litellm.callbacks holds at most one SemanticToolFilterHook, since every one gets the same _get_custom_logger_key
+#[derive(Default)]
+pub struct SemanticFilterSlot {
+    held: RwLock<Option<Arc<SemanticToolFilterHook>>>,
+}
+
+impl SemanticFilterSlot {
+    #[must_use]
+    pub fn add(&self, hook: Arc<SemanticToolFilterHook>) -> bool {
+        let mut held = self.held.write().unwrap_or_else(PoisonError::into_inner);
+        if held.is_some() {
+            tracing::debug!(
+                "Custom logger of type SemanticToolFilterHook already exists in callbacks, not adding again"
+            );
+            return false;
+        }
+        *held = Some(hook);
+        true
+    }
+
+    #[must_use]
+    pub fn remove_all(&self) -> bool {
+        self.held
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .is_some()
+    }
+
+    #[must_use]
+    pub fn current(&self) -> Option<Arc<SemanticToolFilterHook>> {
+        self.held
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    #[must_use]
+    pub fn callback(&self) -> Option<Arc<dyn ProxyCallback>> {
+        let hook = self.current()?;
+        let callback: Arc<dyn ProxyCallback> = Arc::new(SemanticFilterCallback { hook });
+        Some(callback)
+    }
+}
+
+impl ProxyCallbackSource for SemanticFilterSlot {
+    fn callbacks(&self) -> BoxFuture<'_, Vec<Arc<dyn ProxyCallback>>> {
+        Box::pin(ready(self.callback().into_iter().collect()))
+    }
+}

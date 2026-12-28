@@ -25,7 +25,10 @@ description: >-
   and this task fills it the way it fills the embedder slot. `RouterGuardCompletion`
   implements B10304's `GuardCompletion`. judge sends the request the way judge_acompletion does (llm_judge.py
   L112-L140): through the router completion B10548 assembles, with num_retries 0, no fallbacks and drop_params, when
-  judge_target finds a deployment for the judge model, and through the SDK completion otherwise. describe_image is one
+  judge_target finds a deployment for the judge model, and through the SDK completion otherwise. Write judge_target as
+  betterlite-server-inference's judge_target over one JudgeRouter that reads `state.shared.router`'s current router,
+  with its ProviderCache and ResolutionContext, all pub(crate) in completion.rs, since B10603 resolves the decision
+  model through the same ones. describe_image is one
   router completion with the image model, as agent_chat.rs makes its call. has_router answers whether a router
   exists. `start` sets it into `state.shared.guardrails.classes.completion()` every time, router or not, since the
   judge still answers through the SDK without one; tests in policy_tools/tests.rs (prefixed `completion_`) check that
@@ -106,6 +109,7 @@ out_of_scope:
   - "The handlers and their unit tests: B3247, B3249, B3251 and B3253."
   - "The guardrail class dispatch, ComplianceGuardrails, ContentFilterRunner and the embedder slot type: B8666. The completion slot type and the kinds that read it: B10304. SdkSuggestModel: B3253. ChatSuggestModel, its logging and passing it to production_routes here: B10451, after this task. The router embedder: B8631."
   - "The shared route state and the area file: B8667."
+  - "The decision model's decisions slot: B10603 fills it from policy_tools::start after this task, reusing the judge's judge_target resolver."
 pitfalls:
   - "The compliance call sends unset fields as explicit null, and a handler that treats null differently from absent changes the result."
   - "Building a second GuardrailClasses for the routes would give the pipeline and compliance tests their own class cache, so a semantic guard would build its route index twice."

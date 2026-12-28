@@ -4,6 +4,7 @@ use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::catalog::{RouteCatalog, RouteEntry};
 use betterlite_guardrails::guardrail_base::GuardrailBase;
@@ -49,6 +50,7 @@ pub(crate) fn applied() -> GuardrailToApply<FakeGuardrail> {
             r#"{"principal_type":"human","subject":"sub","auth_method":"api_key"}"#,
         )
         .unwrap(),
+        tool_calls: Arc::new(DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap()),
         skip_flags: GuardrailSkipFlags::default(),
         global_flags: GlobalSkipFlags::default(),
     }

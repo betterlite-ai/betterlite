@@ -1,0 +1,22 @@
+name: firecrawl
+# Firecrawl's v2 reply nests data.web and data.news; the news result keeps its date.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: parity-firecrawl, litellm_params: {search_provider: firecrawl, api_key: sk-firecrawl-fixture, api_base: "{{upstream}}/v2"}}
+env: {}
+request:
+  method: POST
+  path: /v1/search/parity-firecrawl
+  headers: {authorization: Bearer search-parity, content-type: application/json}
+  body: {query: firecrawl news, max_results: 2}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      success: true
+      data:
+        web: [{title: Firecrawl web result, url: "https://firecrawl.example.test/web", description: Firecrawl web description.}]
+        news: [{title: Firecrawl news result, url: "https://firecrawl.example.test/news", snippet: Firecrawl news snippet., date: "2025-01-06"}]
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization, content-type], ignore: []}

@@ -78,8 +78,8 @@ scope:
     - crates/betterlite-server-mcp/src/mcp/oauth_sessions/route.rs
     - crates/betterlite-server-ops/src/public_endpoints/resource_hubs.rs
     - crates/betterlite-server-ops/src/public_endpoints/resource_hubs/**
-    - crates/betterlite-server/src/server_registries/mcp.rs
-    - crates/betterlite-server/src/server_registries/mcp/**
+    - crates/betterlite-server-ops/src/server_registries/mcp.rs
+    - crates/betterlite-server-ops/src/server_registries/mcp/**
     - crates/betterlite-server/src/app/mcp/rest.rs
     - crates/betterlite-server/src/app/mcp/rest/**
     - crates/betterlite-server/src/app/mcp/transport.rs
@@ -121,7 +121,7 @@ checks:
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_public_mcp_servers/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_public_agent_groups/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_hub_public_model_groups/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_hub_public_model_groups_links/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/::db_override_mcp_tool_search/)'
     - id: late-override-regression
       why: the registry source or a parser made reachable changed a config-only setup
-      run: grep -q 'PublicServersSource' crates/betterlite-mcp/src/registry/public_list.rs && cargo nextest run --locked -p betterlite-mcp --no-tests=fail -E 'test(/^registry::/)' && cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^mcp::catalog_views::/) | test(/^mcp::submission_review::/) | test(/^mcp::oauth_sessions::/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^public_endpoints::/)' && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::public_discovery::/) | test(/^search_settings::/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^server_registries::/) | test(/^app::mcp::/) | test(/^app::agents::/) | test(/^app::admin::public_hubs::/)'
+      run: grep -q 'PublicServersSource' crates/betterlite-mcp/src/registry/public_list.rs && cargo nextest run --locked -p betterlite-mcp --no-tests=fail -E 'test(/^registry::/)' && cargo nextest run --locked -p betterlite-server-mcp --no-tests=fail -E 'test(/^mcp::catalog_views::/) | test(/^mcp::submission_review::/) | test(/^mcp::oauth_sessions::/)' && cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^public_endpoints::/)' && cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^sections::public_discovery::/) | test(/^search_settings::/)' && cargo nextest run --locked -p betterlite-server -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::/) | test(/^app::mcp::/) | test(/^app::agents::/) | test(/^app::admin::public_hubs::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:

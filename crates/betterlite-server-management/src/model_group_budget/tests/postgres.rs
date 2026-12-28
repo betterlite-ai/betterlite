@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_config::sections::budget_reset::BudgetResetSettings;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_enums::special_proxy_strings::LITELLM_PROXY_ADMIN_NAME;
@@ -71,32 +70,28 @@ async fn count(pool: &Pool, table: &str) -> i64 {
 }
 
 struct PostgresFixtureStore {
-    store: Arc<PostgresStore>,
-    availability: Availability,
+    stores: RoutedStores,
 }
 
 impl PostgresFixtureStore {
     fn new(pool: &Pool) -> Self {
         Self {
-            store: Arc::new(PostgresStore {
+            stores: RoutedStores::writer_only(Arc::new(PostgresStore {
                 pool: Some(pool.clone()),
-            }),
-            availability: Availability::default(),
+            })),
         }
     }
 
     fn database(&self) -> PostgresGroupData<'_> {
         PostgresGroupData {
-            client: Some(PrismaClient {
-                writer: self.store.as_ref(),
-                reader: self.store.as_ref(),
-                availability: &self.availability,
-            }),
+            client: Some(self.stores.client()),
         }
     }
 
     fn writes(&self) -> PostgresSharedBudgets {
-        PostgresSharedBudgets::new(Arc::clone(&self.store))
+        PostgresSharedBudgets {
+            stores: self.stores.clone(),
+        }
     }
 }
 

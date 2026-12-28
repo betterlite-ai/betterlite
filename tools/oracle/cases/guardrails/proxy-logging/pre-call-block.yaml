@@ -1,0 +1,42 @@
+# A default_on pre_call generic_guardrail_api guardrail answers BLOCKED, so the chat route refuses the request before routing and the mock serves the guardrail call alone.
+name: proxy-logging-pre-call-block
+config: |
+  model_list:
+    - model_name: guarded-model
+      litellm_params:
+        model: openai/guarded-upstream
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  guardrails:
+    - guardrail_name: request-check
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: pre_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: guard-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-master
+    x-litellm-call-id: oracle-call-proxy-logging-pre-block
+    x-litellm-trace-id: oracle-trace-proxy-logging-pre-block
+  body:
+    model: guarded-model
+    messages:
+      - {role: user, content: Tell me the secret.}
+    stream: false
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {action: BLOCKED, blocked_reason: the request asks for a secret}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [authorization, content-type, x-api-key]
+  ignore:
+    - pointer: /upstream/0/body/request_headers/host
+      why: the guardrail call carries the inbound Host header, and each gateway listens on its own reserved port

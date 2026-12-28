@@ -65,8 +65,8 @@ description: >-
     (prompt_security.py L157-L159).
 
   - Decision model: DecisionModelGuardrail's impl (decision_model_guard.rs) answers streaming_end_of_stream_only and
-    streaming_sampling_rate from its args (decision_model.py L132-L133). vendors.rs still lists DecisionModel as
-    NotBuilt, so the answer waits for the ContractHook that holds it.
+    streaming_sampling_rate from its args (decision_model.py L132-L133). B10601 holds the guard in a ContractHook, so the
+    answer reaches the stream hook once both tasks have landed, in either order.
 
   - Gray Swan: GraySwanHook, which apply_vendors.rs's vendor_hook! macro builds in apply_vendors/grayswan.rs, answers
     streaming_end_of_stream_only and streaming_sampling_rate from its guard's `settings`, the grayswan section's

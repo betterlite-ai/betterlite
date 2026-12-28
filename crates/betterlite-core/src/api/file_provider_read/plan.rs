@@ -2,9 +2,11 @@ use std::error::Error;
 use std::str::FromStr as _;
 
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::{DateTime, FixedOffset};
 
 use crate::api::fine_tuning_read::ReadTimeout;
+use crate::api::resource_sdk_settings::live_chains::LiveChainError;
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutError, TimeoutValue, resolve_fine_tuning_timeout,
 };
@@ -37,20 +39,19 @@ impl Plan<'_> {
         }
     }
 
-    // get_azure_credentials' endpoint, key and version, each read from the call, then the settings, then the environment
-    pub(super) fn azure(&self) -> AzureRead {
-        let settings = &self.settings;
-        let options = &self.options;
-        let api_base = settings.azure_base(options).map(str::to_owned);
-        let api_key = settings.azure_api_key(options).cloned();
-        let api_version = settings.azure_version(options).map(str::to_owned);
-        AzureRead {
-            api_base,
-            api_key,
-            api_version,
+    // get_azure_credentials' endpoint, version and key, each read from the call, then the settings, then get_secret_str
+    pub(super) async fn azure(&self, secrets: &LiveSecrets) -> Result<AzureRead, LiveChainError> {
+        let credentials = self
+            .settings
+            .azure_credentials(&self.options, secrets)
+            .await?;
+        Ok(AzureRead {
+            api_base: credentials.api_base,
+            api_key: credentials.api_key,
+            api_version: credentials.api_version,
             max_retries: self.kwargs.max_retries,
             mode: self.mode,
-        }
+        })
     }
 
     pub(super) fn new_logger(

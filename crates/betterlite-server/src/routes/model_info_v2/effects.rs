@@ -2,6 +2,7 @@ use std::sync::PoisonError;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::discovery::{
@@ -41,8 +42,7 @@ use crate::team_access::caller::TeamCaller;
 #[async_trait]
 impl ModelInfoCatalog for RequestWorld {
     async fn model_info(&self, model: &str, provider: Option<&str>) -> Option<JsonObject> {
-        let router = self.world.router.as_ref()?;
-        router.model_info(model, provider)
+        self.router.as_ref()?.model_info(model, provider)
     }
 }
 
@@ -53,7 +53,7 @@ impl RouterSource for RequestWorld {
     }
 
     fn discovered_model_info(&self, model_id: Option<&str>) -> JsonObject {
-        let Some(router) = &self.world.router else {
+        let Some(router) = &self.router else {
             return JsonObject::new();
         };
         let catalog = router.catalog_snapshot();
@@ -89,16 +89,19 @@ fn scope_inputs<'view>(
     view: &'view RequestWorld,
     caller: &UserAPIKeyAuth,
 ) -> Result<(ManagementScopeReads<'view>, ScopeCaller), ModelInfoV2Error> {
-    let Some(client) = view.world.client() else {
+    let Some(stores) = view.world.stores.as_ref() else {
         return Err(ModelInfoV2Error::database_not_connected());
     };
     let scope_caller =
         ScopeCaller::from_auth(caller).map_err(|error| management_scope_error(&error))?;
-    Ok((ManagementScopeReads { client }, scope_caller))
+    let reads = ManagementScopeReads {
+        client: stores.client(),
+    };
+    Ok((reads, scope_caller))
 }
 
 fn loaded_router(view: &RequestWorld) -> Result<&ProxyRouter, ModelInfoV2Error> {
-    let router = view.world.router.as_deref().ok_or_else(|| {
+    let router = view.router.as_deref().ok_or_else(|| {
         ModelInfoV2Error::Internal("the model info router is not loaded".to_owned())
     })?;
     Ok(router)
@@ -144,7 +147,7 @@ async fn scope(
 #[async_trait]
 impl Effects for RequestWorld {
     fn database_connected(&self) -> bool {
-        self.world.store.is_some()
+        self.world.stores.is_some()
     }
 
     async fn by_id(
@@ -154,7 +157,6 @@ impl Effects for RequestWorld {
     ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
         let reads = self.world.team_reads();
         let router = self
-            .world
             .router
             .as_deref()
             .map(|router| -> &dyn HealthRouter { router });
@@ -172,7 +174,7 @@ impl Effects for RequestWorld {
         call: &SearchCall<'_>,
     ) -> Result<Vec<JsonObject>, ModelInfoV2Error> {
         let database = PostgresSearchDatabase {
-            client: self.world.client(),
+            client: self.world.stores.as_ref().map(RoutedStores::client),
         };
         let reads = self.world.team_reads();
         let decrypt = self.world.decryption(&self.tasks);
@@ -244,7 +246,6 @@ impl Effects for RequestWorld {
         let reads = self.world.team_reads();
         let team_caller = TeamCaller::try_from(caller).ok();
         let router = self
-            .world
             .router
             .as_deref()
             .map(|router| -> &dyn HealthRouter { router });

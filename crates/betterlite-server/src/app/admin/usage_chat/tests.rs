@@ -26,6 +26,7 @@ use betterlite_sdk::completion_request::call::PreparedTimeout;
 use betterlite_sdk::completion_request::ports::{
     CompletionTimeout as _, PromptManagement as _, TimeoutRequest,
 };
+use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 use chrono::Local;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use rand::SeedableRng as _;
@@ -39,10 +40,9 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use super::chat_state;
-use super::ports::{Deadline, Runtime};
 use super::stream::LiveChat;
 use crate::auth::auth_key_lookup::tests::caller_through_key_stage;
-use crate::routes::router;
+use crate::routes::tests::router;
 use crate::routes::tests::{empty_config, state_for};
 use crate::server::chat_setup::chat_executor;
 use crate::server::shared_state::shared;
@@ -82,7 +82,7 @@ fn server(base: String, db: Option<Arc<PostgresStore>>) -> Arc<ServerState> {
     .unwrap();
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(5)).unwrap();
     let mut memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         environment,
     )
@@ -155,7 +155,7 @@ async fn usage_parts_with_database() {
     let state = server("http://127.0.0.1:1/v1".to_owned(), Some(Arc::clone(&store)));
     let mounted = chat_state(&state);
     assert!(Arc::ptr_eq(
-        mounted.factory.database.as_ref().unwrap(),
+        &mounted.factory.database.as_ref().unwrap().writer,
         &store
     ));
     let parts = mounted.factory.parts();

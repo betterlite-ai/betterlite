@@ -20,7 +20,7 @@ impl Helper for Op {
             .or_value_error()?;
         match input.op {
             input::Operation::Chat => chat::run(&runtime, input),
-            input::Operation::Embedding => embed::run(input),
+            input::Operation::Embedding => embed::run(&runtime, input),
         }
     }
 }

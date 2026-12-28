@@ -26,7 +26,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use uuid::Uuid;
 #[derive(Debug, thiserror::Error)]
-pub(super) enum WireError {
+pub(in crate::sdk_http) enum WireError {
     #[error(transparent)]
     OpenAi(#[from] FilesError),
     #[error(transparent)]
@@ -37,12 +37,12 @@ pub(super) enum WireError {
     Header(String),
 }
 // the provider SDK clients LiteLLM's branches end in; Azure and the configs other than Anthropic are proven in Rust only
-pub(super) struct OracleProviders {
+pub(in crate::sdk_http) struct OracleProviders {
     openai: FilesApi<ProxiedClient>,
     anthropic: AnthropicFiles<ProxiedClient>,
 }
 impl OracleProviders {
-    pub(super) fn new(transport: ProxiedClient) -> Self {
+    pub(in crate::sdk_http) fn new(transport: ProxiedClient) -> Self {
         Self {
             openai: FilesApi {
                 transport: transport.clone(),

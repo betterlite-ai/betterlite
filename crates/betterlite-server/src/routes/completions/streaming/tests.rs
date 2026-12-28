@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use axum::response::Response;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
@@ -42,8 +43,10 @@ use tower::ServiceExt as _;
 
 use super::chunks::chat_stream_answer;
 use super::{StreamRoute, StreamUsage, provider_stream, render};
+use crate::routes::chat::call_hooks::RouteCall;
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
+use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::error::{STREAM_FAILURE_MESSAGE, stream_error_envelope};
 use crate::server::shared_state::shared_from_process;
 
@@ -80,6 +83,18 @@ fn result(items: Vec<Result<Json, StreamError>>) -> TextStreamResult {
     }
 }
 
+// a bare request's stream: no pre-call step ran, so no hook adds headers
+async fn rendered(answer: TextStreamResult) -> Response {
+    let call = RouteCall {
+        id: "call",
+        started: Instant::now(),
+        include_call_id: false,
+        stepped: None,
+        exit: None,
+    };
+    render(answer, &deployment(), &call, None).await
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Scenario {
     NullsDropped,
@@ -110,7 +125,7 @@ async fn nulls_dropped() {
     let answer = result(vec![Ok(chunk(
         r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"text-model","choices":[{"finish_reason":null,"index":0,"text":" Hello","logprobs":null}],"usage":{"completion_tokens":0,"prompt_tokens":0,"total_tokens":0}}"#,
     ))]);
-    let response = render(answer, &deployment(), "call", Instant::now(), false).await;
+    let response = rendered(answer).await;
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("body");
@@ -126,14 +141,7 @@ async fn nulls_dropped() {
 }
 
 async fn done_last() {
-    let response = render(
-        result(Vec::new()),
-        &deployment(),
-        "call",
-        Instant::now(),
-        false,
-    )
-    .await;
+    let response = rendered(result(Vec::new())).await;
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("body");
@@ -143,7 +151,7 @@ async fn done_last() {
 
 async fn error_truncates() {
     let answer = result(vec![Err(StreamError::MissingChunk)]);
-    let response = render(answer, &deployment(), "call", Instant::now(), false).await;
+    let response = rendered(answer).await;
     let status = response.status();
     let body = to_bytes(response.into_body(), usize::MAX)
         .await
@@ -172,7 +180,7 @@ async fn incremental() {
         upstream_headers: HeaderMap::new(),
         upstream_time: Duration::from_millis(2),
     };
-    let response = render(answer, &deployment(), "call", Instant::now(), false).await;
+    let response = rendered(answer).await;
     let mut frames = response.into_body().into_data_stream();
     let first_bytes = timeout(Duration::from_secs(1), frames.next())
         .await
@@ -191,14 +199,7 @@ async fn incremental() {
 }
 
 async fn stream_headers() {
-    let response = render(
-        result(Vec::new()),
-        &deployment(),
-        "call",
-        Instant::now(),
-        false,
-    )
-    .await;
+    let response = rendered(result(Vec::new())).await;
     let headers = response.headers();
     assert_eq!(headers["content-type"], "text/event-stream; charset=utf-8");
     assert_eq!(headers["cache-control"], "no-cache");
@@ -232,6 +233,23 @@ fn chat_setup(address: SocketAddr) -> ChatExecutor {
     chat_executor(&config, &environment, StdRng::seed_from_u64(3)).expect("executor")
 }
 
+// a stream route that reaches no runtime but the given Azure composition
+fn bare_route(usage: StreamUsage, azure: &Arc<Composition>) -> StreamRoute<'_> {
+    StreamRoute {
+        usage,
+        runtimes: Runtimes {
+            anthropic: None,
+            regional: None,
+            self_hosted: None,
+            subscription: None,
+            azure,
+            logging: None,
+            legacy: None,
+            system_messages_first: false,
+        },
+    }
+}
+
 // the provider's body for one stream request, read before it answers with an empty event stream
 async fn provider_body(usage: StreamUsage, request: &str) -> Json {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
@@ -247,14 +265,7 @@ async fn provider_body(usage: StreamUsage, request: &str) -> Json {
         &deployment,
         &parsed,
         ControlOptions::default(),
-        StreamRoute {
-            usage,
-            anthropic: None,
-            regional: None,
-            self_hosted: None,
-            subscription: None,
-            azure: &azure,
-        },
+        bare_route(usage, &azure),
     )
     .await
     .expect("provider stream");
@@ -339,14 +350,7 @@ async fn chat_stream_answer_decodes_the_chat_events() {
         &deployment,
         &parsed,
         ControlOptions::default(),
-        StreamRoute {
-            usage: StreamUsage::Text,
-            anthropic: None,
-            regional: None,
-            self_hosted: None,
-            subscription: None,
-            azure: &Arc::new(Composition::default()),
-        },
+        bare_route(StreamUsage::Text, &Arc::new(Composition::default())),
     )
     .await
     .expect("provider stream");
@@ -702,9 +706,9 @@ async fn a_bridged_chat_stream_keeps_the_usage_frame_only_when_asked() {
     assert_eq!(kept[2], "data: [DONE]");
 }
 
-// atext_completion sends the caller's own stream options only; the chat route's injected usage option is not its own
+// the provider adds no usage default on either route: the chat route's include_usage comes from the pre-call step, and a completion sends the caller's own options only
 #[tokio::test]
-async fn a_bridged_completion_stream_keeps_no_injected_usage_options() {
+async fn a_bridged_completion_stream_gets_no_provider_usage_default() {
     let unasked = provider_body(
         StreamUsage::Text,
         r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
@@ -717,7 +721,7 @@ async fn a_bridged_completion_stream_keeps_no_injected_usage_options() {
         r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true}"#,
     )
     .await;
-    assert_eq!(include_usage(&chat), Some(true), "{chat:?}");
+    assert_eq!(include_usage(&chat), None, "{chat:?}");
     let chosen = provider_body(
         StreamUsage::Text,
         r#"{"model":"chat-model","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#,

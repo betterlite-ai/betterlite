@@ -146,5 +146,6 @@ pub(crate) async fn chunk_outcome(
         model_response: serde_json::from_value(serde_json::to_value(&chunks)?)?,
         json_mode: false,
         converted_from_mock: false,
+        additional_headers: IndexMap::new(),
     }))
 }

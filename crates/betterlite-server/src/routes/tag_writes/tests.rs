@@ -118,7 +118,7 @@ fn mounted(existing: bool) -> Router {
             server: None,
         }),
         budgets: None,
-        budget_table: Arc::new(TagBudgetTable::new(None)),
+        budget_table: Arc::new(TagBudgetTable { stores: None }),
         reset: BudgetResetSettings::default(),
         database: TimeZoneDatabase::none(),
         router_configured: true,
@@ -298,7 +298,7 @@ fn a_bare_model_name_reaches_a_wildcard_deployment() {
 
 #[tokio::test]
 async fn the_budget_table_answers_an_access_error_without_a_database() {
-    let table = TagBudgetTable::new(None);
+    let table = TagBudgetTable { stores: None };
     let find_error = table.find_unique("tag-budget").await.unwrap_err();
     assert!(matches!(
         &find_error,
@@ -319,7 +319,7 @@ async fn the_budget_table_answers_an_access_error_without_a_database() {
 async fn the_tag_budget_handoff_answers_the_database_error() {
     let auth = master_caller();
     let caller = Caller::from_principal(&auth.principal).unwrap();
-    let table = TagBudgetTable::new(None);
+    let table = TagBudgetTable { stores: None };
     let settings = BudgetResetSettings::default();
     let database = TimeZoneDatabase::none();
     let handoff = SpendBudgetHandoff {

@@ -7,9 +7,11 @@ use betterlite_guardrails::guardrail_base::inputs::GuardrailApiInputs;
 use rstest::rstest;
 
 use super::{extract_response, response_has_text};
-use crate::guardrails::chat_guardrail_translation::rewrites::process_output_response;
 use crate::guardrails::chat_guardrail_translation::rewrites::tests::support::{
     FakeGuardrail, object, principal, response,
+};
+use crate::guardrails::chat_guardrail_translation::rewrites::{
+    process_output_response, process_output_with_request,
 };
 
 const TWO_CHOICES: &str = r#"{"model": "gpt-4o", "choices": [
@@ -294,6 +296,65 @@ async fn process_output_response_adds_no_key_metadata_for_a_principal_without_id
         .await
         .unwrap();
     assert_eq!(guardrail.calls()[0].request_data.get("metadata"), None);
+}
+
+#[tokio::test]
+async fn process_output_with_request_fills_the_caller_data_and_merges_key_metadata() {
+    let guardrail = FakeGuardrail::passing_through();
+    let mut subject =
+        response(r#"{"model": "m", "choices": [{"index": 0, "message": {"content": "hi"}}]}"#);
+    let user_key = object(r#"{"user_id": "caller", "team_id": "team-2"}"#);
+    let mut data = object(r#"{"metadata": {"user_api_key_user_id": "kept"}}"#);
+    process_output_with_request(
+        &mut subject,
+        &guardrail,
+        None,
+        Some(&user_key),
+        Some(&mut data),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        data.get("response"),
+        Some(&GuardrailValue::Object(object(
+            r#"{"model": "m", "choices": [{"index": 0, "message": {"content": "hi", "tool_calls": null}}]}"#
+        )))
+    );
+    assert_eq!(
+        data.get("metadata"),
+        Some(&GuardrailValue::Object(object(
+            r#"{"user_api_key_team_id": "team-2", "user_api_key_user_id": "kept"}"#
+        )))
+    );
+    assert_eq!(guardrail.calls()[0].request_data, data);
+}
+
+#[tokio::test]
+async fn process_output_with_request_keeps_the_existing_response_and_bucket() {
+    let guardrail = FakeGuardrail::passing_through();
+    let mut subject = response(r#"{"choices": [{"message": {"content": "hi"}}]}"#);
+    let user_key = object(r#"{"user_id": "caller"}"#);
+    let mut data = object(r#"{"response": {"custom": true}, "litellm_metadata": {"trace": "t"}}"#);
+    process_output_with_request(
+        &mut subject,
+        &guardrail,
+        None,
+        Some(&user_key),
+        Some(&mut data),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        data.get("response"),
+        Some(&GuardrailValue::Object(object(r#"{"custom": true}"#)))
+    );
+    assert_eq!(
+        data.get("litellm_metadata"),
+        Some(&GuardrailValue::Object(object(
+            r#"{"trace": "t", "user_api_key_user_id": "caller"}"#
+        )))
+    );
+    assert_eq!(data.get("metadata"), None);
 }
 
 #[test]

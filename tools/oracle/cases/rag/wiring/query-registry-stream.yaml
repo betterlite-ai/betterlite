@@ -1,0 +1,45 @@
+kind: http_scenario
+name: rag-wiring-query-registry-stream
+config: |-
+  model_list:
+    - model_name: rag-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-chat-key
+  general_settings:
+    master_key: oracle-master
+  vector_store_registry:
+    - vector_store_name: oracle-docs
+      litellm_params:
+        vector_store_id: vs_oracle_docs
+        custom_llm_provider: openai
+        api_base: "{{upstream}}/v1"
+        api_key: oracle-store-key
+env: {}
+steps:
+  - name: router-stream
+    request:
+      method: POST
+      path: /v1/rag/query
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {model: rag-chat, messages: [{role: user, content: what is betterlite?}], retrieval_config: {vector_store_id: vs_oracle_docs, top_k: 2}, stream: true}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {object: vector_store.search_results.page, search_query: what is betterlite?, data: [{file_id: file-1, filename: notes.txt, score: 0.9, attributes: {}, content: [{type: text, text: betterlite is a gateway}]}], has_more: false, next_page: null}
+      - status: 200
+        headers: {content-type: text/event-stream}
+        events:
+          - '{"id":"chatcmpl-oracle","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{"role":"assistant","content":"a gateway"},"finish_reason":null}]}'
+          - '{"id":"chatcmpl-oracle","object":"chat.completion.chunk","created":1700000000,"model":"gpt-4o-mini","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+          - '[DONE]'
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization]
+      ignore:
+        - {pointer: /0/id, why: LiteLLM generates a stream id for each gateway process}
+        - {pointer: /0/created, why: LiteLLM timestamps stream chunks}
+        - {pointer: /1/id, why: LiteLLM repeats its generated stream id}
+        - {pointer: /1/created, why: LiteLLM timestamps stream chunks}

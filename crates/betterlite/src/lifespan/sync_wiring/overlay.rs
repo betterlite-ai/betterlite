@@ -5,9 +5,11 @@ use std::sync::Arc;
 use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_server::server_registries::PassThroughState;
+use betterlite_server::state::auth_request_policy::RunningSettings;
+use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPort;
+use betterlite_server_ops::server_registries::PassThroughState;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::error::SyncWiringError;
@@ -30,6 +32,7 @@ pub struct OverlayInputs<'inputs> {
     pub source: ConfigSource,
     pub store_model_in_db: bool,
     pub secrets: &'inputs SecretLookup,
+    pub python_hooks: &'inputs Arc<PythonHooks>,
     pub sink: LiveRuntimeSink,
     pub environment: &'inputs Arc<AsyncMutex<BTreeMap<String, String>>>,
     pub pass_through: &'inputs Arc<PassThroughState>,
@@ -47,33 +50,37 @@ pub fn build_overlay(inputs: OverlayInputs<'_>) -> Result<OverlayBuild, SyncWiri
     let startup = startup_endpoints(inputs.file_config);
     let config_path = inputs.source.config_file_path.clone().unwrap_or_default();
     let config = proxy_config(inputs.file_config, config_path, inputs.store_model_in_db)?;
-    let state = OverlayState {
+    let shared = Arc::new(AsyncMutex::new(OverlayState {
+        policy: Arc::new(RunningSettings::from(&config)),
         config: Arc::new(AsyncMutex::new(config)),
-        secrets: RawSecretManager::new(inputs.secrets.clone()),
+        secrets: RawSecretManager {
+            lookup: inputs.secrets.clone(),
+            settings: None,
+            python_hooks: Arc::clone(inputs.python_hooks),
+        },
         runtime: Arc::new(inputs.sink),
         startup_pass_through: startup.clone(),
         warned_shadowed: BTreeSet::new(),
         cleanup: CleanupScheduleState::default(),
-    };
-    let shared = Arc::new(AsyncMutex::new(state));
+    }));
     let installer = Arc::new(RouteInstaller::new(
         Arc::clone(inputs.pass_through),
         inputs.secrets.clone(),
         Arc::clone(inputs.environment),
         startup,
     ));
-    let database = inputs.rows.map(|rows| OverlayDatabase {
-        rows: Arc::new(rows),
-        cipher: Arc::clone(&inputs.values.cipher),
-        warnings: Arc::clone(&inputs.values.warnings),
-    });
     let adapter = OverlayPortAdapter::start(OverlayParts {
         state: Arc::clone(&shared),
         source: inputs.source,
-        database,
+        database: inputs.rows.map(|rows| OverlayDatabase {
+            rows: Arc::new(rows),
+            cipher: Arc::clone(&inputs.values.cipher),
+            warnings: Arc::clone(&inputs.values.warnings),
+        }),
         environment: Arc::clone(inputs.environment),
         installer: Arc::<RouteInstaller>::clone(&installer),
         workers: Arc::clone(&inputs.values.workers),
+        tracebacks: inputs.values.tracebacks.clone(),
     });
     Ok(OverlayBuild {
         state: shared,

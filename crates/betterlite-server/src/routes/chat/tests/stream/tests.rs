@@ -49,7 +49,7 @@ async fn gateway(upstream: &TcpListener, tasks: &mut JoinSet<()>) -> (ProxiedCli
     .unwrap();
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(3)).unwrap();
     let shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )
@@ -80,7 +80,7 @@ async fn accept_request(listener: TcpListener) -> TcpStream {
         received.push(socket.read_u8().await.unwrap());
     }
     let head = String::from_utf8(received).unwrap();
-    assert!(head.contains("accept: text/event-stream"));
+    assert!(head.contains("accept: application/json"));
     assert!(head.contains("authorization: Bearer k"));
     let length = head
         .lines()
@@ -193,7 +193,7 @@ async fn an_unrouted_chat_failure_is_logged_before_dispatch() {
     .unwrap();
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(3)).unwrap();
     let shared = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         BTreeMap::new(),
     )

@@ -87,6 +87,7 @@ dod:
   proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^proxy_router::/)'
   commands:
   - id: pre-call-input-tests
     why: a pre-call input answers a list, a window or a count LiteLLM would not, or ignores a missing router

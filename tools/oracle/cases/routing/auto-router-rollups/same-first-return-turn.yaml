@@ -1,0 +1,52 @@
+kind: probe
+name: auto-router-rollups-same-first-return-turn
+probes:
+- clock: {unix_millis: 1772323200000, monotonic_millis: 0}
+  samples: []
+  operation:
+    auto_router_rollups:
+      turns:
+        - request_id: turn-0
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: a
+          model_group: fallback
+          startTime: "2026-03-01T00:00:00Z"
+          metadata:
+            routing_decision: {router_model_name: router, router_type: quality, tier: high}
+            usage_object: {cache_creation_input_tokens: 5}
+        - request_id: turn-1
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: a
+          model_group: fallback
+          startTime: "2026-03-01T00:00:01"
+          metadata:
+            routing_decision: {router_model_name: router, router_type: quality, tier: high}
+            usage_object: {cache_read_input_tokens: 3}
+        - request_id: turn-2
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: b
+          model_group: fallback
+          startTime: "2026-03-01T00:01:00"
+          metadata:
+            routing_decision: {router_model_name: router, router_type: quality, tier: high}
+            usage_object: {prompt_tokens_details: {cached_tokens: 9}}
+        - request_id: turn-3
+          status: success
+          api_key: key-hash
+          user: owner
+          session_id: chat
+          model: a
+          model_group: fallback
+          startTime: "2026-03-01T00:01:01"
+          metadata:
+            routing_decision: {router_model_name: router, router_type: quality, tier: high}
+            usage_object: {cache_read_input_tokens: 0}

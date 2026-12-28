@@ -39,6 +39,18 @@ impl RerankFailure {
         }
     }
 
+    // FastAPI's HTTPException prints as "status: detail"
+    pub(crate) fn http_exception(status: u16, detail: &str) -> Self {
+        Self {
+            status_code: Some(status),
+            code: None,
+            error_type: None,
+            param: None,
+            message: format!("{status}: {detail}"),
+            is_http_exception: true,
+        }
+    }
+
     const fn raised(message: String) -> Self {
         Self {
             status_code: None,
@@ -100,15 +112,7 @@ impl RerankFailure {
 
     pub(crate) fn from_hook(error: &ProxyHookError) -> Self {
         match error {
-            ProxyHookError::Http { status, detail } => Self {
-                status_code: Some(*status),
-                code: None,
-                error_type: None,
-                param: None,
-                // FastAPI's HTTPException prints as "status: detail"
-                message: format!("{status}: {detail}"),
-                is_http_exception: true,
-            },
+            ProxyHookError::Http { status, detail } => Self::http_exception(*status, detail),
             ProxyHookError::Proxy(exception) => Self {
                 status_code: None,
                 code: Some(exception.code.clone()),
@@ -129,9 +133,9 @@ impl RerankFailure {
             },
             ProxyHookError::SensitiveDataRoute(failure) => Self::raised(failure.to_string()),
             ProxyHookError::ModifyResponse(failure) => Self::raised(failure.to_string()),
-            ProxyHookError::RejectedRequest { message, .. } | ProxyHookError::Other(message) => {
-                Self::raised(message.clone())
-            }
+            ProxyHookError::RejectedRequest { message, .. }
+            | ProxyHookError::Provider { message, .. }
+            | ProxyHookError::Other(message) => Self::raised(message.clone()),
         }
     }
 

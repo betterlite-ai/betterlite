@@ -1,0 +1,12 @@
+task: B1032
+deviations:
+  - what: A fractional max_batch_file_size_mb fails config loading with InvalidScalar instead of causing a 500 on every batch upload.
+    why: B1022 validates the cap at startup, when the operator can correct the named setting.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L668-L673
+  - what: The native multipart cap rejects bodies over 16 MiB even without a configured upload limit.
+    why: B1101 bounds request memory.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L593-L606
+  - what: Multi-model uploads stop with the missing managed files hook error.
+    why: The open-source proxy has no enterprise managed files hook.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L471-L480
+kept_bugs: []

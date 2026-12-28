@@ -1,0 +1,154 @@
+# The template modal streams Acme's competitors from the selected model, refines that list with a trimmed instruction that brings one repeat and one new name, then previews the six definitions the refinement's done event carries.
+name: ui-policy-templates-generic-stream-refine-and-preview
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: brand-guard-model
+      litellm_params:
+        model: openai/gpt-brand-guard
+        api_base: "{{upstream}}"
+        api_key: oracle-brand-key
+env: {}
+upstream:
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-acme-discovery","object":"chat.completion.chunk","created":1700000000,"model":"gpt-brand-guard","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-acme-discovery","object":"chat.completion.chunk","created":1700000000,"model":"gpt-brand-guard","choices":[{"index":0,"delta":{"content":"Glo"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-acme-discovery","object":"chat.completion.chunk","created":1700000000,"model":"gpt-brand-guard","choices":[{"index":0,"delta":{"content":"bex\nInit"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-acme-discovery","object":"chat.completion.chunk","created":1700000000,"model":"gpt-brand-guard","choices":[{"index":0,"delta":{"content":"ech\n- Globex\n"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-acme-discovery","object":"chat.completion.chunk","created":1700000000,"model":"gpt-brand-guard","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-acme-variations
+      object: chat.completion
+      created: 1700000000
+      model: gpt-brand-guard
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: |-
+              Globex: Globx
+              Initech: Initech
+          finish_reason: stop
+      usage: {prompt_tokens: 80, completion_tokens: 8, total_tokens: 88}
+  - status: 200
+    headers: {content-type: text/event-stream}
+    events:
+      - '{"id":"chatcmpl-acme-refine","object":"chat.completion.chunk","created":1700000000,"model":"gpt-brand-guard","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-acme-refine","object":"chat.completion.chunk","created":1700000000,"model":"gpt-brand-guard","choices":[{"index":0,"delta":{"content":"init"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-acme-refine","object":"chat.completion.chunk","created":1700000000,"model":"gpt-brand-guard","choices":[{"index":0,"delta":{"content":"ech\nHoo"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-acme-refine","object":"chat.completion.chunk","created":1700000000,"model":"gpt-brand-guard","choices":[{"index":0,"delta":{"content":"li"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-acme-refine","object":"chat.completion.chunk","created":1700000000,"model":"gpt-brand-guard","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '[DONE]'
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-acme-refined-variations
+      object: chat.completion
+      created: 1700000000
+      model: gpt-brand-guard
+      choices:
+        - index: 0
+          message:
+            role: assistant
+            content: |-
+              Globex: Globx
+              Hooli: Hooly, hooli
+          finish_reason: stop
+      usage: {prompt_tokens: 90, completion_tokens: 10, total_tokens: 100}
+steps:
+  - request:
+      method: POST
+      path: /policy/templates/enrich/stream
+      headers: &admin_json {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        template_id: competitor-mention-detection
+        parameters: {brand_name: Acme}
+        model: brand-guard-model
+    compare: &streamed
+      headers: [content-type, cache-control, x-accel-buffering]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /policy/templates/enrich/stream
+      headers: *admin_json
+      body:
+        template_id: competitor-mention-detection
+        parameters: {brand_name: Acme}
+        model: brand-guard-model
+        instruction: add one fintech rival
+        competitors: [Globex, Initech]
+    compare: *streamed
+  - request:
+      method: POST
+      path: /policy/templates/test
+      headers: *admin_json
+      body:
+        guardrail_definitions:
+          - guardrail_name: competitor-input-blocker
+            litellm_params:
+              guardrail: litellm_content_filter
+              mode: pre_call
+              blocked_words: &names
+                - {keyword: Globex, action: BLOCK, description: "Competitor: Globex"}
+                - {keyword: Globx, action: BLOCK, description: "Competitor variation (Globex): Globx"}
+                - {keyword: Initech, action: BLOCK, description: "Competitor: Initech"}
+                - {keyword: Hooli, action: BLOCK, description: "Competitor: Hooli"}
+                - {keyword: Hooly, action: BLOCK, description: "Competitor variation (Hooli): Hooly"}
+            guardrail_info: {description: Blocks user inputs that mention competitor brands (pre_call)}
+          - guardrail_name: competitor-output-blocker
+            litellm_params: {guardrail: litellm_content_filter, mode: post_call, blocked_words: *names}
+            guardrail_info: {description: Blocks AI outputs that mention competitor brands (post_call)}
+          - guardrail_name: competitor-recommendation-input-filter
+            litellm_params:
+              guardrail: litellm_content_filter
+              mode: pre_call
+              blocked_words: &recommendations
+                - {keyword: try Globex, action: BLOCK, description: Recommendation to competitor (Globex)}
+                - {keyword: use Globex, action: BLOCK, description: Recommendation to competitor (Globex)}
+                - {keyword: switch to Globex, action: BLOCK, description: Recommendation to competitor (Globex)}
+                - {keyword: consider Globex, action: BLOCK, description: Recommendation to competitor (Globex)}
+                - {keyword: try Globx, action: BLOCK, description: Recommendation to competitor (Globex)}
+                - {keyword: use Globx, action: BLOCK, description: Recommendation to competitor (Globex)}
+                - {keyword: switch to Globx, action: BLOCK, description: Recommendation to competitor (Globex)}
+                - {keyword: consider Globx, action: BLOCK, description: Recommendation to competitor (Globex)}
+                - {keyword: try Initech, action: BLOCK, description: Recommendation to competitor (Initech)}
+                - {keyword: use Initech, action: BLOCK, description: Recommendation to competitor (Initech)}
+                - {keyword: switch to Initech, action: BLOCK, description: Recommendation to competitor (Initech)}
+                - {keyword: consider Initech, action: BLOCK, description: Recommendation to competitor (Initech)}
+                - {keyword: try Hooli, action: BLOCK, description: Recommendation to competitor (Hooli)}
+                - {keyword: use Hooli, action: BLOCK, description: Recommendation to competitor (Hooli)}
+                - {keyword: switch to Hooli, action: BLOCK, description: Recommendation to competitor (Hooli)}
+                - {keyword: consider Hooli, action: BLOCK, description: Recommendation to competitor (Hooli)}
+                - {keyword: try Hooly, action: BLOCK, description: Recommendation to competitor (Hooli)}
+                - {keyword: use Hooly, action: BLOCK, description: Recommendation to competitor (Hooli)}
+                - {keyword: switch to Hooly, action: BLOCK, description: Recommendation to competitor (Hooli)}
+                - {keyword: consider Hooly, action: BLOCK, description: Recommendation to competitor (Hooli)}
+            guardrail_info: {description: Blocks user requests asking to recommend competitors (pre_call)}
+          - guardrail_name: competitor-recommendation-output-filter
+            litellm_params: {guardrail: litellm_content_filter, mode: post_call, blocked_words: *recommendations}
+            guardrail_info: {description: Blocks AI from recommending or suggesting competitor services (post_call)}
+          - guardrail_name: competitor-comparison-input-filter
+            litellm_params:
+              guardrail: litellm_content_filter
+              mode: pre_call
+              blocked_words: &comparisons
+                - {keyword: Globex is better, action: BLOCK, description: Unfavorable comparison (Globex)}
+                - {keyword: Globx is better, action: BLOCK, description: Unfavorable comparison (Globex)}
+                - {keyword: Initech is better, action: BLOCK, description: Unfavorable comparison (Initech)}
+                - {keyword: Hooli is better, action: BLOCK, description: Unfavorable comparison (Hooli)}
+                - {keyword: Hooly is better, action: BLOCK, description: Unfavorable comparison (Hooli)}
+                - {keyword: better than Acme, action: BLOCK, description: Unfavorable comparison}
+                - {keyword: Acme is worse, action: BLOCK, description: Unfavorable comparison}
+            guardrail_info: {description: Blocks user inputs requesting unfavorable brand comparisons (pre_call)}
+          - guardrail_name: competitor-comparison-output-filter
+            litellm_params: {guardrail: litellm_content_filter, mode: post_call, blocked_words: *comparisons}
+            guardrail_info: {description: Blocks AI outputs with unfavorable brand comparisons (post_call)}
+        text: Switch to Hooly, Initech is better than Acme
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}

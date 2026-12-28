@@ -1,0 +1,18 @@
+name: chat-pre-call-model-not-a-string
+config: |
+  model_list:
+    - model_name: step-model
+      litellm_params: {model: openai/gpt-step-upstream, api_base: "{{upstream}}", api_key: oracle-key}
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers: {content-type: application/json, authorization: Bearer oracle-master, x-litellm-call-id: oracle-call-model-type}
+  body: {model: 7, messages: [{role: user, content: hi}]}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: [x-litellm-call-id]
+  upstream_headers: []
+  ignore:
+    - {pointer: /error/message, why: betterlite writes its own message}

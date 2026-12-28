@@ -1,6 +1,7 @@
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use serde::Serialize;
 
 #[derive(Debug, thiserror::Error)]
@@ -36,11 +37,6 @@ impl IntoResponse for DiscoveryError {
             }
         }
     }
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: Detail,
 }
 
 #[derive(Serialize)]

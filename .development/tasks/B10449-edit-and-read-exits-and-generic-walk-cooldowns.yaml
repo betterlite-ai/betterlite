@@ -28,7 +28,7 @@ description: >-
 
 
   Image edit (api/image_routes/edit.rs and its children). Before the call set the state's deferred.defer_async_logging
-  the way B10346 does, from has_post_call_guardrails over the SuccessExit's ProxyLogging callbacks, since an edit never
+  the way B10346 does, from B10346's post_call_guardrails_active over the SuccessExit's ProxyLogging, since an edit never
   streams. A served call runs B10346's full-reply exit with SuccessResult::Typed (B10578) of the answer's JSON, its
   `_hidden_params` included, before the route changes it. With the flag set the exit fires only after the route's
   post_success hook returns Ok and is skipped when that hook fails; without it, the exit fires as soon as the call
@@ -90,7 +90,7 @@ description: >-
   success logger once with the pre-call's litellm_call_id and the picked deployment's model_info.id; an upstream 500
   with num_retries 0 reaches the failure logger once and the callback's async_post_call_failure_hook once, both with
   that call id; with no model_list and the model resolved from OPENAI_API_BASE and OPENAI_API_KEY in the state's
-  environment, a served edit logs success once and a failed one failure once; with a post_call guardrail registered
+  environment, a served edit logs success once and a failed one failure once; with a post_call guardrail registered (and stream parts installed whose bases answer it)
   the success log waits for the post-call hook. Reads: a routed GET logs success once with the response id; a GET
   whose first attempt answers 500 and second 200 with num_retries 1 logs one failure and then one success under the
   same call id, and the state's litellm_params hold no top-level model_info while their metadata holds the router's
@@ -189,6 +189,7 @@ dod:
   proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^api::image_routes::/) | test(/^api::responses_read_routes::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::router_routing::/) | test(/^api::responses_lifecycle_call::/) | test(/^api::responses_lifecycle_write::/) | test(/^router_generic::/) | test(/^router_single_calls::/) | test(/^call_ports::/) | test(/^completion_ports::fallback_cooldown::/)'
   commands:
   - id: edit-log-tests
     why: A served or failed image edit logs nothing on the request's state, logs twice, or ignores the deferral.

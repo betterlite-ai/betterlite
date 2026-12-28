@@ -7,6 +7,7 @@
   "custom_llm_provider": null,
   "mcp_namespaced_tool_name": null,
   "endpoint": null,
+  "entity_id": null,
   "prompt_tokens": 7,
   "completion_tokens": 7,
   "cache_read_input_tokens": 7,

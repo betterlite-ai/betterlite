@@ -1,0 +1,42 @@
+# The master key passes the role check, so /model-insights answers the db_not_connected 500 before it parses a date.
+name: model-insights-no-database
+config: |
+  general_settings:
+    master_key: oracle-b8272-no-database
+  model_list: []
+env: {}
+upstream: []
+steps:
+  - request:
+      method: GET
+      path: /model-insights
+      headers:
+        Authorization: Bearer oracle-b8272-no-database
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /model-insights?metric=requests&start_date=2026-01-10&end_date=2026-01-11
+      headers:
+        Authorization: Bearer oracle-b8272-no-database
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+  - request:
+      method: GET
+      path: /model-insights?start_date=not-a-date
+      headers:
+        Authorization: Bearer oracle-b8272-no-database
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

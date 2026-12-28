@@ -12,6 +12,7 @@ use tokio_util::task::TaskTracker;
 use crate::callback_logger::CallbackLogger;
 use crate::callback_logger::error::LoggerError;
 use crate::callback_logger::event::LoggerEvent;
+use crate::callback_logger::payload_reader::RequestPayloadReader;
 use crate::fields::payload::StandardLoggingPayload;
 use crate::gcs_client::gcs_storage_auth::GcsBucketBase;
 use crate::gcs_mock::auth::VertexAuth;
@@ -75,6 +76,11 @@ where
 {
     fn callback_name(&self) -> &str {
         CALLBACK_NAME
+    }
+
+    // GCSBucketLogger is an AdditionalLoggingUtils, so the detail route asks it for a logged request
+    fn payload_reader(&self) -> Option<&dyn RequestPayloadReader> {
+        Some(self)
     }
 
     async fn async_log_success_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {

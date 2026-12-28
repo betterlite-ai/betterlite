@@ -1,0 +1,68 @@
+kind: http_scenario
+name: hosted-responses
+config: |-
+  general_settings: {master_key: sk-test, background_health_checks: false, disable_budget_reservation: true}
+  router_settings: {num_retries: 0}
+  model_list:
+    # no key: unlike hosted embeddings, Responses sends Bearer fake-api-key; the /v1/ base gets /responses appended
+    - model_name: hosted-responses
+      litellm_params: {model: hosted_vllm/test-responses, api_base: "{{upstream}}/v1/"}
+      model_info: {id: hosted-responses-id}
+env: {}
+steps:
+  - name: responses-v1
+    request:
+      method: POST
+      path: /v1/responses
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: hosted-responses-v1}
+      body: &responses_body
+        model: hosted-responses
+        input: Give me one word about vLLM.
+        max_output_tokens: 16
+    upstream: &responses_reply
+      - status: 200
+        headers: {content-type: application/json, x-request-id: upstream-hosted-responses}
+        body:
+          id: resp_hosted_fixed
+          object: response
+          created_at: 1700000200
+          status: completed
+          model: test-responses
+          output:
+            - type: message
+              id: msg_hosted_fixed
+              status: completed
+              role: assistant
+              content:
+                - {type: output_text, text: fast, annotations: []}
+          parallel_tool_calls: true
+          tool_choice: auto
+          tools: []
+          usage:
+            input_tokens: 9
+            input_tokens_details: {cached_tokens: 0}
+            output_tokens: 1
+            output_tokens_details: {reasoning_tokens: 0}
+            total_tokens: 10
+    compare: &responses_compare
+      headers: [content-type, x-litellm-call-id]
+      headers_present: []
+      upstream_headers: [authorization, content-type]
+      body: whole
+      ignore: []
+  - name: responses-short
+    request:
+      method: POST
+      path: /responses
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: hosted-responses-short}
+      body: *responses_body
+    upstream: *responses_reply
+    compare: *responses_compare
+  - name: responses-openai-prefix
+    request:
+      method: POST
+      path: /openai/v1/responses
+      headers: {authorization: Bearer sk-test, content-type: application/json, x-litellm-call-id: hosted-responses-openai}
+      body: *responses_body
+    upstream: *responses_reply
+    compare: *responses_compare

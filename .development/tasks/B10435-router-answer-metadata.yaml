@@ -177,6 +177,7 @@ dod:
   proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^app::inference::attempt_metadata::/) | test(/^embeddings::/) | test(/^rerank::/) | test(/^routes::moderations::/) | test(/^call_wrapper::/) | test(/^router_completion::/) | test(/^router_single_calls::/) | test(/^router_generic::/) | test(/^app::inference::router_completion::/) | test(/^cost_service::/) | test(/^cost_estimate_route::/) | test(/^savings::/) | test(/^call_helpers::/)'
   commands:
   - id: metadata-port-tests
     why: The timing or key port is missing, or answers a different window, overhead, rounding or order.

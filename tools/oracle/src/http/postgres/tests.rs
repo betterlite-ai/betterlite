@@ -18,11 +18,7 @@ use crate::runner::run_group_with_url;
 use async_trait::async_trait;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Request, StatusCode};
-use betterlite_auth::auth_identity::records::{
-    CredentialRef, NetworkContext, Principal, SourceKey,
-};
-use betterlite_auth::auth_identity::roles::{AuthMethod, PrincipalType};
-use betterlite_core::api::genai_chat_output::GenAiOutputError;
+use betterlite_core::api::genai_chat_input::GenAiInputError;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_openai::chat::{ChatMessage, MessageContent, Role as ChatRole};
 use betterlite_oracle_runner::case::UpstreamAnswer;
@@ -35,13 +31,15 @@ use betterlite_server::api::genai_routes::ports::{
     TranslateContents,
 };
 use betterlite_server::api::genai_routes::routes;
-use betterlite_server_base::auth_context::AuthContext;
-use futures_util::stream;
+use betterlite_server::api::llm_api_exception::LlmApiAnswer;
+use betterlite_server::utility_routes::UtilityRouteError;
+use futures_util::stream::{self, StreamExt as _};
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use tower::ServiceExt as _;
@@ -168,6 +166,32 @@ enum Counted {
 async fn replay_genai_seed(result: Result<HttpCase, OracleError>, counted: Counted) {
     let case = result.expect("a genai corpus seed decodes");
     replay_genai_case(&case, counted).await;
+}
+
+// the genai seeds of the shared corpus, each driven through the routes this file builds
+const GENAI_SEEDS: [(&str, Counted); 8] = [
+    ("genai-generate-content.yaml", Counted::Original),
+    ("genai-generate-content-body-model.yaml", Counted::Original),
+    (
+        "genai-generate-content-provider-error.yaml",
+        Counted::Original,
+    ),
+    ("genai-stream-generate-content.yaml", Counted::Original),
+    ("genai-count-tokens.yaml", Counted::Original),
+    ("genai-count-tokens-unauthenticated.yaml", Counted::Original),
+    ("genai-count-tokens-total.yaml", Counted::Total(41_i64)),
+    ("genai-count-tokens-no-reply.yaml", Counted::None),
+];
+
+#[tokio::test]
+async fn replays_the_http_case_corpus() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/http_case");
+    stream::iter(GENAI_SEEDS)
+        .for_each(|(name, counted)| {
+            let bytes = fs::read(root.join(name)).unwrap();
+            replay_genai_seed(decode_case(Path::new("<bytes>"), &bytes), counted)
+        })
+        .await;
 }
 
 #[test]
@@ -428,16 +452,20 @@ struct ReplayCall {
     streamed: bool,
 }
 
+// the caller B003's key auth inserts; the replay reads nothing off it
+#[derive(Clone)]
+struct ReplayKey;
+
 struct ReplayGeneration {
-    answer: Mutex<Option<Result<GenerationAnswer, Box<ProxyException>>>>,
+    answer: Mutex<Option<Result<GenerationAnswer, LlmApiAnswer>>>,
     calls: Mutex<Vec<ReplayCall>>,
 }
 
 fn noted_generation(
     fake: &ReplayGeneration,
-    call: &GenerateContentCall<'_>,
+    call: &GenerateContentCall<'_, ReplayKey>,
     streamed: bool,
-) -> Result<GenerationAnswer, Box<ProxyException>> {
+) -> Result<GenerationAnswer, LlmApiAnswer> {
     fake.calls
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -450,22 +478,26 @@ fn noted_generation(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
-        .unwrap_or_else(|| Err(Box::new(ProxyException::new(ProxyExceptionInit::default()))))
+        .unwrap_or_else(|| {
+            Err(LlmApiAnswer::Proxy(Box::new(ProxyException::new(
+                ProxyExceptionInit::default(),
+            ))))
+        })
 }
 
 #[async_trait]
-impl GenerateContentDispatch for ReplayGeneration {
+impl GenerateContentDispatch<ReplayKey> for ReplayGeneration {
     async fn generate(
         &self,
-        call: GenerateContentCall<'_>,
-    ) -> Result<GenerationAnswer, Box<ProxyException>> {
+        call: GenerateContentCall<'_, ReplayKey>,
+    ) -> Result<GenerationAnswer, LlmApiAnswer> {
         noted_generation(self, &call, false)
     }
 
     async fn stream(
         &self,
-        call: GenerateContentCall<'_>,
-    ) -> Result<GenerationAnswer, Box<ProxyException>> {
+        call: GenerateContentCall<'_, ReplayKey>,
+    ) -> Result<GenerationAnswer, LlmApiAnswer> {
         noted_generation(self, &call, true)
     }
 }
@@ -475,11 +507,7 @@ struct ReplayTranslator {
 }
 
 impl TranslateContents for ReplayTranslator {
-    fn messages(
-        &self,
-        model: &str,
-        contents: &Json,
-    ) -> Result<Vec<ChatMessage>, Box<ProxyException>> {
+    fn messages(&self, model: &str, contents: &Json) -> Result<Vec<ChatMessage>, GenAiInputError> {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -511,7 +539,7 @@ impl TokenCounter for ReplayCounter {
         &self,
         request: &TokenCountRequest,
         call_endpoint: bool,
-    ) -> Result<Option<TokenCountResponse>, Box<ProxyException>> {
+    ) -> Result<Option<TokenCountResponse>, UtilityRouteError> {
         let reply = self
             .reply
             .lock()
@@ -622,11 +650,13 @@ fn failed_answer(upstream: &UpstreamAnswer) -> bool {
 fn generation_answer(
     operation: &str,
     upstream: Option<&UpstreamAnswer>,
-) -> Option<Result<GenerationAnswer, Box<ProxyException>>> {
+) -> Option<Result<GenerationAnswer, LlmApiAnswer>> {
     let answer = upstream?;
     let headers = answer_headers(&answer.headers);
     if failed_answer(answer) {
-        return Some(Err(Box::new(provider_exception(answer))));
+        return Some(Err(LlmApiAnswer::Proxy(Box::new(provider_exception(
+            answer,
+        )))));
     }
     match operation {
         "generateContent" => Some(Ok(GenerationAnswer {
@@ -673,7 +703,7 @@ fn streamed_answer(headers: HeaderMap, upstream: &UpstreamAnswer) -> GenerationA
         body: GenerationBody::Events(Box::pin(stream::iter(
             events
                 .into_iter()
-                .map(|event| Ok::<Vec<u8>, GenAiOutputError>(event.into_bytes())),
+                .map(|event| Ok::<Bytes, io::Error>(Bytes::from(event))),
         ))),
     }
 }
@@ -719,7 +749,7 @@ fn answer_headers(headers: &BTreeMap<String, String>) -> HeaderMap {
 }
 
 async fn route_genai_request(case: &HttpCase, replay: &mut GenaiReplay) {
-    let generation: Arc<dyn GenerateContentDispatch> =
+    let generation: Arc<dyn GenerateContentDispatch<ReplayKey>> =
         Arc::<ReplayGeneration>::clone(&replay.generation);
     let translator: Arc<dyn TranslateContents> = Arc::<ReplayTranslator>::clone(&replay.translator);
     let counter: Arc<dyn TokenCounter> = Arc::<ReplayCounter>::clone(&replay.counter);
@@ -748,7 +778,7 @@ fn genai_request(case: &HttpCase) -> Request<Body> {
         builder = builder.header(name, value);
     }
     if carries_credential(case) {
-        builder = builder.extension(auth_context());
+        builder = builder.extension(ReplayKey);
     }
     builder
         .body(Body::from(
@@ -757,33 +787,12 @@ fn genai_request(case: &HttpCase) -> Request<Body> {
         .expect("the request builds")
 }
 
-// B003's key auth inserts the AuthContext for a request that carries a credential, and a seed without one reaches the route as an unauthenticated request
+// B003's key auth inserts the caller's key for a request that carries a credential, and a seed without one reaches the route as an unauthenticated request
 fn carries_credential(case: &HttpCase) -> bool {
     case.request
         .headers
         .keys()
         .any(|name| name.eq_ignore_ascii_case("authorization"))
-}
-
-fn auth_context() -> AuthContext {
-    let principal = Principal {
-        principal_type: PrincipalType::ServiceAccount,
-        subject: "oracle".to_owned(),
-        issuer: None,
-        audience: Vec::new(),
-        user: None,
-        organization: None,
-        teams: Vec::new(),
-        project: None,
-        end_user: None,
-        roles: Vec::new(),
-        scopes: Vec::new(),
-        auth_method: AuthMethod::ApiKey,
-        credential_ref: CredentialRef::default(),
-        network: NetworkContext::default(),
-        source_key: SourceKey(None),
-    };
-    AuthContext { principal }
 }
 
 fn single_call<T>(calls: &Mutex<Vec<T>>, what: &str) -> T

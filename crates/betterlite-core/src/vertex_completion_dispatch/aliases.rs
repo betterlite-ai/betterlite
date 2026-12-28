@@ -5,13 +5,14 @@ use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_models::decisions::{Extra, Json};
 
 use super::VertexCompletionDispatchError;
+use super::environment::VertexEnvironment;
 use crate::vertex_embedding_dispatch::Pinned;
 
 const PROJECT_ALIASES: [&str; 2] = ["vertex_project", "vertex_ai_project"];
 const LOCATION_ALIASES: [&str; 2] = ["vertex_location", "vertex_ai_location"];
 const CREDENTIAL_ALIASES: [&str; 2] = ["vertex_credentials", "vertex_ai_credentials"];
 
-// the options after the alias pops, and the values the entry's fallback chain resolved
+// the options after the alias pops, and the values the entry's fallback chain resolved: option, litellm tier, then get_secret
 pub(super) struct Inherited {
     pub(super) optional_params: Extra,
     pub(super) project: Option<String>,
@@ -23,18 +24,21 @@ pub(super) fn inherit(
     client: &Extra,
     pinned: &Pinned,
     settings: &VertexDispatchSettings,
+    environment: &VertexEnvironment,
 ) -> Result<Inherited, VertexCompletionDispatchError> {
     let mut optional_params = merged_options(client, &pinned.options);
     let project = take_alias(&mut optional_params, &PROJECT_ALIASES)
         .map(text_option)
         .transpose()?
-        .or_else(|| settings.project.clone());
+        .or_else(|| settings.project.clone())
+        .or_else(|| environment.project.clone());
     let location = take_alias(&mut optional_params, &LOCATION_ALIASES)
         .map(text_option)
         .transpose()?
-        .or_else(|| settings.location.clone());
-    let credentials = take_credentials(&mut optional_params, pinned)?
-        .or_else(|| settings.credentials.as_deref().cloned());
+        .or_else(|| settings.location.clone())
+        .or_else(|| environment.location.clone());
+    let credentials =
+        take_credentials(&mut optional_params, pinned)?.or_else(|| environment.credentials.clone());
     Ok(Inherited {
         optional_params,
         project,

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::DualCache;
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::spend_queue::SpendQueueSettings;
 use betterlite_db::autorouter_turn_sql::transaction::AutoRouterTurnTransaction;
 use betterlite_db::baseline::flush::queue::BaselineQueue;
@@ -26,6 +27,7 @@ use betterlite_db::window_spend::sql::SqlWindowSpendLogs;
 use betterlite_db::window_spend::store::WindowSpendStore;
 use betterlite_models::tool_spend::ToolUsageTransaction;
 use betterlite_redis::redis_cache::RedisCache;
+use tokio::sync::watch;
 
 use super::pricing::SpendPricingSource;
 
@@ -97,6 +99,7 @@ pub struct SpendRuntimeParts {
     pub failures: Arc<dyn SpendWriterFailureSink>,
     pub queue_events: Arc<dyn SpendQueueEventSink>,
     pub redis_events: Arc<dyn RedisBufferEventSink>,
+    pub tracebacks: watch::Receiver<TracebackPolicy>,
 }
 
 // What every spend commit needs once a database is open; daily is the one retry recipe the entity, daily and tag commits share.

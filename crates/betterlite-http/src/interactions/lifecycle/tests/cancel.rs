@@ -2,9 +2,11 @@ use std::time::Duration;
 
 use betterlite_test_ports::refused_port::RefusedPort;
 use reqwest::blocking::ClientBuilder as BlockingClientBuilder;
+use secrecy::SecretString;
 
 use super::support::{
-    Call, Fixture, FixtureError, api_key_header, async_handler, build_handler, sync_handler,
+    Call, Fixture, FixtureError, api_key_header, assert_typed_key_isolated, async_handler,
+    build_handler, sync_handler,
 };
 use crate::interactions::base::RequestFailure;
 use crate::interactions::base::tests::support as base;
@@ -48,6 +50,7 @@ fn cancel_interaction_posts_the_transformed_body_as_json() {
     assert_eq!(
         fixture.calls(),
         vec![
+            "access_blocking|1".to_owned(),
             "environment||0|1".to_owned(),
             "cancel_request|int_1|1|1".to_owned(),
             "cancel_response|200|int_1|r2".to_owned(),
@@ -275,4 +278,77 @@ async fn async_cancel_interaction_turns_a_failing_status_into_the_error_class() 
             .all(|call| !call.starts_with("cancel_response|"))
     );
     serving.finish().unwrap();
+}
+
+#[test]
+fn typed_key_cancel_hands_the_key_over_in_the_typed_field() {
+    let serving = serve(
+        base::reply("200 OK", &[], "{\"status\":\"cancelled\"}"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let fixture = Fixture {
+        cancel_data: base::params(r#"{"action": "cancel"}"#),
+        ..Fixture::new()
+    };
+    let mut call = Call::new(serving.address);
+    call.api_key = Some(SecretString::from("typed-secret"));
+    let mut handler = sync_handler(&fixture);
+
+    let output = handler.cancel_interaction(&call.request()).unwrap();
+
+    assert_eq!(output, "{\"status\":\"cancelled\"}");
+    let received = serving.finish().unwrap();
+    assert!(
+        received
+            .head
+            .starts_with("POST /v1beta/interactions/int_1:cancel HTTP/1.1"),
+        "{}",
+        received.head
+    );
+    assert!(
+        received.head.contains("x-goog-api-key: typed-secret\r\n"),
+        "{}",
+        received.head
+    );
+    assert!(!received.body.contains("typed-secret"), "{}", received.body);
+    assert_typed_key_isolated(&fixture, &handler.logging);
+}
+
+#[tokio::test]
+async fn typed_key_async_cancel_hands_the_key_over_in_the_typed_field() {
+    let serving = serve(
+        base::reply("200 OK", &[], "{\"status\":\"cancelled\"}"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let fixture = Fixture {
+        cancel_data: base::params(r#"{"action": "cancel"}"#),
+        ..Fixture::new()
+    };
+    let mut call = Call::new(serving.address);
+    call.api_key = Some(SecretString::from("typed-secret"));
+    let mut handler = async_handler(&fixture);
+
+    let output = handler
+        .async_cancel_interaction(&call.request())
+        .await
+        .unwrap();
+
+    assert_eq!(output, "{\"status\":\"cancelled\"}");
+    let received = serving.finish().unwrap();
+    assert!(
+        received
+            .head
+            .starts_with("POST /v1beta/interactions/int_1:cancel HTTP/1.1"),
+        "{}",
+        received.head
+    );
+    assert!(
+        received.head.contains("x-goog-api-key: typed-secret\r\n"),
+        "{}",
+        received.head
+    );
+    assert!(!received.body.contains("typed-secret"), "{}", received.body);
+    assert_typed_key_isolated(&fixture, &handler.logging);
 }

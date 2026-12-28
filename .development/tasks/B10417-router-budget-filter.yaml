@@ -123,6 +123,7 @@ dod:
     proof: [server-tests, ops-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^routing_budgets::/) | test(/^router_core::/) | test(/^sections::routing_budgets::/) | test(/^routing::router_core::tests::/) | test(/^app::inference::router_completion::tests::/) | test(/^routing::routing_budgets::tests::observer::/) | test(/^completion_ports::/) | test(/^prometheus_hooks::tests::provider_budget::/)'
   commands:
     - id: router-tests
       why: the budget filter is missing from the pipeline, runs at the wrong position, or B020's cases break

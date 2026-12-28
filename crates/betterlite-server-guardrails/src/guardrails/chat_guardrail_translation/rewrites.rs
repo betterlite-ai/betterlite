@@ -1,12 +1,18 @@
+use std::collections::BTreeMap;
+
 use betterlite_auth::auth_identity::records::Principal;
+use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_guardrails::generic_guardrail_contracts::GuardrailInputType;
 use betterlite_guardrails::guardrail_base::contract::GuardrailContract;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
+use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
+use betterlite_guardrails::guardrail_message_scope::Object;
 
 use self::apply_output_texts::apply_output_texts;
 use self::apply_output_tool_calls::apply_output_tool_calls;
+use self::principal::user_key_dict;
 use self::process_output::{
-    extract_response, output_inputs, output_request_data, response_has_text,
+    extract_response, output_inputs, prepare_output_request_data, response_has_text,
 };
 use self::response::ChatResponse;
 use self::structured::tool_call_objects;
@@ -39,6 +45,27 @@ pub async fn process_output_response<G>(
 where
     G: GuardrailContract,
 {
+    process_output_with_request(
+        response,
+        guardrail,
+        None,
+        Some(&user_key_dict(principal)),
+        None,
+    )
+    .await
+}
+
+// LiteLLM's OpenAI Chat Completions process_output_response on the caller's request data when there is one.
+pub async fn process_output_with_request<G>(
+    response: &mut ChatResponse,
+    guardrail: &G,
+    logging_obj: Option<&mut GuardrailLogTarget>,
+    user_api_key_dict: Option<&BTreeMap<String, GuardrailValue>>,
+    request_data: Option<&mut Object>,
+) -> Result<(), GuardrailFailure>
+where
+    G: GuardrailContract,
+{
     if !response_has_text(response) {
         tracing::warn!("OpenAI Chat Completions: No text content in response, skipping guardrail");
         return Ok(());
@@ -47,14 +74,16 @@ where
     if extracted.texts.is_empty() && extracted.tool_calls.is_empty() {
         return Ok(());
     }
-    let mut request_data = output_request_data(response, principal)?;
+    let mut fresh_request_data = Object::new();
+    let prepared_request_data = request_data.unwrap_or(&mut fresh_request_data);
+    prepare_output_request_data(response, user_api_key_dict, prepared_request_data)?;
     let inputs = output_inputs(response, &extracted);
     let guardrailed = guardrail
         .apply_guardrail(
             inputs,
-            &mut request_data,
+            prepared_request_data,
             GuardrailInputType::Response,
-            None,
+            logging_obj,
         )
         .await?;
     let guardrailed_texts = guardrailed.texts.unwrap_or_default();

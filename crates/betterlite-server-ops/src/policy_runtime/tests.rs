@@ -12,6 +12,7 @@ use betterlite_config::sections::policy_engine::{Settings, decode_policy_setting
 use betterlite_db::policy_persistence::attachment_row::{AttachmentRow, AttachmentTableSource};
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_guardrails::guardrail_registry::build::GuardrailFactories;
+use betterlite_guardrails::guardrail_registry::handler::locked::initialize_guardrail;
 use betterlite_guardrails::guardrail_registry::handler::{
     HandlerSettings, InMemoryGuardrailHandler,
 };
@@ -27,6 +28,7 @@ use betterlite_policy::startup::{PolicyInitOptions, PolicyStartupError};
 use betterlite_policy::validation::lookup::GuardrailRegistry as _;
 use betterlite_policy::values::PolicyAttachment;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server_guardrails::guardrail_ports::tool_policy::{
     AuthToolNames, StoreToolPolicies,
 };
@@ -156,13 +158,17 @@ fn guardrail_runtime() -> Arc<GuardrailRuntime<DatabaseGuardrailRows>> {
     let factories = GuardrailFactories::new(policies, Arc::new(AuthToolNames::new().unwrap()));
     let handler = InMemoryGuardrailHandler::new(
         factories,
-        Box::new(BTreeMap::<String, String>::new()),
+        LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::default(),
+        },
         HandlerSettings {
             strict_modes: true,
             global_skip_tool_message: false,
         },
     );
     let rows = DatabaseGuardrailRows::new(
+        Arc::default(),
         Arc::default(),
         Arc::default(),
         redis_config_change_publisher(None),
@@ -181,12 +187,13 @@ async fn register(guardrails: &GuardrailRuntime<DatabaseGuardrailRows>, name: &s
         updated_at: None,
         team_id: None,
     };
-    guardrails
-        .handler()
-        .write()
-        .await
-        .initialize_guardrail(guardrail, GuardrailDefinitionLocation::Config)
-        .unwrap();
+    initialize_guardrail(
+        guardrails.handler(),
+        guardrail,
+        GuardrailDefinitionLocation::Config,
+    )
+    .await
+    .unwrap();
 }
 
 async fn runtime_with(guardrail: &str, persistence: Option<Arc<RecordingTables>>) -> Runtime {

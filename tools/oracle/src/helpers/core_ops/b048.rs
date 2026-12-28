@@ -1,17 +1,24 @@
 use betterlite_core::api::search_providers::registry::SearchRegistry;
+use betterlite_core::api::search_providers::registry::call_secrets::CallSecrets;
 use betterlite_core::api::search_providers::tinyfish::TinyfishSearch;
 use betterlite_core::api::search_providers::tinyfish::error::TinyfishSearchError;
 use betterlite_core::search::SearchConfigLookup as _;
 use betterlite_openai::openai_base_config::{Headers, Object};
+use betterlite_openai::search::credentials::live::CallCredential;
 use betterlite_openai::search::provider::{
     HttpMethod, ProviderResponse, RequestInput, SearchProvider as _, SearchQuery,
 };
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use tokio::runtime::Builder;
+use tokio::sync::Mutex as AsyncMutex;
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReplyCall {
@@ -54,7 +61,7 @@ impl Helper for Op {
     fn run(input: &Self::Input) -> HelperResult {
         match input {
             Input::Request(call) => request_answer(call),
-            Input::Registry(call) => Ok(registry_answer(&call.providers, &call.environment)),
+            Input::Registry(call) => registry_answer(&call.providers, &call.environment),
         }
     }
 }
@@ -108,14 +115,29 @@ fn reply_answer(config: &TinyfishSearch<'_>, reply: Option<&ReplyCall>) -> Helpe
         Err(error) => Err(error).or_value_error(),
     }
 }
-fn registry_answer(providers: &[String], environment: &BTreeMap<String, String>) -> Value {
-    let registry = SearchRegistry { environment };
-    let views: Vec<Value> = providers
-        .iter()
-        .map(|provider| registry_value(&registry, provider))
-        .collect();
-    json!({"providers": views})
+// one CallSecrets per listed provider over the case environment, which is what LiteLLM's SDK reads with no manager
+fn registry_answer(providers: &[String], environment: &BTreeMap<String, String>) -> HelperResult {
+    let runtime = Builder::new_current_thread().build().or_value_error()?;
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(AsyncMutex::new(environment.clone())),
+    };
+    let call = CallCredential {
+        api_key: None,
+        api_base: None,
+    };
+    let mut views = Vec::new();
+    for provider in providers {
+        let read = CallSecrets::read(provider, &call, &secrets, environment);
+        let call_secrets = runtime.block_on(read).or_value_error()?;
+        let registry = SearchRegistry {
+            environment: &call_secrets,
+        };
+        views.push(registry_value(&registry, provider));
+    }
+    Ok(json!({"providers": views}))
 }
+
 fn registry_value(registry: &SearchRegistry<'_>, provider: &str) -> Value {
     let Some(config) = registry.search_config(provider) else {
         return Value::Null;

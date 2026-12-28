@@ -65,15 +65,18 @@ async fn replay_seed(name: &str, result: Result<HttpCase, OracleError>) {
         }
         "genai-count-tokens-total.yaml" => replay_genai_seed(result, Counted::Total(41)).await,
         "genai-count-tokens-no-reply.yaml" => replay_genai_seed(result, Counted::None).await,
-        "coordination-redis-settings-save.yaml" => {
-            let case = result.expect("the coordination Redis seed decodes");
-            assert_eq!(case.request.method, "POST");
-            assert_eq!(case.request.path, "/coordination_redis/settings");
-        }
+        "coordination-redis-settings-save.yaml" => assert_redis_seed(result),
         "vault-config-probe.yaml" => assert_vault_seed(result.unwrap()),
+        "user-banner-corrupt-row.yaml" => assert_banner_seed(result.unwrap()),
         "postgres-budget-soft-budget.yaml" => pinned_schema::replay_budget_seed(result),
         _ => assert!(result.is_err(), "{name} should be rejected"),
     }
+}
+
+fn assert_redis_seed(result: Result<HttpCase, OracleError>) {
+    let case = result.expect("the coordination Redis seed decodes");
+    assert_eq!(case.request.method, "POST");
+    assert_eq!(case.request.path, "/coordination_redis/settings");
 }
 
 fn assert_vault_seed(case: HttpCase) {
@@ -86,4 +89,10 @@ fn assert_vault_seed(case: HttpCase) {
         steps[1].request.path,
         "/config_overrides/hashicorp_vault/test_connection"
     );
+}
+
+fn assert_banner_seed(case: HttpCase) {
+    let seed = case.database.unwrap().seed;
+    assert!(seed.ui_settings.contains_key("user_banner"));
+    assert_eq!(case.steps.unwrap().len(), 2);
 }

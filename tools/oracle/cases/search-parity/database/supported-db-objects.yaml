@@ -1,0 +1,21 @@
+name: supported-db-objects
+# With search_tools left out of supported_db_objects a create still commits and shows in the management list, but the router keeps the config tool and its key.
+config: |
+  general_settings: {master_key: search-parity, background_health_checks: false, supported_db_objects: [models]}
+  router_settings: {num_retries: 0}
+  search_tools:
+    - {search_tool_name: kept, litellm_params: {search_provider: tinyfish, api_key: sk-tinyfish-config-kept}, search_tool_info: {description: Config tool kept by the router}}
+env: {TINYFISH_API_BASE: "{{upstream}}"}
+database:
+  seed: {search_tools: empty}
+steps:
+  - request: {method: POST, path: /search_tools, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {search_tool: {search_tool_name: kept, litellm_params: {search_provider: tinyfish, api_key: sk-tinyfish-database-write}, search_tool_info: {description: Database write}}}}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /search_tool_id, why: each database generates its own id}, {pointer: /created_at, why: write timestamp}, {pointer: /updated_at, why: write timestamp}]}
+  - request: {method: GET, path: /search_tools/list, headers: {authorization: Bearer search-parity}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /search_tools/0/search_tool_id, why: each database generates its own id}, {pointer: /search_tools/0/created_at, why: write timestamp}, {pointer: /search_tools/0/updated_at, why: write timestamp}]}
+  - request: {method: GET, path: /v1/search/tools, headers: {authorization: Bearer search-parity}, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /v1/search/kept, headers: {authorization: Bearer search-parity, content-type: application/json}, body: {query: router unchanged}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [x-api-key], ignore: []}
+upstream:
+  - {status: 200, headers: {content-type: application/json}, body: {query: router unchanged, results: [{title: Config tool kept, url: "https://supported.example.test/kept", snippet: Kept.}]}}

@@ -28,17 +28,17 @@ from betterlite._native import (
     summarize_guardrail_response,
     sync_log_target,
 )
+from betterlite._tool_calls import TOOL_CALLS
 from betterlite.types.guardrails.params import GuardrailEventHooks, Mode
 from betterlite.types.utils.base import Dumpable
 
 STRICT_MODES_VARIABLE: Final = "LITELLM_STRICT_GUARDRAIL_MODES"
 _ERROR_TYPES: Final[dict[str, type[Exception]]] = {
     "AlreadyFinished": RuntimeError, "DynamicParamsNotObject": TypeError,
-    "RequestedNotList": TypeError, "CacheUnavailable": ValueError,
-    "ContextValueNotText": ValueError, "InvalidEventType": ValueError,
-    "InvalidJson": ValueError, "Json": ValueError, "MessagesShape": ValueError,
-    "ResponsesInput": ValueError, "UnknownEventHook": ValueError,
-    "UnsupportedEventHook": ValueError,
+    "RequestedNotList": TypeError, "ContextValueNotText": ValueError,
+    "InvalidEventType": ValueError, "InvalidJson": ValueError, "Json": ValueError,
+    "MessagesShape": ValueError, "ResponsesInput": ValueError,
+    "UnknownEventHook": ValueError, "UnsupportedEventHook": ValueError,
 }
 _Result = TypeVar("_Result")
 
@@ -207,7 +207,7 @@ def guardrail_summary(
 
 def call_type_messages(call_type: str, data: Mapping[str, JsonValue]) -> JsonValue:
     text = json.dumps(request_json(data))
-    answer = guarded(partial(messages_for_call_type, call_type, text))
+    answer = guarded(partial(messages_for_call_type, call_type, text, TOOL_CALLS))
     if answer is None:
         return None
     return JSON.validate_json(answer)

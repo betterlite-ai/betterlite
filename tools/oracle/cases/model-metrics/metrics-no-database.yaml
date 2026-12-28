@@ -1,0 +1,17 @@
+# Without a database /model/metrics answers the db_not_connected 500.
+name: model-metrics-metrics-no-database
+config: |
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /model/metrics
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

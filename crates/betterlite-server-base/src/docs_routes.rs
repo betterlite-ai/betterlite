@@ -172,13 +172,10 @@ fn add_mount_routes(builder: &mut RouteBuilder) {
 }
 
 fn add_root_redirect(builder: &mut RouteBuilder) {
-    if builder.config.urls.docs_url.as_deref() == Some("/") {
-        return;
-    }
-    let Some(url) = builder.config.urls.root_redirect_url.clone() else {
+    let Some(url) = builder.config.urls.root_redirect() else {
         return;
     };
-    let route = redirect_router(redirect_location(None, &url));
+    let route = redirect_router(redirect_location(None, url));
     builder.add("/", route);
 }
 

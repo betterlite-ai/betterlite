@@ -131,6 +131,7 @@ dod:
     proof: [one-config-selection, regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^messages_call::/) | test(/^app::inference::router_routing::/) | test(/^app::inference::router_calls::/) | test(/^app::inference::vector_files::/) | test(/^api::vector_file_read::/) | test(/^api::vector_file_create::/) | test(/^api::vector_file_write::/) | test(/^vector_files::/)'
   commands:
     - id: plan-tests
       why: A route-type list is missing, so a model-less read is not sent to the SDK or a model-less create is not found.

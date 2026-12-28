@@ -35,12 +35,12 @@ fn authenticator<R>(runtime: R, auth_url: &str) -> GigachatAuthenticator<R>
 where
     R: GigachatRuntime,
 {
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_CREDENTIALS", CREDENTIALS),
         ("GIGACHAT_SCOPE", "GIGACHAT_API_PERS"),
         ("GIGACHAT_AUTH_URL", auth_url),
     ]);
-    GigachatAuthenticator::new(settings, support::client(), runtime)
+    GigachatAuthenticator::new(secrets, support::client(), runtime)
 }
 
 #[tokio::test]
@@ -106,14 +106,14 @@ async fn oauth_request_skips_an_empty_request_scope() {
 async fn oauth_request_takes_the_request_auth_url_before_the_settings() {
     let server = support::Server::start().await;
     server.answer(200, TOKEN_REPLY);
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_CREDENTIALS", CREDENTIALS),
         (
             "GIGACHAT_AUTH_URL",
             format!("{}/settings", server.url).as_str(),
         ),
     ]);
-    let auth = GigachatAuthenticator::new(settings, support::client(), SystemRuntime);
+    let auth = GigachatAuthenticator::new(secrets, support::client(), SystemRuntime);
     let request_url = format!("{}/request", server.url);
 
     auth.access_token(&request(&request_url))
@@ -128,14 +128,14 @@ async fn oauth_request_takes_the_request_auth_url_before_the_settings() {
 async fn oauth_request_skips_an_empty_request_auth_url() {
     let server = support::Server::start().await;
     server.answer(200, TOKEN_REPLY);
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_CREDENTIALS", CREDENTIALS),
         (
             "GIGACHAT_AUTH_URL",
             format!("{}/settings", server.url).as_str(),
         ),
     ]);
-    let auth = GigachatAuthenticator::new(settings, support::client(), SystemRuntime);
+    let auth = GigachatAuthenticator::new(secrets, support::client(), SystemRuntime);
     let mut supplied = request("");
     supplied.auth_url = Some(String::new());
 
@@ -346,7 +346,7 @@ async fn oauth_request_reports_a_timeout_with_status_408() {
         }
     });
     let auth_url = format!("http://{address}/oauth");
-    let settings = support::settings(&[
+    let secrets = support::secrets(&[
         ("GIGACHAT_CREDENTIALS", CREDENTIALS),
         ("GIGACHAT_AUTH_URL", auth_url.as_str()),
     ]);
@@ -356,7 +356,7 @@ async fn oauth_request_reports_a_timeout_with_status_408() {
         .read_timeout(Duration::from_millis(50))
         .build()
         .expect("the test HTTP client builds");
-    let auth = GigachatAuthenticator::new(settings, client, SystemRuntime);
+    let auth = GigachatAuthenticator::new(secrets, client, SystemRuntime);
 
     let error = auth
         .access_token(&request(&auth_url))

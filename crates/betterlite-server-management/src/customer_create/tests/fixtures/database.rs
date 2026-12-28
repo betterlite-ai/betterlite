@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use clap::Parser;
@@ -100,8 +101,8 @@ impl TestDatabase {
         }
     }
 
-    pub(crate) fn store(&self) -> Arc<PostgresStore> {
-        Arc::clone(&self.store)
+    pub(crate) fn stores(&self) -> RoutedStores {
+        RoutedStores::writer_only(Arc::clone(&self.store))
     }
 
     pub(crate) async fn seed_budget(&self, budget_id: &str, max_budget: f64) {

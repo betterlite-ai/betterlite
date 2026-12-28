@@ -88,7 +88,7 @@ async fn run_request(
     }
     .load("general_settings:\n  master_key: secret-master-key\n")
     .unwrap();
-    let application = routes::router(
+    let application = routes::tests::router(
         state_for(&config),
         Router::new().route(TEAM_CREATE_ROUTE, post(mark_called)),
         Router::new(),

@@ -14,6 +14,8 @@ description: >-
   This task touches no file under crates/betterlite-server.
 scope:
   paths:
+  - "crates/betterlite-router-ports/src/completion_ports.rs"
+  - "crates/betterlite-router-ports/src/completion_ports/**"
   - crates/betterlite-router-ports/src/call_ports.rs
   - crates/betterlite-router-ports/src/call_ports/**
   lint_tables: false

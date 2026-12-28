@@ -1,0 +1,17 @@
+# Without ENABLE_SSO_DEBUG both debug routes answer 404, even with an SSO provider configured; a browser calls them without a key.
+name: sso-status-debug-disabled-debug-is-404
+config: |
+  general_settings:
+    master_key: sk-b8771-debug-disabled
+env:
+  GENERIC_CLIENT_ID: oracle-generic-client
+  GENERIC_CLIENT_SECRET: oracle-generic-secret
+  GENERIC_AUTHORIZATION_ENDPOINT: https://idp.example/authorize
+  GENERIC_TOKEN_ENDPOINT: https://idp.example/token
+  GENERIC_USERINFO_ENDPOINT: https://idp.example/userinfo
+upstream: []
+steps:
+  - request: {method: GET, path: /sso/debug/login, headers: {}, body: null}
+    compare: &json {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /sso/debug/callback?code=debug-code&state=debug-state, headers: {}, body: null}
+    compare: *json

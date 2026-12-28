@@ -6,6 +6,7 @@ use axum::http::{Method, StatusCode, header};
 use betterlite_auth::auth_identity::records::Principal;
 use tower::ServiceExt as _;
 
+use crate::guardrail_dispatch::tests::test_ports::keyed_store;
 use crate::guardrails::pipeline_executor::tests::support::Harness;
 use crate::pipeline_test_route::router::{PipelineTestState, router};
 use betterlite_server_base::auth_context::AuthContext;
@@ -18,6 +19,7 @@ pub(super) struct Reply {
 pub(super) fn state(harness: &Harness) -> PipelineTestState {
     PipelineTestState {
         executor: Arc::new(harness.executor()),
+        tool_calls: keyed_store(),
     }
 }
 

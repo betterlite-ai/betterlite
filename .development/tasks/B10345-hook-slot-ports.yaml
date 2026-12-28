@@ -56,6 +56,8 @@ description: >-
   result and an error for a body that is not one.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/inference/pre_call_hooks/tests.rs"
+    - "crates/betterlite-server/src/app/inference/pre_call_hooks/merge.rs"
     - crates/betterlite-server/src/proxy_logging/hook_ports.rs
     - crates/betterlite-server/src/proxy_logging/hook_ports/**
     - crates/betterlite-server/src/proxy_logging.rs

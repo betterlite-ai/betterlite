@@ -44,6 +44,7 @@ use crate::db_object_sync::ports::DbObjectStoreError;
 use crate::deployment_sync::ports::DatabaseHandle;
 
 mod prompt_rows;
+pub mod vector_rows;
 use prompt_rows::{PROMPTS_SQL, StoredPromptRow, decode_prompt_json};
 
 #[derive(Clone, Copy)]

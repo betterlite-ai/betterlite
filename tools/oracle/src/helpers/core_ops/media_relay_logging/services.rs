@@ -19,7 +19,6 @@ use betterlite_core::cost::prepare::BillingTokenCounter;
 use betterlite_logging::passthrough_logging_state::dispatch::PassThroughLoggingKwargs;
 use betterlite_models::catalog::{ModelCatalog, UnknownFields};
 use betterlite_models::decisions::Json;
-use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_metadata_resolution::names::NameNormalizers;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -125,7 +124,6 @@ fn build_stage(entries: &IndexMap<String, Json>) -> Result<Stage, Box<HelperErro
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             environment: BTreeMap::new(),
-            registry: JSONProviderRegistry::default(),
             policies: ProviderPolicies::default(),
             globals: GlobalCredentials::default(),
             normalizers: NameNormalizers {

@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::ptr;
 use std::sync::Arc;
 
 use axum::body::{Bytes, to_bytes};
@@ -12,7 +13,6 @@ use betterlite_db::postgres_store::errors::DbError;
 use betterlite_server_management::team_delete::error::{TeamDeleteError, TeamDeleteRejection};
 
 use crate::routes::tests::{empty_config, state_for};
-use crate::state::audit_sink::Slot as AuditSinkSlot;
 use crate::state::auth_key_lookup::Slot;
 use crate::state::auth_key_lookup::tests::shared_config;
 
@@ -28,11 +28,27 @@ fn delete_route_audits_through_the_shared_pipeline() {
         .audit
         .as_ref()
         .expect("a writer store makes the route audit");
-    let parts = AuditSinkSlot::parts(&state);
+    let parts = &state.audit_sink.parts;
     assert!(Arc::ptr_eq(&audit.sink, &parts.sink));
     assert!(Arc::ptr_eq(&audit.spawner, &parts.spawner));
     assert!(Arc::ptr_eq(&audit.key_audit.settings, &parts.settings));
     assert!(Arc::ptr_eq(&audit.key_audit.scheduler, &parts.scheduler));
+}
+
+#[test]
+fn team_delete_engine_shares_the_server_values() {
+    let state = state_for(&shared_config());
+    let engine = build(&state);
+    assert!(ptr::eq(
+        &raw const *engine.reconcile_lock,
+        &raw const *state.shared.model_reconcile_lock
+    ));
+    assert!(Arc::ptr_eq(
+        &engine.eviction,
+        &state.shared.model_sync.eviction
+    ));
+    let usage = engine.usage_redis.as_ref().map(Arc::as_ptr);
+    assert_eq!(usage, state.shared.redis.usage.as_ref().map(Arc::as_ptr));
 }
 
 async fn with_dev_token(body: Bytes) -> Response {

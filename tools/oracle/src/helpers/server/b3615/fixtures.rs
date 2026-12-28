@@ -46,6 +46,7 @@ pub(super) fn build_service(input: &Input, scripted: &Arc<Scripted>) -> Completi
             request_timeout: input.request_timeout,
             max_tokens: None,
             api_base: None,
+            headers: None,
         },
         user_model: input.user_model.clone(),
         version: None,

@@ -51,6 +51,7 @@ scope:
     - crates/betterlite-server/src/app/guardrails/policy_tools.rs
     - tools/oracle/cases/guardrails/admin-reads/**
     - tools/oracle/cases/guardrails/admin-mutations/**
+    - crates/betterlite-server/src/auth/route_match/management.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_lazy_features.py#L64-L90

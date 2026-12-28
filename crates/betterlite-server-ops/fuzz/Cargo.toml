@@ -11,6 +11,7 @@ workspace = true
 [package.metadata]
 cargo-fuzz = true
 [dependencies]
+betterlite-db = { path = "../../betterlite-db" }
 betterlite-server-ops = { path = "..", features = ["testing"] }
 libfuzzer-sys = "0.4.9"
 serde_json = "1.0.154"
@@ -32,6 +33,13 @@ bench = false
 [[bin]]
 name = "cache_settings_parser"
 path = "fuzz_targets/cache_settings_parser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "caching_requests_query"
+path = "fuzz_targets/caching_requests_query.rs"
 test = false
 doc = false
 bench = false
@@ -72,6 +80,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "credential_request"
+path = "fuzz_targets/credential_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "enrich_request"
 path = "fuzz_targets/enrich_request.rs"
 test = false
@@ -88,6 +103,20 @@ bench = false
 [[bin]]
 name = "inspect_request"
 path = "fuzz_targets/inspect_request.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pass_through_config_reads"
+path = "fuzz_targets/pass_through_config_reads.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pass_through_config_writes"
+path = "fuzz_targets/pass_through_config_writes.rs"
 test = false
 doc = false
 bench = false
@@ -121,6 +150,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "roi_settings_body"
+path = "fuzz_targets/roi_settings_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "search_call_body"
 path = "fuzz_targets/search_call_body.rs"
 test = false
@@ -128,8 +164,29 @@ doc = false
 bench = false
 
 [[bin]]
+name = "search_settings"
+path = "fuzz_targets/search_settings.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signup_defaults"
+path = "fuzz_targets/signup_defaults.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "spend_ingress"
 path = "fuzz_targets/spend_ingress.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "suggest_request"
+path = "fuzz_targets/suggest_request.rs"
 test = false
 doc = false
 bench = false
@@ -149,29 +206,15 @@ doc = false
 bench = false
 
 [[bin]]
-name = "signup_defaults"
-path = "fuzz_targets/signup_defaults.rs"
+name = "usage_ai_chat_body"
+path = "fuzz_targets/usage_ai_chat_body.rs"
 test = false
 doc = false
 bench = false
 
 [[bin]]
-name = "search_settings"
-path = "fuzz_targets/search_settings.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "caching_requests_query"
-path = "fuzz_targets/caching_requests_query.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "suggest_request"
-path = "fuzz_targets/suggest_request.rs"
+name = "workflow_run_body"
+path = "fuzz_targets/workflow_run_body.rs"
 test = false
 doc = false
 bench = false

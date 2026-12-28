@@ -166,7 +166,7 @@ out_of_scope:
   - "The spend runtime install's policy read: B10388. The spend callback's spend_updates, store_bodies and end-user switches: B8662. Both read config.sections.spend_storage."
   - "The callback replay route keeps PayloadSources::default(): LiteLLM's replayer reuses the stored standard logging object (last reference), so replay builds no metadata and no cold storage key."
   - "betterlite-python's realtime lifecycle keeps PayloadSources::default(): the package has no proxy config to read the setting from (B10215 builds that lifecycle over an empty registry)."
-  - "Reading a stored body back by its key (a production ActiveLoggers for ColdStorageHandler, CallbackLogger methods for the s3_v2 and GCS reads, the responses session history reader): no task owns it yet; the architect has the gap from this plan's report."
+  - "Reading a stored body back by its key: B10591 (the production ActiveLoggers for ColdStorageHandler and the s3_v2, GCS bucket and Datadog reads), B10594 and B10592 (the Responses session history reader and its call site)."
 pitfalls:
   - "If crates/betterlite-config/src/sections.rs on your base has no spend_storage entry, answer blocked naming the architect's two lines; never add them yourself."
   - "CatalogColdStorage::locate reads catalog.existing when each payload is built; build it over the slot's Arc, never a new LoggerCatalog, or a configured s3_v2's s3_path and granularity never reach the key."

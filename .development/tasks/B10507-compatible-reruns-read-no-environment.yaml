@@ -181,6 +181,7 @@ dod:
     proof: [audio-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^compatible_providers::/) | test(/^compatible_providers_m_z::/) | test(/^compatible_embedding_call::/) | test(/^provider::/) | test(/^hosted_chat_options::/) | test(/^host_model_identity::/) | test(/^deepseek_chat::/)'
   commands:
     - id: no-environment-tests
       why: a rerun still reads a startup environment value, or lost a default the attempt does not supply

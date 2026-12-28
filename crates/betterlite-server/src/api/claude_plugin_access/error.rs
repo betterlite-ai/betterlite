@@ -5,7 +5,7 @@ use betterlite_core::api::claude_plugin_policy::{
     ClaudePluginPolicyError, PluginErrorDetail, PluginErrorFields,
 };
 use betterlite_db::auxiliary_repository::repository::TableError;
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 use thiserror::Error;
 
 use crate::auth::auth_identity::StageFailure;
@@ -41,11 +41,6 @@ impl IntoResponse for ClaudePluginAccessError {
         };
         error_body(fields)
     }
-}
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: PluginErrorDetail,
 }
 
 const fn marketplace_failure(message: String) -> PluginErrorFields {

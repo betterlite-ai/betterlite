@@ -1,0 +1,15 @@
+name: policies-inspect-resolve-tags-string-422
+config: |
+  general_settings: {master_key: oracle-master}
+env: {}
+upstream: []
+request:
+  method: POST
+  path: /policies/resolve
+  headers: {authorization: Bearer oracle-master, content-type: application/json}
+  body: {tags: healthcare}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

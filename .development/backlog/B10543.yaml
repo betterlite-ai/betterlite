@@ -1,13 +1,13 @@
 id: B10543
 milestone: M8 platform
 title: The router's param support, context-window limits and token counter read the live router
-status: todo
+status: done
 depends_on: [B10248, B364, B323, B844]
 file: tasks/B10543-router-pre-call-inputs.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4295

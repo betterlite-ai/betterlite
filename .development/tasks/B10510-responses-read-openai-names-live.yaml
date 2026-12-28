@@ -88,6 +88,7 @@ dod:
     proof: [server-live-tests, oracle]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^api::responses_routes::/) | test(/^app::inference::default_keys::/) | test(/^app::inference::router_calls::/)'
   commands:
     - id: attempt-tests
       why: the Responses attempt reads the organization or resolves over the startup map

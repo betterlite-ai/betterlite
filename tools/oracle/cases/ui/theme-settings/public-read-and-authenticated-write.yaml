@@ -1,0 +1,70 @@
+# GET /get/ui_theme_settings reads no key: the login shell calls it bare, the theme page sends its bearer, and an unknown
+# bearer gets the same answer. PATCH /update/ui_theme_settings runs the key check, so a save with no key or an unknown
+# key is refused, and the route check refuses an internal user and a proxy_admin_viewer before the handler runs. Only the
+# admin's save is stored, and every caller then reads it. Refusals compare status, error type, param and code.
+name: ui-theme-settings-public-read-and-authenticated-write
+config: |
+  general_settings: {master_key: oracle-master, store_model_in_db: true}
+env: {ORACLE_CASE_GROUP: ui-theme-settings-public-read-and-authenticated-write}
+upstream: []
+database:
+  seed:
+    users: [{user_id: theme-admin}, {user_id: theme-member}, {user_id: theme-viewer}]
+    keys:
+      - {token: sk-theme-admin, user_id: theme-admin, role: proxy_admin}
+      - {token: sk-theme-member, user_id: theme-member, role: internal_user}
+      - {token: sk-theme-viewer, user_id: theme-viewer, role: proxy_admin_viewer}
+steps:
+  - request: {method: GET, path: /get/ui_theme_settings, headers: {}, body: null}
+    compare: &same {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: /get/ui_theme_settings, headers: &member {authorization: Bearer sk-theme-member, content-type: application/json}, body: null}
+    compare: *same
+  - request: {method: GET, path: /get/ui_theme_settings, headers: &unknown {authorization: Bearer sk-theme-unknown, content-type: application/json}, body: null}
+    compare: *same
+  # the page's full form body with no key at all
+  - request:
+      method: PATCH
+      path: /update/ui_theme_settings
+      headers: {content-type: application/json}
+      body: &form {logo_url: "https://brand.example.test/logo.png", logo_url_dark: "https://brand.example.test/logo-dark.png", favicon_url: "https://brand.example.test/favicon.ico"}
+    compare: &refused
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /error/message, why: betterlite writes its own message}]
+  - request: {method: PATCH, path: /update/ui_theme_settings, headers: *unknown, body: *form}
+    compare: *refused
+  # the handler has no admin guard of its own, but an internal user's key never reaches it
+  - request: {method: PATCH, path: /update/ui_theme_settings, headers: *member, body: *form}
+    compare: *refused
+  # a viewer may read every admin GET, but not write
+  - request: {method: PATCH, path: /update/ui_theme_settings, headers: &viewer {authorization: Bearer sk-theme-viewer, content-type: application/json}, body: *form}
+    compare: *refused
+  # none of the refused saves stored anything
+  - request: {method: GET, path: /get/ui_theme_settings, headers: &admin {authorization: Bearer sk-theme-admin, content-type: application/json}, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/logo_url, reference: null, rust: null, why: no refused save reached the handler, link: &checks "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/route_checks.py#L259-L365"}
+        - {pointer: /values/logo_url_dark, reference: null, rust: null, why: no refused save reached the handler, link: *checks}
+        - {pointer: /values/favicon_url, reference: null, rust: null, why: no refused save reached the handler, link: *checks}
+  - request: {method: PATCH, path: /update/ui_theme_settings, headers: *admin, body: *form}
+    compare: *same
+  # the stored theme is public: the bare read, a member's read and a viewer's read all show it
+  - request: {method: GET, path: /get/ui_theme_settings, headers: {}, body: null}
+    compare: &stored
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []
+      expected_difference:
+        - {pointer: /values/logo_url, reference: &logo "https://brand.example.test/logo.png", rust: *logo, why: the admin's saved light logo is public, link: &get "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1325-L1354"}
+        - {pointer: /values/logo_url_dark, reference: &dark "https://brand.example.test/logo-dark.png", rust: *dark, why: the admin's saved dark logo is public, link: *get}
+        - {pointer: /values/favicon_url, reference: &favicon "https://brand.example.test/favicon.ico", rust: *favicon, why: the admin's saved favicon is public, link: *get}
+  - request: {method: GET, path: /get/ui_theme_settings, headers: *member, body: null}
+    compare: *stored
+  - request: {method: GET, path: /get/ui_theme_settings, headers: *viewer, body: null}
+    compare: *stored

@@ -1,0 +1,18 @@
+# The info read answers the Prisma 500 before it looks up the id.
+name: search-tools-get-no-database
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+request:
+  method: GET
+  path: /search_tools/tool-1
+  headers:
+    Authorization: Bearer oracle-master
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

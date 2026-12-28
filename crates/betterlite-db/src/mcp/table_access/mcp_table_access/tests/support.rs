@@ -156,6 +156,10 @@ fn filter_matches(stored: &JsonData, filter: &ServerFilter) -> bool {
             text(stored, "approval_status") == Some(status.as_str())
         }
         ServerFilter::NotDraft => text(stored, "approval_status") != Some("draft"),
+        ServerFilter::Loadable => matches!(
+            text(stored, "approval_status"),
+            None | Some("active" | "approved")
+        ),
         ServerFilter::SubmittedByActive { user_id } => {
             text(stored, "submitted_by") == Some(user_id.as_str())
                 && text(stored, "approval_status") == Some(ACTIVE)

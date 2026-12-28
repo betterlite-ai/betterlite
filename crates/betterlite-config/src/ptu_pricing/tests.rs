@@ -78,6 +78,7 @@ fn vault_manager(
         system: Some(KeyManagementSystem::HashicorpVault),
         access_mode,
         hosted_keys,
+        writer: None,
     }
 }
 

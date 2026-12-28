@@ -1,0 +1,5 @@
+kind: helper
+name: chat-params-agents-and-text-seed
+call: {b10542: {calls: [{model: agent, custom_llm_provider: langgraph, base_model: null}]}}
+env: {}
+compare: {ignore: []}

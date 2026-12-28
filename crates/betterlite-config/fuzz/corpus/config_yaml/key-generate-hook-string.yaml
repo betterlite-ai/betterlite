@@ -1,0 +1,5 @@
+model_list: []
+general_settings:
+  custom_key_generate: hooks.on_generate
+  custom_key_policy: hooks.on_policy
+  custom_key_update: hooks.on_update

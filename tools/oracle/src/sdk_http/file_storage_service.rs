@@ -188,7 +188,7 @@ const fn storage_upload<'call>(
     }
 }
 
-fn backend_deps(
+pub(super) fn backend_deps(
     env: &BTreeMap<String, String>,
     settings: Option<Settings>,
     ids: Arc<dyn IdSource>,

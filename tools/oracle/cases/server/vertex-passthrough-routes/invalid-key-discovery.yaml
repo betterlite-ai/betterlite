@@ -1,0 +1,22 @@
+name: b8608-vertex-invalid-key-discovery
+config: |
+  general_settings:
+    master_key: oracle-b8608-vertex
+env: {}
+request:
+  method: POST
+  path: /vertex_ai/discovery/v1/projects/oracle-project/locations/global/collections/default_collection/engines/oracle-engine/servingConfigs/default_search:search
+  headers:
+    authorization: Bearer sk-oracle-b8608-unknown
+    content-type: application/json
+  body:
+    query: hello
+    pageSize: 3
+upstream: []
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - pointer: /error/message
+      why: betterlite and LiteLLM use different no database authentication messages

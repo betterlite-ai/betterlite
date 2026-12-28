@@ -122,10 +122,8 @@ fn config(root: &Path, base: &str, experimental: bool) -> Config {
 }
 
 fn runtime(root: &Path, base: &str, experimental: bool) -> Arc<SubscriptionRuntime> {
-    Arc::new(SubscriptionRuntime::new(
-        &config(root, base, experimental),
-        &client(),
-    ))
+    let loaded = config(root, base, experimental);
+    Arc::new(SubscriptionRuntime::new(&loaded, &client(), Arc::default()))
 }
 
 fn subscriber(root: &Path, base: &str, experimental: bool) -> Deployment {
@@ -284,11 +282,6 @@ async fn stream_json(frames: &mut BoxStream<'static, Result<Vec<u8>, HttpError>>
         texts.push(json.trim().to_owned());
     }
     texts
-}
-
-fn assert_usage_stream_body(sent: &str) {
-    assert!(sent.contains("\"stream_options\""), "{}", sent);
-    assert!(sent.contains("\"include_usage\":true"), "{}", sent);
 }
 
 fn assert_copilot_headers(head: &str) {
@@ -534,8 +527,8 @@ async fn tool_ids_from_stream(answer: &str) -> Vec<String> {
         .await
         .expect("a chatgpt stream");
     let request = serving.finish().expect("the request");
-    // B024's body builder adds this default to every stream, as docs/deviations/B045.yaml records
-    assert_usage_stream_body(&request.body);
+    // chat_fields leaves the caller's stream_options alone, so a chatgpt stream without any sends none
+    assert!(!request.body.contains("stream_options"), "{}", request.body);
     let mut frames = decoded_stream(&prepared, upstream);
     let mut ids = Vec::new();
     for json in stream_json(&mut frames).await {

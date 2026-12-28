@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -10,7 +11,7 @@ use betterlite_router::budget_windows::service::BudgetWindows;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::router_core::candidates::{CandidateSet, deployment_ids};
 use betterlite_router::routing_budget_state::spend_redis::{SpendRead, SpendRedis};
-use betterlite_router::routing_budgets::{BudgetError, Filter};
+use betterlite_router::routing_budgets::{BudgetExceeded, Filter};
 use betterlite_server::routing::routing_budgets::Providers;
 use futures_executor::block_on;
 use indexmap::IndexMap;
@@ -98,34 +99,35 @@ pub(crate) fn run(
     let deployments = input
         .deployments
         .iter()
-        .map(|entry| DeploymentSpec {
-            model_name: "gpt".to_owned(),
-            litellm_params: IndexMap::from([
-                ("model".to_owned(), Json::Text(entry.model.clone())),
-                (
-                    "use_litellm_proxy".to_owned(),
-                    Json::Bool(entry.use_litellm_proxy),
-                ),
-            ]),
-            model_info: IndexMap::from([("id".to_owned(), Json::Text(entry.id.clone()))]),
-            extra: IndexMap::new(),
+        .map(|entry| {
+            DeploymentSpec::new(
+                "gpt".to_owned(),
+                IndexMap::from([
+                    ("model".to_owned(), Json::Text(entry.model.clone())),
+                    (
+                        "use_litellm_proxy".to_owned(),
+                        Json::Bool(entry.use_litellm_proxy),
+                    ),
+                ]),
+                IndexMap::from([("id".to_owned(), Json::Text(entry.id.clone()))]),
+                IndexMap::new(),
+                String::new,
+            )
         })
-        .collect();
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| OperationError::InvalidRequest {
+            message: error.to_string(),
+        })?;
     let providers = Providers::default();
     let policy = Filter {
-        windows: &configured(input),
+        windows: Arc::new(configured(input)),
         cache: input,
         providers: &providers,
         observer: None,
     };
     let selected = match block_on(policy.filter(CandidateSet { deployments }, &input.tags)) {
         Ok(pool) => Some(deployment_ids(&pool.deployments)),
-        Err(BudgetError::Exceeded) => None,
-        Err(BudgetError::Routing(error)) => {
-            return Err(OperationError::InvalidRequest {
-                message: error.to_string(),
-            });
-        }
+        Err(BudgetExceeded) => None,
     };
     Ok(ProbeOutput::RoutingBudgets(Output { selected }))
 }

@@ -1,0 +1,72 @@
+# The Deployed Models table always sends include_team_models, page, size and exclude_auto_routers, and adds search, sortBy/sortOrder, teamId, access_group and wildcard_only only when set; the Health Status panel sends the same path without exclude_auto_routers, so its count keeps the auto-router.
+name: ui-model-deployments-table-page-filters
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: deploy-plain
+      litellm_params: {model: openai/deploy-plain-backend, api_base: "{{upstream}}", api_key: oracle-key}
+      model_info: {id: id-plain, access_groups: [deploy-group], mode: chat}
+    - model_name: model_name_team-a_internal
+      litellm_params: {model: openai/deploy-team-backend, api_base: "{{upstream}}", api_key: oracle-key}
+      model_info: {id: id-team, team_id: team-a, team_public_model_name: deploy-team}
+    - model_name: "openai/*"
+      litellm_params: {model: "openai/*", api_base: "{{upstream}}", api_key: oracle-key}
+      model_info: {id: id-wildcard}
+    - model_name: deploy-router
+      litellm_params:
+        model: auto_router/complexity_router
+        complexity_router_config:
+          tiers: {SIMPLE: deploy-plain, MEDIUM: deploy-plain, COMPLEX: deploy-plain, REASONING: deploy-plain}
+      model_info: {id: id-router}
+# The stored deployment stays inactive for this pod's environment, as in model-create-success, so neither proxy serves it and only the search's database read can reach it.
+env:
+  STORE_MODEL_IN_DB: "true"
+  LITELLM_ENVIRONMENT: production
+upstream: []
+database:
+  seed:
+    users: [{user_id: ui-admin}]
+    teams: [{team_id: team-a, team_alias: Team A, models: [deploy-plain, model_name_team-a_internal]}]
+    keys: [{token: sk-ui-admin, user_id: ui-admin, role: proxy_admin}]
+steps:
+  - request:
+      method: POST
+      path: /model/new
+      headers: {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body:
+        model_name: deploy-stored
+        litellm_params: {model: deploy-stored-backend, custom_llm_provider: openai, api_key: sk-deploy-stored}
+        model_info: {mode: chat, supported_environments: [staging]}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /model_id, why: "both gateways mint a fresh deployment id, so the uuid differs"}
+        - {pointer: /litellm_params, why: "both seal every string parameter with their own salt key, so the ciphertext differs"}
+        - {pointer: /model_info/id, why: model_info carries the same freshly minted deployment id}
+        - {pointer: /created_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
+        - {pointer: /updated_at, why: LiteLLM echoes the row's database default; betterlite answers null until a read returns it}
+  # the default page: the team row reads under its public name and the auto-router is not counted
+  - request:
+      method: GET
+      path: /v2/model/info?include_team_models=true&page=1&size=50&exclude_auto_routers=true
+      headers: &session {content-type: application/json, authorization: Bearer sk-ui-admin}
+      body: null
+    compare: &read {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # page 2 of a two-row page size holds the third deployment and total_pages counts two
+  - request: {method: GET, path: "/v2/model/info?include_team_models=true&page=2&size=2&exclude_auto_routers=true", headers: *session, body: null}
+    compare: *read
+  # a search also reads the database, whose stored row no team or direct grant reaches, so include_team_models drops it before the count
+  - request: {method: GET, path: "/v2/model/info?include_team_models=true&page=1&size=50&search=deploy&sortBy=model_name&sortOrder=desc&exclude_auto_routers=true", headers: *session, body: null}
+    compare: *read
+  - request: {method: GET, path: "/v2/model/info?include_team_models=true&page=1&size=50&teamId=team-a&exclude_auto_routers=true", headers: *session, body: null}
+    compare: *read
+  - request: {method: GET, path: "/v2/model/info?include_team_models=true&page=1&size=50&exclude_auto_routers=true&access_group=deploy-group", headers: *session, body: null}
+    compare: *read
+  - request: {method: GET, path: "/v2/model/info?include_team_models=true&page=1&size=50&exclude_auto_routers=true&wildcard_only=true", headers: *session, body: null}
+    compare: *read
+  # HealthStatusPanel's page keeps the auto-router row
+  - request: {method: GET, path: "/v2/model/info?include_team_models=true&page=1&size=50", headers: *session, body: null}
+    compare: *read

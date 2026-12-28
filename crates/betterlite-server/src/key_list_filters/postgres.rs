@@ -1,19 +1,18 @@
 use async_trait::async_trait;
 use betterlite_db::database_replica::pinned::WriterPinnedClient;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::key::LiteLLMVerificationToken;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
 use betterlite_db::key_hash::KeyHash;
 use betterlite_db::key_repository::VerificationTokenRepository;
 use betterlite_db::key_repository::table::TOKEN_TABLE_ATTRIBUTE;
-use betterlite_db::postgres_store::session::PostgresStore;
-use betterlite_db::postgres_store::table_client::StoreTableClient;
 
 use super::error::{KeyListFiltersError, KeyListReadError};
 use super::ports::KeyListFiltersStore;
 use crate::spend::tag_reports::store::{PostgresTagReportStore, TagReportStore as _};
 
 pub struct PostgresKeyListFiltersStore {
-    pub store: PostgresStore,
+    pub stores: RoutedStores,
 }
 
 #[async_trait]
@@ -23,7 +22,7 @@ impl KeyListFiltersStore for PostgresKeyListFiltersStore {
         user_id: &str,
     ) -> Result<Option<LiteLLMUserTable>, KeyListFiltersError> {
         let reports = PostgresTagReportStore {
-            store: self.store.clone(),
+            store: self.stores.read_target().clone(),
         };
         reports
             .user(user_id)
@@ -35,12 +34,9 @@ impl KeyListFiltersStore for PostgresKeyListFiltersStore {
         &self,
         key_hash: &KeyHash,
     ) -> Result<Option<LiteLLMVerificationToken>, KeyListFiltersError> {
-        let client = StoreTableClient {
-            store: &self.store,
-            attributes: &[TOKEN_TABLE_ATTRIBUTE],
-        };
+        let routing = self.stores.client().routing(&[TOKEN_TABLE_ATTRIBUTE]);
         let repository = VerificationTokenRepository {
-            database: Some(WriterPinnedClient::Writer(&client)),
+            database: Some(WriterPinnedClient::Routed(&routing)),
         };
         let rows = repository
             .find_many_in(vec![key_hash.clone()])

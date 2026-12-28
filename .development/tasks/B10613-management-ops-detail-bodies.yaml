@@ -1,0 +1,144 @@
+id: B10613
+title: The management and ops crates answer their detail bodies through the shared DetailBody
+description: >-
+  B10612 put FastAPI's `{"detail": ...}` body in one type, betterlite_error::envelope::DetailBody<T>, and removed the
+  copies that other crates import. Left in the management and ops crates are 74 private copies: 38 in
+  betterlite-server-management (28 files, the organization_members budget fixture among them) and 36 in
+  betterlite-server-ops (30 files). Both crates already depend on betterlite-error. In each file the local struct
+  goes, the literal becomes `DetailBody { detail: ... }`, and where a type is spelled (a function's return, an enum
+  variant, a field) it names DetailBody of the detail's type: DetailBody<Vec<ValidationIssue>> for jwt_mapping_api's
+  422 list, DetailBody<TextDetail<'_>> for master_key_rotation's {"error": text}. The local names vary
+  (ValidationBody, TextDetail, ObjectDetail, ErrorBody, MessageBody, ParseDetail, Unready, Failure, ConfigOwnedBody
+  and more), and several files hold two, like model_patch/response.rs, organization_patch_v2/error.rs and
+  organization_read/error.rs; all of them go. The management and ops answers keep every byte.
+
+
+  A few bodies are shared inside their crate, so their users change with them. In the management crate,
+  onboarding_routes/error.rs Detail<T> is pub(super) and onboarding_routes/assets.rs and input.rs build it, and
+  organization_members/fixtures/budget.rs builds BudgetApiError's body for a case. In the ops crate,
+  reload_routes/hours.rs ValidationBody reaches reload_routes/error.rs, search_call_routes/errors.rs DetailBody (its
+  detail is a Json value) reaches search_call_routes/list.rs, tool_policy_routes/error.rs DetailBody is pub(crate)
+  and tool_reports.rs and tool_reports/error.rs use it, and tool_reports/error.rs ValidationBody is pub(crate) with a
+  user in public_endpoints/model_hub/tests.rs.
+
+
+  The payload under `detail` keeps its own struct: master_key_rotation's TextDetail { error }, the ops QueryIssue
+  lists and the like are the detail. The other crates' copies are B10614's and B10615's.
+scope:
+  paths:
+    - "crates/betterlite-server-management/src/customer_read/tests.rs"
+    - crates/betterlite-server-management/src/access_group_read/error.rs
+    - crates/betterlite-server-management/src/access_group_write/error.rs
+    - crates/betterlite-server-management/src/access_group_write/http.rs
+    - crates/betterlite-server-management/src/allowed_ip_routes/error.rs
+    - crates/betterlite-server-management/src/allowed_ip_routes/request.rs
+    - crates/betterlite-server-management/src/customer_read/query.rs
+    - crates/betterlite-server-management/src/jwt_mapping_api/http.rs
+    - crates/betterlite-server-management/src/key_block/error.rs
+    - crates/betterlite-server-management/src/master_key_rotation/route.rs
+    - crates/betterlite-server-management/src/member_router_writes/error.rs
+    - crates/betterlite-server-management/src/member_router_writes/fixtures/scenario/run.rs
+    - crates/betterlite-server-management/src/member_router_writes/tests/unit.rs
+    - crates/betterlite-server-management/src/model_block/response.rs
+    - crates/betterlite-server-management/src/model_create/error.rs
+    - crates/betterlite-server-management/src/model_info_v2/error.rs
+    - crates/betterlite-server-management/src/model_patch/error.rs
+    - crates/betterlite-server-management/src/model_patch/response.rs
+    - crates/betterlite-server-management/src/model_write_fields/tests.rs
+    - crates/betterlite-server-management/src/model_write_fields/tests/support.rs
+    - crates/betterlite-server-management/src/onboarding_routes/assets.rs
+    - crates/betterlite-server-management/src/onboarding_routes/error.rs
+    - crates/betterlite-server-management/src/onboarding_routes/input.rs
+    - crates/betterlite-server-management/src/organization_members/fixtures/budget.rs
+    - crates/betterlite-server-management/src/organization_members/response.rs
+    - crates/betterlite-server-management/src/organization_patch_v2/error.rs
+    - crates/betterlite-server-management/src/organization_patch_v2/http.rs
+    - crates/betterlite-server-management/src/organization_read/error.rs
+    - crates/betterlite-server-management/src/organization_read/request.rs
+    - crates/betterlite-server-management/src/organization_update/error.rs
+    - crates/betterlite-server-management/src/saml_entrypoints/error.rs
+    - crates/betterlite-server-management/src/sso_login_entry/response.rs
+    - crates/betterlite-server-management/src/sso_settings_routes/error.rs
+    - crates/betterlite-server-management/src/sso_status_debug/status.rs
+    - crates/betterlite-server-management/src/tag_reads/error.rs
+    - crates/betterlite-server-management/src/team_activity/error.rs
+    - crates/betterlite-server-management/src/team_member_writes/error.rs
+    - crates/betterlite-server-management/src/ui_settings_routes/error.rs
+    - crates/betterlite-server-management/src/ui_theme_routes/error.rs
+    - crates/betterlite-server-management/src/user_banner_routes/error.rs
+    - crates/betterlite-server-ops/src/attachment_impact/route.rs
+    - crates/betterlite-server-ops/src/cache_settings_read/route.rs
+    - crates/betterlite-server-ops/src/cache_settings_update/route.rs
+    - crates/betterlite-server-ops/src/cache_settings_update/route/validation.rs
+    - crates/betterlite-server-ops/src/callback_config/body.rs
+    - crates/betterlite-server-ops/src/callback_config/error.rs
+    - crates/betterlite-server-ops/src/config_fields/error.rs
+    - crates/betterlite-server-ops/src/coordination_redis_routes/errors.rs
+    - crates/betterlite-server-ops/src/coordination_redis_routes/reply.rs
+    - crates/betterlite-server-ops/src/cyberark_config_routes/error.rs
+    - crates/betterlite-server-ops/src/hooks/rate_limit_pre_call.rs
+    - crates/betterlite-server-ops/src/hooks/rate_limit_pre_call/tests.rs
+    - crates/betterlite-server-ops/src/plugin_routes/routes.rs
+    - crates/betterlite-server-ops/src/policy_crud_routes/error.rs
+    - crates/betterlite-server-ops/src/policy_inspect_routes/error.rs
+    - crates/betterlite-server-ops/src/policy_template_routes/error.rs
+    - crates/betterlite-server-ops/src/policy_template_routes/request.rs
+    - crates/betterlite-server-ops/src/policy_version_routes/error.rs
+    - crates/betterlite-server-ops/src/prompt_cache_routes/error.rs
+    - crates/betterlite-server-ops/src/public_endpoints/model_hub.rs
+    - crates/betterlite-server-ops/src/public_endpoints/model_hub/legacy.rs
+    - crates/betterlite-server-ops/src/public_endpoints/model_hub/tests.rs
+    - crates/betterlite-server-ops/src/public_endpoints/model_hub/tests/model_hub_routes.rs
+    - crates/betterlite-server-ops/src/public_endpoints/resource_hubs/error.rs
+    - crates/betterlite-server-ops/src/reload_routes/error.rs
+    - crates/betterlite-server-ops/src/reload_routes/hours.rs
+    - crates/betterlite-server-ops/src/search_call_routes/errors.rs
+    - crates/betterlite-server-ops/src/search_call_routes/list.rs
+    - crates/betterlite-server-ops/src/search_settings_routes/error.rs
+    - crates/betterlite-server-ops/src/settings_services/error.rs
+    - crates/betterlite-server-ops/src/signup_defaults_routes/error.rs
+    - crates/betterlite-server-ops/src/tool_policy_routes/error.rs
+    - crates/betterlite-server-ops/src/tool_reports.rs
+    - crates/betterlite-server-ops/src/tool_reports/error.rs
+    - crates/betterlite-server-ops/src/vault_config_routes/error.rs
+  lint_tables: false
+references:
+  - url: https://github.com/fastapi/fastapi/blob/0.162.0/fastapi/exception_handlers.py#L11-L26
+    why: The management and ops error modules answer with this handler's body, a text or object detail or the 422 list.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L325-L329
+    why: A management route's text detail (the custom key update hook's 403), one of the shapes these modules reproduce.
+dod:
+  - text: >-
+      No Serialize struct whose only field is detail remains in betterlite-server-management or
+      betterlite-server-ops; every such body is betterlite_error::envelope::DetailBody.
+    proof: [shared-body]
+  - text: The tests of every management and ops module whose body changed pass unchanged.
+    proof: [regressions]
+checks:
+  optional: []
+  commands:
+    - id: shared-body
+      why: a private detail body is still declared in the management or ops crate
+      run: >-
+        git ls-files -z -- 'crates/betterlite-server-management/src/*.rs' 'crates/betterlite-server-ops/src/*.rs' | xargs -0 perl -0777 -ne 'exit 1 if m%derive\([^)]*Serialize[^)]*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?struct\s+\w+(?:<[^>{]*>)?\s*\{\s*(?://[^\n]*\n\s*)*(?:pub(?:\([^)]*\))?\s+)?detail\s*:[^\n]*\n\s*\}%'
+    - id: regressions
+      why: a management or ops error answer changed its JSON, or a user of a crate-shared body no longer builds
+      run: >-
+        git ls-files -z -- 'crates/betterlite-server-management/src/*.rs' 'crates/betterlite-server-ops/src/*.rs' | xargs -0 perl -0777 -ne 'exit 1 if m%derive\([^)]*Serialize[^)]*\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?struct\s+\w+(?:<[^>{]*>)?\s*\{\s*(?://[^\n]*\n\s*)*(?:pub(?:\([^)]*\))?\s+)?detail\s*:[^\n]*\n\s*\}%'
+        && cargo nextest run --locked -p betterlite-server-management -p betterlite-server-ops --no-tests=fail
+        -E 'test(/^access_group_read::/) | test(/^access_group_write::/) | test(/^allowed_ip_routes::/) | test(/^attachment_impact::/) | test(/^cache_settings_read::/) | test(/^cache_settings_update::/) | test(/^callback_config::/) | test(/^config_fields::/) | test(/^coordination_redis_routes::/) | test(/^customer_read::/) | test(/^cyberark_config_routes::/) | test(/^hooks::/) | test(/^jwt_mapping_api::/) | test(/^master_key_rotation::/) | test(/^model_block::/) | test(/^model_info_v2::/) | test(/^model_patch::/) | test(/^onboarding_routes::/) | test(/^organization_members::/) | test(/^organization_patch_v2::/) | test(/^organization_read::/) | test(/^organization_update::/) | test(/^plugin_routes::/) | test(/^policy_crud_routes::/) | test(/^policy_inspect_routes::/) | test(/^policy_template_routes::/) | test(/^policy_version_routes::/) | test(/^prompt_cache_routes::/) | test(/^public_endpoints::/) | test(/^reload_routes::/) | test(/^saml_entrypoints::/) | test(/^search_call_routes::/) | test(/^search_settings_routes::/) | test(/^settings_services::/) | test(/^signup_defaults_routes::/) | test(/^sso_login_entry::/) | test(/^sso_settings_routes::/) | test(/^sso_status_debug::/) | test(/^tag_reads::/) | test(/^team_activity::/) | test(/^tool_policy_routes::/) | test(/^tool_reports::/) | test(/^ui_settings_routes::/) | test(/^ui_theme_routes::/) | test(/^user_banner_routes::/) | test(/^vault_config_routes::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "The shared type and the management copies other crates import (key_list/query.rs, model_group_budget/errors.rs): B10612."
+  - "The MCP, spend, guardrail and passthrough crates and the server's api and spend modules: B10614. The rest of betterlite-server: B10615."
+  - "The test decoders that read a detail body back, such as ops hooks/rate_limit_pre_call/tests.rs, policy_version_routes/tests/support.rs and tool_policy_routes/tests.rs: they derive Deserialize and stay."
+pitfalls:
+  - "tool_reports/error.rs ValidationBody carries betterlite_server_management::user_activity::query::QueryIssue; spell it DetailBody<Vec<QueryIssue>> with that import instead of adding an ops issue type."
+  - "search_call_routes/errors.rs holds an untyped Json detail with no expect of its own; DetailBody<Json> keeps it so, and the value is still built where it is today."
+  - "A file with two local bodies (jwt_mapping_api/http.rs has a DetailBody and a ValidationBody) needs one DetailBody import for both, no alias."
+  - "The 12-20 scan found these 74; a route task that lands a new private copy in either crate before you start leaves one more for shared-body, and one outside scope.paths is a blocker to report so the architect widens the scope."
+review_level: standard
+budget:
+  max_changed_lines: 1500
+  max_new_expects: 0

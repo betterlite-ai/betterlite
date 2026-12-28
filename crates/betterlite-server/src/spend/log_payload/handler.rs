@@ -1,5 +1,5 @@
 use axum::Json;
-use axum::extract::{Extension, Path, RawQuery, State};
+use axum::extract::{Extension, Path, Request, State};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_identity::roles::effective_user_role;
@@ -12,11 +12,11 @@ use super::dates::{DetailDates, decode_detail_dates};
 use super::error::LogPayloadError;
 use crate::auth::auth_identity::AuthContext;
 use crate::caller_identity::caller_identity;
+use crate::error_body::unauthenticated;
 use crate::spend::log_query::decode_spend_log_query;
 use crate::spend::visibility::roles::is_admin_view_safe;
 use crate::spend::visibility::service::SpendLogVisibility;
 use crate::team_access::caller::TeamCaller;
-use crate::tracing_routes::router::unauthenticated;
 
 #[derive(Serialize)]
 #[serde(untagged)]
@@ -30,21 +30,15 @@ pub(super) async fn view_request_payload(
     State(state): State<LogPayloadState>,
     identity: Option<Extension<AuthContext>>,
     Path(request_id): Path<String>,
-    RawQuery(raw_query): RawQuery,
+    request: Request,
 ) -> Response {
     let Some(Extension(context)) = identity else {
         return unauthenticated();
     };
-    match view(
-        &state,
-        &context.principal,
-        &request_id,
-        raw_query.as_deref(),
-    )
-    .await
-    {
+    let (parts, _) = request.into_parts();
+    match view(&state, &context.principal, &request_id, parts.uri.query()).await {
         Ok(body) => Json(body).into_response(),
-        Err(error) => error.into_response(),
+        Err(error) => error.response(&parts, &state.notices),
     }
 }
 

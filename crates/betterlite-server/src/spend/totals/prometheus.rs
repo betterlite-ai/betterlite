@@ -1,13 +1,17 @@
+use std::collections::BTreeMap;
 use std::error::Error;
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_logging::prometheus_query::PrometheusQuery;
-use betterlite_logging::prometheus_query::clock::Clock;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::prometheus_query::clock::{Clock, SystemClock};
 use betterlite_logging::prometheus_query::daily_spend::{
     PrometheusDailySpend, daily_spend_from_prometheus,
 };
 use betterlite_logging::prometheus_query::error::QueryError;
+use betterlite_logging::prometheus_query::http_transport::HttpPrometheusTransport;
 use betterlite_logging::prometheus_query::transport::Transport;
+use betterlite_logging::prometheus_query::{PrometheusQuery, PrometheusSettings};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DailySpendFailure<Failure> {
@@ -32,6 +36,8 @@ pub struct PrometheusDailySpendSource<Fetch, Time> {
     pub query: PrometheusQuery<Fetch, Time>,
 }
 
+pub type ProductionDailySpend = PrometheusDailySpendSource<HttpPrometheusTransport, SystemClock>;
+
 #[async_trait]
 impl<Fetch, Time> DailySpendSource for PrometheusDailySpendSource<Fetch, Time>
 where
@@ -48,4 +54,24 @@ where
             .await
             .map_err(|source| DailySpendFailure::Query { source })
     }
+}
+
+#[must_use]
+pub fn daily_spend_source(
+    environment: &BTreeMap<String, String>,
+    client: &ProxiedClient,
+) -> Option<Arc<ProductionDailySpend>> {
+    let settings = PrometheusSettings::from_lookup(environment);
+    // LiteLLM's is_prometheus_connected is false while PROMETHEUS_URL is None, and the route then reads the database views
+    settings.url.is_some().then(|| {
+        Arc::new(PrometheusDailySpendSource {
+            query: PrometheusQuery {
+                settings,
+                transport: HttpPrometheusTransport {
+                    client: client.clone(),
+                },
+                clock: SystemClock,
+            },
+        })
+    })
 }

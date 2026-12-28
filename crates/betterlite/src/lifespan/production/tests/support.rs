@@ -8,7 +8,9 @@ use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_billing::active_recorder::ActiveRecorderRegistry;
 use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::write_completion::tracker::CacheWriteTracker;
+use betterlite_config::collector::TracebackPolicy;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::catalog_source::LOCAL_MODEL_COST_MAP_ENV;
 use betterlite_config::sections::prometheus_budget_refresh::Settings as PrometheusBudgetSettings;
 use betterlite_config::sections::scheduled_job_stagger::Settings as StaggerSettings;
 use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
@@ -37,6 +39,7 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
 use betterlite_server::proxy_router::handle::RouterHandle;
 use betterlite_server::shared_ports::cache::{
@@ -56,6 +59,8 @@ use futures_util::future::ready;
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::watch;
 use tokio::task::yield_now;
 use tokio_postgres::types::{FromSql, ToSql};
 use tokio_util::sync::CancellationToken;
@@ -89,6 +94,7 @@ use crate::lifespan::ports::{DatabaseSetupInputs, Env, StartupSteps as _};
 use crate::lifespan::production::{ProductionStartup, StartupResources};
 use crate::proxy_state::ProxyState;
 use crate::scheduled_job_stagger::NextRunTime;
+use crate::startup_checks::database_steps::settings::StartupMasterKey;
 use crate::startup_checks::database_steps::{OpenDatabase, RedisWiringInputs, build_redis_wiring};
 use crate::startup_checks::error::StartupCheckError;
 
@@ -128,10 +134,12 @@ pub(super) fn database_environment(fixture: &PostgresFixture) -> Env {
 }
 
 pub(super) fn load_config(source: &str, pairs: &[(&str, &str)]) -> Config {
-    let lookup = pairs
+    let mut lookup = pairs
         .iter()
         .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
         .collect::<BTreeMap<String, String>>();
+    // ProductionStartup seeds the cost map at start, so a case reads the bundled map instead of reaching GitHub
+    lookup.insert(LOCAL_MODEL_COST_MAP_ENV.to_owned(), "True".to_owned());
     ConfigLoader { lookup }.load(source).unwrap()
 }
 
@@ -148,6 +156,7 @@ pub(super) fn setup_inputs<'run>(
         config,
         env,
         lookup,
+        master_key: StartupMasterKey::Resolve,
         reporter: reporter(),
         state: Arc::new(ProxyState::default()),
         availability: Arc::new(Availability::default()),
@@ -170,8 +179,10 @@ pub(super) fn empty_resources() -> StartupResources {
 }
 
 pub(super) fn empty_handle() -> DatabaseHandle {
+    let store = Arc::new(PostgresStore { pool: None });
     DatabaseHandle {
-        store: Arc::new(PostgresStore { pool: None }),
+        reader: Arc::clone(&store),
+        store,
         availability: Arc::new(Availability::default()),
         reconnect: None,
     }
@@ -362,10 +373,10 @@ pub(super) fn shutdown_state() -> ShutdownState {
 }
 
 pub(super) fn empty_running() -> Running {
+    let state = DatabaseState { configured: false };
     Running {
-        state: DatabaseState { configured: false },
+        state,
         startup: None,
-        heartbeat: None,
         refresh: None,
         pool: None,
     }
@@ -457,6 +468,10 @@ pub(super) fn cache_runtime() -> Arc<CacheRuntime> {
     let clock: CacheClock = Arc::new(|| 0.0_f64);
     let env = CacheRuntimeEnv {
         environment: BTreeMap::new(),
+        secrets: LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(BTreeMap::new())),
+        },
         wiring: Arc::new(wiring),
         router: Arc::new(RouterHandle::default()),
         enable_redis_auth_cache: false,
@@ -565,6 +580,7 @@ pub(super) fn spend_runtime(
         failures: Arc::new(NoSpendWriterFailureSink),
         queue_events: Arc::new(NoSpendQueueEventSink),
         redis_events: Arc::new(NoRedisBufferEventSink),
+        tracebacks: watch::channel(TracebackPolicy::default()).1,
     };
     SpendRuntime::new(settings, parts).unwrap()
 }
@@ -699,8 +715,6 @@ fn noop_job_handles() -> BackgroundJobHandles {
         spend_logs_monitor: Some(start),
         periodic_reload: Arc::clone(&tick),
         fallback_stats: Arc::clone(&factory),
-        key_rotation: Arc::clone(&factory),
-        ui_session_cleanup: Arc::clone(&factory),
         cleanup: tick,
     }
 }
@@ -742,6 +756,8 @@ pub(super) fn job_inputs(tuning: Arc<dyn TuningGate>) -> BackgroundJobInputs {
         },
         ptu_rollup: Arc::new(NoopPtu),
         router: Arc::new(RouterHandle::default()),
+        current_environment: Arc::default(),
+        current_alerting: Arc::new(|| None),
         slack_alerting: None,
         spend_capture_rate: Arc::new(NoopCapture),
         spend_exports: Arc::new(NoopExports),

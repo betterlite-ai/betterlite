@@ -35,6 +35,9 @@ pub enum ImageEditError {
     Provider(#[from] ProviderFailure),
     #[error("the image edit transport failed: {message}")]
     Transport { message: String },
+    // a provider config's own exception with no status, str(e) as exception_type wraps it
+    #[error("{0}")]
+    Raised(String),
     #[error(transparent)]
     Logging(#[from] PrePostError),
 }
@@ -92,6 +95,7 @@ impl ImageEditException {
             | ImageEditError::HeaderText { .. }
             | ImageEditError::InvalidTimeout { .. }
             | ImageEditError::Transport { .. }
+            | ImageEditError::Raised(_)
             | ImageEditError::Logging(_) => project(
                 raw_exception(&error.to_string(), None, false, model, provider),
                 redactor,

@@ -1,0 +1,39 @@
+name: passthrough-config-get-endpoint-by-id
+# The endpoint_id query of the config read route lists only the saved row with that id, never a config.yaml row.
+config: |
+  general_settings:
+    master_key: oracle-master
+    pass_through_endpoints:
+      - id: config-by-id-config-row
+        path: /config-by-id-config
+        target: "{{upstream}}/by-id"
+env: {}
+database: {seed: {}}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /config/pass_through_endpoint
+      headers: &admin {content-type: application/json, authorization: Bearer oracle-master}
+      body: {path: /config-by-id-first, target: https://first.example.invalid/v1}
+    compare: &created
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /endpoints/0/id, why: each gateway mints its own uuid for the saved row}]
+  - request:
+      method: POST
+      path: /config/pass_through_endpoint
+      headers: *admin
+      body: {path: /config-by-id-second, target: https://second.example.invalid/v1}
+    captures: [{name: second, source: {body: {pointer: /endpoints/0/id}}}]
+    compare: *created
+  - request: {method: GET, path: "/config/pass_through_endpoint?endpoint_id={{capture:second:query}}", headers: *admin, body: null}
+    compare: *created
+  # a config.yaml id is never found by the filter, since only database rows are searched
+  - request: {method: GET, path: "/config/pass_through_endpoint?endpoint_id=config-by-id-config-row", headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: []

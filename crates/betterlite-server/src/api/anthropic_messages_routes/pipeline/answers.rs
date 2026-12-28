@@ -6,6 +6,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use betterlite_auth::auth_request_policy::bytes::check_response_size;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::logging_success::types::SuccessResult;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::failures::fail;
@@ -16,6 +19,8 @@ use crate::api::anthropic_messages_routes::hooks::{HookError, SuccessfulCall};
 use crate::api::anthropic_messages_routes::key::MessagesKey;
 use crate::api::anthropic_messages_routes::restamp;
 use crate::api::response_tail;
+use crate::app::inference::success_logging::FullReply;
+use crate::app::inference::success_logging::write_back::{metadata_snapshot, write_back_edits};
 use crate::custom_headers::custom_headers;
 use crate::first_byte_sse::ProducedResponse;
 use crate::messages_first_chunk::answer::first_chunk_answer;
@@ -30,7 +35,7 @@ pub(super) async fn stream_answer(
 ) -> ProducedResponse {
     let callback = match pipeline
         .hooks
-        .post_call_response_headers_hook(&key, ROUTE_TYPE, None, &parts.headers)
+        .post_call_response_headers_hook(&key, &inputs.data, None, &parts.headers)
         .await
     {
         Ok(headers) => headers,
@@ -39,7 +44,7 @@ pub(super) async fn stream_answer(
                 kind: FailureKind::from(error),
                 data: inputs.data,
             };
-            return fail(pipeline, key, failure, parts).await;
+            return Box::pin(fail(pipeline, key, failure, parts)).await;
         }
     };
     let mut headers = response_headers(
@@ -84,13 +89,14 @@ async fn open_stream(
     }
     let call = SharedCall {
         source,
-        key,
+        key: key.auth,
         request_data: decision_object(&inputs.data),
         request: Some(parts),
     };
     let body = pipeline
-        .generator
-        .messages_stream(call, inputs.client_model.as_deref());
+        .streams
+        .serve(call, inputs.client_model.as_deref())
+        .await;
     first_chunk_answer(
         body,
         headers,
@@ -104,18 +110,30 @@ pub(super) async fn message_answer(
     pipeline: Arc<MessagesPipeline>,
     key: MessagesKey,
     body: JsonMap,
-    inputs: AnswerInputs,
+    mut inputs: AnswerInputs,
     parts: Parts,
 ) -> ProducedResponse {
-    match prepare_message(&pipeline, &key, body, &inputs).await {
-        Ok(answer) => finish_message(pipeline, key, inputs.data, answer, parts).await,
+    match prepare_message(&pipeline, &key, body, &mut inputs).await {
+        Ok(answer) => Box::pin(finish_message(pipeline, key, inputs.data, answer, parts)).await,
         Err(error) => {
             let failure = MessagesFailure {
                 kind: FailureKind::from(error),
                 data: inputs.data,
             };
-            fail(pipeline, key, failure, parts).await
+            Box::pin(fail(pipeline, key, failure, parts)).await
         }
+    }
+}
+
+fn logged_reply(body: &JsonMap, inputs: &AnswerInputs) -> FullReply {
+    let mut logged = decision_object(body);
+    if let Some(JsonValue::Bool(hit)) = inputs.hidden.get("cache_hit") {
+        let hidden = JsonObject::from([("cache_hit".to_owned(), Json::Bool(*hit))]);
+        logged.insert("_hidden_params".to_owned(), Json::Object(hidden));
+    }
+    FullReply {
+        result: SuccessResult::Other(Json::Object(logged)),
+        answered_at: inputs.answered_at,
     }
 }
 
@@ -123,16 +141,26 @@ async fn prepare_message(
     pipeline: &MessagesPipeline,
     key: &MessagesKey,
     body: JsonMap,
-    inputs: &AnswerInputs,
+    inputs: &mut AnswerInputs,
 ) -> Result<MessageAnswer, HookError> {
+    let reply = logged_reply(&body, inputs);
+    let post_call = async {
+        let before = metadata_snapshot(&inputs.data);
+        let result = pipeline
+            .hooks
+            .post_call_success_hook(SuccessfulCall {
+                key,
+                data: &mut inputs.data,
+                route_type: ROUTE_TYPE,
+                body,
+            })
+            .await;
+        write_back_edits(&inputs.logging, &before, &inputs.data);
+        result
+    };
     let mut updated = pipeline
-        .hooks
-        .post_call_success_hook(SuccessfulCall {
-            key,
-            data: &inputs.data,
-            route_type: ROUTE_TYPE,
-            body,
-        })
+        .success
+        .log_around_hook(&inputs.logging, reply, post_call)
         .await?;
     restamp::override_model(
         &mut updated,
@@ -163,7 +191,7 @@ async fn finish_message(
 ) -> ProducedResponse {
     match pipeline
         .hooks
-        .post_call_response_headers_hook(&key, ROUTE_TYPE, Some(&answer.body), &parts.headers)
+        .post_call_response_headers_hook(&key, &data, Some(&answer.body), &parts.headers)
         .await
     {
         Ok(Some(callback)) => answer.headers.extend(callback),
@@ -173,7 +201,7 @@ async fn finish_message(
                 kind: FailureKind::from(error),
                 data,
             };
-            return fail(pipeline, key, failure, parts).await;
+            return Box::pin(fail(pipeline, key, failure, parts)).await;
         }
     }
     let serialized = JsonValue::Object(answer.body.clone()).to_string();
@@ -185,7 +213,7 @@ async fn finish_message(
             kind: FailureKind::Proxy(Box::new(error.into_proxy_exception())),
             data,
         };
-        return fail(pipeline, key, failure, parts).await;
+        return Box::pin(fail(pipeline, key, failure, parts)).await;
     }
     if pipeline.settings.strip_anthropic_total_tokens {
         strip_total_tokens(&mut answer.body);

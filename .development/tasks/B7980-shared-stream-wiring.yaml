@@ -73,6 +73,7 @@ dod:
   proof: [no-standalone-left, route-tests]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^app::inference::shared_stream_ports::/) | test(/^sections::anthropic_sse_ping::/) | test(/^api::anthropic_messages_routes::/)'
   commands:
   - id: wiring-tests
     why: the production ports, the builder, the ping interval or the reservation release is missing or wrong

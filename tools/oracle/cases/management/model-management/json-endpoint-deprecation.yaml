@@ -1,0 +1,32 @@
+kind: http_scenario
+name: json-endpoint-deprecation
+config: |-
+  model_list:
+    - model_name: cortecs-legacy
+      litellm_params:
+        model: babbage-002
+        api_base: https://api.cortecs.ai/v1
+        api_key: sk-cortecs
+      model_info:
+        id: id-cortecs
+    - model_name: chat-alias
+      litellm_params:
+        model: openai/gpt-3.5-turbo
+        api_key: sk-openai
+      model_info:
+        id: id-chat
+  general_settings:
+    master_key: sk-test
+env: {}
+steps:
+  - name: json-provider-endpoint-deployment-is-listed
+    request:
+      method: GET
+      path: /model/deprecations
+      headers:
+        authorization: Bearer sk-test
+    compare:
+      body: whole
+      ignore:
+        - pointer: /checked_at
+          why: each gateway stamps its own clock

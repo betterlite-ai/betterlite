@@ -21,12 +21,15 @@ description: >-
   port list; every port gets a production implementation and none is left as a fake.
 
 
+  Search embedder. B8199's gateway operations dispatch the virtual tools through B8198's dispatch_virtual_mcp_tool, whose handlers (B4686) read `SearchSettings::llm_router()`. LiteLLM embeds MCP tool search through router_embedder(llm_router, embedding_model, user_api_key_dict, proxy_logging_obj) (semantic_text_index.py L75-L98, called from tool_search.py L481 and L549), so answer it with a RouterEmbedders that the request builds over B8631's `app::inference::router_embedder(state)` and the caller's key: embedder(model) is that RouterEmbedder's `embedder(model, caller)`. Answer None while `state.shared.router` holds no router, as LiteLLM's llm_router is None without a model_list.
+
+
   preview.rs. B4729's router state: the registry, McpCore's PayloadRules and B4730's preview client. B4729 reads the
   authenticated caller from the extension the app's auth layers set, so it needs no key layer of its own here.
 
 
   Tests in app::mcp::rest:: : the merged router builds, the four paths answer something other than 404 through
-  tower's oneshot, and the tool list port passes the caller's auth unchanged.
+  tower's oneshot, the tool list port passes the caller's auth unchanged, and the search settings answer an embedder bound to the caller that runs the aembedding pre-call hook.
 
 
   HTTP oracle cases. The cases B4729 planned through the booted proxy move here, because its routes only answer once

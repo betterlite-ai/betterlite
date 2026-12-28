@@ -47,6 +47,7 @@ pub(super) fn pipeline_stop(error: ProxyHookError, request_data: &RequestData) -
         | ProxyHookError::GuardrailRaised { .. }
         | ProxyHookError::SensitiveDataRoute(_)
         | ProxyHookError::RejectedRequest { .. }
+        | ProxyHookError::Provider { .. }
         | ProxyHookError::Other(_)) => PipelineStop::Error(StreamWrapError::from(other)),
     }
 }
@@ -60,7 +61,7 @@ fn http_detail(detail: String) -> HttpErrorDetail {
 }
 
 // LiteLLM's ModifyResponseException carries the request data it was raised with
-fn modify_failure(
+pub(crate) fn modify_failure(
     modified: ModifiedResponseError,
     request_data: &RequestData,
 ) -> Result<ModifyResponseFailure, ProxyHookError> {

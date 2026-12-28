@@ -1,0 +1,139 @@
+# With no priority_reservation the dynamic_rate_limiter_v3 callback still enforces the model's rpm 2: two calls pass with its headers and the third is refused in the proxy hook.
+name: legacy-dynamic-limits-dynamic-model-cap
+config: |
+  general_settings:
+    master_key: oracle-master
+  litellm_settings:
+    callbacks: [dynamic_rate_limiter_v3]
+  model_list:
+    - model_name: limited-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+        rpm: 2
+  router_settings: {num_retries: 0}
+env: {}
+database:
+  seed:
+    users: [{user_id: limits-owner}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-model-cap-first
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-mini-2024-07-18
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 0, completion_tokens: 0, total_tokens: 0}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-model-cap-second
+      object: chat.completion
+      created: 1700000001
+      model: gpt-4o-mini-2024-07-18
+      system_fingerprint: fp_oracle
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello again!, refusal: null, annotations: []}
+          logprobs: null
+          finish_reason: stop
+      usage: {prompt_tokens: 0, completion_tokens: 0, total_tokens: 0}
+steps:
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: limits-owner}
+    captures:
+      - {name: model-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:model-key:raw}}
+      body:
+        model: limited-chat
+        messages:
+          - {role: user, content: Say hello.}
+        stream: false
+    compare:
+      headers:
+        - content-type
+        - x-ratelimit-model_saturation_check-remaining-requests
+        - x-ratelimit-model_saturation_check-limit-requests
+        - x-litellm-priority
+        - x-litellm-rate-limiter-version
+      headers_present:
+        - x-ratelimit-model_saturation_check-remaining-requests
+        - x-ratelimit-model_saturation_check-limit-requests
+        - x-litellm-priority
+        - x-litellm-rate-limiter-version
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:model-key:raw}}
+      body:
+        model: limited-chat
+        messages:
+          - {role: user, content: Say hello again.}
+        stream: false
+    compare:
+      headers:
+        - content-type
+        - x-ratelimit-model_saturation_check-remaining-requests
+        - x-ratelimit-model_saturation_check-limit-requests
+        - x-litellm-priority
+        - x-litellm-rate-limiter-version
+      headers_present:
+        - x-ratelimit-model_saturation_check-remaining-requests
+        - x-ratelimit-model_saturation_check-limit-requests
+        - x-litellm-priority
+        - x-litellm-rate-limiter-version
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  # the model-wide counter is at rpm 2, so the hook answers 429 before the router picks a deployment
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers:
+        content-type: application/json
+        authorization: Bearer {{capture:model-key:raw}}
+      body:
+        model: limited-chat
+        messages:
+          - {role: user, content: One more.}
+        stream: false
+    compare:
+      headers: [content-type, retry-after, rate_limit_type, x-litellm-priority, x-litellm-saturation]
+      headers_present: [retry-after, rate_limit_type, x-litellm-priority]
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message
+        - pointer: /error/provider_specific_fields/error
+          why: the dict detail repeats the message there

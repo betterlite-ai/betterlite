@@ -10,8 +10,6 @@ pub mod sync;
 
 mod decode;
 mod manager;
-mod reports;
-mod spend;
 mod stored;
 
 use axum::Router;
@@ -40,4 +38,4 @@ pub fn routes(state: RoiRouteState) -> Router {
         .with_state(state)
 }
 
-mod tests;
+pub(crate) mod tests;

@@ -1,0 +1,19 @@
+# The task summary checks its metric literal and answers FastAPI's 422 before it looks for a database.
+name: model-insight-parity-tasks-invalid-metric
+config: |
+  general_settings:
+    master_key: oracle-b075-tasks-metric
+  model_list: []
+env: {}
+upstream: []
+request:
+  method: GET
+  path: /model-insights/tasks?metric=latency
+  headers:
+    Authorization: Bearer oracle-b075-tasks-metric
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

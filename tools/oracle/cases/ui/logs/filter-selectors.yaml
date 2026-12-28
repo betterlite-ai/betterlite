@@ -1,0 +1,161 @@
+# The request log filters load key aliases, model choices and user emails through the retained selector calls.
+# Fifty-one aliases fill two pages of the fixed 50-row alias page, so the second request follows the first page's total_pages.
+name: ui-logs-filter-selectors
+config: |
+  general_settings: {master_key: sk-logs-master}
+  model_list:
+    - model_name: alpha-chat
+      litellm_params: {model: openai/alpha-backend, api_key: oracle-key}
+      model_info: {id: id-alpha}
+    - model_name: beta-chat
+      litellm_params: {model: openai/beta-backend, api_key: oracle-key}
+      model_info: {id: id-beta}
+env: {ORACLE_CASE_GROUP: ui-logs-filter-selectors}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users:
+      - {user_id: log-admin, user_email: admin@example.org}
+      - {user_id: u-alpha, user_email: alpha@example.org}
+      - {user_id: u-beta, user_email: beta@example.org}
+      - {user_id: u-gamma}
+    teams: [{team_id: team-logs, team_alias: Logs}]
+    keys:
+      - {token: sk-log-admin, user_id: log-admin, role: proxy_admin}
+      - {token: sk-ops, user_id: u-alpha, team_id: team-logs}
+      - {token: sk-alias-01, user_id: u-beta, team_id: team-logs}
+      - {token: sk-alias-02, user_id: u-gamma}
+      - {token: sk-alias-03, user_id: u-gamma}
+      - {token: sk-alias-04, user_id: u-gamma}
+      - {token: sk-alias-05, user_id: u-gamma}
+      - {token: sk-alias-06, user_id: u-gamma}
+      - {token: sk-alias-07, user_id: u-gamma}
+      - {token: sk-alias-08, user_id: u-gamma}
+      - {token: sk-alias-09, user_id: u-gamma}
+      - {token: sk-alias-10, user_id: u-gamma}
+      - {token: sk-alias-11, user_id: u-gamma}
+      - {token: sk-alias-12, user_id: u-gamma}
+      - {token: sk-alias-13, user_id: u-gamma}
+      - {token: sk-alias-14, user_id: u-gamma}
+      - {token: sk-alias-15, user_id: u-gamma}
+      - {token: sk-alias-16, user_id: u-gamma}
+      - {token: sk-alias-17, user_id: u-gamma}
+      - {token: sk-alias-18, user_id: u-gamma}
+      - {token: sk-alias-19, user_id: u-gamma}
+      - {token: sk-alias-20, user_id: u-gamma}
+      - {token: sk-alias-21, user_id: u-gamma}
+      - {token: sk-alias-22, user_id: u-gamma}
+      - {token: sk-alias-23, user_id: u-gamma}
+      - {token: sk-alias-24, user_id: u-gamma}
+      - {token: sk-alias-25, user_id: u-gamma}
+      - {token: sk-alias-26, user_id: u-gamma}
+      - {token: sk-alias-27, user_id: u-gamma}
+      - {token: sk-alias-28, user_id: u-gamma}
+      - {token: sk-alias-29, user_id: u-gamma}
+      - {token: sk-alias-30, user_id: u-gamma}
+      - {token: sk-alias-31, user_id: u-gamma}
+      - {token: sk-alias-32, user_id: u-gamma}
+      - {token: sk-alias-33, user_id: u-gamma}
+      - {token: sk-alias-34, user_id: u-gamma}
+      - {token: sk-alias-35, user_id: u-gamma}
+      - {token: sk-alias-36, user_id: u-gamma}
+      - {token: sk-alias-37, user_id: u-gamma}
+      - {token: sk-alias-38, user_id: u-gamma}
+      - {token: sk-alias-39, user_id: u-gamma}
+      - {token: sk-alias-40, user_id: u-gamma}
+      - {token: sk-alias-41, user_id: u-gamma}
+      - {token: sk-alias-42, user_id: u-gamma}
+      - {token: sk-alias-43, user_id: u-gamma}
+      - {token: sk-alias-44, user_id: u-gamma}
+      - {token: sk-alias-45, user_id: u-gamma}
+      - {token: sk-alias-46, user_id: u-gamma}
+      - {token: sk-alias-47, user_id: u-gamma}
+      - {token: sk-alias-48, user_id: u-gamma}
+      - {token: sk-alias-49, user_id: u-gamma}
+      - {token: sk-alias-50, user_id: u-gamma}
+    finops:
+      key_metadata:
+        - {token: sk-ops, key_alias: "ops & dev/50%"}
+        - {token: sk-alias-01, key_alias: alias-01}
+        - {token: sk-alias-02, key_alias: alias-02}
+        - {token: sk-alias-03, key_alias: alias-03}
+        - {token: sk-alias-04, key_alias: alias-04}
+        - {token: sk-alias-05, key_alias: alias-05}
+        - {token: sk-alias-06, key_alias: alias-06}
+        - {token: sk-alias-07, key_alias: alias-07}
+        - {token: sk-alias-08, key_alias: alias-08}
+        - {token: sk-alias-09, key_alias: alias-09}
+        - {token: sk-alias-10, key_alias: alias-10}
+        - {token: sk-alias-11, key_alias: alias-11}
+        - {token: sk-alias-12, key_alias: alias-12}
+        - {token: sk-alias-13, key_alias: alias-13}
+        - {token: sk-alias-14, key_alias: alias-14}
+        - {token: sk-alias-15, key_alias: alias-15}
+        - {token: sk-alias-16, key_alias: alias-16}
+        - {token: sk-alias-17, key_alias: alias-17}
+        - {token: sk-alias-18, key_alias: alias-18}
+        - {token: sk-alias-19, key_alias: alias-19}
+        - {token: sk-alias-20, key_alias: alias-20}
+        - {token: sk-alias-21, key_alias: alias-21}
+        - {token: sk-alias-22, key_alias: alias-22}
+        - {token: sk-alias-23, key_alias: alias-23}
+        - {token: sk-alias-24, key_alias: alias-24}
+        - {token: sk-alias-25, key_alias: alias-25}
+        - {token: sk-alias-26, key_alias: alias-26}
+        - {token: sk-alias-27, key_alias: alias-27}
+        - {token: sk-alias-28, key_alias: alias-28}
+        - {token: sk-alias-29, key_alias: alias-29}
+        - {token: sk-alias-30, key_alias: alias-30}
+        - {token: sk-alias-31, key_alias: alias-31}
+        - {token: sk-alias-32, key_alias: alias-32}
+        - {token: sk-alias-33, key_alias: alias-33}
+        - {token: sk-alias-34, key_alias: alias-34}
+        - {token: sk-alias-35, key_alias: alias-35}
+        - {token: sk-alias-36, key_alias: alias-36}
+        - {token: sk-alias-37, key_alias: alias-37}
+        - {token: sk-alias-38, key_alias: alias-38}
+        - {token: sk-alias-39, key_alias: alias-39}
+        - {token: sk-alias-40, key_alias: alias-40}
+        - {token: sk-alias-41, key_alias: alias-41}
+        - {token: sk-alias-42, key_alias: alias-42}
+        - {token: sk-alias-43, key_alias: alias-43}
+        - {token: sk-alias-44, key_alias: alias-44}
+        - {token: sk-alias-45, key_alias: alias-45}
+        - {token: sk-alias-46, key_alias: alias-46}
+        - {token: sk-alias-47, key_alias: alias-47}
+        - {token: sk-alias-48, key_alias: alias-48}
+        - {token: sk-alias-49, key_alias: alias-49}
+        - {token: sk-alias-50, key_alias: alias-50}
+    # fixed, distinct stamps keep the default created_at desc order of /user/list the same on both databases
+    scim:
+      users:
+        - {user_id: u-alpha, created_at: '2025-03-01T09:00:00', updated_at: '2025-03-01T09:00:00'}
+        - {user_id: u-beta, created_at: '2025-03-02T09:00:00', updated_at: '2025-03-02T09:00:00'}
+        - {user_id: u-gamma, created_at: '2025-03-03T09:00:00', updated_at: '2025-03-03T09:00:00'}
+steps:
+  # KeyAliasFilterField's first page: useInfiniteKeyAliases sends page and size, never an empty search or team_id
+  - request: {method: GET, path: "/key/aliases?page=1&size=50", headers: &session {authorization: Bearer sk-log-admin, content-type: application/json}, body: null}
+    compare: &whole {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  # getNextPageParam asks for page 2 because current_page is below total_pages
+  - request: {method: GET, path: "/key/aliases?page=2&size=50", headers: *session, body: null}
+    compare: *whole
+  # URLSearchParams encodes the typed search "& dev/50%" with + for the space and percent escapes for &, / and %
+  - request: {method: GET, path: "/key/aliases?page=1&size=50&search=%26+dev%2F50%25", headers: *session, body: null}
+    compare: *whole
+  # the selected team filter narrows the alias choices
+  - request: {method: GET, path: "/key/aliases?page=1&size=50&team_id=team-logs", headers: *session, body: null}
+    compare: *whole
+  - request: {method: GET, path: "/key/aliases?page=1&size=50&search=alias-0&team_id=team-logs", headers: *session, body: null}
+    compare: *whole
+  # ModelFilterField goes through modelInfoCall's fixed include_team_models, page and size query
+  - request: {method: GET, path: "/v2/model/info?include_team_models=true&page=1&size=50", headers: *session, body: null}
+    compare: *whole
+  - request: {method: GET, path: "/v2/model/info?include_team_models=true&page=1&size=50&search=beta", headers: *session, body: null}
+    compare: *whole
+  # useUserLookup reads one selected user with page_size 1
+  - request: {method: GET, path: "/user/list?user_ids=u-beta&page=1&page_size=1", headers: *session, body: null}
+    compare: *whole
+  # useUserEmailLookup sends the table's sorted, distinct user ids joined by commas, with page_size equal to their count
+  - request: {method: GET, path: "/user/list?user_ids=u-alpha%2Cu-beta%2Cu-gamma&page=1&page_size=3", headers: *session, body: null}
+    compare: *whole

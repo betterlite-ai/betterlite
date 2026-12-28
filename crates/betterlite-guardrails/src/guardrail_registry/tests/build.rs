@@ -1,10 +1,11 @@
-#[test]
-fn build_bedrock_sets_its_hooks_and_settings() {
+#[tokio::test]
+async fn build_bedrock_sets_its_hooks_and_settings() {
     let callback = build_one(
         "bedrock",
         r#"{"guardrail":"bedrock","mode":"pre_call","mask_request_content":true,"only_scan_new_messages":true,"default_on":true,"timeout":2.5}"#,
         "bedrock-guard",
-    );
+    )
+    .await;
     let settings = &callback.base.settings;
     assert_eq!(settings.guardrail_name.as_deref(), Some("bedrock-guard"));
     assert_eq!(
@@ -29,13 +30,14 @@ fn build_bedrock_sets_its_hooks_and_settings() {
     assert!(matches!(&callback.spec, CallbackSpec::Bedrock(_)));
 }
 
-#[test]
-fn build_lakera_sets_its_two_hooks() {
+#[tokio::test]
+async fn build_lakera_sets_its_two_hooks() {
     let callback = build_one(
         "lakera",
         r#"{"guardrail":"lakera","mode":"pre_call","default_on":true,"timeout":1.5}"#,
         "lakera-guard",
-    );
+    )
+    .await;
     let settings = &callback.base.settings;
     assert_eq!(
         settings.supported_event_hooks,
@@ -53,13 +55,14 @@ fn build_lakera_sets_its_two_hooks() {
     assert!(matches!(&callback.spec, CallbackSpec::Lakera(_)));
 }
 
-#[test]
-fn build_lakera_v2_sets_its_three_hooks() {
+#[tokio::test]
+async fn build_lakera_v2_sets_its_three_hooks() {
     let callback = build_one(
         "lakera_v2",
         r#"{"guardrail":"lakera_v2","mode":"during_call","default_on":true,"timeout":2.5}"#,
         "lakera-v2-guard",
-    );
+    )
+    .await;
     let settings = &callback.base.settings;
     assert_eq!(
         settings.supported_event_hooks,
@@ -78,13 +81,14 @@ fn build_lakera_v2_sets_its_three_hooks() {
     assert!(matches!(&callback.spec, CallbackSpec::LakeraV2(_)));
 }
 
-#[test]
-fn build_tool_permission_sets_its_hooks_and_template() {
+#[tokio::test]
+async fn build_tool_permission_sets_its_hooks_and_template() {
     let callback = build_one(
         "tool_permission",
         r#"{"guardrail":"tool_permission","mode":"post_call","default_on":true,"timeout":4.0,"violation_message_template":"Blocked tool"}"#,
         "tool-guard",
-    );
+    )
+    .await;
     let settings = &callback.base.settings;
     assert_eq!(
         settings.event_hook,
@@ -106,10 +110,11 @@ fn build_tool_permission_sets_its_hooks_and_template() {
     assert!(matches!(&callback.spec, CallbackSpec::ToolPermission(_)));
 }
 
-#[test]
-fn build_presidio_orders_scan_restore_and_mask() {
+#[tokio::test]
+async fn build_presidio_orders_scan_restore_and_mask() {
     let callbacks = factories()
         .build("presidio", &params(PRESIDIO_PARAMS), "pii-guard", true)
+        .await
         .unwrap();
     assert_eq!(callbacks.len(), 3);
     assert_eq!(
@@ -137,10 +142,11 @@ fn build_presidio_orders_scan_restore_and_mask() {
     ));
 }
 
-#[test]
-fn build_presidio_sets_the_mask_flag_and_modes_per_callback() {
+#[tokio::test]
+async fn build_presidio_sets_the_mask_flag_and_modes_per_callback() {
     let callbacks = factories()
         .build("presidio", &params(PRESIDIO_PARAMS), "pii-guard", true)
+        .await
         .unwrap();
     assert!(!callbacks[0].base.settings.mask_response_content);
     assert!(callbacks[2].base.settings.mask_response_content);
@@ -155,8 +161,8 @@ fn build_presidio_sets_the_mask_flag_and_modes_per_callback() {
     );
 }
 
-#[test]
-fn build_presidio_copies_the_common_settings_to_every_callback() {
+#[tokio::test]
+async fn build_presidio_copies_the_common_settings_to_every_callback() {
     let callbacks = factories()
         .build(
             "presidio",
@@ -166,6 +172,7 @@ fn build_presidio_copies_the_common_settings_to_every_callback() {
             "pii-guard",
             true,
         )
+        .await
         .unwrap();
     assert!(callbacks.iter().all(|callback| {
         callback.base.settings.default_on && callback.base.settings.timeout == Some(3.5_f64)
@@ -176,13 +183,14 @@ fn build_presidio_copies_the_common_settings_to_every_callback() {
     );
 }
 
-#[test]
-fn build_tool_policy_uses_the_caller_ports() {
+#[tokio::test]
+async fn build_tool_policy_uses_the_caller_ports() {
     let callback = build_one(
         "tool_policy",
         r#"{"guardrail":"tool_policy","mode":"pre_call"}"#,
         "policy-guard",
-    );
+    )
+    .await;
     let settings = &callback.base.settings;
     assert_eq!(settings.guardrail_name.as_deref(), Some("policy-guard"));
     assert_eq!(
@@ -200,8 +208,8 @@ fn build_tool_policy_uses_the_caller_ports() {
     assert!(matches!(&callback.spec, CallbackSpec::ToolPolicy(_)));
 }
 
-#[test]
-fn build_hide_secrets_always_reports_the_missing_package() {
+#[tokio::test]
+async fn build_hide_secrets_always_reports_the_missing_package() {
     let error = factories()
         .build(
             "hide-secrets",
@@ -209,6 +217,7 @@ fn build_hide_secrets_always_reports_the_missing_package() {
             "secret-guard",
             true,
         )
+        .await
         .err()
         .unwrap();
     assert!(matches!(
@@ -218,8 +227,8 @@ fn build_hide_secrets_always_reports_the_missing_package() {
     assert!(error.to_string().contains("litellm-enterprise"));
 }
 
-#[test]
-fn build_rejects_kinds_without_a_builder() {
+#[tokio::test]
+async fn build_rejects_kinds_without_a_builder() {
     let grey = factories()
         .build(
             "grayswan",
@@ -227,6 +236,7 @@ fn build_rejects_kinds_without_a_builder() {
             "grey",
             true,
         )
+        .await
         .err()
         .unwrap();
     assert_eq!(grey.to_string(), "Unsupported guardrail: grayswan");
@@ -237,6 +247,7 @@ fn build_rejects_kinds_without_a_builder() {
             "judge",
             true,
         )
+        .await
         .err()
         .unwrap();
     assert_eq!(judge.to_string(), "Unsupported guardrail: llm_as_a_judge");
@@ -247,6 +258,7 @@ fn build_rejects_kinds_without_a_builder() {
             "custom",
             true,
         )
+        .await
         .err()
         .unwrap();
     assert_eq!(
@@ -255,8 +267,8 @@ fn build_rejects_kinds_without_a_builder() {
     );
 }
 
-#[test]
-fn build_requires_a_guardrail_type() {
+#[tokio::test]
+async fn build_requires_a_guardrail_type() {
     let error = factories()
         .build(
             "",
@@ -264,14 +276,15 @@ fn build_requires_a_guardrail_type() {
             "empty",
             true,
         )
+        .await
         .err()
         .unwrap();
     assert!(matches!(error, RegistryError::MissingGuardrailType));
     assert_eq!(error.to_string(), "guardrail_type is required");
 }
 
-#[test]
-fn build_rejects_a_mode_the_kind_does_not_support() {
+#[tokio::test]
+async fn build_rejects_a_mode_the_kind_does_not_support() {
     let error = factories()
         .build(
             "lakera",
@@ -279,6 +292,7 @@ fn build_rejects_a_mode_the_kind_does_not_support() {
             "lakera-guard",
             true,
         )
+        .await
         .err()
         .unwrap();
     assert_eq!(
@@ -287,8 +301,8 @@ fn build_rejects_a_mode_the_kind_does_not_support() {
     );
 }
 
-#[test]
-fn build_keeps_an_unsupported_mode_when_modes_are_lenient() {
+#[tokio::test]
+async fn build_keeps_an_unsupported_mode_when_modes_are_lenient() {
     let callbacks = factories()
         .build(
             "lakera",
@@ -296,6 +310,7 @@ fn build_keeps_an_unsupported_mode_when_modes_are_lenient() {
             "lakera-guard",
             false,
         )
+        .await
         .unwrap();
     assert_eq!(callbacks.len(), 1);
     assert_eq!(
@@ -304,34 +319,29 @@ fn build_keeps_an_unsupported_mode_when_modes_are_lenient() {
     );
 }
 
-#[test]
-fn build_built_kinds_are_not_compression() {
-    let cases = [
-        ("bedrock", BEDROCK_PARAMS),
-        ("lakera", r#"{"guardrail":"lakera","mode":"pre_call"}"#),
-        (
-            "lakera_v2",
-            r#"{"guardrail":"lakera_v2","mode":"pre_call"}"#,
-        ),
-        ("presidio", r#"{"guardrail":"presidio","mode":"pre_call"}"#),
-        (
-            "tool_permission",
-            r#"{"guardrail":"tool_permission","mode":"pre_call"}"#,
-        ),
-    ];
-    let plain = cases.iter().all(|(kind, params_json)| {
-        let built = factories()
-            .build(kind, &params(params_json), "guard", true)
-            .unwrap();
-        built.iter().all(|callback| !callback.is_compression())
-    });
-    assert!(plain);
+#[rstest]
+#[case::bedrock("bedrock", BEDROCK_PARAMS)]
+#[case::lakera("lakera", r#"{"guardrail":"lakera","mode":"pre_call"}"#)]
+#[case::lakera_v2("lakera_v2", r#"{"guardrail":"lakera_v2","mode":"pre_call"}"#)]
+#[case::presidio("presidio", r#"{"guardrail":"presidio","mode":"pre_call"}"#)]
+#[case::tool_permission(
+    "tool_permission",
+    r#"{"guardrail":"tool_permission","mode":"pre_call"}"#
+)]
+#[tokio::test]
+async fn build_built_kinds_are_not_compression(#[case] kind: &str, #[case] params_json: &str) {
+    let built = factories()
+        .build(kind, &params(params_json), "guard", true)
+        .await
+        .unwrap();
+    assert!(built.iter().all(|callback| !callback.is_compression()));
 }
 
-#[test]
-fn build_compression_spec_is_recognized() {
+#[tokio::test]
+async fn build_compression_spec_is_recognized() {
     let mut callbacks = factories()
         .build("bedrock", &params(BEDROCK_PARAMS), "compress", true)
+        .await
         .unwrap();
     assert!(!callbacks[0].is_compression());
     super::handler::mark_compression(&mut callbacks, "bedrock");

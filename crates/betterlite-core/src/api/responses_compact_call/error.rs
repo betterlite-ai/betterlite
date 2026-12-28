@@ -1,6 +1,7 @@
 use betterlite_config::env_integer::timeout::TimeoutError;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_error::error::ErrorClass;
+use betterlite_error::error::exception_name::exception_name;
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_redact::secret::Redactor;
@@ -73,7 +74,7 @@ impl CompactResponsesError {
         }
         let class = self.error_class(provider, model, redactor);
         CompactFailure {
-            class: sdk_class(&class),
+            class: exception_name(&class),
             status: class.metadata().status_code,
             kind: None,
             param: None,
@@ -117,31 +118,5 @@ impl CompactResponsesError {
             | Self::InvalidTimeout { .. }
             | Self::Metadata(_) => (self.to_string(), None),
         }
-    }
-}
-
-// exception_type()'s local exception name for each family it can classify
-const fn sdk_class(class: &ErrorClass) -> &'static str {
-    match class {
-        ErrorClass::Authentication(_) => "AuthenticationError",
-        ErrorClass::NotFound(_) => "NotFoundError",
-        ErrorClass::PermissionDenied(_) => "PermissionDeniedError",
-        ErrorClass::BadRequest(_) => "BadRequestError",
-        ErrorClass::UnprocessableEntity(_) => "UnprocessableEntityError",
-        ErrorClass::Timeout(_) => "Timeout",
-        ErrorClass::RateLimit(_) => "RateLimitError",
-        ErrorClass::BudgetExceeded(_) => "BudgetExceededError",
-        ErrorClass::ContextWindowExceeded(_) => "ContextWindowExceededError",
-        ErrorClass::ContentPolicyViolation(_) => "ContentPolicyViolationError",
-        ErrorClass::ServiceUnavailable(_) => "ServiceUnavailableError",
-        ErrorClass::BadGateway(_) => "BadGatewayError",
-        ErrorClass::InternalServer(_) => "InternalServerError",
-        ErrorClass::Api(_) | ErrorClass::Unclassified(_) => "APIError",
-        ErrorClass::ApiConnection(_) => "APIConnectionError",
-        ErrorClass::ApiResponseValidation(_) => "APIResponseValidationError",
-        ErrorClass::JsonSchemaValidation(_) => "JSONSchemaValidationError",
-        ErrorClass::UnsupportedParams(_) => "UnsupportedParamsError",
-        ErrorClass::GuardrailRaised(_) => "GuardrailRaisedException",
-        ErrorClass::MidStreamFallback(_) => "MidStreamFallbackError",
     }
 }

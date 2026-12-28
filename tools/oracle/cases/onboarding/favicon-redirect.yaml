@@ -1,0 +1,15 @@
+name: onboarding-favicon-redirect
+config: |
+  general_settings: {master_key: oracle-master, disable_budget_reservation: true}
+env: {LITELLM_FAVICON_URL: https://cdn.example.org/favicon.ico}
+request:
+  method: GET
+  path: /get_favicon
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [location]
+  headers_present: [location]
+  upstream_headers: []
+  ignore: []

@@ -4,7 +4,6 @@ pub mod options;
 pub mod settings;
 pub mod update;
 
-mod api_base;
 mod assemble;
 mod clock;
 mod delivery;

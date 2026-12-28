@@ -47,7 +47,7 @@ pub fn chat_headers(
 ) -> Result<HeaderMap, OpenAiProviderError> {
     let entries = supplied.cloned().unwrap_or_default().into_iter().collect();
     let sources = merged_sources(Headers::new(), &entries);
-    let headers = deployment_source_headers(deployment, sources, experimental, None);
+    let headers = deployment_source_headers(deployment, sources, experimental);
     headers.map_err(OpenAiProviderError::from)
 }
 

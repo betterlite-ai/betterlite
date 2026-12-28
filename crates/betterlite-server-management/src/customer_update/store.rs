@@ -1,15 +1,11 @@
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_db::auxiliary_repository::repository::{
-    PrismaClient, PrismaTableRepository, TableError,
-};
+use betterlite_db::auxiliary_repository::repository::{PrismaTableRepository, TableError};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::end_user::LiteLLMEndUserTable;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::resource_repository::budget::BudgetRepository;
 use betterlite_db::resource_repository::table::{ResourceActions, RowWrite};
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
@@ -67,28 +63,20 @@ pub trait CustomerUpdateStore: Send + Sync {
     async fn delete_customers(&self, user_ids: &[String]) -> Result<usize, StoreError>;
 }
 
-// One Prisma client over the shared writer pool, plus B830's store for the budget insert it already owns.
+// prisma_client.db over the startup pools, plus B830's store for the budget insert it already owns.
 pub struct PostgresCustomerUpdateStore {
-    store: Arc<PostgresStore>,
-    availability: Availability,
+    stores: RoutedStores,
     customer: PostgresCustomerStore,
 }
 
 impl PostgresCustomerUpdateStore {
     #[must_use]
-    pub fn new(store: Arc<PostgresStore>) -> Self {
+    pub fn new(stores: RoutedStores) -> Self {
         Self {
-            customer: PostgresCustomerStore::new(Arc::clone(&store)),
-            store,
-            availability: Availability::default(),
-        }
-    }
-
-    fn prisma(&self) -> PrismaClient<'_> {
-        PrismaClient {
-            writer: &self.store,
-            reader: &self.store,
-            availability: &self.availability,
+            customer: PostgresCustomerStore {
+                stores: stores.clone(),
+            },
+            stores,
         }
     }
 }
@@ -97,7 +85,8 @@ impl PostgresCustomerUpdateStore {
 impl CustomerUpdateStore for PostgresCustomerUpdateStore {
     async fn find_customer(&self, user_id: &str) -> Result<Option<ExistingCustomer>, StoreError> {
         let client = self
-            .store
+            .stores
+            .read_target()
             .session()
             .await
             .map_err(|source| StoreError::Table(TableError::Database(source)))?;
@@ -128,7 +117,7 @@ impl CustomerUpdateStore for PostgresCustomerUpdateStore {
         customer_data: &mut BTreeMap<String, JsonData>,
     ) -> Result<(), ObjectPermissionError> {
         let permissions = DbObjectPermissionUpdates {
-            client: Some(self.prisma()),
+            client: Some(self.stores.client()),
             registry: &[],
         };
         apply_customer_permission(
@@ -149,7 +138,7 @@ impl CustomerUpdateStore for PostgresCustomerUpdateStore {
         budget_id: &str,
         data: BTreeMap<String, JsonData>,
     ) -> Result<(), StoreError> {
-        let repository = BudgetRepository::new(Some(self.prisma()));
+        let repository = BudgetRepository::new(Some(self.stores.client()));
         let table = repository.table().map_err(TableError::Database)?;
         let updated = table.update(RowWrite(data), budget_id.to_owned()).await?;
         updated.map_or_else(|| Err(StoreError::MissingRow), |_row| Ok(()))
@@ -161,7 +150,8 @@ impl CustomerUpdateStore for PostgresCustomerUpdateStore {
         data: BTreeMap<String, JsonData>,
     ) -> Result<Option<()>, StoreError> {
         let publisher = redis_config_change_publisher(None);
-        let repository = PrismaTableRepository::new(Some(self.prisma()), publisher, EndUserBinding);
+        let repository =
+            PrismaTableRepository::new(Some(self.stores.client()), publisher, EndUserBinding);
         let actions = ResourceActions::<EndUserBinding>::new;
         let table = repository
             .table(actions)
@@ -176,7 +166,8 @@ impl CustomerUpdateStore for PostgresCustomerUpdateStore {
 
     async fn find_existing_ids(&self, user_ids: &[String]) -> Result<Vec<String>, StoreError> {
         let client = self
-            .store
+            .stores
+            .read_target()
             .session()
             .await
             .map_err(|source| StoreError::Table(TableError::Database(source)))?;
@@ -198,7 +189,8 @@ impl CustomerUpdateStore for PostgresCustomerUpdateStore {
 
     async fn delete_customers(&self, user_ids: &[String]) -> Result<usize, StoreError> {
         let client = self
-            .store
+            .stores
+            .writer
             .session()
             .await
             .map_err(|source| StoreError::Table(TableError::Database(source)))?;

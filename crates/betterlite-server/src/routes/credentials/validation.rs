@@ -6,7 +6,8 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::resource_rows::ResourceRowsError;
 use betterlite_db::resource_rows::credential::CreateCredentialItem;
-use betterlite_server_management::model_group_budget::errors::{ValidationBody, ValidationIssue};
+use betterlite_error::envelope::DetailBody;
+use betterlite_server_management::model_group_budget::errors::ValidationIssue;
 use betterlite_server_management::ui_settings_routes::decode::decode_ui_settings_patch;
 
 use crate::routes::customer_validation::validation_error;
@@ -43,7 +44,7 @@ pub(super) fn invalid_body(method: &Method, bytes: &[u8]) -> Option<Response> {
     Some(
         (
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(ValidationBody { detail }),
+            Json(DetailBody { detail }),
         )
             .into_response(),
     )

@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 use std::time::TryFromFloatSecsError;
 
-use axum::response::Response;
+use axum::Json;
+use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::eval_http::error::EvalHttpError;
 use betterlite_core::api::eval_run_create_list::error::{EvalRunCallError, EvalRunFailure};
@@ -12,11 +13,12 @@ use betterlite_error::proxy_exception::{
 };
 use betterlite_openai::evals::error::EvalsError;
 use betterlite_openai::openai_base_config::{Headers, Object};
-use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::Redactor;
 use thiserror::Error;
 
+use super::sdk::Answer;
 use super::{Call, VERSION};
+use crate::api::anthropic_messages_routes::restamp::override_model;
 use crate::api::eval_call_route::EvalRouteError;
 use crate::api::response_tail::{header_cost, header_input, logging_view};
 use crate::api::vector_file_routes::failure::internal_error;
@@ -29,7 +31,7 @@ use crate::failure_hook::hook::FailureKey;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
 use crate::pre_call::failure::PreCallFailure;
 use crate::pre_call::key::PreCallKey as _;
-use crate::pre_call_step::PreCallOutput;
+use crate::pre_call::step_port::PreCallOutput;
 use crate::proxy_logging::adapters::rate_limited_exception;
 use crate::proxy_logging::state::FailureCall;
 use crate::proxy_logging::state::route_hooks::post_call_failure_hook;
@@ -43,8 +45,6 @@ pub(super) enum Failure {
     Admission(#[from] PreCallFailure),
     #[error(transparent)]
     Replacement(HttpException),
-    #[error(transparent)]
-    Redaction(#[from] RedactionError),
     #[error(transparent)]
     Routing(#[from] EvalRouteError),
     #[error(transparent)]
@@ -70,7 +70,6 @@ impl Failure {
                 return rate_limited_exception(&error);
             }
             Self::Replacement(error) => (error.status, JsonValue::String(error.detail), None),
-            Self::Redaction(_) => (500, JsonValue::from("redaction is unavailable"), None),
             Self::Routing(error) => {
                 let detail = error
                     .http_detail()
@@ -119,11 +118,26 @@ fn provider_exception(failure: &EvalRunFailure, redactor: &Redactor) -> ProxyExc
 }
 
 impl Call<'_> {
-    pub(super) fn success(&self, prepared: &PreCallOutput, mut response: Response) -> Response {
+    pub(super) fn success(
+        &self,
+        prepared: &PreCallOutput,
+        answer: Answer,
+        client_model: Option<&str>,
+    ) -> Response {
         let Ok((logging, data)) = logging_view(prepared) else {
             return internal_error();
         };
         let hidden = Object::new();
+        let mut response = match answer {
+            Answer::Created(run) => {
+                let Ok(JsonValue::Object(mut body)) = serde_json::to_value(run) else {
+                    return internal_error();
+                };
+                override_model(&mut body, &hidden, &prepared.data, client_model);
+                Json(body).into_response()
+            }
+            Answer::Listed(list) => Json(list).into_response(),
+        };
         let mut input = header_input(
             self.view.headers.clone(),
             Some(&prepared.logging.litellm_call_id),

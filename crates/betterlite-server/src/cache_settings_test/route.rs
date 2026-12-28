@@ -16,6 +16,7 @@ use betterlite_cache::configuration::cache::Cache;
 use betterlite_cache::configuration::callback_registration::CacheCallbacks;
 use betterlite_cache::configuration::settings::CacheDependencies;
 use betterlite_db::stored_cipher::DbCipher;
+use betterlite_error::envelope::DetailBody;
 use betterlite_error::envelope::ErrorObject;
 use betterlite_error::envelope::ErrorResponse;
 use betterlite_error::envelope::WireField;
@@ -72,11 +73,6 @@ struct CacheTestResponse {
     status: ConnectionStatus,
     message: String,
     error: Option<String>,
-}
-
-#[derive(Serialize)]
-struct AdminDetail {
-    detail: &'static str,
 }
 
 async fn test_cache_connection(
@@ -193,7 +189,7 @@ fn unauthenticated() -> Response {
 fn forbidden() -> Response {
     (
         StatusCode::FORBIDDEN,
-        Json(AdminDetail {
+        Json(DetailBody {
             detail: ADMIN_REQUIRED,
         }),
     )

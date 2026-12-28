@@ -62,7 +62,7 @@ settings:
     - "**/fuzz/corpus/**"
     - crates/betterlite-config/tests/fixtures/unsupported/**
     - crates/betterlite-server/src/auth/route_match.rs
-    - crates/betterlite-server/src/auth/route_match/tests.rs
+    - crates/betterlite-server/src/auth/route_match/*.rs
   overlap_allowed:
     - deny.toml
     - "**/fuzz/.gitignore"
@@ -142,6 +142,17 @@ base:
         if [[ ${GITHUB_ACTIONS} == true && ${GITHUB_EVENT_NAME:-} != pull_request ]]; then packages=$(cargo gate affected) || exit 1; else packages=$(cargo gate affected --edited) || exit 1; fi
         if [[ -z ${packages} ]]; then echo "the change affects no package"; exit 0; fi
         read -r -a flags <<< "${packages}"
+        if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+          oracle=$(git diff --name-only "${GATE_BASE:?}" -- tools/oracle) || exit 1
+          moved=$(git diff --name-only --diff-filter=DR "${GATE_BASE}" -- tools/oracle) || exit 1
+          # added or edited case YAML changes no Rust the oracle crate lints, and the queue and main push still lint it (Max 12-27, server PR lint 78 against 59 minutes with cases)
+          if [[ -n ${oracle} && -z ${moved} ]] && ! grep -v -q -E '^tools/oracle/cases/.+\.yaml$' <<< "${oracle}"; then
+            kept=()
+            for ((i = 0; i < ${#flags[@]}; i += 2)); do [[ ${flags[i + 1]} == betterlite-oracle ]] || kept+=("${flags[i]}" "${flags[i + 1]}"); done
+            flags=("${kept[@]}")
+            if ((${#flags[@]} == 0)); then echo "the change edits only oracle cases"; exit 0; fi
+          fi
+        fi
         if [[ -n ${GATE_LINT_ROOT:-} ]]; then exec bash .development/flow/lint-lane.sh "${flags[@]}"; fi
         cargo clippy --keep-going --all-targets --locked "${flags[@]}" -- -D warnings
     - id: deny
@@ -253,6 +264,9 @@ optional:
       mkdir -p "${scratch}"
       trap 'rm -rf "${scratch}"' EXIT
       git diff "${GATE_BASE}" -- '*.rs' ':(exclude)tools/oracle' ':(exclude,glob)**/fuzz/**' > "${GATE_LOG_DIR}/mutants.diff"
+      # a change with three mutants or fewer is tests or wiring, and its baseline builds on every shard cost more than they catch (Max, 12-23)
+      total=$(cargo mutants --in-diff "${GATE_LOG_DIR}/mutants.diff" --list --json --no-shuffle | jq length)
+      if (( total <= 3 )); then echo "${total} mutants in the change, so it is tests or wiring and mutants do not run (Max, 12-23)"; exit 0; fi
       tests=()
       selection=()
       if [[ -n ${GATE_MUTANTS_TESTS} ]]; then

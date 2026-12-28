@@ -1,0 +1,35 @@
+name: b8608-azure-router-model-in-path
+config: |
+  general_settings:
+    master_key: oracle-b8608-azure
+  model_list:
+    - model_name: oracle-group
+      litellm_params:
+        model: azure/oracle-azure-dep
+        api_base: "{{upstream}}"
+        api_key: oracle-b8608-deployment-key
+        api_version: "2024-10-21"
+env: {}
+request:
+  method: POST
+  path: /azure/openai/deployments/oracle-group/chat/completions?api-version=2024-10-21
+  headers:
+    authorization: Bearer oracle-b8608-azure
+    content-type: application/json
+  body:
+    messages:
+      - {role: user, content: Say hello.}
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-b8608-path
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-2024-08-06
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!}
+          finish_reason: stop
+      usage: {prompt_tokens: 5, completion_tokens: 2, total_tokens: 7}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [api-key], ignore: []}

@@ -16,28 +16,40 @@ pub mod transport;
 pub mod upstream;
 pub mod user_routes;
 
-use std::future::{Ready, ready};
 use std::sync::Arc;
 
 use axum::Router;
+use betterlite_mcp::server_record::MCPServer;
 
+use self::state::McpState;
 use crate::routes::mcp_byok_consent;
 use crate::state::ServerState;
 
-#[cfg_attr(test, mutants::skip)]
-pub fn mount(router: Router, _state: &Arc<ServerState>) -> Router {
-    // the area owner adds its keyed routes
-    router.merge(Router::new())
+pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
+    // the keyed MCP mounts merge here, over the one state this builds first
+    let mcp = McpState::shared(state);
+    router
+        .merge(server_admin::routes(&state.shared, &mcp))
+        .merge(toolsets::routes(state))
 }
 
-#[cfg_attr(test, mutants::skip)]
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
+    drop(McpState::shared(state));
     // the consent page is unauthenticated on the GET and checks the UI cookie itself on the POST, so it sits outside the auth layers
     router.merge(mcp_byok_consent::routes(state))
 }
 
-#[cfg_attr(test, mutants::skip)]
-pub fn start(_state: &Arc<ServerState>) -> Ready<()> {
-    // the area owner fills this startup step
-    ready(())
+pub async fn start(state: &Arc<ServerState>) {
+    let mcp = McpState::shared(state);
+    let registry = &mcp.core.registry;
+    let servers: Vec<MCPServer> = registry
+        .servers
+        .read()
+        .await
+        .get_registry()
+        .into_iter()
+        .cloned()
+        .collect();
+    // Registration decides which servers have deferred slots. Priming joins any discovery already in flight.
+    registry.slots.prime(&servers);
 }

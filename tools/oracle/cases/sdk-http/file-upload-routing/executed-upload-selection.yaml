@@ -1,0 +1,94 @@
+kind: sdk_http
+name: file-upload-routing-executed-selection
+env: {}
+call:
+  file_upload_routing:
+    deployments:
+      - {model_name: v, model: hosted_vllm/llama, api_key: sk-v, api_base: $API_BASE, id: v-1}
+      - {model_name: n, model: gpt-4o-mini, api_key: sk-n, api_base: $API_BASE, id: n-1}
+    team_id: null
+    files_settings: null
+    loadbalancing: null
+    steps:
+      - upload:
+          purpose: assistants
+          file: {filename: rows.jsonl, content_type: application/jsonl, content: "{\"custom_id\": \"a\"}"}
+          target_model_names: []
+          model: v
+          target_storage: null
+          custom_llm_provider: openai
+          is_router_model: false
+          router_model: null
+      - upload:
+          purpose: batch
+          file: {filename: rows.jsonl, content_type: application/jsonl, content: "{\"custom_id\": \"a\"}"}
+          target_model_names: [v, n]
+          model: null
+          target_storage: null
+          custom_llm_provider: openai
+          is_router_model: false
+          router_model: null
+      - upload:
+          purpose: batch
+          file: {filename: rows.jsonl, content_type: application/jsonl, content: "{\"custom_id\": \"a\"}"}
+          target_model_names: [n]
+          model: v
+          target_storage: default
+          custom_llm_provider: openai
+          is_router_model: false
+          router_model: null
+      - upload:
+          purpose: batch
+          file: {filename: rows.jsonl, content_type: application/jsonl, content: "{\"custom_id\": \"a\"}"}
+          target_model_names: []
+          model: v
+          target_storage: gcs_bucket
+          custom_llm_provider: openai
+          is_router_model: false
+          router_model: null
+      - upload:
+          purpose: batch
+          file: {filename: rows.jsonl, content_type: application/jsonl, content: "{\"custom_id\": \"a\"}"}
+          target_model_names: [v]
+          model: ""
+          target_storage: null
+          custom_llm_provider: openai
+          is_router_model: false
+          router_model: null
+      - upload:
+          purpose: batch
+          file: {filename: rows.jsonl, content_type: application/jsonl, content: "{\"custom_id\": \"a\"}"}
+          target_model_names: []
+          model: n
+          target_storage: null
+          custom_llm_provider: openai
+          is_router_model: false
+          router_model: null
+      - upload:
+          purpose: assistants
+          file: {filename: notes.txt, content_type: text/plain, content: notes}
+          target_model_names: []
+          model: null
+          target_storage: null
+          custom_llm_provider: openai
+          is_router_model: false
+          router_model: null
+upstream:
+  - status: 404
+    headers: {content-type: application/json}
+    body: {detail: Not Found}
+  - status: 404
+    headers: {content-type: application/json}
+    body: {detail: Not Found}
+  - status: 404
+    headers: {content-type: application/json}
+    body: {detail: Not Found}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: file-ghi, object: file, bytes: 18, created_at: 1700000002, filename: rows.jsonl, purpose: batch, status: processed}
+compare:
+  headers: []
+  headers_present: []
+  upstream_headers: [authorization]
+  ignore:
+    - {pointer: /upstream/3/body, why: a multipart boundary is random on each side so the captured body bytes never match}

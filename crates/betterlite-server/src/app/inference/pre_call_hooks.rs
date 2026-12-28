@@ -16,12 +16,12 @@ use self::budgets::{TagBudgetChecks, TagReads};
 use self::compression::{ArmingState, RequestGuardrails};
 use self::merge::ModelGuardrailMerge;
 use self::retrieval::RetrievalAttach;
-use crate::app::spend::cli_writer_store;
 use crate::pre_call::key::PreCallKey;
 use crate::pre_call::ports::{
     CompressionArming, GuardrailMerge, PreCallHooks, RetrievalPipelines, TagBudgets,
 };
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 pub struct PreCallHookPorts<K: PreCallKey> {
     pub guardrail_merge: Arc<dyn GuardrailMerge>,
@@ -47,7 +47,7 @@ where
         state
             .virtual_key_auth
             .central_ports
-            .install(state, || cli_writer_store(state), tasks);
+            .install(state, || routed_stores(state), tasks);
     let reads = central.map(|ports| {
         let collaborators = &ports.collaborators;
         TagReads {

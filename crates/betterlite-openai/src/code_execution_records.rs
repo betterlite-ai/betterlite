@@ -8,6 +8,8 @@ pub mod responses_dialect;
 pub mod tool_calls;
 pub mod tool_shapes;
 
+use serde::{Deserialize, Serialize};
+
 pub const CODE_EXECUTION_TOOL_NAME: &str = "litellm_code_execution";
 
 pub const INTERCEPTION_ACTIVE_KEY: &str = "_code_interpreter_interception_active";
@@ -38,10 +40,11 @@ pub enum CallDialect {
 }
 
 // Mirrors LiteLLM's CodeExecutionToolCall TypedDict(total=False): a field absent there is None here
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CodeExecutionToolCall {
     pub id: Option<String>,
     pub call_id: Option<String>,
+    #[serde(rename = "type")]
     pub kind: Option<String>,
     pub name: String,
     pub arguments: String,

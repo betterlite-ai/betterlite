@@ -25,9 +25,9 @@ use tower::ServiceExt as _;
 use crate::cost_estimate_route::decode::decode_cost_estimate_request;
 use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::cost_estimate_route::error::EstimateError;
-use crate::cost_estimate_route::estimate::NeverCounts;
 use crate::cost_estimate_route::estimate::estimate;
 use crate::cost_estimate_route::testing;
+use crate::cost_service::NeverCounts;
 use crate::proxy_request_contracts::cost_estimate::{CostEstimateRequest, CostEstimateResponse};
 use crate::routes;
 use crate::routes::tests::state_for;
@@ -54,7 +54,7 @@ fn config(source: &str) -> Config {
 }
 
 fn application(config: &Config) -> Router {
-    routes::router(state_for(config), Router::new(), Router::new())
+    routes::tests::router(state_for(config), Router::new(), Router::new())
 }
 
 async fn post(application: Router, body: &str, key: Option<&str>) -> (StatusCode, String) {
@@ -670,7 +670,7 @@ async fn answers_not_found_when_the_cost_service_is_unavailable() {
             limit: 1,
         })),
     };
-    let app = routes::router(state, Router::new(), Router::new());
+    let app = routes::tests::router(state, Router::new(), Router::new());
     let (status, body) = post(
         app,
         r#"{"model":"gpt-4o","input_tokens":1,"output_tokens":1}"#,

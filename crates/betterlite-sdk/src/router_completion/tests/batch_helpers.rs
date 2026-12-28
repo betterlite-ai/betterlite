@@ -28,7 +28,7 @@ async fn batch_one_model_multiple_requests_keeps_order_and_errors() {
     );
     let results = harness
         .router
-        .batch_one_model_multiple_requests(&call)
+        .batch_one_model_multiple_requests(&call, None, None)
         .await
         .expect("the batch runs");
     assert_eq!(results.len(), 2);
@@ -37,7 +37,16 @@ async fn batch_one_model_multiple_requests_keeps_order_and_errors() {
     };
     assert_eq!(
         answer.as_ref(),
-        &Json::Object(object(&[("first", Json::Bool(true))]))
+        &Json::Object(object(&[
+            ("first", Json::Bool(true)),
+            (
+                "_hidden_params",
+                Json::Object(object(&[
+                    ("model_id", text("dep-1")),
+                    ("api_base", text("https://dep.example"))
+                ]))
+            )
+        ]))
     );
     let Err(error) = &results[1] else {
         panic!("the second call fails");
@@ -69,7 +78,7 @@ async fn batch_fastest_response_returns_the_first_success() {
     call.insert(String::from("model"), text("a, b"));
     let answer = harness
         .router
-        .batch_fastest_response(&call)
+        .batch_fastest_response(&call, None, None)
         .await
         .expect("a model answers");
     let AsyncAnswer::Response(body) = answer else {
@@ -101,7 +110,7 @@ async fn batch_fastest_response_returns_while_one_model_hangs() {
     call.insert(String::from("model"), text("a, b"));
     let answer = timeout(
         Duration::from_secs(5),
-        harness.router.batch_fastest_response(&call),
+        harness.router.batch_fastest_response(&call, None, None),
     )
     .await
     .expect("the hanging call is cancelled")
@@ -134,7 +143,7 @@ async fn batch_fastest_response_stamps_a_stream_winner() {
     call.insert(String::from("model"), text("a, b"));
     let answer = harness
         .router
-        .batch_fastest_response(&call)
+        .batch_fastest_response(&call, None, None)
         .await
         .expect("a model answers");
     let AsyncAnswer::Stream(mut stream) = answer else {
@@ -174,7 +183,7 @@ async fn batch_fastest_response_reports_all_tasks_failed() {
     call.insert(String::from("model"), text("a,b"));
     let error = harness
         .router
-        .batch_fastest_response(&call)
+        .batch_fastest_response(&call, None, None)
         .await
         .err()
         .expect("every model fails");

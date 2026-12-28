@@ -15,6 +15,7 @@ use betterlite_guardrails::guardrail_message_scope::scoped_indices::GlobalSkipFl
 use betterlite_guardrails::guardrail_translation::GuardrailToApply;
 use betterlite_guardrails::unified_dispatch::registry::resolve_endpoint_translation;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
+use betterlite_server_guardrails::guardrail_dispatch::ports::CallerToolCalls as _;
 use futures_util::StreamExt as _;
 use futures_util::stream::iter as stream_of;
 use serde::Deserialize;
@@ -32,6 +33,7 @@ use crate::guardrails::unified_stream::error::StreamLoopError;
 use crate::guardrails::unified_stream_hook::error::StreamHookError;
 use crate::guardrails::unified_stream_hook::run::run_streaming_iterator_hook;
 use crate::guardrails::unified_stream_hook::{HookGuardrail, StreamFlagSources, StreamHookParams};
+use crate::proxy_logging::session_hooks::fields::CallerToolCallStore;
 use crate::proxy_logging::stream_guardrails::{CallbackContract, StreamTranslations};
 use crate::state::ServerState;
 
@@ -44,6 +46,8 @@ pub struct RegistryTranslations {
     // the CustomGuardrail settings the streaming hook's gate and mask flag read
     pub bases: Arc<dyn GuardrailBases>,
     pub global_flags: GlobalSkipFlags,
+    // the one tool-call store, read through the view of the key the stream was authenticated with
+    pub tool_calls: CallerToolCallStore,
 }
 
 // user_api_key_dict.request_route, the only key field the stream gate reads
@@ -66,6 +70,7 @@ pub fn stream_translations(
             skip_system_message: skip.skip_system_message,
             skip_tool_message: skip.skip_tool_message,
         },
+        tool_calls: CallerToolCallStore::of_server(state),
     })
 }
 
@@ -96,6 +101,7 @@ impl RegistryTranslations {
             guardrail: Arc::new(guardrail),
             guardrail_name: base.settings.guardrail_name.clone(),
             principal: principal_from_key(&key, projection),
+            tool_calls: self.tool_calls.for_key(Some(&key)),
             skip_flags,
             global_flags: self.global_flags,
         })
@@ -138,6 +144,11 @@ impl StreamTranslations for RegistryTranslations {
             let name = callback.and_then(GuardrailCallback::guardrail_name);
             return stopped(name.unwrap_or("None"), NO_SETTINGS);
         };
+        let attributes = guardrail
+            .0
+            .guardrail()
+            .map(GuardrailCallback::streaming_attributes)
+            .unwrap_or_default();
         let applied = match self.applied_guardrail(guardrail, &base, call.user_api_key_dict) {
             Ok(applied) => applied,
             Err(error) => {
@@ -153,8 +164,11 @@ impl StreamTranslations for RegistryTranslations {
                 request_data: call.request_data,
                 user_api_key_dict: call.user_api_key_dict,
                 request_route,
-                // ProxyCallback carries no streaming_* attribute or guardrail_config, so LiteLLM's defaults apply
-                flags: StreamFlagSources::default(),
+                flags: StreamFlagSources {
+                    attributes,
+                    guardrail_config: BTreeMap::new(),
+                    optional_params: BTreeMap::new(),
+                },
                 buffer_until_moderated_default: call.buffer_until_moderated_default,
             };
             let mut outputs = pin!(run_streaming_iterator_hook(params, source));

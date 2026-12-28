@@ -3,11 +3,13 @@ use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::Arc;
 
-use betterlite_config::loader::startup::load_config;
 use betterlite_logging::metrics_cleanup::{CleanupError, mark_dead_workers};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_prometheus::multiprocess::writer::MultiProcessWriter;
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_server::shared_ports::secrets::production_secret_lookup;
+use betterlite_server::state::shared::SharedCli;
 
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::config_source::{self, ConfigSource};
@@ -21,7 +23,9 @@ pub mod boot;
 mod database;
 pub mod filter;
 mod first;
+mod guardrails;
 mod handoff;
+mod jobs;
 mod limiter;
 mod loading;
 pub mod migrations;
@@ -29,7 +33,9 @@ pub mod model_sync;
 mod non_llm;
 pub mod redis;
 mod runner;
+mod scheduler;
 mod shared;
+mod spend;
 mod sync;
 
 const PROMETHEUS_DIR: &str = "PROMETHEUS_MULTIPROC_DIR";
@@ -43,20 +49,39 @@ pub struct Startup {
 }
 
 pub async fn start(inputs: &mut LifespanInputs) -> Result<Startup, LifespanError> {
-    let first = first::made_first()?;
+    start_with_secrets(
+        inputs,
+        Arc::new(production_secret_lookup(&inputs.environment)),
+    )
+    .await
+}
+
+pub(super) async fn start_with_secrets(
+    inputs: &mut LifespanInputs,
+    secrets: Arc<SecretLookup>,
+) -> Result<Startup, LifespanError> {
+    let first = first::made_first(inputs.startup.spend_runtime())?;
     let (tasks, health_cancel) = (first.tasks.clone(), first.health_cancel.clone());
     inputs
         .startup
         .configure_runtime(tasks.clone(), health_cancel.clone());
-    let mut runner = Runner { inputs };
+    let mut runner = Runner { inputs, secrets };
     let mut booting = runner::Booting {
         runner: &mut runner,
         opened: None,
+        registration: scheduler::Registration::default(),
     };
     // boot's state is about 16 KB, so it lives on the heap instead of in every caller's future
     match Box::pin(booting.boot(&first)).await {
         Ok(startup) => Ok(startup),
         Err(error) => {
+            booting
+                .registration
+                .rollback(
+                    booting.runner.inputs.shutdown.as_ref(),
+                    &first.spend_runtime,
+                )
+                .await;
             database::stop_tracked(&tasks, &health_cancel).await;
             if let Some(opened) = booting.opened.take() {
                 database::close_opened(opened).await;
@@ -74,20 +99,27 @@ pub enum ConfigFileError {
 
 struct Runner<'inputs> {
     inputs: &'inputs mut LifespanInputs,
+    secrets: Arc<SecretLookup>,
 }
 
 impl LifespanInputs {
-    pub(super) fn load_config_file(&mut self, path: &str) -> Result<(), LifespanError> {
+    pub(super) async fn load_config_file(
+        &mut self,
+        path: &str,
+        secrets: &SecretLookup,
+    ) -> Result<(), LifespanError> {
         // WORKER_CONFIG can point back to the file the CLI already loaded and applied overrides to.
         if self.loaded_config_path.take().as_deref() != Some(path) {
-            // the loader logs the cause's category only: a YAML excerpt would print the keys beside the error
-            let loaded = load_config(Path::new(path), self.environment.clone());
-            self.config = loaded.ok_or_else(|| {
-                let rejected = ConfigFileError::Rejected {
-                    path: path.to_owned(),
-                };
-                StepError::new("config_file", rejected)
-            })?;
+            match config_source::load(path, &self.environment, secrets, &self.python_hooks).await {
+                Ok(loaded) => self.config = loaded,
+                Err(LifespanError::ConfigFile { .. }) => {
+                    let rejected = ConfigFileError::Rejected {
+                        path: path.to_owned(),
+                    };
+                    return Err(LifespanError::Step(StepError::new("config_file", rejected)));
+                }
+                Err(error) => return Err(error),
+            }
         }
         Ok(())
     }
@@ -153,7 +185,7 @@ impl Runner<'_> {
     }
 
     // proxy_startup_event's config source branch, initialize included
-    async fn configuration(&mut self) -> Result<Option<String>, LifespanError> {
+    async fn configuration(&mut self) -> Result<(Option<String>, SharedCli, bool), LifespanError> {
         if let Some(text) = config_source::redact_worker_config(
             self.inputs
                 .environment
@@ -166,14 +198,17 @@ impl Runner<'_> {
         }
         match config_source::resolve(&self.inputs.environment)? {
             ConfigSource::ConfigFile(path) | ConfigSource::WorkerFile(path) => {
-                self.inputs.load_config_file(&path)?;
-                Ok(Some(path))
+                self.inputs.load_config_file(&path, &self.secrets).await?;
+                Ok((Some(path), SharedCli::default(), false))
             }
             ConfigSource::Bucket => Err(LifespanError::NotBuilt {
                 feature: "LITELLM_CONFIG_BUCKET_NAME",
             }),
-            ConfigSource::WorkerObject(values) => initialize::run(self.inputs, &values).await,
-            ConfigSource::None => Ok(None),
+            ConfigSource::WorkerObject(values) => {
+                let (path, model) = initialize::run(self.inputs, &values, &self.secrets).await?;
+                Ok((path, model.cli, model.general.add_function_to_prompt))
+            }
+            ConfigSource::None => Ok((None, SharedCli::default(), false)),
         }
     }
 

@@ -1,0 +1,18 @@
+# A request without a key stops at the key check before the metrics handler runs.
+name: model-metrics-metrics-no-key
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list: []
+env: {}
+request:
+  method: GET
+  path: /model/metrics
+  headers: {}
+  body: null
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

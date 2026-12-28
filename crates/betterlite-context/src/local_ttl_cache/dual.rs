@@ -1,3 +1,4 @@
+use super::credential::CredentialIdentity;
 use super::{
     CacheError, CacheLimits, CacheValue, DEFAULT_CAPACITY, DEFAULT_TTL, LocalTtlCache,
     MAX_VALUE_BYTES,
@@ -5,6 +6,7 @@ use super::{
 use betterlite_config::sections::local_ttl_cache::Settings;
 use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -38,6 +40,7 @@ pub struct DualLocalCache {
     pub memory: Arc<Mutex<LocalTtlCache>>,
     pub default_in_memory_ttl: Option<f64>,
     pub diagnostics: Diagnostics,
+    pub scope: Option<CredentialIdentity>,
 }
 
 impl fmt::Debug for DualLocalCache {
@@ -91,7 +94,22 @@ impl DualLocalCache {
                 .filter(|ttl| *ttl != 0.0_f64)
                 .or(settings.global_ttl),
             diagnostics,
+            scope: None,
         }
+    }
+
+    #[must_use]
+    pub fn scoped(&self, identity: CredentialIdentity) -> Self {
+        Self {
+            scope: Some(identity),
+            ..self.clone()
+        }
+    }
+
+    fn resolved_key<'key>(&self, key: &'key str) -> Cow<'key, str> {
+        self.scope
+            .as_ref()
+            .map_or(Cow::Borrowed(key), |scope| Cow::Owned(scope.cache_key(key)))
     }
 
     pub fn set(&self, key: &str, value: CacheValue, ttl: Ttl) {
@@ -99,11 +117,12 @@ impl DualLocalCache {
             Ttl::Absent => self.default_in_memory_ttl,
             Ttl::Explicit(explicit) => explicit,
         };
+        let scoped = self.resolved_key(key);
         let result = self
             .memory
             .lock()
             .map_err(|_poisoned| CacheError::Unavailable)
-            .and_then(|mut memory| memory.set(key, value, resolved));
+            .and_then(|mut memory| memory.set(&scoped, value, resolved));
         if let Err(error) = result {
             self.event(EventKind::Verbose, "set cache", &error.to_string());
         }
@@ -111,11 +130,12 @@ impl DualLocalCache {
 
     #[must_use]
     pub fn get(&self, key: &str) -> Option<CacheValue> {
+        let scoped = self.resolved_key(key);
         let result = self
             .memory
             .lock()
             .map_err(|_poisoned| CacheError::Unavailable)
-            .and_then(|mut memory| memory.get(key));
+            .and_then(|mut memory| memory.get(&scoped));
         match result {
             Ok(value) => {
                 let hit = value.filter(|cached| *cached != CacheValue::Null);

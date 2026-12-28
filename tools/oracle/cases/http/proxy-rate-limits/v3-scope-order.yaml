@@ -1,0 +1,90 @@
+# A key with rpm_limit 3 answers one call on each of three chat aliases with its v3 request headers, then refuses the fourth alias, since every alias charges the same key.
+name: proxy-rate-limits-v3-scope-order
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: limited-chat
+      litellm_params:
+        model: openai/gpt-4o-mini
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+env: {}
+database:
+  seed:
+    users: [{user_id: limits-owner}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-scope-first, object: chat.completion, created: 1700000000, model: gpt-4o-mini-2024-07-18, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: First., refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 9, completion_tokens: 3, total_tokens: 12}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-scope-second, object: chat.completion, created: 1700000001, model: gpt-4o-mini-2024-07-18, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: Second., refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 9, completion_tokens: 3, total_tokens: 12}}
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: chatcmpl-scope-third, object: chat.completion, created: 1700000002, model: gpt-4o-mini-2024-07-18, system_fingerprint: fp_oracle, choices: [{index: 0, message: {role: assistant, content: Third., refusal: null, annotations: []}, logprobs: null, finish_reason: stop}], usage: {prompt_tokens: 9, completion_tokens: 3, total_tokens: 12}}
+steps:
+  - request:
+      method: POST
+      path: /key/generate
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {user_id: limits-owner, rpm_limit: 3}
+    captures:
+      - {name: scope-key, source: {body: {pointer: /key}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: each proxy mints its own key value}
+        - {pointer: /key_name, why: key_name abbreviates the minted key}
+        - {pointer: /token, why: token hashes the minted key}
+        - {pointer: /token_id, why: token_id hashes the minted key}
+        - {pointer: /created_at, why: each proxy stamps its own creation time}
+        - {pointer: /updated_at, why: each proxy stamps its own update time}
+        - {pointer: /router_settings, why: B770 keeps the caller's JSON object where LiteLLM expands UpdateRouterConfig defaults (docs/deviations/B770.yaml)}
+  - request:
+      method: POST
+      path: /v1/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:scope-key:raw}}"}
+      body: {model: limited-chat, messages: [{role: user, content: One.}], stream: false}
+    compare:
+      headers: [content-type, x-ratelimit-api_key-limit-requests, x-ratelimit-api_key-remaining-requests]
+      headers_present: [x-ratelimit-api_key-limit-requests, x-ratelimit-api_key-remaining-requests]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:scope-key:raw}}"}
+      body: {model: limited-chat, messages: [{role: user, content: Two.}], stream: false}
+    compare:
+      headers: [content-type, x-ratelimit-api_key-limit-requests, x-ratelimit-api_key-remaining-requests]
+      headers_present: [x-ratelimit-api_key-limit-requests, x-ratelimit-api_key-remaining-requests]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /engines/limited-chat/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:scope-key:raw}}"}
+      body: {model: limited-chat, messages: [{role: user, content: Three.}], stream: false}
+    compare:
+      headers: [content-type, x-ratelimit-api_key-limit-requests, x-ratelimit-api_key-remaining-requests]
+      headers_present: [x-ratelimit-api_key-limit-requests, x-ratelimit-api_key-remaining-requests]
+      upstream_headers: [authorization, content-type]
+      ignore: []
+  # the fourth call in the window is over rpm 3 whichever alias carries it, so no provider request follows
+  - request:
+      method: POST
+      path: /openai/deployments/limited-chat/chat/completions
+      headers: {content-type: application/json, authorization: "Bearer {{capture:scope-key:raw}}"}
+      body: {model: limited-chat, messages: [{role: user, content: Four.}], stream: false}
+    compare:
+      headers: [content-type, rate_limit_type, retry-after]
+      # reset_at is the wall-clock end of the window, so only its presence compares
+      headers_present: [rate_limit_type, retry-after, reset_at]
+      upstream_headers: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message, and LiteLLM's repeats the wall-clock reset time

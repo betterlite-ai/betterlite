@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::fallback_plans::Settings;
 use betterlite_config::sections::fallback_plans::chains::{
     FallbackChainEntry, FallbackTarget, ParameterizedTarget,
@@ -20,13 +21,14 @@ use rand::{Rng, TryRng};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use crate::fallback_attempts::cooldown::FallbackCooldown;
 use crate::fallback_attempts::engine::attempts::run_async_fallback;
 use crate::fallback_attempts::engine::{
     ChainHop, FailedHop, FallbackRun, FallbackSuccessors, RetrySettings, Walk, run as fallback_run,
 };
 use crate::fallback_attempts::error::FallbackError;
 use crate::fallback_attempts::hops::{
-    FallbackAccessCheck, FallbackBudgetCheck, HopRequest, HopSource,
+    FallbackAccessCheck, FallbackBudgetCheck, HopCheck, HopRequest, HopSource,
 };
 use crate::fallback_attempts::metadata;
 use crate::fallback_observations::observer::{
@@ -50,6 +52,10 @@ use crate::routing_timeouts::seconds::Seconds;
 mod behaviors;
 #[path = "tests/boundaries.rs"]
 mod boundaries;
+#[path = "tests/callers.rs"]
+mod callers;
+#[path = "tests/cooldown.rs"]
+mod cooldown;
 
 const CATALOG: &str = r#"{"gpt-4": {"litellm_provider": "openai"}}"#;
 const GROUP: &str = "gpt-4o";
@@ -179,7 +185,7 @@ pub(super) struct Accesses {
 
 #[async_trait]
 impl FallbackAccessCheck for Accesses {
-    async fn authorized(&self, model_group: &str, _request: &JsonMap) -> bool {
+    async fn authorized(&self, model_group: &str, _hop: &HopCheck<'_>) -> bool {
         self.allowed.lock().unwrap().push(model_group.to_owned());
         !self.denied.iter().any(|denied| denied == model_group)
     }
@@ -193,7 +199,7 @@ pub(super) struct Budgets {
 
 #[async_trait]
 impl FallbackBudgetCheck for Budgets {
-    async fn within_budget(&self, model_group: &str, _request: &JsonMap) -> bool {
+    async fn within_budget(&self, model_group: &str, _hop: &HopCheck<'_>) -> bool {
         self.checked.lock().unwrap().push(model_group.to_owned());
         !self.over.iter().any(|over| over == model_group)
     }
@@ -231,7 +237,9 @@ pub(super) const fn observed(observers: &[Arc<dyn FallbackObserver>]) -> Service
     Services {
         access: None,
         budget: None,
+        caller: None,
         observers,
+        cooldown: None,
     }
 }
 
@@ -301,7 +309,7 @@ impl AttemptDispatch for Dispatch<'_> {
         };
         Err(AttemptFailure::Provider(Box::new(ProviderFailure {
             error,
-            deployment_id: Some(String::from("d")),
+            deployment_id: Some(format!("{}-deployment", self.hop.model_group)),
             deployment_num_retries: None,
             retry_after: None,
         })))
@@ -413,6 +421,7 @@ impl Harness {
                 fallbacks: chains,
                 context_window_fallbacks: Vec::new(),
                 content_policy_fallbacks: Vec::new(),
+                expose_router_debug_in_errors: false,
                 max_fallbacks,
             },
             plan: TimeoutPlan {
@@ -434,7 +443,9 @@ impl Harness {
 pub(super) struct Services<'services> {
     pub access: Option<&'services dyn FallbackAccessCheck>,
     pub budget: Option<&'services dyn FallbackBudgetCheck>,
+    pub caller: Option<&'services UserAPIKeyAuth>,
     pub observers: &'services [Arc<dyn FallbackObserver>],
+    pub cooldown: Option<&'services dyn FallbackCooldown>,
 }
 
 pub(super) struct Driver<'driver, S, D, R> {
@@ -502,7 +513,9 @@ where
         retry,
         access: services.access,
         budget: services.budget,
+        caller: services.caller,
         observers: services.observers,
+        cooldown: services.cooldown,
     };
     fallback_run(driver.source, driver.resolver, request, &run, driver.random).await
 }

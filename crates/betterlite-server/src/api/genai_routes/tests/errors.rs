@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::http::{HeaderValue, StatusCode};
@@ -6,10 +7,11 @@ use rstest::rstest;
 
 use crate::api::genai_routes::ports::{GenaiRoutesState, GenerationBody};
 use crate::api::genai_routes::routes;
+use crate::api::llm_api_exception::StatusAnswer;
 
 use super::support::{
-    FakeCounter, FakeGeneration, FakeTranslator, answer, call, error_body, failure, gen_router,
-    json_body, object, parse, post, post_bytes, text, with_header,
+    FakeCounter, FakeGeneration, FakeTranslator, TestKey, answer, call, error_body, failure,
+    gen_router, json_body, object, parse, post, post_bytes, text, with_header,
 };
 
 const GEMINI: &str = "gemini-2.0-flash";
@@ -124,7 +126,7 @@ async fn a_pipeline_error_carries_the_call_id_when_the_setting_is_on() {
         "x-litellm-call-id",
         "call-1",
     );
-    let router = routes(GenaiRoutesState {
+    let router = routes::<TestKey>(GenaiRoutesState {
         generation: FakeGeneration::failing(exception),
         translator: FakeTranslator::silent(),
         token_counter: FakeCounter::silent(),
@@ -195,6 +197,33 @@ async fn headers_that_are_not_valid_are_dropped() {
     );
     assert!(headers.get("x-bad-value").is_none());
     assert!(headers.get("bad header name").is_none());
+}
+
+#[tokio::test]
+async fn a_status_answer_is_the_http_exception_detail_with_its_status_and_headers() {
+    let answer = StatusAnswer {
+        status: 401,
+        detail: serde_json::from_str(r#"{"error":"{\"denied\":true}"}"#).unwrap(),
+        headers: BTreeMap::from([
+            ("x-litellm-call-id".to_owned(), "call-2".to_owned()),
+            ("x-bad-value".to_owned(), "line\nbreak".to_owned()),
+        ]),
+    };
+    let (status, headers, body) = call(
+        gen_router(FakeGeneration::refusing(answer)),
+        post(GENERATE, "{}"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        headers.get("x-litellm-call-id"),
+        Some(&HeaderValue::from_static("call-2"))
+    );
+    assert!(headers.get("x-bad-value").is_none());
+    assert_eq!(
+        json_body(&body),
+        parse(r#"{"detail":{"error":"{\"denied\":true}"}}"#)
+    );
 }
 
 #[tokio::test]

@@ -303,6 +303,7 @@ fn credential_cache() -> CredentialCache {
     CredentialCache::new(DualLocalCache {
         memory: Arc::new(Mutex::new(local)),
         default_in_memory_ttl: None,
+        scope: None,
         diagnostics: Diagnostics {
             redactor: Arc::new(Redactor::new(16).expect("redactor")),
             emit: Arc::new(|_event| {}),

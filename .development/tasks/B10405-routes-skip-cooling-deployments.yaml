@@ -54,6 +54,8 @@ scope:
     - crates/betterlite-sdk/src/router_generic/**
     - crates/betterlite-sdk/src/router_single_calls/**
     - crates/betterlite-sdk/src/router_call_contract/**
+    - crates/betterlite-error/src/error.rs
+    - crates/betterlite-error/src/error/tests.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13049-L13078
@@ -77,6 +79,7 @@ dod:
     proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^completion_ports::tests::/) | test(/^app::inference::router_completion::/) | test(/^router_completion::/) | test(/^router_single_calls::/) | test(/^router_generic::/)'
   commands:
     - id: cooldown-tests
       why: the selection is built without the cooldown service, or the error loses its type or cooldown time

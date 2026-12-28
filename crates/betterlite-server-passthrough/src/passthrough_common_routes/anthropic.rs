@@ -10,6 +10,7 @@ use betterlite_auth::passthrough::caller_headers::caller_filter::FilterSettings;
 use betterlite_auth::passthrough::caller_headers::upstream::anthropic_upstream_headers;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_secret_managers::secret_lookup::SecretValue;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -112,28 +113,24 @@ async fn anthropic_env_credentials(
     if api_key.is_some() {
         return Ok((None, None));
     }
-    let account_key = match deps
-        .credentials
-        .secrets
-        .raw_secret_str("ANTHROPIC_API_KEY")
-        .await
-    {
-        Ok(account_key) => account_key,
-        Err(error) => return Err(Box::new(internal_error(&error.to_string()))),
-    };
+    let account_key = anthropic_env_text(deps, "ANTHROPIC_API_KEY").await?;
     if account_key.is_some() {
         return Ok((account_key, None));
     }
-    let token = match deps
-        .credentials
-        .secrets
-        .raw_secret_str("ANTHROPIC_AUTH_TOKEN")
-        .await
-    {
-        Ok(token) => token,
-        Err(error) => return Err(Box::new(internal_error(&error.to_string()))),
-    };
+    let token = anthropic_env_text(deps, "ANTHROPIC_AUTH_TOKEN").await?;
     Ok((None, token))
+}
+
+// get_secret_str keeping an empty text, for callers whose Python truthiness reads it as present
+async fn anthropic_env_text(
+    deps: &CommonRoutesDeps,
+    name: &str,
+) -> RouteResult<Option<SecretString>> {
+    match deps.credentials.secrets.secret(name).await {
+        Ok(Some(SecretValue::Text(text))) => Ok(Some(text)),
+        Ok(Some(SecretValue::Bool(_)) | None) => Ok(None),
+        Err(error) => Err(Box::new(internal_error(&error.to_string()))),
+    }
 }
 
 fn anthropic_caller_headers(

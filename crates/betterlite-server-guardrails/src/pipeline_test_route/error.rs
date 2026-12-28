@@ -3,16 +3,11 @@ use std::fmt;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde::Serialize;
+use betterlite_error::envelope::DetailBody;
 use thiserror::Error;
 
 use crate::guardrails::catalog_apply::body::BodyError;
 use crate::guardrails::pipeline_executor::error::PipelineExecError;
-
-#[derive(Serialize)]
-struct DetailBody {
-    detail: String,
-}
 
 // BodyError answers straight with the shared 422 response but carries no Debug of its own
 pub struct ValidationFailure(pub(super) BodyError);

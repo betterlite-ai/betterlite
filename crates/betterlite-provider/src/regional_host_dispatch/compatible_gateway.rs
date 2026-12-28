@@ -25,13 +25,13 @@ use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest};
 use crate::regional_host_dispatch::logging as regional_logging;
 use crate::transform_retry::TransformRetry;
 
-use self::params::{mapped, merge_extra, supported_names};
+use self::params::{mapped, merge_extra, reasoning_flags, supported_names};
 use super::gateway::{
     Call, CompatibleCall, Regional, RegionalPrepared, RegionalRequest, dispatch_error,
     empty_family_env, failure, provider_error, unavailable,
 };
 
-mod params;
+pub(crate) mod params;
 mod tests;
 
 // _complete_custom_openai: get_llm_provider's base and key, then the provider's own OpenAI chat body.
@@ -120,7 +120,8 @@ fn compatible_body(
         modelscope_chat::flatten_messages(&mut chat_messages)
             .map_err(|error| failure(error.to_string()))?;
     }
-    let supported = supported_names(regional, &deployment.model, deployment, catalog)?;
+    let reasons = reasoning_flags(deployment, &deployment.model).supports_reasoning;
+    let supported = supported_names(regional, &deployment.model, catalog, reasons)?;
     let listed = standard_parameters(request, deployment, &supported)?;
     let mut optional = mapped(regional, &listed.standard, deployment, catalog)?;
     merge_extra(&mut optional, listed.provider_fields)?;
@@ -268,7 +269,7 @@ fn authorization(
         .as_deref()
         .and_then(|runtime| runtime.keys.api_key.as_ref());
     let key = deployment.api_key.as_ref().or(litellm_key);
-    compatible_headers(key, entries, false, deployment)
+    compatible_headers(key, entries, deployment)
 }
 
 // The OpenAI handler's transform_response: the reply's choices and usage, named for the model the client asked for.

@@ -1,0 +1,20 @@
+name: guardrails-admin-info-alias-found
+config: |
+  general_settings: {master_key: oracle-master}
+  guardrails:
+    - guardrail_name: tools
+      guardrail_id: tools-1
+      litellm_params: {guardrail: tool_policy, mode: pre_call, api_key: abcdefgh}
+      guardrail_info: {description: Check tool calls}
+env: {ORACLE_CASE_GROUP: guardrails-admin-config}
+upstream: []
+request:
+  method: GET
+  path: /guardrails/tools-1/info
+  headers: {authorization: Bearer oracle-master}
+  body: null
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

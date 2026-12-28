@@ -1,0 +1,135 @@
+# LensSetup's complete form creates a paused lens and a full edit keeps every field; the page then reads the list,
+# the next history page and the queued job. ActivityScope's own preview body and the evidence read both meet the
+# missing trace store (501), so the queued record is not a scan that ran. The admin viewer cannot save the form.
+name: ui-lens-roi-lens-full-settings-and-preview
+config: |
+  model_list: [{model_name: ui-review, litellm_params: {model: openai/gpt-4o}}]
+  general_settings: {master_key: sk-test}
+env: {ORACLE_CASE_GROUP: ui-lens-roi-lens-full-settings-and-preview}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: lens-viewer}]
+    keys: [{token: sk-lens-viewer, user_id: lens-viewer, role: proxy_admin_viewer}]
+steps:
+  # the save body spreads the selection, then the named fields, with the client-made check id fixed here
+  - request:
+      method: POST
+      path: /lens
+      headers: &session {authorization: Bearer sk-test, content-type: application/json}
+      body: &form
+        source: requests
+        service: ""
+        agent_name: ""
+        filters: []
+        lookback_hours: 24
+        sample_size: null
+        sample_percent: 100
+        team_id: ""
+        execution_ids: []
+        name: Refund follow-up
+        context: Replies cite the refund policy and the order number.
+        model: ui-review
+        monthly_budget: 100
+        enabled: false
+        interval_minutes: 30
+        concurrency: 8
+        checks: [{id: 6f1c2a4e-8b3d-4c5e-9f70-1a2b3c4d5e6f, instruction: Find refunds promised without an order number, enabled: true}]
+    captures:
+      - {name: lens-id, source: {body: {pointer: /id}}}
+      - {name: job-id, source: {body: {pointer: /jobs/0/id}}}
+    compare: &lens
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: &uuid each proxy generates its own uuid4}
+        - {pointer: /created_at, why: &clock each proxy stamps its own clock}
+        - {pointer: /next_run_at, why: *clock}
+        - {pointer: /jobs/0/id, why: *uuid}
+        - {pointer: /jobs/0/created_at, why: *clock}
+        - {pointer: /jobs/0/start, why: *clock}
+        - {pointer: /jobs/0/end, why: *clock}
+  # a full edit sends the whole form again with a new name and budget
+  - request:
+      method: PUT
+      path: "/lens/{{capture:lens-id:query}}"
+      headers: *session
+      body:
+        source: requests
+        service: ""
+        agent_name: ""
+        filters: []
+        lookback_hours: 24
+        sample_size: null
+        sample_percent: 100
+        team_id: ""
+        execution_ids: []
+        name: Refund follow-up weekly
+        context: Replies cite the refund policy and the order number.
+        model: ui-review
+        monthly_budget: 250
+        enabled: false
+        interval_minutes: 30
+        concurrency: 8
+        checks: [{id: 6f1c2a4e-8b3d-4c5e-9f70-1a2b3c4d5e6f, instruction: Find refunds promised without an order number, enabled: true}]
+    compare: *lens
+  # the reload shows the edited settings at revision 2 beside the queued job's first ones
+  - request: {method: GET, path: /lens, headers: *session, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /lenses/0/id, why: *uuid}
+        - {pointer: /lenses/0/created_at, why: *clock}
+        - {pointer: /lenses/0/next_run_at, why: *clock}
+        - {pointer: /lenses/0/jobs/0/id, why: *uuid}
+        - {pointer: /lenses/0/jobs/0/created_at, why: *clock}
+        - {pointer: /lenses/0/jobs/0/start, why: *clock}
+        - {pointer: /lenses/0/jobs/0/end, why: *clock}
+  # History's next page request; one queued job leaves it empty
+  - request: {method: GET, path: "/lens/{{capture:lens-id:query}}/runs?offset=50", headers: *session, body: null}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: GET, path: "/lens/{{capture:lens-id:query}}/runs/{{capture:job-id:query}}", headers: *session, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /id, why: *uuid}
+        - {pointer: /created_at, why: *clock}
+        - {pointer: /start, why: *clock}
+        - {pointer: /end, why: *clock}
+  # ActivityScope drops lookback_hours from the settings, clears execution_ids and names a preview check
+  - request:
+      method: POST
+      path: /lens/preview/sample
+      headers: *session
+      body:
+        offset: 0
+        as_of: "2026-12-01T12:00:00.000Z"
+        settings:
+          source: requests
+          service: ""
+          agent_name: ""
+          filters: []
+          sample_size: null
+          sample_percent: 100
+          team_id: ""
+          execution_ids: []
+          name: Preview
+          model: preview
+          checks: [{id: preview, instruction: Preview recorded activity}]
+        lookback_hours: 24
+    compare: *plain
+  # encodeURIComponent of the base64url requests id ["requests","","request-4200"] leaves it unchanged
+  - request:
+      method: GET
+      path: "/lens/{{capture:lens-id:query}}/executions/WyJyZXF1ZXN0cyIsIiIsInJlcXVlc3QtNDIwMCJd?offset=0"
+      headers: *session
+      body: null
+    compare: *plain
+  - request: {method: POST, path: /lens, headers: {authorization: Bearer sk-lens-viewer, content-type: application/json}, body: *form}
+    compare: *plain

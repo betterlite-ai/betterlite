@@ -1,6 +1,4 @@
-mod client;
 mod model;
-mod ports;
 mod stream;
 mod tests;
 mod wire;
@@ -10,30 +8,31 @@ use std::sync::Arc;
 use axum::Router;
 use axum::middleware::from_fn_with_state;
 use betterlite_db::daily_activity_repository::DailyActivityRepository;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_spend::daily_activity::recovery::reads::ProxyDailyActivityReads;
 use betterlite_server_spend::daily_activity_common::dependencies::{
     StoreActivityDatabase, daily_activity_dependencies,
 };
 use chrono::{DateTime, Local, NaiveDate, Utc};
 
+use crate::app::inference::completion_target::Client;
 use crate::auth::auth_route_patterns::{self, AuthSettings};
 use crate::state::ServerState;
+use crate::state::shared::shared_stores;
 use crate::usage_ai_chat::parts::UsageChatParts;
 use crate::usage_ai_chat::source::DailyActivityUsageData;
 use crate::usage_ai_chat_route;
 use crate::usage_ai_chat_route::caller::GuardCallerId;
 use crate::usage_ai_chat_route::state::{UsageAiChatState, UsageChatFactory};
 
-use self::client::Client;
 use self::model::SdkUsageChatModel;
 
 type Repository =
     DailyActivityRepository<StoreActivityDatabase, ProxyDailyActivityReads, fn() -> DateTime<Utc>>;
 
 struct DbUsageChatFactory {
-    database: Option<Arc<PostgresStore>>,
+    database: Option<RoutedStores>,
     model: SdkUsageChatModel,
 }
 
@@ -43,15 +42,11 @@ impl UsageChatFactory for DbUsageChatFactory {
     type Clock = fn() -> NaiveDate;
 
     fn parts(&self) -> UsageChatParts<Self::Model, Self::Data, Self::Clock> {
-        let repository = self.database.as_ref().and_then(|store| {
-            daily_activity_dependencies(
-                Some(store),
-                PostgresStore::clone(store),
-                Arc::new(SpendLogHistory::default()),
-            )
-            .inspect_err(|error| tracing::error!(%error, "usage chat database unavailable"))
-            .ok()
-            .map(|dependencies| dependencies.repository)
+        let repository = self.database.as_ref().and_then(|stores| {
+            daily_activity_dependencies(Some(stores), Arc::new(SpendLogHistory::default()))
+                .inspect_err(|error| tracing::error!(%error, "usage chat database unavailable"))
+                .ok()
+                .map(|dependencies| dependencies.repository)
         });
         UsageChatParts {
             model: self.model.clone(),
@@ -67,7 +62,7 @@ fn chat_state(state: &ServerState) -> UsageAiChatState<DbUsageChatFactory> {
         .map(Arc::new)
         .map_err(Arc::new);
     let factory = DbUsageChatFactory {
-        database: state.shared.db.as_ref().map(Arc::clone),
+        database: shared_stores(&state.shared),
         model: SdkUsageChatModel { client },
     };
     UsageAiChatState {

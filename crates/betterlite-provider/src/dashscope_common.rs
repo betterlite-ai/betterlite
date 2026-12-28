@@ -22,7 +22,8 @@ pub fn resolve_rerank_base(
     }
 }
 
-fn chat_shaped_rerank_base(api_base: Option<&str>) -> Option<String> {
+#[must_use]
+pub fn chat_shaped_rerank_base(api_base: Option<&str>) -> Option<String> {
     let parsed = Url::parse(api_base?).ok()?;
     let host = parsed.host_str()?.to_lowercase();
     let on_aliyun_host = host == "aliyuncs.com" || host.ends_with(".aliyuncs.com");

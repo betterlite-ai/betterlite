@@ -1,0 +1,36 @@
+kind: http_scenario
+name: claude-skill-read-route-aliases
+config: |
+  general_settings: {master_key: oracle-master}
+  environment_variables: {ANTHROPIC_API_BASE: "{{upstream}}"}
+env: {ANTHROPIC_API_KEY: sk-provider}
+setup:
+  users: [{user_id: alice}]
+  keys: [{token: sk-alice-token, user_id: alice}]
+steps:
+  - name: list-anthropic
+    request:
+      method: GET
+      path: /v1/skills?limit=1&after_id=older&before_id=newer
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {limit: 2, page: two, source: custom}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          data:
+            - {id: first, source: custom, created_at: '2025-01-02T03:04:05Z', updated_at: '2025-02-02T03:04:05Z'}
+          has_more: true
+          next_page: three
+    compare: {body: whole, headers: [content-type], upstream_headers: [anthropic-version, anthropic-beta, x-api-key]}
+  - name: get-anthropic
+    request:
+      method: GET
+      path: /v1/skills/first?custom_llm_provider=litellm_proxy
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body: {skill_id: ignored, custom_llm_provider: anthropic}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {id: first, source: custom, created_at: '2025-01-02T03:04:05Z', updated_at: '2025-02-02T03:04:05Z'}
+    compare: {body: whole, headers: [content-type], upstream_headers: [anthropic-version, anthropic-beta, x-api-key]}

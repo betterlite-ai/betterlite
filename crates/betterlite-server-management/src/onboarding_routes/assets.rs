@@ -8,6 +8,7 @@ use axum::response::{IntoResponse as _, Redirect, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use betterlite_config::ui_theme::UIThemeEnvironment;
+use betterlite_error::envelope::DetailBody;
 use betterlite_server_base::docs_routes::redirect_location;
 use betterlite_server_guardrails::assets::images::{
     AssetLogger, ResolvedImage, resolve_local_image,
@@ -16,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 use tracing::dispatcher;
 
-use super::error::Detail;
 use super::file::serve;
 use super::input::Issue;
 
@@ -260,11 +260,13 @@ where
     match jobs.join_next().await {
         Some(Ok(Source::Remote(url))) => Redirect::temporary(&url).into_response(),
         Some(Ok(Source::Missing(detail))) => {
-            (StatusCode::NOT_FOUND, Json(Detail { detail })).into_response()
+            (StatusCode::NOT_FOUND, Json(DetailBody { detail })).into_response()
         }
-        Some(Ok(Source::Invalid(detail))) => {
-            (StatusCode::UNPROCESSABLE_ENTITY, Json(Detail { detail })).into_response()
-        }
+        Some(Ok(Source::Invalid(detail))) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(DetailBody { detail }),
+        )
+            .into_response(),
         Some(Ok(Source::Local(image))) => serve(request, image).await,
         Some(Err(_)) | None => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }

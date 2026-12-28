@@ -1,0 +1,10 @@
+kind: helper
+name: rewriter-empty-project-token
+call:
+  b3629:
+    function: setup_rewriter
+    project: ""
+    location: us-central1
+    setup_model: gemini-live-2.5-flash
+env: {}
+compare: {ignore: []}

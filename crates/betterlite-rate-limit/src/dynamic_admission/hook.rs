@@ -1,7 +1,7 @@
 use std::ops::Mul as _;
 
 use betterlite_core::api::request_destination::RequestData;
-use betterlite_core::routes::CallType;
+use betterlite_core::routes::hook_call_type::HookCallType;
 use betterlite_error::rate_limit::ProxyRateLimitError;
 use betterlite_models::decisions::Json;
 
@@ -52,7 +52,7 @@ impl<Router: ModelGroupInfoSource> DynamicAdmission<Router> {
         &self,
         key: &AdmissionKey<'_>,
         data: &RequestData,
-        _call_type: CallType,
+        _call_type: HookCallType,
         stash: &RequestStashSlot,
     ) -> Result<(), PreCallError> {
         let Some(model) = request_text(data, "model") else {

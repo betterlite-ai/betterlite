@@ -8,14 +8,14 @@ use betterlite_models::model_registration::JsonObject;
 use super::support::{
     Cancelling, Checked, Cooldown, Fixture, Grouped, Providers, RequestSetup, Windows, body,
     deployment, error_of, group_and_ids, hidden, hidden_with, metadata, no_deployment_of, number,
-    object, paused, picked, run_checked, run_healthy, run_route, run_simple, run_windowed, seeded,
-    text, weighted, with_info,
+    object, paused, picked, pinned_parts, run_checked, run_healthy, run_route, run_simple,
+    run_windowed, seeded, text, weighted, with_info,
 };
 use crate::context::{self, RouteStage};
 use crate::deployment_catalog::error::CatalogLookupError;
 use crate::deployment_identity::spec::DeploymentSpec;
 use crate::model_rate_limits::tests::support::{
-    FakeCache, WithRateLimits, rpm_key, service as rate_limit_service, tpm_key, with_extra,
+    FakeCache, WithRateLimits, rpm_key, service as rate_limit_service, tpm_key,
 };
 use crate::prompt_affinity::service::PromptAffinity;
 use crate::prompt_affinity::tests::support::{
@@ -52,7 +52,6 @@ fn stage_name(stage: RouteStage) -> &'static str {
         RouteStage::ChatStreamFallback => "chat_stream_fallback",
         RouteStage::NativeStreamFallback => "native_stream_fallback",
         RouteStage::GeneralizationIntegration => "generalization_integration",
-        RouteStage::ModelRateLimits => "model_rate_limits",
         RouteStage::TagRouting => "tag_routing",
         RouteStage::AccessWindows => "access_windows",
         RouteStage::RoutingGroups => "routing_groups",
@@ -183,63 +182,18 @@ async fn routed(
     .await
 }
 
-// a deployment at its tpm limit ends the route instead of being called, whichever way the route named it
-async fn rejects(target: &str) {
+// the route leaves the model rate limit to the router's pre-call checks, so a pick at its tpm limit comes back uncounted
+pub(super) async fn model_rate_limit_left_to_pre_call_checks() {
     let cache = Arc::new(FakeCache::new().seed_local(&tpm_key("openai/a"), 1));
     let result = routed(
-        deployment("gpt-4o", "a", &[("tpm", number(1))]),
-        target,
-        &rate_limited(cache),
-    )
-    .await;
-    assert!(matches!(result, Err(RoutingError::NoDeployment(_))));
-}
-
-// a router that did not name the check, or a limit the check cannot read, leaves the pick alone
-async fn keeps(deployment: DeploymentSpec, services: &dyn RouteServices) {
-    let result = routed(deployment, "gpt-4o", services).await.unwrap();
-    assert_eq!(picked(&result), "a");
-}
-
-// the check runs after the strategy picks, so a deployment at its tpm limit ends the route instead of being called
-pub(super) async fn model_rate_limit_rejects_the_pick() {
-    rejects("gpt-4o").await;
-}
-
-// a request that names the deployment by id is checked too, as async_get_available_deployment checks every pick
-pub(super) async fn model_rate_limit_rejects_the_named_deployment() {
-    rejects("a").await;
-}
-
-// an under-limit deployment is returned, and its attempt is counted before the caller calls the provider
-pub(super) async fn model_rate_limit_counts_the_pick() {
-    let cache = Arc::new(FakeCache::new());
-    let result = routed(
-        deployment("gpt-4o", "a", &[("rpm", number(1))]),
+        deployment("gpt-4o", "a", &[("tpm", number(1)), ("rpm", number(1))]),
         "gpt-4o",
         &rate_limited(Arc::clone(&cache)),
     )
     .await
     .unwrap();
     assert_eq!(picked(&result), "a");
-    assert_eq!(cache.local_value(&rpm_key("openai/a")), Some(1));
-}
-
-pub(super) async fn model_rate_limit_unconfigured_keeps_the_pick() {
-    keeps(
-        deployment("gpt-4o", "a", &[("tpm", number(1))]),
-        &NoServices,
-    )
-    .await;
-}
-
-// a limit the check cannot read never stops a route, as pre_call_check swallows every non-rate-limit failure
-pub(super) async fn model_rate_limit_unreadable_limit_keeps_the_pick() {
-    keeps(
-        with_extra(deployment("gpt-4o", "a", &[]), "tpm", text("1")),
-        &rate_limited(Arc::new(FakeCache::new())),
-    )
-    .await;
+    assert_eq!(cache.local_value(&rpm_key("openai/a")), None);
 }
 
 // a router that keeps no counters holds no call in flight, so every deployment weighs zero and the first wins
@@ -580,7 +534,7 @@ pub(super) async fn web_search_filtered_pool() {
 pub(super) async fn pinned_but_empty() {
     let fixture = Fixture::plain(group_and_ids(&[("gpt-4o", "a")]));
     let mut setup = RequestSetup::new("gpt-4o");
-    setup.pinned = true;
+    setup.affinity = Some(pinned_parts());
     setup.excluded = vec![String::from("a")];
     let error = run_simple(&fixture, &setup).await.unwrap_err();
     assert!(matches!(&error, RoutingError::NoDeployment(_)));
@@ -590,7 +544,7 @@ pub(super) async fn pinned_but_empty() {
 pub(super) async fn pinned_pool_uses_strategy() {
     let fixture = Fixture::plain(vec![weighted("gpt-4o", "a", 0), weighted("gpt-4o", "b", 5)]);
     let mut setup = RequestSetup::new("gpt-4o");
-    setup.pinned = true;
+    setup.affinity = Some(pinned_parts());
     let result = run_simple(&fixture, &setup).await.unwrap();
     assert_eq!(picked(&result), "b");
     assert_eq!(result.strategy, Some(Strategy::SimpleShuffle));

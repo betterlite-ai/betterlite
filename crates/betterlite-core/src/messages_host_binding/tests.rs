@@ -10,9 +10,8 @@ use betterlite_anthropic::anthropic_capability_catalog::thinking::ThinkingError;
 use betterlite_anthropic::capabilities::reasoning::ReasoningEffortError;
 use betterlite_anthropic::credentials::AnthropicSettings;
 use betterlite_anthropic::request::BillingHeader;
-use betterlite_config::sections::native_messages_hosts_settings::{
-    HostEnvironment, Settings as HostSettings,
-};
+use betterlite_config::loader::EnvironmentLookup;
+use betterlite_config::sections::native_messages_hosts_settings::Settings as HostSettings;
 use betterlite_logging::logging_state::correlation::{
     CorrelationContext, CorrelationSettings, CorrelationSetup,
 };
@@ -22,10 +21,11 @@ use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Number;
 
+use self::live::live_fixture;
+use super::live::{HostEnvironment, HostStep};
 use super::{
     MessagesHostCall, MessagesHostConfig, MessagesHostReply, MessagesHostSelector,
     MessagesHostSources, MessagesHostStream, select_messages_host,
@@ -36,6 +36,9 @@ use crate::api::messages_native_call::MessagesConfigSelector as _;
 use crate::api::messages_native_transform::capabilities::{
     LegacyShapes, Thinking, ThinkingCapabilities,
 };
+
+mod live;
+mod pass_through;
 
 const INIT: &str = r#"{"model":"claude-sonnet-4-5","call_type":"completion","start_time":"2026-01-01T00:00:00+00:00","litellm_call_id":"call-1","function_id":"fn-1","litellm_trace_id":"trace-1"}"#;
 const REPLY: &str = r#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":3,"output_tokens":2}}"#;
@@ -99,8 +102,9 @@ impl ThinkingCapabilities for NoCapabilities {
 }
 
 struct Fixture {
-    environment: BTreeMap<String, String>,
+    environment: Box<dyn EnvironmentLookup>,
     hosts: HostSettings,
+    host: HostEnvironment,
     anthropic: AnthropicSettings,
     eden: EdenAiEnv,
     model: String,
@@ -120,29 +124,24 @@ impl Fixture {
             api_key: self.api_key.as_ref(),
             sources: MessagesHostSources {
                 hosts: &self.hosts,
+                host: &self.host,
                 anthropic: &self.anthropic,
                 eden: &self.eden,
-                lookup: &self.environment,
+                lookup: self.environment.as_ref(),
             },
         }
     }
 }
 
-fn fixture(environment: BTreeMap<String, String>) -> Fixture {
+fn fixture<Lookup>(environment: Lookup) -> Fixture
+where
+    Lookup: EnvironmentLookup + 'static,
+{
     Fixture {
-        hosts: HostSettings::resolve_environment(&environment),
-        eden: EdenAiEnv {
-            api_key: environment
-                .get("EDENAI_API_KEY")
-                .filter(|value| !value.is_empty())
-                .map(|value| SecretString::from(value.clone())),
-            api_base: environment
-                .get("EDENAI_API_BASE")
-                .filter(|value| !value.is_empty())
-                .cloned(),
-            global_api_key: None,
-        },
-        environment,
+        hosts: HostSettings::default(),
+        host: HostEnvironment::default(),
+        eden: EdenAiEnv::default(),
+        environment: Box::new(environment),
         anthropic: AnthropicSettings::default(),
         model: String::from("claude-sonnet-4-5"),
         messages: user_messages(),
@@ -252,18 +251,6 @@ fn logging_state() -> LoggingState {
     .unwrap()
 }
 
-fn host_environment<'call>(
-    fixture: &'call mut Fixture,
-    provider: &str,
-) -> &'call mut HostEnvironment {
-    match provider {
-        "deepseek" => &mut fixture.hosts.deepseek,
-        "tencent" => &mut fixture.hosts.tencent,
-        "minimax" => &mut fixture.hosts.minimax,
-        other => panic!("{other} has no host environment"),
-    }
-}
-
 #[rstest]
 #[case::deepseek("deepseek", "DeepSeekAnthropicMessagesConfig")]
 #[case::tencent("tencent", "TencentAnthropicMessagesConfig")]
@@ -343,11 +330,17 @@ fn the_config_names_its_class_and_beta_filtering(
 #[case::deepseek("deepseek", "DEEPSEEK_API_KEY")]
 #[case::tencent("tencent", "TENCENT_API_KEY")]
 #[case::minimax("minimax", "MINIMAX_API_KEY")]
-fn each_native_host_reads_its_own_environment_variable(
+#[tokio::test]
+async fn each_native_host_reads_its_own_environment_variable(
     #[case] provider: &str,
     #[case] variable: &str,
 ) {
-    let fixture = fixture(environment_of(&[(variable, "from-environment")]));
+    let fixture = live_fixture(
+        provider,
+        &[(variable, "from-environment")],
+        HostStep::Request(&Headers::new()),
+    )
+    .await;
     let config = select_messages_host(provider).unwrap();
     let resolved = config.api_key(&fixture.call()).unwrap();
     assert_eq!(
@@ -382,7 +375,7 @@ fn the_native_hosts_resolve_the_key_explicit_environment_global(
     let mut fixture = fixture(BTreeMap::new());
     fixture.api_key = explicit.map(secret_key);
     fixture.hosts.global_api_key = global.map(secret_key);
-    host_environment(&mut fixture, provider).api_key = environment_key.map(secret_key);
+    fixture.host.api_key = environment_key.map(secret_key);
     let config = select_messages_host(provider).unwrap();
     let resolved = config.api_key(&fixture.call()).unwrap();
     assert_eq!(
@@ -395,20 +388,26 @@ fn the_native_hosts_resolve_the_key_explicit_environment_global(
 #[case::explicit(Some("explicit"), Some("global"), &[("EDENAI_API_KEY", "environment")], "explicit")]
 #[case::global(None, Some("global"), &[("EDENAI_API_KEY", "environment")], "global")]
 #[case::environment(None, None, &[("EDENAI_API_KEY", "environment")], "environment")]
-fn eden_resolves_the_key_explicit_then_global_then_environment(
+#[tokio::test]
+async fn eden_resolves_the_key_explicit_then_global_then_environment(
     #[case] explicit: Option<&str>,
     #[case] global: Option<&str>,
     #[case] environment: &[(&str, &str)],
     #[case] expected: &str,
 ) {
-    let mut fixture = fixture(environment_of(environment));
+    let mut fixture = live_fixture("edenai", environment, HostStep::Request(&Headers::new())).await;
     fixture.api_key = explicit.map(secret_key);
     fixture.eden.global_api_key = global.map(secret_key);
+    fixture.hosts.global_api_key = global.map(secret_key);
     let config = select_messages_host("edenai").unwrap();
-    let key = config.api_key(&fixture.call()).unwrap();
+    let key = config.api_key(&fixture.call()).unwrap().unwrap();
+    assert_eq!(key.expose_secret(), expected);
+    let prepared = config
+        .validate_environment(&fixture.call(), Headers::new())
+        .unwrap();
     assert_eq!(
-        key.expect("every case sets a key").expose_secret(),
-        expected
+        prepared.headers.get("authorization"),
+        Some(&format!("Bearer {expected}"))
     );
 }
 
@@ -425,9 +424,50 @@ fn eden_without_a_key_is_the_missing_key_authentication_error() {
     );
 }
 
-#[test]
-fn deepseek_validate_adds_the_key_and_the_anthropic_headers() {
-    let fixture = fixture(environment_of(&[("DEEPSEEK_API_KEY", "ds-key")]));
+#[tokio::test]
+async fn live_prepared_host() {
+    let fixture = live_fixture(
+        "deepseek",
+        &[
+            ("DEEPSEEK_API_KEY", "managed"),
+            ("DEEPSEEK_ANTHROPIC_API_BASE", "https://managed.example"),
+        ],
+        HostStep::Request(&Headers::new()),
+    )
+    .await;
+    let config = select_messages_host("deepseek").unwrap();
+    let prepared = fixture
+        .call()
+        .prepare(&config, Headers::new(), &mut NoCapabilities)
+        .await
+        .unwrap();
+    assert_eq!(
+        prepared
+            .environment
+            .headers
+            .get("x-api-key")
+            .map(String::as_str),
+        Some("managed")
+    );
+    assert!(prepared.environment.api_base.is_none());
+    assert_eq!(
+        prepared.url,
+        "https://managed.example/anthropic/v1/messages"
+    );
+    assert_eq!(
+        prepared.body.get("model").and_then(Json::as_str),
+        Some(fixture.model.as_str())
+    );
+}
+
+#[tokio::test]
+async fn deepseek_validate_adds_the_key_and_the_anthropic_headers() {
+    let fixture = live_fixture(
+        "deepseek",
+        &[("DEEPSEEK_API_KEY", "ds-key")],
+        HostStep::Request(&Headers::new()),
+    )
+    .await;
     let config = select_messages_host("deepseek").unwrap();
     let prepared = config
         .validate_environment(&fixture.call(), Headers::new())
@@ -459,9 +499,14 @@ fn deepseek_without_a_key_still_prepares_the_request() {
     );
 }
 
-#[test]
-fn deepseek_reads_a_caller_credential_case_sensitively() {
-    let fixture = fixture(environment_of(&[("DEEPSEEK_API_KEY", "ds-key")]));
+#[tokio::test]
+async fn deepseek_reads_a_caller_credential_case_sensitively() {
+    let fixture = live_fixture(
+        "deepseek",
+        &[("DEEPSEEK_API_KEY", "ds-key")],
+        HostStep::Request(&Headers::new()),
+    )
+    .await;
     let config = select_messages_host("deepseek").unwrap();
     let prepared = config
         .validate_environment(
@@ -486,11 +531,17 @@ fn deepseek_reads_a_caller_credential_case_sensitively() {
 #[rstest]
 #[case::tencent("tencent", "TENCENT_API_KEY")]
 #[case::minimax("minimax", "MINIMAX_API_KEY")]
-fn tencent_and_minimax_validate_inherit_the_parent_headers(
+#[tokio::test]
+async fn tencent_and_minimax_validate_inherit_the_parent_headers(
     #[case] provider: &str,
     #[case] variable: &str,
 ) {
-    let fixture = fixture(environment_of(&[(variable, "host-key")]));
+    let fixture = live_fixture(
+        provider,
+        &[(variable, "host-key")],
+        HostStep::Request(&Headers::new()),
+    )
+    .await;
     let config = select_messages_host(provider).unwrap();
     let prepared = config
         .validate_environment(&fixture.call(), Headers::new())
@@ -533,9 +584,14 @@ fn tencent_and_minimax_read_a_caller_credential_case_insensitively() {
     assert_eq!(prepared.headers.get("authorization"), None);
 }
 
-#[test]
-fn eden_validate_adds_the_bearer_and_default_headers() {
-    let fixture = fixture(environment_of(&[("EDENAI_API_KEY", "eden-key")]));
+#[tokio::test]
+async fn eden_validate_adds_the_bearer_and_default_headers() {
+    let fixture = live_fixture(
+        "edenai",
+        &[("EDENAI_API_KEY", "eden-key")],
+        HostStep::Request(&Headers::new()),
+    )
+    .await;
     let config = select_messages_host("edenai").unwrap();
     let prepared = config
         .validate_environment(&fixture.call(), Headers::new())
@@ -550,9 +606,14 @@ fn eden_validate_adds_the_bearer_and_default_headers() {
     );
 }
 
-#[test]
-fn eden_validate_keeps_a_caller_credential_spelled_in_another_case() {
-    let fixture = fixture(environment_of(&[("EDENAI_API_KEY", "eden-key")]));
+#[tokio::test]
+async fn eden_validate_keeps_a_caller_credential_spelled_in_another_case() {
+    let fixture = live_fixture(
+        "edenai",
+        &[("EDENAI_API_KEY", "eden-key")],
+        HostStep::Request(&Headers::new()),
+    )
+    .await;
     let config = select_messages_host("edenai").unwrap();
     let prepared = config
         .validate_environment(&fixture.call(), header_map(&[("X-API-KEY", "caller-key")]))
@@ -681,13 +742,14 @@ fn a_caller_base_is_rewritten_into_the_messages_path(
     "https://eden.example/v3",
     "https://eden.example/v3/v1/messages"
 )]
-fn the_environment_base_feeds_the_url_when_the_caller_names_none(
+#[tokio::test]
+async fn the_environment_base_feeds_the_url_when_the_caller_names_none(
     #[case] provider: &str,
     #[case] variable: &str,
     #[case] base: &str,
     #[case] expected: &str,
 ) {
-    let fixture = fixture(environment_of(&[(variable, base)]));
+    let fixture = live_fixture(provider, &[(variable, base)], HostStep::UrlOnly).await;
     let config = select_messages_host(provider).unwrap();
     let url = config.complete_url(&fixture.call(), None).unwrap();
     assert_eq!(url, expected);
@@ -698,8 +760,17 @@ fn the_environment_base_feeds_the_url_when_the_caller_names_none(
 #[case::tencent("tencent", "TENCENT_API_BASE")]
 #[case::minimax("minimax", "MINIMAX_API_BASE")]
 #[case::edenai("edenai", "EDENAI_API_BASE")]
-fn a_caller_base_wins_over_the_environment_base(#[case] provider: &str, #[case] variable: &str) {
-    let fixture = fixture(environment_of(&[(variable, "https://env.example")]));
+#[tokio::test]
+async fn a_caller_base_wins_over_the_environment_base(
+    #[case] provider: &str,
+    #[case] variable: &str,
+) {
+    let fixture = live_fixture(
+        provider,
+        &[(variable, "https://env.example")],
+        HostStep::UrlOnly,
+    )
+    .await;
     let config = select_messages_host(provider).unwrap();
     let url = config
         .complete_url(&fixture.call(), Some("https://caller.example"))
@@ -710,15 +781,21 @@ fn a_caller_base_wins_over_the_environment_base(#[case] provider: &str, #[case] 
 #[rstest]
 #[case::deepseek("deepseek", "DEEPSEEK_ANTHROPIC_API_BASE", "DEEPSEEK_API_BASE")]
 #[case::tencent("tencent", "TENCENT_ANTHROPIC_API_BASE", "TENCENT_API_BASE")]
-fn the_specific_base_variable_beats_the_fallback_one(
+#[tokio::test]
+async fn the_specific_base_variable_beats_the_fallback_one(
     #[case] provider: &str,
     #[case] variable: &str,
     #[case] fallback: &str,
 ) {
-    let fixture = fixture(environment_of(&[
-        (variable, "https://primary.example"),
-        (fallback, "https://fallback.example"),
-    ]));
+    let fixture = live_fixture(
+        provider,
+        &[
+            (variable, "https://primary.example"),
+            (fallback, "https://fallback.example"),
+        ],
+        HostStep::UrlOnly,
+    )
+    .await;
     let config = select_messages_host(provider).unwrap();
     let url = config.complete_url(&fixture.call(), None).unwrap();
     assert!(url.starts_with("https://primary.example/"));

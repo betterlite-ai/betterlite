@@ -1,24 +1,26 @@
-use betterlite_config::sections::compatible_embedding_settings::{
-    EmbeddingFamily, Globals as EmbeddingGlobals,
+use betterlite_config::sections::compatible_provider_settings::{
+    DEFAULT_COMETAPI_API_BASE, DEFAULT_COMPACTIFAI_API_BASE, Settings,
 };
-use betterlite_config::sections::compatible_provider_settings::{CompatibleIdentity, Settings};
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::{
-    environment::EnvironmentLookup,
     model::{DefaultsProvider, ProviderDefaultsRequest},
     policies::ProviderPolicies,
     resolve::resolve_provider_defaults,
 };
 use betterlite_models::provider_defaults_b::{
-    environment::EnvironmentLookup as OtherEnvironment, globals::GlobalCredentials,
-    model::ProviderDefaultsRequest as OtherRequest,
+    globals::GlobalCredentials, model::ProviderDefaultsRequest as OtherRequest,
     resolve::resolve_provider_defaults as resolve_other,
 };
 use betterlite_openai::agent_and_diffusion_hosts::AgentHost;
+use betterlite_openai::deepseek_chat::identity::DEFAULTS as DEEPSEEK;
+use betterlite_openai::host_model_identity::defaults::{
+    CLARIFAI, DATAROBOT, HostDefaults, resolve,
+};
 use betterlite_openai::hosted_chat_options::{aiml, featherless};
 use betterlite_prompts::arguments::json::Object;
 use secrecy::{ExposeSecret as _, SecretString};
+use std::collections::BTreeMap;
 use url::Url;
 
 use super::Compatible;
@@ -31,22 +33,21 @@ use crate::prepared::deployment::Deployment;
 use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
 use std::io::Error as IoError;
 
-const DISPATCHERS: [(ProviderId, CompatibleIdentity); 4] = [
-    (ProviderId::Cometapi, CompatibleIdentity::Cometapi),
-    (ProviderId::Compactifai, CompatibleIdentity::Compactifai),
-    (ProviderId::Gdc, CompatibleIdentity::Gdc),
-    (ProviderId::Bytez, CompatibleIdentity::Bytez),
+// a deployment with no configured base holds this one, and the compatible hosts treat it as unset
+pub(super) const DEFAULT_OPENAI_BASE: &str = "https://api.openai.com/v1";
+
+// the four hosts whose provider variables the credential stage reads, each with the public base an empty one takes
+const DISPATCHERS: [(ProviderId, Option<&str>); 4] = [
+    (ProviderId::Cometapi, Some(DEFAULT_COMETAPI_API_BASE)),
+    (ProviderId::Compactifai, Some(DEFAULT_COMPACTIFAI_API_BASE)),
+    (ProviderId::Gdc, None),
+    (ProviderId::Bytez, None),
 ];
 
 pub(super) fn cometapi_embedding(
     embedding: &EmbeddingOperation,
     deployment: &Deployment,
 ) -> Result<PreparedRequest, OperationError> {
-    let fallback = Settings::default();
-    let settings = deployment
-        .regional
-        .as_deref()
-        .map_or(&fallback, |runtime| &runtime.compatible);
     let input = convert(&embedding.request.input)?;
     let mut optional_params: Object = convert(&embedding.request)?;
     optional_params.shift_remove("model");
@@ -58,13 +59,6 @@ pub(super) fn cometapi_embedding(
         api_base: Some(deployment.api_base.as_str()),
         api_key: deployment.api_key.as_ref(),
         timeout: deployment.timeout,
-        globals: &EmbeddingGlobals {
-            api_base: settings.api_base.clone(),
-            api_key: settings.api_key.clone(),
-            openai_like_key: settings.openai_like_key.clone(),
-            cometapi_key: settings.cometapi_key.clone(),
-        },
-        settings: &settings.compatible_embedding,
     }
     .prepared()
     .map_err(|error| OperationError::Encode {
@@ -84,7 +78,7 @@ pub(super) fn effective_deployment(
     let request = OtherRequest {
         provider: compatible.provider,
         model: deployment.model.clone(),
-        api_base: (deployment.api_base != "https://api.openai.com/v1")
+        api_base: (deployment.api_base != DEFAULT_OPENAI_BASE)
             .then(|| deployment.api_base.clone())
             .filter(|base| !base.is_empty()),
         api_key: deployment.api_key.clone(),
@@ -118,8 +112,9 @@ fn identity(request: OtherRequest, settings: &Settings) -> (Option<String>, Opti
     let provider = request.provider;
     let base = request.api_base.as_deref();
     let key = request.api_key.as_ref();
-    if let Some((_, identity)) = DISPATCHERS.iter().find(|(id, _)| *id == provider) {
-        return settings.resolve_identity(*identity, base, key);
+    if let Some((_, public_base)) = DISPATCHERS.iter().find(|(id, _)| *id == provider) {
+        let api_key = key.filter(|secret| !secret.expose_secret().is_empty());
+        return (base.or(*public_base).map(str::to_owned), api_key.cloned());
     }
     if let Some(host) = agent(provider) {
         let preferred = if host == AgentHost::Gradient {
@@ -129,67 +124,48 @@ fn identity(request: OtherRequest, settings: &Settings) -> (Option<String>, Opti
         };
         return host.provider_info(&settings.agent_hosts, preferred, key);
     }
+    // the credential stage ran the shared arm's chains, so an openai_like embedding keeps the base and key it came with
     if provider == ProviderId::OpenaiLike {
-        let resolved = settings.compatible_embedding.identity(
-            EmbeddingFamily::OpenAiLike,
-            &EmbeddingGlobals {
-                api_base: settings.api_base.clone(),
-                api_key: settings.api_key.clone(),
-                openai_like_key: settings.openai_like_key.clone(),
-                cometapi_key: settings.cometapi_key.clone(),
-            },
-            base,
-            key,
-        );
-        return (resolved.api_base, resolved.api_key);
+        return (base.map(str::to_owned), key.cloned());
     }
     let registry = JSONProviderRegistry::load();
-    if registry.exists(&provider.to_string()) {
-        let resolved = settings.resolve_json_provider(provider, base, key);
-        return (resolved.api_base, resolved.api_key);
+    if let Some(descriptor) = registry.get(&provider.to_string()) {
+        // the attempt already read api_base_env and api_key_env, so only the descriptor's public base is left
+        let api_key = key.filter(|secret| !secret.expose_secret().is_empty());
+        let api_base = base.unwrap_or(&descriptor.config.base_url);
+        return (Some(api_base.to_owned()), api_key.cloned());
     }
-    native_identity(provider, base, key, settings).map_or_else(
-        || default_identity(request, settings),
-        |(resolved_base, resolved_key)| (Some(resolved_base), resolved_key),
-    )
+    let Some(defaults) = native_defaults(provider) else {
+        return default_identity(request, settings);
+    };
+    let (resolved_base, resolved_key) = resolve(base, key, defaults);
+    (Some(resolved_base), resolved_key)
 }
 
-fn native_identity(
-    provider: ProviderId,
-    base: Option<&str>,
-    key: Option<&SecretString>,
-    settings: &Settings,
-) -> Option<(String, Option<SecretString>)> {
-    let resolved = if provider == ProviderId::Deepseek {
-        settings.deepseek.resolve(base, key)
-    } else if provider == ProviderId::Datarobot {
-        let (url, credential) = settings.host_identity.resolve_datarobot(base, key);
-        (url, Some(credential))
-    } else if provider == ProviderId::Clarifai {
-        let (url, credential) = settings.host_identity.resolve_clarifai(base, key);
-        (url, Some(credential))
-    } else if provider == ProviderId::Aiml {
-        aiml::chat_identity(&settings.hosted_chat, base, key)
-    } else if provider == ProviderId::FeatherlessAi {
-        featherless::chat_identity(&settings.hosted_chat, base, key)
-    } else {
-        return None;
-    };
-    Some(resolved)
+fn native_defaults(provider: ProviderId) -> Option<HostDefaults> {
+    [
+        (ProviderId::Deepseek, DEEPSEEK),
+        (ProviderId::Datarobot, DATAROBOT),
+        (ProviderId::Clarifai, CLARIFAI),
+        (ProviderId::Aiml, aiml::CHAT_DEFAULTS),
+        (ProviderId::FeatherlessAi, featherless::CHAT_DEFAULTS),
+    ]
+    .into_iter()
+    .find_map(|(id, defaults)| (id == provider).then_some(defaults))
 }
 
 fn default_identity(
     request: OtherRequest,
     settings: &Settings,
 ) -> (Option<String>, Option<SecretString>) {
+    // the router attempt already resolved the row through the live secrets, so the rerun reads no variable
+    let environment = BTreeMap::<String, String>::new();
     if matches!(
         request.provider,
         ProviderId::Friendliai | ProviderId::Galadriel
-    ) && let Ok(resolved) = resolve_other(
-        request.clone(),
-        &GlobalCredentials::default(),
-        &Environment(settings),
-    ) {
+    ) && let Ok(resolved) =
+        resolve_other(request.clone(), &GlobalCredentials::default(), &environment)
+    {
         return (
             resolved.api_base,
             resolved.api_key.or_else(|| settings.api_key.clone()),
@@ -203,7 +179,7 @@ fn default_identity(
     };
     let resolved = resolve_provider_defaults(
         defaults,
-        &Environment(settings),
+        &environment,
         &JSONProviderRegistry::load(),
         &ProviderPolicies::default(),
     )
@@ -213,20 +189,4 @@ fn default_identity(
         base.or(request.api_base),
         key.or(request.api_key).or_else(|| settings.api_key.clone()),
     )
-}
-
-struct Environment<'settings>(&'settings Settings);
-impl EnvironmentLookup for Environment<'_> {
-    fn lookup(&self, name: &str) -> Option<String> {
-        self.0
-            .provider_environment
-            .get(name)
-            .map(|value| value.expose_secret().to_owned())
-    }
-}
-
-impl OtherEnvironment for Environment<'_> {
-    fn lookup(&self, name: &str) -> Option<String> {
-        EnvironmentLookup::lookup(self, name)
-    }
 }

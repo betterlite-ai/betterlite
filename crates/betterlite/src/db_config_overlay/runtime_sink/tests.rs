@@ -16,6 +16,7 @@ use betterlite_config::sections::alert_settings::webhooks::WebhookUrl;
 use betterlite_config::sections::provider_url_destination::pattern::AllowedDestination;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::database_faults::native::is_native_transport_error;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::retry::WriteClock;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
 use betterlite_db::postgres_store::diagnostics::PoolFailure;
@@ -212,7 +213,7 @@ fn row_reader(
     let clock: Arc<dyn WriteClock> = Arc::new(StepClock::new(step));
     let pause: Arc<dyn RetryPause> = Arc::new(RecordingPause::default());
     DatabaseConfigRows {
-        store,
+        stores: RoutedStores::writer_only(store),
         clock,
         pause,
         failures,

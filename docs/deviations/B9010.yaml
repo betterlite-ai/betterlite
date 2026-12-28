@@ -1,0 +1,24 @@
+task: B9010
+deviations:
+  - what: Preview and conversion reject a body over 16777216 bytes with 413 invalid_request_error, param body and code request_too_large.
+    why: The handlers read unrestricted bodies at the pin; the shared ApiLimits policy bounds external bytes before allocation.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1177-L1182
+  - what: Preview rejects templates over 65536 bytes and output over 1048576 bytes with 413 invalid_request_error, param dotprompt_content and code prompt_too_large; fuel exhaustion returns 400 invalid_request_error, param dotprompt_content and code prompt_render_limit.
+    why: Reuse the existing native sandbox bounds and stop output allocation in the writer; LiteLLM sets neither a rendering fuel budget nor these byte caps.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1076-L1082
+  - what: Preview rejects non-null caching, context_window_fallback_dict, max_retries, mock_delay and mock_timeout with HTTP 400 invalid_request_error, the field name and code "400".
+    why: The native chat bridge cannot apply these LiteLLM controls. Rejecting them prevents silent loss or disclosure to the provider.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1107-L1118
+  - what: Per-call stream_timeout and num_retries from prompt metadata or headers return HTTP 400 invalid_request_error with the field name and code "400".
+    why: The native chat deployment exposes a single request timeout and no per-call retry budget. Reject unsupported overrides explicitly so callers can tell which policy would be lost.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1118
+  - what: Preview validation issues replace invalid text and collections with empty values of their type and omit potentially sensitive values from error messages.
+    why: The validation input can contain an inline prompt, credentials or conversation history. The field location, issue type and scalar number or boolean still identify the invalid input.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1016
+  - what: Invalid or unsupported chat parameters return HTTP 400 invalid_request_error with the parameter name and code "400".
+    why: The native chat request needs typed transport and provider fields. Reject malformed overrides before dispatch without exposing their values.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1107-L1118
+  - what: Multipart uploads have a single 1000-part limit across fields and files.
+    why: The shared form decoder counts all parts together. This bounds mixed forms more strictly than separate counters for fields and files.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/prompts/prompt_endpoints.py#L1157
+kept_bugs: []

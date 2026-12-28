@@ -1,4 +1,5 @@
 use crate::static_eligibility::environment::EnvironmentError;
+use crate::static_eligibility::rpm::RateLimited;
 use crate::static_eligibility::tokens::ContextWindowExceeded;
 use crate::static_eligibility::web_search::WebSearchError;
 
@@ -11,6 +12,8 @@ pub enum EligibilityError {
     WebSearch(#[from] WebSearchError),
     #[error(transparent)]
     ContextWindow(#[from] ContextWindowExceeded),
+    #[error(transparent)]
+    RateLimited(#[from] RateLimited),
     #[error("Model '{model}' is currently paused and cannot accept requests.")]
     Blocked { model: String },
 }

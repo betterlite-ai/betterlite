@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::guardrails::streaming_rewrite::failure::UndeliverableStreamRewrite;
 use betterlite_core::guardrails::streaming_rewrite::shapes::{
     RequestData, tool_call_mismatch_reason,
@@ -27,6 +28,7 @@ pub struct LegacyHookStreamAdapter<'adapter, Callback, Translation> {
     pub endpoint_translation: &'adapter Translation,
     pub user_api_key_dict: &'adapter UserApiKey,
     pub principal: &'adapter Principal,
+    pub tool_calls: &'adapter Arc<DualLocalCache>,
 }
 
 impl<Callback: NamedGuardrail, Translation> NamedGuardrail
@@ -130,6 +132,7 @@ where
             guardrail: Arc::clone(&recorder),
             guardrail_name: Some(guardrail_name.to_owned()),
             principal: self.principal.clone(),
+            tool_calls: Arc::clone(self.tool_calls),
             skip_flags: GuardrailSkipFlags::default(),
             global_flags: GlobalSkipFlags::default(),
         };

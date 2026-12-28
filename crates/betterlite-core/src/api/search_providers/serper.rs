@@ -22,7 +22,7 @@ const CONTENT_TYPE_HEADER: &str = "Content-Type";
 const JSON_CONTENT_TYPE: &str = "application/json";
 const SEARCH_SUFFIX: &str = "/search";
 
-const CREDENTIAL: ServerCredential = ServerCredential {
+pub(crate) const CREDENTIAL: ServerCredential = ServerCredential {
     key_vars: &[API_KEY_VARIABLE],
     base_var: Some(API_BASE_VARIABLE),
     default_base: Some(SERPER_API_BASE),

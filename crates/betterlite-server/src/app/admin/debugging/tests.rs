@@ -12,6 +12,7 @@ use betterlite_cache::backend::memory::MemoryCacheOps as _;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::CacheOptions;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_logging::otel::legacy_policy::span_time::SpanTime;
 use betterlite_logging::otel::service::management::ManagementPayload;
@@ -51,7 +52,7 @@ fn configured_state(environment: BTreeMap<String, String>, settings: &str) -> Ar
     .unwrap();
     let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
     let memory = shared(
-        Arc::clone(&executor.bundled_catalog),
+        Arc::clone(&executor.model_cost),
         executor.client.clone(),
         environment,
     )
@@ -103,7 +104,7 @@ async fn requires_key(#[case] method: Method, #[case] path: &str) {
 #[tokio::test]
 async fn cache_refuses_nonmaster(#[case] path: &str) {
     let server = state(BTreeMap::new());
-    let app = routes::router(server, Router::new(), Router::new());
+    let app = routes::tests::router(server, Router::new(), Router::new());
     let response = send(app, Method::GET, path, Some("Bearer sk-other")).await;
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
@@ -149,7 +150,7 @@ async fn router_installed_after_mount() {
         server
             .shared
             .router
-            .install_from_config(&server.config, false)
+            .install_from_config(&server.config, false, RouterConstruction::default())
             .unwrap()
     );
     let response = send(app, Method::GET, ITEMS, Some(MASTER)).await;
@@ -185,7 +186,7 @@ async fn master_sees_live_counts() {
 #[tokio::test]
 async fn master_sees_partitioned_items() {
     let server = state(BTreeMap::new());
-    let app = routes::router(Arc::clone(&server), Router::new(), Router::new());
+    let app = routes::tests::router(Arc::clone(&server), Router::new(), Router::new());
     populate(&server);
     let response = send(app, Method::GET, ITEMS, Some(MASTER)).await;
     assert_eq!(response.status(), StatusCode::OK);

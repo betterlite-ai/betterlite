@@ -1,0 +1,33 @@
+name: passthrough-config-get-all-endpoints
+# Two endpoints saved through the write route are both listed by the config read route with no filter, in the order they were saved.
+config: |
+  general_settings:
+    master_key: oracle-master
+env: {}
+database: {seed: {}}
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /config/pass_through_endpoint
+      headers: &admin {content-type: application/json, authorization: Bearer oracle-master}
+      body: {path: /config-all-first, target: https://first.example.invalid/v1}
+    compare: &created
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /endpoints/0/id, why: each gateway mints its own uuid for the saved row}]
+  - request:
+      method: POST
+      path: /config/pass_through_endpoint
+      headers: *admin
+      body: {path: /config-all-second, target: https://second.example.invalid/v1, include_subpath: true, headers: {x-config-all: config-all-dummy}}
+    compare: *created
+  - request: {method: GET, path: /config/pass_through_endpoint, headers: *admin, body: null}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /endpoints/0/id, why: each gateway mints its own uuid for the saved row}
+        - {pointer: /endpoints/1/id, why: each gateway mints its own uuid for the saved row}

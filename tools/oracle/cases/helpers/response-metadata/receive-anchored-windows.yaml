@@ -1,0 +1,18 @@
+kind: helper
+name: response-metadata-receive-anchored-windows
+call:
+  b10435:
+    window:
+      start: "2026-01-01T00:00:00.500000+00:00"
+      end: "2026-01-01T00:00:02.250000+00:00"
+      received_at: "2026-01-01T00:00:00+00:00"
+      windows:
+        - [1767225599.5, 1767225600.1]
+        - [1767225600.25, 1767225601.0]
+        - [1767225600.75, 1767225601.5]
+        - [1767225603.0, 1767225604.0]
+      llm_api_duration_ms: 1600.0
+      cache: null
+    stamp: null
+env: {}
+compare: {ignore: []}

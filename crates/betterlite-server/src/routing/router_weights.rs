@@ -12,16 +12,17 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::request::ROUTER_SETTINGS_OVERRIDE_FIELD;
 use betterlite_router::simple_shuffle::Candidate;
-use betterlite_server_inference::router_weights::{Invalid, decode, select};
+use betterlite_router::simple_shuffle::scoped::select;
+use betterlite_server_inference::router_weights::{Invalid, decode};
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use crate::api::request_intake::IntakeCaller;
-use crate::app::spend::cli_writer_store;
 use crate::cost_estimate_route::deployments::{DeploymentSet, DeploymentSetError};
 use crate::routing::simple_shuffle::pick_deployment;
 use crate::state::ServerState;
+use crate::state::shared::routed_stores;
 
 mod tests;
 
@@ -73,7 +74,7 @@ async fn saved(caller: &IntakeCaller, key: &Key) -> Option<JsonObject> {
             state
                 .virtual_key_auth
                 .central_ports
-                .install(state, || cli_writer_store(state), tasks)
+                .install(state, || routed_stores(state), tasks)
     {
         return hierarchical_router_settings(settings, Some(team), ports.team_lookup.as_ref())
             .await;

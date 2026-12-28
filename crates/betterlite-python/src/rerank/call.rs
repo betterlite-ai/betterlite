@@ -4,7 +4,7 @@ use super::convert::{
 };
 use super::error::{CallFailure, SessionError};
 use super::operations::Operations;
-use super::session::RerankSession;
+use super::session::{RerankSession, cohere_settings, host_settings, rerank_settings};
 use crate::completion::setup::global_credentials;
 use betterlite_core::api::rerank_call::{AsyncRerankPlan, PlanEntry, arerank};
 use betterlite_core::api::rerank_provider_plan::plan::{CatalogIdentity, RerankPlan, rerank};
@@ -48,9 +48,9 @@ pub(crate) async fn call(
     entry: Entry,
 ) -> Result<RerankAnswer, CallFailure> {
     let started = Instant::now();
-    let settings = session.settings(&wire.settings);
-    let cohere = session.cohere_settings(&wire.settings);
-    let host = session.host_settings(&wire.settings);
+    let settings = rerank_settings(&wire.settings);
+    let cohere = cohere_settings(&wire.settings);
+    let host = host_settings(&wire.settings);
     let globals = global_credentials(&wire.settings);
     let context = session.context(&globals);
     let identity = CatalogIdentity { context: &context };
@@ -68,7 +68,7 @@ pub(crate) async fn call(
         identity: &identity,
         operations: &operations,
         settings: &settings,
-        environment: &session.environment,
+        secrets: &session.secrets,
         redactor: &session.redactor,
     };
     let response = dispatch(&plan, session, wire, &mut logging, entry).await?;

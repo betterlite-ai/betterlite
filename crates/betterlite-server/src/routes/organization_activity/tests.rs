@@ -10,6 +10,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_analytics::canonical_date::InvalidDateRange;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::DbError;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_error_types::common::CommonProxyErrors;
@@ -34,7 +35,7 @@ async fn body_text(response: Response) -> String {
 
 // the handler's future is large, so the tests box it here once instead of at every call site
 async fn call(
-    database: Option<Arc<PostgresStore>>,
+    database: Option<RoutedStores>,
     caller: Option<AuthContext>,
     raw_query: Option<&str>,
 ) -> Response {
@@ -162,7 +163,7 @@ async fn a_missing_database_answers_500() {
 
 #[tokio::test]
 async fn a_pool_less_database_answers_500_from_the_handler() {
-    let database = Arc::new(PostgresStore { pool: None });
+    let database = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
     let response = call(Some(database), Some(master_caller()), None).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = body_text(response).await;

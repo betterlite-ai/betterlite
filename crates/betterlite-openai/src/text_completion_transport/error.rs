@@ -4,7 +4,9 @@ use thiserror::Error;
 
 use super::logging::SecretHeaders;
 use super::sdk::SdkError;
+use crate::fireworks_ai_text_completion::FireworksCompletionError;
 use crate::text_completion_policy::prompt::PromptError;
+use crate::together_ai_completion::TogetherCompletionError;
 
 // status_code as the caught exception carries it: absent is 500, an explicit None stays None
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,12 +16,23 @@ pub enum ErrorStatus {
     Code(u16),
 }
 
+// LiteLLM raises all three as a ValueError in the same transform, so prepare wraps them alike
+#[derive(Debug, Error)]
+pub enum TransformError {
+    #[error(transparent)]
+    Prompt(#[from] PromptError),
+    #[error(transparent)]
+    Together(#[from] TogetherCompletionError),
+    #[error(transparent)]
+    Fireworks(#[from] FireworksCompletionError),
+}
+
 #[derive(Debug, Error)]
 pub enum ErrorSource {
     #[error(transparent)]
     Sdk(Box<SdkError>),
     #[error(transparent)]
-    Transform(#[from] PromptError),
+    Transform(#[from] TransformError),
     #[error(transparent)]
     Logging(#[from] PrePostError),
     #[error(transparent)]

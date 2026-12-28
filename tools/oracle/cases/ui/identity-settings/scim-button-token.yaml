@@ -1,0 +1,97 @@
+# SCIM.tsx's token button sends keyCreateCall's body for the signed-in admin: user_id first, then the
+# page's own key_alias, team_id null, no models and the /scim/* allowlist. The key/info readback pins the
+# stored allowlist, and the minted key is refused on a route outside it. Making the token is a key
+# request, not a SCIM provisioning call, so no SCIM route is called.
+name: ui-identity-settings-scim-button-token
+config: |
+  general_settings:
+    master_key: oracle-master
+  model_list:
+    - model_name: seeded-model
+      litellm_params: {model: openai/seeded-model-upstream}
+env: {ORACLE_CASE_GROUP: ui-identity-settings-scim-button-token}
+upstream: []
+database:
+  seed:
+    users:
+      - {user_id: admin-user, user_email: admin@example.com}
+    keys:
+      - {token: sk-admin, user_id: admin-user, role: proxy_admin}
+steps:
+  - request:
+      method: POST
+      path: /key/generate
+      headers: &admin {authorization: Bearer sk-admin, content-type: application/json}
+      body:
+        user_id: admin-user
+        key_alias: SCIM Access Token
+        team_id: null
+        models: []
+        allowed_routes: ["/scim/*"]
+    captures:
+      - {name: scim-secret, source: {body: {pointer: /key}}, secret: true}
+      - {name: scim-hash, source: {body: {pointer: /token_id}}, secret: true}
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: derived from the secret minted by each proxy}
+        - {pointer: /key_name, why: derived from the secret minted by each proxy}
+        - {pointer: /token, why: derived from the secret minted by each proxy}
+        - {pointer: /token_id, why: derived from the secret minted by each proxy}
+        - {pointer: /created_at, why: independent database clocks}
+        - {pointer: /updated_at, why: independent database clocks}
+      expected_difference:
+        - pointer: /router_settings
+          reference: {routing_strategy_args: null, routing_strategy: null, routing_groups: null,
+            retry_policy: null, model_group_retry_policy: null, model_group_affinity_config: null,
+            allowed_fails: null, cooldown_time: null, num_retries: null, timeout: null, max_retries: null,
+            retry_after: null, fallbacks: null, context_window_fallbacks: null, model_group_alias: {},
+            enable_tag_filtering: null, weights: null, tag_routing_prefix: null, optional_pre_call_checks: null}
+          rust: {}
+          why: B770 preserves the supplied object while LiteLLM expands UpdateRouterConfig defaults
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L147
+  - request:
+      method: GET
+      path: "/key/info?key={{capture:scim-hash:query}}"
+      headers: *admin
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: derived from the secret minted by each proxy}
+        - {pointer: /info/key_name, why: derived from the secret minted by each proxy}
+        - {pointer: /info/created_at, why: independent database clocks}
+        - {pointer: /info/updated_at, why: independent database clocks}
+      expected_difference:
+        - pointer: /info/allowed_routes
+          reference: ["/scim/*"]
+          rust: ["/scim/*"]
+          why: the stored key keeps the page's SCIM-only allowlist
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/SCIM.tsx#L60-L65
+        - pointer: /info/models
+          reference: []
+          rust: []
+          why: the page sends no models, so the token gets none
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/SCIM.tsx#L60-L65
+        - pointer: /info/key_alias
+          reference: SCIM Access Token
+          rust: SCIM Access Token
+          why: an empty alias field falls back to the page's literal alias
+          link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/SCIM.tsx#L60-L65
+  # the allowlist applies to every role, so even this admin-owned token cannot list models
+  - request:
+      method: GET
+      path: /v1/models
+      headers: {authorization: "Bearer {{capture:scim-secret:raw}}"}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /detail, why: "LiteLLM raises HTTPException for a virtual-key route denial, so its whole body is this detail string"}
+        - {pointer: /error, why: "betterlite answers the same denial with its proxy error envelope; the 403 status, the content type and the empty upstream list are this case's contract"}

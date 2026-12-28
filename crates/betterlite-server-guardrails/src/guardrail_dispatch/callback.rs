@@ -1,4 +1,5 @@
 mod stream_bridge;
+mod streaming;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -36,13 +37,15 @@ use crate::guardrails::hook_execution::bridge::{metadata_buckets, write_buckets}
 use crate::guardrails::proxy_stream_wrapper::env::{HookStream, ItemStream, IteratorCall};
 use crate::guardrails::unified_guardrail::apply_record::InvocationClock;
 
+// a clone shares every Arc, so the pipeline can own the held class the callback list holds
+#[derive(Clone)]
 pub struct LiveCallback {
-    pub(super) live: Arc<LiveGuardrail>,
-    pub(super) base: Arc<GuardrailBase>,
-    pub(super) token: PreCallToken,
-    pub(super) scoping: CallbackScoping,
-    pub(super) stream_parts: Arc<StreamParts>,
-    pub(super) clock: Arc<dyn InvocationClock>,
+    pub live: Arc<LiveGuardrail>,
+    pub base: Arc<GuardrailBase>,
+    pub token: PreCallToken,
+    pub scoping: CallbackScoping,
+    pub stream_parts: Arc<StreamParts>,
+    pub clock: Arc<dyn InvocationClock>,
 }
 
 impl LiveCallback {
@@ -88,7 +91,17 @@ impl GuardrailCallback for LiveCallback {
         self.base.settings.event_hook.is_some()
     }
     fn moderation_check(&self) -> Option<&str> {
-        None
+        match self.live.as_ref() {
+            LiveGuardrail::Vendor(hook) => hook.moderation_check(),
+            LiveGuardrail::ToolPermission(_)
+            | LiveGuardrail::ToolPolicy(_)
+            | LiveGuardrail::Presidio(_)
+            | LiveGuardrail::SemanticGuard(_)
+            | LiveGuardrail::Compression
+            | LiveGuardrail::VigilGuard(_)
+            | LiveGuardrail::Xecguard(_)
+            | LiveGuardrail::Typesafe(_) => None,
+        }
     }
     fn should_run_guardrail(
         &self,
@@ -121,6 +134,15 @@ impl GuardrailCallback for LiveCallback {
     }
     fn mask_response_content(&self) -> bool {
         self.base.settings.mask_response_content
+    }
+    fn base(&self) -> Option<Arc<GuardrailBase>> {
+        Some(Arc::clone(&self.base))
+    }
+    fn as_live(&self) -> Option<&Self> {
+        Some(self)
+    }
+    fn streaming_attributes(&self) -> BTreeMap<String, GuardrailValue> {
+        streaming::streaming_attributes(self.live.as_ref())
     }
 }
 

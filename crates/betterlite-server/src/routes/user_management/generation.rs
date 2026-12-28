@@ -3,14 +3,12 @@ use crate::key_persistence::generation::generate_key_helper_fn;
 use crate::key_persistence::settings::{KeyPersistenceSettings, KeyPersistenceState};
 use crate::state::ServerState;
 use betterlite_auth::auth_invalidation::error::InvalidationError;
-use betterlite_db::auxiliary_repository::repository::PrismaClient;
-use betterlite_db::database_replica::availability::Availability;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::WritePorts;
 use betterlite_db::key_user_writes::retry::{
     FailureEvent, FailureFuture, FailureSink, SystemWriteClock,
 };
 use betterlite_db::migration_ledger::lock::SystemJitter;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::tool_spend::TokioPause;
 use betterlite_secrets::secret_codec::diagnostics::TracingDiagnostics;
 use betterlite_secrets::secret_codec::{OsNonces, StoredCipher};
@@ -24,23 +22,18 @@ use std::future::{Future, ready};
 
 pub(super) async fn generate(
     state: &ServerState,
-    store: &PostgresStore,
+    stores: &RoutedStores,
     fields: &Fields,
 ) -> Result<Fields, RouteError> {
     let input = generate_input(fields)?;
-    let availability = Availability::default();
     let membership = PostgresKeyMembership {
-        client: Some(PrismaClient {
-            writer: store,
-            reader: store,
-            availability: &availability,
-        }),
+        client: Some(stores.client()),
     };
     let settings = KeyPersistenceSettings::from_config(&state.config);
     let zones = TimeZoneDatabase::from_env();
     let jitter = SystemJitter::try_new()?;
     let persistence = KeyPersistenceState {
-        database: Some(store),
+        database: Some(stores.writer.as_ref()),
         models: None,
         configured: None,
         membership: &membership,

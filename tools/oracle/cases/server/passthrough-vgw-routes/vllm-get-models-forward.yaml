@@ -1,0 +1,33 @@
+name: passthrough-vgw-routes-vllm-get-models-forward
+# A GET reads no body, so it never asks the router and goes to VLLM_API_BASE through the provider factory route.
+config: |
+  general_settings:
+    master_key: oracle-vgw-master
+  model_list:
+    - model_name: oracle-vgw-vllm
+      litellm_params:
+        model: hosted_vllm/oracle-served-model
+        api_base: "{{upstream}}/router-deployment"
+env:
+  VLLM_API_BASE: "{{upstream}}"
+  VLLM_API_KEY: oracle-vgw-vllm-key
+request:
+  method: GET
+  path: /vllm/v1/models
+  headers:
+    authorization: Bearer oracle-vgw-master
+  body: null
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      object: list
+      data:
+        - id: oracle-served-model
+          object: model
+          owned_by: vllm
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: [x-api-key, authorization]
+  ignore: []

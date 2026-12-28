@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use betterlite_error::envelope::DetailBody;
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_mcp::server_payload::{PayloadError, RequestError};
 use betterlite_models::decisions::Json as JsonValue;
@@ -183,16 +184,6 @@ enum ReviewDetail {
 }
 
 #[derive(Serialize)]
-struct DetailBody {
-    detail: BTreeMap<String, JsonValue>,
-}
-
-#[derive(Serialize)]
-struct IssuesBody {
-    detail: Vec<Issue>,
-}
-
-#[derive(Serialize)]
 struct InternalBody {
     error: InternalMessage,
 }
@@ -219,7 +210,7 @@ impl IntoResponse for ReviewError {
                 (status, Json(DetailBody { detail: fields })).into_response()
             }
             ReviewDetail::Issues(issues) => {
-                (status, Json(IssuesBody { detail: issues })).into_response()
+                (status, Json(DetailBody { detail: issues })).into_response()
             }
             ReviewDetail::Validation(error) => error.into_response(),
             ReviewDetail::Generic => (

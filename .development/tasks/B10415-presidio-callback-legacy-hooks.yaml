@@ -135,6 +135,7 @@ dod:
     proof: [oracle]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^guardrail_dispatch::legacy_presidio::/) | test(/^guardrail_initializers::presidio::tests::/) | test(/^app::callbacks::hooks::tests::presidio::/) | test(/^sections::presidio_runtime::/) | test(/^sections::azure_content_safety::/)'
   commands:
     - id: presidio-tests
       why: the callback form is not built, builds a second construction path, or reads the wrong params or flags

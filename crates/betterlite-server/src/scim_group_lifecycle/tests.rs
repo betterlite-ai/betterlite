@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::{GROUPS, creation_identity, defaults::team_request, routes};
-use crate::server::{chat_setup::chat_executor, shared_state::shared};
+use crate::server::{chat_setup::chat_executor, shared_state::tests::shared_for};
 use crate::state::{ServerState, auth_key_lookup::Slot};
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -12,6 +12,7 @@ use betterlite_auth::sso_types::records::DefaultTeamSsoParams;
 use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::scim_role_settings::{ScimUserRole, Settings, load_scim_role_settings};
 use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_user_writes::hash::hash_token;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::team_rows::member::MemberRole;
@@ -215,17 +216,18 @@ impl Groups {
         .load(&source)
         .unwrap();
         let executor = chat_executor(&config, &env, StdRng::seed_from_u64(4)).unwrap();
-        let mut shared_state = shared(
-            Arc::clone(&executor.bundled_catalog),
-            executor.client.clone(),
-            env,
-        )
-        .unwrap();
         let pool = Pool::builder(Manager::new(fixture.options.config.clone(), NoTls))
             .build()
             .unwrap();
         let store = Arc::new(PostgresStore { pool: Some(pool) });
-        shared_state.db = Some(Arc::clone(&store));
+        let shared_state = shared_for(
+            &config,
+            Arc::clone(&executor.model_cost),
+            executor.client.clone(),
+            env,
+            Some(RoutedStores::writer_only(Arc::clone(&store))),
+        )
+        .unwrap();
         let state = Arc::new(ServerState::new(
             &config,
             Arc::new(executor),

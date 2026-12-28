@@ -20,12 +20,10 @@ use betterlite_logging::latency_alerts::settings::{
     RequestAlertSettings, RequestAlertSettingsSource,
 };
 use betterlite_logging::latency_alerts::sink::AlertSink;
-use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::resolution::CatalogTables;
 use indexmap::IndexMap;
 use tokio_util::task::TaskTracker;
 
-use super::api_base::RuntimeApiBase;
 use super::clock::EpochDigestClock;
 use super::delivery::{LiveAlertSettings, LiveCompletionStatus, RuntimeAlertSink};
 use super::email::LegacyEmailPort;
@@ -35,6 +33,7 @@ use super::hanging::RuntimeHangingCacheFactory;
 use super::options::RuntimeOptions;
 use super::settings::RuntimeSettings;
 use super::update::environment_frequency;
+use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
 
 const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 const SETTINGS_VARIABLES: [&str; 3] = [
@@ -85,15 +84,16 @@ where
     let environment = options.environment;
     let tasks = options.tasks;
     let clock = options.clock;
+    let tables = CatalogTables::new(options.model_cost);
     Ok(Arc::new_cyclic(|runtime: &Weak<RuntimeInner<D>>| {
-        let hanging_check = hanging_check(runtime, construction, &cache, Arc::clone(&clock));
+        let check = hanging_check(runtime, construction, &cache, Arc::clone(&clock), tables);
         RuntimeInner {
             settings: RwLock::new(settings),
             environment,
             environment_frequency: frequency,
             cache,
             delivery: Arc::new(assembled_delivery),
-            hanging_check,
+            hanging_check: check,
             tasks,
             email_port: Mutex::new(None),
         }
@@ -151,6 +151,7 @@ fn hanging_check<D>(
     construction: RequestAlertSettings,
     cache: &Arc<DualCache<LocalMemoryOps>>,
     clock: Clock,
+    tables: CatalogTables,
 ) -> Arc<AlertingHangingRequestCheck>
 where
     D: Delivery + 'static,
@@ -170,9 +171,7 @@ where
     });
     Arc::new(AlertingHangingRequestCheck::new(HangingCheckParts {
         sink,
-        api_base: Arc::new(RuntimeApiBase {
-            tables: CatalogTables::new(BundledCatalog::default().get()),
-        }),
+        api_base: Arc::new(RuntimeApiBase { tables }),
         settings,
         completed,
         caches,

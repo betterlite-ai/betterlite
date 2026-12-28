@@ -267,7 +267,7 @@ pub(super) fn capability_config(spec: &Fixture) -> Config {
 }
 
 pub(super) fn tiers() -> TierSet {
-    let mut pools = BTreeMap::new();
+    let mut pools = IndexMap::new();
     for (tier, model) in [
         ("SIMPLE", "probe-simple"),
         ("MEDIUM", "probe-medium"),

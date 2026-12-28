@@ -1,0 +1,47 @@
+task: B1031
+deviations:
+  - what: >-
+      Managed-target upload returns 500 internal_server_error, code="500", message="Managed files hook not found";
+      automatic executed-batch storage reaches B1027's target_model_names 400 instead.
+    why: >-
+      Open-source LiteLLM behaves this way without the enterprise hook, and betterlite builds no managed files
+      (decision 2026-10-31).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L473-L480
+  - what: >-
+      A files_settings value of os.environ/NAME with NAME unset fails the config load with a missing environment
+      error naming NAME at files_settings; LiteLLM stores None for that key and starts.
+    why: >-
+      betterlite refuses every unresolved os.environ/ reference at load, so a missing secret shows at start instead
+      of as an unauthenticated upload later.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L181-L195
+  - what: >-
+      Team credentials, model credentials and the files_settings record reach the provider upload only through
+      api_base, api_key, api_version, organization and max_retries; other keys are dropped, and a non-text value
+      for one of the four text fields (or a non-integer max_retries) clears that field. LiteLLM merges the whole
+      dict into acreate_file's keyword arguments.
+    why: >-
+      The typed upload request carries only the settings the provider file writes read; an arbitrary key has no
+      typed place to go.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L512-L527
+  - what: >-
+      A first batch record nested deeper than 512 levels reads as no record, so the upload takes the default
+      provider; LiteLLM's json.loads raises RecursionError, which get_first_json_object does not catch, and the
+      upload fails with 500.
+    why: >-
+      The shared record parser stops at a fixed depth instead of recursing until the stack runs out.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L332-L351
+  - what: >-
+      The first record of an in-memory upload is read only when the upload is within ApiLimits's max_json_bytes
+      (16 MiB); a larger one fails with the ApiLimitError. LiteLLM splits the whole byte string with no limit.
+    why: >-
+      The JSON boundary bounds every body betterlite parses at once; a large batch file arrives as a spooled
+      stream, and the stream form reads lazily to the first record with no such bound.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L342-L343
+  - what: >-
+      For passthrough uploads a deployment whose model_info.id is a list or an object makes the name not
+      vertex-only; LiteLLM calls str() on it and looks the text up, which finds no deployment either.
+    why: >-
+      Both answers refuse the upload with the same 400; betterlite skips the lookup of a Python repr no deployment
+      can carry.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L217-L224
+kept_bugs: []

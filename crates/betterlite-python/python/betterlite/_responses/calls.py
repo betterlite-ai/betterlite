@@ -14,6 +14,7 @@ from betterlite._endpoints.settings import read_settings
 from betterlite._native import NativeResponsesError, NativeResponsesSession
 from betterlite._responses.results import ResponsesAnswer, answer
 from betterlite._settings.env import env_bool
+from betterlite._tool_calls import TOOL_CALLS
 
 JSON: Final[TypeAdapter[JsonValue]] = TypeAdapter(JsonValue)
 HEADERS: Final[TypeAdapter[dict[str, str]]] = TypeAdapter(dict[str, str])
@@ -104,7 +105,8 @@ def payload_values(
 
 # The (kind, value) answer as the object LiteLLM returns, or the exception it raises.
 def execute(values: Mapping[str, CallValue]) -> ResponsesAnswer:
-    payload, session = to_call_payload(values), NativeResponsesSession(session_settings())
+    payload = to_call_payload(values)
+    session = NativeResponsesSession(session_settings(), TOOL_CALLS)
     try:
         kind, value = session.responses(payload.text, payload.blobs)
     except NativeResponsesError as failure:
@@ -116,7 +118,7 @@ async def execute_async(
     values: Mapping[str, CallValue], *, with_mcp: bool
 ) -> ResponsesAnswer:
     payload = to_call_payload(values)
-    session = await asyncio.to_thread(NativeResponsesSession, session_settings())
+    session = await asyncio.to_thread(NativeResponsesSession, session_settings(), TOOL_CALLS)
     method = session.aresponses_api_with_mcp if with_mcp else session.aresponses
     try:
         kind, value = await method(payload.text, payload.blobs)

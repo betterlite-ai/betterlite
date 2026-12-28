@@ -1,0 +1,34 @@
+name: guardrails-m-z-guard-http-no-auth
+config: |
+  model_list:
+    - model_name: chat
+      litellm_params:
+        model: openai/gpt-oracle
+        api_base: "{{upstream}}"
+        api_key: oracle-key
+  router_settings: {num_retries: 0}
+  guardrails:
+    - guardrail_name: promptguard-guard
+      litellm_params:
+        guardrail: promptguard
+        mode: pre_call
+        default_on: true
+        api_base: "{{upstream}}"
+        api_key: oracle-promptguard-key
+env: {}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    x-litellm-call-id: oracle-call-promptguard-no-auth
+  body:
+    model: chat
+    messages:
+      - {role: user, content: What is the capital of France?}
+upstream: []
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []

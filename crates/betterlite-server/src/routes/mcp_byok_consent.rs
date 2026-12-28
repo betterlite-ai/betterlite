@@ -11,6 +11,7 @@ use axum::response::{Html, IntoResponse as _, Response};
 use axum::routing::get;
 use betterlite_auth::auth_key_lookup::KeyAuthenticator;
 use betterlite_core::api::request_form::values::FormParts;
+use betterlite_error::envelope::DetailBody;
 use betterlite_mcp::byok_consent::ConsentError;
 use betterlite_mcp::byok_consent::get::{DEFAULT_CODE_CHALLENGE_METHOD, GetQuery, authorize_get};
 use betterlite_mcp::byok_consent::post::{Accepted, PostForm, authorize_post};
@@ -21,7 +22,7 @@ use chrono::Utc;
 use secrecy::SecretString;
 
 use crate::request_form::{
-    DetailBody, FORM_CONTENT_TYPES, ValidationBody, last_value, read_form, validation_body,
+    FORM_CONTENT_TYPES, ValidationDetail, last_value, read_form, validation_body,
 };
 use crate::state::ServerState;
 use crate::state::auth_key_lookup::InstalledKeys;
@@ -142,7 +143,7 @@ fn query_from(query: Option<&str>) -> GetQuery {
     parsed
 }
 
-fn post_form(parts: &FormParts) -> Result<PostForm, ValidationBody> {
+fn post_form(parts: &FormParts) -> Result<PostForm, DetailBody<Vec<ValidationDetail>>> {
     let missing: Vec<&'static str> = REQUIRED_FIELDS
         .iter()
         .copied()

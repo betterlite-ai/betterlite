@@ -1,0 +1,6 @@
+task: B145
+deviations:
+  - what: /openapi.json carries components.schemas.GenerateKeyRequest and the seven models and enums it references, but no /key/generate path, so the document has no operation for that route, no litellm-changed-by header parameter and no GenerateKeyResponse component.
+    why: The dashboard's advanced key form reads only the request component, and B8681's document still lists only the LLM routes, so adding one management path would not make the route list match. The component is built in the key generate route's module and added to the served document.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/key_management_endpoints.py#L1940-L1954
+kept_bugs: []

@@ -120,6 +120,7 @@ dod:
     proof: [regressions]
 checks:
   optional: [mutants]
+  mutants_tests: 'test(/^xai_mistral::/) | test(/^routes::completions::/) | test(/^api::batch_list_route::/)'
   commands:
     - id: target-live-tests
       why: the fallback still converts the sections over the startup map, or asks for a name the chain does not reach

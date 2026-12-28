@@ -11,14 +11,15 @@ use betterlite_streaming::stream_chunk_shaping::records::StreamOptions;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::text_completion_policy::prompt::PromptError;
 use crate::text_completion_policy::{TextCompletionProviderTag, select_completion_provider};
 
 use self::call::{
     CallContext, SentCompletion, TextCompletionCall, TextCompletionOutcome, TextCompletionReply,
     TextCompletionRequest, prepare,
 };
-use self::error::{ErrorMode, ErrorSource, TextCompletionError, TextCompletionFailure};
+use self::error::{
+    ErrorMode, ErrorSource, TextCompletionError, TextCompletionFailure, TransformError,
+};
 use self::logging::{CompletionLogger, PostCallRecord, ResponseKind};
 use self::reply::text_response;
 use self::sdk::{
@@ -32,7 +33,7 @@ use betterlite_http::client_kind::ClientKind;
 const REPEATED_CHUNK_LIMIT: usize = 100;
 
 pub type TransformFn =
-    fn(&str, &[Value], Map<String, Value>) -> Result<Map<String, Value>, PromptError>;
+    fn(&str, &[Value], Map<String, Value>) -> Result<Map<String, Value>, TransformError>;
 
 // The provider configs installed by the provider families; B2237's selector picks the one a call uses
 #[derive(Clone, Copy)]

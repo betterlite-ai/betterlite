@@ -1,0 +1,14 @@
+name: dashboard-bootstrap-disabled-ui-and-sso-hint-flags
+config: |
+  model_list: []
+  general_settings:
+    master_key: sk-bootstrap
+    auto_redirect_ui_login_to_sso: true
+    hide_default_credentials_hint: true
+env:
+  DISABLE_ADMIN_UI: "true"
+  GOOGLE_CLIENT_ID: bootstrap-client
+upstream: []
+steps:
+  - request: {method: GET, path: /litellm/.well-known/litellm-ui-config, headers: {}, body: null}
+    compare: {headers: [content-type], headers_present: [content-type], upstream_headers: [], ignore: []}

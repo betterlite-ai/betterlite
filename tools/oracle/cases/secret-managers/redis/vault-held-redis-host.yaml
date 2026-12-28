@@ -1,0 +1,65 @@
+# REDIS_HOST lives only in Vault, so the Redis response cache resolves its host through the manager at boot and both sides start against the unreachable 6399.
+# The CLI's first load runs before LiteLLM's eligibility hook sets premium_user, so --config carries an empty config and CONFIG_FILE_PATH names the Vault config loaded at lifespan after the hook runs.
+name: vault-held-redis-host
+native_feature_eligibility: true
+config: |
+  model_list: []
+  general_settings: {}
+files:
+  vault-config.yaml: |
+    model_list:
+      - model_name: vault-redis-model
+        litellm_params:
+          model: openai/gpt-4o-mini
+          api_base: "{{upstream}}"
+          api_key: oracle-key
+    litellm_settings:
+      cache: true
+      cache_params:
+        type: redis
+    general_settings:
+      master_key: oracle-vault-held-redis-host
+      key_management_system: hashicorp_vault
+      key_management_settings:
+        hosted_keys:
+          - REDIS_HOST
+env:
+  CONFIG_FILE_PATH: "{{files}}/vault-config.yaml"
+  HCP_VAULT_ADDR: "{{upstream}}"
+  HCP_VAULT_TOKEN: oracle-vault-token
+  REDIS_PORT: "6399"
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      data:
+        data:
+          key: 127.0.0.1
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      id: chatcmpl-upstream
+      object: chat.completion
+      created: 1700000000
+      model: gpt-4o-mini-2024
+      choices:
+        - index: 0
+          message: {role: assistant, content: Hello!}
+          finish_reason: stop
+      usage: {prompt_tokens: 5, completion_tokens: 2, total_tokens: 7}
+request:
+  method: POST
+  path: /v1/chat/completions
+  headers:
+    content-type: application/json
+    authorization: Bearer oracle-vault-held-redis-host
+  body:
+    model: vault-redis-model
+    messages:
+      - {role: user, content: hi}
+    stream: false
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore: []
