@@ -5,12 +5,13 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, Request};
+use axum::http::{Request, request::Builder};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_core::api::video_router_calls::route::VideoRouteView as _;
 use betterlite_core::api::video_router_calls::types::VideoCallKind;
+use betterlite_http::proxy::multipart::{MultipartPart, encode};
 use betterlite_openai::openai_video_identifiers::ids::{
     encode_character_id, encode_video_id_with_provider,
 };
@@ -22,14 +23,29 @@ use crate::routes::tests::executor_and_shared;
 use crate::server::application;
 use crate::state::ServerState;
 
-fn config(base: &str, name: &str, defaults: &str) -> Config {
+#[derive(Clone, Copy)]
+enum Deployment<'name> {
+    OpenAi(&'name str),
+    Studio,
+}
+
+fn config(base: &str, deployment: Deployment<'_>, defaults: &str) -> Config {
+    let (name, model, key, id) = match deployment {
+        Deployment::OpenAi(name) => (name, "openai/sora-2", "cinema-key", "fixed"),
+        Deployment::Studio => (
+            "studio",
+            "gemini/veo-3.1-generate-preview",
+            "studio-key",
+            "studio-1",
+        ),
+    };
     let source = format!(
         "general_settings: {{master_key: oracle-master{defaults}}}
 router_settings: {{num_retries: 0}}
 model_list:
   - model_name: {name}
-    litellm_params: {{model: openai/sora-2, api_key: cinema-key, api_base: '{base}'}}
-    model_info: {{id: fixed}}"
+    litellm_params: {{model: {model}, api_key: {key}, api_base: '{base}'}}
+    model_info: {{id: {id}}}"
     );
     ConfigLoader {
         lookup: BTreeMap::new(),
@@ -53,10 +69,15 @@ async fn boot(config: &Config) -> (Router, Arc<ServerState>) {
 
 #[tokio::test]
 async fn shared_view_reload() {
-    let (_app, state) = boot(&config("http://localhost", "first", "")).await;
+    let (_app, state) = boot(&config("http://localhost", Deployment::OpenAi("first"), "")).await;
     let runtime = VideoRuntime::build(&state).unwrap().unwrap();
     assert!(runtime.view.is_recognized_model("first"));
-    let (_other, replacement) = boot(&config("http://localhost", "second", "")).await;
+    let (_other, replacement) = boot(&config(
+        "http://localhost",
+        Deployment::OpenAi("second"),
+        "",
+    ))
+    .await;
     let current = state.shared.router.get().unwrap();
     *current.catalog.write().unwrap() = replacement.shared.router.get().unwrap().catalog_snapshot();
     assert!(!runtime.view.model_names_has("first"));
@@ -68,66 +89,57 @@ const JOB: &str =
     r#"{"id":"video_out","object":"video","status":"queued","model":"sora-2","seconds":"4"}"#;
 const CHARACTER: &str = r#"{"id":"char_a","object":"character","created_at":12,"name":"Sky"}"#;
 
-fn upload(kind: VideoCallKind) -> String {
-    let text = |name: &str, value: &str| {
-        format!("--part\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+fn upload(path: &str, fields: [(&str, &str); 2], file: (&str, &str, &str)) -> (Builder, Body) {
+    let [first, second] = fields.map(|(name, value)| MultipartPart {
+        name: name.to_owned(),
+        file_name: None,
+        content_type: None,
+        data: value.as_bytes().to_vec(),
+    });
+    let (field, filename, mime) = file;
+    let media = MultipartPart {
+        name: field.to_owned(),
+        file_name: Some(filename.to_owned()),
+        content_type: Some(mime.to_owned()),
+        data: b"cloudy".to_vec(),
     };
-    let (first, second) = if kind == VideoCallKind::CreateCharacter {
-        (text("name", "Sky"), text("target_model_names", "cinema"))
-    } else {
-        (text("model", "cinema"), text("prompt", "lighten"))
-    };
-    let file = if kind == VideoCallKind::Generation {
-        "input_reference\"; filename=\"sky.png\"\r\nContent-Type: image/png"
-    } else {
-        "video\"; filename=\"sky.mp4\"\r\nContent-Type: video/mp4"
-    };
-    format!(
-        "{first}{second}--part\r\nContent-Disposition: form-data; name=\"{file}\r\n\r\ncloudy\r\n--part--\r\n"
-    )
-}
-
-fn payload(kind: VideoCallKind) -> (Method, String, String) {
-    let video = encode_video_id_with_provider("video_a", "openai", Some("fixed"));
-    let character = encode_character_id("char_a", "openai", Some("fixed"));
-    match kind {
-        VideoCallKind::Generation => (Method::POST, String::new(), upload(kind)),
-        VideoCallKind::List => (Method::GET, "?limit=3".to_owned(), String::new()),
-        VideoCallKind::Status => (Method::GET, format!("/{video}"), String::new()),
-        VideoCallKind::Content => (Method::GET, format!("/{video}/content"), String::new()),
-        VideoCallKind::Remix => (
-            Method::POST,
-            format!("/{video}/remix"),
-            r#"{"prompt":"rain"}"#.to_owned(),
-        ),
-        VideoCallKind::CreateCharacter => (Method::POST, "/characters".to_owned(), upload(kind)),
-        VideoCallKind::GetCharacter => (
-            Method::GET,
-            format!("/characters/{character}"),
-            String::new(),
-        ),
-        VideoCallKind::Edit => (Method::POST, "/edits".to_owned(), upload(kind)),
-        VideoCallKind::Extension => (
-            Method::POST,
-            "/extensions".to_owned(),
-            format!(r#"{{"prompt":"rain","video":{{"id":"{video}"}},"seconds":"5"}}"#),
-        ),
-    }
+    let body = encode("part", &[first, second, media]).unwrap();
+    let builder = Request::post(path).header("content-type", "multipart/form-data; boundary=part");
+    (builder, Body::from(body))
 }
 
 fn request(kind: VideoCallKind) -> Request<Body> {
-    let (method, path, body) = payload(kind);
-    let mime = if body.starts_with("--part") {
-        "multipart/form-data; boundary=part"
-    } else {
-        "application/json"
+    let video = encode_video_id_with_provider("video_a", "openai", Some("fixed"));
+    let character = encode_character_id("char_a", "openai", Some("fixed"));
+    let prompt = [("model", "cinema"), ("prompt", "lighten")];
+    let actor = [("name", "Sky"), ("target_model_names", "cinema")];
+    let image = ("input_reference", "sky.png", "image/png");
+    let clip = ("video", "sky.mp4", "video/mp4");
+    let get = |path: &str| (Request::get(path), Body::empty());
+    let json = |path: &str, body: String| {
+        let post = Request::post(path).header("content-type", "application/json");
+        (post, Body::from(body))
     };
-    Request::builder()
-        .method(method)
-        .uri(format!("/v1/videos{path}"))
+    let (builder, body) = match kind {
+        VideoCallKind::Generation => upload("/v1/videos", prompt, image),
+        VideoCallKind::List => get("/v1/videos?limit=3"),
+        VideoCallKind::Status => get(&format!("/v1/videos/{video}")),
+        VideoCallKind::Content => get(&format!("/v1/videos/{video}/content")),
+        VideoCallKind::Remix => json(
+            &format!("/v1/videos/{video}/remix"),
+            r#"{"prompt":"rain"}"#.to_owned(),
+        ),
+        VideoCallKind::CreateCharacter => upload("/v1/videos/characters", actor, clip),
+        VideoCallKind::GetCharacter => get(&format!("/v1/videos/characters/{character}")),
+        VideoCallKind::Edit => upload("/v1/videos/edits", prompt, clip),
+        VideoCallKind::Extension => json(
+            "/v1/videos/extensions",
+            format!(r#"{{"prompt":"rain","video":{{"id":"{video}"}},"seconds":"5"}}"#),
+        ),
+    };
+    builder
         .header("authorization", "Bearer oracle-master")
-        .header("content-type", mime)
-        .body(Body::from(body))
+        .body(body)
         .unwrap()
 }
 
@@ -149,12 +161,12 @@ mod runtime_assembly {
     use std::sync::Arc;
     use tower::ServiceExt as _;
 
-    use super::{VideoRuntime, boot, config, router_calls};
+    use super::{Deployment, VideoRuntime, boot, config, router_calls};
     use crate::routes::tests::{router, state_for};
 
     #[tokio::test]
     async fn shared_router() {
-        let source = config("http://localhost", "cinema", "");
+        let source = config("http://localhost", Deployment::OpenAi("cinema"), "");
         let absent = state_for(&source);
         assert!(VideoRuntime::build(&absent).unwrap().is_none());
         assert!(absent.shared.router_calls.get().is_none());
@@ -202,7 +214,7 @@ mod router_failure {
     use std::time::Duration;
     use tower::ServiceExt as _;
 
-    use super::{VideoRuntime, boot, check_counts, config, request};
+    use super::{Deployment, VideoRuntime, boot, check_counts, config, request};
     use crate::api::video_content_remix_routes::tests::captured;
     use crate::app::inference::router_calls::error::RouterCallsError;
     use crate::app::inference::router_completion::RouterPortError;
@@ -211,7 +223,7 @@ mod router_failure {
 
     #[tokio::test]
     async fn construction() {
-        let source = config("http://localhost", "cinema", "");
+        let source = config("http://localhost", Deployment::OpenAi("cinema"), "");
         let mut state = state_for(&source);
         Arc::get_mut(&mut state).unwrap().token_limits = None;
         assert!(
@@ -241,7 +253,7 @@ mod router_failure {
         );
         let server = serve(answer, Duration::ZERO).unwrap();
         let base = format!("http://{}", server.address);
-        let (app, state) = boot(&config(&base, "cinema", "")).await;
+        let (app, state) = boot(&config(&base, Deployment::OpenAi("cinema"), "")).await;
         let response = app.oneshot(request(VideoCallKind::Remix)).await.unwrap();
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
@@ -256,23 +268,20 @@ mod all_video_entries {
     use axum::body::{Body, to_bytes};
     use axum::http::{Request, StatusCode};
     use axum::response::Response;
-    use betterlite_config::loader::ConfigLoader;
     use betterlite_config::sections::settings::JsonValue;
-    use betterlite_config::types::Config;
     use betterlite_core::api::video_router_calls::types::VideoCallKind;
     use betterlite_http_fixture::reply::reply;
     use betterlite_http_fixture::server::serve;
     use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
     use rstest::rstest;
-    use std::collections::BTreeMap;
     use std::time::Duration;
     use tower::ServiceExt as _;
 
-    use super::{CHARACTER, JOB, boot, check_counts, config, request};
+    use super::{CHARACTER, Deployment, JOB, boot, check_counts, config, request};
     use crate::api::video_content_remix_routes::tests::captured;
 
     #[rstest]
-    #[case::generation(VideoCallKind::Generation, "POST /videos", JOB, "cloudy")]
+    #[case::generation(VideoCallKind::Generation, "POST /videos", JOB, "input_reference.png")]
     #[case::list(
         VideoCallKind::List,
         "GET /videos",
@@ -286,7 +295,7 @@ mod all_video_entries {
         VideoCallKind::CreateCharacter,
         "POST /videos/characters",
         CHARACTER,
-        "cloudy"
+        "sky.mp4"
     )]
     #[case::get(
         VideoCallKind::GetCharacter,
@@ -311,7 +320,7 @@ mod all_video_entries {
         } else {
             ""
         };
-        let (app, state) = boot(&config(&base, "cinema", defaults)).await;
+        let (app, state) = boot(&config(&base, Deployment::OpenAi("cinema"), defaults)).await;
         let response = app.oneshot(request(kind)).await.unwrap();
         let status = response.status();
         let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
@@ -329,6 +338,12 @@ mod all_video_entries {
         } else {
             assert!(sent.body.contains(contains), "{}", sent.body);
         }
+        if matches!(
+            kind,
+            VideoCallKind::Generation | VideoCallKind::Edit | VideoCallKind::CreateCharacter
+        ) {
+            assert!(sent.body.contains("\r\n\r\ncloudy\r\n"));
+        }
         if kind == VideoCallKind::Content {
             assert_eq!(bytes.as_ref(), b"frames");
         }
@@ -339,7 +354,7 @@ mod all_video_entries {
         let answer = reply("200 OK", &[("content-type", "application/json")], JOB);
         let server = serve(answer, Duration::ZERO).unwrap();
         let base = format!("http://{}", server.address);
-        let (app, state) = boot(&config(&base, "cinema", "")).await;
+        let (app, state) = boot(&config(&base, Deployment::OpenAi("cinema"), "")).await;
         let input = Request::post("/videos")
             .header("authorization", "Bearer oracle-master")
             .header("content-type", "application/json")
@@ -355,22 +370,6 @@ mod all_video_entries {
 
     const STUDIO: &str = "veo-3.1-generate-preview";
 
-    fn studio_config(base: &str) -> Config {
-        let source = format!(
-            "general_settings: {{master_key: oracle-master}}
-router_settings: {{num_retries: 0}}
-model_list:
-  - model_name: studio
-    litellm_params: {{model: gemini/{STUDIO}, api_key: studio-key, api_base: '{base}'}}
-    model_info: {{id: studio-1}}"
-        );
-        ConfigLoader {
-            lookup: BTreeMap::new(),
-        }
-        .load(&source)
-        .unwrap()
-    }
-
     #[tokio::test]
     async fn studio_generation() {
         let reply_body = r#"{"name":"operations/scene1","done":false}"#;
@@ -381,7 +380,7 @@ model_list:
         );
         let server = serve(answer, Duration::ZERO).unwrap();
         let base = format!("http://{}", server.address);
-        let (app, _state) = boot(&studio_config(&base)).await;
+        let (app, _state) = boot(&config(&base, Deployment::Studio, "")).await;
         let body = r#"{"model":"studio","prompt":"sky","seconds":"8","size":"1280x720","custom_llm_provider":"openai"}"#;
         let input = Request::post("/videos")
             .header("authorization", "Bearer oracle-master")
@@ -416,7 +415,7 @@ model_list:
         let answer = reply("200 OK", &[("content-type", "application/json")], body);
         let server = serve(answer, Duration::ZERO).unwrap();
         let base = format!("http://{}", server.address);
-        let (app, _state) = boot(&studio_config(&base)).await;
+        let (app, _state) = boot(&config(&base, Deployment::Studio, "")).await;
         let input = Request::get(format!("/videos/{id}{suffix}"))
             .header("authorization", "Bearer oracle-master")
             .body(Body::empty())
