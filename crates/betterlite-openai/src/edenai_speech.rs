@@ -1,19 +1,19 @@
+use betterlite_http::proxy::UpstreamResponse;
+use indexmap::IndexMap;
+use rust_decimal::Decimal;
 use secrecy::SecretString;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use thiserror::Error;
 
 use crate::api::speech_provider_contract::{SpeechVoice, TextToSpeechRequestData};
 use crate::edenai_common::{
-    CONTENT_TYPE, EdenAiEnv, JSON_CONTENT_TYPE, MissingApiKey, RESPONSE_COST_HEADER,
-    authorized_headers, endpoint_url, insert_response_cost, reported_cost_from_headers,
-    with_header,
+    CONTENT_TYPE, EdenAiEnv, JSON_CONTENT_TYPE, MissingApiKey, authorized_headers, endpoint_url,
+    reported_cost_from_headers, with_header,
 };
+use crate::files::records::BinaryContent;
 use crate::openai_base_config::{Headers, Object};
-use crate::speech::result::SpeechResponse;
 
 mod tests;
-
-pub use crate::edenai_common::get_error_class;
 
 const INPUT: &str = "input";
 const MODEL: &str = "model";
@@ -70,8 +70,8 @@ pub fn request_body(
     input: &str,
     voice: Option<&str>,
     optional_params: &Object,
-) -> Object {
-    let mut body = Object::new();
+) -> IndexMap<String, Value> {
+    let mut body = IndexMap::new();
     body.insert(MODEL.to_owned(), Value::String(model.to_owned()));
     body.insert(INPUT.to_owned(), Value::String(input.to_owned()));
     if let Some(name) = voice {
@@ -92,18 +92,33 @@ pub fn transform_request(
     voice: Option<&str>,
     optional_params: &Object,
 ) -> TextToSpeechRequestData {
+    let fields = request_body(model, input, voice, optional_params);
     TextToSpeechRequestData {
-        dict_body: Some(request_body(model, input, voice, optional_params)),
+        dict_body: Some(fields.into_iter().collect()),
         ssml_body: None,
         headers: None,
     }
 }
 
-// HttpxBinaryResponseContent.set_response_cost: the header's cost replaces the stored one, and no header clears it
-pub fn apply_response_cost(response: &mut SpeechResponse, headers: &Headers) {
-    response.additional_headers.remove(RESPONSE_COST_HEADER);
-    insert_response_cost(
-        &mut response.additional_headers,
-        reported_cost_from_headers(headers),
-    );
+pub struct SpeechReply {
+    pub content: BinaryContent,
+    pub response_cost: Option<Decimal>,
+}
+
+impl SpeechReply {
+    pub fn set_response_cost(&mut self) {
+        let headers = self.content.headers.clone().into_iter().collect();
+        self.response_cost = reported_cost_from_headers(&headers);
+    }
+}
+
+#[must_use]
+pub fn transform_response(raw: UpstreamResponse) -> SpeechReply {
+    let content = BinaryContent::from_response(raw);
+    let mut reply = SpeechReply {
+        content,
+        response_cost: None,
+    };
+    reply.set_response_cost();
+    reply
 }

@@ -1,21 +1,18 @@
 #![cfg(test)]
 
-use betterlite_models::call_helpers::headers::AdditionalHeaders;
-use betterlite_models::decisions::Json as HiddenJson;
-use futures_util::StreamExt as _;
-use futures_util::stream;
-use indexmap::IndexMap;
+use betterlite_http::proxy::UpstreamResponse;
+use http::HeaderMap;
+use rust_decimal::Decimal;
 use secrecy::SecretString;
 use serde_json::Value;
 
 use super::{
-    EdenAiSpeechError, PlanInput, SUPPORTED_PARAMS, apply_response_cost, map_openai_params, plan,
-    request_body, transform_request,
+    EdenAiSpeechError, PlanInput, SUPPORTED_PARAMS, map_openai_params, plan, request_body,
+    transform_request, transform_response,
 };
 use crate::api::speech_provider_contract::SpeechVoice;
-use crate::edenai_common::{EDENAI_API_BASE, EDENAI_COST_HEADER, EdenAiEnv, RESPONSE_COST_HEADER};
+use crate::edenai_common::{EDENAI_API_BASE, EDENAI_COST_HEADER, EdenAiEnv};
 use crate::openai_base_config::{Headers, Object};
-use crate::speech::result::SpeechResponse;
 
 fn key(text: &str) -> SecretString {
     SecretString::from(text.to_owned())
@@ -38,25 +35,6 @@ fn caller_headers(pairs: &[(&str, &str)]) -> Headers {
 
 fn object(text: &str) -> Object {
     serde_json::from_str(text).expect("the JSON fixture")
-}
-
-fn response(additional_headers: AdditionalHeaders) -> SpeechResponse {
-    SpeechResponse {
-        status: 200,
-        content_type: Some(String::from("audio/mpeg")),
-        headers: IndexMap::new(),
-        additional_headers,
-        body: stream::empty().boxed(),
-    }
-}
-
-fn stored_cost(reply: &SpeechResponse) -> Option<Value> {
-    let stored = reply.additional_headers.get(RESPONSE_COST_HEADER)?;
-    Some(serde_json::to_value(stored).expect("the stored cost"))
-}
-
-fn cost(number: f64) -> HiddenJson {
-    HiddenJson::Number(serde_json::Number::from_f64(number).expect("a finite number"))
 }
 
 #[test]
@@ -165,14 +143,15 @@ fn plan_uses_the_default_base_without_any_base() {
 #[test]
 fn plan_without_a_key_is_the_missing_key_error() {
     let env = environment(None, None);
-    let error = plan(&PlanInput {
+    let Err(error) = plan(&PlanInput {
         model: "m",
         headers: &Headers::new(),
         api_key: None,
         api_base: None,
         env: &env,
-    })
-    .unwrap_err();
+    }) else {
+        panic!("a missing key must fail");
+    };
     assert!(matches!(&error, EdenAiSpeechError::MissingKey(_)));
 }
 
@@ -235,54 +214,36 @@ fn transform_request_returns_only_a_dict_body() {
     let data = transform_request("m", "hi", None, &Object::new());
     assert_eq!(
         data.dict_body,
-        Some(request_body("m", "hi", None, &Object::new()))
+        Some(object(r#"{"model":"m","input":"hi"}"#))
     );
     assert_eq!(data.ssml_body, None);
     assert_eq!(data.headers, None);
 }
 
 #[test]
-fn apply_response_cost_stores_the_header_cost() {
-    let mut reply = response(AdditionalHeaders::default());
-    apply_response_cost(&mut reply, &caller_headers(&[(EDENAI_COST_HEADER, "0.25")]));
-    assert_eq!(stored_cost(&reply), Some(Value::from(0.25_f64)));
-}
-
-#[test]
-fn apply_response_cost_reads_the_cost_alias_in_any_case() {
-    let mut reply = response(AdditionalHeaders::default());
-    apply_response_cost(&mut reply, &caller_headers(&[("Cost", "2")]));
-    assert_eq!(stored_cost(&reply), Some(Value::from(2_i32)));
-}
-
-#[test]
-fn apply_response_cost_clears_a_stored_cost_without_the_header() {
-    let mut stored = AdditionalHeaders::default();
-    stored.insert(RESPONSE_COST_HEADER.to_owned(), cost(9.0));
-    let mut reply = response(stored);
-    apply_response_cost(&mut reply, &Headers::new());
-    assert_eq!(stored_cost(&reply), None);
-}
-
-#[test]
-fn apply_response_cost_replaces_a_stored_cost() {
-    let mut stored = AdditionalHeaders::default();
-    stored.insert(RESPONSE_COST_HEADER.to_owned(), cost(9.0));
-    stored.insert(String::from("x-other"), HiddenJson::Bool(true));
-    let mut reply = response(stored);
-    apply_response_cost(&mut reply, &caller_headers(&[(EDENAI_COST_HEADER, "1.5")]));
-    assert_eq!(stored_cost(&reply), Some(Value::from(1.5_f64)));
-    assert_eq!(
-        reply.additional_headers.get("x-other"),
-        Some(&HiddenJson::Bool(true))
-    );
-}
-
-#[test]
-fn apply_response_cost_drops_an_unreadable_header() {
-    let mut stored = AdditionalHeaders::default();
-    stored.insert(RESPONSE_COST_HEADER.to_owned(), cost(9.0));
-    let mut reply = response(stored);
-    apply_response_cost(&mut reply, &caller_headers(&[(EDENAI_COST_HEADER, "free")]));
-    assert_eq!(stored_cost(&reply), None);
+fn binary_reply_keeps_the_audio_and_replaces_or_clears_the_charge() {
+    let mut headers = HeaderMap::new();
+    headers.insert(EDENAI_COST_HEADER, "0.25".parse().unwrap());
+    let mut reply = transform_response(UpstreamResponse {
+        status: 200,
+        headers,
+        body: vec![0, 255, 1],
+    });
+    assert_eq!(reply.content.body, [0, 255, 1]);
+    assert_eq!(reply.response_cost, Some(Decimal::new(25, 2)));
+    reply
+        .content
+        .headers
+        .insert("Cost".to_owned(), "2".to_owned());
+    reply.set_response_cost();
+    assert_eq!(reply.response_cost, Some(Decimal::from(2_i32)));
+    reply.content.headers.clear();
+    reply.set_response_cost();
+    assert_eq!(reply.response_cost, None);
+    reply
+        .content
+        .headers
+        .insert(EDENAI_COST_HEADER.to_owned(), "free".to_owned());
+    reply.set_response_cost();
+    assert_eq!(reply.response_cost, None);
 }

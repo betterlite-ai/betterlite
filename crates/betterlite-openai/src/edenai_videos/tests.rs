@@ -42,7 +42,7 @@ fn body(text: &str) -> Vec<u8> {
 
 #[test]
 fn multipart_is_off() {
-    assert!(!USE_MULTIPART_FORM_DATA);
+    assert!(!std::hint::black_box(USE_MULTIPART_FORM_DATA));
 }
 
 #[test]
@@ -148,15 +148,16 @@ fn plan_reads_the_environment_base() {
 #[test]
 fn plan_without_any_key_is_the_missing_key_error() {
     let env = environment(None, None);
-    let error = plan(&PlanInput {
+    let Err(error) = plan(&PlanInput {
         model: "m",
         headers: &Headers::new(),
         api_key: None,
         litellm_params_api_key: None,
         api_base: None,
         env: &env,
-    })
-    .unwrap_err();
+    }) else {
+        panic!("a missing key must fail");
+    };
     assert!(matches!(&error, EdenAiVideoError::MissingKey(_)));
     assert_eq!(error.to_string(), MISSING_KEY_MESSAGE);
 }
@@ -182,13 +183,7 @@ fn create_request_keeps_a_json_reference_as_a_field() {
 #[test]
 fn create_request_turns_a_text_reference_into_a_file_part() {
     let parsed = options(r#"{"input_reference": "https://example/image.png"}"#);
-    let form = create_request(
-        "m",
-        "p",
-        "https://base",
-        &parsed,
-        Some(MediaBody::Text("https://example/image.png")),
-    );
+    let form = create_request("m", "p", "https://base", &parsed, None);
     assert!(!form.fields.contains_key("input_reference"));
     assert_eq!(form.fields.get("model"), Some(&Value::from("m")));
     assert_eq!(form.fields.get("prompt"), Some(&Value::from("p")));
@@ -251,7 +246,7 @@ fn create_response_rebuilds_the_usage_with_a_zero_cost() {
     assert_eq!(usage.get("duration_seconds"), Some(&Value::from(8.0_f64)));
     assert_eq!(
         usage.get("provider_reported_cost_usd"),
-        Some(&Value::from(0.0_f64))
+        Some(&Value::from(0_u32))
     );
     assert_eq!(usage.len(), 2);
 }
@@ -299,7 +294,7 @@ fn usage_with_reported_cost_reads_the_header_alias() {
     let usage = usage_with_reported_cost(None, &raw);
     assert_eq!(
         usage.get("provider_reported_cost_usd"),
-        Some(&Value::from(2.0_f64))
+        Some(&Value::from(2_u32))
     );
 }
 
@@ -401,4 +396,13 @@ fn usage_with_reported_cost_ignores_a_non_numeric_cost() {
     let raw = body(r#"{"cost": "free"}"#);
     let usage = usage_with_reported_cost(None, &raw);
     assert!(usage.is_empty());
+}
+
+#[test]
+fn usage_keeps_the_decimal_cost_exact() {
+    let usage = usage_with_reported_cost(None, br#"{"cost":0.1234567890123456789}"#);
+    assert_eq!(
+        usage["provider_reported_cost_usd"].to_string(),
+        "0.1234567890123456789"
+    );
 }

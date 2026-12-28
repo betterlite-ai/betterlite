@@ -1,13 +1,13 @@
-use rust_decimal::prelude::ToPrimitive as _;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::{Map, Number, Value};
+use serde_json::{Number, Value};
+use std::str::{FromStr as _, from_utf8};
 use thiserror::Error;
 
 use crate::edenai_common::{
-    EdenAiEnv, EdenAiError, MissingApiKey, authorized_headers, endpoint_url,
+    EdenAiEnv, EdenAiError, MissingApiKey, authorized_headers, endpoint_url, get_error_class,
     reported_cost_from_bytes,
 };
-use crate::openai_base_config::Headers;
+use crate::openai_base_config::{Headers, Object};
 use crate::openai_video_identifiers::multipart::MediaBody;
 use crate::videos::create::{
     CreateVideoForm, VideoCreate, create_request as openai_create_request,
@@ -19,8 +19,6 @@ use crate::videos::reply::VideoObject;
 use crate::videos::status::status_response as openai_status_response;
 
 mod tests;
-
-pub use crate::edenai_common::get_error_class;
 
 const COST_FIELD: &str = "provider_reported_cost_usd";
 const INPUT_REFERENCE: &str = "input_reference";
@@ -73,35 +71,36 @@ pub fn create_request<'media>(
     model: &str,
     prompt: &str,
     api_base: &str,
-    options: &VideoCreate,
+    options: &'media VideoCreate,
     input_reference: Option<MediaBody<'media>>,
 ) -> CreateVideoForm<'media> {
-    let reference = options.extra.get(INPUT_REFERENCE).cloned();
-    let Some(Value::Object(fields)) = reference else {
-        return openai_create_request(model, prompt, api_base, options, input_reference);
-    };
-    let mut form = openai_create_request(model, prompt, api_base, options, None);
-    form.fields
-        .insert(INPUT_REFERENCE.to_owned(), Value::Object(fields));
-    form
+    match options.extra.get(INPUT_REFERENCE) {
+        Some(reference @ Value::Object(_)) => {
+            let mut form = openai_create_request(model, prompt, api_base, options, None);
+            form.fields
+                .insert(INPUT_REFERENCE.to_owned(), reference.clone());
+            form
+        }
+        Some(Value::String(text)) => openai_create_request(
+            model,
+            prompt,
+            api_base,
+            options,
+            input_reference.or(Some(MediaBody::Text(text))),
+        ),
+        None | Some(Value::Bool(_) | Value::Number(_) | Value::Array(_) | Value::Null) => {
+            openai_create_request(model, prompt, api_base, options, input_reference)
+        }
+    }
 }
 
 // _usage_with_reported_cost: the existing usage entries plus Eden's cost, every null entry dropped
 #[must_use]
-pub fn usage_with_reported_cost(
-    usage: Option<&Map<String, Value>>,
-    body: &[u8],
-) -> Map<String, Value> {
-    let mut rebuilt = Map::new();
-    if let Some(existing) = usage {
-        for (key, value) in existing {
-            if !value.is_null() {
-                rebuilt.insert(key.clone(), value.clone());
-            }
-        }
-    }
+pub fn usage_with_reported_cost(usage: Option<&Object>, body: &[u8]) -> Object {
+    let mut rebuilt = usage.cloned().unwrap_or_default();
+    rebuilt.retain(|_key, value| !value.is_null());
     if let Some(cost) = reported_cost_from_bytes(body)
-        && let Some(written) = cost.to_f64().and_then(Number::from_f64)
+        && let Ok(written) = Number::from_str(&cost.normalize().to_string())
     {
         rebuilt.insert(COST_FIELD.to_owned(), Value::Number(written));
     }
@@ -124,7 +123,7 @@ fn check_status(status: u16, body: &[u8], headers: &Headers) -> Result<(), EdenA
     if !(400..600).contains(&status) {
         return Ok(());
     }
-    let message = std::str::from_utf8(body).map_or_else(
+    let message = from_utf8(body).map_or_else(
         |_not_text| format!("{} bytes that are not UTF-8", body.len()),
         str::to_owned,
     );

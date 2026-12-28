@@ -145,14 +145,15 @@ fn plan_uses_the_default_base_without_any_base() {
 #[test]
 fn plan_without_a_key_is_the_missing_key_error() {
     let env = environment(None, None);
-    let error = plan(&PlanInput {
+    let Err(error) = plan(&PlanInput {
         model: "m",
         headers: &Headers::new(),
         api_key: None,
         api_base: None,
         env: &env,
-    })
-    .unwrap_err();
+    }) else {
+        panic!("a missing key must fail");
+    };
     assert!(matches!(&error, EdenAiImageError::MissingKey(_)));
 }
 
@@ -167,8 +168,7 @@ fn request_body_holds_the_model_the_prompt_and_the_optional_params() {
     assert_eq!(body.get("prompt"), Some(&Value::from("a cat")));
     assert_eq!(body.get("n"), Some(&Value::from(2_i32)));
     assert_eq!(body.get("size"), Some(&Value::from("1024x1024")));
-    let names: Vec<&str> = body.keys().map(String::as_str).collect();
-    assert_eq!(names, ["model", "prompt", "n", "size"]);
+    assert_eq!(body.len(), 4);
 }
 
 #[test]

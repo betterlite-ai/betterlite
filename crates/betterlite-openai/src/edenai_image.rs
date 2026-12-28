@@ -13,8 +13,6 @@ use crate::openai_base_config::{Headers, Object};
 
 mod tests;
 
-pub use crate::edenai_common::get_error_class;
-
 const IMAGES_PATH: &str = "images/generations";
 const MODEL: &str = "model";
 const PROMPT: &str = "prompt";
@@ -80,6 +78,7 @@ pub fn request_body(model: &str, prompt: &str, optional_params: &Object) -> Obje
     body
 }
 
+#[derive(Debug)]
 pub struct ImageReply {
     pub reply: ImageGenerationReply,
     pub hidden_params: HiddenParams,
