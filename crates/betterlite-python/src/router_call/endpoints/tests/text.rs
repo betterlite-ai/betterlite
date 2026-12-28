@@ -380,7 +380,13 @@ fn endpoint_text_parse_boundary() {
 
 #[test]
 fn endpoint_text_raw_limit() {
-    let body = " ".repeat(TransportLimits::DEFAULT.body_bytes.saturating_add(1));
+    let request = r#"{"model":"m","prompt":"cat"}"#;
+    let padding = TransportLimits::DEFAULT
+        .body_bytes
+        .saturating_sub(request.len());
+    let mut body = format!("{request}{}", " ".repeat(padding));
+    Request::parse("text_completion", &body).unwrap();
+    body.push(' ');
     let error = Request::parse("text_completion", &body).unwrap_err();
     assert!(error.to_string().contains("16 MiB"), "{error}");
 }
