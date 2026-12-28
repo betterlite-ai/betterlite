@@ -81,6 +81,21 @@ class AuthenticationError(APIStatusError):
     status_code: int = 401
 
 
+class OAuthError(AuthenticationError):
+    error: JsonValue
+
+    def __init__(self, *, response: Response, body: JsonValue | bytes | None) -> None:
+        message = "OAuth authentication error."
+        self.error = None
+        match body:
+            case dict() as fields:
+                self.error = fields.get("error")
+                match fields.get("error_description"):
+                    case str() as description if description:
+                        message = description
+        super().__init__(message, response=response, body=body)
+
+
 class PermissionDeniedError(APIStatusError):
     status_code: int = 403
 

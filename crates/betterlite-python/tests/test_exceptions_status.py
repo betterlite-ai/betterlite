@@ -3,12 +3,14 @@ from typing import Annotated, Final
 
 import httpx
 import litellm.exceptions as their_errors
+import openai
 import pytest
 from pydantic import BaseModel, BeforeValidator, ConfigDict, JsonValue
 
 import betterlite.exceptions as our_errors
 from betterlite.exceptions._http import Request as OurRequest
 from betterlite.exceptions._http import Response as OurResponse
+from betterlite.exceptions._openai_base import AuthenticationError, OAuthError
 
 _MESSAGE: Final[str] = "invalid api key"
 _CONTEXT: Final[str] = "context window of 4096 tokens exceeded"
@@ -441,6 +443,31 @@ def test_bare_request_raises() -> None:
         RuntimeError, match="The request instance has not been set on this response"
     ):
         _ = _OUR_BARE.request
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    [
+        pytest.param(400, {**_BODY, "error": "invalid_grant", "error_description": "expired"}),
+        pytest.param(401, {**_BODY, "error": "invalid_client", "error_description": "unknown"}),
+        pytest.param(403, {**_BODY, "error": "invalid_scope", "error_description": "denied"}),
+        pytest.param(401, {"error": "invalid_subject_token"}, id="missing-fields"),
+        pytest.param(403, {"error_description": ""}, id="empty-description"),
+        pytest.param(400, {"error": None, "error_description": None}, id="null-fields"),
+        pytest.param(401, None, id="empty-body"),
+    ],
+)
+def test_oauth_status(status: int, body: dict[str, JsonValue] | None) -> None:
+    url = "https://auth.openai.com/oauth/token"
+    response = OurResponse(status, OurRequest("POST", url), _MIXED_HEADERS)
+    reference = httpx.Response(status, request=httpx.Request("POST", url), headers=_MIXED_HEADERS)
+    ours = OAuthError(response=response, body=body)
+    theirs = openai.OAuthError(response=reference, body=body)
+    assert AuthenticationError in type(ours).__mro__
+    assert ours.status_code == status
+    assert ours.error == theirs.error
+    assert _StatusView.model_validate(ours) == _StatusView.model_validate(theirs)
+    assert _signature_views(ours) == _signature_views(theirs)
 
 
 def test_bad_request_non_dict_body() -> None:

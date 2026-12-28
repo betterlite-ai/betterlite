@@ -1,6 +1,7 @@
 use std::io;
 
 use betterlite_http::proxy::transport_error::TransportError;
+use serde::{Serialize, Serializer};
 use thiserror::Error;
 
 use crate::credentials::CredentialsError;
@@ -24,6 +25,22 @@ pub enum TokenFileError {
     NotUtf8 { path: String },
     #[error("the token file at {path} is larger than {limit} bytes")]
     TooLarge { path: String, limit: usize },
+}
+
+#[derive(Debug)]
+pub struct OAuthDetails {
+    pub name: Option<String>,
+    pub error_type: Option<String>,
+    pub param: Option<String>,
+    pub code: Option<String>,
+    pub request_id: Option<String>,
+}
+
+// The exchange's "error" on the wire is still just the OAuth error name.
+impl Serialize for OAuthDetails {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.name.serialize(serializer)
+    }
 }
 
 #[derive(Debug, Error)]
@@ -51,7 +68,7 @@ pub enum WorkloadIdentityError {
     #[error("{message}")]
     OAuth {
         status: u16,
-        error: Option<String>,
+        error: Box<OAuthDetails>,
         message: String,
     },
     #[error("Token exchange succeeded but response body was empty")]

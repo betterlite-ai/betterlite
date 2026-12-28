@@ -8,7 +8,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::error::WorkloadIdentityError;
+use super::error::{OAuthDetails, WorkloadIdentityError};
 
 pub const TOKEN_EXCHANGE_URL: &str = "https://auth.openai.com/oauth/token";
 const GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
@@ -53,6 +53,10 @@ struct RawExchange {
 struct RawOAuthError {
     error: Option<Lenient<String>>,
     error_description: Option<Lenient<String>>,
+    #[serde(rename = "type")]
+    error_type: Option<Lenient<String>>,
+    param: Option<Lenient<String>>,
+    code: Option<Lenient<String>>,
 }
 
 #[derive(Debug)]
@@ -132,7 +136,17 @@ pub fn token_from_response(
             .unwrap_or_else(|| OAUTH_FALLBACK_MESSAGE.to_owned());
         return Err(WorkloadIdentityError::OAuth {
             status,
-            error: body.error.and_then(Lenient::into_value),
+            error: Box::new(OAuthDetails {
+                name: body.error.and_then(Lenient::into_value),
+                error_type: body.error_type.and_then(Lenient::into_value),
+                param: body.param.and_then(Lenient::into_value),
+                code: body.code.and_then(Lenient::into_value),
+                request_id: response
+                    .headers
+                    .get("x-request-id")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_owned),
+            }),
             message,
         });
     }
