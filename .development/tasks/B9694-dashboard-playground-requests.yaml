@@ -1,5 +1,5 @@
 id: B9694
-title: Prove the playground, compare, compliance, agent builder and transform-request requests through the booted proxy
+title: Prove the playground, compare, compliance and transform-request requests through the booted proxy
 description: >-
   Add HTTP oracle cases for the inference and helper requests the Playground page, its
   Compare and Compliance tabs, the agent builder and the Transform Request page send. B9090
@@ -24,7 +24,7 @@ description: >-
   x-litellm-cache-key header.
   The stream reader uses delta.content, delta.reasoning_content,
   delta.provider_specific_fields.search_results and mcp_list_tools/mcp_tool_calls/
-  mcp_call_results, and the last chunk's usage including completion_tokens_details and cost.
+  mcp_call_results, and the last chunk's usage including completion_tokens_details (B9694 keeps the reported cost on stream:false replies; B10656 owns the streamed relay).
   The on-disk chat/openai-stream-usage case sends a plain body without litellm_trace_id or
   tags, so add a streamed and a non-streamed playground body with tags, a vector store, a
   guardrail and temperature, and a mock_testing_fallbacks request.
@@ -58,7 +58,13 @@ description: >-
   order where the page reads it and the stable body fields above. About 450 case lines.
 scope:
   paths:
+    - "crates/betterlite-provider/src/prepared/deployment.rs"
+    - crates/betterlite-config/src/sections/deployment_pricing_params.rs
+    - crates/betterlite-provider/src/anthropic_dispatch/gateway/runtime.rs
+    - "crates/betterlite-provider/src/stream_frames.rs"
+    - "crates/betterlite-provider/src/openai_dispatch.rs"
     - tools/oracle/cases/ui/playground/**
+    - crates/betterlite-provider/src/bedrock_dispatch/frames/projection.rs
   lint_tables: false
 references:
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/ui/litellm-dashboard/src/components/llm_calls/chat_completion.tsx#L26-L249
@@ -88,8 +94,6 @@ references:
 dod:
   - text: Chat, Responses, Anthropic, embeddings, image and audio requests in the playground's exact shapes match LiteLLM, streamed where the page streams.
     proof: [playground-cases, oracle]
-  - text: The agent builder's create, chat, key, update and delete match LiteLLM.
-    proof: [playground-cases, oracle]
   - text: The transform request page matches LiteLLM.
     proof: [playground-cases, oracle]
 checks:
@@ -102,6 +106,7 @@ checks:
         ! grep -rlq '^kind: helper$' tools/oracle/cases/ui/playground
 oracle_cases:
   - tools/oracle/cases/ui/playground/chat-stream-tags-and-options.yaml
+  - tools/oracle/cases/ui/playground/chat-compare.yaml
   - tools/oracle/cases/ui/playground/chat-non-stream-cache-header.yaml
   - tools/oracle/cases/ui/playground/chat-mock-fallbacks.yaml
   - tools/oracle/cases/ui/playground/responses-two-turns.yaml
@@ -109,10 +114,13 @@ oracle_cases:
   - tools/oracle/cases/ui/playground/embeddings-unversioned-path.yaml
   - tools/oracle/cases/ui/playground/images-generate-and-edit.yaml
   - tools/oracle/cases/ui/playground/audio-speech-and-transcription.yaml
-  - tools/oracle/cases/ui/playground/agent-builder-lifecycle.yaml
   - tools/oracle/cases/ui/playground/transform-request.yaml
 deviations: []
 out_of_scope:
+  - "Streamed usage belongs to other tasks: B2235 owns usage merging, top-level and nested token counters and reasoning-token caps, B5654 stream finalization and disconnects, B005 SSE framing, B5657 cache aliases. B9694 changes provider frames only so search_results reach the playground."
+  - "B10656 owns relaying a provider-reported cost (usage.cost) through chat streams, the closing usage chunk and its oracle cases."
+  - "B10651 owns streamed chat billing from the shared deployment pricing path (pricing_for and deployment_service moved into the server cost_service); B9710 owns deployment pricing inheritance. B9694 adds no pricing code of its own."
+  - "The agent builder lifecycle proof (tools/oracle/cases/ui/playground/agent-builder-lifecycle.yaml) moved to B117: it needs B021's serving reload for model create and patch and B117's prompt compiler, so this branch keeps main's version of that case."
   - B9090 retains every function in the playground, compare, compliance, chat_ui and transform-request files, including uploadValidation.ts; B9091 builds them and B146 drives the playground in the browser.
   - "B004, B005, B006, B080, B081, B082, B083, B8253, B1215, B835, B838, B055 and B8598 own the handlers and B8635 the transform request mount. Deferred cases go to their owners: chat-mcp-tools to B140, responses-code-interpreter-file to B3372, interactions-two-turns to B8774, a2a-send-and-stream to B8648 with B8589, B4784 and B8647, compliance-quick-and-batch to B8790, and the realtime handshake reuse to B1125."
   - MCP tool listing and calling cases stay with B8626 and B9762; this task builds its own listed inference transcripts and consumes no B9735 selector case or component test.

@@ -1,0 +1,170 @@
+id: B10657
+title: "Fix the fourteen server and Python failures left by main run 52237645359"
+description: >-
+  Main's scheduled run 52237645359 found 68 failing tests. B10650 covers 53 auth route collisions and the
+  blocked deployment case. Fix the remaining eleven betterlite-server and three betterlite-python tests here.
+  Change an expectation only when production matches pinned LiteLLM 1.105.1. Name the supporting source in
+  the report. Keep the existing assertions for production defects.
+
+
+  B10491 (44c41aa004e, #4714) lists live deployments. Install the configured router with install_router(&state,
+  false) before constructing the app in google/tests.rs:94 and auth_model_lists/tests.rs:112, as in
+  google/tests.rs:152. Keep the Google 200 and model identity. In auth_model_lists/tests.rs:33-37 only oracle-bare
+  resolves to gpt-4o-mini. Add mode "chat", max_input_tokens 128000 and max_output_tokens 16384 to that row
+  (proxy/utils.py:8808-8842). Preserve the order and deduplication.
+
+
+  B10648 (af91c387c30, #4782) installed the router in the utility fixture. With no model name, router.py:12053-12076
+  adds aliases before configured models, as model_catalog_lookup/lookup.rs:225,240-241 does. Expect the filter
+  input in the order nickname, gpt-4o, private at utility/tests.rs:160. Keep the assertions that hiding private
+  also hides nickname and that a failed filter stops the listing.
+
+
+  B7326 (ee8dc677876, #4728) added three container test defects. At containers/tests.rs:155-160 assert the 401
+  auth_error envelope naming api_base. Auth rejects that parameter before dispatch (proxy/auth/auth_utils.py:391-419
+  and auth_exception_handler.py:75-80). At line 167 remove model=any from the empty-router list request, retaining
+  limit=2 and ignored=true and the exact upstream query check. At line 296 expect two header hook calls for an
+  oversized reply and one for success. json_tail.rs:100-104 calls the hook before the size check and
+  llm_api_exception.rs:164 calls it again on failure (proxy/common_request_processing.py:2961-2970,3685-3692).
+
+
+  The vLLM fixture from 6696e5d7fa8 (#4564) reached its header assertion after a11eaa3dff4 (#4742).
+  Send x-pass-x-client at hop_router_calls.rs:40. Keep the upstream x-client assertion at lines 65-69.
+  With forwarding off, passthrough/utils.py:58-103 strips x-pass- from permitted names (B101).
+
+
+  B072 (f9f859a92e2, #4603) added both limiter tests. Buffered chat passes plain JSON to the success hook
+  (routes/chat/answer.rs:38-48). The hook path from ceb0b3f08aa (#4406) misses both sides of the header
+  exchange. The v3 hook needs _hidden_params to write additional_headers
+  (proxy_logging/adapters/limiter/hook.rs:180-205). Give buffered chat a private hidden map for the hook and
+  project its rate-limit headers, including numeric values, onto the HTTP response at routes/chat/call_hooks.rs:239-243.
+  Strip the private field before the headers hook and serialization, keep the headers hook's precedence and never
+  trust upstream JSON as a source of response headers. See proxy/hooks/parallel_request_limiter_v3.py:5243-5255
+  and proxy/common_request_processing.py:2899-2900,2948-2969.
+
+
+  In limit_parity/tests.rs:327-347 the rejection already refunds to zero. The same key carries numeric
+  max_iterations into user_api_key_auth_metadata (6468bab8102, request_principal_metadata/key_controls.rs:112-133).
+  The string-only map from 99bd20af735 (betterlite-logging/src/fields/payload/records.rs:29) rejects that value
+  during decode (logging_metadata/metadata.rs:14-18). payload/builder.rs:64-72 returns None and
+  logging_success/handler.rs:161,256-264 skips the success callback. As a result, limiter/loggers.rs:43-76
+  never reconciles the follow-up's 154-token reservation against seven actual tokens. Use the existing
+  MetadataMap from logging_metadata/params.rs:5 to preserve JSON values as
+  proxy/litellm_pre_call_utils.py:1724-1731 and litellm_core_utils/litellm_logging.py:5823-5825 do.
+  Adapt the priority read in dynamic_callbacks.rs:103-108 to take a text value and its fixture in
+  dynamic_callbacks/tests/support.rs:248-253 to supply one. Keep the numeric key setting and the settlement logic.
+
+
+  B8355 (fc33f69dd91, #4731) exposed three Python failures. The fixture at router_call/convert/tests.rs:179-201
+  supplies no error body. LiteLLM's RateLimitError passes body=None to its base class and sets code "429" and
+  type "throttling_error" separately (exceptions.py:468,511-515). Keep convert/tests/errors.rs:32. In
+  convert.rs:209-212,243-258 prevent router conversion from synthesizing a body from those class defaults
+  when the 429 has no body fields. Preserve supplied bodies, headers, retry counts and endpoint conversion.
+
+
+  At text_completion_execution/http.rs:246 map the typed transport deadline to an SDK status of 408 through
+  the existing status path. sdk_other loses the status and the caller sees InternalServerError instead of Timeout
+  (exceptions.py:374, endpoints/tests/text.rs:556-557). At endpoints/tests/text.rs:651-656 vary the large chunks'
+  text while keeping the byte volume and count. Varying only the event id triggers repetition protection at 100
+  identical long chunks (text_completion_transport.rs:33, stream_chunk_shaping/tokens.rs:78-95,
+  litellm_core_utils/streaming_handler.py:462-472) before the 16 MiB limit.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/inference/google/tests.rs
+    - crates/betterlite-server/src/auth/auth_model_lists/tests.rs
+    - crates/betterlite-server/src/app/inference/utility/tests.rs
+    - crates/betterlite-server/src/app/inference/containers/tests.rs
+    - crates/betterlite-server/src/app/pass_through/llm_pipeline/tests/hop_router_calls.rs
+    - crates/betterlite-server/src/routes/chat/answer.rs
+    - crates/betterlite-server/src/routes/chat/call_hooks.rs
+    - crates/betterlite-logging/src/fields/payload/records.rs
+    - crates/betterlite-rate-limit/src/dynamic_callbacks.rs
+    - crates/betterlite-rate-limit/src/dynamic_callbacks/tests/support.rs
+    - crates/betterlite-python/src/router_call/convert.rs
+    - crates/betterlite-openai/src/text_completion_execution/http.rs
+    - crates/betterlite-python/src/router_call/endpoints/tests/text.rs
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/52237645359
+    why: The scheduled run reporting these fourteen failures.
+dod:
+  - text: >-
+      app::inference::google::tests::the_model_info_route_still_answers_beside_the_unversioned_prefix and
+      auth::auth_model_lists::tests::listing_reads_authorized_models serve the configured live models and metadata.
+    proof: [live-models]
+  - text: >-
+      app::inference::utility::tests::filter_failure_stops_listing,
+      app::inference::utility::tests::hides_target_and_alias::case_1_caller and
+      app::inference::utility::tests::hides_target_and_alias::case_2_expanded check alias-first input and retain
+      the failure and visibility checks.
+    proof: [listing-filter]
+  - text: >-
+      app::inference::containers::tests::client_cannot_redirect_create checks the auth refusal,
+      app::inference::containers::tests::mounted_provider_calls::case_1_list checks the forwarded query and
+      app::inference::containers::tests::finished_json_response::case_2_too_large checks both header hook calls.
+    proof: [containers]
+  - text: >-
+      app::pass_through::llm_pipeline::tests::hop_router_calls::hop_a_full_reply_is_buffered_with_the_relay_arguments
+      verifies the buffered reply and the stripped header, query and resolved model upstream.
+    proof: [vllm-relay]
+  - text: >-
+      app::inference::limit_parity::tests::usage_settles_before_next_call sees x-ratelimit-api_key-remaining-tokens
+      fall by seven and app::inference::limit_parity::tests::proxy_rejection_refunds observes zero after refusal
+      and seven after one successful provider call.
+    proof: [limiter]
+  - text: >-
+      router_call::convert::tests::error_router_error_without_original_uses_the_class preserves a bodyless 429,
+      router_call::endpoints::tests::endpoint_text_deadline::case_1_alias gets Timeout with status 408 and
+      router_call::endpoints::tests::endpoint_text_stream_limit::case_1_bytes reaches the byte limit.
+    proof: [python-router]
+checks:
+  optional: []
+  commands:
+    - id: live-models
+      why: the Google model lookup or authorized listing still fails with the live router
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E
+        'test(/^app::inference::google::tests::the_model_info_route_still_answers_beside_the_unversioned_prefix$/) |
+        test(/^auth::auth_model_lists::tests::listing_reads_authorized_models$/)'
+    - id: listing-filter
+      why: the listing filter still misses alias ordering, visibility or failure behavior
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E
+        'test(/^app::inference::utility::tests::filter_failure_stops_listing$/) |
+        test(/^app::inference::utility::tests::hides_target_and_alias::case_1_caller$/) |
+        test(/^app::inference::utility::tests::hides_target_and_alias::case_2_expanded$/)'
+    - id: containers
+      why: the container auth, list query or oversized response test still fails
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E
+        'test(/^app::inference::containers::tests::client_cannot_redirect_create$/) |
+        test(/^app::inference::containers::tests::mounted_provider_calls::case_1_list$/) |
+        test(/^app::inference::containers::tests::finished_json_response::case_2_too_large$/)'
+    - id: vllm-relay
+      why: the buffered vLLM call still loses a permitted relay header
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E
+        'test(/^app::pass_through::llm_pipeline::tests::hop_router_calls::hop_a_full_reply_is_buffered_with_the_relay_arguments$/)'
+    - id: limiter
+      why: buffered chat still loses remaining-token headers or leaves a reservation unsettled
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E
+        'test(/^app::inference::limit_parity::tests::usage_settles_before_next_call$/) |
+        test(/^app::inference::limit_parity::tests::proxy_rejection_refunds$/)'
+    - id: python-router
+      why: the Python router still mishandles a bodyless rate limit, deadline or stream byte limit
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E
+        'test(/^router_call::convert::tests::error_router_error_without_original_uses_the_class$/) |
+        test(/^router_call::endpoints::tests::endpoint_text_deadline::case_1_alias$/) |
+        test(/^router_call::endpoints::tests::endpoint_text_stream_limit::case_1_bytes$/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10650 owns the auth fixture route collisions and the blocked deployment test.
+pitfalls:
+  - Keep the existing limiter polling bounds and both stream protections. Fix each cause separately.
+review_level: standard
+budget:
+  max_changed_lines: 240
+  max_new_expects: 0
