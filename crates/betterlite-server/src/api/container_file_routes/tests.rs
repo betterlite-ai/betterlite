@@ -153,12 +153,19 @@ async fn json_data(#[case] method: Method, #[case] path: &str, #[case] expected:
 #[case::json("data.json", "application/json")]
 #[case::unknown("doc", "application/octet-stream")]
 #[tokio::test]
-async fn binary_response(#[case] file: &str, #[case] media: &str) {
+async fn binary_response(
+    #[case] file: &str,
+    #[case] media: &str,
+    #[values(false, true)] supplied: bool,
+) {
     let bytes = b"\x00\xff\x01";
     let mut result = bytes_reply(bytes);
-    result
-        .headers
-        .insert(CONTENT_TYPE, HeaderValue::from_static("application/custom"));
+    let custom = "text/custom";
+    if supplied {
+        result
+            .headers
+            .insert(CONTENT_TYPE, HeaderValue::from_static(custom));
+    }
     result
         .headers
         .insert("x-result", HeaderValue::from_static("custom"));
@@ -166,7 +173,10 @@ async fn binary_response(#[case] file: &str, #[case] media: &str) {
     let path = format!("{FILES}/{file}/content");
     let response = fixture.send(request(Method::GET, &path, "")).await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.headers()[CONTENT_TYPE], media);
+    assert_eq!(
+        response.headers()[CONTENT_TYPE],
+        if supplied { custom } else { media }
+    );
     assert_eq!(response.headers()["x-litellm-call-id"], "call-1");
     assert_eq!(response.headers()["x-result"], "custom");
     assert_eq!(

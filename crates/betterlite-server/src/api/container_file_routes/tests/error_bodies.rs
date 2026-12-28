@@ -5,16 +5,26 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::container_ownership::ContainerOwnership;
+use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_openai::api::container_contracts::catalog::container_endpoints;
+use betterlite_server_base::auth_context::testing::master_caller;
 use rstest::rstest;
 use tower::ServiceExt as _;
 
-use super::{CONTENT, FILE_PART, FILES, Fixture, ITEM, PURPOSE, request};
+use super::{CONTENT, ContainerFileRoutes, FILE_PART, FILES, Fixture, ITEM, PURPOSE, request};
 use crate::api::batch_create_route::tests::answer_of;
 use crate::api::container_file_requests::RequestFailure;
-use crate::api::container_file_requests::tests::support::{FakeProcessing, proxy_failure};
+use crate::api::container_file_requests::ports::OwnershipAccess;
+use crate::api::container_file_requests::requests::ContainerFileRequests;
+use crate::api::container_file_requests::tests::support::{
+    FakeObjects, FakeProcessing, caller, proxy_failure,
+};
 use crate::app::tests::master_key_config;
-use crate::routes::tests::{router, state_for};
+use crate::auth::auth_identity::AuthContext;
+use crate::routes::tests::{router, state_for, state_over};
 
 #[rstest]
 #[case::list(Method::GET, FILES)]
@@ -47,6 +57,41 @@ async fn forwarding_denial() {
 }
 
 #[rstest]
+#[case::access(caller("alice"))]
+#[case::forwarding(master_caller())]
+#[tokio::test]
+async fn lookup_outage(#[case] identity: AuthContext) {
+    let stores = RoutedStores::writer_only(Arc::new(PostgresStore { pool: None }));
+    let state = state_over(&master_key_config(), Some(stores));
+    let app = ContainerFileRoutes::routes(&state);
+    let call = Request::get(ITEM)
+        .extension(state)
+        .extension(identity)
+        .body(Body::empty())
+        .unwrap();
+    let (status, body) = answer_of(app.oneshot(call).await.unwrap()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"]["type"], "no_db_connection");
+    assert_eq!(body["error"]["code"], "503");
+}
+
+#[tokio::test]
+async fn cache_failure() {
+    let ownership = ContainerOwnership::new(FakeObjects::default(), Arc::new(|| f64::NAN)).unwrap();
+    let routes = ContainerFileRoutes {
+        catalog: container_endpoints().unwrap(),
+        requests: ContainerFileRequests {
+            access: Arc::new(OwnershipAccess { ownership }),
+            processing: Arc::new(FakeProcessing::default()),
+        },
+    };
+    let call = request(Method::GET, CONTENT, "");
+    let (status, body) = answer_of(routes.router().unwrap().oneshot(call).await.unwrap()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body["error"]["type"], "internal_server_error");
+}
+
+#[rstest]
 #[case::missing(format!("{PURPOSE}--parts--\r\n"), "Missing required 'file' field")]
 #[case::missing_reserved(format!("{}--parts--\r\n", PURPOSE.replace("purpose", "api_base")), "Missing required 'file' field")]
 #[case::mixed_list(
@@ -74,11 +119,12 @@ async fn form_before_access(#[case] input: String, #[case] detail: &str) {
 }
 
 #[rstest]
-#[case::json(Method::DELETE, ITEM)]
-#[case::content(Method::GET, CONTENT)]
-#[case::upload(Method::POST, FILES)]
+#[case::json(Method::DELETE, ITEM, true)]
+#[case::content(Method::GET, CONTENT, true)]
+#[case::upload(Method::POST, FILES, true)]
+#[case::disabled(Method::GET, ITEM, false)]
 #[tokio::test]
-async fn mapped_once(#[case] method: Method, #[case] path: &str) {
+async fn mapped_once(#[case] method: Method, #[case] path: &str, #[case] include: bool) {
     let fixture = Fixture::new(FakeProcessing::failing(proxy_failure()));
     let mapped = ProxyException::new(ProxyExceptionInit {
         message: "provider refused".to_owned(),
@@ -87,10 +133,17 @@ async fn mapped_once(#[case] method: Method, #[case] path: &str) {
         param: Some("file".to_owned()),
         headers: BTreeMap::from([("x-litellm-call-id".to_owned(), "failed".to_owned())]),
         openai_code: None,
-        provider_specific_fields: BTreeMap::new(),
+        provider_specific_fields: BTreeMap::from([("reason".to_owned(), JsonValue::from("quota"))]),
     });
     *fixture.processing.mapped.lock().unwrap() = Some(mapped);
-    let response = fixture.send(request(method, path, FILE_PART)).await;
+    let mut config = master_key_config();
+    config
+        .sections
+        .error_body_call_id
+        .include_call_id_in_error_body = include;
+    let mut call = request(method, path, FILE_PART);
+    call.extensions_mut().insert(state_for(&config));
+    let response = fixture.send(call).await;
     assert_eq!(response.headers()["x-litellm-call-id"], "failed");
     let (status, body) = answer_of(response).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -98,6 +151,11 @@ async fn mapped_once(#[case] method: Method, #[case] path: &str) {
     assert_eq!(body["error"]["message"], "provider refused");
     assert_eq!(body["error"]["param"], "file");
     assert_eq!(body["error"]["code"], "400");
+    assert_eq!(body["error"]["provider_specific_fields"]["reason"], "quota");
+    let id = body["error"]
+        .get("litellm_call_id")
+        .and_then(JsonValue::as_str);
+    assert_eq!(id, include.then_some("failed"));
     assert_eq!(
         fixture.processing.failures(),
         [RequestFailure::Process(proxy_failure())]
