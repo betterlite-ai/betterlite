@@ -7,7 +7,7 @@ use chrono::DateTime;
 use http::HeaderMap;
 use num_traits::ToPrimitive as _;
 use regex::Regex;
-use rust_decimal::Decimal;
+use rust_decimal::{Decimal, Error as DecimalError};
 use secrecy::{ExposeSecret as _, SecretSlice};
 use serde::de::IgnoredAny;
 use thiserror::Error;
@@ -60,6 +60,8 @@ pub enum ReplyError {
     UnsupportedMediaType,
     #[error("invalid retry delay")]
     RetryAfter(#[source] Option<chrono::ParseError>),
+    #[error("retry delay outside the decimal range")]
+    RetryNumber(#[source] DecimalError),
     #[error("invalid grant header pattern")]
     Pattern(#[from] regex::Error),
     #[error("the token response is not UTF-8")]
@@ -156,9 +158,8 @@ fn retry_seconds(raw: &str, now: i64) -> Result<Decimal, ReplyError> {
     if raw
         .splitn(2, '.')
         .all(|part| !part.is_empty() && part.as_bytes().iter().all(u8::is_ascii_digit))
-        && let Ok(seconds) = raw.parse::<Decimal>()
     {
-        return Ok(seconds);
+        return raw.parse().map_err(ReplyError::RetryNumber);
     }
     let date =
         DateTime::parse_from_rfc2822(raw).map_err(|source| ReplyError::RetryAfter(Some(source)))?;
