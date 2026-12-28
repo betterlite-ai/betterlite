@@ -71,12 +71,21 @@ fn browser_router(state: &Arc<ServerState>) -> Router {
 }
 
 #[rstest]
-#[case::cookie_only(None)]
-#[case::conflict(Some("Bearer sk-other"))]
+#[case::cookie_only("", None, None)]
+#[case::conflict("", None, Some("Bearer sk-other"))]
+#[case::preflight("?model_list=foo", Some("Bearer sk-session"), Some("Bearer master"))]
+#[case::after_preflight("", Some("Bearer master"), Some("Bearer sk-session"))]
 #[tokio::test]
-async fn browser_failure_hook_matches_the_cookie_key_hash(#[case] alternate: Option<&str>) {
+async fn browser_failure_hook_matches_the_key_hash_at_denial(
+    #[case] query: &str,
+    #[case] authorization: Option<&str>,
+    #[case] alternate: Option<&str>,
+) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("master"));
+    if authorization.is_some() {
+        config.sections.auth_headers.custom_key_header_name = Some("X-LiteLLM-Api-Key".to_owned());
+    }
     let state = state_for(&config);
     *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse {
         when: |call| {
@@ -87,9 +96,13 @@ async fn browser_failure_hook_matches_the_cookie_key_hash(#[case] alternate: Opt
         },
         param: "session",
     }));
-    let cookie = signed_cookie(r#"{"login_method":"sso","key":"sk-session"}"#);
-    let mut request =
-        Request::get("/v1/mcp/server/oauth/docs/authorize").header(header::COOKIE, cookie);
+    let mut request = Request::get(format!("/v1/mcp/server/oauth/docs/authorize{query}"));
+    if let Some(value) = authorization {
+        request = request.header(header::AUTHORIZATION, value);
+    } else {
+        let cookie = signed_cookie(r#"{"login_method":"sso","key":"sk-session"}"#);
+        request = request.header(header::COOKIE, cookie);
+    }
     if let Some(value) = alternate {
         request = request.header("x-litellm-api-key", value);
     }

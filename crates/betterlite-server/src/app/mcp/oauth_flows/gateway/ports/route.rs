@@ -1,11 +1,9 @@
 use super::{Access, Arc, AuthFailure, errors::missing};
-use crate::auth::auth_headers::lowercased_headers;
 use crate::auth::{auth_identity::AuthContext, failures::stage_failure_response};
 use crate::virtual_key_auth::{BrowserKey, PopulatedRequest, authorize, request_route};
 use axum::body::{Body, to_bytes};
 use axum::response::Response;
 use betterlite_auth::auth_errors::request_state::DeferredBody;
-use betterlite_auth::auth_headers::credential::custom_key_header;
 use betterlite_auth::bearer_credentials::get_bearer_token;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -80,12 +78,8 @@ impl RouteAuth for Access {
             parts.extensions.remove::<AuthContext>();
         }
         if browser {
-            let settings = &state.auth_headers.settings;
-            let selected = match settings.custom_key_header_name.as_deref() {
-                Some(name) => custom_key_header(&lowercased_headers(&parts.headers), name),
-                None => get_bearer_token(api_key).unwrap_or_default(),
-            };
-            parts.extensions.insert(BrowserKey(selected));
+            let original = get_bearer_token(api_key).unwrap_or_default();
+            parts.extensions.insert(BrowserKey(original));
         }
         if browser || !request_data.is_empty() {
             let parsed = DeferredBody {
