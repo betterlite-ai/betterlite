@@ -46,6 +46,7 @@ use super::optional_params::drop_host_params;
 use super::service;
 use super::{GatewayMessagesConfig, GatewayMessagesDispatch, gateway_selector};
 
+mod advisor;
 mod bridge_log;
 mod cache_tests;
 mod chat_bridge_tests;

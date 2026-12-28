@@ -12,6 +12,7 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::executors::DuplicateCallType;
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_generic::RouterGeneric;
@@ -19,13 +20,17 @@ use betterlite_tokenizer::count::error::CountError;
 use tokio::runtime::Handle;
 
 use self::ports::Wiring;
+use super::endpoints::{Services, provider};
 use super::settings::RouterConfig;
 use crate::completion::RagCompletion;
 use crate::completion::error::SessionError;
 use crate::messages::error::SessionError as MessagesBuildError;
+use crate::responses::session::SessionState;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum BuildError {
+    #[error("router endpoint initialization failed: {0}")]
+    Endpoint(#[source] Box<GenericError>),
     #[error("the router could not be built: {0}")]
     Router(#[source] Box<ProxyRouterError>),
     #[error("the tokenizer counter could not be built: {0}")]
@@ -55,23 +60,34 @@ pub(super) struct AssemblyInput {
 }
 
 pub(super) struct Assembled {
+    pub(super) session: Arc<SessionState>,
     pub(super) router: Arc<ProxyRouter>,
     pub(super) completion: Arc<RouterCompletion>,
+    pub(super) endpoints: Services,
     pub(super) generic: Arc<RouterGeneric>,
 }
 
 #[cfg_attr(test, mutants::skip)]
 pub(super) fn assemble(input: AssemblyInput) -> Result<Assembled, BuildError> {
+    let registry = provider::entries(
+        &input.client,
+        Arc::clone(&input.clock),
+        input.config.environment.clone(),
+        input.tool_calls.view(None),
+    )
+    .map_err(|source| BuildError::Endpoint(Box::new(source)))?;
     let wiring = Wiring::new(input)?;
     let target = target()?;
     let completion = ports::completion::build(&wiring, target);
     wiring.state.summary.bind(&completion);
-    let generic = ports::generic::build(&wiring, &completion)?;
+    let (generic, endpoints) = ports::generic::build(&wiring, &completion, registry.entries)?;
     wiring.state.summary.bind_generic(&generic);
     Ok(Assembled {
+        session: registry.state,
         router: Arc::clone(&wiring.router),
         completion,
         generic,
+        endpoints,
     })
 }
 
