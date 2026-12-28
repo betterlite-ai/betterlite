@@ -24,7 +24,7 @@ use tower::ServiceExt as _;
 
 use super::super::dispatch::azure::{
     Grants,
-    password::{Password, password_grant},
+    password::{Password, password_grant, rejected},
 };
 use super::{
     DeleteState, OK, answer_of, caller_through_key_stage, delete, deployment, gateway,
@@ -110,8 +110,13 @@ impl password::Transport for Password<Authority> {
             return Ok(response);
         }
         let status = format!("{} Authority", response.status);
-        let headers = [("content-type", self.0.media)];
-        let answer = reply(&status, &headers, response.body.expose_secret());
+        let header = [("content-type", self.0.media)];
+        let headers: &[(&str, &str)] = if self.0.media.is_empty() {
+            &[]
+        } else {
+            &header
+        };
+        let answer = reply(&status, headers, response.body.expose_secret());
         let listener = serve(answer, Duration::ZERO).unwrap();
         let mut local = request.clone();
         local.url = format!("http://{}/token", listener.address);
@@ -200,6 +205,16 @@ async fn send(app: &Router, model: &str) -> Response {
 #[case::error_only(403, JSON, ERROR, 403, "permission_error")]
 #[case::plain_text(403, "text/plain", ERROR, 500, "internal_server_error")]
 #[case::structured(403, JSON, STRUCTURED, 403, "permission_error")]
+#[case::missing_type(403, "", STRUCTURED, 403, "permission_error")]
+#[case::text_json(403, "text/json", ERROR, 403, "permission_error")]
+#[case::xml_fallback(403, "application/xml", ERROR, 403, "permission_error")]
+#[case::mixed(
+    403,
+    JSON,
+    r#"{"access_token":"issued","error":"invalid_grant"}"#,
+    500,
+    "internal_server_error"
+)]
 #[case::json_suffix(
     403,
     "Application/Problem+Json; charset=utf-8",
@@ -297,8 +312,10 @@ fn replays_the_azure_password_grant_corpus(
 ) {
     let bytes = fs::read(&path).unwrap();
     let result = password_grant(&bytes, "client");
+    let rejection = rejected("", &bytes);
     match path.file_name().unwrap().to_str() {
         Some("valid" | "audiences") => {
+            assert!(!rejection.unwrap());
             let body = result.unwrap();
             let text = body.expose_secret();
             assert!(!text.contains("unused-refresh"));
@@ -307,6 +324,13 @@ fn replays_the_azure_password_grant_corpus(
             assert_eq!(decoded.record.client_id, "client");
             assert_eq!(decoded.refresh_in, Some(1800));
             assert_eq!(decoded.expires_in, 3600);
+        }
+        Some("structured" | "oauth") => assert!(rejection.unwrap()),
+        Some("mixed" | "empty") => assert!(!rejection.unwrap()),
+        Some("invalid-json") => {
+            let failure = rejection.unwrap_err();
+            let cause = failure.get_ref().unwrap().source().unwrap();
+            assert!(cause.is::<serde_json::Error>());
         }
         Some("wrong-audience" | "missing-exp" | "malformed") => {
             assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);

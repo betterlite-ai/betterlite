@@ -3,7 +3,6 @@ use super::{Arc, AzureHttp, SecretString};
 use betterlite_auth::jwt_claims::decode::unverified_claims;
 use betterlite_azure::azure_client_secret::transport::{HttpMethod, HttpReply};
 use betterlite_azure::azure_username_password::transport::{HttpRequest, Transport};
-use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_server_passthrough::passthrough_reply::parts::header_map;
 use fancy_regex::Regex;
@@ -11,7 +10,7 @@ use http::{HeaderValue, Method, header::CONTENT_TYPE};
 use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize, de::IgnoredAny};
 use serde_with::{DisplayFromStr, OneOrMany, PickFirst, serde_as};
-use std::{collections::BTreeMap, fmt, io, io::ErrorKind::InvalidData, time::Duration};
+use std::{collections::BTreeMap, fmt, io, io::Error, io::ErrorKind::InvalidData, time::Duration};
 #[derive(thiserror::Error)]
 pub(super) enum GrantError {
     #[error("Azure token endpoint returned HTTP {0}")]
@@ -56,10 +55,10 @@ struct Claims {
 }
 pub fn password_grant(bytes: &[u8], client: &str) -> io::Result<SecretString> {
     let grant: Grant<SecretString, SecretString> = serde_json::from_slice(bytes)
-        .map_err(|source| io::Error::new(InvalidData, GrantError::Response(source)))?;
+        .map_err(|source| Error::new(InvalidData, GrantError::Response(source)))?;
     let jwt = unverified_claims(grant.identity.expose_secret()).ok_or(InvalidData)?;
     let mut claims = Claims::deserialize(jwt.json)
-        .map_err(|source| io::Error::new(InvalidData, GrantError::Claims(source)))?;
+        .map_err(|source| Error::new(InvalidData, GrantError::Claims(source)))?;
     // MSAL accepts an audience list. The Azure account record stores only this client.
     let audience = claims.aud.into_iter().find(|value| value == client);
     claims.aud = vec![audience.ok_or(InvalidData)?];
@@ -74,19 +73,18 @@ pub fn password_grant(bytes: &[u8], client: &str) -> io::Result<SecretString> {
     };
     Ok(SecretString::from(serde_json::to_string(&validated)?))
 }
-fn rejected(reply: &UpstreamResponse) -> io::Result<bool> {
+pub fn rejected(mime: &str, body: &[u8]) -> io::Result<bool> {
     // Azure defaults to JSON without a type and retries it after XML decoding fails.
     let pattern =
         r"(?i)^\s*(?:(?:application|text)/(?:[a-z0-9+.-]+\+)?json|[^;]*xml[^;]*)\s*(?:;|$)";
-    let header = reply.headers.get(CONTENT_TYPE);
-    let text = header.map_or(Ok(""), HeaderValue::to_str);
-    let mime = text.map_err(io::Error::other)?;
-    let matches = Regex::new(pattern).and_then(|types| types.is_match(mime));
-    if !mime.is_empty() && !matches.map_err(io::Error::other)? {
-        return Ok(false);
+    if !mime.is_empty() {
+        let matches = Regex::new(pattern).and_then(|types| types.is_match(mime));
+        if !matches.map_err(Error::other)? {
+            return Ok(false);
+        }
     }
-    let fields = serde_json::from_slice::<BTreeMap<String, IgnoredAny>>(&reply.body)
-        .map_err(|source| io::Error::new(InvalidData, GrantError::Response(source)))?;
+    let fields = serde_json::from_slice::<BTreeMap<String, IgnoredAny>>(body)
+        .map_err(|source| Error::new(InvalidData, GrantError::Response(source)))?;
     Ok(fields.contains_key("error") && !fields.contains_key("access_token"))
 }
 pub(crate) struct Password<Http>(pub(crate) Arc<Http>);
@@ -96,25 +94,27 @@ impl Transport for Password<AzureHttp> {
             return self.0.send(request);
         }
         let mut form = form_urlencoded::Serializer::new(String::new());
-        form.extend_pairs(&request.form);
         let post = OutboundRequest {
             method: Method::POST,
-            url: request.url.parse().map_err(io::Error::other)?,
+            url: request.url.parse().map_err(Error::other)?,
             query: request.query.clone(),
-            headers: header_map(&request.headers).map_err(io::Error::other)?,
+            headers: header_map(&request.headers).map_err(Error::other)?,
             body: RequestBody::Bytes {
                 content_type: HeaderValue::from_static("application/x-www-form-urlencoded"),
-                data: form.finish().into_bytes(),
+                data: form.extend_pairs(&request.form).finish().into_bytes(),
             },
             deadline: Duration::from_secs(30),
         };
         let send = self.0.client.send_buffered(post);
-        let reply = self.0.runtime.block_on(send).map_err(io::Error::other)?;
+        let reply = self.0.runtime.block_on(send).map_err(Error::other)?;
         let status = reply.status;
+        let header = reply.headers.get(CONTENT_TYPE);
+        let media = header.map_or(Ok(""), HeaderValue::to_str);
+        let mime = media.map_err(Error::other)?;
         let body = match status {
-            500.. => SecretString::from(String::from_utf8(reply.body).map_err(io::Error::other)?),
-            400..500 if rejected(&reply)? => return Err(io::Error::other(Rejected(status))),
-            400..500 => return Err(io::Error::from(InvalidData)),
+            500.. => SecretString::from(String::from_utf8(reply.body).map_err(Error::other)?),
+            400..500 if rejected(mime, &reply.body)? => return Err(Error::other(Rejected(status))),
+            400..500 => return Err(Error::from(InvalidData)),
             _ => {
                 let field = request.form.iter().find(|(key, _)| key == "client_id");
                 let (_, client) = field.ok_or(InvalidData)?;
