@@ -1,13 +1,13 @@
 use super::{Ports, tokens::rows};
-use crate::app::mcp::identity::access::registry::snapshot;
 use async_trait::async_trait;
 use betterlite_mcp::{
     client::tools::{progress::ProgressHost, result::ToolCallResult},
     openapi_tools::{
         output::OpenApiToolOutput, request_headers::OpenApiCallContext, tool::OpenApiToolError,
     },
+    outbound_credentials::collaborators::OAuthTokenStore as _,
     request_context::McpContext,
-    rest_access::{error::RestAccessError, user_tokens::UserTokenReads as _},
+    rest_access::error::RestAccessError,
     tool_registry::handler::ToolHandlerError,
     wire_compat::{
         errors::UpstreamAuthError,
@@ -30,21 +30,16 @@ use betterlite_server_mcp::mcp::{
     },
 };
 use secrecy::ExposeSecret as _;
-use std::{
-    convert::Infallible,
-    sync::{Arc, PoisonError},
-};
-
-pub(super) struct Executor(pub Arc<Ports>);
+use std::{convert::Infallible, sync::Arc};
 
 #[async_trait]
-impl LocalTools for Executor {
+impl LocalTools for &Ports {
     fn exposes(&self, name: &str) -> bool {
-        self.0.mcp.core.registry.tools.get_tool(name).is_some()
+        self.mcp.core.registry.tools.get_tool(name).is_some()
     }
 
     async fn call(&self, request: LocalCall<'_>) -> Result<ToolOutcome, LocalToolError> {
-        let tools = &self.0.mcp.core.registry.tools;
+        let tools = &self.mcp.core.registry.tools;
         let tool = tools
             .get_tool(request.name)
             .ok_or_else(|| LocalToolError::NotFound(request.name.to_owned()))?;
@@ -55,7 +50,6 @@ impl LocalTools for Executor {
             auth_header: request
                 .context
                 .mcp_auth_header
-                .as_ref()
                 .map(|value| value.expose_secret().to_owned()),
             ..OpenApiCallContext::default()
         };
@@ -82,7 +76,7 @@ impl LocalTools for Executor {
     }
 }
 
-impl ProgressHost for Executor {
+impl ProgressHost for Ports {
     type Error = Infallible;
     async fn report(&self, progress: f64, total: Option<f64>) -> Result<(), Infallible> {
         tracing::debug!(progress, ?total, "MCP tool progress");
@@ -90,23 +84,14 @@ impl ProgressHost for Executor {
     }
 }
 
-fn oauth_reader(ports: &Arc<Ports>) -> Box<OAuthRead> {
-    let source = Arc::clone(ports);
+fn oauth_reader(ports: &Ports) -> Box<OAuthRead> {
+    let cache = Arc::clone(&ports.mcp.tokens.caches.oauth);
     Box::new(move |server, user| {
-        let service = Arc::clone(&source);
+        let store = Arc::clone(&cache);
         Box::pin(async move {
-            let credential = service
-                .stored_credential(user, &server.fields.server_id)
-                .await;
-            let stored = match credential {
-                Ok(value) => value,
-                Err(error) => {
-                    tracing::debug!(%error,"MCP credential unavailable");
-                    return Ok(None);
-                }
-            };
-            let token = service.valid_token(user, server, stored).await;
-            Ok(token.ok().flatten().and_then(|value| value.access_token))
+            let token = store.fetch(user, &server.fields.server_id).await;
+            let read = token.inspect_err(|error| tracing::warn!(%error, "MCP OAuth unavailable"));
+            Ok(read.ok().flatten().map(|value| value.access_token))
         })
     })
 }
@@ -115,7 +100,7 @@ fn tool_request<'call>(
     ports: &Ports,
     call: ManagedCall<'call>,
     headers: &'call HeaderSanitizeContext<'call>,
-) -> ToolCall<'call, Executor> {
+) -> ToolCall<'call, Ports> {
     let core = &ports.mcp.core;
     let hooks = Arc::clone(&ports.hooks);
     ToolCall {
@@ -140,23 +125,18 @@ fn tool_request<'call>(
 }
 
 #[async_trait]
-impl ManagedTools for Executor {
+impl ManagedTools for &Ports {
     async fn call(&self, request: ManagedCall<'_>) -> Result<ToolCallResult, ManagedError> {
-        let ports = self.0.as_ref();
+        let ports = *self;
         let core = &ports.mcp.core;
         let registry = &core.registry;
-        let servers = snapshot(registry).await;
-        let shared = &registry.owners;
-        let owners = shared
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let (servers, owners) = ports.routing().await;
         let store = rows(ports).map_err(|error| ManagedError::Failed(error.to_string()))?;
         let db = store.as_ref().map(|rows| DatabaseRead {
             rows,
             cipher: &registry.parts.cipher,
         });
-        let oauth = oauth_reader(&self.0);
+        let oauth = oauth_reader(ports);
         let manager = ToolCalls {
             lookup: Lookup {
                 registry: &servers,

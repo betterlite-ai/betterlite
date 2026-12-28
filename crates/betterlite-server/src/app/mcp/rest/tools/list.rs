@@ -101,17 +101,14 @@ impl ToolListPorts for Ports {
     }
 
     fn outcome_wire_value(&self, outcome: &ServerOutcome) -> OutcomeWire {
-        match outcome {
-            ServerOutcome::Ok { tool_count } => OutcomeWire {
-                status: "ok",
-                tool_count: Some(*tool_count),
-                http_status: None,
-            },
-            ServerOutcome::Fault(fault) => OutcomeWire {
-                status: fault.tag.as_str(),
-                http_status: fault.status_code,
-                tool_count: None,
-            },
+        let (status, tool_count, http_status) = match outcome {
+            ServerOutcome::Ok { tool_count } => ("ok", Some(*tool_count), None),
+            ServerOutcome::Fault(fault) => (fault.tag.as_str(), None, fault.status_code),
+        };
+        OutcomeWire {
+            status,
+            tool_count,
+            http_status,
         }
     }
 

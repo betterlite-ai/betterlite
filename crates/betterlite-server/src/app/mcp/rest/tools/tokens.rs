@@ -59,28 +59,21 @@ impl TokenEndpointPost for Ports {
                 .map(|(key, value)| (key.clone(), value.expose_secret().to_owned()))
                 .collect()
         };
-        self.mcp
-            .tokens
-            .credentials
-            .post
-            .post_form(url, &reveal(form), &reveal(headers))
+        let post = &self.mcp.tokens.credentials.post;
+        post.post_form(url, &reveal(form), &reveal(headers))
             .await
             .ok_or_else(|| Error::Port("MCP OAuth refresh failed".to_owned()))
     }
 }
 
 pub(super) fn rows(ports: &Ports) -> Result<Option<McpTableStore<'_>>, Error> {
-    ports
-        .mcp
-        .tokens
-        .credentials
-        .stores
-        .as_ref()
-        .map(|stores| {
-            McpTableStore::new(Some(stores.client()), redis_config_change_publisher(None))
-                .map_err(|error| Error::Port(error.to_string()))
-        })
-        .transpose()
+    let Some(stores) = &ports.mcp.tokens.credentials.stores else {
+        return Ok(None);
+    };
+    let publish = redis_config_change_publisher(None);
+    McpTableStore::new(Some(stores.client()), publish)
+        .map(Some)
+        .map_err(|error| Error::Port(error.to_string()))
 }
 fn reads<'call>(
     ports: &'call Ports,

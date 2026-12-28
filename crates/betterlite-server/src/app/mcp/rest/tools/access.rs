@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use super::Ports;
 use crate::app::mcp::{
-    identity::access::{View, registry::union},
+    identity::access::{Snapshot, View, registry::union},
     toolsets::cache::AuthToolsetCache,
 };
 use async_trait::async_trait;
@@ -60,6 +60,15 @@ impl ToolsetPermissions for &View<'_> {
     }
 }
 
+impl Ports {
+    async fn access_snapshot(&self) -> Result<Snapshot<'_>, Error> {
+        self.sources
+            .snapshot()
+            .await
+            .map_err(|error| Error::Port(error.to_string()))
+    }
+}
+
 impl AccessContexts for Ports {
     async fn contexts(&self, auth: &Auth) -> Result<Vec<Auth>, Error> {
         self.sources
@@ -76,20 +85,12 @@ impl AccessContexts for Ports {
 }
 impl ActingPorts for Ports {
     async fn acting_user_auth(&self, auth: &Auth) -> Result<Auth, Error> {
-        let data = self
-            .sources
-            .snapshot()
-            .await
-            .map_err(|error| Error::Port(error.to_string()))?;
+        let data = self.access_snapshot().await?;
         let models = data.models();
         Ok(data.view(&models).session().acting_user_auth(auth).await)
     }
     async fn toolset_by_name(&self, name: &str) -> Result<Option<ToolsetRef>, Error> {
-        let data = self
-            .sources
-            .snapshot()
-            .await
-            .map_err(|error| Error::Port(error.to_string()))?;
+        let data = self.access_snapshot().await?;
         let store = data.tools.as_ref().ok_or_else(|| Error::Http {
             status: 500,
             detail: RestDetail::Error {
@@ -107,11 +108,7 @@ impl ActingPorts for Ports {
         }))
     }
     async fn apply_toolset_scope(&self, auth: &Auth, id: &str) -> Result<Auth, Error> {
-        let data = self
-            .sources
-            .snapshot()
-            .await
-            .map_err(|error| Error::Port(error.to_string()))?;
+        let data = self.access_snapshot().await?;
         let models = data.models();
         let view = &data.view(&models);
         let scope = ToolsetScope {
@@ -128,11 +125,7 @@ pub(super) async fn permissions(
     id: &str,
     auth: &Auth,
 ) -> Result<Option<Vec<String>>, Error> {
-    let data = ports
-        .sources
-        .snapshot()
-        .await
-        .map_err(|error| Error::Port(error.to_string()))?;
+    let data = ports.access_snapshot().await?;
     let models = data.models();
     let view = &data.view(&models);
     let access = ToolAccess {

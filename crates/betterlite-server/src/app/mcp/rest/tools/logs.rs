@@ -39,6 +39,14 @@ struct Log {
     failed: OnceLock<Arc<Mutex<LoggingState>>>,
 }
 
+impl Log {
+    fn take_pending(&self) -> Option<LoggingState> {
+        self.pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+    }
+}
 impl ToolCallLogs for Ports {
     fn call_log(&self, logging: LoggingState, data: &RequestData) -> Box<dyn CallLog> {
         Box::new(Log {
@@ -98,11 +106,7 @@ impl ToolCallLog for Log {
             structured_content: convert(&result.structured_content)?,
             is_error: result.is_error,
         };
-        let pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let pending = self.take_pending();
         let Some(mut state) = pending else {
             return Ok(result);
         };
@@ -117,11 +121,7 @@ impl ToolCallLog for Log {
     }
 
     async fn record(&self, record: CallRecord<'_>, start: Time, end: Time) -> Result<(), LogError> {
-        let pending = self
-            .pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let pending = self.take_pending();
         let Some(state) = pending else {
             return Ok(());
         };
@@ -130,13 +130,12 @@ impl ToolCallLog for Log {
             CallRecord::Success(result) => {
                 let exit = SuccessExit::for_server(&self.server)
                     .map_err(|error| LogError::Failed(error.to_string()))?;
-                exit.log_full_reply(
-                    &handle,
-                    FullReply {
-                        result: SuccessResult::Typed(convert(result)?),
-                        answered_at: end,
-                    },
-                );
+                let typed = SuccessResult::Typed(convert(result)?);
+                let reply = FullReply {
+                    result: typed,
+                    answered_at: end,
+                };
+                exit.log_full_reply(&handle, reply);
             }
             CallRecord::Failure(failure) => {
                 let exit = FailureExit::for_server(&self.server)

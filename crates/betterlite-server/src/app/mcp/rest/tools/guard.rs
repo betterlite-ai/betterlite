@@ -30,12 +30,8 @@ use std::{collections::BTreeMap, convert::Infallible, fmt::Display, sync::Arc};
 impl AlertSender for Ports {
     type Error = Infallible;
     async fn send(&self, request: AlertRequest<'_>) -> Result<(), Infallible> {
-        tracing::warn!(
-            alert_type = request.alert_type.as_str(),
-            level = request.level,
-            "{}",
-            request.message
-        );
+        let alert_type = request.alert_type.as_str();
+        tracing::warn!(alert_type, level = request.level, "{}", request.message);
         Ok(())
     }
 }
@@ -49,19 +45,17 @@ fn failure(error: impl Display) -> GuardrailFailure {
 }
 
 fn principal(caller: &CallerContext) -> Result<UserAPIKeyAuth, GuardrailFailure> {
-    let fields = [
+    let mut fields = BTreeMap::new();
+    for (name, value) in [
         ("api_key", &caller.api_key_hash),
         ("user_id", &caller.user_id),
         ("team_id", &caller.team_id),
         ("end_user_id", &caller.end_user_id),
-    ]
-    .into_iter()
-    .filter_map(|(name, value)| {
-        value
-            .clone()
-            .map(|text| (name.to_owned(), JsonData::String(text)))
-    })
-    .collect();
+    ] {
+        if let Some(text) = value {
+            fields.insert(name.to_owned(), JsonData::String(text.clone()));
+        }
+    }
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).map_err(failure)
 }
 

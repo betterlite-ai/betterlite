@@ -147,7 +147,6 @@ async fn virtual_catalog() {
     assert_eq!(outcome.status, "ok");
 }
 
-use super::execution::Executor;
 use betterlite_mcp::{
     openapi_tools::{output::OpenApiToolOutput, request_headers::OpenApiCallContext},
     tool_registry::handler::{ToolHandler, ToolHandlerError},
@@ -192,14 +191,14 @@ fn context() -> CallContext<'static> {
 }
 #[tokio::test]
 async fn registered_local_tool() {
-    let ports = Arc::new(ports());
+    let ports = ports();
     ports.mcp.core.registry.tools.register_tool(
         "serialize",
         "serialize",
         Object::new(),
         Arc::new(Echo),
     );
-    let executor = Executor(ports);
+    let executor = &ports;
     assert!(executor.exposes("serialize"));
     assert!(!executor.exposes("absent"));
     let request = LocalCall {
@@ -223,7 +222,7 @@ async fn registered_local_tool() {
 
 #[tokio::test]
 async fn missing_managed_tool() {
-    let executor = Executor(Arc::new(ports()));
+    let executor = &ports();
     let call = ManagedCall {
         context: context(),
         server_name: "unknown",

@@ -29,14 +29,10 @@ impl BoxedToolLister for Lister {
                 .0
                 .upgrade()
                 .ok_or_else(|| ToolListError::Failed("MCP listing stopped".to_owned()))?;
-            let tools = listing
-                .server_tools(
-                    server,
-                    &ListingRequest::default(),
-                    &mut McpContext::default(),
-                )
-                .await
-                .map_err(|error| ToolListError::Failed(error.to_string()))?;
+            let request = ListingRequest::default();
+            let mut context = McpContext::default();
+            let result = listing.server_tools(server, &request, &mut context).await;
+            let tools = result.map_err(|error| ToolListError::Failed(error.to_string()))?;
             serde_json::to_value(tools)
                 .and_then(serde_json::from_value)
                 .map_err(|error| ToolListError::Failed(error.to_string()))
@@ -91,12 +87,11 @@ impl ToolWarmUp for &Ports {
         headers: &HeaderInput<'_>,
     ) {
         let mut context = McpContext::default();
-        let prepared = match prepare_headers(server, headers, &mut context) {
-            Ok(prepared) => prepared,
-            Err(error) => {
-                tracing::warn!(%error,"MCP warm-up headers unavailable");
-                return;
-            }
+        let resolved = prepare_headers(server, headers, &mut context);
+        let Ok(prepared) =
+            resolved.inspect_err(|error| tracing::warn!(%error,"MCP warm-up headers unavailable"))
+        else {
+            return;
         };
         let auth = prepared.auth.map(|value| match value {
             ServerAuth::Headers(map) => AuthValue::Headers(map),

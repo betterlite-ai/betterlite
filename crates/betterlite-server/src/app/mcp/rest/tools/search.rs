@@ -72,11 +72,8 @@ impl SearchSettings for RequestSearch<'_> {
     }
 
     fn skill_embedding_model(&self) -> Option<&str> {
-        self.config
-            .sections
-            .claude_skill_write
-            .skill_search_embedding_model
-            .as_deref()
+        let skills = &self.config.sections.claude_skill_write;
+        skills.skill_search_embedding_model.as_deref()
     }
 
     fn mcp_tool_search_settings(

@@ -1,15 +1,12 @@
 mod tests;
 
-use super::{
-    Ports,
-    execution::{Executor, byok},
-    startup,
-    tokens::rows,
-};
+use super::{Ports, execution::byok, startup, tokens::rows};
 use crate::api::mcp_rest_tool_execution::{failure::ToolCallFailure, ports::ExecuteToolCall};
 use crate::app::mcp::identity::access::registry::snapshot;
 use betterlite_mcp::{
-    client::tools::result::ToolCallResult, rest_access::error::RestAccessError,
+    client::tools::result::ToolCallResult,
+    registry::{servers::ServerRegistry, tool_owner::ToolOwners},
+    rest_access::error::RestAccessError,
     wire_compat::tool_outcome::WireCompat,
 };
 use betterlite_models::decisions::Json;
@@ -27,7 +24,7 @@ use betterlite_server_mcp::mcp::{
 };
 use std::{
     mem,
-    sync::{Arc, Mutex, OnceLock, PoisonError},
+    sync::{Mutex, OnceLock, PoisonError},
 };
 
 impl<'call> From<ExecuteToolCall<'call>> for Call<'call> {
@@ -106,24 +103,29 @@ impl ToolCallLog for Details {
     }
 }
 
+impl Ports {
+    pub(super) async fn routing(&self) -> (ServerRegistry, ToolOwners) {
+        let registry = &self.mcp.core.registry;
+        let servers = snapshot(registry).await;
+        let owners = registry
+            .owners
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        (servers, owners.clone())
+    }
+}
 type Reply = Result<ToolCallResult, ToolCallFailure>;
 
 pub(super) async fn execute(ports: &Ports, call: Call<'_>) -> Reply {
     let core = &ports.mcp.core;
     let registry = &core.registry;
     startup::install(registry, &ports.upstream.listing).await;
-    let servers = snapshot(registry).await;
-    let owners = registry
-        .owners
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let (servers, owners) = ports.routing().await;
     let store = rows(ports).map_err(ToolCallFailure::from_access)?;
     let db = store.as_ref().map(|rows| DatabaseRead {
         rows,
         cipher: &registry.parts.cipher,
     });
-    let shared = Arc::new(ports.clone());
     let data = Mutex::new(call.request_data.clone());
     let ops = Operations {
         routing: RegistryRouting {
@@ -132,8 +134,8 @@ pub(super) async fn execute(ports: &Ports, call: Call<'_>) -> Reply {
             prefixes: &registry.prefixes,
             stdio: &core.payload.stdio,
         },
-        managed: Executor(Arc::clone(&shared)),
-        local: Executor(shared),
+        managed: ports,
+        local: ports,
         warm_up: ports,
         post: ports,
         log: Details {
