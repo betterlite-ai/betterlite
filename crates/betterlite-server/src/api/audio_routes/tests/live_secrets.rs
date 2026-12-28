@@ -1,0 +1,149 @@
+#![cfg(test)]
+
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::StatusCode;
+use betterlite_secret_managers::secret_lookup::live::fake::RecordingReader;
+use rstest::rstest;
+
+use super::provider_reads::configured_routes;
+use super::support::{
+    SPEECH_BODY, body_bytes, body_json, config_with, post, post_json, transcription_form,
+};
+use crate::api::audio_routes::AudioState;
+use crate::api::audio_routes::production::upstream::{Upstream, serve};
+
+const KEY: &str = "OPENAI_API_KEY";
+const PROJECT: &str = "OPENAI_PROJECT";
+const SPEECH: &str = "/v1/audio/speech";
+const TRANSCRIPTION: &str = "/v1/audio/transcriptions";
+
+fn routes(base: &str, hosted: &str, reader: &Arc<RecordingReader>) -> AudioState {
+    let source = format!(
+        "model_list:
+  - model_name: tts
+    litellm_params: {{model: openai/tts-1, api_base: '{base}/v1', timeout: 5}}
+  - model_name: whisper
+    litellm_params: {{model: openai/whisper-1, api_base: '{base}/v1', timeout: 5}}
+environment_variables: {{OPENAI_API_KEY: local}}"
+    );
+    let config = config_with(&source, &[(KEY, "startup")]);
+    configured_routes(config, Some(hosted), reader, None)
+}
+
+async fn upload(state: AudioState) {
+    let (content_type, payload) = transcription_form("whisper");
+    let response = post(
+        state,
+        TRANSCRIPTION,
+        &[("content-type", &content_type)],
+        None,
+        Body::from(payload),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = body_json(response).await;
+    assert_eq!(body.pointer("/text").unwrap().as_str(), Some("Hello"));
+}
+
+#[rstest]
+#[case::speech(SPEECH, "audio/mpeg", "audio")]
+#[case::transcription(TRANSCRIPTION, "application/json", r#"{"text":"Hello"}"#)]
+#[tokio::test]
+async fn live_routes_rotate_the_hosted_key(
+    #[case] path: &str,
+    #[case] media: &'static str,
+    #[case] body: &'static str,
+) {
+    let upstream = Upstream {
+        calls: Arc::default(),
+        status: StatusCode::OK,
+        body,
+        media,
+        location: None,
+    };
+    let (base, mut server) = serve(upstream.clone()).await;
+    let reader = Arc::new(RecordingReader::default());
+    let state = routes(&base, KEY, &reader);
+    set_key(&reader, "first");
+    send(state.clone(), path).await;
+    set_key(&reader, "rotated");
+    send(state, path).await;
+    server.shutdown().await;
+    let calls = upstream.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].path, path);
+    assert_eq!(calls[1].path, path);
+    assert_eq!(calls[0].headers["authorization"], "Bearer first");
+    assert_eq!(calls[1].headers["authorization"], "Bearer rotated");
+    assert_eq!(*reader.reads.lock().unwrap(), [KEY, KEY]);
+}
+
+fn set_key(reader: &RecordingReader, key: &str) {
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(KEY.to_owned(), key.to_owned());
+}
+
+async fn send(state: AudioState, path: &str) {
+    if path == SPEECH {
+        let response = post_json(state, path, SPEECH_BODY).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body_bytes(response).await, b"audio");
+    } else {
+        upload(state).await;
+    }
+}
+
+#[tokio::test]
+async fn live_unhosted_key_comes_from_shared_environment() {
+    let upstream = Upstream {
+        calls: Arc::default(),
+        status: StatusCode::OK,
+        body: "audio",
+        media: "audio/mpeg",
+        location: None,
+    };
+    let (base, mut server) = serve(upstream.clone()).await;
+    let reader = Arc::new(RecordingReader::default());
+    set_key(&reader, "unused");
+    send(routes(&base, PROJECT, &reader), SPEECH).await;
+    server.shutdown().await;
+    let calls = upstream.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].headers["authorization"], "Bearer local");
+    assert_eq!(*reader.reads.lock().unwrap(), [PROJECT]);
+}
+
+#[tokio::test]
+async fn live_base_replaces_the_default_and_keeps_a_deployment_key() {
+    let upstream = Upstream {
+        calls: Arc::default(),
+        status: StatusCode::OK,
+        body: "audio",
+        media: "audio/mpeg",
+        location: None,
+    };
+    let (base, mut server) = serve(upstream.clone()).await;
+    let reader = Arc::new(RecordingReader::default());
+    let name = "OPENAI_BASE_URL";
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(name.to_owned(), format!("{base}/v1"));
+    let source = "model_list:\n  - model_name: tts\n    litellm_params: {model: openai/tts-1, api_key: deployed, timeout: 5}";
+    let config = config_with(source, &[(name, "http://127.0.0.1:9/stale")]);
+    send(configured_routes(config, None, &reader, None), SPEECH).await;
+    server.shutdown().await;
+    let calls = upstream.calls.lock().unwrap().clone();
+    assert_eq!(calls[0].path, SPEECH);
+    assert_eq!(calls[0].headers["authorization"], "Bearer deployed");
+    assert_eq!(
+        *reader.reads.lock().unwrap(),
+        [name, "OPENAI_ORGANIZATION", PROJECT]
+    );
+}

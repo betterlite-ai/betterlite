@@ -1,0 +1,239 @@
+#![cfg(test)]
+
+use std::sync::Arc;
+
+use betterlite_config::sections::speech_call::Settings;
+use betterlite_models::resolution::{ResolutionRequest, resolve};
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use rstest::rstest;
+use secrecy::ExposeSecret as _;
+
+use super::super::branches::SpeechBranches as _;
+use super::super::call::SpeechCall;
+use super::super::error::SpeechFailure;
+use super::super::operations::SpeechOperationKind;
+use super::super::service::BranchCall;
+use super::support::{
+    Harness, RecordingTransport, base_call, header, loaded_settings, named_voice, object, runtime,
+};
+use crate::api::resource_sdk_settings::live_chains::fixtures::{answer, managed, reads, recording};
+
+const KEY: &str = "OPENAI_API_KEY";
+const ORGANIZATION: &str = "OPENAI_ORGANIZATION";
+const PROJECT: &str = "OPENAI_PROJECT";
+const AZURE_KEY: &str = "AZURE_API_KEY";
+const FIRST_KEY: &str = "AZURE_OPENAI_API_KEY";
+const TOKEN: &str = "AZURE_AD_TOKEN";
+
+fn speech(reader: &Arc<RecordingReader>) -> Harness<RecordingTransport> {
+    let mut harness = Harness::new(
+        Settings::default(),
+        RecordingTransport::ok("audio/mpeg", &[1]),
+        &[],
+    );
+    harness.secrets = live_with_reader(Arc::clone(reader), None, Arc::default());
+    harness
+}
+
+fn request(model: &str) -> SpeechCall {
+    SpeechCall {
+        voice: Some(named_voice("alloy")),
+        api_base: Some(String::from("https://speech.test/v1")),
+        ..base_call(model)
+    }
+}
+
+#[test]
+fn live_speech_rotates_the_hosted_key() {
+    let reader = recording(&[(KEY, "first")]);
+    let mut harness = speech(&reader);
+    harness.secrets = managed(&reader, &[KEY], &[(KEY, "local")]);
+    let call = request("openai/tts-1");
+    harness.run_ok(&call);
+    answer(&reader, KEY, "second");
+    harness.run_ok(&call);
+    let sent = harness.transport.sent();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(
+        header(&sent[0], "authorization").as_deref(),
+        Some("Bearer first")
+    );
+    assert_eq!(
+        header(&sent[1], "authorization").as_deref(),
+        Some("Bearer second")
+    );
+    assert_eq!(reads(&reader), [KEY, KEY]);
+}
+
+#[test]
+fn live_speech_asks_for_key_before_scopes() {
+    let reader = recording(&[(KEY, "managed")]);
+    let harness = speech(&reader);
+    harness.run_ok(&request("openai/tts-1"));
+    assert_eq!(reads(&reader), [KEY, ORGANIZATION, PROJECT]);
+    let sent = harness.transport.sent();
+    assert_eq!(sent[0].url.as_str(), "https://speech.test/v1/audio/speech");
+}
+
+#[test]
+fn live_speech_base_falls_through_to_the_map() {
+    let reader = recording(&[(KEY, "managed"), ("OPENAI_BASE_URL", "")]);
+    let harness = speech(&reader);
+    harness.secrets.environment.try_lock().unwrap().insert(
+        String::from("OPENAI_API_BASE"),
+        String::from("https://map.test/v1"),
+    );
+    let mut call = request("openai/tts-1");
+    call.api_base = None;
+    harness.run_ok(&call);
+    assert_eq!(
+        reads(&reader),
+        [
+            "OPENAI_BASE_URL",
+            "OPENAI_API_BASE",
+            KEY,
+            ORGANIZATION,
+            PROJECT
+        ]
+    );
+    assert_eq!(
+        harness.transport.sent()[0].url.as_str(),
+        "https://map.test/v1/audio/speech"
+    );
+}
+
+#[test]
+fn live_speech_configured_key_skips_the_manager() {
+    let reader = recording(&[(KEY, "unused")]);
+    let mut harness = speech(&reader);
+    harness.settings = loaded_settings("litellm_settings: {openai_key: global}", &[]);
+    harness.run_ok(&request("openai/tts-1"));
+    assert_eq!(reads(&reader), [ORGANIZATION, PROJECT]);
+    assert_eq!(
+        header(&harness.transport.sent()[0], "authorization").as_deref(),
+        Some("Bearer global")
+    );
+}
+
+#[test]
+fn live_speech_missing_key_still_reads_scopes() {
+    let reader = recording(&[]);
+    let harness = speech(&reader);
+    let failure = harness.run_err(&request("openai/tts-1"));
+    assert_eq!(reads(&reader), [KEY, ORGANIZATION, PROJECT]);
+    assert_eq!(
+        failure.failure,
+        SpeechFailure::Class {
+            class: "OpenAIError"
+        }
+    );
+    assert!(harness.transport.sent().is_empty());
+}
+
+#[rstest]
+#[case::openai("openai/tts-1", KEY)]
+#[case::azure("azure/tts", FIRST_KEY)]
+#[case::token("azure/tts", TOKEN)]
+fn live_speech_rejects_a_boolean(#[case] model: &str, #[case] name: &str) {
+    let harness = Harness::new(
+        Settings::default(),
+        RecordingTransport::ok("audio/mpeg", &[1]),
+        &[(name, "true")],
+    );
+    let failure = harness.run_err(&request(model));
+    assert_eq!(failure.failure, SpeechFailure::Class { class: "Exception" });
+    assert!(failure.message.contains(name));
+    assert!(harness.transport.sent().is_empty());
+    assert!(harness.operations.take().is_empty());
+}
+
+#[test]
+fn live_azure_speech_uses_both_key_names_then_token() {
+    let reader = recording(&[(AZURE_KEY, "second"), (TOKEN, "token")]);
+    let harness = speech(&reader);
+    let mut call = request("azure/tts");
+    call.api_version = Some(String::from("2024-06-01"));
+    harness.run_ok(&call);
+    assert_eq!(reads(&reader), [FIRST_KEY, AZURE_KEY, TOKEN]);
+    let sent = harness.operations.take();
+    assert_eq!(sent[0].api_key.as_deref(), Some("second"));
+    assert_eq!(sent[0].azure_ad_token.as_deref(), Some("token"));
+}
+
+#[test]
+fn live_azure_speech_reads_base_and_version_before_first_key() {
+    let reader = recording(&[
+        ("AZURE_API_BASE", "https://azure.test"),
+        ("AZURE_API_VERSION", "2024-06-01"),
+        (FIRST_KEY, "first"),
+        (AZURE_KEY, "unused"),
+    ]);
+    let harness = speech(&reader);
+    let mut call = request("azure/tts");
+    call.api_base = None;
+    harness.run_ok(&call);
+    assert_eq!(
+        reads(&reader),
+        ["AZURE_API_BASE", "AZURE_API_VERSION", FIRST_KEY, TOKEN]
+    );
+    let sent = harness.operations.take();
+    assert_eq!(sent[0].api_key.as_deref(), Some("first"));
+    assert_eq!(sent[0].api_base.as_deref(), Some("https://azure.test"));
+    assert_eq!(sent[0].api_version.as_deref(), Some("2024-06-01"));
+}
+
+#[rstest]
+#[case::supplied("body-token", "body-token", &[FIRST_KEY])]
+#[case::empty("", "fallback", &[FIRST_KEY, TOKEN])]
+fn live_azure_speech_pops_the_body_token(
+    #[case] token: &str,
+    #[case] expected: &str,
+    #[case] names: &[&str],
+) {
+    let reader = recording(&[(FIRST_KEY, "key"), (TOKEN, "fallback")]);
+    let harness = speech(&reader);
+    let mut call = request("azure/tts");
+    call.api_version = Some(String::from("2024-06-01"));
+    let context = harness.fixture.context();
+    let dispatch = harness.dispatch(&context);
+    let resolved = resolve(
+        &ResolutionRequest {
+            model: &call.model,
+            api_base: call.api_base.as_deref(),
+            api_key: None,
+            custom_llm_provider: None,
+        },
+        &context,
+    )
+    .unwrap();
+    let branch = BranchCall {
+        call: &call,
+        resolved: &resolved,
+        voice: call.voice.clone(),
+        optional_params: object(&format!(
+            r#"{{"extra_body":{{"azure_ad_token":"{token}","other":1}}}}"#
+        )),
+        litellm_params: object("{}"),
+        kwargs: object("{}"),
+        selected: None,
+    };
+    let mut operation = dispatch.operation(&branch, SpeechOperationKind::AzureOpenAi);
+    runtime()
+        .block_on(dispatch.azure_credentials(&branch, &mut operation))
+        .unwrap();
+    assert_eq!(operation.azure_ad_token.unwrap().expose_secret(), expected);
+    assert_eq!(
+        operation.optional_params,
+        object(r#"{"extra_body":{"other":1}}"#)
+    );
+    assert_eq!(reads(&reader), names);
+}
+
+#[test]
+fn live_elevenlabs_skips_openai_and_azure() {
+    let reader = recording(&[]);
+    let harness = speech(&reader);
+    harness.run_ok(&request("elevenlabs/eleven_multilingual_v2"));
+    assert!(reads(&reader).is_empty());
+    assert_eq!(harness.operations.take()[0].provider, "elevenlabs");
+}

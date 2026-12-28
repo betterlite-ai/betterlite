@@ -5,6 +5,7 @@ mod deviations;
 mod errors;
 mod formats;
 mod handler_hooks;
+mod live_secrets;
 mod media;
 mod models;
 mod provider_reads;
