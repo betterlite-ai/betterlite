@@ -193,11 +193,12 @@ async fn chat_completion(
     };
     let prepared = bare_prepared(&caller, request, &body);
     let model = path_model.or_else(|| prepared.request.model.clone());
-    let deployment = match routed_deployment(&state, model.as_deref(), &caller).await {
+    let (deployment, slot) = match routed_deployment(&state, model.as_deref(), &caller).await {
         Ok(deployment) => deployment,
         Err(error) => return not_found_failure(&call, &error),
     };
-    Box::pin(execute_chat(&state, prepared, &deployment, &call)).await
+    let routed = prepared.routed(slot, call.started);
+    Box::pin(execute_chat(&state, routed, &deployment, &call)).await
 }
 
 // the request as intake left it, and what its stream hands the SSE data generator
