@@ -1,6 +1,129 @@
 use betterlite_models::decisions::Json;
+use rstest::rstest;
 
-use super::support::{Harness, chat_request, deployment, json, object, settings, text};
+use super::support::{Harness, chat_request, deployment, json, lock, object, settings, text};
+use crate::call_setup::RequestMap;
+use crate::router_completion::support::ClientKind;
+use crate::router_completion::types::RouterError;
+
+async fn recorded_arguments(
+    harness: &Harness,
+    kind: ClientKind,
+    call: RequestMap,
+) -> Result<RequestMap, RouterError> {
+    let target = match kind {
+        ClientKind::Sync => {
+            harness.router.completion(call, None, None).await?;
+            &harness.sync_target
+        }
+        ClientKind::Async => {
+            harness.router.acompletion(call, None, None).await?;
+            &harness.async_target
+        }
+    };
+    let mut seen = lock(&target.seen);
+    assert_eq!(seen.len(), 1);
+    Ok(seen.pop().unwrap())
+}
+
+#[rstest]
+#[case::completion(ClientKind::Sync)]
+#[case::acompletion(ClientKind::Async)]
+#[tokio::test]
+async fn defaults_follow_the_deployment_update_and_precede_client_selection(
+    #[case] kind: ClientKind,
+) {
+    let mut options = settings();
+    options.default_litellm_params = object(&[
+        ("temperature", json("0.2")),
+        ("top_p", Json::Null),
+        ("api_base", text("https://default.example")),
+        ("api_key", text("k2")),
+        ("timeout", json("30")),
+        ("metadata", json(r#"{"team":"router","owner":"ops"}"#)),
+    ]);
+    let harness = Harness::new(options, deployment("group", "dep-model"));
+    let cached = json(r#"{"api_key":"k1"}"#);
+    *lock(&harness.clients.sync_client_body) = cached.clone();
+    *lock(&harness.clients.async_client_body) = cached;
+    let mut call = chat_request("group");
+    call.insert(String::from("timeout"), json("5"));
+    call.insert(
+        String::from("metadata"),
+        json(r#"{"team":"caller","project":"a"}"#),
+    );
+    let args = recorded_arguments(&harness, kind, call).await.unwrap();
+    assert_eq!(args.get("temperature"), Some(&json("0.2")));
+    assert!(!args.contains_key("top_p"));
+    assert_eq!(args.get("api_base"), Some(&text("https://dep.example")));
+    assert_eq!(args.get("timeout"), Some(&json("5")));
+    assert_eq!(args.get("client"), Some(&Json::Null));
+    assert_eq!(
+        args.get("metadata"),
+        Some(&json(r#"{"team":"router","project":"a","owner":"ops"}"#))
+    );
+}
+
+#[rstest]
+#[case::empty(json("[]"))]
+#[case::populated(json(r#"[{"type":"function","function":{"name":"lookup"}}]"#))]
+#[tokio::test]
+async fn defaults_keep_zero_temperature_and_explicit_tool_settings(
+    #[case] tools: Json,
+    #[values(ClientKind::Sync, ClientKind::Async)] kind: ClientKind,
+) {
+    let mut options = settings();
+    options.default_litellm_params = object(&[
+        ("temperature", json("0.2")),
+        ("top_p", Json::Null),
+        (
+            "tools",
+            json(r#"[{"type":"function","function":{"name":"search"}}]"#),
+        ),
+        ("tool_choice", text("auto")),
+    ]);
+    let harness = Harness::new(options, deployment("group", "dep-model"));
+    let mut call = chat_request("group");
+    call.insert(String::from("temperature"), json("0"));
+    call.insert(String::from("tools"), tools.clone());
+    call.insert(String::from("tool_choice"), text("none"));
+    let args = recorded_arguments(&harness, kind, call).await.unwrap();
+    assert_eq!(args.get("temperature"), Some(&json("0")));
+    assert!(!args.contains_key("top_p"));
+    assert_eq!(args.get("tools"), Some(&tools));
+    assert_eq!(args.get("tool_choice"), Some(&text("none")));
+    assert_eq!(args.get("metadata"), Some(&json("{}")));
+}
+
+#[rstest]
+#[case::completion(ClientKind::Sync)]
+#[case::acompletion(ClientKind::Async)]
+#[tokio::test]
+async fn invalid_defaults_stop_the_call_after_the_deployment_update(#[case] kind: ClientKind) {
+    let mut options = settings();
+    options.default_litellm_params = object(&[("metadata", text("invalid"))]);
+    let harness = Harness::new(options, deployment("group", "dep-model"));
+    let error = recorded_arguments(&harness, kind, chat_request("group"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), "the metadata default must be an object");
+    assert_eq!(error.failed_deployment_id.as_deref(), Some("group"));
+    assert_eq!(*lock(&harness.clients.updates), vec![String::from("group")]);
+    assert!(lock(&harness.sync_target.seen).is_empty());
+    assert!(lock(&harness.async_target.seen).is_empty());
+}
+
+#[rstest]
+#[case::completion(ClientKind::Sync)]
+#[case::acompletion(ClientKind::Async)]
+#[tokio::test]
+async fn empty_defaults_leave_metadata_absent(#[case] kind: ClientKind) {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    let args = recorded_arguments(&harness, kind, chat_request("group"))
+        .await
+        .unwrap();
+    assert!(!args.contains_key("metadata"));
+}
 
 #[tokio::test]
 async fn defaults_keep_request_values_and_skip_null_defaults() {
