@@ -1,17 +1,17 @@
 mod route;
+mod teams;
 mod tests;
 use super::OsEntropy;
-use crate::app::mcp::oauth_flows::request::Current;
-use crate::app::mcp::oauth_flows::users::Users;
+use crate::app::mcp::oauth_flows::{request::Current, users::Users};
 use crate::state::ServerState;
 use aws_lc_rs::rand::fill;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use betterlite_auth::{
+    auth_admission::destinations::safe_headers,
     auth_backend_dispatch::{errors, ports::RequestContext},
     auth_errors::conversion::{AuthFailure, as_proxy_exception},
     source_auth::source_identity,
 };
-use betterlite_http::proxy::outbound::text_headers;
 use betterlite_mcp::{
     gateway_authorize::reply::{ConsentPage, FlowTokenSource, RenderConsentPage},
     gateway_dcr::ports::{
@@ -114,30 +114,28 @@ impl AuthorizeSubjectToken for Access {
             database_cause: None,
         };
         let facts = current().ok_or_else(unavailable)?;
-        let state = self
-            .state
-            .get()
-            .and_then(Weak::upgrade)
-            .ok_or_else(unavailable)?;
-        state
-            .jwt_auth
-            .install(&state)
-            .await
-            .map_err(|error| denial(*error))?;
-        let ports = state.auth_backend_dispatch.ports();
-        let backend = ports.backend.ok_or_else(unavailable)?;
+        let owner = self.state.get().ok_or_else(unavailable)?;
+        let state = owner.upgrade().ok_or_else(unavailable)?;
+        let install = state.jwt_auth.install(&state);
+        install.await.map_err(|error| denial(*error))?;
+        let cause = Arc::default();
+        let backend = teams::backend(&state, &cause).ok_or_else(unavailable)?;
         let empty = JsonObject::new();
         let request = RequestContext {
             route: EXCHANGE_ROUTE,
             method: Some("POST"),
-            headers: &text_headers(&facts.parts.headers),
+            headers: &safe_headers(Some(&facts.parts.headers)),
             body: &empty,
             query: &empty,
         };
         let authorized = backend
             .jwt(SecretString::from(subject_token), request)
             .await
-            .map_err(|error| denial(*errors::denied(error)))?;
+            .map_err(|error| {
+                let mut rejected = denial(*errors::denied(error));
+                rejected.database_cause = rejected.database_cause.or_else(|| cause.get().cloned());
+                rejected
+            })?;
         let identity = source_identity(&authorized.token);
         Ok(AuthorizedSubject {
             user_id: identity.user_id.map(str::to_owned),
@@ -149,28 +147,21 @@ impl AuthorizeSubjectToken for Access {
 
 // B4663 logs the reason. Keep request and database details out of it.
 fn denial(failure: AuthFailure) -> SubjectTokenDenial {
-    let mut refused = SubjectTokenDenial {
-        source: DenialSource::Plain,
-        reason: "JWT authorization failed".to_owned(),
-        database_cause: None,
+    let mut database_cause = None;
+    let source = if let AuthFailure::Database(cause) = failure {
+        database_cause = Some(cause);
+        DenialSource::Plain
+    } else if let AuthFailure::Http { status_code, .. } = failure {
+        DenialSource::Http {
+            status: status_code,
+        }
+    } else {
+        let code = as_proxy_exception(&failure).exception().code.clone();
+        DenialSource::Proxy { code }
     };
-    match failure {
-        AuthFailure::Database(cause) => refused.database_cause = Some(cause),
-        AuthFailure::Http { status_code, .. }
-        | AuthFailure::ModelAccessDenied { status_code, .. } => {
-            refused.source = DenialSource::Http {
-                status: status_code,
-            };
-        }
-        AuthFailure::Proxy { exception, .. } => {
-            refused.source = DenialSource::Proxy {
-                code: exception.code,
-            };
-        }
-        AuthFailure::BudgetExceeded { .. } | AuthFailure::Other { .. } => {
-            let code = as_proxy_exception(&failure).exception().code.clone();
-            refused.source = DenialSource::Proxy { code };
-        }
+    SubjectTokenDenial {
+        source,
+        reason: "JWT authorization failed".to_owned(),
+        database_cause,
     }
-    refused
 }

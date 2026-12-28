@@ -393,3 +393,25 @@ async fn introspection_checks_the_submitted_form_before_parsing_the_token() {
     assert_eq!(body.error.param.as_deref(), Some("None"));
     assert_eq!(body.error.code, "401");
 }
+
+#[rstest]
+#[case::at_limit("token=opaque", StatusCode::OK)]
+#[case::over_limit("token=opaque!", StatusCode::PAYLOAD_TOO_LARGE)]
+#[tokio::test]
+async fn introspection_buffers_only_the_allowed_bytes(
+    #[case] form: &'static str,
+    #[case] expected: StatusCode,
+) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from(MASTER));
+    config.sections.request_size_limit.max_request_size_mb = Some(0.000_012_f64);
+    let state = state_for(&config);
+    let request = Request::post("/introspect")
+        .extension(Arc::clone(&state))
+        .header(header::AUTHORIZATION, "Bearer sk-master")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form))
+        .unwrap();
+    let response = app(&state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), expected);
+}

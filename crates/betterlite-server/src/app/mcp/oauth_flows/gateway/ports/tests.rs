@@ -1,16 +1,18 @@
 #![cfg(test)]
 
-use super::{Access, denial, route::rejection};
+use super::{Access, denial, route::rejection, teams::database_fault};
 use crate::app::mcp::state::McpState;
 use crate::auth::{
     auth_model_patterns::ModelAccessRejection,
-    failures::{StageFailure, stage_failure_response},
+    failures::{StageFailure, stage_failure_response, unreadable_body_response},
 };
 use crate::routes::tests::{empty_config, state_for};
 use crate::virtual_key_auth::Denied;
 use axum::body::Body;
 use betterlite_auth::auth_errors::conversion::{AuthFailure, ClientFailure, as_proxy_exception};
+use betterlite_auth::{auth_read::table::AuthReadError, auth_team_lookup::ports::TeamStoreError};
 use betterlite_core::api::request_destination::RequestData;
+use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_mcp::idp_token_exchange::DenialSource;
 use betterlite_server_mcp::mcp::oauth_routes::ports::{RequestParts, RouteAuth as _};
@@ -29,7 +31,9 @@ fn subject_denial_preserves_database_cause_without_logging_it() {
         traceback_modules: Vec::new(),
         cause: None,
     };
-    let rejected = denial(AuthFailure::Database(cause.clone()));
+    let read = AuthReadError::Lookup(DbLookupError::Database(cause.clone()));
+    let failure = TeamStoreError::Read(Box::new(read));
+    let rejected = denial(AuthFailure::Database(database_fault(&failure).unwrap()));
     assert_eq!(rejected.database_cause, Some(cause));
     assert!(!rejected.reason.contains("private details"));
 }
@@ -190,4 +194,14 @@ async fn browser_rejects_an_alternate_key_alone_and_a_forbidden_form_field() {
     let public = as_proxy_exception(&failure);
     assert_eq!(public.exception().code, "401");
     assert!(public.exception().message.contains("model_list"));
+}
+
+#[tokio::test]
+async fn final_status_survives_without_an_exception_or_json() {
+    let result = rejection(Denied {
+        response: Box::new(unreadable_body_response()),
+        failure: None,
+    })
+    .await;
+    assert_eq!(as_proxy_exception(&result).exception().code, "400");
 }

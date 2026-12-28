@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{Base, Clock, build_flows, registration};
+use super::{Base, build_flows, registration};
 use crate::app::mcp::state::McpState;
 use crate::routes::tests::{empty_config, state_for};
 use betterlite_core::api::request_destination::RequestData;
@@ -16,6 +16,7 @@ use betterlite_mcp::{
     },
     idp_token_exchange::AuthorizeSubjectToken as _,
 };
+use betterlite_server_guardrails::failure_hook::ports::Clock;
 use betterlite_server_mcp::mcp::{
     auth_flows::Random as _,
     oauth_root::JwtSigner as _,

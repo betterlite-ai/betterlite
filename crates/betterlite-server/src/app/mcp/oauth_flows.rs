@@ -23,13 +23,13 @@ use betterlite_mcp::{
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_secrets::secret_codec::OsNonces;
-use betterlite_server_guardrails::failure_hook::ports::Clock;
+use betterlite_server_management::management_effects::wrapper::SystemClock;
 use betterlite_server_mcp::mcp::{
     auth_flows::{AuthFlows, RequestBase},
     dcr_flows::{DcrFlows, mint::MintState},
     oauth_root::{OauthRoot, flows_impl::OauthFlowsImpl},
 };
-use chrono::{DateTime, FixedOffset, Utc};
+use chrono::Utc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -253,11 +253,4 @@ fn build_flows(
         cipher,
         base_url,
     }))
-}
-
-struct SystemClock;
-impl Clock for SystemClock {
-    fn now(&self) -> DateTime<FixedOffset> {
-        Utc::now().fixed_offset()
-    }
 }

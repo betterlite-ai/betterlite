@@ -1,17 +1,16 @@
-use super::Access;
-use crate::auth::failures::stage_failure_response;
+use super::{Access, Arc, AuthFailure, errors};
+use crate::auth::{auth_identity::AuthContext, failures::stage_failure_response};
 use crate::virtual_key_auth::{Denied, authorize};
 use axum::body::{Body, to_bytes};
 use betterlite_auth::{
-    auth_backend_dispatch::errors, auth_errors::conversion::AuthFailure,
     auth_headers::credential::SECURITY_KEY_HEADERS, resolved_key::auth::UserAPIKeyAuth,
 };
 use betterlite_core::api::{api_boundaries::ApiLimits, request_destination::RequestData};
-use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_server_mcp::mcp::oauth_routes::ports::{RequestParts, RouteAuth};
 use http::{HeaderValue, Request, header};
 use serde::Deserialize;
-use std::sync::{Arc, Weak};
+use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 struct Envelope {
@@ -29,22 +28,21 @@ struct Rejection {
 // Denied.failure precedes the failure hook and deferred parse errors. Only the response is final.
 pub(super) async fn rejection(denied: Denied) -> AuthFailure {
     let status_code = denied.response.status().as_u16();
-    let body = to_bytes(
-        denied.response.into_body(),
-        ApiLimits::default().max_json_bytes,
-    )
-    .await;
+    let limit = ApiLimits::default().max_json_bytes;
+    let body = to_bytes(denied.response.into_body(), limit).await;
     if let Ok(bytes) = body
         && let Ok(envelope) = serde_json::from_slice::<Envelope>(&bytes)
     {
         let error = envelope.error;
-        let exception = ProxyException::new(ProxyExceptionInit {
+        let exception = ProxyException {
             message: error.message,
             error_type: error.kind,
             param: error.param,
-            code: ExceptionCode::Text(error.code),
-            ..ProxyExceptionInit::default()
-        });
+            openai_code: Some(error.code.clone()),
+            code: error.code,
+            headers: BTreeMap::new(),
+            provider_specific_fields: BTreeMap::new(),
+        };
         return AuthFailure::Proxy {
             exception,
             invalid_virtual_key: false,
@@ -68,10 +66,8 @@ impl Access {
     ) -> Result<Request<Body>, http::Error> {
         let mut original = if let Some(facts) = (self.current)() {
             if let Some(form) = &facts.form {
-                return Ok(Request::from_parts(
-                    facts.parts.clone(),
-                    Body::from(form.clone()),
-                ));
+                let stream = Body::from(form.clone());
+                return Ok(Request::from_parts(facts.parts.clone(), stream));
             }
             Request::from_parts(facts.parts.clone(), body)
         } else {
@@ -83,10 +79,8 @@ impl Access {
             raw
         };
         let headers = original.headers_mut();
-        headers.insert(
-            header::CONTENT_TYPE,
-            HeaderValue::from_static("application/json"),
-        );
+        let json = HeaderValue::from_static("application/json");
+        headers.insert(header::CONTENT_TYPE, json);
         // Only the two browser dependencies can lend a cookie key. Registration passes a stripped key.
         let endpoint = request.uri.path().rsplit('/').next();
         if matches!(endpoint, Some("authorize" | "token")) {
@@ -113,21 +107,19 @@ impl RouteAuth for Access {
         api_key: &str,
         request_data: &RequestData,
     ) -> Result<UserAPIKeyAuth, AuthFailure> {
-        let invalid = |message| AuthFailure::Other {
-            message,
-            param: None,
-        };
         let unavailable = || *errors::missing("OAuth authentication unavailable");
-        let state = self
-            .state
-            .get()
-            .and_then(Weak::upgrade)
-            .ok_or_else(unavailable)?;
-        let body = serde_json::to_vec(request_data).map_err(|error| invalid(error.to_string()))?;
+        let owner = self.state.get().ok_or_else(unavailable)?;
+        let state = owner.upgrade().ok_or_else(unavailable)?;
+        let body = serde_json::to_vec(request_data)
+            .map_err(|error| *errors::missing(&error.to_string()))?;
         let custom = &state.auth_headers.settings.custom_key_header_name;
         let mut original = self
             .request(request, api_key, Body::from(body), custom.as_deref())
-            .map_err(|error| invalid(error.to_string()))?;
+            .map_err(|error| AuthFailure::Other {
+                message: error.to_string(),
+                param: None,
+            })?;
+        original.extensions_mut().remove::<AuthContext>();
         original.extensions_mut().insert(Arc::clone(&state));
         let master = state.config.general_settings.master_key.clone();
         let check = authorize(state, master, original, stage_failure_response);
@@ -135,10 +127,7 @@ impl RouteAuth for Access {
             Ok(authenticated) => authenticated,
             Err(refused) => return Err(rejection(refused).await),
         };
-        checked
-            .extensions()
-            .get::<UserAPIKeyAuth>()
-            .cloned()
-            .ok_or_else(unavailable)
+        let token = checked.extensions().get::<UserAPIKeyAuth>();
+        token.cloned().ok_or_else(unavailable)
     }
 }
