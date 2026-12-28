@@ -52,7 +52,7 @@ impl ProxyDbLogger {
     }
 
     async fn offload(&self, producer: &Mutex<SpendEventProducer>, call: &SuccessCall) {
-        let line = match serialize_event(&self.tracker, call) {
+        let line = match serialize_event(&self.tracker, call).await {
             Ok(line) => line,
             Err(reason) => {
                 tracing::warn!(
@@ -93,7 +93,7 @@ impl CallbackLogger for ProxyDbLogger {
     }
 }
 
-pub(super) fn serialize_event(
+pub(super) async fn serialize_event(
     tracker: &CostTracker,
     call: &SuccessCall,
 ) -> Result<Vec<u8>, SerializeError> {
@@ -107,6 +107,7 @@ pub(super) fn serialize_event(
             return Err(SerializeError::Response);
         }
     };
+    let (sanitize, cache) = tracker.settings.policy.snapshot().await;
     let typed = TypedAuths::default();
     let input = BuildInput {
         kwargs: &call.kwargs,
@@ -114,8 +115,8 @@ pub(super) fn serialize_event(
         response: &response,
         start_time: EventTime::new(call.start_time),
         end_time: EventTime::new(call.end_time),
-        store_bodies: tracker.settings.store_bodies,
-        cache: if tracker.settings.cache_configured {
+        store_bodies: sanitize.store_bodies,
+        cache: if cache.is_some() {
             CachePresence::On
         } else {
             CachePresence::Off
