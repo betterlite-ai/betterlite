@@ -1,7 +1,5 @@
 use super::{McpLlmTools, listing};
-use crate::app::mcp::{
-    identity::access::registry::union, state::McpState, toolsets::cache::AuthToolsetCache,
-};
+use crate::app::mcp::{identity::access::registry::union, state::McpState};
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth as Auth, user_api_key_has_admin_view};
 use betterlite_config::sections::mcp_toolset_storage::MCPToolset;
@@ -22,7 +20,7 @@ use betterlite_mcp::{
 use betterlite_server_mcp::mcp::{
     tool_precheck::checks::KeyTeamToolAccess, tool_session_reads::LiveToolReads,
 };
-use std::{collections::BTreeMap, fmt::Display, sync::Arc};
+use std::{collections::BTreeMap, fmt::Display};
 
 pub(super) fn failed<E: Display>(error: E) -> UnionError {
     tracing::warn!(%error, "MCP access or listing failed");
@@ -54,14 +52,9 @@ impl<A: Send + Sync> ToolsetCatalog for McpLlmTools<A> {
         let Some(store) = data.tools.as_ref() else {
             return Ok(None);
         };
-        let shared = self
-            .shared
-            .upgrade()
-            .ok_or_else(|| failed("MCP unavailable"))?;
-        let cache = AuthToolsetCache {
-            cache: Arc::clone(&shared.auth_cache),
-        };
-        toolset_by_name_cached(&cache, store, name)
+        let models = data.models();
+        let view = data.view(&models);
+        toolset_by_name_cached(&union(&view).cache, store, name)
             .await
             .map_err(failed)
     }
