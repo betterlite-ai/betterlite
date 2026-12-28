@@ -116,7 +116,7 @@ pub(crate) fn parse_request(body: &[u8]) -> Result<EmbeddingRequest, EmbeddingEr
 }
 
 async fn embeddings(
-    State(mut state): State<EmbeddingState>,
+    State(state): State<EmbeddingState>,
     model_in_path: Option<Path<String>>,
     caller: IntakeCaller,
     parts: Parts,
@@ -143,10 +143,9 @@ async fn embeddings(
         Err(error) => return render(route_error(&error, redactor), &call_id, None, None),
     };
     let model = path_model.or_else(|| request.model.clone());
-    let route = read_through::route(&mut state, model.as_deref(), &caller, None, &call_id);
-    let deployment = match Box::pin(route).await {
+    let deployment = match read_through::route(&state, model.as_deref(), &caller).await {
         Ok(deployment) => deployment,
-        Err(reply) => return reply,
+        Err(not_found) => return read_through::not_found_response(not_found, &call_id),
     };
     let call = RouteCall {
         id: &call_id,

@@ -98,7 +98,8 @@ async fn routed_embedding(
     strip_untrusted_root_controls(&mut parsed.passthrough);
     let model = hooked.data.get("model").and_then(JsonValue::as_str);
     let mut bound = state.clone();
-    let route = read_through::route(&mut bound, model, caller, Some(&hooked), &call_id);
+    let step = (&request.server, &hooked);
+    let route = read_through::selected(&mut bound, model, caller, step, &call_id);
     let deployment = match Box::pin(route).await {
         Ok(deployment) => deployment,
         Err(reply) => return reply,

@@ -18,10 +18,9 @@ use betterlite_server_base::auth_context::{AuthContext, testing::caller_through_
 use rand::{SeedableRng as _, rngs::StdRng};
 use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
-use std::cell::Cell;
 use std::io::{ErrorKind, Write as _};
 use std::sync::{Arc, Mutex};
-use std::{collections::BTreeMap, ffi::CStr, mem, time::Duration};
+use std::{cell::Cell, collections::BTreeMap, ffi::CStr, mem, time::Duration};
 use tempfile::{NamedTempFile, tempdir};
 use tower::ServiceExt as _;
 
@@ -261,37 +260,40 @@ async fn blocked_model_skips_refresh(#[case] group: &str, #[case] model: &str) {
     let list = format!(
         "- model_name: '{group}'\n  model_info: {{blocked: true}}\n  litellm_params: {{{HUB}}}"
     );
-    let state = installed(&list, &list);
-    let (port, asked) = recorder(true);
     let request = format!(r#"{{"model":"{model}","input":"hello"}}"#);
-    let body = post(with_refresh(state, port), &request, StatusCode::FORBIDDEN).await;
-    let reply: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
-    assert_eq!(reply.error.error_type, "permission_error");
-    assert_eq!(reply.error.code, "403");
-    assert!(asked().is_empty());
+    let state = installed(&list, &list);
+    let (_, error) = alerted_refusal(state, &request, StatusCode::FORBIDDEN).await;
+    assert_eq!(error.error_type, "permission_error");
+    assert_eq!(error.code, "403");
 }
 #[tokio::test]
 async fn reserved_model_keeps_call_id() {
     let mut state = adapters::paired([HUB; 2], [RESERVED; 2]);
     let settings = &mut state.config.sections.error_body_call_id;
     settings.include_call_id_in_error_body = true;
-    let server = Arc::new(state);
+    let status = StatusCode::BAD_REQUEST;
+    let (headers, error) = alerted_refusal(Arc::new(state), adapters::TEXT, status).await;
+    assert_eq!(headers["x-litellm-call-id"], error.litellm_call_id.unwrap());
+    let prefix = "Deployment emb is reserved for another team until ";
+    assert!(error.message.starts_with(prefix));
+    assert_eq!(error.error_type, "invalid_request_error");
+    assert_eq!(error.code, "400");
+}
+type Refusal = (HeaderMap, ErrorFields);
+async fn alerted_refusal(server: Arc<ServerState>, body: &str, status: StatusCode) -> Refusal {
     let logging = &server.shared.proxy_logging;
     configure(logging, vec![AlertType::LlmExceptions]);
     install(&server).unwrap();
     install_translations(logging, translation_registry(&server).unwrap()).unwrap();
     install_hooks(&server).await.unwrap();
     let failures = record_failures(&server);
-    let router = adapters::routes(Arc::clone(&server));
-    let (headers, body) = exchange(router, adapters::TEXT, StatusCode::BAD_REQUEST).await;
-    let ErrorEnvelope { error } = serde_json::from_slice(&body).unwrap();
-    let prefix = "Deployment emb is reserved for another team until ";
-    assert!(error.message.starts_with(prefix));
-    assert_eq!(error.error_type, "invalid_request_error");
-    assert_eq!(error.code, "400");
+    let (port, asked) = recorder(true);
+    let router = with_refresh(Arc::clone(&server), port);
+    let (headers, bytes) = exchange(router, body, status).await;
+    assert!(asked().is_empty());
+    let ErrorEnvelope { error } = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(error.param, None);
     assert!(error.provider_specific_fields.is_none());
-    assert_eq!(headers["x-litellm-call-id"], error.litellm_call_id.unwrap());
     let ports = &server.virtual_key_auth.central_ports;
     let alerts = ports.installed_alerts().unwrap();
     assert!(alerts.tasks.close());
@@ -301,8 +303,8 @@ async fn reserved_model_keeps_call_id() {
         matches!(sent.as_slice(), [(AlertType::LlmExceptions, text)] if text.contains(&error.message))
     );
     assert!(failures.call_ids().is_empty());
+    (headers, error)
 }
-
 thread_local! {
     static SECONDS: Cell<u64> = const { Cell::new(43_199) };
 }
@@ -396,12 +398,8 @@ async fn installed_verification_requires_the_missing_ca_before_dispatch() {
     let entries = serde_saphyr::from_str(&list).unwrap();
     assert!(state.shared.router.install(router_over(&config, entries)));
     let body = r#"{"model":"emb","input":"hello","input_type":"feature-extraction"}"#;
-    let _error = post(
-        adapters::routes(state),
-        body,
-        StatusCode::INTERNAL_SERVER_ERROR,
-    )
-    .await;
+    let app = adapters::routes(state);
+    let _error = post(app, body, StatusCode::INTERNAL_SERVER_ERROR).await;
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 #[test]

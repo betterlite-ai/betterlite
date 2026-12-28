@@ -1,10 +1,6 @@
-use crate::api::llm_api_exception::convert::Raised;
-use crate::api::llm_api_exception::{
-    FailureCall, LlmApiFailure as Failure, handle_llm_api_exception,
-};
+use crate::api::llm_api_exception::{self as api, convert::Raised};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::failure_logging::route_exit;
-use crate::routes::chat::call_hooks::failure::{exception, exception_response};
 use crate::routing::routing_budgets::period_inputs;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::state::ServerState;
@@ -20,9 +16,7 @@ use betterlite_router::catalog_queries::CatalogQueries as Queries;
 use betterlite_router::deployment_catalog::scope::{all_deployments, litellm_model};
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use betterlite_router::model_catalog_lookup::{alias::AliasTarget, fields::text as parameter};
-use betterlite_router::model_group_usage::access_filter::{
-    AccessFilterRequest as Filter, KeyGrants, filter_by_access_groups,
-};
+use betterlite_router::model_group_usage::access_filter as access;
 use betterlite_router::router_core::candidates::{weights, without_blocked};
 use betterlite_router::simple_shuffle::scoped::select;
 use secrecy::SecretString;
@@ -41,33 +35,78 @@ use crate::routing::router_weights;
 use super::vertex::{Selected, Settings};
 use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
 
+pub(super) struct NotFound {
+    pub(super) message: String,
+}
+
 pub(super) async fn route(
-    state: &mut EmbeddingState,
+    state: &EmbeddingState,
     model: Option<&str>,
     caller: &IntakeCaller,
-    hooked: Option<&Hooked>,
-    id: &str,
-) -> Result<ChatDeployment, Response> {
+) -> Result<ChatDeployment, NotFound> {
     let model_text = model.map(str::to_owned);
     let scope = router_weights::scope(caller, model).await;
     let executor = Arc::clone(&state.executor);
-    let step = caller.server.as_ref().zip(hooked);
-    let target = step.map(identity);
     // the AsyncFn bound cannot prove Send for a captured reference, so the attempt owns its reads
     let attempt = move || {
-        let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
-        let legacy = || scope.pick(&executor).ok();
-        let picked = match &target {
-            Some(context) => admitted(context, model_text.as_deref(), &legacy),
-            None => legacy().map(|row| Ok((row.clone(), None))),
-        };
-        let text = model_text.as_deref().unwrap_or("None");
-        ready(picked.ok_or_else(|| ProxyModelNotFoundError::new(endpoint, text, true)))
+        let shared_executor = Arc::clone(&executor);
+        let shared_model = model_text.clone();
+        let scoped = Arc::clone(&scope);
+        async move {
+            let text = shared_model.as_deref().unwrap_or("None");
+            let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
+            let deployment = scoped
+                .pick(&shared_executor)
+                .map_err(|_error| ProxyModelNotFoundError::new(endpoint, text, true))?;
+            Ok::<ChatDeployment, ProxyModelNotFoundError>(deployment.clone())
+        }
     };
     let read_through = state.read_through.as_deref();
     match route_with_read_through(model, read_through, attempt).await {
+        Ok(deployment) => Ok(deployment),
+        Err(error) => Err(NotFound {
+            message: state
+                .executor
+                .redactor
+                .redact_internal_details(&error.detail.error),
+        }),
+    }
+}
+
+pub(super) fn not_found_response(not_found: NotFound, call_id: &str) -> Response {
+    let route = EmbeddingRoute {
+        failure: ProviderFailure {
+            status: ProxyModelNotFoundError::STATUS.as_u16(),
+            error_type: String::from("invalid_request_error"),
+            param: None,
+        },
+        message: not_found.message.clone(),
+        upstream_headers: None,
+    };
+    render(route, call_id, None, Some(not_found.message))
+}
+
+pub(super) async fn selected(
+    state: &mut EmbeddingState,
+    model: Option<&str>,
+    caller: &IntakeCaller,
+    step @ (server, hook): Step<'_>,
+    id: &str,
+) -> Result<ChatDeployment, Response> {
+    let saved = hook.data.get("_router_weights").cloned();
+    let target = (Arc::clone(server), GrantToken::of(&hook.hooks.key), saved);
+    let scope = router_weights::scope(caller, model).await;
+    let name = model.map(str::to_owned);
+    let attempt = move || {
+        let picked = admitted(target.clone(), name.as_deref().unwrap_or_default(), &scope);
+        let text = name.as_deref().unwrap_or("None");
+        let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
+        ready(picked.ok_or_else(|| ProxyModelNotFoundError::new(endpoint, text, true)))
+    };
+    let port = state.read_through.as_deref();
+    match route_with_read_through(model, port, attempt).await {
         Ok(Ok((row, options))) => {
-            if let Some((server, settings)) = caller.server.as_ref().zip(options) {
+            if let Some(settings) = options {
                 let log = Arc::new(TracingCallLog);
                 let bound = Dispatch::new(vec![row.clone()], Arc::new(NoRules), log);
                 state.dispatch = Arc::new(bound);
@@ -76,109 +115,74 @@ pub(super) async fn route(
             Ok(row)
         }
         Ok(Err(raised)) => Err(refusal(state, step, raised, id).await),
-        Err(error) => Err(not_found_response(state, &error.detail.error, id)),
+        Err(error) => {
+            let redactor = &state.executor.redactor;
+            let message = redactor.redact_internal_details(&error.detail.error);
+            Err(not_found_response(NotFound { message }, id))
+        }
     }
 }
-
-type Step<'call> = Option<(&'call Arc<ServerState>, &'call Hooked)>;
-async fn refusal(state: &EmbeddingState, step: Step<'_>, raised: Failure, id: &str) -> Response {
+type Step<'call> = (&'call Arc<ServerState>, &'call Hooked);
+async fn refusal(state: &EmbeddingState, step: Step<'_>, cause: Raised, id: &str) -> Response {
+    let (server, hook) = step;
     let redactor = &state.executor.redactor;
-    let Some((server, hooked)) = step else {
-        return internal_message(&raised.to_string(), id, None, redactor);
-    };
     let sections = &server.config.sections;
-    let include = sections.error_body_call_id.include_call_id_in_error_body;
     let exit = match route_exit(&state.failure, server).await {
         Ok(exit) => exit,
-        Err(error) => return exception_response(&exception(error.to_string(), 500), None, include),
+        Err(error) => return internal_message(&error.to_string(), id, None, redactor),
     };
-    let call = FailureCall {
-        key: &hooked.hooks.key,
-        data: hooked.data.clone(),
+    let call = api::FailureCall {
+        key: &hook.hooks.key,
+        data: hook.data.clone(),
         call_id: Some(id),
         model_id: None,
         version: None,
         redactor,
         notices: &server.proxy_diagnostics.notices,
         timing: sections.detailed_timing,
-        logging: Some(exit.logging(&hooked.logging)),
+        logging: Some(exit.logging(&hook.logging)),
     };
-    let answer = Box::pin(handle_llm_api_exception(raised, call, &exit.proxy_logging)).await;
-    answer.response(include)
+    let error = api::LlmApiFailure::from(cause);
+    let handler = api::handle_llm_api_exception(error, call, &exit.proxy_logging);
+    let reply = Box::pin(handler).await;
+    reply.response(sections.error_body_call_id.include_call_id_in_error_body)
 }
-fn not_found_response(state: &EmbeddingState, detail: &str, id: &str) -> Response {
-    let message = state.executor.redactor.redact_internal_details(detail);
-    let route = EmbeddingRoute {
-        failure: ProviderFailure {
-            status: ProxyModelNotFoundError::STATUS.as_u16(),
-            error_type: String::from("invalid_request_error"),
-            param: None,
-        },
-        message: message.clone(),
-        upstream_headers: None,
-    };
-    render(route, id, None, Some(message))
-}
-type Pick = Result<(ChatDeployment, Option<Settings>), Failure>;
-struct Selection {
-    server: Arc<ServerState>,
-    grants: KeyGrants,
-    team_id: Option<String>,
-    saved: Option<JsonValue>,
-}
-fn identity((server, hook): (&Arc<ServerState>, &Hooked)) -> Selection {
-    let saved = hook.data.get("_router_weights").cloned();
-    let key = GrantToken::of(&hook.hooks.key);
-    let grants = KeyGrants {
-        models: key.models,
-        team_models: key.team_models,
-    };
-    Selection {
-        server: Arc::clone(server),
-        grants,
-        team_id: key.team_id,
-        saved,
-    }
-}
-fn admitted<'chat>(
-    context: &Selection,
-    model: Option<&str>,
-    legacy: &dyn Fn() -> Option<&'chat ChatDeployment>,
-) -> Option<Pick> {
-    let server = &context.server;
+type Pick = Result<(ChatDeployment, Option<Settings>), Raised>;
+type Selection = (Arc<ServerState>, GrantToken, Option<JsonValue>);
+fn admitted(input: Selection, requested: &str, scope: &router_weights::Scope) -> Option<Pick> {
+    let (server, key, saved) = input;
+    let legacy = || scope.pick(&server.executor).ok();
     let Some(router) = server.shared.router.get() else {
         let row = legacy()?;
-        return Some(Ok((row.clone(), startup_settings(server, row))));
+        return Some(Ok((row.clone(), startup_settings(&server, row))));
     };
-    let team = context.team_id.as_deref();
-    if let Some(name) = model.filter(|name| !name.is_empty())
-        && server.shared.router_views.all_blocked(name, team)
-    {
-        let error = ModelBlockedError {
-            model: name.to_owned(),
-        };
-        return Some(Err(Failure::from(Raised {
-            status: Some(ModelBlockedError::STATUS.as_u16()),
-            message: error.to_string(),
-        })));
+    let team = key.team_id.as_deref();
+    if !requested.is_empty() && server.shared.router_views.all_blocked(requested, team) {
+        let model = requested.to_owned();
+        let status = Some(ModelBlockedError::STATUS.as_u16());
+        let message = ModelBlockedError { model }.to_string();
+        return Some(Err(Raised { status, message }));
     }
-    let requested = model.unwrap_or("None");
     let target = router.aliases.get(requested);
     let group = target.and_then(AliasTarget::resolved).unwrap_or(requested);
     let view = router.catalog_snapshot();
     let rows = all_deployments(&view, group, team);
-    if !has_adapter(server, group, team, &rows) {
+    if !has_adapter(&server, group, team, &rows) {
         return Some(Ok((legacy()?.clone(), None)));
     }
-    let request = Filter {
+    let grants = access::KeyGrants {
+        models: key.models,
+        team_models: key.team_models,
+    };
+    let request = access::AccessFilterRequest {
         model: group,
         deployments: &rows,
-        metadata: Some(&context.grants),
+        metadata: Some(&grants),
         litellm_metadata: None,
         team_id: team,
     };
-    let scoped = context.saved.as_ref().and_then(|all| all.get(group));
-    installed(server, scoped, (&request, &router.catalog_queries(&view)))
+    let scoped = saved.as_ref().and_then(|all| all.get(group));
+    installed(&server, scoped, (&request, &router.catalog_queries(&view)))
 }
 fn has_adapter(server: &ServerState, group: &str, team: Option<&str>, rows: &[Spec]) -> bool {
     let chat = &server.executor;
@@ -211,40 +215,37 @@ fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settin
         token: azure.azure_ad_token.clone(),
     })
 }
-type Pool<'row> = (&'row Filter<'row>, &'row Queries<'row>);
+type Pool<'row> = (&'row access::AccessFilterRequest<'row>, &'row Queries<'row>);
 fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {
     let (request, query) = pool;
     let chat = &server.executor;
-    let group = request.model;
-    let allowed = filter_by_access_groups(request, query.access_groups, &query.lookup)
+    let refused = |status, message| Some(Err(Raised { status, message }));
+    let allowed = access::filter_by_access_groups(request, query.access_groups, &query.lookup)
         .inspect_err(|error| tracing::warn!(%error, "invalid embedding access groups"))
         .ok()?;
     let (now, zones) = period_inputs(server);
-    let eligible = match reserved_deployments(group, &allowed, request.team_id, now, &zones) {
+    let open = match reserved_deployments(request.model, &allowed, request.team_id, now, &zones) {
         Ok(available) => without_blocked(available),
         Err(error) => {
             let message = chat.redactor.redact_internal_details(&error.to_string());
-            return Some(Err(Failure::from(Raised {
-                status: Some(400),
-                message,
-            })));
+            return refused(Some(400), message);
         }
     };
-    let metrics = weights(&eligible)
+    let metrics = weights(&open)
         .inspect_err(|error| tracing::warn!(%error, "invalid deployment weight"))
         .ok()?;
-    let ids = eligible.iter().map(|row| row.id().unwrap_or_default());
+    let ids = open.iter().map(|row| row.id().unwrap_or_default());
     let weighted: Vec<_> = ids.zip(metrics).collect();
     let scoped = saved.and_then(|value| serde_json::from_value(value.clone()).ok());
     let mut random = chat.random.lock().unwrap_or_else(PoisonError::into_inner);
     let index = select(&weighted, &scoped.unwrap_or_default(), &mut *random).ok()?;
     drop(random);
-    match resolve(server, eligible.get(index)?) {
+    match resolve(server, open.get(index)?) {
         Ok((row, settings)) => Some(Ok((row, Some(settings)))),
         Err(error) => {
             tracing::warn!(cause = %chat.redactor.redact_internal_details(&error.to_string()));
-            let reason = "the embedding deployment could not be decoded";
-            Some(Err(Failure::from(exception(reason.to_owned(), 500))))
+            let message = "the embedding deployment could not be decoded".to_owned();
+            refused(Some(500), message)
         }
     }
 }
