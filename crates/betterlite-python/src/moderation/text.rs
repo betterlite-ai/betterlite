@@ -8,6 +8,7 @@ use super::session::{DeploymentFacts, TextSession, declared, secret_text};
 use crate::completion::setup::global_credentials;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::decisions::Json;
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
@@ -22,15 +23,24 @@ use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use futures_util::StreamExt as _;
+use secrecy::SecretString;
 use serde::Serialize;
 use std::fmt::Display;
 
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub(crate) enum TextAnswer {
-    Text { response: Box<CompletionResponse> },
-    Chunks { chunks: Vec<String> },
-    Chat { messages: Vec<Json> },
+    Text {
+        response: Box<CompletionResponse>,
+    },
+    Chunks {
+        chunks: Vec<String>,
+    },
+    Chat {
+        messages: Vec<Json>,
+    },
+    #[serde(skip)]
+    Pending(Box<(ChatDeployment, TransportRequest)>),
 }
 
 pub(crate) struct StreamBudget {
@@ -68,11 +78,21 @@ pub(crate) async fn call(
         settings,
     } = wire;
     let globals = global_credentials(&settings);
-    let api_key = secret_text(arguments.api_key.as_ref())
-        .or_else(|| secret_text(settings.api_key.as_ref()))
+    let default_key = secret_text(settings.api_key.as_ref())
         .or_else(|| secret_text(settings.openai_key.as_ref()));
+    prepare(session, arguments, &globals, default_key, false).await
+}
+
+pub(crate) async fn prepare(
+    session: &TextSession,
+    arguments: TextArguments,
+    globals: &GlobalCredentials,
+    default_key: Option<SecretString>,
+    routed: bool,
+) -> Result<TextAnswer, CallFailure> {
+    let api_key = secret_text(arguments.api_key.as_ref()).or(default_key);
     let requested = arguments.model.clone().unwrap_or_default();
-    let resolved = session.resolve(&requested, &arguments, api_key.as_ref(), &globals)?;
+    let resolved = session.resolve(&requested, &arguments, api_key.as_ref(), globals)?;
     let provider = resolved.provider.slug().to_owned();
     let stripped = resolved.model.strip_prefix(&format!("{provider}/"));
     let model = stripped.map_or_else(|| resolved.model.clone(), str::to_owned);
@@ -92,7 +112,7 @@ pub(crate) async fn call(
         model: &model,
         provider: &provider,
         api_key,
-        globals: &globals,
+        globals,
     };
     let deployment = session.resolved(
         &declared(&declared_facts),
@@ -100,7 +120,7 @@ pub(crate) async fn call(
         declared_facts.provider,
         declared_facts.globals,
     )?;
-    answer_for(session, &deployment, &arguments, &facts).await
+    answer_for(session, &deployment, &arguments, &facts, routed).await
 }
 
 // main.py's completion entry answers a mock itself, and sends everything else to the endpoint the deployment names
@@ -109,6 +129,7 @@ async fn answer_for(
     deployment: &ChatDeployment,
     arguments: &TextArguments,
     facts: &CallFacts<'_>,
+    routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
     // a mock entry answers before any provider runs, and the SDK completion entry on the chat path applies it
     let answered = ["mock_response", "mock_tool_calls", "mock_timeout"]
@@ -120,7 +141,7 @@ async fn answer_for(
             .map(|messages| TextAnswer::Chat { messages })
             .map_err(|error| convert_failure(&error, facts));
     }
-    sent_text(session, deployment, arguments, facts).await
+    sent_text(session, deployment, arguments, facts, routed).await
 }
 
 async fn sent_text(
@@ -128,6 +149,7 @@ async fn sent_text(
     deployment: &ChatDeployment,
     arguments: &TextArguments,
     facts: &CallFacts<'_>,
+    routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
     let executor = &session.executor;
     let redactor = &session.redactor;
@@ -141,6 +163,10 @@ async fn sent_text(
         .optional_params
         .extend(arguments.provider_options.clone());
     forward_parameters(&request, &mut transport);
+    if routed && streamed {
+        let pending = Box::new((deployment.clone(), transport));
+        return Ok(TextAnswer::Pending(pending));
+    }
     let mut logger = TracingCompletionLog;
     let answer = executor
         .send(CompletionSend {

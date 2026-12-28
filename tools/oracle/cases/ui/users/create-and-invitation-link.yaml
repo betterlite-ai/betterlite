@@ -1,0 +1,50 @@
+name: ui-users-create-and-invitation-link
+config: |
+  general_settings: {master_key: oracle-master}
+env: {ORACLE_CASE_GROUP: ui-users-create-and-invitation-link}
+upstream: []
+database:
+  seed:
+    dashboard: {logs: []}
+    users: [{user_id: operator, user_email: staff@example.org}]
+    keys: [{token: sk-operator, user_id: operator, role: proxy_admin}]
+    teams: [{team_id: core, team_alias: Core}]
+    scim: {teams: [{team_id: core, members_with_roles: []}]}
+steps:
+  - request:
+      method: POST
+      path: /user/new
+      headers: &admin {authorization: Bearer sk-operator, content-type: application/json}
+      body: {user_id: null, user_email: ann@example.org, user_role: internal_user, team_id: core,
+        models: [no-default-models], metadata: {office: London}, send_invite_email: false, auto_create_key: false}
+    captures: [{name: created, source: {body: {pointer: /user_id}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore: [{pointer: /user_id, why: &identity Each gateway generates its own user id}]
+      expected_difference:
+        - {pointer: /key, reference: "", rust: "", why: The dashboard always turns off personal key generation,
+            link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L649"}
+        - {pointer: /teams, reference: [core], rust: [core], why: The singular team picker enrolls this user,
+            link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L610"}
+  - request: {method: POST, path: /invitation/new, headers: *admin, body: {user_id: "{{capture:created:raw}}"}}
+    captures: [{name: invitation, source: {body: {pointer: /id}}, secret: true}]
+    compare: &invitation {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /user_id, why: *identity}, {pointer: /id, why: Each gateway generates its own invitation id},
+      {pointer: /created_at, why: &clock Independent database clocks}, {pointer: /updated_at, why: *clock},
+      {pointer: /expires_at, why: Expiry is relative to issue time}]}
+  - request: {method: GET, path: "/invitation/info?invitation_id={{capture:invitation:query}}", headers: *admin, body: null}
+    captures: [{name: invited, source: {body: {pointer: /user_id}}}]
+    compare: *invitation
+  - request: {method: GET, path: "/v2/user/info?user_id={{capture:invited:query}}", headers: *admin, body: null}
+    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [
+      {pointer: /user_id, why: *identity}, {pointer: /created_at, why: *clock}, {pointer: /updated_at, why: *clock}],
+      expected_difference: [
+        {pointer: /user_email, reference: ann@example.org, rust: ann@example.org, why: The invitation resolves to the new user,
+          link: "https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/internal_user_endpoints.py#L1146"}]}
+  - request: {method: POST, path: /invitation/new, headers: *admin, body: {user_id: "{{capture:invited:raw}}"}}
+    captures: [{name: reset, source: {body: {pointer: /id}}, secret: true}]
+    compare: *invitation
+  - request: {method: GET, path: "/invitation/info?invitation_id={{capture:reset:query}}", headers: *admin, body: null}
+    compare: *invitation
