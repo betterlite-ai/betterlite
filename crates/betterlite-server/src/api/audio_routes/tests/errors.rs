@@ -30,8 +30,8 @@ use super::provider_reads::{
 use super::support::{
     ConnectFailure, FakeCalls, FakeHooks, Part, SPEECH_BODY, SPEECH_CONFIG, WHISPER_CONFIG,
     audio_state, body_bytes, body_json, config_with, fail_tunnel, generic_failure, header_text,
-    http_failure, multipart, post, post_json, proxy_failure, receive, speech_tls, speech_tunnel,
-    transcription_form,
+    http_failure, multipart, post, post_json, proxy_failure, receive, reject_untrusted_poll,
+    speech_tls, speech_tunnel, transcription_form, trusted_submission,
 };
 
 pub(super) async fn run() {
@@ -240,6 +240,8 @@ async fn speech_override_credentials(
     assert!(!response.status().is_success());
 }
 
+const RUNWAY_BODY: &str = r#"{"model":"tts","input":"hello","custom_llm_provider":"runwayml"}"#;
+
 #[tokio::test]
 async fn speech_override_default_poll() {
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -248,7 +250,6 @@ async fn speech_override_default_poll() {
         "model_list:\n  - model_name: tts\n    litellm_params: {{model: tts-1, api_key: deployed, timeout: 2}}\nlitellm_settings: {{disable_aiohttp_transport: true, ssl_verify: false, api_key: fallback}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{address}'"
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
-    let body = r#"{"model":"tts","input":"hello","custom_llm_provider":"runwayml"}"#;
     let upstream = async {
         let host = "api.dev.runwayml.com";
         let submit_socket = speech_tunnel(&proxy, host, true).await;
@@ -273,11 +274,30 @@ async fn speech_override_default_poll() {
         .await
         .unwrap();
     };
-    let request = post_json(state, "/v1/audio/speech", body);
+    let request = post_json(state, "/v1/audio/speech", RUNWAY_BODY);
     let (response, ()) = timeout(Duration::from_secs(5), join(request, upstream))
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+#[tokio::test]
+async fn speech_override_poll_tls() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let roots = tempfile::NamedTempFile::new().unwrap();
+    let trusted = trusted_submission(roots.path()).await;
+    let path = roots.path().display();
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: tts-1, api_base: 'https://localhost:{port}/shared', api_key: deployed, ssl_verify: true, timeout: 2}}\nlitellm_settings: {{ssl_verify: false}}\nenvironment_variables:\n  SSL_CERT_FILE: '{path}'"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let request = post_json(state, "/v1/audio/speech", RUNWAY_BODY);
+    let upstream = reject_untrusted_poll(&listener, trusted);
+    let (response, ()) = timeout(Duration::from_secs(5), join(request, upstream))
+        .await
+        .unwrap();
+    assert!(!response.status().is_success());
 }
 
 #[tokio::test]
@@ -292,8 +312,7 @@ async fn speech_override_shared_poll() {
         "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{MINIMAX}', api_base: 'http://{base}/shared', api_key: deployed, timeout: 2}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{base}'"
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
-    let body = r#"{"model":"tts","input":"hello","custom_llm_provider":"runwayml"}"#;
-    let response = post_json(state, "/v1/audio/speech", body).await;
+    let response = post_json(state, "/v1/audio/speech", RUNWAY_BODY).await;
     assert_eq!(body_bytes(response).await, b"ID3");
     let downloads = audio.finish().unwrap();
     assert!(!downloads.first().unwrap().head.contains("authorization:"));

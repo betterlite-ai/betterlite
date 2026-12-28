@@ -44,13 +44,14 @@ pub(crate) struct SpeechCallInput<'call> {
 pub(super) struct SpeechRoute<'deployment> {
     pub(super) submission: Option<&'deployment str>,
     pub(super) connection: Option<&'deployment ChatDeployment>,
+    pub(super) api_key: Option<&'deployment SecretString>,
     pub(super) poll_base: Option<&'deployment str>,
 }
 
 impl SpeechCallInput<'_> {
     pub(super) fn route<'deployment>(
         &mut self,
-        state: Option<&ServerState>,
+        state: Option<&'deployment ServerState>,
         deployment: &'deployment ChatDeployment,
         index: Option<usize>,
     ) -> Result<SpeechRoute<'deployment>, AudioFailure> {
@@ -61,31 +62,31 @@ impl SpeechCallInput<'_> {
                 (model.split('/').next().unwrap_or_default(), model.as_str())
             }
         };
-        let requested = self
-            .custom_llm_provider
-            .as_deref()
-            .filter(|name| !name.is_empty());
-        let providers = ["minimax", "runwayml"];
-        let submit = providers.contains(&provider)
-            || requested.is_some_and(|name| providers.contains(&name));
-        let switched = submit && requested.is_some_and(|name| name != provider);
-        // A resolved deployment may contain an implicit base belonging to the original provider.
-        let shared = state
-            .and_then(|server| server.config.model_list.get(index?))
+        let requested = self.custom_llm_provider.as_deref();
+        let supported = |name: &str| matches!(name, "minimax" | "runwayml");
+        let submit = supported(provider) || requested.is_some_and(supported);
+        let switched = submit && requested.is_some_and(|name| !name.is_empty() && name != provider);
+        // The resolved base and key can include defaults private to the original provider.
+        let declared = state.and_then(|server| server.config.model_list.get(index?));
+        let shared = declared
             .and_then(|entry| entry.litellm_params.api_base.as_deref())
             .is_some_and(|base| !base.is_empty() && !deployment.api_base.is_empty());
         let inherit = !switched || shared;
-        let poll_base = (switched && shared && requested == Some("runwayml"))
-            .then_some(deployment.api_base.as_str());
-        if let Some(defaults) =
-            state.and_then(|server| server.config.sections.speech_call.deployments.get(index?))
-        {
+        let api_key = if switched {
+            declared.and_then(|entry| entry.litellm_params.api_key.as_ref())
+        } else {
+            deployment.api_key.as_ref()
+        };
+        let poll = switched && shared && requested == Some("runwayml");
+        let options = state.map(|server| &server.config.sections.speech_call.deployments);
+        if let Some(defaults) = options.and_then(|rows| rows.get(index?)) {
             self.inherit(defaults, inherit)?;
         }
         Ok(SpeechRoute {
             submission: submit.then_some(model),
             connection: inherit.then_some(deployment),
-            poll_base,
+            api_key: api_key.filter(|_| inherit),
+            poll_base: poll.then_some(deployment.api_base.as_str()),
         })
     }
 

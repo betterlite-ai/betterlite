@@ -51,20 +51,22 @@ pub(super) async fn speech(
     let names = providers.iter().map(|item| item.provider.clone()).collect();
     let mut context = routing.context(&snapshot.catalog);
     context.custom_providers = &names;
-    let env = context.environment;
     let target = route.submission;
     let (timeout, versions) = call.prepare_submission(state, deployment, index, target)?;
-    let submission = Submission::resolve(state, index, env, timeout)?;
-    let request = request(call, &deployment.litellm_model, route.connection, timeout.0)?;
+    let submission = Submission::resolve(state, index, context.environment, timeout)?;
+    let request = request(call, &deployment.litellm_model, route, timeout.0)?;
     let selected = target.map(|_| deployment);
     let clients = SpeechClients {
         shared: &submission.initial(state, selected).await?,
-        tasks: &task_client(state, versions.is_some(), env).await?,
+        tasks: &match versions {
+            Some(_) => submission.client(state, Some(context.environment)).await?,
+            None => state.shared.client.clone(),
+        },
         poll_base: route.poll_base,
         deployment: selected.map(|entry| entry.model_id.as_str()),
         httpx: submission.httpx,
         runway_versions: versions.as_deref().unwrap_or_default(),
-        fresh: || async { submission.client(state).await.ok() },
+        fresh: || async { submission.client(state, None).await.ok() },
     };
     let operations = ProviderSpeechOperations {
         transport: &clients,
@@ -118,13 +120,13 @@ async fn invoke<O: SpeechOperations + Sync>(
 fn request(
     call: SpeechCallInput<'_>,
     model: &str,
-    connection: Option<&ChatDeployment>,
+    route: &SpeechRoute<'_>,
     timeout: f64,
 ) -> Result<SpeechCall, AudioFailure> {
-    let options = call.options;
+    let connection = route.connection;
     let mut kwargs = Object::new();
     if call.headers_supplied {
-        let headers = serde_json::to_value(&options.extra_headers).map_err(|source| {
+        let headers = serde_json::to_value(&call.options.extra_headers).map_err(|source| {
             AudioFailure::Other(generic_failure(source.to_string(), None, None, None, None))
         })?;
         kwargs.insert(String::from("extra_headers"), headers);
@@ -133,7 +135,7 @@ fn request(
         model: model.to_owned(),
         input: call.input.to_owned(),
         voice: call.voice,
-        api_key: call.api_key.or_else(|| connection?.api_key.clone()),
+        api_key: call.api_key.or_else(|| route.api_key.cloned()),
         api_base: connection
             .map(|entry| entry.api_base.clone())
             .filter(|base| !base.is_empty()),
@@ -146,29 +148,14 @@ fn request(
         timeout_seconds: Some(timeout),
         metadata: None,
         response_format: call.response_format,
-        speed: options.speed,
-        instructions: options.instructions,
+        speed: call.options.speed,
+        instructions: call.options.instructions,
         headers: None,
         client: None,
         shared_session: None,
         aspeech: true,
         kwargs,
     })
-}
-
-async fn task_client(
-    state: &ServerState,
-    runway: bool,
-    environment: &BTreeMap<String, String>,
-) -> Result<ProxiedClient, AudioFailure> {
-    if !runway {
-        return Ok(state.shared.client.clone());
-    }
-    let limits =
-        task_limits(state.config.sections.routing_timeouts.global).map_err(client_failure)?;
-    let tls = TlsPolicy::resolve(&state.config, environment, None).map_err(client_failure)?;
-    let policy = Arc::new(resolve_httpx(environment));
-    build_client(state, tls, limits, policy).await
 }
 
 struct Submission {
@@ -238,14 +225,25 @@ impl Submission {
         {
             return Ok(client.clone());
         }
-        self.client(state).await
+        self.client(state, None).await
     }
 
-    async fn client(&self, state: &ServerState) -> Result<ProxiedClient, AudioFailure> {
-        // A retry must retain the deployment's verification settings even if the global policy is weaker.
-        let tls = self.tls.clone();
-        let policy = Arc::clone(&self.policy);
-        build_client(state, tls, self.limits, policy).await
+    async fn client(
+        &self,
+        state: &ServerState,
+        task_env: Option<&BTreeMap<String, String>>,
+    ) -> Result<ProxiedClient, AudioFailure> {
+        // Runway GETs use HTTPX limits and proxy rules but retain deployment TLS verification.
+        let (limits, policy) = if let Some(environment) = task_env {
+            let global = state.config.sections.routing_timeouts.global;
+            (
+                task_limits(global).map_err(client_failure)?,
+                Arc::new(resolve_httpx(environment)),
+            )
+        } else {
+            (self.limits, Arc::clone(&self.policy))
+        };
+        build_client(state, self.tls.clone(), limits, policy).await
     }
 }
 

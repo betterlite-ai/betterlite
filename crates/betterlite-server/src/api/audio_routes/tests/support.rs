@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,6 +23,7 @@ use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_http::error::HttpError;
+use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::read_request;
 use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
@@ -32,7 +34,7 @@ use betterlite_openai::speech::request::SpeechOptions;
 use futures_util::Stream;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
-use rcgen::generate_simple_self_signed;
+use rcgen::{Certificate, generate_simple_self_signed};
 use rustls::{
     ServerConfig,
     crypto::aws_lc_rs,
@@ -40,6 +42,7 @@ use rustls::{
     server::Acceptor,
 };
 use secrecy::SecretString;
+use tokio::fs::write;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{LazyConfigAcceptor, TlsAcceptor};
@@ -643,16 +646,42 @@ where
 }
 
 pub(super) fn speech_tls(protocol: &[u8]) -> TlsAcceptor {
+    let (mut server, _certificate) = speech_server();
+    server.alpn_protocols.push(protocol.to_vec());
+    TlsAcceptor::from(Arc::new(server))
+}
+
+fn speech_server() -> (ServerConfig, Certificate) {
     let pair = generate_simple_self_signed(vec![String::from("localhost")]).unwrap();
     let key = PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der());
-    let mut server = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+    let server = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![pair.cert.der().clone()], PrivateKeyDer::Pkcs8(key))
         .unwrap();
-    server.alpn_protocols.push(protocol.to_vec());
+    (server, pair.cert)
+}
+
+pub(super) async fn trusted_submission(path: &Path) -> TlsAcceptor {
+    let (server, certificate) = speech_server();
+    write(path, certificate.pem()).await.unwrap();
     TlsAcceptor::from(Arc::new(server))
+}
+
+pub(super) async fn reject_untrusted_poll(listener: &TcpListener, trusted: TlsAcceptor) {
+    let (initial, _peer) = listener.accept().await.unwrap();
+    let mut submit = trusted.accept(initial).await.unwrap();
+    let sent = receive(&mut submit).await;
+    assert!(sent.starts_with("POST /shared/v1/text_to_speech "));
+    assert!(sent.contains("authorization: Bearer deployed\r\n"));
+    submit
+        .write_all(&reply("200 OK", &[], r#"{"id":"job"}"#))
+        .await
+        .unwrap();
+    let (poll, _address) = listener.accept().await.unwrap();
+    // A different certificate on the same origin must fail before the poll sends its bearer.
+    speech_tls(b"http/1.1").accept(poll).await.unwrap_err();
 }
 
 pub(super) async fn speech_tunnel(proxy: &TcpListener, host: &str, establish: bool) -> TcpStream {

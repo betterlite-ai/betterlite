@@ -231,6 +231,34 @@ pub(super) const RUNWAY: &str = "runwayml/eleven_multilingual_v2";
 const SPEECH: &str = "/v1/audio/speech";
 pub(super) const AUDIO: &str = r#"{"status":0,"data":{"audio":"494433"}}"#;
 
+#[rstest]
+#[case::minimax("minimax", "MINIMAX_API_KEY")]
+#[case::runway("runwayml", "RUNWAYML_API_SECRET")]
+#[tokio::test]
+async fn speech_override_target_key(#[case] provider: &str, #[case] key: &str) {
+    let server = serve_each(vec![reply("400 Bad Request", &[], "{}")]).unwrap();
+    let base = server.address;
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: tts-1, api_base: 'http://{base}', timeout: 2}}"
+    );
+    let config = config_with(&source, &[("OPENAI_API_KEY", "original")]);
+    let reader = Arc::new(RecordingReader::default());
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(key.to_owned(), String::from("target"));
+    let state = configured_routes(config, Some(key), &reader, None);
+    let body = format!(r#"{{"model":"tts","input":"hello","custom_llm_provider":"{provider}"}}"#);
+    let response = post_json(state, SPEECH, &body).await;
+    assert!(!response.status().is_success());
+    assert_eq!(*reader.reads.lock().unwrap(), [key]);
+    let calls = server.finish().unwrap();
+    let sent = &calls.first().unwrap().head;
+    assert!(sent.contains("authorization: Bearer target\r\n"));
+    assert!(!sent.contains("original"));
+}
+
 fn speech_config(base: &str, model: &str) -> Config {
     let source = format!(
         "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{model}', api_base: '{base}', api_key: deployed, timeout: 1}}\n"
