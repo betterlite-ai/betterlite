@@ -77,13 +77,19 @@ fn token_failure(error: &UsernamePasswordError, attempt: &Attempt) -> Value {
 
 fn token_reason(error: &UsernamePasswordError, token_requests: usize) -> (&'static str, String) {
     match error {
-        UsernamePasswordError::Token(PasswordTokenError::Record(_)) => {
-            ("auth_record", error.to_string())
-        }
+        UsernamePasswordError::Token(PasswordTokenError::Record(_))
+        | UsernamePasswordError::Authentication {
+            source: PasswordTokenError::Record(_),
+            ..
+        } => ("auth_record", error.to_string()),
         UsernamePasswordError::ReservedScope => ("reserved_scope", error.to_string()),
         UsernamePasswordError::Token(PasswordTokenError::Shared(
             ClientSecretError::TokenExpiresInMissing,
-        )) => ("missing_expires_in", String::new()),
+        ))
+        | UsernamePasswordError::Authentication {
+            source: PasswordTokenError::Shared(ClientSecretError::TokenExpiresInMissing),
+            ..
+        } => ("missing_expires_in", String::new()),
         UsernamePasswordError::Authentication { .. } => {
             let message = if token_requests > 0 {
                 error.to_string()
