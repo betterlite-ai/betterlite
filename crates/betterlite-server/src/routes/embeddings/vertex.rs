@@ -6,7 +6,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_provider::provider::embedding::{Adapter, Context, internal};
 use secrecy::SecretString;
 use std::sync::Arc;
-use std::time::Duration;
+use std::{ptr, time::Duration};
 use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
@@ -168,6 +168,19 @@ pub(super) struct Settings {
     pub aws: AwsSettings,
     pub token: Option<SecretString>,
 }
+pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settings> {
+    Adapter::select(row, &server.executor.model_cost)?;
+    let mut rows = server.executor.deployments.iter();
+    let index = rows.position(|candidate| ptr::addr_eq(candidate, row))?;
+    let (config, sections) = (&server.config, &server.config.sections);
+    let azure = sections.azure_credentials.deployments.get(index)?;
+    Some(Settings {
+        verify: config.model_list.get(index)?.litellm_params.ssl_verify,
+        mock: sections.mock_response.deployments.get(index)?.clone(),
+        aws: sections.bedrock_settings.deployments.get(index)?.clone(),
+        token: azure.azure_ad_token.clone(),
+    })
+}
 pub(super) struct Selected(pub EmbeddingState, pub Arc<ServerState>, pub Settings);
 type Outcome = Result<EmbeddingResult, EmbeddingFailure>;
 #[async_trait]
@@ -214,7 +227,7 @@ impl Selected {
                 workers: &state.workers,
                 settings: &settings.aws,
                 token: settings.token.as_ref(),
-                config: &server.config,
+                hub: &server.config.sections.model_hub_credentials.inner,
             };
             return Ok(Box::pin(adapter.embed(model, &call, context)).await?);
         }

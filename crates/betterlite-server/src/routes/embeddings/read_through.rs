@@ -1,28 +1,29 @@
 use crate::api::llm_api_exception::{self as api, convert::Raised};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::failure_logging::route_exit;
-use crate::routing::routing_budgets::period_inputs;
+use crate::routing::{router_weights::Scope, routing_budgets::period_inputs};
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::state::ServerState;
 use betterlite_auth::model_grant_intersection::token::GrantToken;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::{Section as _, azure_credentials, bedrock_settings};
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
-use betterlite_core::dispatch::llm_passthrough::error::ModelBlockedError;
+use betterlite_core::dispatch::llm_passthrough::error::ModelBlockedError as Blocked;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels as _;
 use betterlite_models::deployment_filters::get_order_filtered_deployments;
 use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
-use betterlite_router::deployment_catalog::scope::{all_deployments, litellm_model};
+use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
+use betterlite_router::model_catalog_lookup::listing::should_include_deployment as visible;
 use betterlite_router::model_catalog_lookup::{alias::AliasTarget, fields::text as parameter};
 use betterlite_router::model_group_usage::access_filter as access;
 use betterlite_router::router_core::candidates::{weights, without_blocked};
 use betterlite_router::simple_shuffle::scoped::select;
 use secrecy::SecretString;
 use std::sync::Arc;
-use std::{collections::BTreeMap, ptr, sync::PoisonError};
+use std::{collections::BTreeMap, sync::PoisonError};
 
 use axum::response::Response;
 use betterlite_core::operation::embedding::EmbeddingRoute;
@@ -33,7 +34,7 @@ use betterlite_openai::chat::provider_error::ProviderFailure;
 use crate::route_read_through::route_with_read_through;
 use crate::routing::router_weights;
 
-use super::vertex::{Selected, Settings};
+use super::vertex::{Selected, Settings, startup_settings};
 use super::{Dispatch, Hooked, NoRules, TracingCallLog, internal_message};
 use super::{EmbeddingState, render};
 
@@ -106,16 +107,12 @@ pub(super) async fn selected(
     match route(state, model, caller, Some(target)).await {
         Ok(Ok((row, options))) => {
             if let Some(mut settings) = options {
-                if let Some(value) = hook.data.get("mock_response") {
-                    let Ok(response) = serde_json::from_value::<Option<_>>(value.clone()) else {
-                        let error = Raised {
-                            status: Some(400),
-                            message: "Invalid mock_response".to_owned(),
-                        };
-                        return Err(refusal(state, step, error, id).await);
-                    };
-                    settings.mock = response.or(settings.mock);
-                }
+                let value = hook.data.get("mock_response").cloned().unwrap_or_default();
+                let Ok(client) = serde_json::from_value::<Option<_>>(value) else {
+                    let (status, message) = (Some(400), "Invalid mock_response".to_owned());
+                    return Err(refusal(state, step, Raised { status, message }, id).await);
+                };
+                settings.mock = client.or(settings.mock);
                 let log = Arc::new(TracingCallLog);
                 state.dispatch = Arc::new(Dispatch::new(vec![row.clone()], Arc::new(NoRules), log));
                 state.calls = Arc::new(Selected(state.clone(), Arc::clone(server), settings));
@@ -152,8 +149,7 @@ async fn refusal(state: &EmbeddingState, step: Step<'_>, cause: Raised, id: &str
 }
 type Pick = Result<(ChatDeployment, Option<Settings>), Raised>;
 type Selection = (Arc<ServerState>, GrantToken, Option<JsonValue>);
-fn admitted(input: Selection, requested: &str, scope: &router_weights::Scope) -> Option<Pick> {
-    let (server, key, saved) = input;
+fn admitted((server, key, saved): Selection, requested: &str, scope: &Scope) -> Option<Pick> {
     let legacy = || scope.pick(&server.executor).ok();
     let Some(router) = server.shared.router.get() else {
         let row = legacy()?;
@@ -161,14 +157,23 @@ fn admitted(input: Selection, requested: &str, scope: &router_weights::Scope) ->
     };
     let team = key.team_id.as_deref();
     if !requested.is_empty() && server.shared.router_views.all_blocked(requested, team) {
-        let model = requested.to_owned();
-        let status = Some(ModelBlockedError::STATUS.as_u16());
-        let message = ModelBlockedError { model }.to_string();
+        let (model, status) = (requested.to_owned(), Some(Blocked::STATUS.as_u16()));
+        let message = Blocked { model }.to_string();
         return Some(Err(Raised { status, message }));
     }
     let (target, view) = (router.aliases.get(requested), router.catalog_snapshot());
     let group = target.and_then(AliasTarget::resolved).unwrap_or(requested);
-    let rows = all_deployments(&view, group, team);
+    let query = router.catalog_queries(&view);
+    let mut rows = query.lookup.get_model_list(Some(group), team).ok()?;
+    if rows.is_empty() {
+        if let Some(row) = query.lookup.get_deployment(group).ok()? {
+            rows.push(row.clone());
+        } else {
+            let named = view.models.iter().filter(|row| litellm_model(row) == group);
+            rows.extend(named.cloned());
+        }
+        rows.retain(|row| visible(&row.model_name, row, team));
+    }
     if !has_adapter(&server, group, team, &rows) {
         return Some(Ok((legacy()?.clone(), None)));
     }
@@ -184,12 +189,12 @@ fn admitted(input: Selection, requested: &str, scope: &router_weights::Scope) ->
         team_id: team,
     };
     let scoped = saved.as_ref().and_then(|all| all.get(group));
-    installed(&server, scoped, (&request, &router.catalog_queries(&view)))
+    installed(&server, scoped, (&request, &query))
 }
 fn has_adapter(server: &ServerState, group: &str, team: Option<&str>, rows: &[Spec]) -> bool {
-    let chat = &server.executor;
-    let info = &server.config.sections.model_info_v1.deployments;
-    let startup = chat.deployments.iter().zip(info).any(|(row, meta)| {
+    let (chat, info) = (&server.executor, &server.config.sections.model_info_v1);
+    let mut rows_with_info = chat.deployments.iter().zip(&info.deployments);
+    let startup = rows_with_info.any(|(row, meta)| {
         let alias = meta.team_public_model_name.as_deref();
         let public = team.is_some() && team == meta.team_id.as_deref() && alias == Some(group);
         (public || row.model_group == group) && Adapter::select(row, &chat.model_cost).is_some()
@@ -201,19 +206,6 @@ fn has_adapter(server: &ServerState, group: &str, team: Option<&str>, rows: &[Sp
             let full = custom.map(|provider| format!("{provider}/{name}"));
             Adapter::named(full.as_deref().unwrap_or(name), &chat.model_cost).is_some()
         })
-}
-fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settings> {
-    Adapter::select(row, &server.executor.model_cost)?;
-    let mut rows = server.executor.deployments.iter();
-    let index = rows.position(|candidate| ptr::addr_eq(candidate, row))?;
-    let (config, sections) = (&server.config, &server.config.sections);
-    let azure = sections.azure_credentials.deployments.get(index)?;
-    Some(Settings {
-        verify: config.model_list.get(index)?.litellm_params.ssl_verify,
-        mock: sections.mock_response.deployments.get(index)?.clone(),
-        aws: sections.bedrock_settings.deployments.get(index)?.clone(),
-        token: azure.azure_ad_token.clone(),
-    })
 }
 type Pool<'row> = (&'row access::AccessFilterRequest<'row>, &'row Queries<'row>);
 fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {

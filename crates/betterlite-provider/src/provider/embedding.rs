@@ -7,7 +7,7 @@ use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::bedrock_embedding_io::credentials::ManagedRegionWorker;
 use betterlite_bedrock::credentials::error::CredentialError as AwsError;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
-use betterlite_config::{sections::bedrock_settings::AwsSettings, types::Config};
+use betterlite_config::sections::{bedrock_settings::AwsSettings, model_hub_credentials::Inner};
 use betterlite_context::owned_parameter_names::owned_names;
 use betterlite_core::api::rerank_provider_plan::dispatch::provider_failure;
 use betterlite_core::operation::embedding::{EmbeddingCallInput as Input, EmbeddingResult};
@@ -45,7 +45,7 @@ pub struct Context<'call> {
     pub workers: &'call Workers,
     pub settings: &'call AwsSettings,
     pub token: Option<&'call SecretString>,
-    pub config: &'call Config,
+    pub hub: &'call Inner,
 }
 pub enum Adapter {
     Foundry,
@@ -104,8 +104,7 @@ impl Adapter {
         let logged = logging::state(&logging::TracingSink, &shared.redactor, model, &id, now);
         let (state, env) = &mut logged.map_err(internal)?;
         "aembedding".clone_into(&mut state.call_type);
-        let mut log = LogContext { state, env };
-        let mut upstream_headers = HeaderMap::new();
+        let (mut log, mut upstream_headers) = (LogContext { state, env }, HeaderMap::new());
         let response = match self {
             Self::Sagemaker => sagemaker::embed(call).await?,
             Self::Bedrock => bedrock::embed(call, context.workers, &mut log).await?,

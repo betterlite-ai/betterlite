@@ -20,11 +20,9 @@ impl OrdinaryEncoder for Call<'_> {
 }
 pub(super) async fn embed(call: Call<'_>, log: &mut LogContext<'_, '_>) -> Reply {
     let (shared, client) = (call.shared, call.context.client);
-    let transport = Pooled { client };
+    let (transport, mut globals) = (Pooled { client }, Globals::from_settings(call.context.hub));
     let query = call.base.zip(call.deployment.endpoint.query());
     let endpoint = query.map(|(base, suffix)| format!("{base}?{suffix}"));
-    let keys = &call.context.config.sections.model_hub_credentials;
-    let mut globals = Globals::from_settings(&keys.inner);
     let present = |key: &&SecretString| !key.expose_secret().is_empty();
     globals.huggingface_key = globals.huggingface_key.filter(present);
     globals.api_key = shared.credentials.api_key.as_ref().filter(present);
@@ -42,10 +40,15 @@ pub(super) async fn embed(call: Call<'_>, log: &mut LogContext<'_, '_>) -> Reply
         live = read.await.map_err(internal)?;
         globals.huggingface_key = live.as_ref();
     }
+    let guard = shared.secrets.environment.lock().await;
+    let bases = ["HF_API_BASE", "HUGGINGFACE_API_BASE"];
+    let read_base = |key: &str| Some((key.to_owned(), guard.get(key)?.clone()));
+    let environment: BTreeMap<_, _> = bases.into_iter().filter_map(read_base).collect();
+    drop(guard);
     let deps = EmbeddingDeps {
         globals: &globals,
         scalar: matches!(call.input, EmbeddingInput::Text(_)),
-        environment: &environment(shared).await,
+        environment: &environment,
         hub: &transport,
         post: &transport,
         encoder: &call,
@@ -54,17 +57,10 @@ pub(super) async fn embed(call: Call<'_>, log: &mut LogContext<'_, '_>) -> Reply
     let sent = dispatch(&request, deps, log).await;
     convert(sent.map_err(|error| failure(shared, error))?).map_err(internal)
 }
-async fn environment(shared: &AnthropicRuntime) -> BTreeMap<String, String> {
-    let live = shared.secrets.environment.lock().await;
-    let bases = ["HF_API_BASE", "HUGGINGFACE_API_BASE"];
-    let read = |name: &str| Some((name.to_owned(), live.get(name)?.clone()));
-    bases.into_iter().filter_map(read).collect()
-}
 fn failure(shared: &AnthropicRuntime, error: HubDispatchError) -> Error {
     if let HubDispatchError::Embedding(HuggingfaceEmbeddingError::Huggingface(source)) = &error {
         let status = classify(shared, "huggingface", source.status_code, &source.message);
-        return header_map(&source.headers)
-            .map_or_else(internal, |headers| refused(status, headers));
+        return header_map(&source.headers).map_or_else(internal, |map| refused(status, map));
     }
     internal(error)
 }

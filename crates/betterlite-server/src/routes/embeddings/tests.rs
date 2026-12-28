@@ -173,9 +173,18 @@ async fn primary_precedes_weighted_backup() {
     let router = adapters::routes(installed(list, &live));
     assert_mock(router, adapters::TEXT, "main", &[1.0]).await;
 }
+#[rstest]
+#[case::alias("public", "emb")]
+#[case::deployment_id("pinned", "emb")]
+#[case::backend("huggingface/a/b", "emb")]
+#[case::wildcard("huggingface/org/embed", "huggingface/*")]
 #[tokio::test]
-async fn aliased_adapter_keeps_the_installed_weight_and_identity() {
-    let state = installed_hub(", weight: 3, rpm: 30, tpm: 120, timeout: 0.125");
+async fn adapter_keeps_installed_settings(#[case] name: &str, #[case] group: &str) {
+    let list = "- {model_name: emb, litellm_params: {model: huggingface/a/b, mock_response: [1]}}";
+    let live = format!("- model_name: '{group}'
+  model_info: {{id: pinned}}
+  litellm_params: {{model: huggingface/a/b, mock_response: [1], weight: 3, rpm: 30, tpm: 120, timeout: 0.125}}");
+    let state = installed(list, &live);
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let (row, _) = resolve(&state, &catalog.models[0]).unwrap();
     assert_eq!(row.model_id, catalog.models[0].id().unwrap());
@@ -183,8 +192,8 @@ async fn aliased_adapter_keeps_the_installed_weight_and_identity() {
     assert_eq!((row.weight, row.rpm, row.tpm), (3, 30, 120));
     assert_eq!(row.timeout, Duration::from_millis(125));
     assert!(row.global_drop_params);
-    let body = r#"{"model":"public","input":"hello"}"#;
-    assert_mock(adapters::routes(state), body, &row.model_id, &[1.0]).await;
+    let body = format!(r#"{{"model":"{name}","input":"hello"}}"#);
+    assert_mock(adapters::routes(state), &body, &row.model_id, &[1.0]).await;
 }
 #[rstest]
 #[case::installed("huggingface/a/b")]
@@ -576,14 +585,12 @@ async fn a_mock_testing_param_is_rejected_on_embeddings(#[case] mocked: bool) {
     assert_eq!(envelope.error.error_type, "invalid_request_error");
     assert_eq!(envelope.error.code, "400");
 }
-
 fn mocked_router() -> Router {
     let executor = executor_for(
         "model_list:\n  - {model_name: emb, litellm_params: {model: openai/text-embedding-3-small, api_base: 'http://127.0.0.1:1', mock_response: [0.1]}}\n",
     );
     embedding_router(Arc::new(executor), None, None)
 }
-
 async fn path_mock_model(input: &'static str) -> String {
     let request = embedding_request("/openai/deployments/emb/embeddings", input);
     let response = mocked_router().oneshot(request).await.unwrap();
@@ -653,7 +660,6 @@ async fn an_embedding_answer_echoes_the_callers_call_id(#[case] sent: &str, #[ca
 }
 
 const EMBEDDING_ANSWER: &str = r#"{"object":"list","data":[{"object":"embedding","embedding":[0.1],"index":0}],"model":"embed","usage":{"prompt_tokens":1,"total_tokens":1}}"#;
-
 async fn sent_to_provider(body: &str) -> String {
     let service = serve(reply("200 OK", &[], EMBEDDING_ANSWER), Duration::ZERO).unwrap();
     let base = format!("http://{}/v1", service.address);
@@ -782,7 +788,6 @@ impl EmbeddingCall for CountingVertex {
         Err(EmbeddingFailure::Mismatched)
     }
 }
-
 async fn status_with_vertex(deployment: &str) -> (StatusCode, usize) {
     let yaml = format!("model_list:\n  - {{model_name: emb, litellm_params: {{{deployment}}}}}\n");
     let executor = Arc::new(executor_for(&yaml));
@@ -815,7 +820,6 @@ async fn only_live_vertex_embeddings_reach_the_vertex_call(
 
 // The installed vertex call answers the upstream model name, and the route restamps the reply with the model the client sent.
 struct ModelingVertex;
-
 #[async_trait]
 impl EmbeddingCall for ModelingVertex {
     async fn embed(
@@ -846,7 +850,6 @@ async fn a_vertex_ai_embedding_answers_the_model_the_client_sent() {
 }
 
 struct RecordingReadThrough(bool, Mutex<Vec<String>>);
-
 fn recorder(answer: bool) -> (Arc<dyn ModelReadThrough>, impl Fn() -> Vec<String>) {
     let log = Arc::new(RecordingReadThrough(answer, Mutex::default()));
     (Arc::<RecordingReadThrough>::clone(&log), move || {
@@ -864,13 +867,11 @@ impl ModelReadThrough for RecordingReadThrough {
 struct RouterFields {
     error: String,
 }
-
 fn litellm_text(model: &str) -> String {
     format!(
         "/embeddings: Invalid model name passed in model={model}. Call `/v1/models` to view available models for your key."
     )
 }
-
 fn embedding_router(
     executor: Arc<ChatExecutor>,
     vertex: Option<Arc<dyn EmbeddingCall>>,
@@ -879,22 +880,18 @@ fn embedding_router(
     let state = state_for(&config_for("model_list:\n"));
     embedding_routes(executor, vertex, read_through, state.embedding_runtimes())
 }
-
 fn embedding_executor() -> Arc<ChatExecutor> {
     let source = "model_list:\n  - model_name: embed-model\n    litellm_params: {model: openai/text-embedding-3-small, api_base: 'http://127.0.0.1:9/v1', api_key: oracle-key}\n";
     Arc::new(executor_for(source))
 }
-
 fn config_for(source: &str) -> Config {
     let lookup = BTreeMap::new();
     ConfigLoader { lookup }.load(source).unwrap()
 }
-
 fn executor_for(source: &str) -> ChatExecutor {
     let config = config_for(source);
     chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor")
 }
-
 async fn ask(
     path: &str,
     body: &str,
@@ -962,16 +959,13 @@ async fn unknown_model_redacts_a_key_like_model() {
     assert_eq!(repeated.error, reply.error.message);
     assert!(!reply.error.message.contains("sk-secretsecretsecretsecret"));
 }
-
 mod adapters;
-
 fn embedding_request(path: &str, body: &str) -> Request<Body> {
     Request::post(path)
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
         .unwrap()
 }
-
 async fn exchange(router: Router, body: &str, expected: StatusCode) -> (HeaderMap, Vec<u8>) {
     let request = embedding_request("/v1/embeddings", body);
     let response = router.oneshot(request).await.unwrap();
@@ -981,12 +975,10 @@ async fn exchange(router: Router, body: &str, expected: StatusCode) -> (HeaderMa
     assert_eq!(status, expected, "{bytes:?}");
     (headers, bytes.to_vec())
 }
-
 async fn post(router: Router, body: &str, expected: StatusCode) -> Vec<u8> {
     let (_, bytes) = exchange(router, body, expected).await;
     bytes
 }
-
 mod call_hooks;
 mod regional;
 mod subscription;
