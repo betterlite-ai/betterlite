@@ -190,14 +190,23 @@ async fn foundry_image_uses_environment_and_image_adapter() {
 }
 
 #[rstest]
-#[case::global(", api_key: global", "global")]
-#[case::entra("", "entra")]
+#[case::global(", api_key: global", ", azure_ad_token: supplied", "global")]
+#[case::entra("", "", "entra")]
+#[case::empty(", api_key: ''", ", api_key: '', azure_ad_token: supplied", "supplied")]
 #[tokio::test]
-async fn foundry_global_base_and_key_fallback(#[case] key: &str, #[case] expected: &str) {
+async fn foundry_global_base_and_key_fallback(
+    #[case] key: &str,
+    #[case] auth: &str,
+    #[case] expected: &str,
+) {
     let service = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
     let settings = format!("api_base: http://{}/v1{key}", service.address);
-    let environment = BTreeMap::from([("AZURE_AD_TOKEN".to_owned(), "entra".to_owned())]);
-    let router = gateway("model: azure_ai/embed", &settings, environment, None);
+    let environment = BTreeMap::from([
+        ("AZURE_AI_API_KEY".to_owned(), String::new()),
+        ("AZURE_AD_TOKEN".to_owned(), "entra".to_owned()),
+    ]);
+    let params = format!("model: azure_ai/embed{auth}");
+    let router = gateway(&params, &settings, environment, None);
     check_reply(&post(router, TEXT, StatusCode::OK).await, (4, 0, 4));
     let sent = service.finish().unwrap();
     assert_eq!(sent.line, "POST /v1/embeddings HTTP/1.1");
@@ -311,7 +320,7 @@ async fn bedrock_multimodal_maps_the_embedding_length() {
     let body = r#"{"embedding":[0.25,0.5],"inputTextTokenCount":3}"#;
     let service = serve(reply("200 OK", &[], body), Duration::ZERO).unwrap();
     let params = format!(
-        "model: bedrock/amazon.titan-embed-image-v1, api_base: http://{}, api_key: key",
+        "model: bedrock/amazon.titan-embed-image-v1, api_base: http://{}, aws_region_name: eu-west-1, api_key: key",
         service.address
     );
     let router = gateway(&params, "", BTreeMap::new(), None);
@@ -334,7 +343,7 @@ async fn bedrock_cohere_keeps_batch_and_bearer() {
     let body = r#"{"embeddings":[[0.25,0.5],[1,2]],"meta":{"billed_units":{"input_tokens":5}}}"#;
     let service = serve(reply("200 OK", &[], body), Duration::ZERO).unwrap();
     let params = format!(
-        "model: bedrock/cohere.embed-english-v3, api_base: http://{}, api_key: bedrock-key",
+        "model: bedrock/cohere.embed-english-v3, api_base: http://{}, aws_region_name: eu-west-1, api_key: bedrock-key",
         service.address
     );
     let router = gateway(&params, "", BTreeMap::new(), None);
@@ -374,6 +383,8 @@ fn hub_embedding_key_does_not_replace_the_chat_key() {
 #[case::provider("", "huggingface_key: hub", "environment", "hub")]
 #[case::environment("", "api_key: global", "environment", "environment")]
 #[case::global("", "api_key: global", "", "global")]
+#[case::empty_call(", api_key: ''", "huggingface_key: hub", "environment", "hub")]
+#[case::empty_setting("", "huggingface_key: ''", "environment", "environment")]
 #[tokio::test]
 async fn huggingface_key_headers_options_and_usage(
     #[case] explicit: &str,
@@ -547,7 +558,7 @@ async fn invalid_text_or_headers_stop_before_dispatch(#[case] body: &'static str
 async fn configured_mock_bypasses_bedrock() {
     let service = serve(reply("429 Too Many Requests", &[], "{}"), Duration::ZERO).unwrap();
     let params = format!(
-        "model: bedrock/amazon.titan-embed-text-v1, api_base: http://{}, api_key: key, mock_response: [0.25,0.5]",
+        "model: bedrock/amazon.titan-embed-text-v1, api_base: http://{}, aws_region_name: eu-west-1, api_key: key, mock_response: [0.25,0.5]",
         service.address
     );
     let router = gateway(&params, "", BTreeMap::new(), None);
@@ -758,7 +769,7 @@ async fn bedrock_error_details(
     )
     .unwrap();
     let params = format!(
-        "model: bedrock/amazon.titan-embed-text-v1, api_base: http://{}, api_key: key, timeout: 0.2",
+        "model: bedrock/amazon.titan-embed-text-v1, api_base: http://{}, aws_region_name: eu-west-1, api_key: key, timeout: 0.2",
         service.address
     );
     let router = gateway(&params, "", BTreeMap::new(), None);
@@ -777,7 +788,7 @@ async fn bedrock_error_details(
 async fn bedrock_batch_rejected_before_expansion(#[case] count: usize, #[case] size: usize) {
     let service = serve(reply("200 OK", &[], "{}"), Duration::ZERO).unwrap();
     let params = format!(
-        "model: 'bedrock/amazon.titan-embed-text-v2:0', api_base: http://{}, api_key: own",
+        "model: 'bedrock/amazon.titan-embed-text-v2:0', api_base: http://{}, aws_region_name: eu-west-1, api_key: own",
         service.address
     );
     let inputs = serde_json::to_string(&vec!["a"; count]).unwrap();
@@ -833,7 +844,7 @@ async fn bedrock_batch_at_both_limits_reaches_the_provider() {
     let body = format!(r#"{{"model":"emb","input":{inputs},"custom":"{extra}"}}"#);
     let service = serve(reply("429 Too Many Requests", &[], "{}"), Duration::ZERO).unwrap();
     let params = format!(
-        "model: bedrock/cohere.embed-english-v3, api_base: http://{}, api_key: own",
+        "model: bedrock/cohere.embed-english-v3, api_base: http://{}, aws_region_name: eu-west-1, api_key: own",
         service.address
     );
     let answer = post(
