@@ -183,6 +183,8 @@ class RouterCatalog:
         match raw["routing_strategy_args"]:
             case str() as encoded:
                 answer["routing_strategy_args"] = JSON_OBJECT.validate_json(encoded)
+            case object():
+                pass
         return answer
 
     def update_settings(self, **kwargs: _Setting) -> None:

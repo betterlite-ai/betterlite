@@ -289,6 +289,10 @@ def test_select(routers: tuple[Router, Peer]) -> None:
     ))
     assert result["model_name"] == "blue"
     assert result["model_info"]["id"] in ("blue-1", "blue-2")
+    chosen = router.get_available_deployment(
+        "openai/gpt-4o-mini", specific_deployment=True, request_kwargs={},
+    )
+    assert chosen["model_info"]["id"] == "blue-1"
 
 
 def test_select_custom(routers: tuple[Router, Peer]) -> None:
