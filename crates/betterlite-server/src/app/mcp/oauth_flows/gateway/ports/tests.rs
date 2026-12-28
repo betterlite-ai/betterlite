@@ -10,7 +10,12 @@ use crate::auth::{
 };
 use crate::routes::tests::{empty_config, state_for};
 use betterlite_auth::auth_errors::conversion::{AuthFailure, ClientFailure, as_proxy_exception};
-use betterlite_auth::{auth_read::table::AuthReadError, auth_team_lookup::ports::TeamStoreError};
+use betterlite_auth::{
+    auth_org_lookup::error::{OrgLookupError, proxy_exception},
+    auth_read::table::AuthReadError,
+    auth_team_lookup::{error::TeamLookupError, ports::TeamStoreError},
+    jwt_team_selection::error::TeamSelectionError,
+};
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_db::database_faults::{DbError, ErrorType};
@@ -23,17 +28,22 @@ use std::sync::Arc;
 
 #[test]
 fn only_required_team_failures_retain_a_database_cause() {
-    let lookup = DenialSource::Proxy {
-        code: "404".to_owned(),
+    let absent = TeamLookupError::TeamNotFound {
+        team_id: "red".to_owned(),
     };
-    let membership = DenialSource::Proxy {
-        code: "403".to_owned(),
+    let lookup = TeamSelectionError::Lookup(Box::new(absent)).into_proxy_exception();
+    let membership = TeamSelectionError::HeaderTeamMembershipDenied {
+        header_value: "red".to_owned(),
+    }
+    .into_proxy_exception();
+    let unknown = OrgLookupError::AliasNotFound {
+        org_alias: "red".to_owned(),
     };
-    assert!(required_team(&lookup, None));
-    assert!(required_team(&membership, Some("red")));
-    assert!(!required_team(&membership, Some("")));
-    assert!(!required_team(&membership, None));
-    assert!(!required_team(&DenialSource::Plain, Some("red")));
+    assert!(required_team(&lookup, "red"));
+    assert!(required_team(&membership, "red"));
+    assert!(!required_team(&membership, "blue"));
+    assert!(!required_team(&lookup, "blue"));
+    assert!(!required_team(&proxy_exception(&unknown), "red"));
 }
 
 #[test]
@@ -48,14 +58,14 @@ fn subject_denial_preserves_database_cause_without_logging_it() {
     };
     let read = AuthReadError::Lookup(DbLookupError::Database(cause.clone()));
     let failure = TeamStoreError::Read(Box::new(read));
-    let rejected = denial(AuthFailure::Database(database_fault(&failure).unwrap()));
+    let rejected = denial(&AuthFailure::Database(database_fault(&failure).unwrap()));
     assert_eq!(rejected.database_cause, Some(cause));
     assert!(!rejected.reason.contains("private details"));
 }
 
 #[test]
 fn subject_denial_preserves_http_status_without_logging_details() {
-    let rejected = denial(AuthFailure::Http {
+    let rejected = denial(&AuthFailure::Http {
         detail: "private details".to_owned(),
         param: None,
         status_code: 502,

@@ -10,8 +10,11 @@ use betterlite_auth::{
     auth_admission::destinations::safe_headers,
     auth_backend_dispatch::{errors, ports::RequestContext},
     auth_errors::conversion::{AuthFailure, as_proxy_exception},
+    auth_team_lookup::error::TeamLookupError,
+    jwt_team_selection::error::TeamSelectionError,
     source_auth::source_identity,
 };
+use betterlite_error::proxy_exception::ProxyException;
 use betterlite_mcp::{
     gateway_authorize::reply::{ConsentPage, FlowTokenSource, RenderConsentPage},
     gateway_dcr::ports::{
@@ -29,7 +32,7 @@ use betterlite_server_management::cli_login_pages::{
 };
 use betterlite_server_mcp::mcp::auth_flows::Random;
 use secrecy::SecretString;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, PoisonError, Weak};
 use tokio::sync::OnceCell;
 
 impl Random for OsEntropy {
@@ -116,7 +119,7 @@ impl AuthorizeSubjectToken for Access {
         let owner = self.state.get().ok_or_else(unavailable)?;
         let state = owner.upgrade().ok_or_else(unavailable)?;
         let install = state.jwt_auth.install(&state);
-        install.await.map_err(|error| denial(*error))?;
+        install.await.map_err(|error| denial(&error))?;
         let cause = Arc::default();
         let backend = teams::backend(&state, &cause).ok_or_else(unavailable)?;
         let empty = JsonObject::new();
@@ -129,11 +132,14 @@ impl AuthorizeSubjectToken for Access {
         };
         let verification = backend.jwt(SecretString::from(subject_token), request);
         let authorized = verification.await.map_err(|error| {
-            let mut rejected = denial(*errors::denied(error));
-            let team = request.headers.get("x-litellm-team-id").map(String::as_str);
-            if required_team(&rejected.source, team) {
-                // A skipped fallback candidate cannot explain a later membership denial.
-                rejected.database_cause = cause.get().cloned();
+            let failure = errors::denied(error);
+            let last = cause.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let mut rejected = denial(&failure);
+            if let Some((id, fault)) = last
+                && let AuthFailure::Proxy { exception, .. } = failure.as_ref()
+                && required_team(exception, &id)
+            {
+                rejected.database_cause = Some(fault);
             }
             rejected
         })?;
@@ -146,26 +152,28 @@ impl AuthorizeSubjectToken for Access {
     }
 }
 
-// Selecting a team by header can mask a TeamUnavailable 404 as a 403.
-fn required_team(source: &DenialSource, header: Option<&str>) -> bool {
-    let DenialSource::Proxy { code } = source else {
-        return false;
-    };
-    code == "404" || (code == "403" && header.is_some_and(|id| !id.is_empty()))
+// TeamUnavailable has the same public exception as TeamNotFound, or a masked header denial.
+fn required_team(exception: &ProxyException, id: &str) -> bool {
+    let team_id = id.to_owned();
+    let header_value = team_id.clone();
+    let absent = TeamLookupError::TeamNotFound { team_id };
+    let header = TeamSelectionError::HeaderTeamMembershipDenied { header_value };
+    [TeamSelectionError::Lookup(Box::new(absent)), header]
+        .into_iter()
+        .any(|error| error.into_proxy_exception() == *exception)
 }
 
 // B4663 logs the reason. Keep request and database details out of it.
-fn denial(failure: AuthFailure) -> SubjectTokenDenial {
+fn denial(failure: &AuthFailure) -> SubjectTokenDenial {
     let mut database_cause = None;
     let source = if let AuthFailure::Database(cause) = failure {
-        database_cause = Some(cause);
+        database_cause = Some(cause.clone());
         DenialSource::Plain
     } else if let AuthFailure::Http { status_code, .. } = failure {
-        DenialSource::Http {
-            status: status_code,
-        }
+        let status = *status_code;
+        DenialSource::Http { status }
     } else {
-        let code = as_proxy_exception(&failure).exception().code.clone();
+        let code = as_proxy_exception(failure).exception().code.clone();
         DenialSource::Proxy { code }
     };
     SubjectTokenDenial {

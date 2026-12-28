@@ -11,6 +11,8 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct Flows(pub Arc<ServerFlows>);
 
+type Reply = Result<FlowReply, FlowError>;
+
 impl OauthFlows for Flows {
     fn resolve_ephemeral_dcr_client(
         &self,
@@ -18,23 +20,14 @@ impl OauthFlows for Flows {
     ) -> impl Future<Output = Result<Option<EphemeralDcrClient>, FlowError>> + Send {
         self.0.resolve_ephemeral_dcr_client(args)
     }
-    fn authorize_with_server(
-        &self,
-        args: AuthorizeArgs<'_>,
-    ) -> impl Future<Output = Result<FlowReply, FlowError>> + Send {
-        self.0.authorize_with_server(args)
+    async fn authorize_with_server(&self, args: AuthorizeArgs<'_>) -> Reply {
+        self.0.authorize_with_server(args).await
     }
-    fn exchange_token_with_server(
-        &self,
-        args: TokenArgs<'_>,
-    ) -> impl Future<Output = Result<FlowReply, FlowError>> + Send {
-        self.0.exchange_token_with_server(args)
+    async fn exchange_token_with_server(&self, args: TokenArgs<'_>) -> Reply {
+        self.0.exchange_token_with_server(args).await
     }
-    fn register_client_with_server(
-        &self,
-        args: RegisterArgs<'_>,
-    ) -> impl Future<Output = Result<FlowReply, FlowError>> + Send {
-        self.0.register_client_with_server(args)
+    async fn register_client_with_server(&self, args: RegisterArgs<'_>) -> Reply {
+        self.0.register_client_with_server(args).await
     }
     fn redeem_passthrough_code(
         &self,

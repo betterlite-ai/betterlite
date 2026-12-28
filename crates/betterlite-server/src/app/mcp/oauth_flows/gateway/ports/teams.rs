@@ -1,5 +1,5 @@
 mod tests;
-use super::{Arc, AuthFailure, OnceCell, ServerState};
+use super::{Arc, AuthFailure, ServerState};
 use crate::app::agents::auth_ports::jwt_agents::RegistryJwtAgents;
 use crate::state::jwt_team_authorization::{Services, backend::TeamBackend};
 use async_trait::async_trait;
@@ -23,10 +23,10 @@ use betterlite_db::{
 use betterlite_server_management::jwt_auth::{
     admin::AdminUsers, backend::Backend, settings::ClaimSettings, verification::JwtAuthentication,
 };
-use std::sync::PoisonError;
+use std::sync::{Mutex, PoisonError};
 
 // Header selection conceals lookup failures as membership denials. Retain the original cause only for this exchange.
-type Cause = Arc<OnceCell<DbError>>;
+type Cause = Arc<Mutex<Option<(String, DbError)>>>;
 struct Reads {
     store: Arc<dyn TeamStore>,
     cause: Cause,
@@ -58,11 +58,9 @@ pub(super) fn database_fault(error: &TeamStoreError) -> Option<DbError> {
 impl TeamStore for Reads {
     async fn find_team(&self, id: &str, writer: bool) -> StoreAnswer<Option<JsonData>> {
         let result = self.store.find_team(id, writer).await;
-        if let Err(error) = &result
-            && let Some(fault) = database_fault(error)
-        {
-            self.cause.get_or_init(|| async { fault }).await;
-        }
+        let fault = result.as_ref().err().and_then(database_fault);
+        *self.cause.lock().unwrap_or_else(PoisonError::into_inner) =
+            fault.map(|error| (id.to_owned(), error));
         result
     }
     async fn find_by_alias(&self, alias: &str) -> StoreAnswer<Vec<JsonData>> {
