@@ -10,12 +10,12 @@ import pytest
 from completion_server import GOOD_KEY, GOOD_MODEL, model_response
 from pydantic import InstanceOf, JsonValue, TypeAdapter
 from test_native_router_call import deployment, generic_error_payload
-from test_router_calls import PROMPT
+from test_router_calls import PROMPT, Answer
 from test_text_completion import TextServer
 
 import betterlite._native as native
 from betterlite import Router
-from betterlite._completion.arguments import JSON_OBJECT, CallValue
+from betterlite._completion.arguments import JSON_OBJECT, CallValue, response_format_value
 from betterlite._completion.completion import settle_outcome
 from betterlite._router import calls, settings
 from betterlite._router.calls import request_text
@@ -26,6 +26,10 @@ from betterlite.types.utils import ModelResponseStream
 DEADLINE: Final = 23.5
 STARTED: Final = dt.datetime(2025, 6, 1, tzinfo=dt.timezone(dt.timedelta(hours=2)))
 ADDRESS: Final[TypeAdapter[tuple[str, int]]] = TypeAdapter(tuple[str, int])
+PTU_TERMS: Final[dict[str, JsonValue]] = {
+    "team_id": "tenant", "ptu_count": 1, "cost_per_ptu_per_hour": 4,
+    "ptu_effective_from": "2025-01-01T00:00:00Z",
+}
 
 
 def check_chat_timeout(entry: dict[str, JsonValue], *, asynchronous: bool) -> None:
@@ -95,6 +99,47 @@ def metadata_rows(key: str) -> list[dict[str, CallValue]]:
     return [
         {"model_name": "chat", "litellm_params": {"model": "openai/gpt-4o", key: {"at": value}}}
         for value in (STARTED, STARTED.isoformat())
+    ]
+
+
+def format_rows(key: str) -> list[dict[str, CallValue]]:
+    metadata = UserDict({"events": [UserDict({"at": STARTED})]})
+    params = {"model": "os.environ/ROUTER_MODEL", key: metadata}
+    return [
+        {"model_name": "chat", "litellm_params": {**params, "response_format": value}}
+        for value in (Answer, response_format_value(Answer))
+    ]
+
+
+def check_format_defaults() -> Router:
+    options: dict[str, CallValue] = {"response_format": Answer, "logit_bias": {12: -3}}
+    params: dict[str, CallValue] = {"model": "openai/gpt-4o", **options}
+    model: dict[str, CallValue] = {"model_name": "structured", "litellm_params": params}
+    router = Router([model], default_litellm_params=options)
+    assert params["response_format"] is Answer
+    assert params["logit_bias"] == {12: -3}
+    assert router.default_litellm_params["response_format"] is Answer
+    assert router.default_litellm_params["logit_bias"] is not options["logit_bias"]
+    return router
+
+
+def pricing_rows(per_second: int, *, database: bool) -> list[dict[str, JsonValue]]:
+    plain: dict[str, JsonValue] = {}
+    terms = PTU_TERMS.copy()
+    if database:
+        terms["db_model"] = True
+    return [
+        {
+            "model_name": name,
+            "litellm_params": {
+                "model": "gpt-4o", "input_cost_per_token": price, "cost_per_second": per_second,
+            },
+            "model_info": {
+                "id": name, "input_cost_per_token": 1, "tenant": name, "mode": mode,
+                **(terms if name == "custom" else plain),
+            },
+        }
+        for name, price, mode in (("custom", 0.007, "responses"), ("other-price", 0.003, "chat"))
     ]
 
 

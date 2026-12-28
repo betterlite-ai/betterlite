@@ -217,18 +217,43 @@ def test_build_catalog(provider: CompletionServer, monkeypatch: pytest.MonkeyPat
     assert solo["litellm_params"]["api_key"] == GOOD_KEY
 
 
-@pytest.mark.parametrize("key", ["metadata", "litellm_metadata"])
-def test_build_metadata_ids(key: str) -> None:
-    router = Router(checks.metadata_rows(key))
-    first, second = router.model_list
-    assert first["litellm_params"][key] == second["litellm_params"][key]
-    reference = REFERENCE.Router(checks.metadata_rows(key))
+def check_deployment_ids(rows: list[dict[str, CallValue]]) -> Router:
+    reference = REFERENCE.Router(deepcopy(rows))
     try:
-        ids = [first["model_info"]["id"], second["model_info"]["id"]]
+        router = Router(rows)
+        ids = [row["model_info"]["id"] for row in router.model_list]
         assert ids == [row["model_info"]["id"] for row in reference.model_list]
         assert router.model_id_to_deployment_index_map == reference.model_id_to_deployment_index_map
+        assert len(router.model_id_to_deployment_index_map) == len(rows)
     finally:
         reference.discard()
+    return router
+
+
+@pytest.mark.parametrize("key", ["metadata", "litellm_metadata"])
+def test_build_metadata_ids(key: str) -> None:
+    first, second = check_deployment_ids(checks.metadata_rows(key)).model_list
+    assert first["litellm_params"][key] == second["litellm_params"][key]
+
+
+@pytest.mark.parametrize("key", ["metadata", "litellm_metadata"])
+def test_build_format_ids(key: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ROUTER_MODEL", "openai/gpt-4o")
+    first, second = check_deployment_ids(checks.format_rows(key)).model_list
+    assert first["litellm_params"] == second["litellm_params"]
+
+
+@pytest.mark.parametrize("key", ["metadata", "litellm_metadata"])
+def test_build_ptu_ids(key: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "True")
+    params = {"model": "openai/gpt-4o", key: {"source": "router"}}
+    row: dict[str, CallValue] = {"model_name": "chat", "litellm_params": params}
+    with pytest.raises(ValueError, match=r"model_info\.id"):
+        Router([{**row, "model_info": checks.PTU_TERMS}])
+    check_deployment_ids([
+        {**row, "model_info": {**checks.PTU_TERMS, "id": "reserved"}},
+        {**row, "model_info": {**checks.PTU_TERMS, "db_model": True}},
+    ])
 
 
 def test_build_azure_patterns(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -695,22 +720,16 @@ def test_settings_call_defaults(recorded: list[dict[str, JsonValue]]) -> None:
 
 
 def test_build_response_format(recorded: list[dict[str, JsonValue]]) -> None:
-    options: dict[str, CallValue] = {"response_format": Answer, "logit_bias": {12: -3}}
-    params: dict[str, CallValue] = {"model": "openai/gpt-4o", **options}
-    model: dict[str, CallValue] = {"model_name": "structured", "litellm_params": params}
-    router = Router([model], default_litellm_params=options)
+    router = checks.check_format_defaults()
     (settings,) = recorded
     expected: dict[str, JsonValue] = {
         "response_format": response_format_value(Answer), "logit_bias": {"12": -3},
     }
     assert settings["default_litellm_params"] == expected
-    assert settings["model_list"] == [
-        {"model_name": "structured", "litellm_params": {"model": "openai/gpt-4o", **expected}},
-    ]
-    assert params["response_format"] is Answer
-    assert params["logit_bias"] == {12: -3}
-    assert router.default_litellm_params["response_format"] is Answer
-    assert router.default_litellm_params["logit_bias"] is not options["logit_bias"]
+    assert settings["model_list"] == [{
+        "model_name": "structured", "litellm_params": {"model": "openai/gpt-4o", **expected},
+        "model_info": {"id": router.model_list[0]["model_info"]["id"]},
+    }]
 
 
 def test_build_access_windows(recorded: list[dict[str, JsonValue]]) -> None:
@@ -742,27 +761,8 @@ def test_build_access_windows(recorded: list[dict[str, JsonValue]]) -> None:
 @pytest.mark.parametrize(("enabled", "database"), [(False, False), (True, False), (True, True)])
 def test_build_pricing(monkeypatch: pytest.MonkeyPatch, *, enabled: bool, database: bool) -> None:
     monkeypatch.setenv("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", str(enabled))
-    plain: dict[str, JsonValue] = {}
-    terms: dict[str, JsonValue] = {
-        "team_id": "tenant", "ptu_count": 1, "cost_per_ptu_per_hour": 4,
-        "ptu_effective_from": "2025-01-01T00:00:00Z",
-    }
-    if database:
-        terms["db_model"] = True
     per_second = 3
-    entries: list[dict[str, JsonValue]] = [
-        {
-            "model_name": name,
-            "litellm_params": {
-                "model": "gpt-4o", "input_cost_per_token": price, "cost_per_second": per_second,
-            },
-            "model_info": {
-                "id": name, "input_cost_per_token": 1, "tenant": name, "mode": mode,
-                **(terms if name == "custom" else plain),
-            },
-        }
-        for name, price, mode in (("custom", 0.007, "responses"), ("other-price", 0.003, "chat"))
-    ]
+    entries = checks.pricing_rows(per_second, database=database)
     backend = "gpt-4o"
     before = JSON_OBJECT.validate_python(betterlite.model_cost[backend])
     reference = REFERENCE.Router(entries)

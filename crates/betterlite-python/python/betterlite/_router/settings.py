@@ -143,7 +143,6 @@ def timeouts(timeout: float | None) -> tuple[float, float | None, float | None, 
 
 
 def ptu_pricing(info: dict[str, JsonValue]) -> bool:
-    # ModelInfo validated the bounds and the native catalog checked config identities.
     terms = ("team_id", "ptu_count", "cost_per_ptu_per_hour", "ptu_effective_from")
     return all(info.get(key) is not None for key in terms) and env_bool(
         "LITELLM_ENABLE_PTU_COST_ATTRIBUTION"
@@ -155,7 +154,7 @@ def _stable_name(value: CallValue) -> str:
     return f"{kind.__module__}.{kind.__qualname__}"
 
 
-def deployment_id(group: str, params: Mapping[str, JsonValue | table.Metadata]) -> str:
+def deployment_id(group: str, params: Mapping[str, CallValue]) -> str:
     digest = hashlib.sha256(group.encode())
     for key, value in params.items():
         digest.update(key.encode())
@@ -167,21 +166,14 @@ def deployment_id(group: str, params: Mapping[str, JsonValue | table.Metadata]) 
     return digest.hexdigest()
 
 
-def _deployment_param(key: str, value: CallValue, latencies: dict[str, int] | None) -> JsonValue:
+def _deployment_param(key: str, value: CallValue) -> JsonValue:
+    if key in ("metadata", "litellm_metadata") and value is not None:
+        return table.metadata_value(value)
     if arguments.is_response_format_class(value):
         if key != "response_format":
             raise ValueError(f"Unsupported model_list.litellm_params.{key}")
         return response_format_value(value)
     match value:
-        case str():
-            if key == "model" and latencies is not None:
-                latencies[value] = 0
-            if not value.startswith("os.environ/"):
-                return value
-            name = value.removeprefix("os.environ/")
-            raw = os.environ.get(name)
-            flag = raw is not None and raw.strip().lower() in ("true", "false")
-            return env_bool(name) if flag else raw
         case Exception():
             message = f"model_list.litellm_params.{key} cannot store a Python exception"
             raise ValueError(message) from value
@@ -193,22 +185,29 @@ def _deployment_param(key: str, value: CallValue, latencies: dict[str, int] | No
 
 
 def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> None:
-    raw = row["litellm_params"]
-    metadata = [key for key in ("metadata", "litellm_metadata") if raw.get(key) is not None]
-    params: dict[str, JsonValue | table.Metadata] = {}
-    for key, value in raw.items():
-        if key in metadata:
-            params[key] = table.METADATA.validate_python(value)
-        else:
-            params[key] = _deployment_param(key, value, latencies)
+    params = row["litellm_params"]
+    for key, value in params.items():
+        match value:
+            case str():
+                if key == "model" and latencies is not None:
+                    latencies[value] = 0
+                if value.startswith("os.environ/"):
+                    name = value.removeprefix("os.environ/")
+                    raw = os.environ.get(name)
+                    flag = raw is not None and raw.strip().lower() in ("true", "false")
+                    params[key] = env_bool(name) if flag else raw
+            case object():
+                pass
     info = row.get("model_info")
-    # LiteLLM hashes a datetime by its type before its ISO text can collide with a string.
-    if metadata and (info is None or "id" not in info):
-        fields = {} if info is None else info
+    # Classes and metadata can have distinct identities but identical JSON.
+    keys = ("metadata", "litellm_metadata", "response_format")
+    if (info is None or "id" not in info) and any(params.get(key) is not None for key in keys):
+        fields: dict[str, JsonValue] = {} if info is None else info
+        if fields.get("db_model") is not True and ptu_pricing(fields):
+            raise ValueError(f"PTU deployment {row['model_name']} requires model_info.id")
         row["model_info"] = {**fields, "id": deployment_id(row["model_name"], params)}
-    for key in metadata:
-        params[key] = table.metadata_value(params[key])
-    raw.update(params)
+    for key, value in params.items():
+        params[key] = _deployment_param(key, value)
 
 
 def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
