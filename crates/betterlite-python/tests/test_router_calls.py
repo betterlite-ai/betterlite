@@ -12,15 +12,21 @@ import pytest
 from completion_server import GOOD_KEY, OPENAI, STREAM_PARTS, LiteLLMSync, stream_payload
 from messages_server import BAD_KEY, METADATA, RESPONSE, STREAM_BYTES, MessagesServer
 from pydantic import BaseModel, JsonValue, ValidationError
-from test_completion import STREAM_MODEL, STREAM_OPTIONS, check_stream_mock, stream_mock
+from test_completion import (
+    STREAM_MODEL,
+    STREAM_OPTIONS,
+    SerializedChunk,
+    check_stream_mock,
+    mock_sequences,
+    stream_mock,
+)
 from test_native_router_call import RouterServer, deployment, prepare_env, router_for
 from typing_extensions import override
 
 from betterlite._completion.arguments import JSON_OBJECT, CallValue
 from betterlite._completion.errors import UnsupportedCallArgument
-from betterlite._completion.stream import chunk_from_wire
-from betterlite._completion.wire import CHUNK
-from betterlite._native import NativeError
+from betterlite._completion.mock import mock_response_value
+from betterlite._native import NativeError, NativeRouter
 from betterlite._router.calls import (
     ChatSource,
     MessagesSource,
@@ -29,6 +35,7 @@ from betterlite._router.calls import (
     RouterStream,
     request_text,
 )
+from betterlite._tool_calls import TOOL_CALLS
 from betterlite.exceptions import (
     AuthenticationError,
     BadRequestError,
@@ -60,8 +67,13 @@ def live(monkeypatch: pytest.MonkeyPatch) -> Iterator[Live]:
         yield Live(RouterCalls(router_for(chat, messages)), chat.url, messages)
 
 
-def hidden(response: ModelResponse | RouterStream | MessagesStream, field: str) -> JsonValue:
+def hidden(
+    response: ModelResponse | ModelResponseStream | RouterStream | MessagesStream,
+    field: str | None,
+) -> JsonValue:
     params = response._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4371
+    if field is None:
+        return params
     assert field in params
     return params[field]
 
@@ -180,13 +192,9 @@ def test_streams_async(live: Live) -> None:
     check_chunks(chunks)
 
 
-class ReferenceChunk(Protocol):
-    def model_dump_json(self, *, exclude_none: bool) -> str: ...
-
-
 class ReferenceRouter(Protocol):
-    def completion(self, **kwargs: CallValue) -> Iterator[ReferenceChunk]: ...
-    async def acompletion(self, **kwargs: CallValue) -> AsyncIterator[ReferenceChunk]: ...
+    def completion(self, **kwargs: CallValue) -> Iterator[SerializedChunk]: ...
+    async def acompletion(self, **kwargs: CallValue) -> AsyncIterator[SerializedChunk]: ...
 
 
 class RouterFactory(Protocol):
@@ -200,18 +208,13 @@ class Reference(Protocol):
     def __getattr__(self, name: str) -> RouterFactory: ...
 
 
-def reference_chunk(chunk: ReferenceChunk) -> ModelResponseStream:
-    wire = CHUNK.validate_json(chunk.model_dump_json(exclude_none=True))
-    return chunk_from_wire(wire, first=False)
-
-
 async def default_chunks(
     router: ReferenceRouter, options: dict[str, JsonValue] | None,
-) -> list[ModelResponseStream]:
+) -> list[SerializedChunk]:
     result = await router.acompletion(
         model=CHAT, messages=PROMPT, stream=True, stream_options=options,
     )
-    return [reference_chunk(chunk) async for chunk in result]
+    return [chunk async for chunk in result]
 
 
 @pytest.mark.parametrize("options", STREAM_OPTIONS)
@@ -220,25 +223,34 @@ def test_streams_mock(live: Live, options: dict[str, JsonValue] | None) -> None:
     types: LiteLLMSync = importlib.import_module("litellm.types.utils")
     litellm: Reference = importlib.import_module("litellm")
     supplied = types.ModelResponseStream(**mock.model_dump(exclude_none=True))
+    entry = deployment(CHAT, STREAM_MODEL, live.chat_url, GOOD_KEY)
+    entry["model_info"] = {"id": "east"}
+    settings: dict[str, JsonValue] = {
+        "model_list": [entry], "num_retries": 0,
+        "default_litellm_params": {"mock_response": mock_response_value(mock, CHAT, "openai")},
+    }
+    ours = RouterCalls(NativeRouter(json.dumps(settings), TOOL_CALLS))
     router = litellm.Router(
-        model_list=[deployment(CHAT, STREAM_MODEL, live.chat_url, GOOD_KEY)],
-        default_litellm_params={"mock_response": supplied}, num_retries=0,
+        model_list=[entry], default_litellm_params={"mock_response": supplied}, num_retries=0,
     )
     result = router.completion(model=CHAT, messages=PROMPT, stream=True, stream_options=options)
-    check_stream_mock([reference_chunk(chunk) for chunk in result], options)
+    check_stream_mock(list(result), options)
     check_stream_mock(asyncio.run(default_chunks(router, options)), options)
 
-    # B8356 forwards constructor mocks to RouterCalls as Python keywords.
-    sync = live.router.completion(
-        CHAT, PROMPT, stream=True, mock_response=mock, stream_options=options,
-    )
+    sync = ours.completion(CHAT, PROMPT, stream=True, stream_options=options)
     check_stream_mock(list(stream_of(sync)), options)
-    call = live.router.acompletion(
-        CHAT, PROMPT, stream=True, mock_response=mock, stream_options=options,
-    )
+    call = ours.acompletion(CHAT, PROMPT, stream=True, stream_options=options)
     chunks, model_id = asyncio.run(collect_chat(call, "model_id"))
     assert model_id == "east"
     check_stream_mock(chunks, options)
+
+
+def test_streams_hidden_usage() -> None:
+    for chunks in mock_sequences(stream_mock()):
+        counts = JSON_OBJECT.validate_python(hidden(chunks[-1], "usage"))
+        assert counts["total_tokens"] == 0
+    for chunks in mock_sequences(stream_mock(), {"include_usage": False}):
+        assert "usage" not in JSON_OBJECT.validate_python(hidden(chunks[-1], None))
 
 
 class SwitchingSource(ChatSource):

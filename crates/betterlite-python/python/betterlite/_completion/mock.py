@@ -148,8 +148,13 @@ def mock_response_value(value: CallValue, model: str, provider: str) -> JsonValu
     if is_response_format_class(value):
         return JSON.validate_python(value)
     match value:
-        case ModelResponse() | ModelResponseStream():
-            # The object field distinguishes a supplied delta from a finished response in Rust.
+        case ModelResponseStream():
+            return {"model_response_stream": value.model_dump(exclude_none=True)}
+        case {"object": "chat.completion.chunk"}:
+            # A mapping with the same wire fields is still a finished mock response.
+            response = ModelResponse.model_validate(value)
+            return {"model_response": response.model_dump(exclude_none=True)}
+        case ModelResponse():
             return JSON.validate_python(value.model_dump(exclude_none=True))
         case Exception():
             raise_mock_exception(value, model, provider)
