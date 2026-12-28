@@ -252,11 +252,14 @@ async fn applied_flags_fresh_walk_retries_the_backup_at_original_depth() {
 }
 
 #[rstest]
-#[case::metadata("metadata", false)]
-#[case::litellm_metadata("litellm_metadata", false)]
-#[case::litellm_metadata_hop_deviation("litellm_metadata", true)]
+#[case::metadata("metadata", None)]
+#[case::litellm_metadata("litellm_metadata", Some("_ageneric_api_call_with_fallbacks"))]
+#[case::litellm_metadata_hop_deviation("litellm_metadata", Some("_acompletion"))]
 #[tokio::test]
-async fn applied_flags_alias_retries_b(#[case] bucket: &str, #[case] sdk_chat: bool) {
+async fn applied_flags_alias_retries_b(
+    #[case] bucket: &str,
+    #[case] original_function: Option<&str>,
+) {
     let entries = vec![
         entry("chat", "dep-a", "openai/gpt-4o"),
         entry("chat", "dep-b", "openai/gpt-4o-mini"),
@@ -265,8 +268,8 @@ async fn applied_flags_alias_retries_b(#[case] bucket: &str, #[case] sdk_chat: b
     let router = super::with_alias(parts(entries), "backup", "chat");
     let mut request = chat_request("chat");
     request.insert(bucket.to_owned(), json("{}"));
-    if sdk_chat {
-        request.insert(String::from("original_function"), text("_acompletion"));
+    if let Some(name) = original_function {
+        request.insert(String::from("original_function"), text(name));
         request.insert(String::from("metadata"), json("{}"));
     }
     request.insert(String::from("max_fallbacks"), json("2"));
