@@ -8,7 +8,7 @@ use crate::state::ServerState;
 use crate::state::auth_errors::AuthFailureHook;
 use crate::state::jwt_provisioning::build::build;
 use crate::virtual_key_auth::{
-    authenticate,
+    RouteScope, authenticate,
     ports::{CustomAuth, CustomRequest},
 };
 use async_trait::async_trait;
@@ -498,8 +498,14 @@ async fn introspection_checks_the_submitted_form_before_parsing_the_token(
 ) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from(MASTER));
+    config.sections.auth_request_policy.allowed_routes = Some(vec!["/introspect".to_owned()]);
     let state = state_for(&config);
     let request = Request::post(path)
+        .extension(RouteScope {
+            path: "/edge/introspect".to_owned(),
+            root_path: Some("/edge".to_owned()),
+            app_root_path: None,
+        })
         .header(header::AUTHORIZATION, "Bearer sk-master")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(Body::from(form))

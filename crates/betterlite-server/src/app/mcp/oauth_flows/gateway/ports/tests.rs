@@ -1,6 +1,8 @@
 #![cfg(test)]
 
-use super::{Access, denial, required_team, route::rejection, teams::database_fault};
+use super::{
+    Access, denial, required_team, route::rejection, source_identity, teams::database_fault,
+};
 use crate::app::mcp::state::McpState;
 use crate::auth::{
     auth_model_patterns::ModelAccessRejection,
@@ -10,6 +12,7 @@ use crate::auth::{
 };
 use crate::routes::tests::{empty_config, state_for};
 use crate::state::auth_errors::AuthFailureHook;
+use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
 use async_trait::async_trait;
 use betterlite_auth::auth_errors::conversion::{AuthFailure, ClientFailure, as_proxy_exception};
 use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
@@ -20,6 +23,7 @@ use betterlite_auth::{
     jwt_team_selection::error::TeamSelectionError,
 };
 use betterlite_core::api::request_destination::RequestData;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_failures::deadline::DbLookupError;
 use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_mcp::idp_token_exchange::DenialSource;
@@ -28,6 +32,7 @@ use betterlite_server_mcp::mcp::oauth_routes::ports::{RequestParts, RouteAuth as
 use http::{HeaderMap, HeaderValue, header};
 use rstest::rstest;
 use secrecy::SecretString;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[test]
@@ -291,6 +296,46 @@ async fn browser_policy_matches_the_decoded_server_id() {
         .authenticate(&request, "Bearer sk-master", &data)
         .await
         .unwrap();
+}
+
+struct BrowserCredential;
+
+#[async_trait]
+impl CustomAuth for BrowserCredential {
+    async fn authenticate(&self, request: CustomRequest<'_>) -> Result<JsonData, AuthFailure> {
+        assert_eq!(request.route, "/v1/mcp/server/oauth/docs/token");
+        let expected: RequestData = serde_json::from_str(
+            r#"{"client_id":"browser","server_id":"docs","grant_type":"refresh_token"}"#,
+        )
+        .unwrap();
+        assert_eq!(request.body, &expected);
+        Ok(JsonData::Object(BTreeMap::from([(
+            "user_id".to_owned(),
+            JsonData::String("browser-user".to_owned()),
+        )])))
+    }
+}
+
+#[tokio::test]
+async fn browser_custom_auth_receives_populated_fields_with_a_small_wire_limit() {
+    let mut config = empty_config();
+    config.sections.request_size_limit.max_request_size_mb = Some(0.000_03_f64);
+    config.sections.auth_request_policy.max_request_size_mb = Some(0.000_03_f64);
+    let mut state = state_for(&config);
+    Arc::get_mut(&mut state).unwrap().virtual_key_auth.custom = Some(Arc::new(BrowserCredential));
+    let area = McpState::shared(&state);
+    let request = browser("token?client_id=browser");
+    let data = serde_json::from_str(
+        r#"{"server_id":"docs","client_id":"browser","grant_type":"refresh_token"}"#,
+    )
+    .unwrap();
+    let token = area
+        .oauth
+        .route_auth
+        .authenticate(&request, "Bearer sk-session", &data)
+        .await
+        .unwrap();
+    assert_eq!(source_identity(&token).user_id, Some("browser-user"));
 }
 
 struct BrowserHook;
