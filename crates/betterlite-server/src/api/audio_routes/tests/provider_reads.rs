@@ -544,6 +544,17 @@ async fn speech_protocol_retry(#[case] http2: bool, #[case] first: &[u8]) {
     assert_eq!(body_bytes(response).await, b"ID3");
 }
 
+async fn write_progressing_reply(listener: &TcpListener, body: &[u8]) {
+    let mut socket = accept_post(listener).await;
+    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+    socket.write_all(head.as_bytes()).await.unwrap();
+    // The chunks arrive within the idle timeout but take longer than one timeout interval in total.
+    for chunk in body.chunks(body.len().div_ceil(4)) {
+        sleep(Duration::from_millis(400)).await;
+        socket.write_all(chunk).await.unwrap();
+    }
+}
+
 #[rstest]
 #[case::minimax(MINIMAX, AUDIO)]
 #[case::runway(RUNWAY, "invalid")]
@@ -552,15 +563,7 @@ async fn speech_progressing_post(#[case] model: &str, #[case] body: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let state = configured_routes(speech_config(&base, model), None, &Arc::default(), None);
-    let progressing = async {
-        let mut socket = accept_post(&listener).await;
-        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
-        socket.write_all(head.as_bytes()).await.unwrap();
-        for chunk in body.as_bytes().chunks(body.len().div_ceil(4)) {
-            sleep(Duration::from_millis(400)).await;
-            socket.write_all(chunk).await.unwrap();
-        }
-    };
+    let progressing = write_progressing_reply(&listener, body.as_bytes());
     let request = post_json(state, SPEECH, SPEECH_BODY);
     let (response, ()) = timeout(Duration::from_secs(5), join(request, progressing))
         .await

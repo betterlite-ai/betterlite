@@ -122,7 +122,7 @@ fn speech_defaults<'config>(
         .executor
         .deployments
         .iter()
-        .position(|entry| ptr::eq(entry, deployment))?;
+        .position(|entry| ptr::addr_eq(entry, deployment))?;
     state.config.sections.speech_call.deployments.get(index)
 }
 
