@@ -1,8 +1,8 @@
 #![cfg(test)]
 
-use super::{Access, denial};
-use axum::body::Body;
-use betterlite_auth::auth_errors::conversion::AuthFailure;
+use super::{Access, Denied, ModelAccessRejection, StageFailure, denial, rejection};
+use axum::{body::Body, response::Response};
+use betterlite_auth::auth_errors::conversion::{AuthFailure, ClientFailure, as_proxy_exception};
 use betterlite_db::database_faults::{DbError, ErrorType};
 use betterlite_mcp::idp_token_exchange::DenialSource;
 use betterlite_server_mcp::mcp::oauth_routes::ports::RequestParts;
@@ -57,4 +57,23 @@ fn only_browser_requests_can_borrow_a_bearer_from_the_cookie() {
     let cookie = access.request(&request, key, Body::empty()).unwrap();
     assert_eq!(cookie.headers()[header::AUTHORIZATION], key);
     assert!(cookie.headers()[header::AUTHORIZATION].is_sensitive());
+}
+
+#[test]
+fn route_auth_preserves_the_model_denial_exception() {
+    let source = AuthFailure::ModelAccessDenied {
+        detail: "access refused".to_owned(),
+        internal_message: "private details".to_owned(),
+        status_code: 403,
+    };
+    let ClientFailure::ModelAccessDenied(model) = as_proxy_exception(&source) else {
+        panic!("expected a model denial");
+    };
+    let failed = StageFailure::ModelAccess(Box::new(ModelAccessRejection::Denied(Box::new(model))));
+    let result = rejection(&Denied {
+        response: Box::new(Response::new(Body::empty())),
+        failure: Some(Box::new(failed)),
+    });
+    let public = as_proxy_exception(&result);
+    assert_eq!(public.exception(), as_proxy_exception(&source).exception());
 }

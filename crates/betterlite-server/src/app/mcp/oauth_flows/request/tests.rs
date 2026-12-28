@@ -13,6 +13,7 @@ use axum::{
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_guardrails::mcp_jwt_signer::{JwtSigner, signer_settings::SignerOptions};
 use betterlite_http_fixture::{reply::reply, server::serve};
+use betterlite_mcp::gateway_authorize::contract::native_client_auth_contract;
 use betterlite_mcp::gateway_dcr::{
     contracts::{GATEWAY_DCR_CLIENT_ID_PREFIX, TOKEN_EXCHANGE_GRANT_TYPE},
     models::GatewayDcrClient,
@@ -108,6 +109,8 @@ fn exchange_app(db: &AgentDatabase, jwks_url: String) -> (Arc<ServerState>, Rout
     config.general_settings.cipher.signing_key = Some(SecretString::from("signing"));
     let sections = &mut config.sections;
     sections.auth_backend_dispatch.enable_jwt_auth.0 = true;
+    // The configuration enables database-backed dispatch. state_over supplies the actual pool.
+    sections.database_urls.config_url = Some(SecretString::from("postgresql://localhost:1/test"));
     sections.jwt_verification.audience = Some("litellm-proxy".to_owned());
     sections.jwt_keys.public_key_url = Some(jwks_url);
     sections.jwt_team_authorization.enforce_rbac = false;
@@ -180,7 +183,15 @@ async fn signed_jwt_exchanges_select_the_requested_teams_behind_a_trusted_ingres
     .unwrap();
     let (state, router, id) = exchange_app(&db, format!("http://{}/jwks", jwks.address));
     let request = ingress(Request::get(DOCUMENT)).body(Body::empty()).unwrap();
-    let advertised = discovery(&router, request).await.issuer;
+    let metadata = discovery(&router, request).await;
+    let available = McpState::shared(&state).oauth.token_exchange_available;
+    let contract = native_client_auth_contract(&metadata.issuer, available);
+    assert!(
+        contract
+            .grant_types_supported
+            .contains(&TOKEN_EXCHANGE_GRANT_TYPE)
+    );
+    let advertised = contract.resource;
     assert_eq!(advertised, "https://public.test:4443");
     let first = exchange(&router, &id, "red", &advertised).await;
     assert_eq!(issued_team(first).await, "red");
