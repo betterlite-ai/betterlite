@@ -13,6 +13,20 @@ description: >-
   Tests in crates/betterlite-server/src/app/spend/tests.rs (names start with `reports_`): build `mount` over fake state and assert that every report and spend log path answers (not 404 or 405), that building the full router with routes.rs does not panic (callback_replay merged once), and that start hands B069's startup the same budget and database instances Shared holds.
 scope:
   paths:
+    - "crates/betterlite-server/src/spend/startup/tests.rs"
+    - "crates/betterlite-server/src/spend/startup.rs"
+    - "crates/betterlite-server/src/spend/estimates/tests/support.rs"
+    - "crates/betterlite-server/src/spend/estimates/tests/estimate.rs"
+    - "crates/betterlite-server/src/spend/estimates/router.rs"
+    - "crates/betterlite-server/src/spend/estimates/ports.rs"
+    - "crates/betterlite-server/src/spend/capture_rate/report.rs"
+    - "crates/betterlite-server/src/spend/capture_rate/credentials.rs"
+    - "crates/betterlite-server/src/spend/callbacks/tracker.rs"
+    - "crates/betterlite-server/src/spend/callbacks/tests.rs"
+    - "crates/betterlite-server/src/spend/callbacks/ports.rs"
+    - "crates/betterlite-server/src/spend/callbacks/logger.rs"
+    - "crates/betterlite-server/src/spend/callbacks/facts.rs"
+    - "crates/betterlite-server/src/app/spend/*.rs"
     - crates/betterlite-server/src/app/spend.rs
     - crates/betterlite-server/src/app/spend/tests.rs
     - crates/betterlite-server/src/spend/activity/deployments.rs

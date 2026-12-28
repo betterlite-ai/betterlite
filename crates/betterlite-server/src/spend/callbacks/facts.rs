@@ -83,5 +83,5 @@ fn debit_groups(
         auth_groups: None,
     });
     let model_id = sl_object.and_then(|fields| text_of(fields.get("model_id")));
-    debitable_model_access_groups(&attributed, model_id, tracker.deployments.as_deref())
+    debitable_model_access_groups(&attributed, model_id, (tracker.deployments)().as_deref())
 }
