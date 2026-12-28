@@ -24,7 +24,6 @@ use betterlite_redact::secret::Redactor;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use futures_util::StreamExt as _;
 use serde::Serialize;
-use serde_json::Value;
 use std::fmt::Display;
 
 #[derive(Debug, Serialize)]
@@ -168,8 +167,8 @@ async fn forward_parameters(
             let mut options = request
                 .optional_params()
                 .map_err(|source| internal_failure(&source, facts))?;
-            if request.stream == Some(true) {
-                options.insert("stream".to_owned(), Value::Bool(true));
+            if let Some(stream) = transport.optional_params.get("stream") {
+                options.insert("stream".to_owned(), stream.clone());
             }
             options.insert("extra_body".to_owned(), body.clone());
             // Replace the initial options with the translation of the full caller body.
