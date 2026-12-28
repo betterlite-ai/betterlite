@@ -10,9 +10,11 @@ use betterlite_mcp::gateway_dcr::single_use::{
     ClaimAuthority, ClaimOutcome, PeekOutcome, SingleUseGuard,
 };
 use betterlite_mcp::gateway_token::support::SessionEntropy as _;
+use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_server_mcp::mcp::oauth_root::JwtSigner as _;
 
 use super::{OsEntropy, SlotSigner, claim_authority};
+use crate::proxy_logging::v3_limiter::tests::support::redis_cache;
 use crate::routes::tests::{empty_config, state_for};
 use crate::shared_ports::tests::support::standalone_cache;
 
@@ -84,4 +86,18 @@ fn session_entropy_draws_fresh_bytes_each_time() {
     let second = OsEntropy.jti().unwrap();
     assert_ne!(first, second);
     assert_ne!(first, [0_u8; 16]);
+}
+
+#[tokio::test]
+async fn shared_peek_distinguishes_a_missing_key_from_a_claim_without_consuming_it() {
+    let fixture = RedisFixture::start().await.unwrap();
+    let redis = redis_cache(&fixture).await;
+    let guard = SingleUseGuard::from(claim_authority(Some(&redis)));
+    assert_eq!(guard.peek(CODE_KEY).await, PeekOutcome::Unclaimed);
+    assert_eq!(
+        guard.claim(CODE_KEY, TTL_SECONDS).await,
+        ClaimOutcome::First
+    );
+    assert_eq!(guard.peek(CODE_KEY).await, PeekOutcome::Claimed);
+    assert_eq!(guard.peek(CODE_KEY).await, PeekOutcome::Claimed);
 }
