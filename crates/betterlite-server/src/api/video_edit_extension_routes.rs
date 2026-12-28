@@ -2,7 +2,9 @@ use self::catalog::Catalog;
 use self::reply::{exception, handle_exception, success};
 use self::sdk::Session;
 use crate::api::response_tail::logging_view;
+use crate::api::vector_file_routes::failure::internal_error;
 use crate::api::vector_management_read::caller::CallerView;
+use crate::app::inference::video_runtime::{VideoRuntime, VideoRuntimeError, VideoSession};
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::messages_call::steps::mock_params_disallowed;
@@ -27,10 +29,7 @@ use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::video_router_calls::{
-    calls::VideoRouterCalls,
-    types::{VideoCallArgs, VideoReply, VideoUpload},
-};
+use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply, VideoUpload};
 use betterlite_core::dispatch::{error::DispatchError, video_edit, video_extension};
 use betterlite_core::operation::video_edit::{Job, Routing, VideoEditRequest};
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
@@ -51,7 +50,12 @@ pub(crate) struct Routes {
     pub(crate) server: Arc<ServerState>,
     pub(crate) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
     pub(crate) serving: ServingRouter,
-    pub(crate) router: Option<Arc<dyn VideoRouterCalls>>,
+    pub(crate) router: Option<Result<VideoRuntime, VideoRuntimeError>>,
+}
+
+enum Source<'route> {
+    Live(&'route VideoRuntime),
+    Standby(Arc<ProxyRouter>),
 }
 
 pub(crate) fn mount(routes: Routes) -> Router {
@@ -80,12 +84,20 @@ async fn handle(
         Ok(view) => view,
         Err(error) => return error.into_response(),
     };
-    let catalog = routes.serving.current().await;
+    let source = match &routes.router {
+        Some(Ok(runtime)) => Some(Source::Live(runtime)),
+        Some(Err(error)) => {
+            tracing::error!(%error, "video edit calls unavailable");
+            return internal_error();
+        }
+        None if routes.server.config.model_list.is_empty() => None,
+        None => routes.serving.current().await.map(Source::Standby),
+    };
     let call = Call {
         routes: &routes,
         key: &caller.key,
         job,
-        catalog,
+        source,
         parts: &parts,
     };
     match input::prepare(&parts, &body, job, Some(&|id| call.resolve(id))) {
@@ -98,20 +110,22 @@ struct Call<'request> {
     routes: &'request Routes,
     key: &'request UserAPIKeyAuth,
     job: Job,
-    catalog: Option<Arc<ProxyRouter>>,
+    source: Option<Source<'request>>,
     parts: &'request Parts,
 }
 
 impl Call<'_> {
     fn resolve(&self, id: &str) -> Option<String> {
-        let router = self.catalog.as_ref()?;
-        router
-            .catalog_queries(&router.catalog_snapshot())
-            .lookup
-            .resolve_model_name(Some(id))
-            .inspect_err(|error| tracing::warn!(%error, "video model lookup failed"))
-            .ok()
-            .flatten()
+        match self.source.as_ref()? {
+            Source::Live(runtime) => runtime.resolve(id),
+            Source::Standby(router) => router
+                .catalog_queries(&router.catalog_snapshot())
+                .lookup
+                .resolve_model_name(Some(id)),
+        }
+        .inspect_err(|error| tracing::warn!(%error, "video model lookup failed"))
+        .ok()
+        .flatten()
     }
 
     async fn process(&self, args: VideoCallArgs) -> Response {
@@ -213,13 +227,15 @@ impl Call<'_> {
             deployment: None,
             filename: args.uploads.first().map(|file| file.filename.clone()),
         });
-        let routing = self.catalog.as_ref().map(|router| Routing {
-            view: Arc::new(Catalog(Arc::clone(router))),
-            calls: self
-                .routes
-                .router
-                .clone()
-                .unwrap_or_else(|| Arc::<Session>::clone(&session)),
+        let routing = self.source.as_ref().map(|source| match source {
+            Source::Live(runtime) => Routing {
+                view: Arc::clone(&runtime.view),
+                calls: runtime.bind(VideoSession::Selected(Arc::<Session>::clone(&session))),
+            },
+            Source::Standby(router) => Routing {
+                view: Arc::new(Catalog(Arc::clone(router))),
+                calls: Arc::<Session>::clone(&session),
+            },
         });
         let request = VideoEditRequest {
             args,

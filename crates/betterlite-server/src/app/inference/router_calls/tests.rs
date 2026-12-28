@@ -368,7 +368,7 @@ async fn slot_two_router_calls_share_one_router_and_one_chat_calls() {
 #[case::video("avideo_generation")]
 #[case::video_status("avideo_status")]
 #[tokio::test]
-async fn video_call_types_are_unknown(#[case] call_type: &str) {
+async fn video_calls_require_a_model(#[case] call_type: &str) {
     let state = installed(EMBED_CONFIG);
     let calls = router_calls(&state).unwrap();
     let answer = calls
@@ -380,10 +380,14 @@ async fn video_call_types_are_unknown(#[case] call_type: &str) {
             caller: None,
         })
         .await;
-    let Err(GenericError::UnknownCallType(name)) = answer else {
-        panic!("the {call_type} call found an executor");
+    let Err(GenericError::Failed(error)) = answer else {
+        panic!("{call_type} did not reach generic argument validation");
     };
-    assert_eq!(name, call_type);
+    let FailureCause::Argument { key, expected } = error.cause else {
+        panic!("{call_type} did not reject the missing model");
+    };
+    assert_eq!(key, "model");
+    assert_eq!(expected, "a string");
 }
 
 #[rstest]
