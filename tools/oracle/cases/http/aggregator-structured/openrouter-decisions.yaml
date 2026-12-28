@@ -13,7 +13,7 @@ config: |
 env: {}
 steps:
   - name: openai-format-v1-decisions
-    request:
+    request: &decisions_request
       method: POST
       path: /v1/decisions
       headers: {authorization: Bearer oracle-master, content-type: application/json}
@@ -35,19 +35,37 @@ steps:
         headers: {content-type: application/json}
         body:
           model: typesafe/jev-1.13-20260917
-          answers:
+          answers: &decisions_answers
             defect: {type: noul, noul: 0.81}
             severity: {type: choice, choice: high, confidence: 0.99, probabilities: {low: 0.01, high: 0.99}}
             confidence: {type: score, score: 0.5, confidence: 0.0, legend: {"0": unsure, "1": sure}, probabilities: {"0": 0.5, "1": 0.5}}
           usage: {input_tokens: 377, output_tokens: 62, cost: 0.00042}
           id: gen-dec-1791323839-GA15kY0nt34oiJ7srfki
           provider: TypeSafe
-    compare:
+    capture:
+      - {name: severity, pointer: /body/answers/1/choice}
+      - {name: total_tokens, pointer: /body/usage/total_tokens}
+    compare: &billed
       body: whole
-      headers: [content-type, x-litellm-response-cost]
+      headers: [content-type, x-litellm-response-cost, llm_provider-x-litellm-response-cost]
       headers_present: []
       upstream_headers: [authorization, content-type]
       ignore: []
+  # The OpenAI projection has identical answers and token counts. Only the provider knows the new charge.
+  - name: same-token-counts-different-charge
+    request: *decisions_request
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body:
+          model: typesafe/jev-1.13-20260917
+          answers: *decisions_answers
+          usage: {input_tokens: 377, output_tokens: 62, cost: 0.00031}
+          id: gen-dec-1791323840-Pv6xWbtK2T1YrCoRwjLo
+          provider: TypeSafe
+    capture:
+      - {name: repeated_total_tokens, pointer: /body/usage/total_tokens}
+    compare: *billed
   - name: systemone-format-systemone
     request:
       method: POST
@@ -72,12 +90,10 @@ steps:
           usage: {input_tokens: 352, output_tokens: 58, cost: 0.00039}
           id: gen-dec-1791323901-Qh7Lm2sVb9RtXc4KpaNe
           provider: TypeSafe
-    compare:
-      body: whole
-      headers: [content-type, x-litellm-response-cost]
-      headers_present: []
-      upstream_headers: [authorization, content-type]
-      ignore: []
+    capture:
+      - {name: defect, pointer: /body/answers/defect/noul}
+      - {name: reported_cost, pointer: /body/usage/cost}
+    compare: *billed
   - name: no-authorization
     request:
       method: POST
