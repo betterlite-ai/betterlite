@@ -6,7 +6,7 @@ pub mod model_info;
 pub mod ports;
 
 pub mod error;
-mod register;
+pub(crate) mod register;
 mod triggers;
 
 mod tests;
