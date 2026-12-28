@@ -4,7 +4,7 @@ use super::{Outcome, Skills, grants, skill_outcome};
 use tokio::sync::OnceCell;
 
 #[test]
-fn search_uses_granted_rows_and_limit() {
+fn search_grants_and_limit() {
     let cache = OnceCell::new();
     assert!(grants(&cache, 3).is_err());
     cache.set(vec!["allowed"]).unwrap();

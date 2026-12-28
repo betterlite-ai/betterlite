@@ -212,7 +212,7 @@ async fn check_session_ids(mut request: Request, next: Next) -> Response {
     next.run(request).await
 }
 
-struct Catalog;
+struct Catalog(ListPromptsResult);
 
 impl ServerHandler for Catalog {
     fn get_info(&self) -> ServerConfig {
@@ -225,15 +225,12 @@ impl ServerHandler for Catalog {
         .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
     }
 
-    async fn list_prompts(
+    fn list_prompts(
         &self,
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
-    ) -> Result<ListPromptsResult, ErrorData> {
-        Ok(
-            serde_json::from_str(r#"{"prompts":[{"name":"explain","description":"Explain"}]}"#)
-                .unwrap(),
-        )
+    ) -> impl Future<Output = Result<ListPromptsResult, ErrorData>> {
+        ready(Ok(self.0.clone()))
     }
 
     fn list_tools(
@@ -255,8 +252,11 @@ async fn rest_keeps_unprefixed_names() {
     let mcp = McpState::shared(&state);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    let prompt_list: ListPromptsResult =
+        serde_json::from_str(r#"{"prompts":[{"name":"explain","description":"Explain"}]}"#)
+            .unwrap();
     let service: StreamableHttpService<Catalog, LocalSessionManager> = StreamableHttpService::new(
-        || Ok(Catalog),
+        move || Ok(Catalog(prompt_list.clone())),
         Arc::default(),
         StreamableHttpServerConfig::default(),
     );
@@ -323,9 +323,94 @@ async fn rest_keeps_unprefixed_names() {
     assert_eq!(prompts.prompts.len(), 1);
     let aggregate = ports.list_tools(request(), false).await.unwrap();
     assert_eq!(aggregate.tools.len(), 1);
+    check_virtual_listing(&ports, context).await;
     tasks.shutdown().await;
     assert_eq!(tools.len(), 1);
     let tool = tools.first().unwrap();
     assert_eq!(tool.name, "serialize");
     assert_eq!(tool.description.as_deref(), Some("Return JSON"));
+}
+
+use betterlite_mcp::client::{
+    sdk_runtime::{handler::ServerRequestHandlers, session::SdkSessionContext},
+    sdk_transport::error::SdkError,
+    sessions::{
+        negotiate::Callbacks,
+        runtime::{SessionContext as _, SessionOptions},
+        stream::MessageHandler,
+    },
+};
+use rmcp::{
+    RoleClient,
+    service::{RxJsonRpcMessage, TxJsonRpcMessage},
+    transport::Transport,
+};
+use std::{future::pending, time::Duration};
+use tokio::sync::oneshot;
+
+struct SessionTransport(Option<oneshot::Sender<()>>);
+
+impl Transport<RoleClient> for SessionTransport {
+    type Error = SdkError;
+    fn send(
+        &mut self,
+        _message: TxJsonRpcMessage<RoleClient>,
+    ) -> impl Future<Output = Result<(), SdkError>> + Send + 'static {
+        ready(Ok(()))
+    }
+
+    async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleClient>> {
+        pending().await
+    }
+
+    async fn close(&mut self) -> Result<(), SdkError> {
+        self.0.take().unwrap().send(()).unwrap();
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn session_closes_transport() {
+    let (closed, mut observed) = oneshot::channel();
+    let settings = SessionOptions {
+        handlers: ServerRequestHandlers::default(),
+        callbacks: Callbacks::default(),
+        read_timeout: Duration::from_secs(1),
+        message_handler: MessageHandler::default(),
+    };
+    let mut session = SdkSessionContext::new(
+        SessionTransport(Some(closed)),
+        settings,
+        MessageHandler::default(),
+        None,
+    );
+    let _peer = session.enter().await.unwrap();
+    session.exit().await.unwrap();
+    observed.try_recv().unwrap();
+}
+
+use super::super::virtual_tools::Gateway;
+use betterlite_server_mcp::mcp::{
+    ops_execution::types::RequestData,
+    ops_gateway::context::OperationContext,
+    search_handlers::{
+        ports::McpOperations as _,
+        types::{CallerScope, McpRequestScope},
+    },
+};
+use tokio::sync::OnceCell;
+
+async fn check_virtual_listing(ports: &Ports, context: OperationContext) {
+    let gateway = Gateway {
+        backend: ports,
+        context,
+        servers: OnceCell::new(),
+        data: RequestData::new(),
+    };
+    let listed = gateway
+        .list_mcp_tools(&CallerScope::default(), &McpRequestScope::default(), false)
+        .await
+        .unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed.first().unwrap().name.ends_with("serialize"));
 }

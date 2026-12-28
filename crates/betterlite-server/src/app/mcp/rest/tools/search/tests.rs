@@ -17,6 +17,10 @@ use betterlite_server_mcp::mcp::tool_search::settings::MCPToolSearchSettings;
 use futures_util::future::BoxFuture;
 use tokio::sync::Mutex;
 
+use super::super::{
+    McpState, Ports,
+    subjects::{Subjects, identity},
+};
 use super::RequestSearch;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -25,6 +29,9 @@ use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, 
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_logging::testing::RecordingProxyHooks;
 use crate::routes::tests::{empty_config, state_for};
+use betterlite_server_mcp::agent_endpoints::search::AgentEmbedders as _;
+use betterlite_server_mcp::mcp::catalog_guard::headers::HeaderSanitizeContext;
+use tokio::sync::OnceCell;
 
 struct EmbeddingHooks(RecordingProxyHooks);
 
@@ -140,6 +147,17 @@ litellm_settings:
         .unwrap()
         .embedder(settings.embedding_model.as_deref().unwrap());
     let error = embedder.embed(&["find tool".to_owned()]).await.unwrap_err();
+    let mcp = McpState::shared(&state);
+    let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
+    let key = caller();
+    let subjects = Subjects {
+        ports: &ports,
+        key: &key,
+        settings: search,
+        agents: OnceCell::new(),
+        skills: OnceCell::new(),
+    };
+    assert!(subjects.embedder_for("embed", &identity(&key)).is_some());
     assert!(
         error
             .to_string()
@@ -166,7 +184,6 @@ litellm_settings:
 
 #[tokio::test]
 async fn configured_search_settings() {
-    use super::super::{McpState, Ports};
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -187,6 +204,9 @@ litellm_settings:
         Some("x-gateway-key")
     );
     assert_eq!(ports.scan.client_side_auth_header_name, "x-client-token");
+    let headers = HeaderSanitizeContext::from(&ports);
+    assert_eq!(headers.custom_key_header_name, Some("x-gateway-key"));
+    assert_eq!(headers.client_side_auth_header_name, "x-client-token");
     let search = RequestSearch::for_caller(&state, &caller(), &ports.index).unwrap();
     assert_eq!(search.agent_embedding_model(), Some("agent-embed"));
     assert_eq!(search.skill_embedding_model(), Some("skill-embed"));

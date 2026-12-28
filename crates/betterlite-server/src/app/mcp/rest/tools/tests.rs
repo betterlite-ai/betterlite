@@ -441,3 +441,35 @@ pub(super) fn operation(caller: UserAPIKeyAuth) -> OperationContext {
         diagnostics: None,
     }
 }
+
+use betterlite_mcp::client::tools::progress::ProgressHost as _;
+use betterlite_server_mcp::mcp::tool_listing::alerts::{AlertRequest, AlertSender as _, AlertType};
+use std::fs;
+use tracing::{Level, subscriber::set_default};
+
+#[tokio::test]
+async fn reports_progress_and_alerts() {
+    let ports = ports();
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(Arc::new(file.reopen().unwrap()))
+        .with_max_level(Level::DEBUG)
+        .with_ansi(false)
+        .finish();
+    let guard = set_default(subscriber);
+    ports.report(3.0, Some(4.0)).await.unwrap();
+    ports
+        .send(AlertRequest {
+            message: "tool change",
+            level: "warning",
+            alert_type: AlertType::PinnedToolsChanged,
+            metadata: BTreeMap::new(),
+        })
+        .await
+        .unwrap();
+    drop(guard);
+    let logs = fs::read_to_string(file.path()).unwrap();
+    assert!(logs.contains("MCP tool progress"));
+    assert!(logs.contains("mcp_pinned_tools_changed"));
+    assert!(logs.contains("tool change"));
+}

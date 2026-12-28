@@ -73,3 +73,31 @@ async fn keeps_call_data() {
         Some(&data)
     );
 }
+
+use crate::management_effects::wrapper::default_management_auth;
+use crate::proxy_logging::{state::callbacks::install_hooks_service, testing::RecordingProxyHooks};
+
+#[tokio::test]
+async fn forwards_failure_to_proxy() {
+    let ports = ports();
+    let hooks = Arc::new(RecordingProxyHooks::default());
+    install_hooks_service(
+        &ports.state.shared.proxy_logging,
+        Arc::<RecordingProxyHooks>::clone(&hooks),
+    );
+    let data = RequestData::new();
+    let failure = CallFailure::new("MCPToolCallError", "failed", "");
+    let caller = default_management_auth(None).unwrap();
+    let route = "/mcp-rest/tools/call";
+    let log = ports.failure_log(&data);
+    log.logging()
+        .post_call_failure(&failure, &data, &caller, route)
+        .await
+        .unwrap();
+    assert_eq!(hooks.calls().failures, 1);
+    let received = hooks.handed_failures();
+    let event = received.first().unwrap();
+    assert_eq!(event.route.as_deref(), Some(route));
+    assert_eq!(event.request_route.as_deref(), Some(route));
+    assert!(hooks.failure_logging().is_empty());
+}
