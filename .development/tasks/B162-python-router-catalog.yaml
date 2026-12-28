@@ -16,6 +16,7 @@ description: >-
   Tests: `cargo nextest` covers the JSON conversions in `router_call/catalog/tests.rs` (names start with `catalog_`). `tests/test_router_catalog.py` builds a betterlite `Router` and a LiteLLM `Router` from the same two-group model list in the same process and checks that each method's `inspect.signature` matches LiteLLM's; that `get_model_names`, `get_model_ids`, `get_model_list`, `get_model_info`, `get_model_group_info` and `get_model_access_groups` answer the same (pydantic answers compared by `model_dump()`); that `add_deployment`, `upsert_deployment` and `delete_deployment` change both routers the same way and that an added deployment answers `acompletion` against a local mock server; that `update_settings(num_retries="3", timeout=30.5, retry_policy={"RateLimitErrorRetries": 2})` leaves both `get_settings()` answers equal after `fastapi.encoders.jsonable_encoder`; and that `get_available_deployment` returns a deployment of the asked group.
 scope:
   paths:
+  - "crates/betterlite-python/src/router_call/catalog/selection.rs"
   - crates/betterlite-python/src/router_call.rs
   - crates/betterlite-python/src/router_call/catalog.rs
   - crates/betterlite-python/src/router_call/catalog/**
