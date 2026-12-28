@@ -1,0 +1,57 @@
+id: B10653
+title: "Two flaky test causes on main: the Lasso cache test sleeps on the wall clock and test databases time out while they are created"
+description: >-
+  Main's run 52215721465 at af91c387c30 failed nine tests through two flaky causes, and no test may be flaky.
+
+
+  guardrail_dispatch::detect_vendors::tests::lasso::detect_lasso_memory_cache_expires_entries_and_caps_size inserts a
+  100 ms entry, expects the first read to hit, then sleeps 150 ms (detect_vendors/tests/lasso.rs:275-286). The CI read
+  came after 125 ms and failed at line 281. The cache reads std::time::Instant (detect_vendors/lasso.rs:5, 169-198).
+  Make the cache read tokio::time::Instant and drive the test with paused Tokio time and explicit advance; the crate
+  already enables test-util (crates/betterlite-server-guardrails/Cargo.toml:80). Keep the TTL and size cap LiteLLM uses.
+
+
+  Eight betterlite-server-management tests (access_group_member_effects::tests and member_identity::tests) failed
+  before any assertion because creating their database hit the fixture's 10 second deadline
+  (tools/postgres-fixture/src/connection.rs:28), in two batches at the same moment. Find why a creation takes that long
+  under parallel tests (template cloning in connection/template.rs and provision.rs is the first suspect, since Postgres
+  serializes clones of one template) and fix that cause in the fixture. Raise the deadline only as far as the measured
+  clone time under the CI part's parallelism needs, and say in the report which you did and why.
+scope:
+  paths:
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/detect_vendors/lasso.rs
+    - crates/betterlite-server-guardrails/src/guardrail_dispatch/detect_vendors/tests/lasso.rs
+    - tools/postgres-fixture/src/connection.rs
+    - tools/postgres-fixture/src/connection/**
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/52215721465/job/161483820556
+    why: The failing job with both causes.
+dod:
+  - text: The Lasso cache test runs on paused Tokio time with no wall-clock sleep, and the eight management tests create their databases without hitting the fixture deadline under the CI part's parallelism.
+    proof: [lasso-cache, fixture, management-db]
+checks:
+  optional: []
+  commands:
+    - id: lasso-cache
+      why: the Lasso cache test still depends on wall-clock timing
+      run: >-
+        cargo nextest run --locked -p betterlite-server-guardrails --no-tests=fail -E 'test(/^guardrail_dispatch::detect_vendors::tests::lasso::/)'
+    - id: fixture
+      why: the Postgres fixture change breaks provisioning or templates
+      run: >-
+        cargo nextest run --locked -p betterlite-postgres-fixture --no-tests=fail
+    - id: management-db
+      why: the management database tests still time out while their database is created
+      run: >-
+        cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^access_group_member_effects::tests::/) | test(/^member_identity::tests::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "B10307 owns the Lasso guardrail behavior; B860 and B2340 own the management endpoints. Only the timing and the fixture change here."
+pitfalls:
+  - A retry around database creation or a longer sleep in the test hides the flake instead of fixing it.
+review_level: standard
+budget:
+  max_changed_lines: 250
+  max_new_expects: 0

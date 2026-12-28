@@ -81,5 +81,9 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 tracing-subscriber.workspace = true
 
+[[test]]
+name = "openai_chat_reply"
+path = "fuzz/fuzz_targets/openai_chat_reply/tests.rs"
+
 [lints]
 workspace = true

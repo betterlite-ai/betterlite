@@ -26,23 +26,99 @@ env: {}
 database: {seed: {}}
 upstream:
   - status: 200
-    headers: {content-type: application/json}
+    headers: &json {content-type: application/json}
     body:
       id: chatcmpl-playground-plain
       object: chat.completion
       created: 1700000000
       model: playground-upstream
       system_fingerprint: fp_oracle
-      choices:
+      service_tier: default
+      choices: &search-answer
         - index: 0
-          message: {role: assistant, content: A fig., refusal: null, annotations: []}
+          message:
+            role: assistant
+            content: A fig.
+            refusal: null
+            annotations: []
+            provider_specific_fields:
+              search_results:
+                - object: vector_store.search_results.page
+                  search_query: fruit
+                  data:
+                    - file_id: file-fruit
+                      filename: fruit.txt
+                      score: 0.93
+                      content: [{type: text, text: A fig grows on a tree.}]
           logprobs: null
           finish_reason: stop
       usage:
         prompt_tokens: 9
         completion_tokens: 3
         total_tokens: 12
+        cost: 0.0025
         completion_tokens_details: {reasoning_tokens: 0}
+  # The same search result can accompany a quoted price or an itemized price.
+  - status: 200
+    headers: *json
+    body:
+      id: chatcmpl-playground-quoted
+      object: chat.completion
+      created: 1700000001
+      model: playground-upstream
+      service_tier: default
+      choices: *search-answer
+      usage: {prompt_tokens: 2, completion_tokens: 1, total_tokens: 3, cost: " 0.00019 "}
+  - status: 200
+    headers: *json
+    body:
+      id: chatcmpl-playground-breakdown
+      object: chat.completion
+      created: 1700000002
+      model: playground-upstream
+      service_tier: default
+      choices: *search-answer
+      usage: {prompt_tokens: 2, completion_tokens: 1, total_tokens: 3, cost: {total_cost: 0.125}}
+  - status: 200
+    headers: *json
+    body:
+      id: chatcmpl-playground-blank
+      object: chat.completion
+      created: 1700000003
+      model: playground-upstream
+      choices: *search-answer
+      usage: {prompt_tokens: 6, completion_tokens: 2, total_tokens: 8, cost: "  "}
+  - status: 200
+    headers: *json
+    body:
+      id: chatcmpl-playground-unknown
+      object: chat.completion
+      created: 1700000004
+      model: playground-upstream
+      choices: *search-answer
+      usage: {prompt_tokens: 6, completion_tokens: 2, total_tokens: 8, cost: "unpriced"}
+  - status: 200
+    headers: *json
+    body:
+      id: chatcmpl-playground-zero
+      object: chat.completion
+      created: 1700000005
+      model: playground-upstream
+      service_tier: default
+      choices: *search-answer
+      usage: {prompt_tokens: 6, completion_tokens: 2, total_tokens: 8, cost: 0.0}
+  - status: 200
+    headers: *json
+    body:
+      id: chatcmpl-playground-fractional
+      object: chat.completion
+      created: 1700000006
+      model: playground-upstream
+      choices:
+        - index: 0
+          message: {role: assistant, content: A fig.}
+          finish_reason: stop
+      usage: {prompt_tokens: 6, completion_tokens: 2, total_tokens: 8, cost: 0.001}
 steps:
   # a cache miss reaches the provider and answers without the cache key header
   - request:
@@ -52,16 +128,22 @@ steps:
         content-type: application/json
         authorization: Bearer oracle-master
         x-litellm-tags: playground,demo
+        x-playground-note: plain
       body: &plain
         model: playground-model
         litellm_trace_id: playground-trace-plain
         messages:
           - {role: user, content: "What is the forbidden fruit?"}
+        vector_store_ids: [vs_fruit]
         guardrails: [word-filter]
         temperature: 0.4
         max_tokens: 64
         stream: false
-    compare:
+    captures:
+      - name: fresh-file
+        source: &search-result
+          body: {pointer: /choices/0/message/provider_specific_fields/search_results/0/data/0/file_id}
+    compare: &fresh
       headers: [content-type, x-litellm-cache-key]
       headers_present: [x-litellm-call-id]
       upstream_headers: [authorization, content-type]
@@ -70,10 +152,91 @@ steps:
         - {pointer: /created, why: the page never reads the completion timestamp}
   # the same body again never reaches the provider, and the hit carries the key the page reads
   - request: {method: POST, path: /chat/completions, headers: *playground, body: *plain}
-    compare:
+    captures:
+      - {name: cached-file, source: *search-result}
+    compare: &cached
       headers: [content-type, x-litellm-cache-key]
-      headers_present: [x-litellm-call-id]
+      headers_present: [x-litellm-call-id, x-litellm-cache-key]
       upstream_headers: []
       ignore:
         - {pointer: /id, why: the page never reads the completion id}
         - {pointer: /created, why: the page never reads the completion timestamp}
+  # Distinct prompts keep both price formats on the provider path.
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *playground
+      body:
+        model: playground-model
+        litellm_trace_id: playground-trace-quoted
+        messages: [{role: user, content: "Which fruit grows on a tree?"}]
+        vector_store_ids: [vs_fruit]
+        stream: false
+    captures:
+      - {name: quoted-file, source: *search-result}
+      - {name: quoted-cost, source: {body: {pointer: /usage/cost}}}
+      - {name: quoted-tier, source: {body: {pointer: /service_tier}}}
+    compare: *fresh
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *playground
+      body:
+        model: playground-model
+        litellm_trace_id: playground-trace-breakdown
+        messages: [{role: user, content: Name the fruit in the document.}]
+        vector_store_ids: [vs_fruit]
+        stream: false
+    captures: [{name: breakdown-file, source: *search-result}]
+    compare: *fresh
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *playground
+      body:
+        model: playground-model
+        litellm_trace_id: playground-trace-blank
+        messages: [{role: user, content: "What fruit is in the file?"}]
+        vector_store_ids: [vs_fruit]
+        stream: false
+    captures: [{name: blank-file, source: *search-result}]
+    compare: *fresh
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *playground
+      body:
+        model: playground-model
+        litellm_trace_id: playground-trace-unknown
+        messages: [{role: user, content: Identify the fruit.}]
+        vector_store_ids: [vs_fruit]
+        stream: false
+    captures: [{name: unknown-file, source: *search-result}]
+    compare: *fresh
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *playground
+      body: &zero
+        model: playground-model
+        litellm_trace_id: playground-trace-zero
+        messages: [{role: user, content: Name a fruit.}]
+        vector_store_ids: [vs_fruit]
+        stream: false
+    captures:
+      - {name: zero-file, source: *search-result}
+    compare: *fresh
+  - request: {method: POST, path: /chat/completions, headers: *playground, body: *zero}
+    captures:
+      - {name: cached-zero-file, source: *search-result}
+    compare: *cached
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: *playground
+      body:
+        model: playground-model
+        litellm_trace_id: playground-trace-fractional
+        messages: [{role: user, content: Name a sweet fruit.}]
+        stream: false
+    compare: *fresh
