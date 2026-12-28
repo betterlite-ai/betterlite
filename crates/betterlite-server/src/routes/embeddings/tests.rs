@@ -171,12 +171,12 @@ async fn assert_mock(router: Router, body: &str, id: &str, vector: &[f64]) {
 
 #[tokio::test]
 async fn aliased_adapter_keeps_the_installed_weight_and_identity() {
-    let state = installed_hub(", weight: 3");
+    let state = installed_hub(", weight: 3, rpm: 30, tpm: 120");
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let (row, _) = resolve(&state, &catalog.models[0]).unwrap();
     assert_eq!(row.model_id, catalog.models[0].id().unwrap());
     assert_eq!(state.executor.deployments[0].weight, 0);
-    assert_eq!(row.weight, 3);
+    assert_eq!((row.weight, row.rpm, row.tpm), (3, 30, 120));
     assert!(row.global_drop_params);
     let body = r#"{"model":"public","input":"hello"}"#;
     assert_mock(adapters::routes(state), body, &row.model_id, &[1.0]).await;

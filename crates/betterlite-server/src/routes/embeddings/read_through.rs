@@ -3,17 +3,17 @@ use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::state::ServerState;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_config::sections::{
-    Section as _, azure_credentials, bedrock_settings, router_weights::Group,
+    Section as _, azure_credentials, bedrock_settings, mock_response::MockResponse,
+    router_weights::Group,
 };
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
-use betterlite_models::model_registration::JsonObject;
 use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::deployment_catalog::scope::{all_deployments, litellm_model};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::fields::text as parameter;
 use betterlite_router::router_core::candidates::weights;
 use betterlite_router::simple_shuffle::{Candidate, scoped::select};
-use serde::de::DeserializeOwned;
+use secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError};
 
@@ -198,12 +198,9 @@ impl Target {
     }
 }
 
-fn field<T>(params: &JsonObject, key: &str) -> Result<Option<T>, serde_json::Error>
-where
-    T: DeserializeOwned,
-{
-    let bytes = serde_json::to_vec(&params.get(key))?;
-    serde_json::from_slice(&bytes)
+#[derive(serde::Deserialize)]
+struct MockParams {
+    mock_response: Option<MockResponse>,
 }
 
 pub(super) fn resolve(
@@ -211,13 +208,16 @@ pub(super) fn resolve(
     spec: &DeploymentSpec,
 ) -> Result<(ChatDeployment, Settings), RowError> {
     let params = &spec.litellm_params;
+    let encoded = serde_json::to_vec(params)?;
+    let MockParams { mock_response } = serde_json::from_slice(&encoded)?;
+    let mut decoder = serde_json::Deserializer::from_slice(&encoded);
     let entry = ModelDeployment {
         model_name: spec.model_name.clone(),
         model_info: ModelInfo {
             id: spec.id().map(str::to_owned),
             access_groups: Vec::new(),
         },
-        litellm_params: parameters(params)?,
+        litellm_params: Params::deserialize(&mut decoder)?,
     };
     let azure_api = Arc::clone(&server.azure_runtime.composition);
     let costs = Arc::clone(&server.executor.model_cost);
@@ -233,25 +233,26 @@ pub(super) fn resolve(
         .convert(&inputs.environment)?;
     let settings = Settings {
         verify: entry.litellm_params.ssl_verify,
-        mock: field(params, "mock_response")?,
+        mock: mock_response,
         aws: aws.deployments.pop().unwrap_or_default(),
         token: azure.deployments.pop().and_then(|auth| auth.azure_ad_token),
     };
     Ok((deployment, settings))
 }
 
-fn parameters(params: &JsonObject) -> Result<LiteLlmParams, serde_json::Error> {
-    Ok(LiteLlmParams {
-        model: field(params, "model")?,
-        api_key: field(params, "api_key")?,
-        api_base: field(params, "api_base")?,
-        api_version: field(params, "api_version")?,
-        ssl_verify: field(params, "ssl_verify")?,
-        timeout: field(params, "timeout")?,
-        stream_timeout: field(params, "stream_timeout")?,
-        max_retries: field(params, "max_retries")?,
-        weight: field(params, "weight")?,
-        rpm: field(params, "rpm")?,
-        tpm: field(params, "tpm")?,
-    })
+// Direct deserialization keeps fractional timeouts numeric under serde_json's arbitrary_precision.
+#[derive(serde::Deserialize)]
+#[serde(remote = "LiteLlmParams")]
+struct Params {
+    ssl_verify: Option<bool>,
+    model: Option<String>,
+    api_base: Option<String>,
+    api_key: Option<SecretString>,
+    api_version: Option<String>,
+    timeout: Option<f64>,
+    stream_timeout: Option<f64>,
+    max_retries: Option<u32>,
+    rpm: Option<u32>,
+    tpm: Option<u32>,
+    weight: Option<u32>,
 }
