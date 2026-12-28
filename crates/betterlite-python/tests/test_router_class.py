@@ -354,6 +354,24 @@ def test_build_chat(provider: CompletionServer, *, asynchronous: bool) -> None:
     assert router.chat.params["timeout"] == timeout
 
 
+@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+def test_build_chat_default_model(provider: CompletionServer, *, asynchronous: bool) -> None:
+    models = [
+        deployment("structured", "openai/gpt-4o", provider.url, GOOD_KEY),
+        deployment("other", "openai/gpt-4o-mini", provider.url, GOOD_KEY),
+    ]
+    defaults: dict[str, CallValue] = {"model": "structured"}
+    if asynchronous:
+        defaults["acompletion"] = True
+    router = Router(models, default_litellm_params=defaults)
+    create = router.chat.completions.create
+    messages: list[dict[str, JsonValue]] = [{"role": "user", "content": "hello"}]
+    asyncio.run(settle_outcome(create(messages=messages, model="other")))
+    asyncio.run(settle_outcome(create(messages=messages)))
+    assert [call["body"].get("model") for call in provider.calls] == ["gpt-4o-mini", "gpt-4o"]
+    assert router.chat.params["model"] == "structured"
+
+
 def test_build_chat_errors() -> None:
     sync = Router()
     with pytest.raises(ValueError, match="model"):
