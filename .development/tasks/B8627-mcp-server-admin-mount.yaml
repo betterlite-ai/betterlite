@@ -101,13 +101,7 @@ oracle_cases:
   - tools/oracle/cases/http/mcp-server-admin/make-public-non-admin-403.yaml
   - tools/oracle/cases/http/mcp-server-admin/make-public-unknown-server-404.yaml
   - tools/oracle/cases/http/mcp-server-admin/make-public-saves-list.yaml
-deviations:
-  - what: Publishing public MCP servers with file-backed configuration rewrites only public_mcp_servers in the file and keeps os.environ/ references as written.
-    why: LiteLLM resolves environment references and dumps the whole config back to YAML, so an admin action writes the master key and other secrets to disk in plaintext. That is a credential leak.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5587-L5588
-  - what: max_concurrent_requests outside the signed 32-bit range is a client error before any database write.
-    why: LiteLLM accepts any integer and the INTEGER column then fails with an unhandled database error.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L6071
+deviations: []
 out_of_scope:
   - "Route behavior: B4721."
   - "The other /v1/mcp routes: B8625, B8700, B8701 and B8702."
