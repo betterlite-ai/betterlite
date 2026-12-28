@@ -7,7 +7,7 @@ use crate::images::error::context as error_context;
 use TransportError::{Body, Connect, ConnectTimeout, Deadline, Request};
 use betterlite_config::{proxy::ProxyRoute, sections::openai_credentials};
 use betterlite_core::{email_date, retry_after::should_retry};
-use betterlite_error::error::ErrorClass;
+use betterlite_error::error::ErrorClass::{ApiConnection, Timeout, Unclassified};
 use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
 use betterlite_http::proxy::limits::{TransportLimits, check_headers};
 use betterlite_http::proxy::outbound::RequestBody;
@@ -15,30 +15,30 @@ use betterlite_openai::workload_identity::{
     auth::WorkloadIdentityAuth as Auth,
     config::{SdkCapability, WorkloadIdentityEnvironment, resolve_config},
     error::WorkloadIdentityError as IdentityError,
+    exchange::TOKEN_EXCHANGE_URL,
     transport::WorkloadIdentityTransport,
 };
 use betterlite_sdk::call_wrapper::{error::plain_error, ports::WrapperClock};
 use http::{HeaderName, HeaderValue, Method, header::AUTHORIZATION};
 use indexmap::IndexMap;
 use rand::{RngExt as _, rngs::StdRng};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use std::ops::Div as _;
 use std::sync::{Arc, Mutex, PoisonError};
 use url::Url;
-
 type Checked<T> = Result<T, GenericError>;
 type Reply = Result<UpstreamResponse, TransportError>;
+pub(super) type Parsed = Checked<ModerationResponse>;
+const PLACEHOLDER: &str = "Bearer workload-identity-auth";
 const ADMIN: &str = "OPENAI_ADMIN_KEY";
 const CUSTOM: &str = "OPENAI_CUSTOM_HEADERS";
 const LIMIT: usize = TransportLimits::DEFAULT.header_bytes;
-
 pub(in crate::router_call::endpoints) struct Client<T = ProxiedClient> {
     pub(in crate::router_call::endpoints) state: Arc<SessionState>,
     pub(in crate::router_call::endpoints) clock: Arc<dyn WrapperClock>,
     pub(in crate::router_call::endpoints) transport: Arc<T>,
     pub(in crate::router_call::endpoints) cached: Mutex<Option<Arc<Auth<T>>>>,
 }
-
 impl<T: WorkloadIdentityTransport> Client<T> {
     fn identity(&self, deployment: &ChatDeployment) -> Result<Option<Arc<Auth<T>>>, IdentityError> {
         let environment = WorkloadIdentityEnvironment {
@@ -55,101 +55,104 @@ impl<T: WorkloadIdentityTransport> Client<T> {
         let mut cached = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
         let auth = cached.get_or_insert_with(|| {
             let clock = Arc::clone(&self.clock);
-            let timer = Arc::new(move || clock.monotonic());
             let sender = Arc::clone(&self.transport);
-            Arc::new(Auth::new(sdk, sender, timer))
+            Arc::new(Auth::new(sdk, sender, Arc::new(move || clock.monotonic())))
         });
         Ok(Some(Arc::clone(auth)))
     }
-
     pub(super) async fn send(
         &self,
         deployment: &ChatDeployment,
         url: Url,
-        mut headers: HeaderMap,
         body: Vec<u8>,
-    ) -> Checked<Reply> {
-        let redactor = &self.state.redactor;
+        attempt: u64,
+    ) -> Checked<(Reply, bool)> {
+        let state = &self.state;
         let failure = |error: IdentityError| {
-            plain_error(&redactor.redact_internal_details(&error.to_string()))
+            plain_error(&state.redactor.redact_internal_details(&error.to_string()))
         };
         let identity = self.identity(deployment).map_err(failure)?;
-        let explicit = headers.contains_key(AUTHORIZATION);
-        let env = &self.state.environment;
-        let admin = env.get(ADMIN).is_some_and(|key| !key.is_empty());
-        if deployment.api_key.is_none() && identity.is_none() && !(admin && explicit) {
-            let model = &deployment.litellm_model;
-            let missing = ModerationError::MissingApiKey;
-            return Err(moderation_failure(missing, model, &self.state));
-        }
-        if let Some(auth) = identity.filter(|_| !explicit) {
+        let mut fields = headers(state, deployment, identity.is_some())?;
+        fields.insert("x-stainless-retry-count", HeaderValue::from(attempt));
+        let placeholder = fields.get_all(AUTHORIZATION).iter().eq([PLACEHOLDER]);
+        let bearer = if let Some(auth) = identity.filter(|_| placeholder) {
+            let exchange = Url::parse(TOKEN_EXCHANGE_URL).map_err(EndpointError::Invalid)?;
+            check_proxy(state, &exchange)?;
             let token = match auth.get_token().await {
                 Ok(token) => token,
-                Err(IdentityError::Transport(error)) => return Ok(Err(error)),
+                Err(IdentityError::Transport(error)) => return Ok((Err(error), false)),
                 Err(error) => return Err(GenericError::from(failure(error))),
             };
-            let bearer = SecretString::from(format!("Bearer {}", token.expose_secret()));
+            let value = token.expose_secret();
+            Some(SecretString::from(format!("Bearer {value}")))
+        } else {
+            None
+        };
+        // HTTPX applies URL credentials only after the SDK has authenticated the request.
+        if let Some(value) = deployment.authorization.as_ref().or(bearer.as_ref()) {
             let mut field =
-                HeaderValue::from_str(bearer.expose_secret()).map_err(EndpointError::Invalid)?;
+                HeaderValue::from_str(value.expose_secret()).map_err(EndpointError::Invalid)?;
             field.set_sensitive(true);
-            headers.insert(AUTHORIZATION, field);
+            fields.insert(AUTHORIZATION, field);
         }
         let post = OutboundRequest {
             method: Method::POST,
             url,
             query: Vec::new(),
-            headers,
+            headers: fields,
             body: RequestBody::Json(body),
             deadline: deployment.timeout,
         };
-        Ok(self.transport.send_buffered(post).await)
+        Ok((self.transport.send_buffered(post).await, bearer.is_some()))
     }
 }
-
-pub(super) fn finish(
-    result: Reply,
-    model: &str,
-    state: &SessionState,
-    mut url: Url,
-) -> Checked<ModerationResponse> {
+pub(super) fn finish(result: Reply, model: &str, state: &SessionState, mut url: Url) -> Parsed {
     // ConfiguredBase already removed userinfo. The Python SDK exception needs the request destination.
     url.set_query(None);
     url.set_fragment(None);
     let response = result.map_err(|error| {
         let context = error_context(String::from(url), None, None);
         let class = if matches!(error, Deadline(_) | ConnectTimeout(_)) {
-            ErrorClass::Timeout(Box::new(TimeoutDetails {
+            Timeout(Box::new(TimeoutDetails {
                 context,
                 original_status: TimeoutStatus::default(),
             }))
         } else if matches!(error, Connect(_) | Request(_) | Body(_)) {
-            ErrorClass::ApiConnection(Box::new(context))
+            ApiConnection(Box::new(context))
         } else {
             return transport(error);
         };
         GenericError::from(class)
     })?;
-    let failure = |error| moderation_failure(error, model, state);
-    if (200..300).contains(&response.status) {
-        return ModerationResponse::parse(&response.body)
-            .map_err(|error| failure(ModerationError::Response(error)));
-    }
-    Err(failure(ModerationError::Provider {
-        response: Box::new(response),
-    }))
+    let result_body = if (200..300).contains(&response.status) {
+        ModerationResponse::parse(&response.body).map_err(ModerationError::Response)
+    } else {
+        let rejected = Box::new(response);
+        Err(ModerationError::Provider { response: rejected })
+    };
+    result_body.map_err(|error| moderation_failure(error, model, state))
 }
-
-pub(super) fn headers(state: &SessionState, target: &ChatDeployment) -> Checked<HeaderMap> {
+fn check_proxy(state: &SessionState, url: &Url) -> Checked<()> {
+    let route = state.client.policy.route(url);
+    matches!(route, None | Some(ProxyRoute::Forward(_)))
+        .then_some(())
+        .ok_or_else(|| argument("proxy", "a supported HTTP proxy URL"))
+}
+fn headers(state: &SessionState, target: &ChatDeployment, workload: bool) -> Checked<HeaderMap> {
     let env = &state.environment;
-    let route = state.client.policy.route(&target.endpoint);
-    if !matches!(route, None | Some(ProxyRoute::Forward(_))) {
-        return Err(argument("proxy", "a supported HTTP proxy URL"));
-    }
+    check_proxy(state, &target.endpoint)?;
     let json = "application/json";
     let mut headers = IndexMap::from([("Accept", json), ("Content-Type", json)]);
-    let credential = target.credential();
-    if let Some(value) = &credential {
-        headers.insert("Authorization", value.expose_secret());
+    let secret = target.api_key.as_ref().map(ExposeSecret::expose_secret);
+    let credential = secret.map(|value| SecretString::from(format!("Bearer {value}")));
+    let auth = credential.as_ref().map(ExposeSecret::expose_secret);
+    let bearer = auth.or(workload.then_some(PLACEHOLDER));
+    if bearer.is_none() && env.get(ADMIN).is_none_or(String::is_empty) {
+        let missing = ModerationError::MissingApiKey;
+        return Err(moderation_failure(missing, &target.litellm_model, state));
+    }
+    if let Some(value) = bearer {
+        headers.insert("Authorization", value);
     }
     for (name, key) in [
         ("OpenAI-Organization", "OPENAI_ORG_ID"),
@@ -172,13 +175,8 @@ pub(super) fn headers(state: &SessionState, target: &ChatDeployment) -> Checked<
             headers.insert(name.trim(), value.trim());
         }
     }
-    if let Some(basic) = &target.authorization {
-        headers.retain(|name, _| !name.eq_ignore_ascii_case("Authorization"));
-        headers.insert("Authorization", basic.expose_secret());
-    }
     encode_headers(headers)
 }
-
 fn encode_headers(headers: IndexMap<&str, &str>) -> Checked<HeaderMap> {
     let invalid = || argument(CUSTOM, "valid HTTP headers up to 64 KiB");
     let mut fields = HeaderMap::new();
@@ -188,10 +186,14 @@ fn encode_headers(headers: IndexMap<&str, &str>) -> Checked<HeaderMap> {
         field.set_sensitive(true);
         fields.try_append(key, field).map_err(|_error| invalid())?;
     }
+    if !fields.contains_key(AUTHORIZATION) {
+        let mut details = error_context("Missing authentication".to_owned(), None, None);
+        details.body_type = Some("TypeError".to_owned());
+        return Err(GenericError::from(Unclassified(Box::new(details))));
+    }
     check_headers(&fields, LIMIT).map_err(|_error| invalid())?;
     Ok(fields)
 }
-
 pub(in crate::router_call::endpoints) fn moderation_delay(
     result: &Reply,
     backoff: Duration,

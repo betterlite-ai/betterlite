@@ -1,9 +1,11 @@
 pub(in crate::router_call::endpoints) mod client;
 use self::client::{Client, moderation_delay};
+use super::error::{EndpointError, transport};
+use super::fields::argument;
 use super::{
     Answer, Calls, GenericError, GenericOutcome, Json, SessionState, Target, collect, convert,
-    error::{EndpointError, provider_status, status, transport},
-    fields::{argument, opt_text, reject_remaining},
+    error::{provider_status, status},
+    fields::{opt_text, reject_remaining},
 };
 use crate::completion::ports::TokioSleeper;
 use crate::embeddings::error::CallFailure;
@@ -34,7 +36,7 @@ use betterlite_openai::workload_identity::transport::WorkloadIdentityTransport;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::completion_call::ports::Sleeper;
-use http::{HeaderMap, HeaderValue};
+use http::HeaderMap;
 use jiff::Timestamp;
 use serde_json::Number;
 use std::sync::{Mutex, PoisonError};
@@ -210,14 +212,12 @@ pub(in crate::router_call::endpoints) async fn model_free<T>(
     deployment: &ChatDeployment,
     request: &ModerationRequest,
     sleeper: &dyn Sleeper,
-) -> Result<ModerationResponse, GenericError>
+) -> client::Parsed
 where
     T: WorkloadIdentityTransport,
 {
     let retries = u64::try_from(client.state.default_max_retries)
         .map_err(|_negative| argument("DEFAULT_MAX_RETRIES", "a nonnegative integer"))?;
-    let defaults = client::headers(&client.state, deployment)?;
-    let workload = !defaults.contains_key("authorization");
     let random = &client.state.executor.random;
     let model = &deployment.litellm_model;
     let url = deployment.endpoint_for("moderations").map_err(|source| {
@@ -226,11 +226,8 @@ where
     let body = serde_json::to_vec(request).map_err(EndpointError::Invalid)?;
     let (mut attempt, mut backoff, mut refreshed) = (0_u64, Duration::from_millis(500), false);
     loop {
-        let mut headers = defaults.clone();
-        headers.insert("x-stainless-retry-count", HeaderValue::from(attempt));
-        let result = client
-            .send(deployment, url.clone(), headers, body.clone())
-            .await?;
+        let send = client.send(deployment, url.clone(), body.clone(), attempt);
+        let (result, workload) = send.await?;
         if workload && !refreshed && matches!(&result, Ok(reply) if reply.status == 401) {
             let cache = client.cached.lock();
             cache.unwrap_or_else(PoisonError::into_inner).take();

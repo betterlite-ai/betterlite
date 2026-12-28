@@ -674,6 +674,7 @@ include!("moderation_identity.rs");
 #[case::invalid_proxy(&[("HTTP_PROXY","http://127.0.0.1:99999")], "proxy")]
 #[case::unsupported_proxy(&[("HTTP_PROXY","socks5://127.0.0.1:1")], "proxy")]
 #[case::missing_key(&[("OPENAI_API_KEY",""),("OPENAI_CUSTOM_HEADERS","Authorization: Bearer custom")], "API")]
+#[case::admin_only(&[("OPENAI_API_KEY",""),("OPENAI_ADMIN_KEY","sk-admin")], "authentication")]
 fn endpoint_moderation_rejected(#[case] config: &[(&str, &str)], #[case] detail: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -682,6 +683,15 @@ fn endpoint_moderation_rejected(#[case] config: &[(&str, &str)], #[case] detail:
     };
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
     assert!(error.to_string().contains(detail));
+    if detail == "authentication" {
+        let payload = super::NativeErrorPayload::from_sdk_error(&error);
+        assert!(payload.status_code.is_none());
+        let body = payload.body.unwrap();
+        assert_eq!(
+            object_field(&body, "type"),
+            Some(&Json::Text("TypeError".to_owned()))
+        );
+    }
 }
 
 #[rstest]

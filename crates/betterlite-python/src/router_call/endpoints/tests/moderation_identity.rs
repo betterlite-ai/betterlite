@@ -48,7 +48,6 @@ impl IdentityExchange {
             .collect::<Vec<_>>()
             .join(", ");
         let mut sends = self.sends.lock().unwrap();
-
         let denied = self.challenge == Challenge::Reject
             || (self.challenge != Challenge::Accept
                 && sends.is_empty()
@@ -192,6 +191,7 @@ fn identity_client(
 #[case::override_rejected(Some("Authorization: Bearer configured"), Challenge::Reject, None, &["Bearer configured"])]
 #[case::variant(Some("authorization: Custom"), Challenge::Accept, None, &["Bearer workload-identity-auth, Custom"])]
 #[case::basic(None, Challenge::Refresh, Some("https://u:p@api.openai.com/v1"), &["Basic dTpw", "Basic dTpw"])]
+#[case::basic_override(Some("Authorization: Custom"), Challenge::Accept, Some("https://u:p@api.openai.com/v1"), &["Basic dTpw"])]
 fn endpoint_identity_retry(
     #[case] custom: Option<&str>,
     #[case] challenge: Challenge,
