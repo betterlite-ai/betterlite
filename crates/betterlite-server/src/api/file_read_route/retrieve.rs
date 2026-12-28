@@ -5,7 +5,6 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
-use betterlite_core::api::file_credentials::hints::ModelHints;
 use betterlite_core::api::file_credentials::routing::{
     ModelGrant, RoutingRequest, handle_model_based_routing,
 };
@@ -77,18 +76,32 @@ where
     Catalog: CredentialCatalog + Send + Sync + 'static,
     Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
 {
+    // Managed-ID errors take precedence over body parsing and provider selection.
     validate_managed_file(flow.state, flow.principal, file_id).await?;
     flow.absorb().await?;
     flow.pre_call(RouteType::FileRetrieve).await?;
 
     let hints = request::model_hints(query, &flow.parts.headers, &flow.body_data);
-    let routing = model_routing(flow.state, flow.principal, file_id, &hints).await?;
+    let routing = handle_model_based_routing(
+        flow.state.catalog.as_deref(),
+        flow.state.grants.as_ref(),
+        &RoutingRequest {
+            file_id,
+            hints: &hints,
+            check_file_id_encoding: true,
+        },
+        flow.principal,
+    )
+    .await
+    .map_err(|error| Failure::Refused(errors::routing(error)))?;
 
-    if routing.model_enabled && routing.credentials.is_some() {
+    if routing.use_model_routing
+        && let Some(credentials) = routing.credentials
+    {
         return model_read(
             flow,
             file_id,
-            routing.credentials.unwrap_or_default(),
+            credentials,
             routing.model.unwrap_or_default(),
             routing.original_file_id,
         )
@@ -121,43 +134,6 @@ where
     )
     .await
     .map_err(|error| Failure::Refused(errors::managed(&error)))
-}
-
-struct ModelRouting {
-    model_enabled: bool,
-    credentials: Option<JsonObject>,
-    model: Option<String>,
-    original_file_id: Option<String>,
-}
-
-async fn model_routing<Catalog, Grants>(
-    state: &FileReadState<Catalog, Grants>,
-    principal: &Principal,
-    file_id: &str,
-    hints: &ModelHints,
-) -> Result<ModelRouting, Failure>
-where
-    Catalog: CredentialCatalog + Send + Sync + 'static,
-    Grants: ModelGrant<Catalog, Error = ProxyException> + Send + Sync + 'static,
-{
-    let routing = handle_model_based_routing(
-        state.catalog.as_deref(),
-        state.grants.as_ref(),
-        &RoutingRequest {
-            file_id,
-            hints,
-            check_file_id_encoding: true,
-        },
-        principal,
-    )
-    .await
-    .map_err(|error| Failure::Refused(errors::routing(error)))?;
-    Ok(ModelRouting {
-        model_enabled: routing.use_model_routing,
-        credentials: routing.credentials,
-        model: routing.model,
-        original_file_id: routing.original_file_id,
-    })
 }
 
 async fn model_read<Catalog, Grants>(
