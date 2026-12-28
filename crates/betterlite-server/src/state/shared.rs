@@ -16,6 +16,7 @@ use betterlite_prometheus::collector_registry::CollectorRegistry;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
 use betterlite_server_ops::hooks::semantic_filter_proxy::SemanticFilterSlot;
+use betterlite_server_ops::search_settings_routes::reload::SearchReload;
 use betterlite_server_ops::tracing_routes::receiver::TraceRuntime;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -60,6 +61,7 @@ use betterlite_server_mcp::search_tool_refresh::RouterSearchRefresh;
 use betterlite_server_mcp::search_tool_routes::state::ConfigSearchTools;
 use betterlite_server_ops::config_overlay_port::ConfigOverlayPort;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
+use betterlite_server_ops::coord_redis_boot::env_refs::CoordSecretLookup;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
@@ -97,6 +99,7 @@ use crate::shared_ports::settings::ProxySettingsStore;
 use crate::spend::{runtime::SpendRuntimeSlot, startup::SpendProducerHandle};
 use crate::state::audit_sink;
 use crate::state::auth_key_lookup::failure_hook::DbFailureAlerts;
+use crate::state::auth_request_policy::RunningSettings;
 
 pub struct SharedRedis {
     pub factory: Arc<LiveClientFactory>,
@@ -127,6 +130,9 @@ pub struct SharedModelSync {
 // the config sync values this crate can name; the overlay state and the object sync are binary crate types, so they stay in Started
 #[derive(Clone)]
 pub struct SharedConfigSync {
+    pub policy: Arc<RunningSettings>,
+    pub settings_secrets: Arc<dyn CoordSecretLookup>,
+    pub search_reload: Option<Arc<dyn SearchReload>>,
     pub pass_through: Arc<PassThroughState>,
     pub config_overlay: Arc<dyn ConfigOverlayPort>,
     pub runtime_overrides: Arc<RuntimeOverrides>,

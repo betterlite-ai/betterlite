@@ -89,13 +89,18 @@ fn answer_vault(stream: &mut TcpStream, requests: &Mutex<Vec<String>>) {
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     let head = read_vault_request(stream);
+    let body = if head.starts_with(b"GET /v1/secret/data/STORE_MODEL_IN_DB ") {
+        r#"{"data":{"data":{"key":"True"}}}"#
+    } else {
+        VAULT_BODY
+    };
     requests
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .push(String::from_utf8(head).unwrap());
     let response = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{VAULT_BODY}",
-        VAULT_BODY.len()
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
     );
     drop(stream.write_all(response.as_bytes()));
 }

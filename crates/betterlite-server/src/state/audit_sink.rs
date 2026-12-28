@@ -29,6 +29,7 @@ pub(crate) mod tests;
 
 // The audit pipeline every management route shares: one sink, one spawner over the server's tracker, and the key-event audit built on both.
 pub struct Parts {
+    pub(crate) service: Arc<AuditServiceSlot>,
     pub(crate) settings: Arc<dyn AuditSettings>,
     pub(crate) clock: Arc<dyn AuditClock>,
     pub(crate) new_id: Arc<dyn Fn() -> String + Send + Sync>,
@@ -102,6 +103,7 @@ impl Parts {
             spawner: Arc::clone(&spawner),
         });
         Self {
+            service: Arc::clone(service),
             settings,
             clock,
             new_id,
