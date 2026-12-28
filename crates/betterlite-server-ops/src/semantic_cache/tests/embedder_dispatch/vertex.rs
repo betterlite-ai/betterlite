@@ -165,3 +165,18 @@ async fn embedder_vertex_rejects_unsupported_encoding() {
     };
     assert!(error.to_string().contains("encoding_format"));
 }
+
+#[rstest]
+#[case::global(true, false)]
+#[case::per_call(false, true)]
+#[tokio::test]
+async fn embedder_vertex_drops_unsupported_encoding(#[case] global: bool, #[case] call_drop: bool) {
+    let app = Router::new().fallback_service(prediction(false, "default-project"));
+    let (base, _server) = serve_routes(app).await;
+    let mut inputs = vertex_inputs(&base);
+    inputs.drop_params = global;
+    let mut args: RequestMap = serde_json::from_str(r#"{"model":"vertex_ai/text-embedding-005","input":"hello","timeout":1,"encoding_format":"base64"}"#).unwrap();
+    args.insert("drop_params".to_owned(), ModelValue::Bool(call_drop));
+    let reply = Providers::new(&inputs).embed(args).await.unwrap();
+    assert_eq!(reply.data[0].embedding, [0.75_f64, 0.25_f64]);
+}

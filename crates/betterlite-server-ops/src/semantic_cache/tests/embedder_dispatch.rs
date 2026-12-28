@@ -805,3 +805,31 @@ async fn embedder_calls_mistral_without_router() {
         [0.75_f32]
     );
 }
+
+#[rstest]
+#[case::drop_globally(true)]
+#[case::reject(false)]
+#[tokio::test]
+async fn embedder_mistral_uses_parameter_policy(#[case] global: bool) {
+    let route = post(|Json(body): Json<RequestMap>| async move {
+        assert!(!body.contains_key("dimensions"));
+        r#"{"object":"list","model":"mistral-embed","data":[{"object":"embedding","index":0,"embedding":[0.75]}],"usage":{"prompt_tokens":1,"total_tokens":1}}"#
+    });
+    let app = Router::new().route("/v1/embeddings", route);
+    let (base, _server) = serve_routes(app).await;
+    let mut inputs = deps(&[
+        ("MISTRAL_AZURE_API_BASE", &base),
+        ("MISTRAL_API_KEY", "mistral-secret"),
+    ]);
+    inputs.drop_params = global;
+    let args = serde_json::from_str(r#"{"model":"mistral/mistral-embed","input":"hello","timeout":1,"dimensions":2,"drop_params":false}"#).unwrap();
+    let response = Providers::new(&inputs).embed(args).await;
+    if global {
+        assert_eq!(response.unwrap().data[0].embedding, [0.75_f64]);
+    } else {
+        let Err(error) = response else {
+            panic!("expected parameter rejection");
+        };
+        assert!(error.to_string().contains("dimensions"));
+    }
+}
