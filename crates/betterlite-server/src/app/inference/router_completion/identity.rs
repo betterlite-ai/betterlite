@@ -3,9 +3,11 @@ pub(super) mod catalog;
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::assistant_keepalive::PingSetting;
+use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::sections::mock_response::MockResponse;
-use betterlite_config::types::Config;
+use betterlite_config::types::{Config, LiteLlmParams};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
@@ -50,7 +52,8 @@ fn file_params(
         let field = if let ConfigValue::Text(reference) = value
             && let Some(variable) = reference.strip_prefix("os.environ/")
             && config.environment_variables.contains_key(variable)
-            && let Some(raw) = loaded_reference(config, index, name)
+            && let Some(raw) =
+                loaded_reference(config, index, name).or_else(|| section_text(config, index, name))
         {
             text_to_bool(&raw).map_or(Json::Text(raw), Json::Bool)
         } else {
@@ -101,32 +104,35 @@ fn loaded_reference(config: &Config, index: usize, field: &str) -> Option<String
         "parallel_tool_calls" => request?.parallel_tool_calls?.to_string(),
         "logprobs" => request?.logprobs?.to_string(),
         "store" => request?.store?.to_string(),
-        _ => loaded_text(config, index, field)?.to_owned(),
+        _ => return parameter_text(params, aws?, request?, field),
     })
 }
 
-fn loaded_text<'row>(config: &'row Config, index: usize, field: &str) -> Option<&'row str> {
-    let params = &config.model_list.get(index)?.litellm_params;
+fn section_text(config: &Config, index: usize, field: &str) -> Option<String> {
     let sections = &config.sections;
     let keepalive = sections.assistant_keepalive.deployments.get(index);
     let mock = sections.mock_response.deployments.get(index);
-    if let ("keepalive_seconds", Some(Some(PingSetting::Text(text)))) = (field, keepalive) {
-        return Some(text);
-    }
-    if let ("mock_response", Some(Some(MockResponse::Text(text)))) = (field, mock) {
-        return Some(text);
-    }
     let provider = sections.provider_resolution.deployments.get(index);
     let protocol = sections.realtime_deployments.deployments.get(index);
-    // The configuration loader builds both sections in model_list order, including undeclared rows.
-    let aws = sections.bedrock_settings.deployments.get(index)?;
-    let request = sections.deployment_request_params.deployments.get(index)?;
+    match (field, keepalive, mock) {
+        ("keepalive_seconds", Some(Some(PingSetting::Text(text))), _)
+        | ("mock_response", _, Some(Some(MockResponse::Text(text)))) => Some(text.clone()),
+        ("custom_llm_provider", _, _) => provider?.clone(),
+        ("realtime_protocol", _, _) => protocol?.clone(),
+        _ => None,
+    }
+}
+
+fn parameter_text(
+    params: &LiteLlmParams,
+    aws: &AwsSettings,
+    request: &DeploymentRequestParams,
+    field: &str,
+) -> Option<String> {
     let fields = [
         ("model", &params.model),
         ("api_base", &params.api_base),
         ("api_version", &params.api_version),
-        ("custom_llm_provider", provider.unwrap_or(&None)),
-        ("realtime_protocol", protocol.unwrap_or(&None)),
         ("aws_region_name", &aws.region_name),
         ("aws_session_name", &aws.session_name),
         ("aws_profile_name", &aws.profile_name),
@@ -142,7 +148,7 @@ fn loaded_text<'row>(config: &'row Config, index: usize, field: &str) -> Option<
         ("verbosity", &request.verbosity),
     ];
     let (_, value) = fields.into_iter().find(|(name, _)| *name == field)?;
-    value.as_deref()
+    value.clone()
 }
 
 fn resolved(value: &ConfigValue, env: &BTreeMap<String, String>, mapping: bool) -> Json {

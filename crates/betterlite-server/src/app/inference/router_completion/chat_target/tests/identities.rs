@@ -93,6 +93,42 @@ model_list:
 }
 
 #[test]
+fn identity_keeps_distinct_text_from_independent_deployment_sections() {
+    let yaml = "environment_variables: {PROVIDER: changed, PROTOCOL: changed, PING: changed, MOCK: changed}
+model_list:
+  - model_name: chat
+    litellm_params:
+      model: gpt-4o
+      custom_llm_provider: os.environ/PROVIDER
+      realtime_protocol: os.environ/PROTOCOL
+      keepalive_seconds: os.environ/PING
+      mock_response: os.environ/MOCK";
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([
+            ("PROVIDER".to_owned(), "openai".to_owned()),
+            ("PROTOCOL".to_owned(), "websocket".to_owned()),
+            ("PING".to_owned(), "12".to_owned()),
+            ("MOCK".to_owned(), "mock reply".to_owned()),
+        ]),
+    }
+    .load(yaml)
+    .unwrap();
+    let exported = config
+        .environment_variables
+        .keys()
+        .map(|name| (name.clone(), "changed".to_owned()))
+        .collect();
+    let expected = serde_json::from_str(
+        r#"{"model":"gpt-4o","custom_llm_provider":"openai","realtime_protocol":"websocket","keepalive_seconds":"12","mock_response":"mock reply"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        file_id(&config, 0, &exported),
+        Some(generate_model_id("chat", &expected))
+    );
+}
+
+#[test]
 fn identity_keeps_the_loaded_aws_and_numeric_parameters_before_exports() {
     let yaml = "environment_variables: {SETTING: replaced, VALUE: '9'}
 model_list:
