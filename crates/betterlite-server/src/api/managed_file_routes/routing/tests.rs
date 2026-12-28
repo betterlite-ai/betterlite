@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::sync::OnceLock;
+use tokio::sync::OnceCell;
 
 use betterlite_core::api::file_credentials::catalog::CredentialCatalog as _;
 use betterlite_core::api::model_credentials::CredentialSource as _;
@@ -36,7 +36,7 @@ async fn catalog_grants_and_secrets() {
         },
         server: &server,
         provider: Some("azure"),
-        trusted: OnceLock::new(),
+        trusted: OnceCell::new(),
     };
     let groups = catalog.model_access_groups().unwrap();
     assert_eq!(groups.get("files").unwrap().as_slice(), ["chat"]);
@@ -96,7 +96,7 @@ credential_list:
         view: ConfigCatalog { router },
         server: &server,
         provider: None,
-        trusted: OnceLock::new(),
+        trusted: OnceCell::new(),
     };
     let fields = catalog
         .credentials_with_provider("deploy", None)

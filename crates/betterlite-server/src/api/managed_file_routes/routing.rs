@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use tokio::sync::OnceCell;
 
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
@@ -39,7 +39,7 @@ pub(super) async fn resolve(
         view: ConfigCatalog { router },
         server,
         provider: None,
-        trusted: OnceLock::new(),
+        trusted: OnceCell::new(),
     });
     let outcome = route(call, installed.as_ref(), data).await?;
     let mut selected = target(data, &call.path.rest, provider, &outcome).map_err(envelope)?;
@@ -64,7 +64,7 @@ struct DeleteCatalog<'call> {
     server: &'call ServerState,
     provider: Option<&'call str>,
     // The catalog returns only hook-safe fields. The first matching deployment supplies the private snapshot.
-    trusted: OnceLock<TrustedCredentials>,
+    trusted: OnceCell<TrustedCredentials>,
 }
 
 impl CredentialCatalog for DeleteCatalog<'_> {

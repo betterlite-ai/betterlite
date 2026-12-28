@@ -146,12 +146,7 @@ impl FileReadDispatch for ServerReadDispatch {
         match target {
             ReadTarget::Compatible(read) => self.read_compatible(&read, operation).await,
             ReadTarget::Azure(_) => Err(ServerReadError::Unbuilt { config: "azure" }),
-            ReadTarget::Generic(read) => {
-                if native_name(read.config, false).is_none() {
-                    return Err(ServerReadError::Unbuilt {
-                        config: read.config.class_name(),
-                    });
-                }
+            ReadTarget::Generic(read) if native_name(read.config, false).is_some() => {
                 let files = NativeFiles {
                     runtime: SYSTEM,
                     config: &self.config,
@@ -165,6 +160,9 @@ impl FileReadDispatch for ServerReadDispatch {
                 };
                 Ok(files.read(operation).await.map_err(FilesError::from)?)
             }
+            ReadTarget::Generic(read) => Err(ServerReadError::Unbuilt {
+                config: read.config.class_name(),
+            }),
         }
     }
 }
