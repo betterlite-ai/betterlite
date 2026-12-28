@@ -60,6 +60,19 @@ enum Source<'route> {
 }
 
 impl Source<'_> {
+    fn resolve(&self, id: &str) -> Option<String> {
+        match self {
+            Self::Live(runtime) => runtime.resolve(id),
+            Self::Standby(router) => router
+                .catalog_queries(&router.catalog_snapshot())
+                .lookup
+                .resolve_model_name(Some(id)),
+        }
+        .inspect_err(|error| tracing::warn!(%error, "video model lookup failed"))
+        .ok()
+        .flatten()
+    }
+
     fn routing(&self, session: &Arc<Session>, fields: &Object, team: Option<&str>) -> Routing {
         match self {
             Self::Live(runtime) => {
@@ -119,7 +132,11 @@ async fn handle(
         source,
         parts: &parts,
     };
-    match input::prepare(&parts, &body, job, Some(&|id| call.resolve(id))) {
+    let prepared = match &call.source {
+        Some(view) => input::prepare(&parts, &body, job, Some(&|id| view.resolve(id))),
+        None => input::prepare(&parts, &body, job, None),
+    };
+    match prepared {
         Ok(args) => Box::pin(call.process(args)).await,
         Err(error) => Box::pin(handle_exception(&call, error.exception(), Object::new())).await,
     }
@@ -134,19 +151,6 @@ struct Call<'request> {
 }
 
 impl Call<'_> {
-    fn resolve(&self, id: &str) -> Option<String> {
-        match self.source.as_ref()? {
-            Source::Live(runtime) => runtime.resolve(id),
-            Source::Standby(router) => router
-                .catalog_queries(&router.catalog_snapshot())
-                .lookup
-                .resolve_model_name(Some(id)),
-        }
-        .inspect_err(|error| tracing::warn!(%error, "video model lookup failed"))
-        .ok()
-        .flatten()
-    }
-
     async fn process(&self, args: VideoCallArgs) -> Response {
         let (route_type, call_type) = match self.job {
             Job::Edit => (RouteType::VideoEdit, CallType::AvideoEdit),

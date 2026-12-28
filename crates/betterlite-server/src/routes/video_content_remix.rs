@@ -30,7 +30,7 @@ use super::with_request_timeout;
 use crate::api::vector_file_routes::failure::internal_error;
 use crate::api::video_content_remix_routes::{Routes, Startup, mount};
 use crate::app::inference::pre_call::pre_call_step;
-use crate::app::inference::video_runtime::{VideoRuntime, jobs};
+use crate::app::inference::video_runtime::{VideoRuntime, VideoRuntimeError, jobs};
 use crate::pre_call::step_port::PreCallOutput;
 use crate::proxy_router::router::ProxyRouter;
 use crate::state::ServerState;
@@ -53,9 +53,10 @@ pub(super) fn services(state: &Arc<ServerState>) -> Routes {
     }
 }
 
-pub(super) fn startup(state: &Arc<ServerState>) -> Arc<Startup> {
-    let runtime = VideoRuntime::build(state)
-        .inspect_err(|error| tracing::error!(%error, "video calls unavailable"));
+pub(super) fn startup(
+    state: &Arc<ServerState>,
+    runtime: Result<Option<VideoRuntime>, VideoRuntimeError>,
+) -> Arc<Startup> {
     let build = move |server: &Arc<ServerState>| {
         let mut routes = services(server);
         let Ok(active) = &runtime else {
@@ -159,7 +160,9 @@ fn bind(
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    with_request_timeout(mount(startup(state)))
+    let runtime = VideoRuntime::build(state)
+        .inspect_err(|error| tracing::error!(%error, "video content and remix unavailable"));
+    with_request_timeout(mount(startup(state, runtime)))
 }
 
 mod tests;
