@@ -504,3 +504,79 @@ async fn live_search(#[case] tool_name: &str, #[case] expected: &str, #[case] is
         matches!(second.content.as_slice(),[ContentBlock::Text(content)] if content.text.starts_with(expected))
     );
 }
+
+#[tokio::test]
+async fn catalog_grants() {
+    use crate::api::mcp_rest_tools::ports::ToolListPorts as _;
+    use betterlite_auth::auth_key_lookup::key_identity;
+    use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
+    use betterlite_mcp::rest_access::{
+        acting::ActingPorts as _, allowed::AccessContexts as _, user_tokens::UserTokenReads as _,
+    };
+    use betterlite_server_mcp::mcp::ops_gateway::backend::context_headers;
+    let ports = ports();
+    let user = auth();
+    let mut server: MCPServer =
+        serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
+            .unwrap();
+    server.fields.disallowed_tools = Some(vec!["other".to_owned()]);
+    let settings = RegistrySettings {
+        public_mcp_servers: Vec::new(),
+        public_hub_strict: false,
+        internal_ip_ranges: None,
+    };
+    *ports.mcp.core.registry.servers.write().await =
+        ServerRegistry::new(settings, vec![server.clone()], Vec::new());
+    let tools: Vec<MCPTool> = serde_json::from_str(
+        r#"[{"name":"serialize","inputSchema":{}},{"name":"other","inputSchema":{}}]"#,
+    )
+    .unwrap();
+    let filtered = ports.filter_allowed_tools(tools, &server);
+    assert_eq!(
+        filtered
+            .iter()
+            .map(|tool| tool.name.as_str())
+            .collect::<Vec<_>>(),
+        ["serialize"]
+    );
+    assert_eq!(ports.aggregate_server_key(&server), "toolsrv");
+    let caller = ports.acting_user_auth(&user).await.unwrap();
+    assert_eq!(user_scope().user_id, key_identity(&caller).user_id);
+    assert!(!ports.contexts(&caller).await.unwrap().is_empty());
+    assert_eq!(ports.allowed_servers(&caller).await.unwrap(), ["toolsrv"]);
+    let key_tools = ports
+        .filter_key_permissions(filtered, "toolsrv", &caller)
+        .await
+        .unwrap();
+    assert_eq!(key_tools.len(), 1);
+    let input = OperationContext {
+        user_api_key_auth: Some(caller),
+        ..OperationContext::default()
+    };
+    let allowed = ports
+        .request_scope(ScopedCall::from_context(&input))
+        .await
+        .unwrap();
+    assert_eq!(allowed.len(), 1);
+    let scoped = ports
+        .call_scope(ScopedCall::from_context(&input))
+        .await
+        .unwrap();
+    assert_eq!(scoped.len(), 1);
+    let names = ["missing".to_owned()];
+    let listing = ports
+        .list_tools(
+            ListingCall {
+                headers: context_headers(&input),
+                names: Some(&names),
+                client_ip: None,
+                proxy_mode: false,
+            },
+            false,
+        )
+        .await;
+    assert!(listing.is_err());
+    assert!(ports.toolset_by_name("missing").await.is_err());
+    assert!(ports.stored_credential("user", "toolsrv").await.is_err());
+    assert!(ports.user_credentials("user").await.is_err());
+}

@@ -163,3 +163,32 @@ litellm_settings:
         Some("hashed-mcp-key")
     );
 }
+
+#[tokio::test]
+async fn configured_search_settings() {
+    use super::super::{McpState, Ports};
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(
+        "general_settings:
+  litellm_key_header_name: x-gateway-key
+  mcp_client_side_auth_header_name: x-client-token
+litellm_settings:
+  agent_search_embedding_model: agent-embed
+  skill_search_embedding_model: skill-embed",
+    )
+    .unwrap();
+    let state = state_for(&config);
+    let mcp = McpState::shared(&state);
+    let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
+    assert_eq!(
+        ports.scan.custom_key_header_name.as_deref(),
+        Some("x-gateway-key")
+    );
+    assert_eq!(ports.scan.client_side_auth_header_name, "x-client-token");
+    let search = RequestSearch::for_caller(&state, &caller(), &ports.index).unwrap();
+    assert_eq!(search.agent_embedding_model(), Some("agent-embed"));
+    assert_eq!(search.skill_embedding_model(), Some("skill-embed"));
+    assert!(std::ptr::eq(search.mcp_search_index(), &ports.index));
+}
