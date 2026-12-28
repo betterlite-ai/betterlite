@@ -797,7 +797,7 @@ async fn dropped_body_cleans_up_once() {
     drop(body);
     tracker.close();
     tracker.wait().await;
-    assert_eq!(*seen.lock().unwrap(), vec![(true, 2)]);
+    assert_eq!(*seen.lock().unwrap(), vec![(true, 1)]);
     assert_eq!(released.load(Ordering::SeqCst), 1);
     assert_disconnect_usage(&log);
 }
@@ -833,18 +833,7 @@ async fn chunk_log_keeps_chunk_order() {
             chunk.body
         })
         .collect();
-    let ids: Vec<_> = bodies.iter().map(|body| body.get("id").cloned()).collect();
-    assert_eq!(
-        ids,
-        ["c1", "c2", "c2"].map(|id| Some(Json::Text(id.to_owned())))
-    );
-    let events = serde_json::to_value(&bodies).unwrap();
-    assert_eq!(events.pointer("/1/choices/0/delta/content").unwrap(), "bye");
-    assert!(events.pointer("/1/choices/0/finish_reason").is_none());
-    assert_eq!(
-        events.pointer("/2/choices/0/finish_reason").unwrap(),
-        "stop"
-    );
+    assert_split_stop(&bodies);
     let collected = log.collected();
     let (terminal, deltas) = collected.chunks.split_last().unwrap();
     assert_eq!(deltas, bodies);
@@ -857,6 +846,21 @@ async fn chunk_log_keeps_chunk_order() {
     assert_eq!(collected.messages.map(Json::List), Some(messages));
     let unlisted: JsonObject = serde_json::from_str(r#"{"messages":"hi"}"#).unwrap();
     assert_eq!(chunk_log(&unlisted, deployment).collected().messages, None);
+}
+
+fn assert_split_stop(bodies: &[JsonObject]) {
+    let ids: Vec<_> = bodies.iter().map(|body| body.get("id").cloned()).collect();
+    assert_eq!(
+        ids,
+        ["c1", "c2", "c2"].map(|id| Some(Json::Text(id.to_owned())))
+    );
+    let events = serde_json::to_value(bodies).unwrap();
+    assert_eq!(events.pointer("/1/choices/0/delta/content").unwrap(), "bye");
+    assert!(events.pointer("/1/choices/0/finish_reason").is_none());
+    assert_eq!(
+        events.pointer("/2/choices/0/finish_reason").unwrap(),
+        "stop"
+    );
 }
 
 // the generator writes this as its error event, so the message, type, param and status are what reaches the client

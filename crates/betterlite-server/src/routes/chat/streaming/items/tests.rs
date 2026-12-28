@@ -31,8 +31,6 @@ use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::cost::{
     CostError, CostInput, StreamLogging, stamp_usage_cost,
 };
-use betterlite_tokenizer::count::Counter;
-use betterlite_tokenizer::count::runtime::runtime_counter;
 use futures_util::stream::BoxStream;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use rstest::rstest;
@@ -169,12 +167,6 @@ fn assert_visible(events: &[String], cost: Option<&str>) {
     }
 }
 
-fn counter(server: &ServerState) -> Arc<Counter> {
-    let client = Arc::new(server.executor.client.clone());
-    let models = server.executor.model_cost.load();
-    Arc::new(runtime_counter(&server.config, &client, &models.catalog).unwrap())
-}
-
 fn direct(
     server: &ServerState,
     upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
@@ -195,7 +187,7 @@ fn direct(
         request,
         &deployment,
         Arc::clone(&server.executor),
-        counter(server),
+        Arc::clone(&server.chat_calls().unwrap().counter),
     )
     .boxed()
 }
@@ -317,7 +309,7 @@ async fn generator_bills_the_actual_closing_report(
         model: String::from("chat"),
         include_usage,
         executor: Arc::clone(&server.executor),
-        counter: counter(&server),
+        counter: Arc::clone(&server.chat_calls().unwrap().counter),
         hidden: JsonObject::new(),
         end,
     };
@@ -377,7 +369,7 @@ fn source_for(
         model: String::from("chat"),
         include_usage: true,
         executor: Arc::clone(&server.executor),
-        counter: counter(server),
+        counter: Arc::clone(&server.chat_calls().unwrap().counter),
         hidden: JsonObject::new(),
         end,
     }
@@ -824,6 +816,7 @@ async fn bedrock_merges_successive_post_stop_reports() {
     assert!(frames[2].contains(r#""total_tokens":9"#));
 }
 
+// A runtime usage chunk reporting only cached_tokens keeps both top-level cache counters absent.
 #[tokio::test]
 async fn runtime_usage_keeps_unreported_cache_counters_absent() {
     let events = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1,\"total_tokens\":4,\"prompt_tokens_details\":{\"cached_tokens\":2}}}\n\ndata: [DONE]\n\n";

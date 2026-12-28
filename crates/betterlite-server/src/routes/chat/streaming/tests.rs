@@ -744,7 +744,6 @@ async fn bedrock_relay(#[case] model: &str, #[case] events: &str, #[case] expect
     assert!(text.ends_with("data: [DONE]\n\n"), "{text}");
 }
 
-// A runtime usage chunk reporting only cached_tokens keeps both top-level cache counters absent.
 #[rstest]
 #[case::throttled(400, "ThrottlingException", "429", r#""type":"throttling_error""#)]
 #[case::rate_limit(429, "", "429", r#""type":"throttling_error""#)]
