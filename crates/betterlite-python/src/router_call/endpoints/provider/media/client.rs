@@ -4,9 +4,7 @@ use super::{
     ChatDeployment, GenericError, HeaderMap, ModerationError, ResponseHeaders, SessionState,
     UpstreamResponse, moderation_failure, status,
 };
-use betterlite_config::sections::{
-    Section as _, azure_endpoints, openai_credentials, openai_workload_identity,
-};
+use betterlite_config::sections::openai_credentials;
 use betterlite_core::{email_date, retry_after::should_retry};
 use betterlite_http::{
     error::HttpError,
@@ -63,35 +61,33 @@ impl<T: WorkloadIdentityTransport> Client<T> {
         &self,
         deployment: &ChatDeployment,
     ) -> Result<SecretString, GenericError> {
-        let identity = openai_workload_identity::Raw::default()
-            .convert(&self.state.environment)
-            .map_err(EndpointError::Invalid)?;
         let environment = WorkloadIdentityEnvironment {
             env_api_key: self.state.defaults.api_keys.first(),
             litellm_api_base: None,
             credentials: &openai_credentials::Settings::default(),
-            identity: &identity,
+            identity: &self.state.openai_identity,
         };
         let redactor = &self.state.redactor;
         let failure = |error: WorkloadIdentityError| {
             plain_error(&redactor.redact_internal_details(&error.to_string()))
         };
         let base = Some(deployment.endpoint.as_str());
-        let Some(config) =
-            resolve_config(deployment.api_key.as_ref(), base, environment).map_err(failure)?
-        else {
+        let config =
+            resolve_config(deployment.api_key.as_ref(), base, environment).map_err(failure)?;
+        if let Some(identity) = config {
+            let auth = self
+                .credentials
+                .workload_identity_auth(&identity)
+                .map_err(failure)?;
+            let token = auth.get_token().await.map_err(failure)?;
+            let value = token.expose_secret();
+            Ok(SecretString::from(format!("Bearer {value}")))
+        } else {
             let model = &deployment.litellm_model;
-            return deployment.credential().ok_or_else(|| {
+            deployment.credential().ok_or_else(|| {
                 moderation_failure(ModerationError::MissingApiKey, model, &self.state)
-            });
-        };
-        let auth = self
-            .credentials
-            .workload_identity_auth(&config)
-            .map_err(failure)?;
-        let token = auth.get_token().await.map_err(failure)?;
-        let value = token.expose_secret();
-        Ok(SecretString::from(format!("Bearer {value}")))
+            })
+        }
     }
 
     // The shared moderation executor would add a model the caller omitted.
@@ -101,13 +97,9 @@ impl<T: WorkloadIdentityTransport> Client<T> {
         request: &ModerationRequest,
         sleeper: &dyn Sleeper,
     ) -> Result<ModerationResponse, GenericError> {
-        let env = &self.state.environment;
-        let settings = azure_endpoints::Raw::default()
-            .convert(env)
-            .map_err(EndpointError::Invalid)?;
-        let retries = u64::try_from(settings.default_max_retries)
+        let retries = u64::try_from(self.state.default_max_retries)
             .map_err(|_| argument("DEFAULT_MAX_RETRIES", "a nonnegative integer"))?;
-        let headers = request_headers(env)?;
+        let headers = request_headers(&self.state.environment)?;
         let failure = |error| moderation_failure(error, &deployment.litellm_model, &self.state);
         let url = deployment
             .endpoint_for("moderations")
