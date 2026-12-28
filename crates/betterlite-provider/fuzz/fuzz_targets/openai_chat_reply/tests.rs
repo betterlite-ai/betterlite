@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use betterlite_models::decisions::Json;
 use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, frame};
 use betterlite_provider::openai_dispatch::{QuotedCost, completion};
 use std::fs;
@@ -21,16 +22,19 @@ fn replay(root: &Path) -> usize {
         let path = entry.unwrap().path();
         let data = fs::read(&path).unwrap();
         let name = path.file_name().unwrap().as_encoded_bytes();
-        if name.starts_with(b"frame-") {
-            check_frame(name, &data);
-        } else {
-            let buffered = completion(&data, Some("client"));
-            if matches!(name, b"invalid-truncated" | b"invalid-fields") {
-                buffered.unwrap_err();
-            } else {
-                let body = serde_json::to_string(&buffered.unwrap()).unwrap();
-                check_buffered(name, &body);
+        let buffered = completion(&data, Some("client"));
+        let streamed = frame(&data, "client", true, UsageMode::Typed);
+        match name {
+            b"frame-search" | b"frame-final-usage" => {
+                check_frame(name, &data, &streamed.unwrap().unwrap());
             }
+            b"invalid-truncated" | b"invalid-fields" => {
+                buffered.unwrap_err();
+            }
+            b"numeric" | b"quoted" | b"zero" | b"breakdown" | b"blank" | b"unknown" | b"null" => {
+                check_buffered(name, &serde_json::to_string(&buffered.unwrap()).unwrap());
+            }
+            _ => {}
         }
         count = count.saturating_add(1);
     }
@@ -58,11 +62,8 @@ fn check_buffered(name: &[u8], body: &str) {
     assert!(body.contains(&format!(r#""cost":{expected}"#)), "{body}");
 }
 
-fn check_frame(name: &[u8], data: &[u8]) {
-    let projected = frame(data, "client", true, UsageMode::Typed)
-        .unwrap()
-        .unwrap();
-    let text = serde_json::to_string(&projected).unwrap();
+fn check_frame(name: &[u8], data: &[u8], projected: &Json) {
+    let text = serde_json::to_string(projected).unwrap();
     if name == b"frame-search" {
         assert!(
             text.contains(r#""provider_specific_fields":{"search_results":[{"file_id":"fig"}]}"#),
@@ -74,7 +75,13 @@ fn check_frame(name: &[u8], data: &[u8]) {
         );
         assert!(text.contains(r#""content":"A fig.""#), "{text}");
     } else {
-        assert!(text.contains(r#""cost":0"#), "{text}");
+        let Json::Object(body) = projected else {
+            panic!("expected a usage frame");
+        };
+        let Some(Json::Object(usage)) = body.get("usage") else {
+            panic!("missing usage");
+        };
+        assert!(matches!(usage.get("cost"), Some(Json::Number(cost)) if cost.as_u64() == Some(0)));
         assert!(text.contains(r#""cached_tokens":3"#), "{text}");
         assert!(text.contains(r#""reasoning_tokens":2"#), "{text}");
         assert!(
