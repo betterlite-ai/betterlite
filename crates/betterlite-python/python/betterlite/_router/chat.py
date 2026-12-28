@@ -1,12 +1,10 @@
 import json
 from collections.abc import Mapping
 from copy import deepcopy
-from typing import Final
 
 from typing_extensions import override
 
 from betterlite._completion.arguments import (
-    JSON_OBJECT,
     CallValue,
     is_response_format_class,
     timeout_value,
@@ -21,14 +19,6 @@ from betterlite._text.stream import ChunkList
 from betterlite.types.utils import ModelResponse, ModelResponseStream
 
 __all__ = ["RouterCalls", "RouterChat", "native_defaults"]
-
-# Routing decisions precede the completion defaults. Only explicit call arguments can change them.
-_ROUTING_ARGUMENTS: Final = frozenset({
-    "model", "messages", "timeout", "request_timeout", "stream_timeout",
-    "num_retries", "retry_after", "retry_policy", "model_group_retry_policy",
-    "fallbacks", "context_window_fallbacks", "content_policy_fallbacks",
-    "default_fallbacks", "max_fallbacks", "disable_fallbacks", "include_fallback_errors",
-})
 
 
 def native_defaults(
@@ -50,6 +40,21 @@ def native_defaults(
     return defaults if defaults or params is not None else None
 
 
+def _copy_params(params: Mapping[str, CallValue]) -> dict[str, CallValue]:
+    copied: dict[str, CallValue] = {}
+    for name, value in params.items():
+        if is_response_format_class(value):
+            copied[name] = value
+            continue
+        match value:
+            case Exception() if name == "mock_response":
+                # SDK exceptions can require keyword-only arguments to reconstruct.
+                copied[name] = value
+            case object():
+                copied[name] = deepcopy(value)
+    return copied
+
+
 class _MockChunks(ChunkList, calls.ChatSource):
     @override
     def hidden_params(self) -> str:
@@ -61,30 +66,12 @@ class RouterCalls(calls.RouterCalls):
         self, native_router: NativeRouter, defaults: Mapping[str, CallValue] | None = None,
     ) -> None:
         super().__init__(native_router)
-        self.default_litellm_params: dict[str, CallValue] = {}
-        if defaults is not None:
-            for name, value in defaults.items():
-                if is_response_format_class(value):
-                    self.default_litellm_params[name] = value
-                    continue
-                match value:
-                    case Exception() if name == "mock_response":
-                        # SDK exceptions can require keyword-only arguments to reconstruct.
-                        self.default_litellm_params[name] = value
-                    case object():
-                        self.default_litellm_params[name] = deepcopy(value)
+        self.default_litellm_params = {} if defaults is None else _copy_params(defaults)
         self.chat = RouterChat(self, self.default_litellm_params)
 
-    def _merge_params(self, kwargs: dict[str, CallValue]) -> None:
-        for key, value in self.default_litellm_params.items():
-            if value is None or key in _ROUTING_ARGUMENTS:
-                continue
-            if key == "metadata" and (metadata := kwargs.get(key)) is not None:
-                # LiteLLM overlays metadata defaults but gives ordinary call arguments priority.
-                kwargs[key] = {
-                    **JSON_OBJECT.validate_python(metadata), **JSON_OBJECT.validate_python(value),
-                }
-            else:
+    def _apply_defaults(self, model: str, kwargs: dict[str, CallValue]) -> RouterStream | None:
+        for key in ("client", "shared_session", "logger_fn"):
+            if (value := self.default_litellm_params.get(key)) is not None:
                 kwargs.setdefault(key, value)
         if (bias := kwargs.get("logit_bias")) is not None:
             kwargs["logit_bias"] = logit_bias_value(bias)
@@ -93,8 +80,12 @@ class RouterCalls(calls.RouterCalls):
                 kwargs["timeout"] = request_timeout
             kwargs["request_timeout"] = timeout_value(request_timeout)
 
-    def _apply_defaults(self, model: str, kwargs: dict[str, CallValue]) -> RouterStream | None:
-        self._merge_params(kwargs)
+        if "mock_response" not in kwargs:
+            match self.default_litellm_params.get("mock_response"):
+                case (Exception() | ModelResponseStream()) as configured:
+                    kwargs["mock_response"] = configured
+                case object():
+                    pass
         mock = kwargs.get("mock_response")
         if is_response_format_class(mock):
             raise ValueError("mock_response must be an instance")
@@ -122,7 +113,6 @@ class RouterCalls(calls.RouterCalls):
     ) -> ModelResponse | RouterStream:
         if (mock := self._apply_defaults(model, kwargs)) is not None:
             return mock
-        kwargs.pop("stream", None)
         return await super().acompletion(model, messages, stream=stream, **kwargs)
 
 
@@ -130,17 +120,24 @@ class _ChatCalls:
     def __init__(self, router: RouterCalls, params: dict[str, CallValue]) -> None:
         self.router_obj = router
         self.params = params
+        self._defaults = _copy_params(params)
+        self._explicit: set[str] = set()
 
     def _arguments(
         self, model: str | None, overrides: dict[str, CallValue],
     ) -> tuple[str, dict[str, CallValue]]:
         self.params.update(overrides)
-        params = self.params.copy()
-        configured = params.pop("model", None)
+        self._explicit.update(overrides)
+        configured = self.params.get("model")
         selected = model or MODEL.validate_python(configured)
         if selected is None:
             raise ValueError("A model is required for router chat")
-        return selected, params
+        # Constructor defaults already travel in the settings and must not enter routing as kwargs.
+        arguments = {
+            name: value for name, value in self.params.items()
+            if name != "model" and (name in self._explicit or value != self._defaults.get(name))
+        }
+        return selected, arguments
 
 
 class _Completions(_ChatCalls):
@@ -156,7 +153,10 @@ class _AsyncCompletions(_ChatCalls):
         self, messages: Messages, model: str | None = None, **kwargs: CallValue,
     ) -> CompletionOutcome:
         selected, params = self._arguments(model, kwargs)
-        stream = params.pop("stream", False)
+        params.pop("stream", None)
+        stream = self.params.get("stream")
+        if stream is None:
+            stream = False
         if stream is not True and stream is not False:
             raise ValueError("stream must be a boolean")
         return await self.router_obj.acompletion(selected, messages, stream=stream, **params)

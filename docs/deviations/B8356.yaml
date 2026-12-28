@@ -15,8 +15,8 @@ deviations:
   - what: The Python catalog, counters and local cache describe initial state. They do not track later updates in the native router.
     why: Native routing owns live deployments, statistics, scheduling, health and cooldowns. Its Python interface exposes calls without accessors for those services or the service logger.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1121-L1135
-  - what: The Python router keeps a copy of the supplied default_litellm_params or an empty dictionary. Direct completions merge the supplied defaults into each request.
-    why: Rust adds its own timeout, max_retries and metadata defaults to the native settings. Adding them to the public dictionary would change the caller-facing parameters.
+  - what: The Python router keeps a copy of the supplied default_litellm_params or an empty dictionary. Direct completions use the native snapshot of constructor defaults after deployment selection.
+    why: Rust applies provider defaults after combining deployment and request values. Editing the Python dictionary does not edit the native settings, and Python-only mocks are handled by the adapter.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1130-L1133
   - what: Router.chat and its completions use router-specific classes with the same params and create interfaces.
     why: The standalone Chat class accepts only JSON values. Router chat parameters must retain httpx.Timeout objects and response format classes until native request encoding.

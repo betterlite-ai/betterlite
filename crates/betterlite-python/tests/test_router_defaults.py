@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Iterator
 from contextlib import closing
-from typing import Final
+from typing import Final, Literal
 
 import pytest
 from completion_server import CHAT_PATH, GOOD_MODEL, completion_payload
@@ -13,6 +13,7 @@ from test_router_calls import PROMPT
 import betterlite
 from betterlite import Router
 from betterlite._completion.arguments import JSON_OBJECT, CallValue
+from betterlite._completion.completion import settle_outcome
 
 BARE_MODEL: Final = "gpt-4o-mini"
 DEFAULT_TOOLS: Final[list[JsonValue]] = [{"type": "function", "function": {"name": "default"}}]
@@ -37,7 +38,7 @@ def tool_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[EndpointServer]:
         betterlite.suppress_debug_info = suppress_debug
 
 
-@pytest.mark.parametrize("asynchronous", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize("mode", ["sync", "async", "chat-sync", "chat-async"])
 @pytest.mark.parametrize(
     ("selected", "overrides", "expected"),
     [
@@ -56,25 +57,34 @@ def tool_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[EndpointServer]:
             BARE_MODEL, {"tool_choice": "none"}, (DEFAULT_TOOLS, "none"),
             id="default-tools-with-request-choice",
         ),
+        pytest.param(
+            GOOD_MODEL, {"tool_choice": "auto"}, (DEPLOYMENT_TOOLS, "auto"),
+            id="explicit-choice-equals-default",
+        ),
     ],
 )
 def test_build_tool_defaults(
     tool_server: EndpointServer, selected: str, overrides: dict[str, CallValue],
-    expected: tuple[list[JsonValue], str], *, asynchronous: bool,
+    expected: tuple[list[JsonValue], str],
+    mode: Literal["sync", "async", "chat-sync", "chat-async"],
 ) -> None:
     base = f"{tool_server.url}/v1"
     equipped = deployment(base, GOOD_MODEL, GOOD_KEY, 1 if selected == GOOD_MODEL else 2)
     bare = deployment(base, BARE_MODEL, GOOD_KEY, 1 if selected == BARE_MODEL else 2)
     params = JSON_OBJECT.validate_python(equipped["litellm_params"])
     equipped["litellm_params"] = {**params, "tools": DEPLOYMENT_TOOLS, "tool_choice": "required"}
-    router = Router(
-        [equipped, bare], num_retries=0,
-        default_litellm_params={"tools": DEFAULT_TOOLS, "tool_choice": "auto"},
-    )
-    if asynchronous:
-        _ = asyncio.run(router.acompletion("group", PROMPT, **overrides))
-    else:
-        _ = router.completion("group", PROMPT, **overrides)
+    defaults: dict[str, CallValue] = {"tools": DEFAULT_TOOLS, "tool_choice": "auto"}
+    if mode == "chat-async":
+        defaults["acompletion"] = True
+    router = Router([equipped, bare], num_retries=0, default_litellm_params=defaults)
+    match mode:
+        case "sync":
+            _ = router.completion("group", PROMPT, **overrides)
+        case "async":
+            _ = asyncio.run(router.acompletion("group", PROMPT, **overrides))
+        case "chat-sync" | "chat-async":
+            outcome = router.chat.completions.create(PROMPT, model="group", **overrides)
+            asyncio.run(settle_outcome(outcome))
     (sent,) = tool_server.calls
     body = JSON_OBJECT.validate_json(sent["body"])
     assert sent["path"] == CHAT_PATH
