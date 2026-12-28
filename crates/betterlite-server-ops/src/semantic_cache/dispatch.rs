@@ -1,9 +1,13 @@
 use std::slice;
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::text_headers;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::resolution::inferred::inferred_provider;
+use betterlite_models::resolution::{CatalogTables, ProviderIdentity};
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::compatible_embedding::error::EmbeddingError;
 use betterlite_openai::compatible_embedding::{EmbeddingPlan, Mode, request_body, send_embedding};
 use betterlite_openai::compatible_wire::{EndpointType, validate_environment};
@@ -21,6 +25,7 @@ use super::build::Options;
 use super::embedder::{CallError, Reply, Vector};
 
 pub(super) struct Providers {
+    tables: CatalogTables,
     client: ProxiedClient,
     base: String,
     key: Option<SecretString>,
@@ -76,6 +81,7 @@ impl Providers {
         azure.globals.api_base = sdk.api_base.clone();
         azure.globals.api_version = sdk.api_version.clone();
         Self {
+            tables: CatalogTables::new(Arc::new(CatalogStore::bundled())),
             client: deps.client.clone(),
             base,
             key,
@@ -96,10 +102,12 @@ impl Providers {
     ) -> Result<Reply, CallError> {
         let options: Params = serde_json::from_value(serde_json::to_value(params)?)?;
         let name = options.model.as_deref().unwrap_or(&request.model);
-        let (prefix, model) = name.split_once('/').unwrap_or(("openai", name));
+        let snapshot = self.tables.model_cost.load();
+        let inferred = inferred_provider(name, &self.tables.context(&snapshot));
+        let fallback = inferred.as_ref().map_or("", ProviderIdentity::slug);
+        let (prefix, model) = name.split_once('/').unwrap_or((fallback, name));
         let provider = options.custom_llm_provider.as_deref().unwrap_or(prefix);
         let input = Json::Text(request.input.clone());
-        let timeout = Duration::try_from_secs_f64(request.timeout)?;
         let (url, mut headers, data) = match provider {
             "azure" => self.azure(&options, model, request)?,
             "ollama" => {
@@ -120,7 +128,7 @@ impl Providers {
             headers,
             data,
             input,
-            timeout,
+            timeout: Duration::try_from_secs_f64(request.timeout)?,
             mode: Mode::Async,
         };
         let sent = send_embedding(&self.client, &plan).await;
@@ -141,11 +149,8 @@ impl Providers {
         input: &Json,
     ) -> Result<(String, Headers, Extra), CallError> {
         let base = self.base.trim_end_matches('/');
-        let target = params
-            .api_base
-            .as_deref()
-            .unwrap_or(base)
-            .trim_end_matches('/');
+        let endpoint = params.api_base.as_deref().unwrap_or(base);
+        let target = endpoint.trim_end_matches('/');
         let fallback = self.key.as_ref().filter(|_key| target == base);
         let key = params.api_key.as_ref().or(fallback);
         let (url, mut headers) =

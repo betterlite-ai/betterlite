@@ -1,3 +1,4 @@
+use std::pin::pin;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -13,6 +14,7 @@ use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::Routing;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError, Selection};
+use futures_util::future::{Either, select};
 use rstest::rstest;
 use serde_json::{Number, json};
 use tokio::net::TcpListener;
@@ -402,6 +404,29 @@ async fn never_sends_a_foreign_key(#[case] model: &str) {
     let (_, qdrant) = redis_and_qdrant(&inputs);
     let failure = qdrant.embedder.embed("hello", None).await.unwrap_err();
     assert_eq!(failure.to_string(), "the embedding call failed");
+}
+
+#[rstest]
+#[case::cohere("embed-english-v3.0")]
+#[case::bedrock("amazon.titan-embed-text-v1")]
+#[case::unknown("unregistered-encoder")]
+#[tokio::test]
+async fn embedder_unprefixed_models_never_use_unrelated_openai_credentials(#[case] model: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let inputs = deps(&[("OPENAI_BASE_URL", &base), ("OPENAI_API_KEY", "unrelated")]);
+    let params = REDIS.replace(
+        "redis_url",
+        &format!(r#"redis_semantic_cache_embedding_model":"{model}","redis_url"#),
+    );
+    let SemanticBackend::Redis(cache, _) = build(&params, &inputs) else {
+        panic!("expected Redis")
+    };
+    let call = cache.embedder.embed("private prompt", None);
+    let Either::Left((result, _)) = select(call, pin!(listener.accept())).await else {
+        panic!("OpenAI received an embedding request for {model}");
+    };
+    assert_eq!(result.unwrap_err().to_string(), "the embedding call failed");
 }
 
 #[rstest]
