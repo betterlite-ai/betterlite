@@ -140,14 +140,7 @@ async fn sync_arguments(
     start_sync_mirrors(router, &mut params, context)?;
     let model_name = text_field(&params, "model")?.to_owned();
     context.model_name = Some(model_name);
-    let cache = router.settings.cache_responses;
-    let arguments = finish_arguments(
-        &mut params,
-        parts.clients.as_ref(),
-        context,
-        ClientKind::Sync,
-        cache,
-    )?;
+    let arguments = finish_arguments(router, &mut params, context, ClientKind::Sync)?;
     let routing = parts.routing.as_ref();
     if routing.model_names_contains(&context.group) || !routing.has_model_id(&context.group) {
         routing

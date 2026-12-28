@@ -5,9 +5,9 @@ use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
-use super::ports::{ApiBaseLookup, DeploymentClients};
+use super::ports::ApiBaseLookup;
 use super::types::{AttemptScope, Deployment, DeploymentSlot, RouterError};
-use super::{ATTEMPTED_TARGETS, CONTENT_BLOCKED, SILENT_MODEL};
+use super::{ATTEMPTED_TARGETS, CONTENT_BLOCKED, RouterCompletion, SILENT_MODEL};
 use crate::call_setup::RequestMap;
 
 // One attempt's state: the request copy taken before selection, the pick and the group it serves.
@@ -39,17 +39,20 @@ pub(crate) fn prepare_call(request: &mut RequestMap, attempt: &str) -> Result<St
 
 // _update_kwargs_with_deployment and input_kwargs in LiteLLM's order, with the client its path picks.
 pub(crate) fn finish_arguments(
+    router: &RouterCompletion,
     params: &mut JsonObject,
-    clients: &dyn DeploymentClients,
     context: &mut AttemptContext,
     kind: ClientKind,
-    cache_responses: bool,
 ) -> Result<RequestMap, RouterError> {
     context
         .request
         .entry(String::from("messages"))
         .or_insert_with(|| context.messages.clone());
+    let clients = router.parts.clients.as_ref();
     clients.update(&context.deployment, &mut context.request)?;
+    if !router.settings.default_litellm_params.is_empty() {
+        router.update_kwargs_with_default_litellm_params(&mut context.request, "metadata")?;
+    }
     context.request.shift_remove(SILENT_MODEL);
     let potential = match kind {
         ClientKind::Sync => clients.sync_client(&context.deployment, &context.request),
@@ -57,7 +60,10 @@ pub(crate) fn finish_arguments(
     };
     let client = model_client(potential, &context.request);
     params.insert(String::from("messages"), context.messages.clone());
-    params.insert(String::from("caching"), Json::Bool(cache_responses));
+    params.insert(
+        String::from("caching"),
+        Json::Bool(router.settings.cache_responses),
+    );
     params.insert(String::from("client"), client);
     params.extend(context.request.clone());
     params.shift_remove(ATTEMPTED_TARGETS);
