@@ -19,6 +19,7 @@ use crate::alerting::bindings::AlertBindingError;
 use crate::app::callbacks::hooks::HookError;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::management::memory_sso::generation::SsoLoadError;
+use crate::app::mcp::upstream::UpstreamBuildError;
 use crate::proxy_logging::hooks_service::HooksServiceError;
 use crate::proxy_logging::translations::error::TranslationsError;
 use crate::state::sdk_callbacks::error::SdkCallbackError;
@@ -54,6 +55,8 @@ pub enum ServerError {
         #[from]
         source: Arc<ChatCallsError>,
     },
+    #[error("MCP upstream initialization failed: {0}")]
+    McpUpstream(#[from] Arc<UpstreamBuildError>),
     #[error(transparent)]
     VertexEmbedding(#[from] VertexEmbeddingSetupError),
     #[error(transparent)]
