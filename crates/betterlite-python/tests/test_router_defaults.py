@@ -50,13 +50,11 @@ OVERRIDES: Final[ToolOverrides] = {"tools": REQUEST_TOOLS, "tool_choice": "none"
 
 
 @pytest.fixture(autouse=True)
-def restore_router_globals() -> Iterator[None]:
+def restore_model_costs() -> Iterator[None]:
     costs = betterlite.model_cost.copy()
     reference = deepcopy(REFERENCE_COST.model_cost)
     models = betterlite.open_ai_chat_completion_models.copy()
     suppress_debug = betterlite.suppress_debug_info
-    timeout = betterlite.request_timeout
-    timeout_set = betterlite.request_timeout_explicitly_set
     try:
         yield
     finally:
@@ -66,8 +64,6 @@ def restore_router_globals() -> Iterator[None]:
         REFERENCE_COST.model_cost.update(reference)
         betterlite.open_ai_chat_completion_models.intersection_update(models)
         betterlite.suppress_debug_info = suppress_debug
-        betterlite.request_timeout = timeout
-        betterlite.request_timeout_explicitly_set = timeout_set
 
 
 @pytest.fixture(autouse=False)
@@ -180,6 +176,16 @@ async def stream_deadlines() -> tuple[float, float]:
     return inherited, explicit
 
 
+@pytest.fixture
+def restore_timeout() -> Iterator[None]:
+    original = betterlite.request_timeout, betterlite.request_timeout_explicitly_set
+    try:
+        yield
+    finally:
+        betterlite.request_timeout, betterlite.request_timeout_explicitly_set = original
+
+
+@pytest.mark.usefixtures("restore_timeout")
 @pytest.mark.parametrize("source", ["package", "environment"])
 def test_build_stream_timeout(monkeypatch: pytest.MonkeyPatch, source: str) -> None:
     betterlite.request_timeout_explicitly_set = False
