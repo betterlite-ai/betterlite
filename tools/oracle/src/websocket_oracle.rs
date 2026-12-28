@@ -67,6 +67,10 @@ pub struct WebSocketCase {
     #[serde(default)]
     pub expected_upstream_query: Option<String>,
     #[serde(default)]
+    pub no_upstream: bool,
+    #[serde(default)]
+    pub expected_upstream_first_text: Option<String>,
+    #[serde(default)]
     pub service: Option<ServiceTag>,
     #[serde(default)]
     pub driver: Driver,

@@ -12,7 +12,6 @@ use betterlite_auth::resolved_key::auth::{AuthError, AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::request_body::Settings as RequestBodySettings;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_db::daily_activity_contracts::DailyActivityScope;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::key_attribution::history::recovery::SpendLogHistory;
 use betterlite_logging::logging_metadata::exception::failure_facts;
@@ -28,7 +27,9 @@ use crate::daily_activity_common::dependencies::{
     DailyActivityDependencies, daily_activity_dependencies,
 };
 use crate::daily_activity_common::scope::resolved_scope;
-use crate::daily_activity_entities::query::EntityQueryParams;
+use crate::daily_activity_entities::agent::AgentScopes;
+#[cfg(any(test, feature = "testing"))]
+use crate::daily_activity_entities::testing::DisabledAgents;
 use crate::daily_activity_entities::{EntityScopeContext, parse_entity_query};
 use crate::daily_activity_scopes::resolvers::{Entity, EntityScopeResolver};
 
@@ -56,25 +57,39 @@ pub struct ExportState {
     pub repository: ExportRepositorySource,
 }
 
-// One GET, plus a HEAD and every other method answering 405 like FastAPI does, for every prefix of one resolver.
+#[cfg(any(test, feature = "testing"))]
 pub fn export_routes(resolver: EntityScopeResolver) -> Router<ExportState> {
+    export_paths::<DisabledAgents>(resolver.route_prefixes)
+        .layer(Extension(resolver))
+        .layer(Extension(Arc::new(DisabledAgents)))
+}
+
+// One GET, plus a HEAD and every other method answering 405 like FastAPI does, for every prefix of one resolver.
+pub(crate) fn export_paths<Agents>(prefixes: &[&str]) -> Router<ExportState>
+where
+    Agents: AgentScopes,
+{
     let mut router = Router::new();
-    for prefix in resolver.route_prefixes {
+    for prefix in prefixes {
         let path = format!("{prefix}/daily/activity/export");
-        let methods = get(export)
+        let methods = get(export::<Agents>)
             .head(replies::method_not_allowed)
             .fallback(replies::method_not_allowed);
         router = router.route(&path, methods);
     }
-    router.layer(Extension(resolver))
+    router
 }
 
-async fn export(
+async fn export<Agents>(
+    Extension(agents): Extension<Arc<Agents>>,
     State(state): State<ExportState>,
     Extension(resolver): Extension<EntityScopeResolver>,
     caller: Option<Extension<AuthContext>>,
     RawQuery(raw_query): RawQuery,
-) -> Response {
+) -> Response
+where
+    Agents: AgentScopes,
+{
     let decoded = query::decode(resolver.entity, raw_query.as_deref());
     let Some(Extension(context)) = caller else {
         return replies::no_credentials();
@@ -98,50 +113,42 @@ async fn export(
         Ok(request) => request,
         Err(issues) => return replies::validation(issues),
     };
-    let call = ExportCall {
-        state,
-        resolver,
-        auth,
-        dependencies,
-        request,
+    let inputs = EntityScopeContext {
+        auth: &auth,
+        lookup: &state.users,
+        database: state.database,
+        agents: agents.as_ref(),
     };
-    Box::pin(wrapped(call)).await
-}
-
-// One export call's inputs: the route state, the resolver it was mounted for, the caller and the decoded query.
-struct ExportCall {
-    state: ExportState,
-    resolver: EntityScopeResolver,
-    auth: UserAPIKeyAuth,
-    dependencies: DailyActivityDependencies,
-    request: ExportRequest,
-}
-
-// @management_endpoint_wrapper sees the response before the body streams; a later failure never reaches it.
-async fn wrapped(call: ExportCall) -> Response {
-    let ExportCall {
-        state,
-        resolver,
-        auth,
+    let report = export_response(
+        &inputs,
+        state.repository,
+        resolver.entity,
         dependencies,
         request,
-    } = call;
+    );
+    Box::pin(wrapped(&auth, report)).await
+}
+
+// The wrapper sees the response before the body streams. A later failure never reaches it.
+async fn wrapped<Report>(auth: &UserAPIKeyAuth, report: Report) -> Response
+where
+    Report: Future<Output = Result<Response, ExportError>> + Send,
+{
     let limits = ApiLimits::default();
     let body_settings = RequestBodySettings::default();
     let effects = NoEffects;
-    let deps = no_effect_deps(&body_settings, &limits, &effects, &auth);
+    let deps = no_effect_deps(&body_settings, &limits, &effects, auth);
     let management_call = ManagementCall {
         function_name: "export",
         request_kwargs: JsonObject::new(),
         data: None,
-        user_api_key_dict: Some(&auth),
+        user_api_key_dict: Some(auth),
         parent_otel_span: None,
         http_request: None,
     };
     let mut response: Option<Response> = None;
     let handler = async {
-        let answer = export_response(state, resolver, &auth, dependencies, request).await;
-        response = Some(answer.map_err(management_failure)?);
+        response = Some(report.await.map_err(management_failure)?);
         Ok(())
     };
     let result = management_endpoint_wrapper::<(), ExportError, _, NoEffects, NoEffects, NoEffects>(
@@ -171,66 +178,38 @@ fn management_failure(error: ExportError) -> ManagementFailure<ExportError> {
 }
 
 // The handler's own work, inside the try: the scope, the first row and the response before the body streams.
-async fn export_response(
-    state: ExportState,
-    resolver: EntityScopeResolver,
-    auth: &UserAPIKeyAuth,
+async fn export_response<Agents>(
+    context: &EntityScopeContext<'_, Agents>,
+    source: ExportRepositorySource,
+    entity: Entity,
     dependencies: DailyActivityDependencies,
     request: ExportRequest,
-) -> Result<Response, ExportError> {
-    let ExportState {
-        database,
-        users,
-        repository: source,
-    } = state;
-    let scope = export_scope(
-        resolver.entity,
-        auth,
-        users.as_ref(),
-        database,
-        &request.params,
-    )
-    .await?;
+) -> Result<Response, ExportError>
+where
+    Agents: AgentScopes,
+{
+    let query = parse_entity_query(request.params);
+    let scope = resolved_scope(entity, context, &query, false)
+        .await
+        .map_err(ExportError::from_scope)?
+        .scope;
     let repository: Arc<dyn ExportRepository> = match source {
         ExportRepositorySource::Database => Arc::new(PostgresExportRepository { dependencies }),
         #[cfg(any(test, feature = "testing"))]
         ExportRepositorySource::Scripted(scripted) => scripted,
     };
     let mut rows = repository.export_rows(scope.clone(), request.export_type);
-    let first = match rows.next().await {
-        Some(Ok(row)) => Some(row),
-        Some(Err(failure)) => return Err(ExportError::Failed(failure.message)),
-        None => None,
-    };
-    let response_headers = headers::export_headers(
-        resolver.entity,
-        &scope,
-        request.export_type,
-        request.file_format,
-    )?;
+    let first = rows
+        .next()
+        .await
+        .transpose()
+        .map_err(|failure| ExportError::Failed(failure.message))?;
+    let response_headers =
+        headers::export_headers(entity, &scope, request.export_type, request.file_format)?;
     let body = Body::from_stream(chunks(request.file_format, first, rows, EXPORT_MAX_ROWS));
     let mut response = Response::new(body);
     response.headers_mut().extend(response_headers);
     Ok(response)
-}
-
-async fn export_scope(
-    entity: Entity,
-    auth: &UserAPIKeyAuth,
-    lookup: &UserLookup,
-    database: Option<RoutedStores>,
-    params: &EntityQueryParams,
-) -> Result<DailyActivityScope, ExportError> {
-    let query = parse_entity_query(params.clone());
-    let context = EntityScopeContext {
-        auth,
-        lookup,
-        database,
-    };
-    resolved_scope(entity, &context, &query, false)
-        .await
-        .map(|resolved| resolved.scope)
-        .map_err(ExportError::from_scope)
 }
 
 // user_api_key_dict, rebuilt from B003's principal when the auth layer did not keep the key on it.

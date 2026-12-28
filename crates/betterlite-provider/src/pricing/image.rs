@@ -3,10 +3,16 @@ mod tests;
 
 use betterlite_bedrock::image_models::params::Params;
 use betterlite_bedrock::image_pricing::{ImageCostRequest, image_cost};
+use betterlite_core::api::fal::pricing::{
+    FalCostRequest, FalImageResponse, cost_calculator as fal_cost,
+};
+use betterlite_core::api::recraft::cost::cost_calculator as recraft_cost;
+use betterlite_core::api::runway::images::cost::cost_calculator as runway_cost;
 use betterlite_core::cost::image_dispatch::options::OptionalParams;
 use betterlite_core::cost::image_dispatch::policy::{
     ImagePricePolicy, ImageResponseView, ImageRoute, PricedImage,
 };
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_models::image_cost::ImageBilling;
 use betterlite_models::image_cost::azure::{
     AzureImageCostRequest, AzureImageResponse, cost_calculator as azure_ai_cost,
@@ -26,7 +32,6 @@ use serde_json::value::to_raw_value;
 
 use error::ImagePolicyError;
 
-// The calculators whose arithmetic already lives in the models and bedrock crates; the other providers' owners are not installed yet.
 pub struct ProviderImagePricing<'env> {
     pub lookup: &'env dyn PriceLookup,
     pub database: &'env TimeZoneDatabase,
@@ -52,6 +57,36 @@ fn params_from(options: Option<&OptionalParams>) -> Result<Option<Params>, serde
 }
 
 impl ProviderImagePricing<'_> {
+    fn fal(
+        &self,
+        image: &PricedImage<'_>,
+        optional_params: Option<&OptionalParams>,
+    ) -> Result<Decimal, ImagePolicyError> {
+        let billing = parsed(image)?;
+        let count = usize::try_from(billing.image_count)
+            .map_err(|_negative| ImageCostError::CounterOverflow)?;
+        let mut images = Vec::new();
+        images
+            .try_reserve_exact(count)
+            .map_err(|_capacity| ImageCostError::CounterOverflow)?;
+        images.extend((0..count).map(|index| {
+            billing
+                .provider_specific_fields
+                .get(index)
+                .and_then(Option::as_ref)
+        }));
+        let request = FalCostRequest {
+            model: image.model,
+            image_response: FalImageResponse::Image(&images),
+            optional_params,
+            model_info: image.prices,
+        };
+        Ok(fal_cost(
+            &request,
+            &BundledCatalog::default().get(),
+            self.lookup,
+        )?)
+    }
     fn gpt_image(
         &self,
         image: &PricedImage<'_>,
@@ -162,14 +197,24 @@ impl ImagePricePolicy for ProviderImagePricing<'_> {
                 optional_params,
             } => self.bedrock(model, size, response, *optional_params),
             ImageRoute::Default { .. } => self.default_price(route),
+            ImageRoute::Recraft(image) => Ok(recraft_cost(
+                image.model,
+                image.response,
+                image.prices,
+                self.lookup,
+            )?),
+            ImageRoute::Runwayml(image) => Ok(runway_cost(image, self.lookup)?),
+            ImageRoute::FalAi {
+                image,
+                optional_params,
+            } => self.fal(image, *optional_params),
             ImageRoute::VertexAi(_)
-            | ImageRoute::Recraft(_)
             | ImageRoute::Aiml(_)
             | ImageRoute::Cometapi(_)
             | ImageRoute::Gemini(_)
-            | ImageRoute::GeminiEdit(_)
-            | ImageRoute::FalAi { .. }
-            | ImageRoute::Runwayml(_) => Err(ImagePolicyError::UnavailableAdapter(route.adapter())),
+            | ImageRoute::GeminiEdit(_) => {
+                Err(ImagePolicyError::UnavailableAdapter(route.adapter()))
+            }
         }
     }
 }

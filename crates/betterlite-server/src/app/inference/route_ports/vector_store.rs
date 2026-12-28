@@ -1,53 +1,50 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::response_synthetic_events::python_value::has_content;
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
+use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
-use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
-use betterlite_sdk::router_completion::types::AttemptScope;
-use betterlite_sdk::router_generic::RouterGeneric;
+use betterlite_sdk::router_call_types::RouterCallTypes;
 
-use crate::api::vector_search_routes::router_port::{
-    SEARCH, VectorStoreRouter, vector_store_executors,
-};
+use super::blocked_model;
+use crate::api::vector_search_routes::router_port::{CREATE, SEARCH, VectorStoreRouter};
+use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::inference::router_calls::router_calls;
-use crate::pre_call::route_type::RouteType;
+use crate::app::inference::router_routing::router_routing;
+use crate::messages_call::outcome::MessagesRouting;
+use crate::messages_call::plan::{MessagesRoute, MessagesRouteInput, plan_messages_route};
+use crate::messages_call::team_model;
 use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
 
-const CUSTOM_LLM_PROVIDER: &str = "custom_llm_provider";
 const MODEL: &str = "model";
 
-// the vector store routes over the router's calls, built once when the routes are; a failed build answers every routed call
 struct RouterVectorStores {
     calls: Result<VectorCalls, Arc<RouterCallsError>>,
-    // the proxy's llm_router slot, read on every call, since the database sync may fill it after startup
+    // The database sync can install a router after the routes are built.
     router: Arc<RouterHandle>,
 }
 
-// the generic walk a search with a model takes, B8353's create, and the search callable a search without one calls itself
 struct VectorCalls {
-    generic: Arc<RouterGeneric>,
+    call_types: Arc<RouterCallTypes>,
     batch: Arc<RouterBatchCalls>,
-    search: Arc<dyn GenericCallExecutor>,
+    routing: Arc<dyn MessagesRouting>,
 }
 
 pub(crate) fn vector_store_router(state: &Arc<ServerState>) -> Arc<dyn VectorStoreRouter> {
     let calls = router_calls(state)
-        .and_then(|built| {
-            let [(_, search), _] = vector_store_executors(state)?;
-            Ok(VectorCalls {
-                generic: built.generic,
-                batch: built.batch,
-                search,
-            })
+        .map(|built| VectorCalls {
+            call_types: built.call_types,
+            batch: built.batch,
+            // Both plans read the same catalog. Neither calls the generic messages dispatcher.
+            routing: router_routing(SEARCH, Arc::clone(&state.shared.router), built.generic),
         })
         .map_err(Arc::new);
     Arc::new(RouterVectorStores {
@@ -58,74 +55,91 @@ pub(crate) fn vector_store_router(state: &Arc<ServerState>) -> Arc<dyn VectorSto
 
 #[async_trait]
 impl VectorStoreRouter for RouterVectorStores {
-    async fn search(&self, data: Object) -> Option<Result<Json, GenericError>> {
+    async fn search(
+        &self,
+        data: Object,
+        input: &MessagesRouteInput,
+    ) -> Option<Result<Json, GenericError>> {
         self.router.get()?;
-        Some(Box::pin(self.call(RouteType::VectorStoreSearch, data)).await)
+        let (calls, args) = match self.prepare(SEARCH, data, input) {
+            Ok(prepared) => prepared,
+            Err(error) => return Some(Err(error)),
+        };
+        // The table installs the embedding executor even when the SDK handles a model-less search.
+        let result = Box::pin(calls.call_types.call(SEARCH, args)).await;
+        Some(result.and_then(json_answer))
     }
 
-    async fn create(&self, data: Object) -> Option<Result<Json, GenericError>> {
+    async fn create(
+        &self,
+        data: Object,
+        input: &MessagesRouteInput,
+    ) -> Option<Result<Json, GenericError>> {
         self.router.get()?;
-        Some(Box::pin(self.call(RouteType::VectorStoreCreate, data)).await)
+        let (calls, mut args) = match self.prepare(CREATE, data, input) {
+            Ok(prepared) => prepared,
+            Err(error) => return Some(Err(error)),
+        };
+        // Bind the group separately so it cannot overwrite the deployment model in the SDK kwargs.
+        let model = match args.shift_remove(MODEL) {
+            None | Some(Json::Null) => None,
+            Some(Json::Text(name)) => Some(name),
+            Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
+                return Some(Err(GenericError::from(FailureCause::Argument {
+                    key: String::from(MODEL),
+                    expected: "a string",
+                })));
+            }
+        };
+        let result = Box::pin(calls.batch.avector_store_create(model.as_deref(), args)).await;
+        Some(result.and_then(json_answer))
     }
 }
 
 impl RouterVectorStores {
-    // Router.avector_store_create takes the body's model or None; _init_vector_store_api_endpoints sends a search with a model through the generic call with fallbacks and calls the SDK itself without one
-    async fn call(&self, route: RouteType, data: Object) -> Result<Json, GenericError> {
+    fn prepare(
+        &self,
+        route: &str,
+        data: Object,
+        input: &MessagesRouteInput,
+    ) -> Result<(&VectorCalls, RequestMap), GenericError> {
         let calls = self
             .calls
             .as_ref()
             .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
-        let request = provider_request(data)?;
-        let outcome = if route == RouteType::VectorStoreCreate {
-            let model = create_model(&request)?;
-            Box::pin(calls.batch.avector_store_create(model.as_deref(), request)).await?
-        } else if request.get(MODEL).is_some_and(has_content) {
-            let scope = AttemptScope::default();
-            Box::pin(
-                calls
-                    .generic
-                    .dispatch_generic_call_type(SEARCH, request, &scope),
-            )
-            .await?
-        } else {
-            let direct = GenericRequest {
-                call_type: String::from(SEARCH),
-                args: request,
-                logging: None,
-                caller: None,
-            };
-            Box::pin(calls.search.call(direct)).await?
-        };
-        json_answer(outcome)
-    }
-}
-
-// a null or absent model creates through the SDK directly, and any text picks a deployment of that group
-fn create_model(request: &RequestMap) -> Result<Option<String>, GenericError> {
-    match request.get(MODEL) {
-        None | Some(Json::Null) => Ok(None),
-        Some(Json::Text(name)) => Ok(Some(name.clone())),
-        Some(Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
-            Err(GenericError::from(FailureCause::Argument {
-                key: String::from(MODEL),
-                expected: "a string",
-            }))
+        let routing = calls.routing.as_ref();
+        let mut args: RequestMap = converted(data)?;
+        match plan_messages_route(input, Some(routing)) {
+            MessagesRoute::Blocked => {
+                return Err(GenericError::from(blocked_model(input.model.as_deref())));
+            }
+            MessagesRoute::UserConfig => {
+                let message = format!("user_config is not supported on {route}");
+                let details = ResponseDetails::for_provider(message, input.model.clone(), "");
+                return Err(GenericError::from(ErrorClass::BadRequest(Box::new(
+                    details,
+                ))));
+            }
+            MessagesRoute::Router {
+                specific_deployment,
+            } => {
+                if let Some(model) = team_model(routing, input) {
+                    args.insert(String::from(MODEL), Json::Text(model));
+                }
+                if specific_deployment {
+                    args.insert(String::from("specific_deployment"), Json::Bool(true));
+                }
+            }
+            // These endpoints accept an absent model and unknown groups still reach the router.
+            MessagesRoute::MissingModel
+            | MessagesRoute::NotFound
+            | MessagesRoute::A2aAgent
+            | MessagesRoute::Direct => {}
         }
+        Ok((calls, args))
     }
 }
 
-// the factory wrapper puts custom_llm_provider back into kwargs only when it is truthy
-fn provider_request(data: Object) -> Result<RequestMap, GenericError> {
-    let mut request: RequestMap = serde_json::from_value(JsonValue::Object(data))
-        .map_err(|error| GenericError::from(plain_error(&error.to_string())))?;
-    if !request.get(CUSTOM_LLM_PROVIDER).is_some_and(has_content) {
-        request.shift_remove(CUSTOM_LLM_PROVIDER);
-    }
-    Ok(request)
-}
-
-// the SDK answers a JSON record, so any other outcome is a router defect the route reports as a failure
 fn json_answer(outcome: GenericOutcome) -> Result<Json, GenericError> {
     match outcome {
         GenericOutcome::Json(body) => Ok(body),

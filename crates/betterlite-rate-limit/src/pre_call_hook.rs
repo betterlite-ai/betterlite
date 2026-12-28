@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use betterlite_auth::auth_limit_inputs::deployment::DeploymentLimitCatalog;
 use betterlite_auth::rejection_provider::{DeploymentSnapshot, ProviderResolution};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::request_destination::RequestData;
@@ -244,5 +245,9 @@ struct SharedModelGroups(Arc<dyn ModelGroupResolver>);
 impl ModelGroupResolver for SharedModelGroups {
     fn resolve(&self, model: &str) -> Option<String> {
         self.0.resolve(model)
+    }
+
+    fn deployment_catalog(&self) -> Option<&dyn DeploymentLimitCatalog> {
+        self.0.deployment_catalog()
     }
 }

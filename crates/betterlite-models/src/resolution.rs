@@ -13,6 +13,7 @@ use crate::provider_defaults_a::error::ProviderDefaultsError as DefaultsAError;
 use crate::provider_defaults_a::policies::ProviderPolicies;
 use crate::provider_defaults_b::error::ProviderDefaultsError as DefaultsBError;
 use crate::provider_defaults_b::globals::GlobalCredentials;
+use crate::source::{CatalogSnapshot, CatalogStore};
 
 mod defaults;
 mod endpoint;
@@ -114,20 +115,20 @@ pub struct ResolutionContext<'context> {
     pub globals: GlobalCredentials,
 }
 
-// The bundled catalog and provider registry with no configured names, custom providers or environment, so these three stay empty
+// The cost map store and provider registry with no configured names, custom providers or environment, so these three stay empty
 pub struct CatalogTables {
-    catalog: Arc<ModelCatalog>,
-    registry: JSONProviderRegistry,
-    known_model_names: BTreeSet<String>,
-    custom_providers: BTreeSet<String>,
-    environment: BTreeMap<String, String>,
+    pub model_cost: Arc<CatalogStore>,
+    pub registry: JSONProviderRegistry,
+    pub known_model_names: BTreeSet<String>,
+    pub custom_providers: BTreeSet<String>,
+    pub environment: BTreeMap<String, String>,
 }
 
 impl CatalogTables {
     #[must_use]
-    pub fn new(catalog: Arc<ModelCatalog>) -> Self {
+    pub fn new(model_cost: Arc<CatalogStore>) -> Self {
         Self {
-            catalog,
+            model_cost,
             registry: JSONProviderRegistry::load(),
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
@@ -135,10 +136,14 @@ impl CatalogTables {
         }
     }
 
+    // the caller loads the snapshot once and keeps it for the whole call, so one call never pairs two maps
     #[must_use]
-    pub fn context(&self) -> ResolutionContext<'_> {
+    pub fn context<'call>(
+        &'call self,
+        snapshot: &'call CatalogSnapshot,
+    ) -> ResolutionContext<'call> {
         ResolutionContext {
-            catalog: self.catalog.as_ref(),
+            catalog: snapshot.catalog.as_ref(),
             known_model_names: &self.known_model_names,
             custom_providers: &self.custom_providers,
             environment: &self.environment,

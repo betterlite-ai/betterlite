@@ -1,8 +1,10 @@
+mod assistants;
 mod batch_calls;
 pub mod batch_cancel;
 pub mod batch_create;
 pub mod batch_retrieve;
 pub mod classifier;
+mod containers;
 pub mod decisions;
 pub mod embedder;
 pub mod error;
@@ -12,22 +14,32 @@ pub mod route_embedder;
 pub(crate) mod slot;
 pub(crate) mod stream_facts;
 mod tests;
+mod vector;
 
+use self::assistants::AssistantAdapter;
+use betterlite_router_ports::call_ports::call_types::vector::VectorAdapter;
+use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
+use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
+use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
+use betterlite_sdk::router_call_types::RouterCallTypes;
 use std::sync::Arc;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_sdk::router_batch_calls::RouterBatchCalls;
 use betterlite_sdk::router_call_contract::GenericCallExecutor;
 use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_sdk::router_container::container_executors;
+use betterlite_sdk::router_container::sdk::ContainerSdk;
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 
 use self::batch_calls::batch_calls;
+use self::containers::container_sdk;
 use self::decisions::executors::decisions_executors;
 use self::decisions::{ServerDecisions, server_decisions};
 use self::error::RouterCallsError;
 use self::executors::passthrough;
-use self::ports::call_ports;
+use self::ports::{CallPorts, call_ports};
 use crate::api::agents::collection_routes::processing::AgentRequestProcessing;
 use crate::api::vector_search_routes::router_port::vector_store_executors;
 use crate::app::inference::fine_tuning::executors::executors as fine_tuning_executors;
@@ -41,7 +53,7 @@ use crate::app::inference::router_completion::{
 };
 use crate::state::ServerState;
 
-// The call types a generic or single call can name, in lookup order; the container and video executors go in front when they land.
+// The call types a generic or single call can name, in lookup order.
 pub(crate) type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 
 // The router's calls every route reaches: chat and completion, the generic call types with their fallbacks, the single calls beside chat, and the batch calls.
@@ -49,6 +61,7 @@ pub(crate) type CallExecutors = Vec<(String, Arc<dyn GenericCallExecutor>)>;
 pub struct RouterCalls {
     pub batch: Arc<RouterBatchCalls>,
     pub completion: Arc<RouterCompletion>,
+    pub containers: Arc<dyn ContainerSdk>,
     // the managed agent routes' processing over this generic call; its TLS settings fail at startup like the other calls
     pub agents: Arc<dyn AgentRequestProcessing<UserAPIKeyAuth>>,
     // the call without a router; the adecisions and asystemone executors hold this same instance
@@ -56,6 +69,7 @@ pub struct RouterCalls {
     // the generate content session its executors hold, which the Google routes reuse
     pub genai: Arc<GoogleSdkCall>,
     pub generic: Arc<RouterGeneric>,
+    pub call_types: Arc<RouterCallTypes>,
     pub single: Arc<RouterSingleCalls>,
 }
 
@@ -85,7 +99,7 @@ pub(crate) fn calls_over(
     let mut executors = genai_executors(&sdk_call);
     executors.extend(passthrough(state)?);
     executors.extend(fine_tuning_executors(state)?);
-    executors.push(rerank_executor(state)?);
+    executors.push(rerank_executor(state, seam)?);
     executors.extend(vector_store_executors(state)?);
     assemble(state, seam, assembled, executors, sdk_call)
 }
@@ -102,27 +116,65 @@ fn assemble(
         summary,
     } = assembled;
     let ports = call_ports(state, seam, &completion)?;
-    // built once: RouterCalls hands the client out, and its two executors lead the call type list
+    let containers = container_sdk(state);
+    let mut listed = container_executors(&containers);
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
-    let mut listed = decisions_executors(&decisions);
+    listed.extend(decisions_executors(&decisions));
     listed.extend(executors);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
     let generic = Arc::new(
-        RouterGeneric::new(ports.generic, listed.clone()).map_err(RouterCallsError::Executors)?,
+        RouterGeneric::new(ports.generic.clone(), listed.clone())
+            .map_err(RouterCallsError::Executors)?,
     );
     // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
     summary.bind_generic(&generic);
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
-    let single = RouterSingleCalls::new(completion.clone(), ports.blocking, ports.checks, listed)
-        .map_err(RouterCallsError::Executors)?;
+    let (single, table) = single_and_table(state, ports, Arc::clone(&generic), listed)?;
     Ok(RouterCalls {
         batch: Arc::new(batch),
         completion: Arc::new(completion),
+        containers,
         agents: Arc::new(agents),
         decisions,
         genai,
         generic,
-        single: Arc::new(single),
+        call_types: table,
+        single,
     })
+}
+
+fn single_and_table(
+    state: &Arc<ServerState>,
+    ports: CallPorts,
+    generic: Arc<RouterGeneric>,
+    executors: CallExecutors,
+) -> Result<(Arc<RouterSingleCalls>, Arc<RouterCallTypes>), RouterCallsError> {
+    let calls = RouterSingleCalls::new(
+        ports.generic.completion.clone(),
+        Arc::new(BlockingFallbacksAdapter {
+            source: Arc::clone(&ports.source),
+            config: Arc::clone(&ports.fallbacks),
+        }),
+        Arc::new(PreCallChecksAdapter {
+            source: Arc::clone(&ports.source),
+            config: Arc::new(PreCallConfig::default()),
+        }),
+        executors.clone(),
+    )
+    .map_err(RouterCallsError::Executors)?;
+    let single = Arc::new(calls);
+    let weak = Arc::downgrade(state);
+    let owners = Owners {
+        fallbacks: ports.fallbacks,
+        assistants: Arc::new(AssistantAdapter(Arc::downgrade(state))),
+        embeddings: Arc::new(VectorAdapter {
+            source: Arc::clone(&ports.source),
+            single: Arc::clone(&single),
+            direct: Arc::new(move || vector::direct(&weak)),
+        }),
+    };
+    let table = call_types(ports.source, generic, &ports.generic, executors, owners)
+        .map_err(RouterCallsError::Executors)?;
+    Ok((single, table))
 }

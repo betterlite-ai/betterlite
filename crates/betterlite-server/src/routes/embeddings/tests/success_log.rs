@@ -110,7 +110,7 @@ async fn embeddings_log_waits_for_the_post_call_hook_when_a_guardrail_defers_it(
 #[rstest]
 #[case::unguarded_hook_ok(false, true, 2_usize)]
 #[case::guarded_hook_raises(true, false, 1_usize)]
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn embeddings_log_complete_cache_hit_logs_once_as_a_free_cache_hit(
     #[case] guarded: bool,
     #[case] hook_ok: bool,
@@ -149,7 +149,7 @@ async fn embeddings_log_complete_cache_hit_logs_once_as_a_free_cache_hit(
     assert_eq!(hits[0].response_cost, Decimal::ZERO);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn embeddings_log_partial_cache_hit_logs_the_provider_result_before_the_merge() {
     let headers = [("content-type", "application/json")];
     let answers = vec![

@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use axum::middleware::from_fn_with_state;
 use axum::{Extension, Router};
+use betterlite_auth::auth_user_lookup::lookup::UserLookup;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_db::database_tls::options::native_connection_options;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -29,10 +30,40 @@ use crate::management::gateway_request_activity::GatewayActivityState;
 use crate::management::gateway_request_activity::store::{
     GatewayActivityStore, PostgresActivityStore,
 };
-use crate::routes::with_request_timeout;
+use crate::routes::{agent_daily_activity, with_request_timeout};
+use crate::spend::log_list::LogListState;
+use crate::spend::log_list::scope::LogListScope;
+use crate::spend::log_list::store::{LogListStore, PostgresLogList};
+use crate::spend::log_payload::LogPayloadState;
+use crate::spend::log_payload::cold_storage::ColdStorageHandler;
+use crate::spend::log_payload::ports::ActiveLoggers;
+use crate::spend::log_payload::registry_loggers::RegistryLoggers;
+use crate::spend::log_results::LogResultsState;
+use crate::spend::log_results::session::SessionAggregateReader;
+use crate::spend::log_results::store::{LogResultsStore, PostgresLogResults};
+use crate::spend::sessions::SessionsState;
+use crate::spend::sessions::expansion::SessionTeamScope;
+use crate::spend::sessions::ports::SessionsStore;
+use crate::spend::sessions::store::PostgresSessions;
+use crate::spend::visibility::postgres::PostgresVisibility;
+use crate::spend::visibility::service::SpendLogVisibility;
+use crate::spend::{capture_route, spend_routes};
 use crate::state::ServerState;
 use crate::state::end_user_identity::{production_cache, user_lookup};
-use crate::state::shared::routed_stores;
+use crate::state::shared::shared_stores;
+
+fn report_users(state: &Arc<ServerState>) -> Option<Arc<UserLookup>> {
+    let tasks = &state.auth_key_lookup.tasks;
+    let settings = &state.end_user_identity.validation.settings;
+    // Exports still need a user lookup to answer db_not_connected when the database is absent.
+    state
+        .auth_key_validation
+        .user_lookup(state, Some(tasks))
+        .or_else(|| {
+            let memory = production_cache(&settings.cache)?;
+            user_lookup(None, &memory, settings, tasks)
+        })
+}
 
 pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     let gateway = gateway_request_activity::router(GatewayActivityState {
@@ -47,29 +78,89 @@ pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
             }),
         clock: Arc::clone(&state.shared.gateway_requests.clock),
     });
-    let store = cli_writer_store(state);
-    let cache = store.as_ref().map(|writer| -> Arc<dyn CacheActivityStore> {
-        Arc::new(DatabaseCacheActivityStore {
-            store: Arc::clone(writer),
-        })
+    let cache = cli_writer_store(state).map(|writer| -> Arc<dyn CacheActivityStore> {
+        Arc::new(DatabaseCacheActivityStore { store: writer })
     });
     let cache_activity = cache_activity_routes::routes(cache);
-    let tasks = &state.auth_key_lookup.tasks;
-    let settings = &state.end_user_identity.validation.settings;
-    // the slot builds no lookup without a database, and the export route still needs one to answer db_not_connected
-    let lookup = state
-        .auth_key_validation
-        .user_lookup(state, Some(tasks))
-        .or_else(|| {
-            let memory = production_cache(&settings.cache)?;
-            user_lookup(None, &memory, settings, tasks)
+    let lookup = report_users(state);
+    let visibility = shared_stores(&state.shared)
+        .zip(lookup.clone())
+        .map(|(stores, users)| {
+            Arc::new(SpendLogVisibility {
+                store: Arc::new(PostgresVisibility { stores }),
+                users,
+            })
         });
-    let Some(users) = lookup else {
-        tracing::error!("the daily activity routes cannot be built without a user lookup");
-        return router.merge(cache_activity).merge(gateway);
+    let agents = agent_daily_activity::resolver(state, lookup.as_ref());
+    let daily = if let Some(users) = lookup {
+        let reports = Arc::new(agent_daily_activity::ReportAgents(Arc::clone(&agents)));
+        daily_activity_router::routes(agents.rows.stores.clone(), &users, cache_activity, &reports)
+    } else {
+        tracing::error!("the daily activity reports cannot be built without a user lookup");
+        cache_activity
     };
-    let daily = daily_activity_router::routes(routed_stores(state), &users, cache_activity);
-    router.merge(daily).merge(gateway)
+    router
+        .merge(daily)
+        .merge(with_request_timeout(spend_log_routes(state, visibility)))
+        .merge(gateway)
+        .merge(agent_daily_activity::routes(state).layer(Extension(agents)))
+}
+
+fn spend_log_routes(state: &ServerState, visibility: Option<Arc<SpendLogVisibility>>) -> Router {
+    let db = shared_stores(&state.shared);
+    let results = db
+        .clone()
+        .map(|stores| Arc::new(PostgresLogResults { stores }));
+    let sessions = db
+        .clone()
+        .map(|stores| -> Arc<dyn SessionsStore> { Arc::new(PostgresSessions { stores }) });
+    let list = LogListState {
+        store: db.map(|stores| -> Arc<dyn LogListStore> { Arc::new(PostgresLogList { stores }) }),
+        sessions: sessions.clone(),
+        scope: visibility
+            .clone()
+            .map(|scope| -> Arc<dyn LogListScope> { scope }),
+        enricher: results
+            .clone()
+            .map(|reader| -> Arc<dyn SessionAggregateReader> { reader }),
+    };
+    let session = SessionsState {
+        store: sessions,
+        scope: visibility
+            .clone()
+            .map(|scope| -> Arc<dyn SessionTeamScope> { scope }),
+    };
+    let export = LogResultsState {
+        store: results.map(|reader| -> Arc<dyn LogResultsStore> { reader }),
+    };
+    spend_routes::log_routes(
+        payload_state(state, visibility),
+        export,
+        session,
+        list,
+        capture_route::server_handle(&state.shared),
+    )
+}
+
+fn payload_state(
+    state: &ServerState,
+    visibility: Option<Arc<SpendLogVisibility>>,
+) -> LogPayloadState {
+    let loggers: Arc<dyn ActiveLoggers> = Arc::new(RegistryLoggers {
+        registry: Arc::clone(&state.shared.callbacks),
+    });
+    let storage = &state.config.sections.spend_storage;
+    let cold_storage = Arc::new(ColdStorageHandler {
+        injected: None,
+        selected: storage.cold_storage_custom_logger.clone(),
+        loggers: Arc::clone(&loggers),
+    });
+    LogPayloadState {
+        notices: Arc::clone(&state.proxy_diagnostics.notices),
+        visibility,
+        loggers,
+        cold_storage,
+    }
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {
