@@ -13,4 +13,25 @@ deviations:
       Scrubbing request credentials cannot remove manager values that the caller
       never provided. Parser and client errors can include those values.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/coordination_redis_endpoints.py#L436-L437
+  - what: >-
+      A stalled first PING can block a synchronous Redis cluster connection
+      beyond the configured response timeout, including on reconnect.
+    why: >-
+      redis-rs 1.8.1 sends the handshake PING before it applies the response
+      timeout to the connection.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L692-L705
+  - what: >-
+      A Redis cluster user denied PING cannot run otherwise permitted
+      synchronous commands such as INFO or GET.
+    why: >-
+      redis-rs requires PING during connection setup. LiteLLM treats a failed
+      health PING as nonfatal and can still use the redis-py client.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L693-L698
+  - what: >-
+      Coordination Redis can start with a cluster that advertises only
+      part of the slot range.
+    why: >-
+      redis-rs accepts a partial slot map. The synchronous redis-py cluster
+      client requires full slot coverage by default.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L705
 kept_bugs: []

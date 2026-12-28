@@ -2,40 +2,21 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_redis::breaker_metrics::BreakerMetrics;
-use betterlite_redis::cache_primitives::version::{RedisVersionValue, parse_major_version};
-use betterlite_redis::list_operations::{RedisListOperations, RedisListOperationsSettings};
 use betterlite_redis::redis_cache::RedisCache;
-use betterlite_redis::redis_cache::error::RedisCacheError;
-use betterlite_redis::redis_cache_admin::{RedisAdminError, RedisCacheAdmin};
-use betterlite_redis::redis_cache_values::{RedisCacheValues, RedisCacheValuesSettings};
-use betterlite_redis::redis_client_factories::dispatch::build_client;
-use betterlite_redis::redis_client_factories::pool::build_connection_pool;
-use betterlite_redis::redis_client_reuse::breaker_gate::BreakerGate;
-use betterlite_redis::redis_client_reuse::error::ClientReuseError;
-use betterlite_redis::redis_client_reuse::transport::RedisTransport;
-use betterlite_redis::redis_connection_settings::model::settings::{
-    ClientKind, RedisConnectionSettings,
-};
-use betterlite_redis::redis_connection_settings::target::resolve_target;
-use betterlite_redis::redis_counters::RedisCounters;
-use betterlite_router::redis_failure_policy::RedisFailurePolicy;
-use betterlite_router::redis_failure_policy::gate::PolicyGate;
+use betterlite_redis::redis_cache_admin::RedisAdminError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
-use redis::{InfoDict, Value, cmd, from_redis_value};
-use secrecy::ExposeSecret as _;
 use tokio::time::timeout;
 
 use super::attach::{UsageAttach, attach_usage_redis};
-use super::build::{ClientEnvironment, build_from_live_environment, build_usage_redis};
+use super::build::{build_from_live_environment, build_usage_redis};
 use super::env_refs::{ReferenceRead, ReferenceSource};
 use super::error::CoordRedisError;
 use super::settings::{
     CoordinationGeneralSettings, CoordinationLitellmSettings, CoordinationRedisBlock,
     CoordinationRedisSettings,
 };
-use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
+use crate::redis_cache_wiring::build::RedisCacheWiring;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::{
     BoolOrText, CoordinationRedisParams,
 };
@@ -183,117 +164,5 @@ fn buffer_wanted(flag: Option<&BoolOrText>) -> bool {
         Some(BoolOrText::Bool(value)) => *value,
         Some(BoolOrText::Text(text)) => text_to_bool(text).unwrap_or(false),
         None => false,
-    }
-}
-
-// Startup nodes supplied to the constructor stay fixed for the async client.
-pub(super) async fn split_cluster(
-    request: RedisCacheRequest,
-    wiring: &RedisCacheWiring,
-    original: ClientEnvironment,
-    sync: RedisConnectionSettings,
-) -> Result<RedisCache, RedisCacheError> {
-    let settings = original.settings;
-    let target = resolve_target(
-        settings.startup_nodes.as_deref(),
-        settings.sentinel_nodes.as_deref(),
-        settings.url.as_ref().map(ExposeSecret::expose_secret),
-        settings.host.as_deref(),
-    )?;
-    let pool = build_connection_pool(&settings, target, &original.copy)?;
-    let transport = |connection| {
-        let factory = Arc::clone(&wiring.factory);
-        let store = Arc::clone(&wiring.store);
-        RedisTransport::new(connection, request.family, factory, store, pool.clone())
-    };
-    let mut clients = transport(settings)?;
-    let version = cluster_version(wiring, &sync).await?;
-    clients.sync_client = transport(sync)?.sync_client;
-    let shared = Arc::new(clients);
-    let policy = RedisFailurePolicy::new(wiring.policy, BreakerMetrics::new(None));
-    let gate: Arc<dyn BreakerGate> = Arc::new(PolicyGate::new(policy, Arc::clone(&wiring.clock)));
-    let hooks = Arc::clone(&wiring.hooks);
-    let admin = Arc::new(RedisCacheAdmin::new(
-        Arc::clone(&shared),
-        request.namespace.clone(),
-        Arc::clone(&hooks),
-        Arc::clone(&gate),
-    ));
-    let counters = RedisCounters::new(shared, request.namespace, wiring.default_ttl, hooks, gate);
-    let flush = request.redis_flush_size;
-    let major = wiring.default_major_version;
-    let cache = cluster_cache(counters, admin, flush, version, major);
-    let _health = timeout(PING_TIMEOUT, cache.admin.ping(None)).await;
-    Ok(cache)
-}
-
-async fn cluster_version(
-    wiring: &RedisCacheWiring,
-    sync: &RedisConnectionSettings,
-) -> Result<RedisVersionValue, RedisCacheError> {
-    // The blocking cluster handshake reads its first PING before it sets a socket timeout.
-    let record = build_client(sync, ClientKind::Sync)?;
-    let client = timeout(PING_TIMEOUT, wiring.factory.open_async(&record, None))
-        .await
-        .map_err(ClientReuseError::Timeout)??;
-    let reply = timeout(PING_TIMEOUT, client.query::<Value>(&cmd("INFO"))).await;
-    let _health = timeout(PING_TIMEOUT, client.query::<String>(&cmd("PING"))).await;
-    let fields = match reply {
-        Ok(Ok(Value::Map(nodes))) => nodes
-            .into_iter()
-            .find_map(|(_node, value)| from_redis_value::<InfoDict>(value).ok()),
-        Ok(Ok(value)) => from_redis_value::<InfoDict>(value).ok(),
-        Ok(Err(_)) | Err(_) => None,
-    };
-    let version = fields.and_then(|info| info.get("redis_version"));
-    Ok(RedisVersionValue::Text(
-        version.unwrap_or_else(|| "Unknown".to_owned()),
-    ))
-}
-
-fn cluster_cache(
-    counters: RedisCounters,
-    admin: Arc<RedisCacheAdmin>,
-    redis_flush_size: Option<usize>,
-    redis_version: RedisVersionValue,
-    default_major_version: u32,
-) -> RedisCache {
-    let transport = Arc::clone(&counters.transport);
-    let hooks = Arc::clone(&counters.hooks);
-    let gate = Arc::clone(&counters.gate);
-    let namespace = counters.namespace.clone();
-    let default_ttl = counters.default_ttl;
-    let redis_major_version = parse_major_version(&redis_version, default_major_version);
-    let values = RedisCacheValues::new(
-        RedisCacheValuesSettings {
-            namespace: namespace.clone(),
-            default_ttl: Some(default_ttl),
-            redis_flush_size,
-        },
-        Arc::clone(&transport),
-        Arc::clone(&hooks),
-        Arc::clone(&gate),
-    );
-    let lists = RedisListOperations::new(
-        RedisListOperationsSettings {
-            namespace: namespace.clone(),
-            redis_version,
-            default_major_version,
-        },
-        Arc::clone(&transport),
-        Arc::clone(&hooks),
-        Arc::clone(&gate),
-    );
-    RedisCache {
-        namespace,
-        default_ttl,
-        redis_major_version,
-        transport,
-        hooks,
-        gate,
-        counters,
-        admin,
-        values,
-        lists,
     }
 }

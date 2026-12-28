@@ -24,8 +24,6 @@ pub enum CoordRedisError {
         #[source]
         source: serde_json::Error,
     },
-    #[error("REDIS_CLUSTER_NODES must be a JSON array of cluster nodes")]
-    ClusterNodeType,
     #[error("REDIS_CLUSTER_NODES is not valid JSON: {source}")]
     ClusterNodes {
         #[source]
@@ -56,7 +54,7 @@ impl From<RedisCacheError> for CoordRedisError {
 fn settings_diagnostic(error: &RedisSettingsError) -> String {
     match error {
         RedisSettingsError::InvalidClusterNodesJson { .. } => {
-            CoordRedisError::ClusterNodeType.to_string()
+            "REDIS_CLUSTER_NODES must be a JSON array of cluster nodes".to_owned()
         }
         RedisSettingsError::InvalidSentinelNodesJson { .. } => {
             "REDIS_SENTINEL_NODES must be a JSON array of Sentinel nodes".to_owned()
@@ -84,8 +82,7 @@ impl CoordRedisError {
     pub(crate) fn client_diagnostic(&self) -> String {
         match self {
             Self::ClusterNodes { .. } => "REDIS_CLUSTER_NODES is not valid JSON".to_owned(),
-            Self::ClusterNodeType
-            | Self::Build(_)
+            Self::Build(_)
             | Self::RedisSettings(_)
             | Self::NotMapping
             | Self::MissingTarget

@@ -1,13 +1,11 @@
 #![cfg(test)]
 
-mod cluster;
-
 use std::pin::pin;
 use std::sync::Arc;
 
-use betterlite_redis::redis_client_factories::RedisClient;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
-use betterlite_redis::redis_connection_settings::model::nodes::ClusterNodeConfig;
+use betterlite_redis::redis_connection_settings::model::settings::ClientKind;
+use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
 use betterlite_redis::redis_connection_settings::secret_reads::{
     ENVIRONMENT_KWARGS, read_through_manager,
 };
@@ -19,11 +17,9 @@ use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::future::{Either, select};
-use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, UnixStream};
-use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use tracing::Level;
@@ -34,8 +30,8 @@ use super::support::{
 };
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::{
-    build_from_live_environment, build_selected, build_usage_redis, client_environment,
-    fallback_request, inferred_request, usage_reads, usage_request,
+    build_from_live_environment, build_usage_redis, client_environment, fallback_request,
+    inferred_request, usage_reads,
 };
 use crate::coord_redis_boot::env_refs::ReferenceRead;
 use crate::coord_redis_boot::error::CoordRedisError;
@@ -154,61 +150,8 @@ async fn live_usage_reads_explicit_nodes_and_skips_overridden_names() {
     let mut expected = ENVIRONMENT_KWARGS
         .map(|kwarg| format!("REDIS_{}", kwarg.to_uppercase()))
         .to_vec();
-    expected.extend(
-        [
-            "REDIS_SENTINEL_NODES",
-            "REDIS_AZURE_AD_TOKEN",
-            "REDIS_CLUSTER_NODES",
-        ]
-        .map(str::to_owned),
-    );
+    expected.extend(["REDIS_SENTINEL_NODES", "REDIS_AZURE_AD_TOKEN"].map(str::to_owned));
     assert_eq!(*reader.reads.lock().unwrap(), expected);
-}
-
-#[tokio::test]
-async fn live_cluster_recheck_rejects_malformed_manager_nodes() {
-    let reader = manager(&[("REDIS_CLUSTER_NODES", "private-bad-json")]);
-    let secrets = live_with_reader(
-        Arc::clone(&reader),
-        Some(vec!["REDIS_CLUSTER_NODES".to_owned()]),
-        Arc::default(),
-    );
-    let config = params(r#"{"startup_nodes":[{"host":"cache","port":6379}]}"#);
-    let failure = usage_reads(&config, &secrets).await.unwrap_err();
-    assert_eq!(
-        failure.client_diagnostic(),
-        "REDIS_CLUSTER_NODES is not valid JSON"
-    );
-    assert_eq!(
-        reader.reads.lock().unwrap().as_slice(),
-        ["REDIS_CLUSTER_NODES"]
-    );
-}
-
-#[rstest]
-#[case::empty_list("[]", "needs a connection target")]
-#[case::json_string(r#""private-cluster-value""#, "must be a JSON array")]
-#[case::boolean("true", "must be a JSON array")]
-#[tokio::test]
-async fn live_recheck_rejects_empty_or_wrongly_typed_cluster_answers(
-    #[case] answer: &str,
-    #[case] diagnostic: &str,
-) {
-    let config = params(r#"{"startup_nodes":[{"host":"cache","port":6379}]}"#);
-    let reader = manager(&[("REDIS_CLUSTER_NODES", answer)]);
-    let secrets = live_with_reader(
-        reader,
-        Some(vec!["REDIS_CLUSTER_NODES".to_owned()]),
-        Arc::default(),
-    );
-    let error = usage_reads(&config, &secrets).await.unwrap_err();
-    assert!(error.client_diagnostic().contains(diagnostic));
-    assert!(matches!(
-        error,
-        CoordRedisError::MissingTarget | CoordRedisError::ClusterNodeType
-    ));
-    assert!(!error.to_string().contains("private-cluster-value"));
-    assert!(!format!("{error:?}").contains("private-cluster-value"));
 }
 
 #[tokio::test]
@@ -223,14 +166,14 @@ async fn live_fallback_does_not_restore_missing_numeric_references_during_replay
         Some(vec!["UNSET_PORT".to_owned()]),
         Arc::new(Mutex::new(env)),
     );
-    let (request, client) = fallback_request(&secrets).await.unwrap();
-    assert!(!client.copy.contains_key("REDIS_PORT"));
+    let (request, copy) = fallback_request(&secrets).await.unwrap();
+    assert!(!copy.contains_key("REDIS_PORT"));
     assert_eq!(request.family, RedisCacheFamily::Standalone);
     assert_eq!(reader.reads.lock().unwrap().as_slice(), ["UNSET_PORT"]);
 }
 
 #[tokio::test]
-async fn live_usage_invalid_sentinel_stops_before_the_cluster_recheck() {
+async fn live_usage_invalid_sentinel_stops_later_secret_reads() {
     let reader = manager(&[("REDIS_SENTINEL_NODES", "bad-json")]);
     let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
     let config = params(r#"{"startup_nodes":[{"host":"cache","port":6379}]}"#);
@@ -261,7 +204,7 @@ async fn live_usage_empty_startup_nodes_skip_the_family_lookup() {
     assert_eq!(copy["REDIS_CLUSTER_NODES"], nodes);
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
-        ["REDIS_CLUSTER_NODES", "REDIS_CLUSTER_NODES"]
+        ["REDIS_CLUSTER_NODES"]
     );
 }
 
@@ -360,103 +303,8 @@ async fn live_cluster_selection_uses_the_manager_and_keeps_an_explicit_timeout()
     assert_eq!(cache.transport.settings.socket_timeout, Some(1.5_f64));
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
-        ["REDIS_CLUSTER_NODES", "REDIS_CLUSTER_NODES"]
+        ["REDIS_CLUSTER_NODES"]
     );
-}
-
-#[tokio::test]
-async fn live_cluster_keeps_selected_nodes_when_the_manager_loses_them() {
-    let refused = RefusedPort::bind().unwrap();
-    let port = refused.address.port();
-    let nodes = format!(r#"[{{"host":"127.0.0.1","port":{port}}}]"#);
-    let reader = manager(&[("REDIS_CLUSTER_NODES", &nodes)]);
-    let secrets = live_with_reader(
-        Arc::clone(&reader),
-        Some(vec!["REDIS_CLUSTER_NODES".to_owned()]),
-        Arc::default(),
-    );
-    let config = params(&format!(r#"{{"host":"127.0.0.1","port":{port}}}"#));
-    let request = usage_request(&config, &secrets).await.unwrap();
-    reader.answers.lock().unwrap().clear();
-    let client = client_environment(&request, &secrets, Vec::new())
-        .await
-        .unwrap();
-    assert!(!client.copy.contains_key("REDIS_CLUSTER_NODES"));
-    let cache = build_selected(request, client, &wiring(), &secrets)
-        .await
-        .unwrap();
-    assert_eq!(cache.transport.family, RedisCacheFamily::Cluster);
-    assert_eq!(
-        cache.transport.settings.startup_nodes,
-        Some(vec![ClusterNodeConfig {
-            host: "127.0.0.1".to_owned(),
-            port: i64::from(port),
-        }])
-    );
-    assert_eq!(
-        reader.reads.lock().unwrap().as_slice(),
-        ["REDIS_CLUSTER_NODES", "REDIS_CLUSTER_NODES"]
-    );
-}
-
-#[tokio::test]
-async fn live_cluster_refreshes_only_the_sync_nodes() {
-    let first = RefusedPort::bind().unwrap();
-    let port = first.address.port();
-    let mut tasks = JoinSet::new();
-    let replacement = cluster::start_node(&mut tasks, false).await;
-    let nodes = format!(r#"[{{"host":"127.0.0.1","port":{port}}}]"#);
-    let reader = manager(&[("REDIS_CLUSTER_NODES", &nodes)]);
-    let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
-    let request = usage_request(&params(r#"{"host":"cache"}"#), &secrets)
-        .await
-        .unwrap();
-    let client = client_environment(&request, &secrets, Vec::new())
-        .await
-        .unwrap();
-    reader.answers.lock().unwrap().insert(
-        "REDIS_CLUSTER_NODES".to_owned(),
-        format!(r#"[{{"host":"127.0.0.1","port":{replacement}}}]"#),
-    );
-    let cache = build_selected(request, client, &wiring(), &secrets)
-        .await
-        .unwrap();
-    let admin = Arc::clone(&cache.admin);
-    let ping = Handle::current()
-        .spawn_blocking(move || admin.sync_ping(None))
-        .await
-        .unwrap();
-    assert!(ping.unwrap());
-    tasks.shutdown().await;
-    let RedisClient::Cluster(record) = &cache.transport.async_record else {
-        panic!("async Redis lost the selected cluster");
-    };
-    assert_eq!(record.startup_nodes.len(), 1);
-    assert_eq!(record.startup_nodes[0].port, i64::from(port));
-    assert_eq!(cache.redis_major_version, wiring().default_major_version);
-}
-
-#[tokio::test]
-async fn live_fallback_rechecks_cluster_after_selecting_valid_nodes() {
-    let name = "REDIS_CLUSTER_NODES";
-    let reader = manager(&[(name, r#"[{"host":"127.0.0.1","port":6379}]"#)]);
-    let secrets = live_with_reader(
-        Arc::clone(&reader),
-        Some(vec![name.to_owned()]),
-        Arc::new(Mutex::new(environment(&[("REDIS_HOST", "127.0.0.1")]))),
-    );
-    let (request, client) = fallback_request(&secrets).await.unwrap();
-    reader
-        .answers
-        .lock()
-        .unwrap()
-        .insert(name.to_owned(), "bad-json".to_owned());
-    let error = build_selected(request, client, &wiring(), &secrets)
-        .await
-        .err()
-        .expect("invalid replacement nodes must stop construction");
-    assert!(matches!(error, CoordRedisError::ClusterNodes { .. }));
-    assert_eq!(reader.reads.lock().unwrap().as_slice(), [name, name]);
 }
 
 #[tokio::test]
@@ -792,21 +640,11 @@ async fn live_fallback_reads_a_rotated_eager_name_for_each_override() {
         .lock()
         .unwrap()
         .insert(key.to_owned(), "current".to_owned());
-    let client = client_environment(&request, &secrets, references)
+    let copy = client_environment(&request, &secrets, references)
         .await
         .unwrap();
-    assert_eq!(
-        client.settings.password.as_ref().unwrap().expose_secret(),
-        "current"
-    );
-    assert_eq!(
-        client
-            .settings
-            .ssl_password
-            .as_ref()
-            .unwrap()
-            .expose_secret(),
-        "previous"
-    );
+    let settings = resolve_redis_kwargs(request.overrides, ClientKind::Async, &copy).unwrap();
+    assert_eq!(settings.password.unwrap().expose_secret(), "current");
+    assert_eq!(settings.ssl_password.unwrap().expose_secret(), "previous");
     assert_eq!(reader.reads.lock().unwrap().as_slice(), [key; 3]);
 }

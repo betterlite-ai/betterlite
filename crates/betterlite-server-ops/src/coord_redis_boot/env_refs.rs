@@ -9,10 +9,7 @@ use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup as _;
 use betterlite_redis::redis_connection_settings::model::nodes::StartupNodesInput;
 use betterlite_redis::redis_connection_settings::model::scalars::FloatOrText;
-use betterlite_redis::redis_connection_settings::model::settings::{
-    ClientKind, RedisConnectionSettings, RedisOverrides,
-};
-use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
+use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use betterlite_redis::redis_connection_settings::secret_reads::{ENVIRONMENT_KWARGS, ReadProbe};
 #[cfg(any(test, feature = "testing"))]
 use betterlite_secret_managers::secret_lookup::SecretLookup;
@@ -23,10 +20,9 @@ use serde::de::Error as _;
 #[cfg(any(test, feature = "testing"))]
 use tokio::sync::Mutex;
 
-use super::build::{CACHE_TIMEOUT, ClientEnvironment, REDIS_CLUSTER_NODES};
+use super::build::{CACHE_TIMEOUT, REDIS_CLUSTER_NODES};
 use super::error::CoordRedisError;
 use super::settings::CoordinationRedisBlock;
-use crate::redis_cache_wiring::build::RedisCacheRequest;
 use betterlite_server_management::proxy_request_contracts::ContractError;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
 
@@ -259,40 +255,4 @@ pub(super) fn inferred_overrides(
             .map(StartupNodesInput::Text);
     }
     Ok((overrides, references))
-}
-
-// init_redis_cluster asks again after the client settings resolve, independently of the replay probe.
-pub(super) async fn recheck_cluster(
-    request: &RedisCacheRequest,
-    client: &mut ClientEnvironment,
-    secrets: &LiveSecrets,
-) -> Result<Option<RedisConnectionSettings>, CoordRedisError> {
-    let Some(selected) = &client.settings.startup_nodes else {
-        return Ok(None);
-    };
-    let Some(text) = redis_text(secrets, REDIS_CLUSTER_NODES).await? else {
-        client.copy.remove(REDIS_CLUSTER_NODES);
-        if selected.is_empty() {
-            return Err(CoordRedisError::MissingTarget);
-        }
-        return Ok(Some(client.settings.clone()));
-    };
-    let nodes = serde_json::from_str::<Vec<_>>(&text).map_err(|source| {
-        if source.is_data() {
-            CoordRedisError::ClusterNodeType
-        } else {
-            CoordRedisError::ClusterNodes { source }
-        }
-    })?;
-    if nodes.is_empty() {
-        return Err(CoordRedisError::MissingTarget);
-    }
-    client.copy.insert(REDIS_CLUSTER_NODES.to_owned(), text);
-    let mut refreshed = request.overrides.clone();
-    refreshed.startup_nodes = Some(StartupNodesInput::Value(nodes));
-    Ok(Some(resolve_redis_kwargs(
-        refreshed,
-        ClientKind::Sync,
-        &client.copy,
-    )?))
 }
