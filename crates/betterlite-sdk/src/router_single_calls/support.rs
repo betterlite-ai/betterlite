@@ -4,14 +4,14 @@ use betterlite_models::model_registration::JsonObject;
 use super::types::{Bound, BoundArgument, CallType, CallValues, MainArgument};
 use super::{
     ADAPTER_ID, CONTENT, DEPLOYMENT_ID, FILE, INPUT, METADATA, MODEL, MODEL_INFO, PROMPT, ROLE,
-    SPECIFIC_DEPLOYMENT, VOICE,
+    SPECIFIC_DEPLOYMENT, TEXT_COMPLETION, VOICE,
 };
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
 use crate::router_call_contract::error::{FailureCause, GenericError, GenericFailure};
 use crate::router_call_contract::{GenericOutcome, GenericStream};
 use crate::router_completion::ORIGINAL_FUNCTION;
-use crate::router_completion::types::{RouterError, RouterStream};
+use crate::router_completion::types::{AsyncAnswer, RouterError, RouterStream};
 use async_trait::async_trait;
 
 // A public call's prologue: the model, the call's main argument, and the attempt under original_function, on the request the fallback executor will carry.
@@ -260,10 +260,13 @@ pub fn router_from_generic(error: GenericError) -> RouterError {
     router
 }
 
-// Calls without a stream adapter carry a JSON response.
-pub(crate) fn carry_json(call: &str, outcome: GenericOutcome) -> Result<Json, GenericError> {
+// Return text streams before iteration so a failed read cannot retry the deployment.
+pub(crate) fn carry_json(call: &str, outcome: GenericOutcome) -> Result<AsyncAnswer, GenericError> {
     let form = match outcome {
-        GenericOutcome::Json(body) => return Ok(body),
+        GenericOutcome::Json(body) => return Ok(AsyncAnswer::Response(Box::new(body))),
+        GenericOutcome::Stream(stream) if matches!(call, TEXT_COMPLETION | "atext_completion") => {
+            return Ok(AsyncAnswer::Stream(Box::new(JsonStream(stream))));
+        }
         GenericOutcome::Bytes(_) => "bytes",
         GenericOutcome::Stream(_) => "a stream",
         GenericOutcome::Http(_) => "an http reply",

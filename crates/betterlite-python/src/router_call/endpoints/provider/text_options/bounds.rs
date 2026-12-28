@@ -1,5 +1,5 @@
 use super::super::fields::argument;
-use crate::router_call::convert::{ConvertError, REQUEST};
+use crate::router_call::convert::ConvertError;
 use crate::router_call::endpoints::{Error, destination::Budget};
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::decisions::Json;
@@ -23,9 +23,6 @@ struct Collections<'body> {
 }
 
 pub(in crate::router_call::endpoints) fn check_body(body: &str) -> Result<(), Error> {
-    if body.len() > TransportLimits::DEFAULT.body_bytes {
-        return Err(Error::Call(argument(REQUEST, "at most 16 MiB")));
-    }
     let raw: Collections<'_> =
         serde_json::from_str(body).map_err(|source| ConvertError::Json { source })?;
     for (field, value) in [
