@@ -1,21 +1,25 @@
 import asyncio
+import importlib
 import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Iterator
 from contextlib import aclosing
 from http import HTTPStatus
-from typing import Final, NamedTuple, TypeVar
+from typing import Final, NamedTuple, Protocol, TypeVar
 
 import httpx
 import pytest
-from completion_server import OPENAI, STREAM_PARTS, stream_payload
+from completion_server import GOOD_KEY, OPENAI, STREAM_PARTS, LiteLLMSync, stream_payload
 from messages_server import BAD_KEY, METADATA, RESPONSE, STREAM_BYTES, MessagesServer
 from pydantic import BaseModel, JsonValue, ValidationError
-from test_native_router_call import RouterServer, prepare_env, router_for
+from test_completion import STREAM_MODEL, STREAM_OPTIONS, check_stream_mock, stream_mock
+from test_native_router_call import RouterServer, deployment, prepare_env, router_for
 from typing_extensions import override
 
 from betterlite._completion.arguments import JSON_OBJECT, CallValue
 from betterlite._completion.errors import UnsupportedCallArgument
+from betterlite._completion.stream import chunk_from_wire
+from betterlite._completion.wire import CHUNK
 from betterlite._native import NativeError
 from betterlite._router.calls import (
     ChatSource,
@@ -174,6 +178,67 @@ def test_streams_async(live: Live) -> None:
     )
     assert model_id == "east"
     check_chunks(chunks)
+
+
+class ReferenceChunk(Protocol):
+    def model_dump_json(self, *, exclude_none: bool) -> str: ...
+
+
+class ReferenceRouter(Protocol):
+    def completion(self, **kwargs: CallValue) -> Iterator[ReferenceChunk]: ...
+    async def acompletion(self, **kwargs: CallValue) -> AsyncIterator[ReferenceChunk]: ...
+
+
+class RouterFactory(Protocol):
+    def __call__(
+        self, *, model_list: list[dict[str, JsonValue]],
+        default_litellm_params: dict[str, CallValue], num_retries: int,
+    ) -> ReferenceRouter: ...
+
+
+class Reference(Protocol):
+    def __getattr__(self, name: str) -> RouterFactory: ...
+
+
+def reference_chunk(chunk: ReferenceChunk) -> ModelResponseStream:
+    wire = CHUNK.validate_json(chunk.model_dump_json(exclude_none=True))
+    return chunk_from_wire(wire, first=False)
+
+
+async def default_chunks(
+    router: ReferenceRouter, options: dict[str, JsonValue] | None,
+) -> list[ModelResponseStream]:
+    result = await router.acompletion(
+        model=CHAT, messages=PROMPT, stream=True, stream_options=options,
+    )
+    return [reference_chunk(chunk) async for chunk in result]
+
+
+@pytest.mark.parametrize("options", STREAM_OPTIONS)
+def test_streams_mock(live: Live, options: dict[str, JsonValue] | None) -> None:
+    mock = stream_mock()
+    types: LiteLLMSync = importlib.import_module("litellm.types.utils")
+    litellm: Reference = importlib.import_module("litellm")
+    supplied = types.ModelResponseStream(**mock.model_dump(exclude_none=True))
+    router = litellm.Router(
+        model_list=[deployment(CHAT, STREAM_MODEL, live.chat_url, GOOD_KEY)],
+        default_litellm_params={"mock_response": supplied}, num_retries=0,
+    )
+    result = router.completion(model=CHAT, messages=PROMPT, stream=True, stream_options=options)
+    check_stream_mock([reference_chunk(chunk) for chunk in result], options)
+    check_stream_mock(asyncio.run(default_chunks(router, options)), options)
+
+    # B8356 forwards constructor mocks to RouterCalls as Python keywords.
+    sync = live.router.completion(
+        CHAT, PROMPT, stream=True, mock_response=mock, stream_options=options,
+    )
+    check_stream_mock(list(stream_of(sync)), options)
+    call = live.router.acompletion(
+        CHAT, PROMPT, stream=True, mock_response=mock, stream_options=options,
+    )
+    chunks, model_id = asyncio.run(collect_chat(call, "model_id"))
+    assert model_id == "east"
+    check_stream_mock(chunks, options)
 
 
 class SwitchingSource(ChatSource):

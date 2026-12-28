@@ -31,6 +31,7 @@ from completion_server import (
     litellm_plain,
     model_response,
     normalized,
+    stream_response,
 )
 from pydantic import BaseModel, JsonValue, TypeAdapter
 
@@ -62,7 +63,7 @@ from betterlite.main import (
     config_completion,
     valid_model,
 )
-from betterlite.types.utils import Message, ModelResponse
+from betterlite.types.utils import Message, ModelResponse, ModelResponseStream
 
 MESSAGES: Final[list[dict[str, JsonValue] | Message]] = [{"role": "user", "content": "hi"}]
 COUNTED_MODEL: Final = "gpt-3.5-turbo"
@@ -83,6 +84,11 @@ MOCK_ID: Final = "mock"
 MOCK_CREATED: Final = 5
 MOCK_CONTENT: Final = "mocked"
 MOCK_TEXT: Final = "hello mock"
+STREAM_MODEL: Final = "openai/gpt-4o"
+SENTINEL: Final = "litellm.RateLimitError"
+STREAM_OPTIONS: Final[list[dict[str, JsonValue] | None]] = [
+    None, {}, {"include_usage": False}, {"include_usage": True},
+]
 PLAIN_ERROR_TEXT: Final = "plain bad"
 TEAPOT_STATUS: Final = 418
 TEAPOT_TEXT: Final = "teapot"
@@ -400,6 +406,62 @@ def test_python_values_entries(tmp_path: Path) -> None:
         assert_response_format_matches(server, [configured_body, adapter_body])
     assert configured.choices[0].message.content == CONTENT
     assert adapted.choices[0].message.content == CONTENT
+
+
+def stream_mock() -> ModelResponseStream:
+    choices: list[JsonValue] = [{"delta": {"content": SENTINEL}}]
+    return ModelResponseStream(
+        model="custom", id=MOCK_ID, created=MOCK_CREATED, choices=choices,
+    )
+
+
+def check_stream_mock(
+    chunks: list[ModelResponseStream], options: dict[str, JsonValue] | None,
+) -> None:
+    created = chunks[0].created
+    assert created != MOCK_CREATED
+    common: dict[str, JsonValue] = {
+        "id": MOCK_ID, "model": GOOD_MODEL, "created": created, "object": "chat.completion.chunk",
+    }
+    delta: dict[str, JsonValue] = {"role": "assistant", "content": SENTINEL}
+    expected: list[dict[str, JsonValue]] = [
+        {**common, "choices": [{"index": 0, "delta": delta}]},
+        {**common, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+    ]
+    if options == {"include_usage": True}:
+        usage: dict[str, JsonValue] = {
+            "prompt_tokens": 8, "completion_tokens": 7, "total_tokens": 15,
+            "completion_tokens_details": {"reasoning_tokens": 0, "text_tokens": 7},
+        }
+        expected.append({**common, "choices": [{"index": 0, "delta": {}}], "usage": usage})
+    assert [chunk.model_dump(exclude_none=True) for chunk in chunks] == expected
+
+
+async def async_mock_chunks(
+    mock: ModelResponseStream, options: dict[str, JsonValue] | None,
+) -> list[ModelResponseStream]:
+    result = await acompletion(
+        STREAM_MODEL, MESSAGES, stream=True, mock_response=mock, stream_options=options,
+    )
+    return [chunk async for chunk in stream_response(result)]
+
+
+@pytest.mark.parametrize("options", STREAM_OPTIONS)
+def test_mock_stream(options: dict[str, JsonValue] | None) -> None:
+    mock = stream_mock()
+    result = completion(
+        STREAM_MODEL, MESSAGES, stream=True, mock_response=mock, stream_options=options,
+    )
+    check_stream_mock(list(stream_response(result)), options)
+    check_stream_mock(asyncio.run(async_mock_chunks(mock, options)), options)
+
+
+def test_mock_stream_string_error() -> None:
+    with pytest.raises(RateLimitError) as caught:
+        completion(STREAM_MODEL, MESSAGES, stream=True, mock_response=SENTINEL)
+    assert caught.value.status_code == RATE_LIMIT_STATUS
+    with pytest.raises(RateLimitError):
+        asyncio.run(acompletion(STREAM_MODEL, MESSAGES, stream=True, mock_response=SENTINEL))
 
 
 def test_mock_errors_match_litellm() -> None:

@@ -8,7 +8,7 @@ from pydantic import JsonValue
 from betterlite import exceptions
 from betterlite._completion.arguments import JSON, CallValue, is_response_format_class
 from betterlite.exceptions._http import Request
-from betterlite.types.utils import ModelResponse
+from betterlite.types.utils import ModelResponse, ModelResponseStream
 
 # the request httpx request LiteLLM builds beside a mock exception
 MOCK_REQUEST_URL: Final = "https://api.openai.com/v1/"
@@ -145,12 +145,11 @@ def raise_text_mock(text: str, model: str, provider: str) -> None:
 
 
 def mock_response_value(value: CallValue, model: str, provider: str) -> JsonValue:
-    # a ModelResponse becomes the JSON a mock object is built from; an Exception is raised
     if is_response_format_class(value):
         return JSON.validate_python(value)
     match value:
-        case ModelResponse():
-            # the Rust mock object rejects unknown keys, so the dump leaves its nulls out
+        case ModelResponse() | ModelResponseStream():
+            # The object field distinguishes a supplied delta from a finished response in Rust.
             return JSON.validate_python(value.model_dump(exclude_none=True))
         case Exception():
             raise_mock_exception(value, model, provider)
