@@ -183,8 +183,8 @@ fn the_list_settings_answer_the_values_read_at_mount() {
     );
 }
 
-#[test]
-fn without_a_router_there_is_no_embedder() {
+#[tokio::test]
+async fn without_a_router_there_is_no_embedder() {
     let state = state_for(&config(EMBED_CONFIG, &[]));
     assert!(state.shared.router.get().is_none());
     let found = embedders(&state).embedder_for("embed", &master_caller());

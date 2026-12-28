@@ -1,0 +1,17 @@
+kind: websocket
+name: realtime-model-denied-403
+path: /v1/realtime?model=realtime-b
+headers: {Authorization: Bearer sk-restricted}
+requested_subprotocols: []
+expected_http_status: 403
+negotiated_subprotocol: null
+frames: []
+execution_seconds: 20
+env: {LITELLM_MASTER_KEY: sk-test}
+database:
+  seed:
+    users: [{user_id: realtime-user}]
+    keys:
+    - token: sk-restricted
+      user_id: realtime-user
+      models: [realtime-a]
