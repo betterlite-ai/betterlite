@@ -18,13 +18,14 @@ use betterlite_auth::auth_key_validation::request_identity::request_identity;
 use betterlite_auth::auth_key_validation::{ValidationFailure, constructed_identity};
 use betterlite_auth::auth_route_patterns::public_routes::is_public_route;
 use betterlite_auth::auxiliary_routes::public_routes;
+use betterlite_auth::bearer_credentials::get_bearer_token;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::route_match::classifier::is_llm_api_route;
 use betterlite_auth::route_match::templates::RouteValue;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::fmt::Display;
 use std::sync::Arc;
 
@@ -74,14 +75,7 @@ impl Builder<'_> {
         let values = lowercased_headers(&self.parts.headers);
         let query = self.parts.uri.query().map(str::to_owned);
         let input = self.credential_input(&values, query.as_deref());
-        let browser = self.parts.extensions.get::<BrowserKey>();
-        let read = |name| custom_key_header(input.headers, name);
-        let mut selected = match (browser, input.custom_key_header_name) {
-            (Some(key), Some(name)) => Some(key.1.get_or_init(async || read(name)).await.clone()),
-            (Some(key), None) => Some(key.0.clone()),
-            (None, Some(name)) => Some(read(name)),
-            (None, None) => get_api_key(&input).api_key,
-        };
+        let mut selected = self.select_key(&input).await;
         if let Some(resolved) = self.custom(selected.as_ref()).await? {
             return Ok(resolved);
         }
@@ -104,6 +98,26 @@ impl Builder<'_> {
             return Ok(resolved);
         }
         master::credential_gate(&mut self, selected).await
+    }
+
+    async fn select_key(&self, input: &CredentialInput<'_>) -> Option<SecretString> {
+        let read = |name| custom_key_header(input.headers, name);
+        let Some(key) = self.parts.extensions.get::<BrowserKey>() else {
+            return input
+                .custom_key_header_name
+                .map(read)
+                .or_else(|| get_api_key(input).api_key);
+        };
+        let selected = key
+            .1
+            .get_or_init(async || {
+                input.custom_key_header_name.map_or_else(
+                    || get_bearer_token(key.0.expose_secret()).unwrap_or_default(),
+                    read,
+                )
+            })
+            .await;
+        Some(selected.clone())
     }
 
     // get_public_key and auth_jwt run before the master key comparison, as they do in prepare, so an unavailable IdP answers first

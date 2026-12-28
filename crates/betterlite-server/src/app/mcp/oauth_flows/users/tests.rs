@@ -74,6 +74,7 @@ fn browser_router(state: &Arc<ServerState>) -> Router {
 #[case::cookie_only("", None, None)]
 #[case::conflict("", None, Some("Bearer sk-other"))]
 #[case::preflight("?model_list=foo", Some("Bearer sk-session"), Some("Bearer master"))]
+#[case::uppercase_preflight("?model_list=foo", Some("BEARER sk-session"), Some("Bearer master"))]
 #[case::after_preflight("", Some("Bearer master"), Some("Bearer sk-session"))]
 #[tokio::test]
 async fn browser_failure_hook_matches_the_key_hash_at_denial(
