@@ -32,7 +32,7 @@ use tokio_util::task::TaskTracker;
 
 use self::assembly::{BilledCleanup, StreamBilling, priced_items};
 use self::end_of_stream::StreamEnd;
-use self::logging::{ChatParking, ChatRequestLogging, LoggedRequest, disconnect_cleanup};
+use self::logging::{ChatRequestLogging, LoggedRequest, disconnect_cleanup};
 use self::parking::chat_parking;
 use self::snapshot::chunk_log;
 use super::failure_logging::FailureExit;
@@ -42,6 +42,7 @@ use crate::api::proxy_endpoint_support::release_parallel_slot;
 use crate::api::request_intake::IntakeCaller;
 use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
 use crate::management_effects::wrapper::default_management_auth;
+use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::routes::chat::streaming::items::UpstreamItems;
 use crate::server::ServerError;
@@ -167,10 +168,7 @@ pub(crate) async fn chat_stream(
         .and_then(|encoded| serde_json::from_slice(&encoded))
         .map_err(|source| ChatStreamError::RequestData { source })?;
     let parking = chat_parking(&input.caller, &input.counter, &key).await?;
-    let chat = ChatParking {
-        counter: Arc::clone(&input.counter),
-        deferred: parking.as_ref().map(Arc::clone),
-    };
+    let chat = (Arc::clone(&input.counter), parking.as_ref().map(Arc::clone));
     let logged = logged_request(&server, input.caller.logging.as_ref(), Some(chat))?;
     let tracker = server.shared.http.tracker.clone();
     let logging = Arc::new(ChatRequestLogging {
@@ -191,6 +189,8 @@ pub(crate) async fn chat_stream(
         responses_stream_errors: false,
     }))
 }
+
+pub(crate) type ChatParking = (Arc<Counter>, Option<Arc<RequestParking>>);
 
 // the pre-call's logging object with the success handler the end of the stream logs on; a route without the step logs nothing
 pub(crate) fn logged_request(

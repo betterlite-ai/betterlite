@@ -7,23 +7,30 @@ use betterlite_logging::logging_success::owned::OwnedSuccessHandler;
 use betterlite_logging::logging_success::types::{SuccessRequest, SuccessResult};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_streaming::collected_assembly::counter::CollectedCounter;
-use betterlite_tokenizer::count::Counter;
+use tokio::runtime::Handle;
 use tokio_util::task::TaskTracker;
 
-use super::ProxySlotRelease;
-use super::assembly::assembled_chunks;
+use super::assembly::{StreamBilling, assembled_chunks, summed_usage};
+use super::{ChatParking, ProxySlotRelease};
 use crate::app::inference::success_logging::dispatch::{SuccessEntry, spawn_success_dispatch};
 use crate::guardrails::proxy_stream_wrapper::serve_log::{ParkedStreamLogging, fire};
-use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::routing::routing_baselines;
 use crate::state::ServerState;
 use crate::stream_cleanup::cleanup::DisconnectCleanup;
 use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, RequestLogging};
+use rust_decimal::Decimal;
 
-pub(crate) struct ChatParking {
-    pub(crate) counter: Arc<Counter>,
-    pub(crate) deferred: Option<Arc<RequestParking>>,
+impl StreamBilling {
+    pub(crate) async fn finish(self: &Arc<Self>, model: &str) -> Option<(JsonObject, Decimal)> {
+        let billing = Arc::clone(self);
+        let alias = model.to_owned();
+        let tracker = &self.logging.tracker;
+        let job = tracker.spawn_blocking(move || Handle::current().block_on(billing.bill(&alias)));
+        job.await.unwrap_or_else(|error| {
+            tracing::warn!(?error, "stream billing stopped");
+            None
+        })
+    }
 }
 
 // The request's logging object and what logs it; B10346 hands the chat route's state in
@@ -63,7 +70,7 @@ impl RequestLogging for ChatRequestLogging {
         let Some(parking) = self
             .logged
             .as_ref()
-            .and_then(|logged| logged.parking.as_ref()?.deferred.as_deref())
+            .and_then(|logged| logged.parking.as_ref()?.1.as_deref())
         else {
             return false;
         };
@@ -83,7 +90,7 @@ impl RequestLogging for ChatRequestLogging {
         let parking = self
             .logged
             .as_ref()
-            .and_then(|logged| logged.parking.as_ref()?.deferred.as_deref());
+            .and_then(|logged| logged.parking.as_ref()?.1.as_deref());
         fire(parking.map(|parked| -> &dyn ParkedStreamLogging { parked }));
     }
 
@@ -121,18 +128,20 @@ impl RequestLogging for ChatRequestLogging {
             let Some(logged) = &self.logged else {
                 return Ok(None);
             };
-            let now = (self.now)();
-            if let Some(chat) = &logged.parking {
-                return assembled_chunks(chunks, messages, now, chat.counter.as_ref()).await;
-            }
-            // Other routes share these logging ports without a ChatCalls counter.
-            let fallback = self
-                .tracker
-                .spawn_blocking(CollectedCounter::bundled)
-                .await
-                .map_err(|error| CleanupError::Port(error.to_string()))?
-                .ok_or_else(|| CleanupError::Port("cannot load bundled counter".to_owned()))?;
-            assembled_chunks(chunks, messages, now, &fallback).await
+            let chat = &logged.parking;
+            let counter = chat.as_ref().map(|(tokens, _)| Arc::clone(tokens));
+            let now = self.now;
+            let records = chunks.to_vec();
+            let prompt = messages.map(<[_]>::to_vec);
+            let job = self.tracker.spawn_blocking(move || {
+                let response =
+                    assembled_chunks(&records, prompt.as_deref(), now(), counter.as_deref());
+                Handle::current().block_on(response)
+            });
+            job.await.unwrap_or_else(|error| {
+                tracing::warn!(?error, "stream assembly stopped, retaining reported usage");
+                Ok(Some(summed_usage(chunks)))
+            })
         })
     }
 

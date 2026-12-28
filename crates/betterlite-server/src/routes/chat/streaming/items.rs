@@ -53,6 +53,7 @@ struct Read {
 enum Decoded {
     Chunk(JsonObject),
     Skipped,
+    Done,
     Failed(StreamFailure),
 }
 
@@ -134,42 +135,34 @@ impl Reader {
 
     async fn read(&mut self) -> Read {
         let upstream = &mut self.source.upstream;
-        let mut events =
-            match next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await {
-                Ok(batch_events) => batch_events,
-                Err(error) => return failed_read(Vec::new(), relay_failure(&error)),
-            };
-        let done = events.iter().position(|event| event == b"[DONE]");
-        events.truncate(done.unwrap_or(events.len()));
-        let mut read = self.decoded(events);
-        if done.is_none() || matches!(read.ending, Ending::Failed) {
-            return read;
-        }
-        let source = &self.source;
-        let mut frames = match close(&mut self.usage, &source.counter, &source.end.tracker).await {
-            Ok(frames) => frames,
-            Err(error) => return failed_read(read.items, relay_failure(&error)),
+        let events = match next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await {
+            Ok(events) => events,
+            Err(error) => return failed_read(Vec::new(), relay_failure(&error)),
         };
-        let report = match &self.billing.pricing {
-            Some(_) => Box::pin(self.billing.finish(&source.model)).await.unzip().0,
-            None => frames.pop(),
-        };
-        read.items
-            .extend(frames.into_iter().map(|frame| Ok(self.logged_chunk(frame))));
-        let item = report.map(|body| self.logged_chunk(body));
-        if self.source.include_usage {
-            read.items.extend(item.map(Ok));
-        }
-        read.ending = Ending::Finished;
-        read
-    }
-
-    fn decoded(&mut self, events: Vec<Vec<u8>>) -> Read {
         let mut items = Vec::with_capacity(events.len());
         for event in events {
             match self.decode(&event) {
                 Decoded::Chunk(body) => items.push(Ok(self.logged_chunk(body))),
                 Decoded::Skipped => {}
+                Decoded::Done => {
+                    let source = &self.source;
+                    let mut frames =
+                        match close(&mut self.usage, &source.counter, &source.end.tracker).await {
+                            Ok(frames) => frames,
+                            Err(error) => return failed_read(items, relay_failure(&error)),
+                        };
+                    let report = match &self.billing.pricing {
+                        Some(_) => self.billing.finish(&source.model).await.unzip().0,
+                        None => frames.pop(),
+                    };
+                    items.extend(frames.into_iter().map(|frame| Ok(self.logged_chunk(frame))));
+                    let item = report.map(|body| self.logged_chunk(body));
+                    items.extend(item.filter(|_| self.source.include_usage).map(Ok));
+                    return Read {
+                        items,
+                        ending: Ending::Finished,
+                    };
+                }
                 Decoded::Failed(failure) => return failed_read(items, failure),
             }
         }
@@ -180,6 +173,9 @@ impl Reader {
     }
 
     fn decode(&mut self, event: &[u8]) -> Decoded {
+        if event == b"[DONE]" {
+            return Decoded::Done;
+        }
         let source = &self.source;
         let redactor = Some(&source.executor.redactor);
         let sanitized = match Event::decode(event, &source.model, &self.origin, redactor) {

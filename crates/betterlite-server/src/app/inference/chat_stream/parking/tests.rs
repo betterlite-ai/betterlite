@@ -19,7 +19,6 @@ use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 use rstest::rstest;
 
-use super::super::logging::ChatParking;
 use super::super::tests::{DONE, FIRST, LAST, booted, caller as api_key, config};
 use super::super::{ChatStreamInput, StreamCaller, chat_stream, logged_request};
 use super::chat_parking;
@@ -114,16 +113,13 @@ async fn parking_arms_one_parking_that_the_logged_request_holds() {
         lock(&parking.request_data.0).get("model"),
         Some(&GuardrailValue::Text("chat".to_owned()))
     );
-    let chat = ChatParking {
-        counter: Arc::clone(&tokens),
-        deferred: Some(Arc::clone(&parking)),
-    };
+    let chat = (Arc::clone(&tokens), Some(Arc::clone(&parking)));
     let logged = logged_request(&server, caller.logging.as_ref(), Some(chat))
         .unwrap()
         .unwrap();
-    let held = logged.parking.unwrap();
-    assert!(Arc::ptr_eq(&held.counter, &tokens));
-    assert!(Arc::ptr_eq(&held.deferred.unwrap(), &parking));
+    let (counting, held) = logged.parking.unwrap();
+    assert!(Arc::ptr_eq(&counting, &tokens));
+    assert!(Arc::ptr_eq(&held.unwrap(), &parking));
 }
 
 #[rstest]

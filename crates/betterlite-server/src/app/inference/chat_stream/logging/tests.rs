@@ -22,7 +22,7 @@ use serde_json::Number;
 use tokio::task::try_id;
 use tokio_util::task::TaskTracker;
 
-use super::{ChatParking, ChatRequestLogging, LoggedRequest};
+use super::{ChatRequestLogging, LoggedRequest};
 use crate::app::inference::chat_stream::tests::{Counted, booted, config, logging_state};
 use crate::guardrails::proxy_stream_wrapper::env::SharedRequestData;
 use crate::pass_through_logging::response_costing::{ResponseCostRequest, ResponseCostService};
@@ -67,10 +67,10 @@ fn parked_logging(
     let logging = ChatRequestLogging {
         logged: Some(LoggedRequest {
             state: shared,
-            parking: Some(ChatParking {
-                counter: Arc::clone(&server.chat_calls().unwrap().counter),
-                deferred: Some(Arc::clone(&parking)),
-            }),
+            parking: Some((
+                Arc::clone(&server.chat_calls().unwrap().counter),
+                Some(Arc::clone(&parking)),
+            )),
             success: Arc::clone(&Slot::wiring(server).unwrap().success),
         }),
         tracker: TaskTracker::new(),

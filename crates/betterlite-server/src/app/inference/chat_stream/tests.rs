@@ -156,7 +156,7 @@ pub(crate) async fn assert_invalid_content(event: &str) {
     });
     let (_app, state) = booted(&config("127.0.0.1:1", "")).await;
     let calls = state.chat_calls().unwrap();
-    let _error = assembled_chunks(&chunks, None, SystemTime::now(), calls.counter.as_ref())
+    let _error = assembled_chunks(&chunks, None, SystemTime::now(), Some(&calls.counter))
         .await
         .unwrap_err();
 }
@@ -736,7 +736,7 @@ async fn hidden_usage_is_billed() {
     let client: Vec<_> = items.collect().await;
     assert_eq!(client.len(), 3);
     let stored = log.collected();
-    let assembled = assembled_chunks(&stored.chunks, None, SystemTime::now(), counter.as_ref())
+    let assembled = assembled_chunks(&stored.chunks, None, SystemTime::now(), Some(&counter))
         .await
         .unwrap()
         .unwrap();

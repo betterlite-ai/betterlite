@@ -13,6 +13,7 @@ use betterlite_openai::stream::chunk::Chunk as ClientFrame;
 use betterlite_openai::text_completion_stream::without_nulls;
 use betterlite_provider::provider::Provider;
 use betterlite_router::model_catalog_lookup::fields::text;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::provider_chunk_decode::wrapper::is_stripped_chunk_empty;
 use betterlite_streaming::stream_chunk_shaping::records::{JsonValue, StreamChunk as ShapedChunk};
@@ -42,7 +43,7 @@ pub(super) async fn assembled_chunks(
     chunks: &[JsonObject],
     messages: Option<&[Json]>,
     now: SystemTime,
-    counter: &dyn UsageTokenCounter,
+    counter: Option<&Counter>,
 ) -> Result<Option<JsonObject>, CleanupError> {
     let records = chunks
         .iter()
@@ -62,10 +63,16 @@ async fn assemble(
     records: &[Chunk],
     messages: Option<&[Json]>,
     now: SystemTime,
-    counter: &dyn UsageTokenCounter,
+    active: Option<&Counter>,
     logging: Option<&dyn StreamLogging>,
 ) -> Result<Option<Response>, CleanupError> {
     let typed = typed_messages(messages);
+    let counter: &dyn UsageTokenCounter = match active {
+        Some(configured) => configured,
+        None => &CollectedCounter::bundled().ok_or_else(|| {
+            CleanupError::Port("the bundled token counter could not be loaded".to_owned())
+        })?,
+    };
     let hooks = silent_hooks().map_err(|error| CleanupError::Port(error.to_string()))?;
     let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     let request = Request {
@@ -203,11 +210,11 @@ impl StreamBilling {
         Ok(billing_only)
     }
 
-    pub(crate) async fn finish(&self, model: &str) -> Option<(JsonObject, Decimal)> {
+    pub(super) async fn bill(&self, model: &str) -> Option<(JsonObject, Decimal)> {
         let records = || self.records.lock().unwrap_or_else(PoisonError::into_inner);
         let mut chunks = records().clone();
         let messages = self.log.collected().messages;
-        let counter = self.pricing.as_ref()?.3.as_ref();
+        let counter = self.pricing.as_ref().map(|(.., active)| active.as_ref());
         let provider = text(&self.hidden, CUSTOM_LLM_PROVIDER);
         let now = (self.logging.now)();
         let assembled = match assemble(&chunks, messages.as_deref(), now, counter, None).await {
