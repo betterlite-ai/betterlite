@@ -1,3 +1,19 @@
+use self::generic_attempts::provider_class;
+use betterlite_anthropic::usage::{ReasoningTokenCounter, calculate_usage};
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::responses_stream_primitives::decode::JsonShape;
+use betterlite_core::api::responses_stream_primitives::error_fields::{
+    StreamErrorAttributes, StreamErrorObject, error_status_and_message,
+};
+use betterlite_core::stream_log_assembly::responses::logging_usage;
+use betterlite_error::error::ErrorClass;
+use betterlite_logging::fields::usage::{ResponseUsage, get_usage_from_response_obj};
+use betterlite_logging::payload::response::object_field;
+use betterlite_models::decisions::Json;
+use betterlite_router::routing_state::metadata::COUNTED_TOKENS_KEY;
+use betterlite_sdk::call_setup::RequestMap;
+use std::convert::Infallible;
+
 pub mod attempts;
 pub mod generic_attempts;
 pub mod reads;
@@ -107,4 +123,128 @@ impl ExecutorCallbacks {
             })
             .collect()
     }
+}
+
+fn total_tokens(body: &Json) -> i64 {
+    if object_field(body, "kind").and_then(JsonShape::optional_str) == Some("chunks")
+        && let Some(Json::List(chunks)) = object_field(body, "chunks")
+    {
+        // TextAnswer::Chunks holds serialized chunks and the last usage is cumulative.
+        for chunk in chunks.iter().rev() {
+            if let Json::Text(text) = chunk
+                && text.len() <= ApiLimits::default().max_json_bytes
+                && let Ok(decoded) = serde_json::from_str::<Json>(text)
+                && let Some(fields) = usage_fields(&decoded)
+            {
+                return usage_tokens(Some(fields));
+            }
+        }
+        return 0;
+    }
+    // RagCompletion collects all chunks. Each usage report is cumulative, including the last one.
+    let fields = if let Json::List(chunks) = body {
+        chunks.iter().rev().find_map(usage_fields)
+    } else {
+        usage_fields(body)
+    };
+    usage_tokens(fields)
+}
+
+fn usage_tokens(fields: Option<&RequestMap>) -> i64 {
+    let usage = fields.map_or(ResponseUsage::Absent, |mapping| {
+        ResponseUsage::Mapping(mapping.clone())
+    });
+    match get_usage_from_response_obj(usage, None, &logging_usage) {
+        Ok(counts) => counts.total_tokens,
+        Err(error) => {
+            tracing::debug!(%error, "the deployment answer carried invalid usage");
+            0
+        }
+    }
+}
+
+fn usage_fields(body: &Json) -> Option<&RequestMap> {
+    let response = object_field(body, "response").unwrap_or(body);
+    let Some(Json::Object(fields)) = object_field(response, "usage") else {
+        return None;
+    };
+    Some(fields)
+}
+
+// Messages supply token counts directly and have no reasoning text to tokenize here.
+struct ReportedUsage;
+impl ReasoningTokenCounter for ReportedUsage {
+    type Failure = Infallible;
+    fn count_reasoning_tokens(&self, _text: &str) -> Result<usize, Infallible> {
+        Ok(0)
+    }
+}
+
+fn message_tokens(fields: RequestMap) -> i64 {
+    if !fields.contains_key("input_tokens") && !fields.contains_key("iterations") {
+        return usage_tokens(Some(&fields));
+    }
+    match calculate_usage(&Json::Object(fields), None, None, None, &ReportedUsage) {
+        Ok(usage) => usage.total_tokens,
+        Err(error) => {
+            tracing::debug!(%error, "invalid Messages usage");
+            0
+        }
+    }
+}
+
+fn callback_params(request: &RequestMap) -> RequestMap {
+    let mut params = RequestMap::new();
+    for key in ["model_info", "metadata", "litellm_metadata"] {
+        let Some(Json::Object(fields)) = request.get(key) else {
+            continue;
+        };
+        let names: &[&str] = if key == "model_info" {
+            &["id"]
+        } else {
+            &[
+                "model_group",
+                "deployment",
+                "internal_call_origin",
+                COUNTED_TOKENS_KEY,
+            ]
+        };
+        let mut facts = RequestMap::new();
+        for &name in names {
+            let Some(value) = fields.get(name) else {
+                continue;
+            };
+            let kept = match value {
+                Json::Text(text) if text.len() <= ApiLimits::default().max_json_bytes => {
+                    value.clone()
+                }
+                Json::Number(count) if count.as_i64().is_some() => value.clone(),
+                _ => Json::Null,
+            };
+            facts.insert(name.to_owned(), kept);
+        }
+        params.insert(key.to_owned(), Json::Object(facts));
+    }
+    for key in ["timeout", "client_side_timeout"] {
+        if let Some(value @ (Json::Bool(_) | Json::Number(_))) = request.get(key) {
+            params.insert(key.to_owned(), value.clone());
+        }
+    }
+    params
+}
+
+fn response_terminal(event: &Json) -> Result<bool, ErrorClass> {
+    let payload = match object_field(event, "type").and_then(JsonShape::optional_str) {
+        Some("response.completed" | "response.incomplete") => return Ok(true),
+        Some("response.failed") => object_field(event, "response").unwrap_or(event),
+        Some("error") => event,
+        _ => return Ok(false),
+    };
+    let error = object_field(payload, "error").unwrap_or(payload);
+    let object = match error {
+        Json::Object(fields) => StreamErrorObject::Mapping(fields),
+        _ => StreamErrorObject::Attributes(StreamErrorAttributes::default()),
+    };
+    let (status, message) = error_status_and_message(object);
+    Err(provider_class(Some(status), &message))
 }

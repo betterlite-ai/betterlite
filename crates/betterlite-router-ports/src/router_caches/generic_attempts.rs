@@ -1,3 +1,4 @@
+use std::mem;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -8,7 +9,6 @@ use betterlite_core::api::messages_native_execute::entry::{
 };
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::messages_sse_events::decode_messages_sse_value;
-use betterlite_core::api::passthrough_call::PassthroughCallError as Passthrough;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::facts::ResponseFacts;
 use betterlite_error::parse::extract_facts;
@@ -18,7 +18,6 @@ use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::stream::SseParser;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
 };
@@ -27,29 +26,15 @@ use betterlite_sdk::router_generic::ports::{
     MessagesCall, MessagesCallAnswer, MessagesStreamSource,
 };
 
-use super::attempts::{Attempt, Callbacks, total_tokens, usage_fields, usage_tokens};
-use crate::completion_ports::routing::generic_failure_router;
+use super::attempts::{Attempt, Callbacks};
+use super::response_terminal;
+use super::{message_tokens, total_tokens, usage_fields, usage_tokens};
+use crate::completion_ports::error_classes::context;
+use betterlite_core::api::responses_stream_primitives::decode::decode_responses_stream_value;
+use betterlite_sdk::router_call_contract::error::GenericError;
 
 pub type MessagesCallbacks = Callbacks<dyn MessagesCall>;
 pub type ExecutorCallbacks = Callbacks<dyn GenericCallExecutor>;
-
-impl<T: ?Sized> Callbacks<T> {
-    // Generic calls reserve metadata for the provider and stamp the router's group in litellm_metadata.
-    fn generic(&self, name: &str, request: &RequestMap) -> Attempt {
-        let mut attempt = self.begin(name, request);
-        if let Some(Json::Object(internal)) = request.get("litellm_metadata")
-            && internal.contains_key("model_group")
-        {
-            let params = &mut attempt.params;
-            if let Some(Json::Object(fields)) = params.get_mut("metadata") {
-                fields.extend(internal.clone());
-            } else {
-                params.insert("metadata".to_owned(), Json::Object(internal.clone()));
-            }
-        }
-        attempt
-    }
-}
 
 #[async_trait]
 impl<T: MessagesCall + ?Sized> MessagesCall for Callbacks<T> {
@@ -67,7 +52,9 @@ impl<T: MessagesCall + ?Sized> MessagesCall for Callbacks<T> {
         };
         result.answer = match result.answer {
             MessagesEntryResult::Response(body) => {
-                attempt.success(total_tokens(&body));
+                attempt.success(message_tokens(
+                    usage_fields(&body).cloned().unwrap_or_default(),
+                ));
                 MessagesEntryResult::Response(body)
             }
             MessagesEntryResult::None => MessagesEntryResult::None,
@@ -95,7 +82,13 @@ impl<T: GenericCallExecutor + ?Sized> GenericCallExecutor for Callbacks<T> {
                 })))
             }
             Ok(GenericOutcome::Json(body)) => {
-                attempt.success(total_tokens(&body));
+                let text = matches!(
+                    attempt.call_type.as_str(),
+                    "text_completion" | "atext_completion"
+                );
+                if !text || object_field(&body, "router_chat_messages").is_none() {
+                    attempt.success(total_tokens(&body));
+                }
                 Ok(GenericOutcome::Json(body))
             }
             Ok(reply @ (GenericOutcome::Bytes(_) | GenericOutcome::Http(_))) => {
@@ -110,32 +103,7 @@ impl<T: GenericCallExecutor + ?Sized> GenericCallExecutor for Callbacks<T> {
     }
 }
 
-impl Attempt {
-    async fn generic_failure(&self, error: &GenericError) {
-        let GenericError::Failed(failure) = error else {
-            return;
-        };
-        if matches!(failure.cause, FailureCause::Argument { .. }) {
-            return;
-        }
-        let mut report = generic_failure_router(failure);
-        // The retry bridge keeps the raw upstream exception. Cooldown also needs the provider's status.
-        if let FailureCause::Passthrough(cause) = &failure.cause {
-            let status = match cause {
-                Passthrough::UpstreamStatus { status, .. }
-                | Passthrough::Routing { status, .. } => Some(*status),
-                Passthrough::Mapped(provider) => Some(provider.status_code),
-                Passthrough::Resolution(_) | Passthrough::MantleEndpoint(_) => Some(400),
-                Passthrough::ProviderNotFound(_) | Passthrough::Transport(_) => None,
-            };
-            report.class = provider_class(status, &cause.to_string());
-        }
-        self.failure(&report.class, report.response_headers.as_deref())
-            .await;
-    }
-}
-
-fn provider_class(status: Option<u16>, message: &str) -> ErrorClass {
+pub(super) fn provider_class(status: Option<u16>, message: &str) -> ErrorClass {
     let mut facts = extract_facts(message.as_bytes(), status);
     facts.response = ResponseFacts::base_llm_exception(status);
     status_error_class(&facts, message, "provider", None, None)
@@ -182,8 +150,7 @@ impl Monitor {
     fn events(&mut self, bytes: Option<&[u8]>) -> Vec<Json> {
         if self.parser.is_none()
             && let Some(part) = bytes
-            && part.len() <= ApiLimits::default().max_event_bytes
-            && let Ok(payload) = serde_json::from_slice::<Json>(part)
+            && let Ok(payload) = decode_responses_stream_value(part, &ApiLimits::default())
         {
             return vec![payload];
         }
@@ -197,7 +164,7 @@ impl Monitor {
         };
         frames
             .iter()
-            .filter_map(|frame| serde_json::from_slice(frame).ok())
+            .filter_map(|frame| decode_responses_stream_value(frame, &ApiLimits::default()).ok())
             .collect()
     }
 
@@ -215,33 +182,65 @@ impl Monitor {
             }
             Err(FailedChunk::Executor(error)) => return attempt.generic_failure(error).await,
         };
+        let responses = matches!(attempt.call_type.as_str(), "responses" | "aresponses");
         for value in self.events(bytes) {
+            if responses {
+                match response_terminal(&value) {
+                    Err(class) => return attempt.failure(&class, None).await,
+                    Ok(true) => return attempt.success(total_tokens(&value)),
+                    Ok(false) => continue,
+                }
+            }
             if let Some(error) = decode_messages_sse_value(&value).messages_error() {
                 let class = provider_class(Some(error.status), &error.message);
                 return attempt.failure(&class, None).await;
             }
-            self.record(&value);
+            self.record(&value, &attempt);
         }
         if bytes.is_some() {
             self.attempt = Some(attempt);
-            return;
+        } else if responses {
+            let message =
+                "provider closed the responses stream before any terminal event".to_owned();
+            let class = ErrorClass::ApiConnection(Box::new(context(message, None, None)));
+            attempt.failure(&class, None).await;
+        } else {
+            self.finish(&attempt, chunks);
         }
-        if self.usage.is_empty() {
-            for chunk in chunks().iter().flatten() {
-                self.record(chunk);
-            }
-        }
-        attempt.success(usage_tokens(Some(&self.usage)));
     }
 
-    fn record(&mut self, event: &Json) {
-        // Anthropic reports input in message_start, then cumulative output in message_delta.
+    fn finish(&mut self, attempt: &Attempt, chunks: impl FnOnce() -> Option<Vec<Json>>) {
+        if self.usage.is_empty() {
+            for chunk in chunks().iter().flatten() {
+                self.record(chunk, attempt);
+            }
+        }
+        if attempt.call_type == ANTHROPIC_MESSAGES {
+            attempt.success(message_tokens(mem::take(&mut self.usage)));
+        } else {
+            attempt.success(usage_tokens(Some(&self.usage)));
+        }
+    }
+
+    fn record(&mut self, event: &Json, attempt: &Attempt) {
         let message = object_field(event, "message").unwrap_or(event);
         if let Some(usage) = usage_fields(message) {
-            let input = self.usage.shift_remove("input_tokens");
-            self.usage.clone_from(usage);
-            if let Some(count) = input.filter(|_| usage.contains_key("output_tokens")) {
-                self.usage.entry("input_tokens".to_owned()).or_insert(count);
+            // Only Messages splits input, caches and cumulative output across different events.
+            if attempt.call_type == ANTHROPIC_MESSAGES {
+                for key in [
+                    "input_tokens",
+                    "output_tokens",
+                    "cache_read_input_tokens",
+                    "cache_creation_input_tokens",
+                    "iterations",
+                    "total_tokens",
+                ] {
+                    if let Some(count) = usage.get(key) {
+                        self.usage.insert(key.to_owned(), count.clone());
+                    }
+                }
+            } else {
+                self.usage.clone_from(usage);
             }
         }
     }

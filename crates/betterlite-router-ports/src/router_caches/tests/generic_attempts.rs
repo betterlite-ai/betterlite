@@ -14,6 +14,8 @@ use betterlite_core::api::passthrough_call::{
 };
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
+use betterlite_logging::dynamic_callbacks::error::DynamicCallbackError;
+use betterlite_logging::logging_privacy::CallbackMetadataError;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::error::{ProviderError, ProviderErrorParts};
 use betterlite_router::router_observations::counter::CounterSink as _;
@@ -27,6 +29,7 @@ use betterlite_sdk::router_call_types::ports::Executor;
 use betterlite_sdk::router_generic::ports::{
     MessagesCall, MessagesCallAnswer, MessagesStreamSource,
 };
+use betterlite_sdk::router_passthrough::logging::HopError;
 use bytes::Bytes;
 use rstest::rstest;
 
@@ -168,6 +171,9 @@ async fn generic_attempts_sync_fails() {
 
 #[rstest]
 #[case::unknown(GenericError::UnknownCallType(VIDEO.to_owned()))]
+#[case::hop(GenericError::from(HopError::Callback(DynamicCallbackError::from(
+    CallbackMetadataError::TrustedField {field: "internal_call_metadata".to_owned()}
+))))]
 #[case::argument(GenericError::from(FailureCause::Argument {
     key: "file".to_owned(), expected: "bytes"
 }))]
@@ -190,9 +196,9 @@ fn upstream(status: u16) -> PassthroughCallError {
     }
 }
 
-fn mapped() -> PassthroughCallError {
+fn mapped(status_code: u16) -> PassthroughCallError {
     let provider = ProviderError::from(ProviderErrorParts {
-        status_code: 429,
+        status_code,
         message: "limited".to_owned(),
         headers: Some(vec![("RETRY-AFTER".to_owned(), "7".to_owned())]),
         request: None,
@@ -203,9 +209,36 @@ fn mapped() -> PassthroughCallError {
     PassthroughCallError::Mapped(Box::new(provider))
 }
 
+#[tokio::test]
+async fn generic_attempts_raw_status() {
+    let target = target_for::<GenericOutcome>(Err(GenericError::from(upstream(429))));
+    let mut request = call(FIRST, "allm_passthrough_route");
+    request.args.insert(
+        "custom_llm_provider".to_owned(),
+        Json::Text("hosted_vllm".to_owned()),
+    );
+    let GenericError::Failed(error) = target.call(request).await.err().unwrap() else {
+        panic!("missing HTTP failure")
+    };
+    let FailureCause::Passthrough(PassthroughCallError::UpstreamStatus {
+        status,
+        headers,
+        body,
+    }) = error.cause
+    else {
+        panic!("lost HTTP status")
+    };
+    assert_eq!(status, 429);
+    assert_eq!(headers, [("retry-after".to_owned(), "7".to_owned())]);
+    assert!(body.is_empty());
+    assert!(cooling(&target).await.is_empty());
+    assert_eq!(target.counters.failures_for_minute(FIRST), 1);
+    assert_eq!(target.counters.successes_for_minute(FIRST), 0);
+    assert_eq!(target.counters.read(&keys(FIRST).rpm), Some(1));
+}
+
 #[rstest]
-#[case::upstream(upstream(429), 7.0_f64)]
-#[case::mapped(mapped(), 7.0_f64)]
+#[case::mapped(mapped(429), 7.0_f64)]
 #[case::routing(PassthroughCallError::Routing {
     status: 429, message: "limited".to_owned()
 }, 30.0_f64)]
@@ -237,7 +270,7 @@ async fn generic_attempts_passthrough(#[case] cause: PassthroughCallError, #[cas
 #[case::caller("metadata")]
 #[tokio::test]
 async fn generic_attempts_cost_poll(#[case] bucket: &str) {
-    let target = target_for::<GenericOutcome>(Err(GenericError::from(upstream(404))));
+    let target = target_for::<GenericOutcome>(Err(GenericError::from(mapped(404))));
     let mut req = call(FIRST, "aget_responses");
     let value = req
         .args
@@ -537,6 +570,7 @@ impl GenericStream for Parts<GenericError> {
 }
 
 async fn generic_stream(
+    name: &str,
     items: VecDeque<Result<Vec<u8>, GenericError>>,
 ) -> (
     Callbacks<Reply<GenericOutcome>>,
@@ -545,7 +579,7 @@ async fn generic_stream(
 ) {
     let (parts, source) = stream_parts(items);
     let target = target_for(Ok(GenericOutcome::Stream(parts)));
-    let outcome = target.call(call(SECOND, "aresponses")).await.unwrap();
+    let outcome = target.call(call(SECOND, name)).await.unwrap();
     let GenericOutcome::Stream(stream) = outcome else {
         panic!("stream")
     };
@@ -557,7 +591,7 @@ async fn generic_attempts_stream() {
     let first = BODY.as_bytes().to_vec();
     let last = br#"{"response":{"usage":{"input_tokens":11,"output_tokens":12}}}"#.to_vec();
     let (target, mut stream, source) =
-        generic_stream(VecDeque::from([Ok(first.clone()), Ok(last.clone())])).await;
+        generic_stream(VIDEO, VecDeque::from([Ok(first.clone()), Ok(last.clone())])).await;
     assert!(!stream.has_buffered_provider_output());
     assert_eq!(stream.model().as_deref(), Some("live"));
     assert_eq!(stream.messages(), Some(vec![Json::Text("body".to_owned())]));
@@ -583,7 +617,7 @@ async fn generic_attempts_stream() {
 
 #[tokio::test]
 async fn generic_attempts_saved_usage() {
-    let (target, mut stream, source) = generic_stream(VecDeque::from([Ok(vec![1])])).await;
+    let (target, mut stream, source) = generic_stream(VIDEO, VecDeque::from([Ok(vec![1])])).await;
     assert_eq!(stream.next_chunk().await.unwrap(), Some(vec![1]));
     assert_eq!(source.history_reads.load(Ordering::Relaxed), 0);
     assert_eq!(stream.next_chunk().await.unwrap(), None);
@@ -600,7 +634,7 @@ async fn generic_attempts_event_limit() {
     let mut large = BODY.as_bytes().to_vec();
     large.resize(limit.saturating_add(1), b' ');
     let items = VecDeque::from([Ok(exact.clone()), Ok(large.clone())]);
-    let (target, mut stream, _source) = generic_stream(items).await;
+    let (target, mut stream, _source) = generic_stream(VIDEO, items).await;
     assert_eq!(stream.next_chunk().await.unwrap(), Some(exact));
     assert_eq!(stream.next_chunk().await.unwrap(), Some(large));
     assert_eq!(stream.next_chunk().await.unwrap(), None);
@@ -610,7 +644,8 @@ async fn generic_attempts_event_limit() {
 #[tokio::test]
 async fn generic_attempts_raw_error() {
     let error = br#"{"type":"error","error":{"type":"rate_limit_error"}}"#.to_vec();
-    let (target, mut stream, source) = generic_stream(VecDeque::from([Ok(error.clone())])).await;
+    let (target, mut stream, source) =
+        generic_stream(VIDEO, VecDeque::from([Ok(error.clone())])).await;
     assert_eq!(stream.next_chunk().await.unwrap(), Some(error));
     assert_eq!(cooling(&target).await, [SECOND]);
     assert_eq!(stream.next_chunk().await.unwrap(), None);
@@ -626,7 +661,7 @@ async fn generic_attempts_stream_error() {
         error: Arc::new(MessagesExecuteError::AdvisorNotBuilt),
     };
     let items = VecDeque::from([Ok(vec![1]), Err(GenericError::from(failure))]);
-    let (target, mut stream, source) = generic_stream(items).await;
+    let (target, mut stream, source) = generic_stream(VIDEO, items).await;
     assert_eq!(stream.next_chunk().await.unwrap(), Some(vec![1]));
     assert!(cooling(&target).await.is_empty());
     assert_eq!(
@@ -644,7 +679,7 @@ async fn generic_attempts_stream_error() {
 #[tokio::test]
 async fn generic_attempts_close() {
     let (target, mut stream, source) =
-        generic_stream(VecDeque::from([Ok(vec![1]), Ok(vec![2])])).await;
+        generic_stream(VIDEO, VecDeque::from([Ok(vec![1]), Ok(vec![2])])).await;
     assert_eq!(stream.next_chunk().await.unwrap(), Some(vec![1]));
     stream.close().await;
     assert_eq!(stream.next_chunk().await.unwrap(), None);
@@ -733,4 +768,135 @@ async fn generic_attempts_sse_error() {
     assert_eq!(stream.next_chunk().await.unwrap(), None);
     assert_eq!(target.counters.successes_for_minute(SECOND), 0);
     assert_eq!(target.counters.failures_for_minute(SECOND), 1);
+}
+
+#[rstest]
+#[case::failed(r#"{"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"busy"}}}"#)]
+#[case::code(r#"{"type":"error","code":"rate_limit_exceeded"}"#)]
+#[case::nested(r#"{"type":"error","error":{"code":"rate_limit_exceeded"}}"#)]
+#[tokio::test]
+async fn generic_attempts_response_error(#[case] event: &str) {
+    let chunk = event.as_bytes().to_vec();
+    let (target, mut stream, source) =
+        generic_stream("aresponses", VecDeque::from([Ok(chunk.clone())])).await;
+    assert_eq!(stream.next_chunk().await.unwrap(), Some(chunk));
+    assert_eq!(cooling(&target).await, [SECOND]);
+    assert_eq!(stream.next_chunk().await.unwrap(), None);
+    assert_eq!(source.history_reads.load(Ordering::Relaxed), 0);
+    assert_eq!(target.counters.read(&keys(SECOND).rpm), Some(1));
+    assert_eq!(target.counters.successes_for_minute(SECOND), 0);
+    assert_eq!(target.counters.failures_for_minute(SECOND), 1);
+}
+
+#[tokio::test]
+async fn generic_attempts_response_truncated() {
+    let start = br#"{"type":"response.created","response":{"usage":{"total_tokens":12}}}"#.to_vec();
+    let (target, mut stream, _) =
+        generic_stream("aresponses", VecDeque::from([Ok(start.clone())])).await;
+    assert_eq!(stream.next_chunk().await.unwrap(), Some(start));
+    assert_eq!(target.counters.failures_for_minute(SECOND), 0);
+    assert_eq!(stream.next_chunk().await.unwrap(), None);
+    assert_eq!(stream.next_chunk().await.unwrap(), None);
+    assert_eq!(target.counters.failures_for_minute(SECOND), 1);
+    assert_eq!(target.counters.successes_for_minute(SECOND), 0);
+    assert_eq!(target.counters.read(&keys(SECOND).rpm), Some(1));
+    assert_eq!(target.counters.read(&keys(SECOND).tpm), None);
+}
+
+#[rstest]
+#[case::complete("aresponses", "response.completed")]
+#[case::partial("responses", "response.incomplete")]
+#[tokio::test]
+async fn generic_attempts_response_terminal(#[case] name: &str, #[case] event: &str) {
+    let terminal = format!(
+        r#"{{"type":"{event}","response":{{"usage":{{"input_tokens":3,"output_tokens":9}}}}}}"#
+    )
+    .into_bytes();
+    let (target, mut stream, _) =
+        generic_stream(name, VecDeque::from([Ok(terminal.clone())])).await;
+    assert_eq!(target.counters.successes_for_minute(SECOND), 0);
+    assert_eq!(stream.next_chunk().await.unwrap(), Some(terminal));
+    assert_success(&target, 12);
+    stream.close().await;
+    assert_eq!(stream.next_chunk().await.unwrap(), None);
+    assert_success(&target, 12);
+}
+
+#[rstest]
+#[case::cache(r#"{"input_tokens":3,"output_tokens":9,"cache_creation_input_tokens":7,"cache_read_input_tokens":20}"#, 39, 40)]
+#[case::iterations(r#"{"input_tokens":1,"output_tokens":2,"iterations":[{"input_tokens":3,"output_tokens":2,"cache_read_input_tokens":20},{"input_tokens":4,"cache_creation_input_tokens":7,"output_tokens":9}]}"#, 45, 45)]
+#[tokio::test]
+async fn generic_attempts_anthropic_usage(
+    #[case] usage: &str,
+    #[case] expected: i64,
+    #[case] streamed: i64,
+) {
+    let body: Json = serde_json::from_str(&format!(r#"{{"usage":{usage}}}"#)).unwrap();
+    let target = target_for(Ok(MessagesCallAnswer {
+        answer: MessagesEntryResult::Response(body.clone()),
+        source: Arc::new(Source::default()),
+    }));
+    let result = target.call(input(SECOND)).await.unwrap();
+    assert!(matches!(result.answer, MessagesEntryResult::Response(value) if value == body));
+    assert_success(&target, expected);
+    let start = format!(r#"{{"type":"message_start","message":{{"usage":{usage}}}}}"#).into_bytes();
+    let delta = br#"{"type":"message_delta","usage":{"output_tokens":10}}"#.to_vec();
+    let (stream_target, mut stream, _) =
+        message_stream(VecDeque::from([Ok(start.clone()), Ok(delta.clone())])).await;
+    assert_eq!(stream.next_chunk().await.unwrap(), Some(start));
+    assert_eq!(stream.next_chunk().await.unwrap(), Some(delta));
+    assert_eq!(stream.next_chunk().await.unwrap(), None);
+    assert_success(&stream_target, streamed);
+}
+
+#[tokio::test]
+async fn generic_attempts_buffered_text() {
+    let body: Json = serde_json::from_str(r#"{"kind":"chunks","chunks":["{\"usage\":{\"total_tokens\":2}}","{\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":9,\"total_tokens\":12}}"]}"#).unwrap();
+    let target = target_for(Ok(GenericOutcome::Json(body.clone())));
+    let mut request = call(SECOND, "atext_completion");
+    request.args.insert("stream".to_owned(), Json::Bool(true));
+    request.args.insert(
+        "stream_options".to_owned(),
+        serde_json::from_str(r#"{"include_usage":true}"#).unwrap(),
+    );
+    let result = target.call(request).await.unwrap();
+    assert!(matches!(result, GenericOutcome::Json(value) if value == body));
+    assert_success(&target, 12);
+}
+
+#[rstest]
+#[case::handoff("atext_completion", 0)]
+#[case::sync("text_completion", 0)]
+#[case::ordinary("aembedding", 1)]
+#[tokio::test]
+async fn generic_attempts_text_handoff(#[case] name: &str, #[case] expected: i64) {
+    let body: Json =
+        serde_json::from_str(r#"{"router_chat_messages":[],"complete_response":false}"#).unwrap();
+    let target = target_for(Ok(GenericOutcome::Json(body.clone())));
+    let result = target.call(call(SECOND, name)).await.unwrap();
+    assert!(matches!(result, GenericOutcome::Json(value) if value == body));
+    assert_eq!(target.counters.successes_for_minute(SECOND), expected);
+    assert_eq!(
+        target.counters.read(&keys(SECOND).rpm).unwrap_or_default(),
+        expected
+    );
+}
+
+#[test]
+fn generic_attempts_metadata() {
+    let target = target_for(Ok(GenericOutcome::Bytes(Vec::new())));
+    let mut args = call(SECOND, "aresponses").args;
+    let data = Json::List(vec![Json::Text("x".repeat(1024)); 64]);
+    for name in ["model_info", "metadata", "litellm_metadata"] {
+        let Json::Object(bucket) = args
+            .entry(name.to_owned())
+            .or_insert_with(|| Json::Object(RequestMap::new()))
+        else {
+            panic!("missing bucket")
+        };
+        bucket.insert("private".to_owned(), data.clone());
+        bucket.insert("deployment".to_owned(), data.clone());
+    }
+    let attempt = target.begin("aresponses", &args);
+    assert!(serde_json::to_vec(&attempt.params).unwrap().len() < 256);
 }

@@ -1,11 +1,12 @@
+use super::generic_attempts::provider_class;
+use super::{callback_params, total_tokens};
+use crate::completion_ports::routing::generic_failure_router;
+use betterlite_core::api::passthrough_call::PassthroughCallError as Passthrough;
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use betterlite_core::stream_log_assembly::responses::logging_usage;
 use betterlite_error::error::ErrorClass;
-use betterlite_logging::fields::usage::{ResponseUsage, get_usage_from_response_obj};
-use betterlite_logging::payload::response::object_field;
-use betterlite_models::decisions::Json;
 use betterlite_router::cooldown_policy::failed_call::{FailedCall, retry_after_delay};
 use betterlite_router::cooldown_policy::service::{
     CooldownAttempt, CooldownPolicyService, CooldownSource,
@@ -63,7 +64,7 @@ pub(super) struct Attempt {
     counters: Arc<RouterCounters<RoutingStateStore>>,
     clock: Arc<dyn WrapperClock>,
     leg: AttemptLeg,
-    call_type: String,
+    pub(super) call_type: String,
     pub(super) params: RequestMap,
     start: DateTime<FixedOffset>,
 }
@@ -92,22 +93,25 @@ impl CallTarget for DeploymentCallbacks {
 }
 
 impl<T: ?Sized> Callbacks<T> {
+    pub(super) fn generic(&self, name: &str, request: &RequestMap) -> Attempt {
+        let mut attempt = self.begin(name, request);
+        // Keep both channels for token credits and cost polls, but route by the group's internal stamp.
+        if let Some(Json::Object(internal)) = attempt.params.get("litellm_metadata")
+            && internal.contains_key("model_group")
+        {
+            let stamp = internal.clone();
+            let bucket = attempt
+                .params
+                .entry("metadata".to_owned())
+                .or_insert_with(|| Json::Object(RequestMap::new()));
+            if let Json::Object(fields) = bucket {
+                fields.extend(stamp);
+            }
+        }
+        attempt
+    }
     pub(super) fn begin(&self, call_type: &str, request: &RequestMap) -> Attempt {
-        // The target owns the request, but the callbacks need no copy of the prompt or provider credentials.
-        let params = [
-            "model_info",
-            "metadata",
-            "litellm_metadata",
-            "client_side_timeout",
-            "timeout",
-        ]
-        .into_iter()
-        .filter_map(|key| {
-            request
-                .get(key)
-                .map(|value| (key.to_owned(), value.clone()))
-        })
-        .collect();
+        let params = callback_params(request);
         Attempt {
             source: Arc::clone(&self.source),
             cooldowns: Arc::clone(&self.cooldowns),
@@ -260,33 +264,33 @@ fn usage_limits(router: &ProxyRouter, found: &DeploymentSpec, group: &str) -> De
     }
 }
 
-pub(super) fn total_tokens(body: &Json) -> i64 {
-    // RagCompletion collects all chunks. Each usage report is cumulative, including the last one.
-    let fields = if let Json::List(chunks) = body {
-        chunks.iter().rev().find_map(usage_fields)
-    } else {
-        usage_fields(body)
-    };
-    usage_tokens(fields)
-}
-
-pub(super) fn usage_tokens(fields: Option<&RequestMap>) -> i64 {
-    let usage = fields.map_or(ResponseUsage::Absent, |mapping| {
-        ResponseUsage::Mapping(mapping.clone())
-    });
-    match get_usage_from_response_obj(usage, None, &logging_usage) {
-        Ok(counts) => counts.total_tokens,
-        Err(error) => {
-            tracing::debug!(%error, "the deployment answer carried invalid usage");
-            0
+impl Attempt {
+    pub(super) async fn generic_failure(&self, error: &GenericError) {
+        let GenericError::Failed(failure) = error else {
+            return;
+        };
+        if matches!(
+            failure.cause,
+            FailureCause::Argument { .. } | FailureCause::Hop { .. }
+        ) {
+            return;
         }
+        let mut report = generic_failure_router(failure);
+        // A raw HTTPStatusError has a response but no exception status_code for cooldown.
+        if let FailureCause::Passthrough(cause) = &failure.cause {
+            let status = match cause {
+                Passthrough::Routing { status, .. } => Some(*status),
+                Passthrough::Mapped(provider) => Some(provider.status_code),
+                Passthrough::Resolution(_) | Passthrough::MantleEndpoint(_) => Some(400),
+                Passthrough::UpstreamStatus { .. }
+                | Passthrough::ProviderNotFound(_)
+                | Passthrough::Transport(_) => None,
+            };
+            if let Some(code) = status {
+                report.class = provider_class(Some(code), &cause.to_string());
+            }
+        }
+        self.failure(&report.class, report.response_headers.as_deref())
+            .await;
     }
-}
-
-pub(super) fn usage_fields(body: &Json) -> Option<&RequestMap> {
-    let response = object_field(body, "response").unwrap_or(body);
-    let Some(Json::Object(fields)) = object_field(response, "usage") else {
-        return None;
-    };
-    Some(fields)
 }
