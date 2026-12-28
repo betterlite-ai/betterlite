@@ -43,8 +43,10 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_completion::identity::file_id;
 use crate::app::inference::router_completion::router_completion;
-use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
+use crate::app::inference::router_completion::tests::startup::tls_state;
+use crate::app::inference::router_completion::tests::{chat_request, state_from};
 use crate::server::application;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::server::shared_state::shared_from_process;
@@ -87,7 +89,8 @@ fn row_only_a_bedrock_entry_without_an_id_uses_the_indexed_aws_settings() {
     let chat = &state.executor;
     let defaults = OpenAiDefaults::default();
     let plain = ChatDeployment::resolve(&config.model_list[0], &defaults).unwrap();
-    let bedrock = ChatDeployment::resolve(&config.model_list[1], &defaults).unwrap();
+    let mut bedrock = ChatDeployment::resolve(&config.model_list[1], &defaults).unwrap();
+    bedrock.model_id = file_id(config, 1, &BTreeMap::new()).unwrap();
     assert_eq!(chat.deployments[0].model_id, plain.model_id);
     assert_eq!(
         chat.deployments[1].model_id,
@@ -110,12 +113,7 @@ fn tls_acceptor() -> TlsAcceptor {
 #[tokio::test]
 async fn row_routed_tls_uses_the_generated_deployments_client() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let yaml = format!(
-        "model_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, api_base: 'https://{address}/v1', api_key: k, ssl_verify: false}}\n"
-    );
-    let state = state_from(&yaml, &BTreeMap::new());
-    assert!(install_router(&state, false));
+    let (state, expected) = tls_state(listener.local_addr().unwrap());
     let router = router_completion(&state).unwrap().completion;
     let acceptor = tls_acceptor();
     let handle = logging(0.0);
@@ -124,7 +122,10 @@ async fn row_routed_tls_uses_the_generated_deployments_client() {
     answer.unwrap();
     let logged = handle.state.lock().unwrap();
     let id = model_info_id(&logged.litellm_params).unwrap();
-    assert!(state.executor.client.deployments.contains_key(id));
+    assert_eq!(id, expected);
+    let startup = &state.executor.deployments[0].model_id;
+    assert_ne!(id, startup);
+    assert!(state.executor.client.deployments.contains_key(startup));
 }
 
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"u","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;

@@ -163,10 +163,11 @@ pub(super) fn resolve_entry(
     if let Some((config, index)) = sections.indexed
         && deployment.model_info.id.is_none()
     {
+        if let Some(id) = file_id(config, index, inputs.resolution.environment) {
+            chat.model_id = id;
+        }
         if matches!(provider, Ok(Provider::BedrockChat(_))) {
             chat.model_id = chat_deployment_id(config, index, &chat);
-        } else if let Some(id) = file_id(config, index, inputs.resolution.environment) {
-            chat.model_id = id;
         }
     }
     chat.use_xai_oauth = sections.use_xai_oauth && matches!(provider, Ok(Provider::XaiMistral(_)));

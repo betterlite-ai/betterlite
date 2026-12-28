@@ -156,16 +156,8 @@ pub(crate) fn assemble_completion(
         Arc::clone(&seam.calls.executor.model_cost),
         Arc::clone(&state.azure_runtime.composition),
     );
-    // User admission builds the executor in admitted catalog order. Its router already hashed the restored parameters.
-    if !Arc::ptr_eq(&seam.router, &state.shared.router)
-        && let Some(router) = seam.router.get()
-    {
-        inputs.startup = router
-            .catalog_snapshot()
-            .id_index
-            .iter()
-            .map(|(id, index)| (id.clone(), *index))
-            .collect();
+    if let Some(router) = seam.router.get() {
+        inputs.startup = identity::catalog_ids(seam.config, &router.catalog_snapshot());
     }
     let rows = Arc::new(inputs);
     let async_target: Arc<dyn CallTarget> = Arc::new(ChatTarget {

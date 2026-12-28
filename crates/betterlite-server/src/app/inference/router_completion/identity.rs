@@ -4,11 +4,12 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
 
-// The process router hashes the ordered YAML parameters after resolving references, before coercing numeric strings.
+// The executor needs a key before the process router is installed. Its environment already contains YAML exports.
 pub(crate) fn file_id(
     config: &Config,
     index: usize,
@@ -76,6 +77,27 @@ pub(crate) fn startup_ids(
         );
         if let Some(key) = file_id(config, index, env) {
             ids.insert(key, index);
+        }
+    }
+    ids
+}
+
+// router_boot hashes before exporting YAML variables. User admission restores section values before hashing.
+// In both cases the installed catalog holds the authoritative IDs, in the order of the admitted startup rows.
+pub(super) fn catalog_ids(config: &Config, catalog: &DeploymentCatalog) -> BTreeMap<String, usize> {
+    let mut ids = BTreeMap::new();
+    for (index, (spec, row)) in catalog.models.iter().zip(&config.model_list).enumerate() {
+        if matches!(spec.model_info.get("db_model"), Some(Json::Bool(true))) {
+            continue;
+        }
+        let Some(Json::Text(model)) = spec.litellm_params.get("model") else {
+            continue;
+        };
+        if spec.model_name == row.model_name
+            && row.litellm_params.model.as_ref() == Some(model)
+            && let Some(id) = spec.id()
+        {
+            ids.insert(id.to_owned(), index);
         }
     }
     ids
