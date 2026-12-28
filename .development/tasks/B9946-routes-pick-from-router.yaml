@@ -97,6 +97,7 @@ description: >-
   until B10418, whose cases prove this over HTTP.
 scope:
   paths:
+  - "crates/betterlite-router/src/deployment_identity/**"
   - crates/betterlite-server/src/server/chat_setup.rs
   - crates/betterlite-server/src/server/chat_setup/entry.rs
   - crates/betterlite-server/src/server/chat_setup/tests.rs
