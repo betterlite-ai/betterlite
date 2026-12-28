@@ -311,7 +311,6 @@ async fn inferred_titan_rows_sign_with_the_selected_credentials() {
     assert!(requests[0].head.contains("Credential=first/"));
     assert!(requests[1].head.contains("Credential=second/"));
 }
-
 #[tokio::test]
 async fn hub_rows_use_the_selected_request_defaults() {
     let service = serve_each(vec![reply("200 OK", &[], VECTOR); 2]).unwrap();
@@ -343,7 +342,6 @@ fn check_foundry_request(sent: &CapturedRequest, token: &str) {
     assert_eq!(values, [format!("Bearer {token}")]);
     check_body(&sent.body, r#"{"model":"embed","input":["hello"]}"#);
 }
-
 #[tokio::test]
 async fn foundry_uses_only_the_selected_deployments_entra_token() {
     let service = serve_each(vec![reply("200 OK", &[], FOUNDRY); 2]).unwrap();
@@ -362,7 +360,6 @@ async fn foundry_uses_only_the_selected_deployments_entra_token() {
     check_foundry_request(&requests[0], "first");
     check_foundry_request(&requests[1], "second");
 }
-
 #[rstest]
 #[case::credentials("aws_access_key_id: first", "aws_access_key_id: second")]
 #[case::region("aws_region_name: us-east-1", "aws_region_name: eu-west-1")]
@@ -375,7 +372,6 @@ fn sagemaker_rows_keep_distinct_catalog_ids(#[case] first: &str, #[case] second:
     assert_eq!(rows[0].model_id, catalog.models[0].id().unwrap());
     assert_eq!(rows[1].model_id, catalog.models[1].id().unwrap());
 }
-
 #[tokio::test]
 async fn bedrock_signs_titan_single_text_and_maps_options() {
     let body = r#"{"embeddingsByType":{"binary":[0.25,0.5]},"inputTextTokenCount":9}"#;
@@ -399,7 +395,6 @@ async fn bedrock_signs_titan_single_text_and_maps_options() {
         r#"{"inputText":"hello","dimensions":2,"embeddingTypes":["binary"],"normalize":false}"#,
     );
 }
-
 #[tokio::test]
 async fn bedrock_multimodal_maps_the_embedding_length() {
     let body = r#"{"embedding":[0.25,0.5],"inputTextTokenCount":3}"#;
@@ -415,7 +410,6 @@ async fn bedrock_multimodal_maps_the_embedding_length() {
         r#"{"inputText":"hello","embeddingConfig":{"outputEmbeddingLength":2}}"#,
     );
 }
-
 #[tokio::test]
 async fn bedrock_cohere_keeps_batch_and_bearer() {
     let body = r#"{"embeddings":[[0.25,0.5],[1,2]],"meta":{"billed_units":{"input_tokens":5}}}"#;
@@ -447,7 +441,6 @@ fn hub_embedding_key_does_not_replace_the_chat_key() {
     let (executor, _) = executor_and_shared(&config, BTreeMap::new(), None);
     assert!(executor.deployments[0].api_key.is_none());
 }
-
 #[rstest]
 #[case::deployment(", api_key: own", "huggingface_key: hub", "environment", "own")]
 #[case::provider("", "huggingface_key: hub", "environment", "hub")]
@@ -529,7 +522,6 @@ async fn sagemaker_gateway() -> (TcpListener, Router) {
     let router = gateway(&params, "", BTreeMap::new(), Some(address));
     (listener, router)
 }
-
 #[tokio::test]
 async fn sagemaker_signs_selected_endpoint_and_preserves_input() {
     let (listener, router) = sagemaker_gateway().await;
@@ -546,7 +538,6 @@ async fn sagemaker_signs_selected_endpoint_and_preserves_input() {
     assert!(head.contains("/eu-west-1/sagemaker/aws4_request"));
     check_body(&body, r#"{"inputs":["two words"],"normalize":true}"#);
 }
-
 #[rstest]
 #[case::hub("huggingface/org/model", HUB)]
 #[case::bedrock(TITAN_V1, TEXT)]
@@ -563,7 +554,6 @@ async fn provider_refusal_keeps_status(#[case] model: &str, #[case] body: &'stat
     assert_failure(&answer, "429", "throttling_error");
     assert!(service.finish().unwrap().line.starts_with("POST "));
 }
-
 #[rstest]
 #[case::denied("private", "403 Forbidden", StatusCode::FORBIDDEN, "permission_error")]
 #[case::unavailable("private", FAILED, UNAVAILABLE, "internal_server_error")]
@@ -584,7 +574,6 @@ async fn sagemaker_refusal_keeps_status(
     let (head, _) = received.unwrap();
     assert!(head.starts_with("POST /endpoints/hf-endpoint/invocations "));
 }
-
 #[rstest]
 #[case::tokens(r#"{"model":"emb","input":[1,2]}"#)]
 #[case::token_lists(r#"{"model":"emb","input":[[1,2]]}"#)]
@@ -598,7 +587,28 @@ async fn invalid_text_or_headers_stop_before_dispatch(#[case] body: &'static str
     assert!(!result.error.message.is_empty());
     assert!(matches!(service.finish(), Err(FixtureError::NoRequest)));
 }
-
+#[rstest]
+#[case::configured(", mock_response: [9]")]
+#[case::live("")]
+#[tokio::test]
+async fn authorized_client_mock_wins(#[case] operator: &str) {
+    let service = serve(
+        reply("500 Internal Server Error", &[], "{}"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let router = endpoint(
+        service.address,
+        TITAN_V1,
+        &format!("{REGION_KEY}{operator}"),
+    );
+    let key =
+        super::caller_through_key_stage(r#"{"metadata":{"allow_client_mock_response":true}}"#);
+    let body = r#"{"model":"emb","input":"hello","mock_response":[0.25,0.5]}"#;
+    let answer = post(router.layer(Extension(key)), body, StatusCode::OK).await;
+    check_reply(&answer, (10, 0, 0));
+    assert!(matches!(service.finish(), Err(FixtureError::NoRequest)));
+}
 #[tokio::test]
 async fn shared_id_keeps_live_and_mock_rows_separate() {
     let service = serve(reply("200 OK", &[], VECTOR), Duration::ZERO).unwrap();
@@ -659,7 +669,6 @@ async fn catalog_call(params: &str, body: &str, managed: bool) -> (HeaderMap, Ve
     assert_eq!(answer.0["x-litellm-model-id"], id);
     answer
 }
-
 #[rstest]
 #[case::overlay(false)]
 #[case::secret_manager(true)]
@@ -674,7 +683,6 @@ async fn configured_mock_bypasses_bedrock(#[case] managed: bool) {
     check_reply(&answer, (10, 0, 0));
     assert!(matches!(service.finish(), Err(FixtureError::NoRequest)));
 }
-
 #[tokio::test]
 async fn bedrock_without_an_installed_runtime_is_unavailable() {
     let params = ["us-east-1", "eu-west-1"]
@@ -688,7 +696,6 @@ async fn bedrock_without_an_installed_runtime_is_unavailable() {
     let parsed: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
     assert!(parsed.error.message.contains(TITAN_V1));
 }
-
 #[rstest]
 #[case::live(false)]
 #[case::network_mock(true)]
@@ -711,7 +718,6 @@ async fn foundry_malformed_body_does_not_expose_the_upstream_text(#[case] mocked
         assert!(service.finish().unwrap().line.starts_with("POST "));
     }
 }
-
 #[rstest]
 #[case::scalar(5, FEATURE, r#"{"inputs":"hello","parameters":{"top_p":0.2}}"#)]
 #[case::list(
@@ -743,7 +749,6 @@ async fn hub_preserves_input_defaults_and_private_query(
     assert_eq!(sent.line, "POST /hub?version=1 HTTP/1.1");
     check_body(&sent.body, expected);
 }
-
 #[rstest]
 #[case::count(1025, 0, "headers")]
 #[case::extra_count(1025, 0, "extra_headers")]
@@ -785,7 +790,6 @@ fn assert_failure(body: &[u8], code: &str, kind: &str) {
     assert_eq!(parsed.error.code, code);
     assert!(!parsed.error.message.contains("private"));
 }
-
 #[rstest]
 #[case::throttled("Rate limit reached", THROTTLED, "throttling_error")]
 #[case::timeout("Request timed out", DEADLINE, INVALID)]
@@ -802,7 +806,6 @@ async fn hub_error_in_success_body(
     assert_failure(&answer, status.as_str(), kind);
     assert!(service.finish().unwrap().line.starts_with("POST "));
 }
-
 #[rstest]
 #[case::inferred(
     "amazon.titan-embed-text-v1",
@@ -825,7 +828,6 @@ async fn bedrock_inference_and_parameters(
     assert_eq!(decoded.data[0].embedding, [0.25_f64, 0.5_f64]);
     check_body(&service.finish().unwrap().body, expected);
 }
-
 #[rstest]
 #[case::refusal(TITAN_V1, FAILED, 0, UNAVAILABLE, "internal_server_error")]
 #[case::retry(TITAN_V1, "429 Too Many Requests", 0, THROTTLED, "throttling_error")]
@@ -856,7 +858,6 @@ async fn embedding_error_details(
     }
     assert!(service.finish().unwrap().line.starts_with("POST "));
 }
-
 #[rstest]
 #[case::items(2049, 1)]
 #[case::expanded(1024, 0x5000)]
@@ -871,7 +872,6 @@ async fn bedrock_batch_rejected_before_expansion(#[case] count: usize, #[case] s
     assert_failure(&answer, "400", "invalid_request_error");
     assert!(matches!(service.finish(), Err(FixtureError::NoRequest)));
 }
-
 #[tokio::test]
 async fn sagemaker_decodes_token_lists() {
     let (listener, router) = sagemaker_gateway().await;
@@ -883,7 +883,6 @@ async fn sagemaker_decodes_token_lists() {
     check_reply(&answer, (1, 0, 1));
     check_body(&received.unwrap().1, r#"{"inputs":["hello"]}"#);
 }
-
 #[tokio::test]
 async fn cohere_uses_the_full_response_limit_for_one_batch() {
     let vector = vec![0.25_f64; 512];
@@ -901,7 +900,6 @@ async fn cohere_uses_the_full_response_limit_for_one_batch() {
     assert_eq!(answer.usage.total, 96);
     assert!(service.finish().unwrap().body.contains(&inputs));
 }
-
 #[rstest]
 #[case::cohere("cohere.embed-english-v3", 8192)]
 #[case::titan("amazon.titan-embed-text-v2:0", 8174)]
@@ -928,7 +926,6 @@ async fn bedrock_batch_at_both_limits_reaches_the_provider(
         assert!(sent.body.contains(&extra));
     }
 }
-
 #[rstest]
 #[case::sage("sagemaker/hf", "aws_region_name: us-east-1")]
 #[case::foundry("azure_ai/embed", "azure_ad_token: token")]
@@ -959,7 +956,6 @@ const CUSTOM_PROVIDER: &str = "model_list:
 litellm_settings:
   custom_provider_map:
   - {provider: my-llm, custom_handler: legacy_settings_handler.handler}";
-
 #[tokio::test]
 async fn installed_router_keeps_the_custom_embedding_handler() {
     let config = super::config_for(CUSTOM_PROVIDER);

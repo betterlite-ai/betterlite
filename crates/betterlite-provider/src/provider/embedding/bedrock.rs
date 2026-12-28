@@ -3,9 +3,7 @@ use super::{
     Reply, Tokenizer, UpstreamResponse, Workers, convert, header_map, internal, invalid, refused,
 };
 use crate::bedrock_dispatch::{gateway::stream_failure::stream_error, runtime::Sources};
-use crate::bedrock_other_dispatch::call::{
-    BedrockOtherOperation, EmbeddingInput as Input, EmbeddingOperation,
-};
+use crate::bedrock_other_dispatch::call::{EmbeddingInput as Input, EmbeddingOperation};
 use crate::bedrock_other_dispatch::execute::{Services, embedding::embedding};
 use crate::enterprise_ml_dispatch::{call::signing_params, transport::SharedCredentials};
 use betterlite_bedrock::aws_endpoints::provider::{
@@ -97,7 +95,7 @@ fn mapped(model: &str, options: Object) -> Result<Object, Error> {
 fn operation<'call>(
     call: Call<'call>,
     headers: &'call [(String, String)],
-) -> Result<BedrockOtherOperation<'call, 'call, 'call, (), ()>, Error> {
+) -> Result<EmbeddingOperation<'call>, Error> {
     let Identity(runtime, settings) = call.aws;
     let (deployment, input) = (call.deployment, Input::Multiple(call.texts()?));
     let mut options = mapped(call.model, call.options)?;
@@ -105,7 +103,7 @@ fn operation<'call>(
         options.insert(String::from("aws_region_name"), Json::Text(region.clone()));
     }
     let drop_params = deployment.drop_policy.drop_params;
-    Ok(BedrockOtherOperation::Embedding(EmbeddingOperation {
+    Ok(EmbeddingOperation {
         model: call.model,
         input,
         optional_params: signing_params(&options).map_err(internal)?,
@@ -120,7 +118,7 @@ fn operation<'call>(
             runtime_endpoint: runtime.endpoints.aws_bedrock_runtime_endpoint.as_deref(),
             bearer_token: settings.bearer_token.as_ref(),
         },
-    }))
+    })
 }
 pub(super) async fn embed(mut call: Call<'_>, workers: &Workers, log: &mut Log<'_, '_>) -> Reply {
     let (identity, region) = (call.aws, &workers.region);
@@ -150,9 +148,7 @@ pub(super) async fn embed(mut call: Call<'_>, workers: &Workers, log: &mut Log<'
         files: &(),
     };
     let headers: Vec<_> = mem::take(&mut call.headers).into_iter().collect();
-    let BedrockOtherOperation::Embedding(op) = operation(call, &headers)? else {
-        return Err(invalid("operation"));
-    };
+    let op = operation(call, &headers)?;
     let reply = embedding(op, &services, log).await;
     match reply.map_err(|error| failure(model, error))? {
         EmbeddingCallResponse::Batch(answer) => convert(answer),

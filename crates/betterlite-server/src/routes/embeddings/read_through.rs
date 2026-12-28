@@ -105,7 +105,17 @@ pub(super) async fn selected(
     let target = (Arc::clone(server), GrantToken::of(&hook.hooks.key), saved);
     match route(state, model, caller, Some(target)).await {
         Ok(Ok((row, options))) => {
-            if let Some(settings) = options {
+            if let Some(mut settings) = options {
+                if let Some(value) = hook.data.get("mock_response") {
+                    let Ok(response) = serde_json::from_value::<Option<_>>(value.clone()) else {
+                        let error = Raised {
+                            status: Some(400),
+                            message: "Invalid mock_response".to_owned(),
+                        };
+                        return Err(refusal(state, step, error, id).await);
+                    };
+                    settings.mock = response.or(settings.mock);
+                }
                 let log = Arc::new(TracingCallLog);
                 state.dispatch = Arc::new(Dispatch::new(vec![row.clone()], Arc::new(NoRules), log));
                 state.calls = Arc::new(Selected(state.clone(), Arc::clone(server), settings));
@@ -156,9 +166,8 @@ fn admitted(input: Selection, requested: &str, scope: &router_weights::Scope) ->
         let message = ModelBlockedError { model }.to_string();
         return Some(Err(Raised { status, message }));
     }
-    let target = router.aliases.get(requested);
+    let (target, view) = (router.aliases.get(requested), router.catalog_snapshot());
     let group = target.and_then(AliasTarget::resolved).unwrap_or(requested);
-    let view = router.catalog_snapshot();
     let rows = all_deployments(&view, group, team);
     if !has_adapter(&server, group, team, &rows) {
         return Some(Ok((legacy()?.clone(), None)));

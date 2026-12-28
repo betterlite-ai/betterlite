@@ -8,9 +8,8 @@ use betterlite_prompts::arguments::json::Json;
 use http::Method;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::HubDispatchError;
-use super::embedding::EmbeddingDeps;
 use super::transport::WireRequest;
+use super::{HubDispatchError, embedding::EmbeddingDeps};
 const HUB_URL: &str = "https://huggingface.co";
 pub const EXPAND: (&str, &str) = ("expand", "inferenceProviderMapping");
 const PIPELINE_TAG: &str = "pipeline_tag";

@@ -22,10 +22,12 @@ use http::Method;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret, SecretString};
 
-use super::credentials::{Globals, HUGGINGFACE_EMBEDDING_KEY, Sources, huggingface_env, resolve};
+use super::credentials::Globals;
+use super::credentials::{HUGGINGFACE_EMBEDDING_KEY, Sources, huggingface_env, resolve};
 use super::hub::{PrefetchedTag, headers_from, model_info};
 use super::json::{self, additional_args, header_values};
-use super::transport::{HubGetAsync, PostTransport, WireRequest};
+use super::transport::WireRequest;
+use super::transport::{HubGetAsync, PostTransport};
 use super::{DispatchDeps, HubDispatchError};
 
 type BodyObject = IndexMap<String, Json>;
@@ -183,8 +185,8 @@ pub async fn embed<'call, D>(
 where
     EmbeddingDeps<'call>: From<D>,
 {
-    let deps = EmbeddingDeps::<'call>::from(services);
-    let prepared = prepare_call(call, &deps).await?;
+    let deps = &EmbeddingDeps::<'call>::from(services);
+    let prepared = prepare_call(call, deps).await?;
     let sent = PreCall {
         input: prepared.input.clone(),
         model: None,
