@@ -11,7 +11,6 @@ use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{serve, serve_each};
-use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_prompts::arguments::json::Object;
 use futures_util::future::join;
 use rcgen::{CertificateParams, KeyPair};
@@ -26,10 +25,11 @@ use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt as _;
 
-use super::{ErrorEnvelope, MockEmbeddingReply, azure_composition, embedding_routes};
+use super::{
+    ErrorEnvelope, MockEmbeddingReply, azure_composition, embedding_router, embedding_routes,
+};
 use crate::routes::tests::executor_and_shared;
 use crate::routing::simple_shuffle::pick_deployment;
-use crate::server::chat_setup::provider_call::{CallError, embedding::provider_embedding};
 use crate::state::ServerState;
 
 const SAGEMAKER: &str = "runtime.sagemaker.eu-west-1.amazonaws.com";
@@ -543,17 +543,15 @@ async fn bedrock_without_an_installed_runtime_is_unavailable() {
     .load(source)
     .unwrap();
     let (executor, _) = executor_and_shared(&config, BTreeMap::new(), None);
-    let request = EmbeddingRequest::parse(TEXT.as_bytes()).unwrap();
-    let result = provider_embedding(
-        &executor,
-        &executor.deployments[0],
-        &request,
-        &azure_composition(),
-        None,
-    )
-    .await;
+    let router = embedding_router(Arc::new(executor), None, None, &azure_composition());
+    let body = post(router, TEXT, StatusCode::NOT_IMPLEMENTED).await;
+    assert_failure(&body, "501", "internal_server_error");
+    let parsed: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
     assert!(
-        matches!(result,Err(CallError::Route(EmbeddingError::UnsupportedProvider{model})) if model=="bedrock/amazon.titan-embed-text-v1")
+        parsed
+            .error
+            .message
+            .contains("bedrock/amazon.titan-embed-text-v1")
     );
 }
 
