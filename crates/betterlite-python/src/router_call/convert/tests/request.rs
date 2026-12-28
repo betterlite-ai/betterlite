@@ -263,6 +263,54 @@ fn request_batch_answer_keeps_router_error_fields() {
     assert_eq!(failure.get("max_retries"), Some(&number(2)));
 }
 
+const VIDEO_OPERATIONS: [&str; 9] = [
+    "generation",
+    "list",
+    "status",
+    "content",
+    "remix",
+    "create_character",
+    "get_character",
+    "edit",
+    "extension",
+];
+
+#[tokio::test]
+async fn request_video_executors_share_the_guarded_endpoint_registry() {
+    let (assembled, _caches) = callback_assembly();
+    let entries = &assembled.endpoints.entries;
+    let names = |prefix: &'static str| {
+        entries
+            .iter()
+            .filter_map(move |(name, _)| name.strip_prefix(prefix))
+    };
+    assert!(names("avideo_").eq(VIDEO_OPERATIONS));
+    assert!(names("video_").eq(VIDEO_OPERATIONS));
+
+    let (_, status) = entries
+        .iter()
+        .find(|(name, _)| name == "avideo_status")
+        .unwrap();
+    let mut request = generic_request(r#"{"call_type":"avideo_status"}"#).unwrap();
+    request.args.insert(
+        "api_base".to_owned(),
+        Json::Text("https://unconfigured.invalid".to_owned()),
+    );
+    let Err(failure) = status.call(request).await else {
+        panic!("video status accepted an unconfigured destination");
+    };
+    assert!(failure.to_string().contains("configured destination"));
+
+    let missing_id = generic_request(r#"{"call_type":"avideo_status"}"#).unwrap();
+    let Err(error) = status.call(missing_id).await else {
+        panic!("video status accepted a missing video id");
+    };
+    assert_eq!(
+        error.to_string(),
+        "missing or invalid video argument 'video_id'"
+    );
+}
+
 const MOCK_MESSAGES_REQUEST: &str = r#"{
     "request": {
         "model": "anthropic/claude-sonnet-4-5",
@@ -281,10 +329,11 @@ async fn request_executors_dispatch_messages_with_deployment_metadata() {
     let environment = BTreeMap::new();
     let client = outbound_client(&environment).unwrap();
     let executors = generic_executors(&client).unwrap();
-    assert_eq!(executors.additional.len(), 9);
-    for (name, _) in &executors.additional {
-        assert!(name.starts_with("avideo_"), "unexpected executor {name}");
-    }
+    let names = executors
+        .additional
+        .iter()
+        .map(|(name, _)| name.strip_prefix("avideo_"));
+    assert!(names.eq(VIDEO_OPERATIONS.map(Some)));
     let input = serde_json::from_str(MOCK_MESSAGES_REQUEST).unwrap();
     let answer = executors.messages.dispatch(input).await.unwrap();
     let hidden = answer.source.hidden_params();
