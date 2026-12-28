@@ -773,9 +773,11 @@ fn shared_time_warnings(
 
 #[rstest]
 #[case::below(399, "retry-after", "5", None)]
+#[case::seconds(429, "retry-after", "5", Some(5000))]
+#[case::fraction(429, "retry-after", "1.5", Some(1500))]
 #[case::explicit(400, "retry-after", "1.25", Some(1250))]
-#[case::negative(429, "retry-after", "-2", Some(1600))]
 #[case::date(400, "retry-after", "Tue, 14 Nov 2023 22:13:23 GMT", Some(3000))]
+#[case::last_second(429, "retry-after", "Sat, 31 Dec 2016 23:59:59 GMT", Some(1600))]
 #[case::past(429, "retry-after", "Tue, 14 Nov 2023 22:13:19 GMT", Some(1600))]
 #[case::ms_date(429, "retry-after-ms", "Tue, 14 Nov 2023 22:13:23 GMT", Some(3))]
 #[case::empty(400, "retry-after", "", None)]

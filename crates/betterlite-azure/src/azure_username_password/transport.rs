@@ -59,7 +59,7 @@ pub enum ReplyError {
     #[error("unsupported token response media type")]
     UnsupportedMediaType,
     #[error("invalid retry delay")]
-    RetryAfter(#[source] chrono::ParseError),
+    RetryAfter(#[source] Option<chrono::ParseError>),
     #[error("invalid grant header pattern")]
     Pattern(#[from] regex::Error),
     #[error("the token response is not UTF-8")]
@@ -153,11 +153,20 @@ pub fn combined_header(headers: &HeaderMap, name: &str) -> Option<String> {
 }
 
 fn retry_seconds(raw: &str, now: i64) -> Result<Decimal, ReplyError> {
-    raw.parse::<Decimal>().or_else(|_| {
-        DateTime::parse_from_rfc2822(raw)
-            .map(|date| Decimal::from(date.timestamp().saturating_sub(now)))
-            .map_err(ReplyError::RetryAfter)
-    })
+    if raw
+        .splitn(2, '.')
+        .all(|part| !part.is_empty() && part.as_bytes().iter().all(u8::is_ascii_digit))
+        && let Ok(seconds) = raw.parse::<Decimal>()
+    {
+        return Ok(seconds);
+    }
+    let date =
+        DateTime::parse_from_rfc2822(raw).map_err(|source| ReplyError::RetryAfter(Some(source)))?;
+    // Chrono stores leap seconds as extra nanoseconds and accepts more date forms than IMF-fixdate.
+    if date.timestamp_subsec_nanos() != 0 || date.format("%a, %d %b %Y %T GMT").to_string() != raw {
+        return Err(ReplyError::RetryAfter(None));
+    }
+    Ok(Decimal::from(date.timestamp().saturating_sub(now)))
 }
 
 pub fn retry_delay(

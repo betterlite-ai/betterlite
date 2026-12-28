@@ -379,6 +379,24 @@ async fn password_grant_reply(status: u16, media: Option<&'static str>) {
 #[case::deadline_seconds(retry_respects_deadline("31"))]
 #[case::deadline_absolute(retry_respects_deadline("Tue, 14 Nov 2023 22:13:51 GMT"))]
 #[case::invalid(malformed_delay_stops_post("retry-after", "abc", None))]
+#[case::negative(malformed_delay_stops_post("retry-after", "-2", None))]
+#[case::trailing_underscore(malformed_delay_stops_post("retry-after", "1_", None))]
+#[case::double_underscore(malformed_delay_stops_post("retry-after", "0__1", None))]
+#[case::mixed_signs(malformed_delay_stops_post("retry-after", "1e-+1", None))]
+#[case::exponent(malformed_delay_stops_post("retry-after", "1e1", None))]
+#[case::missing_integer(malformed_delay_stops_post("retry-after", ".5", None))]
+#[case::missing_fraction(malformed_delay_stops_post("retry-after", "1.", None))]
+#[case::extra_point(malformed_delay_stops_post("retry-after", "1.2.3", None))]
+#[case::leap_second(malformed_delay_stops_post(
+    "retry-after",
+    "Sat, 31 Dec 2016 23:59:60 GMT",
+    None
+))]
+#[case::numeric_zone(malformed_delay_stops_post(
+    "retry-after",
+    "Sat, 31 Dec 2016 23:59:59 +0000",
+    None
+))]
 #[case::seconds(malformed_delay_stops_post("retry-after", "1", Some("2")))]
 #[case::milliseconds(malformed_delay_stops_post("retry-after-ms", "1", Some("2")))]
 #[case::azure(malformed_delay_stops_post("x-ms-retry-after-ms", "1", Some("2")))]
