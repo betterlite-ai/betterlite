@@ -55,10 +55,12 @@ type Jar = IndexMap<(String, String, String), Cookie<'static>>;
 struct RedirectCookies(Mutex<HashMap<Origin, Jar>>);
 
 impl CookieStore for RedirectCookies {
-    fn set_cookies(&self, headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
+    fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
         let mut jars = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let jar = jars.entry(url.origin()).or_default();
-        for parsed in headers.filter_map(|header| Cookie::parse(header.to_str().ok()?, url).ok()) {
+        for parsed in
+            cookie_headers.filter_map(|header| Cookie::parse(header.to_str().ok()?, url).ok())
+        {
             let key = (
                 String::from(&parsed.domain),
                 String::from(&parsed.path),
