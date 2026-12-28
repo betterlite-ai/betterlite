@@ -58,6 +58,7 @@ impl Video {
         if let Some(answer) = mock_answer(self.1, mock.as_ref())? {
             return Ok(VideoReply::Json(convert(&answer)?));
         }
+        let route = page::route(self.1, &fields);
         let (outbound, provider, model) =
             wire::prepare(self.1, &self.0, fields, custom.as_deref(), upload)?;
         let sent = self.0.client.send_buffered(outbound);
@@ -65,7 +66,7 @@ impl Video {
         if response.status >= 400 && !matches!(self.1, Kind::Content | Kind::List | Kind::Status) {
             return Err(error::upstream(&response, &model, &self.0.redactor));
         }
-        answer(self.1, &provider, &model, response.body)
+        answer(self.1, &provider, &model, response.body, route)
     }
 }
 fn mock_answer(kind: Kind, mock: Option<&Json>) -> Result<Option<Json>, GenericError> {
@@ -100,13 +101,14 @@ fn answer(
     provider: &str,
     model: &str,
     body: Vec<u8>,
+    route: Option<RequestMap>,
 ) -> Result<VideoReply, GenericError> {
     let json = match kind {
         Kind::Content => return Ok(VideoReply::Bytes(body)),
         Kind::Generation => {
             convert(&create::create_response(model, &body, Some(provider)).map_err(internal)?)?
         }
-        Kind::List => return page::answer(&body, provider),
+        Kind::List => return page::answer(&body, provider, route),
         Kind::Status => {
             convert(&status::status_response(&body, Some(provider)).map_err(internal)?)?
         }

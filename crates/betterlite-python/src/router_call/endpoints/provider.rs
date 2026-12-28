@@ -49,6 +49,15 @@ struct Provider {
     resources: Resources,
     api_base: Arc<RuntimeApiBase>,
 }
+struct BlockingList(Executor);
+#[async_trait]
+impl GenericCallExecutor for BlockingList {
+    async fn call(&self, mut request: GenericRequest) -> Answer {
+        // The shared page adapter uses the deployment id only to synthesize async routing metadata.
+        request.args.shift_remove("model_info");
+        self.0.call(request).await
+    }
+}
 pub(super) struct Calls<T = ProxiedClient>(
     pub(super) Arc<SessionState>,
     pub(super) Arc<dyn WrapperClock>,
@@ -104,8 +113,9 @@ pub(in crate::router_call) fn entries(
         Arc::new(move || timer.monotonic()),
         SdkCapability::AVAILABLE,
     );
+    let calls = Calls(Arc::clone(&state), Arc::clone(&clock), credentials);
     let executor: Executor = Arc::new(Provider {
-        calls: Arc::new(Calls(Arc::clone(&state), Arc::clone(&clock), credentials)),
+        calls: Arc::new(calls),
         resources,
         api_base: Arc::clone(&api_base),
     });
@@ -114,6 +124,11 @@ pub(in crate::router_call) fn entries(
     videos.extend(resources::containers(&state, &api_base)?);
     for (name, adapter) in &videos {
         if let Some(blocking) = name.strip_prefix('a') {
+            if blocking == "video_list" {
+                let plain = BlockingList(Arc::clone(adapter));
+                entries.push((blocking.to_owned(), Arc::new(plain)));
+                continue;
+            }
             entries.push((blocking.to_owned(), Arc::clone(adapter)));
         }
     }

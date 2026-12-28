@@ -77,24 +77,63 @@ fn endpoint_blocking_video_list(#[case] body: &str, #[case] status: &str) {
     assert_eq!(page, arguments(body));
 }
 
+#[test]
+fn endpoint_async_page_adapter() {
+    let (result, _, _) = resource(
+        "avideo_list",
+        r#"{"model":"openai/sora-2","model_info":{"id":"east"},"litellm_metadata":{"model_group":"public"}}"#,
+        r#"{"data":[]}"#,
+        "200 OK",
+    );
+    let GenericOutcome::Json(page) = result.unwrap() else {
+        panic!("expected an async page");
+    };
+    let hidden = object_field(&page, "_hidden_params").unwrap();
+    assert_eq!(
+        object_field(hidden, "model_id"),
+        Some(&Json::Text("east".to_owned()))
+    );
+    let headers = object_field(hidden, "additional_headers").unwrap();
+    assert_eq!(
+        object_field(headers, "x-litellm-model-group"),
+        Some(&Json::Text("public".to_owned()))
+    );
+}
+
 #[rstest]
-#[case::page(r#"{"data":[]}"#, "200 OK")]
-#[case::error(r#"{"error":{"message":"denied"}}"#, "400 Bad Request")]
-fn endpoint_video_list_route(#[case] body: &str, #[case] status: &str) {
+#[case::page(r#"{"data":[]}"#, "200 OK", "public", false)]
+#[case::error(
+    r#"{"error":{"message":"denied"}}"#,
+    "400 Bad Request",
+    "public",
+    false
+)]
+#[case::deployment_id(r#"{"data":[]}"#, "200 OK", "east", false)]
+#[case::specific(r#"{"data":[]}"#, "200 OK", "openai/sora-2", true)]
+fn endpoint_video_list_route(
+    #[case] body: &str,
+    #[case] status: &str,
+    #[case] model: &str,
+    #[case] specific: bool,
+) {
     Python::initialize();
-    let server = serve(
-        reply(status, &[("content-type", "application/json")], body),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let response = reply(status, &[("content-type", "application/json")], body);
+    let server = serve(response, Duration::ZERO).unwrap();
+    let limits = if model == "public" {
+        ""
+    } else {
+        r#""rpm":7,"tpm":100,"#
+    };
     let settings = format!(
-        r#"{{"num_retries":0,"model_list":[{{"model_name":"public","model_info":{{"id":"east"}},"litellm_params":{{"model":"openai/sora-2","api_base":"http://{}/v1","api_key":"sk-test"}}}}]}}"#,
+        r#"{{"num_retries":0,"model_list":[{{"model_name":"public","model_info":{{"id":"east"}},"litellm_params":{{{limits}"model":"openai/sora-2","api_base":"http://{}/v1","api_key":"sk-test"}}}}]}}"#,
         server.address
     );
     let (built, caches) = assemble_endpoints(&settings);
     let router = from_assembled(built, caches).unwrap();
     let endpoints = NativeRouterEndpoints::new(&router).unwrap();
-    let args = arguments(r#"{"model":"public"}"#);
+    let args = arguments(&format!(
+        r#"{{"model":"{model}","specific_deployment":{specific}}}"#
+    ));
     let result = get_runtime().block_on(endpoints.0.factory.call("avideo_list", args));
     assert!(server.finish().unwrap().line.starts_with("GET /v1/videos "));
     let GenericOutcome::Json(Json::Object(page)) = result.unwrap() else {
@@ -109,7 +148,7 @@ fn endpoint_video_list_route(#[case] body: &str, #[case] status: &str) {
     };
     assert_eq!(
         headers.get("x-litellm-model-group"),
-        Some(&Json::Text("public".to_owned()))
+        Some(&Json::Text(model.to_owned()))
     );
     assert!(!headers.keys().any(|key| key.starts_with("x-ratelimit-")));
     assert_eq!(page.contains_key("data"), status == "200 OK");
