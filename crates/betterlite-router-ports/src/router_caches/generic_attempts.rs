@@ -186,7 +186,7 @@ impl Monitor {
         let responses = matches!(attempt.call_type.as_str(), "responses" | "aresponses");
         for value in self.events(bytes) {
             if responses {
-                match response_terminal(&value) {
+                match response_terminal(&value, &attempt) {
                     Err(class) => return attempt.failure(&class, None).await,
                     Ok(true) => return attempt.success(total_tokens(&value)),
                     Ok(false) => continue,

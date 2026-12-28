@@ -1,3 +1,5 @@
+mod responses;
+
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -53,7 +55,14 @@ struct Reply<T>(Mutex<Option<Result<T, GenericError>>>);
 #[async_trait]
 impl GenericCallExecutor for Reply<GenericOutcome> {
     async fn call(&self, call: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        assert_eq!(call.args.get("model"), Some(&Json::Text("chat".to_owned())));
+        let expected = match call.call_type.as_str() {
+            "responses" | "aresponses" => "openai/gpt-4o-mini",
+            _ => "chat",
+        };
+        assert_eq!(
+            call.args.get("model"),
+            Some(&Json::Text(expected.to_owned()))
+        );
         self.0.lock().unwrap().take().unwrap()
     }
 }
@@ -84,6 +93,12 @@ fn target_for<T>(result: Result<T, GenericError>) -> Callbacks<Reply<T>> {
 
 fn call(id: &str, name: &str) -> GenericRequest {
     let mut args = request(id);
+    if matches!(name, "responses" | "aresponses") {
+        args.insert(
+            "model".to_owned(),
+            Json::Text("openai/gpt-4o-mini".to_owned()),
+        );
+    }
     let meta = args.shift_remove("metadata").unwrap();
     args.insert("litellm_metadata".to_owned(), meta);
     GenericRequest {

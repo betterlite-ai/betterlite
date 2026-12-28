@@ -11,12 +11,15 @@ use betterlite_core::api::responses_stream_primitives::decode::JsonShape;
 use betterlite_core::api::responses_stream_primitives::error_fields::{
     StreamErrorAttributes, StreamErrorObject, error_status_and_message,
 };
+use betterlite_core::api::responses_stream_primitives::failure::map_stream_error_to_exception;
 use betterlite_core::stream_log_assembly::responses::logging_usage;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::fields::usage::{ResponseUsage, get_usage_from_response_obj};
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::Json;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_router::router_predicates::params::{ParamSupport as _, ResolvedProvider};
 use betterlite_router::routing_state::metadata::COUNTED_TOKENS_KEY;
 use betterlite_sdk::call_setup::RequestMap;
 use std::convert::Infallible;
@@ -38,8 +41,9 @@ use betterlite_router::routing_value_store::{Clock, RoutingValueStore, StoreErro
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::router_call_types::ports::Executor;
 
-use self::attempts::{AttemptLeg, Callbacks};
+use self::attempts::{Attempt, AttemptLeg, Callbacks};
 use self::generic_attempts::{ExecutorCallbacks, provider_class};
+use crate::proxy_router::pre_call_inputs::RouterParams;
 use crate::router_source::RouterSource;
 use betterlite_sdk::router_passthrough::ALLM_PASSTHROUGH_ROUTE;
 
@@ -241,7 +245,7 @@ fn callback_params(request: &RequestMap) -> RequestMap {
     params
 }
 
-fn response_terminal(event: &Json) -> Result<bool, ErrorClass> {
+fn response_terminal(event: &Json, attempt: &Attempt) -> Result<bool, ErrorClass> {
     let payload = match object_field(event, "type").and_then(JsonShape::optional_str) {
         Some("response.completed" | "response.incomplete") => return Ok(true),
         Some("response.failed") => object_field(event, "response").unwrap_or(event),
@@ -254,11 +258,35 @@ fn response_terminal(event: &Json) -> Result<bool, ErrorClass> {
     } else {
         StreamErrorObject::Attributes(StreamErrorAttributes::default())
     };
+    if let Some(target) = &attempt.provider
+        && let Ok(redactor) = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
+    {
+        return Err(map_stream_error_to_exception(
+            object,
+            &target.model,
+            &target.custom_llm_provider,
+            &redactor,
+        ));
+    }
     let (status, message) = error_status_and_message(object);
     Err(provider_class(Some(status), &message))
 }
 
 impl<T: ?Sized> Callbacks<T> {
+    fn response_provider(&self, name: &str, request: &RequestMap) -> Option<ResolvedProvider> {
+        if !matches!(name, "responses" | "aresponses") {
+            return None;
+        }
+        let model = request.get("model")?.optional_str()?;
+        let provider = request
+            .get("custom_llm_provider")
+            .and_then(JsonShape::optional_str);
+        RouterParams {
+            source: Arc::clone(&self.source),
+        }
+        .resolve_provider(model, provider)
+    }
+
     #[must_use]
     pub fn observe_passthrough(&self, params: &RequestMap, result: SuccessResult) -> SuccessResult {
         if matches!(result, SuccessResult::Other(Json::Null)) {

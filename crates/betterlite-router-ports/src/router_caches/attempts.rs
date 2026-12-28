@@ -21,6 +21,7 @@ use betterlite_router::router_observations::success::{
     ObservationMetadata, SuccessEvent, on_success,
 };
 use betterlite_router::router_observations::usage::DeploymentUsage;
+use betterlite_router::router_predicates::params::ResolvedProvider;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_sdk::call_setup::RequestMap;
@@ -66,6 +67,7 @@ pub(super) struct Attempt {
     leg: AttemptLeg,
     pub(super) call_type: String,
     pub(super) params: RequestMap,
+    pub(super) provider: Option<ResolvedProvider>,
     start: DateTime<FixedOffset>,
 }
 
@@ -119,6 +121,7 @@ impl<T: ?Sized> Callbacks<T> {
             clock: Arc::clone(&self.clock),
             leg: self.leg,
             call_type: call_type.to_owned(),
+            provider: self.response_provider(call_type, request),
             params,
             start: self.clock.now(),
         }
