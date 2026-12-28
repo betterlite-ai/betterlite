@@ -1,7 +1,7 @@
 id: B3372
 milestone: M5 api families
 title: Container file route registration and JSON requests
-status: todo
+status: done
 depends_on: [B3360, B3371, B7430, B004, B10059, B732, B756, B003, B8801, B8635, B7326, B3362, B8804, B8802, B080, B860, B9942]
 file: tasks/B3372-container-file-routes.yaml
 covers:
@@ -9,7 +9,7 @@ covers:
   - "litellm/proxy/container_endpoints/endpoints.py"
 parent: B094
 split_from: B094
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4806
