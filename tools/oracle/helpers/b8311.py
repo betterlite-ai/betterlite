@@ -16,7 +16,7 @@ REFERER_HEADERS: Final[tuple[str, ...]] = (
     "http-referer",
     "x-title",
 )
-ENV_PREFIXES: Final[tuple[str, ...]] = ("OPENROUTER_", "OR_", "VERCEL_")
+ENV_PREFIXES: Final[tuple[str, ...]] = ("OPENROUTER_", "OR_", "VERCEL_", "EDENAI_")
 
 CHAT_ANSWER: Final[JsonValue] = {
     "id": "chatcmpl-1",
@@ -59,6 +59,8 @@ class Globals(TypedDict):
 
 
 class OptionalParams(TypedDict):
+    response_format: NotRequired[str]
+    speed: NotRequired[int]
     temperature: NotRequired[int]
     top_p: NotRequired[int]
     stop: NotRequired[list[str]]
@@ -66,11 +68,12 @@ class OptionalParams(TypedDict):
 
 
 class Case(TypedDict):
-    op: Literal["chat", "embedding"]
-    provider: Literal["openrouter", "vercel_ai_gateway"]
+    op: Literal["chat", "embedding", "speech"]
+    provider: Literal["openrouter", "vercel_ai_gateway", "edenai"]
     model: str
     messages: NotRequired[list[Message]]
     input: NotRequired[str]
+    voice: NotRequired[str]
     api_base: NotRequired[str]
     api_key: NotRequired[str]
     headers: NotRequired[dict[str, str]]
@@ -203,6 +206,23 @@ def params_view(recorded: RequestRecord | None) -> JsonValue:
     }
 
 
+def speech(case: Case, server: AnswerServer, optional: OptionalParams) -> JsonValue:
+    text = case.get("input")
+    if text is None:
+        raise ValueError("the speech case names no input")
+    litellm.speech(
+        model=f"{case['provider']}/{case['model']}",
+        input=text,
+        voice=case.get("voice"),
+        api_base=case.get("api_base"),
+        api_key=case.get("api_key"),
+        response_format=optional.get("response_format"),
+        speed=optional.get("speed"),
+    )
+    recorded = next(item for item in server.requests if item["url"].endswith("/audio/speech"))
+    return {"request": request_view(recorded, server.base), "body": recorded["body"]}
+
+
 def run(input_value: dict[str, JsonValue]) -> JsonValue:
     case = TypeAdapter(Case).validate_python(input_value)
     embedding = case["op"] == "embedding"
@@ -216,6 +236,8 @@ def run(input_value: dict[str, JsonValue]) -> JsonValue:
     )
     try:
         prepared(case, server)
+        if case["op"] == "speech":
+            return speech(case, server, optional)
         if embedding:
             litellm.embedding(
                 model=f"{case['provider']}/{case['model']}",

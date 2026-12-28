@@ -7,4 +7,5 @@ pub mod handler;
 pub mod images;
 pub mod logging;
 pub mod models;
+pub mod speech;
 mod tests;

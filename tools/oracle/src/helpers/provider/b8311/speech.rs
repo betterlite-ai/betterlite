@@ -1,0 +1,72 @@
+use betterlite_openai::edenai_common::EdenAiEnv;
+use betterlite_openai::openai_base_config::Object;
+use betterlite_oracle_helper_api::error::OrHelperError as _;
+use betterlite_oracle_helper_api::helper::HelperResult;
+use betterlite_provider::api::speech_http::{SpeechCall, SpeechParams};
+use betterlite_provider::api::speech_provider_contract::{SpeechHeaders, SpeechRequestInput};
+use betterlite_provider::gateway_provider_dispatch::context::DispatchSettings;
+use betterlite_provider::gateway_provider_dispatch::speech::prepare;
+use secrecy::SecretString;
+use serde_json::json;
+
+use super::fixtures::{environment, section_settings};
+use super::input::{Case, Provider, as_object};
+use super::input_failure;
+
+pub(super) fn run(case: &Case) -> HelperResult {
+    if case.provider != Provider::Edenai {
+        return Err(input_failure(format!(
+            "{} has no speech arm",
+            case.provider.slug()
+        )));
+    }
+    let settings = section_settings(case, &environment(case));
+    let env = EdenAiEnv::from(DispatchSettings::from(&settings));
+    let params = SpeechParams {
+        api_key: case.api_key.clone().map(SecretString::from),
+        api_base: case.api_base.clone(),
+        ssl_verify: None,
+    };
+    let optional = as_object(case.optional_params.as_ref())?;
+    let call = SpeechCall {
+        model: &case.model,
+        input: case
+            .input
+            .as_deref()
+            .ok_or_else(|| input_failure(String::from("the speech case names no input")))?,
+        voice: None,
+        optional_params: &serde_json::from_value(serde_json::to_value(optional)?)?,
+        litellm_params: &Object::new(),
+        extra_headers: None,
+        params: &params,
+        timeout: None,
+    };
+    let prepared = prepare(call, case.voice.as_ref(), None, &env).or_value_error()?;
+    let config = prepared.config();
+    let request = &prepared.call;
+    let headers = config.validate_environment(
+        &SpeechHeaders::new(),
+        request.model,
+        params.api_key.as_ref(),
+        params.api_base.as_deref(),
+    );
+    let url = config
+        .complete_url(
+            request.model,
+            params.api_base.as_deref(),
+            request.litellm_params,
+        )
+        .or_value_error()?;
+    let body = config.speech_request(&SpeechRequestInput {
+        model: request.model,
+        input: request.input,
+        voice: request.voice,
+        optional_params: request.optional_params,
+        litellm_params: request.litellm_params,
+        headers: &headers,
+    });
+    Ok(json!({
+        "request": {"url": url, "headers": {"authorization": headers.get("Authorization")}},
+        "body": body.dict_body,
+    }))
+}
