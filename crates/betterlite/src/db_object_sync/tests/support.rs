@@ -20,6 +20,7 @@ use betterlite_prompts::registry::mutation::prompt_registry_mutation::methods::P
 use betterlite_prompts::registry::prompt_endpoint_contracts::rows::{PromptRow, PromptRowJson};
 use betterlite_prompts::registry::prompt_registry::InMemoryPromptRegistry;
 use betterlite_router::search_tool_routing::entry::SearchToolList;
+use betterlite_server::state::auth_request_policy::RunningSettings;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
@@ -406,6 +407,7 @@ fn build_overlay(general: &JsonValue, runtime: Arc<dyn RuntimeSink>) -> OverlayS
         .general_settings
         .apply_db_row(DbRow::GeneralSettings, settings_mapping(Some(general)));
     OverlayState {
+        policy: Arc::new(RunningSettings::from(&config)),
         config: Arc::new(Mutex::new(config)),
         secrets: RawSecretManager::new(secret_lookup(None), Arc::new(PythonHooks::new(None))),
         runtime,
