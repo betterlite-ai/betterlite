@@ -135,7 +135,7 @@ steps:
           - *history
           - *history
           - {role: assistant, content: Noted.}
-          - {role: user, content: What did I say?}
+          - {role: user, content: "What did I say?"}
     compare:
       headers: [content-type]
       headers_present: []
