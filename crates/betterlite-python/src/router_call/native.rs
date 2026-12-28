@@ -1,3 +1,4 @@
+mod video_usage;
 use std::sync::Arc;
 
 use crate::responses::session::SessionState;
@@ -11,8 +12,7 @@ use betterlite_router_ports::router_caches::generic_attempts::{
     ExecutorCallbacks, MessagesCallbacks,
 };
 use betterlite_router_ports::router_caches::scheduler::request_scheduler;
-use betterlite_sdk::call_wrapper::ports::WrapperClock;
-use betterlite_sdk::call_wrapper::target::CallTarget;
+use betterlite_sdk::call_wrapper::{ports::WrapperClock, target::CallTarget};
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, SyncAnswer};
 use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts};
@@ -281,9 +281,10 @@ pub(super) fn from_assembled(mut built: Assembled, caches: RouterCaches) -> PyRe
     let inner = Arc::clone(&parts.messages);
     let messages = MessagesCallbacks::new(inner, source, &caches, clock, AttemptLeg::Async);
     parts.messages = Arc::new(messages);
-    let entries = ExecutorCallbacks::wrap(&built.endpoints.entries, |_, executor| {
+    let mut entries = ExecutorCallbacks::wrap(&built.endpoints.entries, |_, executor| {
         ExecutorCallbacks::new(executor, source, &caches, clock, AttemptLeg::Async)
     });
+    video_usage::install(&mut entries, &built.router, &caches, clock);
     let generic = RouterGeneric::new(parts.clone(), entries)
         .map_err(|error| native(NativeErrorPayload::plain(VALUE_ERROR, error.to_string())))?;
     Ok(NativeRouter {

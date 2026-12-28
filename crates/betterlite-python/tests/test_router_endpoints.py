@@ -65,13 +65,15 @@ TEXT_REPLY: TypeAdapter[u.TextCompletionResponse] = TypeAdapter(
 
 def router_for(
     base: str | None, model: str, key: str = GOOD_KEY, *, group: str = "public",
-    **defaults: JsonValue,
+    limits: dict[str, int] | None = None, **defaults: JsonValue,
 ) -> RouterEndpoints:
     params: dict[str, JsonValue] = {
         "model": model if "/" in model else f"openai/{model}", "api_key": key,
     }
     if base is not None:
         params["api_base"] = base
+    if limits is not None:
+        params.update(limits)
     entry: JsonValue = {"model_name": group, "litellm_params": params, "model_info": {"id": "east"}}
     settings = {"model_list": [entry], "num_retries": 0, "default_litellm_params": defaults}
     return RouterEndpoints(NativeRouterEndpoints(NativeRouter(json.dumps(settings), TOOL_CALLS)))
@@ -797,13 +799,19 @@ def test_calls_video_error(operation: str, arguments: dict[str, CallValue]) -> N
 
 
 def test_calls_video_list() -> None:
+    limits = {"rpm": 7, "tpm": 120}
     with closing(VideoServer()) as server:
-        router = router_for(server.url, "sora-2")
+        router = router_for(server.url, "sora-2", limits=limits)
         page = JSON_OBJECT.validate_python(router.video_list(model="public"))
         listed = JSON_OBJECT.validate_python(asyncio.run(router.avideo_list(model="public")))
     assert "_hidden_params" not in page
     hidden = JSON_OBJECT.validate_python(listed.pop("_hidden_params"))
     assert hidden["model_id"] == "east"
+    headers = JSON_OBJECT.validate_python(hidden["additional_headers"])
+    assert headers["x-ratelimit-limit-requests"] == limits["rpm"]
+    assert headers["x-ratelimit-remaining-requests"] == limits["rpm"] - 1
+    assert headers["x-ratelimit-limit-tokens"] == limits["tpm"]
+    assert headers["x-ratelimit-remaining-tokens"] == limits["tpm"]
     assert page == listed
     assert page["data"]
 
@@ -829,10 +837,8 @@ def test_calls_video_get_errors() -> None:
 
 
 def test_calls_video_status() -> None:
-    with (
-        rejecting_provider(400, "sora-2", kind="bad_input") as router,
-        pytest.raises(errors.InternalServerError) as raised,
-    ):
+    server = rejecting_provider(400, "sora-2", kind="bad_input")
+    with server as router, pytest.raises(errors.InternalServerError) as raised:
         asyncio.run(router.avideo_status(model="public", video_id="vid-1"))
     error = raised.value
     assert error.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
@@ -865,10 +871,8 @@ def test_calls_sdk_status(
     *,
     with_code: bool,
 ) -> None:
-    with (
-        rejecting_provider(status, with_code=with_code) as router,
-        pytest.raises(expected) as raised,
-    ):
+    server = rejecting_provider(status, with_code=with_code)
+    with server as router, pytest.raises(expected) as raised:
         asyncio.run(sdk_call(router, operation))
     error = raised.value
     assert error.type == "invalid_request_error"
@@ -961,12 +965,9 @@ def check_container(result: Answer, base: str) -> None:
 def test_calls_container_files() -> None:
     with closing(FileServer()) as server:
         router = router_for(f"{server.url}/v1", GOOD_MODEL)
-        retrieved = asyncio.run(router.aretrieve_container_file(
-            model="public", container_id=CONTAINER_ID, file_id=FILE_ID,
-        ))
-        deleted = asyncio.run(router.adelete_container_file(
-            model="public", container_id=CONTAINER_ID, file_id=FILE_ID,
-        ))
+        args = {"model": "public", "container_id": CONTAINER_ID, "file_id": FILE_ID}
+        retrieved = asyncio.run(router.aretrieve_container_file(**args))
+        deleted = asyncio.run(router.adelete_container_file(**args))
         match retrieved, deleted:
             case ct.ContainerFileObject() as file, ct.DeleteContainerFileResponse() as deletion:
                 assert file.id == deletion.id == FILE_ID

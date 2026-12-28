@@ -111,5 +111,58 @@ fn endpoint_video_list_route(#[case] body: &str, #[case] status: &str) {
         headers.get("x-litellm-model-group"),
         Some(&Json::Text("public".to_owned()))
     );
+    assert!(!headers.keys().any(|key| key.starts_with("x-ratelimit-")));
     assert_eq!(page.contains_key("data"), status == "200 OK");
+}
+
+#[rstest]
+#[case::page("200 OK", r#"{"data":[]}"#, 135)]
+#[case::error("400 Bad Request", r#"{"error":{"message":"denied"}}"#, 135)]
+#[case::provider(
+    "200 OK",
+    r#"{"data":[],"_hidden_params":{"additional_headers":{"x-ratelimit-remaining-tokens":9}}}"#,
+    9
+)]
+fn endpoint_video_list_usage(#[case] status: &str, #[case] body: &str, #[case] remaining: i64) {
+    Python::initialize();
+    let server = serve(
+        reply(status, &[("content-type", "application/json")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let router = video_usage_router(server.address);
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let args = arguments(r#"{"model":"public"}"#);
+    let result = get_runtime().block_on(endpoints.0.factory.call("avideo_list", args));
+    assert!(server.finish().unwrap().line.starts_with("GET /v1/videos "));
+    let GenericOutcome::Json(page) = result.unwrap() else {
+        panic!("expected a video list response");
+    };
+    let hidden = object_field(&page, "_hidden_params").unwrap();
+    let headers = object_field(hidden, "additional_headers").unwrap();
+    let value = |key| object_field(headers, key).unwrap();
+    let number = |count: i64| Json::Number(Number::from(count));
+    assert_eq!(
+        value("x-litellm-model-group"),
+        &Json::Text("public".to_owned())
+    );
+    assert_eq!(value("x-ratelimit-limit-requests"), &number(10));
+    assert_eq!(value("x-ratelimit-remaining-requests"), &number(8));
+    assert_eq!(value("x-ratelimit-limit-tokens"), &number(150));
+    assert_eq!(value("x-ratelimit-remaining-tokens"), &number(remaining));
+}
+
+fn video_usage_router(address: SocketAddr) -> NativeRouter {
+    let settings = format!(
+        r#"{{"num_retries":0,"model_list":[
+        {{"model_name":"public","model_info":{{"id":"east"}},"litellm_params":{{"model":"openai/sora-2","rpm":7,"tpm":100,"order":1,"api_base":"http://{address}/v1","api_key":"sk-test"}}}},
+        {{"model_name":"public","model_info":{{"id":"west"}},"litellm_params":{{"model":"openai/sora-2-pro","rpm":3,"tpm":50,"order":2}}}},
+        {{"model_name":"other","model_info":{{"id":"other"}},"litellm_params":{{"model":"openai/sora-2","rpm":9,"tpm":900}}}}
+    ]}}"#
+    );
+    let (built, caches) = assemble_endpoints(&settings);
+    let keys = usage_keys("west", "openai/sora-2-pro", EndpointClock.now().to_utc());
+    caches.counters.write(&keys.tpm, 15, None);
+    caches.counters.write(&keys.rpm, 1, None);
+    from_assembled(built, caches).unwrap()
 }
