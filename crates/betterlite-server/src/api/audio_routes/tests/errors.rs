@@ -221,6 +221,36 @@ async fn speech_bare_model_lookup(#[case] model: &str, #[case] provider: &str) {
     assert_envelope(response, 400, &JsonValue::Null).await;
 }
 
+#[tokio::test]
+async fn speech_bare_model_uses_known_base() {
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = proxy.local_addr().unwrap();
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: voice-v1, custom_llm_provider: minimax, api_base: 'https://api.mistral.ai/v1', api_key: deployed, ssl_verify: false, timeout: 2}}\nlitellm_settings: {{disable_aiohttp_transport: true}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{address}'"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let upstream = async {
+        let (mut socket, _peer) = proxy.accept().await.unwrap();
+        assert!(
+            receive(&mut socket)
+                .await
+                .starts_with("CONNECT api.mistral.ai:443 ")
+        );
+        socket
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .unwrap();
+        let mut tls = speech_tls(b"http/1.1").accept(socket).await.unwrap();
+        assert!(receive(&mut tls).await.starts_with("POST "));
+        tls.write_all(&reply("200 OK", &[], AUDIO)).await.unwrap();
+    };
+    let request = post_json(state, "/v1/audio/speech", SPEECH_BODY);
+    let (response, ()) = timeout(Duration::from_secs(5), join(request, upstream))
+        .await
+        .unwrap();
+    assert_eq!(body_bytes(response).await, b"ID3");
+}
+
 #[rstest]
 #[case::openai_chat("openai/gpt-4o", "")]
 #[case::minimax_chat("minimax/MiniMax-M2", "")]

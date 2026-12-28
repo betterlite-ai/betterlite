@@ -17,13 +17,10 @@ use betterlite_http::error::HttpError;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http::tls::{TlsError, apply_policy};
-use betterlite_models::resolution::ResolutionContext;
-use betterlite_models::resolution::inferred::inferred_provider;
+use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::files::records::BinaryContent;
-use betterlite_router::routing_timeouts::plan::{
-    DeploymentTimeouts, RequestTimeouts, select_timeouts,
-};
+use betterlite_router::routing_timeouts::plan::{RequestTimeouts, select_timeouts};
 use betterlite_router::routing_timeouts::seconds::Seconds;
 use futures_util::StreamExt as _;
 use futures_util::stream;
@@ -117,11 +114,10 @@ fn submission_timeout(
     }
     let settings = routing_timeouts::resolve(&state.config.sections.routing_timeouts)
         .map_err(client_failure)?;
-    let defaults = DeploymentTimeouts::default();
     let params = index
-        .and_then(|position| settings.deployments.get(position))
-        .unwrap_or(&defaults);
-    Ok(select_timeouts(request, params, &settings.router).attempt)
+        .and_then(|position| settings.deployments.get(position).copied())
+        .unwrap_or_default();
+    Ok(select_timeouts(request, &params, &settings.router).attempt)
 }
 
 struct Submission {
@@ -141,9 +137,14 @@ impl Submission {
         context: &ResolutionContext<'_>,
         request: &RequestTimeouts,
     ) -> Result<Self, AudioFailure> {
-        let original = deployment.litellm_model.as_str();
-        if submission_model(deployment).is_some_and(|model| model != original)
-            && inferred_provider(original, context).is_none()
+        let original = ResolutionRequest {
+            model: &deployment.litellm_model,
+            custom_llm_provider: None,
+            api_base: Some(&deployment.api_base),
+            api_key: None,
+        };
+        if submission_model(deployment).is_some_and(|model| model != original.model)
+            && resolve(&original, context).is_err()
         {
             let message = String::from("the speech model has no known provider");
             let mut error = generic_failure(message, Some(String::new()), None, Some(400), None);
