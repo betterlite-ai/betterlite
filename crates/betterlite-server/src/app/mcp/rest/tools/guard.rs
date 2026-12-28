@@ -1,16 +1,31 @@
+mod tests;
 use super::Ports;
+use crate::guardrails::{
+    callback_caps::errors::ProxyHookError,
+    post_call_hooks::{PostCallServices, mcp_result::post_mcp_call_hook},
+};
 use crate::proxy_logging::state::route_hooks::pre_call_hook;
+use crate::proxy_logging::{
+    hook_ports::{a2a_text::A2aResponseText, deferral::PolicyDeferral, live::LiveGuardrails},
+    state::callbacks::callbacks,
+    stream_guardrails::stream_parts,
+    translations::stream::stream_translations,
+};
+use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_db::{budget_permission_rows::JsonData, mcp_stored_contracts::JsonValue};
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
+use betterlite_mcp::client::tools::result::CallToolResult;
+use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::{
     catalog_guard::guard::{CallerContext, GuardrailCallContext, GuardrailFailure, GuardrailHook},
     hook_payloads::{McpHookKwargs, to_llm::AuthGuardrails},
+    ops_execution::{guardrails::PostCallGuardrails, types::RequestData},
     tool_listing::alerts::{AlertRequest, AlertSender},
     tool_precheck::{data::synthetic_data, hooks::McpGuardrailHooks as _},
 };
-use std::{collections::BTreeMap, convert::Infallible, fmt::Display};
+use std::{collections::BTreeMap, convert::Infallible, fmt::Display, sync::Arc};
 
 impl AlertSender for Ports {
     type Error = Infallible;
@@ -54,9 +69,7 @@ fn kwargs(
     context: &GuardrailCallContext<'_>,
     caller: CallerContext,
 ) -> Result<McpHookKwargs, GuardrailFailure> {
-    let schema = serde_json::to_value(context.input_schema)
-        .and_then(serde_json::from_value)
-        .map_err(failure)?;
+    let schema = convert(context.input_schema).map_err(failure)?;
     Ok(McpHookKwargs {
         name: context.tool_name.to_owned(),
         server_name: Some(context.server_name.to_owned()),
@@ -94,8 +107,56 @@ impl GuardrailHook for Ports {
         ))
         .await
         .map_err(failure)?;
-        serde_json::to_value(output)
-            .and_then(serde_json::from_value)
-            .map_err(failure)
+        convert(&output).map_err(failure)
+    }
+}
+
+fn post_services(ports: &Ports) -> Result<PostCallServices, ProxyHookError> {
+    let logging = &ports.hooks.logging;
+    let parts = stream_parts(logging)
+        .ok_or_else(|| ProxyHookError::Other("MCP guardrail pipeline unavailable".to_owned()))?;
+    let live = Arc::new(LiveGuardrails {
+        logging: Arc::downgrade(logging),
+    });
+    let translations = stream_translations(&ports.state, live)
+        .map_err(|error| ProxyHookError::Other(error.to_string()))?;
+    Ok(PostCallServices {
+        pipelines: Arc::clone(&parts.pipelines),
+        deferral: Arc::new(PolicyDeferral {
+            policies: Arc::clone(&ports.hooks.policies),
+            logging: Arc::downgrade(logging),
+        }),
+        deployments: parts.deployments.clone(),
+        pipeline_callbacks: Arc::clone(&parts.pipeline_callbacks),
+        a2a_text: Arc::new(A2aResponseText),
+        stream_translation: Arc::new(translations),
+    })
+}
+
+#[async_trait]
+impl PostCallGuardrails for &Ports {
+    async fn post_mcp_call(
+        &self,
+        result: CallToolResult,
+        data: &RequestData,
+        auth: Option<&UserAPIKeyAuth>,
+    ) -> Result<CallToolResult, ProxyHookError> {
+        let logging = &self.hooks.logging;
+        let listed = callbacks(logging).await;
+        let capabilities = logging.core.capability_cache.capabilities(&listed);
+        if !capabilities.guardrails.has_guardrail {
+            return Ok(result);
+        }
+        let services = post_services(self)?;
+        let mut request = convert(data)?;
+        let guarded = Box::pin(post_mcp_call_hook(
+            &services,
+            convert(&result)?,
+            &mut request,
+            auth,
+            &capabilities,
+        ))
+        .await?;
+        convert(&guarded)
     }
 }
