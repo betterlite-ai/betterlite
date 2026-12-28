@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use betterlite_config::loader::EnvironmentLookup;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_spend::finops::cloudzero_routes::state::CloudZeroRoutesState;
 use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
 use betterlite_server_spend::finops::vantage_exports::ExportState;
@@ -66,13 +67,14 @@ pub(super) async fn start(shared: &Shared) {
     if !loggers.has_registered_in(VantageCallbackList::Callbacks) {
         return;
     }
-    // The scheduler also registers settings-only loggers, which DELETE must remove completely.
+    // A reload clears the settings store while fetching rows, but keeps the last resolved snapshot.
     let live = shared.config_sync.live_config.lock().await;
-    let Some(callbacks) = live.litellm_settings.get("callbacks") else {
-        return;
-    };
-    let configured = callbacks.as_str() == Some(VANTAGE_CALLBACK)
-        || callbacks.as_array().is_some_and(|names| {
+    let configured = live
+        .snapshot
+        .get("litellm_settings")
+        .and_then(|settings| settings.get("callbacks"))
+        .and_then(JsonValue::as_array)
+        .is_some_and(|names| {
             names
                 .iter()
                 .any(|name| name.as_str() == Some(VANTAGE_CALLBACK))
