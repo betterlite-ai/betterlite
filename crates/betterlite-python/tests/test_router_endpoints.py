@@ -43,7 +43,7 @@ from vector_server import (
 )
 
 import betterlite
-from betterlite._completion.arguments import JSON, JSON_OBJECT, MESSAGES, SessionLike
+from betterlite._completion.arguments import JSON_OBJECT, MESSAGES, SessionLike
 from betterlite._completion.errors import SdkAPIError
 from betterlite._endpoints.payload import CallValue
 from betterlite._native import NativeRouter, NativeRouterEndpoints
