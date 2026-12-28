@@ -1,21 +1,18 @@
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::auth_limit_inputs::deployment::DeploymentLimitCatalog;
 use betterlite_auth::rejection_provider::{DeploymentSnapshot, ProviderResolution, SnapshotError};
-use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest, ResolvedModel, resolve};
-use betterlite_rate_limit::limiter_assembly::router_model_groups::RouterModelGroupResolver;
 use betterlite_rate_limit::limiter_records::ModelGroupResolver;
 use betterlite_rate_limit::request_scopes::deployment_health::{
     DeploymentHealthError, DeploymentHealthSource, DeploymentRef,
 };
-use betterlite_router::model_catalog_lookup::alias::{AliasMap, AliasTarget};
+use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
-use indexmap::IndexMap;
 
 use crate::proxy_logging::adapters::limiter::legacy::catalog::HandleDeploymentLimitCatalog;
 use crate::proxy_router::handle::RouterHandle;
@@ -35,7 +32,8 @@ impl DeploymentHealthSource for HandleDeploymentHealth {
             return Ok(None);
         };
         let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&snapshot, &indexes);
         let specs = queries
             .lookup
             .get_model_list(Some(model), None)
@@ -115,39 +113,15 @@ pub(crate) type HandleModelGroups = HandleDeploymentLimitCatalog;
 impl ModelGroupResolver for HandleDeploymentLimitCatalog {
     fn resolve(&self, model: &str) -> Option<String> {
         let router = self.router.get()?;
-        let resolver = RouterModelGroupResolver {
-            aliases: Arc::new(RwLock::new(alias_table(&router.aliases))),
-        };
-        resolver.resolve(model)
+        router
+            .indexes_snapshot()
+            .aliases
+            .get(model)
+            .and_then(AliasTarget::resolved)
+            .map(str::to_owned)
     }
 
     fn deployment_catalog(&self) -> Option<&dyn DeploymentLimitCatalog> {
         Some(self)
     }
-}
-
-fn alias_table(aliases: &AliasMap) -> IndexMap<String, GroupAlias> {
-    let mut table = IndexMap::new();
-    for (alias, target) in aliases {
-        let Some(model) = target.resolved() else {
-            continue;
-        };
-        let hidden = match target {
-            AliasTarget::Item {
-                hidden: Some(Json::Bool(flag)),
-                ..
-            } => *flag,
-            AliasTarget::Name(_) | AliasTarget::Unsupported(_) | AliasTarget::Item { .. } => {
-                bool::default()
-            }
-        };
-        table.insert(
-            alias.clone(),
-            GroupAlias {
-                model: model.to_owned(),
-                hidden,
-            },
-        );
-    }
-    table
 }

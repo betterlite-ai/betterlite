@@ -9,6 +9,8 @@ use betterlite_router::deployment_credentials::selection::{
     deployment_usable_by_team, is_deployment_blocked,
 };
 
+use betterlite_router_ports::proxy_router::indexes::RouterIndexes;
+
 use super::{Routes, input::Resolver};
 use crate::api::vector_file_routes::failure::internal_error;
 use crate::proxy_router::router::ProxyRouter;
@@ -17,6 +19,7 @@ use crate::routing::simple_shuffle::pick_matching;
 pub(super) struct Catalog {
     pub(super) router: Arc<ProxyRouter>,
     snapshot: Arc<DeploymentCatalog>,
+    indexes: Arc<RouterIndexes>,
 }
 
 impl Routes {
@@ -28,13 +31,20 @@ impl Routes {
             (None, None) => return Err(Box::new(internal_error())),
         };
         let snapshot = router.catalog_snapshot();
-        Ok(Some(Arc::new(Catalog { router, snapshot })))
+        Ok(Some(Arc::new(Catalog {
+            indexes: router.indexes_snapshot(),
+            router,
+            snapshot,
+        })))
     }
 }
 
 impl Resolver for Catalog {
     fn resolve(&self, id: &str) -> Option<String> {
-        let lookup = self.router.catalog_queries(&self.snapshot).lookup;
+        let lookup = self
+            .router
+            .catalog_queries(&self.snapshot, &self.indexes)
+            .lookup;
         lookup
             .resolve_model_name(Some(id))
             .inspect_err(|source| tracing::warn!(%source,"character model lookup failed"))
@@ -45,12 +55,12 @@ impl Resolver for Catalog {
 
 impl VideoRouteView for Catalog {
     fn is_recognized_model(&self, model: &str) -> bool {
-        let queries = self.router.catalog_queries(&self.snapshot);
+        let queries = self.router.catalog_queries(&self.snapshot, &self.indexes);
         queries.is_recognized_model(model)
     }
 
     fn map_team_model(&self, model: &str, team_id: &str) -> Option<String> {
-        let queries = self.router.catalog_queries(&self.snapshot);
+        let queries = self.router.catalog_queries(&self.snapshot, &self.indexes);
         queries
             .map_team_model(Some(model), team_id)
             .inspect_err(|source| tracing::warn!(%source,"team model lookup failed"))
@@ -89,7 +99,10 @@ impl Catalog {
         team: Option<&str>,
         specific: bool,
     ) -> Option<&'call ChatDeployment> {
-        let lookup = self.router.catalog_queries(&self.snapshot).lookup;
+        let lookup = self
+            .router
+            .catalog_queries(&self.snapshot, &self.indexes)
+            .lookup;
         let group;
         let rows = if specific {
             self.snapshot.models.as_slice()

@@ -206,6 +206,7 @@ async fn check(
     config: &JsonObject,
 ) -> Result<(), PreviewError> {
     let router = state.shared.router.get().ok_or(PreviewError::NoAccess)?;
+    let indexes = router.indexes_snapshot();
     let ports = build(state).map_err(|_source| PreviewError::NoAccess)?;
     let shared = &ports.central.collaborators;
     let models = ModelAccessContext {
@@ -220,8 +221,8 @@ async fn check(
         admission: &shared.teams.admission(&models),
         catalog: MemberCatalog {
             catalog: &router.catalog_snapshot(),
-            model_group_alias: &router.aliases,
-            routing_groups: &router.routing_groups,
+            model_group_alias: &indexes.aliases,
+            routing_groups: &indexes.routing_groups,
             inferred_provider: router.inferred.as_ref(),
         },
         lookup: Some(&ports.teams),
