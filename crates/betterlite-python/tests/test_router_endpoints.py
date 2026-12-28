@@ -41,6 +41,7 @@ from vector_server import (
     search_payload,
 )
 
+import betterlite
 from betterlite._completion.arguments import JSON, JSON_OBJECT, MESSAGES, SessionLike
 from betterlite._completion.errors import SdkAPIError
 from betterlite._endpoints.payload import CallValue
@@ -97,9 +98,7 @@ def router_for(
     }
     if base is not None:
         params["api_base"] = base
-    entry: dict[str, JsonValue] = {
-        "model_name": group, "litellm_params": params, "model_info": {"id": "east"},
-    }
+    entry: JsonValue = {"model_name": group, "litellm_params": params, "model_info": {"id": "east"}}
     settings: dict[str, JsonValue] = {"model_list": [entry], "num_retries": 0}
     settings["default_litellm_params"] = defaults
     native = NativeRouter(json.dumps(settings), TOOL_CALLS)
@@ -195,14 +194,10 @@ def test_calls_media() -> None:
         assert payload["foo"] == "bar"
 
 
-@pytest.mark.parametrize(
-    "options",
-    [
-        {"model": "public", "drop_params": True},
-        {"model": "public", "timeout": httpx.Timeout(6, connect=2)},
-        {},
-    ],
-)
+@pytest.mark.parametrize("options", [
+    {"model": "public", "drop_params": True},
+    {"model": "public", "timeout": httpx.Timeout(6, connect=2)}, {},
+])
 def test_calls_moderation(options: dict[str, CallValue], monkeypatch: pytest.MonkeyPatch) -> None:
     with closing(EndpointServer()) as server:
         model = "omni-moderation-latest"
@@ -337,17 +332,39 @@ def test_calls_async_unknown() -> None:
         asyncio.run(router.atranscription(b"audio", "public"))
 
 
-@pytest.mark.parametrize(("mock", "expected"), [(None, "hello"), (text.MOCK_TEXT, text.MOCK_TEXT)])
-def test_calls_text(mock: str | None, expected: str) -> None:
+@pytest.mark.parametrize(("model", "options", "want", "drop"), [
+    (text.TEXT_MODEL, {}, "hello", False),
+    (text.TEXT_MODEL, {"mock_response": text.MOCK_TEXT}, text.MOCK_TEXT, False),
+    ("text-completion-inception/mercury-coder", {"mock_tool_calls": text.MOCK_TOOL_CALLS},
+     text.MOCK_DEFAULT, False),
+    ("together_ai/model", {"mock_response": "local", "max_completion_tokens": 2}, "local", False),
+    (text.TEXT_MODEL, {"drop_params": False, "max_completion_tokens": 2, "mock_response": "local"},
+     "local", True),
+])
+def test_calls_text(model: str, options: dict[str, CallValue], want: str, *, drop: bool) -> None:
     with closing(EndpointServer()) as server:
-        router = router_for(f"{server.url}/v1", text.TEXT_MODEL)
-        sync = router.text_completion("public", "hello", mock_response=mock)
-        match sync, asyncio.run(router.atext_completion("public", "hello", mock_response=mock)):
-            case TextCompletionResponse() as first, TextCompletionResponse() as second:
-                assert first.choices[0].text == second.choices[0].text == expected
-            case object():
-                pytest.fail("expected text completions")
-        assert [call["path"] for call in server.calls] == ([] if mock else [text.TEXT_PATH] * 2)
+        router = router_for(f"{server.url}/v1", model)
+        original = betterlite.drop_params
+        try:
+            betterlite.drop_params = drop
+            sync = router.text_completion("public", "hello", **options)
+            match sync, asyncio.run(router.atext_completion("public", "hello", **options)):
+                case TextCompletionResponse() as first, TextCompletionResponse() as second:
+                    assert first.choices[0].text == second.choices[0].text == want
+                case object():
+                    pytest.fail("expected text completions")
+        finally:
+            betterlite.drop_params = original
+        assert [call["path"] for call in server.calls] == ([] if options else [text.TEXT_PATH] * 2)
+
+
+@pytest.mark.parametrize("drop", [False, True])
+def test_calls_text_bias(*, drop: bool) -> None:
+    with closing(text.TextServer()) as server:
+        router = router_for(server.url, "fireworks_ai/llama-v3p1-8b-instruct")
+        router.text_completion("public", "hello", logit_bias={12: -3}, drop_params=drop)
+        (sent,) = server.calls
+        assert sent["body"]["logit_bias"] == {"12": -3}
 
 
 def test_calls_text_timeout() -> None:
@@ -497,13 +514,10 @@ async def sdk_call(router: RouterEndpoints, operation: str, **kwargs: CallValue)
             return await router.aretrieve_batch("public", batch_id=BATCH_ID, **kwargs)
 
 
-@pytest.mark.parametrize(
-    ("operation", "fallback"),
-    [
-        ("create", False), ("retrieve", False), ("cancel", False), ("list", False),
-        ("create", True), ("file", False), ("file", True),
-    ],
-)
+@pytest.mark.parametrize(("operation", "fallback"), [
+    ("create", False), ("retrieve", False), ("cancel", False), ("list", False),
+    ("create", True), ("file", False), ("file", True),
+])
 def test_calls_batch_destination(operation: str, *, fallback: bool) -> None:
     with FileCallServer() as trusted, FileCallServer() as alternate:
         router = router_for(trusted.url, GOOD_MODEL)
@@ -727,10 +741,9 @@ def test_calls_vector_bad_request() -> None:
     check_bodyless(raised.value, HTTPStatus.TOO_MANY_REQUESTS)
 
 
-@pytest.mark.parametrize(
-    ("status", "kind", "expected"),
-    [(400, "bad_input", BadRequestError), (429, "rate_limit_error", RateLimitError)],
-)
+@pytest.mark.parametrize(("status", "kind", "expected"), [
+    (400, "bad_input", BadRequestError), (429, "rate_limit_error", RateLimitError),
+])
 def test_calls_edit_error(status: int, kind: str, expected: type[APIStatusError]) -> None:
     with (
         rejecting_provider(status, "dall-e-2", kind=kind) as router,
@@ -838,18 +851,10 @@ def check_bodyless(error: BadRequestError, status: HTTPStatus) -> None:
 
 
 @pytest.mark.parametrize("operation", ["create", "retrieve", "moderation", "cancel", "file"])
-@pytest.mark.parametrize(
-    ("status", "expected", "with_code"),
-    [
-        (400, BadRequestError, False),
-        (400, BadRequestError, True),
-        (404, NotFoundError, True),
-        (408, Timeout, True),
-        (409, APIError, True),
-        (429, RateLimitError, True),
-        (504, Timeout, True),
-    ],
-)
+@pytest.mark.parametrize(("status", "expected", "with_code"), [
+    (400, BadRequestError, False), (400, BadRequestError, True), (404, NotFoundError, True),
+    (408, Timeout, True), (409, APIError, True), (429, RateLimitError, True), (504, Timeout, True),
+])
 def test_calls_sdk_status(
     operation: str,
     status: int,
@@ -913,15 +918,10 @@ def test_calls_bytes(kind: str) -> None:
     assert answer_from(kind, content) is content
 
 
-@pytest.mark.parametrize(
-    ("wire", "expected"),
-    [
-        ('{"data":[],"_hidden_params":{"model_id":"east"}}', '{"data":[]}'),
-        ('[{"data":[]}]', '[{"data":[]}]'),
-        ("false", "false"),
-        ("null", "null"),
-    ],
-)
+@pytest.mark.parametrize(("wire", "expected"), [
+    ('{"data":[],"_hidden_params":{"model_id":"east"}}', '{"data":[]}'),
+    ('[{"data":[]}]', '[{"data":[]}]'), ("false", "false"), ("null", "null"),
+])
 def test_calls_plain_json(wire: str, expected: str) -> None:
     answer = answer_from("allm_passthrough_route", wire)
     assert answer == JSON.validate_json(expected)

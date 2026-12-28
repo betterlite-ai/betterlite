@@ -147,11 +147,13 @@ fn endpoint_text_affinity_at_header_limit() {
     assert!(head.contains("x-session: stable"));
 }
 
-#[test]
-fn endpoint_text_bad_session() {
+#[rstest]
+#[case::openai("openai/gpt-3.5-turbo-instruct")]
+#[case::inception("text-completion-inception/mercury-coder")]
+fn endpoint_text_bad_session(#[case] model: &str) {
     let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
     let args = arguments(&format!(
-        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","provider_affinity_header":"x-session","litellm_session_id":"bad\nsession"}}"#,
+        r#"{{"model":"{model}","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","provider_affinity_header":"x-session","litellm_session_id":"bad\nsession"}}"#,
         server.address
     ));
     let error = failure("atext_completion", args);
@@ -183,6 +185,21 @@ const LOCAL_MOCK: &str = r#"{"mock_response":"local"}"#;
 )]
 #[case::chat("openai/gpt-4o", INVALID_AFFINITY, Some("BadRequestError"))]
 #[case::together_mock("together_ai/model", LOCAL_MOCK, None)]
+#[case::firerouter(
+    "fireworks_ai/firerouter/long-context",
+    r#"{"tool_choice":"required","mock_response":"local"}"#,
+    None
+)]
+#[case::prefixed(
+    "together_ai/Qwen/Qwen3.6-Plus",
+    r#"{"reasoning_effort":"high","mock_response":"local"}"#,
+    None
+)]
+#[case::namespaced(
+    "Qwen/Qwen3.6-Plus",
+    r#"{"custom_llm_provider":"together_ai","reasoning_effort":"high","mock_response":"local"}"#,
+    None
+)]
 #[case::together_affinity("together_ai/model", INVALID_AFFINITY, Some("BadRequestError"))]
 #[case::together_unsupported(
     "together_ai/model",
@@ -245,11 +262,36 @@ fn endpoint_text_global_drop() {
 }
 
 #[rstest]
+#[case::together(
+    r#"{"model":"together_ai/model","max_completion_tokens":2,"drop_params":false}"#,
+    "InternalServerError",
+    500
+)]
+#[case::together_drop(
+    r#"{"model":"together_ai/model","max_completion_tokens":2,"drop_params":true}"#,
+    "InternalServerError",
+    500
+)]
+#[case::context(r#"{"model":"gpt-3.5-turbo-instruct","context_management":{"edits":[]},"mock_response":"local"}"#, "UnsupportedParamsError", 400)]
+fn endpoint_text_option_error(#[case] options: &str, #[case] kind: &str, #[case] status: u16) {
+    let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
+    let mut args = arguments(&format!(
+        r#"{{"prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1"}}"#,
+        server.address
+    ));
+    args.extend(arguments(options));
+    let error = failure("text_completion", args);
+    assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    assert_eq!(payload.kind, kind);
+    assert_eq!(payload.status_code, Some(status));
+}
+
+#[rstest]
 #[case::fireworks(
     "fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct",
-    r#"{"seed":7,"logit_bias":{"12":-3},"stream_options":{"include_usage":true}}"#
+    r#"{"seed":7,"logit_bias":{"12":-3},"stream_options":{"include_usage":true,"include_obfuscation":true}}"#
 )]
-#[case::together("together_ai/model", r#"{"max_completion_tokens":2}"#)]
 #[case::inception("text-completion-inception/mercury-coder", r#"{"temperature":0.5}"#)]
 fn endpoint_text_mapped_options(
     #[case] model: &str,
@@ -274,6 +316,24 @@ fn endpoint_text_mapped_options(
 }
 
 #[test]
+fn endpoint_text_inception_wire() {
+    let args = arguments(
+        r#"{"model":"text-completion-inception/mercury-coder","prompt":"cat","headers":{"x-test":"base"},"extra_headers":{"X-Test":"extra"},"extra_query":{"audit":1},"extra_body":{"note":"keep"}}"#,
+    );
+    let (result, line, head, body) = call_server("text_completion", args, TEXT_REPLY);
+    result.unwrap();
+    assert!(
+        line.starts_with("POST /v1/fim/completions?audit=1 "),
+        "{line}"
+    );
+    assert!(!head.to_ascii_lowercase().contains("x-test:"));
+    let sent = arguments(&body);
+    assert!(!sent.contains_key("extra_query"));
+    assert!(!sent.contains_key("audit"));
+    assert_eq!(sent.get("note"), Some(&Json::Text("keep".to_owned())));
+}
+
+#[test]
 fn endpoint_text_inception_defaults() {
     let args = arguments(
         r#"{"model":"text-completion-inception/mercury-coder","prompt":"cat","user":"reader","n":1}"#,
@@ -288,9 +348,17 @@ fn endpoint_text_inception_defaults() {
 #[rstest]
 #[case::fireworks("fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct")]
 #[case::inception("text-completion-inception/mercury-coder")]
-fn endpoint_text_provider_limit(#[case] model: &str) {
+fn endpoint_text_provider_limit(
+    #[case] model: &str,
+    #[values(
+        r#""max_completion_tokens":5"#,
+        r#""max_completion_tokens":5,"max_tokens":8"#,
+        r#""max_tokens":8,"max_completion_tokens":5"#
+    )]
+    limits: &str,
+) {
     let args = arguments(&format!(
-        r#"{{"model":"{model}","prompt":"cat","max_completion_tokens":5,"drop_params":true}}"#,
+        r#"{{"model":"{model}","prompt":"cat",{limits},"drop_params":true}}"#,
     ));
     let (result, _line, _head, body) = call_server("text_completion", args, TEXT_REPLY);
     result.unwrap();
@@ -630,6 +698,7 @@ fn endpoint_text_stream_limit(#[case] count: usize, #[case] bytes: usize) {
     "{}"
 )]
 #[case::drop_params(r#"{"drop_params":true,"max_completion_tokens":2}"#, "{}")]
+#[case::drop_context(r#"{"drop_params":true,"context_management":{"edits":[]}}"#, "{}")]
 #[case::drop_stream(r#"{"stream":false,"additional_drop_params":["stream"]}"#, "{}")]
 #[case::unlimited_read(r#"{"timeout":{"connect":2,"read":null,"pool":2,"write":2}}"#, "{}")]
 #[case::unlimited_request_read(

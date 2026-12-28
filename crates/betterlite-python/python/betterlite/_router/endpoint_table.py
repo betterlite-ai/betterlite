@@ -4,9 +4,10 @@ from collections.abc import Coroutine
 from dataclasses import dataclass
 from typing import Final, Generic, Literal, Protocol, TypeAlias, TypeVar, overload
 
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, JsonValue, TypeAdapter
 from typing_extensions import override
 
+import betterlite
 from betterlite import _native
 from betterlite._completion.arguments import (
     JSON,
@@ -34,6 +35,7 @@ from betterlite.types.videos.main import CharacterObject, VideoObject
 Answer: TypeAlias = (
     BaseModel | JsonValue | bytes | calls.RouterStream | calls.MessagesStream
     | responses.BaseResponsesAPIStreamingIterator | TextCompletionStreamWrapper)
+BIAS: Final[TypeAdapter[dict[int | str, JsonValue]]] = TypeAdapter(dict[int | str, JsonValue])
 Reply_co = TypeVar("Reply_co", covariant=True)
 Mode = TypeVar("Mode", Literal[True], Literal[False])
 MODELS: Final[dict[str, type[BaseModel]]] = {
@@ -189,6 +191,11 @@ class BoundCall:
     def request(self, kwargs: dict[str, CallValue]) -> str:
         if self.call_type == "assistants":
             kwargs["_assistant_method"] = self.name
+        if self.call_type in {"text_completion", "atext_completion"}:
+            kwargs["_litellm_drop_params"] = betterlite.drop_params
+            if (bias := kwargs.get("logit_bias")) is not None:
+                values = BIAS.validate_python(bias, strict=True)
+                kwargs["logit_bias"] = {str(key): value for key, value in values.items()}
         return endpoint_request(kwargs.copy())
 
     def sync(

@@ -17,6 +17,7 @@ use betterlite_models::headers::{
     provider_specific::{ProviderSpecificHeader, provider_specific_headers},
 };
 use betterlite_openai::agent_and_diffusion_hosts::inception_fim::SUPPORTED_PARAMS as FIM;
+use betterlite_openai::fireworks_ai_text_completion::extra_body::map_extra_body_params;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_policy::SUPPORTED_PARAMS;
 use betterlite_sdk::completion_request::{
@@ -29,19 +30,15 @@ const MOCK_OPTIONS: [&str; 3] = ["mock_response", "mock_tool_calls", "mock_timeo
 
 // The chat fallback needs the original user message to apply the system prompt once.
 pub(super) fn project_prompt(args: &mut RequestMap) -> Result<Option<Vec<Json>>, GenericError> {
-    let system = opt_text(args, "litellm_system_prompt")?;
+    let instruction = opt_text(args, "litellm_system_prompt")?.filter(|prompt| !prompt.is_empty());
     let supports_system = match args.shift_remove("supports_system_message") {
         None | Some(Json::Null) => true,
         Some(Json::Bool(supports)) => supports,
         Some(_) => return Err(argument("supports_system_message", "a boolean")),
     };
-    let Some(system) = system.filter(|prompt| !prompt.is_empty()) else {
+    let (Some(system), Some(Json::Text(prompt))) = (instruction, args.get("prompt")) else {
         return Ok(None);
     };
-    let Some(Json::Text(prompt)) = args.get("prompt") else {
-        return Ok(None);
-    };
-
     let provider_prompt = if supports_system {
         Json::List(vec![Json::Text(system), Json::Text(prompt.clone())])
     } else {
@@ -60,26 +57,30 @@ pub(in crate::router_call::endpoints) async fn prepare(
     session: &TextSession,
 ) -> Result<TextCallWire, GenericError> {
     bounds::check_text_options(&args)?;
-    let timeout = args.shift_remove("timeout");
+    let requested = args.shift_remove("timeout");
     let mut arguments: TextArguments = convert(&args)?;
     let model = arguments.model.as_deref().unwrap_or_default();
+    let custom = &mut arguments.custom_llm_provider;
     if !model.contains('/') {
-        arguments
-            .custom_llm_provider
-            .get_or_insert_with(|| "openai".to_owned());
+        custom.get_or_insert_with(|| "openai".to_owned());
     }
-    let (prefix, bare) = model.split_once('/').unwrap_or(("openai", model));
-    let provider = match arguments.custom_llm_provider.as_deref().unwrap_or(prefix) {
+    let (prefix, suffix) = model.split_once('/').unwrap_or(("openai", model));
+    let selected = custom.as_deref().unwrap_or(prefix);
+    let bare = if prefix == selected { suffix } else { model };
+    let provider = match selected {
         "openai" if !session.capabilities.chat_models.contains(bare) => "text-completion-openai",
         other => other,
     };
     let fields = &mut arguments.extra;
-    arguments.timeout = deadline(timeout.as_ref(), fields, provider)?;
+    arguments.timeout = deadline(requested.as_ref(), fields, provider)?;
     let (mut filtered, mut options) =
         filter(fields, provider, bare, session, &mut arguments.stream).await?;
     let headers = request_headers(fields, provider)?;
-    carry_mocks(fields, &mut filtered);
-    if !headers.is_empty() {
+    let [response, tools, timeout] = MOCK_OPTIONS.map(|key| fields.get(key).unwrap_or(&Json::Null));
+    if should_run_mock_completion(response, tools, timeout) {
+        filtered.extend(fields.extract_if(.., |key, _| MOCK_OPTIONS.contains(&key.as_str())));
+    }
+    if provider != "text-completion-inception" && !headers.is_empty() {
         // The shared completion request and JSON object maps both sort header names.
         options.insert("extra_headers".to_owned(), convert(&headers)?);
     }
@@ -89,17 +90,6 @@ pub(in crate::router_call::endpoints) async fn prepare(
         arguments,
         settings: SettingsWire::default(),
     })
-}
-
-fn carry_mocks(fields: &mut RequestMap, filtered: &mut RequestMap) {
-    let [response, tools, timeout] = MOCK_OPTIONS.map(|key| fields.get(key).unwrap_or(&Json::Null));
-    if should_run_mock_completion(response, tools, timeout) {
-        for key in MOCK_OPTIONS {
-            if let Some(value) = fields.shift_remove(key) {
-                filtered.insert(key.to_owned(), value);
-            }
-        }
-    }
 }
 
 fn deadline(
@@ -133,18 +123,13 @@ fn request_headers(
 ) -> Result<Vec<(String, String)>, GenericError> {
     let mut headers = take_map(fields, "headers")?.unwrap_or_default();
     headers.extend(take_map(fields, "extra_headers")?.unwrap_or_default());
-    if let Some(scoped) = fields
-        .shift_remove("provider_specific_header")
-        .filter(|value| !matches!(value, Json::Null))
-    {
-        let entries: Vec<ProviderSpecificHeader> = if matches!(scoped, Json::Object(_)) {
-            vec![convert(&scoped)?]
-        } else {
-            convert(&scoped)?
-        };
-        for (name, value) in provider_specific_headers(Some(&entries), Some(provider)) {
-            headers.insert(name, Json::Text(value));
-        }
+    let entries: Vec<ProviderSpecificHeader> = match fields.get("provider_specific_header") {
+        None | Some(Json::Null) => Vec::new(),
+        Some(single @ Json::Object(_)) => vec![convert(single)?],
+        Some(list) => convert(list)?,
+    };
+    for (name, value) in provider_specific_headers(Some(&entries), Some(provider)) {
+        headers.insert(name, Json::Text(value));
     }
     let merged = header_values(headers, "extra_headers")?;
     if !fields.contains_key("provider_affinity_header") {
@@ -173,45 +158,53 @@ async fn filter(
     set_retries(fields);
     let mut params: Params = convert(fields)?;
     params.remove("extra_headers");
-    let standard = get_non_default_params(&get_standard_openai_params(&params));
-    let special = non_default_kwargs(&params, Endpoint::Completion);
     let request = PreProcessRequest {
-        passed_params: &standard,
-        special_params: &special,
+        passed_params: &get_non_default_params(&get_standard_openai_params(&params)),
+        special_params: &non_default_kwargs(&params, Endpoint::Completion),
         custom_llm_provider: provider,
         additional_drop_params: &paths,
         provider_config: None,
     };
-    let options = PreProcessOptions {
-        remove_sensitive_keys: false,
-        add_provider_specific_params: true,
+    let process = |add_provider_specific_params| {
+        let options = PreProcessOptions {
+            remove_sensitive_keys: false,
+            add_provider_specific_params,
+        };
+        pre_process_non_default_params(&request, options).map_err(EndpointError::Invalid)
     };
-    let processed =
-        pre_process_non_default_params(&request, options).map_err(EndpointError::Invalid)?;
-    let (input, mut rest): (Params, Params) = processed
-        .into_iter()
-        .partition(|(key, _)| standard.contains_key(key));
+    let input = process(false)?;
+    let mut rest = process(true)?;
+    rest.retain(|key, _| !input.contains_key(key));
     rest.extend(mapping::map(input, fields, provider, model, session).await?);
     let filtered = apply_nested_drop_params(rest, &paths).map_err(EndpointError::Invalid)?;
-    split_options(filtered, provider)
+    split_options(filtered, provider, model, session).await
 }
 
-fn split_options(
+async fn split_options(
     mut filtered: Params,
     provider: &str,
+    model: &str,
+    session: &TextSession,
 ) -> Result<(RequestMap, Object), GenericError> {
-    let typed = if provider == "text-completion-inception" {
-        FIM
-    } else {
-        &SUPPORTED_PARAMS
+    let typed = match provider {
+        "text-completion-inception" => FIM,
+        _ => &SUPPORTED_PARAMS,
     };
+    let fireworks = provider == "fireworks_ai";
     let options: Params = filtered
-        .extract_if(.., |key, _| !typed.contains(&key.as_str()))
+        .extract_if(.., |key, _| match key.as_str() {
+            "stream_options" | "response_format" if fireworks => true,
+            name => !typed.contains(&name),
+        })
         .collect();
     let mut passthrough: Object = convert(&options)?;
     passthrough.retain(|name, value| {
         name != "extra_body" || value.as_object().is_none_or(|body| !body.is_empty())
     });
+    if fireworks {
+        passthrough =
+            map_extra_body_params(&mut session.catalog.as_ref(), model, &passthrough).await;
+    }
     Ok((convert(&filtered)?, passthrough))
 }
 

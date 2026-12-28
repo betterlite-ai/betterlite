@@ -9,7 +9,6 @@ use betterlite_context::non_default_params::{
 use betterlite_error::error::ErrorClass;
 use betterlite_models::call_helpers::drop_params::{drop_params_env_flag, normalize_drop_params};
 use betterlite_models::controls::json_value::JsonValue;
-use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_openai::agent_and_diffusion_hosts::inception_fim::InceptionTextCompletionConfig;
 use betterlite_openai::fireworks_ai_chat_params::{
     mapping::map_openai_params, supported::supported_openai_params,
@@ -17,6 +16,7 @@ use betterlite_openai::fireworks_ai_chat_params::{
 use betterlite_openai::openai_base_config::{ConfigFamily, Headers, OpenAiConfig, OpenAiSettings};
 use betterlite_openai::reasoning_models::DropParams;
 use betterlite_openai::together_ai_chat::{OptionMapping, TogetherAiChatConfig};
+use betterlite_router_ports::proxy_router::model_info::tables::fireworks_catalog;
 
 pub(super) async fn map(
     mut input: Params,
@@ -25,21 +25,21 @@ pub(super) async fn map(
     model: &str,
     session: &TextSession,
 ) -> Result<Params, GenericError> {
-    let global = session.environment.get("LITELLM_DROP_PARAMS");
-    let drop_params = DropParams {
-        global: drop_params_env_flag(global.map(String::as_str)).enabled,
-        request: normalize_drop_params(fields.get("drop_params")) == Some(true),
-    };
+    let shared_limit = matches!(provider, "fireworks_ai" | "text-completion-inception");
+    if shared_limit && input.contains_key("max_completion_tokens") {
+        input.remove("max_tokens");
+    }
+    let drop_params = policy(fields, session);
     let allowed = names(fields, "allowed_openai_params")?;
     let mut validate = |params: &[&str]| check(&mut input, params, &allowed, provider, drop_params);
     let mut mapped = Object::new();
     match provider {
         "fireworks_ai" => {
             let mut reader = session.catalog.as_ref();
-            let catalog = Catalog::new();
+            let catalog =
+                fireworks_catalog(&session.model_cost.load().cost_map, Some(provider), model);
             validate(&supported_openai_params(&mut reader, &catalog, model).await)?;
-            let options: Object = convert(&input)?;
-            let pairs = options.into_iter().collect::<Vec<_>>();
+            let pairs: Vec<_> = convert::<Object, _>(&input)?.into_iter().collect();
             map_openai_params(&mut reader, &catalog, model, &pairs, &mut mapped)
                 .await
                 .map_err(EndpointError::Invalid)?;
@@ -57,6 +57,16 @@ pub(super) async fn map(
     }
     let result = convert(&mapped)?;
     Ok(apply_openai_param_overrides(result, &mut input, &allowed))
+}
+
+fn policy(fields: &RequestMap, session: &TextSession) -> DropParams {
+    DropParams {
+        global: normalize_drop_params(fields.get("_litellm_drop_params")).unwrap_or_else(|| {
+            let global = session.environment.get("LITELLM_DROP_PARAMS");
+            drop_params_env_flag(global.map(String::as_str)).enabled
+        }),
+        request: normalize_drop_params(fields.get("drop_params")) == Some(true),
+    }
 }
 
 fn together(

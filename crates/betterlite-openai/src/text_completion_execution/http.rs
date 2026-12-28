@@ -14,13 +14,15 @@ use serde_json::{Map, Value};
 use url::Url;
 
 use crate::speech::result::read_error_body;
-use crate::text_completion_request::extra_body::EXTRA_BODY_PARAMS;
 use crate::text_completion_transport::sdk::{
     ClientConstructor, RawCompletion, SdkArguments, SdkError, TextCompletionSdk, status_error,
 };
 use betterlite_http::client_kind::ClientKind;
+use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH};
 
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
+
+const KEYWORDS: &str = "model prompt best_of echo frequency_penalty logit_bias logprobs max_tokens n presence_penalty seed stop stream stream_options suffix temperature top_p user extra_headers extra_query extra_body timeout";
 
 // The provider answer the route needs besides the body it already got from the transport
 #[derive(Debug, Clone, Default)]
@@ -95,11 +97,8 @@ fn header_value(name: &str, value: &str) -> Result<HeaderValue, SdkError> {
 
 impl HttpCompletionSdk {
     fn prepare(&self, data: &Map<String, Value>) -> Result<Prepared, SdkError> {
-        // create(**data) has no keyword for a guided param, so one outside extra_body is the TypeError Python raises
-        if let Some(name) = data
-            .keys()
-            .find(|key| EXTRA_BODY_PARAMS.contains(&key.as_str()))
-        {
+        let accepted = |key: &str| KEYWORDS.split_whitespace().any(|name| name == key);
+        if let Some(name) = data.keys().find(|key| !accepted(key)) {
             let class = match self.kind {
                 ClientKind::Asynchronous => "AsyncCompletions",
                 ClientKind::Sync => "Completions",
@@ -111,17 +110,25 @@ impl HttpCompletionSdk {
         let mut payload = data.clone();
         // the SDK reads extra_headers as request options, so they never become part of the JSON body
         let extra = payload.remove("extra_headers");
+        let query = payload.remove("extra_query");
         // the SDK merges extra_body over the JSON body it builds, so its fields reach the provider at the top level
         if let Some(Value::Object(fields)) = payload.remove("extra_body") {
             payload.extend(fields);
         }
-        let url = Url::parse(&format!(
+        let mut url = Url::parse(&format!(
             "{}/completions",
             self.base_url.trim_end_matches('/')
         ))
         .map_err(|source| SdkError::Other {
             message: format!("the completion base URL is not a URL: {source}"),
         })?;
+        if let Some(value) = query {
+            let fields = serde_json::from_value(value).map_err(sdk_other)?;
+            let pairs = multipart::serialize_multipart_fields(&fields, DEFAULT_MAX_RECURSE_DEPTH);
+            for field in pairs.map_err(sdk_other)? {
+                url.query_pairs_mut().append_pair(&field.name, &field.value);
+            }
+        }
         let headers = self.request_headers(extra)?;
         let body =
             serde_json::to_vec(&Value::Object(payload)).map_err(|source| SdkError::Other {
