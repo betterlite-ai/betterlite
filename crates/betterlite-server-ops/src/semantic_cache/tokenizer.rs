@@ -15,7 +15,7 @@ use betterlite_tokenizer::engine::limits::{
 use betterlite_tokenizer::engine::selection::Selector;
 use betterlite_tokenizer::engine::tiktoken::{Encoding, TiktokenEngine};
 use betterlite_tokenizer::engine::{Engine, assets};
-use tokio::sync::{OnceCell, Semaphore};
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -23,16 +23,22 @@ use super::embedder::CallError;
 
 pub(super) struct Worker;
 
-async fn run_job<T>(job: impl FnOnce() -> T + Send + 'static) -> Result<T, EngineError>
+async fn run_job<T, Job>(job: Job, permit: Option<OwnedSemaphorePermit>) -> Result<T, EngineError>
 where
     T: Send + 'static,
+    Job: FnOnce() -> T + Send + 'static,
 {
     let mut jobs = JoinSet::new();
-    jobs.spawn_blocking(job);
-    jobs.join_next()
-        .await
-        .and_then(Result::ok)
-        .ok_or(EngineError::PoolClosed)
+    // Tokio cannot abort a blocking job once it has started.
+    // Keep its permit in the worker until the job returns.
+    jobs.spawn_blocking(move || {
+        let _held = permit;
+        job()
+    });
+    match jobs.join_next().await {
+        Some(Ok(result)) => Ok(result),
+        Some(Err(_error)) | None => Err(EngineError::PoolClosed),
+    }
 }
 
 pub struct EmbeddingTokens {
@@ -50,22 +56,16 @@ impl Default for EmbeddingTokens {
 }
 
 impl EmbeddingTokens {
-    pub(super) async fn run<T>(
-        &self,
-        job: impl FnOnce() -> T + Send + 'static,
-    ) -> Result<T, EngineError>
+    pub(super) async fn run<T, Job>(&self, job: Job) -> Result<T, EngineError>
     where
         T: Send + 'static,
+        Job: FnOnce() -> T + Send + 'static,
     {
         let permit = Arc::clone(&self.permits)
             .acquire_owned()
             .await
             .map_err(|_error| EngineError::PoolClosed)?;
-        run_job(move || {
-            let _held = permit;
-            job()
-        })
-        .await
+        run_job(job, Some(permit)).await
     }
 
     pub(super) async fn encoding(&self) -> Result<&Engine, CallError> {
@@ -85,13 +85,13 @@ fn build_encoding() -> Result<Engine, CallError> {
 #[async_trait]
 impl BlockingCounter for Worker {
     async fn count(&self, job: CountJob) -> Result<usize, EngineError> {
-        run_job(job).await?
+        run_job(job, None).await?
     }
     async fn build(&self, job: BuildJob) -> Result<Engine, EngineError> {
-        run_job(job).await?
+        run_job(job, None).await?
     }
     async fn convert(&self, job: ConvertJob) -> Result<Vec<u8>, EngineError> {
-        run_job(job).await?
+        run_job(job, None).await?
     }
 }
 

@@ -74,12 +74,7 @@ impl EmbeddingFailure for CallError {
             Self::Cloud(error) => cloud_status(error),
             Self::Ollama(error) => error.status(),
             Self::Router(error) => class_status(&error.class()),
-            Self::Operation(error) => {
-                if let OperationError::Provider { response } = error.as_ref() {
-                    return Some(response.status);
-                }
-                None
-            }
+            Self::Operation(error) => operation_status(error),
             Self::Bedrock(error) => error.status(),
             Self::Vertex(error) => error.status(),
             Self::Config(_)
@@ -99,13 +94,20 @@ impl EmbeddingFailure for CallError {
     }
 }
 
-fn cloud_status(error: &CloudError) -> Option<u16> {
-    match error {
-        CloudError::Upstream { status, .. } => Some(*status),
-        CloudError::Databricks(error) => Some(error.status_code),
-        CloudError::SnowflakeException(error) => Some(error.status_code),
-        CloudError::Oci(error) => Some(error.status),
-        CloudError::Transport(OperationError::Provider { response }) => Some(response.status),
+const fn operation_status(error: &OperationError) -> Option<u16> {
+    if let OperationError::Provider { response } = error {
+        return Some(response.status);
+    }
+    None
+}
+
+const fn cloud_status(error: &CloudError) -> Option<u16> {
+    let status = match error {
+        CloudError::Upstream { status, .. } => *status,
+        CloudError::Databricks(error) => error.status_code,
+        CloudError::SnowflakeException(error) => error.status_code,
+        CloudError::Oci(error) => error.status,
+        CloudError::Transport(error) => return operation_status(error),
         CloudError::Environment { .. }
         | CloudError::FieldType { .. }
         | CloudError::Encode { .. }
@@ -115,7 +117,7 @@ fn cloud_status(error: &CloudError) -> Option<u16> {
         | CloudError::Snowflake(_)
         | CloudError::SnowflakeEmbedding(_)
         | CloudError::Stream { .. }
-        | CloudError::Transport(_)
-        | CloudError::Handler(_) => None,
-    }
+        | CloudError::Handler(_) => return None,
+    };
+    Some(status)
 }

@@ -36,7 +36,8 @@ impl Providers {
             globals: DispatchGlobals {
                 api_base: self.global_base.as_deref(),
                 api_key: self.azure.globals.api_key.as_ref(),
-                ..DispatchGlobals::default()
+                databricks_key: None,
+                headers: None,
             },
             env,
             transport: &transport,
