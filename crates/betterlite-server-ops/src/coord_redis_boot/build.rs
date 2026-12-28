@@ -18,12 +18,10 @@ use betterlite_secret_managers::secret_lookup::text_to_bool;
 use secrecy::ExposeSecret as _;
 use serde::de::Error as _;
 
-use super::env_refs::{ReferenceValues, inferred_overrides, recheck_cluster};
+use super::env_refs::{References, inferred_overrides, recheck_cluster, redis_text};
 use super::error::CoordRedisError;
 use super::init::split_cluster;
-use crate::redis_cache_wiring::build::{
-    RedisCacheRequest, RedisCacheWiring, RedisCacheWiringError,
-};
+use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
 
 pub const REDIS_CLUSTER_NODES: &str = "REDIS_CLUSTER_NODES";
@@ -86,7 +84,7 @@ pub async fn usage_reads(
     secrets: &LiveSecrets,
 ) -> Result<(BTreeMap<String, String>, RedisCacheFamily), CoordRedisError> {
     let request = usage_request(params, secrets).await?;
-    let mut client = client_environment(&request, secrets, BTreeMap::new()).await?;
+    let mut client = client_environment(&request, secrets, Vec::new()).await?;
     drop(recheck_cluster(&request, &mut client, secrets).await?);
     Ok((client.copy, request.family))
 }
@@ -100,10 +98,8 @@ pub(super) async fn usage_request(
     if params.startup_nodes.is_none()
         && let Some(nodes) = secrets.secret_str(REDIS_CLUSTER_NODES).await?
     {
-        selection.insert(
-            REDIS_CLUSTER_NODES.to_owned(),
-            nodes.expose_secret().to_owned(),
-        );
+        let text = nodes.expose_secret().to_owned();
+        selection.insert(REDIS_CLUSTER_NODES.to_owned(), text);
     }
     let family = usage_family(params, &selection)?;
     let mut request = usage_cache_request(params, family)?;
@@ -118,50 +114,53 @@ pub(super) async fn usage_request(
 pub(super) struct ClientEnvironment {
     pub(super) copy: BTreeMap<String, String>,
     pub(super) settings: RedisConnectionSettings,
+    references: References,
 }
 
 pub(super) async fn client_environment(
     request: &RedisCacheRequest,
     secrets: &LiveSecrets,
-    references: ReferenceValues,
+    references: References,
 ) -> Result<ClientEnvironment, CoordRedisError> {
+    let mut answers = BTreeMap::new();
+    for (field, source) in &references {
+        answers.insert(field.clone(), redis_text(secrets, source).await?);
+    }
+    // With constructor nodes, only init_redis_cluster rechecks the environment after resolution.
+    if request.family == RedisCacheFamily::Cluster {
+        answers.insert(REDIS_CLUSTER_NODES.to_owned(), None);
+    }
     let (mut copy, resolved) = read_through_manager(secrets, |probe| {
-        let reads = ClientReads {
-            probe,
-            references: &references,
-            family: request.family,
-        };
+        let reads = ClientReads(probe, &answers);
         resolve_redis_kwargs(request.overrides.clone(), ClientKind::Async, &reads)
     })
     .await?;
-    let settings = resolved
-        .map_err(RedisCacheError::from)
-        .map_err(RedisCacheWiringError::from)?;
-    for (name, value) in references {
+    let settings = resolved.map_err(RedisCacheError::from)?;
+    for (name, value) in answers {
         match value {
             Some(text) => copy.insert(name, text),
             None => copy.remove(&name),
         };
     }
-    Ok(ClientEnvironment { copy, settings })
+    Ok(ClientEnvironment {
+        copy,
+        settings,
+        references,
+    })
 }
 
-// With startup nodes, only init_redis_cluster rechecks the environment, after client settings succeed.
-struct ClientReads<'probe, 'reads> {
-    probe: &'probe ReadProbe<'reads>,
-    references: &'probe ReferenceValues,
-    family: RedisCacheFamily,
-}
+struct ClientReads<'read>(
+    &'read ReadProbe<'read>,
+    &'read BTreeMap<String, Option<String>>,
+);
 
-impl EnvironmentLookup for ClientReads<'_, '_> {
+impl EnvironmentLookup for ClientReads<'_> {
     fn lookup(&self, name: &str) -> Option<String> {
-        if self.family == RedisCacheFamily::Cluster && name == REDIS_CLUSTER_NODES {
-            return None;
-        }
-        self.references
+        let Self(probe, answers) = self;
+        answers
             .get(name)
             .cloned()
-            .unwrap_or_else(|| self.probe.lookup(name))
+            .unwrap_or_else(|| probe.lookup(name))
     }
 }
 
@@ -171,7 +170,7 @@ pub async fn build_usage_redis(
     secrets: &LiveSecrets,
 ) -> Result<RedisCache, CoordRedisError> {
     let request = usage_request(params, secrets).await?;
-    let client = client_environment(&request, secrets, BTreeMap::new()).await?;
+    let client = client_environment(&request, secrets, Vec::new()).await?;
     build_selected(request, client, wiring, secrets).await
 }
 
@@ -181,12 +180,15 @@ pub(super) async fn build_selected(
     wiring: &RedisCacheWiring,
     secrets: &LiveSecrets,
 ) -> Result<RedisCache, CoordRedisError> {
+    let infer_nodes = request.family == RedisCacheFamily::Standalone;
     if let Some(sync) = recheck_cluster(&request, &mut client, secrets).await?
-        && client.settings.startup_nodes != sync.startup_nodes
+        && (infer_nodes || client.settings.startup_nodes != sync.startup_nodes)
     {
+        if infer_nodes {
+            client = client_environment(&request, secrets, client.references).await?;
+        }
         return split_cluster(request, wiring, client, sync)
             .await
-            .map_err(RedisCacheWiringError::from)
             .map_err(CoordRedisError::from);
     }
     Ok(wiring.build(request, &client.copy).await?)
@@ -206,9 +208,8 @@ pub async fn build_from_live_environment(
         return Ok(None);
     }
     let (request, client) = fallback_request(secrets).await?;
-    Ok(Some(
-        build_selected(request, client, wiring, secrets).await?,
-    ))
+    let cache = build_selected(request, client, wiring, secrets).await?;
+    Ok(Some(cache))
 }
 
 // The presence check, constructor arguments and client settings are independent manager reads.
@@ -221,9 +222,9 @@ pub(super) async fn fallback_request(
     Ok((request, client))
 }
 
-fn inferred_request(
+pub(super) fn inferred_request(
     probe: &ReadProbe<'_>,
-) -> Result<(RedisCacheRequest, ReferenceValues), CoordRedisError> {
+) -> Result<(RedisCacheRequest, References), CoordRedisError> {
     let family = env_family(probe)?;
     let (overrides, references) = inferred_overrides(probe, family)?;
     let request = RedisCacheRequest {

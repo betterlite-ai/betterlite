@@ -46,6 +46,12 @@ pub enum CoordRedisError {
     RedisSettings(#[from] RedisSettingsError),
 }
 
+impl From<RedisCacheError> for CoordRedisError {
+    fn from(error: RedisCacheError) -> Self {
+        Self::Build(RedisCacheWiringError::from(error))
+    }
+}
+
 // A serde type error may quote the entire manager answer, even for a non-credential field.
 fn settings_diagnostic(error: &RedisSettingsError) -> String {
     match error {

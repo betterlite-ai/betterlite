@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+#[cfg(any(test, feature = "testing"))]
 use std::collections::BTreeMap;
 #[cfg(any(test, feature = "testing"))]
 use std::sync::Arc;
@@ -209,31 +210,38 @@ fn typed_text(field: &str, reference: &str, text: &str) -> Result<JsonValue, Coo
     }
 }
 
-pub(super) type ReferenceValues = BTreeMap<String, Option<String>>;
+pub(super) type References = Vec<(String, String)>;
+
+pub(super) async fn redis_text(
+    secrets: &LiveSecrets,
+    name: &str,
+) -> Result<Option<String>, CoordRedisError> {
+    Ok(secrets.secret(name).await?.map(|answer| match answer {
+        SecretValue::Text(value) => value.expose_secret().to_owned(),
+        SecretValue::Bool(flag) => flag.to_string(),
+    }))
+}
 
 // RedisCache adds its named arguments before **kwargs, preserving that order for reference lookups.
 pub(super) fn inferred_overrides(
     probe: &ReadProbe<'_>,
     family: RedisCacheFamily,
-) -> Result<(RedisOverrides, ReferenceValues), CoordRedisError> {
+) -> Result<(RedisOverrides, References), CoordRedisError> {
     let named = ["host", "port", "password", "socket_timeout"];
     let rest = ENVIRONMENT_KWARGS
         .into_iter()
         .filter(|key| !named.contains(key));
-    let mut references = BTreeMap::new();
+    let mut references = Vec::new();
     let fields = named
         .into_iter()
         .chain(rest)
         .filter_map(|key| {
             let name = format!("REDIS_{}", key.to_uppercase());
-            let value = probe.lookup(&name)?;
-            // A missing reference still overrides the environment during the subsequent merge.
-            if let Some(target) = value.strip_prefix(OS_ENVIRON_PREFIX) {
-                let answer = probe.lookup(target);
-                if answer.is_none() {
-                    references.insert(name, None);
-                }
-                references.insert(target.to_owned(), answer);
+            let mut value = probe.lookup(&name)?;
+            // Each override reads its own answer, even when its source is another Redis field.
+            if value.starts_with(OS_ENVIRON_PREFIX) {
+                references.push((name.clone(), value));
+                value = format!("{OS_ENVIRON_PREFIX}{name}");
             }
             Some((key.to_owned(), JsonValue::String(value)))
         })
@@ -259,19 +267,15 @@ pub(super) async fn recheck_cluster(
     client: &mut ClientEnvironment,
     secrets: &LiveSecrets,
 ) -> Result<Option<RedisConnectionSettings>, CoordRedisError> {
-    let selected = &client.settings.startup_nodes;
-    if selected.as_ref().is_none_or(Vec::is_empty) {
-        return Ok(None);
-    }
-    let Some(answer) = secrets.secret(REDIS_CLUSTER_NODES).await? else {
-        if request.family == RedisCacheFamily::Cluster {
-            client.copy.remove(REDIS_CLUSTER_NODES);
-        }
+    let Some(selected) = &client.settings.startup_nodes else {
         return Ok(None);
     };
-    let text = match answer {
-        SecretValue::Text(value) => value.expose_secret().to_owned(),
-        SecretValue::Bool(flag) => flag.to_string(),
+    let Some(text) = redis_text(secrets, REDIS_CLUSTER_NODES).await? else {
+        client.copy.remove(REDIS_CLUSTER_NODES);
+        if selected.is_empty() {
+            return Err(CoordRedisError::MissingTarget);
+        }
+        return Ok(Some(client.settings.clone()));
     };
     let nodes = serde_json::from_str::<Vec<_>>(&text).map_err(|source| {
         if source.is_data() {
