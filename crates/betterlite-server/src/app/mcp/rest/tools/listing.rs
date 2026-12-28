@@ -35,7 +35,7 @@ impl<'call> From<ServerToolsRequest<'call>> for ServerListing<'call> {
     }
 }
 impl ServerListing<'_> {
-    fn request<'a>(&'a self, logging: &'a dyn CatalogLogging) -> ListingRequest<'a> {
+    fn request<'a>(&'a self, log: &'a dyn CatalogLogging, root: &'a str) -> ListingRequest<'a> {
         let input = &self.input;
         let extra = input.extra_headers.iter().flatten();
         ListingRequest {
@@ -48,9 +48,9 @@ impl ServerListing<'_> {
                 auth: input.user_auth,
                 raw_headers: &self.raw,
                 client_ip: input.client_ip,
-                root_path: "",
+                root_path: root,
             },
-            logging: input.guardrails.then_some(logging),
+            logging: input.guardrails.then_some(log),
             oauth2_headers: None,
         }
     }
@@ -61,7 +61,7 @@ impl ServerListing<'_> {
         logging: &dyn CatalogLogging,
     ) -> Result<Vec<MCPTool>, ToolFetchError> {
         let server = self.input.server;
-        let request = self.request(logging);
+        let request = self.request(logging, &listing.clients.settings.scalar_root_path);
         let mut context = McpContext::default();
         let tools = listing.server_tools(server, &request, &mut context).await?;
         let name = &server.fields.name;

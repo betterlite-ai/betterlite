@@ -93,7 +93,8 @@ fn listing_keeps_the_caller(#[case] guardrails: bool) {
         user_auth: Some(&caller),
         guardrails,
     });
-    let request = listing.request(&Logging);
+    let request = listing.request(&Logging, "/gateway");
+    assert_eq!(request.caller.root_path, "/gateway");
     assert!(std::ptr::eq(request.caller.auth.unwrap(), &caller));
     assert_eq!(request.caller.client_ip, Some("192.0.2.1"));
     assert_eq!(
@@ -139,7 +140,8 @@ fn per_server_headers_stay_named() {
         user_auth: None,
         guardrails: false,
     });
-    let request = listing.request(&Logging);
+    let request = listing.request(&Logging, "/gateway");
+    assert_eq!(request.caller.root_path, "/gateway");
     assert!(request.caller.auth.is_none());
     assert!(request.extra_headers.is_empty());
     assert!(

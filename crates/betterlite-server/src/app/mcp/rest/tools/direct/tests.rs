@@ -1,6 +1,7 @@
 #![cfg(test)]
 
-use super::{Call, ExecutionError, RestAccessError, ToolCallFailure};
+use super::super::call::direct;
+use super::{ExecutionError, RestAccessError, ToolCallFailure};
 use crate::api::mcp_rest_tool_execution::ports::ExecuteToolCall;
 use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
@@ -18,21 +19,26 @@ fn direct_credentials() {
     let data = Default::default();
     let arguments = Default::default();
     let guardrail = Default::default();
-    let call = Call::from(ExecuteToolCall {
-        name: "echo",
-        arguments: &arguments,
-        allowed_servers: &[],
-        requested_server_id: "first",
-        auth: None,
-        mcp_auth_header: Some(&token),
-        server_auth_headers: &headers,
-        oauth2_headers: Some(&oauth),
-        raw_headers: &[],
-        client_ip: Some("10.0.0.1"),
-        guardrail_context: &guardrail,
-        request_data: &data,
-        start_time: now,
-    });
+    let call = direct(
+        ExecuteToolCall {
+            name: "echo",
+            arguments: &arguments,
+            allowed_servers: &[],
+            requested_server_id: "first",
+            auth: None,
+            mcp_auth_header: Some(&token),
+            server_auth_headers: &headers,
+            oauth2_headers: Some(&oauth),
+            raw_headers: &[],
+            client_ip: Some("10.0.0.1"),
+            guardrail_context: &guardrail,
+            request_data: &data,
+            start_time: now,
+        },
+        "/gateway",
+    );
+    assert_eq!(call.root_path, "/gateway");
+    assert_eq!(call.scalar_root_path, "/gateway");
     assert_eq!(call.name, "echo");
     assert_eq!(call.requested_server_id, Some("first"));
     assert_eq!(call.mcp_auth_header.unwrap().expose_secret(), "mcp-only");

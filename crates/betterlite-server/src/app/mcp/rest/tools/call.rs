@@ -62,7 +62,7 @@ impl ToolCallPorts for Ports {
             .unwrap_or_default()
     }
     async fn execute_mcp_tool(&self, call: ExecuteToolCall<'_>) -> Result<ToolCallResult, Failure> {
-        let input = Call::from(call);
+        let input = direct(call, &self.upstream.clients.settings.scalar_root_path);
         execute(self, Invocation::Direct(input)).await
     }
     async fn virtual_search(&self, call: VirtualSearchCall<'_>) -> Result<CallToolResult, Failure> {
@@ -81,26 +81,24 @@ impl ToolCallPorts for Ports {
             .ok_or_else(|| failure("missing tool reply"))
     }
 }
-impl<'call> From<ExecuteToolCall<'call>> for Call<'call> {
-    fn from(input: ExecuteToolCall<'call>) -> Self {
-        Self {
-            name: input.name,
-            arguments: input.arguments,
-            allowed_servers: input.allowed_servers,
-            requested_server_id: Some(input.requested_server_id),
-            auth: input.auth,
-            mcp_auth_header: input.mcp_auth_header.cloned(),
-            server_auth_headers: Some(input.server_auth_headers),
-            oauth2_headers: input.oauth2_headers,
-            raw_headers: input.raw_headers,
-            client_ip: input.client_ip,
-            root_path: "",
-            scalar_root_path: "",
-            guardrail_context: Some(input.guardrail_context),
-            request_data: input.request_data,
-            wire_compat: WireCompat::Legacy,
-            start_time: input.start_time,
-        }
+pub(super) fn direct<'a>(input: ExecuteToolCall<'a>, root_path: &'a str) -> Call<'a> {
+    Call {
+        name: input.name,
+        arguments: input.arguments,
+        allowed_servers: input.allowed_servers,
+        requested_server_id: Some(input.requested_server_id),
+        auth: input.auth,
+        mcp_auth_header: input.mcp_auth_header.cloned(),
+        server_auth_headers: Some(input.server_auth_headers),
+        oauth2_headers: input.oauth2_headers,
+        raw_headers: input.raw_headers,
+        client_ip: input.client_ip,
+        root_path,
+        scalar_root_path: root_path,
+        guardrail_context: Some(input.guardrail_context),
+        request_data: input.request_data,
+        wire_compat: WireCompat::Legacy,
+        start_time: input.start_time,
     }
 }
 pub(super) enum Action<'a> {

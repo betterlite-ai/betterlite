@@ -29,7 +29,8 @@ fn discovery_credentials(#[case] auth: Option<ServerAuth>, #[case] expected: Opt
     };
     let token = take_auth(&mut call);
     assert!(call.headers.auth.is_none());
-    let request = detail(call, token.as_ref());
+    let request = detail(call, token.as_ref(), "/gateway");
+    assert_eq!(request.caller.root_path, "/gateway");
     let secret = request.mcp_auth_header.map(|header| match header {
         AuthValue::Headers(map) => map.get("key").unwrap().expose_secret(),
         AuthValue::Text(value) => value.expose_secret(),

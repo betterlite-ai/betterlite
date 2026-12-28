@@ -47,7 +47,11 @@ fn take_auth(call: &mut DetailCall<'_>) -> Option<AuthValue> {
         ServerAuth::Token(token) => AuthValue::Text(token),
     })
 }
-fn detail<'a>(call: DetailCall<'a>, token: Option<&'a AuthValue>) -> ClientRequest<'a> {
+fn detail<'a>(
+    call: DetailCall<'a>,
+    token: Option<&'a AuthValue>,
+    root_path: &'a str,
+) -> ClientRequest<'a> {
     ClientRequest {
         server: call.server,
         mcp_auth_header: token,
@@ -58,7 +62,7 @@ fn detail<'a>(call: DetailCall<'a>, token: Option<&'a AuthValue>) -> ClientReque
             auth: call.auth,
             raw_headers: call.raw_headers,
             client_ip: call.client_ip,
-            root_path: "",
+            root_path,
         },
         protocol_override: None,
     }
@@ -66,7 +70,8 @@ fn detail<'a>(call: DetailCall<'a>, token: Option<&'a AuthValue>) -> ClientReque
 macro_rules! discover {
     ($ports:ident, $method:ident, $call:ident, $input:ident) => {{
         let token = take_auth(&mut $call);
-        let request = detail($call, token.as_ref());
+        let root = &$ports.upstream.clients.settings.scalar_root_path;
+        let request = detail($call, token.as_ref(), root);
         $ports
             .discovery
             .$method(request, &mut McpContext::default(), $input)
@@ -88,8 +93,8 @@ macro_rules! invoke {
             oauth2_headers: $call.credentials.oauth2_headers,
             raw_headers: $call.credentials.raw_headers,
             client_ip: $call.credentials.client_ip,
-            root_path: "",
-            scalar_root_path: "",
+            root_path: &$ports.upstream.clients.settings.scalar_root_path,
+            scalar_root_path: &$ports.upstream.clients.settings.scalar_root_path,
             guardrail_context: $guardrails,
             request_data: $call.request_data,
             wire_compat: $call.wire_compat,
@@ -117,11 +122,12 @@ impl GatewayBackend for Ports {
             .collect();
         let logging = self.catalog_log(&guard, &headers, &scan);
         let ops = catalog(self, db.as_ref(), Some(&logging));
-        Box::pin(ops.tools(&request(call))).await.map_err(failure)
+        let input = request(self, call);
+        Box::pin(ops.tools(&input)).await.map_err(failure)
     }
     async fn discover(&self, kind: DiscoveryKind, call: ListingCall<'_>) -> DiscoveryItems {
         let ops = catalog(self, None, None);
-        Box::pin(ops.discover(kind, &request(call))).await
+        Box::pin(ops.discover(kind, &request(self, call))).await
     }
     async fn call_scope(&self, mut call: ScopedCall<'_>) -> Result<Vec<MCPServer>, Error> {
         call.client_ip = None;

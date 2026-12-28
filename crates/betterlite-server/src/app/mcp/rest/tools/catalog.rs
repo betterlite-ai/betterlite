@@ -78,12 +78,12 @@ impl Scope for &Ports {
         access::permissions(self, &server.fields.server_id, key).await
     }
 }
-pub(super) fn request(call: ListingCall<'_>) -> Request<'_> {
+pub(super) fn request<'a>(ports: &'a Ports, call: ListingCall<'a>) -> Request<'a> {
     Request {
         headers: call.headers,
         names: call.names,
         client_ip: call.client_ip,
-        root_path: "",
+        root_path: &ports.upstream.clients.settings.scalar_root_path,
         proxy_mode: call.proxy_mode,
     }
 }
@@ -107,7 +107,7 @@ pub(super) fn catalog<'a>(
     let credentials = StoredCredentials {
         rows: db.map(|source| source.rows),
         cipher: &registry.parts.cipher,
-        byok: byok(ports, db, ""),
+        byok: byok(ports, db, &ports.upstream.clients.settings.scalar_root_path),
         resolve,
     };
     let source = Native {
@@ -144,7 +144,7 @@ impl ToolWarmUp for &Ports {
             },
             names: None,
             client_ip: None,
-            root_path: "",
+            root_path: &self.upstream.clients.settings.scalar_root_path,
             proxy_mode: false,
         };
         let store = rows(self)
