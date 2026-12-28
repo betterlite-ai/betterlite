@@ -863,22 +863,20 @@ async fn startup_reuses_the_load_lookup() {
         .inputs
         .environment
         .insert("CONFIG_FILE_PATH".to_owned(), path);
-    let lookup = Arc::new(secret_lookup(Some(managed_state(Some("sk-managed")))));
+    let mut manager = managed_state(Some("sk-managed"));
+    manager.hosted_keys = Some(vec!["LOAD_LOOKUP_SECRET".to_owned()]);
+    let lookup = Arc::new(secret_lookup(Some(manager)));
+    let redis_ssl = lookup
+        .get_secret(&prepared.inputs.environment, "REDIS_SSL", None)
+        .unwrap();
+    assert!(redis_ssl.is_none());
     let started = startup::start_with_secrets(&mut prepared.inputs, Arc::clone(&lookup))
         .await
         .unwrap()
         .started;
     assert!(Arc::ptr_eq(&started.secrets, &lookup));
-    assert_eq!(
-        prepared
-            .inputs
-            .config
-            .general_settings
-            .master_key
-            .as_ref()
-            .map(|secret| secret.expose_secret().to_owned()),
-        Some("sk-managed".to_owned())
-    );
+    let master_key = &prepared.inputs.config.general_settings.master_key;
+    assert_eq!(master_key.as_ref().unwrap().expose_secret(), "sk-managed");
     assert!(
         !prepared
             .inputs

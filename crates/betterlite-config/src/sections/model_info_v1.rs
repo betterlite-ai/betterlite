@@ -33,13 +33,15 @@ struct RawParams {
     litellm_credential_name: Option<String>,
 }
 
-// the model_info keys this route lays over the router's entries; no other section reads them
+// Router boot retains these model_info fields on the live deployments used by /models.
 #[derive(Debug, Default, Deserialize)]
 struct RawInfo {
     team_id: Option<String>,
     team_public_model_name: Option<String>,
     discoverable: Option<RawFlag>,
     base_model: Option<String>,
+    blocked: Option<RawFlag>,
+    display_name: Option<String>,
 }
 
 // the per-deployment keys the route reads besides the typed parameters
@@ -50,6 +52,8 @@ pub struct Deployment {
     pub team_public_model_name: Option<String>,
     pub discoverable: Option<bool>,
     pub base_model: Option<String>,
+    pub blocked: bool,
+    pub display_name: Option<String>,
 }
 
 // the flag model_info_v1 hands to the complete model list: only a real true adds the provider catalogue.
@@ -101,6 +105,9 @@ impl RawDeployment {
             )?,
             discoverable: resolve_flag(info.discoverable, &format!("{base}.discoverable"), lookup)?,
             base_model: resolve_text(info.base_model, &format!("{base}.base_model"), lookup)?,
+            blocked: resolve_flag(info.blocked, &format!("{base}.blocked"), lookup)?
+                .unwrap_or(false),
+            display_name: resolve_text(info.display_name, &format!("{base}.display_name"), lookup)?,
         })
     }
 }

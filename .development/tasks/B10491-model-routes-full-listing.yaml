@@ -93,6 +93,8 @@ scope:
   - tools/oracle/cases/models/claude-code-view-list.yaml
   - tools/oracle/cases/models/scope-expand-admin.yaml
   - tools/oracle/cases/models/retrieve-provider-inferred.yaml
+  - crates/betterlite-config/src/sections/model_info_v1.rs
+  - crates/betterlite-config/src/sections/model_info_v1/tests.rs
   lint_tables: false
 references:
 - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L11545-L11785
@@ -120,7 +122,8 @@ dod:
 - text: The model management routes read the one internal-to-public map, with use_team_public_model_name.
   proof: [one-map, regressions]
 checks:
-  optional: []
+  optional: [mutants]
+  mutants_tests: 'test(/^sections::model_info_v1::/) | test(/^model_list::/) | test(/^model_listing::/) | test(/^routes::model_management::/)'
   commands:
   - id: full-listing-tests
     why: a route lists, hides or names a model differently from LiteLLM, or still answers Unsupported

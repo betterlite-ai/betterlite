@@ -1,20 +1,28 @@
 kind: http_scenario
 name: watsonx-rerank-no-project
 config: |-
+  environment_variables:
+    CLOUD_API_BASE: &cloud_base "{{upstream}}"
   model_list:
     - model_name: cloud-rerank
       litellm_params:
         model: watsonx/cross-encoder/ms-marco-minilm-l-12-v2
-        api_base: "{{upstream}}"
+        api_base: *cloud_base
         api_key: sk-watsonx-fixture
-  environment_variables:
-    CLOUD_API_BASE: "{{upstream}}"
   general_settings:
     master_key: sk-cloud-test
   router_settings:
     num_retries: 0
 env:
   WATSONX_TOKEN: watsonx-fixture-token
+  # Both secret readers treat booleans as absent when looking up a string.
+  WATSONX_PROJECT_ID: "false"
+  WX_PROJECT_ID: "false"
+  PROJECT_ID: "false"
+  WATSONX_DEPLOYMENT_SPACE_ID: "false"
+  WATSONX_SPACE_ID: "false"
+  WX_SPACE_ID: "false"
+  SPACE_ID: "false"
 setup: {}
 steps:
   - name: absent-project-and-space-is-unauthorized
@@ -35,4 +43,6 @@ steps:
       headers: [content-type, x-litellm-call-id]
       headers_present: [content-type, x-litellm-call-id]
       upstream_headers: []
-      ignore: []
+      ignore:
+        - pointer: /error/message
+          why: betterlite writes its own message for a missing project or space.

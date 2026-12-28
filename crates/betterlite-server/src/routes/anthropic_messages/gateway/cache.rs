@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
+use betterlite_config::sections::prompt_cache_accounting::{CacheTtl, Settings, ttl_from_setting};
 use betterlite_config::types::Config;
 use betterlite_core::api::messages_native_execute::error::{MessagesExecuteError, RaisedException};
 use betterlite_core::api::messages_native_execute::seams::{
@@ -11,6 +13,7 @@ use betterlite_prompts::cache_defaults::CachePolicy;
 use betterlite_prompts::cache_defaults::messages::{MessagesInjection, maybe_inject_cache_control};
 use betterlite_prompts::cache_placement::system::SystemPrompt as CacheSystemPrompt;
 use betterlite_prompts::message_content::Message;
+use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -19,19 +22,45 @@ use crate::routing::prompt_affinity::facts::{self, CatalogCacheFacts, CatalogFac
 
 pub(crate) struct GatewayCache {
     facts: Result<CatalogCacheFacts, CatalogFactsError>,
-    policy: CachePolicy<'static>,
+    startup: Settings,
+    overrides: Arc<RuntimeOverrides>,
     pub(super) environment: BTreeMap<String, String>,
 }
 
 impl GatewayCache {
-    pub(super) fn new(config: &Config, environment: &BTreeMap<String, String>) -> Self {
+    pub(super) fn new(
+        config: &Config,
+        environment: &BTreeMap<String, String>,
+        overrides: Arc<RuntimeOverrides>,
+    ) -> Self {
         Self {
             facts: facts::bundled_facts(),
-            policy: facts::cache_policy(config, environment),
+            startup: config.sections.prompt_cache_accounting,
+            overrides,
             environment: environment.clone(),
         }
     }
+
+    fn policy(&self) -> CachePolicy<'static> {
+        let global_enabled = self
+            .overrides
+            .get("enable_anthropic_prompt_caching")
+            .filter(|value| !value.is_null())
+            .map_or(self.startup.enabled, |value| value.as_bool() == Some(true));
+        // Deleting the field stores null, clearing even an environment-provided TTL.
+        let ttl = self
+            .overrides
+            .get("anthropic_prompt_caching_ttl")
+            .map_or(self.startup.ttl, |value| {
+                value.as_str().and_then(ttl_from_setting)
+            });
+        CachePolicy {
+            global_enabled,
+            ttl: ttl.map(CacheTtl::as_str),
+        }
+    }
 }
+
 impl CacheControlHook for GatewayCache {
     fn maybe_inject_cache_control(
         &self,
@@ -56,7 +85,7 @@ impl CacheControlHook for GatewayCache {
                 api_base: request.api_base,
                 global_api_base: None,
                 environment: &self.environment,
-                policy: self.policy,
+                policy: self.policy(),
             },
             facts,
         )

@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
+use crate::responses::session::SessionState;
 use betterlite_config::loader::startup::process_environment;
 use betterlite_core::api::compression_interception::cache::system_now;
-use betterlite_http::proxy::ProxiedClient;
 use betterlite_router::routing_value_store::Clock;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_router_ports::router_caches::RouterCaches;
@@ -29,6 +29,7 @@ use super::convert::{
     ConvertError, NativeErrorPayload, OBJECT, REQUEST, VALUE_ERROR, batch_answer, generic_request,
     object_text,
 };
+use super::endpoints::Services;
 use super::error::native;
 use super::messages_stream::NativeRouterMessagesStream;
 use super::settings;
@@ -41,8 +42,9 @@ const UNSUPPORTED_PASSTHROUGH: &str =
 pub(crate) struct NativeRouter {
     _router: Arc<ProxyRouter>,
     completion: Arc<RouterCompletion>,
-    generic: Arc<RouterGeneric>,
-    _client: ProxiedClient,
+    pub(super) generic: Arc<RouterGeneric>,
+    pub(super) endpoints: Services,
+    pub(super) session: Arc<SessionState>,
     _clock: Arc<dyn WrapperClock>,
     _sleeper: TokioSleeper,
 }
@@ -64,9 +66,9 @@ impl NativeRouter {
             .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
         let runtime = get_runtime().handle().clone();
         let clock: Arc<dyn WrapperClock> = Arc::new(SystemClock::new());
-        let assembled = assemble(AssemblyInput {
+        let mut assembled = assemble(AssemblyInput {
             config: parsed,
-            client: client.clone(),
+            client,
             caches: caches.clone(),
             tool_calls: views,
             scheduler,
@@ -74,11 +76,14 @@ impl NativeRouter {
             runtime,
         })
         .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
+        let completion = with_callbacks(&assembled, &caches);
+        assembled.endpoints.parts.completion = completion.clone();
         Ok(Self {
-            completion: Arc::new(with_callbacks(&assembled, &caches)),
+            completion: Arc::new(completion),
+            endpoints: assembled.endpoints,
             _router: assembled.router,
             generic: assembled.generic,
-            _client: client,
+            session: assembled.session,
             _clock: clock,
             _sleeper: TokioSleeper,
         })
@@ -128,12 +133,15 @@ impl NativeRouter {
     #[cfg_attr(test, mutants::skip)]
     fn generic_call<'py>(&self, py: Python<'py>, request: &str) -> PyResult<Bound<'py, PyAny>> {
         let call = generic_request(request)?;
+        let direct_sdk = matches!(
+            call.call_type.as_str(),
+            "acreate_batch" | "aretrieve_batch" | "acancel_batch" | "acreate_file" | "moderation"
+        );
         let generic = Arc::clone(&self.generic);
         future_into_py(py, async move {
-            let outcome = generic
-                .generic_call(call)
-                .await
-                .map_err(|error| native(NativeErrorPayload::from_generic_error(&error)))?;
+            let outcome = generic.generic_call(call).await.map_err(|error| {
+                native(NativeErrorPayload::from_endpoint_error(&error, direct_sdk))
+            })?;
             Python::attach(|attached| generic_answer(attached, outcome))
         })
     }
@@ -171,7 +179,7 @@ impl NativeRouter {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn sync_answer(py: Python<'_>, answer: SyncAnswer) -> PyResult<Py<PyAny>> {
+pub(super) fn sync_answer(py: Python<'_>, answer: SyncAnswer) -> PyResult<Py<PyAny>> {
     match answer {
         SyncAnswer::Response(body) => {
             let text = serde_json::to_string(body.as_ref())
@@ -185,7 +193,7 @@ fn sync_answer(py: Python<'_>, answer: SyncAnswer) -> PyResult<Py<PyAny>> {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn async_answer(py: Python<'_>, answer: AsyncAnswer) -> PyResult<Py<PyAny>> {
+pub(super) fn async_answer(py: Python<'_>, answer: AsyncAnswer) -> PyResult<Py<PyAny>> {
     match answer {
         AsyncAnswer::Response(body) => {
             let text = serde_json::to_string(body.as_ref())
@@ -199,7 +207,7 @@ fn async_answer(py: Python<'_>, answer: AsyncAnswer) -> PyResult<Py<PyAny>> {
 }
 
 #[cfg_attr(test, mutants::skip)]
-fn generic_answer(py: Python<'_>, outcome: GenericOutcome) -> PyResult<Py<PyAny>> {
+pub(super) fn generic_answer(py: Python<'_>, outcome: GenericOutcome) -> PyResult<Py<PyAny>> {
     match outcome {
         GenericOutcome::Json(body) => {
             let text =
