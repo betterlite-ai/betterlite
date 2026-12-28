@@ -212,21 +212,22 @@ impl UserTokenStore for Tokens {
             .map_err(failure)
     }
 
-    async fn warm_cache(&self, write: &TokenWrite<'_>) -> Result<(), StoreFailure> {
-        let TokenWrite {
-            server,
-            user_id,
-            token,
-            identity_binding_proof,
-        } = *write;
-        let server_id = &server.fields.server_id;
-        invalidate_user_token_cache(self.caches.as_ref(), user_id, server_id).await;
-        let entry = PerUserToken {
-            access_token: token.access_token.expose_secret(),
-            ttl_seconds: compute_per_user_token_ttl(server, token.expires_in),
-            identity_binding_proof,
-        };
-        self.caches.legacy.set(user_id, server_id, entry).await;
-        Ok(())
+    fn warm_cache(
+        &self,
+        write: &TokenWrite<'_>,
+    ) -> impl Future<Output = Result<(), StoreFailure>> + Send {
+        let (user_id, server_id) = (write.user_id, &write.server.fields.server_id);
+        let (access, proof) = (write.token.access_token, write.identity_binding_proof);
+        let ttl_seconds = compute_per_user_token_ttl(write.server, write.token.expires_in);
+        async move {
+            invalidate_user_token_cache(self.caches.as_ref(), user_id, server_id).await;
+            let entry = PerUserToken {
+                access_token: access.expose_secret(),
+                ttl_seconds,
+                identity_binding_proof: proof,
+            };
+            self.caches.legacy.set(user_id, server_id, entry).await;
+            Ok(())
+        }
     }
 }

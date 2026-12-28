@@ -113,17 +113,16 @@ async fn credential_and_cache_keep_the_identity_proof() {
     let mcp = McpState::shared(&state);
     let auth = &mcp.oauth.flows.0.auth;
     assert!(!auth.users.user_can_reach("missing", "docs").await.unwrap());
-    let server = serde_json::from_str(DOCS).unwrap();
-    let token = StoredToken {
-        access_token: &SecretString::from("access"),
-        refresh_token: Some(&SecretString::from("refresh")),
-        expires_in: Some(3600),
-        scopes: Some(vec!["read".to_owned()]),
-    };
+    let refresh = SecretString::from("refresh");
     let write = TokenWrite {
         user_id: "amy",
-        server: &server,
-        token: &token,
+        server: &serde_json::from_str(DOCS).unwrap(),
+        token: &StoredToken {
+            access_token: &SecretString::from("access"),
+            refresh_token: Some(&refresh),
+            expires_in: Some(3600),
+            scopes: Some(vec!["read".to_owned()]),
+        },
         identity_binding_proof: Some("proof"),
     };
     auth.tokens.store(&write).await.unwrap();
@@ -136,7 +135,7 @@ async fn credential_and_cache_keep_the_identity_proof() {
     let cache = &mcp.tokens.caches.legacy;
     let cached = cache.get_token("amy", "docs").await.unwrap();
     assert_eq!(cached.access_token, "access");
-    assert!(cached.refresh_token.is_none());
+    assert!(cached.refresh_token.is_none() && cached.scopes.is_empty());
     assert_eq!(cached.identity_binding_proof.as_deref(), Some("proof"));
     drop(mcp);
     drop(state);
