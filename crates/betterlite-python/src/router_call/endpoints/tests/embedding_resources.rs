@@ -563,6 +563,8 @@ fn endpoint_moderation_schedule() {
     let mut random = StdRng::seed_from_u64(seed);
     let transport = Arc::new(state.client.clone());
     let client = Client {
+        exchange_policy: Arc::clone(&transport.policy),
+        exchange: Arc::clone(&transport),
         state: Arc::new(state),
         clock: Arc::new(EndpointClock),
         transport,

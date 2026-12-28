@@ -1,22 +1,22 @@
 use super::{
     ChatDeployment, Duration, EndpointError, GenericError, HeaderMap, ModerationError,
-    ModerationResponse, OutboundRequest, ProxiedClient, ResponseHeaders, SessionState, Timestamp,
-    TransportError, UpstreamResponse, argument, moderation_failure, transport,
+    ModerationResponse, ProxiedClient, ResponseHeaders, SessionState, Timestamp, TransportError,
+    UpstreamResponse, WorkloadIdentityTransport, argument, moderation_failure, transport,
 };
 use crate::images::error::context as error_context;
 use TransportError::{Body, Connect, ConnectTimeout, Deadline, Request};
-use betterlite_config::{proxy::ProxyRoute, sections::openai_credentials};
+use betterlite_config::proxy::{ProxyPolicy, ProxyRoute};
+use betterlite_config::sections::openai_credentials;
 use betterlite_core::{email_date, retry_after::should_retry};
 use betterlite_error::error::ErrorClass::{ApiConnection, Timeout, Unclassified};
 use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
 use betterlite_http::proxy::limits::{TransportLimits, check_headers};
-use betterlite_http::proxy::outbound::RequestBody;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_openai::workload_identity::{
     auth::WorkloadIdentityAuth as Auth,
     config::{SdkCapability, WorkloadIdentityEnvironment, resolve_config},
     error::WorkloadIdentityError as IdentityError,
     exchange::TOKEN_EXCHANGE_URL,
-    transport::WorkloadIdentityTransport,
 };
 use betterlite_sdk::call_wrapper::{error::plain_error, ports::WrapperClock};
 use http::{HeaderName, HeaderValue, Method, header::AUTHORIZATION};
@@ -30,13 +30,14 @@ type Checked<T> = Result<T, GenericError>;
 type Reply = Result<UpstreamResponse, TransportError>;
 pub(super) type Parsed = Checked<ModerationResponse>;
 const PLACEHOLDER: &str = "Bearer workload-identity-auth";
-const ADMIN: &str = "OPENAI_ADMIN_KEY";
 const CUSTOM: &str = "OPENAI_CUSTOM_HEADERS";
 const LIMIT: usize = TransportLimits::DEFAULT.header_bytes;
 pub(in crate::router_call::endpoints) struct Client<T = ProxiedClient> {
     pub(in crate::router_call::endpoints) state: Arc<SessionState>,
     pub(in crate::router_call::endpoints) clock: Arc<dyn WrapperClock>,
     pub(in crate::router_call::endpoints) transport: Arc<T>,
+    pub(in crate::router_call::endpoints) exchange: Arc<T>,
+    pub(in crate::router_call::endpoints) exchange_policy: Arc<ProxyPolicy>,
     pub(in crate::router_call::endpoints) cached: Mutex<Option<Arc<Auth<T>>>>,
 }
 impl<T: WorkloadIdentityTransport> Client<T> {
@@ -55,7 +56,7 @@ impl<T: WorkloadIdentityTransport> Client<T> {
         let mut cached = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
         let auth = cached.get_or_insert_with(|| {
             let clock = Arc::clone(&self.clock);
-            let sender = Arc::clone(&self.transport);
+            let sender = Arc::clone(&self.exchange);
             Arc::new(Auth::new(sdk, sender, Arc::new(move || clock.monotonic())))
         });
         Ok(Some(Arc::clone(auth)))
@@ -77,7 +78,7 @@ impl<T: WorkloadIdentityTransport> Client<T> {
         let placeholder = fields.get_all(AUTHORIZATION).iter().eq([PLACEHOLDER]);
         let bearer = if let Some(auth) = identity.filter(|_| placeholder) {
             let exchange = Url::parse(TOKEN_EXCHANGE_URL).map_err(EndpointError::Invalid)?;
-            check_proxy(state, &exchange)?;
+            check_proxy(self.exchange_policy.route(&exchange))?;
             let token = match auth.get_token().await {
                 Ok(token) => token,
                 Err(IdentityError::Transport(error)) => return Ok((Err(error), false)),
@@ -132,22 +133,21 @@ pub(super) fn finish(result: Reply, model: &str, state: &SessionState, mut url: 
     };
     result_body.map_err(|error| moderation_failure(error, model, state))
 }
-fn check_proxy(state: &SessionState, url: &Url) -> Checked<()> {
-    let route = state.client.policy.route(url);
+fn check_proxy(route: Option<&ProxyRoute>) -> Checked<()> {
     matches!(route, None | Some(ProxyRoute::Forward(_)))
         .then_some(())
         .ok_or_else(|| argument("proxy", "a supported HTTP proxy URL"))
 }
 fn headers(state: &SessionState, target: &ChatDeployment, workload: bool) -> Checked<HeaderMap> {
     let env = &state.environment;
-    check_proxy(state, &target.endpoint)?;
+    check_proxy(state.client.policy.route(&target.endpoint))?;
     let json = "application/json";
     let mut headers = IndexMap::from([("Accept", json), ("Content-Type", json)]);
     let secret = target.api_key.as_ref().map(ExposeSecret::expose_secret);
     let credential = secret.map(|value| SecretString::from(format!("Bearer {value}")));
     let auth = credential.as_ref().map(ExposeSecret::expose_secret);
     let bearer = workload.then_some(PLACEHOLDER).or(auth);
-    if bearer.is_none() && env.get(ADMIN).is_none_or(String::is_empty) {
+    if bearer.is_none() && env.get("OPENAI_ADMIN_KEY").is_none_or(String::is_empty) {
         let missing = ModerationError::MissingApiKey;
         return Err(moderation_failure(missing, &target.litellm_model, state));
     }

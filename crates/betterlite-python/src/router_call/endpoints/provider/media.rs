@@ -79,8 +79,8 @@ pub(super) async fn moderate(client: &Client, target: Target, mut args: RequestM
     } else {
         moderation_execution::send(&state.executor, &deployment, &request)
             .await
+            .map(|outcome| outcome.response)
             .map_err(|error| moderation_failure(error, &deployment.litellm_model, state))?
-            .response
     };
     // Moderation has no billable usage.
     let hidden = RequestMap::from([
@@ -220,9 +220,10 @@ where
         .map_err(|_negative| argument("DEFAULT_MAX_RETRIES", "a nonnegative integer"))?;
     let random = &client.state.executor.random;
     let model = &deployment.litellm_model;
-    let url = deployment.endpoint_for("moderations").map_err(|source| {
-        moderation_failure(ModerationError::Endpoint { source }, model, &client.state)
-    })?;
+    let url = deployment
+        .endpoint_for("moderations")
+        .map_err(|source| ModerationError::Endpoint { source })
+        .map_err(|error| moderation_failure(error, model, &client.state))?;
     let body = serde_json::to_vec(request).map_err(EndpointError::Invalid)?;
     let (mut attempt, mut backoff, mut refreshed) = (0_u64, Duration::from_millis(500), false);
     loop {

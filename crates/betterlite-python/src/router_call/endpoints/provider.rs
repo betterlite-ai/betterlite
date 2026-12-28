@@ -16,6 +16,7 @@ use self::media::client::Client;
 use self::resources::Resources;
 use crate::responses::session::SessionState;
 use async_trait::async_trait;
+use betterlite_config::proxy::bypass::resolve_httpx;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
@@ -73,12 +74,16 @@ pub(in crate::router_call) fn entries(
     let api_base = Arc::new(RuntimeApiBase::bundled());
     let mut transport = client.clone();
     transport.limits.body_bytes = 0x0200_0000;
+    let exchange_policy = Arc::new(resolve_httpx(&env));
+    let exchange = ProxiedClient::outbound(&exchange_policy).map_err(internal)?;
     let executor: Executor = Arc::new(Provider {
         calls: Arc::new(calls),
         moderation: Client {
             state: Arc::clone(&state),
             clock: Arc::clone(&clock),
             transport: Arc::new(transport),
+            exchange: Arc::new(exchange),
+            exchange_policy,
             cached: Mutex::default(),
         },
         resources,

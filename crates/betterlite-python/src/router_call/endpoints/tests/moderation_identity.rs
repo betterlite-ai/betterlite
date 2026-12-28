@@ -1,3 +1,4 @@
+use betterlite_config::proxy::bypass::resolve_httpx;
 use std::future::ready;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,6 +179,8 @@ fn identity_client(
         challenge,
     });
     Client {
+        exchange_policy: Arc::new(resolve_httpx(&state.environment)),
+        exchange: Arc::clone(&exchange),
         state: Arc::new(state),
         clock: Arc::new(EndpointClock),
         transport: exchange,
@@ -234,13 +237,16 @@ fn endpoint_identity_retry(
     );
 }
 
-#[test]
-fn endpoint_exchange_proxy() {
+#[rstest]
+#[case::provider_only("api.openai.com", false)]
+#[case::subdomains_only("api.openai.com,.auth.openai.com", false)]
+#[case::exact_host("api.openai.com,auth.openai.com", true)]
+fn endpoint_exchange_proxy(#[case] exclusions: &str, #[case] bypass: bool) {
     let dir = tempdir().unwrap();
     let path = dir.path().join("token");
     fs::write(&path, "mounted").unwrap();
     let proxy = [
-        ("NO_PROXY", "api.openai.com"),
+        ("NO_PROXY", exclusions),
         ("HTTPS_PROXY", "socks5://127.0.0.1:1"),
     ];
     let config = identity_settings(path.to_str().unwrap(), None, 0, &proxy);
@@ -259,13 +265,46 @@ fn endpoint_exchange_proxy() {
     );
     let request = ModerationRequest::parse(br#"{"input":"hi"}"#).unwrap();
     let waits = RetryWaits(Mutex::default());
-    let Err(error) = get_runtime().block_on(model_free(&client, &deployment, &request, &waits))
-    else {
-        panic!("unsupported token exchange proxy was ignored")
+    let result = get_runtime().block_on(model_free(&client, &deployment, &request, &waits));
+    if bypass {
+        result.unwrap();
+    } else {
+        let Err(error) = result else {
+            panic!("unsupported token exchange proxy was ignored")
+        };
+        assert!(error.to_string().contains("proxy"));
+    }
+    let expected = usize::from(bypass);
+    assert_eq!(*client.transport.exchanges.lock().unwrap(), expected);
+    assert_eq!(client.transport.sends.lock().unwrap().len(), expected);
+}
+
+#[test]
+fn endpoint_exchange_tunnel() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("token");
+    fs::write(&path, "mounted").unwrap();
+    let proxy = serve(reply("403 Forbidden", &[], ""), Duration::ZERO).unwrap();
+    let address = format!("http://{}", proxy.address);
+    let settings = [
+        ("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+        ("OPENAI_API_KEY", "   "),
+        ("OPENAI_IDENTITY_PROVIDER_ID", "provider"),
+        ("OPENAI_SERVICE_ACCOUNT_ID", "account"),
+        ("OPENAI_IDENTITY_TOKEN_FILE", path.to_str().unwrap()),
+        ("DEFAULT_MAX_RETRIES", "0"),
+        ("NO_PROXY", "api.openai.com,.auth.openai.com"),
+        ("HTTPS_PROXY", address.as_str()),
+    ];
+    let Err(error) = send_moderation(proxy.address, &settings) else {
+        panic!("the exchange proxy rejected the tunnel")
     };
-    assert!(error.to_string().contains("proxy"));
-    assert_eq!(*client.transport.exchanges.lock().unwrap(), 0);
-    assert!(client.transport.sends.lock().unwrap().is_empty());
+    let tunnel = proxy.finish().unwrap();
+    assert_eq!(tunnel.line, "CONNECT auth.openai.com:443 HTTP/1.1");
+    assert!(!tunnel.head.contains("mounted"));
+    let payload = super::NativeErrorPayload::from_sdk_error(&error);
+    assert_eq!(payload.kind, "APIConnectionError");
+    assert_eq!(payload.message, "https://api.openai.com/v1/moderations");
 }
 
 #[rstest]
