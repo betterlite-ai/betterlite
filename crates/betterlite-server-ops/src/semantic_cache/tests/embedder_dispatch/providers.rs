@@ -19,8 +19,8 @@ use betterlite_sdk::call_setup::RequestMap;
 use rstest::rstest;
 
 use super::{
-    Models, Providers, REDIS, SemanticBackend, SemanticDeps, attach, build, deployment, deps,
-    install, serve_routes,
+    ModelValue, Models, Providers, REDIS, SemanticBackend, SemanticDeps, attach, build, deployment,
+    deps, install, serve_routes,
 };
 use crate::semantic_cache::{dispatch::AdapterRuntimes, embedder::CallError};
 
@@ -136,10 +136,18 @@ async fn embedder_infinity_forwards_modality() {
     assert_eq!(found.data[0].embedding, [0.75_f64]);
 }
 
+#[rstest]
+#[case::explicit(r#"{"encoding_format":"float"}"#, Some("float"))]
+#[case::environment("{}", Some("base64"))]
+#[case::disabled(r#"{"encoding_format":" None "}"#, None)]
 #[tokio::test]
-async fn embedder_openai_drops_encoding_default_and_user() {
-    let route = post(|Json(body): Json<RequestMap>| async move {
-        assert!(!body.contains_key("encoding_format"));
+async fn embedder_openai_resolves_encoding_after_drops(
+    #[case] options: &str,
+    #[case] expected: Option<&'static str>,
+) {
+    let route = post(move |Json(body): Json<RequestMap>| async move {
+        let format = expected.map(|value| ModelValue::Text(value.to_owned()));
+        assert_eq!(body.get("encoding_format"), format.as_ref());
         assert!(!body.contains_key("user"));
         r#"{"data":[{"embedding":[0.75]}]}"#
     });
@@ -149,7 +157,8 @@ async fn embedder_openai_drops_encoding_default_and_user() {
         ("LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT", "base64"),
         ("OPENAI_API_BASE", &base),
     ]);
-    let args = serde_json::from_str(r#"{"model":"text-embedding-3-small","input":"hello","timeout":1,"user":"caller","additional_drop_params":["encoding_format","user"]}"#).unwrap();
+    let mut args: RequestMap = serde_json::from_str(r#"{"model":"text-embedding-3-small","input":"hello","timeout":1,"user":"caller","additional_drop_params":["encoding_format","user"]}"#).unwrap();
+    args.extend(serde_json::from_str::<RequestMap>(options).unwrap());
     let response = Providers::new(&inputs).embed(args).await.unwrap();
     assert_eq!(response.data[0].embedding, [0.75_f64]);
 }

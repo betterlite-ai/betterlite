@@ -170,7 +170,7 @@ impl Providers {
     }
 
     pub(super) async fn embed(&self, mut args: Extra) -> Result<Reply, CallError> {
-        let dropped = drop_explicit(&mut args)?;
+        let dropped_encoding = drop_explicit(&mut args)?;
         let (mut options, identity) = self.resolve(&args)?;
         self.check_standard(&mut options, &mut args, identity.slug())?;
         let provider = identity.slug();
@@ -186,7 +186,7 @@ impl Providers {
                 let data = ollama_body(&options, &args)?;
                 (embed_url(base), Headers::new(), data)
             }
-            "openai" => self.openai(&options, &input, &dropped)?,
+            "openai" => self.openai(&options, &input, dropped_encoding.as_deref())?,
             "cohere" | "cohere_chat" => self.cohere(&options, &args)?,
             "bedrock" => return self.bedrock(&options, &args).boxed().await,
             "voyage" => return self.voyage(&options, &args).boxed().await,
@@ -230,7 +230,7 @@ impl Providers {
         &self,
         params: &Params,
         input: &Json,
-        dropped: &[String],
+        dropped_encoding: Option<&str>,
     ) -> Result<(String, Headers, Extra), CallError> {
         let base = self.base.trim_end_matches('/');
         let endpoint = params.api_base.as_deref().unwrap_or(base);
@@ -250,11 +250,11 @@ impl Providers {
         if let Some(user) = &params.user {
             extra.insert("user".to_owned(), Json::Text(user.clone()));
         }
-        if let Some(format) = params.encoding_format.as_ref().or(self.encoding.as_ref())
-            && !dropped.iter().any(|name| name == "encoding_format")
+        let encoding = dropped_encoding.or(params.encoding_format.as_deref());
+        if let Some(format) = encoding.or(self.encoding.as_deref())
             && !format.trim().eq_ignore_ascii_case("none")
         {
-            extra.insert("encoding_format".to_owned(), Json::Text(format.clone()));
+            extra.insert("encoding_format".to_owned(), Json::Text(format.to_owned()));
         }
         Ok((
             url,

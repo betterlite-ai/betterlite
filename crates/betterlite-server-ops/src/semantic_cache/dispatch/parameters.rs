@@ -10,16 +10,23 @@ use betterlite_redact::structured::SensitiveDataMasker;
 
 use super::{CallError, Extra, Json, Params, Providers};
 
-pub(super) fn drop_explicit(args: &mut Extra) -> Result<Vec<String>, serde_json::Error> {
+pub(super) fn drop_explicit(args: &mut Extra) -> Result<Option<String>, serde_json::Error> {
     let dropped: Option<Vec<String>> =
         serde_json::from_value(serde_json::to_value(args.get("additional_drop_params"))?)?;
-    let names = dropped.unwrap_or_default();
-    for name in &names {
-        if EMBEDDING_STANDARD_NAMES.contains(&name.as_str()) {
-            args.shift_remove(name);
+    let mut encoding = None;
+    for name in dropped.unwrap_or_default() {
+        if !EMBEDDING_STANDARD_NAMES.contains(&name.as_str()) {
+            continue;
+        }
+        let removed = args.shift_remove(&name);
+        // OpenAI resolves the original encoding argument again after optional parameter filtering.
+        if name == "encoding_format"
+            && let Some(Json::Text(format)) = removed
+        {
+            encoding = Some(format);
         }
     }
-    Ok(names)
+    Ok(encoding)
 }
 
 fn unsupported_standard(params: &Params, provider: &str) -> &'static [&'static str] {
