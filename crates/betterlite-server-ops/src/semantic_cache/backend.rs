@@ -1,3 +1,4 @@
+mod envelope;
 pub mod index;
 
 use std::error::Error as StdError;
@@ -8,8 +9,6 @@ use betterlite_cache::backend::{
     BASE_DEFAULT_TTL_SECONDS, BackendError as Error, CacheBackend, Ttl,
 };
 use betterlite_cache::cache_key::value::{KeyObject, KeyValue};
-use betterlite_cache::envelope::backend::EnvelopeBackend;
-use betterlite_cache::envelope::lookup::{CacheLookup, SEMANTIC_SIMILARITY};
 use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_core::caching::lookup::json::key_value_json;
 use betterlite_prompts::arguments::json::{Json, Object};
@@ -19,6 +18,7 @@ use betterlite_prompts::redis_semantic_cache::SemanticCacheKwargs;
 use rust_decimal::prelude::ToPrimitive as _;
 use serde::de::DeserializeOwned;
 
+use self::index::IndexError;
 use super::SemanticBackend;
 
 #[derive(Debug, thiserror::Error)]
@@ -86,6 +86,9 @@ enum Write<'key> {
     Entry(&'key str, Json),
     Pipeline(Vec<(String, Json)>),
 }
+
+// The readiness report embeds the probe's display text in its index_info field.
+type ReadinessMessage = String;
 
 impl SemanticBackend {
     pub fn bind(&self, kwargs: &KeyObject) -> Result<Self, serde_json::Error> {
@@ -175,6 +178,22 @@ impl SemanticBackend {
         }
         Ok(())
     }
+
+    pub async fn probe_index(&self) -> Result<Option<Json>, IndexError> {
+        match self {
+            Self::Redis(cache, _) => Ok(Some(cache.index_info().await?)),
+            Self::Valkey(cache, _) => Ok(Some(cache.index_info().await?)),
+            Self::Qdrant(_, _) => Ok(None),
+        }
+    }
+
+    pub async fn index_info(&self) -> Option<Result<Json, ReadinessMessage>> {
+        match self.probe_index().await {
+            Ok(Some(info)) => Some(Ok(info)),
+            Ok(None) => None,
+            Err(error) => Some(Err(error.to_string())),
+        }
+    }
 }
 
 #[async_trait]
@@ -238,50 +257,5 @@ impl CacheBackend for SemanticBackend {
 
     async fn disconnect(&self) -> Result<(), Error> {
         Ok(())
-    }
-}
-
-// StoredBackend drops the lookup. A semantic read must return its score to the envelope.
-#[async_trait]
-impl EnvelopeBackend for SemanticBackend {
-    fn get_cache(&self, key: &str, _lookup: &mut CacheLookup) -> Result<Option<CacheValue>, Error> {
-        CacheBackend::get_cache(self, key)
-    }
-
-    fn set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> Result<(), Error> {
-        CacheBackend::set_cache(self, key, value, ttl)
-    }
-
-    async fn async_get_cache(
-        &self,
-        key: &str,
-        lookup: &mut CacheLookup,
-    ) -> Result<Option<CacheValue>, Error> {
-        let mut metadata = Object::new();
-        let projected = lookup.metadata.clone().map(KeyValue::Object);
-        let prompt = Prompt {
-            messages: field(lookup.messages.as_ref()).map_err(adapter)?,
-            input: field(lookup.input.as_ref()).map_err(adapter)?,
-            metadata: field(projected.as_ref()).map_err(adapter)?,
-        };
-        let reader = self.with_prompt(prompt);
-        let hit = reader.read(key, Some(&mut metadata)).await?;
-        if let Some(fields) = &mut lookup.metadata
-            && let Some(Json::Number(score)) = metadata.get(SEMANTIC_SIMILARITY)
-        {
-            fields.insert(
-                SEMANTIC_SIMILARITY.to_owned(),
-                KeyValue::Number(score.clone()),
-            );
-        }
-        Ok(hit)
-    }
-
-    async fn async_set_cache(&self, key: &str, value: CacheValue, ttl: Ttl) -> Result<(), Error> {
-        CacheBackend::async_set_cache(self, key, value, ttl).await
-    }
-
-    async fn batch_cache_write(&self, key: &str, value: CacheValue, ttl: Ttl) -> Result<(), Error> {
-        CacheBackend::batch_cache_write(self, key, value, ttl).await
     }
 }

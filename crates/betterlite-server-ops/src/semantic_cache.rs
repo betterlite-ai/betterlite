@@ -78,10 +78,11 @@ pub fn redis_settings_origin(settings: &RedisConnectionSettings) -> Option<Origi
             };
             let port = settings.port.unwrap_or(6379);
             let server_host = host?;
-            let authority = match server_host.parse::<Ipv6Addr>() {
-                Ok(address) => Cow::Owned(format!("[{address}]")),
-                Err(_) => Cow::Borrowed(server_host),
-            };
+            let authority = server_host
+                .parse::<Ipv6Addr>()
+                .map_or(Cow::Borrowed(server_host), |address| {
+                    Cow::Owned(format!("[{address}]"))
+                });
             Url::parse(&format!("{scheme}://{authority}:{port}")).ok()?
         }
         Target::Cluster | Target::Sentinel => return None,

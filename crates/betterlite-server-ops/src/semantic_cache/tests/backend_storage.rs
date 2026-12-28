@@ -47,8 +47,8 @@ impl redis::SemanticEmbedder for Index {
 
 #[async_trait]
 impl redis::SemanticRedisIndex for Index {
-    async fn ft_info(&self, name: &str) -> Result<Option<Json>, RedisSemanticError> {
-        assert_eq!(name, INDEX);
+    async fn ft_info(&self, index: &str) -> Result<Option<Json>, RedisSemanticError> {
+        assert_eq!(index, INDEX);
         Ok(self.info.clone())
     }
     async fn ft_create(&self, _: &redis::IndexSchema) -> Result<(), RedisSemanticError> {
@@ -101,8 +101,8 @@ impl valkey::ValkeyIndex for Index {
         assert_eq!(schema.dimension, 1);
         Ok(())
     }
-    async fn ft_info(&self, name: &str) -> Result<Json, ValkeySemanticError> {
-        assert_eq!(name, INDEX);
+    async fn ft_info(&self, index: &str) -> Result<Json, ValkeySemanticError> {
+        assert_eq!(index, INDEX);
         self.info
             .clone()
             .ok_or(ValkeySemanticError::MalformedIndexInfo)

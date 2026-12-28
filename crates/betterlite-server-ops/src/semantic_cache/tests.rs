@@ -54,6 +54,7 @@ use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
+use tokio::sync::OnceCell;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
@@ -97,7 +98,7 @@ fn deps(vars: &[(&str, &str)]) -> SemanticDeps {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
     SemanticDeps {
-        embedding: Arc::new(tokio::sync::OnceCell::new_with(Some(Arc::new(
+        embedding: Arc::new(OnceCell::new_with(Some(Arc::new(
             embedder_dispatch::Gateway::default(),
         )))),
         routing: Arc::default(),
