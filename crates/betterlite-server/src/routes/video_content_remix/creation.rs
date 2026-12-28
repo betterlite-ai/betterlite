@@ -57,7 +57,10 @@ impl VideoGenerationProviders for Creators {
             VideoConfigTag::HostedVllm(_) => Some((&self.hosted, &self.hosted)),
             VideoConfigTag::RunwayMl => Some((&self.runway, &self.runway)),
             VideoConfigTag::FalAi => Some((&self.fal, &self.fal)),
-            VideoConfigTag::Azure | VideoConfigTag::Gemini | VideoConfigTag::VertexAi => None,
+            VideoConfigTag::Azure
+            | VideoConfigTag::EdenAi
+            | VideoConfigTag::Gemini
+            | VideoConfigTag::VertexAi => None,
         }
     }
 }
