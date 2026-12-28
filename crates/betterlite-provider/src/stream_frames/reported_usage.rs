@@ -2,6 +2,7 @@ use std::mem;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::stream::chunk::{Choice, Chunk, ChunkError, Delta};
 use betterlite_openai::text_completion_stream::without_nulls;
 use betterlite_redact::error::RedactionError;
@@ -49,6 +50,7 @@ const STREAM_BYTES: usize = 0x0080_0000;
 
 #[derive(Default)]
 pub struct Accumulator {
+    assembly_model: String,
     chunks: Vec<StreamRecord>,
     cost: Option<Decimal>,
     closing: Option<Chunk>,
@@ -67,6 +69,7 @@ impl Accumulator {
     {
         let decoded = serde_json::to_value(messages).and_then(serde_json::from_value);
         Self {
+            assembly_model: String::new(),
             omit_usage: !include_usage,
             messages: decoded.ok(),
             chunks: Vec::new(),
@@ -78,10 +81,23 @@ impl Accumulator {
         }
     }
 
+    #[must_use]
+    pub fn with_deployment(mut self, deployment: &ChatDeployment) -> Self {
+        self.assembly_model = match &deployment.provider {
+            Provider::OpenAi { model } => model.clone(),
+            Provider::Unsupported { model } => match model.split_once('/') {
+                Some(("azure" | "azure_ai", _)) => String::new(),
+                Some((_, name)) => name.to_owned(),
+                None => model.clone(),
+            },
+        };
+        self
+    }
+
     pub fn push(
         &mut self,
         event: &[u8],
-        model: &str,
+        alias: &str,
         mode: UsageMode,
     ) -> Result<(Option<JsonObject>, Option<JsonObject>), ChunkError> {
         self.bytes = self.bytes.saturating_add(event.len());
@@ -90,9 +106,35 @@ impl Accumulator {
             return Err(ChunkError::from(error));
         }
         let incoming: Incoming<StreamTokens> = serde_json::from_slice(event)?;
-        let Some(mut projected) = parse_body(incoming.body, "", true)? else {
+        let Some(mut projected) = parse_body(incoming.body, &self.assembly_model, true)? else {
             return Ok((None, None));
         };
+        let show = self.visible(&mut projected)?;
+        let mut body = projected.render(mode)?;
+        let mut private = show.then(|| body.clone());
+        if let Some(report) = &incoming.usage {
+            let mut original: JsonObject = serde_json::from_slice(event)?;
+            if let Some(fields) = private {
+                original.extend(fields);
+            } else if !self.assembly_model.is_empty() {
+                let model = Json::Text(self.assembly_model.clone());
+                original.insert("model".to_owned(), model);
+            }
+            private = Some(original);
+            if let Some(ReportedCost::Number(price)) = report.cost {
+                self.cost = Some(price);
+            }
+        }
+        let usage = incoming.usage.map(|report| report.tokens);
+        // Projection supplies the empty arguments string for a name-only function delta.
+        let record = Frame { body: &body, usage };
+        self.chunks
+            .push(serde_json::from_slice(&serde_json::to_vec(&record)?)?);
+        self.keep_identity(projected.chunk, alias, &mut body);
+        Ok((show.then_some(body), private))
+    }
+
+    fn visible(&mut self, projected: &mut Projected) -> Result<bool, ChunkError> {
         let mut show = projected.meaningful()?;
         for choice in &mut projected.chunk.choices {
             let Some(reason) = choice.finish_reason.take() else {
@@ -105,23 +147,7 @@ impl Accumulator {
                 show = true;
             }
         }
-        let mut body = projected.render(mode)?;
-        let mut private = show.then(|| body.clone());
-        if let Some(report) = &incoming.usage {
-            let mut original: JsonObject = serde_json::from_slice(event)?;
-            original.extend(private.unwrap_or_default());
-            private = Some(original);
-            if let Some(ReportedCost::Number(price)) = report.cost {
-                self.cost = Some(price);
-            }
-        }
-        let usage = incoming.usage.map(|report| report.tokens);
-        // Projection supplies the empty arguments string for a name-only function delta.
-        let record = Frame { body: &body, usage };
-        self.chunks
-            .push(serde_json::from_slice(&serde_json::to_vec(&record)?)?);
-        self.keep_identity(projected.chunk, model, &mut body);
-        Ok((show.then_some(body), private))
+        Ok(show)
     }
 
     #[must_use]

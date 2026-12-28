@@ -13,14 +13,12 @@ use betterlite_http::error::HttpError;
 use betterlite_http::proxy::JsonPost;
 use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_logging::logging_state::LoggingState;
-use betterlite_logging::logging_state::correlation::{
-    CorrelationContext, CorrelationSettings, CorrelationSetup,
-};
 use betterlite_logging::logging_state::parked_stream::{ParkedArgs, StreamCompletion};
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamWork;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::deployment::Provider;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::text_completion_transport::error::{
     ErrorSource, ErrorStatus, TextCompletionError,
 };
@@ -46,7 +44,7 @@ use crate::app::inference::chat_stream::{
     logged_request,
     logging::ChatRequestLogging,
     snapshot::ChunkLog,
-    tests::{DONE, WITH_USAGE, booted, config},
+    tests::{DONE, WITH_USAGE, booted, config, logging_state},
 };
 use crate::routes::chat::streaming::{ChatCalls, relay::relay_bytes, tests::bedrock_exchange};
 use crate::server::error::STREAM_FAILURE_MESSAGE;
@@ -165,16 +163,22 @@ fn assert_visible(events: &[String], cost: Option<&str>) {
     }
 }
 
+fn deployment_for(server: &ServerState, provider: &str) -> ChatDeployment {
+    let mut deployment = server.executor.deployments.first().unwrap().clone();
+    if provider != "openai" {
+        deployment.provider = Provider::Unsupported {
+            model: format!("{provider}/test"),
+        };
+    }
+    deployment
+}
+
 fn direct(
     server: &ServerState,
     upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
     request: &ChatRequest,
     provider: &str,
 ) -> BoxStream<'static, Result<Bytes, io::Error>> {
-    let mut deployment = server.executor.deployments.first().unwrap().clone();
-    deployment.provider = Provider::Unsupported {
-        model: format!("{provider}/test"),
-    };
     let answer = ChatStreamAnswer {
         body: upstream,
         upstream_headers: HeaderMap::new(),
@@ -183,7 +187,7 @@ fn direct(
     relay_bytes(
         answer,
         request,
-        &deployment,
+        &deployment_for(server, provider),
         Arc::clone(&server.executor),
         Arc::clone(&server.chat_calls().unwrap().counter),
     )
@@ -258,20 +262,7 @@ impl StreamCompletion for Park {
 }
 
 fn logged_end(server: &Arc<ServerState>) -> (StreamEnd, Arc<Mutex<LoggingState>>) {
-    let init = serde_json::from_str(r#"{"model":"gpt-4o-mini","call_type":"acompletion","start_time":"2026-02-01T00:00:00+00:00","litellm_call_id":"priced","function_id":"chat","stream":true}"#).unwrap();
-    let mut context = CorrelationContext::default();
-    let setup = CorrelationSetup {
-        context: &mut context,
-        settings: CorrelationSettings::default(),
-    };
-    let mut logging = LoggingState::new(
-        init,
-        setup,
-        &server.executor.redactor,
-        || String::from("trace"),
-        || Duration::ZERO,
-    )
-    .unwrap();
+    let mut logging = logging_state();
     logging.parked.on_complete = Some(Arc::new(Park));
     let state = Arc::new(Mutex::new(logging));
     let tracker = TaskTracker::new();
@@ -308,15 +299,8 @@ async fn generator_bills_the_actual_closing_report(
     let (end, state) = logged_end(&server);
     let log = end.log.clone();
     let input = [EARLY, STOP, tail].map(|frame| Ok(frame.as_bytes().to_vec()));
-    let source = UpstreamItems {
-        upstream: stream::iter(input).boxed(),
-        model: String::from("chat"),
-        include_usage,
-        executor: Arc::clone(&server.executor),
-        counter: Arc::clone(&server.chat_calls().unwrap().counter),
-        hidden: JsonObject::new(),
-        end,
-    };
+    let mut source = source_for(&server, end, Vec::from(input));
+    source.include_usage = include_usage;
     let visible: Vec<_> = upstream_items(source, server.executor.deployments.first().unwrap())
         .map_ok(|item| {
             let StreamItem::Chunk(chunk) = item else {
@@ -495,50 +479,72 @@ fn check_billed_tier(state: &Mutex<LoggingState>, expected: &str) {
     assert_eq!(billed.get("service_tier").unwrap(), "priority");
 }
 
-const GREETING: &str = r#""content":"\u4f60\u597d""#;
+const GREETING: &str = r#""content":"hello world \u4e16\u754c""#;
 const TEXT: &str = r#""content":"paid""#;
+const FUNCTION: &str = r#""function_call":{"name":"weather","arguments":"{}"}"#;
 const TOOL: &str = r#""tool_calls":[{"index":0,"type":"function","id":"call","function":{"name":"weather","arguments":"{}"}}]"#;
 
-#[rstest]
-#[case::done(DONE, TEXT)]
-#[case::eof("", TEXT)]
-#[case::tool_done(DONE, TOOL)]
-#[case::tool_eof("", TOOL)]
-#[case::azure_served(DONE, GREETING)]
-#[case::function("", r#""function_call":{"name":"weather","arguments":"{}"}"#)]
-#[tokio::test]
-async fn requested_estimate_closes_both_callers(#[case] tail: &str, #[case] delta: &str) {
-    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
-    let (end, _state) = logged_end(&server);
-    let text = EARLY.replace(
-        r#","usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6,"cost":0.0125}"#,
-        "",
+fn delta_event(delta: &str) -> String {
+    STOP.replace(
+        r#""delta":{},"finish_reason":"stop""#,
+        &format!(r#""delta":{{{delta}}}"#),
+    )
+}
+
+fn check_logged_model(log: &ChunkLog, expected: &str) {
+    let model = Json::Text(expected.to_owned());
+    let records = log.collected().chunks;
+    assert!(!records.is_empty());
+    assert!(
+        records
+            .iter()
+            .all(|record| record.get("model") == Some(&model))
     );
-    let data =
-        format!("{}{STOP}{tail}", text.replace(TEXT, delta)).replace(r#""up""#, r#""gpt-4o""#);
+}
+
+#[rstest]
+#[case::done(DONE, TEXT, "azure", "gpt-4o", Some(1))]
+#[case::eof("", TEXT, "azure", "gpt-4o", Some(1))]
+#[case::tool_done(DONE, TOOL, "azure", "gpt-4o", None)]
+#[case::tool_eof("", TOOL, "azure", "gpt-4o", None)]
+#[case::azure_served(DONE, GREETING, "azure", "gpt-4o", Some(3))]
+#[case::azure_ai_served(DONE, GREETING, "azure_ai", "gpt-4o", Some(3))]
+#[case::openai_configured(DONE, GREETING, "openai", "gpt-3.5-turbo", Some(6))]
+#[case::bedrock_configured(DONE, GREETING, "bedrock", "test", Some(6))]
+#[case::function("", FUNCTION, "azure", "gpt-4o", None)]
+#[tokio::test]
+async fn requested_estimate_closes_both_callers(
+    #[case] tail: &str,
+    #[case] delta: &str,
+    #[case] provider: &str,
+    #[case] model: &str,
+    #[case] expected: Option<i64>,
+) {
+    let yaml = config("127.0.0.1:1", "").replace("gpt-4o-mini", "gpt-3.5-turbo");
+    let (_app, server) = booted(&yaml).await;
+    let (end, _state) = logged_end(&server);
+    let log = end.log.clone();
+    let first = delta_event(delta);
+    let data = format!("{first}{STOP}{tail}").replace(r#""up""#, r#""gpt-4o""#);
     let source = source_for(&server, end, vec![Ok(data.as_bytes().to_vec())]);
-    let mut azure = server.executor.deployments.first().unwrap().clone();
-    azure.provider = Provider::Unsupported {
-        model: "azure/test".to_owned(),
-    };
-    let items: Vec<_> = upstream_items(source, &azure).try_collect().await.unwrap();
+    let streamed = upstream_items(source, &deployment_for(&server, provider));
+    let items: Vec<_> = streamed.try_collect().await.unwrap();
     assert_eq!(items.len(), 3);
+    check_logged_model(&log, model);
     let body = serde_json::to_value(&last_chunk(&items).body).unwrap();
     assert_eq!(body["model"], "chat");
     let closing: Closing = serde_json::from_value(body).unwrap();
     let count = closing.usage.completion_tokens;
-    if matches!(delta, TEXT | GREETING) {
-        assert_eq!(count, 1);
+    if let Some(tokens) = expected {
+        assert_eq!(count, tokens);
     } else {
         assert!(count > 1);
     }
     assert_eq!(closing.usage.cost, None);
     let request = ChatRequest::parse(WITH_USAGE.as_bytes()).unwrap();
     let upstream = stream::iter([Ok(data.into_bytes())]).boxed();
-    let frames: Vec<_> = direct(&server, upstream, &request, "azure")
-        .try_collect()
-        .await
-        .unwrap();
+    let bare = direct(&server, upstream, &request, provider);
+    let frames: Vec<_> = bare.try_collect().await.unwrap();
     assert_eq!(frames.len(), 4);
     let reported = str::from_utf8(&frames[2]).unwrap();
     assert!(reported.contains(r#""model":"chat""#));
@@ -907,10 +913,13 @@ async fn priced_usage_alone_still_emits_stop(#[case] include: bool) {
     let collected = log.collected();
     let billed = collected.chunks.last().unwrap();
     let parsed = serde_json::to_value(billed).unwrap();
+    assert_eq!(parsed["model"], "gpt-4o-mini");
     assert_eq!(parsed.pointer("/usage/total_tokens").unwrap(), 7_i64);
     assert_eq!(parsed.pointer("/usage/cost").unwrap(), 0_i64);
     if include {
-        assert_eq!(&last_chunk(&frames).body, billed);
+        let mut visible = billed.clone();
+        visible.insert("model".to_owned(), Json::Text("chat".to_owned()));
+        assert_eq!(&last_chunk(&frames).body, &visible);
     }
 }
 
@@ -918,12 +927,7 @@ fn function_events() -> Vec<u8> {
     let name = r#""function_call":{"name":"weather"}"#;
     let open = r#""function_call":{"arguments":"{"}"#;
     let close = r#""function_call":{"arguments":"}"}"#;
-    let deltas = [name, open, close].map(|part| {
-        STOP.replace(
-            r#""delta":{},"finish_reason":"stop""#,
-            &format!(r#""delta":{{{part}}}"#),
-        )
-    });
+    let deltas = [name, open, close].map(delta_event);
     [deltas.concat(), STOP.to_owned(), DONE.to_owned()]
         .concat()
         .into_bytes()

@@ -210,7 +210,7 @@ impl StreamBilling {
         Ok(billing_only)
     }
 
-    pub(super) async fn bill(&self, model: &str) -> Option<(JsonObject, Decimal)> {
+    pub(super) async fn bill(&self) -> Option<(JsonObject, Decimal)> {
         let records = || self.records.lock().unwrap_or_else(PoisonError::into_inner);
         let mut chunks = records().clone();
         let messages = self.log.collected().messages;
@@ -240,7 +240,7 @@ impl StreamBilling {
         {
             usage.insert("cost".to_owned(), decimal_json(amount));
         }
-        let mut body = closing_usage(chunks.pop()?, *reply, model, usage)?;
+        let mut body = closing_usage(chunks.pop()?, *reply, usage)?;
         records().clear();
         let spend = record_charge(&self.logging, charge.as_ref());
         if provider == Some(XAI_PROVIDER) {
@@ -252,12 +252,7 @@ impl StreamBilling {
     }
 }
 
-fn closing_usage(
-    mut last: Chunk,
-    reply: ChatResponse,
-    model: &str,
-    usage: JsonObject,
-) -> Option<JsonObject> {
+fn closing_usage(mut last: Chunk, reply: ChatResponse, usage: JsonObject) -> Option<JsonObject> {
     last.id.get_or_insert(reply.id);
     last.model.get_or_insert(reply.model);
     last.system_fingerprint = last.system_fingerprint.or(reply.system_fingerprint);
@@ -268,7 +263,7 @@ fn closing_usage(
     last.usage = None;
     last.hidden_params = None;
     let envelope = without_nulls(serde_json::to_value(last).ok()?);
-    let frame = ClientFrame::parse(&serde_json::to_vec(&envelope).ok()?, model, true).ok()??;
+    let frame = ClientFrame::parse(&serde_json::to_vec(&envelope).ok()?, "", true).ok()??;
     let mut body: JsonObject = transcode(&frame).ok()?;
     body.insert("usage".to_owned(), Json::Object(usage));
     Some(body)
@@ -285,7 +280,7 @@ impl StreamCleanup<UserAPIKeyAuth> for BilledCleanup {
         let _cleanup = self.0.tracker.spawn(async move {
             if outcome.client_disconnected
                 && let Some(active) = billing
-                && let Some((body, _)) = active.finish("").await
+                && let Some((body, _)) = active.finish().await
             {
                 let stream = &active.log.stream;
                 let mut log = stream.lock().unwrap_or_else(PoisonError::into_inner);

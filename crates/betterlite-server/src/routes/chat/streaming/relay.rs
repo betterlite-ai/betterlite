@@ -134,7 +134,7 @@ pub(super) fn relay_bytes(
     counter: Arc<Counter>,
 ) -> impl futures_util::Stream<Item = Result<Bytes, io::Error>> + use<> {
     let options = request.stream_options.as_ref();
-    let include_usage = options.is_some_and(|chosen| chosen.include_usage == Some(true));
+    let include = options.is_some_and(|chosen| chosen.include_usage == Some(true));
     let hidden = hidden_params(deployment, &answer.upstream_headers);
     let header = hidden_response_cost(Some(&hidden)).ok().flatten();
     let source = RelaySource {
@@ -144,7 +144,7 @@ pub(super) fn relay_bytes(
         executor,
         parser: SseParser::default(),
         model: request.model.clone().unwrap_or_default(),
-        usage: Accumulator::new(include_usage, &request.messages, header),
+        usage: Accumulator::new(include, &request.messages, header).with_deployment(deployment),
     };
     stream::unfold(Pump::new(source), next_frame)
 }

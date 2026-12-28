@@ -76,7 +76,8 @@ where
     let messages = source.end.log.collected().messages;
     let mut reader = Reader {
         report: None,
-        usage: Accumulator::new(billing.pricing.is_none(), &messages, header),
+        usage: Accumulator::new(billing.pricing.is_none(), &messages, header)
+            .with_deployment(deployment),
         remaining: source.executor.client.limits.body_bytes,
         source,
         origin: Origin::from(deployment),
@@ -119,7 +120,7 @@ struct Reader {
 impl Reader {
     async fn fail(&mut self, failure: &StreamFailure) {
         if self.billing.pricing.is_some()
-            && let Some((body, cost)) = self.billing.finish(&self.source.model).await
+            && let Some((body, cost)) = self.billing.finish().await
         {
             let _logged = self.logged_chunk(body);
             if let Some(exit) = &mut self.source.end.failure {
@@ -152,7 +153,7 @@ impl Reader {
                             Err(error) => return failed_read(items, relay_failure(&error)),
                         };
                     let report = match &self.billing.pricing {
-                        Some(_) => self.billing.finish(&source.model).await.unzip().0,
+                        Some(_) => self.billing.finish().await.unzip().0,
                         None => frames.pop(),
                     };
                     items.extend(frames.into_iter().map(|frame| Ok(self.logged_chunk(frame))));

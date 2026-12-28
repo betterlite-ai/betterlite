@@ -30,7 +30,7 @@ use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::routing::routing_baselines;
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
-use crate::stream_cleanup::ports::RequestLogging as _;
+use crate::stream_cleanup::ports::{CleanupError, RequestLogging as _};
 
 struct FreeCost;
 
@@ -450,6 +450,19 @@ async fn assembly_reads_the_passed_clock() {
         .await;
     let text = serde_json::to_string(&assembled.unwrap().unwrap()).unwrap();
     assert!(text.contains(r#""expires_at":1000003600"#), "{text}");
+}
+
+#[tokio::test]
+async fn assembly_preserves_task_failure() {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let (mut logging, _parking) = parked_logging(&server, None, false);
+    logging.now = || panic!("assembly clock failed");
+    let chunk = serde_json::from_str(AUDIO_CHUNK).unwrap();
+    let error = logging
+        .assemble_partial(&JsonObject::new(), &[chunk], None)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, CleanupError::Join(source) if source.is_panic()));
 }
 
 #[tokio::test]
