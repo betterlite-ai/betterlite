@@ -7,9 +7,11 @@ use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_call_contract::GenericRequest;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_sdk::router_call_types::ports::Executor;
 use betterlite_sdk::router_generic::RouterGeneric;
+use rstest::rstest;
 
 use super::{RetryTool, services};
 use crate::call_ports::fallbacks::GenericFallbacksAdapter;
@@ -21,7 +23,11 @@ use crate::completion_ports::tests::support::{
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::RouterSource;
 
-async fn run_passthrough(generic: &RouterGeneric, recorder: &Arc<RetryTool>, args: RequestMap) {
+async fn run_generic(
+    generic: &RouterGeneric,
+    recorder: &Arc<RetryTool>,
+    args: RequestMap,
+) -> Result<GenericOutcome, GenericError> {
     let executor: Executor = Arc::<RetryTool>::clone(recorder);
     let request = GenericRequest {
         call_type: String::from("acreate_container"),
@@ -32,11 +38,13 @@ async fn run_passthrough(generic: &RouterGeneric, recorder: &Arc<RetryTool>, arg
     generic
         .generic_call_with_fallbacks(executor, None, request)
         .await
-        .unwrap();
 }
 
+#[rstest]
+#[case::passthrough(true)]
+#[case::disabled(false)]
 #[tokio::test]
-async fn applied_flags_weighted_passthrough_consumes_exclusions() {
+async fn applied_flags_weighted_passthrough_consumes_exclusions(#[case] passthrough: bool) {
     let mut blocked = entry("chat", "dep-b", "openai/gpt-4o-mini");
     blocked
         .model_info
@@ -54,11 +62,17 @@ async fn applied_flags_weighted_passthrough_consumes_exclusions() {
         (String::from("model"), text("chat")),
         (
             String::from("passthrough_on_no_deployment"),
-            Json::Bool(true),
+            Json::Bool(passthrough),
         ),
     ]);
-    run_passthrough(&generic, &recorder, args).await;
+    let result = run_generic(&generic, &recorder, args).await;
     let calls = recorder.0.lock().unwrap();
+    if !passthrough {
+        assert!(result.is_err());
+        assert_eq!(calls.len(), 1);
+        return;
+    }
+    result.unwrap();
     let [first, retry] = calls.as_slice() else {
         panic!("expected the selected attempt and the passthrough retry");
     };
@@ -135,7 +149,7 @@ async fn applied_flags_weighted_passthrough_keeps_exclusions_on_tag_error() {
         r#"{"model":"chat","litellm_metadata":{"tags":["west"]},"passthrough_on_no_deployment":true}"#,
     )
     .unwrap();
-    run_passthrough(&generic, &recorder, args).await;
+    run_generic(&generic, &recorder, args).await.unwrap();
     let calls = recorder.0.lock().unwrap();
     let [first, retry] = calls.as_slice() else {
         panic!("expected the selected attempt and the passthrough retry");
