@@ -14,10 +14,11 @@ use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
+use super::embedding_port_failure;
 use super::provider_route::embed as provider_embed;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
+use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::chat_setup::provider_call::embedding::provider_embedding_with;
-use crate::server::chat_setup::provider_call::{CallError, Runtimes};
 
 // the existing embedding implementation, reached through the dispatch pipeline's port
 struct EmbeddingCalls {
@@ -75,16 +76,6 @@ impl EmbeddingCall for EmbeddingCalls {
             upstream_headers,
             upstream_time,
         })
-    }
-}
-
-pub(super) fn embedding_port_failure(error: CallError<EmbeddingError>) -> EmbeddingFailure {
-    match error {
-        CallError::Route(route) => EmbeddingFailure::Route(route),
-        CallError::Operation { source } => EmbeddingFailure::Internal {
-            message: source.to_string(),
-        },
-        CallError::Mismatched => EmbeddingFailure::Mismatched,
     }
 }
 

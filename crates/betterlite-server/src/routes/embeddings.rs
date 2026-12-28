@@ -11,6 +11,7 @@ use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::CallResult;
 use betterlite_core::operation::Operation;
+use betterlite_core::operation::embedding::EmbeddingFailure;
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingRequest as DispatchEmbeddingRequest, EmbeddingResult, EmbeddingRoute,
     route_error,
@@ -34,6 +35,7 @@ use crate::routes::chat::call_hooks::{
     CallFailure, Hooked, RouteCall, StepSlot, dispatch_call, request_data,
 };
 use crate::routing::router_weights::strip_untrusted_root_controls;
+use crate::server::chat_setup::provider_call::CallError;
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::{ErrorBody, ErrorObject, RouterErrorFields};
 
@@ -43,8 +45,6 @@ use self::cached::{Logged, Lookup, Served, finished, looked_up};
 use self::failed::{StepFailure, call_failed};
 use self::stepped::{StepRequest, answered, stepped_embedding};
 use self::vertex::embedding_mocks_resolve;
-#[cfg(test)]
-use self::vertex::embedding_port_failure;
 
 mod cached;
 mod failed;
@@ -283,4 +283,14 @@ fn internal_message(
         deployment,
         None,
     )
+}
+
+fn embedding_port_failure(error: CallError<EmbeddingError>) -> EmbeddingFailure {
+    match error {
+        CallError::Route(route) => EmbeddingFailure::Route(route),
+        CallError::Operation { source } => EmbeddingFailure::Internal {
+            message: source.to_string(),
+        },
+        CallError::Mismatched => EmbeddingFailure::Mismatched,
+    }
 }

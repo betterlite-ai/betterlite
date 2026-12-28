@@ -352,15 +352,11 @@ async fn dimension_probe_keeps_deployment_parameters_private() {
     assert_eq!(seen[0].0, "/embeddings");
     let wire: Extra = serde_json::from_str(&seen[0].1).unwrap();
     assert_eq!(wire["input"], Json::Text("dimension test".to_owned()));
-    for key in [
-        "metadata",
-        "litellm_metadata",
-        "oci_key",
-        "headers",
-        "extra_headers",
-    ] {
-        assert!(!wire.contains_key(key));
-    }
+    assert!(!wire.contains_key("metadata"));
+    assert!(!wire.contains_key("litellm_metadata"));
+    assert!(!wire.contains_key("oci_key"));
+    assert!(!wire.contains_key("headers"));
+    assert!(!wire.contains_key("extra_headers"));
     assert!(!seen[0].1.contains("distinctive-cache-test-private-key"));
 }
 
