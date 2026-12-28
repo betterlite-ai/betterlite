@@ -236,3 +236,80 @@ async fn missing_managed_tool() {
         Err(ManagedError::Failed(_))
     ));
 }
+
+use super::{direct, startup};
+use crate::api::mcp_rest_tool_execution::{failure::ToolCallFailure, ports::ExecuteToolCall};
+use betterlite_mcp::{
+    client::tools::result::{ContentBlock, ToolCallResult},
+    registry::servers::{RegistrySettings, ServerRegistry},
+    server_record::MCPServer,
+};
+use chrono::Utc;
+use std::slice;
+
+#[tokio::test]
+async fn local_call_needs_authorized_server() {
+    let ports = ports();
+    let registry = &ports.mcp.core.registry;
+    startup::install(registry, &ports.upstream.listing).await;
+    registry
+        .tools
+        .register_tool("serialize", "serialize", Object::new(), Arc::new(Echo));
+    let server: MCPServer =
+        serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
+            .unwrap();
+    let settings = RegistrySettings {
+        public_mcp_servers: Vec::new(),
+        public_hub_strict: false,
+        internal_ip_ranges: None,
+    };
+    *registry.servers.write().await =
+        ServerRegistry::new(settings, vec![server.clone()], Vec::new());
+    let owners = &registry.owners;
+    owners
+        .write()
+        .unwrap()
+        .mapping
+        .insert("serialize".to_owned(), "toolsrv".to_owned());
+    let args = serde_json::from_str(r#"{"obj":{"answer":42}}"#).unwrap();
+    let result = run_direct(&ports, slice::from_ref(&server), &args)
+        .await
+        .unwrap();
+    let ToolCallResult::Complete(answer) = result else {
+        panic!("expected local result")
+    };
+    assert!(!answer.is_error);
+    assert!(
+        matches!(answer.content.as_slice(),[ContentBlock::Text(text)] if text.text==r#"{"answer":42}"#)
+    );
+    let bad = run_direct(&ports, slice::from_ref(&server), &Default::default())
+        .await
+        .unwrap();
+    assert!(matches!(bad,ToolCallResult::Complete(response) if response.is_error));
+    let denied = run_direct(&ports, &[], &args).await.unwrap_err();
+    assert!(matches!(denied, ToolCallFailure::Http { status: 403, .. }));
+}
+
+use betterlite_server_mcp::mcp::{hook_payloads::ToolArguments, ops_execution::types::Call};
+async fn run_direct(
+    ports: &Ports,
+    allowed: &[MCPServer],
+    args: &ToolArguments,
+) -> Result<ToolCallResult, ToolCallFailure> {
+    let request = ExecuteToolCall {
+        name: "serialize",
+        arguments: args,
+        allowed_servers: allowed,
+        requested_server_id: "toolsrv",
+        auth: None,
+        mcp_auth_header: None,
+        server_auth_headers: &BTreeMap::new(),
+        oauth2_headers: None,
+        raw_headers: &[],
+        client_ip: None,
+        guardrail_context: &Default::default(),
+        request_data: &Default::default(),
+        start_time: Utc::now().fixed_offset(),
+    };
+    Box::pin(direct::execute(ports, Call::from(request))).await
+}

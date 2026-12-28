@@ -1,4 +1,5 @@
 mod access;
+mod direct;
 mod execution;
 mod guard;
 mod list;
@@ -22,15 +23,16 @@ use betterlite_server_mcp::mcp::{
     catalog_guard::prefix::PrefixPolicy, tool_listing::alerts::CatalogAlerts,
 };
 
+#[derive(Clone)]
 struct Ports {
     state: Arc<ServerState>,
     mcp: Arc<McpState>,
     upstream: Arc<McpUpstream>,
     sources: Arc<LiveAccessibleSources>,
     scan: ScanSettings,
-    alerts: CatalogAlerts,
+    alerts: Arc<CatalogAlerts>,
     hooks: Arc<ProxyLoggingHooks>,
-    limits: CallLimits,
+    limits: Arc<CallLimits>,
 }
 
 impl Ports {
@@ -52,8 +54,8 @@ impl Ports {
                 client_side_auth_header_name: sections.mcp_client_side_auth.header_name.clone(),
                 ..ScanSettings::default()
             },
-            alerts: CatalogAlerts::default(),
-            limits: CallLimits::default(),
+            alerts: Arc::default(),
+            limits: Arc::default(),
             hooks: Arc::new(ProxyLoggingHooks {
                 logging: Arc::clone(&shared.proxy_logging),
                 policies: Arc::clone(&shared.policies.policies),
