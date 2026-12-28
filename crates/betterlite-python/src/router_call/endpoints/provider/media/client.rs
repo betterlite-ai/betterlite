@@ -1,63 +1,43 @@
-use super::super::error::EndpointError;
-use super::super::fields::{argument, http_headers};
 use super::{
-    ChatDeployment, GenericError, HeaderMap, ModerationError, ResponseHeaders, SessionState,
-    UpstreamResponse, moderation_failure, status,
+    ChatDeployment, Duration, EndpointError, GenericError, HeaderMap, ModerationError,
+    ModerationResponse, OutboundRequest, ProxiedClient, ResponseHeaders, SessionState, Timestamp,
+    TransportError, UpstreamResponse, argument, moderation_failure, transport,
 };
+use crate::images::error::context as error_context;
+use TransportError::{Body, Connect, ConnectTimeout, Deadline, Request};
 use betterlite_config::sections::openai_credentials;
 use betterlite_core::{email_date, retry_after::should_retry};
-use betterlite_http::{
-    error::HttpError,
-    proxy::{JsonPost, limits::TransportLimits},
-};
-use betterlite_openai::moderation_request::ModerationRequest;
-use betterlite_openai::moderation_response::ModerationResponse;
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
+use betterlite_http::proxy::limits::{TransportLimits, check_headers};
+use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_openai::workload_identity::{
     auth::WorkloadIdentityAuth,
-    cache::WorkloadIdentityCredentials,
     config::{SdkCapability, WorkloadIdentityEnvironment, resolve_config},
     error::WorkloadIdentityError,
     transport::WorkloadIdentityTransport,
 };
 use betterlite_sdk::call_wrapper::{error::plain_error, ports::WrapperClock};
-use betterlite_sdk::completion_call::ports::Sleeper;
-use http::HeaderValue;
-use jiff::Timestamp;
+use http::{HeaderName, HeaderValue, Method, header::AUTHORIZATION};
+use indexmap::IndexMap;
 use rand::{RngExt as _, rngs::StdRng};
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 use std::ops::Div as _;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime};
+use url::Url;
 
 const CUSTOM: &str = "OPENAI_CUSTOM_HEADERS";
-const BODY_LIMIT: usize = 0x0200_0000;
+const LIMIT: usize = TransportLimits::DEFAULT.header_bytes;
 
-pub(in crate::router_call::endpoints) struct Client<T> {
-    state: Arc<SessionState>,
-    clock: Arc<dyn WrapperClock>,
-    credentials: WorkloadIdentityCredentials<T>,
+pub(in crate::router_call::endpoints) struct Client<T = ProxiedClient> {
+    pub(in crate::router_call::endpoints) state: Arc<SessionState>,
+    pub(in crate::router_call::endpoints) clock: Arc<dyn WrapperClock>,
+    pub(in crate::router_call::endpoints) transport: Arc<T>,
+    pub(in crate::router_call::endpoints) cached: Mutex<Option<Arc<WorkloadIdentityAuth<T>>>>,
 }
 
 impl<T: WorkloadIdentityTransport> Client<T> {
-    pub(in crate::router_call::endpoints) fn new(
-        state: Arc<SessionState>,
-        clock: Arc<dyn WrapperClock>,
-        transport: Arc<T>,
-    ) -> Self {
-        let timer = Arc::clone(&clock);
-        let credentials = WorkloadIdentityCredentials::new(
-            transport,
-            Arc::new(move || timer.monotonic()),
-            SdkCapability::AVAILABLE,
-        );
-        Self {
-            state,
-            clock,
-            credentials,
-        }
-    }
-
     fn identity(
         &self,
         deployment: &ChatDeployment,
@@ -69,97 +49,92 @@ impl<T: WorkloadIdentityTransport> Client<T> {
             identity: &self.state.openai_identity,
         };
         let base = Some(deployment.endpoint.as_str());
-        resolve_config(deployment.api_key.as_ref(), base, environment)?
-            .map(|config| self.credentials.workload_identity_auth(&config))
-            .transpose()
+        let Some(config) = resolve_config(deployment.api_key.as_ref(), base, environment)? else {
+            return Ok(None);
+        };
+        let sdk = config.to_sdk_workload_identity(SdkCapability::AVAILABLE)?;
+        let mut cached = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
+        let auth = cached.get_or_insert_with(|| {
+            let clock = Arc::clone(&self.clock);
+            let timer = Arc::new(move || clock.monotonic());
+            let sender = Arc::clone(&self.transport);
+            Arc::new(WorkloadIdentityAuth::new(sdk, sender, timer))
+        });
+        Ok(Some(Arc::clone(auth)))
     }
 
     pub(in crate::router_call::endpoints) async fn authorization(
         &self,
         deployment: &ChatDeployment,
-    ) -> Result<SecretString, GenericError> {
+        headers: &mut HeaderMap,
+    ) -> Result<bool, GenericError> {
+        if headers.contains_key(AUTHORIZATION) {
+            return Ok(false);
+        }
         let redactor = &self.state.redactor;
         let failure = |error: WorkloadIdentityError| {
             plain_error(&redactor.redact_internal_details(&error.to_string()))
         };
-        if let Some(auth) = self.identity(deployment).map_err(failure)? {
+        let identity = self.identity(deployment).map_err(failure)?;
+        let value = if let Some(auth) = &identity {
             let token = auth.get_token().await.map_err(failure)?;
-            let value = token.expose_secret();
-            Ok(SecretString::from(format!("Bearer {value}")))
+            SecretString::from(format!("Bearer {}", token.expose_secret()))
         } else {
             let model = &deployment.litellm_model;
             deployment.credential().ok_or_else(|| {
                 moderation_failure(ModerationError::MissingApiKey, model, &self.state)
-            })
-        }
-    }
-
-    // The shared moderation executor would add a model the caller omitted.
-    pub(in crate::router_call::endpoints) async fn send(
-        &self,
-        deployment: &ChatDeployment,
-        request: &ModerationRequest,
-        sleeper: &dyn Sleeper,
-    ) -> Result<ModerationResponse, GenericError> {
-        let retries = u64::try_from(self.state.default_max_retries)
-            .map_err(|_| argument("DEFAULT_MAX_RETRIES", "a nonnegative integer"))?;
-        let headers = request_headers(&self.state.environment)?;
-        let model = &deployment.litellm_model;
-        let url = deployment.endpoint_for("moderations").map_err(|source| {
-            moderation_failure(ModerationError::Endpoint { source }, model, &self.state)
-        })?;
-        let body = serde_json::to_vec(request).map_err(EndpointError::Invalid)?;
-        let (mut attempt, mut backoff) = (0_u64, Duration::from_millis(500));
-        loop {
-            let post = JsonPost {
-                url: url.clone(),
-                authorization: self.authorization(deployment).await?,
-                headers: Vec::new(),
-                body: body.clone(),
-                timeout: deployment.timeout,
-                body_limit: BODY_LIMIT,
-            };
-            let result = self.post(post, &headers, attempt).await;
-            let now = Timestamp::try_from(SystemTime::from(self.clock.now()))
-                .map_err(EndpointError::Invalid)?;
-            if attempt < retries
-                && let Some(delay) =
-                    moderation_delay(&result, backoff, now, &self.state.executor.random)
-            {
-                sleeper.sleep(delay).await;
-                attempt = attempt.saturating_add(1);
-                backoff = backoff.saturating_mul(2).min(Duration::from_secs(8));
-                continue;
-            }
-            return finish(result, model, &self.state);
-        }
-    }
-
-    async fn post(
-        &self,
-        post: JsonPost,
-        headers: &HeaderMap,
-        attempt: u64,
-    ) -> Result<UpstreamResponse, HttpError> {
-        let client = &self.state.client;
-        let mut request = client.json_request(post, "application/json")?;
-        let fields = request.headers_mut();
-        fields.extend(headers.clone());
-        fields.insert("x-stainless-retry-count", HeaderValue::from(attempt));
-        client.execute_buffered(request, BODY_LIMIT).await
+            })?
+        };
+        let mut header =
+            HeaderValue::from_str(value.expose_secret()).map_err(EndpointError::Invalid)?;
+        header.set_sensitive(true);
+        headers.insert(AUTHORIZATION, header);
+        Ok(identity.is_some())
     }
 }
 
-fn finish(
-    result: Result<UpstreamResponse, HttpError>,
+pub(super) fn post(
+    url: Url,
+    mut headers: HeaderMap,
+    body: &[u8],
+    deadline: Duration,
+    attempt: u64,
+) -> OutboundRequest {
+    headers.insert("x-stainless-retry-count", HeaderValue::from(attempt));
+    OutboundRequest {
+        method: Method::POST,
+        url,
+        query: Vec::new(),
+        headers,
+        body: RequestBody::Json(body.to_vec()),
+        deadline,
+    }
+}
+
+pub(super) fn finish(
+    result: Result<UpstreamResponse, TransportError>,
     model: &str,
     state: &SessionState,
+    mut url: Url,
 ) -> Result<ModerationResponse, GenericError> {
-    if matches!(result, Err(HttpError::Request(_))) {
-        return Err(status(None, "Connection error.".to_owned()));
-    }
+    // ConfiguredBase already removed userinfo. The Python SDK exception needs the request destination.
+    url.set_query(None);
+    url.set_fragment(None);
+    let response = result.map_err(|error| {
+        let context = error_context(String::from(url), None, None);
+        let class = if matches!(error, Deadline(_) | ConnectTimeout(_)) {
+            ErrorClass::Timeout(Box::new(TimeoutDetails {
+                context,
+                original_status: TimeoutStatus::default(),
+            }))
+        } else if matches!(error, Connect(_) | Request(_) | Body(_)) {
+            ErrorClass::ApiConnection(Box::new(context))
+        } else {
+            return transport(error);
+        };
+        GenericError::from(class)
+    })?;
     let failure = |error| moderation_failure(error, model, state);
-    let response = result.map_err(|source| failure(ModerationError::Http { source }))?;
     if (200..300).contains(&response.status) {
         return ModerationResponse::parse(&response.body)
             .map_err(|error| failure(ModerationError::Response(error)));
@@ -169,18 +144,18 @@ fn finish(
     }))
 }
 
-fn request_headers(environment: &BTreeMap<String, String>) -> Result<HeaderMap, GenericError> {
-    let mut headers = BTreeMap::new();
+pub(super) fn headers(env: &BTreeMap<String, String>) -> Result<HeaderMap, GenericError> {
+    let mut headers = IndexMap::from([("Accept", "application/json")]);
     for (name, key) in [
-        ("openai-organization", "OPENAI_ORG_ID"),
-        ("openai-project", "OPENAI_PROJECT_ID"),
+        ("OpenAI-Organization", "OPENAI_ORG_ID"),
+        ("OpenAI-Project", "OPENAI_PROJECT_ID"),
     ] {
-        if let Some(value) = environment.get(key).filter(|text| !text.is_empty()) {
-            headers.insert(name.to_owned(), SecretString::from(value.as_str()));
+        if let Some(value) = env.get(key).filter(|text| !text.is_empty()) {
+            headers.insert(name, value.as_str());
         }
     }
-    if let Some(custom) = environment.get(CUSTOM) {
-        if custom.len() > TransportLimits::DEFAULT.header_bytes {
+    if let Some(custom) = env.get(CUSTOM) {
+        if custom.len() > LIMIT {
             return Err(argument(CUSTOM, "at most 64 KiB"));
         }
         let entries = custom.lines().filter_map(|line| line.split_once(':'));
@@ -188,18 +163,24 @@ fn request_headers(environment: &BTreeMap<String, String>) -> Result<HeaderMap, 
             if index >= 256 {
                 return Err(argument(CUSTOM, "at most 256 header fields"));
             }
-            // The pinned client applies the last configured value over its defaults.
-            headers.insert(
-                name.trim().to_ascii_lowercase(),
-                SecretString::from(value.trim()),
-            );
+            // Only exact dictionary keys replace earlier entries before HTTP case folding.
+            headers.insert(name.trim(), value.trim());
         }
     }
-    http_headers(headers).map_err(|_invalid| argument(CUSTOM, "valid HTTP headers up to 64 KiB"))
+    let invalid = || argument(CUSTOM, "valid HTTP headers up to 64 KiB");
+    let mut fields = HeaderMap::new();
+    for (name, value) in headers {
+        let key = HeaderName::from_bytes(name.as_bytes()).map_err(|_error| invalid())?;
+        let mut field = HeaderValue::from_str(value).map_err(|_error| invalid())?;
+        field.set_sensitive(true);
+        fields.try_append(key, field).map_err(|_error| invalid())?;
+    }
+    check_headers(&fields, LIMIT).map_err(|_error| invalid())?;
+    Ok(fields)
 }
 
 pub(in crate::router_call::endpoints) fn moderation_delay(
-    result: &Result<UpstreamResponse, HttpError>,
+    result: &Result<UpstreamResponse, TransportError>,
     backoff: Duration,
     now: Timestamp,
     rng: &Mutex<StdRng>,
@@ -228,7 +209,12 @@ pub(in crate::router_call::endpoints) fn moderation_delay(
             return (delay <= 120.0_f64).then_some(duration);
         }
     }
-    if result.is_err() && !matches!(result, Err(HttpError::Timeout | HttpError::Request(_))) {
+    if let Err(error) = result
+        && !matches!(
+            error,
+            Deadline(_) | ConnectTimeout(_) | Connect(_) | Request(_) | Body(_)
+        )
+    {
         return None;
     }
     let mut random = rng.lock().unwrap_or_else(PoisonError::into_inner);

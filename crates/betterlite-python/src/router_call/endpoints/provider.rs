@@ -35,6 +35,7 @@ use betterlite_sdk::router_call_types::ports::{Answer, Executor};
 use betterlite_sdk::router_completion::ports::ApiBaseLookup as _;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::sync::Mutex;
 use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 struct Provider {
     calls: Arc<Calls>,
@@ -70,13 +71,16 @@ pub(in crate::router_call) fn entries(
     let calls = Calls(Arc::clone(&state), Arc::clone(&clock));
     let resources = Resources::build(&settings, &state)?;
     let api_base = Arc::new(RuntimeApiBase::bundled());
+    let mut transport = client.clone();
+    transport.limits.body_bytes = 0x0200_0000;
     let executor: Executor = Arc::new(Provider {
         calls: Arc::new(calls),
-        moderation: Client::new(
-            Arc::clone(&state),
-            Arc::clone(&clock),
-            Arc::new(client.clone()),
-        ),
+        moderation: Client {
+            state: Arc::clone(&state),
+            clock: Arc::clone(&clock),
+            transport: Arc::new(transport),
+            cached: Mutex::default(),
+        },
         resources,
         api_base: Arc::clone(&api_base),
     });
@@ -154,7 +158,7 @@ impl GenericCallExecutor for Provider {
                     .embedding(&request.call_type, args, &self.calls.0)
                     .await?
             }
-            "moderation" => media::moderate(self, convert(&args)?, args).await?,
+            "moderation" => media::moderate(&self.moderation, convert(&args)?, args).await?,
             name => self.resources.invoke(name, args, &self.calls.0).await?,
         };
         metadata.stamp(&mut outcome);

@@ -1,11 +1,14 @@
-use super::provider::media::client::{Client, moderation_delay};
+use super::provider::media::{
+    client::{Client, moderation_delay},
+    model_free,
+};
 use crate::embeddings::{convert::EmbeddingArguments, request::build as embedding_request};
 use crate::responses::session::SessionState;
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::{
     outbound::{OutboundRequest, RequestBody},
     transport_error::TransportError,
 };
-use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http_fixture::server::serve_each;
 use betterlite_openai::moderation_request::ModerationRequest;
 use betterlite_openai::workload_identity::transport::WorkloadIdentityTransport;
@@ -13,7 +16,6 @@ use betterlite_sdk::completion_call::ports::Sleeper;
 use http::HeaderMap;
 use jiff::Timestamp;
 use rand::{RngExt as _, SeedableRng as _, rngs::StdRng};
-use secrecy::ExposeSecret as _;
 use std::fs;
 use std::io::ErrorKind;
 use std::net::TcpListener;
@@ -453,7 +455,12 @@ fn endpoint_model_free_transport() {
     let rng = Mutex::new(StdRng::seed_from_u64(0_u64));
     let now = Timestamp::UNIX_EPOCH;
     let wait = Duration::from_millis(500);
-    let request = outbound_client(&BTreeMap::new()).unwrap().client.get("://").build().unwrap_err();
+    let request = outbound_client(&BTreeMap::new())
+        .unwrap()
+        .client
+        .get("://")
+        .build()
+        .unwrap_err();
     let delay = moderation_delay(&Err(TransportError::Connect(request)), wait, now, &rng);
     assert!((Duration::from_millis(375)..wait).contains(&delay.unwrap()));
     let too_large = Err(TransportError::BodyTooLarge { limit: 1 });
@@ -544,10 +551,17 @@ fn endpoint_moderation_schedule() {
         .unwrap();
     let request = ModerationRequest::parse(br#"{"input":"hi"}"#).unwrap();
     let waits = RetryWaits(Mutex::new(Vec::new()));
-    let mut random = state.executor.random.lock().unwrap().clone();
+    let seed = 41_u64;
+    *state.executor.random.lock().unwrap() = StdRng::seed_from_u64(seed);
+    let mut random = StdRng::seed_from_u64(seed);
     let transport = Arc::new(state.client.clone());
-    let client = Client::new(Arc::new(state), Arc::new(EndpointClock), transport);
-    let send = client.send(&deployment, &request, &waits);
+    let client = Client {
+        state: Arc::new(state),
+        clock: Arc::new(EndpointClock),
+        transport,
+        cached: Mutex::default(),
+    };
+    let send = model_free(&client, &deployment, &request, &waits);
     get_runtime().block_on(send).unwrap();
     assert_eq!(server.finish().unwrap().len(), 9);
     let mut expected = [500_u64, 1000, 2000, 4000, 8000, 8000]
@@ -568,15 +582,17 @@ fn endpoint_moderation_refused() {
     };
     let payload = super::NativeErrorPayload::from_sdk_error(&error);
     assert_eq!(payload.kind, "APIConnectionError");
-    assert_eq!(payload.message, format!("http://{}/v1/moderations", reserved.address));
+    assert_eq!(
+        payload.message,
+        format!("http://{}/v1/moderations", reserved.address)
+    );
     assert!(payload.response_headers.is_none());
     assert!(payload.sdk_body.is_none());
 }
 
 #[test]
 fn endpoint_moderation_headers() {
-    let custom =
-        " OpenAI-Project : overridden \nX-Trace: first\nX-Trace: a:b\nx-trace: second\nx-stainless-retry-count: 100";
+    let custom = " OpenAI-Project : overridden \nX-Trace: first\nX-Trace: a:b\nx-trace: second\nx-stainless-retry-count: 100";
     let settings = [
         ("OPENAI_PROJECT_ID", "proj-local"),
         ("OPENAI_ORG_ID", "org-router"),
@@ -652,24 +668,34 @@ struct IdentityExchange {
     reject_again: bool,
 }
 
+impl IdentityExchange {
+    fn moderation(&self, headers: &HeaderMap) -> UpstreamResponse {
+        let count = headers.get("x-stainless-retry-count").unwrap();
+        assert_eq!(count, "0");
+        let auth = headers.get("authorization").unwrap().to_str().unwrap();
+        let mut sends = self.sends.lock().unwrap();
+        sends.push(auth.to_owned());
+        assert!(sends.len() <= 2);
+        let denied = self.reject_again || auth == "Bearer exchanged";
+        UpstreamResponse {
+            status: if denied { 401 } else { 200 },
+            headers: HeaderMap::new(),
+            body: if denied {
+                b"{}".to_vec()
+            } else {
+                MODERATION.as_bytes().to_vec()
+            },
+        }
+    }
+}
+
 impl WorkloadIdentityTransport for IdentityExchange {
     async fn send_buffered(
         &self,
         request: OutboundRequest,
     ) -> Result<UpstreamResponse, TransportError> {
         if request.url.as_str() == "https://api.openai.com/v1/moderations" {
-            let count = request.headers.get("x-stainless-retry-count").unwrap();
-            assert_eq!(count, "0");
-            let auth = request.headers.get("authorization").unwrap().to_str().unwrap();
-            let mut sends = self.sends.lock().unwrap();
-            sends.push(auth.to_owned());
-            assert!(sends.len() <= 2);
-            let denied = self.reject_again || auth == "Bearer exchanged";
-            return Ok(UpstreamResponse {
-                status: if denied { 401 } else { 200 },
-                headers: HeaderMap::new(),
-                body: if denied { b"{}".to_vec() } else { MODERATION.as_bytes().to_vec() },
-            });
+            return Ok(self.moderation(&request.headers));
         }
         assert_eq!(request.url.as_str(), "https://auth.openai.com/oauth/token");
         assert_eq!(request.deadline, Duration::from_secs(10));
@@ -731,68 +757,89 @@ fn endpoint_moderation_identity(
     let path = dir.path().join("token");
     fs::write(&path, "mounted\n").unwrap();
     let config = identity_settings(path.to_str().unwrap(), key);
-    let state = SessionState::build(&config, NativeToolCalls::new().unwrap().cache).unwrap();
+    let client = identity_client(&config, None, false);
     let deployment = TextSession::build(&config)
         .unwrap()
         .moderation_deployment("omni-moderation-latest", None, base.map(str::to_owned))
         .unwrap();
-    let exchange = Arc::new(IdentityExchange::default());
-    let client = Client::new(
-        Arc::new(state),
-        Arc::new(EndpointClock),
-        Arc::clone(&exchange),
-    );
-    let auth = get_runtime().block_on(client.authorization(&deployment));
+    let mut headers = HeaderMap::new();
+    let auth = get_runtime().block_on(client.authorization(&deployment, &mut headers));
     if let Some(value) = expected {
-        assert_eq!(auth.unwrap().expose_secret(), value);
-        let cached = get_runtime()
-            .block_on(client.authorization(&deployment))
+        assert_eq!(auth.unwrap(), key.is_none());
+        assert_eq!(headers.get("authorization").unwrap(), value);
+        headers.clear();
+        get_runtime()
+            .block_on(client.authorization(&deployment, &mut headers))
             .unwrap();
-        assert_eq!(cached.expose_secret(), value);
+        assert_eq!(headers.get("authorization").unwrap(), value);
     } else {
         assert_eq!(
             super::NativeErrorPayload::from_sdk_error(&auth.unwrap_err()).status_code,
             Some(401)
         );
     }
-    assert_eq!(*exchange.exchanges.lock().unwrap(), exchanges);
+    assert_eq!(*client.transport.exchanges.lock().unwrap(), exchanges);
 }
 
-#[rstest]
-#[case::refresh(false, false)]
-#[case::exhausted(false, true)]
-#[case::override_header(true, false)]
-#[case::override_rejected(true, true)]
-fn endpoint_identity_retry(#[case] custom: bool, #[case] reject_again: bool) {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("token");
-    let config = identity_settings(path.to_str().unwrap(), None);
-    let mut state = SessionState::build(&config, NativeToolCalls::new().unwrap().cache).unwrap();
-    if custom {
-        state.environment.insert("OPENAI_CUSTOM_HEADERS".to_owned(), "Authorization: Bearer configured".to_owned());
-    } else {
-        fs::write(&path, "mounted").unwrap();
+fn identity_client(
+    config: &str,
+    custom: Option<&str>,
+    reject_again: bool,
+) -> Client<IdentityExchange> {
+    let mut state = SessionState::build(config, NativeToolCalls::new().unwrap().cache).unwrap();
+    if let Some(value) = custom {
+        state
+            .environment
+            .insert("OPENAI_CUSTOM_HEADERS".to_owned(), value.to_owned());
     }
-    let deployment = TextSession::build(&config).unwrap()
-        .moderation_deployment("omni-moderation-latest", None, None).unwrap();
     let exchange = Arc::new(IdentityExchange {
         exchanges: Mutex::default(),
         sends: Mutex::default(),
         reject_again,
     });
-    let client = Client::new(Arc::new(state), Arc::new(EndpointClock), Arc::clone(&exchange));
+    Client {
+        state: Arc::new(state),
+        clock: Arc::new(EndpointClock),
+        transport: exchange,
+        cached: Mutex::default(),
+    }
+}
+
+#[rstest]
+#[case::refresh(None, false)]
+#[case::exhausted(None, true)]
+#[case::override_header(Some("Authorization: Bearer configured"), false)]
+#[case::override_rejected(Some("Authorization: Bearer configured"), true)]
+fn endpoint_identity_retry(#[case] custom: Option<&str>, #[case] reject_again: bool) {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("token");
+    let config = identity_settings(path.to_str().unwrap(), None);
+    if custom.is_none() {
+        fs::write(&path, "mounted").unwrap();
+    }
+    let client = identity_client(&config, custom, reject_again);
+    let deployment = TextSession::build(&config)
+        .unwrap()
+        .moderation_deployment("omni-moderation-latest", None, None)
+        .unwrap();
     let request = ModerationRequest::parse(br#"{"input":"hi"}"#).unwrap();
     let waits = RetryWaits(Mutex::default());
-    let result = get_runtime().block_on(client.send(&deployment, &request, &waits));
+    let result = get_runtime().block_on(model_free(&client, &deployment, &request, &waits));
     if reject_again {
-        let Err(error) = result else { panic!("expected authentication failure") };
-        assert_eq!(super::NativeErrorPayload::from_sdk_error(&error).status_code, Some(401));
+        let Err(error) = result else {
+            panic!("expected authentication failure")
+        };
+        assert_eq!(
+            super::NativeErrorPayload::from_sdk_error(&error).status_code,
+            Some(401)
+        );
     } else {
         result.unwrap();
     }
     assert!(waits.0.lock().unwrap().is_empty());
+    let exchange = &client.transport;
     let sends = exchange.sends.lock().unwrap();
-    if custom {
+    if custom.is_some() {
         assert_eq!(sends.as_slice(), ["Bearer configured"]);
         assert_eq!(*exchange.exchanges.lock().unwrap(), 0);
     } else {

@@ -228,7 +228,7 @@ class BoundCall:
             if self.call_type == "moderation" and kwargs.get("model") is None:
                 failure = calls.FAILURE.validate_json(str(error))
                 if "response_headers" not in failure:
-                    request = Request(method="POST", url="https://api.openai.com/v1/moderations")
+                    request = Request(method="POST", url=failure["message"])
                     if failure["type"] == "Timeout":
                         raise APITimeoutError(request) from error
                     if failure["type"] == "APIConnectionError":

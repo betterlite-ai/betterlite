@@ -1,9 +1,9 @@
 pub(in crate::router_call::endpoints) mod client;
+use self::client::{Client, moderation_delay};
 use super::{
-    Answer, Calls, GenericError, GenericOutcome, Json, Provider, SessionState, Target, collect,
-    convert,
-    error::{provider_status, status},
-    fields::{opt_text, reject_remaining},
+    Answer, Calls, GenericError, GenericOutcome, Json, SessionState, Target, collect, convert,
+    error::{EndpointError, provider_status, status, transport},
+    fields::{argument, opt_text, reject_remaining},
 };
 use crate::completion::ports::TokioSleeper;
 use crate::embeddings::error::CallFailure;
@@ -18,7 +18,7 @@ use betterlite_http::proxy::{
     ProxiedClient, UpstreamResponse, outbound::OutboundRequest, transport_error::TransportError,
 };
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider as ChatProvider};
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::files::error::StatusError;
 use betterlite_openai::image_generation::call::ImageGenerationCall as Image;
 use betterlite_openai::image_generation::error::ImageGenerationFailure;
@@ -28,11 +28,18 @@ use betterlite_openai::image_generation::request::{
 };
 use betterlite_openai::image_generation::transport::ImageGenerationTransport;
 use betterlite_openai::moderation_execution::{self, ModerationError};
+use betterlite_openai::moderation_request::ModerationRequest;
+use betterlite_openai::moderation_response::ModerationResponse;
+use betterlite_openai::workload_identity::transport::WorkloadIdentityTransport;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use betterlite_sdk::completion_call::ports::Sleeper;
 use http::HeaderMap;
+use jiff::Timestamp;
 use serde_json::Number;
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
+use std::time::SystemTime;
 pub(super) fn embedding_error(error: CallFailure) -> GenericError {
     match error {
         CallFailure::Class(class) => GenericError::from(*class),
@@ -51,8 +58,8 @@ fn with_headers(mut body: Json, headers: RequestMap) -> Json {
     }
     body
 }
-pub(super) async fn moderate(provider: &Provider, target: Target, mut args: RequestMap) -> Answer {
-    let state = &provider.calls.0;
+pub(super) async fn moderate(client: &Client, target: Target, mut args: RequestMap) -> Answer {
+    let state = &client.state;
     let deployment = target.resolve(state)?;
     let call_id = opt_text(&mut args, "litellm_call_id")?
         .unwrap_or_else(|| (state.executor.next_id)().to_string());
@@ -66,10 +73,7 @@ pub(super) async fn moderate(provider: &Provider, target: Target, mut args: Requ
     reject_remaining(&args)?;
     let request = convert(&fields)?;
     let response = if model == Json::Null {
-        provider
-            .moderation
-            .send(&deployment, &request, &TokioSleeper)
-            .await?
+        model_free(client, &deployment, &request, &TokioSleeper).await?
     } else {
         moderation_execution::send(&state.executor, &deployment, &request)
             .await
@@ -114,7 +118,7 @@ impl ImageGenerationCall for Calls {
         prompt: &str,
         optional_params: &RequestMap,
     ) -> Result<ImageGenerationResult, ImageRouteFailure> {
-        let ChatProvider::OpenAi { model } = deployment.provider else {
+        let Provider::OpenAi { model } = deployment.provider else {
             let message = "unsupported image provider";
             return Err(ImageRouteFailure::plain(400, None, message));
         };
@@ -197,5 +201,48 @@ impl ImageTransport<'_> {
             },
             None => image_error(error),
         }
+    }
+}
+
+// The shared moderation executor would add a model the caller omitted.
+pub(in crate::router_call::endpoints) async fn model_free<T: WorkloadIdentityTransport>(
+    client: &Client<T>,
+    deployment: &ChatDeployment,
+    request: &ModerationRequest,
+    sleeper: &dyn Sleeper,
+) -> Result<ModerationResponse, GenericError> {
+    let retries = u64::try_from(client.state.default_max_retries)
+        .map_err(|_negative| argument("DEFAULT_MAX_RETRIES", "a nonnegative integer"))?;
+    let defaults = client::headers(&client.state.environment)?;
+    let random = &client.state.executor.random;
+    let model = &deployment.litellm_model;
+    let url = deployment.endpoint_for("moderations").map_err(|source| {
+        moderation_failure(ModerationError::Endpoint { source }, model, &client.state)
+    })?;
+    let body = serde_json::to_vec(request).map_err(EndpointError::Invalid)?;
+    let (mut attempt, mut backoff, mut refreshed) = (0_u64, Duration::from_millis(500), false);
+    loop {
+        let mut headers = defaults.clone();
+        let workload = client.authorization(deployment, &mut headers).await?;
+        let post = client::post(url.clone(), headers, &body, deployment.timeout, attempt);
+        let result = client.transport.send_buffered(post).await;
+        if workload && !refreshed && matches!(&result, Ok(reply) if reply.status == 401) {
+            let cache = client.cached.lock();
+            cache.unwrap_or_else(PoisonError::into_inner).take();
+            refreshed = true;
+            continue;
+        }
+        let now = Timestamp::try_from(SystemTime::from(client.clock.now()))
+            .map_err(EndpointError::Invalid)?;
+        if attempt < retries
+            && let Some(delay) = moderation_delay(&result, backoff, now, random)
+        {
+            sleeper.sleep(delay).await;
+            attempt = attempt.saturating_add(1);
+            backoff = backoff.saturating_mul(2).min(Duration::from_secs(8));
+            refreshed = false;
+            continue;
+        }
+        return client::finish(result, model, &client.state, url);
     }
 }
