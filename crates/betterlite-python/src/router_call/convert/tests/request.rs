@@ -281,7 +281,10 @@ async fn request_executors_dispatch_messages_with_deployment_metadata() {
     let environment = BTreeMap::new();
     let client = outbound_client(&environment).unwrap();
     let executors = generic_executors(&client).unwrap();
-    assert!(executors.additional.is_empty());
+    assert_eq!(executors.additional.len(), 9);
+    for (name, _) in &executors.additional {
+        assert!(name.starts_with("avideo_"), "unexpected executor {name}");
+    }
     let input = serde_json::from_str(MOCK_MESSAGES_REQUEST).unwrap();
     let answer = executors.messages.dispatch(input).await.unwrap();
     let hidden = answer.source.hidden_params();
