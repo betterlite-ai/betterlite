@@ -238,6 +238,7 @@ fn catalog_lar1() {
         let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"a","type":"cloud-smart"}},{"model_name":"red","litellm_params":{"model":"openai/gpt-4o-mini"},"model_info":{"id":"b","type":"deep"}}]"#;
         catalog.set_model_list(rows).unwrap();
         catalog.update_settings(r#"[["routing_strategy","lar1"],["routing_strategy_args",{"confidence_threshold_high":0.9}]]"#).unwrap();
+        assert_eq!(catalog.target.strategy.wire_name(), "lar1");
         let request =
             r#"{"model":"red","request_kwargs":{"metadata":{"lar1":{"confidence":0.8}}}}"#;
         assert_eq!(
