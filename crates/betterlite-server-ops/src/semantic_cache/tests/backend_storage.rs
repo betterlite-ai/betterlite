@@ -38,7 +38,7 @@ impl redis::SemanticEmbedder for Index {
             .lock()
             .unwrap()
             .push(format!("{tenant}/{prompt}"));
-        Ok(vec![0.5])
+        Ok(vec![0.5_f32])
     }
 }
 
@@ -65,7 +65,7 @@ impl redis::SemanticRedisIndex for Index {
             prompt: Some("read me".to_owned()),
             response: Some("42".to_owned()),
             litellm_cache_key: Some("key".to_owned()),
-            vector_distance: Some(0.0),
+            vector_distance: Some(0.0_f64),
         }])
     }
 
@@ -116,7 +116,7 @@ impl valkey::ValkeyIndex for Index {
         );
         Ok(vec![valkey::Hit {
             response: "42".to_owned(),
-            distance: 0.0,
+            distance: 0.0_f64,
         }])
     }
 
@@ -220,8 +220,8 @@ async fn reads_only_projected_inputs(#[case] text: &str) {
 }
 
 #[rstest]
-#[case::overflow(REDIS, 1.0e20)]
-#[case::fraction(VALKEY, 0.5)]
+#[case::overflow(REDIS, 1.0e20_f64)]
+#[case::fraction(VALKEY, 0.5_f64)]
 #[case::nonfinite(REDIS, f64::NAN)]
 #[tokio::test]
 async fn rejects_unrepresentable_ttl(#[case] text: &str, #[case] seconds: f64) {

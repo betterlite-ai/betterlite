@@ -1,10 +1,11 @@
-use betterlite_config::loader::ConfigError;
 use std::borrow::Cow;
 use std::time::Duration;
 
+use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::{
     Section, embedding_host_settings, embedding_provider_settings, voyage_credentials,
 };
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::resolution::ProviderIdentity;
 use betterlite_provider::embedding_rerank_providers::{
@@ -14,7 +15,7 @@ use betterlite_provider::operation::{OperationError, OperationResult};
 use betterlite_provider::prepared::PreparedRequest;
 use betterlite_provider::prepared::deployment::Deployment;
 use betterlite_provider::provider::Adapter as _;
-use serde_json::json;
+use indexmap::IndexMap;
 
 use super::{CallError, Params, Providers, Reply};
 
@@ -46,9 +47,11 @@ impl Providers {
             return Err(CallError::Unsupported(name.to_owned()));
         };
         let request = self.family_request(params, *provider)?;
-        let deployment = Deployment::from_params(serde_json::from_value(json!({
-            "model":params.model, "timeout":params.timeout
-        }))?)
+        let timeout = serde_json::from_value(serde_json::to_value(params.timeout)?)?;
+        let deployment = Deployment::from_params(IndexMap::from([
+            ("model".to_owned(), JsonValue::Text(params.model.clone())),
+            ("timeout".to_owned(), timeout),
+        ]))
         .map_err(Box::new)?;
         let upstream = adapter
             .execute(&self.client, &request, &deployment)
@@ -87,10 +90,7 @@ impl Providers {
             environment: &self.tables.environment,
             timeout: Duration::try_from_secs_f64(params.timeout)?,
         };
-        let request = serde_json::from_value(json!({
-            "model":params.model,"input":params.input,"dimensions":params.dimensions,
-            "encoding_format":params.encoding_format,"user":params.user
-        }))?;
+        let request = params.request(Some(params.model.clone()))?;
         let prepared = embedding::prepare(&common, &request)
             .map_err(|error| Box::new(OperationError::from(error)))?;
         Ok(PreparedRequest::EmbeddingRerank(prepared))

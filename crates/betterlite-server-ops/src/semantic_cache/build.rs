@@ -53,10 +53,10 @@ impl RedisKind {
 }
 
 impl Options<'_> {
-    fn option<T: DeserializeOwned>(
-        &self,
-        field: &'static str,
-    ) -> Result<Option<T>, SemanticBuildError> {
+    fn option<T>(&self, field: &'static str) -> Result<Option<T>, SemanticBuildError>
+    where
+        T: DeserializeOwned,
+    {
         // A serde error can contain the value of a secret.
         serde_json::to_value(self.params.get(field))
             .and_then(serde_json::from_value)
@@ -74,7 +74,10 @@ impl SemanticDeps {
 }
 
 impl Options<'_> {
-    fn numeric<T: FromStr>(&self, name: &str) -> Result<Option<T>, EnvError> {
+    fn numeric<T>(&self, name: &str) -> Result<Option<T>, EnvError>
+    where
+        T: FromStr,
+    {
         self.deps
             .env
             .get(name)

@@ -14,15 +14,17 @@ use betterlite_models::source::CatalogStore;
 use betterlite_openai::compatible_embedding::error::EmbeddingError;
 use betterlite_openai::compatible_embedding::{EmbeddingPlan, Mode, request_body, send_embedding};
 use betterlite_openai::compatible_wire::{EndpointType, validate_environment};
+use betterlite_openai::embedding::{EmbeddingInput, EmbeddingRequest};
 use betterlite_openai::openai_base_config::Headers;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::azure_dispatch::{call, compose};
 use betterlite_provider::embedding_rerank_providers::FamilySettings;
 use betterlite_provider::ollama_generate::config::DEFAULT_API_BASE;
 use betterlite_provider::ollama_generate::embed::{embed_url, transform_embedding_request};
+use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::Number;
 use tokio::sync::OnceCell;
 
 use self::bedrock::Bedrock;
@@ -61,6 +63,20 @@ struct Params {
     custom_llm_provider: Option<String>,
 }
 
+impl Params {
+    fn request(&self, model: Option<String>) -> Result<EmbeddingRequest, serde_json::Error> {
+        let encoding_format = serde_json::from_value(serde_json::to_value(&self.encoding_format)?)?;
+        Ok(EmbeddingRequest {
+            model,
+            input: EmbeddingInput::Text(self.input.clone()),
+            encoding_format,
+            dimensions: self.dimensions,
+            user: self.user.clone(),
+            passthrough: IndexMap::new(),
+        })
+    }
+}
+
 #[derive(Deserialize)]
 struct NestedVectors {
     embeddings: Vec<Vec<f64>>,
@@ -86,10 +102,10 @@ impl Providers {
             .clone()
             .or_else(|| sdk.openai_organization.clone());
         let mut azure = call::Composition::from_environment(deps.env.clone());
-        azure.globals.api_key = sdk.api_key.clone();
-        azure.globals.azure_key = sdk.azure_key.clone();
-        azure.globals.api_base = sdk.api_base.clone();
-        azure.globals.api_version = sdk.api_version.clone();
+        azure.globals.api_key.clone_from(&sdk.api_key);
+        azure.globals.azure_key.clone_from(&sdk.azure_key);
+        azure.globals.api_base.clone_from(&sdk.api_base);
+        azure.globals.api_version.clone_from(&sdk.api_version);
         let mut tables = CatalogTables::new(Arc::new(CatalogStore::bundled()));
         tables.environment.clone_from(&deps.env);
         Self {
@@ -181,9 +197,13 @@ impl Providers {
         if let Some(org) = &self.org {
             headers.insert("OpenAI-Organization".to_owned(), org.clone());
         }
-        let mut extra = serde_json::from_value::<Extra>(
-            json!({"dimensions":params.dimensions,"user":params.user}),
-        )?;
+        let mut extra = Extra::new();
+        if let Some(size) = params.dimensions {
+            extra.insert("dimensions".to_owned(), Json::Number(Number::from(size)));
+        }
+        if let Some(user) = &params.user {
+            extra.insert("user".to_owned(), Json::Text(user.clone()));
+        }
         if let Some(format) = params.encoding_format.as_ref().or(self.encoding.as_ref())
             && !format.trim().eq_ignore_ascii_case("none")
         {
@@ -216,10 +236,7 @@ impl Providers {
         };
         let embedding = call::EmbeddingCall {
             model: params.model.clone(),
-            request: serde_json::from_value(
-                json!({"input":params.input, "encoding_format":params.encoding_format,
-                    "dimensions":params.dimensions, "user":params.user}),
-            )?,
+            request: params.request(None)?,
             credentials,
         };
         let http = compose::prepare(&self.azure, call::Request::Embedding(Box::new(embedding)))

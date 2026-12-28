@@ -8,7 +8,7 @@ use betterlite_bedrock::credentials::chain::ChainError;
 use betterlite_bedrock::embedding_call::error::EmbeddingCallError;
 use betterlite_config::loader::ConfigError;
 use betterlite_models::call_helpers::token_limit::coerce_token_limit;
-use betterlite_models::decisions::Json;
+use betterlite_models::decisions::{Extra, Json};
 use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::compatible_embedding::error::EmbeddingError;
 use betterlite_prompts::arguments::json::Object;
@@ -34,7 +34,7 @@ use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use betterlite_tokenizer::engine::selection::Selector;
 use rust_decimal::prelude::ToPrimitive as _;
-use serde_json::json;
+use serde_json::Number;
 use thiserror::Error;
 
 use super::EmbeddingRouter;
@@ -153,11 +153,15 @@ impl EmbeddingCalls for &RouterEmbedder {
     }
 
     async fn aembedding(&self, request: &EmbeddingRequest) -> Result<Reply, CallError> {
+        let timeout = serde_json::from_value(serde_json::to_value(request.timeout)?)?;
+        let input = Json::Text(request.input.clone());
         match request.route {
             EmbeddingRoute::Direct => {
-                let fields = serde_json::from_value(json!({
-                    "model":request.model,"input":request.input,"timeout":request.timeout
-                }))?;
+                let fields = Extra::from([
+                    ("model".to_owned(), Json::Text(request.model.clone())),
+                    ("input".to_owned(), input),
+                    ("timeout".to_owned(), timeout),
+                ]);
                 self.providers.embed(fields).await
             }
             EmbeddingRoute::Router => {
@@ -166,11 +170,18 @@ impl EmbeddingCalls for &RouterEmbedder {
                     .get()
                     .and_then(Weak::upgrade)
                     .ok_or(CallError::Unavailable)?;
-                let fields = serde_json::from_value(json!({
-                    "cache":{"no-store":request.cache.no_store,"no-cache":request.cache.no_cache},
-                    "metadata":request.metadata,"timeout":request.timeout,"num_retries":request.num_retries,
-                }))?;
-                let input = Json::Text(request.input.clone());
+                let cache = Extra::from([
+                    ("no-store".to_owned(), Json::Bool(request.cache.no_store)),
+                    ("no-cache".to_owned(), Json::Bool(request.cache.no_cache)),
+                ]);
+                let retries = Json::Number(Number::from(request.num_retries));
+                let metadata = serde_json::from_value(serde_json::to_value(&request.metadata)?)?;
+                let fields = Extra::from([
+                    ("cache".to_owned(), Json::Object(cache)),
+                    ("metadata".to_owned(), metadata),
+                    ("timeout".to_owned(), timeout),
+                    ("num_retries".to_owned(), retries),
+                ]);
                 let answer = router.embed(&request.model, input, fields).await?;
                 let AsyncAnswer::Response(body) = answer else {
                     return Err(CallError::Stream);
@@ -189,13 +200,19 @@ pub(super) fn metadata_map(
         .transpose()
 }
 
-fn redis_failure<E: Display>(error: E) -> SemanticEmbedError {
+fn redis_failure<E>(error: E) -> SemanticEmbedError
+where
+    E: Display,
+{
     SemanticEmbedError::Failed {
         message: error.to_string(),
     }
 }
 
-fn qdrant_failure<E: Display>(error: E) -> QdrantEmbedError {
+fn qdrant_failure<E>(error: E) -> QdrantEmbedError
+where
+    E: Display,
+{
     QdrantEmbedError::Failed {
         message: error.to_string(),
     }

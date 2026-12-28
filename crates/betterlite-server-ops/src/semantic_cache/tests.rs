@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::{
-    Json, Router,
+    Router,
     http::HeaderMap,
     routing::{get, post, put},
     serve,
@@ -54,7 +54,6 @@ use betterlite_tokenizer::engine::error::EngineError;
 use betterlite_tokenizer::engine::limits::BlockingCounter as _;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde_json::json;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -302,14 +301,15 @@ async fn provider() -> (String, JoinSet<()>) {
         assert_eq!(headers["authorization"], key);
         assert!(!request.contains_key("encoding_format"));
         if request["input"] == "empty reply" {
-            return Json(json!({"data":[]}));
+            return r#"{"data":[]}"#.to_owned();
         }
         if request["input"] == "wide vector" {
-            return Json(json!({"data":[{"embedding":[0.5_f64, 1.0e40_f64]}]}));
+            return r#"{"data":[{"embedding":[0.5,1.0e40]}]}"#.to_owned();
         }
         if request["input"] == "float32 bounds" {
             let bounds = [f64::from(f32::MIN), f64::from(f32::MAX)];
-            return Json(json!({"data":[{"embedding":bounds}]}));
+            let values = serde_json::to_string(&bounds).unwrap();
+            return format!(r#"{{"data":[{{"embedding":{values}}}]}}"#);
         }
         let vector = match (request["model"].as_str(), request["input"].as_str()) {
             ("actual", "hello there") => 1_i32,
@@ -318,7 +318,7 @@ async fn provider() -> (String, JoinSet<()>) {
             ("llama-3", "hello") => 4_i32,
             _ => 0_i32,
         };
-        Json(json!({"data":[{"embedding":[vector]},{"embedding":[3]}]}))
+        format!(r#"{{"data":[{{"embedding":[{vector}]}},{{"embedding":[3]}}]}}"#)
     });
     let mut tasks = JoinSet::new();
     tasks.spawn(async move {
@@ -441,7 +441,7 @@ async fn exercise(backend: &SemanticBackend) -> Option<CacheValue> {
     .unwrap();
     let bound = backend.bind(&kwargs).unwrap();
     bound
-        .async_set_cache("key", CacheValue::Boolean(true), Some(8.0))
+        .async_set_cache("key", CacheValue::Boolean(true), Some(8.0_f64))
         .await
         .unwrap();
     bound
@@ -450,7 +450,7 @@ async fn exercise(backend: &SemanticBackend) -> Option<CacheValue> {
                 ("a".to_owned(), CacheValue::Integer(3)),
                 ("b".to_owned(), CacheValue::Null),
             ],
-            Some(2.0),
+            Some(2.0_f64),
         )
         .await
         .unwrap();
@@ -490,7 +490,7 @@ async fn read_envelope(bridge: &dyn envelope::EnvelopeBackend) -> Option<CacheVa
     };
     assert_eq!(
         score.as_f64(),
-        Some(if stored.is_some() { 1.0 } else { 0.0 })
+        Some(if stored.is_some() { 1.0_f64 } else { 0.0_f64 })
     );
     stored
 }
@@ -621,22 +621,19 @@ async fn response_cache_injection(#[case] text: &str, #[case] kind: LiteLlmCache
         .unwrap();
     assert_eq!(cache.cache_type, kind);
     assert_eq!(cache.namespace.as_deref(), Some("scope"));
-    if kind != LiteLlmCacheType::Local {
-        assert!(matches!(cache.backend, Backend::Injected(_)));
-        assert!(semantic.unwrap().upgrade().is_some());
-    } else {
+    if kind == LiteLlmCacheType::Local {
         assert!(matches!(cache.backend, Backend::Memory(_)));
         assert!(semantic.is_none());
+    } else {
+        assert!(matches!(cache.backend, Backend::Injected(_)));
+        assert!(semantic.unwrap().upgrade().is_some());
     }
 }
 
 fn install(models: &Models, base: &str) {
     *models.0.lock().unwrap() = Some(DeploymentSpec {
         model_name: DEFAULT_MODEL.to_owned(),
-        litellm_params: serde_json::from_value(
-            json!({"model":"openai/actual","api_base":base,"api_key":"routed"}),
-        )
-        .unwrap(),
+        litellm_params: embedder_dispatch::deployment("openai/actual", base, Some("routed")),
         model_info: serde_json::from_str(r#"{"max_input_tokens":2}"#).unwrap(),
         extra: CacheParams::new(),
     });
@@ -719,20 +716,20 @@ async fn backend_input_without_messages_and_ttl() {
     let kwargs = serde_json::from_str(r#"{"input":"read me","metadata":{"tenant":"t"}}"#).unwrap();
     let bound = backend.bind(&kwargs).unwrap();
     bound
-        .async_set_cache("key", CacheValue::Null, Some(12.0))
+        .async_set_cache("key", CacheValue::Null, Some(12.0_f64))
         .await
         .unwrap();
     assert_eq!(*probe.0.lock().unwrap(), ["read me"]);
     let SemanticBackend::Redis(_, prompt) = bound else {
         panic!("expected Redis");
     };
-    assert_eq!(prompt.redis(Some(12.0)).unwrap().ttl, Some(12));
+    assert_eq!(prompt.redis(Some(12.0_f64)).unwrap().ttl, Some(12));
     assert_eq!(prompt.redis(None).unwrap().ttl, None);
 }
 
 fn dependencies(inputs: &SemanticDeps) -> CacheDependencies {
     CacheDependencies {
-        clock: Arc::new(|| 0.0),
+        clock: Arc::new(|| 0.0_f64),
         redis_factory: Arc::clone(&inputs.factory),
         redis_store: Arc::new(RedisClientStore::new()),
         redis_hooks: Arc::new(Probe::default()),
@@ -755,7 +752,7 @@ async fn qdrant_server() -> (SemanticDeps, JoinSet<()>, Arc<AtomicBool>) {
     let exists = get(move |headers: HeaderMap| async move {
         assert_eq!(headers["api-key"], "token");
         observed.store(true, Ordering::SeqCst);
-        Json(json!({"result":{"exists":true}}))
+        r#"{"result":{"exists":true}}"#
     });
     let paths = Router::new()
         .route("/collections/books/exists", exists)
@@ -960,11 +957,9 @@ async fn embedder_respects_hub_policy(#[case] disabled: bool, #[case] offline: &
         .await
         .unwrap();
     assert_eq!(vector, [4.0_f32]);
-    assert!(
-        timeout(Duration::from_millis(50), hub.accept())
-            .await
-            .is_err()
-    );
+    timeout(Duration::from_millis(50), hub.accept())
+        .await
+        .unwrap_err();
 }
 
 #[tokio::test]

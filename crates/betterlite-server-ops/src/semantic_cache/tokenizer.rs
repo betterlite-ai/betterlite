@@ -19,9 +19,12 @@ use tokio::time::Instant;
 
 pub(super) struct Worker;
 
-async fn run_job<T: Send + 'static>(
+async fn run_job<T>(
     job: Box<dyn FnOnce() -> Result<T, EngineError> + Send>,
-) -> Result<T, EngineError> {
+) -> Result<T, EngineError>
+where
+    T: Send + 'static,
+{
     let mut jobs = JoinSet::new();
     jobs.spawn_blocking(job);
     jobs.join_next()

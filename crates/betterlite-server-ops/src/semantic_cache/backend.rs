@@ -26,7 +26,7 @@ struct InvalidTtl(f64);
 fn seconds(value: f64) -> Result<i64, Error> {
     value
         .to_i64()
-        .filter(|_| value.fract() == 0.0)
+        .filter(|_| value.fract() == 0.0_f64)
         .ok_or_else(|| Error::Adapter {
             operation: "convert semantic cache ttl to whole seconds",
             source: Box::new(InvalidTtl(value)),
@@ -40,11 +40,13 @@ pub struct Prompt {
     metadata: Option<Object>,
 }
 
-fn field<T: DeserializeOwned>(entry: Option<&KeyValue>) -> Result<Option<T>, serde_json::Error> {
-    let Some(value) = entry else {
-        return Ok(None);
-    };
-    serde_json::from_value(serde_json::to_value(key_value_json(value))?)
+fn field<T>(entry: Option<&KeyValue>) -> Result<Option<T>, serde_json::Error>
+where
+    T: DeserializeOwned,
+{
+    entry.map_or(Ok(None), |value| {
+        serde_json::from_value(serde_json::to_value(key_value_json(value))?)
+    })
 }
 
 impl Prompt {
@@ -65,7 +67,10 @@ impl Prompt {
     }
 }
 
-fn adapter<E: StdError + Send + Sync + 'static>(source: E) -> Error {
+fn adapter<E>(source: E) -> Error
+where
+    E: StdError + Send + Sync + 'static,
+{
     Error::Adapter {
         operation: "access semantic cache",
         source: Box::new(source),
@@ -88,12 +93,11 @@ enum Write<'key> {
 
 impl SemanticBackend {
     pub fn bind(&self, kwargs: &KeyObject) -> Result<Self, serde_json::Error> {
-        let fields = Prompt {
+        Ok(self.with_prompt(Prompt {
             messages: field(kwargs.get("messages"))?,
             input: field(kwargs.get("input"))?,
             metadata: field(kwargs.get("metadata"))?,
-        };
-        Ok(self.with_prompt(fields))
+        }))
     }
 
     fn with_prompt(&self, fields: Prompt) -> Self {
@@ -110,10 +114,7 @@ impl SemanticBackend {
             Self::Valkey(cache, _) => cache.index_info().await.map_err(SemanticBuildError::from),
             Self::Qdrant(_, _) => return None,
         };
-        Some(match result {
-            Ok(info) => Ok(info),
-            Err(error) => Err(error.to_string()),
-        })
+        Some(result.map_err(|error| error.to_string()))
     }
 
     async fn read(
@@ -161,7 +162,7 @@ impl SemanticBackend {
                 match operation {
                     Write::Entry(key, value) => cache.async_set_cache(key, &value, &kwargs).await,
                     Write::Pipeline(entries) => {
-                        cache.async_set_cache_pipeline(&entries, &kwargs).await
+                        cache.async_set_cache_pipeline(&entries, &kwargs).await;
                     }
                 }
             }
@@ -170,7 +171,7 @@ impl SemanticBackend {
                 match operation {
                     Write::Entry(key, value) => cache.async_set_cache(key, &value, &kwargs).await,
                     Write::Pipeline(entries) => {
-                        cache.async_set_cache_pipeline(&entries, &kwargs).await
+                        cache.async_set_cache_pipeline(&entries, &kwargs).await;
                     }
                 }
             }
