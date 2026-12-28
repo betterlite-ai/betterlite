@@ -1,4 +1,4 @@
-use betterlite_core::api::response_id_traversal::response_id::transcode;
+use super::{Cursor, Provider, transcode};
 use betterlite_core::api::video_edit_transport::config::{
     BaseVideoConfig, Headers, Params, RequestFile, RequestFiles, VideoEditInput, VideoEnvironment,
     VideoExtensionInput, VideoReply, VideoRequestContext,
@@ -14,9 +14,6 @@ use betterlite_openai::video_edits::response::{VideoReply as Reply, transform_vi
 use betterlite_openai::videos::config::complete_url;
 use betterlite_openai::videos::error::get_error_class;
 
-use super::Provider;
-use std::io::Cursor;
-
 macro_rules! edit_input {
     ($ty:ident, $input:ident, $context:ident, $($name:ident: $value:expr),+ $(,)?) => {
         $ty {
@@ -31,7 +28,6 @@ macro_rules! edit_input {
 
 impl BaseVideoConfig for Provider<'_> {
     environment!(BoxError);
-
     fn get_video_edit_prefetch_params(
         &self,
         _id: &str,

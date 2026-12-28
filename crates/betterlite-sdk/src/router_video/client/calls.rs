@@ -6,21 +6,24 @@ use betterlite_core::api::video_content_call::{VideoContentCaller, VideoContentR
 use betterlite_core::api::video_generation_call::VideoGenerationRequest;
 use betterlite_core::api::video_generation_call::call::VideoGenerationCaller;
 use betterlite_core::api::video_generation_call::handler::TransportGenerationHandler;
-use betterlite_core::api::video_list_call::{ListRequest, VideoListCall, avideo_list};
+use betterlite_core::api::video_list_call::{
+    ListRequest, VideoListCall, VideoListReply, avideo_list,
+};
+use betterlite_core::api::video_remix_call::error::VideoCallError;
 use betterlite_core::api::video_remix_call::shared::VideoCallDeps;
 use betterlite_core::api::video_remix_call::{RemixRequest, VideoRemixCall, avideo_remix};
 use betterlite_core::api::video_remix_list_transport::VideoRemixListTransport;
-use betterlite_core::api::video_router_calls::types::VideoReply;
+use betterlite_core::api::video_remix_list_transport::error::VideoRemixListTransportError as WireError;
 use betterlite_core::api::video_status_call::error::VideoStatusCallError;
 use betterlite_core::api::video_status_call::{VideoStatusCaller, VideoStatusRequest};
 use betterlite_core::api::video_status_transport::error::StatusConverter;
 use betterlite_core::api::video_status_transport::handler::VideoStatusHandler;
-use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::resolution::ResolutionContext;
 
-use super::{Answer, Fields, Provider, Session, json};
-use crate::call_wrapper::error::plain_error;
+use super::{
+    Answer, ErrorClass, Fields, JsonValue, Provider, Session, VideoReply, json, plain_error,
+};
 
 // Status and content use separate SDK types with the same lookup arguments except for variant.
 macro_rules! retrieve {
@@ -73,8 +76,7 @@ macro_rules! page_call {
         };
         let transport = VideoRemixListTransport { source: $session.provider.clients };
         let request = $wrapper { transport: &transport, deps, call: &call, client: None };
-        let object = $call(request $(, $context)?).await.map_err(|failure| failure.class)?;
-        json(&object)
+        $call(request $(, $context)?).await
     }};
 }
 
@@ -158,17 +160,41 @@ impl Session<'_> {
     }
 
     pub(super) async fn list(mut self, context: &ResolutionContext<'_>) -> Answer {
-        page_call!(self, VideoListCall, ListRequest, avideo_list, context;
+        let fields = &self.fields.0;
+        let info = fields.get("model_info").filter(|_| self.sdk.python_router);
+        let route = info.and_then(|model| model.get("id")).map(|id| {
+            let group = ["litellm_metadata", "metadata"].iter()
+                .find_map(|key| fields.get(*key)?.get("model_group")?.as_str());
+            serde_json::json!({"model_id": id, "additional_headers": {"x-litellm-model-group": group}})
+        });
+        let result = page_call!(self, VideoListCall, ListRequest, avideo_list, context;
             after: self.fields.take("after")?,
             limit: self.fields.take("limit")?,
             order: self.fields.take("order")?,
-        )
+        );
+        // Python returns the original list envelope even when the SDK classified its HTTP status.
+        let page = result.or_else(|failure| {
+            if self.sdk.python_router
+                && let VideoCallError::Transport(WireError::Provider(error)) = failure.error
+                && !error.status_code_is_synthesized
+                && let Ok(body) = serde_json::from_str(&error.message)
+            {
+                return Ok(VideoListReply::Page(body));
+            }
+            Err(failure.class)
+        })?;
+        let mut reply = json(&page)?;
+        if let (Some(hidden), VideoReply::Json(JsonValue::Object(output))) = (route, &mut reply) {
+            output.insert("_hidden_params".to_owned(), hidden);
+        }
+        Ok(reply)
     }
 
     pub(super) async fn remix(mut self) -> Answer {
-        page_call!(self, VideoRemixCall, RemixRequest, avideo_remix;
+        let result = page_call!(self, VideoRemixCall, RemixRequest, avideo_remix;
             video_id: self.fields.required("video_id")?,
             prompt: self.fields.required("prompt")?,
-        )
+        );
+        json(&result.map_err(|failure| failure.class)?)
     }
 }

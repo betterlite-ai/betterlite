@@ -2,7 +2,6 @@ use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
 use std::sync::PoisonError;
 
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_character_calls::error::{CharacterCallError, failure};
 use betterlite_core::api::video_character_calls::{
     CharacterCallDeps, CreateCharacterCall, DEFAULT_PROVIDER, GetCharacterCall,
@@ -19,12 +18,11 @@ use betterlite_core::api::video_extension_call::{
     VideoExtensionCall, VideoExtensionDeps, avideo_extension,
 };
 use betterlite_core::api::video_selection::{VideoConfigTag, get_provider_video_config};
-use betterlite_core::operation::video_edit::Job;
 use betterlite_logging::logging_pre_post::error::PrePostError;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 
-use super::{Answer, EditLog, Session, invalid, json};
+use super::{Answer, EditLog, Job, JsonValue, Session, invalid, json};
 
 macro_rules! character {
     ($session:ident, $ty:ident, $call:ident, $unsupported:ident, $($key:ident: $value:expr),+ $(,)?) => {{

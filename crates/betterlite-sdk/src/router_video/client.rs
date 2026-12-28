@@ -3,17 +3,13 @@ mod edits;
 pub mod pool;
 mod provider;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 
-use async_trait::async_trait;
 use betterlite_config::sections::resource_sdk_settings::Settings;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
 use betterlite_core::api::video_remix_call::config::DEFAULT_TIMEOUT_SECONDS;
-use betterlite_core::api::video_router_calls::types::{
-    VideoCallArgs, VideoCallKind, VideoReply, VideoUpload,
-};
+use betterlite_core::api::video_router_calls::types::VideoUpload;
 use betterlite_core::operation::video_edit::Job;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
@@ -30,8 +26,9 @@ use serde::de::DeserializeOwned;
 
 use self::pool::{Pool, Transport};
 use super::executor::{VideoEntries, VideoEntry};
-use crate::call_setup::RequestMap;
-use crate::call_wrapper::error::plain_error;
+use super::{
+    Arc, JsonValue, RequestMap, VideoCallArgs, VideoCallKind, VideoReply, async_trait, plain_error,
+};
 use crate::call_wrapper::ports::{IdSource, WrapperClock};
 use crate::router_container::stack::logging_state;
 
@@ -43,6 +40,7 @@ pub struct VideoClient {
     pub redactor: Arc<Redactor>,
     pub settings: Settings,
     pub timeout_seconds: f64,
+    pub python_router: bool,
     pub drop_params: bool,
 }
 
@@ -92,7 +90,7 @@ pub(super) struct EditLog<'call, 'sdk> {
 }
 
 pub(super) struct Provider<'sdk> {
-    pub(super) settings: &'sdk Settings,
+    pub(super) sdk: &'sdk VideoClient,
     pub(super) clients: &'sdk Transport,
     pub(super) upload: Option<VideoUpload>,
 }
@@ -153,7 +151,7 @@ impl Entry {
         let timeout = Duration::try_from_secs_f64(sdk.timeout_seconds)
             .map_err(|_| invalid("request_timeout"))?;
         let provider = Provider {
-            settings: &sdk.settings,
+            sdk,
             clients: sdk.pool.select(fields.get("ssl_verify"))?,
             upload: args.uploads.pop(),
         };

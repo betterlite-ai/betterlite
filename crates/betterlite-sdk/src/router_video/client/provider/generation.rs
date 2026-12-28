@@ -1,7 +1,6 @@
+use super::{Headers, MediaBody, Params, Provider, SuppliedMedia, TransformError, transcode};
 use std::io;
 
-use betterlite_core::api::bfl::edit::media::SuppliedMedia;
-use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_generation_call::providers::{
     VideoGenerationConfig, openai_video_params,
 };
@@ -9,17 +8,13 @@ use betterlite_core::api::video_records::VideoObject;
 // ast-grep-ignore: no-long-names
 use betterlite_core::api::video_records::VideoCreateOptionalRequestParams as CreateParams;
 use betterlite_core::api::videos_http_transport::video_config::{
-    Headers, Params, RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging, VideoReply,
-    VideoRequestContext,
+    RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging, VideoReply, VideoRequestContext,
 };
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
-use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
 use betterlite_openai::videos::config::complete_url;
 use betterlite_openai::videos::content::content_request;
 use betterlite_openai::videos::create::{create_request, create_response};
-
-use super::{Provider, TransformError};
 
 impl VideoGenerationConfig for Provider<'_> {
     fn map_openai_params(
@@ -39,9 +34,7 @@ impl VideoGenerationConfig for Provider<'_> {
 
 impl VideoHttpConfig for Provider<'_> {
     type Error = TransformError;
-
     environment!(TransformError);
-
     fn use_multipart_form_data(&self) -> bool {
         true
     }

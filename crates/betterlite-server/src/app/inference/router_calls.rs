@@ -199,6 +199,7 @@ fn video_client(state: &ServerState) -> Result<VideoClient, RouterCallsError> {
         catalog,
         redactor: Arc::clone(&state.redactor),
         timeout_seconds: sections.routing_timeouts.global.seconds,
+        python_router: false,
         drop_params: sections.drop_params.policy.global_drop_params,
         settings: sections.resource_sdk_settings.clone(),
     })

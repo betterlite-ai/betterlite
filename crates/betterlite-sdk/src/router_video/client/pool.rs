@@ -1,5 +1,4 @@
-use super::{JsonValue, invalid};
-use crate::call_wrapper::error::plain_error;
+use super::{Arc, ErrorClass, JsonValue, invalid, plain_error};
 use async_trait::async_trait;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_config::types::Config;
@@ -19,7 +18,6 @@ use betterlite_core::api::video_status_transport::records::StatusRequest;
 use betterlite_core::api::videos_http_transport::client::{
     ClientError, ClientRequest, ClientSource,
 };
-use betterlite_error::error::ErrorClass;
 use betterlite_http::interactions::base::clients::HttpClients;
 use betterlite_http::interactions::base::{ClientError as BuildError, Params};
 use betterlite_http::proxy::pool::PoolError;
@@ -27,7 +25,6 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::identity::provider_id::ProviderId;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 pub struct Transport {
     pub(in crate::router_video) http: ProxiedClient,

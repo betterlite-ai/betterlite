@@ -54,6 +54,7 @@ fn video_entries(
         settings: Raw::default().convert(environment)?,
         redactor: Arc::new(host.redactor.clone()),
         timeout_seconds: RequestTimeout::resolve_configured(None, environment)?.seconds,
+        python_router: true,
         drop_params: false,
     };
     Ok(sdk.entries())

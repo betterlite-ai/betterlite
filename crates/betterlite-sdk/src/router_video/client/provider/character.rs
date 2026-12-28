@@ -1,5 +1,4 @@
-use betterlite_core::api::bfl::edit::media::SuppliedMedia;
-use betterlite_core::api::response_id_traversal::response_id::transcode;
+use super::{Cursor, Provider, SuppliedMedia, TransformError, transcode};
 use betterlite_core::api::video_character_calls::error::CharacterProviderFailure;
 use betterlite_core::api::video_character_transport::config::{
     CharacterConfig, CharacterContext, CharacterEnvironment, LookupRequest,
@@ -17,9 +16,6 @@ use betterlite_openai::video_edits::character::transform_video_create_character_
 use betterlite_openai::video_edits::character::transform_video_get_character_request as get;
 use betterlite_openai::video_edits::response::decode_character_reply;
 use betterlite_openai::videos::config::{complete_url, validate_environment};
-
-use super::{Provider, TransformError};
-use std::io::Cursor;
 
 impl CharacterProviderFailure for TransformError {
     fn status_code(&self) -> Option<u16> {
@@ -59,9 +55,7 @@ impl CharacterConfig for Provider<'_> {
         let credentials = self.credentials(env.api_key, param);
         validate_environment(env.headers, &credentials)
     }
-
     base_url!(complete_url, Self::Error);
-
     fn transform_create_request(
         &self,
         name: &str,

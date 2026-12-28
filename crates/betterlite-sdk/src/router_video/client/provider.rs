@@ -1,7 +1,6 @@
 use std::io::{self, Cursor};
 
-use betterlite_core::api::bfl::edit::media::SuppliedMedia;
-use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
+use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::video_content_call::providers::{Selection, VideoContentProviders};
 use betterlite_core::api::video_edit_call::VideoEditConfigLookup;
 use betterlite_core::api::video_edit_transport::config::BaseVideoConfig;
@@ -16,7 +15,7 @@ use betterlite_core::api::video_status_transport::config::StatusConfig;
 use betterlite_core::api::videos_http_transport::video_config::{
     Headers, Params, RequestFile, request_file,
 };
-use betterlite_models::decisions::Json;
+use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::openai_video_identifiers::multipart::{MediaBody, MultipartPart};
 use betterlite_openai::video_edits::error::VideoEditError;
@@ -24,7 +23,7 @@ use betterlite_openai::videos::config::{VideoCredentials, validate_environment};
 use betterlite_openai::videos::error::VideoError;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::{Provider, Transport};
+use super::{Provider, SuppliedMedia, Transport};
 
 macro_rules! base_url {
     ($method:ident, $failure:ty) => {
@@ -64,7 +63,7 @@ mod retrieve;
 
 impl Provider<'_> {
     fn credentials(&self, key: Option<&SecretString>, param: Option<&str>) -> VideoCredentials {
-        let settings = self.settings;
+        let settings = &self.sdk.settings;
         VideoCredentials {
             api_key: key.cloned(),
             params_api_key: param.map(|value| SecretString::from(value.to_owned())),
@@ -76,18 +75,13 @@ impl Provider<'_> {
 
     fn headers(
         &self,
-        given: &Headers,
+        src: &Headers,
         key: Option<&SecretString>,
         params: Option<&Params>,
     ) -> Headers {
-        let param = if let Some(Json::Text(text)) = params.and_then(|fields| fields.get("api_key"))
-        {
-            Some(text.as_str())
-        } else {
-            None
-        };
+        let param = params.and_then(|fields| as_text(fields.get("api_key")?));
         let credentials = self.credentials(key, param);
-        let input = given
+        let input = src
             .iter()
             .map(|(name, value)| (name.clone(), SecretString::from(value.clone())))
             .collect();
@@ -130,7 +124,6 @@ impl Provider<'_> {
 impl VideoGenerationProviders for Provider<'_> {
     type Config = Self;
     type Source = Transport;
-
     fn video_config(&self, tag: &VideoConfigTag) -> Option<(&Self, &Transport)> {
         matches!(tag, VideoConfigTag::OpenAi).then_some((self, self.clients))
     }
@@ -139,7 +132,6 @@ impl VideoGenerationProviders for Provider<'_> {
 impl VideoContentProviders for Provider<'_> {
     type Config = Self;
     type Source = Transport;
-
     fn video_config(
         &self,
         provider: ProviderId,
@@ -151,7 +143,6 @@ impl VideoContentProviders for Provider<'_> {
 
 impl VideoStatusProviders for Provider<'_> {
     type Factories = Transport;
-
     fn video_config(
         &self,
         provider: ProviderId,

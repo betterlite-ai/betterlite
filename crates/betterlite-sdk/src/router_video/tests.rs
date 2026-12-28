@@ -564,7 +564,7 @@ const CHARACTER: &str = r#"{"object":"character","id":"char_1","name":"hero","cr
 fn executor_calls_generation_options(#[case] timeout: Option<JsonValue>, #[case] seconds: u64) {
     let sdk = provider_client();
     let provider = Provider {
-        settings: &sdk.settings,
+        sdk: &sdk,
         clients: sdk.pool.select(None).unwrap(),
         upload: None,
     };
@@ -751,7 +751,7 @@ async fn executor_calls_reject_invalid_fields(#[case] name: &str, #[case] field:
 fn executor_calls_keep_provider_errors() {
     let sdk = provider_client();
     let provider = Provider {
-        settings: &sdk.settings,
+        sdk: &sdk,
         clients: sdk.pool.select(None).unwrap(),
         upload: None,
     };
@@ -864,7 +864,7 @@ fn executor_calls_do_not_start_blocking_http() {
 fn executor_calls_share_the_status_decoder() {
     let sdk = provider_client();
     let provider = Provider {
-        settings: &sdk.settings,
+        sdk: &sdk,
         clients: sdk.pool.select(None).unwrap(),
         upload: None,
     };

@@ -1,3 +1,5 @@
+use super::super::pool::{NoBlocking, StatusClient};
+use super::{Provider, transcode};
 use async_trait::async_trait;
 use betterlite_core::api::video_records::VideoObject;
 use betterlite_core::api::video_remix_list_transport::config::VideoRemixListConfig;
@@ -18,14 +20,11 @@ use betterlite_openai::error::ProviderError;
 use betterlite_openai::videos::config::complete_url;
 use betterlite_openai::videos::error::get_error_class;
 use betterlite_openai::videos::segment::path_url;
+use betterlite_openai::videos::status::status_response;
 use http::header::{HeaderName, HeaderValue};
-
-use super::super::pool::{NoBlocking, StatusClient};
-use super::Provider;
 
 impl VideoRemixListConfig for Provider<'_> {
     environment!(ConfigFailure);
-
     fn transform_video_remix_request(
         &self,
         id: &str,
@@ -73,7 +72,6 @@ impl VideoErrorClasses for Provider<'_> {
 impl VideoStatusConfig for Provider<'_> {
     type SyncClient = NoBlocking;
     type AsyncClient = StatusClient;
-
     fn validate_environment(&self, env: StatusEnv<'_>) -> Result<Headers, ProviderFailure> {
         for (name, value) in env.headers {
             HeaderName::from_bytes(name.as_bytes()).map_err(provider_failure)?;
@@ -81,7 +79,6 @@ impl VideoStatusConfig for Provider<'_> {
         }
         Ok(self.headers(env.headers, env.api_key, env.litellm_params))
     }
-
     base_url!(get_complete_url, ProviderFailure);
 
     // ast-grep-ignore: no-long-names
@@ -110,6 +107,11 @@ impl VideoStatusConfig for Provider<'_> {
         response: StatusReply<'_>,
         _client: Option<&StatusClient>,
     ) -> Result<VideoObject, ProviderFailure> {
-        retrieve_object(&response)
+        if !self.sdk.python_router {
+            return retrieve_object(&response);
+        }
+        let video = status_response(&response.raw_response.body, response.custom_llm_provider)
+            .map_err(provider_failure)?;
+        transcode(&video).map_err(provider_failure)
     }
 }

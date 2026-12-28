@@ -21,7 +21,10 @@ use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use chrono::{DateTime, FixedOffset};
 use rstest::rstest;
 
-use super::{JsonValue, OBJECT, class_message, plain_args};
+use super::{
+    ErrorClass, JsonValue, OBJECT, VideoOptions, VideoReply, class_message, plain_args, reply,
+    serve,
+};
 use crate::call_wrapper::ports::{IdSource, WrapperClock};
 use crate::router_container::stack::{SessionClock, SessionIds};
 use crate::router_video::client::VideoClient;
@@ -49,6 +52,7 @@ pub(super) fn provider_client() -> VideoClient {
         clock: Box::new(SessionClock::start()),
         ids: Box::new(SessionIds),
         timeout_seconds: 30.0,
+        python_router: false,
         drop_params: false,
     }
 }
@@ -128,6 +132,49 @@ async fn executor_calls_override_disabled_tls(#[case] character: bool) {
 struct LogSources {
     ids: AtomicUsize,
     clock: AtomicUsize,
+}
+
+#[rstest]
+#[case::page(true, r#"{"error":{"message":"denied"}}"#, Some("denied"))]
+#[case::sdk_error(false, r#"{"error":{"message":"denied"}}"#, None)]
+#[case::invalid_body(true, "missing video", None)]
+#[tokio::test]
+async fn executor_calls_list_http_errors(
+    #[case] decode: bool,
+    #[case] body: &str,
+    #[case] message: Option<&str>,
+) {
+    let server = serve(reply("404 Not Found", &[], body), Duration::ZERO).unwrap();
+    let mut sdk = provider_client();
+    sdk.python_router = decode;
+    let mut args = plain_args(&[
+        ("custom_llm_provider", "openai"),
+        ("api_base", &format!("http://{}/v1", server.address)),
+        ("api_key", "key"),
+    ]);
+    args.fields.extend(
+        serde_json::from_str::<VideoOptions>(
+            r#"{"model_info":{"id":"east"},"metadata":{"model_group":"public"}}"#,
+        )
+        .unwrap(),
+    );
+    let result = sdk.entries().list.call(args).await;
+    assert_eq!(server.finish().unwrap().line, "GET /v1/videos HTTP/1.1");
+    if let Some(expected) = message {
+        let VideoReply::Json(value) = result.unwrap() else {
+            panic!("expected an error page")
+        };
+        assert_eq!(value["error"]["message"], expected);
+        assert!(value.get("data").is_none());
+        let hidden = &value["_hidden_params"];
+        assert_eq!(hidden["model_id"], "east");
+        assert_eq!(
+            hidden["additional_headers"]["x-litellm-model-group"],
+            "public"
+        );
+    } else {
+        assert!(matches!(result, Err(ErrorClass::NotFound(_))));
+    }
 }
 
 impl WrapperClock for Arc<LogSources> {

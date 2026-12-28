@@ -22,3 +22,6 @@ kept_bugs:
   - what: OpenAI avideo_content returns the raw response bytes even for an HTTP error status.
     why: Callers can read the original response body and rely on the same bytes as a direct download.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/videos/transformation.py#L264-L270
+  - what: Python Router list and status calls decode OpenAI response bodies even on HTTP errors.
+    why: Callers can read an error page or a valid status object returned with a failing HTTP status.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/videos/transformation.py#L336-L450
