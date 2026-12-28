@@ -63,11 +63,16 @@ where
         };
         let result = post(client, first).await;
         // A disconnect or malformed response can follow a billable submission.
-        let Err(error @ TransportError::Connect(_)) = result else {
+        let Err(TransportError::Connect(source)) = &result else {
             return result;
         };
+        // A redirect can change the proxy route. LiteLLM never retries a refused proxy.
+        let target = source.url().unwrap_or(&request.url);
+        if client.policy.route(target).is_some() {
+            return result;
+        }
         let Some(fresh) = (self.fresh)().await else {
-            return Err(error);
+            return result;
         };
         // LiteLLM's timeout handler only surrounds the initial attempt.
         post(&fresh, request).await.map_err(retry_error)

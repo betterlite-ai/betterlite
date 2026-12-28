@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,11 +12,11 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::{Config, GeneralSettings, LiteLlmParams, ProxyTrust};
 use betterlite_core::api::deepgram::transcription::request::API_KEY_VARIABLE;
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::read_request;
 use betterlite_http_fixture::server::serve_each;
-use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::future::join;
@@ -23,7 +24,7 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{sleep, timeout};
 
@@ -51,15 +52,16 @@ fn configured_routes(
     config: Config,
     key: Option<&str>,
     reader: &Arc<RecordingReader>,
-    first_proxy: Option<&RefusedPort>,
+    first_client: Option<ProxiedClient>,
 ) -> AudioState {
     let executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let mut dependencies = shared(
-        Arc::clone(&executor.model_cost),
-        initial_client(&executor, first_proxy),
-        BTreeMap::new(),
-    )
-    .unwrap();
+    let mut client = executor.client.clone();
+    if let Some(initial) = first_client {
+        let id = executor.deployments.first().unwrap().model_id.clone();
+        client.deployments = Arc::new(BTreeMap::from([(id, initial)]));
+    }
+    let mut dependencies =
+        shared(Arc::clone(&executor.model_cost), client, BTreeMap::new()).unwrap();
     let local = key
         .into_iter()
         .map(|name| (name.to_owned(), String::from("shadowed")))
@@ -85,17 +87,16 @@ fn configured_routes(
     }
 }
 
-fn initial_client(executor: &ChatExecutor, first_proxy: Option<&RefusedPort>) -> ProxiedClient {
-    let mut shared = executor.client.clone();
-    if let Some(proxy) = first_proxy {
-        // Only the deployment pool points at the refused port. The fresh client connects directly.
-        let environment = BTreeMap::from([(String::from("HTTP_PROXY"), proxy.address.to_string())]);
-        let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment).unwrap();
-        let initial = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
-        let id = executor.deployments.first().unwrap().model_id.clone();
-        shared.deployments = Arc::new(BTreeMap::from([(id, initial)]));
-    }
-    shared
+fn refused_provider(port: u16) -> (TcpSocket, ProxiedClient) {
+    // The URL fixes the port. Only the first client resolves localhost to this non-listening socket.
+    let address = SocketAddr::from(([127, 0, 0, 2], port));
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind(address).unwrap();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let builder = base_builder().resolve("localhost", address);
+    let client =
+        ProxiedClient::build(builder, &Arc::new(policy), TransportLimits::DEFAULT).unwrap();
+    (socket, client)
 }
 
 #[tokio::test]
@@ -280,20 +281,46 @@ async fn assert_envelope(response: Response, status: u16, kind: &JsonValue) {
 
 #[tokio::test]
 async fn speech_reconnects() {
-    let refused = RefusedPort::bind().unwrap();
     let server = serve_each(vec![reply("200 OK", &[], AUDIO)]).unwrap();
-    let base = format!("http://{}", server.address);
+    let port = server.address.port();
+    let (_socket, initial) = refused_provider(port);
+    let base = format!("http://localhost:{port}");
     let state = configured_routes(
         speech_config(&base, MINIMAX),
         None,
         &Arc::default(),
-        Some(&refused),
+        Some(initial),
     );
     let response = post_json(state, SPEECH, SPEECH_BODY).await;
     let sent = server.finish().unwrap();
     assert_eq!(sent.len(), 1);
     assert!(sent[0].head.contains("authorization: Bearer deployed"));
     assert_eq!(body_bytes(response).await, b"ID3");
+}
+
+#[rstest]
+#[case::minimax(MINIMAX, JsonValue::Null)]
+#[case::runway(RUNWAY, JsonValue::from("internal_server_error"))]
+#[tokio::test]
+async fn speech_proxy_refusal(#[case] model: &str, #[case] kind: JsonValue) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let refused = RefusedPort::bind().unwrap();
+    let environment = BTreeMap::from([(String::from("HTTP_PROXY"), refused.address.to_string())]);
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment).unwrap();
+    let proxied = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let state = configured_routes(
+        speech_config(&base, model),
+        None,
+        &Arc::default(),
+        Some(proxied),
+    );
+    let response = post_json(state, SPEECH, SPEECH_BODY).await;
+    assert_envelope(response, 500, &kind).await;
+    // A fresh client would have reached this provider directly.
+    timeout(Duration::from_millis(100), listener.accept())
+        .await
+        .unwrap_err();
 }
 
 #[tokio::test]
@@ -315,14 +342,10 @@ async fn speech_connection_exhausted() {
 #[tokio::test]
 async fn speech_route_timeout(#[case] model: &str, #[case] partial: bool, #[case] attempts: usize) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let refused = (attempts == 2).then(|| RefusedPort::bind().unwrap());
-    let state = configured_routes(
-        speech_config(&base, model),
-        None,
-        &Arc::default(),
-        refused.as_ref(),
-    );
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://localhost:{port}");
+    let (_socket, initial) = (attempts == 2).then(|| refused_provider(port)).unzip();
+    let state = configured_routes(speech_config(&base, model), None, &Arc::default(), initial);
     let slow = async {
         let mut socket = accept_post(&listener).await;
         if partial {

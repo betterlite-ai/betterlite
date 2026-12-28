@@ -21,7 +21,7 @@ use secrecy::SecretString;
 
 use super::live_reads::http::Store;
 use super::providers::{
-    client, globals, managed_key, mapped_call, refused_client, submission_timeout,
+    client, globals, managed_key, mapped_call, provider_at, submission_timeout,
 };
 use super::{ProviderSpeechOperations, SpeechProviderConfigs, SpeechRequestCapture, object};
 use crate::api::speech_call::error::SpeechCallError;
@@ -287,12 +287,12 @@ async fn speech_retries_connect() {
     .unwrap();
     let configs = SpeechProviderConfigs::default();
     let mut call = mapped_call(&configs, Minimax, None, "{}");
-    call.api_base = Some(format!("http://{}", server.address));
+    call.api_base = Some(String::from("http://speech.test"));
     let transport = SpeechClients {
-        shared: &refused_client(&refused),
+        shared: &provider_at(refused.address),
         tasks: &client(),
         deployment: Some("voice"),
-        fresh: || ready(Some(client())),
+        fresh: || ready(Some(provider_at(server.address))),
     };
     let operations = ProviderSpeechOperations {
         transport: &transport,

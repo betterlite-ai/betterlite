@@ -6,11 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::speech_call::Settings;
+use betterlite_config::types::ProxyTrust;
 use betterlite_context::media_config_selection::text_to_speech::TextToSpeechConfigTag::RunwayML;
 use betterlite_error::envelope::WireField;
 use betterlite_http::proxy::limits::TransportLimits;
-use betterlite_http::proxy::outbound::OutboundRequest;
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse, base_builder};
 use betterlite_http_fixture::reply::reply;
@@ -25,7 +27,7 @@ use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
 use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::future::join;
-use http::HeaderMap;
+use http::{HeaderMap, Method};
 use rstest::rstest;
 use secrecy::SecretString;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -528,15 +530,73 @@ async fn speech_post_timeout(#[case] partial: bool, #[case] attempts: usize) {
     submission_timeout(RunwayML, partial, attempts).await;
 }
 
+fn with_proxy(proxy: &RefusedPort) -> ProxiedClient {
+    let environment = BTreeMap::from([
+        (
+            String::from("ALL_PROXY"),
+            format!("http://{}", proxy.address),
+        ),
+        (String::from("NO_PROXY"), String::from("127.0.0.1")),
+    ]);
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment).unwrap();
+    ProxiedClient::outbound(&Arc::new(policy)).unwrap()
+}
+
+#[rstest]
+#[case::http("http", false)]
+#[case::https("https", false)]
+#[case::redirect("http", true)]
+#[tokio::test]
+async fn speech_refused_proxy(#[case] scheme: &str, #[case] redirect: bool) {
+    let proxy = RefusedPort::bind().unwrap();
+    let target = format!("{scheme}://speech.test/v1/text_to_speech");
+    let first = redirect.then(|| {
+        let response = reply("307 Temporary Redirect", &[("location", &target)], "");
+        serve(response, Duration::ZERO).unwrap()
+    });
+    let url = first.as_ref().map_or_else(
+        || Url::parse(&target).unwrap(),
+        |server| Url::parse(&format!("http://{}/submit", server.address)).unwrap(),
+    );
+    let mut shared = client();
+    shared.deployments = Arc::new(BTreeMap::from([(
+        String::from("voice"),
+        with_proxy(&proxy),
+    )]));
+    let transport = SpeechClients {
+        shared: &shared,
+        tasks: &shared,
+        deployment: Some("voice"),
+        fresh: || -> Ready<Option<ProxiedClient>> {
+            panic!("a refused proxy connection must not trigger a retry")
+        },
+    };
+    let request = OutboundRequest {
+        method: Method::POST,
+        url,
+        query: Vec::new(),
+        headers: HeaderMap::new(),
+        body: RequestBody::Json(b"{}".to_vec()),
+        deadline: Duration::from_secs(2),
+    };
+    let result = transport.send(request).await;
+    assert!(matches!(result, Err(TransportError::Connect(_))));
+    if let Some(server) = first {
+        assert_eq!(server.finish().unwrap().line, "POST /submit HTTP/1.1");
+    }
+}
+
 #[tokio::test]
 async fn speech_retry_exhausted() {
     let refused = RefusedPort::bind().unwrap();
+    let proxy = RefusedPort::bind().unwrap();
     let retry = Mutex::new(Some(client()));
     let configs = SpeechProviderConfigs::default();
     let mut call = mapped_call(&configs, RunwayML, None, "{}");
     call.api_base = Some(format!("http://{}", refused.address));
     let transport = SpeechClients {
-        shared: &client(),
+        // The provider matches NO_PROXY, so the direct connection still permits one retry.
+        shared: &with_proxy(&proxy),
         tasks: &client(),
         deployment: Some("voice"),
         fresh: || ready(Some(retry.lock().unwrap().take().expect("only one retry"))),

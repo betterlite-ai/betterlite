@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::future::{Future, poll_fn, ready};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -11,9 +12,10 @@ use betterlite_config::sections::speech_call::Settings;
 use betterlite_config::types::ProxyTrust;
 use betterlite_context::media_config_selection::text_to_speech::TextToSpeechConfigTag;
 use betterlite_error::envelope::WireField;
+use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse, base_builder};
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
@@ -129,10 +131,10 @@ pub(super) fn assert_submission_error(
     assert_eq!(metadata.param, WireField::Null);
 }
 
-pub(super) fn refused_client(proxy: &RefusedPort) -> ProxiedClient {
-    let environment = BTreeMap::from([(String::from("HTTP_PROXY"), proxy.address.to_string())]);
-    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &environment).unwrap();
-    ProxiedClient::outbound(&Arc::new(policy)).unwrap()
+pub(super) fn provider_at(address: SocketAddr) -> ProxiedClient {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let builder = base_builder().resolve("speech.test", address);
+    ProxiedClient::build(builder, &Arc::new(policy), TransportLimits::DEFAULT).unwrap()
 }
 
 pub(super) async fn submission_timeout(tag: TextToSpeechConfigTag, partial: bool, attempts: usize) {
@@ -140,15 +142,17 @@ pub(super) async fn submission_timeout(tag: TextToSpeechConfigTag, partial: bool
     let configs = SpeechProviderConfigs::default();
     let mut call = mapped_call(&configs, tag, None, "{}");
     call.timeout_seconds = 0.25_f64;
-    call.api_base = Some(format!("http://{}", listener.local_addr().unwrap()));
+    // An explicit URL port would override the first client's DNS answer.
+    call.api_base = Some(String::from("http://speech.test"));
     let provider = call.provider.clone();
+    let address = listener.local_addr().unwrap();
     let refused = (attempts == 2).then(|| RefusedPort::bind().unwrap());
     let transport = SpeechClients {
-        shared: &refused.as_ref().map_or_else(client, refused_client),
+        shared: &provider_at(refused.as_ref().map_or(address, |port| port.address)),
         tasks: &client(),
         // Single attempts also exercise timeouts while consuming a streaming speech reply.
         deployment: refused.as_ref().map(|_| "voice"),
-        fresh: || ready(Some(client())),
+        fresh: || ready(Some(provider_at(address))),
     };
     let operations = ProviderSpeechOperations {
         transport: &transport,
