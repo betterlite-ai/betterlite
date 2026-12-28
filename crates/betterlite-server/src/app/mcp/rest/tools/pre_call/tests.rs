@@ -78,14 +78,10 @@ async fn pre_call_filters_live_credentials(
         .into_parts();
     let mut filtered = parts.headers.clone();
     step.ports.filter_headers(&mut filtered).await;
-    for name in [
-        AUTHORIZATION.as_str(),
-        "x-vendor-token",
-        "x-client-token",
-        "x-mcp-toolsrv-authorization",
-    ] {
-        assert!(!filtered.contains_key(name));
-    }
+    assert!(!filtered.contains_key(AUTHORIZATION));
+    assert!(!filtered.contains_key("x-vendor-token"));
+    assert!(!filtered.contains_key("x-client-token"));
+    assert!(!filtered.contains_key("x-mcp-toolsrv-authorization"));
     assert_eq!(filtered["x-mcp-servers"], "toolsrv");
     assert_eq!(filtered["x-mcp-access-groups"], "inventory");
     let key =
