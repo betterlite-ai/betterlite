@@ -1,6 +1,45 @@
 #![cfg(test)]
 
+use super::client::{Provider, VideoClient};
+use crate::router_container::stack::{SessionClock, SessionIds, logging_state};
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::resource_sdk_settings::Settings;
+use betterlite_config::tls::{TlsPolicy, Verification};
+use betterlite_config::types::ProxyTrust;
+use betterlite_core::api::vector_store_http_write::service::WriteRequest;
+use betterlite_core::api::video_character_calls::error::CharacterProviderFailure as _;
+use betterlite_core::api::video_edit_transport::config::{
+    BaseVideoConfig, Headers, Params, VideoRequestContext,
+};
+use betterlite_core::api::video_edit_transport::seams::VideoClientSource as EditSource;
+use betterlite_core::api::video_remix_list_transport::client::{
+    VideoClientSource, VideoSyncClient,
+};
+use betterlite_core::api::video_remix_list_transport::config::VideoRemixListConfig;
+use betterlite_core::api::video_status_transport::clients::{ClientFactories, SyncClient};
+use betterlite_core::api::video_status_transport::config::VideoErrorClasses;
+use betterlite_core::api::video_status_transport::config::VideoStatusConfig as _;
+use betterlite_core::api::video_status_transport::records::{
+    StatusMethod, StatusRequest, VideoReply as StatusReply,
+};
+use betterlite_core::api::videos_http_transport::client::{ClientRequest, ClientSource as _};
+use betterlite_http::client_kind::ClientKind;
+use betterlite_http::interactions::base::ErrorClasses;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::proxy::outbound::RequestBody;
+use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::resolution::CatalogTables;
+use betterlite_models::source::{CatalogSnapshot, CatalogStore};
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use http::{HeaderMap, Method};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use url::Url;
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
@@ -14,8 +53,8 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::videos::VideoOptions;
 use rstest::rstest;
 
+use super::RouterVideo;
 use super::executor::{VideoEntries, VideoEntry, video_executors};
-use super::{GenericDispatch, RouterVideo};
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::plain_error;
 use crate::router_call_contract::error::{FailureCause, GenericError};
@@ -43,8 +82,7 @@ struct FakeDispatch {
     seen: Mutex<Vec<(String, RequestMap)>>,
 }
 
-#[async_trait]
-impl GenericDispatch for FakeDispatch {
+impl FakeDispatch {
     async fn dispatch(
         &self,
         call_type: &str,
@@ -137,8 +175,13 @@ fn dispatch(executors: GenericExecutors, failure: Option<GenericError>) -> Arc<F
 }
 
 fn router(dispatch: &Arc<FakeDispatch>) -> RouterVideo {
-    let generic: Arc<dyn GenericDispatch> = Arc::<FakeDispatch>::clone(dispatch);
-    RouterVideo { generic }
+    let fake = Arc::clone(dispatch);
+    RouterVideo {
+        dispatch: Box::new(move |name, request| {
+            let handle = Arc::clone(&fake);
+            Box::pin(async move { handle.dispatch(name, request).await })
+        }),
+    }
 }
 
 async fn route(
@@ -493,4 +536,281 @@ async fn wrapper_errors_keep_an_sdk_failure(#[case] kind: VideoCallKind) {
     let (got, message) = mapped(route(&router(&generic), kind, args).await);
     assert_eq!(got, class);
     assert_eq!(message, "the video id is not valid");
+}
+
+fn provider_client() -> VideoClient {
+    let policy =
+        ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::<String, String>::new()).unwrap();
+    let snapshot = CatalogSnapshot::from(BundledCatalog::default().get());
+    VideoClient {
+        client: ProxiedClient::outbound(&Arc::new(policy)).unwrap(),
+        catalog: CatalogTables::new(Arc::new(CatalogStore::from(Arc::new(snapshot)))),
+        redactor: Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap()),
+        settings: Settings::default(),
+        tls: TlsPolicy {
+            verification: Verification::Enabled,
+            ca_file: None,
+            certificate: None,
+            http2: false,
+            ecdh_curve: None,
+            user_agent: String::from("router-video-tests"),
+        },
+        timeout_seconds: 30.0,
+        drop_params: false,
+    }
+}
+
+const OBJECT: &str = r#"{"object":"video","id":"video_1","status":"completed","created_at":1,"seconds":"4","model":"sora-2"}"#;
+const CHARACTER: &str = r#"{"object":"character","id":"char_1","name":"hero","created_at":1}"#;
+
+#[rstest]
+#[case::generation("avideo_generation", "POST /v1/videos", OBJECT, &[("prompt", text("cat")), ("size", text("1280x720")), ("seconds", serde_json::from_str("4").unwrap()), ("input_reference", file("cat.png", Some("image/png"), "YWJj"))], &["cat.png", "abc", "1280x720", "seconds"])]
+#[case::list("avideo_list", "GET /v1/videos?limit=3", r#"{"data":[]}"#, &[("limit", serde_json::from_str("3").unwrap())], &[])]
+#[case::status("avideo_status", "GET /v1/videos/video_1", OBJECT, &[("video_id", text("video_1"))], &[])]
+#[case::content("avideo_content", "GET /v1/videos/video_1/content?variant=thumbnail", "raw bytes", &[("video_id", text("video_1")), ("variant", text("thumbnail"))], &[])]
+#[case::remix("avideo_remix", "POST /v1/videos/video_1/remix", OBJECT, &[("video_id", text("video_1")), ("prompt", text("at night"))], &["at night"])]
+#[case::create_character("avideo_create_character", "POST /v1/videos/characters", CHARACTER, &[("name", text("hero")), ("video", file("hero.mp4", Some("video/mp4"), "YWJj"))], &["hero.mp4", "abc"])]
+#[case::get_character("avideo_get_character", "GET /v1/videos/characters/char_1", CHARACTER, &[("character_id", text("char_1"))], &[])]
+#[case::edit("avideo_edit", "POST /v1/videos/edits", OBJECT, &[("video_id", text("video_1")), ("prompt", text("snow")), ("video", file("clip.mp4", Some("video/mp4"), "YWJj"))], &["snow", "clip.mp4", "abc"])]
+#[case::extension("avideo_extension", "POST /v1/videos/extensions", OBJECT, &[("video_id", text("video_1")), ("prompt", text("longer")), ("seconds", text("8")), ("extra_body", text(r#"{"filter":"red"}"#))], &["video_1", "longer", "8", "red"])]
+#[tokio::test]
+async fn executor_calls_provider(
+    #[case] name: &str,
+    #[case] target: &str,
+    #[case] body: &str,
+    #[case] fields: &[(&str, Json)],
+    #[case] parts: &[&str],
+) {
+    let registered = GenericExecutors::new(video_executors(provider_client().entries())).unwrap();
+    let executor = registered.executor(name).unwrap();
+    let answer = reply("200 OK", &[("content-type", "application/json")], body);
+    let server = serve(answer, Duration::ZERO).unwrap();
+    let mut args = request(&[
+        ("model", text("sora-2")),
+        ("custom_llm_provider", text("openai")),
+        ("api_base", text(&format!("http://{}/v1", server.address))),
+        ("api_key", text("router-key")),
+    ]);
+    args.extend(request(fields));
+    let outcome = executor
+        .call(GenericRequest {
+            call_type: name.to_owned(),
+            args,
+            logging: None,
+            caller: None,
+        })
+        .await
+        .unwrap();
+    let received = server.finish().unwrap();
+    assert_eq!(received.line, format!("{target} HTTP/1.1"));
+    assert!(received.head.contains("Bearer router-key"));
+    for part in parts {
+        assert!(received.body.contains(*part), "{}", received.body);
+    }
+    check_reply(reply_of(outcome), body);
+}
+
+fn check_reply(answer: VideoReply, body: &str) {
+    match answer {
+        VideoReply::Bytes(bytes) => assert_eq!(bytes, body.as_bytes()),
+        VideoReply::Json(value) => {
+            let expected: JsonValue = serde_json::from_str(body).unwrap();
+            assert_eq!(value["object"], expected["object"]);
+            assert_eq!(value["status"], expected["status"]);
+            assert_eq!(value["data"], expected["data"]);
+        }
+    }
+}
+
+#[rstest]
+#[case::generation("avideo_generation", "prompt")]
+#[case::status("avideo_status", "video_id")]
+#[case::status_timeout("avideo_status", "timeout")]
+#[case::content_timeout("avideo_content", "timeout")]
+#[case::content("avideo_content", "video_id")]
+#[case::list("avideo_list", "limit")]
+#[case::remix("avideo_remix", "prompt")]
+#[case::create_character("avideo_create_character", "video")]
+#[case::get_character("avideo_get_character", "character_id")]
+#[case::edit("avideo_edit", "prompt")]
+#[case::extension("avideo_extension", "seconds")]
+#[tokio::test]
+async fn executor_calls_reject_invalid_fields(#[case] name: &str, #[case] field: &str) {
+    let registered = GenericExecutors::new(video_executors(provider_client().entries())).unwrap();
+    let executor = registered.executor(name).unwrap();
+    let mut args = request(&[
+        ("video_id", text("video_1")),
+        ("prompt", text("snow")),
+        ("name", text("hero")),
+    ]);
+    args.insert(field.to_owned(), Json::Bool(false));
+    let Err(GenericError::Failed(error)) = executor
+        .call(GenericRequest {
+            call_type: name.to_owned(),
+            args,
+            logging: None,
+            caller: None,
+        })
+        .await
+    else {
+        panic!("expected a mapped SDK error")
+    };
+    let FailureCause::Class(ErrorClass::BadRequest(details)) = error.cause else {
+        panic!("invalid argument should map to BadRequest")
+    };
+    assert!(details.message.contains(field), "{}", details.message);
+}
+
+#[rstest]
+fn executor_calls_keep_provider_errors() {
+    let sdk = provider_client();
+    let provider = Provider {
+        sdk: &sdk,
+        upload: None,
+    };
+    let headers = Headers::new();
+    let status = VideoErrorClasses::get_error_class(&provider, "missing", 404, &headers);
+    assert_eq!(status.status_code, 404);
+    assert_eq!(status.message, "missing");
+    let edit = BaseVideoConfig::get_error_class(&provider, "busy", 429, &headers);
+    assert_eq!(edit.status_code, 429);
+    assert_eq!(edit.message, "busy");
+    let list = VideoRemixListConfig::get_error_class(&provider, "failed", 503, BTreeMap::new());
+    assert_eq!(list.status_code, 503);
+    assert_eq!(list.message, "failed");
+    let character = ErrorClasses::get_error_class(&provider, "no character", 404, &BTreeMap::new());
+    assert_eq!(character.status_code(), Some(404));
+    assert_eq!(character.message(), "no character");
+    let context = VideoRequestContext {
+        api_base: "http://example.test",
+        litellm_params: &Params::new(),
+        headers: &headers,
+    };
+    assert_eq!(
+        provider.get_video_edit_prefetch_params("video_1", context),
+        None
+    );
+}
+
+#[rstest]
+#[case::configured(None, true)]
+#[case::verified(Some(true), true)]
+#[case::explicit_override(Some(false), false)]
+fn executor_calls_share_the_router_pool(#[case] ssl_verify: Option<bool>, #[case] shared: bool) {
+    let sdk = provider_client();
+    let client = sdk
+        .client(ClientRequest {
+            kind: ClientKind::Asynchronous,
+            ssl_verify,
+            custom_llm_provider: "openai",
+        })
+        .unwrap();
+    assert_eq!(
+        Arc::ptr_eq(&client.deployments, &sdk.client.deployments),
+        shared
+    );
+}
+
+#[rstest]
+#[case::status("avideo_status")]
+#[case::content("avideo_content")]
+#[tokio::test]
+async fn executor_calls_keep_http_failures(#[case] name: &str) {
+    let registered = GenericExecutors::new(video_executors(provider_client().entries())).unwrap();
+    let executor = registered.executor(name).unwrap();
+    let server = serve(
+        reply(
+            "404 Not Found",
+            &[("content-type", "application/json")],
+            r#"{"error":{"message":"video gone"}}"#,
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let args = request(&[
+        ("video_id", text("missing")),
+        ("custom_llm_provider", text("openai")),
+        ("api_base", text(&format!("http://{}/v1", server.address))),
+        ("api_key", text("router-key")),
+    ]);
+    let Err(GenericError::Failed(error)) = executor
+        .call(GenericRequest {
+            call_type: name.to_owned(),
+            args,
+            logging: None,
+            caller: None,
+        })
+        .await
+    else {
+        panic!("expected a mapped provider failure")
+    };
+    server.finish().unwrap();
+    assert!(
+        matches!(error.cause, FailureCause::Class(ErrorClass::NotFound(_))),
+        "{error}"
+    );
+}
+
+#[rstest]
+fn executor_calls_do_not_start_blocking_http() {
+    let sdk = provider_client();
+    let client = EditSource::sync_client(&sdk, None).unwrap();
+    assert!(Arc::ptr_eq(&client.deployments, &sdk.client.deployments));
+    let url = "https://example.test/videos";
+    let status = StatusRequest {
+        method: StatusMethod::Get,
+        url: url.to_owned(),
+        headers: Headers::new(),
+        body: None,
+    };
+    let read = ClientFactories::sync_client(&sdk, None).unwrap();
+    assert!(matches!(
+        SyncClient::send(&read, &status),
+        Err(TransportError::Closed)
+    ));
+    let request = WriteRequest {
+        method: Method::GET,
+        url: Url::parse(url).unwrap(),
+        query: Vec::new(),
+        headers: HeaderMap::new(),
+        body: RequestBody::Empty,
+        timeout: None,
+    };
+    let source = &sdk;
+    let list = VideoClientSource::sync_client(&source, None).unwrap();
+    assert!(matches!(
+        VideoSyncClient::send(&list, request),
+        Err(TransportError::Closed)
+    ));
+}
+
+#[rstest]
+fn executor_calls_share_the_status_decoder() {
+    let sdk = provider_client();
+    let provider = Provider {
+        sdk: &sdk,
+        upload: None,
+    };
+    let mut log = logging_state(
+        "video_retrieve",
+        None,
+        &sdk.redactor,
+        &SessionIds,
+        &SessionClock::start(),
+    )
+    .unwrap();
+    let reply = StatusReply {
+        raw_response: &UpstreamResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: OBJECT.as_bytes().to_vec(),
+        },
+        logging_obj: log.get_mut().unwrap(),
+        custom_llm_provider: None,
+    };
+    let object = provider
+        .transform_video_status_retrieve_response(reply, None)
+        .unwrap();
+    assert_eq!(object.id, "video_1");
+    assert_eq!(object.status, "completed");
 }
