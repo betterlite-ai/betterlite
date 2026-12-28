@@ -3,6 +3,7 @@ pub mod containers;
 pub mod error;
 mod keys;
 pub mod passthrough;
+mod rerank;
 mod tests;
 pub mod video;
 
@@ -13,6 +14,7 @@ use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_models::decisions::Json;
 use betterlite_models::source::CatalogStore;
@@ -54,6 +56,14 @@ struct LoadedConfig {
     executor: ChatExecutor,
     cache: Arc<DualCache<LocalMemoryOps>>,
     construction: RouterConstruction,
+}
+
+// route_request checks for either credential key before consuming user_config.
+pub(crate) fn take_user_config(data: &mut RequestData) -> Option<Json> {
+    if data.contains_key("api_key") || data.contains_key("api_base") {
+        return None;
+    }
+    data.shift_remove("user_config")
 }
 
 impl UserRouterSource {
