@@ -12,6 +12,9 @@ use url::Url;
 
 use crate::types::ProxyTrust;
 
+mod bypass;
+use bypass::{HTTPX_NO_PROXY_PREFIX, bypasses, bypasses_url};
+
 #[derive(Debug, Clone)]
 pub struct ProxyPolicy {
     pub no_proxy: String,
@@ -94,10 +97,13 @@ impl ProxyPolicy {
 
     #[must_use]
     pub fn route(&self, url: &Url) -> Option<&ProxyRoute> {
-        // httpx hands LiteLLM an IPv6 host without its brackets
-        let host = url.host_str().unwrap_or_default();
+        let bypass_target = match self.no_proxy.strip_prefix(HTTPX_NO_PROXY_PREFIX) {
+            Some(exclusions) if bypasses_url(exclusions, url) => return None,
+            Some(_) => None,
+            None => Some(url.host_str().unwrap_or_default().trim_matches(['[', ']'])),
+        };
         self.lookup(
-            Some(host.trim_matches(['[', ']'])),
+            bypass_target,
             &[
                 (&self.primary, url.scheme()),
                 (&self.primary, "all"),
@@ -202,29 +208,6 @@ fn fallback_routes(
         }
     }
     routes
-}
-
-fn bypasses(no_proxy: &str, host: &str) -> bool {
-    if no_proxy == "*" {
-        return true;
-    }
-    let lowered = host.to_lowercase();
-    let host_only = lowered
-        .rsplit_once(':')
-        .filter(|(_, port)| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
-        .map_or(lowered.as_str(), |(prefix, _)| prefix);
-    no_proxy
-        .split(',')
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
-        .any(|entry| {
-            let name = entry.trim_start_matches('.').to_lowercase();
-            let subdomains = name.strip_prefix("all://*.");
-            let suffix = format!(".{}", subdomains.unwrap_or(&name));
-            // only an IPv6 host loses a tail to the port split, and it has no dots for a suffix
-            lowered.ends_with(&suffix)
-                || subdomains.is_none() && (host_only == name || lowered == name)
-        })
 }
 
 fn parse_route(name: &str, value: &str, netrc: Option<&Netrc>) -> ProxyRoute {

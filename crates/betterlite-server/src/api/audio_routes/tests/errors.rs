@@ -11,7 +11,8 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::ProxyTrust;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_http_fixture::reply::reply;
-use futures_util::future::join;
+use betterlite_http_fixture::server::serve_each;
+use futures_util::future::{Either, join, select};
 use rstest::rstest;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
@@ -21,7 +22,9 @@ use url::Url;
 use crate::api::audio_routes::calls::{AudioCallType, AudioFailure};
 use crate::api::audio_routes::{render, transcription};
 
-use super::provider_reads::{AUDIO, MINIMAX, configured_routes, receive, speech_tls};
+use super::provider_reads::{
+    AUDIO, MINIMAX, RUNWAY, configured_routes, receive, runway_poll, speech_tls,
+};
 use super::support::{
     FakeCalls, FakeHooks, Part, SPEECH_BODY, SPEECH_CONFIG, WHISPER_CONFIG, audio_state,
     body_bytes, body_json, config_with, generic_failure, header_text, http_failure, multipart,
@@ -93,10 +96,59 @@ fn chat_deployment_rejects_audio_format(#[case] model: &str) {
 }
 
 #[rstest]
-#[case::exact_host("all://*.example.test", "https://example.test", true)]
-#[case::subdomain("all://*.example.test", "https://speech.example.test", false)]
-#[case::unrelated("all://*.example.test", "https://other.test", true)]
-#[case::legacy_dot(".example.test", "https://example.test", false)]
+#[case::lowercase_first(
+    r#"{"x-runway-version":"2029-01-01","X-Runway-Version":"2028-04-04"}"#,
+    ["2029-01-01", "2028-04-04"]
+)]
+#[case::canonical_first(
+    r#"{"X-Runway-Version":"2028-04-04","x-runway-version":"2029-01-01"}"#,
+    ["2028-04-04", "2029-01-01"]
+)]
+#[case::lowercase_only(
+    r#"{"x-runway-version":"2029-01-01, 2028-04-04"}"#,
+    ["2029-01-01, 2028-04-04", "2024-11-06"]
+)]
+#[tokio::test]
+async fn speech_httpx_runway_versions(#[case] headers: &str, #[case] expected: [&str; 2]) {
+    let task = reply("200 OK", &[], r#"{"id":"job"}"#);
+    let server = serve_each(vec![task]).unwrap();
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = proxy.local_addr().unwrap();
+    let target = server.address;
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{RUNWAY}', api_base: 'http://{target}', api_key: deployed, timeout: 2}}\nlitellm_settings: {{disable_aiohttp_transport: true, ssl_verify: false}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{address}'\n  NO_PROXY: '127.0.0.1'"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let request_body = format!(r#"{{"model":"tts","input":"hello","extra_headers":{headers}}}"#);
+    let poll_version = expected.join(", ");
+    let poll = async {
+        let mut connection = runway_poll(&proxy, &poll_version).await;
+        let body = r#"{"status":"FAILED","failure":"No deployments available"}"#;
+        connection
+            .write_all(&reply("200 OK", &[], body))
+            .await
+            .unwrap();
+    };
+    let request = post_json(state, "/v1/audio/speech", &request_body);
+    let (response, ()) = timeout(Duration::from_secs(5), join(request, poll))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let calls = server.finish().unwrap();
+    let versions: Vec<_> = calls[0]
+        .head
+        .lines()
+        .filter_map(|line| line.strip_prefix("x-runway-version: "))
+        .collect();
+    assert_eq!(versions, expected);
+}
+
+#[rstest]
+#[case::dot(".example.test", "https://example.test", false)]
+#[case::suffix("example.test", "https://api.example.test", false)]
+#[case::star("*", "https://speech.test", false)]
+#[case::different_host("example.test", "https://other.test", true)]
+#[case::empty_entry(", unrelated.test", "https://example.test.", true)]
 #[test]
 fn speech_proxy_host_matching(#[case] bypass: &str, #[case] target: &str, #[case] proxied: bool) {
     let environment = BTreeMap::from([
@@ -531,4 +583,88 @@ async fn speech_header_presence(#[case] fields: &str, #[case] supplied: bool) {
     let response = post_json(state, "/v1/audio/speech", &body).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(calls.last_speech().headers_supplied, supplied);
+}
+
+#[rstest]
+#[case::poll_scheme(
+    "https://api.dev.runwayml.com",
+    "https://api.dev.runwayml.com/v1/tasks/job",
+    false
+)]
+#[case::other_scheme(
+    "https://api.dev.runwayml.com",
+    "http://api.dev.runwayml.com/v1/tasks/job",
+    true
+)]
+#[case::matching_port("speech.test:8443", "https://speech.test:8443/submit", false)]
+#[case::other_port("speech.test:8443", "https://speech.test:8444/submit", true)]
+#[case::exact_host(".example.test", "https://example.test", true)]
+#[case::subdomain(".example.test", "https://speech.example.test", false)]
+#[case::unrelated(".example.test", "https://other.test", true)]
+#[case::wildcard("other.test, *, unrelated.test", "https://speech.test", false)]
+#[case::domain("example.test", "https://example.test", false)]
+#[case::subdomain_without_dot("example.test", "https://speech.example.test", false)]
+#[case::domain_boundary("example.test", "https://otherexample.test", true)]
+#[case::any_https("https://", "https://speech.test", false)]
+#[case::wrong_scheme("https://", "http://speech.test", true)]
+#[case::any_scheme("all://", "https://speech.test", false)]
+#[case::localhost("localhost", "https://localhost", false)]
+#[case::localhost_subdomain("localhost", "https://speech.localhost", true)]
+#[case::ipv4("127.0.0.1", "http://127.0.0.1:8081", false)]
+#[case::ipv6("::1", "http://[::1]:8081", false)]
+#[case::different_ip("::1", "http://[::2]:8081", true)]
+#[case::empty("", "https://speech.test", true)]
+#[test]
+fn speech_httpx_proxy_url_matching(
+    #[case] bypass: &str,
+    #[case] target: &str,
+    #[case] proxied: bool,
+) {
+    let environment = BTreeMap::from([
+        (
+            String::from("ALL_PROXY"),
+            String::from("http://127.0.0.1:8080"),
+        ),
+        (String::from("NO_PROXY"), bypass.to_owned()),
+    ]);
+    let policy = ProxyPolicy::resolve_httpx(&environment);
+    assert_eq!(
+        policy.route(&Url::parse(target).unwrap()).is_some(),
+        proxied
+    );
+}
+
+#[rstest]
+#[case::matching(true)]
+#[case::nonmatching(false)]
+#[tokio::test]
+async fn speech_httpx_submission_proxy_port(#[case] matching: bool) {
+    let provider = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let target = provider.local_addr().unwrap();
+    let proxy_address = proxy.local_addr().unwrap();
+    let exclusion = if matching { target } else { proxy_address };
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{MINIMAX}', api_base: 'http://{target}', api_key: deployed, timeout: 2}}\nlitellm_settings: {{disable_aiohttp_transport: true}}\nenvironment_variables:\n  HTTP_PROXY: 'http://{proxy_address}'\n  NO_PROXY: 'http://{exclusion}'"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let upstream = async {
+        let (accepted, direct) =
+            match select(Box::pin(provider.accept()), Box::pin(proxy.accept())).await {
+                Either::Left((accepted, _pending)) => (accepted, true),
+                Either::Right((accepted, _pending)) => (accepted, false),
+            };
+        assert_eq!(direct, matching);
+        let (mut socket, _peer) = accepted.unwrap();
+        assert!(receive(&mut socket).await.starts_with("POST "));
+        socket
+            .write_all(&reply("200 OK", &[], AUDIO))
+            .await
+            .unwrap();
+    };
+    let request = post_json(state, "/v1/audio/speech", SPEECH_BODY);
+    let (response, ()) = timeout(Duration::from_secs(5), join(request, upstream))
+        .await
+        .unwrap();
+    assert_eq!(body_bytes(response).await, b"ID3");
 }

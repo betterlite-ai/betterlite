@@ -1,0 +1,102 @@
+use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+use url::Url;
+
+use super::{ProxyPolicy, environment_proxies, parse_route};
+
+// Keep the policy's public NO_PROXY field slot while distinguishing URL matching from host matching.
+pub(super) const HTTPX_NO_PROXY_PREFIX: &str = "\0";
+
+impl ProxyPolicy {
+    #[must_use]
+    pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> Self {
+        let mut proxies = environment_proxies(environment);
+        let exclusions = proxies.remove("no").unwrap_or_default();
+        let primary = proxies
+            .into_iter()
+            .filter(|(name, _)| matches!(name.as_str(), "http" | "https" | "all"))
+            .map(|(name, value)| {
+                let prefix = if value.contains("://") { "" } else { "http://" };
+                let route = parse_route(&name, &format!("{prefix}{value}"), None);
+                (name, route)
+            })
+            .collect();
+        Self {
+            no_proxy: format!("{HTTPX_NO_PROXY_PREFIX}{exclusions}"),
+            primary,
+            fallback: BTreeMap::new(),
+            warnings: Vec::new(),
+        }
+    }
+}
+
+pub(super) fn bypasses_url(exclusions: &str, target: &Url) -> bool {
+    exclusions.split(',').map(str::trim).any(|entry| {
+        if let Some(scheme) = entry.strip_suffix("://") {
+            return scheme.eq_ignore_ascii_case(target.scheme()) || scheme == "all";
+        }
+        entry == "*" || pattern(entry).is_some_and(|pattern| matches_url(&pattern, target))
+    })
+}
+
+fn pattern(entry: &str) -> Option<Url> {
+    if entry.is_empty() {
+        return None;
+    }
+    if entry.contains("://") {
+        return Url::parse(entry).ok();
+    }
+    let address = entry.split('/').next()?;
+    if address.parse::<Ipv6Addr>().is_ok() {
+        return Url::parse(&format!("all://[{address}]")).ok();
+    }
+    if entry.eq_ignore_ascii_case("localhost") || address.parse::<Ipv4Addr>().is_ok() {
+        return Url::parse(&format!("all://{entry}")).ok();
+    }
+    Url::parse(&format!("all://*{entry}")).ok()
+}
+
+fn matches_url(pattern: &Url, target: &Url) -> bool {
+    if (pattern.scheme() != "all" && pattern.scheme() != target.scheme())
+        || pattern
+            .port()
+            .is_some_and(|port| Some(port) != target.port())
+    {
+        return false;
+    }
+    let expected = pattern.host_str().unwrap_or_default().to_ascii_lowercase();
+    let actual = target.host_str().unwrap_or_default().to_ascii_lowercase();
+    match expected.strip_prefix('*') {
+        Some("") => true,
+        Some(suffix) if suffix.starts_with('.') => actual.ends_with(suffix),
+        Some(domain) => {
+            actual == domain
+                || actual
+                    .strip_suffix(domain)
+                    .is_some_and(|subdomain| subdomain.ends_with('.'))
+        }
+        None => actual == expected,
+    }
+}
+
+pub(super) fn bypasses(no_proxy: &str, host: &str) -> bool {
+    if no_proxy == "*" {
+        return true;
+    }
+    let lowered = host.to_lowercase();
+    let host_only = lowered
+        .rsplit_once(':')
+        .filter(|(_, port)| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
+        .map_or(lowered.as_str(), |(prefix, _)| prefix);
+    no_proxy
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| {
+            let name = entry.trim_start_matches('.').to_lowercase();
+            let suffix = format!(".{name}");
+            // only an IPv6 host loses a tail to the port split, and it has no dots for a suffix
+            lowered.ends_with(&suffix) || host_only == name || lowered == name
+        })
+}

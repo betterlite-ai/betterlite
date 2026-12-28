@@ -43,13 +43,16 @@ impl SpeechCallInput<'_> {
         mut self,
         deployment: &ChatDeployment,
         timeout_seconds: f64,
-    ) -> Result<SpeechCall, AudioFailure> {
+    ) -> Result<(SpeechCall, Vec<String>), AudioFailure> {
         let model = &deployment.litellm_model;
-        if model.starts_with("runwayml/") {
-            combine_runway_versions(&mut self.options.extra_headers);
-        } else if !model.starts_with("minimax/") {
-            self.named_voice()?;
-        }
+        let versions = if model.starts_with("runwayml/") {
+            combine_runway_versions(&mut self.options.extra_headers)
+        } else {
+            if !model.starts_with("minimax/") {
+                self.named_voice()?;
+            }
+            Vec::new()
+        };
         let options = self.options;
         let mut kwargs = Object::new();
         if self.headers_supplied {
@@ -58,7 +61,7 @@ impl SpeechCallInput<'_> {
             })?;
             kwargs.insert(String::from("extra_headers"), headers);
         }
-        Ok(SpeechCall {
+        let request = SpeechCall {
             model: model.clone(),
             input: self.input.to_owned(),
             voice: self.voice,
@@ -80,7 +83,8 @@ impl SpeechCallInput<'_> {
             shared_session: None,
             aspeech: true,
             kwargs,
-        })
+        };
+        Ok((request, versions))
     }
 
     pub(super) fn inherit(&mut self, defaults: &DeploymentOptions) -> Result<(), AudioFailure> {
@@ -121,7 +125,7 @@ impl SpeechCallInput<'_> {
     }
 }
 
-fn combine_runway_versions(headers: &mut IndexMap<String, String>) {
+fn combine_runway_versions(headers: &mut IndexMap<String, String>) -> Vec<String> {
     const CANONICAL: &str = "X-Runway-Version";
     let name = if headers.contains_key(CANONICAL) {
         CANONICAL
@@ -136,6 +140,7 @@ fn combine_runway_versions(headers: &mut IndexMap<String, String>) {
     if !values.is_empty() {
         headers.insert(name.to_owned(), values.join(", "));
     }
+    values
 }
 
 pub(super) fn validate_speech_headers(

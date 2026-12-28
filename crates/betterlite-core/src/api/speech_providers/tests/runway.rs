@@ -76,6 +76,7 @@ impl LocalRunway {
             tasks: &self.http,
             deployment: Some("voice"),
             httpx: false,
+            runway_versions: &[],
             fresh: || ready(None),
         }
     }
@@ -566,6 +567,7 @@ async fn speech_retries_proxy_dns() {
         tasks: &shared,
         deployment: Some("voice"),
         httpx: false,
+        runway_versions: &[],
         fresh: || {
             let builder = base_builder().resolve(&host, proxy.address);
             ready(Some(
@@ -610,6 +612,7 @@ async fn speech_refused_proxy(#[case] scheme: &str, #[case] redirect: bool) {
         tasks: &shared,
         deployment: Some("voice"),
         httpx: false,
+        runway_versions: &[],
         fresh: || -> Ready<Option<ProxiedClient>> {
             panic!("a refused proxy connection must not trigger a retry")
         },
@@ -631,6 +634,7 @@ async fn speech_httpx_proxy_refusal() {
         tasks: &initial,
         deployment: Some("voice"),
         httpx: true,
+        runway_versions: &[],
         fresh: || ready(Some(with_proxy(&proxy.address.to_string()))),
     };
     let url = Url::parse("http://speech.test/v1/text_to_speech").unwrap();
@@ -655,6 +659,7 @@ async fn speech_httpx_connect_rejection() {
         tasks: &initial,
         deployment: Some("voice"),
         httpx: true,
+        runway_versions: &[],
         fresh: || -> Ready<Option<ProxiedClient>> {
             panic!("a rejected CONNECT must end the submission")
         },
@@ -682,6 +687,7 @@ async fn speech_retry_exhausted() {
         tasks: &client(),
         deployment: Some("voice"),
         httpx: false,
+        runway_versions: &[],
         fresh: || ready(Some(retry.lock().unwrap().take().expect("only one retry"))),
     };
     let operations = ProviderSpeechOperations {
@@ -719,6 +725,7 @@ async fn speech_no_replay(#[case] httpx: bool, #[case] response: &[u8]) {
         tasks: &client(),
         deployment: Some("voice"),
         httpx,
+        runway_versions: &[],
         fresh: || -> Ready<Option<ProxiedClient>> {
             panic!("the provider already received the submission")
         },

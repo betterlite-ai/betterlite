@@ -235,7 +235,7 @@ async fn provider_reads_transcription(
 }
 
 pub(super) const MINIMAX: &str = "minimax/speech-02-hd";
-const RUNWAY: &str = "runwayml/eleven_multilingual_v2";
+pub(super) const RUNWAY: &str = "runwayml/eleven_multilingual_v2";
 const SPEECH: &str = "/v1/audio/speech";
 pub(super) const AUDIO: &str = r#"{"status":0,"data":{"audio":"494433"}}"#;
 
@@ -768,7 +768,7 @@ async fn speech_http2_stream_reset() {
 const TASK_HOST: &str = "api.dev.runwayml.com";
 const LOWER_VERSION: &str = r#"{"x-runway-version":"2029-01-01"}"#;
 
-async fn runway_poll(proxy: &TcpListener, version: &str) -> TlsStream<TcpStream> {
+pub(super) async fn runway_poll(proxy: &TcpListener, version: &str) -> TlsStream<TcpStream> {
     let (mut socket, _peer) = proxy.accept().await.unwrap();
     let tunnel = receive(&mut socket).await;
     assert!(tunnel.starts_with(&format!("CONNECT {TASK_HOST}:443 HTTP/1.1")));

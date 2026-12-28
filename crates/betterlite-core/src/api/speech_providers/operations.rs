@@ -26,6 +26,7 @@ use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::live_reads::{AudioProvider, CallValues, lookup, provider_answers};
+use super::runway_config::separate_versions;
 use super::{retry_error, retry_submission};
 use crate::api::polly::speech::credentials::CredentialResolver;
 use crate::api::runway::tasks::poll::TaskTransport;
@@ -39,6 +40,7 @@ pub struct SpeechClients<'call, Fresh> {
     pub tasks: &'call ProxiedClient,
     pub deployment: Option<&'call str>,
     pub httpx: bool,
+    pub runway_versions: &'call [String],
     pub fresh: Fresh,
 }
 
@@ -47,7 +49,10 @@ where
     Fresh: Fn() -> Retry + Sync,
     Retry: Future<Output = Option<ProxiedClient>> + Send,
 {
-    async fn send(&self, request: OutboundRequest) -> Result<StreamReply, TransportError> {
+    async fn send(&self, mut request: OutboundRequest) -> Result<StreamReply, TransportError> {
+        if self.httpx {
+            separate_versions(&mut request.headers, self.runway_versions)?;
+        }
         let Some(id) = self.deployment.filter(|_| !self.shared.network_mock) else {
             return SpeechTransport::send(self.shared, request).await;
         };

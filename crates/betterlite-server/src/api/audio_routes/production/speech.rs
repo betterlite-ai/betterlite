@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::TlsPolicy;
-use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::runway::speech::response::task_limits;
 use betterlite_core::api::speech_call::error::SpeechCallError;
 use betterlite_core::api::speech_call::service::SpeechDispatch;
@@ -54,12 +53,14 @@ pub(super) async fn speech(
     let context = routing.context(&snapshot.catalog);
     let settings = &state.config.sections.speech_call;
     let configs = SpeechProviderConfigs::default();
+    let (request, runway_versions) = call.provider_request(deployment, submission.timeout.0)?;
     let clients = SpeechClients {
         shared: &initial,
         tasks: &tasks,
         deployment: has_slug(&deployment.litellm_model, &["minimax", "runwayml"])
             .then_some(deployment.model_id.as_str()),
         httpx: submission.httpx,
+        runway_versions: &runway_versions,
         fresh: || async { submission.client(state).await.ok() },
     };
     let operations = ProviderSpeechOperations {
@@ -76,7 +77,6 @@ pub(super) async fn speech(
         configs: &configs,
         operations: &operations,
     };
-    let request = call.provider_request(deployment, submission.timeout.0)?;
     let mut logging = call_logging(state, "speech", &request.model).map_err(|error| {
         AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
     })?;
@@ -98,33 +98,8 @@ async fn task_client(
     let limits =
         task_limits(state.config.sections.routing_timeouts.global).map_err(client_failure)?;
     let tls = TlsPolicy::resolve(&state.config, environment, None).map_err(client_failure)?;
-    build_client(state, tls, limits, httpx_proxy(environment)?).await
-}
-
-fn httpx_proxy(environment: &BTreeMap<String, String>) -> Result<Arc<ProxyPolicy>, AudioFailure> {
-    // HTTPX uses the environment proxies independently of the aiohttp trust switches.
-    let proxies = environment
-        .iter()
-        .filter(|(name, _)| {
-            name.to_ascii_lowercase().ends_with("_proxy") || name.as_str() == "REQUEST_METHOD"
-        })
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect();
-    let mut policy =
-        ProxyPolicy::resolve(&ProxyTrust::default(), &proxies).map_err(client_failure)?;
-    let entries = policy.no_proxy.split(',').map(str::trim);
-    policy.no_proxy = if entries.clone().any(|entry| entry == "*") {
-        String::from("*")
-    } else {
-        entries
-            .map(|entry| match entry.strip_prefix('.') {
-                Some(domain) => format!("all://*.{domain}"),
-                None => entry.to_owned(),
-            })
-            .collect::<Vec<_>>()
-            .join(",")
-    };
-    Ok(Arc::new(policy))
+    let policy = Arc::new(ProxyPolicy::resolve_httpx(environment));
+    build_client(state, tls, limits, policy).await
 }
 
 fn submission_timeout(
@@ -172,7 +147,7 @@ impl Submission {
                 .map_err(client_failure)?
                 .unwrap_or(false);
         let policy = if httpx {
-            httpx_proxy(environment)?
+            Arc::new(ProxyPolicy::resolve_httpx(environment))
         } else {
             Arc::clone(&state.shared.client.policy)
         };

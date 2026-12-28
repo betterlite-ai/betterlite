@@ -158,6 +158,7 @@ pub(super) async fn submission_timeout(tag: TextToSpeechConfigTag, partial: bool
         // Single attempts also exercise timeouts while consuming a streaming speech reply.
         deployment: refused.as_ref().map(|_| "voice"),
         httpx: false,
+        runway_versions: &[],
         fresh: || ready(Some(provider_at(address))),
     };
     let operations = ProviderSpeechOperations {
