@@ -25,6 +25,14 @@ use uuid::Uuid;
 
 pub(super) struct Providers<'server>(pub &'server ServerState);
 
+// Only an upload that entered dispatch can fail its provider lookup before files_config runs.
+impl Drop for Providers<'_> {
+    fn drop(&mut self) {
+        let settings = &self.0.config.sections.file_upload_routing;
+        file_paths::record(ProviderCheck::Upload(settings.files_settings.is_some()));
+    }
+}
+
 #[async_trait]
 impl HttpGetter for &Providers<'_> {
     type Error = Failure;

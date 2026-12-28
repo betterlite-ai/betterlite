@@ -2,7 +2,7 @@
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
-use axum::{Extension, Router, middleware::from_fn, routing::get as get_route};
+use axum::{Extension, Router, middleware::from_fn, routing::any};
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
@@ -13,7 +13,7 @@ use tower::ServiceExt as _;
 use super::{
     LEGACY, MASTER, OK, answer_of, delete, deployment, gateway, router, seen_lines, upstream,
 };
-use crate::api::file_read_route::PROVIDER_FILE_PATH;
+use crate::api::file_read_route::{PROVIDER_FILE_PATH, PROVIDER_FILES_PATH};
 use crate::auth::route_match::stage;
 use crate::error_body::json_error;
 
@@ -206,11 +206,25 @@ async fn file_path_preserves_other_failures(
 
 const PATH_ERROR: &str = "'unknown-provider' is not a valid LlmProviders";
 
+#[rstest]
+#[case::same_length(
+    PROVIDER_FILE_PATH,
+    get("/unknown-provider/v1/files/f"),
+    "'another-provider' is not a valid LlmProviders"
+)]
+#[case::identical_upload(
+    PROVIDER_FILES_PATH,
+    multipart("/unknown-provider/v1/files", &[("purpose", "assistants")]),
+    PATH_ERROR
+)]
 #[tokio::test]
-async fn unrelated_handler_failure() {
-    let (state, _) = gateway("");
-    let message = "'another-provider' is not a valid LlmProviders";
-    let failure = get_route(move || async move {
+async fn unrelated_handler_failure(
+    #[case] route: &str,
+    #[case] request: Request<Body>,
+    #[case] message: &'static str,
+) {
+    let (state, _) = gateway("files_settings: []");
+    let failure = any(move || async move {
         json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             message,
@@ -219,13 +233,25 @@ async fn unrelated_handler_failure() {
         )
     });
     let app = Router::new()
-        .route(PROVIDER_FILE_PATH, failure)
+        .route(route, failure)
         .layer(from_fn(stage))
         .layer(Extension(state));
-    let request = get("/unknown-provider/v1/files/f");
     let (status, body) = answer_of(app.oneshot(request).await.unwrap()).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
     assert_eq!(body.pointer("/error/message").unwrap(), message);
+}
+
+#[tokio::test]
+async fn upload_keeps_settings_failure() {
+    let (state, _) = gateway("files_settings: [123]");
+    let app = router(state, Router::new(), Router::new());
+    let request = multipart("/abcde/v1/files", &[("purpose", "assistants")]);
+    let (status, body) = answer_of(app.oneshot(request).await.unwrap()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(
+        body.pointer("/error/message").unwrap(),
+        "'int' object has no attribute 'get'"
+    );
 }
 
 #[rstest]
