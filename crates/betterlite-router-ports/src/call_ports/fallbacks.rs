@@ -260,13 +260,9 @@ impl GenericFallbacks for GenericFallbacksAdapter {
         metadata_key: &str,
     ) -> Result<(), RouterError> {
         let router = self.source.current()?;
-        update_kwargs_before_fallbacks(
-            request,
-            model,
-            &router.indexes_snapshot().aliases,
-            metadata_key,
-        )
-        .map_err(fallback_error)
+        let indexes = router.indexes_snapshot();
+        update_kwargs_before_fallbacks(request, model, &indexes.aliases, metadata_key)
+            .map_err(fallback_error)
     }
     async fn run(
         &self,
