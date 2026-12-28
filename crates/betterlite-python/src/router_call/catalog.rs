@@ -4,11 +4,14 @@ mod request;
 mod selection;
 mod settings_target;
 mod tests;
-
-use std::collections::BTreeMap;
-use std::fmt::Display;
-use std::sync::Arc;
-
+use self::edits::{CatalogSource, Edit, Live};
+use self::selection::Picker;
+use self::settings_target::Target;
+use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
+use super::endpoints::request::check_size;
+use super::error::native;
+use super::native::NativeRouter;
+use crate::completion::setup::runtime_config;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
@@ -23,6 +26,7 @@ use betterlite_router::router_runtime_settings::RouterRuntimeSettings;
 use betterlite_router_ports::proxy_router::model_info::InstalledRouter;
 use betterlite_router_ports::proxy_router::pre_call_inputs::{RouterParams, RouterTokenLimits};
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_tokenizer::count::runtime::runtime_counter;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use pyo3::types::{PyAnyMethods as _, PyModule, PyModuleMethods as _, PyType};
@@ -32,16 +36,10 @@ use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use std::collections::BTreeMap;
+use std::fmt::Display;
+use std::sync::Arc;
 use uuid::Uuid;
-
-use self::edits::{Edit, Live};
-use self::selection::Picker;
-use self::settings_target::Target;
-use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
-use super::endpoints::request::check_size;
-use super::error::native;
-use super::native::NativeRouter;
-
 pub(super) fn register(module: &Bound<'_, PyModule>) -> Result<(), PyErr> {
     let class = module.py().get_type::<NativeRouterCatalog>();
     if !class.hasattr("_catalogs")? {
@@ -51,19 +49,28 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> Result<(), PyErr> {
     module.add_class::<NativeRouterCatalog>()
 }
 
-fn invalid<E: Display>(error: E) -> PyErr {
+fn invalid<E>(error: E) -> PyErr
+where
+    E: Display,
+{
     native(NativeErrorPayload::plain(
         VALUE_ERROR,
         format!("invalid router catalog input: {error}"),
     ))
 }
 
-fn decode<T: DeserializeOwned>(text: &str) -> Result<T, ConvertError> {
+fn decode<T>(text: &str) -> Result<T, ConvertError>
+where
+    T: DeserializeOwned,
+{
     check_size(text)?;
     serde_json::from_str(text).map_err(|source| ConvertError::Json { source })
 }
 
-fn encode<T: Serialize>(answer: &T) -> Result<String, PyErr> {
+fn encode<T>(answer: &T) -> Result<String, PyErr>
+where
+    T: Serialize,
+{
     serde_json::to_string(answer)
         .map_err(|source| ConvertError::Encode { source })
         .map_err(PyErr::from)
@@ -74,7 +81,6 @@ struct NativeRouterCatalog {
     target: Target,
     settings: RouterRuntimeSettings,
 }
-
 impl NativeRouterCatalog {
     fn new(router: &NativeRouter, initial: &str) -> PyResult<Self> {
         let services = &router.endpoints;
@@ -89,10 +95,14 @@ impl NativeRouterCatalog {
         }
         let source = Arc::clone(&services.source);
         let env = shared.lookup.resolution().environment;
+        let session = &router.session;
+        let client = Arc::new(session.client.clone());
+        let counter =
+            runtime_counter(&runtime_config(), &client, &session.catalog).map_err(invalid)?;
         let live = Live {
             config: RouterConstruction::read(&SecretLookup::environment_only(), env),
             router: shared,
-            session: Arc::clone(&router.session),
+            counter: Arc::new(counter),
             services: Arc::clone(&retries.services),
             limits: RouterTokenLimits {
                 source: Arc::clone(&source),
@@ -125,26 +135,30 @@ impl NativeRouterCatalog {
         initial: &str,
     ) -> PyResult<Py<Self>> {
         let cache = cls.getattr("_catalogs")?;
-        if let Some(existing) = cache.call_method1("get", (router,))?.extract()? {
+        let mut owner = router.try_borrow_mut()?;
+        let shared = owner.endpoints.source.current().map_err(invalid)?;
+        // The catalog owns this Arc, so its address cannot be recycled while the cache entry lives.
+        let key = Arc::as_ptr(&shared).addr();
+        if let Some(existing) = cache.call_method1("get", (key,))?.extract()? {
             return Ok(existing);
         }
-        let borrowed = router.try_borrow()?;
-        let catalog = Py::new(cls.py(), Self::new(&borrowed, initial)?)?;
-        let shared = cache.call_method1("setdefault", (router, catalog))?;
-        shared.extract()
+        let catalog = Py::new(cls.py(), Self::new(&owner, initial)?)?;
+        cache.set_item(key, &catalog)?;
+        owner.endpoints.source = Arc::new(CatalogSource {
+            router: shared,
+            _catalog: catalog.clone_ref(cls.py()),
+        });
+        Ok(catalog)
     }
-
     fn model_list(&self, model_name: &str, team_id: &str) -> PyResult<String> {
-        let name: Option<String> = decode(model_name)?;
-        let team: Option<String> = decode(team_id)?;
+        let name = decode::<Option<String>>(model_name)?;
+        let team = decode::<Option<String>>(team_id)?;
         let snapshot = self.target.live.router.catalog_snapshot();
         let lookup = self.target.lookup(&snapshot);
-        let rows = lookup
-            .get_model_list(name.as_deref(), team.as_deref())
-            .map_err(invalid)?;
+        let found = lookup.get_model_list(name.as_deref(), team.as_deref());
+        let rows = found.map_err(invalid)?;
         encode(&rows.iter().map(DeploymentSpec::to_json).collect::<Vec<_>>())
     }
-
     fn model_names(&self, team_id: &str) -> PyResult<String> {
         let team: Option<String> = decode(team_id)?;
         let snapshot = self.target.live.router.catalog_snapshot();
@@ -152,20 +166,17 @@ impl NativeRouterCatalog {
         let names = lookup.get_model_names(team.as_deref()).map_err(invalid)?;
         encode(&names)
     }
-
     fn model_ids(&self, model_name: &str, exclude_team_models: &str) -> PyResult<String> {
         let name: Option<String> = decode(model_name)?;
         let snapshot = self.target.live.router.catalog_snapshot();
         let lookup = self.target.lookup(&snapshot);
         encode(&lookup.get_model_ids(name.as_deref(), decode(exclude_team_models)?))
     }
-
     fn has_model_id(&self, id: &str) -> PyResult<String> {
         let candidate: String = decode(id)?;
         let snapshot = self.target.live.router.catalog_snapshot();
         encode(&snapshot.id_index.contains_key(&candidate))
     }
-
     fn deployment(&self, model_id: &str) -> PyResult<String> {
         let key: String = decode(model_id)?;
         let snapshot = self.target.live.router.catalog_snapshot();
@@ -173,14 +184,12 @@ impl NativeRouterCatalog {
         let row = lookup.get_deployment(&key).map_err(invalid)?;
         encode(&row.map(DeploymentSpec::to_json))
     }
-
     fn model_info(&self, id: &str) -> PyResult<String> {
         let key: String = decode(id)?;
         let snapshot = self.target.live.router.catalog_snapshot();
         let row = get_model_info(&CatalogSnapshot { catalog: &snapshot }, &key).map_err(invalid)?;
         encode(&row.map(DeploymentSpec::to_json))
     }
-
     fn model_group_info(&self, model_group: &str) -> PyResult<String> {
         let name: String = decode(model_group)?;
         let router = &self.target.live.router;
@@ -207,7 +216,6 @@ impl NativeRouterCatalog {
             .map_err(invalid)?;
         encode(&group.map(|info| info.to_json()))
     }
-
     fn model_access_groups(
         &self,
         model_name: &str,
@@ -226,44 +234,36 @@ impl NativeRouterCatalog {
             .map_err(invalid)?;
         encode(&answer)
     }
-
     fn attributes(&self) -> PyResult<String> {
         // The public listings expand aliases and hide team names, unlike Router.model_list and model_names.
         let catalog = self.target.live.router.catalog_snapshot();
         let rows: Vec<_> = catalog.models.iter().map(DeploymentSpec::to_json).collect();
         encode(&(rows, &catalog.model_names, &self.settings.values))
     }
-
     fn set_model_list(&mut self, list: &str) -> PyResult<String> {
-        let rows = decode(list)?;
-        self.target.edit(Edit::Set(rows))?;
+        self.target.edit(Edit::Set(decode(list)?))?;
         encode(&())
     }
-
     fn add_deployment(&mut self, deployment: &str) -> PyResult<String> {
         let spec = self.target.live.deployment(deployment)?;
         let result = self.target.edit(Edit::Add(spec))?;
         encode(&result.as_ref().map(DeploymentSpec::to_json))
     }
-
     fn upsert_deployment(&mut self, deployment: &str) -> PyResult<String> {
         let spec = self.target.live.deployment(deployment)?;
         let result = self.target.edit(Edit::Upsert(spec))?;
         encode(&result.as_ref().map(DeploymentSpec::to_json))
     }
-
     fn delete_deployment(&mut self, id: &str) -> PyResult<String> {
         let key = decode(id)?;
         let result = self.target.edit(Edit::Delete(key))?;
         encode(&result.as_ref().map(DeploymentSpec::to_json))
     }
-
     fn get_settings(&self) -> PyResult<String> {
         let view = self.target.view()?;
         let settings = self.settings.get_settings(&view);
         encode(&settings)
     }
-
     fn update_settings(&mut self, pairs: &str) -> PyResult<String> {
         let changes: Vec<(String, JsonValue)> = decode(pairs)?;
         self.target.pending = changes.iter().cloned().collect();
@@ -272,13 +272,11 @@ impl NativeRouterCatalog {
             .map_err(invalid)?;
         encode(&())
     }
-
     fn available_deployment(&self, py: Python<'_>, request: &str) -> PyResult<String> {
         let input = decode(request)?;
         let picker = Picker::new(self, input)?;
         py.detach(move || get_runtime().block_on(picker.select(true)))
     }
-
     fn aavailable_deployment<'py>(
         &self,
         py: Python<'py>,

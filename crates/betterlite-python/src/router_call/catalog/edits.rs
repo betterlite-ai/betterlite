@@ -1,6 +1,4 @@
-use std::sync::{Arc, PoisonError};
-
-use crate::responses::session::SessionState;
+use super::{NativeRouterCatalog, decode, invalid};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
@@ -29,13 +27,24 @@ use betterlite_router_ports::proxy_router::construction::NoFetchError;
 use betterlite_router_ports::proxy_router::model_info::tables::live_registration_info;
 use betterlite_router_ports::proxy_router::pre_call_inputs::{RouterParams, RouterTokenLimits};
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_router_ports::router_source::{NoRouter, RouterSource};
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
+use betterlite_tokenizer::count::Counter;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use pyo3::PyErr;
 use rand::rngs::StdRng;
-
-use super::{decode, invalid};
+use std::sync::{Arc, PoisonError};
+// The endpoint source lives as long as NativeRouter. Its catalog refers only to the original source.
+pub(super) struct CatalogSource {
+    pub(super) router: Arc<ProxyRouter>,
+    pub(super) _catalog: pyo3::Py<NativeRouterCatalog>,
+}
+impl RouterSource for CatalogSource {
+    fn current(&self) -> Result<Arc<ProxyRouter>, NoRouter> {
+        Ok(Arc::clone(&self.router))
+    }
+}
 
 pub(super) enum Edit {
     Set(Vec<ModelEntry>),
@@ -47,7 +56,7 @@ pub(super) enum Edit {
 pub(super) struct Live {
     pub(super) router: Arc<ProxyRouter>,
     pub(super) services: Arc<dyn RouteServices>,
-    pub(super) session: Arc<SessionState>,
+    pub(super) counter: Arc<Counter>,
     pub(super) limits: RouterTokenLimits,
     pub(super) params: RouterParams,
     pub(super) config: RouterConstruction,
@@ -56,19 +65,12 @@ pub(super) struct Live {
     pub(super) new_id: fn() -> String,
     pub(super) random: fn() -> Result<StdRng, PyErr>,
 }
-
 impl CostMapFetcher for Live {
     type Error = NoFetchError;
-
-    async fn get_model_cost_map(
-        &self,
-        _url: &str,
-        _max_attempts: u32,
-    ) -> Result<ModelCostEntries, Self::Error> {
+    async fn get_model_cost_map(&self, _: &str, _: u32) -> Result<ModelCostEntries, Self::Error> {
         Err(NoFetchError)
     }
 }
-
 impl ModelInfoLookup for Live {
     async fn get_model_info(
         &self,
@@ -78,12 +80,10 @@ impl ModelInfoLookup for Live {
     ) -> Option<JsonObject> {
         live_registration_info(&self.router, model, cost, keys).await
     }
-
     fn clear_caches(&self) {
         self.router.live_snapshot().clear_caches();
     }
 }
-
 impl ConstructionPolicy for Live {
     fn check_access_windows(&self, info: &JsonObject, name: &str) -> Result<(), InvalidDeployment> {
         if let Some(message) = access_windows_config_error(info, name, &self.timezones) {
@@ -91,7 +91,6 @@ impl ConstructionPolicy for Live {
         }
         Ok(())
     }
-
     fn is_active_for_environment(&self, info: &JsonObject) -> Result<bool, InvalidDeployment> {
         active_in_environment(info, self.config.environment.as_deref()).map_err(|error| {
             InvalidDeployment::Rejected {
@@ -99,7 +98,6 @@ impl ConstructionPolicy for Live {
             }
         })
     }
-
     #[cfg_attr(test, mutants::skip)]
     fn warn_credential_mismatch(&self, name: &str, params: &JsonObject) {
         let Some(model) = text(params, "model") else {
@@ -119,7 +117,6 @@ impl ConstructionPolicy for Live {
         }
     }
 }
-
 impl CatalogEffects for Live {
     fn admit(&self, spec: &DeploymentSpec) -> Result<(), InvalidDeployment> {
         admit_provider(spec, &self.router.lookup.resolution())
@@ -136,27 +133,19 @@ impl CatalogEffects for Live {
         false
     }
     fn finalize_adaptive(&self, _catalog: &DeploymentCatalog) {}
-
     fn invalidated(&self) {
         self.router.group_info.clear();
         self.router.access_groups.clear();
     }
 }
-
 impl Live {
     pub(super) fn deployment(&self, body: &str) -> Result<DeploymentSpec, PyErr> {
         let entry: ModelEntry = decode(body)?;
-        require_model(&entry.litellm_params).map_err(invalid)?;
-        DeploymentSpec::new(
-            entry.model_name,
-            entry.litellm_params,
-            entry.model_info,
-            entry.extra,
-            self.new_id,
-        )
-        .map_err(invalid)
+        let params = entry.litellm_params;
+        require_model(&params).map_err(invalid)?;
+        let (name, info) = (entry.model_name, entry.model_info);
+        DeploymentSpec::new(name, params, info, entry.extra, self.new_id).map_err(invalid)
     }
-
     async fn edit(
         &self,
         registry: &mut ModelRegistry,
@@ -195,7 +184,6 @@ impl Live {
         }
         .map_err(invalid)
     }
-
     pub(super) fn apply(&self, edit: Edit) -> Result<Option<DeploymentSpec>, PyErr> {
         let router = &self.router;
         let reset = matches!(edit, Edit::Set(_));

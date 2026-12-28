@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-
+use super::settings_target::failure;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -13,13 +12,11 @@ use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-
-use super::settings_target::failure;
+use std::collections::BTreeMap;
 
 pub(super) const ARGS: &str = "routing_strategy_args";
-
 #[derive(Deserialize, Serialize)]
-#[serde(remote = "LatencyArgs", default)]
+#[serde(remote = "LatencyArgs", default = "LatencyArgs::default")]
 struct Latency {
     #[serde(rename = "ttl")]
     ttl_seconds: f64,
@@ -27,12 +24,10 @@ struct Latency {
     max_latency_list_size: u32,
     ttft_percentile: Option<f64>,
 }
-
 #[derive(Serialize)]
 pub(super) struct LatencyView(#[serde(with = "Latency")] pub(super) LatencyArgs);
-
 #[derive(Deserialize)]
-#[serde(remote = "UsageArgs", default)]
+#[serde(remote = "UsageArgs", default = "UsageArgs::default")]
 struct Usage {
     #[serde(rename = "ttl")]
     ttl_seconds: i64,
@@ -52,7 +47,6 @@ pub(super) fn selector_args(
     };
     decoded.map(Some).map_err(|error| failure(ARGS, error))
 }
-
 #[derive(Deserialize)]
 #[serde(remote = "ThresholdArgs")]
 pub(super) struct Confidence {
@@ -63,7 +57,6 @@ pub(super) struct Confidence {
     #[serde(rename = "confidence_threshold_high")]
     high: Option<Decimal>,
 }
-
 #[derive(Deserialize)]
 #[serde(remote = "AliasTarget", untagged)]
 enum Alias {
@@ -74,7 +67,6 @@ enum Alias {
     },
     Unsupported(Json),
 }
-
 #[derive(Deserialize)]
 struct Entry(#[serde(with = "Alias")] AliasTarget);
 

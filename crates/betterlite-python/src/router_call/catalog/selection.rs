@@ -1,15 +1,11 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
 use super::edits::Live;
 use super::request::{Options, Request, count, routing_error};
 use super::{NativeRouterCatalog, arguments, encode, invalid};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RouterFallback;
-use betterlite_prompts::arguments::json::Json as Field;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::deployment_catalog::error::CatalogLookupError;
+use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
 use betterlite_router::deployment_catalog::lookup::CatalogResolver;
 use betterlite_router::deployment_catalog::types::{Authority, CandidateView};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
@@ -18,10 +14,12 @@ use betterlite_router::lar1_routing::strategy::{Lar1Strategy, pick, sync_deploym
 use betterlite_router::model_catalog_lookup::listing::get_all_deployments;
 use betterlite_router::retry_policy::fallback::first_default_fallback;
 use betterlite_router::router_core::candidates::deployment_ids;
-use betterlite_router::router_core::error::RoutingError;
-use betterlite_router::router_core::no_deployment::NoDeployment;
 use betterlite_router::router_core::pipeline::{self, StrategyRoute};
 use betterlite_router::router_core::route::{RouteContext, RoutePolicy, RouteRequest};
+use betterlite_router::router_core::services::{
+    Cancelled, CoolingDeploymentsFuture as Cooling, RouteServices,
+};
+use betterlite_router::router_core::{error::RoutingError, no_deployment::NoDeployment};
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_router::routing_groups::priority::prioritized;
 use betterlite_router::static_eligibility::request::RequestFacts;
@@ -30,9 +28,17 @@ use betterlite_router::strategy_dispatch::override_resolution::resolve;
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as Strategy;
 use betterlite_router::strategy_dispatch::types::{RoutingRequest, StrategyOverride};
-use pyo3::PyErr;
+use betterlite_router::tag_routing::deployment::TagDeployment;
+use betterlite_router::tag_routing::error::TagRoutingError;
+use betterlite_router::tag_routing::request::RequestKwargs;
+use betterlite_router::tag_routing::service::{TagPolicy, TagRequest, TagRouter};
+use pyo3::PyResult;
 use pyo3::exceptions::PyNotImplementedError;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use tokio::sync::OnceCell;
 
+type Rows = Vec<DeploymentSpec>;
 struct View {
     live: Arc<Live>,
     snapshot: Arc<DeploymentCatalog>,
@@ -44,32 +50,26 @@ struct View {
     options: Options,
     facts: RequestFacts,
     specific: bool,
+    strategy: Strategy,
+    tags: TagRouter,
+    configured: OnceCell<Vec<TagDeployment>>,
+    mismatch: OnceCell<TagRoutingError>,
 }
-
 impl CandidateView for View {
-    fn routing_group(&self, model: &str, team: Option<&str>) -> Option<Vec<DeploymentSpec>> {
+    fn routing_group(&self, model: &str, team: Option<&str>) -> Option<Rows> {
         let group = self.groups.callable_group(model)?;
-        let mut rows = Vec::new();
-        for member in &group.models {
-            for deployment in get_all_deployments(&self.snapshot, member, None, team) {
-                rows.push(prioritized(group, &deployment));
-            }
-        }
-        Some(rows)
+        let members = group.models.iter();
+        let rows = members.flat_map(|name| get_all_deployments(&self.snapshot, name, None, team));
+        Some(rows.map(|row| prioritized(group, &row)).collect())
     }
-    fn filter_access_groups(
-        &self,
-        _model: &str,
-        rows: Vec<DeploymentSpec>,
-        _team: Option<&str>,
-    ) -> Vec<DeploymentSpec> {
+    fn filter_access_groups(&self, _: &str, rows: Rows, _: Option<&str>) -> Rows {
         rows
     }
-    fn filter_reserved(
-        &self,
-        rows: Vec<DeploymentSpec>,
-        team: Option<&str>,
-    ) -> Result<Vec<DeploymentSpec>, CatalogLookupError> {
+    fn filter_reserved(&self, rows: Rows, team: Option<&str>) -> Result<Rows, LookupError> {
+        if !rows.is_empty() {
+            let configured = rows.iter().map(TagDeployment::from_spec).collect();
+            drop(self.configured.set(configured));
+        }
         let now = self.live.clock.now().to_utc();
         reserved_deployments(&self.model, &rows, team, now, &self.live.timezones)
     }
@@ -80,38 +80,70 @@ impl CandidateView for View {
         (self.live.router.inferred)(model)
     }
 }
+impl RouteServices for View {
+    fn min_cooldown(&self, ids: &[String]) -> f64 {
+        self.live.services.min_cooldown(ids)
+    }
+    fn cooldown_list(&self) -> Vec<String> {
+        self.live.services.cooldown_list()
+    }
+    fn cooling_deployments<'read>(&'read self, ids: &'read [String]) -> Cooling<'read> {
+        self.live.services.cooling_deployments(ids)
+    }
+    fn filter_deployments(&self, rows: Rows) -> Result<Rows, Cancelled> {
+        let kwargs = RequestKwargs::from_object(&self.options.prompt, &self.model);
+        let healthy: Vec<_> = rows.iter().map(TagDeployment::from_spec).collect();
+        let request = TagRequest {
+            model: &self.model,
+            group: self.configured.get().map(Vec::as_slice),
+            healthy: &healthy,
+            kwargs: Some(&kwargs),
+        };
+        let filtered = self.tags.route(&request).map_err(|error| {
+            drop(self.mismatch.set(error));
+            Cancelled
+        })?;
+        let chosen = filtered.selected.into_iter();
+        Ok(chosen
+            .filter_map(|index| rows.get(index).cloned())
+            .collect())
+    }
+}
 
 pub(super) struct Picker {
     dispatch: StrategyDispatch,
     groups: RoutingGroups,
     view: View,
 }
-
 impl Picker {
-    pub(super) fn new(owner: &NativeRouterCatalog, request: Request) -> Result<Self, PyErr> {
+    pub(super) fn new(owner: &NativeRouterCatalog, request: Request) -> PyResult<Self> {
         let target = &owner.target;
         let settings = &owner.settings.values;
         let mut options = request.request_kwargs.unwrap_or_default();
-        let enabled = "enable_tag_filtering";
-        if let Some(JsonValue::Bool(true)) = settings.get(enabled) {
-            options.prompt.insert(enabled.to_owned(), Field::Bool(true));
-        }
-        if let Some(JsonValue::String(prefix)) = settings.get("tag_routing_prefix") {
-            options.prefix(prefix);
-        }
+        let prefix = settings.get("tag_routing_prefix");
+        let text = prefix.and_then(JsonValue::as_str).unwrap_or_default();
+        let flag = settings.get("enable_tag_filtering");
+        let policy = TagPolicy {
+            enable_tag_filtering: flag.and_then(JsonValue::as_bool),
+            routing_prefix: text.to_owned(),
+            ..TagPolicy::default()
+        };
         let raw = settings.get("fallbacks").cloned().unwrap_or_default();
         let fallbacks: Option<Vec<_>> = serde_json::from_value(raw).map_err(invalid)?;
         let active = target.dispatch.state().selector.map(|current| current.args);
         let mut dispatch = StrategyDispatch::new(target.strategy, active).map_err(invalid)?;
         let args = &target.group_args;
-        let groups = target
-            .groups
-            .dispatch_groups(&mut dispatch, &|group| args.get(&group.group_name).copied())
-            .map_err(invalid)?;
+        let index = &target.groups;
+        let built =
+            index.dispatch_groups(&mut dispatch, &|group| args.get(&group.group_name).copied());
         Ok(Self {
             dispatch,
-            groups,
+            groups: built.map_err(invalid)?,
             view: View {
+                strategy: target.strategy,
+                tags: TagRouter { policy },
+                configured: OnceCell::new(),
+                mismatch: OnceCell::new(),
                 lar1: target.lar1.clone(),
                 facts: options.inputs(request.messages, request.input),
                 options,
@@ -119,16 +151,14 @@ impl Picker {
                 live: Arc::clone(&target.live),
                 snapshot: target.live.router.catalog_snapshot(),
                 aliases: arguments::resolved(&target.aliases),
-                groups: target.groups.clone(),
+                groups: index.clone(),
                 model: request.model,
                 fallbacks: fallbacks.unwrap_or_default(),
             },
         })
     }
-
-    pub(super) async fn select(mut self, synchronous: bool) -> Result<String, PyErr> {
+    pub(super) async fn select(mut self, synchronous: bool) -> PyResult<String> {
         let view = &mut self.view;
-        let model = &view.model;
         let names = view.snapshot.name_index.keys();
         let shadowing = view.aliases.keys().chain(names).cloned().collect();
         let requested = view.options.routing_strategy.as_deref();
@@ -137,13 +167,18 @@ impl Picker {
             groups: &self.groups,
             shadowing: &shadowing,
         };
-        let mut query = RoutingRequest {
-            resolved_model: view.aliases.get(model).unwrap_or(model),
-            strategy,
-            bindings: None,
+        let mut routing = StrategyRoute {
+            dispatch: &mut self.dispatch,
+            override_strategy: strategy,
+            scope,
         };
-        let selected = resolve(&mut self.dispatch, &mut query, &scope).strategy;
-        if synchronous && selected == Strategy::Lar1 {
+        let selected = view.resolve(&mut routing);
+        let legacy = matches!(
+            view.strategy,
+            Strategy::UsageBasedRouting | Strategy::ProviderBudgetRouting
+        );
+        let sync = synchronous || legacy;
+        if sync && selected == Strategy::Lar1 {
             return sync_deployment()
                 .map(|never| match never {})
                 .map_err(|error| PyNotImplementedError::new_err(error.to_string()));
@@ -153,61 +188,79 @@ impl Picker {
             Strategy::UsageBasedRouting
                 | Strategy::UsageBasedRoutingV2
                 | Strategy::CostBasedRouting
+                | Strategy::LatencyBasedRouting
         ) {
-            view.facts.input_token_count = count(&view.live.session, &view.facts).await?;
+            view.facts.input_token_count = count(Arc::clone(&view.live.counter), &view.facts).await;
         }
-        let routing = StrategyRoute {
-            dispatch: &mut self.dispatch,
-            override_strategy: strategy,
-            scope,
-        };
-        view.run(routing, selected, synchronous).await
+        view.run(routing, selected, sync).await
     }
 }
-
 impl View {
+    fn resolve(&self, routing: &mut StrategyRoute<'_>) -> Strategy {
+        if self.strategy == Strategy::Lar1 {
+            return Strategy::Lar1;
+        }
+        let mut query = RoutingRequest {
+            resolved_model: self.aliases.get(&self.model).unwrap_or(&self.model),
+            strategy: routing.override_strategy,
+            bindings: None,
+        };
+        let result = resolve(routing.dispatch, &mut query, &routing.scope);
+        if let Some(ignored) = result.ignored_override {
+            let choices = ignored.supported.into_iter();
+            let allowed: Vec<_> = choices.map(Strategy::wire_name).collect();
+            tracing::warn!(strategy = ?ignored.raw, supported = ?allowed, "Ignoring unsupported routing strategy override");
+        }
+        result.strategy
+    }
     async fn run(
         &self,
-        mut routing: StrategyRoute<'_>,
-        selected: Strategy,
-        synchronous: bool,
-    ) -> Result<String, PyErr> {
-        let mut policy = RoutePolicy::default();
-        policy.prompt.request_kwargs = (!synchronous).then_some(&self.options.prompt);
+        mut route: StrategyRoute<'_>,
+        mode: Strategy,
+        sync: bool,
+    ) -> PyResult<String> {
+        let base = self.live.services.as_ref();
         let context = RouteContext {
             request: &self.request(),
-            services: self.live.services.as_ref(),
+            services: if sync { base } else { self },
             limits: &self.live.limits,
             params: &self.live.params,
-            policy,
+            policy: RoutePolicy::default(),
             clients: None,
             catalog: Some(&self.snapshot),
         };
-        let failed = |error| routing_error(&self.model, &error);
-        let resolved = {
-            let resolver = CatalogResolver {
-                catalog: &self.snapshot,
-                model_group_alias: &self.aliases,
-                model_alias_map: &BTreeMap::new(),
-                view: self,
-            };
-            pipeline::prepare(&resolver, &context, &mut routing).map_err(failed)?
+        let failed = |error| match self.mismatch.get() {
+            Some(mismatch) => invalid(mismatch),
+            None => routing_error(&self.model, &error),
         };
-        if selected == Strategy::Lar1 || (synchronous && selected == Strategy::CostBasedRouting) {
+        let lookup = CatalogResolver {
+            catalog: &self.snapshot,
+            model_group_alias: &self.aliases,
+            model_alias_map: &BTreeMap::new(),
+            view: self,
+        };
+        let resolved = pipeline::prepare(&lookup, &context, &mut route).map_err(failed)?;
+        if mode == Strategy::Lar1 || (sync && mode == Strategy::CostBasedRouting) {
             let rows = pipeline::healthy::pool(&context, resolved)
                 .await
                 .map_err(failed)?;
-            return self.classify(&rows, synchronous);
+            return self.classify(&rows, sync);
         }
         let mut random = (self.live.random)()?;
-        let answer = pipeline::route(&context, routing.dispatch, resolved, &mut random)
+        let answer = pipeline::route(&context, route.dispatch, resolved, &mut random)
             .await
             .map_err(failed)?;
         encode(&answer.deployment.to_json())
     }
-
-    fn classify(&self, rows: &[DeploymentSpec], synchronous: bool) -> Result<String, PyErr> {
+    fn classify(&self, rows: &[DeploymentSpec], synchronous: bool) -> PyResult<String> {
         if synchronous {
+            if !self.specific
+                && !self.snapshot.model_names.contains(&self.model)
+                && let [row] = rows
+                && row.id() == Some(self.model.as_str())
+            {
+                return encode(&row.to_json());
+            }
             let ids = deployment_ids(rows);
             let services = &self.live.services;
             let delay = services.min_cooldown(&ids);
@@ -221,7 +274,6 @@ impl View {
             .ok_or_else(|| invalid("no available deployment"))?;
         encode(&row.to_json())
     }
-
     fn request(&self) -> RouteRequest<'_> {
         let options = &self.options;
         let model = &self.model;

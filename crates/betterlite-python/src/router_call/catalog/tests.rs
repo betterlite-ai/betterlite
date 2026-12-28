@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::fs;
 use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
@@ -9,6 +10,7 @@ use betterlite_models::model_registration::{
 };
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
+use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::strategy_dispatch::args::{SelectorArgs, UsageArgs};
 use betterlite_router_ports::proxy_router::construction::NoFetchError;
 use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
@@ -18,6 +20,8 @@ use pyo3::types::{PyAnyMethods as _, PyModule};
 use pyo3::{Bound, Python};
 use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
+use tempfile::NamedTempFile;
+use tracing::subscriber::with_default;
 
 use super::request::Request;
 use super::selection::Picker;
@@ -157,9 +161,12 @@ fn catalog_shared_settings() {
             .extract()
             .unwrap();
         assert_eq!(values(&settings).get("num_retries"), Some(&parse("9")));
+        drop(first);
+        drop(other);
+        let reopened = class.call1((&handle,)).unwrap();
         let args = (r#"[["timeout",17]]"#,);
-        other.call_method1("update_settings", args).unwrap();
-        let updated: String = first
+        reopened.call_method1("update_settings", args).unwrap();
+        let updated: String = reopened
             .call_method0("get_settings")
             .unwrap()
             .extract()
@@ -174,6 +181,11 @@ fn catalog_shared_settings() {
         );
         let same = handle.borrow().endpoints.source.current().unwrap();
         assert_eq!(same.applied_settings().num_retries, Some(9));
+        let request = r#"{"model":"nick","request_kwargs":{"routing_strategy":"simple-shuffle"}}"#;
+        let error = reopened
+            .call_method1("available_deployment", (request,))
+            .unwrap_err();
+        assert!(error.is_instance_of::<PyNotImplementedError>(py));
     });
 }
 
@@ -305,8 +317,11 @@ fn catalog_lar1() {
         catalog.set_model_list(rows).unwrap();
         catalog.update_settings(r#"[["routing_strategy","lar1"],["routing_strategy_args",{"confidence_threshold_high":0.9}]]"#).unwrap();
         assert_eq!(catalog.target.strategy.wire_name(), "lar1");
-        let request =
-            r#"{"model":"red","request_kwargs":{"metadata":{"lar1":{"confidence":0.8}}}}"#;
+        let group = r#"[["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"simple-shuffle"}]]]"#;
+        catalog.update_settings(group).unwrap();
+        let request = r#"{"model":"pool","request_kwargs":{"metadata":{"lar1":{"confidence":0.8}},"routing_strategy":"simple-shuffle","_router_weights":{"pool":{"a":1}}}}"#;
+        let refusal = catalog.available_deployment(py, request).unwrap_err();
+        assert!(refusal.is_instance_of::<PyNotImplementedError>(py));
         assert_eq!(
             get_runtime()
                 .block_on(
@@ -536,6 +551,32 @@ fn catalog_priority_settings() {
         catalog.update_settings(&update).unwrap();
         let settings = values(&catalog.get_settings().unwrap());
         assert_eq!(settings.get("routing_groups"), Some(&parse(groups)));
+        let alias = r#"["model_group_alias",{"nick":"red"}]"#;
+        let conflict = groups.replace("pool", "nick");
+        let pairs = format!(r#"[["routing_groups",{conflict}],{alias}]"#);
+        let failure = catalog.update_settings(&pairs).unwrap_err();
+        assert!(failure.to_string().contains("Priority routing group"));
+        let active = values(&catalog.get_settings().unwrap());
+        assert_eq!(active.get("routing_groups"), Some(&parse(groups)));
+        let remove = r#"["model_group_alias",null]"#;
+        let next = format!(r#"[{remove},["routing_groups",{conflict}]]"#);
+        catalog.update_settings(&next).unwrap();
+        assert!(catalog.target.groups.is_priority_group("nick"));
+        catalog.update_settings(&update).unwrap();
+        let shadow = ROW.replace("blue", "pool");
+        catalog.add_deployment(&shadow).unwrap();
+        let request = r#"{"model":"pool"}"#;
+        assert_eq!(
+            catalog.available_deployment(py, request).unwrap(),
+            catalog.deployment(r#""b""#).unwrap()
+        );
+        catalog.delete_deployment(r#""b""#).unwrap();
+        let restored = values(&catalog.available_deployment(py, request).unwrap());
+        assert_eq!(restored.get("model_name"), Some(&parse(r#""red""#)));
+        let Some(Json::Object(params)) = restored.get("litellm_params") else {
+            panic!("missing priority parameters");
+        };
+        assert_eq!(params.get("order"), Some(&parse("1")));
     });
 }
 
@@ -552,10 +593,19 @@ fn catalog_usage_limit() {
         let request = r#"{"model":"red","input":"a request with many words"}"#;
         let answer = catalog.available_deployment(py, request).unwrap();
         assert_eq!(answer, catalog.deployment(r#""b""#).unwrap());
-        let empty = catalog
-            .available_deployment(py, r#"{"model":"red"}"#)
+        let exact = catalog
+            .available_deployment(py, r#"{"model":"red","input":"hello","request_kwargs":{"tools":[{}],"instructions":"ignored by the selector"}}"#)
             .unwrap();
-        assert_eq!(empty, catalog.deployment(r#""a""#).unwrap());
+        assert_eq!(exact, catalog.deployment(r#""a""#).unwrap());
+        let chat = r#"{"model":"red","messages":[{"role":"user","content":"several words"}]}"#;
+        assert_eq!(catalog.available_deployment(py, chat).unwrap(), answer);
+        let both = r#"{"model":"red","messages":[],"input":"several words"}"#;
+        assert_eq!(catalog.available_deployment(py, both).unwrap(), exact);
+        catalog.delete_deployment(r#""b""#).unwrap();
+        let latency = r#"[["routing_strategy","latency-based-routing"]]"#;
+        catalog.update_settings(latency).unwrap();
+        let error = catalog.available_deployment(py, request).unwrap_err();
+        assert!(error.to_string().contains("RouterRateLimitError"));
     });
 }
 
@@ -574,6 +624,95 @@ fn catalog_async_tags() {
         let picker = Picker::new(&catalog, decode(input).unwrap()).unwrap();
         let chosen = get_runtime().block_on(picker.select(false)).unwrap();
         assert_eq!(chosen, catalog.deployment(r#""b""#).unwrap());
+        let unknown = input.replace("green", "unknown");
+        let missing = Picker::new(&catalog, decode(&unknown).unwrap()).unwrap();
+        let error = get_runtime().block_on(missing.select(false)).unwrap_err();
+        assert!(error.to_string().contains("tags configuration"));
+        let legacy = r#"[["routing_strategy","usage-based-routing"]]"#;
+        catalog.update_settings(legacy).unwrap();
+        let delegated = Picker::new(&catalog, decode(input).unwrap()).unwrap();
+        let answer = get_runtime().block_on(delegated.select(false)).unwrap();
+        assert_eq!(answer, catalog.deployment(r#""a""#).unwrap());
+    });
+}
+
+#[test]
+fn catalog_group_tag_policy() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
+        let policy = r#"{"model_name":"red","litellm_params":{"model":"openai/gpt-4o-mini"},"model_info":{"id":"b","blocked":true,"enable_tag_filtering":true}}"#;
+        catalog.add_deployment(policy).unwrap();
+        let input = r#"{"model":"red","request_kwargs":{"metadata":{"tags":["missing"]}}}"#;
+        let enabled = Picker::new(&catalog, decode(input).unwrap()).unwrap();
+        let error = get_runtime().block_on(enabled.select(false)).unwrap_err();
+        assert!(error.to_string().contains("tags configuration"));
+        catalog.delete_deployment(r#""b""#).unwrap();
+        let disabled = policy.replace("filtering\":true", "filtering\":false");
+        catalog.add_deployment(&disabled).unwrap();
+        catalog
+            .update_settings(r#"[["enable_tag_filtering",true]]"#)
+            .unwrap();
+        let exempt = Picker::new(&catalog, decode(input).unwrap()).unwrap();
+        let row = get_runtime().block_on(exempt.select(false)).unwrap();
+        assert_eq!(row, catalog.deployment(r#""a""#).unwrap());
+    });
+}
+
+#[test]
+fn catalog_unsupported_override() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
+        let file = NamedTempFile::new().unwrap();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(Arc::new(file.reopen().unwrap()))
+            .with_ansi(false)
+            .finish();
+        let request = r#"{"model":"red","request_kwargs":{"routing_strategy":"lar1"}}"#;
+        let answer =
+            with_default(subscriber, || catalog.available_deployment(py, request)).unwrap();
+        assert_eq!(answer, catalog.deployment(r#""a""#).unwrap());
+        let warning = fs::read_to_string(file.path()).unwrap();
+        assert!(warning.contains("Ignoring unsupported routing strategy override"));
+        assert!(warning.contains("lar1"));
+        assert!(warning.contains("simple-shuffle"));
+    });
+}
+
+struct Cooling;
+impl RouteServices for Cooling {
+    fn min_cooldown(&self, _: &[String]) -> f64 {
+        19.0
+    }
+    fn cooldown_list(&self) -> Vec<String> {
+        vec!["a".to_owned()]
+    }
+    fn cooling_deployments<'read>(
+        &'read self,
+        ids: &'read [String],
+    ) -> CoolingDeploymentsFuture<'read> {
+        Box::pin(async move { ids.to_vec() })
+    }
+}
+
+#[test]
+fn catalog_async_cooldown() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
+        Arc::get_mut(&mut catalog.target.live).unwrap().services = Arc::new(Cooling);
+        let input = decode(r#"{"model":"red"}"#).unwrap();
+        let picker = Picker::new(&catalog, input).unwrap();
+        let error = get_runtime().block_on(picker.select(false)).unwrap_err();
+        let payload = values(&error.value(py).str().unwrap().to_string());
+        let Some(Json::Text(message)) = payload.get("message") else {
+            panic!("missing cooldown details");
+        };
+        assert_eq!(parse(message), parse(r#"["red",19.0,false,["a"],["a"]]"#));
     });
 }
 
@@ -594,6 +733,9 @@ fn catalog_route_errors(#[case] model: &str, #[case] kind: &str, #[case] status:
         let payload = values(&failure.value(py).str().unwrap().to_string());
         assert_eq!(payload.get("type"), Some(&Json::Text(kind.to_owned())));
         assert_eq!(payload.get("status_code"), Some(&parse(status)));
+        if model == "a" {
+            assert_eq!(payload.get("model"), Some(&parse(r#""openai/gpt-4o""#)));
+        }
     });
 }
 
@@ -612,6 +754,12 @@ fn catalog_sync_restrictions() {
         catalog
             .update_settings(r#"[["routing_strategy","cost-based-routing"]]"#)
             .unwrap();
+        assert_eq!(
+            catalog
+                .available_deployment(py, r#"{"model":"a"}"#)
+                .unwrap(),
+            catalog.deployment(r#""a""#).unwrap()
+        );
         let limit = catalog.available_deployment(py, input).unwrap_err();
         let payload = values(&limit.value(py).str().unwrap().to_string());
         assert_eq!(
