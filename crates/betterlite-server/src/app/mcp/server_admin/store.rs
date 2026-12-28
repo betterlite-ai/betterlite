@@ -5,13 +5,19 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::managed_resource_rows::ManagedRowsDecodeError;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::get_all_mcp_servers;
+use betterlite_db::mcp::table_access::rows::{RowFields, ServerUpdate};
 use betterlite_db::mcp::table_access::server_reads::get_mcp_server;
 use betterlite_db::mcp::table_access::store::McpTableStore;
-use betterlite_db::mcp::table_access::types::McpTableError;
+use betterlite_db::mcp::table_access::types::{
+    LockedWrite, LockedWriteOutcome, McpTableError, ServerWrite,
+};
 use betterlite_db::mcp_server_encoding::request::FieldsSet;
+use betterlite_db::mcp_stored_contracts::MAX_STORED_BYTES;
 use betterlite_db::oauth_token_resolution::{
     TokenResolutionError, mcp_oauth_token_identity, purge_server_oauth_credentials,
 };
@@ -25,8 +31,9 @@ use betterlite_server_mcp::mcp::server_writes::delete::delete_mcp_server;
 use betterlite_server_mcp::mcp::server_writes::store::PostgresServerWrites;
 use betterlite_server_mcp::mcp::server_writes::update::update_mcp_server;
 use betterlite_server_mcp::mcp::server_writes::{
-    CreatedServer, DeletedServer, ServerWriteError, UpdatedServer,
+    ChildTable, CreatedServer, DeletedServer, ServerWriteError, ServerWriteStore, UpdatedServer,
 };
+use chrono::{DateTime, Utc};
 use serde::de::IgnoredAny;
 
 use crate::app::mcp::tokens::per_user::{Caches, Credentials};
@@ -94,13 +101,82 @@ impl McpServerStore for Store {
             return Err(ServerWriteError::UnknownColumn { name: name.clone() });
         }
         let request = serde_json::from_slice(&bytes).map_err(ServerWriteError::Json)?;
-        let writes = self.writes()?;
+        let writes = CheckedWrites(self.writes()?);
         let cipher = &self.credentials.cipher;
         update_mcp_server(&writes, cipher, &request, touched_by, fields_set).await
     }
 
     async fn delete(&self, server_id: &str) -> Result<Option<DeletedServer>, ServerWriteError> {
         delete_mcp_server(&self.writes()?, server_id, self.caches.as_ref()).await
+    }
+}
+
+// Only the write store sees the encrypted fields retained by the credential merge.
+struct CheckedWrites<'db>(PostgresServerWrites<'db>);
+
+fn check_credentials(update: &ServerUpdate) -> Result<(), McpTableError> {
+    if let Some(blob) = update.data.0.get("credentials") {
+        // ExistingRow decodes the JSON string, including its outer quotes and escapes.
+        let len = serde_json::to_vec(blob).map_err(McpTableError::Json)?.len();
+        if len > MAX_STORED_BYTES {
+            return Err(McpTableError::Decode(ManagedRowsDecodeError::TooLarge {
+                len,
+            }));
+        }
+    }
+    Ok(())
+}
+
+impl ServerWriteStore for CheckedWrites<'_> {
+    async fn update_server(&self, update: ServerUpdate) -> Result<Option<JsonData>, McpTableError> {
+        check_credentials(&update)?;
+        self.0.update_server(update).await
+    }
+
+    async fn write_if_identifier_free(
+        &self,
+        request: LockedWrite,
+    ) -> Result<LockedWriteOutcome, McpTableError> {
+        if let ServerWrite::Update(update) = &request.write {
+            check_credentials(update)?;
+        }
+        self.0.write_if_identifier_free(request).await
+    }
+
+    async fn find_server(&self, server_id: &str) -> Result<Option<JsonData>, McpTableError> {
+        self.0.find_server(server_id).await
+    }
+
+    async fn find_drafts(&self) -> Result<Vec<JsonData>, McpTableError> {
+        self.0.find_drafts().await
+    }
+
+    async fn find_draft_updated_since(
+        &self,
+        server_id: &str,
+        cutoff: DateTime<Utc>,
+    ) -> Result<Option<JsonData>, McpTableError> {
+        self.0.find_draft_updated_since(server_id, cutoff).await
+    }
+
+    async fn create_server(&self, data: RowFields) -> Result<JsonData, McpTableError> {
+        self.0.create_server(data).await
+    }
+
+    async fn delete_server(&self, server_id: &str) -> Result<Option<JsonData>, McpTableError> {
+        self.0.delete_server(server_id).await
+    }
+
+    async fn credential_user_ids(&self, server_id: &str) -> Result<Vec<String>, McpTableError> {
+        self.0.credential_user_ids(server_id).await
+    }
+
+    async fn delete_children(
+        &self,
+        table: ChildTable,
+        server_id: &str,
+    ) -> Result<(), McpTableError> {
+        self.0.delete_children(table, server_id).await
     }
 }
 

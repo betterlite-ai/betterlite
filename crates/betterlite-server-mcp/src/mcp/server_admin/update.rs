@@ -8,10 +8,12 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_db::database_replica::stores::RoutedStores;
+use betterlite_db::managed_resource_rows::ManagedRowsDecodeError;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::lock::find_identifier_conflict;
 use betterlite_db::mcp::table_access::server_reads::db_find_mcp_server_row;
 use betterlite_db::mcp::table_access::store::McpTableStore;
+use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_db::mcp_user_credentials::rows::text_field;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -25,7 +27,7 @@ use betterlite_prompts::arguments::json::Json as RequestJson;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 
 use crate::mcp::management_access::get_prisma_client_or_throw;
-use crate::mcp::server_writes::UpdatedServer;
+use crate::mcp::server_writes::{ServerWriteError, UpdatedServer};
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_base::json_body::{BodyError, decode_body};
 
@@ -88,14 +90,7 @@ async fn apply_update(
     let snapshot = load_snapshot(state, &payload.server_id).await;
     check_discovery(payload, fields_set, &snapshot)?;
     check_dcr(payload, &snapshot)?;
-    if let Some(field) = &update.oversized {
-        check_target(database, update).await?;
-        return Err(AdminError::Body(BodyError::value_error(
-            &["body", field],
-            "MCP server field exceeds the storage limit".to_owned(),
-        )));
-    }
-    let updated = write_update(state, payload, fields_set, &touched_by(auth)).await?;
+    let updated = write_update(state, database, update, &touched_by(auth)).await?;
     warn_outruns_sso(state, &updated);
     // unlike create, an error here is unhandled: LiteLLM has no try around these two calls
     state
@@ -225,20 +220,41 @@ fn check_dcr(payload: &UpdateMCPServerRequest, snapshot: &Snapshot) -> Result<()
 
 async fn write_update(
     state: &ServerAdmin,
-    payload: &UpdateMCPServerRequest,
-    fields_set: &BTreeSet<String>,
+    database: &Arc<PostgresStore>,
+    update: &ValidatedUpdate,
     touched_by: &str,
 ) -> Result<McpServerTable, AdminError> {
-    match state.store.update(payload, touched_by, fields_set).await {
-        Ok(UpdatedServer::Updated(Some(server))) => Ok(*server),
-        Ok(UpdatedServer::Updated(None)) => Err(AdminError::NotFoundUpdate {
-            server_id: payload.server_id.clone(),
-        }),
-        Ok(UpdatedServer::Conflict(conflict)) => Err(AdminError::Conflict {
-            message: identifier_conflict_message(&conflict),
-        }),
-        Err(error) => Err(AdminError::Write(error)),
-    }
+    let field = if let Some(name) = update.oversized.as_deref() {
+        name
+    } else {
+        let payload = &update.payload;
+        match state
+            .store
+            .update(payload, touched_by, &update.fields_set)
+            .await
+        {
+            Ok(UpdatedServer::Updated(Some(server))) => return Ok(*server),
+            Ok(UpdatedServer::Updated(None)) => {
+                return Err(AdminError::NotFoundUpdate {
+                    server_id: payload.server_id.clone(),
+                });
+            }
+            Ok(UpdatedServer::Conflict(conflict)) => {
+                return Err(AdminError::Conflict {
+                    message: identifier_conflict_message(&conflict),
+                });
+            }
+            Err(ServerWriteError::Table(McpTableError::Decode(
+                ManagedRowsDecodeError::TooLarge { .. },
+            ))) => "credentials",
+            Err(error) => return Err(AdminError::Write(error)),
+        }
+    };
+    check_target(database, update).await?;
+    Err(AdminError::Body(BodyError::value_error(
+        &["body", field],
+        "MCP server field exceeds the storage limit".to_owned(),
+    )))
 }
 
 // A mint-relevant change invalidates the tokens cached for the old configuration; the purge never fails the edit

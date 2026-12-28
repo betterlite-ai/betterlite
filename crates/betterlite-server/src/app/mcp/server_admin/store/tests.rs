@@ -272,6 +272,11 @@ async fn failed_snapshot_is_not_an_absent_server(
     StatusCode::UNPROCESSABLE_ENTITY,
     r#""loc":["body","credentials"]"#
 )]
+#[case::free_alias(
+    r#""alias":"free","#,
+    StatusCode::UNPROCESSABLE_ENTITY,
+    r#""loc":["body","credentials"]"#
+)]
 #[case::conflict(
     r#""alias":"hidden","#,
     StatusCode::BAD_REQUEST,
@@ -282,24 +287,61 @@ async fn oversized_client_secret_respects_identifier_checks(
     #[case] extra: &str,
     #[case] status: StatusCode,
     #[case] reason: &str,
+    #[values((8, 0x000c_8000), (409_600, 409_600))] sizes: (usize, usize),
 ) {
     let db = AgentDatabase::start().await;
     let state = database_state(&db);
     let store = store_for(&state);
     let app = router(state, Router::new(), Router::new());
     seed_identifier_cases(&db, &app).await;
-    let initial = r#"{"server_id":"docs","credentials":{"client_id":"original"}}"#;
-    send(&app, "PUT", SERVER, initial, StatusCode::ACCEPTED).await;
+    let id = "a".repeat(sizes.0);
+    let initial = format!(r#"{{"server_id":"docs","credentials":{{"client_id":"{id}"}}}}"#);
+    send(&app, "PUT", SERVER, &initial, StatusCode::ACCEPTED).await;
     let before = store.get_server("docs").await.unwrap().unwrap();
-    assert!(before.credentials.is_some());
-    let secret = "x".repeat(0x000c_8000);
+    let original = before.credentials.unwrap().client_id.unwrap().unwrap();
+    let secret = "x".repeat(sizes.1);
     let body =
         format!(r#"{{"server_id":"docs",{extra}"credentials":{{"client_secret":"{secret}"}}}}"#);
     let reply = send(&app, "PUT", SERVER, &body, status).await;
     assert!(str::from_utf8(&reply).unwrap().contains(reason));
     let after = store.get_server("docs").await.unwrap().unwrap();
     assert_eq!(after.updated_at, before.updated_at);
-    assert!(after.credentials.unwrap().client_secret.is_none());
+    assert_eq!(after.alias, before.alias);
+    let credentials = after.credentials.unwrap();
+    assert!(credentials.client_secret.is_none());
+    assert!(credentials.client_id.unwrap().unwrap() == original);
+    let retry = r#"{"server_id":"docs","credentials":{"client_secret":"small"}}"#;
+    send(&app, "PUT", SERVER, retry, StatusCode::ACCEPTED).await;
+    db.close().await;
+}
+
+#[rstest]
+#[case::first_over(786_372)]
+#[case::inner_at_limit(786_377)]
+#[tokio::test]
+async fn credential_json_wrapper_counts_toward_the_next_edit_limit(#[case] length: usize) {
+    let db = AgentDatabase::start().await;
+    let app = router(database_state(&db), Router::new(), Router::new());
+    send(&app, "POST", SERVER, CREATE, StatusCode::CREATED).await;
+    let update = |size| {
+        let secret = "x".repeat(size);
+        format!(r#"{{"server_id":"docs","credentials":{{"client_secret":"{secret}"}}}}"#)
+    };
+    // XSalsa20Poly1305 padding leaves two bytes free in the quoted JSON at this size.
+    let valid = update(786_371);
+    send(&app, "PUT", SERVER, &valid, StatusCode::ACCEPTED).await;
+    let oversized = update(length);
+    let rejected = send(
+        &app,
+        "PUT",
+        SERVER,
+        &oversized,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    let message = str::from_utf8(&rejected).unwrap();
+    assert!(message.contains(r#""loc":["body","credentials"]"#));
+    send(&app, "PUT", SERVER, &update(1), StatusCode::ACCEPTED).await;
     db.close().await;
 }
 
