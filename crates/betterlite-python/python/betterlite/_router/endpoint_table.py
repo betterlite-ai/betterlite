@@ -248,18 +248,18 @@ class BoundCall:
         try:
             raw = await self.native.acall(self.call_type, self.request(kwargs))
         except _native.NativeError as error:
-            failure = calls.FAILURE.validate_json(str(error))
+            parsed = calls.FAILURE.validate_json(str(error))
             direct = self.call_type == "moderation" and kwargs.get("model") is None
-            if direct and "response_headers" not in failure:
-                match failure["type"], failure.get("body"):
-                    case "AuthenticationError", object():
-                        raise OpenAIError("Missing credentials for moderation") from error
-                    case object(), {"type": "TypeError"}:
-                        raise TypeError(failure["message"]) from error
-                    case ("Timeout" | "APIConnectionError") as kind, object():
-                        exception = APITimeoutError if kind == "Timeout" else APIConnectionError
-                        raise exception(request=Request("POST", failure["message"])) from error
-            raise calls.router_error(error) from error
+            match direct and "response_headers" not in parsed, parsed["type"], parsed.get("body"):
+                case True, "AuthenticationError", object():
+                    raise OpenAIError("Missing credentials for moderation") from error
+                case True, str(), {"type": "TypeError"}:
+                    raise TypeError(parsed["message"]) from error
+                case True, ("Timeout" | "APIConnectionError") as kind, object():
+                    exception = APITimeoutError if kind == "Timeout" else APIConnectionError
+                    raise exception(request=Request("POST", parsed["message"])) from error
+                case bool(), str(), list() | dict() | bool() | float() | str() | int() | None:
+                    raise calls.router_error(error) from error
         return answer_from(self.call_type, raw, kwargs)
 
 class Caller(Protocol[Reply_co]):
