@@ -47,6 +47,8 @@ description: >-
   and runway-speech-polling.yaml (task create, poll and artifact steps).
 scope:
   paths:
+    - "crates/betterlite-core/src/api/speech_providers/live_reads.rs"
+    - "crates/betterlite-core/src/api/runway/speech/response.rs"
     - crates/betterlite-core/src/api/speech_providers.rs
     - crates/betterlite-core/src/api/speech_providers/config_source.rs
     - crates/betterlite-core/src/api/speech_providers/minimax_config.rs
