@@ -264,7 +264,9 @@ fn grant_decode_errors(#[case] body: &str, #[case] message: &str) {
     let error = password_grant(body.as_bytes(), "client").unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert_eq!(error.to_string(), message);
-    assert!(!format!("{error:?}").contains("private-value"));
+    let diagnostic = format!("{error:?}");
+    assert!(diagnostic.contains(message));
+    assert!(!diagnostic.contains("private-value"));
     let cause = error.get_ref().unwrap().source().unwrap();
     assert!(cause.is::<serde_json::Error>());
 }
