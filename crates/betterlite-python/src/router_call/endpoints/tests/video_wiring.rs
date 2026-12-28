@@ -183,3 +183,25 @@ fn video_usage_router(address: SocketAddr) -> NativeRouter {
     caches.counters.write(&keys.rpm, 1, None);
     from_assembled(built, caches).unwrap()
 }
+
+#[test]
+fn endpoint_video_fallback_setup() {
+    Python::initialize();
+    let port = RefusedPort::bind().unwrap();
+    let router = video_usage_router(port.address);
+    let mut args = arguments(r#"{"model":"public","original_generic_function":"avideo_list"}"#);
+    router
+        .endpoints
+        .parts
+        .fallbacks
+        .update("public", &mut args, "litellm_metadata")
+        .unwrap();
+    let Some(Json::Object(fields)) = args.get("litellm_metadata") else {
+        panic!("missing fallback metadata");
+    };
+    assert_eq!(
+        fields.get("model_group"),
+        Some(&Json::Text("public".to_owned()))
+    );
+    assert!(matches!(args.get("litellm_trace_id"), Some(Json::Text(id)) if !id.is_empty()));
+}
