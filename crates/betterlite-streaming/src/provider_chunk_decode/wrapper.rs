@@ -37,7 +37,6 @@ pub struct StreamSetup {
 #[derive(Debug, Clone, Copy)]
 pub enum UsageDelivery {
     ClosingTotal,
-    // The proxy assembles totals itself, including on an interrupted stream.
     AsReported,
 }
 
@@ -106,7 +105,6 @@ impl StreamWrapper {
     // The closing chunks: the finish reason when none went out yet, then the usage chunk when asked for.
     pub fn finish(&mut self) -> Option<Result<StreamChunk, WrapperError>> {
         if self.shaper.progress.sent_last_chunk {
-            // A synthetic zero total would hide the distinction between absent and reported usage.
             if matches!(self.usage_delivery, UsageDelivery::AsReported) {
                 return None;
             }

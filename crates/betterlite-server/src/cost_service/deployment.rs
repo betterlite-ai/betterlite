@@ -230,7 +230,6 @@ pub(crate) fn cost_request<'call>(
     call_type: CallType,
 ) -> Bill<'call> {
     let model = deployment.litellm_model.as_str();
-    // A replay resets optional parameters but keeps the original tool settings.
     let replay = matches!(hidden.get("cache_hit"), Some(Json::Bool(true)));
     Bill {
         model,

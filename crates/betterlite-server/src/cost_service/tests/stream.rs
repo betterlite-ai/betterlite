@@ -848,6 +848,38 @@ async fn interrupted_anthropic_cache() {
 }
 
 #[tokio::test]
+async fn reuses_hidden_params() {
+    let (_app, state) = booted(&config("127.0.0.1:1", RATES)).await;
+    let counter = Arc::clone(&state.chat_calls().unwrap().counter);
+    let source = item_source(
+        &state,
+        Vec::new(),
+        &ChunkLog::default(),
+        &TaskTracker::new(),
+    );
+    let deployment = state.executor.deployments.first().unwrap();
+    let request = ChatRequest::parse(HIDDEN.as_bytes()).unwrap();
+    let (_items, billing) = priced_items(
+        source,
+        deployment,
+        Arc::clone(&state),
+        &request,
+        Some((0, counter, UNIX_EPOCH)),
+    );
+    let active = billing.unwrap();
+    let _hidden_only = active
+        .retain(br#"{"_hidden_params":{"custom_llm_provider":"old","region_name":"west"}}"#)
+        .unwrap();
+    let records = active.records.lock().unwrap();
+    let hidden = records.first().unwrap().hidden_object().unwrap();
+    assert_eq!(hidden.get("region_name").unwrap().as_str(), Some("west"));
+    assert_eq!(
+        hidden.get("custom_llm_provider").unwrap().as_str(),
+        Some("openai")
+    );
+}
+
+#[tokio::test]
 async fn explicit_zero_usage() {
     let reported = USAGE
         .replace("tokens\":2", "tokens\":0")

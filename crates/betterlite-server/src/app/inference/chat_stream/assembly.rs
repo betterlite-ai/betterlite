@@ -16,7 +16,7 @@ use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::provider_chunk_decode::wrapper::is_stripped_chunk_empty;
-use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as ShapedChunk;
+use betterlite_streaming::stream_chunk_shaping::records::{JsonValue, StreamChunk as ShapedChunk};
 use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
 use betterlite_streaming::streamed_response_assembly::cost::{StreamLogging, XAI_PROVIDER};
@@ -151,9 +151,8 @@ pub(crate) fn priced_items(
     });
     let mut billing = StreamBilling::from(&source);
     let provider = Json::Text(Provider::slug(deployment).to_owned());
-    billing
-        .hidden
-        .insert(CUSTOM_LLM_PROVIDER.to_owned(), provider);
+    let provider_field = CUSTOM_LLM_PROVIDER.to_owned();
+    billing.hidden.insert(provider_field, provider);
     billing.pricing = Some((server, slot, params, counter));
     billing.started = started;
     let active = Arc::new(billing);
@@ -191,15 +190,19 @@ impl ResponseCostService for PartialCharge {
 
 impl StreamBilling {
     pub(crate) fn retain(&self, event: &[u8]) -> serde_json::Result<bool> {
-        let chunk: Chunk = serde_json::from_slice(event)?;
-        let billing_only = if chunk.choices.is_empty() {
-            chunk.usage.is_some() || chunk.service_tier.is_some()
-        } else {
-            chunk.usage.is_some()
+        let mut chunk: Chunk = serde_json::from_slice(event)?;
+        let billing_only = chunk.choices.is_empty()
+            || chunk.usage.is_some()
                 && serde_json::from_slice(event)
-                    .is_ok_and(|record| is_stripped_chunk_empty(&record))
-        };
+                    .is_ok_and(|record| is_stripped_chunk_empty(&record));
         let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        let provider = text(&self.hidden, CUSTOM_LLM_PROVIDER).filter(|_| records.is_empty());
+        if let Some(name) = provider {
+            let mut hidden = chunk.hidden_object().cloned().unwrap_or_default();
+            let origin = JsonValue::String(name.to_owned());
+            hidden.insert(CUSTOM_LLM_PROVIDER.to_owned(), origin);
+            chunk.hidden_params = Some(JsonValue::Object(hidden));
+        }
         records.push(chunk);
         Ok(billing_only)
     }
@@ -236,7 +239,6 @@ impl StreamBilling {
         let mut body = closing_usage(chunks.pop()?, *reply, model, usage)?;
         records().clear();
         let spend = self.record_charge(charge.as_ref());
-        // The standard payload fills its hidden cost from the recorded charge.
         if provider == Some(XAI_PROVIDER) {
             let provider_key = CUSTOM_LLM_PROVIDER.to_owned();
             let hidden = JsonObject::from([(provider_key, Json::Text(XAI_PROVIDER.to_owned()))]);
