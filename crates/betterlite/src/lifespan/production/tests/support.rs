@@ -293,15 +293,8 @@ impl RedisRecording {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("redis://{}", listener.local_addr().unwrap());
         let auth = Arc::new(Mutex::new(Vec::new()));
-        let recording = Arc::clone(&auth);
         let mut servers = JoinSet::new();
-        servers.spawn(async move {
-            let mut connections = JoinSet::new();
-            while let Ok((stream, _peer)) = listener.accept().await {
-                let wire = Arc::clone(&recording);
-                connections.spawn(async move { redis_wire(stream, wire.as_ref()).await.unwrap() });
-            }
-        });
+        servers.spawn(record_redis_connections(listener, Arc::clone(&auth)));
         Self {
             url,
             auth,
@@ -312,6 +305,14 @@ impl RedisRecording {
     fn take_auth(&self) -> Vec<Vec<String>> {
         let mut calls = self.auth.lock().unwrap();
         mem::take(&mut *calls)
+    }
+}
+
+async fn record_redis_connections(listener: TcpListener, auth: Arc<Mutex<Vec<Vec<String>>>>) {
+    let mut connections = JoinSet::new();
+    while let Ok((stream, _peer)) = listener.accept().await {
+        let wire = Arc::clone(&auth);
+        connections.spawn(async move { redis_wire(stream, wire.as_ref()).await.unwrap() });
     }
 }
 
