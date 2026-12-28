@@ -26,43 +26,35 @@ fn access_context(checks: &CheckCollaborators) -> ModelAccessContext<'_> {
     }
 }
 
-fn can_call(
-    checks: &CheckCollaborators,
-    grant: &ModelGrantPattern,
-    object: ModelAccessObject,
-    model: &RequestedModels,
-) -> bool {
-    can_object_call_model(model, grant, object, &access_context(checks), 0).is_allowed()
+#[derive(Clone, Copy)]
+enum GrantScope {
+    Key,
+    Team,
 }
 
-fn allowed(checks: &CheckCollaborators) -> bool {
+fn allowed(checks: &CheckCollaborators, scope: GrantScope, model: &str) -> bool {
+    let (models, team_id, object) = match scope {
+        GrantScope::Key => (vec![String::from("chat")], None, ModelAccessObject::Key),
+        GrantScope::Team => (
+            vec![String::from("all-team-models")],
+            Some(String::from("team-a")),
+            ModelAccessObject::Team,
+        ),
+    };
     let grant = ModelGrantPattern {
-        models: vec![String::from("chat")],
-        team_id: None,
+        models,
+        team_id,
         team_model_aliases: BTreeMap::new(),
         key_model_aliases: BTreeMap::new(),
     };
-    can_call(
-        checks,
-        &grant,
-        ModelAccessObject::Key,
-        &RequestedModels::One(String::from("short")),
-    )
-}
-
-fn team_allowed(checks: &CheckCollaborators, model: &str) -> bool {
-    let grant = ModelGrantPattern {
-        models: vec![String::from("all-team-models")],
-        team_id: Some(String::from("team-a")),
-        team_model_aliases: BTreeMap::new(),
-        key_model_aliases: BTreeMap::new(),
-    };
-    can_call(
-        checks,
-        &grant,
-        ModelAccessObject::Team,
+    can_object_call_model(
         &RequestedModels::One(model.to_owned()),
+        &grant,
+        object,
+        &access_context(checks),
+        0,
     )
+    .is_allowed()
 }
 
 fn replace_team_group(router: &ProxyRouter, group: &str, alias: &str) {
@@ -111,21 +103,21 @@ async fn indexes_team_grant_follows_callable_groups_and_aliases() {
         .get()
         .unwrap();
     replace_team_group(&router, "initial", "initial-alias");
-    assert!(team_allowed(checks, "initial"));
-    assert!(team_allowed(checks, "initial-alias"));
+    assert!(allowed(checks, GrantScope::Team, "initial"));
+    assert!(allowed(checks, GrantScope::Team, "initial-alias"));
     assert!(
         checks
             .view
             .model_names()
             .contains(&String::from("initial-alias"))
     );
-    assert!(!team_allowed(checks, "replacement"));
-    assert!(!team_allowed(checks, "replacement-alias"));
+    assert!(!allowed(checks, GrantScope::Team, "replacement"));
+    assert!(!allowed(checks, GrantScope::Team, "replacement-alias"));
     replace_team_group(&router, "replacement", "replacement-alias");
-    assert!(!team_allowed(checks, "initial"));
-    assert!(!team_allowed(checks, "initial-alias"));
-    assert!(team_allowed(checks, "replacement"));
-    assert!(team_allowed(checks, "replacement-alias"));
+    assert!(!allowed(checks, GrantScope::Team, "initial"));
+    assert!(!allowed(checks, GrantScope::Team, "initial-alias"));
+    assert!(allowed(checks, GrantScope::Team, "replacement"));
+    assert!(allowed(checks, GrantScope::Team, "replacement-alias"));
     assert!(
         checks
             .view
@@ -143,7 +135,7 @@ async fn indexes_restricted_key_follows_hidden_alias_and_retarget() {
     let tasks = TaskTracker::new();
     let ports = slot.install(&state, || None, &tasks).unwrap();
     let checks = &ports.collaborators;
-    assert!(!allowed(checks));
+    assert!(!allowed(checks, GrantScope::Key, "short"));
     let views = slot.router.lock().unwrap().clone().unwrap();
     let router = views.handle.get().unwrap();
     let hidden = AliasTarget::Item {
@@ -158,10 +150,10 @@ async fn indexes_restricted_key_follows_hidden_alias_and_retarget() {
         *router.indexes.write().unwrap() = indexes;
     };
     replace(hidden);
-    assert!(allowed(checks));
+    assert!(allowed(checks, GrantScope::Key, "short"));
     let groups = checks.serving.groups_for("short", None).await.unwrap();
     assert!(groups.contains("group-a"));
     assert!(!checks.view.model_names().contains(&String::from("short")));
     replace(AliasTarget::Name(String::from("restricted")));
-    assert!(!allowed(checks));
+    assert!(!allowed(checks, GrantScope::Key, "short"));
 }
