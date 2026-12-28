@@ -116,6 +116,7 @@ oracle_cases:
   - tools/oracle/cases/ui/playground/transform-request.yaml
 deviations: []
 out_of_scope:
+  - "Streamed usage beyond the reported cost belongs to other tasks: B2235 owns usage merging, top-level and nested token counters and reasoning-token caps, B5654 stream finalization and disconnects, B005 SSE framing, B5657 cache aliases. B9694 changes provider frames only so search_results and the reported usage.cost reach the playground."
   - "B10651 owns streamed chat billing from the shared deployment pricing path (pricing_for and deployment_service moved into the server cost_service); B9710 owns deployment pricing inheritance. B9694 adds no pricing code of its own."
   - "The agent builder lifecycle proof (tools/oracle/cases/ui/playground/agent-builder-lifecycle.yaml) moved to B117: it needs B021's serving reload for model create and patch and B117's prompt compiler, so this branch keeps main's version of that case."
   - B9090 retains every function in the playground, compare, compliance, chat_ui and transform-request files, including uploadValidation.ts; B9091 builds them and B146 drives the playground in the browser.
