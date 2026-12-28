@@ -722,6 +722,23 @@ async fn subject_grants() {
     let owner = identity(&key);
     assert!(owner.principal.source_key.0.is_some());
     assert!(service.embedder_for("embedding", &owner).is_none());
+    let request = AgentSearchRequest {
+        query: "find",
+        top_k: 2,
+    };
+    let missing = service
+        .search_agents(request, &[], Some("embedding"), &caller)
+        .await
+        .unwrap_err();
+    assert_eq!(missing.detail, "missing search grants");
+    service.agents.set(Vec::new()).unwrap();
+    let agents = service
+        .search_agents(request, &[], Some("embedding"), &caller)
+        .await
+        .unwrap();
+    assert!(
+        matches!(agents, SearchOutcome::NotConfigured { reason } if reason.starts_with("agent search needs a model_list"))
+    );
     assert!(service.accessible_skills(&caller).await.is_err());
     service.skills.set(Vec::new()).unwrap();
     let result = service

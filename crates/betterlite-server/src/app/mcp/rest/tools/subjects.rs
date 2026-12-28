@@ -117,25 +117,25 @@ impl SearchPorts for Subjects<'_> {
     }
     async fn search_agents(
         &self,
-        request: AgentSearchRequest<'_>,
+        AgentSearchRequest { query, top_k }: AgentSearchRequest<'_>,
         _agents: &[AccessibleAgent],
         model: Option<&str>,
         _caller: &CallerScope,
     ) -> Result<AgentSearchOutcome, Error> {
+        let (agents, limit) = grants(&self.agents, top_k)?;
         let runtime = AgentSearchRuntime {
             caller: &identity(self.key),
             embedders: self,
             index: &self.ports.agent_index,
         };
-        let (rows, count) = grants(&self.agents, request.top_k)?;
-        search_agents(request.query, rows, count, model, runtime)
-            .await
-            .map_err(failure)
-            .map(|result| match result {
-                Agents::Hits(hits) => Outcome::Hits(hits.iter().map(agent_search_result).collect()),
-                Agents::NotConfigured { reason } => Outcome::NotConfigured { reason },
-                Agents::EmbeddingFailed { reason } => Outcome::EmbeddingFailed { reason },
-            })
+        match search_agents(query, agents, limit, model, runtime).await {
+            Ok(Agents::Hits(hits)) => Ok(Outcome::Hits(
+                hits.iter().map(agent_search_result).collect(),
+            )),
+            Ok(Agents::NotConfigured { reason }) => Ok(Outcome::NotConfigured { reason }),
+            Ok(Agents::EmbeddingFailed { reason }) => Ok(Outcome::EmbeddingFailed { reason }),
+            Err(error) => Err(failure(error)),
+        }
     }
     async fn accessible_skills(
         &self,
