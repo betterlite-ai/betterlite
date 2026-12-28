@@ -17,7 +17,7 @@ use betterlite_config::types::Config;
 use betterlite_core::api::assistant_read_delete::sdk_dispatch::NoSources;
 use betterlite_core::api::file_content_stream::target::{
     AzureContent, CompatibleContent, ContentLogging, ContentOperation, ContentReply, ContentTarget,
-    FileContentDispatch, NewLogger, StreamIdentity,
+    FileContentDispatch, GenericContent, NewLogger, StreamIdentity,
 };
 use betterlite_core::api::file_stream_logging::logging::{
     CallbackFailure, FailureCall, FileStreamLogger, SuccessCall,
@@ -28,6 +28,7 @@ use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::error::FilesError;
+use betterlite_openai::files::records::FileContentRequest;
 use betterlite_openai::files::{
     ClientArgs, FilesApi, FilesClient, get_openai_client, select_client,
 };
@@ -78,37 +79,37 @@ impl FileContentDispatch for ContentDispatch {
         target: ContentTarget<'_, FileProviderConfig, ()>,
         operation: ContentOperation<'_>,
     ) -> Result<ContentReply, DispatchError> {
-        let connection = match target {
+        let binary = match target {
             ContentTarget::Compatible(content) => {
-                OpenedClient::Compatible(Box::new(compatible_client(&content)?))
+                let client = compatible_client(&content)?;
+                match operation {
+                    ContentOperation::Buffered { request } => {
+                        self.openai.file_content(&client, request).await?
+                    }
+                    ContentOperation::Streamed {
+                        request,
+                        chunk_size,
+                    } => {
+                        let stream = self
+                            .openai
+                            .file_content_streaming(&client, request, chunk_size)
+                            .await?;
+                        return Ok(ContentReply::Streamed(Box::new(stream)));
+                    }
+                }
             }
             ContentTarget::Azure(content) => {
-                OpenedClient::Azure(Box::new(open_azure(self, &content)?))
-            }
-            ContentTarget::Generic(content) => {
-                if !matches!(
-                    content.config,
-                    FileProviderConfig::Xai | FileProviderConfig::Mistral
-                ) {
-                    return Err(DispatchError::Unbuilt {
-                        config: content.config.class_name(),
-                    });
-                }
-                let ContentOperation::Buffered { request } = operation else {
+                let opened = open_azure(self, &content)?;
+                let azure = AzureOperation::Content(buffered_request(&operation)?);
+                let AzureReply::Content(bytes) = call(&opened, &self.client, azure).await? else {
                     return Err(DispatchError::Reply);
                 };
-                let files = NativeFiles {
-                    config: &self.config,
-                    client: &self.client,
-                    provider: content.config,
-                    params: RequestParams {
-                        api_key: content.params.api_key,
-                        api_base: content.params.api_base,
-                    },
-                    timeout: content.mode.timeout,
-                };
-                let binary = files.content(&request.file_id).await?;
-                return Ok(ContentReply::Buffered(Box::new(binary)));
+                bytes
+            }
+            ContentTarget::Generic(content) => {
+                let files = self.native_files(*content)?;
+                let request = buffered_request(&operation)?;
+                files.content(&request.file_id).await?
             }
             ContentTarget::XaiBatch(_content) => {
                 return Err(DispatchError::Unbuilt {
@@ -116,49 +117,42 @@ impl FileContentDispatch for ContentDispatch {
                 });
             }
         };
-        answer(self, connection, operation).await
+        Ok(ContentReply::Buffered(Box::new(binary)))
     }
 }
 
-enum OpenedClient {
-    Azure(Box<Opened>),
-    Compatible(Box<FilesClient>),
+impl ContentDispatch {
+    fn native_files(
+        &self,
+        content: GenericContent<'_, FileProviderConfig, ()>,
+    ) -> Result<NativeFiles<'_>, DispatchError> {
+        if !matches!(
+            content.config,
+            FileProviderConfig::Xai | FileProviderConfig::Mistral
+        ) {
+            return Err(DispatchError::Unbuilt {
+                config: content.config.class_name(),
+            });
+        }
+        Ok(NativeFiles {
+            config: &self.config,
+            client: &self.client,
+            provider: content.config,
+            params: RequestParams {
+                api_key: content.params.api_key,
+                api_base: content.params.api_base,
+            },
+            timeout: content.mode.timeout,
+        })
+    }
 }
 
-async fn answer(
-    dispatch: &ContentDispatch,
-    connection: OpenedClient,
-    operation: ContentOperation<'_>,
-) -> Result<ContentReply, DispatchError> {
-    match (connection, operation) {
-        (OpenedClient::Compatible(client), ContentOperation::Buffered { request }) => dispatch
-            .openai
-            .file_content(&client, request)
-            .await
-            .map(|binary| ContentReply::Buffered(Box::new(binary)))
-            .map_err(DispatchError::from),
-        (
-            OpenedClient::Compatible(client),
-            ContentOperation::Streamed {
-                request,
-                chunk_size,
-            },
-        ) => dispatch
-            .openai
-            .file_content_streaming(&client, request, chunk_size)
-            .await
-            .map(|stream| ContentReply::Streamed(Box::new(stream)))
-            .map_err(DispatchError::from),
-        (OpenedClient::Azure(opened), ContentOperation::Buffered { request }) => {
-            let AzureReply::Content(binary) =
-                call(&opened, &dispatch.client, AzureOperation::Content(request)).await?
-            else {
-                return Err(DispatchError::Reply);
-            };
-            Ok(ContentReply::Buffered(Box::new(binary)))
-        }
-        // Azure is outside the streaming set, so the route never selects this operation.
-        (OpenedClient::Azure(_), ContentOperation::Streamed { .. }) => Err(DispatchError::Reply),
+const fn buffered_request<'call>(
+    operation: &ContentOperation<'call>,
+) -> Result<&'call FileContentRequest, DispatchError> {
+    match operation {
+        ContentOperation::Buffered { request } => Ok(request),
+        ContentOperation::Streamed { .. } => Err(DispatchError::Reply),
     }
 }
 

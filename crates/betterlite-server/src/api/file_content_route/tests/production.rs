@@ -9,8 +9,10 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_content_stream::error::FileContentError;
 use betterlite_core::api::file_content_stream::target::{
-    ContentLogging as _, FileContentDispatch as _, StreamIdentity,
+    ContentLogger, ContentLogging as _, ContentMode, ContentOperation, ContentTarget,
+    FileContentDispatch as _, GenericContent, NewLogger, StreamIdentity,
 };
+use betterlite_core::api::file_http_content::config::ContentParams;
 use betterlite_core::api::fine_tuning_read::{ReadTimeout, ReadTimeoutValue};
 use betterlite_core::api::resource_sdk_settings::timeout::{FineTuningTimeout, StructuredTimeout};
 use betterlite_models::controls::call_params::TrustedCredentials;
@@ -20,7 +22,10 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_openai::files::FilesApi;
 use betterlite_openai::files::error::{FilesError, StatusError};
+use betterlite_openai::files::records::FileContentRequest;
+use betterlite_provider::api::file_provider_selection::FileProviderConfig;
 use chrono::Utc;
+use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio_util::task::TaskTracker;
 use uuid::Uuid;
@@ -52,6 +57,45 @@ fn dispatch() -> ContentDispatch {
         environment: BTreeMap::new(),
         config: Arc::new(config),
     }
+}
+
+#[tokio::test]
+async fn studio_content_remains_unsupported() {
+    let target = GenericContent {
+        config: FileProviderConfig::GoogleAiStudio,
+        params: ContentParams::default(),
+        trusted: None,
+        headers: BTreeMap::new(),
+        logger: ContentLogger::Created(Box::new(NewLogger {
+            call_type: "afile_content",
+            start_time: Utc::now().fixed_offset(),
+            litellm_call_id: "call".to_owned(),
+            function_id: "content".to_owned(),
+        })),
+        client: None,
+        mode: ContentMode {
+            is_async: true,
+            timeout: FineTuningTimeout::Seconds(10.0),
+        },
+    };
+    let request = FileContentRequest {
+        file_id: "files/f".to_owned(),
+        extra_headers: IndexMap::new(),
+        extra_body: IndexMap::new(),
+        timeout: None,
+    };
+    let result = dispatch()
+        .content(
+            ContentTarget::Generic(Box::new(target)),
+            ContentOperation::Buffered { request: &request },
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(DispatchError::Unbuilt {
+            config: "GoogleAIStudioFilesHandler"
+        })
+    ));
 }
 
 #[tokio::test]
