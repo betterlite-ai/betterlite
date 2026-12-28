@@ -28,7 +28,10 @@ use betterlite_server_management::{
     ui_theme_routes::UiThemeState,
     user_banner_routes::BannerState,
 };
-use std::sync::{Arc, Mutex, RwLock};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, RwLock},
+};
 use tokio::sync::Mutex as AsyncMutex;
 use uuid::Uuid;
 

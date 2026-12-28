@@ -96,9 +96,8 @@ impl CoordRedisError {
 
 // The typed source can contain the manager reply, so diagnostic formatting must stop at this boundary.
 impl Debug for CoordRedisError {
-    fn fmt(&self, formatter: &mut Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_tuple("CoordRedisError")
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("CoordRedisError")
             .field(&self.client_diagnostic())
             .finish()
     }
