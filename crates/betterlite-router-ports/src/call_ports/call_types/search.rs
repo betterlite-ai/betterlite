@@ -139,7 +139,8 @@ impl Search for SearchAdapter {
         let mut args = request.args;
         let name = tool_name(&args).map_err(|reason| plain_error(&reason.to_string()))?;
         args.insert(String::from("model"), Json::Text(name.clone()));
-        update_kwargs_before_fallbacks(&mut args, &name, &router.aliases, METADATA_KEY)
+        let indexes = router.indexes_snapshot();
+        update_kwargs_before_fallbacks(&mut args, &name, &indexes.aliases, METADATA_KEY)
             .map_err(|error| fallback_error(error).class)?;
         let available = router.search_tools.tool_names();
         tracing::debug!(

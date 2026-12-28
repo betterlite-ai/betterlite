@@ -89,7 +89,7 @@ pub(crate) fn mount(router: Router, state: &Arc<ServerState>) -> Router {
         cache_activity
     };
     let spend = report_routes(state, lookup);
-    router
+    finops::mount(router, state)
         .merge(daily)
         .merge(with_request_timeout(spend))
         .merge(gateway)

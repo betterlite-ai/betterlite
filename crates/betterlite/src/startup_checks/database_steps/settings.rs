@@ -48,15 +48,26 @@ pub struct StartupSecrets {
     pub master_key: Option<SecretString>,
     pub health_check_disabled: bool,
 }
+
+#[derive(Clone, Copy)]
+pub enum StartupMasterKey<'key> {
+    Resolved(Option<&'key SecretString>),
+    Resolve,
+}
+
 pub fn startup_secrets(
     config: &Config,
     environment: &BTreeMap<String, String>,
     lookup: &SecretLookup,
+    master_key: StartupMasterKey<'_>,
 ) -> Result<StartupSecrets, SecretLookupError> {
-    let master_key = effective_master_key(config, environment, lookup)?;
+    let selected = match master_key {
+        StartupMasterKey::Resolved(key) => key.cloned(),
+        StartupMasterKey::Resolve => effective_master_key(config, environment, lookup)?,
+    };
     let disabled = lookup.get_secret_bool(environment, HEALTH_CHECK_DISABLE_VARIABLE, None)?;
     Ok(StartupSecrets {
-        master_key,
+        master_key: selected,
         health_check_disabled: disabled.unwrap_or(false),
     })
 }

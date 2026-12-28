@@ -1054,6 +1054,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "toml_edit",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -1300,13 +1301,17 @@ dependencies = [
  "pem",
  "percent-encoding",
  "pkcs8",
+ "regex",
  "rstest",
+ "rust_decimal",
  "secrecy",
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "serde_with",
  "sha1 0.11.0",
  "sha2 0.11.1",
+ "subtle",
  "thiserror",
  "tokio",
  "tokio-util",
@@ -1322,6 +1327,7 @@ version = "0.0.0"
 dependencies = [
  "betterlite-azure",
  "libfuzzer-sys",
+ "secrecy",
 ]
 
 [[package]]
@@ -1760,8 +1766,10 @@ dependencies = [
  "deadpool-postgres",
  "futures-executor",
  "futures-util",
+ "h2",
  "hex",
  "http 1.5.0",
+ "hyper",
  "indexmap 2.14.2",
  "jiff",
  "jsonschema",
@@ -4507,6 +4515,7 @@ dependencies = [
  "pyo3",
  "pyo3-async-runtimes",
  "rand 0.10.3",
+ "rcgen",
  "rmcp",
  "rstest",
  "rust_decimal",
@@ -4520,6 +4529,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+ "tokio-rustls",
  "tokio-util",
  "url",
  "uuid",
@@ -4871,6 +4881,7 @@ dependencies = [
  "betterlite-core",
  "betterlite-error",
  "betterlite-http",
+ "betterlite-http-fixture",
  "betterlite-logging",
  "betterlite-mcp",
  "betterlite-models",
@@ -4932,6 +4943,7 @@ dependencies = [
  "tokio-rustls",
  "tracing",
  "tracing-subscriber",
+ "typewit",
  "uuid",
 ]
 
@@ -5065,6 +5077,7 @@ dependencies = [
  "form_urlencoded",
  "futures-util",
  "getrandom 0.4.3",
+ "h2",
  "hex",
  "http 1.5.0",
  "http-body 1.1.0",
@@ -5199,6 +5212,7 @@ dependencies = [
  "betterlite-server-base",
  "betterlite-server-management",
  "betterlite-server-ops",
+ "betterlite-server-spend",
  "form_urlencoded",
  "libfuzzer-sys",
  "serde",
@@ -5617,6 +5631,7 @@ dependencies = [
  "betterlite-server-passthrough",
  "betterlite-server-spend",
  "betterlite-test-ports",
+ "betterlite-tokenizer",
  "betterlite-tracing",
  "betterlite-vertex",
  "bytes",
@@ -5672,8 +5687,10 @@ dependencies = [
 name = "betterlite-server-ops-fuzz"
 version = "0.0.0"
 dependencies = [
+ "betterlite-azure",
  "betterlite-db",
  "betterlite-server-ops",
+ "http 1.5.0",
  "libfuzzer-sys",
  "serde_json",
 ]

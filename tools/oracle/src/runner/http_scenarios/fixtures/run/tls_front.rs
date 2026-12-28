@@ -1,3 +1,4 @@
+use std::future::ready;
 use std::io::{self, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener as StdListener};
 use std::pin::pin;
@@ -5,26 +6,42 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use axum::body::Body;
 use futures_util::future::{Either, select};
+use http::{Method, Request, Response, StatusCode};
+use hyper::body::Incoming;
+use hyper::server::conn::http1::Builder;
+use hyper::service::service_fn;
+use hyper::upgrade::{self, Upgraded};
+use hyper_util::rt::TokioIo;
 use rcgen::{CertificateParams, ExtendedKeyUsagePurpose, KeyPair};
 use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use tempfile::NamedTempFile;
-use tokio::io::copy_bidirectional;
+use tokio::io::{AsyncRead, AsyncWrite, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 
 use crate::http_scenarios::error::{OriginCertificateError, ScenarioError};
+use crate::http_scenarios::run::DEADLINE;
 
 #[path = "tls_front/tests.rs"]
 mod tests;
 
-const ORIGIN_NAME: &str = "127.0.0.1";
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    Direct,
+    Runway,
+}
+
+const RUNWAY_HOST: &str = "api.dev.runwayml.com";
+const HEADER_LIMIT: usize = 32 * 1024;
+
 // the two gateway children of one scenario open a handful of connections, so more than this is a runaway client
 const CONNECTION_LIMIT: usize = 16;
 const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
@@ -52,6 +69,7 @@ pub(crate) fn origin_certificate(
 
 // the scenario's mock provider behind TLS, for a client that refuses a plain http URL (LiteLLM's ROI GitHub settings)
 pub(crate) struct TlsFront {
+    pub(super) mode: Mode,
     pub(crate) base_url: String,
     pub(crate) ca_file: NamedTempFile,
     stop: Option<oneshot::Sender<()>>,
@@ -59,8 +77,12 @@ pub(crate) struct TlsFront {
 }
 
 impl TlsFront {
-    pub(crate) fn start(origin: SocketAddr) -> Result<Self, ScenarioError> {
-        let (config, ca_pem) = origin_certificate(ORIGIN_NAME).map_err(ScenarioError::TlsOrigin)?;
+    pub(super) fn start(origin: SocketAddr, mode: Mode) -> Result<Self, ScenarioError> {
+        let (name, scheme) = match mode {
+            Mode::Direct => ("127.0.0.1", "https"),
+            Mode::Runway => (RUNWAY_HOST, "http"),
+        };
+        let (config, ca_pem) = origin_certificate(name).map_err(ScenarioError::TlsOrigin)?;
         let mut ca_file = NamedTempFile::new().map_err(ScenarioError::Io)?;
         ca_file
             .write_all(ca_pem.as_bytes())
@@ -75,10 +97,11 @@ impl TlsFront {
         let acceptor = TlsAcceptor::from(Arc::new(config));
         let (stop, stopped) = oneshot::channel();
         let thread = thread::Builder::new()
-            .spawn(move || runtime.block_on(relay(listener, acceptor, origin, stopped)))
+            .spawn(move || runtime.block_on(relay(listener, acceptor, origin, mode, stopped)))
             .map_err(ScenarioError::Io)?;
         Ok(Self {
-            base_url: format!("https://{address}"),
+            mode,
+            base_url: format!("{scheme}://{address}"),
             ca_file,
             stop: Some(stop),
             thread: Some(thread),
@@ -106,6 +129,7 @@ async fn relay(
     listener: StdListener,
     acceptor: TlsAcceptor,
     origin: SocketAddr,
+    mode: Mode,
     mut stopped: oneshot::Receiver<()>,
 ) -> io::Result<()> {
     let socket = TcpListener::from_std(listener)?;
@@ -116,19 +140,69 @@ async fn relay(
         while connections.try_join_next().is_some() {}
         // past the limit the socket closes at once instead of waiting for a free slot
         if connections.len() < CONNECTION_LIMIT {
-            connections.spawn(forward(stream, acceptor.clone(), origin));
+            connections.spawn(timeout(
+                DEADLINE,
+                serve(stream, acceptor.clone(), origin, mode),
+            ));
         }
     }
     connections.shutdown().await;
     Ok(())
 }
 
+async fn serve(
+    stream: TcpStream,
+    tls: TlsAcceptor,
+    origin: SocketAddr,
+    mode: Mode,
+) -> io::Result<()> {
+    match mode {
+        Mode::Direct => forward(stream, tls, origin).await,
+        Mode::Runway => {
+            let upgraded = timeout(HANDSHAKE_DEADLINE, runway_tunnel(stream)).await??;
+            forward(upgraded, tls, origin).await
+        }
+    }
+}
+
 // the TLS bytes end here and the plain request goes to the mock unchanged, so the mock records it as usual
-async fn forward(stream: TcpStream, acceptor: TlsAcceptor, origin: SocketAddr) -> io::Result<()> {
+async fn forward<Socket>(
+    stream: Socket,
+    acceptor: TlsAcceptor,
+    origin: SocketAddr,
+) -> io::Result<()>
+where
+    Socket: AsyncRead + AsyncWrite + Unpin + Send,
+{
     let mut tls = timeout(HANDSHAKE_DEADLINE, acceptor.accept(stream))
         .await
         .map_err(io::Error::from)??;
     let mut plain = TcpStream::connect(origin).await?;
     copy_bidirectional(&mut tls, &mut plain).await?;
     Ok(())
+}
+
+// Only this fixed HTTPS origin may reach the local mock. The fixture never connects to the requested host.
+async fn runway_tunnel(stream: TcpStream) -> io::Result<TokioIo<Upgraded>> {
+    let (sender, mut receiver) = mpsc::channel(1);
+    let handshake = service_fn(move |request: Request<Incoming>| {
+        let target = request.uri();
+        let allowed = request.method() == Method::CONNECT
+            && target.host() == Some(RUNWAY_HOST)
+            && target.port_u16() == Some(443);
+        let mut response = Response::new(Body::empty());
+        if !allowed || sender.try_send(upgrade::on(request)).is_err() {
+            *response.status_mut() = StatusCode::FORBIDDEN;
+        }
+        ready(Ok::<_, io::Error>(response))
+    });
+    Builder::new()
+        .max_header_size(HEADER_LIMIT)
+        .serve_connection(TokioIo::new(stream), handshake)
+        .with_upgrades()
+        .await
+        .map_err(io::Error::other)?;
+    let upgrade = receiver.try_recv().map_err(io::Error::other)?;
+    let socket = upgrade.await.map_err(io::Error::other)?;
+    Ok(TokioIo::new(socket))
 }

@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::Settings;
@@ -30,7 +30,7 @@ use betterlite_sdk::router_completion::types::{
 use rand::rngs::StdRng;
 use tokio::time::Instant;
 
-use super::chains::{ChainCache, ParsedChains};
+use super::chains::ParsedChains;
 use super::errors::text;
 use super::fallback_helpers::{Answer, AttemptKind, Resumed, Source, WalkSource};
 use super::fallback_support::{
@@ -153,7 +153,7 @@ impl FallbacksAdapter {
             kind,
             snapshot,
             stash: Mutex::new(None),
-            held: Mutex::default(),
+            pending: Arc::default(),
             router,
             services: Arc::clone(&self.config.services),
             chains,
@@ -162,7 +162,9 @@ impl FallbacksAdapter {
             random: self.source.fallback_random()?,
             resumed,
         };
-        execute_walk(source, run.request, &engine, start, errors).await
+        let retain_facts = errors.is_none();
+        let next = Successors::new(source, errors.unwrap_or_default(), &applied);
+        execute_walk(next, run.request, &engine, start, retain_facts).await
     }
 }
 
@@ -172,31 +174,18 @@ struct WalkStart {
 }
 
 fn execute_walk<'walk>(
-    source: Arc<Source>,
+    mut next: Successors,
     mut request: RequestMap,
     engine: &'walk EngineRun<'_>,
     start: WalkStart,
-    errors: Option<Arc<Mutex<WalkErrors>>>,
+    retain_facts: bool,
 ) -> Pin<Box<dyn Future<Output = Result<Answer, RouterError>> + Send + 'walk>> {
     Box::pin(async move {
-        let retain_facts = errors.is_none();
-        let mut next = Successors {
-            source: Arc::clone(&source),
-            errors: errors.unwrap_or_default(),
-            cache: ChainCache::default(),
-        };
         let mut dispatch = WalkSource {
-            source,
+            source: Arc::clone(&next.source),
             retain_facts,
         };
-        let outcome = walk_hops(&mut dispatch, &mut next, &mut request, engine, start).await;
-        let response = outcome.map_err(|mut error| {
-            if retain_facts {
-                let mut selected = next.errors.lock().unwrap_or_else(PoisonError::into_inner);
-                drop(selected.restore_facts(&mut error));
-            }
-            error
-        })?;
+        let response = walk_hops(&mut dispatch, &mut next, &mut request, engine, start).await?;
         answer_from_response(response, &next.source.kind, &next.source.stash)
     })
 }
@@ -231,7 +220,9 @@ async fn walk_hops(
     let Some(known) = resumed else {
         let outcome =
             async_function_with_fallbacks(dispatch, successors, request, &mut walk, &mut random);
-        return outcome.await.map_err(fallback_error);
+        return outcome
+            .await
+            .map_err(|error| successors.finish_failure(error));
     };
     let failed = FailedHop {
         request,
@@ -244,7 +235,7 @@ async fn walk_hops(
     successors
         .fallback_after_failure(dispatch, &mut walk, failed, &mut random)
         .await
-        .map_err(fallback_error)
+        .map_err(|error| successors.finish_failure(error))
 }
 
 #[async_trait]
@@ -252,7 +243,8 @@ impl FallbackRuns for FallbacksAdapter {
     fn update(&self, model: &str, request: &mut RequestMap) -> Result<(), RouterError> {
         let router = self.source.current()?;
         let key = router_metadata_key(text(request, "original_function"));
-        update_kwargs_before_fallbacks(request, model, &router.aliases, key).map_err(fallback_error)
+        update_kwargs_before_fallbacks(request, model, &router.indexes_snapshot().aliases, key)
+            .map_err(fallback_error)
     }
 
     async fn run(&self, run: BoxedRun, attempt: Arc<dyn AsyncAttempt>) -> WalkResult<AsyncAnswer> {

@@ -267,7 +267,6 @@ impl AsyncAttempt for AsyncExecutorAttempt {
         let outcome = run_attempt(&self.calls, self.call, executor, request, &self.scope)
             .await
             .map_err(router_from_generic)?;
-        let body = carry_json(self.call.executor, outcome).map_err(router_from_generic)?;
-        Ok(AsyncAnswer::Response(Box::new(body)))
+        carry_json(self.call.executor, outcome).map_err(router_from_generic)
     }
 }

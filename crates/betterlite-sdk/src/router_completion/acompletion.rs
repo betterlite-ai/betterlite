@@ -208,7 +208,7 @@ async fn attempt_arguments(
         parts.clients.as_ref(),
         context,
         ClientKind::Async,
-        router.settings.cache_responses,
+        &router.settings,
     )?;
     router.record_count(&model_name, CountKind::Total);
     arguments.shift_remove(SILENT_MODEL);

@@ -66,7 +66,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
         };
         let snapshot = router.catalog_snapshot();
         router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &router.indexes_snapshot())
             .lookup
             .get_model_names(None)
             .map_err(DependencyError::from)
@@ -128,7 +128,8 @@ impl GroupInfoPorts for RoutePorts<'_> {
             return Ok(BTreeSet::new());
         };
         let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&snapshot, &indexes);
         let lookup: &CatalogLookup<'_> = &queries.lookup;
         undiscoverable_model_names(names, Some(lookup), auth, team_id)
             .map_err(DependencyError::from)

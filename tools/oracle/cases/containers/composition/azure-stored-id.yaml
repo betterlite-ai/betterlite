@@ -1,0 +1,83 @@
+name: containers-azure-stored-id
+config: |
+  general_settings:
+    master_key: sk-stored-id
+  router_settings:
+    num_retries: 0
+  model_list:
+    - model_name: west
+      model_info: {id: azure-west}
+      litellm_params:
+        model: azure/gpt-4o
+        api_base: "{{upstream}}/west"
+        api_key: sk-azure-west
+    - model_name: east
+      model_info: {id: azure-east}
+      litellm_params:
+        model: azure/gpt-4o
+        api_base: "{{upstream}}/east/openai/responses?api-version=2025-04-01-preview"
+        api_version: 2024-02-15-preview
+        api_key: sk-azure-east
+env:
+  AZURE_API_BASE: "{{upstream}}/global-azure"
+  AZURE_API_KEY: sk-global-azure
+  OPENAI_BASE_URL: "{{upstream}}/global/v1"
+  OPENAI_API_KEY: sk-global-openai
+database:
+  seed:
+    dashboard: {}
+    users:
+      - {user_id: east-owner}
+    keys:
+      - {token: sk-east-owner, user_id: east-owner, role: internal_user}
+upstream:
+  - &container
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      id: cntr_ea57
+      object: container
+      created_at: 1700000100
+      status: running
+      name: regional
+      last_active_at: 1700000105
+      expires_after: {anchor: last_active_at, minutes: 30}
+  - *container
+  - status: 200
+    headers: {content-type: application/octet-stream}
+    body: {body_kind: bytes, content_type: application/octet-stream, fixture: container-composition.csv}
+steps:
+  - request:
+      method: POST
+      path: /containers
+      headers:
+        authorization: Bearer sk-east-owner
+        content-type: application/json
+        custom-llm-provider: azure
+      body: {model: east, name: regional}
+    captures:
+      - {name: managed, source: {body: {pointer: /id}}}
+    compare: &object
+      headers: &stable [content-type, x-litellm-model-id, x-litellm-model-name, x-litellm-model-group,
+                x-litellm-model-api-base, x-litellm-cache-key, x-litellm-key-spend, x-litellm-response-cost,
+                x-litellm-attempted-retries, x-litellm-max-retries, x-litellm-attempted-fallbacks]
+      headers_present: [x-litellm-version, x-litellm-call-id, x-litellm-response-duration-ms, x-litellm-callback-duration-ms]
+      upstream_headers: &provider [authorization, api-key, content-type]
+      ignore: []
+  # Only the ownership record associates this native ID with the east deployment.
+  - request:
+      method: GET
+      path: /v1/containers/cntr_ea57
+      headers: {authorization: Bearer sk-east-owner, custom-llm-provider: azure}
+      body: null
+    compare: *object
+  - request:
+      method: GET
+      path: "/containers/{{capture:managed:query}}/files/stock.csv/content"
+      headers: {authorization: Bearer sk-east-owner}
+      body: null
+    compare:
+      headers: *stable
+      headers_present: [x-litellm-version, x-litellm-call-id, x-litellm-response-duration-ms]
+      upstream_headers: *provider
+      ignore: []

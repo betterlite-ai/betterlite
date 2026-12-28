@@ -193,7 +193,8 @@ fn prepare_tool(
         }
     };
     request.insert(MODEL.to_owned(), Json::Text(group.clone()));
-    update_kwargs_before_fallbacks(request, &group, &router.aliases, "litellm_metadata")
+    let indexes = router.indexes_snapshot();
+    update_kwargs_before_fallbacks(request, &group, &indexes.aliases, "litellm_metadata")
         .map_err(|error| RouterError::from(error.class()))?;
     Ok(request.contains_key("search_tool_name").then_some(group))
 }
