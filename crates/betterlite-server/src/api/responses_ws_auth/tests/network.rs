@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::routing::get;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_openai::openai_base_config::Object;
 use futures_util::{SinkExt as _, Stream, StreamExt as _};
@@ -19,6 +20,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, accept_async, connect_a
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+use crate::app::inference::pre_call::pre_call_step;
+use crate::routes::key_auth::with_key_auth;
 use crate::routes::tests::{router, state_for};
 use crate::server::tests::serve_once;
 use crate::state::ServerState;
@@ -26,6 +29,10 @@ use crate::virtual_key_auth::websocket::{
     SocketAnswer, SocketException, SocketRequest, authenticate,
 };
 
+use super::super::{
+    ALIAS,
+    live::{gateway, upgrade},
+};
 use super::FLAT;
 
 type Client = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -68,13 +75,7 @@ pub(super) async fn denied(path: &str, auth: Option<&str>, expected: &str) {
     );
 }
 
-async fn connect(
-    path: &str,
-    state: Arc<ServerState>,
-    tasks: &mut JoinSet<()>,
-    protocol: &str,
-) -> Client {
-    let app = router(state, Router::new(), Router::new());
+async fn connect(path: &str, app: Router, tasks: &mut JoinSet<()>, protocol: &str) -> Client {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}{path}", listener.local_addr().unwrap());
     tasks.spawn(async move {
@@ -152,7 +153,8 @@ async fn native_pair(
 ) -> (Client, WebSocketStream<TcpStream>) {
     let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", upstream.local_addr().unwrap());
-    let mut client = connect(path, server(&base), tasks, "beta").await;
+    let app = router(server(&base), Router::new(), Router::new());
+    let mut client = connect(path, app, tasks, "beta").await;
     client.send(Message::text(first)).await.unwrap();
     let (tcp, _address) = timeout(Duration::from_secs(10), upstream.accept())
         .await
@@ -175,13 +177,8 @@ pub(super) async fn routed(path: &str) {
 
 pub(super) async fn accepted(path: &str) {
     let mut tasks = JoinSet::new();
-    let mut client = connect(
-        path,
-        server("http://127.0.0.1:1"),
-        &mut tasks,
-        "openai-insecure-api-key.sk-fixed",
-    )
-    .await;
+    let app = router(server("http://127.0.0.1:1"), Router::new(), Router::new());
+    let mut client = connect(path, app, &mut tasks, "openai-insecure-api-key.sk-fixed").await;
     client.send(Message::text("{")).await.unwrap();
     assert_eq!(
         receive(&mut client).await,
@@ -205,7 +202,8 @@ async fn managed_warmup() {
     let executor = Arc::get_mut(&mut instance.executor).unwrap();
     executor.clock = || 1_706_745_600;
     executor.next_id = || Uuid::from_u128(0x1a);
-    let mut client = connect("/responses?model=managed", state, &mut tasks, "beta").await;
+    let app = router(state, Router::new(), Router::new());
+    let mut client = connect("/responses?model=managed", app, &mut tasks, "beta").await;
     client
         .send(Message::text(
             r#"{"type":"response.create","generate":false}"#,
@@ -301,7 +299,8 @@ async fn upstream_rate_limit() {
         let refusal = Router::new().fallback(|| async { StatusCode::TOO_MANY_REQUESTS });
         axum::serve(upstream, refusal).await.unwrap();
     });
-    let mut client = connect("/responses?model=gpt-4o", server(&base), &mut tasks, "beta").await;
+    let app = router(server(&base), Router::new(), Router::new());
+    let mut client = connect("/responses?model=gpt-4o", app, &mut tasks, "beta").await;
     client.send(Message::text(FLAT)).await.unwrap();
     let error = timeout(Duration::from_secs(10), client.next())
         .await
@@ -330,7 +329,11 @@ async fn tls_policy_failure() {
     let mut state = server("http://127.0.0.1:1");
     let instance = Arc::get_mut(&mut state).unwrap();
     instance.config.litellm_settings.ssl_security_level = Some(String::from("2"));
-    let mut client = connect("/responses?model=gpt-4o", state, &mut tasks, "beta").await;
+    // The full router rejects this policy at startup, before the gateway can report it.
+    let live = gateway(&state, pre_call_step(&state), Router::new());
+    let route = Router::new().route(ALIAS, get(upgrade)).with_state(live);
+    let app = with_key_auth(route, &state);
+    let mut client = connect("/responses?model=gpt-4o", app, &mut tasks, "beta").await;
     client.send(Message::text(FLAT)).await.unwrap();
     assert_eq!(
         receive(&mut client).await,
@@ -342,5 +345,6 @@ async fn tls_policy_failure() {
         panic!("expected close")
     };
     assert_eq!(u16::from(close.code), 1011);
+    assert_eq!(close.reason.as_str(), "Internal server error");
     tasks.shutdown().await;
 }
