@@ -1,12 +1,12 @@
 use std::fmt;
 use std::io;
-use std::ops::Div as _;
 use std::str::Utf8Error;
 use std::time::Duration;
 
+use betterlite_models::savings_evidence::numeric::round_decimal_lexeme as parse;
 use http::HeaderMap;
-use num_traits::ToPrimitive as _;
 use regex::Regex;
+use rust_decimal::{Decimal, prelude::ToPrimitive as _};
 use secrecy::{ExposeSecret as _, SecretSlice};
 use serde::de::IgnoredAny;
 use thiserror::Error;
@@ -148,23 +148,25 @@ pub fn combined_header(headers: &HeaderMap, name: &str) -> Option<String> {
     (!values.is_empty()).then(|| values.join(", "))
 }
 
-pub(super) fn retry_seconds(
-    header: &str,
-    now: i64,
-    parse_date: fn(&str) -> Option<i64>,
-) -> Result<f64, ReplyError> {
-    let raw = header.trim();
-    let number = if raw.contains('_') && !Regex::new("(^|[^0-9])_|_([^0-9]|$)")?.is_match(raw) {
-        raw.replace('_', "").parse::<f64>()
-    } else {
-        raw.parse()
-    };
-    if let Ok(delay) = number {
-        return Ok(delay.max(0.0));
+fn delay(header: &str, shift: i64, date: &dyn Fn() -> Option<i64>) -> Result<Decimal, ReplyError> {
+    let run = "[0-9](_?[0-9])*";
+    let rule = format!(r"(?i-u)^[+-]?(inf(inity)?|nan|({run}\.?|({run})?\.{run})(e[+-]?{run})?)$");
+    if !Regex::new(&rule)?.is_match(header) {
+        return date().map(Decimal::from).ok_or(ReplyError::RetryAfter);
     }
-    parse_date(raw)
-        .and_then(|stamp| stamp.saturating_sub(now).max(0).to_f64())
-        .ok_or(ReplyError::RetryAfter)
+    let raw = header.replace('_', "").to_ascii_lowercase();
+    let (base, power) = raw.split_once('e').unwrap_or((&raw, "0"));
+    // Half the smallest SDK delay, scaled by 10^324, separates backoff from a zero-nanosecond wait.
+    let exponent = power.parse::<i64>().unwrap_or(i64::MAX);
+    let shifted = format!("{base}e{}", exponent.saturating_add(shift));
+    let midpoint = Decimal::from_i128_with_scale(24_703_282_292_062_327_208_828_439_643, 28);
+    Ok(match base.trim_matches(['+', '0', '.']) {
+        "inf" | "infinity" => Decimal::MAX,
+        value if value.starts_with('-') || matches!(value, "" | "nan") => Decimal::ZERO,
+        _ if power.starts_with('-') && exponent == i64::MAX => Decimal::ZERO,
+        _ if parse(&shifted).is_ok_and(|value| value <= midpoint) => Decimal::ZERO,
+        _ => parse(&raw).unwrap_or(Decimal::MAX).max(Decimal::new(1, 28)),
+    })
 }
 
 pub fn retry_delay(
@@ -172,38 +174,38 @@ pub fn retry_delay(
     headers: &HeaderMap,
     now: i64,
     backoff: Duration,
-    parse_date: fn(&str) -> Option<i64>,
+    date: fn(&str) -> Option<i64>,
 ) -> Result<Option<Duration>, GrantError> {
     let header = |name| combined_header(headers, name).filter(|value| !value.is_empty());
     let seconds = header("retry-after");
-    if status < 400
-        || (seconds.is_none() && !matches!(status, 408 | 429 | 500 | 502..=504 | 506..=998))
-    {
+    let retryable = matches!(status, 408 | 429 | 500 | 502..=504 | 506..=998);
+    if status < 400 || (seconds.is_none() && !retryable) {
         return Ok(None);
     }
-    let scale = seconds.as_ref().map_or(1000.0_f64, |_| 1.0);
-    let Some(value) = seconds
-        .or_else(|| header("retry-after-ms"))
-        .or_else(|| header("x-ms-retry-after-ms"))
-    else {
+    let (places, shift) = seconds.as_ref().map_or((3, 321), |_| (0, 324));
+    let aliases = ["retry-after-ms", "x-ms-retry-after-ms"];
+    let Some(value) = seconds.or_else(|| aliases.into_iter().find_map(header)) else {
         return Ok(Some(backoff));
     };
-    let delay = retry_seconds(&value, now, parse_date)
+    let raw = value.trim();
+    let amount = delay(raw, shift, &|| date(raw).map(|at| at.saturating_sub(now)))
         .map_err(|error| rejected(status, combined_header(headers, "content-type"), error))?;
-    let wait = delay.div(scale);
-    let duration = Duration::try_from_secs_f64(wait).unwrap_or(Duration::MAX);
-    Ok(Some(if wait > 0.0 { duration } else { backoff }))
+    let scale = Decimal::new(1, places);
+    let mut wait = amount.checked_mul(scale).unwrap_or(Decimal::MAX);
+    wait.rescale(9);
+    let nanos = wait.fract().mantissa().to_u32().unwrap_or_default();
+    Ok(Some(match wait.to_u64() {
+        _ if amount <= Decimal::ZERO => backoff,
+        Some(secs) => Duration::new(secs, nanos),
+        None => Duration::MAX,
+    }))
 }
 
 pub trait Transport: Send + Sync {
     fn send(&self, request: &HttpRequest) -> io::Result<HttpReply>;
 
-    fn send_grant(
-        &self,
-        request: &HttpRequest,
-        _clock: &dyn Clock,
-    ) -> Result<GrantReply, GrantError> {
-        let reply = self.send(request)?;
+    fn send_grant(&self, post: &HttpRequest, _clock: &dyn Clock) -> Result<GrantReply, GrantError> {
+        let reply = self.send(post)?;
         Ok(GrantReply {
             status: reply.status,
             content_type: None,

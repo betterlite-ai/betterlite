@@ -3,7 +3,9 @@
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::time::Duration;
 
+use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretSlice, SecretString};
 
@@ -11,9 +13,7 @@ use crate::azure_client_secret::transport::HttpReply;
 use crate::azure_username_password::UsernamePasswordError;
 use crate::azure_username_password::provider::UsernamePasswordProvider;
 use crate::azure_username_password::token::PasswordTokenError;
-use crate::azure_username_password::transport::{
-    GrantReply, HttpRequest, ReplyError, retry_seconds,
-};
+use crate::azure_username_password::transport::{GrantReply, HttpRequest, ReplyError, retry_delay};
 
 use fixture::{
     CLIENT, Fixture, HOST, Reply, USERNAME, form_map, input, input_for, openid, scope_set, token,
@@ -239,6 +239,8 @@ fn replay_header(name: &str, bytes: &[u8]) {
     }
 }
 
+const BACKOFF: Duration = Duration::from_millis(1600);
+
 #[rstest]
 #[case::trailing_separator("1_", None)]
 #[case::double_separator("0__1", None)]
@@ -246,31 +248,65 @@ fn replay_header(name: &str, bytes: &[u8]) {
 #[case::leading_separator("_1", None)]
 #[case::fraction_separator("1._5", None)]
 #[case::exponent_separator("1_e2", None)]
-#[case::leading_point(".5", Some(0.5))]
-#[case::trailing_point("1.", Some(1.0))]
-#[case::exponent("1e-1", Some(0.1))]
-#[case::positive_exponent("1e1", Some(10.0))]
-#[case::separator("1_0", Some(10.0))]
-#[case::signed_fraction(" +.1_5E+0_1 ", Some(1.5))]
-#[case::seconds("5", Some(5.0))]
-#[case::fraction("1.5", Some(1.5))]
-#[case::negative("-1", Some(0.0))]
-#[case::infinity("inf", Some(f64::INFINITY))]
-#[case::signed_infinity("+InFiNiTy", Some(f64::INFINITY))]
-#[case::negative_infinity("-Infinity", Some(0.0))]
-#[case::nan("nan", Some(0.0))]
-#[case::signed_nan("-NaN", Some(0.0))]
-#[case::tiny("1e-29", Some(1e-29))]
+#[case::leading_point(".5", Some(Duration::from_millis(500)))]
+#[case::trailing_point("1.", Some(Duration::from_secs(1)))]
+#[case::exponent("1e-1", Some(Duration::from_millis(100)))]
+#[case::positive_exponent("1e1", Some(Duration::from_secs(10)))]
+#[case::separator("1_0", Some(Duration::from_secs(10)))]
+#[case::signed_fraction(" +.1_5E+0_1 ", Some(Duration::from_millis(1500)))]
+#[case::seconds("5", Some(Duration::from_secs(5)))]
+#[case::fraction("1.5", Some(Duration::from_millis(1500)))]
+#[case::negative("-1", Some(BACKOFF))]
+#[case::infinity("inf", Some(Duration::MAX))]
+#[case::signed_infinity("+InFiNiTy", Some(Duration::MAX))]
+#[case::negative_infinity("-Infinity", Some(BACKOFF))]
+#[case::nan("nan", Some(BACKOFF))]
+#[case::signed_nan("-NaN", Some(BACKOFF))]
+#[case::tiny("1e-29", Some(Duration::ZERO))]
+#[case::underflow("1e-999", Some(BACKOFF))]
+#[case::below_midpoint("2e-324", Some(BACKOFF))]
+#[case::above_midpoint("3e-324", Some(Duration::ZERO))]
+#[case::huge_negative_power("1e-9999999999999999999999", Some(BACKOFF))]
+#[case::huge_positive_power("1e9999999999999999999999", Some(Duration::MAX))]
+#[case::negative_overflow("-1e999", Some(BACKOFF))]
+#[case::negative_invalid("-1e_1", None)]
+#[case::invalid_infinity("inf_1", None)]
+#[case::overflow("1e999", Some(Duration::MAX))]
+#[case::zero_exponent("0e999", Some(BACKOFF))]
+#[case::balanced("1000000000000000000000000000000e-30", Some(Duration::from_secs(1)))]
+#[case::precise(
+    "9007199254740995e-9",
+    Some(Duration::from_nanos(9_007_199_254_740_995))
+)]
+#[case::large("20000000000.125", Some(Duration::new(20_000_000_000, 125_000_000)))]
+#[case::nanosecond_rounding("1.6e-9", Some(Duration::from_nanos(2)))]
 #[case::exponent_missing_digits("1e+", None)]
 #[case::exponent_leading_separator("1e_1", None)]
 #[case::exponent_trailing_separator("1e1_", None)]
 #[case::repeated_sign("-+.5", None)]
 #[case::double_point("1.2.3", None)]
-fn azure_retry_after(#[case] raw: &str, #[case] expected: Option<f64>) {
-    let result = retry_seconds(raw, fixture::NOW, |_| None);
+fn azure_retry_after(#[case] raw: &str, #[case] expected: Option<Duration>) {
+    let mut headers = HeaderMap::new();
+    headers.insert("retry-after", HeaderValue::from_str(raw).unwrap());
+    let result = retry_delay(429, &headers, fixture::NOW, BACKOFF, |_| None);
     if let Some(wait) = expected {
-        assert_eq!(result.unwrap().to_bits(), wait.to_bits());
+        assert_eq!(result.unwrap(), Some(wait));
     } else {
-        assert!(matches!(result, Err(ReplyError::RetryAfter)));
+        let cause = rejection_cause(result.unwrap_err(), 429, None);
+        assert!(matches!(cause, ReplyError::RetryAfter));
     }
+}
+
+#[rstest]
+#[case::precise("9007199254740995e-6", Duration::from_nanos(9_007_199_254_740_995))]
+#[case::fraction("1.234567", Duration::from_nanos(1_234_567))]
+#[case::tiny("1e-29", Duration::ZERO)]
+#[case::underflow("2e-321", BACKOFF)]
+#[case::subnormal("3e-321", Duration::ZERO)]
+#[case::overflow("1e999", Duration::MAX)]
+fn fractional_retry_milliseconds(#[case] raw: &'static str, #[case] expected: Duration) {
+    let mut headers = HeaderMap::new();
+    headers.insert("retry-after-ms", HeaderValue::from_static(raw));
+    let delay = retry_delay(429, &headers, fixture::NOW, BACKOFF, |_| None).unwrap();
+    assert_eq!(delay, Some(expected));
 }
