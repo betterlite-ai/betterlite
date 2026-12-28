@@ -198,41 +198,40 @@ fn replays_the_azure_username_password_corpus() {
     assert!(replayed > 0_usize);
 }
 
+fn rejection_cause(
+    error: UsernamePasswordError,
+    expected_status: u16,
+    expected_media: Option<&str>,
+) -> ReplyError {
+    let UsernamePasswordError::Authentication {
+        status,
+        sdk_status: None,
+        source: PasswordTokenError::RejectedReply { media_type, source },
+    } = error
+    else {
+        panic!("expected a rejected grant reply");
+    };
+    assert_eq!(status, expected_status);
+    assert_eq!(media_type.as_deref(), expected_media);
+    source
+}
+
 fn replay_retry(name: &str, bytes: &[u8]) {
     let mut headers = HeaderMap::new();
     headers.insert("retry-after", HeaderValue::from_bytes(bytes).unwrap());
-    let delay = retry_delay(429, &headers, fixture::NOW, Duration::ZERO);
+    let delay = retry_delay(429, &headers, fixture::NOW, Duration::ZERO)
+        .map_err(|error| rejection_cause(error, 429, None));
     match name {
         "header_retry_date" => assert_eq!(delay.unwrap(), Some(Duration::from_secs(3))),
         "header_retry_decimal" => assert_eq!(delay.unwrap(), Some(Duration::from_millis(1250))),
         "header_retry_maximum" => assert_eq!(delay.unwrap(), Some(Duration::MAX)),
-        "header_retry_overflow" => assert!(matches!(
-            delay,
-            Err(UsernamePasswordError::Authentication {
-                status: 429,
-                sdk_status: None,
-                source: PasswordTokenError::RejectedReply {
-                    media_type: None,
-                    source: ReplyError::RetryNumber(_),
-                },
-            })
-        )),
+        "header_retry_overflow" => assert!(matches!(delay, Err(ReplyError::RetryNumber(_)))),
         "header_retry_joined"
         | "header_retry_invalid"
         | "header_retry_trailing_separator"
         | "header_retry_double_separator"
         | "header_retry_exponent_signs"
-        | "header_retry_leap_second" => assert!(matches!(
-            delay,
-            Err(UsernamePasswordError::Authentication {
-                status: 429,
-                sdk_status: None,
-                source: PasswordTokenError::RejectedReply {
-                    media_type: None,
-                    source: ReplyError::RetryAfter(_),
-                },
-            })
-        )),
+        | "header_retry_leap_second" => assert!(matches!(delay, Err(ReplyError::RetryAfter(_)))),
         other => panic!("unexpected retry header {other}"),
     }
 }
@@ -251,17 +250,11 @@ fn replay_media(category: &str, bytes: &[u8]) {
             UsernamePasswordError::Authentication {
                 status: 403,
                 sdk_status: Some(403),
-                source: PasswordTokenError::OAuth { .. },
-            }
+                source: PasswordTokenError::OAuth { code: Some(code), .. },
+            } if code == "invalid_grant"
         ));
     } else {
-        assert!(matches!(rejection, UsernamePasswordError::Authentication {
-            status: 403,
-            sdk_status: None,
-            source: PasswordTokenError::RejectedReply {
-                media_type: Some(media),
-                source: ReplyError::UnsupportedMediaType,
-            },
-        } if media == header));
+        let cause = rejection_cause(rejection, 403, Some(header));
+        assert!(matches!(cause, ReplyError::UnsupportedMediaType));
     }
 }
