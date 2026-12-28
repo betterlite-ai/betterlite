@@ -87,15 +87,18 @@ def check_chat_mapping(*, asynchronous: bool) -> dict[str, str]:
     deployed = router.model_list[0]["litellm_params"]
     encoded = {"started": started.isoformat()}
     original = {"started": started}
-    extras: dict[str, dict[str, None]] = {"metadata": {"caching_groups": None}, "litellm_metadata": {}}
+    extras: dict[str, dict[str, None]] = {
+        "metadata": {"caching_groups": None},
+        "litellm_metadata": {},
+    }
     for key, extra in extras.items():
         assert deployed[key] == encoded
         assert request[key] == {**encoded, **extra}
         copied = router.default_litellm_params[key]
         assert copied.__class__ is UserDict
         assert copied == {**original, **extra}
-        assert router.chat.params[key] is copied
     assert metadata == original
+    assert router.chat.params is router.default_litellm_params
     return encoded
 
 
