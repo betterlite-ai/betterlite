@@ -29,6 +29,56 @@ steps:
       upstream_headers: [authorization, content-type]
       body: whole
       ignore: []
+  - name: prefer-call-key-and-forward-headers
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model: minimax-voice
+        input: Read the forecast.
+        voice: nova
+        api_key: sk-call
+        extra_headers: {X-Provider: custom}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: 0, data: {audio: "494433"}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type, x-provider]
+      body: whole
+  - name: voice-object-falls-back-to-id
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: minimax-voice, input: Read the forecast., voice: {voice_id: "", id: echo, name: nova}}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: 0, data: {audio: "494433"}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type]
+      body: whole
+  - name: omitted-voice-uses-minimax-default
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: minimax-voice, input: Read the forecast.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: 0, data: {audio: "494433"}}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-version]
+      upstream_headers: [authorization, content-type]
+      body: whole
   - name: rate-limited
     request:
       method: POST

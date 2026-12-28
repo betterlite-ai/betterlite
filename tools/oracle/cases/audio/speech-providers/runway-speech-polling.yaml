@@ -11,6 +11,7 @@ config: |-
     master_key: sk-test
   router_settings:
     num_retries: 0
+    disable_cooldowns: true
 env: {}
 steps:
   # An id would send the poll to api.dev.runwayml.com. speech_polls_and_downloads redirects that host to a fixture.
@@ -30,3 +31,57 @@ steps:
       upstream_headers: [authorization, content-type, x-runway-version]
       ignore:
         - {pointer: /error/message, why: betterlite writes its own missing task ID message}
+  - name: preserve-voice-object-and-call-credentials
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body:
+        model: runway-voice
+        input: Read the forecast.
+        voice: {type: runway-preset, presetId: James}
+        api_key: sk-call
+        extra_headers: {X-Runway-Version: "2028-04-04"}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: PENDING}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own missing task ID message}
+  - name: omitted-voice-selects-bernard
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice, input: Read the forecast.}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {status: PENDING}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own missing task ID message}
+  - name: malformed-submission-keeps-status-and-null-error-fields
+    request:
+      method: POST
+      path: /v1/audio/speech
+      headers: {authorization: Bearer sk-test, content-type: application/json}
+      body: {model: runway-voice, input: Read the forecast., voice: echo}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {body_kind: bytes, fixture: binary-response.bin, content_type: application/json}
+    compare:
+      headers: [content-type]
+      headers_present: [x-litellm-call-id]
+      upstream_headers: [authorization, content-type, x-runway-version]
+      body: whole
+      ignore:
+        - {pointer: /error/message, why: the two JSON decoders describe invalid input differently}
