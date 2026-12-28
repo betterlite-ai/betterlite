@@ -20,7 +20,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields, nonempty, parse_body};
+use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields, parse_body};
 use crate::openai_dispatch::{ReportedCost, ReportedUsage};
 
 pub(crate) type Incoming<T> = Frame<JsonObject, Option<ReportedUsage<T>>>;
@@ -93,7 +93,7 @@ impl Accumulator {
         let Some(mut projected) = parse_body(incoming.body, model, true)? else {
             return Ok((None, None));
         };
-        let mut show = projected.meaningful;
+        let mut show = projected.meaningful()?;
         for choice in &mut projected.chunk.choices {
             let Some(reason) = choice.finish_reason.take() else {
                 continue;
@@ -208,10 +208,20 @@ impl Accumulator {
 pub(crate) struct Projected {
     pub(crate) chunk: Chunk,
     pub(crate) extensions: Vec<JsonObject>,
-    pub(crate) meaningful: bool,
 }
 
 impl Projected {
+    fn meaningful(&self) -> Result<bool, ChunkError> {
+        let mut extra = self.extensions.iter().flat_map(JsonObject::values);
+        for choice in &self.chunk.choices {
+            let fields: JsonObject = serde_json::from_slice(&serde_json::to_vec(&choice.delta)?)?;
+            if choice.logprobs.is_some() || fields.values().any(nonempty) {
+                return Ok(true);
+            }
+        }
+        Ok(extra.any(nonempty))
+    }
+
     pub(crate) fn render(&mut self, mode: UsageMode) -> Result<JsonObject, ChunkError> {
         let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&self.chunk)?)?;
         let Some(Json::List(choices)) = reply.get_mut("choices") else {
@@ -233,5 +243,28 @@ impl Projected {
             reply.insert(String::from("trace"), value);
         }
         Ok(reply)
+    }
+}
+
+pub(crate) fn extensions_of(delta: &mut JsonObject) -> JsonObject {
+    let keys = [
+        "provider_specific_fields",
+        "annotations",
+        "images",
+        "audio",
+        "reasoning_items",
+    ];
+    keys.into_iter()
+        .filter_map(|key| delta.shift_remove_entry(key))
+        .filter(|(_, value)| !matches!(value, Json::Null))
+        .collect()
+}
+
+fn nonempty(value: &Json) -> bool {
+    match value {
+        Json::Object(fields) => !fields.is_empty(),
+        Json::List(items) => !items.is_empty(),
+        Json::Text(text) => !text.is_empty(),
+        Json::Null | Json::Number(_) | Json::Bool(_) => false,
     }
 }

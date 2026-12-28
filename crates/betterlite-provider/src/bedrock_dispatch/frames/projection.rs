@@ -1,7 +1,7 @@
 use super::failure::Failure;
 use super::usage::UsageRecord;
 use crate::stream_frames::StreamUsageState;
-use crate::stream_frames::reported_usage::{Frame as ReportedFrame, Incoming, Projected};
+use crate::stream_frames::reported_usage::{Frame as Report, Incoming, Projected, extensions_of};
 use betterlite_bedrock::{
     converse_events::response::{ConverseChunk, ConverseDelta},
     converse_usage::Usage as ConverseUsage,
@@ -20,11 +20,13 @@ use betterlite_streaming::stream_chunk_shaping::{
     ChunkShaper,
     decision::{is_chunk_non_empty, strip_role_from_delta},
     records::{ChunkResponseObject, StreamChunk},
+    usage_totals::{calculate_total_usage, record_usage_only_chunk},
 };
+use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-
+use serde_json::Number;
 #[derive(Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
     id: Option<String>,
@@ -61,11 +63,8 @@ impl<Delta, Tokens> Frame<Delta, Tokens> {
 impl From<ConverseChunk> for Frame<ConverseDelta, ConverseUsage> {
     fn from(mut chunk: ConverseChunk) -> Self {
         if !chunk.provider_specific_fields.is_empty() {
-            chunk
-                .delta
-                .provider_specific_fields
-                .get_or_insert_default()
-                .extend(chunk.provider_specific_fields);
+            let fields = chunk.delta.provider_specific_fields.get_or_insert_default();
+            fields.extend(chunk.provider_specific_fields);
         }
         let choice = Choice {
             delta: chunk.delta,
@@ -107,7 +106,6 @@ pub(super) fn stop(model: String, clock: DecoderClock) -> Result<StreamReply, Fa
 }
 #[rustfmt::skip]
 pub(super) fn apply_identity(reply: &mut StreamReply, shaper: &mut ChunkShaper) {
-    // A private opening report cannot set the id of the first visible choice.
     if reply.choices.is_empty() && shaper.response_id.is_none() {
         return;
     }
@@ -139,12 +137,58 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
             choice.delta.role = role;
         }
     } else {
-        // Keep private reports in arrival order so the shared builder sees each partial count.
         reply.choices.clear();
     }
-    Ok(emit || reply.usage.is_some())
+    if let Some(report) = &chunk.usage {
+        let held = !emit && delta.content.as_deref() == Some("") && report.cost.is_none();
+        record_usage_summary(shaper, chunk);
+        return Ok(!held);
+    }
+    Ok(emit)
 }
-
+const CACHE_CREATION: &str = "cache_creation_input_tokens";
+const CACHE_READ: &str = "cache_read_input_tokens";
+// LiteLLM's streamed usage keeps the counts and cache counters an earlier event reported, so the summary starts from them.
+fn record_usage_summary(shaper: &mut ChunkShaper, chunk: StreamChunk) {
+    let earlier = shaper
+        .chunks
+        .first()
+        .and_then(|summary| summary.usage.as_ref());
+    let previous = earlier.map(|usage| UsageCounts {
+        prompt: Some(usage.prompt_tokens),
+        completion: Some(usage.completion_tokens),
+        cache_creation: usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64),
+        cache_read: usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64),
+    });
+    let incoming = chunk.usage.as_ref().map(|usage| UsageCounts {
+        prompt: Some(usage.prompt_tokens),
+        completion: Some(usage.completion_tokens),
+        cache_creation: usage.extra.get(CACHE_CREATION).and_then(JsonValue::as_i64),
+        cache_read: usage.extra.get(CACHE_READ).and_then(JsonValue::as_i64),
+    });
+    let counts = absorb_usage_counts(previous.unwrap_or_default(), incoming.unwrap_or_default());
+    record_usage_only_chunk(shaper, chunk);
+    let mut total = calculate_total_usage(&shaper.chunks);
+    total.prompt_tokens = counts.prompt.unwrap_or(total.prompt_tokens);
+    total.completion_tokens = counts.completion.unwrap_or(total.completion_tokens);
+    total.total_tokens = total.prompt_tokens.saturating_add(total.completion_tokens);
+    if let Some(count) = counts.cache_creation {
+        total.extra.insert(
+            String::from(CACHE_CREATION),
+            JsonValue::Number(Number::from(count)),
+        );
+    }
+    if let Some(count) = counts.cache_read {
+        total.extra.insert(
+            String::from(CACHE_READ),
+            JsonValue::Number(Number::from(count)),
+        );
+    }
+    shaper.chunks.truncate(1);
+    if let Some(summary) = shaper.chunks.first_mut() {
+        summary.usage = Some(total);
+    }
+}
 pub(super) fn usage(
     chunk: StreamChunk,
     shaper: &mut ChunkShaper,
@@ -223,9 +267,8 @@ where
     let body = projected.render(UsageMode::Typed)?;
     if include_usage && let Some(mut usage) = incoming.usage {
         usage.tokens.fill_details(state);
-        return Ok(Some(serde_json::from_slice(&serde_json::to_vec(
-            &ReportedFrame { body, usage },
-        )?)?));
+        let report = Report { body, usage };
+        return Ok(Some(serde_json::from_slice(&serde_json::to_vec(&report)?)?));
     }
     Ok(Some(Json::Object(body)))
 }
@@ -235,46 +278,18 @@ pub(crate) fn parse_body(
     model: &str,
     include_usage: bool,
 ) -> Result<Option<Projected>, ChunkError> {
-    let mut meaningful = false;
     let mut extensions = Vec::new();
     if let Some(Json::List(choices)) = body.get_mut("choices") {
         for delta in choices.iter_mut().filter_map(delta_fields) {
-            let kept: JsonObject = [
-                "provider_specific_fields",
-                "annotations",
-                "images",
-                "audio",
-                "reasoning_items",
-            ]
-            .into_iter()
-            .filter_map(|key| delta.shift_remove_entry(key))
-            .filter(|(_, value)| !matches!(value, Json::Null))
-            .collect();
+            extensions.push(extensions_of(delta));
             delta.retain(|name, _value| TYPED_DELTA_KEYS.contains(&name.as_str()));
-            meaningful |= delta.values().chain(kept.values()).any(nonempty);
-            extensions.push(kept);
         }
     }
     let Some(chunk) = Chunk::parse(&serde_json::to_vec(&body)?, model, include_usage)? else {
         return Ok(None);
     };
-    meaningful |= chunk.choices.iter().any(|choice| choice.logprobs.is_some());
-    Ok(Some(Projected {
-        chunk,
-        extensions,
-        meaningful,
-    }))
+    Ok(Some(Projected { chunk, extensions }))
 }
-
-pub(crate) fn nonempty(value: &Json) -> bool {
-    match value {
-        Json::Object(fields) => !fields.is_empty(),
-        Json::List(items) => !items.is_empty(),
-        Json::Text(text) => !text.is_empty(),
-        Json::Null | Json::Number(_) | Json::Bool(_) => false,
-    }
-}
-
 pub(crate) fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
     if let Json::Object(fields) = choice
         && let Some(Json::Object(delta)) = fields.get_mut("delta")
