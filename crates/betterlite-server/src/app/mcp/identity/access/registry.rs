@@ -46,7 +46,9 @@ pub(super) async fn snapshot(registry: &McpRegistry) -> ServerRegistry {
     ServerRegistry::new(settings, config, database)
 }
 type Reads<'view> = LiveUnionReads<'view, McpTableStore<'view>, MCPToolsetRepository<'view>>;
-pub(super) fn union(view: Scope<'_>) -> ServerUnion<'_, Reads<'_>, Scope<'_>, AuthToolsetCache> {
+pub(in crate::app::mcp) fn union(
+    view: Scope<'_>,
+) -> ServerUnion<'_, Reads<'_>, Scope<'_>, AuthToolsetCache> {
     let data = view.data;
     let access = &data.sources.access;
     ServerUnion {
