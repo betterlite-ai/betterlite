@@ -1,5 +1,4 @@
 use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::sections::deployment_request_params::DeploymentRequestParams;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::Config;
 use betterlite_core::mock::chat::response as mock_chat;
@@ -14,7 +13,6 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogStore;
-use betterlite_openai::chat::deployment::request_params::merged_request;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
@@ -23,7 +21,6 @@ use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::bedrock_dispatch::runtime::chat_deployment_id;
 use betterlite_provider::provider::Provider;
-use betterlite_provider::provider::embedding::Adapter;
 use betterlite_provider::self_hosted_dispatch::runtime::{MediaClient, MediaSource};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::strategy_dispatch::accepted::accepted;
@@ -33,8 +30,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use mock::mock_settings;
-use secrecy::ExposeSecret as _;
-use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use self::entry::{EntryInputs, EntrySections, resolve_entry};
@@ -172,13 +167,8 @@ fn chat_deployments(
     for (index, deployment) in config.model_list.iter().enumerate() {
         let sections = EntrySections::of_config(config, index);
         let mut chat = resolve_entry(&inputs, deployment, sections)?;
+        // the Bedrock id reads the AWS settings the sections keep at this entry's index
         if deployment.model_info.id.is_none()
-            && let Some((adapter, _)) = Adapter::select(&chat, resolution.catalog)
-        {
-            bind_identity(config, index, &mut chat, &adapter);
-        }
-        // The remaining AWS chat adapters also use the per-row settings for their identity.
-        else if deployment.model_info.id.is_none()
             && matches!(
                 Provider::from_deployment(&chat, azure),
                 Ok(Provider::BedrockChat(_))
@@ -191,29 +181,6 @@ fn chat_deployments(
     // the builder owns the only model-list zip; the pins fill the deployment seam by id
     vertex_embedding::apply_pins(&mut resolved, &config.sections.vertex_embedding_dispatch);
     Ok(resolved)
-}
-
-fn bind_identity(config: &Config, index: usize, chat: &mut ChatDeployment, adapter: &Adapter) {
-    if matches!(adapter, Adapter::Sagemaker | Adapter::Bedrock) {
-        chat.model_id = chat_deployment_id(config, index, chat);
-    }
-    let auth = config.sections.azure_credentials.deployments.get(index);
-    if matches!(adapter, Adapter::Foundry)
-        && let Some(token) = auth.and_then(|row| row.azure_ad_token.as_ref())
-    {
-        let hash = Sha256::new_with_prefix(&chat.model_id).chain_update(token.expose_secret());
-        chat.model_id = hex::encode(hash.finalize());
-    }
-    if chat.request_params != DeploymentRequestParams::default() {
-        let defaults = serde_json::from_str(r#"{"messages":[]}"#)
-            .and_then(|empty| serde_json::to_vec(&merged_request(chat, &empty)))
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, index, "using row index for unencodable defaults");
-                index.to_be_bytes().to_vec()
-            });
-        let hash = Sha256::new_with_prefix(&chat.model_id).chain_update(defaults);
-        chat.model_id = hex::encode(hash.finalize());
-    }
 }
 
 fn unix_seconds() -> u64 {

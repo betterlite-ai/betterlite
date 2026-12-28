@@ -76,7 +76,7 @@ use crate::api::responses_routes::polling;
 use crate::app::inference::router_calls::slot;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::{io_token_limits, routing_budgets, routing_state::RoutingState};
-use crate::server::chat_setup::provider_call::Runtimes;
+use crate::server::chat_setup::provider_call::{Runtimes, embedding::Bindings};
 use crate::server::error::ChatCallsError;
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
@@ -91,6 +91,7 @@ pub struct ServerState {
     pub responses_polling: Arc<ResponsePollingStore>,
     pub config: Config,
     pub executor: Arc<ChatExecutor>,
+    pub(crate) embeddings: Bindings,
     pub redactor: Arc<Redactor>,
     pub routing: RoutingState,
     pub routing_budgets: Arc<routing_budgets::Slot>,
@@ -185,6 +186,7 @@ impl ServerState {
         Self {
             config: config.clone(),
             responses_polling: polling::store(config),
+            embeddings: Bindings::new(config, &executor, &shared),
             executor,
             redactor,
             managed_batch_store: Mutex::new(None),
@@ -275,7 +277,6 @@ impl ServerState {
             shared,
         }
     }
-
     // built on first use, since a fixture may still take the executor through Arc::get_mut after ServerState::new
     pub(crate) fn chat_calls(&self) -> Result<Arc<ChatCalls>, Arc<ChatCallsError>> {
         self.chat_calls
@@ -283,7 +284,6 @@ impl ServerState {
             .get_or_init(|| slot::chat_calls(self).map_err(Arc::new))
             .clone()
     }
-
     #[must_use]
     pub(crate) fn embedding_runtimes(&self) -> Runtimes<'_> {
         Runtimes {

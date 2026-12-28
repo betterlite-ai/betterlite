@@ -1,4 +1,12 @@
-use std::sync::Arc;
+use crate::state::shared::Shared;
+use betterlite_config::types::Config;
+use betterlite_core::dispatch::{Dispatch, NoRules, log::TracingCallLog};
+use betterlite_models::decisions::Json;
+use betterlite_provider::provider::embedding::{Adapter, Workers};
+use betterlite_reporting::safe_proxy_config::ConfigValue as Value;
+use betterlite_router::deployment_identity::stable_id::generate_model_id;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
@@ -137,4 +145,82 @@ fn studio_embedding_settings(inputs: &mut Deployment, settings: &VertexDispatchS
     }
 }
 
+pub(crate) struct Bindings {
+    pub executor: Arc<ChatExecutor>,
+    pub dispatch: Arc<Dispatch>,
+    pub ids: Vec<String>,
+    pub workers: Workers,
+}
+impl Bindings {
+    pub(crate) fn new(config: &Config, chat: &ChatExecutor, shared: &Shared) -> Self {
+        let mut deployments = chat.deployments.clone();
+        let mut client = chat.client.clone();
+        let mut clients = BTreeMap::new();
+        for (index, row) in deployments.iter_mut().enumerate() {
+            let selected = client.deployments.get(&row.model_id);
+            bind_id(config, shared, chat, index, row);
+            if let Some(http) = selected {
+                clients.insert(row.model_id.clone(), http.clone());
+            }
+        }
+        client.deployments = Arc::new(clients);
+        let ids = deployments.iter().map(|row| row.model_id.clone()).collect();
+        let log = Arc::new(TracingCallLog);
+        let dispatch = Dispatch::new(deployments.clone(), Arc::new(NoRules), log);
+        let rng = chat.random.lock().unwrap_or_else(PoisonError::into_inner);
+        let executor = Arc::new(ChatExecutor {
+            deployments,
+            client,
+            vertex_dispatch_settings: chat.vertex_dispatch_settings.clone(),
+            vertex_chat: None,
+            model_cost: Arc::clone(&chat.model_cost),
+            catalog: chat.catalog.clone(),
+            random: Mutex::new(rng.clone()),
+            clock: chat.clock,
+            next_id: chat.next_id,
+            mock: chat.mock.clone(),
+            mock_chat: chat.mock_chat,
+            mock_embedding: chat.mock_embedding,
+            redactor: chat.redactor.clone(),
+        });
+        Self {
+            executor,
+            dispatch: Arc::new(dispatch),
+            ids,
+            workers: Workers::default(),
+        }
+    }
+}
+fn bind_id(cfg: &Config, env: &Shared, chat: &ChatExecutor, pos: usize, row: &mut ChatDeployment) {
+    let catalog = &chat.model_cost.load().catalog;
+    if Adapter::select(row, catalog).is_some()
+        && !chat.mock.responses.contains_key(&row.model_id)
+        && let Some(model) = cfg.model_list.get(pos)
+        && model.model_info.id.is_none()
+        && let Some(Value::List(rows)) = cfg.document.values.get("model_list")
+        && let Some(Value::Object(entry)) = rows.get(pos)
+        && let Some(params) = entry.get("litellm_params")
+        && let Json::Object(fields) = resolved(params, env)
+    {
+        row.model_id = generate_model_id(&row.model_group, &fields);
+    }
+}
+fn resolved(value: &Value, shared: &Shared) -> Json {
+    let resolve = |item: &Value| resolved(item, shared);
+    match value {
+        Value::Null => Json::Null,
+        Value::Bool(flag) => Json::Bool(*flag),
+        Value::Number(number) => Json::Number(number.clone()),
+        Value::Text(text) => {
+            let env = &shared.environment;
+            let name = text.strip_prefix("os.environ/");
+            Json::Text(name.and_then(|key| env.get(key)).unwrap_or(text).clone())
+        }
+        Value::List(items) => Json::List(items.iter().map(resolve).collect()),
+        Value::Object(entries) => {
+            let fields = entries.iter().map(|(key, val)| (key.clone(), resolve(val)));
+            Json::Object(fields.collect())
+        }
+    }
+}
 mod tests;

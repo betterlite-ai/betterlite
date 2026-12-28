@@ -1,10 +1,9 @@
 use super::{
-    Call, Composition, EmbeddingResponse, Error, Headers, Json, Object, ProxiedClient, Reply,
-    convert, header_map, internal, refused,
+    Call, EmbeddingInput, EmbeddingResponse, Error, Headers, Object, ProxiedClient, Reply, convert,
+    header_map, internal, refused,
 };
-use crate::foundry_dispatch::credentials::Globals;
-use crate::foundry_dispatch::embedding::DispatchError::Embedding;
-use crate::foundry_dispatch::embedding::{Call as FoundryCall, DispatchError, dispatch};
+use crate::foundry_dispatch::credentials::{Globals, resolve_key};
+use crate::foundry_dispatch::embedding::{Call as Wire, DispatchError as ErrKind, dispatch};
 use betterlite_azure::image_transport::{ImageRequest, ImageTransport};
 use betterlite_config::sections::foundry_credentials::{API_BASE_VAR, API_KEY_VAR};
 use betterlite_foundry::chat::sources::NoSources;
@@ -18,18 +17,25 @@ use betterlite_foundry::embeddings::request::FoundryEmbeddingOptions;
 use betterlite_http::client_kind::ClientKind;
 use http::{HeaderMap, Method};
 use secrecy::ExposeSecret as _;
+use serde::Serialize;
 use std::{mem, time::Duration};
-
 impl EmbeddingClientFactory for Call<'_> {
     type Client = ProxiedClient;
     fn sync_client(&self, timeout: Duration) -> Self::Client {
-        let mut client = self.client.clone();
+        let mut client = self.context.client.clone();
         client.limits.read_timeout = timeout;
         client
     }
     fn async_client(&self, timeout: Duration) -> Self::Client {
         self.sync_client(timeout)
     }
+}
+#[derive(Serialize)]
+struct Text<'call> {
+    model: &'call str,
+    input: &'call EmbeddingInput,
+    #[serde(flatten)]
+    options: &'call FoundryEmbeddingOptions,
 }
 impl TextEmbedding for Call<'_> {
     async fn embed(&self, call: TextEmbeddingCall<'_>) -> Result<EmbeddingReply, Fault> {
@@ -41,11 +47,12 @@ impl TextEmbedding for Call<'_> {
             name: "authorization",
             source,
         })?;
-        let mut fields = call.options.passthrough.clone();
-        let input = convert(self.input).map_err(internal)?;
-        fields.insert("model".to_owned(), Json::Text(call.model.to_owned()));
-        fields.insert("input".to_owned(), input);
-        let body = serde_json::to_vec(&fields).map_err(|source| Fault::Encode { source })?;
+        let body = serde_json::to_vec(&Text {
+            model: call.model,
+            input: self.input,
+            options: call.options,
+        })
+        .map_err(|source| Fault::Encode { source })?;
         let request = ImageRequest::new(Method::POST, url.clone(), headers, body);
         let response = ImageTransport::send(&self.async_client(call.timeout), request)
             .await
@@ -58,15 +65,15 @@ impl TextEmbedding for Call<'_> {
         Ok(reply)
     }
 }
-
-pub(super) async fn embed(call: Call<'_>, azure: &Composition, out: &mut HeaderMap) -> Reply {
-    let key = azure.secret(API_KEY_VAR);
+pub(super) async fn embed(call: Call<'_>, out: &mut HeaderMap) -> Reply {
+    let azure = call.context.azure;
+    let env = azure.secret(API_KEY_VAR);
     let credentials = EntraParams::default().deployment_settings(&azure.environment);
     let globals = Globals {
         api_base: azure.globals.api_base.as_deref(),
         api_key: azure.globals.api_key.as_ref(),
         environment_api_base: azure.environment.get(API_BASE_VAR).map(String::as_str),
-        environment_api_key: key.as_ref(),
+        environment_api_key: env.as_ref(),
         headers: azure.globals.headers.as_ref(),
         environment: &azure.environment,
         credentials: &credentials,
@@ -77,7 +84,11 @@ pub(super) async fn embed(call: Call<'_>, azure: &Composition, out: &mut HeaderM
     send(call, &globals, out).await
 }
 async fn send(mut call: Call<'_>, globals: &Globals<'_>, out: &mut HeaderMap) -> Reply {
-    let request = FoundryCall {
+    let auth = &call.context.config.sections.azure_credentials.deployments;
+    let row = auth.get(call.index);
+    let token = row.and_then(|entry| entry.azure_ad_token.as_ref());
+    let key = resolve_key(call.deployment.api_key.as_ref(), globals);
+    let request = Wire {
         model: call.model,
         input: call.texts()?,
         options: FoundryEmbeddingOptions {
@@ -86,14 +97,13 @@ async fn send(mut call: Call<'_>, globals: &Globals<'_>, out: &mut HeaderMap) ->
             passthrough: mem::take(&mut call.options),
         },
         api_base: call.base,
-        api_key: call.deployment.api_key.as_ref(),
+        api_key: key.as_ref().or(token),
         params: &Object::new(),
         timeout: call.deployment.timeout,
         mode: ClientKind::Asynchronous,
     };
-    let reply = dispatch(&request, globals, None, &call, &call)
-        .await
-        .map_err(failure)?;
+    let sent = dispatch(&request, globals, None, &call, &call).await;
+    let reply = sent.map_err(failure)?;
     let headers = convert(reply.additional_headers).map_err(internal)?;
     *out = header_map(&headers).map_err(internal)?;
     Ok(EmbeddingResponse {
@@ -103,14 +113,14 @@ async fn send(mut call: Call<'_>, globals: &Globals<'_>, out: &mut HeaderMap) ->
         usage: reply.usage,
     })
 }
-fn failure(error: DispatchError) -> Error {
-    if let Embedding(Fault::Provider { status } | Fault::ReplyError { status }) = error {
+fn failure(error: ErrKind) -> Error {
+    if let ErrKind::Embedding(Fault::Provider { status } | Fault::ReplyError { status }) = error {
         return refused(status, HeaderMap::new());
     }
-    if let Embedding(Fault::Text(inner)) = error {
+    if let ErrKind::Embedding(Fault::Text(inner)) = error {
         return inner;
     }
-    if matches!(error, Embedding(Fault::ApiKeyMissing)) {
+    if matches!(error, ErrKind::Embedding(Fault::ApiKeyMissing)) {
         return Error::MissingApiKey;
     }
     internal(error)

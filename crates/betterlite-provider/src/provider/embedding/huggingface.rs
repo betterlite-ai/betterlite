@@ -6,48 +6,41 @@ use crate::model_hub_dispatch::HubDispatchError;
 use crate::model_hub_dispatch::credentials::Globals;
 use crate::model_hub_dispatch::embedding::{EmbeddingCall, EmbeddingDeps, embed as dispatch};
 use crate::model_hub_dispatch::transport::Pooled;
-use betterlite_config::sections::model_hub_credentials::Inner;
 use betterlite_openai::huggingface_embedding::error::HuggingfaceEmbeddingError;
 use betterlite_openai::huggingface_embedding::response::OrdinaryEncoder;
-use std::collections::BTreeMap;
-
+use secrecy::{ExposeSecret as _, SecretString};
 impl OrdinaryEncoder for Tokenizer {
     fn encode_ordinary(&self, text: &str) -> usize {
         self.engine.encode(text).map_or(0, |ids| ids.len())
     }
 }
-
 pub(super) async fn embed(call: Call<'_>, log: &mut LogContext<'_, '_>) -> Reply {
     let shared = call.shared;
-    let client = call.client;
+    let context = call.context;
+    let client = context.client;
     let transport = Pooled { client };
     let query = call.deployment.endpoint.query();
     let endpoint = call
         .base
         .map(|base| query.map_or_else(|| base.to_owned(), |suffix| format!("{base}?{suffix}")));
-    let keys = Inner::default();
-    let mut globals = Globals::from_settings(&keys);
-    globals.api_key = shared.credentials.api_key.as_ref();
+    let keys = &context.config.sections.model_hub_credentials.inner;
+    let mut globals = Globals::from_settings(keys);
+    let present = |key: &&SecretString| !key.expose_secret().is_empty();
+    globals.huggingface_key = globals.huggingface_key.filter(present);
+    globals.api_key = shared.credentials.api_key.as_ref().filter(present);
     let request = EmbeddingCall {
         model: call.model,
         input: call.texts()?,
-        api_key: call.deployment.api_key.as_ref(),
+        api_key: call.deployment.api_key.as_ref().filter(present),
         api_base: endpoint.as_deref(),
         headers: &call.headers,
         optional_params: &call.options,
-    };
-    let env = {
-        let live = shared.secrets.environment.lock().await;
-        ["HF_API_BASE", "HUGGINGFACE_API_BASE", "HUGGINGFACE_API_KEY"]
-            .into_iter()
-            .filter_map(|name| Some((name.to_owned(), live.get(name)?.clone())))
-            .collect::<BTreeMap<_, _>>()
     };
     let engine = shared.engine.clone();
     let deps = EmbeddingDeps {
         globals: &globals,
         scalar: matches!(call.input, EmbeddingInput::Text(_)),
-        environment: &env,
+        environment: context.environment,
         hub: &transport,
         post: &transport,
         encoder: &Tokenizer { engine },

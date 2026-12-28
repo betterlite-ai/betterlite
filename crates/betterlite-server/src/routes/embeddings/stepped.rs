@@ -30,7 +30,7 @@ use crate::state::ServerState;
 
 use super::cached::{Logged, Served, embedding_attempt};
 use super::failed::{pre_call_failed, step_failure};
-use super::vertex::WithCredentials;
+use super::vertex::Bound;
 use super::{EmbeddingState, StepParts, execute, internal_message, read_through, render};
 
 pub(super) struct StepRequest<'req> {
@@ -71,7 +71,10 @@ pub(super) async fn stepped_embedding(
     };
     let outcome = step.pre_call(input).await;
     let mut bound = state.clone();
-    bound.calls = Arc::new(WithCredentials(Arc::clone(server), bound.calls));
+    let view = &server.embeddings;
+    bound.executor = Arc::clone(&view.executor);
+    bound.dispatch = Arc::clone(&view.dispatch);
+    bound.calls = Arc::new(Bound(Arc::clone(server), bound.calls));
     match outcome {
         Ok(output) => Box::pin(routed_embedding(&bound, request, hooks, output, caller)).await,
         Err(error) => Box::pin(pre_call_failed(state, error, &hooks.key, server)).await,

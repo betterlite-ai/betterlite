@@ -1,17 +1,14 @@
 use super::{
-    Call, Error, Identity, Json, LogContext as Log, ManagedRegionWorker, Object, ProxiedClient,
-    Reply, Tokenizer, UpstreamResponse, Workers, convert, header_map, internal, invalid, refused,
+    Call, Error, Json, LogContext as Log, ManagedRegionWorker, Object, ProxiedClient, Reply,
+    Tokenizer, UpstreamResponse, Workers, convert, header_map, internal, invalid, refused,
 };
 use crate::bedrock_dispatch::gateway::stream_failure::stream_error;
 use crate::bedrock_dispatch::runtime::Sources;
-use crate::bedrock_other_dispatch::BedrockOtherRequest;
 use crate::bedrock_other_dispatch::call::{
     BedrockOtherOperation, EmbeddingInput as Input, EmbeddingOperation,
 };
-use crate::bedrock_other_dispatch::error::BedrockOtherError as Fault;
-use crate::bedrock_other_dispatch::execute::{Services, dispatch_embedding};
+use crate::bedrock_other_dispatch::execute::{Services, embedding};
 use crate::enterprise_ml_dispatch::{call::signing_params, transport::SharedCredentials};
-use crate::operation::OperationRequest;
 use betterlite_bedrock::aws_endpoints::provider::{
     BedrockEmbeddingProvider as Family, embedding_provider,
 };
@@ -20,7 +17,7 @@ use betterlite_bedrock::bedrock_embedding_io::transport::{
     ClientFactory, EmbeddingReply, EmbeddingRequest, EmbeddingTransport, ReplyRequest, Timeout,
     TransferError,
 };
-use betterlite_bedrock::embedding_call::error::EmbeddingCallError::{Cohere, Embedding};
+use betterlite_bedrock::embedding_call::error::EmbeddingCallError as Fault;
 use betterlite_bedrock::embedding_call::{Clock, EmbeddingCallResponse, EmbeddingEnvironment};
 use betterlite_bedrock::marengo_embeddings::params::map_openai_params;
 use betterlite_bedrock::marengo_three::is_marengo_3_model;
@@ -30,8 +27,7 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::cohere_legacy_embedding::error::CohereLegacyEmbeddingError as Legacy;
 use betterlite_openai::cohere_legacy_embedding::execute::LegacyEmbeddingTransport;
 use http::Method;
-use std::{convert::Infallible, mem, sync::Arc, time::SystemTime};
-
+use std::{mem, sync::Arc, time::SystemTime};
 impl Clock for Sources {
     fn now(&self) -> SystemTime {
         (self.now)()
@@ -90,11 +86,10 @@ fn mapped(model: &str, options: Object) -> Result<Object, Error> {
     });
     Ok(match (model, embedding_provider(model)) {
         (_, Some(Family::Twelvelabs)) => {
-            let params = map_openai_params(
-                is_marengo_3_model(Some(model)),
-                &convert(typed).map_err(internal)?,
-                convert(other).map_err(internal)?,
-            );
+            let version = is_marengo_3_model(Some(model));
+            let fields = convert(typed).map_err(internal)?;
+            let extra = convert(other).map_err(internal)?;
+            let params = map_openai_params(version, &fields, extra);
             return convert(params).map_err(internal);
         }
         ("amazon.titan-embed-text-v2:0", _) => v2::map_openai_params(&typed, other),
@@ -105,18 +100,17 @@ fn mapped(model: &str, options: Object) -> Result<Object, Error> {
 }
 fn operation<'call>(
     call: Call<'call>,
-    identity: &Identity<'call>,
     headers: &'call [(String, String)],
-) -> Result<EmbeddingOperation<'call>, Error> {
-    let runtime = identity.runtime;
+) -> Result<BedrockOtherOperation<'call, 'call, 'call, (), ()>, Error> {
+    let runtime = call.aws.runtime;
     let input = Input::Multiple(call.texts()?);
     let mut options = mapped(call.model, call.options)?;
-    if let Some(region) = &identity.settings.region_name {
+    if let Some(region) = &call.aws.settings.region_name {
         options.insert(String::from("aws_region_name"), Json::Text(region.clone()));
     }
     let deployment = call.deployment;
     let drop_params = deployment.drop_policy.drop_params;
-    Ok(EmbeddingOperation {
+    Ok(BedrockOtherOperation::Embedding(EmbeddingOperation {
         model: call.model,
         input,
         optional_params: signing_params(&options).map_err(internal)?,
@@ -129,16 +123,15 @@ fn operation<'call>(
         environment: EmbeddingEnvironment {
             variables: &runtime.credentials.native.environment,
             runtime_endpoint: runtime.endpoints.aws_bedrock_runtime_endpoint.as_deref(),
-            bearer_token: identity.settings.bearer_token.as_ref(),
+            bearer_token: call.aws.settings.bearer_token.as_ref(),
         },
-    })
+    }))
 }
-
 pub(super) async fn embed(mut call: Call<'_>, workers: &Workers, log: &mut Log<'_, '_>) -> Reply {
-    let identity = call.credentials()?;
+    let identity = call.aws;
     let region = &workers.region;
     let worker = region.get_or_try_init(|| async { ManagedRegionWorker::new() });
-    let mut bounded = call.client.clone();
+    let mut bounded = call.context.client.clone();
     let count = call.texts()?.len();
     let model = call.model;
     let batch = embedding_provider(model) == Some(Family::Cohere);
@@ -164,27 +157,27 @@ pub(super) async fn embed(mut call: Call<'_>, workers: &Workers, log: &mut Log<'
         files: &(),
     };
     let headers: Vec<_> = mem::take(&mut call.headers).into_iter().collect();
-    let request = OperationRequest::BedrockOther(BedrockOtherRequest);
-    let op = BedrockOtherOperation::Embedding(operation(call, &identity, &headers)?);
-    let reply = dispatch_embedding(request, op, &services, log).await;
+    let BedrockOtherOperation::Embedding(op) = operation(call, &headers)? else {
+        return Err(invalid("operation"));
+    };
+    let reply = embedding(op, &services, log).await;
     match reply.map_err(|error| failure(model, error))? {
         EmbeddingCallResponse::Batch(answer) => convert(answer),
         EmbeddingCallResponse::Legacy(answer) => convert(answer),
     }
     .map_err(internal)
 }
-fn failure(model: &str, error: Fault<Infallible>) -> Error {
+fn failure(model: &str, error: Fault) -> Error {
     let Some(status) = error.status() else {
         return internal(error);
     };
-    let (message, pairs) =
-        if let Fault::Embedding(Embedding(Provider { error: source, .. })) = error {
-            (source.error.message, source.response_headers)
-        } else if let Fault::Embedding(Cohere(Legacy::Status(source))) = error {
-            (source.message, source.headers.unwrap_or_default())
-        } else {
-            (String::new(), Vec::new())
-        };
+    let (message, pairs) = if let Fault::Embedding(Provider { error: source, .. }) = error {
+        (source.error.message, source.response_headers)
+    } else if let Fault::Cohere(Legacy::Status(source)) = error {
+        (source.message, source.headers.unwrap_or_default())
+    } else {
+        (String::new(), Vec::new())
+    };
     let code = stream_error("bedrock", model, status, &message).status;
     header_map(&pairs.into_iter().collect()).map_or_else(internal, |headers| refused(code, headers))
 }

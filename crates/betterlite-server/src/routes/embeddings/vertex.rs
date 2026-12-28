@@ -1,59 +1,52 @@
 use std::sync::Arc;
 
+use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult,
 };
-use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::deployment::Provider as DeploymentProvider;
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
-use betterlite_provider::provider::Provider;
-use betterlite_provider::provider::embedding::{Adapter, Context, Workers};
+use betterlite_provider::provider::embedding::{Adapter, Context};
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
-use secrecy::{ExposeSecret as _, SecretString};
 
 use super::embedding_mocks_resolve;
 use super::provider_route::embed as provider_embed;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::chat_setup::provider_call::embedding::provider_embedding_with;
-use crate::state::ServerState;
 
+type Next = Arc<dyn EmbeddingCall>;
+pub(super) struct Bound(pub(super) Arc<ServerState>, pub(super) Next);
 type Outcome = Result<EmbeddingResult, EmbeddingFailure>;
-pub(super) struct WithCredentials(
-    pub(super) Arc<ServerState>,
-    pub(super) Arc<dyn EmbeddingCall>,
-);
-
 #[async_trait]
-impl EmbeddingCall for WithCredentials {
-    async fn embed(&self, mut call: EmbeddingCallInput<'_>) -> Outcome {
-        let Self(server, calls) = self;
-        bind_key(server, &mut call.deployment);
-        calls.embed(call).await
-    }
-}
-
-fn bind_key(server: &ServerState, row: &mut ChatDeployment) {
-    let config = &server.config.sections;
-    let empty = |key: &SecretString| key.expose_secret().is_empty();
-    let global = config.azure_provider_globals.globals.api_key.as_ref();
-    let env = config.foundry_credentials.api_key.as_ref();
-    let hub = &config.model_hub_credentials.inner.huggingface_key;
-    match (Provider::slug(row), row.api_key.as_ref().is_none_or(empty)) {
-        ("huggingface", true) => row.api_key = hub.as_ref().filter(|key| !empty(key)).cloned(),
-        ("azure_ai", true) if global.is_none_or(empty) && env.is_none_or(empty) => {
-            let rows = server.executor.deployments.iter();
-            row.api_key = rows
-                .zip(&config.azure_credentials.deployments)
-                .find(|(deployment, _)| deployment.model_id == row.model_id)
-                .and_then(|(_, auth)| auth.azure_ad_token.clone());
+impl EmbeddingCall for Bound {
+    async fn embed(&self, call: EmbeddingCallInput<'_>) -> Outcome {
+        let Self(server, other) = self;
+        let view = &server.embeddings;
+        let row = &call.deployment;
+        let catalog = &view.executor.model_cost.load().catalog;
+        if let Some((adapter, model)) = Adapter::select(row, catalog)
+            && !embedding_mocks_resolve(&view.executor, row, call.request)
+                .map_err(EmbeddingFailure::Route)?
+        {
+            let client = &view.executor.client;
+            let runtimes = server.embedding_runtimes();
+            let context = Context {
+                client: client.deployments.get(&row.model_id).unwrap_or(client),
+                shared: runtimes.anthropic.map(Arc::as_ref),
+                azure: runtimes.azure,
+                workers: &view.workers,
+                ids: &view.ids,
+                config: &server.config,
+                environment: &server.shared.environment,
+            };
+            return Ok(Box::pin(adapter.embed(model, &call, context)).await?);
         }
-        _ => {}
+        other.embed(call).await
     }
 }
 
@@ -61,8 +54,6 @@ fn bind_key(server: &ServerState, row: &mut ChatDeployment) {
 struct EmbeddingCalls {
     executor: Arc<ChatExecutor>,
     azure: Arc<Composition>,
-    anthropic: Option<Arc<AnthropicRuntime>>,
-    workers: Workers,
     regional: Option<Arc<RegionalRuntime>>,
     self_hosted: Option<Arc<SelfHostedRuntime>>,
     subscription: Option<Arc<SubscriptionRuntime>>,
@@ -81,23 +72,6 @@ impl EmbeddingCall for EmbeddingCalls {
         if let Some(installed) = self.vertex_call(&call, mocked) {
             return installed.embed(call).await;
         }
-        let catalog = &self.executor.model_cost.load().catalog;
-        if !mocked && let Some((adapter, model)) = Adapter::select(&call.deployment, catalog) {
-            let client = &self.executor.client;
-            let id = &call.deployment.model_id;
-            let context = Context {
-                client: client.deployments.get(id).unwrap_or(client),
-                shared: self.anthropic.as_deref(),
-                azure: &self.azure,
-                workers: &self.workers,
-            };
-            return Ok(Box::pin(adapter.embed(model, &call, context)).await?);
-        }
-        self.fallback(call, mocked).await
-    }
-}
-impl EmbeddingCalls {
-    async fn fallback(&self, call: EmbeddingCallInput<'_>, mocked: bool) -> Outcome {
         let answered = if mocked {
             provider_embed(
                 &self.executor,
@@ -113,7 +87,7 @@ impl EmbeddingCalls {
                 &call.deployment,
                 call.request,
                 Runtimes {
-                    anthropic: self.anthropic.as_ref(),
+                    anthropic: None,
                     regional: self.regional.as_ref(),
                     self_hosted: self.self_hosted.as_ref(),
                     subscription: self.subscription.as_ref(),
@@ -161,8 +135,6 @@ pub(super) fn calls(
     Arc::new(EmbeddingCalls {
         executor,
         azure: Arc::clone(runtimes.azure),
-        anthropic: runtimes.anthropic.cloned(),
-        workers: Workers::default(),
         regional: runtimes.regional.cloned(),
         self_hosted: runtimes.self_hosted.cloned(),
         subscription: runtimes.subscription.cloned(),

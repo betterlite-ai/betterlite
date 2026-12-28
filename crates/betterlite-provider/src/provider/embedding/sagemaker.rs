@@ -7,13 +7,12 @@ use crate::enterprise_ml_dispatch::sap::SystemClock;
 use crate::enterprise_ml_dispatch::select::EmbeddingConfig;
 use crate::enterprise_ml_dispatch::transport::Pooled;
 use betterlite_bedrock::sagemaker_runtime::runtime::SagemakerEnvironment;
-
 pub(super) async fn embed(call: Call<'_>) -> Reply {
     let shared = call.shared;
-    let identity = call.credentials()?;
+    let identity = call.aws;
     let runtime = identity.runtime;
     let region = identity.settings.region_name.clone();
-    let client = call.client;
+    let client = call.context.client;
     let transport = Pooled { client };
     let engine = shared.engine.clone();
     let tokenizer = Tokenizer { engine };
@@ -54,14 +53,12 @@ async fn send(call: Call<'_>, context: &EmbeddingContext<'_>) -> Reply {
         headers: Some(call.headers),
         timeout: call.deployment.timeout,
     };
-    let reply = dispatch(&request, EmbeddingConfig::Sagemaker, context)
-        .await
-        .map_err(|error| {
-            error.status().map_or_else(
-                || internal(error),
-                |status| refused(if status == 500 { 503 } else { status }, HeaderMap::new()),
-            )
-        })?;
+    let sent = dispatch(&request, EmbeddingConfig::Sagemaker, context).await;
+    let reply = sent.map_err(|error| match error.status() {
+        Some(500) => refused(503, HeaderMap::new()),
+        Some(status) => refused(status, HeaderMap::new()),
+        None => internal(error),
+    })?;
     let EmbeddingReply::Sagemaker(answer) = reply else {
         return Err(unavailable(call.deployment));
     };
