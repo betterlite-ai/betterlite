@@ -66,7 +66,9 @@ class RouterCalls(calls.RouterCalls):
         self, native_router: NativeRouter, defaults: Mapping[str, CallValue] | None = None,
     ) -> None:
         super().__init__(native_router)
-        self.default_litellm_params = {} if defaults is None else _copy_params(defaults)
+        self.default_litellm_params: dict[str, CallValue] = (
+            {} if defaults is None else _copy_params(defaults)
+        )
         self.chat = RouterChat(self, self.default_litellm_params)
 
     def _apply_defaults(self, model: str, kwargs: dict[str, CallValue]) -> RouterStream | None:
