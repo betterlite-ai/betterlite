@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod adapter;
 mod chat;
 mod embedding;
 mod images;

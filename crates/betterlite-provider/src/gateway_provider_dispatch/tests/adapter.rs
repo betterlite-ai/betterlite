@@ -1,0 +1,160 @@
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::controls::control_options::ControlOptions;
+use betterlite_models::controls::json_value::JsonValue;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::embedding::EmbeddingRequest;
+use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
+use http::{HeaderMap, Method};
+use indexmap::IndexMap;
+
+use crate::azure_dispatch::call::Composition;
+use crate::operation::{
+    ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
+};
+use crate::prepared::deployment::Deployment;
+use crate::prepared::{PreparedRequest, Upstream};
+use crate::provider::Provider;
+
+fn deployment() -> Deployment {
+    let params = IndexMap::from([
+        (
+            "model".to_owned(),
+            JsonValue::Text("openai/seller".to_owned()),
+        ),
+        (
+            "api_key".to_owned(),
+            JsonValue::Text("seller-key".to_owned()),
+        ),
+        (
+            "api_base".to_owned(),
+            JsonValue::Text("https://mock/v3/".to_owned()),
+        ),
+    ]);
+    Deployment::from_params(params).unwrap()
+}
+
+fn adapter() -> Provider {
+    let provider = Provider::from_slug("edenai", &Arc::new(Composition::default())).unwrap();
+    assert_eq!(provider.name(), "edenai");
+    provider
+}
+
+fn catalog() -> CatalogCapabilities {
+    CatalogCapabilities {
+        chat_models: BTreeSet::new(),
+        text_models: BTreeSet::new(),
+    }
+}
+
+fn chat(stream: bool) -> OperationRequest {
+    let mut request = ChatRequest::parse(
+        br#"{"model":"public","messages":[{"role":"user","content":"hi"}],"temperature":1}"#,
+    )
+    .unwrap();
+    request.stream = stream;
+    let operation = Box::new(ChatOperation {
+        model: "openai/seller".to_owned(),
+        request,
+        control: ControlOptions::default(),
+    });
+    if stream {
+        OperationRequest::Stream(operation)
+    } else {
+        OperationRequest::Chat(operation)
+    }
+}
+
+#[test]
+fn gateway_sends_seller_chat_to_the_eden_base() {
+    let prepared = adapter()
+        .prepare(&chat(false), &deployment(), &catalog())
+        .unwrap();
+    let PreparedRequest::Chat(call) = prepared else {
+        panic!("expected chat")
+    };
+    assert_eq!(call.http.method, Method::POST);
+    assert_eq!(call.http.url.as_str(), "https://mock/v3/chat/completions");
+    assert_eq!(call.http.headers["authorization"], "Bearer seller-key");
+    assert!(call.http.headers["authorization"].is_sensitive());
+    let body: Object = serde_json::from_slice(&call.http.body).unwrap();
+    assert_eq!(body["model"], "openai/seller");
+    assert_eq!(body["messages"][0]["content"], "hi");
+    assert_eq!(body["temperature"], 1_i32);
+    assert!(!body.contains_key("stream_options"));
+}
+
+#[test]
+fn gateway_eden_stream_requests_usage() {
+    let prepared = adapter()
+        .prepare(&chat(true), &deployment(), &catalog())
+        .unwrap();
+    let PreparedRequest::Stream(call) = prepared else {
+        panic!("expected stream")
+    };
+    let body: Object = serde_json::from_slice(&call.http.body).unwrap();
+    assert_eq!(body["stream"].as_bool(), Some(true));
+    assert_eq!(
+        body["stream_options"]["include_usage"].as_bool(),
+        Some(true)
+    );
+}
+
+#[test]
+fn gateway_refuses_eden_chat_without_a_key() {
+    let mut target = deployment();
+    target.api_key = None;
+    let error = adapter()
+        .prepare(&chat(false), &target, &catalog())
+        .unwrap_err();
+    assert!(matches!(error, OperationError::MissingApiKey));
+}
+
+#[test]
+fn gateway_sends_and_decodes_eden_embeddings() {
+    let provider = adapter();
+    let request = EmbeddingRequest::parse(
+        br#"{"model":"public","input":"hello","dimensions":2,"headers":{"x-test":"caller"}}"#,
+    )
+    .unwrap();
+    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+        model: "openai/seller".to_owned(),
+        request,
+    }));
+    let prepared = provider
+        .prepare(&operation, &deployment(), &catalog())
+        .unwrap();
+    let PreparedRequest::Embedding(call) = &prepared else {
+        panic!("expected embedding")
+    };
+    assert_eq!(call.http.method, Method::POST);
+    assert_eq!(call.http.url.as_str(), "https://mock/v3/embeddings");
+    assert_eq!(call.http.headers["authorization"], "Bearer seller-key");
+    assert!(call.http.headers["authorization"].is_sensitive());
+    assert_eq!(call.http.headers["x-test"], "caller");
+    let body: Object = serde_json::from_slice(&call.http.body).unwrap();
+    assert!(!body.contains_key("headers"));
+    assert_eq!(body["model"], "openai/seller");
+    assert_eq!(body["input"], "hello");
+    assert_eq!(body["dimensions"], 2_i32);
+    let response = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: br#"{
+          "data":[{"index":0,"object":"embedding","embedding":[1,2]}],
+          "model":"openai/seller","usage":{"total_tokens":2}
+        }"#
+        .to_vec(),
+    };
+    let OperationResult::Embedding(answer) = provider
+        .decode(&prepared, Upstream::Buffered(response))
+        .unwrap()
+    else {
+        panic!("expected embedding answer")
+    };
+    assert_eq!(answer.model, "public");
+    assert_eq!(answer.usage.total_tokens, 2);
+    assert_eq!(answer.data.len(), 1);
+}

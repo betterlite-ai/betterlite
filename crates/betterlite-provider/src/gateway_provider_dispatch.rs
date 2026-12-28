@@ -1,3 +1,4 @@
+pub mod adapter;
 pub mod call;
 pub mod chat;
 pub mod context;

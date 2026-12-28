@@ -1,0 +1,227 @@
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::io::Error as IoError;
+
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_openai::chat_content::{Mode, RefuseDownloads};
+use betterlite_openai::compatible_wire::header_map;
+use betterlite_openai::edenai_chat;
+use betterlite_openai::edenai_common::{EdenAiEnv, PROVIDER, resolve_api_base};
+use betterlite_openai::edenai_embedding;
+use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers, Object};
+use http::{HeaderMap, Method};
+use secrecy::ExposeSecret as _;
+use serde::Serialize;
+use serde_json::Error as JsonError;
+use url::Url;
+
+use crate::openai_dispatch::OpenAi;
+use crate::operation::{
+    ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
+    RequestKind, success,
+};
+use crate::prepared::body::headers::{compatible_headers, supplied_error};
+use crate::prepared::body::{chat_fields, convert};
+use crate::prepared::deployment::Deployment;
+use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
+use crate::provider::Adapter;
+use crate::provider::credentials::{Passed, read_failure};
+use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
+use crate::transform_retry::TransformRetry;
+
+use super::context::first_secret;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EdenAi;
+
+impl Adapter for EdenAi {
+    const NAME: &'static str = PROVIDER;
+
+    async fn credentials<'call>(
+        &'call self,
+        _request: &'call OperationRequest,
+        deployment: &'call mut Deployment,
+    ) -> Result<(), OperationError> {
+        let Some(runtime) = &deployment.regional else {
+            return Ok(());
+        };
+        let key = first_secret([deployment.api_key.as_ref(), runtime.keys.api_key.as_ref()]);
+        deployment.api_key = match key {
+            Some(found) => Some(found),
+            None => runtime
+                .secrets
+                .secret_text("EDENAI_API_KEY")
+                .await
+                .map_err(read_failure)?,
+        };
+        if deployment.api_base.is_empty()
+            && let Some(base) = runtime
+                .secrets
+                .secret_text("EDENAI_API_BASE")
+                .await
+                .map_err(read_failure)?
+        {
+            base.expose_secret().clone_into(&mut deployment.api_base);
+        }
+        Ok(())
+    }
+
+    fn prepare(
+        &self,
+        request: &OperationRequest,
+        deployment: &Deployment,
+        catalog: &CatalogCapabilities,
+    ) -> Result<PreparedRequest, OperationError> {
+        if Passed::from(deployment).api_key.is_none() {
+            return Err(OperationError::MissingApiKey);
+        }
+        match request.kind() {
+            RequestKind::Chat(chat) => {
+                prepare_chat(chat, deployment, catalog).map(PreparedRequest::Chat)
+            }
+            RequestKind::Stream(chat) => {
+                prepare_chat(chat, deployment, catalog).map(PreparedRequest::Stream)
+            }
+            RequestKind::Embedding(embedding) => {
+                prepare_embedding(embedding, deployment).map(PreparedRequest::Embedding)
+            }
+            RequestKind::Other => Err(OperationError::UnsupportedOperation {
+                provider: PROVIDER.to_owned(),
+                operation: "provider endpoint".to_owned(),
+            }),
+        }
+    }
+
+    async fn execute(
+        &self,
+        client: &ProxiedClient,
+        prepared: &PreparedRequest,
+        _deployment: &Deployment,
+    ) -> Result<Upstream, OperationError> {
+        prepared.send(client).await
+    }
+
+    fn decode(
+        &self,
+        prepared: &PreparedRequest,
+        upstream: Upstream,
+    ) -> Result<OperationResult, OperationError> {
+        if let PreparedRequest::Embedding(call) = prepared
+            && let Upstream::Buffered(raw) = upstream
+        {
+            let response = success(raw)?;
+            let mut answer = edenai_embedding::transform_response(&response.body)
+                .map_err(|error| failure(error.status_code(), error.to_string()))?;
+            if let Some(model) = &call.client_model {
+                answer.response.model.clone_from(model);
+            }
+            return Ok(OperationResult::Embedding(Box::new(answer.response)));
+        }
+        OpenAi.decode(prepared, upstream)
+    }
+}
+
+fn prepare_chat(
+    chat: &ChatOperation,
+    deployment: &Deployment,
+    catalog: &CatalogCapabilities,
+) -> Result<Box<PreparedChat>, OperationError> {
+    let request = &chat.request;
+    let mut entries = request.supplied_header_entries().map_err(supplied_error)?;
+    if entries.is_empty()
+        && let Some(global) = deployment
+            .regional
+            .as_ref()
+            .and_then(|runtime| runtime.keys.headers.as_ref())
+    {
+        entries.extend(global.clone());
+    }
+    let headers = compatible_headers(deployment.api_key.as_ref(), &entries, deployment)?;
+    let base = resolve_api_base(Passed::from(deployment).api_base, &EdenAiEnv::default());
+    let mut fields = chat_fields(request, &chat.model, catalog, deployment)?;
+    fields.shift_remove("model");
+    fields.shift_remove("messages");
+    let input = edenai_chat::TransformInput {
+        model: &chat.model,
+        messages: &request.messages,
+        optional_params: &convert(fields)?,
+        environment: &BTreeMap::new(),
+        downloads: &RefuseDownloads,
+    };
+    let body = edenai_chat::transform_request(&input, Mode::AsyncSubclass)
+        .map_err(|error| failure(error.status_code(), error.to_string()))?;
+    prepared(
+        deployment,
+        request.model.clone(),
+        &gpt_complete_url(Some(&base)),
+        headers,
+        &body,
+    )
+}
+
+fn prepare_embedding(
+    embedding: &EmbeddingOperation,
+    deployment: &Deployment,
+) -> Result<Box<PreparedChat>, OperationError> {
+    let request = &embedding.request;
+    let mapped = edenai_embedding::map_openai_params(&convert(request)?, &Object::new());
+    let supplied: Option<Headers> = convert(request.passthrough.get("headers"))?;
+    let input = edenai_embedding::TransformInput {
+        model: &embedding.model,
+        input: &request.input,
+        optional_params: &mapped,
+        headers: &supplied.unwrap_or_default(),
+        api_key: deployment.api_key.as_ref(),
+        api_base: Passed::from(deployment).api_base,
+        env: &EdenAiEnv::default(),
+    };
+    let plan = edenai_embedding::plan_embedding(&input)
+        .map_err(|error| failure(error.status_code(), error.to_string()))?;
+    let headers = header_map(&plan.headers).map_err(encode_error)?;
+    prepared(
+        deployment,
+        request.model.clone(),
+        &plan.url,
+        headers,
+        &plan.body,
+    )
+}
+
+fn prepared<Body: Serialize>(
+    deployment: &Deployment,
+    client_model: Option<String>,
+    endpoint: &str,
+    headers: HeaderMap,
+    body: &Body,
+) -> Result<Box<PreparedChat>, OperationError> {
+    let url = Url::parse(endpoint).map_err(encode_error)?;
+    let bytes = serde_json::to_vec(body).map_err(|source| OperationError::Encode { source })?;
+    Ok(Box::new(PreparedChat {
+        http: PreparedHttp {
+            method: Method::POST,
+            url,
+            headers,
+            body: bytes,
+            deadline: deployment.timeout,
+            body_limit: None,
+        },
+        retry: TransformRetry::DISABLED,
+        client_model,
+    }))
+}
+
+fn encode_error<E: Error + Send + Sync + 'static>(error: E) -> OperationError {
+    OperationError::Encode {
+        source: JsonError::io(IoError::other(error)),
+    }
+}
+
+fn failure(status: u16, message: String) -> OperationError {
+    OperationError::Provider {
+        response: Box::new(UpstreamResponse {
+            status,
+            headers: HeaderMap::new(),
+            body: message.into_bytes(),
+        }),
+    }
+}
