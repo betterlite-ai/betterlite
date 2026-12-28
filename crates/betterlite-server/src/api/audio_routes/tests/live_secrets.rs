@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::str;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -9,7 +10,8 @@ use rstest::rstest;
 
 use super::provider_reads::configured_routes;
 use super::support::{
-    SPEECH_BODY, body_bytes, body_json, config_with, post, post_json, transcription_form,
+    Part, SPEECH_BODY, body_bytes, body_json, config_with, multipart, post, post_json,
+    transcription_form,
 };
 use crate::api::audio_routes::AudioState;
 use crate::api::audio_routes::production::upstream::{Upstream, serve};
@@ -32,8 +34,30 @@ environment_variables: {{OPENAI_API_KEY: local}}"
     configured_routes(config, Some(hosted), reader, None)
 }
 
-async fn upload(state: AudioState) {
-    let (content_type, payload) = transcription_form("whisper");
+fn keyed_form(key: &str) -> (String, Vec<u8>) {
+    multipart(&[
+        Part {
+            name: "model",
+            filename: None,
+            content_type: None,
+            value: b"whisper",
+        },
+        Part {
+            name: "api_key",
+            filename: None,
+            content_type: None,
+            value: key.as_bytes(),
+        },
+        Part {
+            name: "file",
+            filename: Some("a.wav"),
+            content_type: Some("audio/wav"),
+            value: b"RIFF-wav",
+        },
+    ])
+}
+
+async fn upload(state: AudioState, (content_type, payload): (String, Vec<u8>)) {
     let response = post(
         state,
         TRANSCRIPTION,
@@ -94,8 +118,31 @@ async fn send(state: AudioState, path: &str) {
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(body_bytes(response).await, b"audio");
     } else {
-        upload(state).await;
+        upload(state, transcription_form("whisper")).await;
     }
+}
+
+#[tokio::test]
+async fn live_multipart_key_skips_the_manager_and_stays_out_of_the_form() {
+    let upstream = Upstream {
+        calls: Arc::default(),
+        status: StatusCode::OK,
+        body: r#"{"text":"Hello"}"#,
+        media: "application/json",
+        location: None,
+    };
+    let (base, mut server) = serve(upstream.clone()).await;
+    let reader = Arc::new(RecordingReader::default());
+    set_key(&reader, "unused");
+    upload(routes(&base, KEY, &reader), keyed_form("caller-key")).await;
+    server.shutdown().await;
+    let calls = upstream.calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].headers["authorization"], "Bearer caller-key");
+    let form = str::from_utf8(&calls[0].body).unwrap();
+    assert!(!form.contains("caller-key"));
+    assert!(!form.contains("api_key"));
+    assert!(reader.reads.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -116,13 +163,18 @@ async fn live_transcription_keeps_a_deployment_key_and_reads_organization() {
     litellm_params: {{model: openai/whisper-1, api_base: '{base}/v1', api_key: deployed, timeout: 5}}"
     );
     let config = config_with(&source, &[]);
-    upload(configured_routes(config, None, &reader, None)).await;
+    let state = configured_routes(config, None, &reader, None);
+    upload(state.clone(), transcription_form("whisper")).await;
+    upload(state.clone(), keyed_form("caller-key")).await;
+    upload(state, keyed_form("")).await;
     server.shutdown().await;
     let calls = upstream.calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 3);
     assert_eq!(calls[0].path, TRANSCRIPTION);
     assert_eq!(calls[0].headers["authorization"], "Bearer deployed");
-    assert_eq!(*reader.reads.lock().unwrap(), ["OPENAI_ORGANIZATION"]);
+    assert_eq!(calls[1].headers["authorization"], "Bearer caller-key");
+    assert_eq!(calls[2].headers["authorization"], "Bearer deployed");
+    assert_eq!(*reader.reads.lock().unwrap(), ["OPENAI_ORGANIZATION"; 3]);
 }
 
 #[tokio::test]
