@@ -32,8 +32,14 @@ pub enum UsernamePasswordError {
     Authority(#[from] ClientSecretError),
     #[error(transparent)]
     Token(#[from] token::PasswordTokenError),
-    #[error("Authentication failed: {message}")]
-    Authentication { message: String },
+    #[error("Authentication failed: {source}")]
+    Authentication {
+        status: u16,
+        // Azure Identity attaches the HTTP response only when it can match the OAuth error.
+        sdk_status: Option<u16>,
+        #[source]
+        source: token::PasswordTokenError,
+    },
     #[error("Authentication failed: {source}")]
     Transport {
         #[source]

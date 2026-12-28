@@ -8,12 +8,13 @@ use crate::azure_client_secret::transport::Clock;
 
 use super::authority;
 use super::record::AuthenticationRecord;
-use super::token;
+use super::token::{self, IdentityTimes};
 use super::transport::Transport;
 use super::{DEFAULT_AUTHORITY_HOST, UsernamePasswordError, UsernamePasswordInput};
 
 // the azure-core bearer policy spends a token that has five minutes left, and the credential renews it
 const REUSE_WINDOW_SECONDS: i64 = 300;
+const CLOCK_SKEW_SECONDS: i64 = 120;
 pub const DEPRECATION_WARNING: &str = "UsernamePasswordCredential is deprecated, as it doesn't support multifactor authentication (MFA). For more details, see https://aka.ms/azsdk/identity/mfa.";
 
 #[derive(Clone)]
@@ -62,6 +63,20 @@ impl fmt::Debug for UsernamePasswordProvider {
     }
 }
 
+impl IdentityTimes {
+    fn check_skew(&self, now: i64) {
+        if self
+            .nbf
+            .is_some_and(|start| start > now.saturating_add(CLOCK_SKEW_SECONDS))
+        {
+            tracing::warn!("Azure ID token is not yet valid");
+        }
+        if self.exp < now.saturating_sub(CLOCK_SKEW_SECONDS) {
+            tracing::warn!("Azure ID token has expired");
+        }
+    }
+}
+
 impl UsernamePasswordProvider {
     pub fn new(
         input: &UsernamePasswordInput,
@@ -102,6 +117,9 @@ impl UsernamePasswordProvider {
         }
         let authority = self.authority()?;
         let response = token::request_token(&*self.transport, &authority, &self.input)?;
+        if let Some(times) = &response.identity_times {
+            times.check_skew(now);
+        }
         let expires_on = now
             .checked_add(response.expires_in)
             .ok_or(UsernamePasswordError::ExpiryOverflow)?;

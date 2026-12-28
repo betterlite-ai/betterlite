@@ -18,6 +18,7 @@ use fixture::{
 use scenarios::token_body;
 
 mod fixture;
+mod grant;
 mod logs;
 mod realm;
 mod scenarios;
@@ -171,7 +172,7 @@ fn replays_the_azure_username_password_corpus() {
             let path = entry?.path();
             let bytes = fs::read(&path)?;
             let name = path.file_name().unwrap().to_str().unwrap();
-            let decoded = decode_password_token(&bytes);
+            let decoded = decode_password_token(&bytes, CLIENT);
             match name.split('_').nth(1).unwrap() {
                 "ok" => assert!(decoded.is_ok(), "{name}"),
                 "bad" => assert!(decoded.is_err(), "{name}"),

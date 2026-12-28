@@ -1,0 +1,12 @@
+task: B10652
+deviations:
+  - what: An invalid password grant body produces a typed decode failure without logging the response text.
+    why: A malformed response can still contain access or refresh tokens. Logging the body would disclose them.
+    link: https://github.com/AzureAD/microsoft-authentication-library-for-python/blob/1.37.0/msal/oauth2cli/oauth2.py#L293-L296
+  - what: An ID token time warning or audience failure omits the decoded claims.
+    why: The claims can include the user's name and account identifiers. The failure or warning gives the reason without exposing the identity.
+    link: https://github.com/AzureAD/microsoft-authentication-library-for-python/blob/1.37.0/msal/oauth2cli/oidc.py#L43-L50
+  - what: A non-string OAuth error retains the SDK response status without copying an arbitrary error object into the message.
+    why: Nested provider values can include secrets. A text error description still supplies the message when present.
+    link: https://github.com/Azure/azure-sdk-for-python/blob/azure-identity_1.25.2/sdk/identity/azure-identity/azure/identity/_internal/interactive.py#L220-L223
+kept_bugs: []

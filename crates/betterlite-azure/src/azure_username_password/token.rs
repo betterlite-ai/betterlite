@@ -1,3 +1,7 @@
+use std::slice;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD_INDIFFERENT;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -30,19 +34,32 @@ pub struct PasswordToken {
     pub refresh_on: Option<i64>,
     pub refresh_in: Option<i64>,
     pub record: AuthenticationRecord,
+    pub(super) identity_times: Option<IdentityTimes>,
 }
 
 #[derive(Debug, Error)]
 pub enum PasswordTokenError {
+    #[error("HTTP Error: {0}")]
+    Http(u16),
+    #[error("unsupported token response media type")]
+    UnsupportedMediaType,
     #[error("the token response is not JSON")]
     Json(#[source] serde_json::Error),
     #[error("the token response has the wrong shape")]
     Shape(#[source] serde_json::Error),
-    #[error("the token response is missing access_token")]
-    AccessTokenMissing {
-        error: Option<String>,
-        error_description: Option<String>,
+    #[error("{}", description.as_deref().or(code.as_deref()).unwrap_or("the OAuth error is not text"))]
+    OAuth {
+        description: Option<String>,
+        code: Option<String>,
     },
+    #[error("{message}")]
+    AccessTokenMissing { message: String },
+    #[error("the identity token has no payload")]
+    MissingPayload,
+    #[error("the identity token payload is not base64")]
+    Encoding(#[from] base64::DecodeError),
+    #[error("the identity token audience does not include this client")]
+    Audience,
     #[error("the token response field {field} has the wrong type")]
     FieldType { field: &'static str },
     #[error("Failed to build AuthenticationRecord from unexpected identity token")]
@@ -51,31 +68,44 @@ pub enum PasswordTokenError {
     Shared(#[from] ClientSecretError),
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
+#[serde(default)]
 struct AccessEnvelope {
-    access_token: Option<TextField>,
-    error: Option<TextField>,
-    error_description: Option<TextField>,
+    access_token: TextField,
+    error: TextField,
+    error_description: TextField,
+    id_token: TextField,
+    client_info: TextField,
 }
 
 #[derive(Deserialize)]
 struct ClaimsEnvelope {
     id_token_claims: Option<IdentityClaims>,
-    client_info: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(untagged)]
 enum TextField {
-    Text(String),
+    Text(SecretString),
     Other(IgnoredAny),
+    #[default]
+    #[serde(skip)]
+    Missing,
 }
 
 impl TextField {
+    fn value(&self, field: &'static str) -> Result<Option<&str>, PasswordTokenError> {
+        match self {
+            Self::Text(text) => Ok(Some(text.expose_secret())),
+            Self::Missing => Ok(None),
+            Self::Other(_) => Err(PasswordTokenError::FieldType { field }),
+        }
+    }
+
     fn into_text(self) -> Option<String> {
         match self {
-            Self::Text(text) => Some(text),
-            Self::Other(_ignored) => None,
+            Self::Text(text) => Some(text.expose_secret().to_owned()),
+            Self::Other(_) | Self::Missing => None,
         }
     }
 }
@@ -85,39 +115,97 @@ struct RealmEnvelope {
     account_type: Option<String>,
 }
 
-pub fn decode_password_token(bytes: &[u8]) -> Result<PasswordToken, PasswordTokenError> {
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct IdentityTimes {
+    pub(super) exp: i64,
+    pub(super) nbf: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Audience {
+    One(String),
+    Many(Vec<String>),
+}
+
+#[derive(Deserialize)]
+struct RawIdentity {
+    aud: Audience,
+    #[serde(flatten)]
+    claims: IdentityClaims,
+    #[serde(flatten)]
+    times: IdentityTimes,
+}
+
+fn decode_identity(raw: &str, client_id: &str) -> Result<RawIdentity, PasswordTokenError> {
+    // MSAL relies on the direct TLS exchange with the token endpoint and decodes only the payload.
+    let payload = raw
+        .split('.')
+        .nth(1)
+        .ok_or(PasswordTokenError::MissingPayload)?;
+    let decoded = URL_SAFE_NO_PAD_INDIFFERENT.decode(payload)?;
+    let mut identity: RawIdentity =
+        serde_json::from_slice(&decoded).map_err(PasswordTokenError::Shape)?;
+    let audiences = match &identity.aud {
+        Audience::One(value) => slice::from_ref(value),
+        Audience::Many(values) => values.as_slice(),
+    };
+    let matched = audiences
+        .iter()
+        .find(|value| client_id.is_empty() || value.as_str() == client_id)
+        .ok_or(PasswordTokenError::Audience)?;
+    identity.claims.aud = Some(matched.clone());
+    Ok(identity)
+}
+
+fn missing_token(error: TextField, description: TextField) -> PasswordTokenError {
+    let detail = description.into_text().filter(|text| !text.is_empty());
+    if matches!(error, TextField::Missing) {
+        return PasswordTokenError::AccessTokenMissing {
+            message: detail
+                .unwrap_or_else(|| "the token response is missing access_token".to_owned()),
+        };
+    }
+    PasswordTokenError::OAuth {
+        description: detail,
+        code: error.into_text(),
+    }
+}
+
+pub fn decode_password_token(
+    bytes: &[u8],
+    client_id: &str,
+) -> Result<PasswordToken, PasswordTokenError> {
     let envelope: AccessEnvelope =
         serde_json::from_slice(bytes).map_err(PasswordTokenError::Json)?;
-    let access_token = match envelope.access_token {
-        Some(TextField::Text(token)) => SecretString::from(token),
-        Some(TextField::Other(_ignored)) => {
-            return Err(PasswordTokenError::FieldType {
-                field: "access_token",
-            });
-        }
+    let identity = envelope
+        .id_token
+        .value("id_token")?
+        .map(|raw| decode_identity(raw, client_id))
+        .transpose()?;
+    if envelope.access_token.value("access_token")?.is_none() {
+        return Err(missing_token(envelope.error, envelope.error_description));
+    }
+    let (claims, identity_times) = match identity {
+        Some(raw) => (Some(raw.claims), Some(raw.times)),
         None => {
-            return Err(PasswordTokenError::AccessTokenMissing {
-                error: envelope.error.and_then(TextField::into_text),
-                error_description: envelope.error_description.and_then(TextField::into_text),
-            });
+            let supplied: ClaimsEnvelope =
+                serde_json::from_slice(bytes).map_err(PasswordTokenError::Shape)?;
+            (supplied.id_token_claims, None)
         }
     };
-    let claims: ClaimsEnvelope =
-        serde_json::from_slice(bytes).map_err(PasswordTokenError::Shape)?;
     // the SDK builds the authentication record before it reads the expiry, so a bare access token fails here
-    let record = record::build(
-        claims.id_token_claims.as_ref(),
-        claims.client_info.as_deref(),
-    )
-    .map_err(PasswordTokenError::Record)?;
+    let record = record::build(claims.as_ref(), envelope.client_info.value("client_info")?)
+        .map_err(PasswordTokenError::Record)?;
     let token = decode_client_secret_token(bytes).map_err(PasswordTokenError::Shared)?;
     Ok(PasswordToken {
-        access_token,
+        access_token: token.access_token,
         expires_in: token.expires_in,
         token_type: token.token_type,
         refresh_on: token.refresh_on,
         refresh_in: token.refresh_in,
         record,
+        identity_times,
     })
 }
 
@@ -158,7 +246,9 @@ fn reject_federated(
     }
     if reply.status >= 400 {
         return Err(UsernamePasswordError::Authentication {
-            message: format!("HTTP Error: {}", reply.status),
+            status: reply.status,
+            sdk_status: None,
+            source: PasswordTokenError::Http(reply.status),
         });
     }
     let realm: RealmEnvelope = serde_json::from_slice(reply.body.expose_secret().as_bytes())
@@ -184,24 +274,7 @@ pub fn request_token(
         form: password_form(input, &decorated),
     };
     let reply = transport
-        .send(&request)
+        .send_grant(&request)
         .map_err(|source| UsernamePasswordError::Transport { source })?;
-    if reply.status >= 500 {
-        return Err(UsernamePasswordError::Authentication {
-            message: format!("HTTP Error: {}", reply.status),
-        });
-    }
-    match decode_password_token(reply.body.expose_secret().as_bytes()) {
-        Ok(token) => Ok(token),
-        Err(PasswordTokenError::AccessTokenMissing {
-            error,
-            error_description,
-        }) => Err(UsernamePasswordError::Authentication {
-            message: error_description
-                .filter(|text| !text.is_empty())
-                .or(error)
-                .unwrap_or_default(),
-        }),
-        Err(source) => Err(UsernamePasswordError::Token(source)),
-    }
+    reply.decode(&input.client_id)
 }
