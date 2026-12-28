@@ -9,6 +9,7 @@ use betterlite_bedrock::embedding_call::Clock;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::text_headers;
 use betterlite_models::decisions::{Extra, Json};
+use betterlite_models::params::ParameterError;
 use betterlite_models::resolution::{CatalogTables, ProviderIdentity, ResolutionRequest, resolve};
 use betterlite_models::source::CatalogStore;
 use betterlite_openai::compatible_embedding::error::EmbeddingError;
@@ -16,11 +17,11 @@ use betterlite_openai::compatible_embedding::{EmbeddingPlan, Mode, request_body,
 use betterlite_openai::compatible_wire::{EndpointType, validate_environment};
 use betterlite_openai::embedding::{EmbeddingInput, EmbeddingRequest};
 use betterlite_openai::openai_base_config::Headers;
-use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::azure_dispatch::{call, compose};
 use betterlite_provider::embedding_rerank_providers::FamilySettings;
 use betterlite_provider::ollama_generate::config::DEFAULT_API_BASE;
 use betterlite_provider::ollama_generate::embed::{embed_url, transform_embedding_request};
+use betterlite_provider::operation::OperationError;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -28,6 +29,7 @@ use serde_json::Number;
 use tokio::sync::OnceCell;
 
 use self::bedrock::Bedrock;
+use self::family::cohere_reply;
 use super::reply::{Reply, Vector};
 use super::{SemanticDeps, embedder::CallError};
 
@@ -44,6 +46,7 @@ pub struct Providers {
     global_base: Option<String>,
     ollama_base: String,
     encoding: Option<String>,
+    drop_params: bool,
 }
 
 #[derive(Deserialize)]
@@ -61,6 +64,8 @@ struct Params {
     headers: Option<Headers>,
     extra_headers: Option<Headers>,
     custom_llm_provider: Option<String>,
+    drop_params: Option<bool>,
+    allowed_openai_params: Option<Vec<String>>,
 }
 
 impl Params {
@@ -80,6 +85,13 @@ impl Params {
 #[derive(Deserialize)]
 struct NestedVectors {
     embeddings: Vec<Vec<f64>>,
+}
+
+fn embedding_options(args: &Extra, names: &[&str]) -> Extra {
+    args.iter()
+        .filter(|(name, value)| names.contains(&name.as_str()) && **value != Json::Null)
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
 }
 
 impl Providers {
@@ -123,6 +135,7 @@ impl Providers {
                 .env("OLLAMA_API_BASE")
                 .unwrap_or_else(|| DEFAULT_API_BASE.to_owned()),
             encoding: deps.env("LITELLM_DEFAULT_EMBEDDING_ENCODING_FORMAT"),
+            drop_params: deps.drop_params,
         }
     }
 
@@ -143,25 +156,19 @@ impl Providers {
     }
 
     pub(super) async fn embed(&self, args: Extra) -> Result<Reply, CallError> {
-        let (options, identity) = self.resolve(&args)?;
+        let (mut options, identity) = self.resolve(&args)?;
         let provider = identity.slug();
         let input = Json::Text(options.input.clone());
         let (url, mut headers, data) = match provider {
             "azure" => self.azure(&options)?,
-            "ollama" => {
-                let endpoint = self.ollama_url(options.api_base.as_deref());
-                let prompts = slice::from_ref(&options.input);
-                let body = transform_embedding_request(&options.model, prompts, &Object::new())
-                    .map_err(Box::new)?;
-                let fields = serde_json::from_value(serde_json::to_value(body)?)?;
-                (endpoint, Headers::new(), fields)
-            }
+            "ollama" => self.ollama(&options, &args)?,
             "openai" => self.openai(&options, &input)?,
-            "bedrock" => return self.bedrock(&options, &args).await,
+            "cohere" | "cohere_chat" => self.cohere(&options, &args)?,
+            "bedrock" => return Box::pin(self.bedrock(&options, &args)).await,
             _ => return self.family_embed(&options, &identity).await,
         };
-        headers.extend(options.headers.unwrap_or_default());
-        headers.extend(options.extra_headers.unwrap_or_default());
+        headers.extend(options.headers.take().unwrap_or_default());
+        headers.extend(options.extra_headers.take().unwrap_or_default());
         let plan = EmbeddingPlan {
             url,
             headers,
@@ -170,19 +177,47 @@ impl Providers {
             timeout: Duration::try_from_secs_f64(options.timeout)?,
             mode: Mode::Async,
         };
-        self.send(&plan, provider == "ollama").await
+        let reply = send_embedding(&self.client, &plan)
+            .await
+            .map_err(Box::new)?;
+        normalize_reply(provider, &options, reply)
     }
 
-    async fn send(&self, plan: &EmbeddingPlan, nested: bool) -> Result<Reply, CallError> {
-        let sent = send_embedding(&self.client, plan).await;
-        let value = serde_json::to_value(sent.map_err(Box::new)?)?;
-        if nested {
-            let reply: NestedVectors = serde_json::from_value(value)?;
-            let vectors = reply.embeddings.into_iter();
-            let data = vectors.map(|embedding| Vector { embedding }).collect();
-            return Ok(Reply { data });
+    fn ollama(&self, params: &Params, args: &Extra) -> Result<(String, Headers, Extra), CallError> {
+        let fields = embedding_options(args, &["dimensions", "truncate", "keep_alive", "options"]);
+        let native = serde_json::from_value(serde_json::to_value(fields)?)?;
+        let prompts = slice::from_ref(&params.input);
+        let body =
+            transform_embedding_request(&params.model, prompts, &native).map_err(Box::new)?;
+        let base = self
+            .global_base
+            .as_deref()
+            .or(params.api_base.as_deref())
+            .unwrap_or(&self.ollama_base);
+        Ok((
+            embed_url(base),
+            Headers::new(),
+            serde_json::from_value(serde_json::to_value(body)?)?,
+        ))
+    }
+
+    fn dimensions(&self, params: &Params) -> Result<Option<u32>, CallError> {
+        let explicit = params
+            .allowed_openai_params
+            .as_ref()
+            .is_some_and(|names| names.iter().any(|name| name == "dimensions"));
+        if params.dimensions.is_none() || params.model.contains("text-embedding-3") || explicit {
+            return Ok(params.dimensions);
         }
-        Ok(serde_json::from_value(value)?)
+        if self.drop_params || params.drop_params == Some(true) {
+            return Ok(None);
+        }
+        Err(CallError::from(Box::new(OperationError::Parameters {
+            source: ParameterError::Unsupported {
+                model: params.model.clone(),
+                names: vec!["dimensions".to_owned()],
+            },
+        })))
     }
 
     fn openai(&self, params: &Params, input: &Json) -> Result<(String, Headers, Extra), CallError> {
@@ -198,7 +233,7 @@ impl Providers {
             headers.insert("OpenAI-Organization".to_owned(), org.clone());
         }
         let mut extra = Extra::new();
-        if let Some(size) = params.dimensions {
+        if let Some(size) = self.dimensions(params)? {
             extra.insert("dimensions".to_owned(), Json::Number(Number::from(size)));
         }
         if let Some(user) = &params.user {
@@ -214,15 +249,6 @@ impl Providers {
             headers,
             request_body(params.model.clone(), input, extra),
         ))
-    }
-
-    fn ollama_url(&self, deployment: Option<&str>) -> String {
-        let base = self
-            .global_base
-            .as_deref()
-            .or(deployment)
-            .unwrap_or(&self.ollama_base);
-        embed_url(base)
     }
 
     fn azure(&self, params: &Params) -> Result<(String, Headers, Extra), CallError> {
@@ -247,5 +273,21 @@ impl Providers {
             text_headers(&http.headers),
             serde_json::from_slice(&http.body)?,
         ))
+    }
+}
+
+fn normalize_reply(provider: &str, options: &Params, reply: Json) -> Result<Reply, CallError> {
+    match provider {
+        "cohere" | "cohere_chat" => cohere_reply(reply, &options.model, &options.input),
+        "ollama" => {
+            let wire: NestedVectors = serde_json::from_value(serde_json::to_value(reply)?)?;
+            let data = wire
+                .embeddings
+                .into_iter()
+                .map(|embedding| Vector { embedding })
+                .collect();
+            Ok(Reply { data })
+        }
+        _ => Ok(serde_json::from_value(serde_json::to_value(reply)?)?),
     }
 }

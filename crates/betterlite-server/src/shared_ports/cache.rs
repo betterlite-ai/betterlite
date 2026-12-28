@@ -192,6 +192,8 @@ impl CacheRuntimeEnv {
                 host: settings.sections.embedding_host_settings.clone(),
                 voyage: settings.sections.voyage_credentials.clone(),
             }),
+            drop_params: config
+                .is_some_and(|settings| settings.sections.drop_params.policy.global_drop_params),
             router: Arc::<RouterHandle>::clone(&self.router),
             factory: Arc::clone(&self.wiring.factory),
             cloud_target: None,

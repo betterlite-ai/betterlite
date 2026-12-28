@@ -10,6 +10,7 @@ use betterlite_config::loader::ConfigError;
 use betterlite_models::call_helpers::token_limit::coerce_token_limit;
 use betterlite_models::decisions::{Extra, Json};
 use betterlite_models::resolution::ResolutionError;
+use betterlite_openai::cohere_legacy_embedding::error::CohereLegacyEmbeddingError;
 use betterlite_openai::compatible_embedding::error::EmbeddingError;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_prompts::qdrant_semantic_cache::ports::{
@@ -32,6 +33,7 @@ use betterlite_router::semantic_embeddings::{
 use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
+use betterlite_tokenizer::engine::error::EngineError;
 use betterlite_tokenizer::engine::selection::Selector;
 use rust_decimal::prelude::ToPrimitive as _;
 use serde_json::Number;
@@ -115,6 +117,12 @@ pub(super) enum CallError {
     Timeout(#[from] TryFromFloatSecsError),
     #[error("invalid embedding reply")]
     Decode(#[from] serde_json::Error),
+    #[error(transparent)]
+    Cohere(#[from] Box<CohereLegacyEmbeddingError>),
+    #[error(transparent)]
+    Tokenizer(#[from] Box<EngineError>),
+    #[error("the embedding vocabulary is unavailable")]
+    Vocabulary,
 }
 
 impl EmbeddingFailure for CallError {
@@ -137,6 +145,9 @@ impl EmbeddingFailure for CallError {
             | Self::Deployment(_)
             | Self::Timeout(_)
             | Self::Decode(_)
+            | Self::Cohere(_)
+            | Self::Tokenizer(_)
+            | Self::Vocabulary
             | Self::Stream
             | Self::Unavailable
             | Self::Unsupported(_) => None,

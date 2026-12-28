@@ -102,6 +102,7 @@ fn deps(vars: &[(&str, &str)]) -> SemanticDeps {
         signing_clock: Arc::new(SystemClock),
         routing: Arc::default(),
         sdk: SdkSettings::default(),
+        drop_params: false,
         family: None,
         selector: selector(&client, None),
         router: Arc::new(Models::default()),

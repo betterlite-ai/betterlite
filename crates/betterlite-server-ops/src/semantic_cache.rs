@@ -53,6 +53,7 @@ pub struct SemanticDeps {
     pub selector: Arc<Selector>,
     pub sdk: Settings,
     pub family: Option<FamilySettings>,
+    pub drop_params: bool,
     pub router: Arc<dyn EmbeddingRouter>,
     pub factory: Arc<LiveClientFactory>,
     pub cloud_target: Option<Origin>,

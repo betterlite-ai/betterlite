@@ -12,10 +12,14 @@ use betterlite_bedrock::embedding_call::plan::{EmbeddingPlan as BedrockPlan, pla
 use betterlite_bedrock::embedding_call::sign::{AsyncSigningInput, sign_owned};
 use betterlite_bedrock::embedding_call::{Clock, EmbeddingCall, EmbeddingEnvironment, ParamMap};
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
+use betterlite_bedrock::titan_embeddings::{cohere, v2};
+use betterlite_prompts::arguments::json::Object;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use secrecy::SecretString;
 use serde_json::value::to_raw_value;
 
+use super::embedding_options;
+use super::family::cohere_reply;
 use super::{
     CallError, EmbeddingPlan, Extra, Json, Mode, Params, Providers, Reply, send_embedding,
 };
@@ -27,22 +31,36 @@ pub(super) struct Bedrock {
     signing: AwsSigningExecutor,
 }
 
-fn options(args: &Extra) -> Result<ParamMap, serde_json::Error> {
-    args.iter()
+fn options(model: &str, args: &Extra) -> Result<ParamMap, serde_json::Error> {
+    let standard = embedding_options(args, &["dimensions", "encoding_format"]);
+    let standard_fields = serde_json::from_value(serde_json::to_value(standard)?)?;
+    let mut native: Object = args
+        .iter()
         .filter(|(key, _)| {
             AUTHENTICATION_PARAMS.contains(&key.as_str())
                 || matches!(
                     key.as_str(),
-                    "dimensions"
-                        | "encoding_format"
-                        | "model_id"
+                    "model_id"
                         | "input_type"
                         | "normalize"
                         | "truncate"
                         | "embedding_types"
+                        | "output_dimension"
+                        | "embeddingTypes"
                 )
         })
-        .map(|(key, value)| to_raw_value(value).map(|raw| (key.clone(), raw)))
+        .map(|(key, value)| {
+            serde_json::from_value(serde_json::to_value(value)?).map(|field| (key.clone(), field))
+        })
+        .collect::<Result<_, _>>()?;
+    if model.contains("amazon.titan-embed-text-v2:0") {
+        native = v2::map_openai_params(&standard_fields, native);
+    } else if model.contains("cohere.embed") {
+        native = cohere::map_openai_params(&standard_fields, native);
+    }
+    native
+        .into_iter()
+        .map(|(key, value)| to_raw_value(&value).map(|raw| (key, raw)))
         .collect()
 }
 
@@ -74,7 +92,7 @@ impl Providers {
         Ok(EmbeddingCall {
             model: &params.model,
             input: slice::from_ref(&params.input),
-            optional_params: options(args)?,
+            optional_params: options(&params.model, args)?,
             api_base: params.api_base.as_deref(),
             extra_headers: Some(headers),
             api_key: params.api_key.as_ref(),
@@ -108,33 +126,32 @@ impl Providers {
             .cloned()
             .map(SecretString::from);
         let mut call = self.bedrock_call(params, args, &extra, token.as_ref())?;
-        let mut prepared = plan(
+        let mut prepared = Box::pin(plan(
             &mut call,
             &runtime.chain.secrets,
             &runtime.worker,
             &runtime.chain,
-        )
+        ))
         .await
         .map_err(Box::new)?;
-        let request = runtime
-            .signed(&mut prepared, params, extra, token)
+        let request = Box::pin(runtime.signed(&mut prepared, params, extra, token))
             .await
             .map_err(Box::new)?;
-        self.bedrock_reply(&request, &prepared).await
+        self.bedrock_reply(&request, &prepared, &params.input).await
     }
 
     async fn bedrock_reply(
         &self,
         request: &EmbeddingPlan,
         prepared: &BedrockPlan,
+        input: &str,
     ) -> Result<Reply, CallError> {
-        if prepared.data.is_some() {
-            // Bedrock's Cohere model returns the legacy list of vectors.
-            return self.send(request, true).await;
-        }
         let raw = send_embedding(&self.client, request)
             .await
             .map_err(Box::new)?;
+        if prepared.data.is_some() {
+            return cohere_reply(raw, &prepared.model, input);
+        }
         let body = serde_json::from_value(serde_json::to_value(raw)?)?;
         let response = transform_response(
             &[body],

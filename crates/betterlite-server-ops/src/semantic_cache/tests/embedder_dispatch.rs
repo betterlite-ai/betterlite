@@ -1,7 +1,7 @@
 use betterlite_bedrock::embedding_call::Clock;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::super::routed::RoutedEmbeddings;
 use async_trait::async_trait;
@@ -12,9 +12,12 @@ use axum::{
     serve,
 };
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::{
     embedding_host_settings, embedding_provider_settings, voyage_credentials,
 };
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::decisions::Json as ModelValue;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use betterlite_provider::embedding_rerank_providers::FamilySettings;
@@ -23,12 +26,14 @@ use betterlite_sdk::call_wrapper::error::class_status;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use betterlite_sdk::router_single_calls::CallResult;
-use futures_util::future::{Either, select};
+use futures_util::future::{Either, join, select};
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::Number;
+use tokio::io::{AsyncBufReadExt as _, BufReader};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 
 use super::super::dispatch::Providers;
 use super::super::reply::Reply;
@@ -483,14 +488,12 @@ fn embedder_normalizes_mixed_vectors() {
 
 #[tokio::test]
 async fn embedder_resolves_cohere_by_catalog() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/v2/embed", listener.local_addr().unwrap());
     let route = post(
         |headers: HeaderMap, Json(body): Json<RequestMap>| async move {
             assert_eq!(headers["authorization"], "Bearer cohere-secret");
             let expected: RequestMap = serde_json::from_str(
                 r#"{
-                "model":"embed-english-v3.0","texts":["hello"],"input_type":"search_document"
+                "model":"embed-english-v3.0","texts":["hello"],"input_type":"search_query"
             }"#,
             )
             .unwrap();
@@ -498,28 +501,133 @@ async fn embedder_resolves_cohere_by_catalog() {
             r#"{"embeddings":{"float":[[0.75]]}}"#
         },
     );
-    let mut tasks = JoinSet::new();
-    tasks.spawn(async move {
-        serve(listener, Router::new().route("/v2/embed", route))
-            .await
-            .unwrap()
-    });
+    let (base, _server) = serve_routes(Router::new().route("/v2/embed", route)).await;
     let mut inputs = deps(&[
         ("OPENAI_API_KEY", "unrelated"),
         ("COHERE_API_KEY", "cohere-secret"),
     ]);
-    inputs.sdk.api_base = Some(base);
-    let params = REDIS.replace(
-        "redis_url",
-        r#"redis_semantic_cache_embedding_model":"embed-english-v3.0","redis_url"#,
+    let models = Arc::new(Models::default());
+    install(&models, &base);
+    let mut fields = deployment("embed-english-v3.0", &format!("{base}/v2/embed"), None);
+    fields.insert(
+        "input_type".to_owned(),
+        ModelValue::Text("search_query".to_owned()),
     );
-    let SemanticBackend::Redis(cache, _) = build(&params, &inputs) else {
-        panic!("expected Redis")
-    };
+    models.0.lock().unwrap().as_mut().unwrap().litellm_params = fields;
+    let _routing = attach(&mut inputs, &models);
+    let (cache, _) = redis_and_qdrant(&inputs);
     assert_eq!(
         cache.embedder.embed("hello", None).await.unwrap(),
         [0.75_f32]
     );
+}
+
+#[tokio::test]
+async fn embedder_cohere_default_keeps_credentials_from_global_endpoint() {
+    let unrelated = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_base = format!("http://{}", proxy.local_addr().unwrap());
+    let mut inputs = deps(&[("COHERE_API_KEY", "cohere-secret")]);
+    inputs.sdk.api_base = Some(format!("http://{}", unrelated.local_addr().unwrap()));
+    let env = [
+        ("HTTPS_PROXY".to_owned(), proxy_base),
+        ("NO_PROXY".to_owned(), "127.0.0.1".to_owned()),
+    ]
+    .into_iter()
+    .collect();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &env).unwrap();
+    inputs.client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let args = serde_json::from_str(
+        r#"{"model":"cohere/embed-english-v3.0","input":"private prompt","timeout":1}"#,
+    )
+    .unwrap();
+    let executor = Providers::new(&inputs);
+    let (result, ()) = join(executor.embed(args), expect_cohere_connect(proxy)).await;
+    let Err(_closed) = result else {
+        panic!("the test proxy never tunnels requests");
+    };
+    timeout(Duration::from_millis(20), unrelated.accept())
+        .await
+        .unwrap_err();
+}
+
+async fn expect_cohere_connect(listener: TcpListener) {
+    timeout(Duration::from_secs(2), async {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut line = String::new();
+        BufReader::new(socket).read_line(&mut line).await.unwrap();
+        assert!(line.starts_with("CONNECT api.cohere.ai:443 "));
+    })
+    .await
+    .unwrap();
+}
+
+async fn serve_routes(app: Router) -> (String, JoinSet<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { serve(listener, app).await.unwrap() });
+    (base, tasks)
+}
+
+#[tokio::test]
+async fn embedder_ollama_forwards_embedding_options() {
+    let route = post(|Json(body): Json<RequestMap>| async move {
+        let expected: RequestMap = serde_json::from_str(r#"{"model":"nomic","input":["hello"],"dimensions":2,"truncate":false,"keep_alive":"5m","options":{"num_ctx":512}}"#).unwrap();
+        assert_eq!(body, expected);
+        r#"{"embeddings":[[0.125,-0.5]]}"#
+    });
+    let (base, _server) = serve_routes(Router::new().route("/api/embed", route)).await;
+    let mut inputs = deps(&[]);
+    let models = Arc::new(Models::default());
+    install(&models, &base);
+    let mut fields = deployment("ollama/nomic", &base, None);
+    let native: RequestMap = serde_json::from_str(
+        r#"{"dimensions":2,"truncate":false,"keep_alive":"5m","options":{"num_ctx":512}}"#,
+    )
+    .unwrap();
+    fields.extend(native);
+    models.0.lock().unwrap().as_mut().unwrap().litellm_params = fields;
+    let _routing = attach(&mut inputs, &models);
+    let (redis, _) = redis_and_qdrant(&inputs);
+    assert_eq!(
+        redis.embedder.embed("hello", None).await.unwrap(),
+        [0.125_f32, -0.5_f32]
+    );
+}
+
+#[rstest]
+#[case::reject(r#"{}"#, false, None)]
+#[case::allow(r#"{"allowed_openai_params":["dimensions"]}"#, false, Some(true))]
+#[case::drop(r#"{"drop_params":true}"#, false, Some(false))]
+#[case::global_drop(r#"{"drop_params":false}"#, true, Some(false))]
+#[tokio::test]
+async fn embedder_openai_dimensions_policy(
+    #[case] policy: &str,
+    #[case] global: bool,
+    #[case] expected: Option<bool>,
+) {
+    let route = post(move |Json(body): Json<RequestMap>| async move {
+        assert_eq!(Some(body.contains_key("dimensions")), expected);
+        r#"{"data":[{"embedding":[0.125]}]}"#
+    });
+    let (base, _server) = serve_routes(Router::new().route("/embeddings", route)).await;
+    let mut inputs = deps(&[("OPENAI_API_KEY", "private"), ("OPENAI_API_BASE", &base)]);
+    inputs.drop_params = global;
+    let mut args: RequestMap = serde_json::from_str(
+        r#"{"model":"text-embedding-ada-002","input":"hello","timeout":1,"dimensions":2}"#,
+    )
+    .unwrap();
+    args.extend(serde_json::from_str::<RequestMap>(policy).unwrap());
+    let result = Providers::new(&inputs).embed(args).await;
+    if expected.is_some() {
+        assert_eq!(result.unwrap().data[0].embedding, [0.125_f64]);
+    } else {
+        let Err(error) = result else {
+            panic!("expected dimensions rejection");
+        };
+        assert!(error.to_string().contains("dimensions"));
+    }
 }
 
 #[test]
@@ -537,25 +645,51 @@ impl Clock for Fixed {
     }
 }
 
+#[rstest]
+#[case::v1(
+    "amazon.titan-embed-text-v1",
+    "{}",
+    r#"{"inputText":"hello"}"#,
+    r#"{"embedding":[0.125,-0.5],"inputTextTokenCount":1}"#
+)]
+#[case::v2(
+    "amazon.titan-embed-text-v2:0",
+    r#"{"encoding_format":"base64"}"#,
+    r#"{"inputText":"hello","embeddingTypes":["binary"]}"#,
+    r#"{"embedding":[0.125,-0.5],"inputTextTokenCount":1}"#
+)]
+#[case::cohere_list(
+    "cohere.embed-english-v3",
+    r#"{"dimensions":2}"#,
+    r#"{"input_type":"search_document","texts":["hello"],"output_dimension":2}"#,
+    r#"{"embeddings":[[0.125,-0.5]]}"#
+)]
+#[case::cohere_grouped(
+    "cohere.embed-english-v3",
+    r#"{"dimensions":2}"#,
+    r#"{"input_type":"search_document","texts":["hello"],"output_dimension":2}"#,
+    r#"{"response_type":"embeddings_by_type","embeddings":{"float":[[0.125,-0.5]]}}"#
+)]
 #[tokio::test]
-async fn embedder_signs_bedrock_for_selected_deployment() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
+async fn embedder_signs_bedrock_for_selected_deployment(
+    #[case] model: &str,
+    #[case] supplied: &str,
+    #[case] expected: &'static str,
+    #[case] response: &'static str,
+) {
     let route = post(
-        |headers: HeaderMap, Json(body): Json<RequestMap>| async move {
+        move |headers: HeaderMap, Json(body): Json<RequestMap>| async move {
             let auth = headers["authorization"].to_str().unwrap();
             assert!(auth.starts_with("AWS4-HMAC-SHA256 Credential=deployment-access/"));
             assert!(auth.contains("/eu-west-1/bedrock/aws4_request"));
             assert_eq!(headers["x-amz-date"], "19700101T000000Z");
             assert_eq!(headers["x-amz-security-token"], "deployment-token");
             assert_eq!(headers["x-project"], "semantic");
-            assert_eq!(body["inputText"], ModelValue::Text("hello".to_owned()));
-            r#"{"embedding":[0.125,-0.5],"inputTextTokenCount":1}"#
+            assert_eq!(body, serde_json::from_str::<RequestMap>(expected).unwrap());
+            response
         },
     );
-    let app = Router::new().route("/model/amazon.titan-embed-text-v1/invoke", route);
-    let mut tasks = JoinSet::new();
-    tasks.spawn(async move { serve(listener, app).await.unwrap() });
+    let (base, _server) = serve_routes(Router::new().route("/model/{name}/invoke", route)).await;
     let mut inputs = deps(&[("OPENAI_API_KEY", "foreign"), ("AWS_REGION", "us-east-1")]);
     inputs.signing_clock = Arc::new(Fixed);
     let models = Arc::new(Models::default());
@@ -563,14 +697,14 @@ async fn embedder_signs_bedrock_for_selected_deployment() {
     let _router = attach(&mut inputs, &models);
     let mut options: RequestMap = serde_json::from_str(
         r#"{
-        "model":"bedrock/amazon.titan-embed-text-v1",
         "aws_access_key_id":"deployment-access", "aws_secret_access_key":"deployment-secret",
         "aws_region_name":"eu-west-1","aws_session_token":"deployment-token",
         "extra_headers":{"x-project":"semantic"}
     }"#,
     )
     .unwrap();
-    options.insert("api_base".to_owned(), ModelValue::Text(base));
+    options.extend(deployment(&format!("bedrock/{model}"), &base, None));
+    options.extend(serde_json::from_str::<RequestMap>(supplied).unwrap());
     models.0.lock().unwrap().as_mut().unwrap().litellm_params = options;
     let (_, qdrant) = redis_and_qdrant(&inputs);
     assert_eq!(
