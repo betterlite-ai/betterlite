@@ -1,3 +1,5 @@
+mod startup_probe;
+
 use super::super::lifecycle::ProbeGeneration as _;
 use crate::background_jobs::heartbeat::PostgresHeartbeat;
 use crate::background_jobs::ports::WorkerHeartbeat as _;
@@ -8,12 +10,6 @@ use betterlite_db::database_refresh::replacement::recreate;
 use betterlite_db::db_lifecycle::health::HealthFailure;
 use betterlite_db::db_lifecycle::{HealthFailureReporter, LifecycleFuture};
 use betterlite_db::worker_heartbeat::{HeartbeatDatabase as _, SystemWorkerIdentity};
-use betterlite_secret_managers::secret_lookup::SecretLookup;
-use betterlite_secret_managers::secret_lookup::manager::ManagerState;
-use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
-use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
-use betterlite_secret_managers::secret_read_dispatch::settings::SecretManagerSettings;
-use betterlite_secret_managers::secret_types::{KeyManagementSystem, SecretAccessMode};
 use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use std::convert::Infallible;
@@ -21,7 +17,6 @@ use std::mem;
 use std::ptr;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::task::yield_now;
@@ -50,10 +45,9 @@ use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
+use super::super::lifecycle;
 use super::super::open::finish;
-use super::super::settings::StartupMasterKey;
 use super::super::{DatabasePrepareError, DatabaseStepError, OpenDatabase, open_database};
-use super::super::{lifecycle, settings};
 use super::provision_fixture;
 use super::support::capture_logs;
 use super::{CountingRefresh, close_opened, environment_map, load_config, open_with_replica};
@@ -227,59 +221,6 @@ async fn opened_database_starts_views_and_configured_watchdog() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn lifecycle_startup_probe_is_skipped_only_when_disabled() {
-    let config = load_config("", &[]);
-    let handle = unavailable_handle();
-    let mut disabled = lifecycle_inputs();
-    disabled.health_check_disabled = vault_disables_probe(&config);
-    let pool = unreachable_pool();
-    let (disabled_lifecycle, skipped) = lifecycle::start(
-        &config,
-        disabled,
-        &handle,
-        None,
-        writer_only(&pool, &handle),
-    )
-    .await;
-    assert!(skipped.is_none());
-    disabled_lifecycle.stop().await;
-
-    let enabled = lifecycle_inputs();
-    let (enabled_lifecycle, failure) =
-        lifecycle::start(&config, enabled, &handle, None, writer_only(&pool, &handle)).await;
-    let reported = failure.expect("the startup probe reports the unavailable database");
-    assert!(reported.is_connection_failure());
-    assert_eq!(
-        reported.to_string(),
-        "the database lifecycle operation failed"
-    );
-    enabled_lifecycle.stop().await;
-}
-
-fn vault_disables_probe(config: &Config) -> bool {
-    let lookup = SecretLookup::environment_only();
-    *lookup
-        .manager
-        .write()
-        .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(ManagerState {
-        client: SecretManagerClient::Vault(Arc::new(DisableProbe)),
-        settings: Some(SecretManagerSettings::default()),
-        system: Some(KeyManagementSystem::HashicorpVault),
-        access_mode: SecretAccessMode::ReadOnly,
-        hosted_keys: None,
-        writer: None,
-    }));
-    settings::startup_secrets(
-        config,
-        &environment_map(&[]),
-        &lookup,
-        StartupMasterKey::Resolve,
-    )
-    .unwrap()
-    .health_check_disabled
-}
-
-#[tokio::test(start_paused = true)]
 async fn finish_retains_the_database_on_a_tolerated_connection_failure() {
     let refused = RefusedPort::bind().unwrap();
     let (refresh, trait_refresh) = counting_refresh();
@@ -380,18 +321,6 @@ async fn unavailable_direct_url_stops_required_deployment() {
     };
     assert!(!source.is_connection_failure());
     fixture.close_async().await.unwrap();
-}
-
-struct DisableProbe;
-
-impl SyncSecretReader for DisableProbe {
-    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
-        if secret_name == "LITELLM_MASTER_KEY" {
-            return None;
-        }
-        assert_eq!(secret_name, "DISABLE_PRISMA_HEALTH_CHECK_ON_STARTUP");
-        Some(SecretString::from("true"))
-    }
 }
 
 #[derive(Default)]
