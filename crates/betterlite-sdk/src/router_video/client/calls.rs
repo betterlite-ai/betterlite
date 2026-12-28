@@ -34,6 +34,24 @@ macro_rules! request {
     };
 }
 
+macro_rules! read_call {
+    ($session:ident, $ty:ident, $caller:ident, $handler:expr, $method:ident $(, $key:ident: $value:expr)? $(,)?) => {{
+        let request = request!($ty, $session.fields,
+            video_id: $session.fields.required("video_id")?,
+            $($key: $value,)?
+            timeout: $session.fields.duration()?,
+        );
+        let caller = $caller {
+            providers: $session.provider,
+            handler: $handler,
+            redactor: $session.sdk.redactor.as_ref().clone(),
+            request_timeout: $session.timeout,
+        };
+        let state = $session.logging.get_mut().unwrap_or_else(PoisonError::into_inner);
+        caller.$method(request, None, state).await
+    }};
+}
+
 macro_rules! page_call {
     ($session:ident, $ty:ident, $wrapper:ident, $call:ident $(, $context:expr)?; $($key:ident: $value:expr),+ $(,)?) => {{
         let call = $ty {
@@ -100,64 +118,38 @@ impl Session<'_> {
     }
 
     pub(super) async fn content(mut self) -> Answer {
-        let request = request!(VideoContentRequest, self.fields,
-            video_id: self.fields.required("video_id")?,
+        read_call!(
+            self, VideoContentRequest, VideoContentCaller, ContentTransportHandler, avideo_content,
             variant: self.fields.take("variant")?,
-            timeout: self.fields.duration()?,
-        );
-        let caller = VideoContentCaller {
-            providers: self.provider,
-            handler: ContentTransportHandler,
-            redactor: self.sdk.redactor.as_ref().clone(),
-            request_timeout: self.timeout,
-        };
-        let state = self
-            .logging
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
-        caller
-            .avideo_content(request, None, state)
-            .await
-            .map(VideoReply::Bytes)
-            .map_err(|error| {
-                if let VideoContentCallError::Mapped { class, .. }
-                | VideoContentCallError::MappedWithHeaders { class, .. } = error
-                {
-                    return class;
-                }
-                plain_error(&error.to_string())
-            })
+        )
+        .map(VideoReply::Bytes)
+        .map_err(|error| {
+            if let VideoContentCallError::Mapped { class, .. }
+            | VideoContentCallError::MappedWithHeaders { class, .. } = error
+            {
+                return class;
+            }
+            plain_error(&error.to_string())
+        })
     }
 
     pub(super) async fn status(mut self) -> Answer {
-        let request = request!(VideoStatusRequest, self.fields,
-            video_id: self.fields.required("video_id")?,
-            timeout: self.fields.duration()?,
-        );
-        let caller = VideoStatusCaller {
-            providers: self.provider,
-            handler: VideoStatusHandler {
-                factories: self.sdk,
-                logging: &self.env,
-                converter: &StatusConverter,
-            },
-            redactor: self.sdk.redactor.as_ref().clone(),
-            request_timeout: self.timeout,
+        let handler = VideoStatusHandler {
+            factories: self.sdk,
+            logging: &self.env,
+            converter: &StatusConverter,
         };
-        let state = self
-            .logging
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner);
-        let object = caller
-            .avideo_status(request, None, state)
-            .await
-            .map_err(|error| {
-                if let VideoStatusCallError::Mapped { class, .. } = error {
-                    return class;
-                }
-                plain_error(&error.to_string())
-            })?;
-        json(&object)
+        match read_call!(
+            self,
+            VideoStatusRequest,
+            VideoStatusCaller,
+            handler,
+            avideo_status
+        ) {
+            Ok(object) => json(&object),
+            Err(VideoStatusCallError::Mapped { class, .. }) => Err(class),
+            Err(error) => Err(plain_error(&error.to_string())),
+        }
     }
 
     pub(super) async fn list(mut self) -> Answer {

@@ -7,14 +7,26 @@ use betterlite_core::api::video_edit_transport::error::BoxError;
 use betterlite_core::api::video_records::VideoObject;
 use betterlite_openai::error::ProviderError;
 use betterlite_openai::video_edits::edit::{VideoEditRequest, transform_video_edit_request};
-use betterlite_openai::video_edits::extension::VideoExtensionRequest;
 // ast-grep-ignore: no-long-names
 use betterlite_openai::video_edits::extension::transform_video_extension_request as extension;
+use betterlite_openai::video_edits::extension::{VideoExtension, VideoExtensionRequest};
 use betterlite_openai::video_edits::response::{VideoReply as Reply, transform_video_response};
 use betterlite_openai::videos::config::complete_url;
 use betterlite_openai::videos::error::get_error_class;
 
 use super::{Provider, media};
+
+macro_rules! edit_input {
+    ($ty:ident, $input:ident, $context:ident, $($name:ident: $value:expr),+ $(,)?) => {
+        $ty {
+            prompt: $input.prompt.to_owned(),
+            video_id: $input.video_id.to_owned(),
+            api_base: $context.api_base.to_owned(),
+            extra_body: $input.extra_body.cloned(),
+            $($name: $value,)+
+        }
+    };
+}
 
 impl BaseVideoConfig for Provider<'_> {
     environment!(BoxError);
@@ -32,14 +44,10 @@ impl BaseVideoConfig for Provider<'_> {
         input: VideoEditInput<'_>,
         context: VideoRequestContext<'_>,
     ) -> Result<(String, Params, Option<RequestFiles>), BoxError> {
-        let form = transform_video_edit_request(VideoEditRequest {
-            prompt: input.prompt.to_owned(),
-            video_id: input.video_id.to_owned(),
-            api_base: context.api_base.to_owned(),
+        let form = transform_video_edit_request(edit_input!(VideoEditRequest, input, context,
             video_file: input.video_file.map(media),
-            extra_body: input.extra_body.cloned(),
             prefetched_source_data: None,
-        });
+        ));
         let file = form.files.map(|part| self.file(part)).transpose()?;
         let files = file.map(|item| {
             vec![RequestFile {
@@ -71,14 +79,11 @@ impl BaseVideoConfig for Provider<'_> {
         input: VideoExtensionInput<'_>,
         context: VideoRequestContext<'_>,
     ) -> Result<(String, Params), BoxError> {
-        let output = extension(VideoExtensionRequest {
-            prompt: input.prompt.to_owned(),
-            video_id: input.video_id.to_owned(),
-            seconds: input.seconds.to_owned(),
-            api_base: context.api_base.to_owned(),
-            extra_body: input.extra_body.cloned(),
-        });
-        Ok((output.url, output.body))
+        let VideoExtension { url, body } =
+            extension(edit_input!(VideoExtensionRequest, input, context,
+                seconds: input.seconds.to_owned(),
+            ));
+        Ok((url, body))
     }
 
     // ast-grep-ignore: no-long-names

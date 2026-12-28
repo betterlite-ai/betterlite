@@ -610,9 +610,11 @@ async fn executor_calls_provider(
     let received = server.finish().unwrap();
     assert_eq!(received.line, format!("{target} HTTP/1.1"));
     assert!(received.head.contains("Bearer router-key"));
-    for part in parts {
-        assert!(received.body.contains(*part), "{}", received.body);
-    }
+    assert!(
+        parts.iter().all(|part| received.body.contains(*part)),
+        "expected {parts:?} in {}",
+        received.body
+    );
     check_reply(reply_of(outcome), body);
 }
 
