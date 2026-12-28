@@ -83,7 +83,10 @@ video_router_calls!(
 
 impl RouterVideo {
     #[must_use]
-    pub fn new(generic: Arc<dyn GenericDispatch>) -> Self {
+    pub fn new<Router>(generic: Arc<Router>) -> Self
+    where
+        Router: GenericDispatch + 'static,
+    {
         Self {
             generic,
             scope: AttemptScope::default(),

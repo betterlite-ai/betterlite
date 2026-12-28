@@ -181,7 +181,7 @@ fn dispatch(executors: GenericExecutors, failure: Option<GenericError>) -> Arc<F
 }
 
 fn router(dispatch: &Arc<FakeDispatch>) -> RouterVideo {
-    RouterVideo::new(Arc::<FakeDispatch>::clone(dispatch))
+    RouterVideo::new(Arc::clone(dispatch))
 }
 
 async fn route(
