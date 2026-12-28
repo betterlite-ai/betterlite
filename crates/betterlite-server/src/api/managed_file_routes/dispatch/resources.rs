@@ -1,13 +1,9 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use betterlite_anthropic::files::api::FilesApi;
-use betterlite_anthropic::files::error::FilesError;
-use betterlite_anthropic::files::request::{FileCall, FilesClient};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_provider_write::DeleteParams;
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
-use betterlite_core::messages_host_binding::live::{AnthropicReads, anthropic_settings};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
@@ -18,7 +14,7 @@ use betterlite_provider::api::file_contracts::config::{BaseFilesConfig as _, Fil
 use betterlite_provider::manus_files::ManusFilesConfig;
 use betterlite_provider::manus_files::reply::decode_deleted_file;
 use chrono::Utc;
-use http::{HeaderMap, Method};
+use http::Method;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{
@@ -52,41 +48,6 @@ impl<'call> Resource<'call> {
             id: call.file_id,
             deadline,
         })
-    }
-
-    async fn anthropic_client(&self) -> Result<FilesClient, Failure> {
-        let reads = AnthropicReads {
-            key: self.params.api_key.is_none(),
-            base: self.params.api_base.is_none(),
-        };
-        let settings = anthropic_settings(&self.server.shared.live_secrets, reads)
-            .await
-            .map_err(|error| refused(500, &error))?;
-        Ok(FilesClient {
-            api_key: self.params.api_key.cloned(),
-            api_base: self.params.api_base.map(str::to_owned),
-            settings,
-            timeout: self.deadline,
-        })
-    }
-
-    pub(super) async fn anthropic(&self) -> Result<FileDeleted, Failure> {
-        let client = self.anthropic_client().await?;
-        let service = FilesApi {
-            transport: self.server.shared.client.clone(),
-            clock: || Utc::now().timestamp(),
-        };
-        let call = FileCall {
-            file_id: self.id,
-            headers: &HeaderMap::new(),
-        };
-        match service.delete_file(&client, &call).await {
-            Ok(deleted) => Ok(deleted),
-            Err(FilesError::Provider(provider)) => {
-                Err(refused(provider.status_code, &provider.message))
-            }
-            Err(error) => Err(refused(500, &error)),
-        }
     }
 
     pub(super) fn manus_config(&self) -> ManusFilesConfig {

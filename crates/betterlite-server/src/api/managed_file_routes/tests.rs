@@ -530,6 +530,22 @@ async fn provider_specific_delete(#[case] model: &str, #[case] path: &str) {
 }
 
 #[tokio::test]
+async fn anthropic_delete_error() {
+    let (base, seen, _tasks) = upstream(StatusCode::TOO_MANY_REQUESTS, "try later").await;
+    let settings = deployment("m", "d", base.trim_end_matches("/v1"))
+        .replace("openai/gpt-4o", "anthropic/claude-3-haiku");
+    let (state, hooks) = gateway(&settings);
+    let app = router(state, Router::new(), Router::new());
+    let request = delete("/files/f?model=m");
+    let (status, record) = answer_of(app.oneshot(request).await.unwrap()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{record}");
+    assert_eq!(record.pointer("/error/code").unwrap(), "429");
+    assert_eq!(record.pointer("/error/message").unwrap(), "try later");
+    assert_eq!(seen_lines(&seen).len(), 1);
+    assert_eq!(hooks.calls().failures, 1);
+}
+
+#[tokio::test]
 async fn signed_storage_delete() {
     let (base, seen, _tasks) = upstream(StatusCode::NO_CONTENT, "").await;
     let (server, _) = gateway("");

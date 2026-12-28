@@ -32,9 +32,9 @@ use super::native::NativeFiles;
 use super::reply::Deleted;
 use super::{Failure, Fields, ServerState, envelope, refused};
 
+mod anthropic;
 mod azure;
 mod cloud;
-
 mod resources;
 mod tests;
 
@@ -167,7 +167,7 @@ impl Providers<'_> {
             }
             FileProviderConfig::VertexAi => cloud::vertex(&resource).await,
             FileProviderConfig::Bedrock => cloud::bedrock(&resource).await,
-            FileProviderConfig::Anthropic => resource.anthropic().await,
+            FileProviderConfig::Anthropic => anthropic::delete(&resource).await,
             FileProviderConfig::Manus => resource.manus().await,
         }
     }
