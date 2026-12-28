@@ -229,7 +229,9 @@ fn set_retries(fields: &mut RequestMap) {
     let retries = fields.shift_remove("num_retries");
     if routed {
         fields.insert("max_retries".to_owned(), Json::Number(Number::from(0_u8)));
-    } else if let Some(count) = retries {
+        return;
+    }
+    if let Some(count) = retries {
         fields.insert("max_retries".to_owned(), count);
     }
 }
