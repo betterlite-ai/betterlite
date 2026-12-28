@@ -35,6 +35,7 @@ use crate::proxy_router::tests::router_over;
 use crate::route_read_through::ModelReadThrough;
 use crate::routes::tests::{executor_and_shared, state_for};
 use crate::routing::router_weights::scope;
+use crate::server::chat_setup::entry::RowError;
 use crate::server::chat_setup::provider_call::{CallError, Runtimes};
 use crate::server::chat_setup::{ChatSetupError, chat_executor};
 use crate::server::shared_state::shared;
@@ -79,21 +80,56 @@ fn weighted(group: &str, id: &str) -> AuthContext {
     auth
 }
 
-#[tokio::test]
-async fn installed_embedding_keeps_the_normalized_drop_policy() {
+fn installed_hub(extra: &str) -> Arc<ServerState> {
     let lookup = BTreeMap::from([("LITELLM_DROP_PARAMS".to_owned(), "always".to_owned())]);
     let loader = ConfigLoader { lookup };
-    let list = "- {model_name: emb, litellm_params: {model: huggingface/a/b, mock_response: [1]}}";
-    let config = loader.load(&format!("model_list:\n{list}")).unwrap();
+    let row = "model: huggingface/a/b, mock_response: [1]";
+    let list = |suffix: &str| format!("- {{model_name: emb, litellm_params: {{{row}{suffix}}}}}");
+    let config = loader.load(&format!("model_list:\n{}", list(""))).unwrap();
     let (chat, shared) = executor_and_shared(&config, loader.lookup, None);
-    let entries = serde_saphyr::from_str(list).unwrap();
+    let entries = serde_saphyr::from_str(&list(extra)).unwrap();
     assert!(shared.router.install(router_over(&config, entries)));
-    let state = Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)));
+    Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)))
+}
+
+#[tokio::test]
+async fn installed_embedding_keeps_the_normalized_drop_policy() {
+    let state = installed_hub("");
     let router = adapters::routes(Arc::clone(&state));
     let answer = post(router, adapters::TEXT, StatusCode::OK).await;
     assert!(state.embeddings.executor.deployments[0].global_drop_params);
     let reply: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
     assert_eq!(reply.data[0].embedding, [1.0_f64]);
+}
+
+#[tokio::test]
+async fn invalid_installed_embedding_retains_its_typed_cause() {
+    let state = installed_hub(", timeout: private-value");
+    let errors = &state.embeddings.failures["emb"];
+    assert!(matches!(errors.as_slice(), [RowError::Encode(error)] if error.is_data()));
+    let router = adapters::routes(state);
+    let body = post(router, adapters::TEXT, StatusCode::INTERNAL_SERVER_ERROR).await;
+    let reply: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
+    let expected = "the embedding deployment could not be decoded";
+    assert_eq!(reply.error.message, expected);
+}
+
+#[rstest]
+#[case::generated("")]
+#[case::declared("id: declared")]
+#[tokio::test]
+async fn admitted_openai_keeps_its_mock_and_weight(#[case] info: &str) {
+    let rows = [
+        "model: openai/embed, weight: 1, top_p: 0.7, mock_response: [9]",
+        "model: huggingface/org/embed, mock_response: [1]",
+    ];
+    let state = Arc::new(adapters::paired(rows, [info, ""]));
+    let id = &state.executor.deployments[0].model_id;
+    let router = adapters::routes(Arc::clone(&state));
+    let (headers, answer) = exchange(router, adapters::TEXT, StatusCode::OK).await;
+    assert_eq!(headers["x-litellm-model-id"], id.as_str());
+    let reply: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(reply.data[0].embedding, [9.0_f64]);
 }
 
 #[tokio::test]
@@ -103,6 +139,7 @@ async fn skipped_openai_weight_cannot_steal_a_huggingface_embedding() {
         "model: huggingface/org/embed, mock_response: [1]",
     ];
     let state = adapters::paired(rows, ["id: skipped", "id: kept"]);
+    assert_eq!(state.embeddings.executor.deployments.len(), 1);
     let router = adapters::routes(Arc::new(state));
     let (headers, answer) = exchange(router, adapters::TEXT, StatusCode::OK).await;
     assert_eq!(headers["x-litellm-model-id"], "kept");
@@ -248,9 +285,7 @@ async fn embedding_provider_failure_preserves_message() {
 #[tokio::test]
 async fn embedding_route_rejects_malformed_body(#[case] path: &str) {
     let executor = executor_for("model_list:\n");
-    let request = Request::builder()
-        .method("POST")
-        .uri(path)
+    let request = Request::post(path)
         .header("content-type", "application/json")
         .body(Body::from("not-json"))
         .expect("request");
@@ -379,14 +414,13 @@ async fn a_mock_testing_param_is_rejected_on_embeddings(#[case] mocked: bool) {
     assert_eq!(envelope.error.code, "400");
 }
 
-#[tokio::test]
-async fn a_mock_embedding_answers_with_the_stripped_model() {
+async fn path_mock_model(input: &'static str) -> String {
     let executor = executor_for(
         "model_list:\n  - {model_name: emb, litellm_params: {model: openai/text-embedding-3-small, api_base: 'http://127.0.0.1:1', mock_response: [0.1]}}\n",
     );
     let request = Request::post("/openai/deployments/emb/embeddings")
         .header("content-type", "application/json")
-        .body(Body::from(r#"{"input":"hello"}"#))
+        .body(Body::from(input))
         .expect("request");
     let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
         .oneshot(request)
@@ -395,26 +429,19 @@ async fn a_mock_embedding_answers_with_the_stripped_model() {
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 8192).await.expect("body");
     let reply: MockEmbeddingReply = serde_json::from_slice(&body).expect("reply");
-    assert_eq!(reply.model, "text-embedding-3-small");
+    reply.model
+}
+
+#[tokio::test]
+async fn a_mock_embedding_answers_with_the_stripped_model() {
+    let model = path_mock_model(r#"{"input":"hello"}"#).await;
+    assert_eq!(model, "text-embedding-3-small");
 }
 
 #[tokio::test]
 async fn a_mock_embedding_answers_with_the_body_model() {
-    let executor = executor_for(
-        "model_list:\n  - {model_name: emb, litellm_params: {model: openai/text-embedding-3-small, api_base: 'http://127.0.0.1:1', mock_response: [0.1]}}\n",
-    );
-    let request = Request::post("/openai/deployments/emb/embeddings")
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"model":"alias","input":"hello"}"#))
-        .expect("request");
-    let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
-        .oneshot(request)
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 8192).await.expect("body");
-    let reply: MockEmbeddingReply = serde_json::from_slice(&body).expect("reply");
-    assert_eq!(reply.model, "alias");
+    let model = path_mock_model(r#"{"model":"alias","input":"hello"}"#).await;
+    assert_eq!(model, "alias");
 }
 
 #[rstest]
@@ -575,16 +602,8 @@ async fn an_unmocked_embedding_goes_through_the_provider_framework() {
     let executor = executor_for(
         "model_list:\n  - {model_name: emb, litellm_params: {model: nlp_cloud/embed, api_base: 'http://127.0.0.1:1', api_key: k}}\n",
     );
-    let request = Request::post("/embeddings")
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"model":"emb","input":"hello"}"#))
-        .expect("request");
-    let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
-        .oneshot(request)
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
-    let body = to_bytes(response.into_body(), 4096).await.expect("body");
+    let router = embedding_router(Arc::new(executor), None, None, &azure_composition());
+    let body = post(router, adapters::TEXT, StatusCode::NOT_IMPLEMENTED).await;
     let envelope: ErrorEnvelope = serde_json::from_slice(&body).expect("JSON");
     assert_eq!(
         envelope.error.message,
@@ -616,14 +635,9 @@ async fn azure_embedding_reads_the_key_from_the_live_environment() {
         .await
         .insert("AZURE_API_KEY".to_owned(), "live-key".to_owned());
     let azure = azure_runtime::Slot::new(&config, &group);
-    let request = Request::post("/v1/embeddings")
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"model":"emb","input":"hello"}"#))
-        .expect("request");
-    let call =
-        embedding_router(Arc::new(executor), None, None, &azure.composition).oneshot(request);
-    let (sent, answered) = tokio::join!(provider(listener), call);
-    assert_eq!(answered.expect("response").status(), StatusCode::OK);
+    let router = embedding_router(Arc::new(executor), None, None, &azure.composition);
+    let call = post(router, adapters::TEXT, StatusCode::OK);
+    let (sent, _answer) = tokio::join!(provider(listener), call);
     let lowered = sent.to_lowercase();
     assert!(
         lowered.starts_with("post /openai/deployments/embed-up/embeddings?api-version=2024-06-01 "),
@@ -731,26 +745,19 @@ struct AnsweredEmbedding {
 #[tokio::test]
 async fn a_vertex_ai_embedding_answers_the_model_the_client_sent() {
     // a loaded Config is large, so it drops here instead of sitting in this future across the await
-    let call = {
+    let router = {
         let executor = executor_for(
             "model_list:\n  - {model_name: emb, litellm_params: {model: vertex_ai/text-embedding-004, api_base: 'http://127.0.0.1:1'}}\n",
         );
         let installed: Arc<dyn EmbeddingCall> = Arc::new(ModelingVertex);
-        let request = Request::post("/embeddings")
-            .header("content-type", "application/json")
-            .body(Body::from(r#"{"model":"emb","input":"hello"}"#))
-            .expect("request");
         embedding_router(
             Arc::new(executor),
             Some(installed),
             None,
             &azure_composition(),
         )
-        .oneshot(request)
     };
-    let response = call.await.expect("response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 4096).await.expect("body");
+    let body = post(router, adapters::TEXT, StatusCode::OK).await;
     let reply: AnsweredEmbedding = serde_json::from_slice(&body).expect("JSON");
     assert_eq!(reply.model, "emb");
 }
@@ -867,9 +874,7 @@ async fn ask(
     body: &str,
     read_through: Option<Arc<dyn ModelReadThrough>>,
 ) -> (StatusCode, NotFoundReply) {
-    let request = Request::builder()
-        .method("POST")
-        .uri(path)
+    let request = Request::post(path)
         .header("content-type", "application/json")
         .body(Body::from(body.to_owned()))
         .expect("request");
