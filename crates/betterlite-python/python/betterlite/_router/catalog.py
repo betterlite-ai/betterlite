@@ -27,12 +27,12 @@ class _Attributes(BaseModel):
     allowed_fails: int
     cooldown_time: float
     retry_after: int
-    model_group_alias: dict[str, str | models.RouterModelGroupAliasItem]
-    model_group_retry_policy: dict[str, RetryPolicy]
-    routing_strategy_args: dict[str, JsonValue]
-    enable_tag_filtering: bool
+    model_group_alias: dict[str, str | models.RouterModelGroupAliasItem] | None
+    model_group_retry_policy: dict[str, RetryPolicy] | None
+    routing_strategy_args: dict[str, JsonValue] | None
+    enable_tag_filtering: bool | None
     enable_weighted_failover: bool
-    tag_routing_prefix: str
+    tag_routing_prefix: str | None
 
 
 _Request: TypeAlias = Mapping[str, JsonValue | models.RoutingStrategy | set[str]]
@@ -99,13 +99,11 @@ class RouterCatalog:
             try:
                 yield catalog
             finally:
-                data = catalog.attributes()
-                self.model_list, self.model_names, state = _CATALOG.validate_json(data)
-                self.num_retries = state.num_retries
-                self.timeout = state.timeout
+                rows, names, state = _CATALOG.validate_json(catalog.attributes())
+                self.model_list, self.model_names = rows, names
+                self.num_retries, self.retry_after = state.num_retries, state.retry_after
+                self.timeout, self.cooldown_time = state.timeout, state.cooldown_time
                 self.allowed_fails = state.allowed_fails
-                self.cooldown_time = state.cooldown_time
-                self.retry_after = state.retry_after
                 self.model_group_alias = state.model_group_alias
                 self.model_group_retry_policy = state.model_group_retry_policy
                 self.routing_strategy_args = state.routing_strategy_args

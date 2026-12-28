@@ -378,9 +378,8 @@ def test_settings_models(routers: tuple[Router, Peer]) -> None:
         model_group_retry_policy={"red": MODELS.RetryPolicy(DefaultRetries=1)},
     )
     compare_settings(router, reference)
-    assert router.model_group_retry_policy["red"].model_dump() == (
-        reference.model_group_retry_policy["red"].model_dump()
-    )
+    assert router.model_group_retry_policy == {"red": policy}
+    assert policy.model_dump() == reference.model_group_retry_policy["red"].model_dump()
     router.update_settings(
         model_group_alias={"nick": "red"}, routing_strategy_args={"ttl": 80},
         enable_tag_filtering=True, enable_weighted_failover=True, tag_routing_prefix="route:",
@@ -549,6 +548,11 @@ def ranked_router() -> Router:
 @pytest.mark.parametrize(("settings", "options", "expected"), [
     ({"enable_tag_filtering": False}, {"metadata": {"tags": ["deep"]}}, "cloud-smart"),
     (
+        {"routing_strategy": "usage-based-routing"},
+        {"metadata": {"tags": ["deep"]}, "enable_tag_filtering": True},
+        "cloud-smart",
+    ),
+    (
         {"enable_tag_filtering": False},
         {"metadata": {"tags": ["deep"]}, "enable_tag_filtering": True},
         "deep",
@@ -577,9 +581,13 @@ def test_select_usage() -> None:
             litellm_params={"model": "openai/gpt-4o", "tpm": limit},
         ))
     router.update_settings(routing_strategy="usage-based-routing")
-    assert router.get_available_deployment("pool")["model_info"]["id"] == "a"
+    assert router.get_available_deployment("pool", input="hello")["model_info"]["id"] == "a"
     answer = router.get_available_deployment("pool", input="several words in this request")
     assert answer["model_info"]["id"] == "b"
+    router.delete_deployment("b")
+    router.update_settings(routing_strategy="latency-based-routing")
+    with pytest.raises(RouterRateLimitError):
+        router.get_available_deployment("pool", input="many words")
 
 
 def test_select_lar1(ranked_router: Router) -> None:
@@ -594,6 +602,7 @@ def test_select_lar1(ranked_router: Router) -> None:
 def test_select_sync_cost(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
     router.update_settings(routing_strategy="cost-based-routing")
+    assert router.get_available_deployment("red-1")["model_info"]["id"] == "red-1"
     with pytest.raises(RouterRateLimitError):
         router.get_available_deployment("red")
 
@@ -616,6 +625,7 @@ def test_select_errors(routers: tuple[Router, Peer]) -> None:
     with pytest.raises(ServiceUnavailableError) as unavailable:
         asyncio.run(router.async_get_available_deployment("paused-1", {}))
     assert unavailable.value.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+    assert unavailable.value.model == blocked.value.model == "openai/gpt-4o"
     with pytest.raises(RouterRateLimitError) as exhausted:
         router.get_available_deployment("paused")
     assert exhausted.value.type == "rate_limit_error"
@@ -629,3 +639,88 @@ def test_select_errors(routers: tuple[Router, Peer]) -> None:
     router.update_settings(routing_strategy="lar1")
     with pytest.raises(ServiceUnavailableError):
         asyncio.run(router.async_get_available_deployment("paused-1", {}))
+
+
+def test_settings_clear(routers: tuple[Router, Peer]) -> None:
+    router, reference = routers
+    cleared: dict[str, JsonValue] = {
+        "model_group_alias": None, "model_group_retry_policy": None, "routing_strategy_args": None,
+        "enable_tag_filtering": None, "tag_routing_prefix": None,
+    }
+    router.update_settings(**cleared)
+    reference.update_settings(**cleared)
+    compare_settings(router, reference)
+    router.delete_deployment("red-1")
+    assert router.model_group_alias is None
+    assert router.model_group_retry_policy is None
+    assert router.routing_strategy_args is None
+    assert router.enable_tag_filtering is None
+    assert router.tag_routing_prefix is None
+
+
+def test_settings_priority_alias(routers: tuple[Router, Peer]) -> None:
+    router, _ = routers
+    old = RoutingGroup(group_name="old", models=["red"], routing_strategy="simple-shuffle")
+    new = RoutingGroup(
+        group_name="pool", models=["red"], routing_strategy="priority", model_priorities={"red": 1},
+    )
+    router.update_settings(routing_groups=[old])
+    with pytest.raises(ValueError, match="Priority"):
+        router.update_settings(routing_groups=[new], model_group_alias={"pool": "blue"})
+    assert router.get_available_deployment("old")["model_info"]["id"] == "red-1"
+    assert router.get_available_deployment("pool")["model_info"]["id"] == "blue-1"
+    router.update_settings(model_group_alias=None, routing_groups=[new])
+    assert router.get_available_deployment("pool")["model_info"]["id"] == "red-1"
+
+
+def test_select_lar1_override(red_pair: Router) -> None:
+    for key, tier in (("red-1", "cloud-smart"), ("two", "deep")):
+        red_pair.upsert_deployment(Deployment(
+            model_name="red", litellm_params={"model": "openai/gpt-4o"},
+            model_info={"id": key, "type": tier},
+        ))
+    group = RoutingGroup(group_name="pool", models=["red"], routing_strategy="simple-shuffle")
+    red_pair.update_settings(routing_strategy="lar1", routing_groups=[group])
+    options: dict[str, JsonValue] = {
+        "metadata": {"lar1": {"confidence": 0.99}}, "routing_strategy": "simple-shuffle",
+        "_router_weights": {"pool": {"red-1": 1}},
+    }
+    with pytest.raises(NotImplementedError, match="LAR-1"):
+        red_pair.get_available_deployment("pool", request_kwargs=options)
+    answer = asyncio.run(red_pair.async_get_available_deployment("pool", options))
+    assert answer["model_info"]["id"] == "two"
+
+
+@pytest.mark.parametrize(("policy", "default_enabled", "expected"), [
+    ({"enable_tag_filtering": False}, True, "cloud-smart"),
+    ({"enable_tag_filtering": True, "blocked": True}, False, "deep"),
+])
+def test_select_group_tags(
+    ranked_router: Router, policy: dict[str, JsonValue], expected: str, *, default_enabled: bool,
+) -> None:
+    ranked_router.add_deployment(Deployment(
+        model_name="pool", model_info={"id": "policy", **policy},
+        litellm_params={"model": "openai/gpt-4o", "order": 3},
+    ))
+    ranked_router.update_settings(enable_tag_filtering=default_enabled)
+    options: dict[str, JsonValue] = {"metadata": {"tags": ["deep"]}}
+    answer = asyncio.run(ranked_router.async_get_available_deployment("pool", options))
+    assert answer["model_info"]["id"] == expected
+
+
+@pytest.mark.parametrize(("tags", "metadata", "allow"), [
+    (["other"], {"tags": ["deep"]}, False),
+    (["default"], {"tags": ["route:deep"]}, False),
+    (["default"], {"tags": ["route:!default"], "inherited_tags": ["route:!default"]}, True),
+])
+def test_select_tag_errors(
+    tags: list[str], metadata: dict[str, JsonValue], *, allow: bool,
+) -> None:
+    router = Router()
+    router.add_deployment(Deployment(
+        model_name="pool", model_info={"id": "only", "allow_fail_open": allow},
+        litellm_params={"model": "openai/gpt-4o", "tags": tags},
+    ))
+    router.update_settings(enable_tag_filtering=True, tag_routing_prefix="route:")
+    with pytest.raises(ValueError, match="tags configuration"):
+        asyncio.run(router.async_get_available_deployment("pool", {"metadata": metadata}))
