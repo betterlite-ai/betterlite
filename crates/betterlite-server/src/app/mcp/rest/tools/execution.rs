@@ -1,4 +1,5 @@
-use super::tokens::{database, reveal, rows};
+use super::direct::routing;
+use super::tokens::{database_opt, reveal, rows};
 use super::{Ports, ScanSettings};
 use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure;
 use async_trait::async_trait;
@@ -34,9 +35,12 @@ use betterlite_server_mcp::mcp::upstream_auth::{
 use betterlite_server_mcp::mcp::upstream_client::Caller;
 use secrecy::ExposeSecret as _;
 use std::{
+    collections::BTreeMap,
     convert::Infallible,
-    sync::{Arc, OnceLock},
+    future::{Future, ready},
+    sync::Arc,
 };
+use tokio::sync::OnceCell;
 async fn local_auth(ports: &Ports, call: &LocalCall<'_>) -> Result<OpenApiCallContext, CallError> {
     let source = &call.context;
     let token = source.mcp_auth_header.as_ref();
@@ -84,7 +88,7 @@ fn local_auth_error(error: CallError) -> ToolCallFailure {
         HttpException {
             status_code: 500,
             detail: "MCP credential resolution failed".to_owned(),
-            headers: Default::default(),
+            headers: BTreeMap::new(),
         }
     };
     ToolCallFailure::Http {
@@ -94,9 +98,9 @@ fn local_auth_error(error: CallError) -> ToolCallFailure {
     }
 }
 
-pub(super) struct Local<'a> {
-    pub(super) ports: &'a Ports,
-    pub(super) failure: OnceLock<ToolCallFailure>,
+pub(super) struct Local<'request> {
+    pub(super) ports: &'request Ports,
+    pub(super) failure: OnceCell<ToolCallFailure>,
 }
 
 #[async_trait]
@@ -111,7 +115,7 @@ impl LocalTools for Local<'_> {
             .ok_or_else(|| LocalToolError::NotFound(request.name.to_owned()))?;
         let context = local_auth(self.ports, &request).await.map_err(|error| {
             // NotFound stops dispatch inside the shared port. REST returns the saved HTTP failure.
-            let _saved = self.failure.get_or_init(|| local_auth_error(error));
+            let _saved = self.failure.set(local_auth_error(error));
             LocalToolError::NotFound(request.name.to_owned())
         })?;
         let arguments = request
@@ -143,9 +147,13 @@ impl LocalTools for Local<'_> {
 }
 impl ProgressHost for Ports {
     type Error = Infallible;
-    async fn report(&self, progress: f64, total: Option<f64>) -> Result<(), Infallible> {
+    fn report(
+        &self,
+        progress: f64,
+        total: Option<f64>,
+    ) -> impl Future<Output = Result<(), Self::Error>> + Send {
         tracing::debug!(progress, ?total, "MCP tool progress");
-        Ok(())
+        ready(Ok(()))
     }
 }
 
@@ -194,9 +202,9 @@ impl ManagedTools for &Ports {
         let ports = *self;
         let core = &ports.mcp.core;
         let registry = &core.registry;
-        let (servers, owners) = ports.routing().await;
+        let (servers, owners) = routing(ports).await;
         let store = rows(ports).map_err(|error| ManagedError::Failed(error.to_string()))?;
-        let db = database(ports, store.as_ref());
+        let db = database_opt(ports, store.as_ref());
         let oauth = oauth_reader(ports);
         let manager = ToolCalls {
             lookup: Lookup {

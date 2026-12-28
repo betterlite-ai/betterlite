@@ -1,15 +1,19 @@
 #![cfg(test)]
 
-use super::{CallLog as _, Log, ToolCallLog as _, ToolCallLogs as _, ToolCallMetadata};
-use crate::app::inference::attempt_metadata::tests::logging;
-use crate::app::mcp::rest::tools::tests::ports;
+use std::sync::{Arc, Mutex};
+
 use betterlite_logging::logging_state::{LoggingState, events::LoggingEvent};
 use betterlite_mcp::client::tools::result::CallToolResult;
 use betterlite_models::decisions::Json;
-use betterlite_server_mcp::mcp::ops_execution::logging::CallRecord;
-use betterlite_server_mcp::mcp::ops_execution::types::{CallFailure, RequestData};
+use betterlite_server_mcp::mcp::ops_execution::{
+    logging::CallRecord,
+    types::{CallFailure, RequestData},
+};
 use chrono::Utc;
-use std::sync::{Arc, Mutex};
+use tokio::sync::OnceCell;
+
+use super::{CallLog as _, Log, ToolCallLog as _, ToolCallLogs as _, ToolCallMetadata};
+use crate::app::{inference::attempt_metadata::tests::logging, mcp::rest::tools::tests::ports};
 
 fn log_state() -> LoggingState {
     let handle = logging(0.0);
@@ -23,7 +27,7 @@ async fn metadata_and_error_result() {
         server: Arc::clone(&ports.state),
         pending: Mutex::new(Some(log_state())),
         data: RequestData::new(),
-        failed: Default::default(),
+        failed: OnceCell::new(),
     };
     let metadata = ToolCallMetadata {
         name: "echo".to_owned(),
@@ -39,27 +43,29 @@ async fn metadata_and_error_result() {
         .unwrap();
     assert_eq!(echoed, result);
     log.suppress_completed_success();
-    {
-        let pending = log.pending.lock().unwrap();
-        let details = &pending.as_ref().unwrap().model_call_details;
-        assert_eq!(
-            details.get("mcp_tool_call_metadata"),
-            Some(&serde_json::from_str(r#"{"name":"echo","mcp_server_name":"toolsrv"}"#).unwrap())
-        );
-        assert_eq!(
-            details.get(LoggingEvent::SyncSuccess.key()),
-            Some(&Json::Bool(true))
-        );
-        assert_eq!(
-            details.get(LoggingEvent::AsyncSuccess.key()),
-            Some(&Json::Bool(true))
-        );
-    }
+    check_logged_details(&log);
     let failure = CallFailure::new("MCPToolResultError", "failure", "");
     log.record(CallRecord::Failure(&failure), at, at)
         .await
         .unwrap();
     assert!(log.failed.get().is_some());
+}
+
+fn check_logged_details(log: &Log) {
+    let pending = log.pending.lock().unwrap();
+    let details = &pending.as_ref().unwrap().model_call_details;
+    assert_eq!(
+        details.get("mcp_tool_call_metadata"),
+        Some(&serde_json::from_str(r#"{"name":"echo","mcp_server_name":"toolsrv"}"#).unwrap())
+    );
+    assert_eq!(
+        details.get(LoggingEvent::SyncSuccess.key()),
+        Some(&Json::Bool(true))
+    );
+    assert_eq!(
+        details.get(LoggingEvent::AsyncSuccess.key()),
+        Some(&Json::Bool(true))
+    );
 }
 
 #[tokio::test]
@@ -75,8 +81,10 @@ async fn keeps_call_data() {
     );
 }
 
-use crate::management_effects::wrapper::default_management_auth;
-use crate::proxy_logging::{state::callbacks::install_hooks_service, testing::RecordingProxyHooks};
+use crate::{
+    management_effects::wrapper::default_management_auth,
+    proxy_logging::{state::callbacks::install_hooks_service, testing::RecordingProxyHooks},
+};
 
 #[tokio::test]
 async fn forwards_failure_to_proxy() {

@@ -1,4 +1,4 @@
-use super::tokens::{Database, database, rows};
+use super::tokens::{Database, database_opt, rows};
 use super::{Ports, access, execution::byok};
 use crate::app::mcp::identity::access::registry::union;
 use async_trait::async_trait;
@@ -35,32 +35,27 @@ pub(super) async fn scope(ports: &Ports, call: ScopedCall<'_>) -> Result<Vec<MCP
         .inspect_err(|error| tracing::warn!(%error))
         .ok()
         .flatten();
-    let groups = |group| {
-        let db = store.as_ref();
-        async move { servers_from_access_groups(&registry.servers, db, &[group], false).await }
+    let db = store.as_ref();
+    let groups = |group| async move {
+        servers_from_access_groups(&registry.servers, db, &[group], false).await
     };
     Box::pin(allowed_servers(&union(&view), call.auth, &input, groups)).await
 }
 pub(super) async fn denial(ports: &Ports, call: ScopedCall<'_>) -> Denial {
     let names = call.names.unwrap_or_default();
-    denied_access(
-        names,
-        None,
-        scope(ports, call),
-        &ports.mcp.core.registry.prefixes,
-    )
-    .await
+    let policy = &ports.mcp.core.registry.prefixes;
+    denied_access(names, None, scope(ports, call), policy).await
 }
 impl Scope for &Ports {
     type Error = RestAccessError;
-    async fn servers(&self, r: &Request<'_>) -> Result<Vec<MCPServer>, Denial> {
+    async fn servers(&self, request: &Request<'_>) -> Result<Vec<MCPServer>, Denial> {
         let call = || ScopedCall {
-            auth: r.headers.auth,
-            names: r.names,
-            client_ip: r.client_ip,
+            auth: request.headers.auth,
+            names: request.names,
+            client_ip: request.client_ip,
         };
         let servers = scope(self, call()).await?;
-        if servers.is_empty() && r.names.is_some_and(|names| !names.is_empty()) {
+        if servers.is_empty() && request.names.is_some_and(|names| !names.is_empty()) {
             return Err(denial(self, call()).await);
         }
         Ok(servers)
@@ -74,7 +69,7 @@ impl Scope for &Ports {
         access::permissions(self, &server.fields.server_id, key).await
     }
 }
-pub(super) fn request<'a>(ports: &'a Ports, call: ListingCall<'a>) -> Request<'a> {
+pub(super) fn request<'call>(ports: &'call Ports, call: ListingCall<'call>) -> Request<'call> {
     Request {
         headers: call.headers,
         names: call.names,
@@ -83,22 +78,19 @@ pub(super) fn request<'a>(ports: &'a Ports, call: ListingCall<'a>) -> Request<'a
         proxy_mode: call.proxy_mode,
     }
 }
-pub(super) fn catalog<'a>(
-    ports: &'a Ports,
-    db: Option<&'a Database<'a>>,
-    logging: Option<&'a dyn CatalogLogging>,
-) -> Operations<impl Backend + 'a, impl Credentials + 'a, &'a Ports, Disabled> {
+pub(super) fn catalog<'request>(
+    ports: &'request Ports,
+    db: Option<&'request Database<'request>>,
+    logging: Option<&'request dyn CatalogLogging>,
+) -> Operations<impl Backend + 'request, impl Credentials + 'request, &'request Ports, Disabled> {
     let registry = &ports.mcp.core.registry;
     let resolve = move |server: MCPServer,
                         auth: Option<Auth>,
                         mut tokens: PrefetchedCredentials| async move {
         let user = key_identity(auth.as_ref()?).user_id?;
         let token = tokens.remove(&server.fields.server_id);
-        ports
-            .valid_token(user, &server, token)
-            .await
-            .ok()??
-            .access_token
+        let stored = ports.valid_token(user, &server, token).await.ok()??;
+        stored.access_token
     };
     let credentials = StoredCredentials {
         rows: db.map(|source| source.rows),
@@ -125,12 +117,12 @@ impl ToolWarmUp for &Ports {
     async fn list_before_call(
         &self,
         server: &MCPServer,
-        name: &str,
+        tool_name: &str,
         allowed: &[MCPServer],
-        h: &HeaderInput<'_>,
+        headers: &HeaderInput<'_>,
     ) {
         let request = Request {
-            headers: HeaderInput { ..*h },
+            headers: HeaderInput { ..*headers },
             names: None,
             client_ip: None,
             root_path: &self.upstream.clients.settings.scalar_root_path,
@@ -140,8 +132,8 @@ impl ToolWarmUp for &Ports {
             .inspect_err(|error| tracing::warn!(%error))
             .ok()
             .flatten();
-        let db = database(self, store.as_ref());
-        Box::pin(catalog(self, db.as_ref(), None).warm_up(Some(server), name, allowed, &request))
-            .await;
+        let db = database_opt(self, store.as_ref());
+        let ops = catalog(self, db.as_ref(), None);
+        Box::pin(ops.warm_up(Some(server), tool_name, allowed, &request)).await;
     }
 }

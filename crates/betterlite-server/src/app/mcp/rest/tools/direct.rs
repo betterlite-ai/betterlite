@@ -1,9 +1,9 @@
 mod tests;
-use super::logs::callback_data;
-use super::tokens::{database, rows};
 use super::{
     Ports, call,
     execution::{Local, byok},
+    logs::callback_data,
+    tokens::{database_opt, rows},
 };
 use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure;
 use crate::app::mcp::identity::access::registry::snapshot;
@@ -22,8 +22,11 @@ use betterlite_server_mcp::mcp::ops_execution::route::RegistryRouting;
 use betterlite_server_mcp::mcp::ops_execution::types::{
     Call, RequestData, StandardLoggingMcpToolCall,
 };
-use std::mem;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::{
+    mem::take,
+    sync::{Mutex, PoisonError},
+};
+use tokio::sync::OnceCell;
 
 impl From<ExecutionError<RestAccessError>> for ToolCallFailure {
     fn from(error: ExecutionError<RestAccessError>) -> Self {
@@ -55,10 +58,10 @@ impl From<ExecutionError<RestAccessError>> for ToolCallFailure {
 }
 
 // B4728 logs the final result. Execution adds server and cost metadata for the post-call guardrails.
-pub(super) struct Details(Mutex<RequestData>, OnceLock<RequestData>);
+pub(super) struct Details(Mutex<RequestData>, OnceCell<RequestData>);
 impl From<&RequestData> for Details {
     fn from(data: &RequestData) -> Self {
-        Self(Mutex::new(callback_data(data)), OnceLock::new())
+        Self(Mutex::new(callback_data(data)), OnceCell::new())
     }
 }
 impl ToolCallLog for Details {
@@ -70,25 +73,24 @@ impl ToolCallLog for Details {
         }
     }
     fn call_details(&self) -> Option<&RequestData> {
-        Some(self.1.get_or_init(|| {
-            let mut data = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            mem::take(&mut *data)
-        }))
+        let mut data = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.1.get().is_none() {
+            let _stored = self.1.set(take(&mut *data));
+        }
+        self.1.get()
     }
 }
-impl Ports {
-    pub(super) async fn routing(&self) -> (ServerRegistry, ToolOwners) {
-        let live = &self.mcp.core.registry;
-        let servers = snapshot(live).await;
-        let owners = live.owners.read().unwrap_or_else(PoisonError::into_inner);
-        (servers, owners.clone())
-    }
+pub(super) async fn routing(ports: &Ports) -> (ServerRegistry, ToolOwners) {
+    let live = &ports.mcp.core.registry;
+    let servers = snapshot(live).await;
+    let owners = live.owners.read().unwrap_or_else(PoisonError::into_inner);
+    (servers, owners.clone())
 }
 type Reply = Result<ToolCallResult, ToolCallFailure>;
 
-pub(super) enum Invocation<'a> {
-    Direct(Call<'a>),
-    Logged(CallToolRequest<'a>),
+pub(super) enum Invocation<'call> {
+    Direct(Call<'call>),
+    Logged(CallToolRequest<'call>),
 }
 pub(super) async fn execute(ports: &Ports, input: Invocation<'_>) -> Reply {
     let (request_data, root_path) = match &input {
@@ -97,9 +99,9 @@ pub(super) async fn execute(ports: &Ports, input: Invocation<'_>) -> Reply {
     };
     let core = &ports.mcp.core;
     let registry = &core.registry;
-    let (servers, owners) = ports.routing().await;
+    let (servers, owners) = routing(ports).await;
     let store = rows(ports).map_err(ToolCallFailure::from_access)?;
-    let db = database(ports, store.as_ref());
+    let db = database_opt(ports, store.as_ref());
     let scan = ports.scan().await;
     let ops = Operations {
         routing: RegistryRouting {
@@ -111,7 +113,7 @@ pub(super) async fn execute(ports: &Ports, input: Invocation<'_>) -> Reply {
         managed: ports,
         local: Local {
             ports,
-            failure: OnceLock::new(),
+            failure: OnceCell::new(),
         },
         warm_up: ports,
         post: ports,
@@ -126,6 +128,6 @@ pub(super) async fn execute(ports: &Ports, input: Invocation<'_>) -> Reply {
         Invocation::Direct(call) => Box::pin(ops.execute_mcp_tool(call)).await,
         Invocation::Logged(call) => Box::pin(ops.call_mcp_tool(call)).await,
     };
-    let failure = ops.local.failure.into_inner();
-    result.map_err(|error| failure.unwrap_or_else(|| ToolCallFailure::from(error)))
+    let saved = ops.local.failure.into_inner();
+    result.map_err(|error| saved.unwrap_or_else(|| ToolCallFailure::from(error)))
 }

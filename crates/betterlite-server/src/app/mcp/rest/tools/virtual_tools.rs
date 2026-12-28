@@ -153,10 +153,10 @@ impl McpOperations for Gateway<'_> {
         &self,
         _caller: &CallerScope,
         _scope: &McpRequestScope,
-        names: &[String],
+        requested_names: &[String],
     ) -> McpDenial {
         let call = ScopedCall {
-            names: Some(names),
+            names: Some(requested_names),
             ..ScopedCall::from_context(&self.context)
         };
         let detail = port_error(self.backend.denial(call).await).detail;

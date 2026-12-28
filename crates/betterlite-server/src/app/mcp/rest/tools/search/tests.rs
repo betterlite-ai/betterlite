@@ -1,35 +1,45 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::{collections::BTreeMap, ptr::eq, sync::Arc};
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_config::sections::deployment_construction::RouterConstruction;
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::routes::CallType;
-use betterlite_core::routes::hook_call_type::HookCallType;
+use betterlite_config::sections::{
+    deployment_construction::RouterConstruction, settings::JsonValue,
+};
+use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_semantic::SemanticTextIndex;
-use betterlite_server_mcp::mcp::search_handlers::ports::SearchSettings as _;
-use betterlite_server_mcp::mcp::tool_search::settings::MCPToolSearchSettings;
-use futures_util::future::BoxFuture;
-use tokio::sync::Mutex;
-
-use super::super::{
-    subjects::Subjects,
-    tests::{configured, ports_for},
+use betterlite_server_mcp::{
+    agent_endpoints::search::AgentEmbedders as _,
+    mcp::{
+        catalog_guard::headers::HeaderSanitizeContext, search_handlers::ports::SearchSettings as _,
+        tool_search::settings::MCPToolSearchSettings,
+    },
 };
-use super::RequestSearch;
-use crate::failure_hook::hook::FailureHookInput;
-use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
-use crate::guardrails::pre_call_hook::prompt::PromptTemplates;
-use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
-use crate::proxy_logging::state::callbacks::install_hooks_service;
-use crate::proxy_logging::testing::RecordingProxyHooks;
-use crate::routes::tests::{empty_config, state_for};
-use betterlite_server_mcp::agent_endpoints::search::AgentEmbedders as _;
-use betterlite_server_mcp::mcp::catalog_guard::headers::HeaderSanitizeContext;
-use tokio::sync::OnceCell;
+use futures_util::future::BoxFuture;
+use tokio::sync::{Mutex, OnceCell};
+
+use super::{
+    super::{
+        subjects::Subjects,
+        tests::{configured, ports_for},
+    },
+    RequestSearch,
+};
+use crate::{
+    failure_hook::hook::FailureHookInput,
+    guardrails::{
+        callback_caps::errors::{HttpException, ProxyHookError},
+        pre_call_hook::prompt::PromptTemplates,
+    },
+    proxy_logging::{
+        ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall},
+        state::callbacks::install_hooks_service,
+        testing::RecordingProxyHooks,
+    },
+    routes::tests::{empty_config, state_for},
+    state::ServerState,
+};
 
 struct EmbeddingHooks(RecordingProxyHooks);
 
@@ -93,13 +103,10 @@ async fn no_model_list_has_no_embedder() {
         search.mcp_tool_search_settings().unwrap(),
         MCPToolSearchSettings::default()
     );
-    assert!(std::ptr::eq(search.mcp_search_index(), &index));
+    assert!(eq(search.mcp_search_index(), &raw const index));
 }
 
-#[tokio::test]
-async fn caller_reaches_embedding_hook() {
-    let state = configured(
-        "model_list:
+const EMBEDDING_CONFIG: &str = "model_list:
   - model_name: embed
     litellm_params:
       model: openai/text-embedding-3-small
@@ -108,8 +115,11 @@ async fn caller_reaches_embedding_hook() {
 litellm_settings:
   mcp_tool_search: {embedding_model: embed, top_k: 7}
   agent_search_embedding_model: agent
-  skill_search_embedding_model: skill",
-    );
+  skill_search_embedding_model: skill";
+
+#[tokio::test]
+async fn caller_reaches_embedding_hook() {
+    let state = configured(EMBEDDING_CONFIG);
     assert!(
         state
             .shared
@@ -132,17 +142,7 @@ litellm_settings:
         .unwrap()
         .embedder(settings.embedding_model.as_deref().unwrap());
     let error = embedder.embed(&["find tool".to_owned()]).await.unwrap_err();
-    let ports = ports_for(&state);
-    let key = caller();
-    let subjects = Subjects {
-        auth: project(&key, None, false),
-        ports: &ports,
-        key: &key,
-        settings: search,
-        agents: OnceCell::new(),
-        skills: OnceCell::new(),
-    };
-    assert!(subjects.embedder_for("embed", &subjects.auth).is_some());
+    check_subject_embedder(&state, search);
     assert!(
         error
             .to_string()
@@ -155,6 +155,20 @@ litellm_settings:
     let metadata = data.get("metadata").unwrap();
     assert_eq!(metadata["user_api_key_user_id"], "mcp-owner");
     assert_eq!(metadata["user_api_key_hash"], "hashed-mcp-key");
+}
+
+fn check_subject_embedder(state: &Arc<ServerState>, search: RequestSearch<'_>) {
+    let ports = ports_for(state);
+    let key = caller();
+    let subjects = Subjects {
+        auth: project(&key, None, false),
+        ports: &ports,
+        key: &key,
+        settings: search,
+        agents: OnceCell::new(),
+        skills: OnceCell::new(),
+    };
+    assert!(subjects.embedder_for("embed", &subjects.auth).is_some());
 }
 
 #[tokio::test]
@@ -180,7 +194,7 @@ litellm_settings:
     let search = RequestSearch::for_caller(&state, &caller(), &ports.index).unwrap();
     assert_eq!(search.agent_embedding_model(), Some("agent-embed"));
     assert_eq!(search.skill_embedding_model(), Some("skill-embed"));
-    assert!(std::ptr::eq(search.mcp_search_index(), &ports.index));
+    assert!(eq(search.mcp_search_index(), &raw const ports.index));
 }
 
 #[tokio::test]

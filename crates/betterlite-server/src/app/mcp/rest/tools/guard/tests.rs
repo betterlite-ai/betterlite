@@ -1,19 +1,26 @@
 #![cfg(test)]
 
-use super::super::tests::{configured, ports_for, registry_with};
-use super::{Guard, GuardrailCallContext, GuardrailHook as _, JsonValue, kwargs};
-use crate::app::{callbacks::start, tests::started_state};
-use crate::proxy_logging::{state::callbacks::install_hooks_service, testing::RecordingProxyHooks};
-use crate::routes::tests::{empty_config, state_for};
+use std::{collections::BTreeMap, sync::Arc};
+
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_mcp::client::tools::result::CallToolResult;
 use betterlite_server_mcp::mcp::{
     catalog_guard::guard::GuardrailCallType,
+    hook_payloads::{McpHookKwargs, ToolArguments},
     ops_execution::{guardrails::PostCallGuardrails as _, types::RequestData},
 };
-use std::{collections::BTreeMap, sync::Arc};
+
+use super::{
+    super::tests::{configured, ports_for, registry_with},
+    Guard, GuardrailCallContext, GuardrailHook as _, JsonValue, ScanSettings, catalog_log, kwargs,
+};
+use crate::{
+    app::{callbacks::start, tests::started_state},
+    proxy_logging::{state::callbacks::install_hooks_service, testing::RecordingProxyHooks},
+    routes::tests::{empty_config, state_for},
+};
 
 #[tokio::test]
 async fn catalog_payload() {
@@ -40,17 +47,7 @@ async fn catalog_payload() {
         description: "Return JSON",
         input_schema: &schema,
     };
-    let request = kwargs(&context, Some(&key)).unwrap();
-    assert_eq!(request.name, "serialize");
-    assert_eq!(request.server_name.as_deref(), Some("toolsrv"));
-    assert_eq!(request.mcp_rate_limit_server_name.as_deref(), Some("alias"));
-    assert_eq!(request.user_api_key_user_id.as_deref(), Some("owner"));
-    assert_eq!(request.user_api_key_team_id.as_deref(), Some("team"));
-    assert_eq!(request.user_api_key_end_user_id.as_deref(), Some("end"));
-    assert_eq!(request.user_api_key_hash.as_deref(), Some("hashed"));
-    assert_eq!(request.headers, headers);
-    assert_eq!(request.mcp_tool_description.as_deref(), Some("Return JSON"));
-    assert!(request.mcp_input_schema.unwrap().contains_key("type"));
+    check_catalog_request(&kwargs(&context, Some(&key)).unwrap(), &headers);
     let data = hook.pre_call_hook(context).await.unwrap().unwrap();
     assert!(ordinary.pre_call_data().is_empty());
     let Some(JsonValue::Object(metadata)) = data.get("metadata") else {
@@ -66,6 +63,25 @@ async fn catalog_payload() {
     assert_eq!(
         data.get("mcp_input_schema"),
         Some(&JsonValue::Object(schema))
+    );
+}
+
+fn check_catalog_request(request: &McpHookKwargs, headers: &BTreeMap<String, String>) {
+    assert_eq!(request.name, "serialize");
+    assert_eq!(request.server_name.as_deref(), Some("toolsrv"));
+    assert_eq!(request.mcp_rate_limit_server_name.as_deref(), Some("alias"));
+    assert_eq!(request.user_api_key_user_id.as_deref(), Some("owner"));
+    assert_eq!(request.user_api_key_team_id.as_deref(), Some("team"));
+    assert_eq!(request.user_api_key_end_user_id.as_deref(), Some("end"));
+    assert_eq!(request.user_api_key_hash.as_deref(), Some("hashed"));
+    assert_eq!(&request.headers, headers);
+    assert_eq!(request.mcp_tool_description.as_deref(), Some("Return JSON"));
+    assert!(
+        request
+            .mcp_input_schema
+            .as_ref()
+            .unwrap()
+            .contains_key("type")
     );
 }
 
@@ -87,20 +103,20 @@ async fn unguarded_result_is_unchanged() {
     assert_eq!(actual, result);
 }
 
-#[tokio::test]
-async fn post_call_uses_live_filter() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(
-        "guardrails:
+const POST_CALL_FILTER: &str = "guardrails:
   - guardrail_name: filter
     litellm_params:
       guardrail: litellm_content_filter
       mode: post_mcp_call
       default_on: true
-      blocked_words: [{keyword: forbidden, action: BLOCK}]",
-    )
+      blocked_words: [{keyword: forbidden, action: BLOCK}]";
+
+#[tokio::test]
+async fn post_call_uses_live_filter() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(POST_CALL_FILTER)
     .unwrap();
     let state = started_state(&config).await;
     start_from_config(
@@ -138,13 +154,13 @@ use betterlite_server_mcp::mcp::{
     catalog_guard::headers::{HeaderSanitizeContext, logging_safe_mcp_headers},
     tool_precheck::kwargs::{PreCallHookInputs, pre_call_kwargs},
 };
+const IDENTITY_HEADERS: &str = "general_settings:
+  user_header_name: X-User
+  user_header_mappings: [{header_name: X-End, litellm_user_role: customer}]";
+
 #[tokio::test]
 async fn registry_updates_protect_catalog_and_execution() {
-    let state = configured(
-        "general_settings:
-  user_header_name: X-User
-  user_header_mappings: [{header_name: X-End, litellm_user_role: customer}]",
-    );
+    let state = configured(IDENTITY_HEADERS);
     let ports = ports_for(&state);
     let raw = BTreeMap::from([
         ("x-vendor-token".to_owned(), "private".to_owned()),
@@ -163,31 +179,42 @@ async fn registry_updates_protect_catalog_and_execution() {
     *ports.mcp.core.registry.servers.write().await = registry_with(target.clone(), vec![other]);
     let scan = ports.scan().await;
     let guard = Guard(Arc::clone(&ports.hooks), None);
-    let logging = ports.catalog_log(&guard, &raw, &scan);
-    let catalog = HeaderSanitizeContext {
-        identity_header_names: logging.identity_headers,
-        upstream_credential_names: logging.credential_headers,
-        custom_key_header_name: logging.custom_key_header,
-        client_side_auth_header_name: logging.client_auth_header,
-    };
+    let logging = catalog_log(&ports, &guard, &raw, &scan);
     let expected = BTreeMap::from([
         ("x-end".to_owned(), "end".to_owned()),
         ("x-user".to_owned(), "owner".to_owned()),
     ]);
     assert_eq!(
-        logging_safe_mcp_headers(logging.headers, &catalog),
+        logging_safe_mcp_headers(
+            logging.headers,
+            &HeaderSanitizeContext {
+                identity_header_names: logging.identity_headers,
+                upstream_credential_names: logging.credential_headers,
+                custom_key_header_name: logging.custom_key_header,
+                client_side_auth_header_name: logging.client_auth_header,
+            }
+        ),
         expected
     );
+    check_execution_headers(&target, &raw, &scan, &expected);
+}
+
+fn check_execution_headers(
+    target: &MCPServer,
+    raw: &BTreeMap<String, String>,
+    scan: &ScanSettings,
+    expected: &BTreeMap<String, String>,
+) {
     let request = pre_call_kwargs(&PreCallHookInputs {
         name: "echo",
-        arguments: &Default::default(),
+        arguments: &ToolArguments::new(),
         server_name: "target",
         auth: None,
-        server: &target,
-        raw_headers: &raw,
-        header_context: &HeaderSanitizeContext::from(&scan),
+        server: target,
+        raw_headers: raw,
+        header_context: &HeaderSanitizeContext::from(scan),
         guardrail_context: None,
     })
     .unwrap();
-    assert_eq!(request.headers, expected);
+    assert_eq!(&request.headers, expected);
 }

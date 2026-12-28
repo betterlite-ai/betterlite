@@ -1,7 +1,14 @@
 #![cfg(test)]
 
-use crate::app::mcp::state::McpState;
-use crate::routes::tests::{empty_config, state_for};
+use std::{
+    collections::BTreeMap,
+    future::{Future, ready},
+    io::{Error, ErrorKind},
+    mem::take,
+    ptr::eq,
+    sync::Arc,
+};
+
 use axum::{
     Router,
     body::{Body, to_bytes},
@@ -10,51 +17,57 @@ use axum::{
     middleware::{Next, from_fn},
     response::Response,
 };
-use rmcp::model::{
-    ErrorData, JsonObject, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
-    ServerCapabilities, ServerConfig, Tool,
-};
-use rmcp::service::RequestContext;
-use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
-use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
-use rmcp::{RoleServer, ServerHandler};
-use serde::Deserialize;
-use std::collections::BTreeMap;
-use std::future::{Future, ready};
-use std::sync::Arc;
-use tokio::net::TcpListener;
-use tokio::task::JoinSet;
-
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_db::budget_permission_rows::JsonData;
-use betterlite_mcp::credentials::AuthValue;
-use betterlite_mcp::faults::list_outcomes::{ListCarrier, ListFaultCategory, ServerListFault};
-use betterlite_mcp::rest_access::headers::ServerAuthHeader;
-use betterlite_server_mcp::mcp::catalog_guard::{
-    CatalogAlert,
-    types::{MCPServer, MCPTool},
-};
-use betterlite_server_mcp::mcp::tool_listing::catalog::CatalogLogging;
-use betterlite_server_mcp::mcp::tool_listing::error::{Failure, ListingError};
-use futures_util::future::BoxFuture;
-use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
-
-use super::super::{
-    Ports, startup,
-    tests::{operation, registry_with, tool_server},
-};
-use super::ServerListing;
-use crate::api::mcp_rest_tools::ports::ToolListPorts as _;
-use crate::api::mcp_rest_tools::{
-    error::ToolFetchError,
-    ports::{FaultTag, ServerToolsRequest},
+use betterlite_mcp::{
+    credentials::AuthValue,
+    faults::list_outcomes::{ListCarrier, ListFaultCategory, ServerListFault},
+    rest_access::headers::ServerAuthHeader,
 };
 use betterlite_server_mcp::mcp::{
+    catalog_guard::{
+        CatalogAlert,
+        types::{MCPServer, MCPTool},
+    },
     ops_gateway::backend::{GatewayBackend as _, ListingCall, context_headers},
     ops_listing::backend::DiscoveryKind,
+    tool_listing::{
+        catalog::CatalogLogging,
+        error::{Failure, ListingError},
+    },
 };
-use rmcp::model::ListPromptsResult;
+use futures_util::future::BoxFuture;
+use rmcp::{
+    RoleServer, ServerHandler,
+    model::{
+        ErrorData, JsonObject, ListPromptsResult, ListToolsResult, PaginatedRequestParams,
+        ProtocolVersion, ServerCapabilities, ServerConfig, Tool,
+    },
+    service::RequestContext,
+    transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+    },
+};
+use rstest::rstest;
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::Deserialize;
+use tokio::{net::TcpListener, task::JoinSet};
+
+use super::{
+    super::{
+        Ports, startup,
+        tests::{operation, registry_with, tool_server},
+    },
+    ServerListing,
+};
+use crate::{
+    api::mcp_rest_tools::{
+        error::ToolFetchError,
+        ports::{FaultTag, ServerToolsRequest, ToolListPorts as _},
+    },
+    app::mcp::state::McpState,
+    routes::tests::{empty_config, state_for},
+};
 
 struct Logging;
 
@@ -94,7 +107,7 @@ fn listing_keeps_the_caller(#[case] guardrails: bool) {
     });
     let request = listing.request(&Logging, "/gateway");
     assert_eq!(request.caller.root_path, "/gateway");
-    assert!(std::ptr::eq(request.caller.auth.unwrap(), &caller));
+    assert!(eq(request.caller.auth.unwrap(), &raw const caller));
     assert_eq!(request.caller.client_ip, Some("192.0.2.1"));
     assert_eq!(
         request
@@ -107,11 +120,7 @@ fn listing_keeps_the_caller(#[case] guardrails: bool) {
         "kept"
     );
     assert_eq!(
-        request
-            .extra_headers
-            .get("Authorization")
-            .unwrap()
-            .expose_secret(),
+        request.extra_headers["Authorization"].expose_secret(),
         "Bearer forwarded"
     );
     assert!(
@@ -132,7 +141,7 @@ fn per_server_headers_stay_named() {
             SecretString::from("per-server"),
         )]))),
         extra_headers: None,
-        raw_headers: &raw,
+        raw_headers: &BTreeMap::new(),
         client_ip: None,
         user_auth: None,
         guardrails: false,
@@ -162,8 +171,8 @@ fn retains_listing_fault(#[case] tag: ListFaultCategory, #[case] expected: Fault
             },
             server_name: "toolsrv".to_owned(),
         },
-        source: Box::new(Failure::Connection(std::io::Error::from(
-            std::io::ErrorKind::ConnectionRefused,
+        source: Box::new(Failure::Connection(Error::from(
+            ErrorKind::ConnectionRefused,
         ))),
     };
     assert!(
@@ -179,8 +188,8 @@ fn retains_upstream_challenge() {
             www_authenticate: Some("Bearer".to_owned()),
             server_name: "toolsrv".to_owned(),
         },
-        source: Box::new(Failure::Connection(std::io::Error::from(
-            std::io::ErrorKind::ConnectionRefused,
+        source: Box::new(Failure::Connection(Error::from(
+            ErrorKind::ConnectionRefused,
         ))),
     };
     assert!(
@@ -196,9 +205,7 @@ struct Packet {
 
 async fn check_session_ids(mut request: Request, next: Next) -> Response {
     if request.method() == Method::POST {
-        let bytes = to_bytes(std::mem::take(request.body_mut()), 8192)
-            .await
-            .unwrap();
+        let bytes = to_bytes(take(request.body_mut()), 8192).await.unwrap();
         let packet: Packet = serde_json::from_slice(&bytes).unwrap();
         match packet.method.as_str() {
             "initialize" => assert_eq!(packet.id, Some(1)),
@@ -245,10 +252,7 @@ impl ServerHandler for Catalog {
     }
 }
 
-#[tokio::test]
-async fn rest_keeps_unprefixed_names() {
-    let state = state_for(&empty_config());
-    let mcp = McpState::shared(&state);
+async fn catalog_server() -> (MCPServer, JoinSet<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let prompt_list: ListPromptsResult =
@@ -268,6 +272,14 @@ async fn rest_keeps_unprefixed_names() {
     });
     let mut server = tool_server();
     server.fields.url = Some(format!("http://{address}/mcp"));
+    (server, tasks)
+}
+
+#[tokio::test]
+async fn rest_keeps_unprefixed_names() {
+    let state = state_for(&empty_config());
+    let mcp = McpState::shared(&state);
+    let (server, mut tasks) = catalog_server().await;
     let raw = BTreeMap::new();
     let input = ServerListing::from(ServerToolsRequest {
         server: &server,
@@ -282,6 +294,18 @@ async fn rest_keeps_unprefixed_names() {
     let tools = Box::pin(input.list_server_tools(listing, &Logging))
         .await
         .unwrap();
+    check_startup_listing(&mcp, &server).await;
+    let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
+    check_authorized_catalog(&ports, &server).await;
+    tasks.shutdown().await;
+    assert_eq!(tools.len(), 1);
+    let tool = tools.first().unwrap();
+    assert_eq!(tool.name, "serialize");
+    assert_eq!(tool.description.as_deref(), Some("Return JSON"));
+}
+
+async fn check_startup_listing(mcp: &McpState, server: &MCPServer) {
+    let listing = &mcp.upstream.as_ref().unwrap().listing;
     let registry = &mcp.core.registry;
     *registry.servers.write().await = registry_with(server.clone(), Vec::new());
     startup::install(registry, listing);
@@ -289,16 +313,18 @@ async fn rest_keeps_unprefixed_names() {
     let names = timeout(Duration::from_secs(10), startup_owners(registry))
         .await
         .unwrap();
-    assert_eq!(names.get("serialize").unwrap(), "toolsrv");
-    assert_eq!(names.get("toolsrv-serialize").unwrap(), "toolsrv");
-    let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
+    assert_eq!(&names["serialize"], "toolsrv");
+    assert_eq!(&names["toolsrv-serialize"], "toolsrv");
+}
+
+async fn check_authorized_catalog(ports: &Ports, server: &MCPServer) {
     let data=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"]}}"#).unwrap();
     let caller = UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap();
     let rest = ServerToolsRequest {
-        server: &server,
+        server,
         server_auth_header: None,
         extra_headers: None,
-        raw_headers: &raw,
+        raw_headers: &BTreeMap::new(),
         client_ip: None,
         user_auth: Some(&caller),
         guardrails: false,
@@ -316,13 +342,10 @@ async fn rest_keeps_unprefixed_names() {
     assert_eq!(prompts.prompts.len(), 1);
     let aggregate = ports.list_tools(request(), false).await.unwrap();
     assert_eq!(aggregate.tools.len(), 1);
-    check_virtual_listing(&ports, context).await;
-    tasks.shutdown().await;
-    assert_eq!(tools.len(), 1);
-    let tool = tools.first().unwrap();
-    assert_eq!(tool.name, "serialize");
-    assert_eq!(tool.description.as_deref(), Some("Return JSON"));
+    check_virtual_listing(ports, context).await;
 }
+
+use std::{future::pending, time::Duration};
 
 use betterlite_mcp::client::{
     sdk_runtime::{handler::ServerRequestHandlers, session::SdkSessionContext},
@@ -338,7 +361,6 @@ use rmcp::{
     service::{RxJsonRpcMessage, TxJsonRpcMessage},
     transport::Transport,
 };
-use std::{future::pending, time::Duration};
 use tokio::sync::oneshot;
 
 struct SessionTransport(Option<oneshot::Sender<()>>);
@@ -356,9 +378,9 @@ impl Transport<RoleClient> for SessionTransport {
         pending().await
     }
 
-    async fn close(&mut self) -> Result<(), SdkError> {
+    fn close(&mut self) -> impl Future<Output = Result<(), SdkError>> + Send {
         self.0.take().unwrap().send(()).unwrap();
-        Ok(())
+        ready(Ok(()))
     }
 }
 
@@ -382,7 +404,6 @@ async fn session_closes_transport() {
     observed.try_recv().unwrap();
 }
 
-use super::super::virtual_tools::Gateway;
 use betterlite_server_mcp::mcp::{
     ops_execution::types::RequestData,
     ops_gateway::context::OperationContext,
@@ -392,6 +413,8 @@ use betterlite_server_mcp::mcp::{
     },
 };
 use tokio::sync::OnceCell;
+
+use super::super::virtual_tools::Gateway;
 
 async fn check_virtual_listing(ports: &Ports, context: OperationContext) {
     let gateway = Gateway {

@@ -18,10 +18,13 @@ mod tokens;
 mod virtual_tools;
 use self::pre_call::RestPreCall;
 use super::McpState;
+use super::{
+    identity::access::{LiveAccessibleSources, Snapshot},
+    upstream::McpUpstream,
+};
 use crate::api::mcp_rest_tool_execution::{self, ToolCallState};
 use crate::api::mcp_rest_tools::{self, ScanSettings, ToolListState};
 use crate::app::inference::pre_call::pre_call_step;
-use crate::app::mcp::{identity::access::LiveAccessibleSources, upstream::McpUpstream};
 use crate::mcp_proxy_hooks::ProxyLoggingHooks;
 use crate::state::ServerState;
 use axum::body::to_bytes;
@@ -33,6 +36,7 @@ use betterlite_core::api::mcp_client_resources::settings::ResourceSettings;
 use betterlite_core::skills::search::SkillSearchIndex;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
+use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_semantic::SemanticTextIndex;
 use betterlite_server_mcp::mcp::catalog_guard::prefix::PrefixPolicy;
 use betterlite_server_mcp::mcp::tool_call::limits::CallLimits;
@@ -61,11 +65,17 @@ pub(super) struct Ports {
     limits: CallLimits,
 }
 impl Ports {
+    async fn access_snapshot(&self) -> Result<Snapshot<'_>, RestAccessError> {
+        self.sources
+            .snapshot()
+            .await
+            .map_err(|error| RestAccessError::Port(error.to_string()))
+    }
     async fn scan(&self) -> ScanSettings {
         let mut scan = self.scan.clone();
         let live = self.mcp.core.registry.servers.read().await;
-        scan.upstream_credential_names = live
-            .get_registry()
+        let servers = live.get_registry();
+        scan.upstream_credential_names = servers
             .into_iter()
             .flat_map(|server| server.fields.extra_headers.iter().flatten().cloned())
             .collect();
@@ -89,7 +99,6 @@ impl Ports {
             },
             local: LocalPoolHandle::new(1),
         };
-        let headers = &sections.request_headers;
         Some(Self {
             index: Mutex::default(),
             agent_index: AgentSearchIndex::default(),
@@ -103,17 +112,7 @@ impl Ports {
             mcp: Arc::clone(mcp),
             upstream: Arc::clone(upstream),
             sources: Arc::clone(&callers.sources),
-            scan: ScanSettings {
-                custom_key_header_name: sections.auth_headers.custom_key_header_name.clone(),
-                client_side_auth_header_name: sections.mcp_client_side_auth.header_name.clone(),
-                identity_header_names: headers
-                    .user_header_name
-                    .iter()
-                    .chain(headers.user_header_mappings.iter().map(|m| &m.header_name))
-                    .cloned()
-                    .collect(),
-                upstream_credential_names: Vec::new(),
-            },
+            scan: scan_settings(state),
             alerts: CatalogAlerts::default(),
             limits: CallLimits::default(),
             hooks: Arc::new(ProxyLoggingHooks {
@@ -122,6 +121,25 @@ impl Ports {
                 premium_user: state.shared.proxy_logging.premium_user(),
             }),
         })
+    }
+}
+fn scan_settings(state: &ServerState) -> ScanSettings {
+    let sections = &state.config.sections;
+    let headers = &sections.request_headers;
+    let mapped = headers
+        .user_header_mappings
+        .iter()
+        .map(|mapping| &mapping.header_name);
+    ScanSettings {
+        custom_key_header_name: sections.auth_headers.custom_key_header_name.clone(),
+        client_side_auth_header_name: sections.mcp_client_side_auth.header_name.clone(),
+        identity_header_names: headers
+            .user_header_name
+            .iter()
+            .chain(mapped)
+            .cloned()
+            .collect(),
+        upstream_credential_names: Vec::new(),
     }
 }
 pub(super) fn router(services: Ports) -> Router {

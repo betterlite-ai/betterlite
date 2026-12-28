@@ -1,14 +1,12 @@
 #![cfg(test)]
 
-use super::super::{
-    search::RequestSearch,
-    tests::{configured, operation, ports, ports_for, registry_with, tool_server},
-};
-use super::{AgentSearchRequest, HandlerContext, SkillSearchRequest, Virtual};
+use std::{collections::BTreeMap, convert::Infallible};
+
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-use betterlite_mcp::client::tools::result::ContentBlock;
-use betterlite_mcp::request_headers::raw_headers::RawHeaders;
+use betterlite_mcp::{
+    client::tools::result::ContentBlock, request_headers::raw_headers::RawHeaders,
+};
 use betterlite_semantic::SemanticTextIndex;
 use betterlite_server_base::management_rbac::{FeatureAccessError, FeatureName};
 use betterlite_server_mcp::mcp::{
@@ -31,8 +29,17 @@ use betterlite_server_mcp::mcp::{
 };
 use chrono::Utc;
 use rstest::rstest;
-use std::convert::Infallible;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, OnceCell};
+
+use super::{
+    super::{
+        Ports,
+        search::RequestSearch,
+        subjects::Subjects,
+        tests::{configured, operation, ports, ports_for, registry_with, tool_server},
+    },
+    AgentSearchRequest, HandlerContext, SkillSearchRequest, Virtual,
+};
 
 struct Checks;
 #[async_trait]
@@ -57,7 +64,7 @@ impl SearchPorts for Checks {
         &self,
         request: AgentSearchRequest<'_>,
         _agents: &[AccessibleAgent],
-        _model: Option<&str>,
+        _embedding_model: Option<&str>,
         _caller: &CallerScope,
     ) -> Result<AgentSearchOutcome, SearchPortError> {
         assert_eq!((request.query, request.top_k), ("find", 3));
@@ -80,13 +87,13 @@ impl SearchPorts for Checks {
         &self,
         request: SkillSearchRequest<'_>,
         skills: &[AccessibleSkill],
-        model: Option<&str>,
+        embedding_model: Option<&str>,
         caller: &CallerScope,
     ) -> Result<SkillSearchOutcome, SearchPortError> {
         assert_eq!(caller.user_id.as_deref(), Some("user"));
         assert_eq!(skills.len(), 1);
         assert_eq!(skills.first().unwrap().skill_id, "granted");
-        assert_eq!(model, None);
+        assert_eq!(embedding_model, None);
         assert_eq!(request.query, "find");
         assert_eq!(request.top_k, 3);
         Ok(SearchOutcome::EmbeddingFailed {
@@ -95,7 +102,6 @@ impl SearchPorts for Checks {
     }
 }
 
-use super::Gateway;
 use betterlite_core::api::mcp_client_resources::types::{
     GetPromptRequestParams, GetPromptResult, ReadResourceResult,
 };
@@ -110,12 +116,15 @@ use betterlite_server_mcp::mcp::{
         backend::{
             DetailCall, EnrichCall, ExecuteCall, GatewayBackend, ListingCall, ScopedCall, ToolCall,
         },
+        context::OperationContext,
         error::GatewayError,
         operation::ProgressSink,
     },
     ops_listing::backend::{DiscoveryItems, DiscoveryKind},
 };
 use url::Url;
+
+use super::Gateway;
 
 #[async_trait]
 impl GatewayBackend for Checks {
@@ -216,7 +225,7 @@ fn gateway(scope: &McpRequestScope) -> Gateway<'static> {
     Gateway {
         backend: &Checks,
         context,
-        servers: Default::default(),
+        servers: OnceCell::new(),
         data: RequestData::new(),
     }
 }
@@ -342,7 +351,7 @@ async fn proxy_unknown_id() {
     };
     let request = VirtualProxyCall {
         name: MCP_PROXY_SCHEMA_TOOL_NAME,
-        arguments: &Default::default(),
+        arguments: &BTreeMap::new(),
         logging: None,
     };
     assert!(tools.proxy(request).await.unwrap().is_error);
@@ -381,12 +390,12 @@ async fn keeps_call_details_without_credentials() {
     assert!(!data.contains_key("user_api_key_auth"));
 }
 
-use super::gateway_context;
 use betterlite_mcp::{
     rest_access::headers::McpRequestHeaders, wire_compat::tool_outcome::WireCompat,
 };
 use secrecy::{ExposeSecret as _, SecretString};
-use std::collections::BTreeMap;
+
+use super::gateway_context;
 
 #[test]
 fn gateway_credentials_are_separate() {
@@ -412,10 +421,10 @@ fn gateway_credentials_are_separate() {
         "abc"
     );
     let servers = context.mcp_server_auth_headers.unwrap();
-    let target = servers.get("toolsrv").unwrap();
-    assert_eq!(target.get("auth").unwrap().expose_secret(), "server");
+    let target = &servers["toolsrv"];
+    assert_eq!(target["auth"].expose_secret(), "server");
     let tokens = context.oauth2_headers.unwrap();
-    assert_eq!(tokens.get("token").unwrap().expose_secret(), "oauth");
+    assert_eq!(tokens["token"].expose_secret(), "oauth");
 }
 
 #[tokio::test]
@@ -517,12 +526,10 @@ async fn live_search(#[case] tool_name: &str, #[case] expected: &str, #[case] is
 
 #[tokio::test]
 async fn catalog_grants() {
-    use crate::api::mcp_rest_tools::ports::ToolListPorts as _;
     use betterlite_auth::auth_key_lookup::key_identity;
-    use betterlite_mcp::rest_access::{
-        acting::ActingPorts as _, allowed::AccessContexts as _, user_tokens::UserTokenReads as _,
-    };
-    use betterlite_server_mcp::mcp::ops_gateway::backend::context_headers;
+    use betterlite_mcp::rest_access::{acting::ActingPorts as _, allowed::AccessContexts as _};
+
+    use crate::api::mcp_rest_tools::ports::ToolListPorts as _;
     let ports = ports();
     let user = auth();
     let mut server = tool_server();
@@ -550,14 +557,19 @@ async fn catalog_grants() {
         .await
         .unwrap();
     assert_eq!(key_tools.len(), 1);
-    let input = operation(caller);
+    check_scope_and_unavailable_stores(&ports, &operation(caller)).await;
+}
+
+async fn check_scope_and_unavailable_stores(ports: &Ports, input: &OperationContext) {
+    use betterlite_mcp::rest_access::{acting::ActingPorts as _, user_tokens::UserTokenReads as _};
+    use betterlite_server_mcp::mcp::ops_gateway::backend::context_headers;
     let allowed = ports
-        .request_scope(ScopedCall::from_context(&input))
+        .request_scope(ScopedCall::from_context(input))
         .await
         .unwrap();
     assert_eq!(allowed.len(), 1);
     let scoped = ports
-        .call_scope(ScopedCall::from_context(&input))
+        .call_scope(ScopedCall::from_context(input))
         .await
         .unwrap();
     assert_eq!(scoped.len(), 1);
@@ -565,7 +577,7 @@ async fn catalog_grants() {
     let listing = ports
         .list_tools(
             ListingCall {
-                headers: context_headers(&input),
+                headers: context_headers(input),
                 names: Some(&names),
                 client_ip: None,
                 proxy_mode: false,
@@ -573,30 +585,37 @@ async fn catalog_grants() {
             false,
         )
         .await;
-    assert!(listing.is_err());
-    assert!(ports.toolset_by_name("missing").await.is_err());
-    assert!(ports.stored_credential("user", "toolsrv").await.is_err());
-    assert!(ports.user_credentials("user").await.is_err());
+    listing.unwrap_err();
+    ports.toolset_by_name("missing").await.unwrap_err();
+    ports
+        .stored_credential("user", "toolsrv")
+        .await
+        .unwrap_err();
+    ports.user_credentials("user").await.unwrap_err();
 }
 
 #[tokio::test]
 async fn key_permissions_and_client_checks() {
-    use crate::api::{
-        mcp_rest_tool_execution::ports::ToolCallPorts, mcp_rest_tools::ports::ToolListPorts,
-    };
     use betterlite_mcp::{
         request_headers::raw_headers::RawHeaders, rest_access::acting::ActingPorts as _,
     };
     use betterlite_server_mcp::mcp::tool_precheck::checks::KeyTeamToolAccess as _;
+
+    use crate::api::{
+        mcp_rest_tool_execution::ports::ToolCallPorts, mcp_rest_tools::ports::ToolListPorts,
+    };
     let ports = ports();
     let data=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"],"mcp_tool_permissions":{"toolsrv":["serialize"]}}}"#).unwrap();
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap();
     let bad = RawHeaders::from_pairs(&[(b"bad header", b"x")]).unwrap();
-    assert!(ToolListPorts::reject_client(&ports, &bad, &key).is_err());
-    assert!(ToolCallPorts::reject_client(&ports, &bad, &key).is_err());
+    ToolListPorts::reject_client(&ports, &bad, &key).unwrap_err();
+    ToolCallPorts::reject_client(&ports, &bad, &key).unwrap_err();
     let valid = RawHeaders::from_pairs(&[(b"trace", b"abc")]).unwrap();
     ToolCallPorts::reject_client(&ports, &valid, &key).unwrap();
-    assert!(ports.apply_toolset_scope(&key, "missing").await.is_err());
+    ports
+        .apply_toolset_scope(&key, "missing")
+        .await
+        .unwrap_err();
     let allowed = |name| ports.is_tool_allowed_for_server(name, "toolsrv", &key);
     assert!(allowed("serialize").await.unwrap());
     assert!(!allowed("other").await.unwrap());
@@ -604,7 +623,6 @@ async fn key_permissions_and_client_checks() {
 
 #[tokio::test]
 async fn gateway_errors() {
-    use betterlite_server_mcp::mcp::ops_auth::{PreparedHeaders, ServerAuth};
     use betterlite_server_mcp::mcp::ops_gateway::backend::RequestCredentials;
     let ports = ports();
     let user = auth();
@@ -619,7 +637,7 @@ async fn gateway_errors() {
         wire_compat: WireCompat::Legacy,
         start_time: Utc::now().fixed_offset(),
     };
-    assert!(ports.call_tool(call, None).await.is_err());
+    ports.call_tool(call, None).await.unwrap_err();
     let execute = ExecuteCall {
         name: "absent",
         arguments: &data,
@@ -631,7 +649,16 @@ async fn gateway_errors() {
         wire_compat: WireCompat::Legacy,
         start_time: Utc::now().fixed_offset(),
     };
-    assert!(ports.execute_tool(execute, None).await.is_err());
+    ports.execute_tool(execute, None).await.unwrap_err();
+    check_discovery_and_enrichment_errors(&ports, &context, data).await;
+}
+
+async fn check_discovery_and_enrichment_errors(
+    ports: &Ports,
+    context: &OperationContext,
+    data: RequestData,
+) {
+    use betterlite_server_mcp::mcp::ops_auth::{PreparedHeaders, ServerAuth};
     let server = tool_server();
     let detail = || DetailCall {
         server: &server,
@@ -647,13 +674,11 @@ async fn gateway_errors() {
         name: "absent".to_owned(),
         arguments: None,
     };
-    assert!(ports.get_prompt(detail(), prompt).await.is_err());
-    assert!(
-        ports
-            .read_resource(detail(), Url::parse("file:///missing").unwrap())
-            .await
-            .is_err()
-    );
+    ports.get_prompt(detail(), prompt).await.unwrap_err();
+    ports
+        .read_resource(detail(), Url::parse("file:///missing").unwrap())
+        .await
+        .unwrap_err();
     let headers = [("invalid header".to_owned(), SecretString::from("bad"))];
     let input = EnrichCall {
         body: data,
@@ -661,14 +686,12 @@ async fn gateway_errors() {
         raw_headers: &headers,
         client_ip: None,
     };
-    assert!(ports.enrich_logging(input).await.is_err());
+    ports.enrich_logging(input).await.unwrap_err();
 }
 
 #[tokio::test]
 async fn subject_grants() {
-    use super::super::subjects::Subjects;
     use betterlite_server_mcp::agent_endpoints::search::AgentEmbedders as _;
-    use tokio::sync::OnceCell;
     let state = configured("general_settings: {disable_agents_for_internal_users: true}");
     let ports = ports_for(&state);
     let key = auth();
@@ -681,12 +704,10 @@ async fn subject_grants() {
         skills: OnceCell::new(),
     };
     let caller = user_scope();
-    assert!(
-        service
-            .check_feature_access_for_user(&caller, FeatureName::Agents)
-            .await
-            .is_err()
-    );
+    service
+        .check_feature_access_for_user(&caller, FeatureName::Agents)
+        .await
+        .unwrap_err();
     let owner = &service.auth;
     assert!(owner.principal.source_key.0.is_some());
     assert!(service.embedder_for("embedding", owner).is_none());
@@ -707,7 +728,11 @@ async fn subject_grants() {
     assert!(
         matches!(agents, SearchOutcome::NotConfigured { reason } if reason.starts_with("agent search needs a model_list"))
     );
-    assert!(service.accessible_skills(&caller).await.is_err());
+    check_skill_search(&service, &caller).await;
+}
+
+async fn check_skill_search(service: &Subjects<'_>, caller: &CallerScope) {
+    service.accessible_skills(caller).await.unwrap_err();
     service.skills.set(Vec::new()).unwrap();
     let result = service
         .search_skills(
@@ -717,7 +742,7 @@ async fn subject_grants() {
             },
             &[],
             None,
-            &caller,
+            caller,
         )
         .await
         .unwrap();

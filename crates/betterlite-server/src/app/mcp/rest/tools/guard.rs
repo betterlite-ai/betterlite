@@ -55,7 +55,10 @@ impl AlertSender for Ports {
     }
 }
 
-fn failure<E: Display>(error: E) -> GuardrailFailure {
+fn failure<E>(error: E) -> GuardrailFailure
+where
+    E: Display,
+{
     GuardrailFailure {
         exception_type: "MCPGuardrailError".to_owned(),
         exception_message: error.to_string(),
@@ -63,25 +66,26 @@ fn failure<E: Display>(error: E) -> GuardrailFailure {
     }
 }
 
-pub(super) struct Guard<'a>(pub Arc<ProxyLoggingHooks>, pub Option<&'a UserAPIKeyAuth>);
-impl Ports {
-    pub(super) fn catalog_log<'a>(
-        &'a self,
-        hook: &'a Guard<'a>,
-        headers: &'a BTreeMap<String, String>,
-        scan: &'a ScanSettings,
-    ) -> Logging<'a, Guard<'a>, Ports> {
-        Logging {
-            alerts: &self.alerts,
-            hook,
-            sender: self,
-            caller: None,
-            headers,
-            identity_headers: &scan.identity_header_names,
-            credential_headers: &scan.upstream_credential_names,
-            custom_key_header: scan.custom_key_header_name.as_deref(),
-            client_auth_header: &scan.client_side_auth_header_name,
-        }
+pub(super) struct Guard<'call>(
+    pub Arc<ProxyLoggingHooks>,
+    pub Option<&'call UserAPIKeyAuth>,
+);
+pub(super) fn catalog_log<'call>(
+    ports: &'call Ports,
+    hook: &'call Guard<'call>,
+    headers: &'call BTreeMap<String, String>,
+    scan: &'call ScanSettings,
+) -> Logging<'call, Guard<'call>, Ports> {
+    Logging {
+        alerts: &ports.alerts,
+        hook,
+        sender: ports,
+        caller: None,
+        headers,
+        identity_headers: &scan.identity_header_names,
+        credential_headers: &scan.upstream_credential_names,
+        custom_key_header: scan.custom_key_header_name.as_deref(),
+        client_auth_header: &scan.client_side_auth_header_name,
     }
 }
 
@@ -120,8 +124,9 @@ impl GuardrailHook for Guard<'_> {
         context: GuardrailCallContext<'_>,
     ) -> Result<Option<BTreeMap<String, JsonValue>>, GuardrailFailure> {
         let input = self.0.auth_guardrails();
+        let registry = &input.policies;
         let policies = AuthGuardrails {
-            policies: &input.policies,
+            policies: registry,
             settings: input.settings,
         };
         let data = synthetic_data(&kwargs(&context, self.1)?, &policies, None).map_err(failure)?;
@@ -138,16 +143,14 @@ impl GuardrailHook for Guard<'_> {
             logging: None,
         };
         let listed = callbacks(logging).await;
-        let output = Box::pin(hook.run(self.1, Some(data), &listed, request))
-            .await
-            .map_err(failure)?;
-        convert(&output).map_err(failure)
+        let output = Box::pin(hook.run(self.1, Some(data), &listed, request)).await;
+        convert(&output.map_err(failure)?).map_err(failure)
     }
 }
 
 fn post_services(ports: &Ports) -> Result<PostCallServices, ProxyHookError> {
     let logging = &ports.hooks.logging;
-    let parts = stream_parts(logging)
+    let stream = stream_parts(logging)
         .ok_or_else(|| ProxyHookError::Other("MCP guardrail pipeline unavailable".to_owned()))?;
     let live = Arc::new(LiveGuardrails {
         logging: Arc::downgrade(logging),
@@ -155,13 +158,13 @@ fn post_services(ports: &Ports) -> Result<PostCallServices, ProxyHookError> {
     let translations = stream_translations(&ports.state, live)
         .map_err(|error| ProxyHookError::Other(error.to_string()))?;
     Ok(PostCallServices {
-        pipelines: Arc::clone(&parts.pipelines),
+        pipelines: Arc::clone(&stream.pipelines),
         deferral: Arc::new(PolicyDeferral {
             policies: Arc::clone(&ports.hooks.policies),
             logging: Arc::downgrade(logging),
         }),
-        deployments: parts.deployments.clone(),
-        pipeline_callbacks: Arc::clone(&parts.pipeline_callbacks),
+        deployments: stream.deployments.clone(),
+        pipeline_callbacks: Arc::clone(&stream.pipeline_callbacks),
         a2a_text: Arc::new(A2aResponseText),
         stream_translation: Arc::new(translations),
     })
@@ -171,7 +174,7 @@ impl PostCallGuardrails for &Ports {
     async fn post_mcp_call(
         &self,
         result: CallToolResult,
-        data: &RequestData,
+        request_data: &RequestData,
         auth: Option<&UserAPIKeyAuth>,
     ) -> Result<CallToolResult, ProxyHookError> {
         let logging = &self.hooks.logging;
@@ -181,7 +184,7 @@ impl PostCallGuardrails for &Ports {
             return Ok(result);
         }
         let services = post_services(self)?;
-        let mut request = convert(data)?;
+        let mut request = convert(request_data)?;
         let guarded = Box::pin(post_mcp_call_hook(
             &services,
             convert(&result)?,

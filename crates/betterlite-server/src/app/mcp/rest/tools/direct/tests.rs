@@ -1,14 +1,17 @@
 #![cfg(test)]
 
-use super::super::call::direct;
-use super::{ExecutionError, RestAccessError, ToolCallFailure};
-use crate::api::mcp_rest_tool_execution::ports::ExecuteToolCall;
-use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
-use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
-use betterlite_server_mcp::mcp::ops_execution::logging::LogError;
+use std::{collections::BTreeMap, ptr::eq};
+
+use betterlite_mcp::wire_compat::{errors::UpstreamAuthError, tool_outcome::WireCompat};
+use betterlite_server_mcp::mcp::{
+    hook_payloads::{GuardrailContext, ToolArguments},
+    ops_execution::{logging::LogError, types::RequestData},
+};
 use chrono::Utc;
 use secrecy::{ExposeSecret as _, SecretString};
-use std::collections::BTreeMap;
+
+use super::{super::call::direct, ExecutionError, RestAccessError, ToolCallFailure};
+use crate::api::mcp_rest_tool_execution::ports::ExecuteToolCall;
 
 #[test]
 fn direct_credentials() {
@@ -16,11 +19,11 @@ fn direct_credentials() {
     let token = SecretString::from("mcp-only");
     let headers = BTreeMap::new();
     let oauth = BTreeMap::new();
-    let data = Default::default();
-    let arguments = Default::default();
-    let guardrail = Default::default();
+    let data = RequestData::new();
+    let arguments = ToolArguments::new();
+    let guardrail = GuardrailContext::default();
     let call = direct(
-        ExecuteToolCall {
+        &ExecuteToolCall {
             name: "echo",
             arguments: &arguments,
             allowed_servers: &[],
@@ -42,10 +45,10 @@ fn direct_credentials() {
     assert_eq!(call.name, "echo");
     assert_eq!(call.requested_server_id, Some("first"));
     assert_eq!(call.mcp_auth_header.unwrap().expose_secret(), "mcp-only");
-    assert!(std::ptr::eq(call.server_auth_headers.unwrap(), &headers));
-    assert!(std::ptr::eq(call.oauth2_headers.unwrap(), &oauth));
-    assert!(std::ptr::eq(call.request_data, &data));
-    assert!(std::ptr::eq(call.guardrail_context.unwrap(), &guardrail));
+    assert!(eq(call.server_auth_headers.unwrap(), &raw const headers));
+    assert!(eq(call.oauth2_headers.unwrap(), &raw const oauth));
+    assert!(eq(call.request_data, &raw const data));
+    assert!(eq(call.guardrail_context.unwrap(), &raw const guardrail));
     assert_eq!(call.client_ip, Some("10.0.0.1"));
     assert_eq!(call.start_time, now);
     assert_eq!(call.wire_compat, WireCompat::Legacy);
@@ -78,8 +81,9 @@ fn keeps_upstream_auth_and_status() {
 
 #[test]
 fn stamps_execution_details() {
-    use super::{Details, RequestData, StandardLoggingMcpToolCall, ToolCallLog as _};
     use betterlite_models::decisions::Json;
+
+    use super::{Details, RequestData, StandardLoggingMcpToolCall, ToolCallLog as _};
     let data: RequestData = serde_json::from_str(r#"{"trace":"abc","raw_headers":{"Authorization":"Bearer secret"},"mcp_auth_header":"MCP secret","mcp_server_auth_headers":{"srv":"secret"},"oauth2_headers":{"Authorization":"oauth"},"user_api_key_auth":{"token":"secret"}}"#).unwrap();
     let meta = StandardLoggingMcpToolCall::without_server("serialize", &RequestData::new(), None);
     let details = Details::from(&data);
@@ -98,15 +102,18 @@ fn stamps_execution_details() {
 
 #[tokio::test]
 async fn post_call_omits_intake_secrets() {
-    use super::{Details, RequestData, ToolCallLog as _};
-    use crate::app::inference::pre_call::pre_call_step;
-    use crate::management_effects::wrapper::default_management_auth;
-    use crate::pre_call::{route_type::RouteType, step_port::PreCallInput};
     use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
     use http::{Request, header::AUTHORIZATION};
 
+    use super::{Details, ToolCallLog as _};
+    use crate::{
+        app::inference::pre_call::pre_call_step,
+        management_effects::wrapper::default_management_auth,
+        pre_call::{route_type::RouteType, step_port::PreCallInput},
+    };
+
     let ports = super::super::tests::ports();
-    let (parts, ()) = Request::post("/mcp-rest/tools/call")
+    let (request, ()) = Request::post("/mcp-rest/tools/call")
         .header(AUTHORIZATION, "Bearer fixture-key")
         .body(())
         .unwrap()
@@ -115,7 +122,7 @@ async fn post_call_omits_intake_secrets() {
     let output = pre_call_step(&ports.state)
         .pre_call(PreCallInput {
             data: serde_json::from_str(r#"{"model":"MCP: echo","name":"echo"}"#).unwrap(),
-            request: &parts,
+            request: &request,
             key: &key,
             route_type: RouteType::CallMcpTool,
             version: None,

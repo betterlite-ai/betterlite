@@ -1,9 +1,13 @@
 mod tests;
-use super::catalog::{catalog, denial, request, scope};
-use super::direct::{Invocation, execute};
-use super::logs::callback_data;
-use super::tokens::{database, rows};
-use super::{Ports, call, guard::Guard};
+use super::{
+    Ports, call,
+    catalog::{catalog, denial, request, scope},
+    direct::{Invocation, execute},
+    guard::{Guard, catalog_log},
+    logs::callback_data,
+    pre_call::filter_headers,
+    tokens::{database_opt, rows},
+};
 use crate::api::{request_intake::IntakeCaller, request_setup::prepare};
 use crate::auth::master_database_auth::project;
 use async_trait::async_trait;
@@ -36,7 +40,10 @@ use secrecy::ExposeSecret as _;
 use std::{fmt::Display, sync::Arc};
 use url::Url;
 
-fn failure<E: Display>(error: E) -> Error {
+fn failure<E>(error: E) -> Error
+where
+    E: Display,
+{
     Error::Other {
         error_type: "MCPError".to_owned(),
         message: error.to_string(),
@@ -48,7 +55,11 @@ fn take_auth(call: &mut DetailCall<'_>) -> Option<AuthValue> {
         ServerAuth::Token(token) => AuthValue::Text(token),
     })
 }
-fn detail<'a>(call: DetailCall<'a>, token: Option<&'a AuthValue>, root: &'a str) -> Request<'a> {
+fn detail<'req>(
+    call: DetailCall<'req>,
+    token: Option<&'req AuthValue>,
+    root: &'req str,
+) -> Request<'req> {
     Request {
         server: call.server,
         mcp_auth_header: token,
@@ -100,22 +111,24 @@ macro_rules! invoke {
         execute($ports, input).await.map_err(failure)
     }};
 }
+type CatalogReply = Result<AggregateToolListing<MCPTool>, Error>;
+type VirtualReply = Result<Option<CallToolResult>, Error>;
+type ResourceReply = Result<ReadResourceResult, Error>;
+
 #[async_trait]
 impl GatewayBackend for Ports {
-    async fn list_tools(
-        &self,
-        call: ListingCall<'_>,
-        _log: bool,
-    ) -> Result<AggregateToolListing<MCPTool>, Error> {
+    async fn list_tools(&self, call: ListingCall<'_>, _log: bool) -> CatalogReply {
         let store = rows(self).map_err(failure)?;
-        let db = database(self, store.as_ref());
+        let db = database_opt(self, store.as_ref());
         let guard = Guard(Arc::clone(&self.hooks), call.headers.auth);
         let scan = self.scan().await;
-        let raw = call.headers.raw.iter();
-        let headers = raw
-            .map(|(key, value)| (key.clone(), value.expose_secret().to_owned()))
-            .collect();
-        let logging = self.catalog_log(&guard, &headers, &scan);
+        let expanded = call
+            .headers
+            .raw
+            .iter()
+            .map(|(key, value)| (key.clone(), value.expose_secret().to_owned()));
+        let headers = expanded.collect();
+        let logging = catalog_log(self, &guard, &headers, &scan);
         let ops = catalog(self, db.as_ref(), Some(&logging));
         let input = request(self, call);
         Box::pin(ops.tools(&input)).await.map_err(failure)
@@ -132,12 +145,13 @@ impl GatewayBackend for Ports {
         scope(self, call).await.map_err(failure)
     }
     async fn denial(&self, call: ScopedCall<'_>) -> Error {
-        let denied = denial(self, call).await;
-        match denied {
-            Denial::Forbidden { detail } => Error::Http {
-                status: 403,
-                detail: serde_json::json!({"error":detail.error}),
-            },
+        match denial(self, call).await {
+            Denial::Forbidden { detail } => {
+                serde_json::to_value(detail).map_or_else(failure, |value| Error::Http {
+                    status: 403,
+                    detail: value,
+                })
+            }
             Denial::Probe(error) => failure(error),
         }
     }
@@ -148,11 +162,7 @@ impl GatewayBackend for Ports {
     ) -> Result<GetPromptResult, Error> {
         discover!(self, get_prompt, call, params)
     }
-    async fn read_resource(
-        &self,
-        mut call: DetailCall<'_>,
-        url: Url,
-    ) -> Result<ReadResourceResult, Error> {
+    async fn read_resource(&self, mut call: DetailCall<'_>, url: Url) -> ResourceReply {
         discover!(self, read_resource, call, url)
     }
     async fn call_tool(
@@ -170,15 +180,12 @@ impl GatewayBackend for Ports {
         let server = call.requested_server_id.as_deref();
         invoke!(self, Direct, Call, call, server, call.guardrail_context)
     }
-    async fn dispatch_virtual(
-        &self,
-        request: VirtualCall<'_>,
-    ) -> Result<Option<CallToolResult>, Error> {
+    async fn dispatch_virtual(&self, call: VirtualCall<'_>) -> VirtualReply {
         let context = OperationContext {
-            user_api_key_auth: request.auth.cloned(),
-            raw_headers: request.raw_headers.to_vec(),
-            client_ip: request.client_ip.map(str::to_owned),
-            mcp_proxy_mode: request.mcp_proxy_mode,
+            user_api_key_auth: call.auth.cloned(),
+            raw_headers: call.raw_headers.to_vec(),
+            client_ip: call.client_ip.map(str::to_owned),
+            mcp_proxy_mode: call.mcp_proxy_mode,
             mcp_auth_header: None,
             mcp_servers: None,
             mcp_server_auth_headers: None,
@@ -187,7 +194,8 @@ impl GatewayBackend for Ports {
             protocol_version: None,
             diagnostics: None,
         };
-        call::dispatch(self, context, call::Action::Forward(request))
+        let action = call::Action::Forward(call);
+        Box::pin(call::dispatch(self, context, action))
             .await
             .map_err(failure)
     }
@@ -208,7 +216,7 @@ impl GatewayBackend for Ports {
                 HeaderValue::try_from(value.expose_secret()).map_err(failure)?,
             );
         }
-        self.filter_headers(&mut caller.headers).await;
+        filter_headers(self, &mut caller.headers).await;
         let body = serde_json::to_vec(&call.body).map_err(failure)?;
         let result =
             prepare(&self.state, &caller, &body).map_err(|error| failure(error.message))?;

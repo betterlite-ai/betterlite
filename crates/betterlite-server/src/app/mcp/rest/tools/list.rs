@@ -1,4 +1,8 @@
-use super::{Ports, access, guard::Guard, listing::ServerListing};
+use super::{
+    Ports, access,
+    guard::{Guard, catalog_log},
+    listing::ServerListing,
+};
 use crate::api::mcp_rest_tools::{
     error::{ToolFetchError, ToolFilterError},
     ports::{FaultTag, ListFault, OutcomeWire, ServerOutcome, ServerToolsRequest, ToolListPorts},
@@ -19,16 +23,14 @@ use betterlite_server_mcp::mcp::{
     transport_checks::gates::{allowlist_from_settings, reject_disallowed_client},
 };
 use std::sync::Arc;
+type Reply = Result<Vec<MCPTool>, ToolFetchError>;
 impl ToolListPorts for Ports {
-    async fn list_server_tools(
-        &self,
-        request: ServerToolsRequest<'_>,
-    ) -> Result<Vec<MCPTool>, ToolFetchError> {
+    async fn list_server_tools(&self, request: ServerToolsRequest<'_>) -> Reply {
         let guard = Guard(Arc::clone(&self.hooks), request.user_auth);
         let scan = self.scan().await;
-        let logging = self.catalog_log(&guard, request.raw_headers, &scan);
-        Box::pin(ServerListing::from(request).list_server_tools(&self.upstream.listing, &logging))
-            .await
+        let logging = catalog_log(self, &guard, request.raw_headers, &scan);
+        let server = ServerListing::from(request);
+        Box::pin(server.list_server_tools(&self.upstream.listing, &logging)).await
     }
     fn filter_allowed_tools(&self, mut tools: Vec<MCPTool>, server: &MCPServer) -> Vec<MCPTool> {
         filter_tools(&mut tools, server, &self.mcp.core.registry.prefixes);
@@ -96,11 +98,10 @@ impl ToolListPorts for Ports {
                 HeaderValue::try_from(value).map_err(|error| Error::Port(error.to_string()))?;
             raw.append(name, entry);
         }
-        reject_disallowed_client(allowlist.as_ref(), &raw, Some(auth)).map_err(|error| {
-            Error::Http {
-                status: error.status,
-                detail: RestDetail::Text(error.detail.to_string()),
-            }
+        let check = reject_disallowed_client(allowlist.as_ref(), &raw, Some(auth));
+        check.map_err(|error| Error::Http {
+            status: error.status,
+            detail: RestDetail::Text(error.detail.to_string()),
         })
     }
     fn virtual_tool_definitions(&self) -> Vec<VirtualToolDefinition> {

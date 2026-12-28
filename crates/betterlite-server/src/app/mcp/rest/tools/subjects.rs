@@ -33,15 +33,18 @@ use betterlite_server_mcp::mcp::search_handlers::types::{
 use std::{convert::Infallible, fmt::Display, sync::Arc};
 use tokio::sync::OnceCell;
 
-pub(super) struct Subjects<'a> {
-    pub ports: &'a Ports,
+pub(super) struct Subjects<'request> {
+    pub ports: &'request Ports,
     pub auth: AuthContext,
-    pub key: &'a UserAPIKeyAuth,
-    pub settings: RequestSearch<'a>,
+    pub key: &'request UserAPIKeyAuth,
+    pub settings: RequestSearch<'request>,
     pub agents: OnceCell<Vec<AgentResponse>>,
     pub skills: OnceCell<Vec<SkillTable>>,
 }
-fn failure<E: Display>(error: E) -> Error {
+fn failure<E>(error: E) -> Error
+where
+    E: Display,
+{
     Error {
         detail: error.to_string(),
     }
@@ -50,12 +53,12 @@ fn grants<T>(allowed: &OnceCell<Vec<T>>, top_k: i64) -> Result<(&[T], usize), Er
     let rows = allowed
         .get()
         .ok_or_else(|| failure("missing search grants"))?;
-    Ok((rows, usize::try_from(top_k).map_err(failure)?))
+    let limit = usize::try_from(top_k).map_err(failure)?;
+    Ok((rows, limit))
 }
 impl AgentEmbedders for Subjects<'_> {
-    fn embedder_for(&self, model: &str, _caller: &AuthContext) -> Option<Box<dyn Embedder>> {
-        let router = self.settings.llm_router()?;
-        Some(router.embedder(model))
+    fn embedder_for(&self, embedding_model: &str, _: &AuthContext) -> Option<Box<dyn Embedder>> {
+        Some(self.settings.llm_router()?.embedder(embedding_model))
     }
 }
 #[async_trait]
@@ -80,14 +83,11 @@ impl SearchPorts for Subjects<'_> {
     }
     async fn accessible_agents(&self, _caller: &CallerScope) -> Result<Vec<Agent>, Error> {
         let access = &self.ports.state.jwt_team_authorization.agents.access;
-        let agents = self
-            .agents
-            .get_or_try_init(|| async {
-                let rows = accessible_agents(access, self.key, None).await;
-                let allowed = rows.map_err(failure)?;
-                convert(&allowed).map_err(failure)
-            })
-            .await?;
+        let resolve = || async {
+            let loaded = Box::pin(accessible_agents(access, self.key, None)).await;
+            convert(&loaded.map_err(failure)?).map_err(failure)
+        };
+        let agents = self.agents.get_or_try_init(resolve).await?;
         Ok(agents
             .iter()
             .map(|row| Agent {
@@ -100,7 +100,7 @@ impl SearchPorts for Subjects<'_> {
         &self,
         AgentSearchRequest { query, top_k }: AgentSearchRequest<'_>,
         _agents: &[Agent],
-        model: Option<&str>,
+        embedding_model: Option<&str>,
         _caller: &CallerScope,
     ) -> Result<AgentSearchOutcome, Error> {
         let (agents, limit) = grants(&self.agents, top_k)?;
@@ -109,7 +109,7 @@ impl SearchPorts for Subjects<'_> {
             embedders: self,
             index: &self.ports.agent_index,
         };
-        match search_agents(query, agents, limit, model, runtime).await {
+        match search_agents(query, agents, limit, embedding_model, runtime).await {
             Ok(Agents::Hits(hits)) => Ok(Outcome::Hits(
                 hits.iter().map(agent_search_result).collect(),
             )),
@@ -122,14 +122,10 @@ impl SearchPorts for Subjects<'_> {
         let state = &self.ports.state;
         let next = state.executor.next_id;
         let rows = OwnedSkillRepository::new(routed_stores(state));
-        let store =
-            HostedSkillStore::new(rows, Arc::new(move || next().to_string()), media_clock())
-                .map_err(failure)?;
-        let skills = self
-            .skills
-            .get_or_try_init(|| store.list_skills_for_search(Some(&self.auth.principal)))
-            .await
-            .map_err(failure)?;
+        let id = Arc::new(move || next().to_string());
+        let store = HostedSkillStore::new(rows, id, media_clock()).map_err(failure)?;
+        let list = || store.list_skills_for_search(Some(&self.auth.principal));
+        let skills = self.skills.get_or_try_init(list).await.map_err(failure)?;
         Ok(skills
             .iter()
             .map(|row| Skill {

@@ -1,20 +1,23 @@
 #![cfg(test)]
 
-use crate::app::tests::master_key_config;
-use crate::routes::tests::{router, state_for};
-use crate::state::ServerState;
-use axum::response::Response;
+use std::collections::BTreeMap;
+
 use axum::{
     Router,
     body::{Body, to_bytes},
     http::{Request, StatusCode, header},
+    response::Response,
 };
-use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::{loader::ConfigLoader, sections::settings::JsonValue};
 use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use rstest::rstest;
-use std::collections::BTreeMap;
 use tower::ServiceExt as _;
+
+use crate::{
+    app::tests::master_key_config,
+    routes::tests::{router, state_for},
+    state::ServerState,
+};
 
 async fn send(request: Request<Body>) -> Response {
     let state = state_for(&master_key_config());
@@ -60,12 +63,13 @@ async fn unknown_server_is_rejected() {
     assert_eq!(body["detail"]["error"], "server_not_found");
 }
 
+use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
+
 use super::{McpState, Ports};
 use crate::api::mcp_rest_tools::{
     error::ToolFetchError,
     ports::{FaultTag, ListFault, ServerOutcome, ToolListPorts as _},
 };
-use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 
 #[rstest]
 #[case::empty("/mcp-rest/tools/list", StatusCode::OK, "unexpected_error")]
@@ -84,7 +88,7 @@ async fn list_access_denial(#[case] path: &str, #[case] status: StatusCode, #[ca
     assert_eq!(response.status(), status);
     let result = json_body(response).await;
     if status == StatusCode::OK {
-        assert_eq!(result["tools"], serde_json::json!([]));
+        assert_eq!(result["tools"], JsonValue::Array(Vec::new()));
         assert_eq!(result["error"], message);
     } else {
         assert_eq!(result["detail"]["error"], message);
@@ -162,8 +166,9 @@ async fn virtual_catalog() {
     );
 }
 
-use super::{execution::Local, tool_reply};
 use betterlite_http::proxy::limits::TransportLimits;
+
+use super::{execution::Local, tool_reply};
 
 #[rstest]
 #[case::absent(
@@ -214,10 +219,11 @@ async fn tool_reply_serializes_metadata(#[case] input: &'static str, #[case] exp
 #[case::over_limit(1_usize, StatusCode::INTERNAL_SERVER_ERROR)]
 #[tokio::test]
 async fn local_tool_reply_limit(#[case] excess: usize, #[case] status: StatusCode) {
-    use crate::api::mcp_rest_tools::reply::ToolListReply;
     use betterlite_mcp::wire_compat::{
         result_conversion::complete_call_tool_result, tool_outcome::TextResult,
     };
+
+    use crate::api::mcp_rest_tools::reply::ToolListReply;
     let overhead = r#"{"content":[{"type":"text","text":""}],"isError":false}"#.len();
     let length = TransportLimits::DEFAULT.body_bytes.saturating_add(excess);
     let text = "x".repeat(length.saturating_sub(overhead));
@@ -243,6 +249,8 @@ async fn invalid_tool_result_returns_http_failure(#[case] input: &'static str) {
         StatusCode::INTERNAL_SERVER_ERROR
     );
 }
+use std::sync::Arc;
+
 use betterlite_mcp::{
     openapi_tools::{output::OpenApiToolOutput, request_headers::OpenApiCallContext},
     tool_registry::handler::{ToolHandler, ToolHandlerError},
@@ -255,32 +263,37 @@ use betterlite_server_mcp::mcp::ops_execution::{
     managed::{ManagedCall, ManagedError, ManagedTools},
 };
 use futures_util::future::BoxFuture;
-use std::sync::{Arc, OnceLock};
+use secrecy::SecretString;
+use tokio::sync::OnceCell;
 
 struct Echo(OpenApiCallContext);
 impl ToolHandler for Echo {
     fn call<'call>(
         &'call self,
-        args: &'call Object,
-        input: &'call OpenApiCallContext,
+        arguments: &'call Object,
+        context: &'call OpenApiCallContext,
     ) -> BoxFuture<'call, Result<OpenApiToolOutput, ToolHandlerError>> {
         Box::pin(async move {
-            let value = args
+            let value = arguments
                 .get("obj")
                 .ok_or_else(|| ToolHandlerError::Failed("missing obj".to_owned()))?;
-            assert!(input == &self.0, "unexpected tool credentials");
+            assert!(context == &self.0, "unexpected tool credentials");
             Ok(OpenApiToolOutput::Text(
                 serde_json::to_string(value).unwrap(),
             ))
         })
     }
 }
-fn echo<'a>(ports: &'a Ports, name: &str, expected: OpenApiCallContext) -> Local<'a> {
+fn echo<'request>(
+    ports: &'request Ports,
+    name: &str,
+    expected: OpenApiCallContext,
+) -> Local<'request> {
     let tools = &ports.mcp.core.registry.tools;
     tools.register_tool(name, name, Object::new(), Arc::new(Echo(expected)));
     Local {
         ports,
-        failure: OnceLock::new(),
+        failure: OnceCell::new(),
     }
 }
 fn context() -> CallContext<'static> {
@@ -305,7 +318,6 @@ async fn registered_local_tool() {
     let executor = echo(&ports, "serialize", expected);
     assert!(executor.exposes("serialize"));
     assert!(!executor.exposes("absent"));
-    use secrecy::SecretString;
     let header = SecretString::from("caller-token");
     let request = LocalCall {
         context: CallContext {
@@ -321,7 +333,7 @@ async fn registered_local_tool() {
     let bad = LocalCall {
         context: context(),
         name: "serialize",
-        arguments: Default::default(),
+        arguments: ToolArguments::new(),
         server: None,
     };
     assert!(
@@ -336,7 +348,7 @@ async fn missing_managed_tool() {
         context: context(),
         server_name: "unknown",
         name: "serialize",
-        arguments: &Default::default(),
+        arguments: &ToolArguments::new(),
         guardrail_context: None,
     };
     assert!(matches!(
@@ -345,15 +357,17 @@ async fn missing_managed_tool() {
     ));
 }
 
-use super::startup;
-use crate::api::mcp_rest_tool_execution::{failure::ToolCallFailure, ports::ExecuteToolCall};
+use std::slice;
+
 use betterlite_mcp::{
     client::tools::result::{ContentBlock, ToolCallResult},
     registry::servers::{RegistrySettings, ServerRegistry},
     server_record::MCPServer,
 };
 use chrono::Utc;
-use std::slice;
+
+use super::startup;
+use crate::api::mcp_rest_tool_execution::{failure::ToolCallFailure, ports::ExecuteToolCall};
 
 pub(super) fn tool_server() -> MCPServer {
     serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
@@ -404,7 +418,7 @@ async fn local_call_needs_authorized_server() {
     assert!(
         matches!(answer.content.as_slice(),[ContentBlock::Text(text)] if text.text==r#"{"answer":42}"#)
     );
-    let bad = run_direct(&ports, slice::from_ref(&server), &Default::default())
+    let bad = run_direct(&ports, slice::from_ref(&server), &ToolArguments::new())
         .await
         .unwrap();
     assert!(matches!(bad,ToolCallResult::Complete(response) if response.is_error));
@@ -415,7 +429,12 @@ async fn local_call_needs_authorized_server() {
     ));
 }
 
-use betterlite_server_mcp::mcp::hook_payloads::ToolArguments;
+use betterlite_server_mcp::mcp::{
+    hook_payloads::{GuardrailContext, ToolArguments},
+    ops_execution::types::RequestData,
+};
+
+use crate::api::mcp_rest_tool_execution::ports::ToolCallPorts as _;
 async fn run_direct(
     ports: &Ports,
     allowed: &[MCPServer],
@@ -432,23 +451,24 @@ async fn run_direct(
         oauth2_headers: None,
         raw_headers: &[],
         client_ip: None,
-        guardrail_context: &Default::default(),
-        request_data: &Default::default(),
+        guardrail_context: &GuardrailContext::default(),
+        request_data: &RequestData::new(),
         start_time: Utc::now().fixed_offset(),
     };
-    use crate::api::mcp_rest_tool_execution::ports::ToolCallPorts as _;
     ports.execute_mcp_tool(request).await
 }
 
 #[tokio::test]
 async fn resolves_call_metadata() {
-    use crate::api::mcp_rest_tool_execution::ports::ToolCallPorts as _;
     let data = serde_json::from_str(r#"{"model":"tool","metadata":{"guardrails":["inner"],"tags":["red"]},"guardrails":["outer"]}"#).unwrap();
     let result = ports().resolve_guardrail_context(&data);
     assert_eq!(result.model.as_deref(), Some("tool"));
     assert_eq!(
         serde_json::to_value(result.metadata).unwrap(),
-        serde_json::json!({"guardrails":["inner","outer"],"guardrail_config":{},"tags":["red"]})
+        serde_json::from_str::<JsonValue>(
+            r#"{"guardrails":["inner","outer"],"guardrail_config":{},"tags":["red"]}"#
+        )
+        .unwrap()
     );
 }
 
@@ -475,25 +495,12 @@ async fn empty_scope_and_denial() {
 
 #[tokio::test]
 async fn oauth_resolution() {
-    use betterlite_db::{
-        mcp_user_credentials::types::{CredentialType, OAuthCredentialPayload},
-        oauth_token_resolution::ports::{TokenEndpointPost as _, TokenRequestBuilder as _},
-    };
+    use betterlite_db::mcp_user_credentials::types::{CredentialType, OAuthCredentialPayload};
     use betterlite_mcp::rest_access::user_tokens::UserTokenReads as _;
-    use secrecy::{ExposeSecret as _, SecretString};
+    use secrecy::ExposeSecret as _;
     let ports = ports();
     let server:MCPServer=serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http","url":"https://example.invalid/mcp","client_id":"test-client","token_endpoint_auth_method":"client_secret_post","client_secret":"abc"}"#).unwrap();
-    let request = ports.token_request(&server).unwrap();
-    assert_eq!(
-        request.body.get("client_id").unwrap().expose_secret(),
-        "test-client"
-    );
-    assert!(
-        ports
-            .post_token("not a url", &request.headers, &request.body)
-            .await
-            .is_err()
-    );
+    check_refresh_request(&ports, &server).await;
     let credential = OAuthCredentialPayload {
         access_token: Some(SecretString::from("valid")),
         expires_at: Some("2099-01-01T00:00:00Z".to_owned()),
@@ -519,6 +526,19 @@ async fn oauth_resolution() {
     );
 }
 
+async fn check_refresh_request(ports: &Ports, server: &MCPServer) {
+    use betterlite_db::oauth_token_resolution::ports::{
+        TokenEndpointPost as _, TokenRequestBuilder as _,
+    };
+    use secrecy::ExposeSecret as _;
+    let request = ports.token_request(server).unwrap();
+    assert_eq!(request.body["client_id"].expose_secret(), "test-client");
+    ports
+        .post_token("not a url", &request.headers, &request.body)
+        .await
+        .unwrap_err();
+}
+
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_server_mcp::mcp::ops_gateway::context::{
@@ -540,9 +560,10 @@ pub(super) fn operation(caller: UserAPIKeyAuth) -> OperationContext {
     })
 }
 
+use std::fs;
+
 use betterlite_mcp::client::tools::progress::ProgressHost as _;
 use betterlite_server_mcp::mcp::tool_listing::alerts::AlertType;
-use std::fs;
 use tracing::{Level, subscriber::set_default};
 
 #[tokio::test]
@@ -555,14 +576,15 @@ async fn reports_progress() {
         .with_ansi(false)
         .finish();
     let guard = set_default(subscriber);
-    ports.report(3.0, Some(4.0)).await.unwrap();
+    ports.report(3.0_f64, Some(4.0_f64)).await.unwrap();
     drop(guard);
     let logs = fs::read_to_string(file.path()).unwrap();
     assert!(logs.contains("MCP tool progress"));
 }
 
-use crate::proxy_logging::{state::callbacks::install_hooks_service, testing::RecordingProxyHooks};
 use betterlite_server_mcp::mcp::catalog_guard::CatalogAlert;
+
+use crate::proxy_logging::{state::callbacks::install_hooks_service, testing::RecordingProxyHooks};
 
 #[rstest]
 #[case::drift(AlertType::PinnedToolsChanged)]
@@ -571,9 +593,12 @@ use betterlite_server_mcp::mcp::catalog_guard::CatalogAlert;
 async fn catalog_delivery_errors_allow_retry(#[case] alert_type: AlertType) {
     let ports = ports();
     let runtime = ports.hooks.logging.slack_alerting();
-    let config = serde_json::json!({"alerting":["slack"],"alert_types":[alert_type.as_str()]});
+    let config = format!(
+        r#"{{"alerting":["slack"],"alert_types":["{}"]}}"#,
+        alert_type.as_str()
+    );
     runtime
-        .update_values(serde_json::from_value(config).unwrap())
+        .update_values(serde_json::from_str(&config).unwrap())
         .unwrap();
     let alert = CatalogAlert {
         message: "tool change".to_owned(),
@@ -586,9 +611,12 @@ async fn catalog_delivery_errors_allow_retry(#[case] alert_type: AlertType) {
     };
     report().await;
     assert!(runtime.snapshot().delivery.queue.pending().is_empty());
-    let webhook = serde_json::json!({"alert_to_webhook_url":{(alert_type.as_str()):"https://example.invalid/hooks"}});
+    let webhook = format!(
+        r#"{{"alert_to_webhook_url":{{"{}":"https://example.invalid/hooks"}}}}"#,
+        alert_type.as_str()
+    );
     runtime
-        .update_values(serde_json::from_value(webhook).unwrap())
+        .update_values(serde_json::from_str(&webhook).unwrap())
         .unwrap();
     report().await;
     report().await;
@@ -599,7 +627,6 @@ async fn catalog_delivery_errors_allow_retry(#[case] alert_type: AlertType) {
 
 #[tokio::test]
 async fn local_openapi_uses_server_credentials() {
-    use secrecy::SecretString;
     let ports = ports();
     let server = serde_json::from_str(
         r#"{
@@ -610,18 +637,7 @@ async fn local_openapi_uses_server_credentials() {
     )
     .unwrap();
     let name = "shop-get_stock";
-    let expected = OpenApiCallContext {
-        auth_header: Some("Bearer selected".to_owned()),
-        extra_headers: BTreeMap::from([
-            ("X-Trace".to_owned(), "trace".to_owned()),
-            ("X-Account".to_owned(), "owner".to_owned()),
-        ]),
-        resolved_auth_headers: BTreeMap::from([(
-            "Authorization".to_owned(),
-            "Bearer selected".to_owned(),
-        )]),
-    };
-    let executor = echo(&ports, name, expected);
+    let executor = echo(&ports, name, selected_openapi_context());
     let bearer = SecretString::from("Bearer selected");
     let account = SecretString::from("owner");
     let headers = BTreeMap::from([
@@ -648,6 +664,20 @@ async fn local_openapi_uses_server_credentials() {
     };
     let outcome = LocalTools::call(&executor, request).await.unwrap();
     assert!(matches!(outcome, ToolOutcome::Text(value) if value.text == "\"authorized\""));
+}
+
+fn selected_openapi_context() -> OpenApiCallContext {
+    OpenApiCallContext {
+        auth_header: Some("Bearer selected".to_owned()),
+        extra_headers: BTreeMap::from([
+            ("X-Trace".to_owned(), "trace".to_owned()),
+            ("X-Account".to_owned(), "owner".to_owned()),
+        ]),
+        resolved_auth_headers: BTreeMap::from([(
+            "Authorization".to_owned(),
+            "Bearer selected".to_owned(),
+        )]),
+    }
 }
 
 async fn call_local_oauth(server: MCPServer, hooks: Arc<RecordingProxyHooks>) -> Response {
@@ -680,7 +710,7 @@ async fn local_openapi_relays_oauth_challenge() {
     );
     assert_eq!(
         json_body(response).await,
-        serde_json::json!({"detail":"Unauthorized"})
+        serde_json::from_str::<JsonValue>(r#"{"detail":"Unauthorized"}"#).unwrap()
     );
     assert_eq!(hooks.calls().failures, 1);
     let handed = hooks.handed_failures();
@@ -695,13 +725,10 @@ async fn local_oauth_outage_runs_failure_hook() {
     use betterlite_http_fixture::{reply::reply, server::serve_each};
 
     let upstream = serve_each(vec![reply("503 Service Unavailable", &[], "")]).unwrap();
-    let server = serde_json::from_value(serde_json::json!({
-        "server_id":"inventory", "name":"shop", "transport":"http",
-        "url":"https://example.invalid", "spec_path":"openapi.json",
-        "auth_type":"oauth2", "oauth2_flow":"client_credentials", "client_id":"machine",
-        "client_secret":"fixture-secret", "token_url":format!("http://{}/token", upstream.address),
-        "allow_all_keys":true, "available_on_public_internet":true
-    }))
+    let server = serde_json::from_str(&format!(
+        r#"{{"server_id":"inventory","name":"shop","transport":"http","url":"https://example.invalid","spec_path":"openapi.json","auth_type":"oauth2","oauth2_flow":"client_credentials","client_id":"machine","client_secret":"fixture-secret","token_url":"http://{}/token","allow_all_keys":true,"available_on_public_internet":true}}"#,
+        upstream.address
+    ))
     .unwrap();
     let hooks = Arc::new(RecordingProxyHooks::default());
     let response = call_local_oauth(server, Arc::clone(&hooks)).await;

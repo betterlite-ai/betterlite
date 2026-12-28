@@ -1,9 +1,7 @@
 #![cfg(test)]
 
-use super::super::tests::{configured, ports_for, registry_with};
-use super::{PreCall as _, PreCallInput, RestPreCall};
-use crate::app::inference::pre_call::pre_call_step;
-use crate::pre_call::route_type::RouteType;
+use std::sync::Arc;
+
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
 use http::{
@@ -11,7 +9,12 @@ use http::{
     header::{AUTHORIZATION, HOST},
 };
 use rstest::rstest;
-use std::sync::Arc;
+
+use super::{
+    super::tests::{configured, ports_for, registry_with},
+    PreCall as _, PreCallInput, RestPreCall, filter_headers,
+};
+use crate::{app::inference::pre_call::pre_call_step, pre_call::route_type::RouteType};
 
 #[rstest]
 #[case::unauthorized_opt_out(
@@ -62,7 +65,7 @@ async fn pre_call_filters_live_credentials(
         .unwrap()
         .into_parts();
     let mut filtered = parts.headers.clone();
-    step.ports.filter_headers(&mut filtered).await;
+    filter_headers(&step.ports, &mut filtered).await;
     assert!(!filtered.contains_key(AUTHORIZATION));
     assert!(!filtered.contains_key("x-vendor-token"));
     assert!(!filtered.contains_key("x-client-token"));

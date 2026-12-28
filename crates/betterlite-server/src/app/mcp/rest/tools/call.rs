@@ -10,6 +10,7 @@ use crate::auth::master_database_auth::project;
 use async_trait::async_trait;
 use betterlite_auth::master_database_auth::is_master_record;
 use betterlite_auth::{auth_key_lookup::key_identity, resolved_key::auth::UserAPIKeyAuth as Auth};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::responses_mcp_discovery::records::{
     DiscoveryRequest, DiscoverySettings, McpRequestContext,
 };
@@ -31,15 +32,22 @@ use betterlite_server_mcp::mcp::search_handlers::types::{
     CallerScope, HandlerContext, McpRequestScope,
 };
 use chrono::Utc;
+use serde::de::IgnoredAny;
 use std::{collections::BTreeMap, fmt::Display};
 use tokio::sync::OnceCell;
 
-pub(super) fn failure<E: Display>(error: E) -> Failure {
+pub(super) fn failure<E>(error: E) -> Failure
+where
+    E: Display,
+{
     Failure::Internal {
         error_type: "MCPToolCallError".to_owned(),
         message: error.to_string(),
     }
 }
+type VirtualReply = Result<CallToolResult, Failure>;
+type DispatchReply = Result<Option<CallToolResult>, Failure>;
+
 #[async_trait]
 impl ToolCallPorts for Ports {
     fn reject_client(&self, headers: &RawHeaders, auth: &Auth) -> Result<(), RestAccessError> {
@@ -50,7 +58,7 @@ impl ToolCallPorts for Ports {
             header_name: self.scan.client_side_auth_header_name.clone(),
             tags: SelectionSettings::default(),
         };
-        let resolved = convert::<_, DiscoveryRequest<serde::de::IgnoredAny>>(data)
+        let resolved = convert::<_, DiscoveryRequest<IgnoredAny>>(data)
             .map_err(failure)
             .and_then(|input| McpRequestContext::resolve(&input, &[], &settings).map_err(failure));
         resolved
@@ -62,26 +70,35 @@ impl ToolCallPorts for Ports {
             .unwrap_or_default()
     }
     async fn execute_mcp_tool(&self, call: ExecuteToolCall<'_>) -> Result<ToolCallResult, Failure> {
-        let input = direct(call, &self.upstream.clients.settings.scalar_root_path);
-        execute(self, Invocation::Direct(input)).await
+        let root = &self.upstream.clients.settings.scalar_root_path;
+        execute(self, Invocation::Direct(direct(&call, root))).await
     }
-    async fn virtual_search(&self, call: VirtualSearchCall<'_>) -> Result<CallToolResult, Failure> {
+    async fn virtual_search(&self, call: VirtualSearchCall<'_>) -> VirtualReply {
         let context = gateway_context(call.auth, call.mcp, call.oauth2_headers, call.client_ip);
-        dispatch(self, context, Action::Search(call))
+        let query = Json::Text(call.query.to_owned());
+        let mut arguments = ToolArguments::from([("query".to_owned(), query)]);
+        arguments.extend(call.top_k.map(|count| ("top_k".to_owned(), count.clone())));
+        let request = VirtualCall {
+            name: call.tool_name,
+            arguments: Some(&arguments),
+            auth: Some(call.auth),
+            raw_headers: &[],
+            client_ip: call.client_ip,
+            mcp_proxy_mode: false,
+            start_time: Utc::now().fixed_offset(),
+        };
+        Box::pin(dispatch(self, context, Action::Forward(request)))
             .await?
             .ok_or_else(|| failure("missing search reply"))
     }
-    async fn virtual_tool_call(
-        &self,
-        call: VirtualToolCallRequest<'_>,
-    ) -> Result<CallToolResult, Failure> {
+    async fn virtual_tool_call(&self, call: VirtualToolCallRequest<'_>) -> VirtualReply {
         let context = gateway_context(call.auth, call.mcp, call.oauth2_headers, call.client_ip);
-        dispatch(self, context, Action::Tool(call))
+        Box::pin(dispatch(self, context, Action::Tool(call)))
             .await?
             .ok_or_else(|| failure("missing tool reply"))
     }
 }
-pub(super) fn direct<'a>(input: ExecuteToolCall<'a>, root_path: &'a str) -> Call<'a> {
+pub(super) fn direct<'call>(input: &ExecuteToolCall<'call>, root_path: &'call str) -> Call<'call> {
     Call {
         name: input.name,
         arguments: input.arguments,
@@ -101,19 +118,18 @@ pub(super) fn direct<'a>(input: ExecuteToolCall<'a>, root_path: &'a str) -> Call
         start_time: input.start_time,
     }
 }
-pub(super) enum Action<'a> {
-    Search(VirtualSearchCall<'a>),
-    Tool(VirtualToolCallRequest<'a>),
-    Forward(VirtualCall<'a>),
+pub(super) enum Action<'call> {
+    Tool(VirtualToolCallRequest<'call>),
+    Forward(VirtualCall<'call>),
 }
 pub(super) async fn dispatch(
     ports: &Ports,
     context: OperationContext,
     action: Action<'_>,
-) -> Result<Option<CallToolResult>, Failure> {
+) -> DispatchReply {
     let (data, guardrails) = match &action {
         Action::Tool(call) => (call.request_data.clone(), Some(call.guardrail_context)),
-        Action::Forward(_) | Action::Search(_) => (ToolArguments::new(), None),
+        Action::Forward(_) => (ToolArguments::new(), None),
     };
     let ops = Gateway {
         backend: ports,
@@ -133,14 +149,7 @@ pub(super) async fn dispatch(
         agents: OnceCell::new(),
         skills: OnceCell::new(),
     };
-    let auth = key_identity(key);
-    let caller = CallerScope {
-        user_id: auth.user_id,
-        team_id: auth.team_id,
-        role: auth.user_role,
-        end_user_id: None,
-        api_key_hash: None,
-    };
+    let caller = caller_scope(key);
     let tools = Virtual {
         context: HandlerContext {
             caller: &caller,
@@ -153,27 +162,24 @@ pub(super) async fn dispatch(
     };
     invoke(&tools, &ops, action).await
 }
-async fn invoke(
-    tools: &Virtual<'_>,
-    ops: &Gateway<'_>,
-    action: Action<'_>,
-) -> Result<Option<CallToolResult>, Failure> {
-    let mut args = ToolArguments::new();
-    let result = match action {
-        Action::Forward(call) => dispatch_virtual_mcp_tool(tools, ops, call).await,
-        Action::Search(call) => {
-            args.insert("query".to_owned(), Json::Text(call.query.to_owned()));
-            args.extend(call.top_k.map(|k| ("top_k".to_owned(), k.clone())));
-            let request = VirtualCall {
-                name: call.tool_name,
-                arguments: Some(&args),
-                auth: Some(call.auth),
+fn caller_scope(key: &Auth) -> CallerScope {
+    let identity = key_identity(key);
+    CallerScope {
+        user_id: identity.user_id,
+        team_id: identity.team_id,
+        role: identity.user_role,
+        end_user_id: None,
+        api_key_hash: None,
+    }
+}
+async fn invoke(tools: &Virtual<'_>, ops: &Gateway<'_>, action: Action<'_>) -> DispatchReply {
+    let response = match action {
+        Action::Forward(call) => {
+            let input = VirtualCall {
                 raw_headers: &ops.context.raw_headers,
-                client_ip: call.client_ip,
-                mcp_proxy_mode: false,
-                start_time: Utc::now().fixed_offset(),
+                ..call
             };
-            dispatch_virtual_mcp_tool(tools, ops, request).await
+            dispatch_virtual_mcp_tool(tools, ops, input).await
         }
         Action::Tool(call) => {
             let input = VirtualToolCall {
@@ -181,20 +187,17 @@ async fn invoke(
                 arguments: &convert(call.arguments)?,
                 logging: Some(call.log.logging()),
             };
-            tools
-                .tool_call(input)
-                .await
-                .map(Some)
-                .map_err(VirtualError::Handler)
+            let result = tools.tool_call(input).await;
+            result.map(Some).map_err(VirtualError::Handler)
         }
     };
-    result.map_err(|error| match error {
+    response.map_err(|error| match error {
         VirtualError::Handler(handler) => Failure::Http {
             status: handler.status_code().as_u16(),
-            detail: serde_json::json!(handler.to_string()),
+            detail: JsonValue::String(handler.to_string()),
             headers: BTreeMap::new(),
         },
-        other @ (VirtualError::Log(_) | VirtualError::MissingAuth | VirtualError::Build(_)) => {
+        other @ (VirtualError::Build(_) | VirtualError::Log(_) | VirtualError::MissingAuth) => {
             failure(other)
         }
     })

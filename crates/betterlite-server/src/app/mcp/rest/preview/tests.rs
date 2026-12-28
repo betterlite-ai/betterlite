@@ -1,28 +1,31 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, str::from_utf8, sync::Arc};
 
-use super::{PreviewFactory, SharedServices};
-use crate::api::mcp_preview_routes::runner::ClientFactory as _;
-use crate::app::mcp::state::McpState;
-use crate::auth::route_match::admit;
-use crate::routes::tests::empty_config;
-use axum::Router;
-use axum::body::{Body, to_bytes};
-use axum::http::{Request, StatusCode, header};
-use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::settings::JsonValue;
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::{Request, StatusCode, header},
+};
+use betterlite_config::{loader::ConfigLoader, sections::settings::JsonValue};
 use betterlite_http::mcp_sigv4::McpSigV4Settings;
-use betterlite_mcp::client::sessions::negotiate::ClientCapabilities;
-use betterlite_mcp::mcp_preview::{PreviewRequest, prepare::prepare_client};
-use betterlite_mcp::request_context::legacy_callbacks::CallerCapture;
+use betterlite_mcp::{
+    client::sessions::negotiate::ClientCapabilities,
+    mcp_preview::{PreviewRequest, prepare::prepare_client},
+    request_context::legacy_callbacks::CallerCapture,
+};
 use betterlite_server_mcp::mcp::upstream_client::ports::{AwsSigner as _, CallbackFactory as _};
 use rstest::rstest;
 use secrecy::SecretString;
-use std::sync::Arc;
 use tower::ServiceExt as _;
 
-use crate::routes::tests::{router, state_for};
+use super::{PreviewFactory, SharedServices};
+use crate::{
+    api::mcp_preview_routes::runner::ClientFactory as _,
+    app::mcp::state::McpState,
+    auth::route_match::admit,
+    routes::tests::{empty_config, router, state_for},
+};
 
 fn application() -> Router {
     let config = ConfigLoader {
@@ -98,12 +101,15 @@ async fn authenticated_preview(
     let response = application().oneshot(request).await.unwrap();
     assert_eq!(response.status(), expected);
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
-    let body = std::str::from_utf8(&bytes).unwrap();
+    let body = from_utf8(&bytes).unwrap();
     assert!(body.contains(message), "{body}");
     if expected == StatusCode::UNPROCESSABLE_ENTITY {
         let error: JsonValue = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(error["detail"][0]["type"], "value_error");
-        assert_eq!(error["detail"][0]["loc"], serde_json::json!(["body"]));
+        assert_eq!(
+            error["detail"][0]["loc"],
+            serde_json::from_str::<JsonValue>(r#"["body"]"#).unwrap()
+        );
         assert!(error["detail"][0].get("input").is_none());
         assert!(!body.contains("preview-only"));
     }
@@ -130,10 +136,7 @@ async fn preview_uses_presented_token() {
     }).unwrap();
     let client = factory.create(request).await.unwrap();
     let auth = client.auth.prepare_request_auth().unwrap();
-    assert_eq!(
-        auth.headers.get("Authorization").unwrap(),
-        "Bearer preview-only"
-    );
+    assert_eq!(&auth.headers["Authorization"], "Bearer preview-only");
 }
 
 #[test]

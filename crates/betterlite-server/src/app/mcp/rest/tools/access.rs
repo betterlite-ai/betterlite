@@ -1,6 +1,6 @@
 use super::Ports;
 use crate::app::mcp::{
-    identity::access::{Snapshot, View, registry::union},
+    identity::access::{View, registry::union},
     toolsets::cache::AuthToolsetCache,
 };
 use async_trait::async_trait;
@@ -46,21 +46,13 @@ impl GrantedToolsets for &View<'_> {
 impl ToolsetPermissions for &View<'_> {
     async fn toolset_permissions(
         &self,
-        ids: &[String],
-        fresh: bool,
+        toolset_ids: &[String],
+        requires_fresh_policy: bool,
     ) -> Result<ToolGrants, ToolsetScopeError> {
         union(self)
-            .resolve_toolset_permissions(ids, fresh)
+            .resolve_toolset_permissions(toolset_ids, requires_fresh_policy)
             .await
             .map_err(|error| ToolsetScopeError::Port(error.to_string()))
-    }
-}
-impl Ports {
-    async fn access_snapshot(&self) -> Result<Snapshot<'_>, Error> {
-        self.sources
-            .snapshot()
-            .await
-            .map_err(|error| Error::Port(error.to_string()))
     }
 }
 impl AccessContexts for Ports {
@@ -70,9 +62,9 @@ impl AccessContexts for Ports {
             .await
             .map_err(|error| Error::Port(error.to_string()))
     }
-    async fn allowed_servers(&self, auth: &Auth) -> Result<Vec<String>, Error> {
+    async fn allowed_servers(&self, context: &Auth) -> Result<Vec<String>, Error> {
         self.sources
-            .allowed_servers(auth)
+            .allowed_servers(context)
             .await
             .map_err(|error| Error::Port(error.to_string()))
     }
@@ -101,7 +93,7 @@ impl ActingPorts for Ports {
             toolset_id: row.toolset_id,
         }))
     }
-    async fn apply_toolset_scope(&self, auth: &Auth, id: &str) -> Result<Auth, Error> {
+    async fn apply_toolset_scope(&self, auth: &Auth, toolset_id: &str) -> Result<Auth, Error> {
         let data = self.access_snapshot().await?;
         let models = data.models();
         let view = &data.view(&models);
@@ -110,7 +102,7 @@ impl ActingPorts for Ports {
             granted: view,
             permissions: view,
         };
-        Ok(Box::pin(scope.apply_toolset_scope(auth, id)).await?)
+        Ok(Box::pin(scope.apply_toolset_scope(auth, toolset_id)).await?)
     }
 }
 
@@ -138,11 +130,11 @@ impl KeyTeamToolAccess for Ports {
     type Error = Error;
     async fn is_tool_allowed_for_server(
         &self,
-        name: &str,
-        id: &str,
+        tool_name: &str,
+        server_id: &str,
         auth: &Auth,
     ) -> Result<bool, Error> {
-        let allowed = permissions(self, id, auth).await?;
-        Ok(tool_is_granted(name, allowed.as_deref()))
+        let allowed = permissions(self, server_id, auth).await?;
+        Ok(tool_is_granted(tool_name, allowed.as_deref()))
     }
 }

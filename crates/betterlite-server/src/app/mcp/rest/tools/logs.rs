@@ -22,7 +22,8 @@ use betterlite_server_mcp::mcp::ops_execution::types::{
     CallFailure, RequestData, sanitized_request_data,
 };
 use chrono::{DateTime, FixedOffset};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
+use tokio::sync::OnceCell;
 
 type Time = DateTime<FixedOffset>;
 
@@ -30,14 +31,12 @@ struct Log {
     server: Arc<ServerState>,
     pending: Mutex<Option<LoggingState>>,
     data: RequestData,
-    failed: OnceLock<Arc<Mutex<LoggingState>>>,
+    failed: OnceCell<Arc<Mutex<LoggingState>>>,
 }
 impl Log {
     fn take_pending(&self) -> Option<LoggingState> {
-        self.pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        pending.take()
     }
 }
 pub(super) fn callback_data(data: &RequestData) -> RequestData {
@@ -51,7 +50,7 @@ fn call_handle(ports: &Ports, state: Option<LoggingState>, data: &RequestData) -
         server: Arc::clone(&ports.state),
         pending: Mutex::new(state),
         data: callback_data(data),
-        failed: OnceLock::new(),
+        failed: OnceCell::new(),
     })
 }
 impl ToolCallLogs for Ports {
@@ -101,8 +100,7 @@ impl ToolCallLog for Log {
             structured_content: convert(&result.structured_content)?,
             is_error: result.is_error,
         };
-        let pending = self.take_pending();
-        let Some(mut state) = pending else {
+        let Some(mut state) = self.take_pending() else {
             return Ok(result);
         };
         let callbacks = &self.server.shared.callbacks;
@@ -115,8 +113,7 @@ impl ToolCallLog for Log {
         Ok(result)
     }
     async fn record(&self, record: CallRecord<'_>, start: Time, end: Time) -> Result<(), LogError> {
-        let pending = self.take_pending();
-        let Some(state) = pending else {
+        let Some(state) = self.take_pending() else {
             return Ok(());
         };
         let handle = Arc::new(Mutex::new(state));
@@ -141,8 +138,8 @@ impl ToolCallLog for Log {
                     start_time: Some(start),
                     end_time: Some(end),
                 };
-                exit.log_call(self.failed.get_or_init(|| handle), report)
-                    .await;
+                let failed = self.failed.get_or_init(|| async { handle }).await;
+                exit.log_call(failed, report).await;
             }
         }
         Ok(())
@@ -161,9 +158,8 @@ impl ToolCallLog for Log {
             route: Some(route),
         };
         let logging = self.failed.get().and_then(|state| {
-            FailureExit::for_server(&self.server)
-                .ok()
-                .map(|exit| exit.logging(state))
+            let exit = FailureExit::for_server(&self.server).ok()?;
+            Some(exit.logging(state))
         });
         let _exception = hook_step(&self.server.shared.proxy_logging, step, logging).await;
         Ok(())

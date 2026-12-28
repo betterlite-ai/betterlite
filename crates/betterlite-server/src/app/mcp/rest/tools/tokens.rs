@@ -68,7 +68,8 @@ pub(super) fn rows(ports: &Ports) -> Result<Option<Store<'_>>, Error> {
         return Ok(None);
     };
     let publish = redis_config_change_publisher(None);
-    Store::new(Some(stores.client()), publish)
+    let store = Store::new(Some(stores.client()), publish);
+    store
         .map(Some)
         .map_err(|error| Error::Port(error.to_string()))
 }
@@ -89,29 +90,34 @@ fn reads<'call>(
         },
     }
 }
+type Credential = Result<Option<Payload>, Error>;
+
 impl UserTokenReads for Ports {
-    async fn stored_credential(&self, user: &str, id: &str) -> Result<Option<Payload>, Error> {
+    async fn stored_credential(&self, user_id: &str, server_id: &str) -> Credential {
         let store = rows(self)?;
         let reader = reads(self, store.as_ref());
-        reader.stored_credential(user, id).await
+        reader.stored_credential(user_id, server_id).await
     }
-    async fn user_credentials(&self, user: &str) -> Result<Vec<(String, Payload)>, Error> {
+    async fn user_credentials(&self, user_id: &str) -> Result<Vec<(String, Payload)>, Error> {
         let store = rows(self)?;
-        reads(self, store.as_ref()).user_credentials(user).await
+        reads(self, store.as_ref()).user_credentials(user_id).await
     }
     async fn valid_token(
         &self,
-        user: &str,
+        user_id: &str,
         server: &MCPServer,
         credential: Option<Payload>,
-    ) -> Result<Option<Payload>, Error> {
+    ) -> Credential {
         let store = rows(self)?;
-        Box::pin(reads(self, store.as_ref()).valid_token(user, server, credential)).await
+        Box::pin(reads(self, store.as_ref()).valid_token(user_id, server, credential)).await
     }
 }
 
-pub(super) type Database<'a> = DatabaseRead<'a, Store<'a>>;
-pub(super) fn database<'a>(ports: &'a Ports, store: Option<&'a Store<'a>>) -> Option<Database<'a>> {
+pub(super) type Database<'store> = DatabaseRead<'store, Store<'store>>;
+pub(super) fn database_opt<'db>(
+    ports: &'db Ports,
+    store: Option<&'db Store<'db>>,
+) -> Option<Database<'db>> {
     store.map(|rows| DatabaseRead {
         rows,
         cipher: &ports.mcp.core.registry.parts.cipher,

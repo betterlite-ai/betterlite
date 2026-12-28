@@ -1,5 +1,4 @@
 mod tests;
-
 use super::Ports;
 use crate::pre_call::failure::PreCallError;
 use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
@@ -19,15 +18,13 @@ pub(super) struct RestPreCall {
     pub(super) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
 }
 
+type Reply = Result<PreCallOutput, PreCallError>;
 #[async_trait]
 impl PreCall<UserAPIKeyAuth> for RestPreCall {
-    async fn pre_call(
-        &self,
-        input: PreCallInput<'_, UserAPIKeyAuth>,
-    ) -> Result<PreCallOutput, PreCallError> {
+    async fn pre_call(&self, input: PreCallInput<'_, UserAPIKeyAuth>) -> Reply {
         // The REST handlers still read the original parts for upstream authentication.
         let mut request = input.request.clone();
-        self.ports.filter_headers(&mut request.headers).await;
+        filter_headers(&self.ports, &mut request.headers).await;
         let result = self
             .step
             .pre_call(PreCallInput {
@@ -48,29 +45,27 @@ impl PreCall<UserAPIKeyAuth> for RestPreCall {
     }
 }
 
-impl Ports {
-    pub(super) async fn filter_headers(&self, headers: &mut HeaderMap) {
-        let scan = self.scan().await;
-        // Request intake checks the caller's permissions for noncredential controls.
-        let excluded: Vec<_> = headers
-            .keys()
-            .filter(|header| {
-                let name = header.as_str();
-                let matches = |key: &String| key.eq_ignore_ascii_case(name);
-                let scoped = name.starts_with("x-mcp-")
-                    && ![MCP_SERVERS_HEADER, MCP_ACCESS_GROUPS_HEADER].contains(&name);
-                let upstream = scan.upstream_credential_names.iter().any(matches)
-                    && !scan.identity_header_names.iter().any(matches);
-                CREDENTIAL_HEADER_NAMES.contains(&name)
-                    || scoped
-                    || upstream
-                    || scan.client_side_auth_header_name.eq_ignore_ascii_case(name)
-                    || scan.custom_key_header_name.as_ref().is_some_and(matches)
-            })
-            .cloned()
-            .collect();
-        for name in excluded {
-            headers.remove(name);
-        }
+pub(super) async fn filter_headers(ports: &Ports, headers: &mut HeaderMap) {
+    let scan = ports.scan().await;
+    // Request intake checks the caller's permissions for noncredential controls.
+    let excluded: Vec<_> = headers
+        .keys()
+        .filter(|header| {
+            let name = header.as_str();
+            let matches = |key: &String| key.eq_ignore_ascii_case(name);
+            let scoped = name.starts_with("x-mcp-")
+                && ![MCP_SERVERS_HEADER, MCP_ACCESS_GROUPS_HEADER].contains(&name);
+            let upstream = scan.upstream_credential_names.iter().any(matches)
+                && !scan.identity_header_names.iter().any(matches);
+            CREDENTIAL_HEADER_NAMES.contains(&name)
+                || scoped
+                || upstream
+                || scan.client_side_auth_header_name.eq_ignore_ascii_case(name)
+                || scan.custom_key_header_name.as_ref().is_some_and(matches)
+        })
+        .cloned()
+        .collect();
+    for name in excluded {
+        headers.remove(name);
     }
 }

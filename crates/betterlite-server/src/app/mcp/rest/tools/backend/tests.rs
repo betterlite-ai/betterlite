@@ -1,10 +1,12 @@
 #![cfg(test)]
 
-use super::{AuthValue, DetailCall, ServerAuth, detail, take_auth};
+use std::{collections::BTreeMap, ptr::eq};
+
 use betterlite_server_mcp::mcp::ops_auth::PreparedHeaders;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-use std::collections::BTreeMap;
+
+use super::{AuthValue, DetailCall, ServerAuth, detail, take_auth};
 
 #[rstest]
 #[case::token(Some(ServerAuth::Token(SecretString::from("mcp"))), Some("mcp"))]
@@ -36,10 +38,7 @@ fn discovery_credentials(#[case] auth: Option<ServerAuth>, #[case] expected: Opt
         AuthValue::Text(value) => value.expose_secret(),
     });
     assert_eq!(secret, expected);
-    assert_eq!(
-        request.extra_headers.get("trace").unwrap().expose_secret(),
-        "123"
-    );
+    assert_eq!(request.extra_headers["trace"].expose_secret(), "123");
     assert_eq!(request.caller.client_ip, Some("192.0.2.1"));
-    assert!(std::ptr::eq(request.server, &server));
+    assert!(eq(request.server, &raw const server));
 }

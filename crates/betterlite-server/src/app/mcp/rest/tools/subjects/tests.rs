@@ -1,14 +1,18 @@
 #![cfg(test)]
 
-use super::{Outcome, Skills, grants, skill_outcome};
 use tokio::sync::OnceCell;
+
+use super::{Outcome, Skills, grants, skill_outcome};
 
 #[test]
 fn search_grants_and_limit() {
     let cache = OnceCell::new();
-    assert!(grants(&cache, 3).is_err());
+    assert_eq!(
+        grants(&cache, 3).unwrap_err().detail,
+        "missing search grants"
+    );
     cache.set(vec!["allowed"]).unwrap();
-    assert!(grants(&cache, -1).is_err());
+    grants(&cache, -1).unwrap_err();
     let (rows, count) = grants(&cache, 3).unwrap();
     assert_eq!(rows, ["allowed"]);
     assert_eq!(count, 3);
