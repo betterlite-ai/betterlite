@@ -19,7 +19,7 @@ use betterlite_mcp::client::tools::result::CallToolResult;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::{
     catalog_guard::guard::{CallerContext, GuardrailCallContext, GuardrailFailure, GuardrailHook},
-    hook_payloads::{McpHookKwargs, to_llm::AuthGuardrails},
+    hook_payloads::{GuardrailContext, McpHookKwargs, ToolArguments, to_llm::AuthGuardrails},
     ops_execution::{guardrails::PostCallGuardrails, types::RequestData},
     tool_listing::alerts::{AlertRequest, AlertSender},
     tool_precheck::{data::synthetic_data, hooks::McpGuardrailHooks as _},
@@ -73,7 +73,13 @@ fn kwargs(
         headers: context.headers.clone(),
         mcp_tool_description: Some(context.description.to_owned()),
         mcp_input_schema: Some(schema),
-        ..McpHookKwargs::default()
+        guardrail_context: GuardrailContext::default(),
+        arguments: ToolArguments::new(),
+        user_api_key_auth: None,
+        user_api_key_request_route: None,
+        incoming_bearer_token: None,
+        model: None,
+        extra_headers: None,
     })
 }
 impl GuardrailHook for Ports {

@@ -51,7 +51,7 @@ impl ServerListing<'_> {
                 root_path: "",
             },
             logging: input.guardrails.then_some(logging),
-            ..ListingRequest::default()
+            oauth2_headers: None,
         }
     }
 

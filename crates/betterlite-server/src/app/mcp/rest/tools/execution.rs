@@ -22,7 +22,7 @@ use betterlite_server_mcp::mcp::tool_call::credentials::OAuthRead;
 use betterlite_server_mcp::mcp::tool_call::error::{CallError, DispatchError};
 use betterlite_server_mcp::mcp::tool_call::resolve::Lookup;
 use secrecy::ExposeSecret as _;
-use std::{convert::Infallible, sync::Arc};
+use std::{collections::BTreeMap, convert::Infallible, sync::Arc};
 #[async_trait]
 impl LocalTools for &Ports {
     fn exposes(&self, name: &str) -> bool {
@@ -41,7 +41,8 @@ impl LocalTools for &Ports {
                 .context
                 .mcp_auth_header
                 .map(|value| value.expose_secret().to_owned()),
-            ..OpenApiCallContext::default()
+            extra_headers: BTreeMap::new(),
+            resolved_auth_headers: BTreeMap::new(),
         };
         match tool.handler.call(&arguments, &context).await {
             Ok(OpenApiToolOutput::Text(text)) => Ok(ToolOutcome::Text(TextResult { text })),

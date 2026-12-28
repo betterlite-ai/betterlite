@@ -379,7 +379,7 @@ async fn outcome_status_and_count() {
 #[tokio::test]
 async fn oauth_resolution() {
     use betterlite_db::{
-        mcp_user_credentials::types::OAuthCredentialPayload,
+        mcp_user_credentials::types::{CredentialType, OAuthCredentialPayload},
         oauth_token_resolution::ports::{TokenEndpointPost as _, TokenRequestBuilder as _},
     };
     use betterlite_mcp::rest_access::user_tokens::UserTokenReads as _;
@@ -400,7 +400,12 @@ async fn oauth_resolution() {
     let credential = OAuthCredentialPayload {
         access_token: Some(SecretString::from("valid")),
         expires_at: Some("2099-01-01T00:00:00Z".to_owned()),
-        ..OAuthCredentialPayload::default()
+        credential_type: CredentialType::Oauth2,
+        refresh_token: None,
+        connected_at: None,
+        scopes: None,
+        identity_binding_proof: None,
+        server_id: None,
     };
     let selected = ports
         .valid_token("user", &server, Some(credential))
@@ -415,4 +420,24 @@ async fn oauth_resolution() {
             .unwrap()
             .is_none()
     );
+}
+
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
+use betterlite_server_mcp::mcp::ops_gateway::context::OperationContext;
+
+pub(super) fn operation(caller: UserAPIKeyAuth) -> OperationContext {
+    OperationContext {
+        user_api_key_auth: Some(caller),
+        client_ip: None,
+        mcp_servers: None,
+        mcp_auth_header: None,
+        mcp_server_auth_headers: None,
+        oauth2_headers: None,
+        raw_headers: Vec::new(),
+        mcp_proxy_mode: false,
+        wire_compat: WireCompat::Legacy,
+        protocol_version: None,
+        diagnostics: None,
+    }
 }

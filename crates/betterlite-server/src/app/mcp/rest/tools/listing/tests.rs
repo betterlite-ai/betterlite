@@ -41,7 +41,7 @@ use futures_util::future::BoxFuture;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::super::{Ports, startup};
+use super::super::{Ports, startup, tests::operation};
 use super::ServerListing;
 use crate::api::mcp_rest_tools::ports::ToolListPorts as _;
 use crate::api::mcp_rest_tools::{
@@ -50,10 +50,7 @@ use crate::api::mcp_rest_tools::{
 };
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_server_mcp::mcp::{
-    ops_gateway::{
-        backend::{GatewayBackend as _, ListingCall, context_headers},
-        context::OperationContext,
-    },
+    ops_gateway::backend::{GatewayBackend as _, ListingCall, context_headers},
     ops_listing::backend::DiscoveryKind,
 };
 use rmcp::model::ListPromptsResult;
@@ -228,15 +225,15 @@ impl ServerHandler for Catalog {
         .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
     }
 
-    fn list_prompts(
+    async fn list_prompts(
         &self,
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<ListPromptsResult, ErrorData>> {
-        let result =
+    ) -> Result<ListPromptsResult, ErrorData> {
+        Ok(
             serde_json::from_str(r#"{"prompts":[{"name":"explain","description":"Explain"}]}"#)
-                .unwrap();
-        ready(Ok(result))
+                .unwrap(),
+        )
     }
 
     fn list_tools(
@@ -299,9 +296,8 @@ async fn rest_keeps_unprefixed_names() {
     startup::install(registry, listing).await;
     assert!(registry.lister.lister.initialized());
     let names = registry.owners.read().unwrap().mapping.clone();
-    for name in ["serialize", "toolsrv-serialize"] {
-        assert_eq!(names.get(name).unwrap(), "toolsrv");
-    }
+    assert_eq!(names.get("serialize").unwrap(), "toolsrv");
+    assert_eq!(names.get("toolsrv-serialize").unwrap(), "toolsrv");
     let ports = Ports::build(&mcp, &state, mcp.upstream.as_ref().unwrap()).unwrap();
     let data=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"]}}"#).unwrap();
     let caller = UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap();
@@ -316,10 +312,7 @@ async fn rest_keeps_unprefixed_names() {
     };
     let catalog = Box::pin(ports.list_server_tools(rest)).await.unwrap();
     assert_eq!(catalog.first().unwrap().name, "serialize");
-    let context = OperationContext {
-        user_api_key_auth: Some(caller),
-        ..OperationContext::default()
-    };
+    let context = operation(caller);
     let request = || ListingCall {
         headers: context_headers(&context),
         names: None,

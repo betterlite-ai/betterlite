@@ -46,9 +46,14 @@ async fn metadata_and_error_result() {
             details.get("mcp_tool_call_metadata"),
             Some(&serde_json::from_str(r#"{"name":"echo","mcp_server_name":"toolsrv"}"#).unwrap())
         );
-        for event in [LoggingEvent::SyncSuccess, LoggingEvent::AsyncSuccess] {
-            assert_eq!(details.get(event.key()), Some(&Json::Bool(true)));
-        }
+        assert_eq!(
+            details.get(LoggingEvent::SyncSuccess.key()),
+            Some(&Json::Bool(true))
+        );
+        assert_eq!(
+            details.get(LoggingEvent::AsyncSuccess.key()),
+            Some(&Json::Bool(true))
+        );
     }
     let failure = CallFailure::new("MCPToolResultError", "failure", "");
     log.record(CallRecord::Failure(&failure), at, at)

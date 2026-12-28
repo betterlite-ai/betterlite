@@ -225,8 +225,7 @@ fn request_failure(session: &SdkSession, method: &str, error: ServiceError) -> S
     request_error(method, error)
 }
 
-// serve_directly fixes the peer's private allocator at zero. Translate the client namespace
-// at the session boundary so responses still reach the peer's original pending request.
+// rmcp tracks pending requests from zero, while LiteLLM numbers them from one on the wire.
 struct SessionIds<T>(T);
 
 impl<T: Transport<RoleClient, Error = SdkError>> Transport<RoleClient> for SessionIds<T> {

@@ -37,22 +37,20 @@ impl Log {
             .take()
     }
 }
+fn call_handle(ports: &Ports, state: Option<LoggingState>, data: &RequestData) -> Box<dyn CallLog> {
+    Box::new(Log {
+        server: Arc::clone(&ports.state),
+        pending: Mutex::new(state),
+        data: data.clone(),
+        failed: OnceLock::new(),
+    })
+}
 impl ToolCallLogs for Ports {
     fn call_log(&self, logging: LoggingState, data: &RequestData) -> Box<dyn CallLog> {
-        Box::new(Log {
-            server: Arc::clone(&self.state),
-            pending: Mutex::new(Some(logging)),
-            data: data.clone(),
-            failed: OnceLock::new(),
-        })
+        call_handle(self, Some(logging), data)
     }
     fn failure_log(&self, data: &RequestData) -> Box<dyn CallLog> {
-        Box::new(Log {
-            server: Arc::clone(&self.state),
-            pending: Mutex::new(None),
-            data: data.clone(),
-            failed: OnceLock::new(),
-        })
+        call_handle(self, None, data)
     }
 }
 impl CallLog for Log {

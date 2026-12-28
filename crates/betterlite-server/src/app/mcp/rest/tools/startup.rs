@@ -33,8 +33,7 @@ impl BoxedToolLister for Lister {
     }
 }
 
-// Config loading runs before the SDK exists. Finish the initial mapping once,
-// then leave the same lister installed for subsequent registry reloads.
+// Config loading precedes SDK setup, so initial discovery shares the reload lister.
 pub(super) async fn install(registry: &McpRegistry, listing: &Arc<Listing>) {
     registry
         .lister
