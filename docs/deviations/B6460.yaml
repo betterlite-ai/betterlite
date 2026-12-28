@@ -15,12 +15,8 @@ deviations:
       Nothing calls them at the pin: the proxy only calls the a-prefixed names, and the gateway has no
       blocking SDK surface.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2122-L2141
-  - what: >-
-      The shared router video client binds the OpenAI video config. A call requiring another provider's
-      transport returns the SDK's unsupported-provider error.
-    why: >-
-      The other video adapters are private to the server's individual route handlers. The shared router
-      cannot use them, and forwarding a different deployment's credentials to OpenAI would be unsafe.
+  - what: The shared router video client supports OpenAI and returns the SDK's unsupported-provider error for other transports.
+    why: Other adapters are private to server routes. Forwarding their deployment credentials to OpenAI would be unsafe.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5387
 kept_bugs:
   - what: OpenAI avideo_content returns the raw response bytes even for an HTTP error status.

@@ -117,12 +117,14 @@ pub(crate) fn build(
     let parts = parts_of(wiring, completion, executors.messages);
     let catalog = wiring.router.catalog_snapshot();
     let deployments = catalog.models.iter().map(|model| &model.litellm_params);
+    // Keep the endpoint registry's blocking aliases and use the SDK for the nine async calls.
+    entries.retain(|(name, _)| !executors.additional.iter().any(|(video, _)| video == name));
+    executors.additional.extend(entries);
     destination::guard(
-        &mut entries,
+        &mut executors.additional,
         deployments.chain([&wiring.settings.default_litellm_params]),
         &wiring.plans,
     );
-    executors.additional.extend(entries);
     let generic = RouterGeneric::new(parts.clone(), executors.additional.clone())
         .map_err(|source| BuildError::Executors(Box::new(source)))?;
     let services = Services {
