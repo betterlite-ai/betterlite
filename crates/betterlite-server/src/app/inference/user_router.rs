@@ -89,34 +89,25 @@ fn check_field(name: &str, value: &Json) -> Result<(), UserConfigRefusal> {
             param: Some(name.to_owned()),
         });
     }
-    if FALLBACK_FIELDS.contains(&name) {
-        check_fallbacks(value)
-    } else {
-        check_destinations(value)
-    }
-}
-
-// In a fallback chain, a map of lists names groups, even if a group is named api_base.
-fn check_fallbacks(value: &Json) -> Result<(), UserConfigRefusal> {
-    match value {
-        Json::List(items) => items.iter().try_for_each(check_fallbacks),
-        Json::Object(groups) if groups.values().all(|item| matches!(item, Json::List(_))) => {
-            groups.values().try_for_each(check_fallbacks)
-        }
-        Json::Text(_) => check_field("model", value),
-        Json::Object(_) => check_destinations(value),
-        Json::Null | Json::Bool(_) | Json::Number(_) => Ok(()),
-    }
+    check_destinations(value, FALLBACK_FIELDS.contains(&name))
 }
 
 // These routes use the proxy's provider credentials, so reject client destinations before building any calls.
-fn check_destinations(value: &Json) -> Result<(), UserConfigRefusal> {
-    match value {
-        Json::List(items) => items.iter().try_for_each(check_destinations),
-        Json::Object(fields) => fields
+fn check_destinations(value: &Json, in_fallbacks: bool) -> Result<(), UserConfigRefusal> {
+    let visit = |item: &Json| check_destinations(item, in_fallbacks);
+    match (value, in_fallbacks) {
+        (Json::List(items), _) => items.iter().try_for_each(visit),
+        // Only a fallback chain can use a destination field name such as api_base as a group name.
+        (Json::Object(groups), true)
+            if groups.values().all(|item| matches!(item, Json::List(_))) =>
+        {
+            groups.values().try_for_each(visit)
+        }
+        (Json::Object(fields), _) => fields
             .iter()
             .try_for_each(|(name, field)| check_field(name, field)),
-        Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) => Ok(()),
+        (Json::Text(_), true) => check_field("model", value),
+        (Json::Text(_), false) | (Json::Null | Json::Bool(_) | Json::Number(_), _) => Ok(()),
     }
 }
 

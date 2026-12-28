@@ -129,6 +129,14 @@ async fn user_search_only_contacts_the_users_web_tool(#[case] installed: bool) {
     r#"{"search_tools":[{"litellm_params":{"api_key":"os.environ/SECRET"}}]}"#,
     "Environment variable references"
 )]
+#[case::list_outside_fallbacks(
+    r#"{"default_litellm_params":{"api_base":["backup"]}}"#,
+    "through api_base"
+)]
+#[case::nested_fallback(
+    r#"{"fallbacks":[{"web":[{"model":"backup","fallbacks":[{"api_base":[{"model":"last","base_url":"https://example.org"}]}]}]}]}"#,
+    "through base_url"
+)]
 #[tokio::test]
 async fn user_search_failure_never_uses_proxy_tools(#[case] config: &str, #[case] detail: &str) {
     let proxy = upstream(SERPER);
