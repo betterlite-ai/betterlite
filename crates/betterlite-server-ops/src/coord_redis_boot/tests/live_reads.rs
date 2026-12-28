@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_redis::redis_cache::error::RedisCacheError;
+use betterlite_redis::redis_cache_admin::info_parse::InfoValue;
 use betterlite_redis::redis_client_reuse::error::ClientReuseError;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::settings::ClientKind;
@@ -494,6 +495,13 @@ async fn live_standalone_info_uses_the_longer_response_timeout() {
         Some(0.1_f64)
     );
     assert_eq!(cache.redis_major_version, 8);
+    let mut workers = JoinSet::new();
+    workers.spawn_blocking(move || cache.admin.info());
+    let info = workers.join_next().await.unwrap().unwrap().unwrap();
+    assert_eq!(
+        info.get("redis_version"),
+        Some(&InfoValue::Text("8.1.0".to_owned()))
+    );
     tasks.shutdown().await;
 }
 

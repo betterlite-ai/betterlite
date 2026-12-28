@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use futures_util::future::join;
 use indexmap::IndexMap;
-use redis::cmd;
+use redis::{RedisError, Value, cmd, from_redis_value};
 use tokio::runtime::Handle;
 
 use self::connection_test::{ConnectionTestResult, connection_test_result, fresh_connection_ping};
@@ -222,26 +222,30 @@ impl RedisCacheAdmin {
     pub(crate) async fn startup_info(
         client: &LiveAsyncClient,
     ) -> Result<IndexMap<String, InfoValue>, RedisAdminError> {
-        let text = match client {
-            LiveAsyncClient::Cluster(_) => first_node_text(client.query(&cmd("INFO")).await?)?,
-            LiveAsyncClient::Standalone(_) | LiveAsyncClient::Sentinel(_) => {
-                client.query::<String>(&cmd("INFO")).await?
-            }
+        let family = if matches!(client, LiveAsyncClient::Cluster(_)) {
+            RedisCacheFamily::Cluster
+        } else {
+            RedisCacheFamily::Standalone
         };
-        Ok(parse_info(&text))
+        Self::decode_info(family, client.query(&cmd("INFO")).await?)
     }
 
     pub fn info(&self) -> Result<IndexMap<String, InfoValue>, RedisAdminError> {
-        let text = match self.transport.family {
-            // redis-rs sends INFO to every primary and merges the replies into a map of node to text
-            RedisCacheFamily::Cluster => first_node_text(
-                self.transport
-                    .sync_client
-                    .query::<redis::Value>(&cmd("INFO"))?,
-            )?,
-            RedisCacheFamily::Standalone => {
-                self.transport.sync_client.query::<String>(&cmd("INFO"))?
-            }
+        Self::decode_info(
+            self.transport.family,
+            self.transport.sync_client.query(&cmd("INFO"))?,
+        )
+    }
+
+    fn decode_info(
+        family: RedisCacheFamily,
+        reply: Value,
+    ) -> Result<IndexMap<String, InfoValue>, RedisAdminError> {
+        let text = match family {
+            RedisCacheFamily::Cluster => first_node_text(reply)?,
+            RedisCacheFamily::Standalone => from_redis_value::<String>(reply)
+                .map_err(|source| LiveClientError::Redis(RedisError::from(source)))
+                .map_err(ClientReuseError::from)?,
         };
         Ok(parse_info(&text))
     }
