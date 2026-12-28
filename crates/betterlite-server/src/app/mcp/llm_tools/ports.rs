@@ -1,4 +1,4 @@
-use super::{McpLlmTools,listing};
+use super::{McpLlmTools, listing};
 use crate::app::mcp::{
     identity::access::{Snapshot, registry::union},
     state::McpState,
@@ -27,6 +27,7 @@ use betterlite_server_mcp::mcp::{
 use std::{collections::BTreeMap, fmt::Display, sync::Arc};
 
 pub(super) fn failed<E: Display>(error: E) -> UnionError {
+    tracing::warn!(%error, "MCP access or listing failed");
     UnionError::Failed(error.to_string())
 }
 pub(super) async fn access(mcp: &McpState) -> Result<Snapshot<'_>, UnionError> {
@@ -61,7 +62,7 @@ impl<A: Send + Sync> ToolsetCatalog for McpLlmTools<A> {
         let shared = self
             .shared
             .upgrade()
-            .ok_or_else(|| failed("MCP cache unavailable"))?;
+            .ok_or_else(|| failed("MCP unavailable"))?;
         let cache = AuthToolsetCache {
             cache: Arc::clone(&shared.auth_cache),
         };

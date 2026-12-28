@@ -36,6 +36,7 @@ use crate::app::inference::failure_logging::{FailureExit, FailureSlot};
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::app::inference::response_cache::attempt::CacheAttempt;
 use crate::app::inference::success_logging::SuccessExit;
+use crate::app::mcp::llm_tools::chat::ChatMcpCall;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::server::failure;
 use crate::state::ServerState;
@@ -234,7 +235,8 @@ async fn execute_chat(
         model_id: deployment.model_id.clone(),
         request: Box::new(prepared.request.clone()),
         first_message_has_content: prepared.has_content,
-        calls: Arc::clone(&state.calls),
+        calls: ChatMcpCall::select(&prepared, deployment)
+            .unwrap_or_else(|| Arc::clone(&state.calls)),
         logging: prepared
             .stepped
             .as_ref()

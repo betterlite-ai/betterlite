@@ -1,6 +1,37 @@
 #![cfg(test)]
+use super::{
+    credential_names,
+    execution::Progress,
+    listing::{Access, Catalog, raw, rows},
+};
+use crate::{
+    app::mcp::state::McpState,
+    routes::tests::{ReplicaPair, empty_config, state_over},
+};
+use betterlite_core::api::{
+    responses_mcp_discovery::McpToolListing,
+    responses_mcp_execute::{
+        McpToolExecution as _,
+        logging::{ExecutionLog as _, LogRequest},
+    },
+    responses_mcp_selection::ports::ToolsetPermissionSource as _,
+};
+use betterlite_mcp::client::tools::progress::ProgressHost as _;
+use betterlite_server_mcp::mcp::{
+    ops_listing::{backend::Backend as _, scope::Scope as _},
+    tool_precheck::checks::KeyTeamToolAccess as _,
+};
+use indexmap::IndexMap;
+use secrecy::ExposeSecret as _;
+use uuid::Uuid;
+
+use super::{McpLlmTools, hooks};
 use crate::{
     app::start,
+    proxy_logging::{
+        state::callbacks::install_hooks_service,
+        testing::{RecordingProxyHooks, proxy_logging},
+    },
     server::{application, chat_setup::chat_executor, shared_state::shared},
     state::{ServerState, logging_wiring},
 };
@@ -11,7 +42,12 @@ use axum::{
     response::{IntoResponse as _, Response},
     routing::post,
 };
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::{loader::ConfigLoader, sections::settings::JsonValue};
+use betterlite_core::api::{
+    responses_mcp_discovery::{ToolListingRequest, ToolsetLookup, ToolsetLookupRequest},
+    responses_mcp_selection::ports::{McpServerRegistry as _, ToolsetCatalog},
+};
 use rand::{SeedableRng as _, rngs::StdRng};
 use rmcp::{
     RoleServer, ServerHandler,
@@ -26,9 +62,9 @@ use rmcp::{
     },
 };
 use serde_json::json;
+use std::time::Duration;
 use std::{
     collections::BTreeMap,
-    future::{Future, ready},
     sync::{Arc, Mutex},
 };
 use tokio::{net::TcpListener, task::JoinSet};
@@ -46,19 +82,19 @@ impl ServerHandler for Echo {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
     }
-    fn list_tools(
+    async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> {
+    ) -> Result<ListToolsResult, ErrorData> {
         self.0.actions.lock().unwrap().push("list");
         let mut schema = JsonObject::new();
         schema.insert("type".to_owned(), json!("object"));
-        ready(Ok(ListToolsResult::with_all_items(vec![Tool::new(
+        Ok(ListToolsResult::with_all_items(vec![Tool::new(
             "echo",
             "Say hello",
             schema,
-        )])))
+        )]))
     }
     async fn call_tool(
         &self,
@@ -68,7 +104,7 @@ impl ServerHandler for Echo {
         assert_eq!(request.name, "echo");
         self.0.actions.lock().unwrap().push("call");
         if self.0.fail {
-            return Err(ErrorData::internal_error("tool unavailable", None));
+            tokio::time::sleep(Duration::from_secs(5)).await;
         }
         Ok(CallToolResponse::from(CallToolResult::success(vec![
             ContentBlock::text("orchid"),
@@ -156,7 +192,26 @@ async fn boot(record: &Arc<Record>, tasks: &mut JoinSet<()>) -> (Router, Arc<Ser
     tasks.spawn(async move {
         axum::serve(listener, upstream).await.unwrap();
     });
-    let config=ConfigLoader{lookup:BTreeMap::<String,String>::new()}.load(&format!("model_list:\n  - model_name: mcp-model\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{addr}', api_key: sk-provider}}\ngeneral_settings:\n  master_key: sk-master\n")).unwrap();
+    let source = format!(
+        "model_list:
+  - model_name: mcp-model
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{addr}', api_key: sk-provider}}
+general_settings:
+  master_key: sk-master
+mcp_servers:
+  alpha:
+    server_id: alpha
+    transport: http
+    url: 'http://{addr}/mcp'
+    available_on_public_internet: true
+    allow_all_keys: false
+"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&source)
+    .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let values = shared(
         Arc::clone(&chat.model_cost),
@@ -164,7 +219,10 @@ async fn boot(record: &Arc<Record>, tasks: &mut JoinSet<()>) -> (Router, Arc<Ser
         BTreeMap::new(),
     )
     .unwrap();
-    let servers = json!({"alpha":{"server_id":"alpha","transport":"http","url":format!("http://{addr}/mcp"),"available_on_public_internet":true}});
+    let mut servers = json!({"alpha":{"server_id":"alpha","transport":"http","url":format!("http://{addr}/mcp"),"available_on_public_internet":true,"allow_all_keys":false}});
+    if record.fail {
+        servers["alpha"]["timeout"] = json!(1.0_f64);
+    }
     values
         .mcp_registry
         .load_servers_from_config(&servers, None)
@@ -180,26 +238,21 @@ async fn boot(record: &Arc<Record>, tasks: &mut JoinSet<()>) -> (Router, Arc<Ser
 async fn exchange(path: &str, stream: bool, record: &Arc<Record>) -> String {
     let mut tasks = JoinSet::new();
     let (app, state) = boot(record, &mut tasks).await;
+    let recorded = proxy_logging().unwrap();
+    if record.fail {
+        install_hooks_service(
+            &state.shared.proxy_logging,
+            Arc::<RecordingProxyHooks>::clone(&recorded.hooks),
+        );
+    }
     let mut data = json!({"model":"mcp-model","stream":stream,"tools":[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","require_approval":"never"}]});
     if path.ends_with("responses") {
+        data["tools"][0]["server_url"] = json!("https://gateway.example/mcp/alpha");
         data["input"] = json!("go");
     } else {
         data["messages"] = json!([{"role":"user","content":"go"}]);
     }
-    let request = Request::post(path)
-        .header("authorization", "Bearer sk-master")
-        .header("content-type", "application/json")
-        .body(Body::from(data.to_string()))
-        .unwrap();
-    let response = app.oneshot(request).await.unwrap();
-    let status = response.status();
-    let body = String::from_utf8(
-        to_bytes(response.into_body(), usize::MAX)
-            .await
-            .unwrap()
-            .to_vec(),
-    )
-    .unwrap();
+    let (status, body) = post_gateway(app, path, &data).await;
     logging_wiring::Slot::wiring(&state)
         .unwrap()
         .pipeline
@@ -217,6 +270,17 @@ async fn exchange(path: &str, stream: bool, record: &Arc<Record>) -> String {
     let follow = requests.last().unwrap().to_string();
     assert!(!follow.contains("_skip_mcp_handler"));
     let expected = if record.fail {
+        assert_eq!(recorded.hooks.calls().failures, 1);
+        assert_eq!(
+            recorded
+                .hooks
+                .handed_failures()
+                .first()
+                .unwrap()
+                .route
+                .as_deref(),
+            Some("/responses/mcp/call_tool")
+        );
         "Error executing tool:"
     } else {
         "orchid"
@@ -225,18 +289,18 @@ async fn exchange(path: &str, stream: bool, record: &Arc<Record>) -> String {
     body
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_auto_executes() {
     let record = Arc::default();
     let body = exchange("/v1/chat/completions", false, &record).await;
     assert!(body.contains("finished") && body.contains("mcp_call_results"));
     assert_eq!(
         *record.actions.lock().unwrap(),
-        ["list", "model", "call", "model"]
+        ["list", "model", "call", "list", "model"]
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_auto_streams() {
     let record = Arc::default();
     let body = exchange("/v1/chat/completions", true, &record).await;
@@ -244,21 +308,21 @@ async fn chat_auto_streams() {
     assert!(body.contains("finished") && body.contains("[DONE]"));
     assert_eq!(
         *record.actions.lock().unwrap(),
-        ["list", "model", "call", "model"]
+        ["list", "model", "call", "list", "model"]
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn responses_dispatch_reaches_tool() {
     let record = Arc::default();
     let body = exchange("/v1/responses", false, &record).await;
     assert!(body.contains("finished"));
     assert_eq!(
         *record.actions.lock().unwrap(),
-        ["list", "model", "call", "model", "list"]
+        ["list", "model", "call", "list", "model", "list"]
     );
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn responses_dispatch_streams() {
     let record = Arc::default();
     let body = exchange("/responses", true, &record).await;
@@ -271,18 +335,355 @@ async fn responses_dispatch_streams() {
             .actions
             .lock()
             .unwrap()
-            .starts_with(&["list", "model", "call", "model"])
+            .starts_with(&["list", "model", "call", "list", "model"])
     );
 }
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_tool_failure() {
-    let mut value = Record::default();
-    value.fail = true;
-    let record = Arc::new(value);
+    let record = Arc::new(Record {
+        actions: Mutex::default(),
+        requests: Mutex::default(),
+        fail: true,
+    });
     let body = exchange("/v1/chat/completions", false, &record).await;
     assert!(body.contains("finished"));
     assert_eq!(
         *record.actions.lock().unwrap(),
         ["list", "model", "call", "model"]
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restricted_key_discovers_nothing() {
+    let record = Arc::default();
+    let mut tasks = JoinSet::new();
+    let (_app, state) = boot(&record, &mut tasks).await;
+    let mut ports = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
+    let fields = serde_json::from_str(r#"{"user_id":"viewer","object_permission":{"object_permission_id":"test-row","mcp_servers":["other"]}}"#).unwrap();
+    ports.key = Some(Arc::new(
+        UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap(),
+    ));
+    assert_eq!(ports.registered_servers().len(), 1);
+    assert!(!ToolsetCatalog::has_database(&ports));
+    assert!(!McpToolListing::has_database(&ports));
+    let auth = ports.key.as_deref();
+    let lookup = ToolsetLookupRequest {
+        auth,
+        name: "alpha",
+    };
+    assert_eq!(
+        ports.lookup_toolset(&lookup).await.unwrap(),
+        ToolsetLookup::Missing
+    );
+    let request = ToolListingRequest {
+        auth,
+        permissions: None,
+        servers: None,
+        mcp_auth_header: None,
+        mcp_server_auth_headers: None,
+        raw_headers: None,
+        litellm_trace_id: None,
+        request_tags: &[],
+        log_list_tools_to_spendlogs: true,
+        list_tools_log_source: "responses",
+    };
+    assert!(ports.list_tools(&request).await.unwrap().is_empty());
+    assert!(record.actions.lock().unwrap().is_empty());
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+    tasks.shutdown().await;
+}
+
+async fn post_gateway(app: Router, path: &str, data: &JsonValue) -> (StatusCode, String) {
+    let request = Request::post(path)
+        .header("authorization", "Bearer sk-master")
+        .header("content-type", "application/json")
+        .body(Body::from(data.to_string()))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = String::from_utf8(
+        to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    (status, body)
+}
+
+async fn manual(
+    chat: &str,
+    stream: bool,
+    allowed: Option<&str>,
+) -> (StatusCode, String, Vec<&'static str>) {
+    let record = Arc::default();
+    let mut tasks = JoinSet::new();
+    let (app, state) = boot(&record, &mut tasks).await;
+    let mut data = json!({
+        "model":"mcp-model", "stream":stream, "messages":[{"role":"user","content":"go"}],
+        "tools":[{"type":"mcp","server_label":"alpha","server_url":chat}]
+    });
+    if let Some(name) = allowed {
+        data["tools"][0]["allowed_tools"] = json!([name]);
+    }
+    let (status, body) = post_gateway(app, "/v1/chat/completions", &data).await;
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+    tasks.shutdown().await;
+    let actions = record.actions.lock().unwrap().clone();
+    (status, body, actions)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_requires_approval() {
+    let (status, body, actions) = manual("litellm_proxy/mcp/alpha", false, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(actions, ["list", "model"]);
+    assert!(
+        body.contains("mcp_list_tools") && body.contains("call_1"),
+        "{body}"
+    );
+    assert!(!body.contains("mcp_call_results"));
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stream_requires_approval() {
+    let (status, body, actions) = manual("litellm_proxy", true, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(actions, ["list", "model"]);
+    assert!(
+        body.contains("mcp_list_tools") && body.contains("[DONE]"),
+        "{body}"
+    );
+    assert!(!body.contains("mcp_call_results"));
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_unknown_server() {
+    let (status, body, actions) = manual("litellm_proxy/mcp/missing", false, None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(actions.is_empty());
+    assert!(body.contains("missing"), "{body}");
+}
+
+fn caller(source: &str) -> UserAPIKeyAuth {
+    let fields = serde_json::from_str(source).unwrap();
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
+}
+
+#[tokio::test]
+async fn toolset_grants() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(
+        r#"
+        INSERT INTO "LiteLLM_MCPToolsetTable" (toolset_id, toolset_name, tools)
+        VALUES ('kit-id', 'kit', '[{"server_id":"alpha","tool_name":"echo"}]'::jsonb);
+    "#,
+    )
+    .await;
+    let state = state_over(&empty_config(), Some(pair.stores.clone()));
+    let area = McpState::shared(&state);
+    assert!(rows(&area).unwrap().is_some());
+    let mut ports = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
+    assert!(ToolsetCatalog::has_database(&ports));
+    assert!(McpToolListing::has_database(&ports));
+    let lookup = ToolsetLookupRequest {
+        auth: None,
+        name: "kit",
+    };
+    assert_eq!(
+        ports.lookup_toolset(&lookup).await.unwrap(),
+        ToolsetLookup::Denied
+    );
+    ports.key = Some(Arc::new(caller(
+        r#"{"user_id":"viewer","user_role":"internal_user"}"#,
+    )));
+    assert_eq!(
+        ports.lookup_toolset(&lookup).await.unwrap(),
+        ToolsetLookup::Denied
+    );
+    ports.key = Some(Arc::new(caller(r#"{"user_role":"proxy_admin"}"#)));
+    let name = String::from("kit-id");
+    assert_eq!(
+        ports.lookup_toolset(&lookup).await.unwrap(),
+        ToolsetLookup::Found {
+            toolset_id: name.clone()
+        }
+    );
+    let grants = ports.resolve_toolset_permissions(&[name]).await.unwrap();
+    assert_eq!(
+        grants,
+        BTreeMap::from([(String::from("alpha"), vec![String::from("echo")])])
+    );
+    pair.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn registry_and_headers() {
+    let record = Arc::default();
+    let mut tasks = JoinSet::new();
+    let (_app, state) = boot(&record, &mut tasks).await;
+    let area = McpState::shared(&state);
+    let mut ports = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
+    assert!(ports.post.take().is_some());
+    let result = serde_json::from_str(r#"{"content":[{"type":"text","text":"passed"}]}"#).unwrap();
+    let data = IndexMap::new();
+    let unguarded = hooks::guard(&ports, &data, result).await.unwrap();
+    assert_eq!(unguarded.content.len(), 1);
+    let mut server = ports
+        .get_mcp_server_by_name("alpha")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(server.fields.server_id, "alpha");
+    let headers = BTreeMap::from([(String::from("x-extra"), String::from("per-key"))]);
+    server.fields.extra_headers = Some(headers.keys().cloned().collect());
+    assert_eq!(credential_names([&server]), ["x-extra"]);
+    let secrets = raw(Some(&headers));
+    let (key, value) = secrets.first().unwrap();
+    assert_eq!(key, "x-extra");
+    assert_eq!(value.expose_secret(), "per-key");
+    server.fields.tool_name_to_display_name = Some(BTreeMap::from([(
+        String::from("echo"),
+        String::from("speak"),
+    )]));
+    assert_eq!(
+        ports.resolve_display_name("speak", &server).await.unwrap(),
+        "alpha-echo"
+    );
+    let registry = &area.core.registry;
+    registry
+        .owners
+        .write()
+        .unwrap()
+        .mapping
+        .insert(String::from("echo"), String::from("alpha"));
+    let owner = ports
+        .get_server_from_tool_name("echo")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(owner.fields.server_id, "alpha");
+    let listing = &area.upstream.as_ref().unwrap().listing;
+    listing
+        .owners
+        .lock()
+        .unwrap()
+        .mapping
+        .insert(String::from("echo"), String::from("alpha"));
+    let catalog = Catalog(listing);
+    assert!(catalog.exposes(&server, "echo"));
+    assert!(!catalog.exposes(&server, "other"));
+    let auth = caller(
+        r#"{"user_id":"member","object_permission":{"object_permission_id":"permissions","mcp_servers":["alpha"],"mcp_tool_permissions":{"alpha":["echo"]}}}"#,
+    );
+    let scope = Access(&area, None);
+    assert_eq!(
+        scope.tools(&server, Some(&auth)).await.unwrap(),
+        Some(vec![String::from("echo")])
+    );
+    assert!(
+        ports
+            .is_tool_allowed_for_server("echo", "alpha", &auth)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !ports
+            .is_tool_allowed_for_server("other", "alpha", &auth)
+            .await
+            .unwrap()
+    );
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+    tasks.shutdown().await;
+}
+
+#[derive(Clone, Default)]
+struct Events(Arc<Mutex<Vec<&'static str>>>);
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Events {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _context: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        self.0.lock().unwrap().push(event.metadata().target());
+    }
+}
+
+#[tokio::test]
+async fn execution_log() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    let state = state_over(&empty_config(), None);
+    let ports = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
+    let before = chrono::Utc::now();
+    let stamp = ports.now();
+    assert!((before..=chrono::Utc::now()).contains(&stamp));
+    let first = Uuid::parse_str(&ports.new_call_id()).unwrap();
+    assert_ne!(first, Uuid::parse_str(&ports.new_call_id()).unwrap());
+    let events = Events::default();
+    let logger = tracing_subscriber::registry().with(events.clone());
+    let _scope = tracing::subscriber::set_default(logger);
+    let request = LogRequest::default();
+    assert!(ports.initialize(&request).await.unwrap().is_none());
+    Progress.report(0.5_f64, Some(1.0_f64)).await.unwrap();
+    let observed = events.0.lock().unwrap();
+    assert_eq!(
+        observed
+            .iter()
+            .filter(|target| target.ends_with("llm_tools::execution"))
+            .count(),
+        2
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn approval_without_tools() {
+    let (status, body, actions) = manual("litellm_proxy", false, Some("absent")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(actions, ["list", "model"]);
+    assert!(!body.contains("mcp_list_tools"), "{body}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn responses_dispatch_failure() {
+    let record = Arc::new(Record {
+        actions: Mutex::default(),
+        requests: Mutex::default(),
+        fail: true,
+    });
+    let body = exchange("/openai/v1/responses", false, &record).await;
+    assert!(body.contains("finished"), "{body}");
+    assert_eq!(
+        *record.actions.lock().unwrap(),
+        ["list", "model", "call", "model", "list"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_rejects_bad_controls() {
+    let record = Arc::default();
+    let mut tasks = JoinSet::new();
+    let (app, state) = boot(&record, &mut tasks).await;
+    let data = json!({
+        "model":"mcp-model", "stream_chunk_size":0, "messages":[{"role":"user","content":"go"}],
+        "tools":[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy"}]
+    });
+    let (status, body) = post_gateway(app, "/v1/chat/completions", &data).await;
+    assert!(status.is_client_error(), "{status} {body}");
+    assert!(record.actions.lock().unwrap().is_empty());
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+    tasks.shutdown().await;
 }

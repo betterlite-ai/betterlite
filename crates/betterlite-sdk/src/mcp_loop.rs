@@ -1,4 +1,23 @@
+use self::{outcome::execute_context, runner::ChatMcpRunner};
+use crate::completion_call::error::CompletionCallError;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::responses_mcp_execute::Settings;
+use betterlite_core::api::{
+    api_boundaries::ApiLimits,
+    chat_mcp_plans::{ChatMcpPlanError, records::ChatMcpPlansResult},
+    responses_mcp_discovery::{McpToolListing, records::DiscoverySettings},
+    responses_mcp_execute::{
+        McpToolExecution as Execute, logging::ExecutionLog as Log, records::CallContext,
+    },
+    responses_mcp_selection::ports::{
+        McpServerRegistry as Registry, ToolsetCatalog as Catalog, ToolsetPermissionSource as Grants,
+    },
+};
+use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_models::decisions::Json;
+use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use chrono::Utc;
+use std::{sync::LazyLock, time::Duration};
 
 use crate::call_setup::RequestMap;
 use crate::completion_request::call::{PreparedCall, PreparedCompletion};
@@ -48,19 +67,10 @@ fn enrich_call(call: &mut PreparedCall, request: &RequestMap) {
     }
 }
 
-use self::runner::ChatMcpRunner;
-use crate::completion_call::error::CompletionCallError;
-use betterlite_config::sections::responses_mcp_execute::Settings;
-use betterlite_core::api::{
-    api_boundaries::ApiLimits,
-    chat_mcp_plans::ChatMcpPlanError,
-    responses_mcp_discovery::{McpToolListing, records::DiscoverySettings},
-};
-use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
-use betterlite_streaming::collected_assembly::counter::CollectedCounter;
-use std::time::Duration;
+static COUNTER: LazyLock<Option<CollectedCounter>> = LazyLock::new(CollectedCounter::bundled);
 
 // A gateway already owns the transport, cancellation and session cleanup.
+#[derive(Clone)]
 pub struct PortRunner<P: McpToolListing> {
     service: P,
     discovery: DiscoverySettings,
@@ -90,9 +100,9 @@ impl ChatMcpRunner {
             discovery,
             settings,
             prefixes,
-            counter: CollectedCounter::bundled(),
+            counter: COUNTER.clone(),
             limits: ApiLimits::default(),
-            clock: || chrono::Utc::now().timestamp(),
+            clock: || Utc::now().timestamp(),
             plan_timeout: timeout,
             loop_timeout: timeout,
             error: |failure| CompletionCallError::Conversion {
@@ -101,22 +111,24 @@ impl ChatMcpRunner {
         }
     }
 }
-use betterlite_core::api::{
-    chat_mcp_plans::records::{ChatMcpPlansResult, InitialCall},
-    responses_mcp_discovery::records::ResponsesMcpDiscoveryResult,
-};
-fn plan_calls(
+
+pub fn gateway_context(
     plan: &ChatMcpPlansResult<Json>,
-) -> Result<(&InitialCall, &ResponsesMcpDiscoveryResult<Json>), CompletionCallError> {
-    let Some(follow_up) = plan.follow_up.as_ref() else {
-        return Err(CompletionCallError::Conversion {
-            message: "the MCP plan carries no follow-up call".to_owned(),
-        });
-    };
-    let Some(discovery) = plan.discovery.as_ref() else {
-        return Err(CompletionCallError::Conversion {
-            message: "the MCP plan discovered no servers".to_owned(),
-        });
-    };
-    Ok((follow_up, discovery))
+    auth: Option<UserAPIKeyAuth>,
+    key_header_name: Option<String>,
+    upstream_header_names: Vec<String>,
+) -> Result<CallContext, serde_json::Error> {
+    let mut context = execute_context(plan);
+    context.proxy_logging = true;
+    context.key_header_name = key_header_name;
+    context.upstream_header_names = upstream_header_names;
+    if let Some(discovery) = &plan.discovery {
+        context.guardrail_context =
+            serde_json::from_value(serde_json::to_value(&discovery.context.guardrail_context)?)?;
+    }
+    if let Some(key) = auth {
+        context.principal = serde_json::from_value(serde_json::to_value(&key)?)?;
+        context.auth = Some(key);
+    }
+    Ok(context)
 }

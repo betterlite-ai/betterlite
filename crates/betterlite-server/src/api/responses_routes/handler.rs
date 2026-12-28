@@ -217,10 +217,10 @@ fn plan<'state>(
     let key = default_management_auth(source_key)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let hooks = RouteHooks::for_key(server, key, &caller.headers, CallType::Aresponses);
-    // one read of the SDK callback list per request, shared by the attempt and its agentic follow-ups
     let sdk = SdkHooks::snapshot(&server.sdk_callbacks, &server.shared.proxy_logging)
         .map_err(|error| Box::new(internal(&error.to_string())))?;
     let provider = Provider {
+        auth: hooks.key.clone(),
         server: Arc::clone(server),
         deployment: deployment.clone(),
         chat: state.chat.clone(),

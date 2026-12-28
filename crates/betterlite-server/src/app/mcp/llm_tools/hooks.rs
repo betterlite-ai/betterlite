@@ -1,4 +1,3 @@
-use betterlite_openai::openai_base_config::Object as JsonMap;
 use super::McpLlmTools;
 use crate::{
     failure_hook::hook::FailureKey,
@@ -20,6 +19,7 @@ use betterlite_core::api::{
     responses_mcp_execute::{error::ExecuteError, logging::LogRequest, records::CallContext},
 };
 use betterlite_mcp::client::tools::result::CallToolResult;
+use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use std::sync::Arc;
 pub(super) fn services(state: &ServerState, hooks: &ProxyLoggingHooks) -> Option<PostCallServices> {
@@ -82,7 +82,7 @@ pub(super) async fn failure<A>(
     let key = FailureKey {
         request_route: Some(call.route.to_owned()),
         team_id: context.principal.team_id.clone(),
-        logged_key_metadata: data.clone(),
+        logged_key_metadata: JsonMap::new(),
     };
     let input = FailureCall {
         request_data: &mut data,

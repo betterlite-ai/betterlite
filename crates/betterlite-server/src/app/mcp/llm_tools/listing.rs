@@ -56,13 +56,18 @@ pub(super) fn rows(area: &McpState) -> Result<Option<McpTableStore<'_>>, UnionEr
         .map(Some)
         .map_err(failed)
 }
-pub(super) fn byok<'a, T>(area: &'a McpState, database: Option<&'a T>) -> ByokChecks<'a, T> {
-    let core = &area.core;
+pub(super) fn byok<'a, T>(
+    area: &'a McpState,
+    database: Option<&'a T>,
+    root_path: &'a str,
+) -> ByokChecks<'a, T> {
+    let settings = &area.core.settings;
+    let proxy_base_url = settings.proxy_base_url.as_deref().unwrap_or_default();
     ByokChecks {
         database,
-        cache: &core.registry.byok_credentials,
-        proxy_base_url: core.settings.proxy_base_url.as_deref().unwrap_or_default(),
-        root_path: "",
+        cache: &area.core.registry.byok_credentials,
+        proxy_base_url,
+        root_path,
     }
 }
 pub(super) async fn servers(
@@ -94,7 +99,10 @@ pub(super) async fn servers(
     }
     Ok(allowed)
 }
-struct Access<'a>(&'a McpState, Option<&'a McpPermissionContext>);
+pub(super) struct Access<'a>(
+    pub(super) &'a McpState,
+    pub(super) Option<&'a McpPermissionContext>,
+);
 impl Scope for Access<'_> {
     type Error = UnionError;
     async fn servers(&self, r: &Request<'_>) -> Result<Vec<MCPServer>, Denial> {
@@ -123,7 +131,7 @@ impl Scope for Access<'_> {
         )))
     }
 }
-struct Catalog<'a>(&'a Listing);
+pub(super) struct Catalog<'a>(pub(super) &'a Listing);
 impl Backend for Catalog<'_> {
     async fn tools(
         &self,
@@ -166,6 +174,7 @@ pub(super) async fn list<A: Sync>(
     key: Option<&Auth>,
     input: &ToolListingRequest<'_, A>,
 ) -> Result<Vec<McpTool>, UnionError> {
+    let upstream = area.upstream.as_ref().map_err(failed)?;
     let headers = raw(input.raw_headers);
     let request = Request {
         headers: HeaderInput {
@@ -178,7 +187,7 @@ pub(super) async fn list<A: Sync>(
         },
         names: input.servers,
         client_ip: None,
-        root_path: "",
+        root_path: &upstream.clients.settings.scalar_root_path,
         proxy_mode: false,
     };
     if input.log_list_tools_to_spendlogs {
@@ -211,7 +220,7 @@ async fn collect(
         credentials: StoredCredentials {
             rows: store.as_ref(),
             cipher,
-            byok: byok(area, database.as_ref()),
+            byok: byok(area, database.as_ref(), request.root_path),
             resolve,
         },
         source: Catalog(&upstream.listing),

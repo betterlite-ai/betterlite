@@ -32,9 +32,12 @@ use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysError, SysRng};
 use thiserror::Error;
 
+use crate::app::mcp::llm_tools::McpLlmTools;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::error::ChatCallsError;
 use crate::state::ServerState;
+use betterlite_models::decisions::Json;
+use betterlite_sdk::mcp_loop::{PortRunner, runner::ChatMcpRunner};
 
 #[derive(Debug, Error)]
 pub(crate) enum SetupError {
@@ -92,6 +95,7 @@ impl From<CompletionError> for CallError {
 }
 
 pub(crate) struct Client {
+    mcp: PortRunner<McpLlmTools<Json>>,
     pub(crate) calls: Arc<ChatCalls>,
     pub(crate) metadata: SdkSuggestModel,
     tables: CatalogTables,
@@ -111,6 +115,13 @@ impl Client {
     // the router's chat target dispatches through the process's one ChatCalls, which holds the startup deployments
     pub(crate) fn over_calls(state: &ServerState, calls: Arc<ChatCalls>) -> Self {
         let credentials = state.config.sections.openai_credentials.clone();
+        let ports = McpLlmTools::from_state(state);
+        let mcp = ChatMcpRunner::with_ports(
+            ports.clone(),
+            ports.settings,
+            state.config.sections.responses_mcp_execute,
+            std::time::Duration::from_secs(300),
+        );
         let settings = &state.config.sections.resource_sdk_settings;
         let defaults = OpenAiDefaults {
             api_bases: vec![credentials.api_base.clone()],
@@ -125,6 +136,7 @@ impl Client {
         );
         Self {
             calls,
+            mcp,
             metadata,
             tables: CatalogTables::new(Arc::clone(&state.shared.model_cost)),
             credentials,
@@ -234,7 +246,7 @@ impl Client {
         deadline: &'call Deadline,
         calls: Arc<dyn ChatCall>,
     ) -> Result<CompletionTarget<'call>, CompletionError> {
-        build(TargetSpec {
+        let mut target = build(TargetSpec {
             metadata: &self.metadata,
             deployment,
             bridge,
@@ -242,7 +254,9 @@ impl Client {
             deadline,
             stream_bytes: self.calls.executor.client.limits.body_bytes,
         })
-        .map_err(CompletionError::from)
+        .map_err(CompletionError::from)?;
+        target.mcp = &self.mcp;
+        Ok(target)
     }
 }
 

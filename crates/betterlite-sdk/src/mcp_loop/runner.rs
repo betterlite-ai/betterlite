@@ -10,13 +10,15 @@ use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::api_boundaries::{ApiLimits, JsonBoundary};
 use betterlite_core::api::chat_mcp_loop::ChatMcpLoop;
 use betterlite_core::api::chat_mcp_loop::records::{
-    ChatMcpLoopInput, ChatMcpLoopResult, Completion, ExecutionContext,
+    ChatMcpLoopInput, ChatMcpLoopResult, Completion, CompletionTransport, ExecutionContext,
 };
 use betterlite_core::api::chat_mcp_plans::ChatMcpPlans;
 use betterlite_core::api::chat_mcp_plans::records::{
-    ChatMcpPlansResult, InitialAction, InitialReply,
+    ChatMcpPlansInput, ChatMcpPlansResult, InitialAction, InitialCall, InitialReply,
 };
-use betterlite_core::api::responses_mcp_discovery::records::DiscoverySettings;
+use betterlite_core::api::responses_mcp_discovery::records::{
+    DiscoverySettings, ResponsesMcpDiscoveryResult,
+};
 use betterlite_core::api::responses_mcp_discovery::service::ResponsesMcpDiscovery;
 use betterlite_core::api::responses_mcp_execute::ResponsesMcpExecute;
 use betterlite_core::api::responses_mcp_selection::records::SelectionSettings;
@@ -40,13 +42,10 @@ use super::outcome::{attach_metadata, convert_outcome, execute_context, outcome_
 use super::runner_support::plan_error;
 use super::service::{McpService, McpTransports};
 use super::transport::{TargetProxy, TargetTransport, drive_target_task};
-use super::{PortRunner, plan_calls};
-use betterlite_core::api::{
-    responses_mcp_discovery::McpToolListing,
-    responses_mcp_execute::{McpToolExecution, logging::ExecutionLog},
-    responses_mcp_selection::ports::{McpServerRegistry, ToolsetCatalog, ToolsetPermissionSource},
+use super::{
+    CallContext as Context, Catalog, Execute, Grants, Log, McpToolListing as Listing, PortRunner,
+    Registry,
 };
-
 // LiteLLM's MCP client defaults to 60s per request; the whole gateway loop gets a wider bound.
 const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
 const LOOP_TIMEOUT: Duration = Duration::from_secs(300);
@@ -87,19 +86,12 @@ impl ChatMcpRunner {
 
 impl<P> PortRunner<P>
 where
-    P: Clone
-        + McpToolListing<Auth = Json>
-        + ToolsetCatalog
-        + ToolsetPermissionSource
-        + McpServerRegistry
-        + McpToolExecution
-        + ExecutionLog,
+    P: Clone + Listing<Auth = Json> + Catalog + Grants + Registry + Execute + Log,
 {
-    async fn plan(
+    pub async fn plan(
         &self,
-        call: &PreparedCall,
+        input: &ChatMcpPlansInput<Json>,
     ) -> Result<ChatMcpPlansResult<Json>, CompletionCallError> {
-        let input = plan_input(call)?;
         let known_bytes = serde_json::to_vec(&(&input.messages, &input.tools, &input.parameters))
             .map_err(CompletionCallError::from)?
             .len();
@@ -126,19 +118,22 @@ where
             timeout: self.plan_timeout,
         };
         plans
-            .prepare::<(), ()>(&input, &context, JsonBoundary { known_bytes })
+            .prepare::<(), ()>(input, &context, JsonBoundary { known_bytes })
             .await
             .map_err(self.error)
     }
 
-    async fn run_loop(
-        &self,
-        plan: &ChatMcpPlansResult<Json>,
+    pub async fn run_loop<'a>(
+        &'a self,
+        plan: &'a ChatMcpPlansResult<Json>,
         initial: ChatMcpLoopResult<'static>,
-        transport: &TargetTransport<'_>,
-    ) -> Result<CallOutcome, CompletionCallError> {
+        transport: &'a dyn CompletionTransport,
+        context: &'a Context,
+    ) -> Result<ChatMcpLoopResult<'a>, CompletionCallError> {
+        if plan.follow_up.is_none() {
+            return Ok(initial);
+        }
         let (follow_up, discovery) = plan_calls(plan)?;
-        let context = execute_context(plan);
         let executor = ResponsesMcpExecute {
             port: &self.service,
             logging: &self.service,
@@ -159,7 +154,7 @@ where
             clock: self.clock,
             timeout: self.loop_timeout,
         };
-        let result = gateway
+        gateway
             .run(ChatMcpLoopInput {
                 initial,
                 follow_up,
@@ -167,21 +162,25 @@ where
                 execution: ExecutionContext {
                     tool_server_map: &discovery.tool_server_map,
                     headers: &discovery.context.headers,
-                    context: &context,
+                    context,
                 },
             })
-            .await;
-        match result {
-            Ok(value) => outcome_of_loop(value).await,
-            Err(error) => Err(CompletionCallError::McpLoop(Box::new(error))),
-        }
+            .await
+            .map_err(|error| CompletionCallError::McpLoop(Box::new(error)))
     }
-    async fn execute(
+}
+#[async_trait]
+impl<P> McpLoopRunner for PortRunner<P>
+where
+    P: Clone + Listing<Auth = Json> + Catalog + Grants + Registry + Execute + Log,
+{
+    async fn run(
         &self,
         call: &PreparedCall,
         target: &dyn CallTarget,
+        _acompletion: bool,
     ) -> Result<CallOutcome, CompletionCallError> {
-        let plan = self.plan(call).await?;
+        let plan = self.plan(&plan_input(call)?).await?;
         let request: RequestMap = serde_json::from_value(serde_json::to_value(&plan.initial)?)?;
         let mut outcome = target
             .call(request, None)
@@ -200,7 +199,11 @@ where
                     failure: Mutex::new(None),
                 };
                 let initial = convert_outcome::<CompletionCallError>(outcome)?;
-                let result = self.run_loop(&plan, initial, &transport).await;
+                let context = execute_context(&plan);
+                let result = match self.run_loop(&plan, initial, &transport, &context).await {
+                    Ok(reply) => outcome_of_loop(reply).await,
+                    Err(error) => Err(error),
+                };
                 // A follow-up model call failed inside the loop, and the loop can only report its own error type.
                 let failure = transport
                     .failure
@@ -227,6 +230,23 @@ fn reply_kind(outcome: &CallOutcome) -> Result<InitialReply, CompletionCallError
     }
 }
 
+fn plan_calls(
+    plan: &ChatMcpPlansResult<Json>,
+) -> Result<(&InitialCall, &ResponsesMcpDiscoveryResult<Json>), CompletionCallError> {
+    let Some(follow_up) = plan.follow_up.as_ref() else {
+        return Err(CompletionCallError::Conversion {
+            message: "the MCP plan carries no follow-up call".to_owned(),
+        });
+    };
+    let Some(discovery) = plan.discovery.as_ref() else {
+        return Err(CompletionCallError::Conversion {
+            message: "the MCP plan discovered no servers".to_owned(),
+        });
+    };
+    Ok((follow_up, discovery))
+}
+
+// Every call task is tracked until its sessions have registered and finished their cleanup.
 impl Drop for ChatMcpRunner {
     fn drop(&mut self) {
         self.service.cancelled.cancel();
@@ -266,7 +286,7 @@ impl McpLoopRunner for ChatMcpRunner {
         let prepared = call.clone();
         let task = self.service.tracker.spawn_on(
             async move {
-                let result = worker.execute(&prepared, &proxy).await;
+                let result = worker.run(&prepared, &proxy, true).await;
                 drop(proxy);
                 cleanup.close();
                 cleanup.wait().await;
@@ -275,26 +295,5 @@ impl McpLoopRunner for ChatMcpRunner {
             &self.runtime,
         );
         drive_target_task(task, receiver, target).await
-    }
-}
-
-#[async_trait]
-impl<P> McpLoopRunner for PortRunner<P>
-where
-    P: Clone
-        + McpToolListing<Auth = Json>
-        + ToolsetCatalog
-        + ToolsetPermissionSource
-        + McpServerRegistry
-        + McpToolExecution
-        + ExecutionLog,
-{
-    async fn run(
-        &self,
-        call: &PreparedCall,
-        target: &dyn CallTarget,
-        _acompletion: bool,
-    ) -> Result<CallOutcome, CompletionCallError> {
-        self.execute(call, target).await
     }
 }

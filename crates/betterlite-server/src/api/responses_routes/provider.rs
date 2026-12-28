@@ -5,6 +5,7 @@ use std::sync::Arc;
 use super::chat::BridgedReply;
 use super::continuation::Continuation;
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::responses_compact_http::error::ConfigFailure;
@@ -12,6 +13,7 @@ use betterlite_core::api::responses_compact_http::service::{ClientSource, Shared
 use betterlite_core::api::responses_create::bridge::Created;
 use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_create::deps::ResponsesCreateDeps;
+use betterlite_core::api::responses_create::interception::CreateInterception;
 use betterlite_core::api::responses_create_call::aresponses;
 use betterlite_core::api::responses_create_call::deps::{AsyncCreateDeps, CreateExecution};
 use betterlite_core::api::responses_create_call::error::AsyncCreateError;
@@ -21,7 +23,6 @@ use betterlite_core::api::responses_hook_policy::callbacks::{
 };
 use betterlite_core::api::responses_provider_selection::resolution::ModelResolver;
 use betterlite_core::api::responses_routes::configs::ResponsesConfigs;
-use betterlite_core::api::responses_routes::interception::RefusingInterception;
 use betterlite_core::api::vector_store_http_write::error::ClientError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
@@ -51,12 +52,14 @@ mod volcengine;
 
 #[derive(Clone)]
 pub(super) struct Provider {
+    pub(super) auth: UserAPIKeyAuth,
     pub(super) server: Arc<ServerState>,
     pub(super) deployment: ChatDeployment,
     pub(super) chat: Result<Arc<ChatCalls>, Arc<ChatCallsError>>,
     pub(super) tool_calls: Arc<DualLocalCache>,
     // one per dispatched call: what its chat bridge answered, for the success log to carry in place of the Responses body
     pub(super) bridged: BridgedReply,
+    // One callback snapshot per request, shared with the agentic follow-ups.
     pub(super) sdk: Arc<SdkHooks>,
 }
 
@@ -133,7 +136,9 @@ impl Provider {
             call_id: log.state.litellm_call_id.clone(),
         };
         let policy = policy_callbacks(&self.sdk);
-        let deps = self.create_deps(&configs, &continuation, &policy);
+        let gateway = self.interception();
+        let admitted = self.admitted(call, &gateway);
+        let deps = self.create_deps(&configs, &continuation, &policy, &gateway);
         aresponses(
             &AsyncCreateDeps {
                 resolver: self,
@@ -141,7 +146,7 @@ impl Provider {
                 prompts: None,
             },
             &CreateExecution { deps: &deps },
-            call,
+            admitted.as_ref().unwrap_or(call),
             (),
             log,
         )
@@ -173,6 +178,7 @@ impl Provider {
         configs: &'call RouteConfigs<'call>,
         continuation: &'call Continuation,
         policy: &'call [CallbackValue],
+        interception: &'call dyn CreateInterception<()>,
     ) -> RouteDeps<'call> {
         ResponsesCreateDeps {
             resolver: self,
@@ -193,7 +199,7 @@ impl Provider {
                 executor: continuation,
                 logging: None,
             },
-            interception: &RefusingInterception,
+            interception,
             bridge: self,
             drop_params: self
                 .server
