@@ -1,5 +1,5 @@
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -13,6 +13,8 @@ use tracing_subscriber::layer::SubscriberExt as _;
 use crate::azure_client_secret::ClientSecretError;
 use crate::azure_client_secret::authority::Authority;
 use crate::azure_client_secret::transport::{Clock, HttpMethod, HttpReply};
+use crate::azure_default_chain::grant::Grant as _;
+use crate::azure_default_chain::native::password::{EnvironmentPasswordGrant, State};
 use crate::azure_username_password::UsernamePasswordError;
 use crate::azure_username_password::provider::UsernamePasswordProvider;
 use crate::azure_username_password::record::RecordError;
@@ -22,7 +24,7 @@ use crate::azure_username_password::transport::{
 };
 
 use super::fixture::{
-    Fixture, FixtureClock, FixtureTransport, HOST, NOW, PASSWORD, Reply, USERNAME, input,
+    Fixture, FixtureClock, FixtureTransport, HOST, NOW, PASSWORD, Reply, TENANT, USERNAME, input,
     input_for, openid, token, token_url,
 };
 use super::logs::Capture;
@@ -41,10 +43,6 @@ impl Clock for Endpoint<'_> {
 }
 
 impl Transport for Endpoint<'_> {
-    fn clock(&self) -> &dyn Clock {
-        self
-    }
-
     fn send(&self, request: &HttpRequest) -> io::Result<HttpReply> {
         if request.method != HttpMethod::Get {
             return Err(io::Error::other("expected a realm GET"));
@@ -80,12 +78,14 @@ fn grant(
     media: Option<&str>,
     body: &str,
 ) -> Result<PasswordToken, UsernamePasswordError> {
+    let endpoint = Endpoint {
+        status,
+        media,
+        body,
+    };
     request_token(
-        &Endpoint {
-            status,
-            media,
-            body,
-        },
+        &endpoint,
+        &endpoint,
         &authority(),
         &input_for(USERNAME, PASSWORD, None),
     )
@@ -623,25 +623,34 @@ fn clock_skew_warns(#[case] exp: i64, #[case] nbf: i64, #[case] warnings: usize)
     assert!(!format!("{events:?}").contains("private"));
 }
 
-#[test]
-fn default_clock_warns_for_expired_identity() {
+#[rstest]
+#[case::boundary(NOW, false)]
+#[case::expired(NOW + 1, true)]
+fn direct_clock_warns_for_expired_identity(#[case] now: i64, #[case] expired: bool) {
     let body = with_identity(
-        r#"{"aud":"client","exp":1,"iss":"https://issuer/t","upn":"user","sub":"subject"}"#,
+        r#"{"aud":"client","exp":1699999880,"iss":"https://issuer/t","upn":"user","sub":"subject"}"#,
     );
     let fixture = Fixture::new(vec![token(&body)]);
+    fixture.clock.set(now);
     let capture = Capture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
     let credentials = input_for(USERNAME, PASSWORD, None);
     let access = with_default(subscriber, || {
-        request_token(&*fixture.transport, &authority(), &credentials)
+        request_token(
+            &*fixture.transport,
+            &*fixture.clock,
+            &authority(),
+            &credentials,
+        )
     })
     .unwrap();
     assert_eq!(access.expires_in, 900);
     let events = capture.events();
-    assert!(
+    assert_eq!(
         events
             .iter()
-            .any(|event| event.message == "Azure ID token has expired")
+            .any(|event| event.message == "Azure ID token has expired"),
+        expired
     );
 }
 
@@ -651,10 +660,6 @@ struct RetriedPost {
 }
 
 impl Transport for RetriedPost {
-    fn clock(&self) -> &dyn Clock {
-        &*self.clock
-    }
-
     fn send(&self, request: &HttpRequest) -> io::Result<HttpReply> {
         self.transport.send(request)
     }
@@ -682,10 +687,7 @@ impl Transport for RetriedPost {
     }
 }
 
-#[rstest]
-#[case::provider(false)]
-#[case::direct(true)]
-fn retry_crosses_skew_boundary(#[case] direct: bool) {
+fn delayed_grant() -> (Fixture, RetriedPost) {
     let body = with_identity(
         r#"{"aud":"client","exp":1699999881,"nbf":1700000121,"iss":"https://issuer/t","upn":"user","sub":"subject"}"#,
     );
@@ -698,12 +700,50 @@ fn retry_crosses_skew_boundary(#[case] direct: bool) {
         transport: Arc::clone(&fixture.transport),
         clock: Arc::clone(&fixture.clock),
     };
+    (fixture, transport)
+}
+
+fn assert_expired_only(capture: &Capture) {
+    let events = capture.events();
+    let warnings: Vec<_> = events
+        .iter()
+        .filter(|event| event.level == tracing::Level::WARN)
+        .map(|event| event.message.as_str())
+        .collect();
+    assert_eq!(warnings, ["Azure ID token has expired"]);
+}
+
+#[test]
+fn environment_retry_uses_credential_clock() {
+    let (fixture, transport) = delayed_grant();
+    let credential = EnvironmentPasswordGrant {
+        input: input_for(USERNAME, PASSWORD, None),
+        tenant: TENANT.to_owned(),
+        authority_host: HOST.to_owned(),
+        transport: &transport,
+        clock: fixture.clock,
+        state: Mutex::new(State::default()),
+    };
+    let capture = Capture::default();
+    let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let access = with_default(subscriber, || credential.token()).unwrap();
+    assert_eq!(access.expires_on, Some(NOW + 900));
+    assert_eq!(access.token.expose_secret(), "access");
+    assert_eq!(fixture.transport.posts().len(), 2);
+    assert_expired_only(&capture);
+}
+
+#[rstest]
+#[case::provider(false)]
+#[case::direct(true)]
+fn retry_crosses_skew_boundary(#[case] direct: bool) {
+    let (fixture, transport) = delayed_grant();
     let credentials = input_for(USERNAME, PASSWORD, None);
     let capture = Capture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
     if direct {
         let result = with_default(subscriber, || {
-            request_token(&transport, &authority(), &credentials)
+            request_token(&transport, &*fixture.clock, &authority(), &credentials)
         });
         assert_eq!(result.unwrap().expires_in, 900);
     } else {
@@ -714,13 +754,7 @@ fn retry_crosses_skew_boundary(#[case] direct: bool) {
         assert_eq!(access.expires_on, NOW + 900);
     }
     assert_eq!(fixture.transport.posts().len(), 2);
-    let events = capture.events();
-    let warnings: Vec<_> = events
-        .iter()
-        .filter(|event| event.level == tracing::Level::WARN)
-        .map(|event| event.message.as_str())
-        .collect();
-    assert_eq!(warnings, ["Azure ID token has expired"]);
+    assert_expired_only(&capture);
 }
 
 #[rstest]

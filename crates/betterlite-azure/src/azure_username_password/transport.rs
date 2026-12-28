@@ -2,7 +2,7 @@ use std::fmt;
 use std::io;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use chrono::DateTime;
 use encoding_rs::{Encoding, UTF_8};
 use http::HeaderMap;
 use mime::{CHARSET, Mime};
@@ -204,19 +204,7 @@ pub fn retry_delay(
     Ok(Some(if wait.is_zero() { backoff } else { wait }))
 }
 
-struct SystemClock;
-
-impl Clock for SystemClock {
-    fn now_unix_seconds(&self) -> i64 {
-        Utc::now().timestamp()
-    }
-}
-
 pub trait Transport: Send + Sync {
-    fn clock(&self) -> &dyn Clock {
-        &SystemClock
-    }
-
     fn send(&self, request: &HttpRequest) -> io::Result<HttpReply>;
 
     fn send_grant(&self, request: &HttpRequest, _clock: &dyn Clock) -> io::Result<GrantReply> {

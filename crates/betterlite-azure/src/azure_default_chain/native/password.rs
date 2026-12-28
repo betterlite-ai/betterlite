@@ -100,7 +100,7 @@ impl Grant for EnvironmentPasswordGrant<'_> {
             }
         }
         let authority = self.authority()?;
-        let response = token::request_token(self.transport, &authority, &self.input)
+        let response = token::request_token(self.transport, &*self.clock, &authority, &self.input)
             .map_err(|error| LinkError::Authentication(error.to_string()))?;
         let token = password_token(&response, now)?;
         self.lock()?.token = Some(token.clone());

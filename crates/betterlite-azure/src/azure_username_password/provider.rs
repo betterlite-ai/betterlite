@@ -101,8 +101,8 @@ impl UsernamePasswordProvider {
             }
         }
         let authority = self.authority()?;
-        let grant = token::request_grant(&*self.transport, &authority, &self.input, &*self.clock)?;
-        let response = grant.decode(&self.input.client_id, self.clock.now_unix_seconds())?;
+        let response =
+            token::request_token(&*self.transport, &*self.clock, &authority, &self.input)?;
         let expires_on = now
             .checked_add(response.expires_in)
             .ok_or(UsernamePasswordError::ExpiryOverflow)?;

@@ -13,7 +13,7 @@ use crate::azure_client_secret::transport::{Clock, HttpMethod};
 
 use super::decode_identity;
 use super::record::{self, AuthenticationRecord, RecordError};
-use super::transport::{GrantReply, HttpRequest, Transport};
+use super::transport::{HttpRequest, Transport};
 use super::{DEFAULT_SCOPE, UsernamePasswordError, UsernamePasswordInput, scope};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -247,12 +247,12 @@ fn reject_federated(
     Ok(())
 }
 
-pub(super) fn request_grant(
+pub fn request_token(
     transport: &dyn Transport,
+    clock: &dyn Clock,
     authority: &Authority,
     input: &UsernamePasswordInput,
-    clock: &dyn Clock,
-) -> Result<GrantReply, UsernamePasswordError> {
+) -> Result<PasswordToken, UsernamePasswordError> {
     let decorated = scope::decorate(input.scope.as_deref().unwrap_or(DEFAULT_SCOPE))?;
     reject_federated(transport, &authority.instance, &input.username)?;
     let request = HttpRequest {
@@ -262,17 +262,9 @@ pub(super) fn request_grant(
         headers: vec![("Accept".to_owned(), "application/json".to_owned())],
         form: password_form(input, &decorated),
     };
-    transport
+    let reply = transport
         .send_grant(&request, clock)
-        .map_err(|source| UsernamePasswordError::Transport { source })
-}
-
-pub fn request_token(
-    transport: &dyn Transport,
-    authority: &Authority,
-    input: &UsernamePasswordInput,
-) -> Result<PasswordToken, UsernamePasswordError> {
-    let clock = transport.clock();
-    let reply = request_grant(transport, authority, input, clock)?;
+        .map_err(|source| UsernamePasswordError::Transport { source })?;
+    // A retry can move the identity across a skew boundary after the access-token lifetime starts.
     reply.decode(&input.client_id, clock.now_unix_seconds())
 }
