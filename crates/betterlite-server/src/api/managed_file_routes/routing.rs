@@ -4,6 +4,9 @@ use crate::api::{batch_list_route::credentials::NoProviders, vector_file_resolut
 use crate::state::entity_model_access::content::production_rule;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
+use betterlite_context::cloud_storage::policy::{
+    LegacyCloudSetting, TrustedCloudCredentials, allow_legacy,
+};
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{
@@ -22,11 +25,9 @@ use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use tokio::sync::OnceCell;
 
-pub(super) const STORAGE_FIELDS: [&str; 3] = [
-    "s3_bucket_name",
-    "s3_output_bucket_name",
-    "allow_legacy_cloud_file_ids",
-];
+const LEGACY_SETTING: &str = "allow_legacy_cloud_file_ids";
+pub(super) const STORAGE_FIELDS: [&str; 3] =
+    ["s3_bucket_name", "s3_output_bucket_name", LEGACY_SETTING];
 
 pub(super) async fn resolve(
     call: &Call<'_>,
@@ -141,6 +142,17 @@ fn project(params: &Fields) -> Result<TrustedCredentials, ProxyException> {
     Ok(trusted)
 }
 
+fn legacy_enabled(value: JsonData) -> bool {
+    let setting = match value {
+        JsonData::Bool(flag) => LegacyCloudSetting::Boolean(flag),
+        JsonData::String(text) => LegacyCloudSetting::Text(text),
+        JsonData::Null | JsonData::Number(_) | JsonData::Array(_) | JsonData::Object(_) => {
+            LegacyCloudSetting::Other
+        }
+    };
+    allow_legacy(Some(&TrustedCloudCredentials::from(setting)))
+}
+
 impl DeleteCatalog<'_> {
     fn overlay(
         &self,
@@ -158,6 +170,7 @@ impl DeleteCatalog<'_> {
                     trusted.values.remove(&field);
                     continue;
                 }
+                setting if field == LEGACY_SETTING => legacy_enabled(setting).to_string(),
                 JsonData::String(text) => text,
                 JsonData::Bool(_)
                 | JsonData::Number(_)

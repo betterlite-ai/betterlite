@@ -15,26 +15,63 @@ use super::{
 };
 
 #[rstest]
-#[case::provider("/bedrock/v1/files/s3://shared/litellm-bedrock-files/f", true, false)]
+#[case::provider("/bedrock/v1/files/s3://shared/litellm-bedrock-files/f", true, None)]
 #[case::wrong_provider(
     "/bedrock/v1/files/s3://model-only/litellm-bedrock-files/f",
     false,
-    false
+    None
 )]
-#[case::model("/files/s3://model-only/litellm-bedrock-files/f?model=m", true, false)]
-#[case::wrong_model("/files/s3://shared/litellm-bedrock-files/f?model=m", false, false)]
-#[case::legacy("/files/s3://model-only/archive/f?model=m", false, false)]
-#[case::named_null("/files/s3://shared/litellm-bedrock-files/f?model=m", true, true)]
+#[case::model("/files/s3://model-only/litellm-bedrock-files/f?model=m", true, None)]
+#[case::wrong_model("/files/s3://shared/litellm-bedrock-files/f?model=m", false, None)]
+#[case::legacy("/files/s3://model-only/archive/f?model=m", false, None)]
+#[case::numeric_legacy(
+    "/files/s3://model-only/archive/f?model=m",
+    false,
+    Some("allow_legacy_cloud_file_ids: 1")
+)]
+#[case::text_legacy(
+    "/files/s3://model-only/archive/f?model=m",
+    true,
+    Some("allow_legacy_cloud_file_ids: '1'")
+)]
+#[case::named_null(
+    "/files/s3://shared/litellm-bedrock-files/f?model=m",
+    true,
+    Some("s3_bucket_name: null")
+)]
 #[case::named_null_rejects_inline(
     "/files/s3://model-only/litellm-bedrock-files/f?model=m",
     false,
-    true
+    Some("s3_bucket_name: null")
 )]
 #[tokio::test]
-async fn storage_authority(#[case] path: &str, #[case] accepted: bool, #[case] clear: bool) {
+async fn storage_authority(
+    #[case] path: &str,
+    #[case] accepted: bool,
+    #[case] credential: Option<&str>,
+) {
     let (base, seen, _tasks) = upstream(StatusCode::NO_CONTENT, "").await;
+    let settings = storage_settings(&base, credential);
+    let environment = BTreeMap::from([("AWS_S3_BUCKET_NAME".to_owned(), "shared".to_owned())]);
+    let state = gateway_in(&settings, environment);
+    let app = router(state, Router::new(), Router::new());
+    let (status, body) = answer_of(app.oneshot(delete(path)).await.unwrap()).await;
+    if accepted {
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let lines = seen_lines(&seen);
+        assert_eq!(lines.len(), 1);
+        let line = lines.first().unwrap();
+        assert!(line.starts_with("DELETE "));
+        assert!(line.contains("Credential=signing-id/"));
+    } else {
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(seen_lines(&seen).is_empty());
+    }
+}
+
+fn storage_settings(base: &str, credential: Option<&str>) -> String {
     let endpoint = base.trim_end_matches("/v1");
-    let models = deployment("m", "d", &base).replace(
+    let models = deployment("m", "d", base).replace(
         "openai/gpt-4o",
         &format!(
             "bedrock/files
@@ -46,29 +83,16 @@ async fn storage_authority(#[case] path: &str, #[case] accepted: bool, #[case] c
       allow_legacy_cloud_file_ids: true"
         ),
     );
-    let environment = BTreeMap::from([("AWS_S3_BUCKET_NAME".to_owned(), "shared".to_owned())]);
-    let settings = if clear {
+    if let Some(value) = credential {
         let named = models.replace(
             "bedrock/files",
-            "bedrock/files\n      litellm_credential_name: clear",
+            "bedrock/files\n      litellm_credential_name: storage",
         );
         format!(
-            "{named}credential_list:\n  - credential_name: clear\n    credential_info: {{}}\n    credential_values: {{s3_bucket_name: null}}\n"
+            "{named}credential_list:\n  - credential_name: storage\n    credential_info: {{}}\n    credential_values: {{{value}}}\n"
         )
     } else {
         models
-    };
-    let state = gateway_in(&settings, environment);
-    let app = router(state, Router::new(), Router::new());
-    let (status, body) = answer_of(app.oneshot(delete(path)).await.unwrap()).await;
-    if accepted {
-        assert_eq!(status, StatusCode::OK, "{body}");
-        let lines = seen_lines(&seen);
-        assert_eq!(lines.len(), 1);
-        assert!(lines.first().unwrap().contains("Credential=signing-id/"));
-    } else {
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert!(seen_lines(&seen).is_empty());
     }
 }
 

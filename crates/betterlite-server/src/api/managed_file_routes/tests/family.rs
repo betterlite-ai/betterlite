@@ -191,18 +191,51 @@ async fn file_path_preserves_other_failures(
     assert_eq!(body.pointer("/error/code").unwrap(), expected.as_str());
 }
 
+const PATH_ERROR: &str = "'unknown-provider' is not a valid LlmProviders";
+
+#[rstest]
+#[case::same_length(
+    get("/unknown-provider/v1/files/f?model=m"),
+    "'another-provider' is not a valid LlmProviders",
+    "/v1/files/f"
+)]
+#[case::identical(get("/unknown-provider/v1/files/f?model=m"), PATH_ERROR, "/v1/files/f")]
+#[case::header({
+    let mut request = get("/unknown-provider/v1/files/f");
+    request.headers_mut().insert("x-litellm-model", "m".parse().unwrap());
+    request
+}, PATH_ERROR, "/v1/files/f")]
+#[case::embedded(
+    get("/unknown-provider/v1/files/file-bGl0ZWxsbTpmO21vZGVsLG0"),
+    PATH_ERROR,
+    "/v1/files/f"
+)]
+#[case::list_target(
+    get("/unknown-provider/v1/files?target_model_names=m"),
+    PATH_ERROR,
+    "/v1/files"
+)]
 #[tokio::test]
-async fn model_routed_provider_failure_is_preserved() {
-    // Same length as the local conversion error, but from the selected model's provider.
-    let failure = "'another-provider' is not a valid LlmProviders";
+async fn model_routed_provider_failure_is_preserved(
+    #[case] request: Request<Body>,
+    #[case] failure: &'static str,
+    #[case] path: &str,
+) {
     let (base, seen, _tasks) = upstream(StatusCode::INTERNAL_SERVER_ERROR, failure).await;
     let (state, _) = gateway(&deployment("m", "d", &base));
     let app = router(state, Router::new(), Router::new());
-    let request = get("/unknown-provider/v1/files/f?model=m");
     let (status, body) = answer_of(app.oneshot(request).await.unwrap()).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert_eq!(
+        body.pointer("/error/type").unwrap(),
+        "internal_server_error"
+    );
+    assert_eq!(body.pointer("/error/code").unwrap(), "500");
     assert_eq!(body.pointer("/error/message").unwrap(), failure);
-    assert_eq!(seen_lines(&seen), ["GET /v1/files/f Bearer sk-batch-read"]);
+    assert_eq!(
+        seen_lines(&seen),
+        [format!("GET {path} Bearer sk-batch-read")]
+    );
 }
 
 #[tokio::test]
