@@ -207,8 +207,7 @@ impl Selected {
         let Self(state, server, settings) = self;
         let runtimes = server.embedding_runtimes();
         let chat = &server.executor;
-        let catalog = &chat.model_cost.load().catalog;
-        if let Some((adapter, model)) = Adapter::select(&call.deployment, catalog) {
+        if let Some((adapter, model)) = Adapter::select(&call.deployment, &chat.model_cost) {
             let context = Context {
                 client,
                 shared: server.anthropic_runtime.runtime.as_deref().ok(),

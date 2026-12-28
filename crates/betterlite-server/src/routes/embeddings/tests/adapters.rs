@@ -11,6 +11,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::provider::embedding::Adapter;
@@ -109,7 +110,6 @@ fn check_body(received: &str, expected: &str) {
     let wanted: Object = serde_json::from_str(expected).unwrap();
     assert_eq!(actual, wanted);
 }
-
 #[tokio::test]
 async fn foundry_text_uses_deployment_and_projects_token_header() {
     let upstream = [
@@ -149,7 +149,6 @@ fn check_projected(headers: &HeaderMap) {
     assert_eq!(headers.get_all(remaining).iter().count(), 1);
     assert_eq!(headers[remaining], "37");
 }
-
 #[tokio::test]
 async fn foundry_image_uses_environment_and_image_adapter() {
     let service = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
@@ -173,7 +172,6 @@ async fn foundry_image_uses_environment_and_image_adapter() {
         r#"{"input":[{"image":"data:image/png;base64,aGVsbG8="}],"truncate":"END"}"#,
     );
 }
-
 #[rstest]
 #[case::global(", api_key: global", ", azure_ad_token: supplied", "global")]
 #[case::entra("", "", "entra")]
@@ -244,7 +242,6 @@ async fn call_pair(server: ServerState, body: &str, tokens: (u64, u64, u64)) {
     ask(0).await;
     ask(1).await;
 }
-
 #[tokio::test]
 async fn identical_hub_rows_follow_live_key_rotation() {
     let service = serve_each(vec![reply("200 OK", &[], VECTOR); 2]).unwrap();
@@ -257,7 +254,7 @@ async fn identical_hub_rows_follow_live_key_rotation() {
         select_row(&state, index);
         live.lock().await.insert(KEY.to_owned(), key.to_owned());
         let answer = post(router.clone(), FEATURE, StatusCode::OK).await;
-        check_reply(&answer, (1, 1, 1));
+        check_reply(&answer, (5, 5, 5));
     };
     ask(0, "first").await;
     ask(1, "second").await;
@@ -265,7 +262,6 @@ async fn identical_hub_rows_follow_live_key_rotation() {
     assert!(requests[0].head.contains("authorization: Bearer first"));
     assert!(requests[1].head.contains("authorization: Bearer second"));
 }
-
 #[rstest]
 #[case::strict(0, StatusCode::INTERNAL_SERVER_ERROR, [""; 2])]
 #[case::collision(0, StatusCode::INTERNAL_SERVER_ERROR, ["", r#"id: "\0embedding:true""#])]
@@ -298,7 +294,6 @@ async fn hub_tls_policy_belongs_to_the_selected_row(
     let both = join(upstream, post(router, FEATURE, status));
     timeout(Duration::from_secs(10), both).await.unwrap();
 }
-
 #[tokio::test]
 async fn inferred_titan_rows_sign_with_the_selected_credentials() {
     let body = r#"{"embedding":[0.25,0.5],"inputTextTokenCount":1}"#;
@@ -308,6 +303,8 @@ async fn inferred_titan_rows_sign_with_the_selected_credentials() {
         service.address
     ));
     let state = paired(params.each_ref().map(String::as_str), [""; 2]);
+    let costs = Arc::new(CatalogSnapshot::default());
+    state.executor.model_cost.store(costs);
     call_pair(state, TEXT, (1, 0, 1)).await;
     let requests = service.finish().unwrap();
     assert!(requests[0].head.contains("Credential=first/"));
@@ -324,7 +321,7 @@ async fn hub_rows_use_the_selected_request_defaults() {
         )
     });
     let state = paired(params.each_ref().map(String::as_str), [""; 2]);
-    call_pair(state, FEATURE, (1, 1, 1)).await;
+    call_pair(state, FEATURE, (5, 5, 5)).await;
     let requests = service.finish().unwrap();
     check_body(
         &requests[0].body,
@@ -620,7 +617,7 @@ async fn shared_id_keeps_live_and_mock_rows_separate() {
     let mocked = post(router.clone(), FEATURE, StatusCode::OK).await;
     check_reply(&mocked, (10, 0, 0));
     select_row(&state, 0);
-    check_reply(&post(router, FEATURE, StatusCode::OK).await, (1, 1, 1));
+    check_reply(&post(router, FEATURE, StatusCode::OK).await, (5, 5, 5));
     assert!(service.finish().unwrap().line.starts_with("POST "));
 }
 
@@ -720,17 +717,20 @@ async fn foundry_malformed_body_does_not_expose_the_upstream_text(#[case] mocked
 }
 
 #[rstest]
-#[case::scalar(FEATURE, r#"{"inputs":"hello","parameters":{"top_p":0.2}}"#)]
+#[case::scalar(5, FEATURE, r#"{"inputs":"hello","parameters":{"top_p":0.2}}"#)]
 #[case::list(
+    1,
     r#"{"model":"emb","input":["hello"],"top_p":0.3,"input_type":"feature-extraction"}"#,
     r#"{"inputs":["hello"],"parameters":{"top_p":0.3}}"#
 )]
 #[case::tokens(
+    1,
     r#"{"model":"emb","input":[[15339]],"input_type":"feature-extraction"}"#,
     r#"{"inputs":["hello"],"parameters":{"top_p":0.2}}"#
 )]
 #[tokio::test]
 async fn hub_preserves_input_defaults_and_private_query(
+    #[case] tokens: u64,
     #[case] input: &str,
     #[case] expected: &str,
 ) {
@@ -741,7 +741,7 @@ async fn hub_preserves_input_defaults_and_private_query(
     );
     let (headers, answer) = catalog_call(&params, input, false).await;
     assert_eq!(headers["x-litellm-model-api-base"], base);
-    check_reply(&answer, (1, 1, 1));
+    check_reply(&answer, (tokens, tokens, tokens));
     let sent = service.finish().unwrap();
     assert!(sent.head.contains("authorization: Bearer own"));
     assert_eq!(sent.line, "POST /hub?version=1 HTTP/1.1");
@@ -951,7 +951,7 @@ fn unknown_unqualified_embeddings_do_not_select_bedrock() {
     row.provider = Provider::Unsupported {
         model: "absent-from-the-catalog".to_owned(),
     };
-    assert!(Adapter::select(&row, &executor.model_cost.load().catalog).is_none());
+    assert!(Adapter::select(&row, &executor.model_cost).is_none());
 }
 
 const CUSTOM_PROVIDER: &str = "model_list:

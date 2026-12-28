@@ -12,7 +12,8 @@ use betterlite_context::owned_parameter_names::owned_names;
 use betterlite_core::operation::embedding::{EmbeddingCallInput as Input, EmbeddingResult};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_logging::logging_pre_post::context::LogContext;
-use betterlite_models::{catalog::ModelCatalog, params::classification::RESERVED_PARAMETER_NAMES};
+use betterlite_models::resolution::{CatalogTables, inferred::inferred_provider};
+use betterlite_models::{params::classification::RESERVED_PARAMETER_NAMES, source::CatalogStore};
 use betterlite_openai::chat::deployment::{ChatDeployment as Row, Provider as DeploymentProvider};
 use betterlite_openai::chat::{ChatRequest, deployment::request_params::merged_request};
 use betterlite_openai::embedding::{EmbeddingError as Error, EmbeddingInput, EmbeddingResponse};
@@ -21,7 +22,7 @@ use betterlite_prompts::arguments::json::{Json, Object};
 use chrono::{DateTime, Utc};
 use http::HeaderMap;
 use secrecy::SecretString;
-use std::{error::Error as Cause, io, slice, time::Instant};
+use std::{error::Error as Cause, io, slice, sync::Arc, time::Instant};
 use thiserror::Error as ThisError;
 use tokio::sync::OnceCell;
 type Reply = Result<EmbeddingResponse, Error>;
@@ -63,20 +64,24 @@ struct Call<'call> {
 }
 impl Adapter {
     #[must_use]
-    pub fn select<'row>(row: &'row Row, catalog: &ModelCatalog) -> Option<(Self, &'row str)> {
+    pub fn select<'row>(row: &'row Row, catalog: &Arc<CatalogStore>) -> Option<(Self, &'row str)> {
         let DeploymentProvider::Unsupported { model } = &row.provider else {
             return None;
         };
         Self::named(model, catalog)
     }
     #[must_use]
-    pub fn named<'row>(model: &'row str, catalog: &ModelCatalog) -> Option<(Self, &'row str)> {
+    pub fn named<'row>(model: &'row str, catalog: &Arc<CatalogStore>) -> Option<(Self, &'row str)> {
         match model.split_once('/') {
             Some(("azure_ai", name)) => Some((Self::Foundry, name)),
             Some(("bedrock", name)) => Some((Self::Bedrock, name)),
             Some(("sagemaker", name)) => Some((Self::Sagemaker, name)),
             Some(("huggingface", name)) => Some((Self::HuggingFace, name)),
-            None if catalog.metadata(model)?.provider == "bedrock" => Some((Self::Bedrock, model)),
+            None => {
+                let tables = CatalogTables::new(Arc::clone(catalog));
+                let provider = inferred_provider(model, &tables.context(&catalog.load()))?;
+                (provider.slug() == "bedrock").then_some((Self::Bedrock, model))
+            }
             _ => None,
         }
     }
@@ -88,8 +93,7 @@ impl Adapter {
         if !matches!(self, Self::Foundry)
             && let EmbeddingInput::TokenLists(lists) = call.input
         {
-            let decoded_rows = lists.iter().map(|ids| shared.engine.decode(ids));
-            let texts: Result<_, _> = decoded_rows.collect();
+            let texts: Result<_, _> = lists.iter().map(|ids| shared.engine.decode(ids)).collect();
             decoded = EmbeddingInput::Texts(texts.map_err(|_error| invalid("input"))?);
             call.input = &decoded;
         }

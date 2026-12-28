@@ -10,6 +10,7 @@ use betterlite_config::sections::{Section as _, azure_credentials, bedrock_setti
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_core::dispatch::llm_passthrough::error::ModelBlockedError;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels as _;
+use betterlite_models::deployment_filters::get_order_filtered_deployments;
 use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
@@ -106,8 +107,7 @@ pub(super) async fn selected(
         Ok(Ok((row, options))) => {
             if let Some(settings) = options {
                 let log = Arc::new(TracingCallLog);
-                let bound = Dispatch::new(vec![row.clone()], Arc::new(NoRules), log);
-                state.dispatch = Arc::new(bound);
+                state.dispatch = Arc::new(Dispatch::new(vec![row.clone()], Arc::new(NoRules), log));
                 state.calls = Arc::new(Selected(state.clone(), Arc::clone(server), settings));
             }
             Ok(row)
@@ -180,23 +180,22 @@ fn admitted(input: Selection, requested: &str, scope: &router_weights::Scope) ->
 }
 fn has_adapter(server: &ServerState, group: &str, team: Option<&str>, rows: &[Spec]) -> bool {
     let chat = &server.executor;
-    let catalog = &chat.model_cost.load().catalog;
     let info = &server.config.sections.model_info_v1.deployments;
     let startup = chat.deployments.iter().zip(info).any(|(row, meta)| {
         let alias = meta.team_public_model_name.as_deref();
         let public = team.is_some() && team == meta.team_id.as_deref() && alias == Some(group);
-        (public || row.model_group == group) && Adapter::select(row, catalog).is_some()
+        (public || row.model_group == group) && Adapter::select(row, &chat.model_cost).is_some()
     });
     startup
         || rows.iter().any(|row| {
             let name = litellm_model(row);
             let custom = parameter(&row.litellm_params, "custom_llm_provider");
             let full = custom.map(|provider| format!("{provider}/{name}"));
-            Adapter::named(full.as_deref().unwrap_or(name), catalog).is_some()
+            Adapter::named(full.as_deref().unwrap_or(name), &chat.model_cost).is_some()
         })
 }
 fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settings> {
-    Adapter::select(row, &server.executor.model_cost.load().catalog)?;
+    Adapter::select(row, &server.executor.model_cost)?;
     let mut rows = server.executor.deployments.iter();
     let index = rows.position(|candidate| ptr::addr_eq(candidate, row))?;
     let config = &server.config;
@@ -219,7 +218,7 @@ fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) ->
         .ok()?;
     let (now, zones) = period_inputs(server);
     let open = match reserved_deployments(request.model, &allowed, request.team_id, now, &zones) {
-        Ok(available) => without_blocked(available),
+        Ok(available) => get_order_filtered_deployments(without_blocked(available), None),
         Err(error) => {
             let message = chat.redactor.redact_internal_details(&error.to_string());
             return refused(Some(400), message);
@@ -247,15 +246,13 @@ type Resolved = Result<(ChatDeployment, Settings), RowError>;
 pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
     let params = &spec.litellm_params;
     let encoded = serde_json::to_vec(params)?;
-    let mock = serde_json::to_vec(&params.get("mock_response"))?;
-    let mut decoder = serde_json::Deserializer::from_slice(&encoded);
     let entry = ModelDeployment {
         model_name: spec.model_name.clone(),
         model_info: ModelInfo {
             id: spec.id().map(str::to_owned),
             access_groups: Vec::new(),
         },
-        litellm_params: Params::deserialize(&mut decoder)?,
+        litellm_params: Params::deserialize(&mut serde_json::Deserializer::from_slice(&encoded))?,
     };
     let azure_api = Arc::clone(&server.azure_runtime.composition);
     let costs = Arc::clone(&server.executor.model_cost);
@@ -270,7 +267,7 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
     let mut azure = serde_json::from_slice::<azure_credentials::Raw>(&document)?.convert(lookup)?;
     let settings = Settings {
         verify: entry.litellm_params.ssl_verify,
-        mock: serde_json::from_slice(&mock)?,
+        mock: serde_json::from_slice(&serde_json::to_vec(&params.get("mock_response"))?)?,
         aws: aws.deployments.pop().unwrap_or_default(),
         token: azure.deployments.pop().and_then(|auth| auth.azure_ad_token),
     };

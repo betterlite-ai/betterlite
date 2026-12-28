@@ -1,29 +1,31 @@
 use super::{
-    AnthropicRuntime, Call, EmbeddingInput, Error, LogContext, Reply, Tokenizer, convert,
-    header_map, internal, refused,
+    AnthropicRuntime, Call, EmbeddingInput, Error, LogContext, Reply, convert, header_map,
+    internal, refused,
 };
 use crate::model_hub_dispatch::embedding::{EmbeddingCall, EmbeddingDeps, embed as dispatch};
-use crate::model_hub_dispatch::transport::Pooled;
-use crate::model_hub_dispatch::{HubDispatchError, credentials::Globals};
+use crate::model_hub_dispatch::{HubDispatchError, credentials::Globals, transport::Pooled};
 use betterlite_openai::huggingface_embedding::error::HuggingfaceEmbeddingError;
 use betterlite_openai::huggingface_embedding::response::OrdinaryEncoder;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
-impl OrdinaryEncoder for Tokenizer {
+impl OrdinaryEncoder for Call<'_> {
     fn encode_ordinary(&self, text: &str) -> usize {
-        self.engine.encode(text).map_or(0, |ids| ids.len())
+        let count = |part: &str| self.shared.engine.encode(part).map_or(0, |ids| ids.len());
+        if matches!(self.input, EmbeddingInput::Text(_)) {
+            let each = |symbol: char| count(symbol.encode_utf8(&mut [0; 4]));
+            return text.chars().map(each).sum();
+        }
+        count(text)
     }
 }
 pub(super) async fn embed(call: Call<'_>, log: &mut LogContext<'_, '_>) -> Reply {
     let shared = call.shared;
     let client = call.context.client;
     let transport = Pooled { client };
-    let query = call.deployment.endpoint.query();
-    let endpoint = call
-        .base
-        .map(|base| query.map_or_else(|| base.to_owned(), |suffix| format!("{base}?{suffix}")));
-    let keys = &call.context.config.sections.model_hub_credentials.inner;
-    let mut globals = Globals::from_settings(keys);
+    let query = call.base.zip(call.deployment.endpoint.query());
+    let endpoint = query.map(|(base, suffix)| format!("{base}?{suffix}"));
+    let keys = &call.context.config.sections.model_hub_credentials;
+    let mut globals = Globals::from_settings(&keys.inner);
     let present = |key: &&SecretString| !key.expose_secret().is_empty();
     globals.huggingface_key = globals.huggingface_key.filter(present);
     globals.api_key = shared.credentials.api_key.as_ref().filter(present);
@@ -31,7 +33,7 @@ pub(super) async fn embed(call: Call<'_>, log: &mut LogContext<'_, '_>) -> Reply
         model: call.model,
         input: call.texts()?,
         api_key: call.deployment.api_key.as_ref().filter(present),
-        api_base: endpoint.as_deref(),
+        api_base: endpoint.as_deref().or(call.base),
         headers: &call.headers,
         optional_params: &call.options,
     };
@@ -41,14 +43,13 @@ pub(super) async fn embed(call: Call<'_>, log: &mut LogContext<'_, '_>) -> Reply
         live = read.await.map_err(internal)?;
         globals.huggingface_key = live.as_ref();
     }
-    let engine = shared.engine.clone();
     let deps = EmbeddingDeps {
         globals: &globals,
         scalar: matches!(call.input, EmbeddingInput::Text(_)),
         environment: &environment(shared).await,
         hub: &transport,
         post: &transport,
-        encoder: &Tokenizer { engine },
+        encoder: &call,
         timeout: call.deployment.timeout,
     };
     let reply = dispatch(&request, deps, log).await.map_err(failure)?;
@@ -56,10 +57,9 @@ pub(super) async fn embed(call: Call<'_>, log: &mut LogContext<'_, '_>) -> Reply
 }
 async fn environment(shared: &AnthropicRuntime) -> BTreeMap<String, String> {
     let live = shared.secrets.environment.lock().await;
-    ["HF_API_BASE", "HUGGINGFACE_API_BASE"]
-        .into_iter()
-        .filter_map(|name| Some((name.to_owned(), live.get(name)?.clone())))
-        .collect()
+    let bases = ["HF_API_BASE", "HUGGINGFACE_API_BASE"];
+    let read = |name: &str| Some((name.to_owned(), live.get(name)?.clone()));
+    bases.into_iter().filter_map(read).collect()
 }
 fn failure(error: HubDispatchError) -> Error {
     if let HubDispatchError::Embedding(HuggingfaceEmbeddingError::Huggingface(source)) = &error {

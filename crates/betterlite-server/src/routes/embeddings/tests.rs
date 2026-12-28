@@ -48,12 +48,10 @@ use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult, route_error,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
-
 #[derive(serde::Deserialize)]
 struct ErrorEnvelope {
     error: ErrorFields,
 }
-
 fn installed(list: &str, admitted: &str) -> Arc<ServerState> {
     let lookup = [
         ("EMBED_KEY", "loader"),
@@ -150,23 +148,30 @@ async fn embedding_defaults_leave_bedrock_chat_id_and_saved_weight_unchanged() {
     let choice = scope(&caller, Some("g")).await;
     assert_eq!(&choice.pick(&state.executor).unwrap().model_id, expected);
 }
-
 fn weighted(group: &str, id: &str) -> AuthContext {
     let saved = format!(r#"{{"router_settings":{{"weights":{{"{group}":{{"{id}":1}}}}}}}}"#);
     caller_through_key_stage(&saved)
 }
-
 fn installed_hub(extra: &str) -> Arc<ServerState> {
     let row = "model: huggingface/a/b, mock_response: [1]";
     let list = |suffix: &str| format!("- {{model_name: emb, litellm_params: {{{row}{suffix}}}}}");
     installed(&list(""), &list(extra))
 }
-
 async fn assert_mock(router: Router, body: &str, id: &str, vector: &[f64]) {
     let (headers, answer) = exchange(router, body, StatusCode::OK).await;
     assert_eq!(headers["x-litellm-model-id"], id);
     let result: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
     assert_eq!(result.data[0].embedding, vector);
+}
+#[tokio::test]
+async fn primary_precedes_weighted_backup() {
+    let list = "- {model_name: emb, litellm_params: {model: huggingface/a/b, weight: 0, mock_response: [1]}, model_info: {id: main}}
+- {model_name: emb, litellm_params: {model: huggingface/a/b, weight: 5, mock_response: [2]}, model_info: {id: spare}}";
+    let live = list
+        .replace("main", "main, order: 1")
+        .replace("spare", "spare, order: 2");
+    let router = adapters::routes(installed(list, &live));
+    assert_mock(router, adapters::TEXT, "main", &[1.0]).await;
 }
 #[tokio::test]
 async fn aliased_adapter_keeps_the_installed_weight_and_identity() {
@@ -310,7 +315,6 @@ thread_local! {
     static SECONDS: Cell<u64> = const { Cell::new(43_199) };
 }
 struct Refresh(Arc<ProxyRouter>, Arc<DeploymentCatalog>);
-
 #[async_trait]
 impl ModelReadThrough for Refresh {
     async fn attempt_model(&self, model: &str) -> bool {
@@ -350,7 +354,6 @@ const STRICT: &str = "litellm_settings: {ssl_verify: false}
 model_list:
 - model_name: emb
   litellm_params: {model: huggingface/org/embed, ssl_verify: true}";
-
 #[test]
 fn embedding_reuses_the_startup_client_pool() {
     let config = config_for(STRICT);
@@ -366,7 +369,6 @@ fn embedding_reuses_the_startup_client_pool() {
     assert!(chat.client.tracker.close());
     assert!(verified.get().unwrap().tracker.is_closed());
 }
-
 fn missing_ca(source: &str) -> Result<ChatExecutor, ChatSetupError> {
     let folder = tempdir().unwrap();
     let missing = folder.path().join("missing.pem").display().to_string();
