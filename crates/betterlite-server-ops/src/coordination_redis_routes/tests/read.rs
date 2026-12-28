@@ -4,6 +4,7 @@ use std::sync::Arc;
 use axum::http::StatusCode;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
+use tokio::sync::Mutex;
 
 use super::support::{
     FakeDatabase, FakeSettings, Harness, HarnessParts, HarnessSwitch, ProbePlan, REDACTED, admin,
@@ -111,18 +112,32 @@ async fn the_read_checks_the_live_manager_for_a_redis_source() {
     let reader = Arc::new(RecordingReader::default());
     *reader.answers.lock().unwrap() =
         BTreeMap::from([("REDIS_HOST".to_owned(), "redis.example".to_owned())]);
+    let environment = Arc::new(Mutex::new(BTreeMap::new()));
     let mut parts = HarnessParts::default();
-    parts.settings.secrets = live_with_reader(
+    parts.settings.secrets = Some(live_with_reader(
         Arc::clone(&reader),
         Some(vec!["REDIS_HOST".to_owned()]),
-        Arc::default(),
-    );
+        Arc::clone(&environment),
+    ));
     let harness = Harness::start(parts);
     let (status, body) = get(&harness, admin()).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["source"], "environment");
     assert_eq!(reader.reads.lock().unwrap().as_slice(), ["REDIS_HOST"]);
     assert_eq!(body["values"], json!({}));
+
+    reader.answers.lock().unwrap().clear();
+    let (missing_status, missing) = get(&harness, admin()).await;
+    assert_eq!(missing_status, StatusCode::OK);
+    assert_eq!(missing["source"], JsonValue::Null);
+
+    environment
+        .lock()
+        .await
+        .insert("REDIS_URL".to_owned(), "redis://cache:6379".to_owned());
+    let (updated_status, updated) = get(&harness, admin()).await;
+    assert_eq!(updated_status, StatusCode::OK);
+    assert_eq!(updated["source"], "environment");
 }
 
 #[tokio::test]

@@ -94,7 +94,7 @@ pub(crate) enum ValidationPlan {
 }
 
 pub(crate) struct FakeSettings {
-    pub(crate) secrets: LiveSecrets,
+    pub(crate) secrets: Option<LiveSecrets>,
     pub(crate) current: Result<Option<JsonValue>, SettingsFailure>,
     pub(crate) validation: ValidationPlan,
 }
@@ -102,10 +102,7 @@ pub(crate) struct FakeSettings {
 impl Default for FakeSettings {
     fn default() -> Self {
         Self {
-            secrets: LiveSecrets {
-                lookup: Arc::new(SecretLookup::environment_only()),
-                environment: Arc::default(),
-            },
+            secrets: None,
             current: Ok(None),
             validation: ValidationPlan::Accept,
         }
@@ -116,7 +113,7 @@ impl Default for FakeSettings {
 #[async_trait]
 impl CoordinationSettings for FakeSettings {
     fn secrets(&self) -> Option<&LiveSecrets> {
-        Some(&self.secrets)
+        self.secrets.as_ref()
     }
 
     fn decode(&self, bytes: &[u8]) -> Result<JsonValue, SettingsDecodeError> {
@@ -496,7 +493,10 @@ impl Harness {
         proxy_config
             .general_settings
             .load_yaml(parts.general_settings_yaml);
-        parts.settings.secrets.environment = Arc::new(AsyncMutex::new(parts.environment));
+        parts.settings.secrets.get_or_insert_with(|| LiveSecrets {
+            lookup: Arc::new(SecretLookup::environment_only()),
+            environment: Arc::new(AsyncMutex::new(parts.environment)),
+        });
         let config = Arc::new(proxy_config);
         Self {
             settings: Arc::new(parts.settings),
