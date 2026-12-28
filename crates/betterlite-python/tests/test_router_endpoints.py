@@ -43,8 +43,8 @@ from betterlite._tool_calls import TOOL_CALLS
 from betterlite.batches._create_retrieve import LiteLLMBatch
 from betterlite.exceptions import APIError, BadRequestError, NotFoundError, RateLimitError, Timeout
 from betterlite.exceptions._openai_base import APIStatusError
-from betterlite.types import utils as u
-from betterlite.types.containers import main as ct
+from betterlite.types import utils as models
+from betterlite.types.containers import main as containers
 from betterlite.types.llms.openai import OpenAIModerationResponse
 from betterlite.types.videos.main import VideoObject
 
@@ -58,10 +58,10 @@ class Reference(Protocol):
 
 
 LITELLM: Reference = importlib.import_module("litellm")
-TEXT_REPLY: TypeAdapter[u.TextCompletionResponse] = TypeAdapter(
-    InstanceOf[u.TextCompletionResponse],
+TEXT_REPLY: TypeAdapter[models.TextCompletionResponse] = TypeAdapter(
+    InstanceOf[models.TextCompletionResponse],
 )
-EMBEDDING_REPLY: TypeAdapter[u.EmbeddingResponse] = TypeAdapter(InstanceOf[u.EmbeddingResponse])
+EMBEDDING: TypeAdapter[models.EmbeddingResponse] = TypeAdapter(InstanceOf[models.EmbeddingResponse])
 
 
 def router_for(
@@ -149,7 +149,7 @@ def test_calls_media() -> None:
         base = f"{server.url}/v1"
         embeddings = router_for(base, "text-embedding-3-small")
         match asyncio.run(embeddings.aembedding("public", ["hello"], extra_body={"foo": "bar"})):
-            case u.EmbeddingResponse() as embedding:
+            case models.EmbeddingResponse() as embedding:
                 assert embedding.model == "text-embedding-3-small"
                 hidden = embedding._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5930
                 assert hidden["api_base"] == base
@@ -242,14 +242,14 @@ def test_calls_configured_fallback() -> None:
         (sent,) = backup.calls
         assert sent["path"] == "/v1/embeddings"
         assert JSON_OBJECT.validate_json(sent["body"])["input"] == ["hello"]
-        assert EMBEDDING_REPLY.validate_python(result).model == "text-embedding-3-small"
+        assert EMBEDDING.validate_python(result).model == "text-embedding-3-small"
 
 
 def test_calls_mock_embedding() -> None:
     with closing(EndpointServer()) as server:
         router = router_for(f"{server.url}/v1", "text-embedding-3-small")
         reply = asyncio.run(router.aembedding("public", "hi", mock_response=[0.2]))
-        result = EMBEDDING_REPLY.validate_python(reply)
+        result = EMBEDDING.validate_python(reply)
         assert JSON_OBJECT.validate_python(result.data[0])["embedding"] == [0.2]
         assert server.calls == []
 
@@ -264,7 +264,7 @@ def test_calls_images() -> None:
             image=[b"first-data", ("lake.png", b"lake-data", "image/webp")],
         ))
         match generated, edited:
-            case u.ImageResponse() as image, u.ImageResponse() as edit:
+            case models.ImageResponse() as image, models.ImageResponse() as edit:
                 assert image.data[0].url == "https://example.test/generated.png"
                 assert edit.data[0].url == "https://example.test/edited.png"
             case object():
@@ -417,7 +417,7 @@ def test_calls_chat_text(mode: str) -> None:
             "public", "hello", stream=mode != "buffered",
             complete_response=False if mode == "override" else None,
         )):
-            case u.TextCompletionResponse() as answer if mode != "override":
+            case models.TextCompletionResponse() as answer if mode != "override":
                 expected = text.CHAT_ANSWER if mode == "buffered" else "".join(text.STREAM_PARTS)
                 assert answer.choices[0].text == expected
             case TextCompletionStreamWrapper() as stream if mode == "override":
@@ -437,7 +437,7 @@ def test_calls_text_stream(*, complete: bool) -> None:
         match router.text_completion("public", "hello", stream=True, complete_response=complete):
             case TextCompletionStreamWrapper() as stream if not complete:
                 assert [part.choices[0].text for part in stream][: len(expected)] == expected
-            case u.TextCompletionResponse() as reply if complete:
+            case models.TextCompletionResponse() as reply if complete:
                 assert reply.choices[0].text == "".join(expected)
             case object():
                 pytest.fail("expected a blocking stream")
@@ -731,10 +731,8 @@ def test_calls_vector_bad_request() -> None:
     (400, "bad_input", BadRequestError), (429, "rate_limit_error", RateLimitError),
 ])
 def test_calls_edit_error(status: int, kind: str, expected: type[APIStatusError]) -> None:
-    with (
-        rejecting_provider(status, "dall-e-2", kind=kind) as router,
-        pytest.raises(expected) as raised,
-    ):
+    server = rejecting_provider(status, "dall-e-2", kind=kind)
+    with server as router, pytest.raises(expected) as raised:
         asyncio.run(router.aimage_edit(model="public", image=b"image", prompt="cat"))
     error = raised.value
     match error:
@@ -792,16 +790,21 @@ def test_calls_video_error(operation: str, arguments: dict[str, CallValue]) -> N
     check_bodyless(raised.value, HTTPStatus.BAD_REQUEST)
 
 
-def test_calls_video_list() -> None:
+@pytest.mark.parametrize("channel", ["metadata", "litellm_metadata"])
+def test_calls_video_list(channel: str) -> None:
     limits = {"rpm": 7, "tpm": 120}
     with closing(VideoServer()) as server:
-        router = router_for(server.url, "sora-2", limits=limits)
+        defaults: JsonValue = {"model_group": "misc"}
+        router = router_for(server.url, "sora-2", limits=limits, metadata=defaults)
+        marker: dict[str, CallValue] = {channel: {"_litellm_router_usage_counted_tokens": 0}}
         page = JSON_OBJECT.validate_python(router.video_list(model="public"))
-        listed = JSON_OBJECT.validate_python(asyncio.run(router.avideo_list(model="public")))
+        pending = router.avideo_list(model="public", **marker)
+        listed = JSON_OBJECT.validate_python(asyncio.run(pending))
     assert "_hidden_params" not in page
     hidden = JSON_OBJECT.validate_python(listed.pop("_hidden_params"))
     assert hidden["model_id"] == "east"
     headers = JSON_OBJECT.validate_python(hidden["additional_headers"])
+    assert headers["x-litellm-model-group"] == "public"
     assert headers["x-ratelimit-limit-requests"] == limits["rpm"]
     assert headers["x-ratelimit-remaining-requests"] == limits["rpm"] - 1
     assert headers["x-ratelimit-limit-tokens"] == limits["tpm"]
@@ -902,7 +905,7 @@ def test_calls_hidden_params() -> None:
         "_hidden_params": {"model_id": "east"},
     }
     match answer_from("acreate_container", json.dumps(fields)):
-        case ct.ContainerObject() as result:
+        case containers.ContainerObject() as result:
             hidden = result._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L2159
             assert hidden == {"model_id": "east"}
             assert "_hidden_params" not in JSON_OBJECT.validate_json(result.model_dump_json())
@@ -947,7 +950,7 @@ def test_calls_container_mock() -> None:
 
 def check_container(result: Answer, base: str) -> None:
     match result:
-        case ct.ContainerObject():
+        case containers.ContainerObject():
             assert result.name == CONTAINER_NAME
             hidden = result._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_response_utils/response_metadata.py#L118
             assert hidden["api_base"] == base
@@ -963,7 +966,10 @@ def test_calls_container_files() -> None:
         retrieved = asyncio.run(router.aretrieve_container_file(**args))
         deleted = asyncio.run(router.adelete_container_file(**args))
         match retrieved, deleted:
-            case ct.ContainerFileObject() as file, ct.DeleteContainerFileResponse() as deletion:
+            case (
+                containers.ContainerFileObject() as file,
+                containers.DeleteContainerFileResponse() as deletion,
+            ):
                 assert file.id == deletion.id == FILE_ID
                 assert deletion.deleted
             case object():
@@ -979,14 +985,14 @@ def test_calls_batch_groups() -> None:
         ]
         succeeded, failed = asyncio.run(router.abatch_completion(["public"], messages))
         match succeeded, failed:
-            case [u.ModelResponse() as answer], [BadRequestError()]:
+            case [models.ModelResponse() as answer], [BadRequestError()]:
                 assert answer.choices[0].message.content == "first"
             case object():
                 pytest.fail("expected one successful group and one failed group")
         (reply,) = asyncio.run(router.abatch_completion(
             ["public"], [{"role": "user", "content": "first"}]))
         match reply:
-            case u.ModelResponse():
+            case models.ModelResponse():
                 assert reply.choices[0].message.content == "first"
             case Exception():
                 pytest.fail(f"batch completion raised {reply!r}")

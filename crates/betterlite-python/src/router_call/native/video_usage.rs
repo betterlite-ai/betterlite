@@ -3,13 +3,14 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
+use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
-use betterlite_router::fallback_attempts::metadata::{ROUTER_METADATA_BUCKETS, request_metadata};
+use betterlite_router::fallback_attempts::metadata::ROUTER_METADATA_BUCKETS;
 use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_router::model_group_info::error::GroupInfoError;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
@@ -22,61 +23,88 @@ use betterlite_router::model_group_usage::response_headers::{
 };
 use betterlite_router::router_core::headers::Response;
 use betterlite_router::router_observations::counter::CounterSink;
+use betterlite_router::routing_state::metadata::COUNTED_TOKENS_KEY;
 use betterlite_router_ports::proxy_router::model_info::InstalledRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
-use betterlite_sdk::router_call_types::ports::{Answer, Executor};
+use betterlite_sdk::router_call_types::ports::Answer;
+use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
+use betterlite_sdk::router_generic::ports::{GenericAttempt, GenericFallbacks};
 use futures_util::FutureExt as _;
 use serde_json::Number;
 
 use super::{ProxyRouter, RouterCaches, WrapperClock};
 
-struct VideoList {
-    inner: Executor,
+struct Usage<T: ?Sized> {
+    inner: Arc<T>,
     router: Arc<ProxyRouter>,
     counters: Arc<dyn CounterSink>,
     clock: Arc<dyn WrapperClock>,
 }
 
-// The deployment callback must record this request before the group counters are read.
+type VideoList = Usage<dyn GenericAttempt>;
+
 pub(super) fn install(
-    entries: &mut [(String, Executor)],
+    fallbacks: &mut Arc<dyn GenericFallbacks>,
     router: &Arc<ProxyRouter>,
     caches: &RouterCaches,
     clock: &Arc<dyn WrapperClock>,
 ) {
-    if let Some((_, executor)) = entries.iter_mut().find(|(name, _)| name == "avideo_list") {
-        let counters = Arc::clone(&caches.counters);
-        *executor = Arc::new(VideoList {
-            inner: Arc::clone(executor),
-            router: Arc::clone(router),
-            counters,
-            clock: Arc::clone(clock),
-        });
+    *fallbacks = Arc::new(Usage {
+        inner: Arc::clone(fallbacks),
+        router: Arc::clone(router),
+        counters: Arc::clone(&caches.counters),
+        clock: Arc::clone(clock),
+    });
+}
+
+#[async_trait]
+impl GenericFallbacks for Usage<dyn GenericFallbacks> {
+    fn update(
+        &self,
+        model: &str,
+        request: &mut RequestMap,
+        metadata_key: &str,
+    ) -> Result<(), RouterError> {
+        self.inner.update(model, request, metadata_key)
+    }
+
+    async fn run(&self, run: Box<FallbackRun>, attempt: Arc<dyn GenericAttempt>) -> Answer {
+        let name = run
+            .request
+            .get("original_generic_function")
+            .and_then(as_text);
+        if name != Some("avideo_list") {
+            return self.inner.run(run, attempt).await;
+        }
+        let list = VideoList {
+            inner: attempt,
+            router: Arc::clone(&self.router),
+            counters: Arc::clone(&self.counters),
+            clock: Arc::clone(&self.clock),
+        };
+        self.inner.run(run, Arc::new(list)).await
     }
 }
 
 #[async_trait]
-impl GenericCallExecutor for VideoList {
-    async fn call(&self, request: GenericRequest) -> Answer {
+impl GenericAttempt for VideoList {
+    async fn call(&self, mut request: RequestMap) -> Answer {
+        // The deployment defaults can replace model_group, and every fallback chooses a new model.
+        let group = request.get("model").and_then(as_text).map(str::to_owned);
         let mut kwargs = RequestMap::new();
         for key in ROUTER_METADATA_BUCKETS {
-            if let Some(value) = request.args.get(key) {
-                kwargs.insert(key.to_owned(), value.clone());
+            if let Some(Json::Object(fields)) = request.get_mut(key) {
+                fields.shift_remove(COUNTED_TOKENS_KEY);
+                kwargs.insert(key.to_owned(), Json::Object(fields.clone()));
             }
         }
         let result = self.inner.call(request).await?;
         let GenericOutcome::Json(Json::Object(page)) = result else {
             return Ok(result);
         };
-        let stamp = request_metadata(&kwargs);
-        let group = stamp
-            .litellm_metadata
-            .values
-            .model_group
-            .or(stamp.metadata.values.model_group);
         let rows = group_rows(&self.router, group.as_deref())
             .map_err(|error| plain_error(&error.to_string()))?;
         let headers = ResponseHeadersRequest {
@@ -123,7 +151,10 @@ enum MetadataError {
 impl GroupMetadata for VideoList {
     type Error = MetadataError;
 
-    async fn cached_group_info(&self, group: &str) -> Result<Option<ModelGroupInfo>, Self::Error> {
+    async fn cached_group_info(
+        &self,
+        model_group: &str,
+    ) -> Result<Option<ModelGroupInfo>, Self::Error> {
         let installed = InstalledRouter::new(&self.router);
         let catalog = CatalogSnapshot {
             catalog: &installed.snapshot,
@@ -143,7 +174,7 @@ impl GroupMetadata for VideoList {
         let queries = self.router.catalog_queries(&installed.snapshot);
         let mut keys = ModelCostKeys::default();
         // The Python router uses only the local cost map. Its registry lock cannot cross an await.
-        let read = queries.cached_model_group_info(&sources, group, &mut keys);
+        let read = queries.cached_model_group_info(&sources, model_group, &mut keys);
         read.now_or_never()
             .ok_or(MetadataError::Pending)?
             .map_err(MetadataError::Group)

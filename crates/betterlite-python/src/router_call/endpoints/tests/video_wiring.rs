@@ -116,14 +116,25 @@ fn endpoint_video_list_route(#[case] body: &str, #[case] status: &str) {
 }
 
 #[rstest]
-#[case::page("200 OK", r#"{"data":[]}"#, 135)]
-#[case::error("400 Bad Request", r#"{"error":{"message":"denied"}}"#, 135)]
+#[case::page("200 OK", r#"{"data":[]}"#, 135, Some("litellm_metadata"))]
+#[case::error(
+    "400 Bad Request",
+    r#"{"error":{"message":"denied"}}"#,
+    135,
+    Some("metadata")
+)]
 #[case::provider(
     "200 OK",
     r#"{"data":[],"_hidden_params":{"additional_headers":{"x-ratelimit-remaining-tokens":9}}}"#,
-    9
+    9,
+    None
 )]
-fn endpoint_video_list_usage(#[case] status: &str, #[case] body: &str, #[case] remaining: i64) {
+fn endpoint_video_list_usage(
+    #[case] status: &str,
+    #[case] body: &str,
+    #[case] remaining: i64,
+    #[case] channel: Option<&str>,
+) {
     Python::initialize();
     let server = serve(
         reply(status, &[("content-type", "application/json")], body),
@@ -132,7 +143,11 @@ fn endpoint_video_list_usage(#[case] status: &str, #[case] body: &str, #[case] r
     .unwrap();
     let router = video_usage_router(server.address);
     let endpoints = NativeRouterEndpoints::new(&router).unwrap();
-    let args = arguments(r#"{"model":"public"}"#);
+    let mut args = arguments(r#"{"model":"public"}"#);
+    if let Some(key) = channel {
+        let marker = arguments(r#"{"_litellm_router_usage_counted_tokens":0}"#);
+        args.insert(key.to_owned(), Json::Object(marker));
+    }
     let result = get_runtime().block_on(endpoints.0.factory.call("avideo_list", args));
     assert!(server.finish().unwrap().line.starts_with("GET /v1/videos "));
     let GenericOutcome::Json(page) = result.unwrap() else {
@@ -156,7 +171,7 @@ fn endpoint_video_list_usage(#[case] status: &str, #[case] body: &str, #[case] r
 
 fn video_usage_router(address: SocketAddr) -> NativeRouter {
     let settings = format!(
-        r#"{{"num_retries":0,"model_list":[
+        r#"{{"num_retries":0,"default_litellm_params":{{"metadata":{{"model_group":"misc"}}}},"model_list":[
         {{"model_name":"public","model_info":{{"id":"east"}},"litellm_params":{{"model":"openai/sora-2","rpm":7,"tpm":100,"order":1,"api_base":"http://{address}/v1","api_key":"sk-test"}}}},
         {{"model_name":"public","model_info":{{"id":"west"}},"litellm_params":{{"model":"openai/sora-2-pro","rpm":3,"tpm":50,"order":2,"api_base":"http://{address}/v1","api_key":"sk-test"}}}},
         {{"model_name":"other","model_info":{{"id":"other"}},"litellm_params":{{"model":"openai/sora-2","rpm":9,"tpm":900}}}}
