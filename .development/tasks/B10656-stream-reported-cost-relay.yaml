@@ -26,6 +26,7 @@ description: >-
   entry with a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-server-inference/src/stream_cleanup/ports.rs"
     - "crates/betterlite-provider/src/bedrock_dispatch/tests/replies.rs"
     - "crates/betterlite-server/src/app/inference/chat_stream/**"
     - "crates/betterlite-server/src/app/inference/chat_stream/tests.rs"
