@@ -7,10 +7,12 @@ use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
+use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_openai::speech::request::SpeechOptions;
 use futures_util::stream::BoxStream;
 use http::HeaderMap;
+use secrecy::SecretString;
 use std::collections::BTreeMap;
 pub(crate) const CALL_ID_HEADER: &str = "x-litellm-call-id";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,9 +23,25 @@ pub(crate) enum AudioCallType {
 pub(crate) struct SpeechCallInput<'call> {
     pub(crate) model: &'call str,
     pub(crate) input: &'call str,
-    pub(crate) voice: &'call str,
+    pub(crate) voice: Option<SpeechVoice>,
+    pub(crate) api_key: Option<SecretString>,
     pub(crate) options: &'call SpeechOptions,
 }
+impl SpeechCallInput<'_> {
+    pub(super) fn named_voice(&self) -> Result<&str, AudioFailure> {
+        match &self.voice {
+            Some(SpeechVoice::Name(name)) => Ok(name),
+            None | Some(SpeechVoice::Options(_)) => Err(AudioFailure::Other(generic_failure(
+                String::from("the speech request has no voice"),
+                None,
+                None,
+                None,
+                None,
+            ))),
+        }
+    }
+}
+
 pub(crate) struct ServedSpeech {
     pub(crate) content_type: Option<String>,
     pub(crate) body: BoxStream<'static, Result<Vec<u8>, HttpError>>,

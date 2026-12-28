@@ -72,7 +72,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             let request = SpeechRequest {
                 model,
                 input: call.input,
-                voice: call.voice,
+                voice: call.named_voice()?,
                 options: call.options,
             };
             let response = if voxtral.is_some() {

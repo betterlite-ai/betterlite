@@ -7,13 +7,17 @@ use axum::response::{IntoResponse as _, Response};
 use betterlite_core::api::request_form::file_size::UploadErrorFacts;
 use betterlite_error::envelope::DetailBody;
 use betterlite_error::envelope::error_body_call_id;
-use betterlite_error::proxy_exception::body::ProxyErrorBody;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use betterlite_redact::structured::Payload;
 use serde::Serialize;
 use std::collections::BTreeMap;
 pub(super) fn exception_response(exception: &ProxyException, include_call_id: bool) -> Response {
     let body = ErrorBody {
-        body: exception.to_body(),
+        message: exception.message.clone(),
+        error_type: Some(exception.error_type.as_str()).filter(|value| !value.is_empty()),
+        param: exception.param.as_deref(),
+        code: &exception.code,
+        provider_specific_fields: &exception.provider_specific_fields,
         litellm_call_id: error_body_call_id(
             include_call_id,
             exception.headers.get(CALL_ID_HEADER).map(String::as_str),
@@ -90,13 +94,11 @@ pub(super) fn refused(
     include_call_id: bool,
 ) -> Response {
     let body = ErrorBody {
-        body: ProxyErrorBody {
-            message,
-            error_type: facts.error_type.to_owned(),
-            param: Some(facts.param.to_owned()),
-            code: facts.code.to_owned(),
-            provider_specific_fields: BTreeMap::new(),
-        },
+        message,
+        error_type: Some(facts.error_type),
+        param: Some(facts.param),
+        code: facts.code,
+        provider_specific_fields: &BTreeMap::new(),
         litellm_call_id: error_body_call_id(include_call_id, Some(call_id)).map(str::to_owned),
     };
     let mut response = (
@@ -125,13 +127,18 @@ fn copy_headers(target: &mut HeaderMap, headers: &BTreeMap<String, String>) {
     }
 }
 #[derive(Serialize)]
-struct ErrorBody {
-    #[serde(flatten)]
-    body: ProxyErrorBody,
+struct ErrorBody<'error> {
+    message: String,
+    #[serde(rename = "type")]
+    error_type: Option<&'error str>,
+    param: Option<&'error str>,
+    code: &'error str,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    provider_specific_fields: &'error BTreeMap<String, Payload>,
     #[serde(skip_serializing_if = "Option::is_none")]
     litellm_call_id: Option<String>,
 }
 #[derive(Serialize)]
-struct ErrorEnvelope {
-    error: ErrorBody,
+struct ErrorEnvelope<'error> {
+    error: ErrorBody<'error>,
 }

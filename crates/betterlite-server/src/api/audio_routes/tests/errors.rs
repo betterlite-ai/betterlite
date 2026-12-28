@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
+use rstest::rstest;
 
 use crate::api::audio_routes::calls::{AudioCallType, AudioFailure};
 use crate::api::audio_routes::{render, transcription};
@@ -372,4 +373,26 @@ async fn empty_filename() {
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(calls.last_transcription().filename, "");
+}
+
+#[rstest]
+#[case::voice(r#"{"model":"tts","input":"hello","voice":true}"#, "voice")]
+#[case::key(r#"{"model":"tts","input":"hello","api_key":7}"#, "api_key")]
+#[case::headers(
+    r#"{"model":"tts","input":"hello","extra_headers":{"x-test":7}}"#,
+    "extra_headers"
+)]
+#[tokio::test]
+async fn speech_invalid_field(#[case] request: &str, #[case] field: &str) {
+    let calls = FakeCalls::new();
+    let config = config_with(SPEECH_CONFIG, &[]);
+    let state = audio_state(&config, None, &calls, None);
+    let response = post_json(state, "/v1/audio/speech", request).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(calls.speech_count(), 0);
+    let body = body_json(response).await;
+    assert_eq!(
+        body.pointer("/error/param").and_then(JsonValue::as_str),
+        Some(field)
+    );
 }

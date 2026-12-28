@@ -312,7 +312,7 @@ impl AudioCalls for FakeCalls {
         self.speech_calls.lock().unwrap().push(SpeechRecord {
             model: call.model.to_owned(),
             input: call.input.to_owned(),
-            voice: call.voice.to_owned(),
+            voice: call.named_voice()?.to_owned(),
             options: call.options.clone(),
         });
         let mut plan = self.speech_plan.lock().unwrap();

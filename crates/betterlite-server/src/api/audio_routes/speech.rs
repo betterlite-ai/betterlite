@@ -22,8 +22,9 @@ use betterlite_openai::api::speech_chat_bridge::media_type::resolve_speech_media
 use betterlite_openai::speech::request::{SpeechFormat, SpeechOptions};
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
-use indexmap::IndexMap;
 use rust_decimal::Decimal;
+use secrecy::SecretString;
+use serde::de::DeserializeOwned;
 use std::{io, mem, str::from_utf8};
 pub(super) async fn speech(
     State(state): State<AudioState>,
@@ -107,9 +108,8 @@ async fn provider_call(
     let Some(input) = text_field(data, "input") else {
         return Err(missing_argument("input"));
     };
-    let Some(voice) = text_field(data, "voice") else {
-        return Err(missing_argument("voice"));
-    };
+    let voice = optional_field(data, "voice")?;
+    let api_key = optional_field::<String>(data, "api_key")?.map(SecretString::from);
     let options = speech_options(data)?;
     state
         .calls
@@ -117,6 +117,7 @@ async fn provider_call(
             model,
             input,
             voice,
+            api_key,
             options: &options,
         })
         .await
@@ -169,9 +170,26 @@ fn speech_options(data: &JsonObject) -> Result<SpeechOptions, AudioFailure> {
             | None => None,
         },
         instructions: text_field(data, "instructions").map(str::to_owned),
-        extra_headers: IndexMap::new(),
+        extra_headers: optional_field(data, "extra_headers")?.unwrap_or_default(),
     })
 }
+fn optional_field<T: DeserializeOwned>(
+    data: &JsonObject,
+    name: &str,
+) -> Result<Option<T>, AudioFailure> {
+    serde_json::to_value(data.get(name))
+        .and_then(serde_json::from_value)
+        .map_err(|_| {
+            AudioFailure::Other(generic_failure(
+                format!("the speech request has an invalid {name}"),
+                Some(String::from("invalid_request_error")),
+                Some(name.to_owned()),
+                Some(400),
+                None,
+            ))
+        })
+}
+
 fn unsupported_ref_audio() -> AudioFailure {
     AudioFailure::Other(generic_failure(
         String::from("the speech endpoint does not support the parameter ref_audio"),

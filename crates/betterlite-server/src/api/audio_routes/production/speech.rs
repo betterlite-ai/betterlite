@@ -14,7 +14,6 @@ use betterlite_error::envelope::WireField;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::openai_base_config::Object;
@@ -58,7 +57,7 @@ pub(super) async fn speech(
         configs: &configs,
         operations: &operations,
     };
-    let request = request(&call, deployment)?;
+    let request = request(call, deployment)?;
     let mut logging = call_logging(state, "speech", &request.model).map_err(|error| {
         AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
     })?;
@@ -106,9 +105,12 @@ fn fresh_client(
 }
 
 fn request(
-    call: &SpeechCallInput<'_>,
+    call: SpeechCallInput<'_>,
     deployment: &ChatDeployment,
 ) -> Result<SpeechCall, AudioFailure> {
+    if !has_slug(&deployment.litellm_model, &["minimax", "runwayml"]) {
+        call.named_voice()?;
+    }
     let options = call.options;
     let mut kwargs = Object::new();
     if !options.extra_headers.is_empty() {
@@ -120,8 +122,8 @@ fn request(
     Ok(SpeechCall {
         model: deployment.litellm_model.clone(),
         input: call.input.to_owned(),
-        voice: Some(SpeechVoice::Name(call.voice.to_owned())),
-        api_key: deployment.api_key.clone(),
+        voice: call.voice,
+        api_key: call.api_key.or_else(|| deployment.api_key.clone()),
         api_base: Some(deployment.api_base.clone()).filter(|base| !base.is_empty()),
         api_version: None,
         organization: deployment.organization.clone(),

@@ -24,6 +24,7 @@ use betterlite_core::api::transcription_call::target::{
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
+use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::hosted_vllm_media::API_KEY_ENV;
 use betterlite_openai::speech::request::{SpeechFormat, SpeechOptions};
 use futures_util::StreamExt as _;
@@ -103,7 +104,8 @@ async fn executor_only_rejects_unavailable_providers() {
         .speech(SpeechCallInput {
             model: "model",
             input: "hello",
-            voice: "Joanna",
+            voice: Some(SpeechVoice::Name(String::from("Joanna"))),
+            api_key: None,
             options: &SpeechOptions::default(),
         })
         .await;
@@ -140,7 +142,8 @@ async fn an_unknown_model_names_the_model_param() {
         .speech(SpeechCallInput {
             model: "missing",
             input: "hello",
-            voice: "Joanna",
+            voice: Some(SpeechVoice::Name(String::from("Joanna"))),
+            api_key: None,
             options: &SpeechOptions::default(),
         })
         .await;
@@ -173,7 +176,8 @@ async fn vertex_speech_propagates_missing_credentials() {
         .speech(SpeechCallInput {
             model: "model",
             input: "hello",
-            voice: "Joanna",
+            voice: Some(SpeechVoice::Name(String::from("Joanna"))),
+            api_key: None,
             options: &options,
         })
         .await;
@@ -242,7 +246,8 @@ async fn speech_providers_live_speech(
         .speech(SpeechCallInput {
             model: "model",
             input: "hello",
-            voice: "Joanna",
+            voice: Some(SpeechVoice::Name(String::from("Joanna"))),
+            api_key: None,
             options: &options,
         })
         .await

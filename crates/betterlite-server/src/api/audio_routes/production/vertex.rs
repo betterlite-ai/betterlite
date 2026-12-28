@@ -2,7 +2,6 @@ use betterlite_core::api::vertex_media_bindings::SpeechInput;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_provider::vertex_media_dispatch::audio::{Audio, AudioError};
 use betterlite_vertex::token_cache::CredentialCache;
@@ -30,11 +29,10 @@ pub(super) async fn speech(
         state: &mut logging,
         env: &env,
     };
-    let voice = SpeechVoice::Name(call.voice.to_owned());
     let input = SpeechInput {
         model,
         input: call.input,
-        voice: Some(&voice),
+        voice: call.voice.as_ref(),
         options: call.options,
         api_key: deployment.api_key.as_ref(),
         client: None,
