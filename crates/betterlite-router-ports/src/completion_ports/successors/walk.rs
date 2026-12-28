@@ -124,19 +124,20 @@ impl FallbackSuccessors for Successors {
         R: Rng + Send,
     {
         let decision = self.next(&mut failed, walk).await;
-        let retain = matches!(&decision, Ok(Next::Run(_) | Next::Weighted(_)));
+        let retain = matches!(&decision, Ok(Next::Run(_) | Next::Weighted(..)));
         let was_retaining = select_failure(self, &failed.error, retain);
         let (ordered, shared) = match decision? {
             Next::Stop => return Err(failed.error),
             Next::Run(shared) => (Vec::new(), shared),
             Next::Ordered(targets, shared) => (targets, shared),
-            Next::Weighted(targets) => {
+            Next::Weighted(targets, exclusions) => {
                 let Some(hop) = provider_hop(&mut failed, targets) else {
                     return Err(failed.error);
                 };
                 let parent = (!was_retaining).then(|| take_failure(self));
                 match retry_weighted(self, source, walk, hop, random).await {
                     Err(error) if weighted::expected(&error) => {
+                        exclusions.restore(failed.request);
                         restore_failure(self, parent);
                         (Vec::new(), weighted::ordinary(self, &failed, walk))
                     }

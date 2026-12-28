@@ -23,7 +23,7 @@ use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as DispatchS
 use betterlite_router::weighted_failover::FailoverInputs;
 use indexmap::IndexMap;
 
-use super::{Successors, Targets};
+use super::{Next, Successors, Targets};
 use crate::completion_ports::errors::{EXCLUDED_IDS, object};
 use crate::completion_ports::routing_helpers::skipped_ids;
 use crate::proxy_router::indexes::RouterIndexes;
@@ -100,18 +100,32 @@ impl Pool {
     }
 }
 
+// The recursive walk shares the request, but each hop owns its exclusion history.
+pub(super) struct Exclusions {
+    bucket: MetadataBucket,
+    history: Vec<Json>,
+}
+
+impl Exclusions {
+    pub(super) fn restore(self, request: &mut JsonMap) {
+        if let Some(Json::Object(metadata)) = request.get_mut(self.bucket.key()) {
+            metadata.insert(PRIOR.to_owned(), Json::List(self.history));
+        }
+    }
+}
+
 // The metadata records the whole history. Only the same-group target receives the selection filter.
 pub(super) fn targets(
     request: &mut JsonMap,
     bucket: MetadataBucket,
     targets: Vec<PolicyTarget>,
     excluded: Vec<String>,
-) -> Vec<FallbackTarget> {
+) -> Next {
     let mut metadata = object(request, bucket.key());
-    let history = excluded.into_iter().map(Json::Text).collect();
-    metadata.insert(PRIOR.to_owned(), Json::List(history));
+    let history: Vec<_> = excluded.into_iter().map(Json::Text).collect();
+    metadata.insert(PRIOR.to_owned(), Json::List(history.clone()));
     request.insert(bucket.key().to_owned(), Json::Object(metadata));
-    targets
+    let retry = targets
         .into_iter()
         .map(|target| {
             let ids = target
@@ -124,7 +138,8 @@ pub(super) fn targets(
                 parameters: IndexMap::from([(EXCLUDED_IDS.to_owned(), JsonValue::Array(ids))]),
             })
         })
-        .collect()
+        .collect();
+    Next::Weighted(retry, Exclusions { bucket, history })
 }
 
 // Only simple-shuffle participates in weighted failover.

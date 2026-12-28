@@ -26,7 +26,7 @@ use super::support::{
     two_deployments, with_backup,
 };
 use crate::completion_ports::chains::{ParsedChains, resolve};
-use crate::completion_ports::errors::integer;
+use crate::completion_ports::errors::{EXCLUDED_IDS, integer, object};
 use crate::completion_ports::fallback_helpers::{AttemptKind, Source};
 use crate::completion_ports::fallback_support::NameTables;
 use crate::proxy_router::router::ProxyRouter;
@@ -175,13 +175,19 @@ fn weighted_reply(
     request: &RequestMap,
     recover_at: Option<i64>,
 ) -> Result<AsyncAnswer, RouterError> {
+    let excluded = request.get(EXCLUDED_IDS);
     let (class, id) = if request.get("model") == Some(&text("backup")) {
+        if excluded.is_some() {
+            return Ok(AsyncAnswer::Response(Box::new(text("dep-b"))));
+        }
         let depth = request.get("fallback_depth").and_then(integer).unwrap();
         if recover_at == Some(depth) {
             return Ok(AsyncAnswer::Response(Box::new(text("recovered"))));
         }
         (server_error(), "dep-c")
-    } else if request.contains_key("_excluded_deployment_ids") {
+    } else if excluded == Some(&json(r#"["dep-a","dep-b"]"#)) {
+        (server_error(), "dep-c")
+    } else if excluded.is_some() {
         (
             ErrorClass::BadGateway(Box::new(context("retry failed"))),
             "dep-b",
@@ -194,8 +200,11 @@ fn weighted_reply(
     Err(failure)
 }
 
-async fn weighted_failure_walk(request: RequestMap, recover_at: Option<i64>) -> Walked {
-    let router = with_backup();
+async fn weighted_failure_walk(
+    router: Arc<ProxyRouter>,
+    request: RequestMap,
+    recover_at: Option<i64>,
+) -> Walked {
     install_applied(
         &router,
         &[("num_retries", "0"), ("enable_weighted_failover", "true")],
@@ -214,7 +223,7 @@ async fn weighted_failure_walk(request: RequestMap, recover_at: Option<i64>) -> 
 async fn applied_flags_failed_backup_returns_the_primary_rate_limit() {
     let mut request = chat_request("chat");
     request.insert(String::from("max_fallbacks"), json("1"));
-    let walked = weighted_failure_walk(request, None).await;
+    let walked = weighted_failure_walk(with_backup(), request, None).await;
     assert_eq!(walked.models, models(&["chat", "chat", "backup"]));
     let Err(error) = walked.answer else {
         panic!("all three deployments failed");
@@ -228,7 +237,7 @@ async fn applied_flags_failed_backup_returns_the_primary_rate_limit() {
 async fn applied_flags_fresh_walk_retries_the_backup_at_original_depth() {
     let mut request = chat_request("chat");
     request.insert(String::from("max_fallbacks"), json("2"));
-    let walked = weighted_failure_walk(request, Some(1)).await;
+    let walked = weighted_failure_walk(with_backup(), request, Some(1)).await;
     assert_eq!(walked.models, models(&["chat", "chat", "backup", "backup"]));
     let [_, _, nested, resumed] = walked.seen.as_slice() else {
         panic!("the backup should run at both depths");
@@ -242,13 +251,46 @@ async fn applied_flags_fresh_walk_retries_the_backup_at_original_depth() {
     assert_eq!(*body, text("recovered"));
 }
 
+#[rstest]
+#[case::metadata("metadata")]
+#[case::litellm_metadata("litellm_metadata")]
+#[tokio::test]
+async fn applied_flags_alias_retries_b(#[case] bucket: &str) {
+    let entries = vec![
+        entry("chat", "dep-a", "openai/gpt-4o"),
+        entry("chat", "dep-b", "openai/gpt-4o-mini"),
+        entry("chat", "dep-c", "openai/gpt-4.1"),
+    ];
+    let router = super::with_alias(parts(entries), "backup", "chat");
+    let mut request = chat_request("chat");
+    request.insert(bucket.to_owned(), json("{}"));
+    request.insert(String::from("max_fallbacks"), json("2"));
+    let walked = weighted_failure_walk(router, request, None).await;
+    let [_, _, third, _, alias, retry] = walked.seen.as_slice() else {
+        panic!("expected both fallback depths and a weighted retry on the alias");
+    };
+    assert_eq!(third.get(EXCLUDED_IDS), Some(&json(r#"["dep-a","dep-b"]"#)));
+    assert_eq!(alias.get("fallback_depth"), Some(&json("1")));
+    let metadata = object(alias, bucket);
+    assert_eq!(
+        metadata.get("_failover_excluded_ids"),
+        Some(&json(r#"["dep-a"]"#))
+    );
+    assert_eq!(retry.get("model"), Some(&text("backup")));
+    assert_eq!(retry.get(EXCLUDED_IDS), Some(&json(r#"["dep-a","dep-c"]"#)));
+    let AsyncAnswer::Response(body) = walked.answer.unwrap() else {
+        panic!("expected the alias retry to succeed");
+    };
+    assert_eq!(*body, text("dep-b"));
+}
+
 #[tokio::test]
 async fn applied_flags_nested_walk_shares_the_carried_targets() {
     let mut request = chat_request("chat");
     request.insert(String::from("max_fallbacks"), json("3"));
     request.insert(String::from("fallback_depth"), json("1"));
     request.insert(String::from(ATTEMPTED_TARGETS), json(r#"["earlier"]"#));
-    let walked = weighted_failure_walk(request, Some(2)).await;
+    let walked = weighted_failure_walk(with_backup(), request, Some(2)).await;
     assert_eq!(walked.models, models(&["chat", "chat", "backup"]));
     let backup = walked.seen.last().unwrap();
     assert_eq!(backup.get("fallback_depth"), Some(&json("3")));

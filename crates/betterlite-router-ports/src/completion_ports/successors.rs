@@ -46,7 +46,7 @@ enum Next {
     Stop,
     Run(Targets),
     Ordered(Vec<FallbackTarget>, Targets),
-    Weighted(Vec<FallbackTarget>),
+    Weighted(Vec<FallbackTarget>, weighted::Exclusions),
 }
 
 struct Resolved<'chain> {
@@ -214,10 +214,12 @@ impl Successors {
             FallbackSuccessor::RunWeightedFailover {
                 targets,
                 excluded_deployment_ids,
-            } => {
-                let retry = weighted::targets(request, bucket, targets, excluded_deployment_ids);
-                Ok(Next::Weighted(retry))
-            }
+            } => Ok(weighted::targets(
+                request,
+                bucket,
+                targets,
+                excluded_deployment_ids,
+            )),
             FallbackSuccessor::RunClientFallbacks => {
                 Ok(Next::Run(Arc::clone(&self.client_targets)))
             }
