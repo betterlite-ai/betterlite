@@ -135,8 +135,36 @@ async fn mantle_catalog_rate(#[case] region: &str, #[case] host: &str, #[case] n
         .replace("http:", "https:")
         .replace("openai/gpt-4o-mini", "bedrock_mantle/openai.gpt-oss-20b");
     let (_app, state) = booted(&yaml).await;
-    let usage = billed_stream(&state, 0, &HeaderMap::new()).await;
+    let usage = billed_stream(&state, 0, &HeaderMap::new(), WITH_USAGE).await;
     assert_eq!(usage.cost, Some(Decimal::new(nanos, 9)));
+}
+
+#[tokio::test]
+async fn mantle_request_region() {
+    let yaml = config("example.com", "      aws_region_name: us-gov-west-1\n")
+        .replace("http:", "https:")
+        .replace("openai/gpt-4o-mini", "bedrock_mantle/openai.gpt-oss-20b");
+    let (_app, state) = booted(&yaml).await;
+    let request = WITH_USAGE.replace(
+        r#""stream":true"#,
+        r#""stream":true,"aws_region_name":"us-east-1""#,
+    );
+    let usage = billed_stream(&state, 0, &HeaderMap::new(), &request).await;
+    assert_eq!(usage.cost, Some(Decimal::new(1040, 9)));
+}
+
+#[rstest]
+#[case::regional("us-central1", 33)]
+#[case::global("global", 30)]
+#[tokio::test]
+async fn vertex_endpoint_cost(#[case] location: &str, #[case] micros: i64) {
+    let options = format!("      vertex_location: {location}\n");
+    let yaml = config("example.com", &options)
+        .replace("http:", "https:")
+        .replace("openai/gpt-4o-mini", "vertex_ai/gemini-3.5-flash");
+    let (_app, state) = booted(&yaml).await;
+    let usage = billed_stream(&state, 0, &HeaderMap::new(), WITH_USAGE).await;
+    assert_eq!(usage.cost, Some(Decimal::new(micros, 6)));
 }
 
 async fn relay(

@@ -547,6 +547,7 @@ pub(crate) async fn billed_stream(
     state: &Arc<ServerState>,
     slot: usize,
     headers: &HeaderMap,
+    body: &str,
 ) -> Usage {
     let log = ChunkLog::default();
     let deployment = state.executor.deployments.get(slot).unwrap();
@@ -556,7 +557,7 @@ pub(crate) async fn billed_stream(
     let mut source = item_source(state, sse(&raw), &log, &TaskTracker::new());
     source.hidden = hidden_params(deployment, headers);
     source.include_usage = true;
-    let request = ChatRequest::parse(WITH_USAGE.as_bytes()).unwrap();
+    let request = ChatRequest::parse(body.as_bytes()).unwrap();
     let counter = Arc::clone(&state.chat_calls().unwrap().counter);
     let selected = Some((slot, counter));
     let (items, _billing) = priced_items(source, deployment, Arc::clone(state), &request, selected);
@@ -636,7 +637,7 @@ async fn regional_cost_on_both_routes() {
             .handle
             .install(router_over(&state.config, entries))
     );
-    let chat = billed_stream(&state, 0, &HeaderMap::new()).await;
+    let chat = billed_stream(&state, 0, &HeaderMap::new(), WITH_USAGE).await;
     let expected = Decimal::new(88, 2);
     assert_eq!(chat.cost, Some(expected));
     let answer = r#"{"id":"resp_a","created_at":7,"model":"gpt-4o-mini","output":[],"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}"#;
@@ -687,7 +688,10 @@ async fn ptu_charge(
     if let Some(value) = spilled {
         headers.insert("x-ms-is-spilled-over", HeaderValue::from_static(value));
     }
-    assert_eq!(billed_stream(&state, 0, &headers).await.cost, expected);
+    assert_eq!(
+        billed_stream(&state, 0, &headers, WITH_USAGE).await.cost,
+        expected
+    );
 }
 
 #[tokio::test]
