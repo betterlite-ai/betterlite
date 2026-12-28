@@ -54,5 +54,5 @@ pitfalls:
   - The blocking and async video list paths differ in LiteLLM; keep the routing metadata on avideo_list while dropping it from the blocking call.
 review_level: standard
 budget:
-  max_changed_lines: 600
+  max_changed_lines: 720
   max_new_expects: 0
