@@ -25,7 +25,7 @@ from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._text.text import sync_answer, text_from_chat, text_stream
 from betterlite.batches._create_retrieve import LiteLLMBatch
 from betterlite.exceptions._http import Request
-from betterlite.exceptions._openai_base import APIConnectionError, APITimeoutError
+from betterlite.exceptions._openai_base import APIConnectionError, APITimeoutError, OpenAIError
 from betterlite.types import utils as u
 from betterlite.types.containers import main as ct
 from betterlite.types.llms.openai import OpenAIFileObject, OpenAIModerationResponse
@@ -228,6 +228,12 @@ class BoundCall:
             if self.call_type == "moderation" and kwargs.get("model") is None:
                 failure = calls.FAILURE.validate_json(str(error))
                 if "response_headers" not in failure:
+                    if failure["type"] == "AuthenticationError":
+                        raise OpenAIError(
+                            "Missing credentials. Please pass an `api_key`, `workload_identity`, "
+                            "`admin_api_key`, or set the `OPENAI_API_KEY` or `OPENAI_ADMIN_KEY` "
+                            "environment variable."
+                        ) from error
                     request = Request(method="POST", url=failure["message"])
                     if failure["type"] == "Timeout":
                         raise APITimeoutError(request) from error

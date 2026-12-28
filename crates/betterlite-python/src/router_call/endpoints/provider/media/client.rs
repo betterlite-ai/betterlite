@@ -5,16 +5,16 @@ use super::{
 };
 use crate::images::error::context as error_context;
 use TransportError::{Body, Connect, ConnectTimeout, Deadline, Request};
-use betterlite_config::sections::openai_credentials;
+use betterlite_config::{proxy::ProxyRoute, sections::openai_credentials};
 use betterlite_core::{email_date, retry_after::should_retry};
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
 use betterlite_http::proxy::limits::{TransportLimits, check_headers};
 use betterlite_http::proxy::outbound::RequestBody;
 use betterlite_openai::workload_identity::{
-    auth::WorkloadIdentityAuth,
+    auth::WorkloadIdentityAuth as Auth,
     config::{SdkCapability, WorkloadIdentityEnvironment, resolve_config},
-    error::WorkloadIdentityError,
+    error::WorkloadIdentityError as IdentityError,
     transport::WorkloadIdentityTransport,
 };
 use betterlite_sdk::call_wrapper::{error::plain_error, ports::WrapperClock};
@@ -22,11 +22,13 @@ use http::{HeaderName, HeaderValue, Method, header::AUTHORIZATION};
 use indexmap::IndexMap;
 use rand::{RngExt as _, rngs::StdRng};
 use secrecy::{ExposeSecret as _, SecretString};
-use std::collections::BTreeMap;
 use std::ops::Div as _;
 use std::sync::{Arc, Mutex, PoisonError};
 use url::Url;
 
+type Checked<T> = Result<T, GenericError>;
+type Reply = Result<UpstreamResponse, TransportError>;
+const ADMIN: &str = "OPENAI_ADMIN_KEY";
 const CUSTOM: &str = "OPENAI_CUSTOM_HEADERS";
 const LIMIT: usize = TransportLimits::DEFAULT.header_bytes;
 
@@ -34,14 +36,11 @@ pub(in crate::router_call::endpoints) struct Client<T = ProxiedClient> {
     pub(in crate::router_call::endpoints) state: Arc<SessionState>,
     pub(in crate::router_call::endpoints) clock: Arc<dyn WrapperClock>,
     pub(in crate::router_call::endpoints) transport: Arc<T>,
-    pub(in crate::router_call::endpoints) cached: Mutex<Option<Arc<WorkloadIdentityAuth<T>>>>,
+    pub(in crate::router_call::endpoints) cached: Mutex<Option<Arc<Auth<T>>>>,
 }
 
 impl<T: WorkloadIdentityTransport> Client<T> {
-    fn identity(
-        &self,
-        deployment: &ChatDeployment,
-    ) -> Result<Option<Arc<WorkloadIdentityAuth<T>>>, WorkloadIdentityError> {
+    fn identity(&self, deployment: &ChatDeployment) -> Result<Option<Arc<Auth<T>>>, IdentityError> {
         let environment = WorkloadIdentityEnvironment {
             env_api_key: self.state.defaults.api_keys.first(),
             litellm_api_base: None,
@@ -58,65 +57,61 @@ impl<T: WorkloadIdentityTransport> Client<T> {
             let clock = Arc::clone(&self.clock);
             let timer = Arc::new(move || clock.monotonic());
             let sender = Arc::clone(&self.transport);
-            Arc::new(WorkloadIdentityAuth::new(sdk, sender, timer))
+            Arc::new(Auth::new(sdk, sender, timer))
         });
         Ok(Some(Arc::clone(auth)))
     }
 
-    pub(in crate::router_call::endpoints) async fn authorization(
+    pub(super) async fn send(
         &self,
         deployment: &ChatDeployment,
-        headers: &mut HeaderMap,
-    ) -> Result<bool, GenericError> {
-        if headers.contains_key(AUTHORIZATION) {
-            return Ok(false);
-        }
+        url: Url,
+        mut headers: HeaderMap,
+        body: Vec<u8>,
+    ) -> Checked<Reply> {
         let redactor = &self.state.redactor;
-        let failure = |error: WorkloadIdentityError| {
+        let failure = |error: IdentityError| {
             plain_error(&redactor.redact_internal_details(&error.to_string()))
         };
         let identity = self.identity(deployment).map_err(failure)?;
-        let value = if let Some(auth) = &identity {
-            let token = auth.get_token().await.map_err(failure)?;
-            SecretString::from(format!("Bearer {}", token.expose_secret()))
-        } else {
+        let explicit = headers.contains_key(AUTHORIZATION);
+        let env = &self.state.environment;
+        let admin = env.get(ADMIN).is_some_and(|key| !key.is_empty());
+        if deployment.api_key.is_none() && identity.is_none() && !(admin && explicit) {
             let model = &deployment.litellm_model;
-            deployment.credential().ok_or_else(|| {
-                moderation_failure(ModerationError::MissingApiKey, model, &self.state)
-            })?
+            let missing = ModerationError::MissingApiKey;
+            return Err(moderation_failure(missing, model, &self.state));
+        }
+        if let Some(auth) = identity.filter(|_| !explicit) {
+            let token = match auth.get_token().await {
+                Ok(token) => token,
+                Err(IdentityError::Transport(error)) => return Ok(Err(error)),
+                Err(error) => return Err(GenericError::from(failure(error))),
+            };
+            let bearer = SecretString::from(format!("Bearer {}", token.expose_secret()));
+            let mut field =
+                HeaderValue::from_str(bearer.expose_secret()).map_err(EndpointError::Invalid)?;
+            field.set_sensitive(true);
+            headers.insert(AUTHORIZATION, field);
+        }
+        let post = OutboundRequest {
+            method: Method::POST,
+            url,
+            query: Vec::new(),
+            headers,
+            body: RequestBody::Json(body),
+            deadline: deployment.timeout,
         };
-        let mut header =
-            HeaderValue::from_str(value.expose_secret()).map_err(EndpointError::Invalid)?;
-        header.set_sensitive(true);
-        headers.insert(AUTHORIZATION, header);
-        Ok(identity.is_some())
-    }
-}
-
-pub(super) fn post(
-    url: Url,
-    mut headers: HeaderMap,
-    body: &[u8],
-    deadline: Duration,
-    attempt: u64,
-) -> OutboundRequest {
-    headers.insert("x-stainless-retry-count", HeaderValue::from(attempt));
-    OutboundRequest {
-        method: Method::POST,
-        url,
-        query: Vec::new(),
-        headers,
-        body: RequestBody::Json(body.to_vec()),
-        deadline,
+        Ok(self.transport.send_buffered(post).await)
     }
 }
 
 pub(super) fn finish(
-    result: Result<UpstreamResponse, TransportError>,
+    result: Reply,
     model: &str,
     state: &SessionState,
     mut url: Url,
-) -> Result<ModerationResponse, GenericError> {
+) -> Checked<ModerationResponse> {
     // ConfiguredBase already removed userinfo. The Python SDK exception needs the request destination.
     url.set_query(None);
     url.set_fragment(None);
@@ -144,8 +139,18 @@ pub(super) fn finish(
     }))
 }
 
-pub(super) fn headers(env: &BTreeMap<String, String>) -> Result<HeaderMap, GenericError> {
-    let mut headers = IndexMap::from([("Accept", "application/json")]);
+pub(super) fn headers(state: &SessionState, target: &ChatDeployment) -> Checked<HeaderMap> {
+    let env = &state.environment;
+    let route = state.client.policy.route(&target.endpoint);
+    if !matches!(route, None | Some(ProxyRoute::Forward(_))) {
+        return Err(argument("proxy", "a supported HTTP proxy URL"));
+    }
+    let json = "application/json";
+    let mut headers = IndexMap::from([("Accept", json), ("Content-Type", json)]);
+    let credential = target.credential();
+    if let Some(value) = &credential {
+        headers.insert("Authorization", value.expose_secret());
+    }
     for (name, key) in [
         ("OpenAI-Organization", "OPENAI_ORG_ID"),
         ("OpenAI-Project", "OPENAI_PROJECT_ID"),
@@ -167,6 +172,14 @@ pub(super) fn headers(env: &BTreeMap<String, String>) -> Result<HeaderMap, Gener
             headers.insert(name.trim(), value.trim());
         }
     }
+    if let Some(basic) = &target.authorization {
+        headers.retain(|name, _| !name.eq_ignore_ascii_case("Authorization"));
+        headers.insert("Authorization", basic.expose_secret());
+    }
+    encode_headers(headers)
+}
+
+fn encode_headers(headers: IndexMap<&str, &str>) -> Checked<HeaderMap> {
     let invalid = || argument(CUSTOM, "valid HTTP headers up to 64 KiB");
     let mut fields = HeaderMap::new();
     for (name, value) in headers {
@@ -180,7 +193,7 @@ pub(super) fn headers(env: &BTreeMap<String, String>) -> Result<HeaderMap, Gener
 }
 
 pub(in crate::router_call::endpoints) fn moderation_delay(
-    result: &Result<UpstreamResponse, TransportError>,
+    result: &Reply,
     backoff: Duration,
     now: Timestamp,
     rng: &Mutex<StdRng>,
@@ -209,12 +222,11 @@ pub(in crate::router_call::endpoints) fn moderation_delay(
             return (delay <= 120.0_f64).then_some(duration);
         }
     }
-    if let Err(error) = result
-        && !matches!(
-            error,
-            Deadline(_) | ConnectTimeout(_) | Connect(_) | Request(_) | Body(_)
-        )
-    {
+    let transient = matches!(
+        result,
+        Err(Deadline(_) | ConnectTimeout(_) | Connect(_) | Request(_) | Body(_))
+    );
+    if result.is_err() && !transient {
         return None;
     }
     let mut random = rng.lock().unwrap_or_else(PoisonError::into_inner);
