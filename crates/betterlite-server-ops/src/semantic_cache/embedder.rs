@@ -247,6 +247,33 @@ enum QdrantFailure {
     Reply(#[from] EmbeddingReplyError),
 }
 
+impl From<QdrantFailure> for QdrantEmbedError {
+    fn from(error: QdrantFailure) -> Self {
+        Self::Failed {
+            message: error.to_string(),
+        }
+    }
+}
+
+impl QdrantEmbedder {
+    async fn vector(
+        &self,
+        prompt: &str,
+        metadata: Option<&Object>,
+    ) -> Result<Vec<f64>, QdrantFailure> {
+        let service = self.0.service();
+        let fields = metadata_map(metadata)?;
+        let request = service.prepare(prompt, fields.as_ref()).await?;
+        let reply = service.call(&request, EmbeddingMode::Async).await?;
+        let first = reply
+            .data
+            .into_iter()
+            .next()
+            .ok_or(EmbeddingReplyError::NoVector)?;
+        Ok(first.embedding)
+    }
+}
+
 #[async_trait]
 impl QdrantPort for QdrantEmbedder {
     async fn embed(
@@ -254,21 +281,6 @@ impl QdrantPort for QdrantEmbedder {
         prompt: &str,
         metadata: Option<&Object>,
     ) -> Result<Vec<f64>, QdrantEmbedError> {
-        let vector: Result<_, QdrantFailure> = async {
-            let service = self.0.service();
-            let fields = metadata_map(metadata)?;
-            let request = service.prepare(prompt, fields.as_ref()).await?;
-            let reply = service.call(&request, EmbeddingMode::Async).await?;
-            let first = reply
-                .data
-                .into_iter()
-                .next()
-                .ok_or(EmbeddingReplyError::NoVector)?;
-            Ok(first.embedding)
-        }
-        .await;
-        vector.map_err(|error| QdrantEmbedError::Failed {
-            message: error.to_string(),
-        })
+        Ok(self.vector(prompt, metadata).await?)
     }
 }
