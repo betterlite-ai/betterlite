@@ -108,12 +108,12 @@ impl AppliedSettings {
                 self.enable_weighted_failover = Some(failover.enabled);
             }
             "enable_tag_filtering" => {
-                self.enable_tag_filtering =
-                    section::<tag_routing::Raw>(key, value)?.enable_tag_filtering;
+                let parsed = section::<tag_routing::Raw>(key, value)?.enable_tag_filtering;
+                self.enable_tag_filtering = Some(parsed.unwrap_or(false));
             }
             "tag_routing_prefix" => {
-                self.tag_routing_prefix =
-                    section::<tag_routing::Raw>(key, value)?.tag_routing_prefix;
+                let parsed = section::<tag_routing::Raw>(key, value)?.tag_routing_prefix;
+                self.tag_routing_prefix = Some(parsed.unwrap_or_default());
             }
             _ => {}
         }

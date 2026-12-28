@@ -317,6 +317,13 @@ fn applied_flags_distinguish_absence_and_resets() {
     assert_eq!(applied.enable_weighted_failover, Some(false));
     assert_eq!(applied.enable_tag_filtering, Some(true));
     assert_eq!(applied.tag_routing_prefix.as_deref(), Some(""));
+    let resets = AppliedSettings::from_values(&values(vec![
+        ("enable_tag_filtering", JsonValue::Null),
+        ("tag_routing_prefix", JsonValue::Null),
+    ]))
+    .unwrap();
+    assert_eq!(resets.enable_tag_filtering, Some(false));
+    assert_eq!(resets.tag_routing_prefix.as_deref(), Some(""));
 }
 
 #[rstest]
