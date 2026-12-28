@@ -112,30 +112,6 @@ def logit_bias_value(value: CallValue) -> dict[str, JsonValue]:
     return {str(key): bias for key, bias in fields.items()}
 
 
-def prepare_chat(kwargs: dict[str, CallValue], defaults: dict[str, CallValue]) -> None:
-    stream = kwargs.get("stream")
-    if stream is not None and stream is not True and stream is not False:
-        raise ValueError("stream must be a boolean")
-    if "mock_response" in kwargs:
-        return
-    match defaults.get("mock_response"):
-        case u.ModelResponseStream() as mock:
-            if stream is True and len(mock.choices) == 1 and mock.choices[0].delta.content:
-                kwargs["mock_response"] = mock.choices[0].delta.content
-                return
-            kwargs["mock_response"] = u.ModelResponse(
-                model=mock.model, id=mock.id, created=mock.created,
-                choices=[{
-                    "index": choice.index, "finish_reason": choice.finish_reason,
-                    "message": {"role": "assistant", "content": choice.delta.content},
-                } for choice in mock.choices],
-            )
-        case Exception() as failure:
-            kwargs["mock_response"] = failure
-        case object():
-            pass
-
-
 def text_arguments(kwargs: dict[str, TextValue]) -> dict[str, CallValue]:
     arguments: dict[str, CallValue] = {}
     for key, value in kwargs.items():

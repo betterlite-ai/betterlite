@@ -10,11 +10,10 @@ from typing_extensions import override
 import betterlite
 from betterlite import _router_types as models
 from betterlite._completion.arguments import CallValue
-from betterlite._completion.classes import Chat
 from betterlite._native import NativeRouterEndpoints
 from betterlite._router import settings
 from betterlite._router.calls import Messages, RouterCalls, RouterStream, native_errors
-from betterlite._router.endpoint_table import prepare_chat
+from betterlite._router.chat import chat_result, prepare_chat, router_chat
 from betterlite._router.endpoints import RouterEndpoints
 from betterlite._router_types import RetryPolicy, RouterGeneralSettings, RouterModelGroupAliasItem
 from betterlite._settings.env import env_number
@@ -159,8 +158,10 @@ class Router(RouterCalls, RouterEndpoints):
 
         self._init_state(DeploymentCatalog(text))
         self._apply_options(options)
-        self.default_litellm_params = settings.call_defaults(default_litellm_params, timeout)
-        self.chat = Chat(settings.call_values(self.default_litellm_params), router_obj=self)
+        self.default_litellm_params = settings.call_defaults(
+            default_litellm_params, timeout, caching_groups,
+        )
+        self.chat = router_chat(self.default_litellm_params, self)
         self.num_retries = _DEFAULT_RETRIES if retries is None else retries
         self.retry_policy = (
             None if retry_policy is None else RetryPolicy.model_validate(retry_policy)
@@ -246,27 +247,22 @@ class Router(RouterCalls, RouterEndpoints):
         self.success_calls: defaultdict[str, int] = defaultdict(int)
         self.deployment_stats: dict[str, dict[str, JsonValue]] = {}
 
-    def _prepare_chat(self, model: str | None, kwargs: dict[str, CallValue]) -> str:
-        if model is None:
-            raise ValueError("A model is required for router chat")
-        prepare_chat(kwargs, self.default_litellm_params)
-        return model
-
     @override
     def completion(
         self, model: str | None, messages: Messages, **kwargs: CallValue,
     ) -> ModelResponse | RouterStream:
-        group = self._prepare_chat(model, kwargs)
-        return super().completion(group, messages, **kwargs)
+        group, chunk = prepare_chat(model, kwargs, self.default_litellm_params)
+        return chat_result(super().completion(group, messages, **kwargs), chunk)
 
     @override
     async def acompletion(
         self, model: str | None, messages: Messages, stream: CallValue = None, **kwargs: CallValue,
     ) -> ModelResponse | RouterStream:
         kwargs["stream"] = stream
-        group = self._prepare_chat(model, kwargs)
-        del kwargs["stream"]
-        return await super().acompletion(group, messages, stream=stream is True, **kwargs)
+        group, chunk = prepare_chat(model, kwargs, self.default_litellm_params)
+        streaming = kwargs.pop("stream") is True
+        result = await super().acompletion(group, messages, stream=streaming, **kwargs)
+        return chat_result(result, chunk)
 
     @staticmethod
     def get_valid_args() -> list[str]:

@@ -119,6 +119,7 @@ def fallback_list(
 
 def call_defaults(
     supplied: Mapping[str, CallValue] | None, timeout: float | None,
+    caching_groups: list[tuple[str, ...]] | None,
 ) -> dict[str, CallValue]:
     memo: dict[int, CallValue] = {}  # SDK exceptions cannot be reconstructed by deepcopy.
     match supplied:
@@ -131,8 +132,7 @@ def call_defaults(
     copied.setdefault("max_retries", 0)
     metadata = copied.get("metadata")
     fields: dict[str, JsonValue] = {} if metadata is None else JSON_OBJECT.validate_python(metadata)
-    fields.setdefault("caching_groups", None)
-    copied["metadata"] = fields
+    copied["metadata"] = {**fields, "caching_groups": deepcopy(caching_groups)}
     return copied
 
 

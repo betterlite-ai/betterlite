@@ -20,7 +20,7 @@ from pydantic import JsonValue
 from test_model_info import REFERENCE_COST
 from test_native_router_call import RouterServer, deployment
 from test_router_calls import PROMPT, Answer, reply
-from test_router_defaults import DEADLINE, stream_deadlines
+from test_router_defaults import DEADLINE, check_chat_timeout, check_stream_mock, stream_deadlines
 from typing_extensions import override
 
 import betterlite
@@ -353,10 +353,12 @@ def test_build_chat(*, asynchronous: bool) -> None:
         with pytest.raises(exceptions.Timeout):
             asyncio.run(router.acompletion("chat", PROMPT))
         assert defaults == {"acompletion": asynchronous}
+        check_chat_timeout(entry, asynchronous=asynchronous)
 
 
 @pytest.mark.parametrize(("timeout", "params"), [
-    (None, {}), (12, {"temperature": 0.2}),
+    (None, {}), (12, {"temperature": 0.2}), (None, {"acompletion": True}),
+    (None, {"metadata": {"source": "client", "caching_groups": [["a", "b"]]}}),
     (12, {"timeout": 8, "max_retries": 3, "metadata": {"source": "client"}}),
 ])
 def test_build_call_defaults(timeout: float | None, params: dict[str, JsonValue]) -> None:
@@ -630,6 +632,7 @@ def test_settings_validation() -> None:
 
 @pytest.mark.parametrize("mock", [
     ModelResponseStream(choices=[{"delta": {"content": "hello"}}]),
+    ModelResponseStream(id="chunk-1", choices=[{"delta": {"content": "litellm.RateLimitError"}}]),
     ContextWindowExceededError("too long", "gpt-4o", "openai"),
 ])
 def test_build_mock_defaults(
@@ -640,8 +643,7 @@ def test_build_mock_defaults(
     assert router.default_litellm_params["mock_response"] is mock
     match mock:
         case ModelResponseStream():
-            result = router.chat.completions.create(messages=PROMPT, model="chat")
-            assert model_response(result).choices[0].message.content == "hello"
+            check_stream_mock(router, mock)
         case ContextWindowExceededError():
             with pytest.raises(BadRequestError, match="too long"):
                 asyncio.run(router.acompletion("chat", PROMPT))
