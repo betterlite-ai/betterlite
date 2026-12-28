@@ -160,20 +160,22 @@ impl DeploymentPick for ChatTarget {
     fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
         let wanted = model_info_id(request);
         let startup = &self.client.calls.executor.deployments;
+        let exact = wanted.and_then(|id| startup.iter().find(|row| row.model_id == id));
         let mut picked = if let Some(id) = wanted
+            && let Some(index) = self.rows.startup.ids.get(id)
             && let Some(found) = self
                 .rows
                 .startup
                 .alternate(id, request)
-                .and_then(|index| startup.get(index))
-                .or_else(|| startup.iter().find(|deployment| deployment.model_id == id))
-                .or_else(|| startup.get(*self.rows.startup.ids.get(id)?))
+                .and_then(|alternate| startup.get(alternate))
+                .or(exact)
+                .or_else(|| startup.get(*index))
         {
             for_attempt(found, request)
         } else {
             let mut row = row_of(request, wanted);
-            // A direct call must never inherit a configured row's mock, TLS settings or provider credentials.
-            if wanted.is_none() {
+            // Direct calls and live IDs matching private executor keys must bypass startup mocks and TLS clients.
+            if wanted.is_none() || exact.is_some() {
                 row.model_info.id = Some((self.client.calls.executor.next_id)().to_string());
             }
             self.rows

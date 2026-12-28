@@ -10,14 +10,18 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_models::decisions::Json;
 use betterlite_provider::bedrock_dispatch::runtime::identity;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_identity::stable_id::{generate_model_id, generated_ids};
+use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, Deployment};
 use rstest::rstest;
 use tower::ServiceExt as _;
 
-use super::{ChatTarget, Leg, answering, assert_bearer, attempt, installed, target};
+use super::{ChatTarget, Leg, answering, assert_bearer, attempt, installed, target, upsert};
+use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::chat_stream::tests::booted;
 use crate::app::inference::completion_target::targets::DeploymentPick;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
@@ -525,8 +529,7 @@ async fn explicit_ids_take_precedence_over_generated_ids_in_either_order() {
     assert_bearer(upstream, "real-key");
 }
 
-#[tokio::test]
-async fn chat_header_uses_the_generated_id_when_another_group_declares_it() {
+fn reserved_mock() -> (String, String) {
     let params = r#"{"model":"openai/gpt-4o","mock_response":"hello"}"#;
     let id = generate_model_id("chat", &serde_json::from_str(params).unwrap());
     let source = format!(
@@ -537,15 +540,69 @@ async fn chat_header_uses_the_generated_id_when_another_group_declares_it() {
     model_info: {{id: '{id}'}}
     litellm_params: {{model: openai/gpt-4o-mini}}"
     );
+    (source, id)
+}
+
+#[rstest]
+#[case::buffered(false)]
+#[case::streaming(true)]
+#[tokio::test]
+async fn chat_header_uses_the_generated_id_when_another_group_declares_it(#[case] stream: bool) {
+    let (source, id) = reserved_mock();
     let (app, state) = Box::pin(booted(&source)).await;
     assert_eq!(generated_ids(&state.config)[0].as_ref(), Some(&id));
+    assert_ne!(state.executor.deployments[0].model_id, id);
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
-        .body(Body::from(r#"{"model":"chat","messages":[]}"#))
+        .body(Body::from(format!(
+            r#"{{"model":"chat","messages":[],"stream":{stream}}}"#
+        )))
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()["x-litellm-model-id"], id.as_str());
+}
+
+#[rstest]
+#[case::database(true)]
+#[case::read_through(false)]
+#[tokio::test]
+async fn live_upsert_cannot_address_a_private_startup_key(#[case] database: bool) {
+    let upstream = answering();
+    let (source, id) = reserved_mock();
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let key = &state.executor.deployments[0].model_id;
+    assert_ne!(key, &id);
+    assert!(state.executor.mock.responses.contains_key(key));
+    let mut model_info = RequestMap::from([("id".to_owned(), Json::Text(key.clone()))]);
+    if database {
+        model_info.insert("db_model".to_owned(), Json::Bool(true));
+    }
+    let params = format!(
+        r#"{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"live-key"}}"#,
+        upstream.address
+    );
+    upsert(
+        &state.shared.router,
+        DeploymentSpec {
+            model_name: "live".to_owned(),
+            model_info,
+            litellm_params: serde_json::from_str(&params).unwrap(),
+            extra: RequestMap::new(),
+        },
+    );
+    let mut request = chat_request();
+    request.insert("model".to_owned(), Json::Text("live".to_owned()));
+    let handle = logging(0.0);
+    router
+        .acompletion(request, Some(&handle), None)
+        .await
+        .unwrap();
+    assert_bearer(upstream, "live-key");
+    let logged = handle.state.lock().unwrap();
+    assert_eq!(model_info_id(&logged.litellm_params), Some(key.as_str()));
 }
 
 #[tokio::test]
