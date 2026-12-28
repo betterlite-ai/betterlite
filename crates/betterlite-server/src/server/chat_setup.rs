@@ -224,8 +224,10 @@ fn outbound_client(
     environment: &BTreeMap<String, String>,
     deployments: &[ChatDeployment],
 ) -> Result<ProxiedClient, ChatSetupError> {
-    let trust = &config.litellm_settings.proxy_trust;
-    let policy = Arc::new(ProxyPolicy::resolve(trust, environment)?);
+    let policy = Arc::new(ProxyPolicy::resolve(
+        &config.litellm_settings.proxy_trust,
+        environment,
+    )?);
     // one entry for the default policy and one more for each deployment whose ssl_verify differs
     let capacity = deployments.len().saturating_add(1);
     let pool = ClientPool::new(capacity, TransportLimits::DEFAULT);
@@ -246,7 +248,9 @@ fn outbound_client(
         let tls = TlsPolicy::resolve(config, environment, verify)?;
         let outbound = pool.client(&tls, &policy)?;
         if let Some(setting) = verify {
-            by_verification.insert(setting.to_string(), outbound.clone());
+            by_verification
+                .entry(setting.to_string())
+                .or_insert_with(|| outbound.clone());
         }
         by_deployment.insert(resolved.model_id.clone(), outbound);
     }

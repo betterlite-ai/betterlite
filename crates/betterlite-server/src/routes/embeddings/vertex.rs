@@ -53,7 +53,7 @@ impl EmbeddingCall for Bound {
             Some(verify) if !chat.client.network_mock => pooled
                 .get(&verify.to_string())
                 .ok_or(EmbeddingFailure::Mismatched)?,
-            _ => &chat.client,
+            Some(_) | None => &chat.client,
         };
         let context = Context {
             client,
