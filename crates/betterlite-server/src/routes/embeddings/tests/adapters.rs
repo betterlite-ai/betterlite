@@ -11,7 +11,9 @@ use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_prompts::arguments::json::Object;
+use futures_util::future::join;
 use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
 use rustls::ServerConfig;
@@ -24,14 +26,15 @@ use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 use tower::ServiceExt as _;
 
-use super::{ErrorEnvelope, MockEmbeddingReply, embedding_routes};
+use super::{ErrorEnvelope, MockEmbeddingReply, azure_composition, embedding_routes};
 use crate::routes::tests::executor_and_shared;
+use crate::server::chat_setup::provider_call::{CallError, embedding::provider_embedding};
 use crate::state::ServerState;
 
 const SAGEMAKER: &str = "runtime.sagemaker.eu-west-1.amazonaws.com";
 const AWS: &str = "aws_region_name: eu-west-1, aws_access_key_id: route-access, aws_secret_access_key: route-secret";
 const TEXT: &str = r#"{"model":"emb","input":"hello"}"#;
-const HUB: &str = r#"{"model":"emb","input":["hello","world"],"input_type":"rerank","wait_for_model":true,"headers":{"x-call":"one","x-replaced":"old"},"extra_headers":{"x-replaced":"two"}}"#;
+const HUB: &str = r#"{"model":"emb","input":["hello there","world"],"input_type":"rerank","wait_for_model":true,"headers":{"x-call":"one","x-replaced":"old"},"extra_headers":{"x-replaced":"two"}}"#;
 const FOUNDRY: &str = r#"{"data":[{"index":0,"object":"embedding","embedding":[0.25,0.5]}],"usage":{"prompt_tokens":4,"total_tokens":4}}"#;
 
 fn gateway(
@@ -91,8 +94,10 @@ fn check_reply(bytes: &[u8], tokens: (u64, u64, u64)) {
     assert_eq!((usage.prompt, usage.completion, usage.total), tokens);
 }
 
-fn fields(body: &str) -> Object {
-    serde_json::from_str(body).unwrap()
+fn check_body(received: &str, expected: &str) {
+    let actual: Object = serde_json::from_str(received).unwrap();
+    let wanted: Object = serde_json::from_str(expected).unwrap();
+    assert_eq!(actual, wanted);
 }
 
 #[tokio::test]
@@ -114,7 +119,7 @@ async fn foundry_text_uses_deployment_and_projects_token_header() {
     );
     let answer = post(
         router,
-        r#"{"model":"emb","input":"hello","dimensions":2,"input_type":"query"}"#,
+        r#"{"model":"emb","input":"hello","dimensions":2,"input_type":"query","user":null,"custom":null,"_litellm_private":"ignored","aws_access_key_id":"ignored","api_key":"ignored","azure_ad_token":"ignored"}"#,
         StatusCode::OK,
     )
     .await;
@@ -122,9 +127,9 @@ async fn foundry_text_uses_deployment_and_projects_token_header() {
     let sent = service.finish().unwrap();
     assert_eq!(sent.line, "POST /v1/embeddings HTTP/1.1");
     assert!(sent.head.contains("authorization: Bearer own"));
-    assert_eq!(
-        fields(&sent.body),
-        fields(r#"{"model":"org/embed","input":["hello"],"dimensions":2,"input_type":"query"}"#)
+    check_body(
+        &sent.body,
+        r#"{"model":"org/embed","input":["hello"],"dimensions":2,"input_type":"query"}"#,
     );
 }
 
@@ -149,19 +154,19 @@ async fn foundry_image_uses_environment_and_image_adapter() {
     let sent = service.finish().unwrap();
     assert_eq!(sent.line, "POST /images/embeddings HTTP/1.1");
     assert!(sent.head.contains("authorization: Bearer environment"));
-    assert_eq!(
-        fields(&sent.body),
-        fields(r#"{"input":[{"image":"data:image/png;base64,aGVsbG8="}],"truncate":"END"}"#)
+    check_body(
+        &sent.body,
+        r#"{"input":[{"image":"data:image/png;base64,aGVsbG8="}],"truncate":"END"}"#,
     );
 }
 
 #[rstest]
-#[case::global("api_key: global", "global")]
+#[case::global(", api_key: global", "global")]
 #[case::entra("", "entra")]
 #[tokio::test]
 async fn foundry_global_base_and_key_fallback(#[case] key: &str, #[case] expected: &str) {
     let service = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
-    let settings = format!("api_base: http://{}/v1, {key}", service.address);
+    let settings = format!("api_base: http://{}/v1{key}", service.address);
     let environment = BTreeMap::from([("AZURE_AD_TOKEN".to_owned(), "entra".to_owned())]);
     let router = gateway("model: azure_ai/embed", &settings, environment, None);
     check_reply(&post(router, TEXT, StatusCode::OK).await, (4, 0, 4));
@@ -171,6 +176,21 @@ async fn foundry_global_base_and_key_fallback(#[case] key: &str, #[case] expecte
         sent.head
             .contains(&format!("authorization: Bearer {expected}"))
     );
+}
+
+#[tokio::test]
+async fn foundry_uses_only_the_selected_deployments_entra_token() {
+    let service = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
+    let params = format!(
+        "model: azure_ai/embed, api_base: http://{}, azure_ad_token: selected",
+        service.address
+    );
+    let environment = BTreeMap::from([("AZURE_AD_TOKEN".to_owned(), "other".to_owned())]);
+    let router = gateway(&params, "", environment, None);
+    check_reply(&post(router, TEXT, StatusCode::OK).await, (4, 0, 4));
+    let sent = service.finish().unwrap();
+    assert!(sent.head.contains("authorization: Bearer selected"));
+    check_body(&sent.body, r#"{"model":"embed","input":["hello"]}"#);
 }
 
 #[tokio::test]
@@ -195,11 +215,32 @@ async fn bedrock_signs_titan_single_text_and_maps_options() {
     );
     assert!(sent.head.contains("/eu-west-1/bedrock/aws4_request"));
     assert!(sent.head.contains("x-call: one"));
-    assert_eq!(
-        fields(&sent.body),
-        fields(
-            r#"{"inputText":"hello","dimensions":2,"embeddingTypes":["binary"],"normalize":false}"#
-        )
+    check_body(
+        &sent.body,
+        r#"{"inputText":"hello","dimensions":2,"embeddingTypes":["binary"],"normalize":false}"#,
+    );
+}
+
+#[tokio::test]
+async fn bedrock_multimodal_maps_the_embedding_length() {
+    let body = r#"{"embedding":[0.25,0.5],"inputTextTokenCount":3}"#;
+    let service = serve(reply("200 OK", &[], body), Duration::ZERO).unwrap();
+    let params = format!(
+        "model: bedrock/amazon.titan-embed-image-v1, api_base: http://{}, api_key: key",
+        service.address
+    );
+    let router = gateway(&params, "", BTreeMap::new(), None);
+    let answer = post(
+        router,
+        r#"{"model":"emb","input":"hello","dimensions":2}"#,
+        StatusCode::OK,
+    )
+    .await;
+    check_reply(&answer, (3, 0, 3));
+    let sent = service.finish().unwrap();
+    check_body(
+        &sent.body,
+        r#"{"inputText":"hello","embeddingConfig":{"outputEmbeddingLength":2}}"#,
     );
 }
 
@@ -220,9 +261,9 @@ async fn bedrock_cohere_keeps_batch_and_bearer() {
     .await;
     let sent = service.finish().unwrap();
     assert!(sent.head.contains("authorization: Bearer bedrock-key"));
-    assert_eq!(
-        fields(&sent.body),
-        fields(r#"{"texts":["one","two"],"input_type":"search_query","output_dimension":2}"#)
+    check_body(
+        &sent.body,
+        r#"{"texts":["one","two"],"input_type":"search_query","output_dimension":2}"#,
     );
     let result: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
     assert_eq!(result.data[0].embedding, [0.25_f64, 0.5_f64]);
@@ -251,7 +292,7 @@ async fn huggingface_key_headers_options_and_usage(
     );
     let environment = BTreeMap::from([("HUGGINGFACE_API_KEY".to_owned(), key.to_owned())]);
     let router = gateway(&params, settings, environment, None);
-    check_reply(&post(router, HUB, StatusCode::OK).await, (2, 2, 2));
+    check_reply(&post(router, HUB, StatusCode::OK).await, (3, 3, 3));
     let sent = service.finish().unwrap();
     assert_eq!(sent.line, "POST /hub HTTP/1.1");
     assert!(
@@ -260,11 +301,9 @@ async fn huggingface_key_headers_options_and_usage(
     );
     assert!(sent.head.contains("x-call: one"));
     assert!(sent.head.contains("x-replaced: two"));
-    assert_eq!(
-        fields(&sent.body),
-        fields(
-            r#"{"inputs":{"query":"hello","texts":["world"]},"options":{"wait_for_model":true}}"#
-        )
+    check_body(
+        &sent.body,
+        r#"{"inputs":{"query":"hello there","texts":["world"]},"options":{"wait_for_model":true}}"#,
     );
 }
 
@@ -325,16 +364,13 @@ async fn sagemaker_signs_selected_endpoint_and_preserves_input() {
         r#"{"model":"emb","input":["two words"],"normalize":true}"#,
         StatusCode::OK,
     );
-    let (received, answer) = tokio::join!(upstream, call);
+    let (received, answer) = join(upstream, call).await;
     check_reply(&answer, (2, 0, 2));
     let (head, body) = received.unwrap();
     assert!(head.starts_with("POST /endpoints/hf-endpoint/invocations HTTP/1.1"));
     assert!(head.contains("authorization: AWS4-HMAC-SHA256 Credential=route-access/"));
     assert!(head.contains("/eu-west-1/sagemaker/aws4_request"));
-    assert_eq!(
-        fields(&body),
-        fields(r#"{"inputs":["two words"],"normalize":true}"#)
-    );
+    check_body(&body, r#"{"inputs":["two words"],"normalize":true}"#);
 }
 
 #[rstest]
@@ -358,6 +394,48 @@ async fn provider_refusal_keeps_status(#[case] model: &str, #[case] body: &'stat
 }
 
 #[tokio::test]
+async fn sagemaker_refusal_keeps_status() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let params = format!("model: sagemaker/hf-endpoint, {AWS}");
+    let router = gateway(
+        &params,
+        "",
+        BTreeMap::new(),
+        Some(listener.local_addr().unwrap()),
+    );
+    let response = reply("403 Forbidden", &[], r#"{"message":"refused"}"#);
+    let upstream = timeout(
+        Duration::from_secs(10),
+        sagemaker_request(listener, response),
+    );
+    let (received, _) = join(upstream, post(router, TEXT, StatusCode::FORBIDDEN)).await;
+    assert!(
+        received
+            .unwrap()
+            .0
+            .starts_with("POST /endpoints/hf-endpoint/invocations ")
+    );
+}
+
+#[rstest]
+#[case::tokens(r#"{"model":"emb","input":[1,2]}"#)]
+#[case::token_lists(r#"{"model":"emb","input":[[1,2]]}"#)]
+#[case::headers(r#"{"model":"emb","input":"hello","headers":{"x-key":42}}"#)]
+#[tokio::test]
+async fn invalid_text_or_headers_stop_before_dispatch(#[case] body: &'static str) {
+    let service = serve(reply("200 OK", &[], FOUNDRY), Duration::ZERO).unwrap();
+    let params = format!(
+        "model: azure_ai/embed, api_base: http://{}, api_key: key",
+        service.address
+    );
+    let router = gateway(&params, "", BTreeMap::new(), None);
+    let answer = post(router, body, StatusCode::BAD_REQUEST).await;
+    let result: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
+    assert!(!result.error.message.is_empty());
+    assert!(matches!(service.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
 async fn configured_mock_bypasses_bedrock() {
     let service = serve(reply("429 Too Many Requests", &[], "{}"), Duration::ZERO).unwrap();
     let params = format!(
@@ -367,4 +445,47 @@ async fn configured_mock_bypasses_bedrock() {
     let router = gateway(&params, "", BTreeMap::new(), None);
     check_reply(&post(router, TEXT, StatusCode::OK).await, (10, 0, 0));
     assert!(matches!(service.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn bedrock_without_an_installed_runtime_is_unavailable() {
+    let source = "model_list:\n  - {model_name: emb, litellm_params: {model: bedrock/amazon.titan-embed-text-v1}}";
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .unwrap();
+    let (executor, _) = executor_and_shared(&config, BTreeMap::new(), None);
+    let request = EmbeddingRequest::parse(TEXT.as_bytes()).unwrap();
+    let result = provider_embedding(
+        &executor,
+        &executor.deployments[0],
+        &request,
+        &azure_composition(),
+        None,
+    )
+    .await;
+    assert!(
+        matches!(result,Err(CallError::Route(EmbeddingError::UnsupportedProvider{model})) if model=="bedrock/amazon.titan-embed-text-v1")
+    );
+}
+
+#[tokio::test]
+async fn foundry_malformed_body_does_not_expose_the_upstream_text() {
+    let service = serve(reply("200 OK", &[], "private data"), Duration::ZERO).unwrap();
+    let params = format!(
+        "model: azure_ai/embed, api_base: http://{}, api_key: key",
+        service.address
+    );
+    let router = gateway(&params, "", BTreeMap::new(), None);
+    let answer = post(router, TEXT, StatusCode::INTERNAL_SERVER_ERROR).await;
+    let result: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
+    assert!(
+        result
+            .error
+            .message
+            .contains("the embedding adapter failed")
+    );
+    assert!(!result.error.message.contains("private data"));
+    assert!(service.finish().unwrap().line.starts_with("POST "));
 }
