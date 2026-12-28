@@ -106,6 +106,7 @@ description: >-
   uses the Redis pass.
 scope:
   paths:
+    - "crates/betterlite/src/background_jobs/register/spend.rs"
     - "crates/betterlite/src/lifespan/sync_wiring/tests.rs"
     - "crates/betterlite/src/lifespan/handoff_tests/handoff_roi_slot.rs"
     - "crates/betterlite/src/lifespan/handoff_tests/handoff_cleanup_scheduler_slot.rs"
