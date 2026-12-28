@@ -12,7 +12,7 @@ use tower::ServiceExt as _;
 use super::providers::Hold;
 use super::{HELLO, PARENT, WAIT};
 use crate::app::inference::tests::booted_proxy::{
-    Answer, CHAT, POLL, Proxy, boot, chat, count, header_text, stop,
+    Answer, CHAT, POLL, Proxy, Stored, boot, chat, header_text, settles_to, stop,
 };
 
 pub(super) struct Gateway {
@@ -74,7 +74,7 @@ impl Gateway {
 
     pub(super) async fn check_charge(&self, key: &str, expected: i64) {
         self.drain_requests().await;
-        assert_eq!(count(&self.proxy, key).await, Some(expected));
+        settles_to(&self.proxy, key, Stored::Count(expected)).await;
     }
 
     pub(super) async fn shutdown(&self) {
