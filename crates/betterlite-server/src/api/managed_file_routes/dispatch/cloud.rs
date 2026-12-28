@@ -25,7 +25,7 @@ use betterlite_vertex::vertex_gcs_access::bucket::{
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::resources::Resource;
-use super::{Failure, refused};
+use super::{Failure, ServerState, refused};
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 
 fn access(resource: &Resource<'_>) -> TrustedModelCredentials {
@@ -42,16 +42,18 @@ fn access(resource: &Resource<'_>) -> TrustedModelCredentials {
 }
 
 pub(super) async fn vertex(resource: &Resource<'_>) -> Result<FileDeleted, Failure> {
-    let url = vertex_url(resource)
+    let (url, options) = vertex_request(resource)
         .map_err(|error| refused(error.status_code().unwrap_or(500), &error))?;
-    let fields = vertex_headers(resource).await?;
+    let fields = vertex_headers(resource.server, resource.params.api_key, &options).await?;
     resource.checked_body(&url, fields).await?;
     Ok(deleted_file(Some(&url)))
 }
 
-pub(super) fn vertex_url(resource: &Resource<'_>) -> Result<String, VertexFilesError> {
+pub(super) fn vertex_request(
+    resource: &Resource<'_>,
+) -> Result<(String, ResourceSdkRequestOptions), VertexFilesError> {
     let env = &resource.server.shared.environment;
-    read_url(
+    let url = read_url(
         resource.id,
         &BucketCandidates {
             deployment: resource.credential("gcs_bucket_name"),
@@ -61,11 +63,8 @@ pub(super) fn vertex_url(resource: &Resource<'_>) -> Result<String, VertexFilesE
         },
         &access(resource),
         ReadTarget::Metadata,
-    )
-}
-
-pub(super) fn vertex_options(resource: &Resource<'_>) -> ResourceSdkRequestOptions {
-    ResourceSdkRequestOptions {
+    )?;
+    let options = ResourceSdkRequestOptions {
         api_base: None,
         api_version: None,
         api_key: None,
@@ -73,23 +72,26 @@ pub(super) fn vertex_options(resource: &Resource<'_>) -> ResourceSdkRequestOptio
         vertex_project: resource.credential("vertex_project"),
         vertex_location: resource.credential("vertex_location"),
         vertex_credentials: resource
-            .credential("vertex_credentials")
-            .map(SecretString::from),
-    }
+            .params
+            .credentials
+            .and_then(|trusted| trusted.values.get("vertex_credentials"))
+            .cloned(),
+    };
+    Ok((url, options))
 }
 
 pub(super) async fn vertex_headers(
-    resource: &Resource<'_>,
+    server: &ServerState,
+    api_key: Option<&SecretString>,
+    options: &ResourceSdkRequestOptions,
 ) -> Result<BTreeMap<String, String>, Failure> {
-    let server = resource.server;
     let settings = ResourceSdkSettings::from(&server.config.sections.resource_sdk_settings);
-    let options = vertex_options(resource);
     let secrets = &server.shared.live_secrets;
     let target = settings
-        .vertex_target(&options, secrets)
+        .vertex_target(options, secrets)
         .await
         .map_err(|error| refused(500, &error))?;
-    let credentials = ResourceSdkSettings::vertex_credential_text(&options, secrets)
+    let credentials = ResourceSdkSettings::vertex_credential_text(options, secrets)
         .await
         .map_err(|error| refused(500, &error))?
         .map(|value| ConfiguredCredentials::from_text(value.expose_secret().to_owned()))
@@ -97,7 +99,7 @@ pub(super) async fn vertex_headers(
         .map_err(|error| refused(500, &error))?;
     let request = EnvironmentRequest {
         headers: BTreeMap::new(),
-        api_key: resource.params.api_key,
+        api_key,
         credentials: credentials.as_ref(),
         project: target.project.as_deref(),
     };

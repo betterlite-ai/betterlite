@@ -38,11 +38,11 @@ async fn vertex_uses_deployment_credentials() {
         },
         deadline: Duration::from_secs(5),
     };
+    let (url, options) = cloud::vertex_request(&resource).unwrap();
     assert_eq!(
-        cloud::vertex_url(&resource).unwrap(),
+        url,
         "https://storage.googleapis.com/storage/v1/b/bucket/o/litellm-vertex-files%2Ff"
     );
-    let options = cloud::vertex_options(&resource);
     assert!(options.api_base.is_none());
     assert!(options.api_version.is_none());
     assert!(options.api_key.is_none());
@@ -50,10 +50,12 @@ async fn vertex_uses_deployment_credentials() {
     assert_eq!(options.vertex_project.as_deref(), Some("p"));
     assert_eq!(options.vertex_location.as_deref(), Some("us-central1"));
     assert_eq!(
-        options.vertex_credentials.unwrap().expose_secret(),
+        options.vertex_credentials.as_ref().unwrap().expose_secret(),
         unsupported
     );
-    let failure = cloud::vertex_headers(&resource).await.unwrap_err();
+    let failure = cloud::vertex_headers(&server, Some(&key), &options)
+        .await
+        .unwrap_err();
     assert_eq!(failure.code, "500");
     assert!(failure.message.contains("gdch_service_account"));
 }
