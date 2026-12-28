@@ -23,6 +23,7 @@ use crate::api::anthropic_messages_routes::errors::answer::missing_key_response;
 use crate::api::response_tail::logging_view;
 use crate::api::vector_file_routes::failure::{detail_response, internal_error};
 use crate::api::vector_management_read::caller::CallerView;
+use crate::app::inference::video_runtime::{VideoRuntime, VideoSession};
 use crate::auth::auth_identity::AuthContext;
 use crate::passthrough_saas_routes::body::request_body_bytes;
 use crate::pre_call::step_port::{PreCall, PreCallInput};
@@ -152,10 +153,16 @@ fn operation(call: &Call<'_>, data: &Object, file: Option<VideoUpload>, log: Log
         team_id: team_id.clone(),
         logging: Mutex::new(Some(log)),
     });
-    let routing = call.catalog.as_ref().map(|catalog| Routing {
-        view: Arc::<Catalog>::clone(catalog),
-        calls: Arc::<Calls>::clone(&adapter),
-    });
+    let routing = match call.parts.extensions.get::<VideoRuntime>() {
+        Some(runtime) => Some(Routing {
+            view: Arc::clone(&runtime.view),
+            calls: runtime.bind(VideoSession::Selected(Arc::<Calls>::clone(&adapter))),
+        }),
+        None => call.catalog.as_ref().map(|catalog| Routing {
+            view: Arc::<Catalog>::clone(catalog),
+            calls: Arc::<Calls>::clone(&adapter),
+        }),
+    };
     let entry = VideoCreateCharacterRequest {
         args: VideoCallArgs {
             fields: data.clone(),

@@ -1,9 +1,10 @@
 use crate::api::video_character_routes::{Routes, mount};
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::video_runtime::VideoRuntime;
 use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::standby::config_router;
 use crate::state::ServerState;
-use axum::Router;
+use axum::{Extension, Router};
 use betterlite_core::dispatch::{Dispatch, NoRules, log::TracingCallLog};
 use futures_util::FutureExt as _;
 use std::sync::Arc;
@@ -22,8 +23,14 @@ fn build_standby(server: &ServerState) -> Option<Arc<ProxyRouter>> {
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
+    let built = VideoRuntime::build(state)
+        .inspect_err(|error| tracing::error!(%error, "video character calls unavailable"));
+    let available = built.is_ok();
     let server = Arc::clone(state);
     let pending = async move {
+        if !available {
+            return None;
+        }
         let tasks = server.shared.client.tracker.clone();
         let job = tasks.spawn_blocking(move || {
             let standby = build_standby(&server);
@@ -38,7 +45,11 @@ pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
             .inspect_err(|error| tracing::error!(%error, "video routes unavailable"))
             .ok()
     };
-    mount(pending.boxed().shared())
+    let router = mount(pending.boxed().shared());
+    match built {
+        Ok(Some(runtime)) => router.layer(Extension(runtime)),
+        Ok(None) | Err(_) => router,
+    }
 }
 
 mod tests;

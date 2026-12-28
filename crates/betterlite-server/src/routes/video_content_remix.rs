@@ -30,9 +30,9 @@ use super::with_request_timeout;
 use crate::api::vector_file_routes::failure::internal_error;
 use crate::api::video_content_remix_routes::{Routes, Startup, mount};
 use crate::app::inference::pre_call::pre_call_step;
+use crate::app::inference::video_runtime::{VideoRuntime, jobs};
 use crate::pre_call::step_port::PreCallOutput;
 use crate::proxy_router::router::ProxyRouter;
-use crate::proxy_router::standby::config_router;
 use crate::state::ServerState;
 
 type Caller = VideoContentCaller<OpenAi, ContentTransportHandler>;
@@ -40,37 +40,46 @@ type Caller = VideoContentCaller<OpenAi, ContentTransportHandler>;
 pub(super) fn services(state: &Arc<ServerState>) -> Routes {
     let server = Arc::clone(state);
     let sdk = caller(state);
-    let handle = Arc::clone(&state.shared.router);
-    // As in the production pre-call, prefer the live router once startup installs it.
-    let standby = if handle.get().is_none() {
-        config_router(state)
-            .inspect_err(|error| tracing::warn!(%error, "video router could not load"))
-            .ok()
-    } else {
-        None
-    };
-    let current = move || handle.get().or_else(|| standby.clone());
-    let for_calls = current.clone();
     Routes {
         server: Arc::clone(state),
         step: pre_call_step(state),
-        resolve: Arc::new(move |id| {
-            let Some(router) = current() else {
-                return Ok(None);
-            };
-            let snapshot = router.catalog_snapshot();
-            router
-                .catalog_queries(&snapshot)
-                .lookup
-                .resolve_model_name(Some(id))
-        }),
+        resolve: Arc::new(|_id| Ok(None)),
         bind: Arc::new(move |output, key| {
             let Some(caller) = sdk.as_ref() else {
                 return Err(Box::new(internal_error()));
             };
-            Ok(bind(&server, caller, for_calls(), output, key))
+            Ok(bind(&server, caller, None, output, key))
         }),
     }
+}
+
+pub(super) fn startup(state: &Arc<ServerState>) -> Arc<Startup> {
+    let runtime = VideoRuntime::build(state)
+        .inspect_err(|error| tracing::error!(%error, "video calls unavailable"));
+    let build = move |server: &Arc<ServerState>| {
+        let mut routes = services(server);
+        let Ok(active) = &runtime else {
+            routes.bind = Arc::new(|_output, _key| Err(Box::new(internal_error())));
+            return routes;
+        };
+        if let Some(resolver) = active.clone() {
+            routes.resolve = Arc::new(move |id| resolver.resolve(id));
+        }
+        let shared = Arc::clone(server);
+        let direct = routes.bind;
+        let handle = active.clone();
+        routes.bind = Arc::new(move |output, key| {
+            let mut request = direct(output, key)?;
+            jobs(&shared, handle.as_ref(), &mut request);
+            Ok(request)
+        });
+        routes
+    };
+    Arc::new(Startup {
+        server: Arc::clone(state),
+        build: Box::new(build),
+        ready: OnceCell::new(),
+    })
 }
 
 fn caller(server: &ServerState) -> Option<Arc<Caller>> {
@@ -150,11 +159,7 @@ fn bind(
 }
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
-    with_request_timeout(mount(Arc::new(Startup {
-        server: Arc::clone(state),
-        build: Box::new(services),
-        ready: OnceCell::new(),
-    })))
+    with_request_timeout(mount(startup(state)))
 }
 
 mod tests;
