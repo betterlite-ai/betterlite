@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache::error::RedisCacheError;
+use betterlite_redis::redis_client_reuse::error::ClientReuseError;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
@@ -11,10 +13,12 @@ use betterlite_redis::redis_connection_settings::model::scalars::FloatOrText;
 use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
 use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
 use betterlite_redis::redis_connection_settings::secret_reads::{ReadProbe, read_through_manager};
+use betterlite_redis::redis_live_client::LiveClientError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
 use secrecy::ExposeSecret as _;
 use serde::de::Error as _;
+use tokio::time::timeout;
 
 use super::env_refs::{References, inferred_overrides, redis_text};
 use super::error::CoordRedisError;
@@ -23,7 +27,8 @@ use betterlite_server_management::proxy_request_contracts::coordination_redis::C
 
 pub const REDIS_CLUSTER_NODES: &str = "REDIS_CLUSTER_NODES";
 const REDIS_SENTINEL_NODES: &str = "REDIS_SENTINEL_NODES";
-pub(super) const CACHE_TIMEOUT: FloatOrText = FloatOrText::Value(5.0_f64);
+const DEFAULT_TIMEOUT_SECS: f64 = 5.0;
+pub(super) const CACHE_TIMEOUT: FloatOrText = FloatOrText::Value(DEFAULT_TIMEOUT_SECS);
 
 // litellm only branches on cluster mode for a non-empty node list; an empty or absent REDIS_CLUSTER_NODES keeps the plain client.
 pub fn usage_family<E>(
@@ -82,14 +87,14 @@ pub async fn usage_reads(
 ) -> Result<(BTreeMap<String, String>, RedisCacheFamily), CoordRedisError> {
     usage_request(params, secrets)
         .await
-        .map(|(request, copy)| (copy, request.family))
+        .map(|(request, env)| (env.copy, request.family))
 }
 
 // The proxy hands the nodes that selected RedisClusterCache to its constructor.
 async fn usage_request(
     params: &CoordinationRedisParams,
     secrets: &LiveSecrets,
-) -> Result<(RedisCacheRequest, BTreeMap<String, String>), CoordRedisError> {
+) -> Result<(RedisCacheRequest, ClientEnvironment), CoordRedisError> {
     let mut selection = BTreeMap::new();
     if params.startup_nodes.is_none()
         && let Some(nodes) = secrets.secret_str(REDIS_CLUSTER_NODES).await?
@@ -118,15 +123,32 @@ async fn usage_request(
             .and_then(JsonValue::as_u64)
             .and_then(|size| usize::try_from(size).ok()),
     };
-    let copy = client_environment(&request, secrets, Vec::new()).await?;
-    Ok((request, copy))
+    let env = client_environment(&request, secrets, Vec::new()).await?;
+    Ok((request, env))
+}
+
+pub(super) struct ClientEnvironment {
+    pub(super) copy: BTreeMap<String, String>,
+    limit: Duration,
+}
+
+async fn build_client(
+    wiring: &RedisCacheWiring,
+    request: RedisCacheRequest,
+    env: ClientEnvironment,
+) -> Result<RedisCache, CoordRedisError> {
+    // The synchronous cluster handshake sends PING before redis-rs installs its read timeout.
+    timeout(env.limit, wiring.build(request, &env.copy))
+        .await
+        .map_err(|elapsed| RedisCacheError::from(ClientReuseError::Timeout(elapsed)))?
+        .map_err(CoordRedisError::from)
 }
 
 pub(super) async fn client_environment(
     request: &RedisCacheRequest,
     secrets: &LiveSecrets,
     references: References,
-) -> Result<BTreeMap<String, String>, CoordRedisError> {
+) -> Result<ClientEnvironment, CoordRedisError> {
     let mut answers = BTreeMap::new();
     for (field, source) in references {
         answers.insert(field, redis_text(secrets, &source).await?);
@@ -144,14 +166,23 @@ pub(super) async fn client_environment(
         resolve_redis_kwargs(request.overrides.clone(), ClientKind::Async, &reads)
     })
     .await?;
-    resolved.map_err(RedisCacheError::from)?;
+    let settings = resolved.map_err(RedisCacheError::from)?;
+    let (field, seconds) = match settings.socket_connect_timeout {
+        Some(connect) => ("socket_connect_timeout", connect),
+        None => (
+            "socket_timeout",
+            settings.socket_timeout.unwrap_or(DEFAULT_TIMEOUT_SECS),
+        ),
+    };
+    let limit = Duration::try_from_secs_f64(seconds)
+        .map_err(|_source| RedisCacheError::from(LiveClientError::InvalidSetting { field }))?;
     for (name, value) in answers {
         match value {
             Some(text) => copy.insert(name, text),
             None => copy.remove(&name),
         };
     }
-    Ok(copy)
+    Ok(ClientEnvironment { copy, limit })
 }
 
 struct ClientReads<'read>(
@@ -174,11 +205,8 @@ pub async fn build_usage_redis(
     wiring: &RedisCacheWiring,
     secrets: &LiveSecrets,
 ) -> Result<RedisCache, CoordRedisError> {
-    let (request, copy) = usage_request(params, secrets).await?;
-    wiring
-        .build(request, &copy)
-        .await
-        .map_err(CoordRedisError::from)
+    let (request, env) = usage_request(params, secrets).await?;
+    build_client(wiring, request, env).await
 }
 
 pub(crate) async fn live_target(secrets: &LiveSecrets) -> Result<bool, RedisSettingsError> {
@@ -194,19 +222,18 @@ pub async fn build_from_live_environment(
     if !live_target(secrets).await? {
         return Ok(None);
     }
-    let (request, copy) = fallback_request(secrets).await?;
-    let cache = wiring.build(request, &copy).await?;
-    Ok(Some(cache))
+    let (request, env) = fallback_request(secrets).await?;
+    build_client(wiring, request, env).await.map(Some)
 }
 
 // The presence check, constructor arguments and client settings are independent manager reads.
 pub(super) async fn fallback_request(
     secrets: &LiveSecrets,
-) -> Result<(RedisCacheRequest, BTreeMap<String, String>), CoordRedisError> {
+) -> Result<(RedisCacheRequest, ClientEnvironment), CoordRedisError> {
     let (_copy, inferred) = read_through_manager(secrets, inferred_request).await?;
     let (request, references) = inferred?;
-    let copy = client_environment(&request, secrets, references).await?;
-    Ok((request, copy))
+    let env = client_environment(&request, secrets, references).await?;
+    Ok((request, env))
 }
 
 pub(super) fn inferred_request(

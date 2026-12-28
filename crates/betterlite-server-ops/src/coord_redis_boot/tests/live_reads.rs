@@ -2,9 +2,11 @@
 
 use std::pin::pin;
 use std::sync::Arc;
+use std::time::Duration;
 
+use betterlite_redis::redis_cache::error::RedisCacheError;
+use betterlite_redis::redis_client_reuse::error::ClientReuseError;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
-use betterlite_redis::redis_connection_settings::model::nodes::ClusterNodeConfig;
 use betterlite_redis::redis_connection_settings::model::settings::ClientKind;
 use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
 use betterlite_redis::redis_connection_settings::secret_reads::{
@@ -17,12 +19,16 @@ use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_test_ports::refused_port::RefusedPort;
-use futures_util::future::{Either, select};
+use futures_util::future::{Either, join, select};
+use futures_util::{SinkExt as _, StreamExt as _};
+use redis::{ValueCodec, from_redis_value};
 use secrecy::ExposeSecret as _;
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, UnixStream};
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
+use tokio::time::{Instant, timeout};
+use tokio_util::codec::Framed;
 use tracing::Level;
 
 use super::support::{
@@ -41,6 +47,7 @@ use crate::coord_redis_boot::init::{
 };
 use crate::coord_redis_boot::settings::CoordinationLitellmSettings;
 use crate::coordination_redis_routes::probe::{DisposableRedisFactory as _, UsageRedisProbe};
+use crate::redis_cache_wiring::build::RedisCacheWiringError;
 
 fn manager(pairs: &[(&str, &str)]) -> Arc<RecordingReader> {
     let reader = Arc::new(RecordingReader::default());
@@ -169,8 +176,8 @@ async fn live_fallback_does_not_restore_missing_numeric_references_during_replay
         Some(vec!["UNSET_PORT".to_owned()]),
         Arc::new(Mutex::new(env)),
     );
-    let (request, copy) = fallback_request(&secrets).await.unwrap();
-    assert!(!copy.contains_key("REDIS_PORT"));
+    let (request, client) = fallback_request(&secrets).await.unwrap();
+    assert!(!client.copy.contains_key("REDIS_PORT"));
     assert_eq!(request.family, RedisCacheFamily::Standalone);
     assert_eq!(reader.reads.lock().unwrap().as_slice(), ["UNSET_PORT"]);
 }
@@ -301,30 +308,39 @@ async fn live_usage_copy_keeps_the_manager_selected_cluster_nodes() {
 }
 
 #[tokio::test]
-async fn live_cluster_only_fallback_builds_from_the_manager_nodes() {
-    let refused = RefusedPort::bind().unwrap();
-    let port = refused.address.port();
-    let name = "REDIS_CLUSTER_NODES";
-    let nodes = format!(r#"[{{"host":"127.0.0.1","port":{port}}}]"#);
-    let reader = manager(&[(name, &nodes)]);
-    let secrets = live_with_reader(
-        Arc::clone(&reader),
-        Some(vec![name.to_owned()]),
-        Arc::default(),
-    );
-    let cache = build_from_live_environment(&wiring(), &secrets)
+async fn live_cluster_build_times_out_when_the_first_ping_goes_unanswered() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = params(&format!(
+        r#"{{"startup_nodes":[{{"host":"127.0.0.1","port":{port}}}],"socket_timeout":0.5}}"#
+    ));
+    let secrets = live_with_reader(manager(&[]), None, Arc::default());
+    let wire = wiring();
+    let build = build_usage_redis(&config, &wire, &secrets);
+    let seed = async {
+        let (socket, _peer) = listener.accept().await.unwrap();
+        let mut connection = Framed::new(socket, ValueCodec::default());
+        loop {
+            let command = connection.next().await.unwrap().unwrap();
+            let args = from_redis_value::<Vec<String>>(command).unwrap();
+            if args[0] == "PING" {
+                break connection;
+            }
+            assert_eq!(args[0], "CLIENT");
+            connection.send(b"+OK\r\n".to_vec()).await.unwrap();
+        }
+    };
+    let start = Instant::now();
+    let (result, _connection) = timeout(Duration::from_secs(2), join(build, seed))
         .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(cache.transport.family, RedisCacheFamily::Cluster);
-    assert_eq!(
-        cache.transport.settings.startup_nodes,
-        Some(vec![ClusterNodeConfig {
-            host: "127.0.0.1".to_owned(),
-            port: i64::from(port),
-        }])
-    );
-    assert_eq!(reader.reads.lock().unwrap().as_slice(), [name; 2]);
+        .expect("the build must finish while the seed still holds the socket open");
+    assert!(start.elapsed() >= Duration::from_millis(500));
+    assert!(matches!(
+        result,
+        Err(CoordRedisError::Build(RedisCacheWiringError::Connect(
+            RedisCacheError::ClientReuse(ClientReuseError::Timeout(_))
+        )))
+    ));
 }
 
 #[tokio::test]
@@ -687,10 +703,11 @@ async fn live_fallback_reads_a_rotated_eager_name_for_each_override() {
         .lock()
         .unwrap()
         .insert(key.to_owned(), "current".to_owned());
-    let copy = client_environment(&request, &secrets, references)
+    let client = client_environment(&request, &secrets, references)
         .await
         .unwrap();
-    let settings = resolve_redis_kwargs(request.overrides, ClientKind::Async, &copy).unwrap();
+    let settings =
+        resolve_redis_kwargs(request.overrides, ClientKind::Async, &client.copy).unwrap();
     assert_eq!(settings.password.unwrap().expose_secret(), "current");
     assert_eq!(settings.ssl_password.unwrap().expose_secret(), "previous");
     assert_eq!(reader.reads.lock().unwrap().as_slice(), [key; 3]);

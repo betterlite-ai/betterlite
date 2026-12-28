@@ -14,11 +14,13 @@ deviations:
       never provided. Parser and client errors can include those values.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/coordination_redis_endpoints.py#L436-L437
   - what: >-
-      A stalled first PING can block a synchronous Redis cluster connection
-      beyond the configured response timeout, including on reconnect.
+      Coordination Redis startup and connection tests stop waiting for the
+      entire client build at the connect timeout or, if unset, the socket
+      timeout. A blocked synchronous worker can outlive that deadline.
     why: >-
       redis-rs 1.8.1 sends the handshake PING before it applies the response
-      timeout to the connection.
+      timeout to the connection. The build deadline bounds the caller's wait
+      but cannot interrupt a blocking socket read.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L692-L705
   - what: >-
       A Redis cluster user denied PING cannot run otherwise permitted
