@@ -638,7 +638,8 @@ fn endpoint_moderation_headers() {
 #[rstest]
 #[case::generated("multipart/form-data", None)]
 #[case::explicit("multipart/form-data; boundary=chosen", Some("chosen"))]
-#[case::quoted(r#"multipart/form-data; boundary="Route-42""#, Some(r#""Route-42""#))]
+#[case::quoted(r#"multipart/form-data; boundary="Route-42""#, Some("Route-42"))]
+#[case::whitespace("multipart/form-data; boundary=chosen ; charset=UTF-8", Some("chosen"))]
 fn endpoint_moderation_multipart(#[case] content_type: &str, #[case] expected: Option<&str>) {
     let server = serve(reply("200 OK", &[], MODERATION), Duration::ZERO).unwrap();
     let custom = format!("Content-Type: {content_type}");
@@ -652,10 +653,14 @@ fn endpoint_moderation_multipart(#[case] content_type: &str, #[case] expected: O
         .find_map(|line| line.strip_prefix(prefix))
         .unwrap();
     assert!(!boundary.is_empty());
-    if let Some(chosen) = expected {
-        assert_eq!(boundary, chosen);
+    if expected.is_some() {
+        assert!(
+            sent.head
+                .lines()
+                .any(|line| line == format!("content-type: {content_type}"))
+        );
     }
-    let delimiter = boundary.trim_matches('"');
+    let delimiter = expected.unwrap_or(boundary);
     assert_eq!(sent.head.matches("content-type:").count(), 1);
     assert_eq!(
         sent.body,

@@ -17,7 +17,6 @@ use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH as 
 use betterlite_sdk::call_wrapper::error::plain_error;
 use http::{HeaderName, HeaderValue, header::AUTHORIZATION};
 use indexmap::IndexMap;
-use mime_guess::Mime;
 use rand::{RngExt as _, rngs::StdRng};
 use secrecy::ExposeSecret;
 use std::ops::Div as _;
@@ -37,7 +36,6 @@ pub(super) fn body(input: &Input, head: &mut HeaderMap, state: &Session) -> Chec
         let json = serde_json::to_vec(input).map_err(Invalid)?;
         return Ok(RequestBody::Json(json));
     };
-    let mime: Mime = header.to_str().map_err(Invalid)?.parse().map_err(Invalid)?;
     let parts: Vec<_> = multipart::serialize_multipart_fields(&convert(input)?, DEPTH)
         .map_err(Invalid)?
         .into_iter()
@@ -48,8 +46,12 @@ pub(super) fn body(input: &Input, head: &mut HeaderMap, state: &Session) -> Chec
             content_type: None,
         })
         .collect();
-    if let Some(boundary) = mime.get_param("boundary") {
-        let data = encode(boundary.as_str(), &parts).map_err(transport)?;
+    let params = header.to_str().map_err(Invalid)?.split(';');
+    if let Some((_, boundary)) = params
+        .filter_map(|parameter| parameter.trim_ascii().split_once('='))
+        .find(|(key, _)| key.eq_ignore_ascii_case("boundary"))
+    {
+        let data = encode(boundary.trim_matches('"'), &parts).map_err(transport)?;
         header.set_sensitive(false);
         let content_type = header.clone();
         return Ok(RequestBody::Bytes { content_type, data });
@@ -101,17 +103,16 @@ pub(super) fn headers(state: &Session, target: &Route, workload: bool) -> Checke
         return Err(moderation_failure(missing, &target.litellm_model, state));
     }
     headers.extend(bearer.map(|value| ("Authorization", value)));
-    if let Some(custom) = env.get(CUSTOM) {
-        if custom.len() > LIMIT {
-            return Err(argument(CUSTOM, "at most 64 KiB"));
+    let custom = env.get(CUSTOM).map_or("", String::as_str);
+    if custom.len() > LIMIT {
+        return Err(argument(CUSTOM, "at most 64 KiB"));
+    }
+    let entries = custom.lines().filter_map(|line| line.split_once(':'));
+    for (index, (name, value)) in entries.enumerate() {
+        if index >= 256 {
+            return Err(argument(CUSTOM, "at most 256 header fields"));
         }
-        let entries = custom.lines().filter_map(|line| line.split_once(':'));
-        for (index, (name, value)) in entries.enumerate() {
-            if index >= 256 {
-                return Err(argument(CUSTOM, "at most 256 header fields"));
-            }
-            headers.insert(name.trim(), value.trim());
-        }
+        headers.insert(name.trim(), value.trim());
     }
     // The SDK merges custom headers both before and after these defaults, preserving key order.
     for (name, key) in [
@@ -169,8 +170,7 @@ pub(in crate::router_call::endpoints) fn moderation_delay(
             let duration = Duration::try_from_secs_f64(delay).ok()?;
             return (delay <= 120.0_f64).then_some(duration);
         }
-    }
-    if let Err(error) = result
+    } else if let Err(error) = result
         && !matches!(error, Network(Deadline(_) | ConnectTimeout(_)))
         && !connection_failure(error)
     {
