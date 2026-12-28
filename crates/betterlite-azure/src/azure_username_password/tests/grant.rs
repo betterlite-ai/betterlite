@@ -208,9 +208,10 @@ fn mismatched_charset(#[case] header: &str, #[case] body: &str) {
 #[case::latin("application/json; charset=iso-8859-1")]
 #[case::unknown("application/json; charset=unknown")]
 fn msal_reads_utf8(#[case] header: &str) {
-    let body = token_body().replace("tok-1", "caf\u{e9}");
+    let expected = "token-\u{e9}";
+    let body = token_body().replace("tok-1", expected);
     let token = grant(200, Some(header), &body).unwrap();
-    assert_eq!(token.access_token.expose_secret(), "caf\u{e9}");
+    assert_eq!(token.access_token.expose_secret(), expected);
 }
 
 #[test]

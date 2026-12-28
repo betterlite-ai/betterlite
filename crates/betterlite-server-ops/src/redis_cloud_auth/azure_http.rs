@@ -220,7 +220,7 @@ impl PasswordTransport for AzureHttp {
         let timeout = io::ErrorKind::TimedOut;
         let start = Instant::now();
         let mut delays = GRANT_BACKOFFS.into_iter();
-        let response = loop {
+        loop {
             let mut exchange = Exchange::try_from(request)?;
             exchange.deadline = TOKEN_TIMEOUT.checked_sub(start.elapsed()).ok_or(timeout)?;
             let reply = self.exchange(exchange)?;
@@ -229,18 +229,17 @@ impl PasswordTransport for AzureHttp {
                 .next()
                 .and_then(|base| retry_delay(reply.status, &reply.headers, now, base))
             else {
-                break reply;
+                return Ok(GrantReply {
+                    status: reply.status,
+                    content_type: content_type(&reply.headers),
+                    body: SecretSlice::from(reply.body),
+                });
             };
             if delay >= TOKEN_TIMEOUT.saturating_sub(start.elapsed()) {
                 return Err(io::Error::from(timeout));
             }
             self.runtime.block_on(async { sleep(delay).await });
-        };
-        Ok(GrantReply {
-            status: response.status,
-            content_type: content_type(&response.headers),
-            body: SecretSlice::from(response.body),
-        })
+        }
     }
 }
 
