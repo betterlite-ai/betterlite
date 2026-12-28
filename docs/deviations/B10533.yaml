@@ -1,0 +1,9 @@
+task: B10533
+deviations:
+  - what: Speech requests with more than 1024 extra headers or more than 60 KiB of combined header names and values return HTTP 400 before dispatch.
+    why: The chat request limits also leave room for provider headers in speech requests and prevent caller input from exhausting HeaderMap capacity.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L11970-L11978
+  - what: MiniMax and Runway speech errors use a status-based message after classification, including in the failure hook.
+    why: A provider can echo a deployment or secret manager credential in its response. The original text stays inside error classification.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L6077-L6111
+kept_bugs: []

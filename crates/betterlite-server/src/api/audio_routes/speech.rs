@@ -15,6 +15,7 @@ use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::audio_routes::{SpeechRequestError, decode_speech_request};
 use betterlite_core::api::request_body::RequestBodyError;
 use betterlite_core::api::request_form::file_size::UploadErrorFacts;
+use betterlite_core::api::speech_providers::operations::check_extra_headers;
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -161,6 +162,16 @@ fn speech_options(data: &JsonObject) -> Result<SpeechOptions, AudioFailure> {
             return Err(unsupported_ref_audio());
         }
     }
+    let extra_headers = optional_field(data, "extra_headers")?.unwrap_or_default();
+    check_extra_headers(&extra_headers).map_err(|error| {
+        AudioFailure::Other(generic_failure(
+            error.to_string(),
+            Some(String::from("invalid_request_error")),
+            Some(String::from("extra_headers")),
+            Some(400),
+            None,
+        ))
+    })?;
     Ok(SpeechOptions {
         response_format: text_field(data, "response_format").and_then(speech_format),
         speed: match data.get("speed") {
@@ -169,7 +180,7 @@ fn speech_options(data: &JsonObject) -> Result<SpeechOptions, AudioFailure> {
             | None => None,
         },
         instructions: text_field(data, "instructions").map(str::to_owned),
-        extra_headers: optional_field(data, "extra_headers")?.unwrap_or_default(),
+        extra_headers,
     })
 }
 fn optional_field<T>(data: &JsonObject, name: &str) -> Result<Option<T>, AudioFailure>

@@ -396,3 +396,36 @@ async fn speech_invalid_field(#[case] request: &str, #[case] field: &str) {
         Some(field)
     );
 }
+
+#[rstest]
+#[case::count(1024, 0, StatusCode::OK)]
+#[case::extra_name(1025, 0, StatusCode::BAD_REQUEST)]
+#[case::map_overflow(0x8001, 0, StatusCode::BAD_REQUEST)]
+#[case::bytes(1, 0xEFFE, StatusCode::OK)]
+#[case::extra_byte(1, 0xEFFF, StatusCode::BAD_REQUEST)]
+#[case::aggregate(2, 0x77FF, StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn speech_header_limits(
+    #[case] count: usize,
+    #[case] length: usize,
+    #[case] status: StatusCode,
+) {
+    let calls = FakeCalls::new();
+    let config = config_with(SPEECH_CONFIG, &[]);
+    let state = audio_state(&config, None, &calls, None);
+    let headers: BTreeMap<_, _> = (0..count)
+        .map(|index| (format!("x{index}"), "v".repeat(length)))
+        .collect();
+    let fields = serde_json::to_string(&headers).unwrap();
+    let body = format!(r#"{{"model":"tts","input":"a","voice":"alloy","extra_headers":{fields}}}"#);
+    let response = post_json(state, "/v1/audio/speech", &body).await;
+    assert_eq!(response.status(), status);
+    assert_eq!(calls.speech_count(), usize::from(status.is_success()));
+    if status.is_client_error() {
+        let error = body_json(response).await;
+        assert_eq!(
+            error.pointer("/error/param").and_then(JsonValue::as_str),
+            Some("extra_headers")
+        );
+    }
+}
