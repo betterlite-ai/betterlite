@@ -269,3 +269,5 @@ impl VideoHttpConfig for Studio<'_> {
         Ok(response.body.clone())
     }
 }
+
+mod tests;

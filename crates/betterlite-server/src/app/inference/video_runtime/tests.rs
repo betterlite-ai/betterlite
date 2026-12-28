@@ -640,12 +640,15 @@ mod all_video_entries {
                 .timeout = Some(0.05);
         }
         let (app, _state) = boot(&source).await;
-        let input = Request::post("/videos")
+        (app.oneshot(studio_request(body)).await.unwrap(), server)
+    }
+
+    fn studio_request(body: String) -> Request<Body> {
+        Request::post("/videos")
             .header("authorization", "Bearer oracle-master")
             .header("content-type", "application/json")
             .body(Body::from(body))
-            .unwrap();
-        (app.oneshot(input).await.unwrap(), server)
+            .unwrap()
     }
 
     #[tokio::test]
@@ -686,7 +689,21 @@ mod all_video_entries {
     #[tokio::test]
     async fn studio_mock() {
         let body = r#"{"model":"studio","prompt":"dusk","mock_response":{"id":"offline","object":"video","status":"queued"}}"#;
-        let (response, server) = studio_post(body.to_owned(), Duration::ZERO).await;
+        let server = serve(reply("200 OK", &[], "unexpected"), Duration::ZERO).unwrap();
+        let base = format!("http://{}", server.address);
+        let mut source = config(
+            &base,
+            Deployment::Studio,
+            ", dangerously_allow_mock_testing_request_params: true",
+        );
+        source
+            .model_list
+            .first_mut()
+            .unwrap()
+            .litellm_params
+            .api_key = None;
+        let (app, _state) = boot(&source).await;
+        let response = app.oneshot(studio_request(body.to_owned())).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
         let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
@@ -711,7 +728,9 @@ mod all_video_entries {
     #[rstest]
     #[case::maximum(98, 1, StatusCode::OK)]
     #[case::count(99, 1, StatusCode::BAD_REQUEST)]
-    #[case::bytes(1, 65536, StatusCode::BAD_REQUEST)]
+    // x-0, the API key and the JSON content type account for 55 bytes of the 64 KiB limit.
+    #[case::byte_limit(1, 65_481, StatusCode::OK)]
+    #[case::bytes(1, 65_482, StatusCode::BAD_REQUEST)]
     #[tokio::test]
     async fn studio_headers(
         #[case] count: usize,
@@ -728,7 +747,7 @@ mod all_video_entries {
         assert_eq!(response.status(), status);
         if status.is_success() {
             let sent = captured(server).await.unwrap();
-            assert!(sent.head.to_ascii_lowercase().contains("x-97: v"));
+            assert!(sent.head.to_ascii_lowercase().contains("x-0: v"));
         } else {
             assert!(matches!(
                 captured(server).await,
