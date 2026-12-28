@@ -15,6 +15,7 @@ use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 use serde_json::Number;
 
+use super::identity::catalog::installed_rows;
 use super::identity::startup_ids;
 use super::inputs::Inputs;
 use crate::routing::routing_timeouts::TimeoutSettings;
@@ -32,7 +33,11 @@ impl TimedClients {
         environment: &BTreeMap<String, String>,
         settings: &TimeoutSettings,
     ) -> Self {
-        let deployments = startup_ids(config, environment)
+        let mut ids = startup_ids(config, environment);
+        if let Ok(router) = source.current() {
+            ids = installed_rows(config, &router.catalog_snapshot(), &ids, environment);
+        }
+        let deployments = ids
             .into_iter()
             .filter_map(|(id, index)| Some((id, *settings.deployments.get(index)?)))
             .collect();

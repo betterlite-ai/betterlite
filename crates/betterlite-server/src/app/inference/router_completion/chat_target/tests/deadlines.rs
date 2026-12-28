@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,8 +8,10 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
+use betterlite_router::router_observations::logged::request_facts;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
@@ -18,10 +21,14 @@ use betterlite_sdk::router_completion::types::{AsyncAnswer, Deployment};
 use rstest::rstest;
 
 use super::{ANSWER, assert_bearer, installed, target, upsert};
+use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_completion::identity::catalog::installed_rows;
+use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::loaded_state;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
 use crate::app::inference::user_router::UserRouterSource;
+use crate::state::ServerState;
 
 #[rstest]
 #[case::caller_request_timeout("timeout: 5", r#","request_timeout":0.1"#, true)]
@@ -213,16 +220,12 @@ model_list:
     assert_eq!(request.get("timeout"), Some(&expected));
 }
 
-#[tokio::test]
-async fn file_router_uses_the_pre_export_request_timeout_for_a_text_reference() {
-    let response = reply("200 OK", &[("content-type", "application/json")], ANSWER);
-    let upstream = serve(response, Duration::from_millis(500)).unwrap();
+fn file_timeout_router(address: SocketAddr, wait: &str) -> (Arc<ServerState>, String) {
     let yaml = format!(
-        "environment_variables: {{WAIT: '5'}}\nmodel_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: file-key, request_timeout: os.environ/WAIT}}\nrouter_settings:\n  num_retries: 0\n",
-        upstream.address
+        "environment_variables: {{WAIT: '5'}}\nmodel_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{address}/v1', api_key: file-key, request_timeout: os.environ/WAIT}}\nrouter_settings:\n  num_retries: 0\n"
     );
     let config = ConfigLoader {
-        lookup: BTreeMap::from([("WAIT".to_owned(), "0.1".to_owned())]),
+        lookup: BTreeMap::from([("WAIT".to_owned(), wait.to_owned())]),
     }
     .load(&yaml)
     .unwrap();
@@ -232,21 +235,110 @@ async fn file_router_uses_the_pre_export_request_timeout_for_a_text_reference() 
     let entry = &mut parts.entries[0];
     entry
         .litellm_params
-        .insert("request_timeout".to_owned(), Json::Text("0.1".to_owned()));
+        .insert("request_timeout".to_owned(), Json::Text(wait.to_owned()));
     let id = generate_model_id(&entry.model_name, &entry.litellm_params);
+    parts.generated_ids = vec![Some(id.clone())];
+    let built = ProxyRouter::build(parts).unwrap();
+    assert!(state.shared.router.install(built));
+    (state, id)
+}
+
+#[tokio::test]
+async fn canonical_timeout_keeps_the_file_id_as_the_executor_key() {
+    let (state, id) = file_timeout_router("127.0.0.1:1".parse().unwrap(), "0.1");
     assert_eq!(state.executor.deployments[0].model_id, id);
-    parts.generated_ids = vec![Some(id)];
-    assert!(
-        state
-            .shared
-            .router
-            .install(ProxyRouter::build(parts).unwrap())
-    );
+}
+
+#[tokio::test]
+async fn validated_timeout_is_indexed_by_the_original_text_id() {
+    let (state, id) = file_timeout_router("127.0.0.1:1".parse().unwrap(), "0.10");
     let router = router_completion(&state).unwrap().completion;
-    let Err(error) = router.acompletion(chat_request(), None, None).await else {
+    let deployment = Deployment {
+        model_name: "chat".to_owned(),
+        model_info: RequestMap::from([("id".to_owned(), Json::Text(id))]),
+        litellm_params: serde_json::from_str(r#"{"model":"openai/gpt-4o"}"#).unwrap(),
+    };
+    let mut request = chat_request();
+    router
+        .parts
+        .clients
+        .update(&deployment, &mut request)
+        .unwrap();
+    assert_eq!(
+        request.get("timeout"),
+        Some(&serde_json::from_str::<Json>("0.1").unwrap())
+    );
+}
+
+#[rstest]
+#[case::different_duration("os.environ/WAIT", "", "chat", "0.2", "file-key")]
+#[case::different_key("os.environ/WAIT", "", "chat", "0.10", "other-key")]
+#[case::different_group("os.environ/WAIT", "", "other", "0.10", "file-key")]
+#[case::explicit_id(
+    "os.environ/WAIT",
+    "model_info: {id: fixed}, ",
+    "chat",
+    "0.10",
+    "file-key"
+)]
+#[case::literal("0.1", "", "chat", "0.10", "file-key")]
+fn catalog_text_cannot_alias_an_unrelated_file_row(
+    #[case] configured: &str,
+    #[case] info: &str,
+    #[case] group: &str,
+    #[case] wait: &str,
+    #[case] key: &str,
+) {
+    let yaml = format!(
+        "environment_variables: {{WAIT: '5'}}\nmodel_list:\n  - {{model_name: chat, {info}litellm_params: {{model: openai/gpt-4o, api_key: file-key, request_timeout: {configured}}}}}"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([("WAIT".to_owned(), "0.10".to_owned())]),
+    }
+    .load(&yaml)
+    .unwrap();
+    let env = BTreeMap::from([("WAIT".to_owned(), "5".to_owned())]);
+    let params = serde_json::from_str(&format!(
+        r#"{{"model":"openai/gpt-4o","api_key":"{key}","request_timeout":"{wait}"}}"#
+    ))
+    .unwrap();
+    let id = generate_model_id(group, &params);
+    let mut catalog = DeploymentCatalog::default();
+    catalog.push(DeploymentSpec {
+        model_name: group.to_owned(),
+        model_info: RequestMap::from([("id".to_owned(), Json::Text(id))]),
+        litellm_params: params,
+        extra: RequestMap::new(),
+    });
+    let aliases = startup_ids(&config, &env);
+    assert!(installed_rows(&config, &catalog, &aliases, &env).is_empty());
+}
+
+#[rstest]
+#[case::ordinary("0.1")]
+#[case::trailing_zero("0.10")]
+#[case::exponent("1e-1")]
+#[tokio::test]
+async fn file_router_uses_the_pre_export_request_timeout_for_a_text_reference(#[case] wait: &str) {
+    let response = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(response, Duration::from_millis(500)).unwrap();
+    let (state, id) = file_timeout_router(upstream.address, wait);
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let env = &state.shared.environment;
+    let aliases = startup_ids(&state.config, env);
+    let selected = installed_rows(&state.config, &catalog, &aliases, env);
+    assert_eq!(selected.get(&id), Some(&0));
+    let router = router_completion(&state).unwrap().completion;
+    let handle = logging(0.0);
+    let Err(error) = router
+        .acompletion(chat_request(), Some(&handle), None)
+        .await
+    else {
         panic!("the file deployment must expire before the response");
     };
     assert_eq!(error.class.metadata().status_code, 408);
+    let logged = handle.state.lock().unwrap().litellm_params.clone();
+    assert_eq!(request_facts(&logged).deployment_id, Some(id.as_str()));
     assert_bearer(upstream, "file-key");
 }
 

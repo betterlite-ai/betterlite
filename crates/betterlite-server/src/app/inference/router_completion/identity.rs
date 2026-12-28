@@ -1,3 +1,5 @@
+pub(super) mod catalog;
+
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::assistant_keepalive::PingSetting;
@@ -6,19 +8,13 @@ use betterlite_config::sections::mock_response::MockResponse;
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_reporting::safe_proxy_config::ConfigValue;
-use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_reporting::safe_proxy_config::{ConfigObject, ConfigValue};
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
 use secrecy::{ExposeSecret as _, SecretString};
 
-// The executor needs a key before the process router is installed. Its environment already contains YAML exports.
-pub(crate) fn file_id(
-    config: &Config,
-    index: usize,
-    env: &BTreeMap<String, String>,
-) -> Option<String> {
+fn declared_params(config: &Config, index: usize) -> Option<&ConfigObject> {
     let ConfigValue::List(entries) = config.document.values.get("model_list")? else {
         return None;
     };
@@ -28,7 +24,27 @@ pub(crate) fn file_id(
     let ConfigValue::Object(fields) = entry.get("litellm_params")? else {
         return None;
     };
+    Some(fields)
+}
+
+// The executor needs a key before the process router is installed. Its environment already contains YAML exports.
+pub(crate) fn file_id(
+    config: &Config,
+    index: usize,
+    env: &BTreeMap<String, String>,
+) -> Option<String> {
+    let fields = declared_params(config, index)?;
     let row = config.model_list.get(index)?;
+    let params = file_params(config, index, env, fields);
+    Some(generate_model_id(&row.model_name, &params))
+}
+
+fn file_params(
+    config: &Config,
+    index: usize,
+    env: &BTreeMap<String, String>,
+    fields: &ConfigObject,
+) -> JsonObject {
     let mut params = JsonObject::new();
     for (name, value) in fields {
         let field = if let ConfigValue::Text(reference) = value
@@ -42,7 +58,7 @@ pub(crate) fn file_id(
         };
         params.insert(name.clone(), field);
     }
-    Some(generate_model_id(&row.model_name, &params))
+    params
 }
 
 // ConfigLoader and its sections captured these values before YAML exports replaced their references.
@@ -224,32 +240,4 @@ fn restore_user_params(config: &Config, index: usize, params: &mut JsonObject) {
             }
         }
     }
-}
-
-// Filtering inactive rows changes catalog positions, but leaves deployment identities intact.
-pub(super) fn catalog_ids(
-    config: &Config,
-    catalog: &DeploymentCatalog,
-    aliases: &BTreeMap<String, usize>,
-) -> BTreeMap<String, usize> {
-    let mut ids = BTreeMap::new();
-    for spec in &catalog.models {
-        if matches!(spec.model_info.get("db_model"), Some(Json::Bool(true))) {
-            continue;
-        }
-        let Some(Json::Text(model)) = spec.litellm_params.get("model") else {
-            continue;
-        };
-        let Some(id) = spec.id() else { continue };
-        let Some(&index) = aliases.get(id) else {
-            continue;
-        };
-        let Some(row) = config.model_list.get(index) else {
-            continue;
-        };
-        if spec.model_name == row.model_name && row.litellm_params.model.as_ref() == Some(model) {
-            ids.insert(id.to_owned(), index);
-        }
-    }
-    ids
 }

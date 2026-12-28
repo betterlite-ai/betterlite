@@ -26,6 +26,7 @@ use thiserror::Error;
 use self::assemble::parts;
 use self::chat_target::{ChatTarget, Leg, LoggedTarget};
 use self::check_loggers::register_check_loggers;
+use self::identity::catalog::installed_rows;
 use self::settings::router_settings;
 use crate::app::inference::completion_target::{Client, SetupError};
 use crate::app::inference::failure_logging::FailureExit;
@@ -158,8 +159,12 @@ pub(crate) fn assemble_completion(
         Arc::clone(&state.azure_runtime.composition),
     );
     if let Some(router) = seam.router.get() {
-        inputs.startup =
-            identity::catalog_ids(seam.config, &router.catalog_snapshot(), &inputs.startup);
+        inputs.startup = installed_rows(
+            seam.config,
+            &router.catalog_snapshot(),
+            &inputs.startup,
+            &inputs.environment,
+        );
     }
     let rows = Arc::new(inputs);
     let target = |leg| -> Arc<dyn CallTarget> {

@@ -13,7 +13,8 @@ use rstest::rstest;
 
 use super::{ChatTarget, Leg, answering, assert_bearer, attempt, installed, target};
 use crate::app::inference::completion_target::targets::DeploymentPick;
-use crate::app::inference::router_completion::identity::{catalog_ids, file_id, startup_ids};
+use crate::app::inference::router_completion::identity::catalog::installed_rows;
+use crate::app::inference::router_completion::identity::{file_id, startup_ids};
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::{load_before_exports, loaded_state};
 use crate::app::inference::router_completion::tests::{chat_request, state_from};
@@ -315,7 +316,7 @@ async fn full_file_ids_select_the_correct_bedrock_runtime_despite_typed_alias_co
     );
     let router = ProxyRouter::build(parts).unwrap();
     let aliases = startup_ids(&state.config, &env);
-    let installed_ids = catalog_ids(&state.config, &router.catalog_snapshot(), &aliases);
+    let installed_ids = installed_rows(&state.config, &router.catalog_snapshot(), &aliases, &env);
     assert_eq!(installed_ids.get(&first), Some(&0));
     assert_eq!(installed_ids.get(&second), Some(&1));
     assert!(state.shared.router.install(router));
