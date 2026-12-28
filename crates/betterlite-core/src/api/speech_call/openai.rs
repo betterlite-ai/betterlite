@@ -1,6 +1,8 @@
 use std::future::Future;
 
 use betterlite_config::sections::speech_call::Settings;
+use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::resolution::ProviderIdentity;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::openai_base_config::Object;
@@ -25,7 +27,10 @@ pub(crate) const DEFAULT_OPENAI_API_BASE: &str = "https://api.openai.com/v1";
 
 impl OpenAiSpeech {
     // Sharing the audio transport does not authorize a provider to receive OpenAI credentials.
-    pub(crate) const CREDENTIAL_PROVIDERS: [&'static str; 2] = ["openai", "litellm_proxy"];
+    pub(crate) const CREDENTIAL_PROVIDERS: [ProviderIdentity; 2] = [
+        ProviderIdentity::Known(ProviderId::Openai),
+        ProviderIdentity::Known(ProviderId::LitellmProxy),
+    ];
 
     // Speech and transcription share this chain but read the key and organization in opposite order.
     pub(crate) async fn base(
@@ -72,7 +77,7 @@ impl OpenAiSpeech {
         let call = branch.call;
         let base = branch.resolved.api_base.as_deref();
         let key = call.api_key.as_ref();
-        if Self::CREDENTIAL_PROVIDERS.contains(&branch.resolved.provider.slug()) {
+        if Self::CREDENTIAL_PROVIDERS.contains(&branch.resolved.provider) {
             let scopes = [call.organization.as_deref(), call.project.as_deref()];
             return Self::openai_config(base, key, scopes, settings, secrets).await;
         }

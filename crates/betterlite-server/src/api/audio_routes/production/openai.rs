@@ -4,6 +4,8 @@ use betterlite_core::api::transcription_call::dispatch::{
 };
 use betterlite_core::api::transcription_call::plan::openai_credentials;
 use betterlite_logging::logging_pre_post::error::PrePostError;
+use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::resolution::ProviderIdentity;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::speech::call::{SpeechCall, audio_speech};
@@ -90,7 +92,8 @@ async fn connection(
         }
         Endpoint::Transcription => {
             let settings = &sections.transcription_call;
-            let config = openai_credentials("openai", url, key, settings, secrets)
+            let provider = ProviderIdentity::Known(ProviderId::Openai);
+            let config = openai_credentials(&provider, url, key, settings, secrets)
                 .await
                 .map_err(|error| failure(error.to_string()))?;
             (config.api_base, config.api_key, config.organization, None)

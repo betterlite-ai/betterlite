@@ -10,6 +10,7 @@ use betterlite_context::non_default_params::filters::{Endpoint, non_default_kwar
 use betterlite_context::non_default_params::mapper::{DropPolicy, OptionalParamsMapper};
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::resolution::{
     ProviderIdentity, ResolutionContext, ResolutionRequest, ResolvedModel, resolve,
 };
@@ -42,7 +43,7 @@ pub(super) struct Plan {
     pub optional_params: Params,
     // the kwargs after atranscription, tags and client were popped, as get_litellm_params sees them
     pub kwargs: Params,
-    pub openai_transport: bool,
+    pub credential_scheme: Option<CredentialScheme>,
 }
 
 pub(super) fn prepare<Dispatch>(
@@ -65,8 +66,6 @@ where
     let resolved = resolve(&request, resolution)?;
     let slug = resolved.provider.slug().to_owned();
     let config = provider_config(&resolved, resolution, bundled);
-    let openai_transport = is_openai_audio_provider(&slug)
-        && !config.is_some_and(|tag| NATIVE_ENDPOINT_CONFIGS.contains(&tag));
     let kwargs = popped_kwargs(call);
     let passed = passed_params(&kwargs, call);
     let groq = GroqSttMapper {
@@ -87,7 +86,7 @@ where
         config,
         optional_params,
         kwargs,
-        openai_transport,
+        credential_scheme: credential_scheme(resolved.provider, config),
     })
 }
 
@@ -189,10 +188,25 @@ where
     dispatch.mapper(slug, config)
 }
 
-#[derive(Clone, Copy)]
 pub(super) enum CredentialScheme {
     Azure,
-    OpenAi,
+    OpenAi(ProviderIdentity),
+}
+
+fn credential_scheme(
+    provider: ProviderIdentity,
+    config: Option<AudioTranscriptionConfigTag>,
+) -> Option<CredentialScheme> {
+    let azure = matches!(
+        provider,
+        ProviderIdentity::Known(ProviderId::Azure | ProviderId::AzureAi)
+    );
+    if azure && config.is_none() {
+        return Some(CredentialScheme::Azure);
+    }
+    let native = config.is_some_and(|tag| NATIVE_ENDPOINT_CONFIGS.contains(&tag));
+    (is_openai_audio_provider(provider.slug()) && !native)
+        .then_some(CredentialScheme::OpenAi(provider))
 }
 
 pub(super) enum BranchCredentials {
@@ -214,7 +228,7 @@ pub(super) struct AzureCredentials {
 }
 
 pub(super) async fn credentials(
-    scheme: CredentialScheme,
+    scheme: &CredentialScheme,
     plan: &Plan,
     call: &TranscriptionCall,
     settings: &Settings,
@@ -223,8 +237,8 @@ pub(super) async fn credentials(
     let base = plan.api_base.as_deref();
     let key = plan.api_key.as_ref();
     match scheme {
-        CredentialScheme::OpenAi => {
-            let found = openai_credentials(&plan.slug, base, key, settings, secrets).await?;
+        CredentialScheme::OpenAi(provider) => {
+            let found = openai_credentials(provider, base, key, settings, secrets).await?;
             Ok(BranchCredentials::OpenAi(found))
         }
         CredentialScheme::Azure => {
@@ -252,7 +266,7 @@ pub(super) async fn credentials(
 }
 
 pub async fn openai_credentials(
-    provider: &str,
+    provider: &ProviderIdentity,
     base: Option<&str>,
     key: Option<&SecretString>,
     settings: &Settings,
@@ -263,7 +277,7 @@ pub async fn openai_credentials(
     let keys = [key, settings.api_key.as_ref()];
     let [given, global] = keys.map(|tier| tier.map(SecretString::expose_secret));
     // B9210 keeps the OpenAI key and organization off third-party transcription hosts.
-    if !OpenAiSpeech::CREDENTIAL_PROVIDERS.contains(&provider) {
+    if !OpenAiSpeech::CREDENTIAL_PROVIDERS.contains(provider) {
         return Ok(OpenAiCredentials {
             api_base,
             api_key: live_value(secrets, &[given, global], &[], read).await?,

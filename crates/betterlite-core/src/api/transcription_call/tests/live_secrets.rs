@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::resolution::ProviderIdentity;
 use betterlite_openai::api::audio_file_input::AudioFile;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use rstest::rstest;
@@ -16,6 +17,7 @@ use crate::api::resource_sdk_settings::live_chains::fixtures::{
 };
 use crate::api::transcription_call::call::TranscriptionCall;
 use crate::api::transcription_call::error::{AsyncTranscriptionError, TranscriptionError};
+use crate::api::transcription_call::plan::openai_credentials;
 use betterlite_error::error::ErrorClass;
 
 const KEY: &str = "OPENAI_API_KEY";
@@ -298,6 +300,25 @@ async fn live_atranscription_maps_a_managed_boolean_as_a_connection_error() {
     assert!(matches!(error.class, ErrorClass::ApiConnection(_)));
     assert!(error.message.contains(ORG));
     assert_eq!(reads(&reader), ["OPENAI_BASE_URL", "OPENAI_API_BASE", ORG]);
+}
+
+#[tokio::test]
+async fn live_custom_slug_cannot_claim_openai_credentials() {
+    let reader = recording(&[(KEY, "private"), (ORG, "private")]);
+    let harness = managed(&reader);
+    let provider = ProviderIdentity::Custom(String::from("openai"));
+    let credentials = openai_credentials(
+        &provider,
+        Some("https://custom.test/v1"),
+        None,
+        &harness.settings,
+        &harness.secrets,
+    )
+    .await
+    .unwrap();
+    assert!(credentials.api_key.is_none());
+    assert!(credentials.organization.is_none());
+    assert!(reads(&reader).is_empty());
 }
 
 #[tokio::test]

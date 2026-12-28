@@ -129,11 +129,8 @@ where
     Dispatch: TranscriptionDispatch,
 {
     let plan = branch.plan;
-    if matches!(plan.slug.as_str(), "azure" | "azure_ai") && plan.config.is_none() {
-        return provider(service, CredentialScheme::Azure, branch).await;
-    }
-    if plan.openai_transport {
-        return provider(service, CredentialScheme::OpenAi, branch).await;
+    if let Some(scheme) = &plan.credential_scheme {
+        return provider(service, scheme, branch).await;
     }
     let injected = match plan.slug.as_str() {
         "nvidia_riva" => Some(InjectedTarget::Riva),
@@ -157,7 +154,7 @@ where
 // the two transports main selects before its injected branches, each with its own credential chain
 async fn provider<Dispatch>(
     service: &Transcriptions<'_, Dispatch>,
-    scheme: CredentialScheme,
+    scheme: &CredentialScheme,
     branch: &BranchCall<'_>,
 ) -> Result<TranscriptionAnswer, TranscriptionError<Dispatch::Error>>
 where
