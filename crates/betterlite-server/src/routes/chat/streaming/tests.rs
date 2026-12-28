@@ -26,6 +26,7 @@ use betterlite_openai::text_completion_execution::{
 use betterlite_openai::text_completion_response::CompletionResponse;
 use betterlite_openai::text_completion_transport::error::TextCompletionError;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
+use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use futures_util::{StreamExt as _, stream};
 use rand::SeedableRng as _;
@@ -329,14 +330,8 @@ async fn mock_calls_behavior_tests_behavior(
 #[case::oversized(Ok(vec![b'x'; 0x0010_0001]))]
 #[tokio::test]
 async fn stream_error_ends_relay(#[case] input: Result<Vec<u8>, HttpError>) {
-    let source = RelaySource {
-        origin: Origin::Provider(ProviderOrigin::new("openai")),
-        upstream: stream::iter(vec![input, Ok(b"data: [DONE]\n\n".to_vec())]).boxed(),
-        parser: SseParser::default(),
-        model: String::from("group"),
-        include_usage: false,
-        executor: Arc::new(executor_for(&config_for(TEXT_CALL_CONFIG))),
-    };
+    let mut source = empty_relay();
+    source.upstream = stream::iter(vec![input, Ok(b"data: [DONE]\n\n".to_vec())]).boxed();
     let (event, remaining) = next_frame::<RelaySource, io::Error>(Pump::new(source))
         .await
         .unwrap();
@@ -348,22 +343,25 @@ async fn stream_error_ends_relay(#[case] input: Result<Vec<u8>, HttpError>) {
     );
 }
 
-#[tokio::test]
-async fn an_ended_upstream_writes_the_done_frame() {
-    let mut source = RelaySource {
+fn empty_relay() -> RelaySource {
+    let executor = Arc::new(executor_for(&config_for(TEXT_CALL_CONFIG)));
+    RelaySource {
         origin: Origin::Provider(ProviderOrigin::new("openai")),
+        usage: Accumulator::default(),
         upstream: stream::empty().boxed(),
         parser: SseParser::default(),
         model: String::from("group"),
         include_usage: false,
-        executor: Arc::new(executor_for(&config_for(TEXT_CALL_CONFIG))),
-    };
+        executor,
+    }
+}
+
+#[tokio::test]
+async fn an_ended_upstream_writes_the_done_frame() {
+    let mut source = empty_relay();
     let mut pending = VecDeque::new();
     assert!(source.fill(&mut pending).await.unwrap());
-    assert_eq!(
-        pending.into_iter().collect::<Vec<Bytes>>(),
-        vec![Bytes::from_static(b"data: [DONE]\n\n")]
-    );
+    assert_eq!(pending, [Bytes::from_static(b"data: [DONE]\n\n")]);
 }
 
 #[rstest]

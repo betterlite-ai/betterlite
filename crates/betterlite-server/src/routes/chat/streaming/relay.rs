@@ -18,17 +18,20 @@ use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::{
     CompletionAnswer, CompletionCallAnswer, CompletionStreamAnswer,
 };
-use betterlite_openai::text_completion_stream::chat_chunk;
+use betterlite_openai::text_completion_stream::{DONE_FRAME, chat_chunk};
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use betterlite_provider::anthropic_dispatch::AnthropicResult;
 use betterlite_provider::anthropic_dispatch::gateway::reply::AnthropicReply;
 use betterlite_provider::operation::OperationResult;
 use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
 use betterlite_provider::self_hosted_dispatch::SelfHostedResult;
+use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_provider::vertex_dispatch::VertexAiResult;
-use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as TextChunk;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
+use serde::Serialize;
+
+use super::items::next_batch;
 
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
@@ -43,6 +46,7 @@ pub(super) struct RelaySource {
     pub(super) model: String,
     pub(super) include_usage: bool,
     pub(super) origin: Origin,
+    pub(super) usage: Accumulator,
     pub(super) executor: Arc<ChatExecutor>,
 }
 
@@ -51,19 +55,8 @@ impl FrameSource<io::Error> for RelaySource {
     type Item = Bytes;
 
     async fn fill(&mut self, pending: &mut VecDeque<Bytes>) -> Result<bool, io::Error> {
-        let events = match self.upstream.next().await {
-            Some(Ok(chunk)) => self.parser.push(&chunk).map_err(io::Error::other)?,
-            Some(Err(error)) => return Err(io::Error::other(error)),
-            None => {
-                pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
-                return Ok(true);
-            }
-        };
-        for event in events {
-            if event == b"[DONE]" {
-                pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
-                return Ok(true);
-            }
+        let batch = next_batch(&mut self.upstream, &mut self.parser).await?;
+        for event in batch.events {
             let redactor = &self.executor.redactor;
             let sanitized = match Event::decode(&event, &self.model, &self.origin, Some(redactor))
                 .map_err(io::Error::other)?
@@ -76,14 +69,29 @@ impl FrameSource<io::Error> for RelaySource {
                 Event::Chunk(bytes) => bytes,
             };
             if let Some(chunk) =
-                client_frame(&sanitized, &self.model, self.include_usage, &self.origin)?
+                client_frame(&sanitized, &self.model, &mut self.usage, &self.origin)?
             {
-                let text = serde_json::to_string(&chunk).map_err(io::Error::other)?;
-                pending.push_back(Bytes::from(format!("data: {text}\n\n")));
+                pending.push_back(chat_bytes(&chunk)?);
             }
         }
-        Ok(false)
+        if batch.finished {
+            let usage = self.usage.finish().map_err(io::Error::other)?;
+            if self.include_usage
+                && let Some(closing) = usage
+            {
+                pending.push_back(chat_bytes(&closing)?);
+            }
+            pending.push_back(Bytes::from_static(DONE_FRAME.as_bytes()));
+        }
+        Ok(batch.finished)
     }
+}
+
+fn chat_bytes<T: Serialize>(chunk: &T) -> Result<Bytes, io::Error> {
+    let mut frame = b"data: ".to_vec();
+    serde_json::to_writer(&mut frame, chunk).map_err(io::Error::other)?;
+    frame.extend_from_slice(b"\n\n");
+    Ok(Bytes::from(frame))
 }
 
 pub(super) struct TextSource {
@@ -98,35 +106,30 @@ impl FrameSource<HttpError> for TextSource {
 
     async fn fill(&mut self, pending: &mut VecDeque<Bytes>) -> Result<bool, HttpError> {
         let Some(item) = self.stream.next().await else {
-            pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
+            pending.push_back(Bytes::from_static(DONE_FRAME.as_bytes()));
             return Ok(true);
         };
         let chunk = item.map_err(|error| {
             tracing::warn!(message = %error, "the text provider stream failed");
             HttpError::Timeout
         })?;
-        pending.extend(text_frame(&chunk, &self.model, self.include_usage)?);
+        let frame = chat_chunk(&chunk, &self.model, self.include_usage)
+            .map_err(io::Error::other)
+            .and_then(|value| value.as_ref().map(chat_bytes).transpose())
+            .map_err(|error| {
+                tracing::warn!(message = %error, "the text chunk could not be written");
+                HttpError::Timeout
+            })?;
+        pending.extend(frame);
         Ok(false)
     }
 }
 
-fn text_frame(
-    chunk: &TextChunk,
-    model: &str,
-    include_usage: bool,
-) -> Result<Option<Bytes>, HttpError> {
-    let framed = chat_chunk(chunk, model, include_usage).map_err(|error| {
-        tracing::warn!(message = %error, "the text chunk could not be written");
-        HttpError::Timeout
-    })?;
-    let Some(value) = framed else {
-        return Ok(None);
-    };
-    let text = serde_json::to_string(&value).map_err(|error| {
-        tracing::warn!(message = %error, "the text chunk could not be written");
-        HttpError::Timeout
-    })?;
-    Ok(Some(Bytes::from(format!("data: {text}\n\n"))))
+fn includes_usage(request: &ChatRequest) -> bool {
+    request
+        .stream_options
+        .as_ref()
+        .is_some_and(|chosen| chosen.include_usage == Some(true))
 }
 
 pub(super) fn relay_bytes(
@@ -138,13 +141,11 @@ pub(super) fn relay_bytes(
     let source = RelaySource {
         upstream,
         origin,
+        usage: Accumulator::default(),
         executor,
         parser: SseParser::default(),
         model: request.model.clone().unwrap_or_default(),
-        include_usage: request
-            .stream_options
-            .as_ref()
-            .is_some_and(|chosen| chosen.include_usage == Some(true)),
+        include_usage: includes_usage(request),
     };
     stream::unfold(Pump::new(source), next_frame)
 }
@@ -161,12 +162,8 @@ pub(super) fn answered_result(
             buffered_result(&answer, convert, request.model.as_deref(), created)
         }
         (TextCallMode::Streamed, CompletionCallAnswer::Streamed(answer)) => {
-            let include_usage = request
-                .stream_options
-                .as_ref()
-                .is_some_and(|chosen| chosen.include_usage == Some(true));
             let model = request.model.clone().unwrap_or_default();
-            Ok(streamed_result(answer, model, include_usage))
+            Ok(streamed_result(answer, model, includes_usage(request)))
         }
         _ => Err(ChatFailure::Mismatched),
     }

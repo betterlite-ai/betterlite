@@ -1,4 +1,5 @@
 use std::fmt::Display;
+use std::io;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_http::error::HttpError;
@@ -7,6 +8,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::stream::SseParser;
+use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 
@@ -45,7 +47,6 @@ struct Read {
 enum Decoded {
     Chunk(JsonObject),
     Skipped,
-    Done,
     Failed(StreamFailure),
 }
 
@@ -55,6 +56,7 @@ pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment)
         source,
         origin: Origin::from(deployment),
         parser: SseParser::default(),
+        usage: Accumulator::default(),
     };
     async_stream::stream! {
         loop {
@@ -79,48 +81,53 @@ pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment)
     .boxed()
 }
 
+pub(super) struct Batch {
+    pub(super) events: Vec<Vec<u8>>,
+    pub(super) finished: bool,
+}
+
+// A final unterminated SSE event can still carry the provider's last usage report.
+pub(super) async fn next_batch(
+    upstream: &mut BoxStream<'static, Result<Vec<u8>, HttpError>>,
+    parser: &mut SseParser,
+) -> io::Result<Batch> {
+    let next = upstream
+        .next()
+        .await
+        .transpose()
+        .map_err(io::Error::other)?;
+    let mut events = match next.as_deref() {
+        Some(bytes) => parser.push(bytes).map_err(io::Error::other)?,
+        None => parser.finish(),
+    };
+    let done = events.iter().position(|event| event == b"[DONE]");
+    if let Some(position) = done {
+        events.truncate(position);
+    }
+    Ok(Batch {
+        events,
+        finished: next.is_none() || done.is_some(),
+    })
+}
+
 struct Reader {
     source: UpstreamItems,
     origin: Origin,
     parser: SseParser,
+    usage: Accumulator,
 }
 
 impl Reader {
     async fn read(&mut self) -> Read {
-        let events = match self.source.upstream.next().await {
-            Some(Ok(bytes)) => match self.parser.push(&bytes) {
-                Ok(events) => events,
-                Err(error) => return failed_read(&error),
-            },
-            Some(Err(error)) => return failed_read(&error),
-            None => {
-                let rest = self.parser.finish();
-                let last = self.decoded(rest);
-                let ending = match last.ending {
-                    Ending::Open | Ending::Finished => Ending::Finished,
-                    Ending::Failed => Ending::Failed,
-                };
-                return Read {
-                    items: last.items,
-                    ending,
-                };
-            }
+        let batch = match next_batch(&mut self.source.upstream, &mut self.parser).await {
+            Ok(batch) => batch,
+            Err(error) => return failed_read(&error),
         };
-        self.decoded(events)
-    }
-
-    fn decoded(&self, events: Vec<Vec<u8>>) -> Read {
-        let mut items = Vec::with_capacity(events.len());
-        for event in events {
+        let mut items = Vec::with_capacity(batch.events.len());
+        for event in batch.events {
             match self.decode(&event) {
                 Decoded::Chunk(body) => items.push(Ok(self.logged_chunk(body))),
                 Decoded::Skipped => {}
-                Decoded::Done => {
-                    return Read {
-                        items,
-                        ending: Ending::Finished,
-                    };
-                }
                 Decoded::Failed(failure) => {
                     items.push(Err(failure));
                     return Read {
@@ -130,16 +137,39 @@ impl Reader {
                 }
             }
         }
+        if batch.finished {
+            return self.finished(items);
+        }
         Read {
             items,
             ending: Ending::Open,
         }
     }
 
-    fn decode(&self, event: &[u8]) -> Decoded {
-        if event == b"[DONE]" {
-            return Decoded::Done;
+    fn finished(&mut self, mut items: Vec<Item>) -> Read {
+        match self.usage.finish() {
+            Ok(Some(body)) => {
+                let closing = self.logged_chunk(body);
+                if self.source.include_usage {
+                    items.push(Ok(closing));
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                items.push(Err(relay_failure(&error)));
+                return Read {
+                    items,
+                    ending: Ending::Failed,
+                };
+            }
         }
+        Read {
+            items,
+            ending: Ending::Finished,
+        }
+    }
+
+    fn decode(&mut self, event: &[u8]) -> Decoded {
         let source = &self.source;
         let redactor = Some(&source.executor.redactor);
         let sanitized = match Event::decode(event, &source.model, &self.origin, redactor) {
@@ -147,17 +177,9 @@ impl Reader {
             Ok(Event::Failed(envelope)) => return Decoded::Failed(provider_failure(&envelope)),
             Err(error) => return Decoded::Failed(relay_failure(&error)),
         };
-        match client_frame(
-            &sanitized,
-            &source.model,
-            source.include_usage,
-            &self.origin,
-        ) {
-            Ok(Some(Json::Object(body))) => Decoded::Chunk(body),
-            Ok(
-                Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
-                | None,
-            ) => Decoded::Skipped,
+        match client_frame(&sanitized, &source.model, &mut self.usage, &self.origin) {
+            Ok(Some(body)) => Decoded::Chunk(body),
+            Ok(None) => Decoded::Skipped,
             Err(error) => Decoded::Failed(relay_failure(&error)),
         }
     }

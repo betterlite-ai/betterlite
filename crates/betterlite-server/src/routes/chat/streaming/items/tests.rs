@@ -1,6 +1,8 @@
 #![cfg(test)]
 
-use rstest::rstest;
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use axum::http::StatusCode;
 use betterlite_http_fixture::reply::reply;
@@ -12,12 +14,19 @@ use betterlite_logging::logging_state::parked_stream::{ParkedArgs, StreamComplet
 use betterlite_logging::passthrough_stream_lifecycle::ports::StreamWork;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::stream::SseParser;
+use betterlite_streaming::stream_chunk_shaping::records::JsonObject as HiddenParams;
+use betterlite_streaming::stream_usage_assembly::wire::Usage;
+use betterlite_streaming::streamed_response_assembly::cost::{
+    CostError, CostInput, StreamLogging, stamp_usage_cost,
+};
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use rstest::rstest;
+use rust_decimal::Decimal;
+use serde::Deserialize;
 use tokio_util::task::TaskTracker;
 
-use super::{UpstreamItems, provider_failure, upstream_items};
+use super::{UpstreamItems, next_batch, provider_failure, upstream_items};
 use crate::app::inference::chat_stream::{
     end_of_stream::StreamEnd,
     logged_request,
@@ -25,8 +34,12 @@ use crate::app::inference::chat_stream::{
     snapshot::ChunkLog,
     tests::{DONE, booted, config},
 };
-use crate::routes::chat::streaming::{relay::relay_bytes, tests::bedrock_exchange};
+use crate::routes::chat::streaming::{
+    relay::{TextSource, relay_bytes},
+    tests::bedrock_exchange,
+};
 use crate::routes::completions::streaming::chunks::{Origin, ProviderOrigin};
+use crate::routes::completions::streaming::pump::FrameSource as _;
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use crate::sse_data_generator::types::{FailureKind, FailureParam, FailureType, StreamFailure};
@@ -99,6 +112,23 @@ const DECLINE: &str =
     r#"{"model":"chat","messages":[],"stream":true,"stream_options":{"include_usage":false}}"#;
 const ABSENT: &str = r#"{"model":"chat","messages":[],"stream":true}"#;
 
+#[derive(Deserialize)]
+struct Closing {
+    usage: Usage,
+}
+
+struct Calculator;
+
+impl StreamLogging for Calculator {
+    fn provider(&self) -> Option<&str> {
+        Some("openai")
+    }
+
+    fn response_cost(&self, _: &CostInput<'_>) -> Result<Option<Decimal>, CostError> {
+        Ok(Some(Decimal::ONE))
+    }
+}
+
 fn assert_visible(events: &[String], cost: Option<&str>) {
     assert!(events[0].contains(r#""content":"paid""#), "{events:?}");
     assert!(events[1].contains(r#""finish_reason":"stop""#));
@@ -111,7 +141,14 @@ fn assert_visible(events: &[String], cost: Option<&str>) {
             closing.contains(r#""choices":[{"index":0,"delta":{}}]"#),
             "{closing}"
         );
-        assert!(closing.contains(&format!(r#""cost":{price}"#)), "{closing}");
+        let parsed: Closing = serde_json::from_str(closing.trim_start_matches("data: ")).unwrap();
+        assert_eq!(parsed.usage.cost.unwrap().to_string(), price);
+        let input = CostInput {
+            model: "chat",
+            usage: &parsed.usage,
+            hidden_params: &HiddenParams::new(),
+        };
+        assert_eq!(stamp_usage_cost(&input, Some(&Calculator)).unwrap(), None);
         assert_eq!(closing.matches("usage").count(), 1);
     } else {
         assert_eq!(events.len(), 2, "{events:?}");
@@ -123,6 +160,7 @@ fn assert_visible(events: &[String], cost: Option<&str>) {
 #[case::openai_eof("openai", ASK, "", Some("0.0125"))]
 #[case::bedrock_done("bedrock", ASK, DONE, Some("0.0125"))]
 #[case::report_at_eof("azure", ASK, UPDATE, Some("0"))]
+#[case::extra_after_done("openai", ASK, "data: [DONE]\n\ndata: bad\n\n", Some("0.0125"))]
 #[case::no_option("openai", ABSENT, DONE, None)]
 #[case::declined("bedrock", DECLINE, "", None)]
 #[tokio::test]
@@ -157,7 +195,8 @@ async fn relay_closes_once_after_the_stop(
 async fn bedrock_runtime_preserves_price_through_later_counts() {
     let request = r#"{"model":"gateway-model","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
     let update = UPDATE.replace(r#""cost":0"#, r#""cost":null"#);
-    let events = format!("{EARLY}{STOP}{update}\n\n{DONE}");
+    let content = EARLY.replace(r#""role":"assistant","#, "");
+    let events = format!("{content}{STOP}{update}\n\n{DONE}");
     let response = reply("200 OK", &[("content-type", "text/event-stream")], &events);
     let (status, _, text, _) =
         bedrock_exchange("bedrock/chat_completions/test", request, response).await;
@@ -165,6 +204,7 @@ async fn bedrock_runtime_preserves_price_through_later_counts() {
     let mut frames: Vec<_> = text.split_terminator("\n\n").map(str::to_owned).collect();
     assert_eq!(frames.pop().as_deref(), Some("data: [DONE]"));
     assert_visible(&frames, Some("0.0125"));
+    assert!(frames[0].contains(r#""role":"assistant""#));
     assert!(frames[2].contains(r#""total_tokens":7"#));
 }
 
@@ -213,6 +253,7 @@ fn logged_end(server: &Arc<ServerState>) -> (StreamEnd, Arc<Mutex<LoggingState>>
 #[case::done(true, DONE, "0.0125")]
 #[case::eof(true, "", "0.0125")]
 #[case::hidden(false, DONE, "0.0125")]
+#[case::done_before_bad(true, "data: [DONE]\n\ndata: bad\n\n", "0.0125")]
 #[case::hidden_update(false, UPDATE, "0")]
 #[case::late_update(true, UPDATE, "0")]
 #[tokio::test]
@@ -236,7 +277,7 @@ async fn generator_bills_the_actual_closing_report(
     let visible: Vec<_> = upstream_items(source, server.executor.deployments.first().unwrap())
         .map_ok(|item| {
             let StreamItem::Chunk(chunk) = item else {
-                panic!("expected a projected chat chunk")
+                panic!("expected a projected chat chunk");
             };
             serde_json::to_string(&chunk.body).unwrap()
         })
@@ -257,4 +298,30 @@ async fn generator_bills_the_actual_closing_report(
         assembled.pointer("/_hidden_params/response_cost"),
         Some(price)
     );
+}
+
+#[tokio::test]
+async fn done_discards_the_rest_of_the_batch() {
+    let events = format!("{EARLY}{DONE}{UPDATE}\n\n");
+    let mut upstream = stream::iter([Ok(events.into_bytes())]).boxed();
+    let mut parser = SseParser::default();
+    let batch = next_batch(&mut upstream, &mut parser).await.unwrap();
+    assert!(batch.finished);
+    assert_eq!(
+        batch.events,
+        [EARLY.trim().strip_prefix("data: ").unwrap().as_bytes()]
+    );
+}
+
+#[tokio::test]
+async fn text_bridge_writes_done_at_eof() {
+    let mut source = TextSource {
+        stream: stream::empty().boxed(),
+        model: String::from("chat"),
+        include_usage: true,
+    };
+    let mut pending = VecDeque::new();
+    assert!(source.fill(&mut pending).await.unwrap());
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].as_ref(), DONE.as_bytes());
 }
