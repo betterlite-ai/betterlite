@@ -100,10 +100,10 @@ impl<T: WorkloadIdentityTransport> Client<T> {
         let retries = u64::try_from(self.state.default_max_retries)
             .map_err(|_| argument("DEFAULT_MAX_RETRIES", "a nonnegative integer"))?;
         let headers = request_headers(&self.state.environment)?;
-        let failure = |error| moderation_failure(error, &deployment.litellm_model, &self.state);
-        let url = deployment
-            .endpoint_for("moderations")
-            .map_err(|source| failure(ModerationError::Endpoint { source }))?;
+        let model = &deployment.litellm_model;
+        let url = deployment.endpoint_for("moderations").map_err(|source| {
+            moderation_failure(ModerationError::Endpoint { source }, model, &self.state)
+        })?;
         let body = serde_json::to_vec(request).map_err(EndpointError::Invalid)?;
         let (mut attempt, mut backoff) = (0_u64, Duration::from_millis(500));
         loop {
@@ -127,7 +127,7 @@ impl<T: WorkloadIdentityTransport> Client<T> {
                 backoff = backoff.saturating_mul(2).min(Duration::from_secs(8));
                 continue;
             }
-            return finish(result, &deployment.litellm_model, &self.state);
+            return finish(result, model, &self.state);
         }
     }
 
