@@ -9,6 +9,7 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::embedding::route_error;
 use betterlite_core::routes::CallType;
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
@@ -27,6 +28,7 @@ use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::provider_fields::provider_body;
 use crate::routing::router_weights::scope;
 use crate::routing::router_weights::strip_untrusted_root_controls;
+use crate::server::chat_setup::entry::RowError;
 use crate::state::ServerState;
 
 use super::cached::{Logged, Served, embedding_attempt};
@@ -82,9 +84,11 @@ async fn selected(
     server: &Arc<ServerState>,
     model: Option<&str>,
     caller: &IntakeCaller,
-) -> Result<ChatDeployment, read_through::NotFound> {
+    call_id: &str,
+) -> Result<ChatDeployment, Box<Response>> {
     let rows = &server.embeddings.executor;
-    if let Ok(row) = scope(caller, model).await.pick(rows)
+    let selection = scope(caller, model).await.pick(rows);
+    if let Ok(row) = selection
         && let Some(index) = rows.deployments.iter().position(|item| addr_eq(item, row))
     {
         let log = Arc::new(TracingCallLog);
@@ -92,8 +96,26 @@ async fn selected(
         state.calls = Arc::new(Bound(Arc::clone(server), Arc::clone(&state.calls), index));
         return Ok(row.clone());
     }
+    if let Err(ChatError::UnknownModel { model: group }) = selection
+        && let Some(errors) = server.embeddings.failures.get(&group)
+        && let Some(source) = errors.first()
+    {
+        let message = match source {
+            RowError::Encode(_) => "the embedding deployment could not be decoded",
+            RowError::Section(_) => "the embedding deployment settings are invalid",
+            RowError::Setup(_) => "the embedding deployment could not be resolved",
+        };
+        return Err(Box::new(internal_message(
+            message,
+            call_id,
+            None,
+            &rows.redactor,
+        )));
+    }
     state.executor = Arc::clone(rows);
-    read_through::route(state, model, caller).await
+    read_through::route(state, model, caller)
+        .await
+        .map_err(|missing| Box::new(read_through::not_found_response(missing, call_id)))
 }
 
 // the typed request read from the step's data, so hook edits reach the provider, routed on the model the step hands back
@@ -119,9 +141,9 @@ async fn routed_embedding(
     strip_untrusted_root_controls(&mut parsed.passthrough);
     let model = hooked.data.get("model").and_then(JsonValue::as_str);
     let mut bound = state.clone();
-    let deployment = match selected(&mut bound, &request.server, model, caller).await {
+    let deployment = match selected(&mut bound, &request.server, model, caller, &call_id).await {
         Ok(deployment) => deployment,
-        Err(not_found) => return read_through::not_found_response(not_found, &call_id),
+        Err(response) => return *response,
     };
     let logging = Some(&hooked.logging);
     let exit = match SuccessExit::for_step(&request.server, logging, false).await {

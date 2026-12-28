@@ -6,11 +6,12 @@ use betterlite_config::sections::{
 };
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_models::model_registration::JsonObject;
-use betterlite_provider::provider::embedding::{Adapter, Workers};
+use betterlite_provider::provider::embedding::Workers;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use serde_json::Deserializer;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -154,6 +155,7 @@ pub(crate) struct Embeddings {
     pub(crate) executor: Arc<ChatExecutor>,
     pub(crate) workers: Workers,
     pub(crate) rows: Vec<Settings>,
+    pub(crate) failures: BTreeMap<String, Vec<RowError>>,
 }
 
 pub(crate) struct Settings {
@@ -164,42 +166,41 @@ pub(crate) struct Settings {
 }
 
 pub(crate) fn setup(config: &Config, chat: &ChatExecutor, shared: &Shared) -> Box<Embeddings> {
-    let mut deployments = Vec::new();
-    let catalog = &chat.model_cost.load().catalog;
-    let adapted = |row: &ChatDeployment| Adapter::select(row, catalog).is_some();
-    let router = shared
-        .router
-        .get()
-        .filter(|_| chat.deployments.iter().any(adapted));
-    let rows = if let Some(installed_router) = router {
-        let snapshot = installed_router.catalog_snapshot();
+    let mut failures = BTreeMap::<String, Vec<RowError>>::new();
+    let (deployments, rows) = if let Some(router) = shared.router.get() {
+        let snapshot = router.catalog_snapshot();
+        let mut environment = shared.environment.clone();
+        // RowInputs already takes the loader's global policy from openai_defaults(config).
+        environment.remove("LITELLM_DROP_PARAMS");
         let inputs = RowInputs::new(
             config,
-            shared.environment.clone(),
+            environment,
             Arc::clone(&chat.model_cost),
             Arc::new(azure_runtime::build(config)),
         );
-        let mut rows = Vec::new();
-        for spec in &snapshot.models {
-            match installed(spec, &inputs) {
-                Ok((deployment, settings)) if adapted(&deployment) => {
-                    deployments.push(deployment);
-                    rows.push(settings);
+        snapshot
+            .models
+            .iter()
+            .filter_map(|spec| match installed(spec, &inputs) {
+                Ok(row) => Some(row),
+                Err(source) => {
+                    tracing::warn!(model = spec.model_name, "invalid embedding row");
+                    failures
+                        .entry(spec.model_name.clone())
+                        .or_default()
+                        .push(source);
+                    None
                 }
-                Ok(_) => {}
-                Err(_error) => tracing::warn!(model = spec.model_name, "invalid embedding row"),
-            }
-        }
-        deployments.extend(chat.deployments.iter().filter(|row| !adapted(row)).cloned());
-        rows
+            })
+            .unzip()
     } else {
-        deployments.clone_from(&chat.deployments);
-        configured(config)
+        (chat.deployments.clone(), configured(config))
     };
     Box::new(Embeddings {
         executor: Arc::new(selection_executor(chat, deployments)),
         workers: Workers::default(),
         rows,
+        failures,
     })
 }
 

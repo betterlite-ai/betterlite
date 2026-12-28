@@ -31,8 +31,9 @@ use tower::ServiceExt as _;
 
 use super::{EmbeddingError, embedding_port_failure, embedding_routes, failed_route, render};
 use crate::api::request_intake::IntakeCaller;
+use crate::proxy_router::tests::router_over;
 use crate::route_read_through::ModelReadThrough;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{executor_and_shared, state_for};
 use crate::routing::router_weights::scope;
 use crate::server::chat_setup::provider_call::{CallError, Runtimes};
 use crate::server::chat_setup::{ChatSetupError, chat_executor};
@@ -76,6 +77,37 @@ fn weighted(group: &str, id: &str) -> AuthContext {
     let fields = serde_json::from_str(&saved).unwrap();
     auth.principal.source_key.0 = Some(UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap());
     auth
+}
+
+#[tokio::test]
+async fn installed_embedding_keeps_the_normalized_drop_policy() {
+    let lookup = BTreeMap::from([("LITELLM_DROP_PARAMS".to_owned(), "always".to_owned())]);
+    let loader = ConfigLoader { lookup };
+    let list = "- {model_name: emb, litellm_params: {model: huggingface/a/b, mock_response: [1]}}";
+    let config = loader.load(&format!("model_list:\n{list}")).unwrap();
+    let (chat, shared) = executor_and_shared(&config, loader.lookup, None);
+    let entries = serde_saphyr::from_str(list).unwrap();
+    assert!(shared.router.install(router_over(&config, entries)));
+    let state = Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)));
+    let router = adapters::routes(Arc::clone(&state));
+    let answer = post(router, adapters::TEXT, StatusCode::OK).await;
+    assert!(state.embeddings.executor.deployments[0].global_drop_params);
+    let reply: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(reply.data[0].embedding, [1.0_f64]);
+}
+
+#[tokio::test]
+async fn skipped_openai_weight_cannot_steal_a_huggingface_embedding() {
+    let rows = [
+        "model: openai/embed, weight: 1, tag_regex: ['('], mock_response: [9]",
+        "model: huggingface/org/embed, mock_response: [1]",
+    ];
+    let state = adapters::paired(rows, ["id: skipped", "id: kept"]);
+    let router = adapters::routes(Arc::new(state));
+    let (headers, answer) = exchange(router, adapters::TEXT, StatusCode::OK).await;
+    assert_eq!(headers["x-litellm-model-id"], "kept");
+    let reply: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(reply.data[0].embedding, [1.0_f64]);
 }
 
 #[tokio::test]
@@ -312,16 +344,9 @@ async fn mock_calls_behavior_tests_behavior() {
     let executor = executor_for(
         "model_list:\n  - {model_name: embed, litellm_params: {model: openai/embed, api_base: 'http://127.0.0.1:1', timeout: 0.1, mock_response: [0.1, 0.2]}}\n",
     );
-    let request = Request::post("/v1/embeddings")
-        .header("content-type", "application/json")
-        .body(Body::from(r#"{"model":"embed","input":"hello"}"#))
-        .expect("request");
-    let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
-        .oneshot(request)
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::OK);
-    let body = to_bytes(response.into_body(), 8192).await.expect("body");
+    let router = embedding_router(Arc::new(executor), None, None, &azure_composition());
+    let input = r#"{"model":"embed","input":"hello"}"#;
+    let body = post(router, input, StatusCode::OK).await;
     let reply: MockEmbeddingReply = serde_json::from_slice(&body).expect("reply");
     assert_eq!(reply.model, "embed");
     assert_eq!(reply.object, "list");
@@ -346,18 +371,9 @@ async fn a_mock_testing_param_is_rejected_on_embeddings(#[case] mocked: bool) {
     ]
     .concat();
     let executor = executor_for(&source);
-    let request = Request::post("/v1/embeddings")
-        .header("content-type", "application/json")
-        .body(Body::from(
-            r#"{"model":"embed","input":"hello","mock_timeout":true}"#,
-        ))
-        .expect("request");
-    let response = embedding_router(Arc::new(executor), None, None, &azure_composition())
-        .oneshot(request)
-        .await
-        .expect("response");
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let body = to_bytes(response.into_body(), 8192).await.expect("body");
+    let router = embedding_router(Arc::new(executor), None, None, &azure_composition());
+    let input = r#"{"model":"embed","input":"hello","mock_timeout":true}"#;
+    let body = post(router, input, StatusCode::BAD_REQUEST).await;
     let envelope: ErrorEnvelope = serde_json::from_slice(&body).expect("error JSON");
     assert_eq!(envelope.error.error_type, "invalid_request_error");
     assert_eq!(envelope.error.code, "400");
@@ -483,48 +499,32 @@ async fn provider(listener: TcpListener) -> String {
     String::from_utf8(received).unwrap()
 }
 
-#[tokio::test]
-async fn a_stripped_client_mock_field_never_reaches_the_embedding_provider() {
+async fn sent_to_provider(body: &str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/v1", listener.local_addr().unwrap());
     let source = format!(
         "model_list:\n  - {{model_name: embed, litellm_params: {{model: openai/embed, api_base: '{base}', api_key: k}}}}\n"
     );
     let executor = executor_for(&source);
-    let request = Request::post("/v1/embeddings")
-        .header("content-type", "application/json")
-        .body(Body::from(
-            r#"{"model":"embed","input":"hello","mock_response":{"choices":[{"logprobs":null}]},"mock_tool_calls":[{"function":{"arguments":"{}"}}]}"#,
-        ))
-        .expect("request");
-    let call =
-        embedding_router(Arc::new(executor), None, None, &azure_composition()).oneshot(request);
-    let (sent, answered) = tokio::join!(provider(listener), call);
-    let response = answered.expect("response");
-    assert_eq!(response.status(), StatusCode::OK);
+    let router = embedding_router(Arc::new(executor), None, None, &azure_composition());
+    let (sent, _answer) = tokio::join!(provider(listener), post(router, body, StatusCode::OK));
+    sent
+}
+
+#[tokio::test]
+async fn a_stripped_client_mock_field_never_reaches_the_embedding_provider() {
+    let sent = sent_to_provider(
+        r#"{"model":"embed","input":"hello","mock_response":{"choices":[{"logprobs":null}]},"mock_tool_calls":[{"function":{"arguments":"{}"}}]}"#,
+    ).await;
     assert!(!sent.contains("mock_response"), "{sent}");
     assert!(!sent.contains("mock_tool_calls"), "{sent}");
 }
 
 #[tokio::test]
 async fn router_controls_never_reach_the_embedding_provider() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}/v1", listener.local_addr().unwrap());
-    let source = format!(
-        "model_list:\n  - {{model_name: embed, litellm_params: {{model: openai/embed, api_base: '{base}', api_key: k}}}}\n"
-    );
-    let executor = executor_for(&source);
-    let request = Request::post("/v1/embeddings")
-        .header("content-type", "application/json")
-        .body(Body::from(
-            r#"{"model":"embed","input":"hello","weights":{"g":{"d":1}},"_router_weights":{"g":{"d":1}},"router_settings_override":{"weights":{}},"keep_field":"kept"}"#,
-        ))
-        .expect("request");
-    let call =
-        embedding_router(Arc::new(executor), None, None, &azure_composition()).oneshot(request);
-    let (sent, answered) = tokio::join!(provider(listener), call);
-    let response = answered.expect("response");
-    assert_eq!(response.status(), StatusCode::OK);
+    let sent = sent_to_provider(
+        r#"{"model":"embed","input":"hello","weights":{"g":{"d":1}},"_router_weights":{"g":{"d":1}},"router_settings_override":{"weights":{}},"keep_field":"kept"}"#,
+    ).await;
     assert!(sent.contains("keep_field"), "{sent}");
     assert!(!sent.contains(r#""weights""#), "{sent}");
     assert!(!sent.contains("_router_weights"), "{sent}");
