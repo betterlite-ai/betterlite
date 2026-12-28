@@ -135,6 +135,7 @@ deviations:
   why: Max's managed files and batches decision is open; preserve the absent-hook MIT behavior without importing enterprise code or imposing a license check.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L1561-L1569
 out_of_scope:
+- "B10652 owns MSAL token response handling (media type, identity claims, typed rejections) in the shared Azure username/password provider; B087 calls UsernamePasswordProvider and adds no grant decoder of its own."
 - B1031 owns upload helpers, B1032 upload registration, B1033 content registration/pump and B1034 get/list registration/page projection. Those factories mount from their own route stubs.
 - The managed continuation L1570-L1593 has no reachable MIT caller. Router/type checks and managed_files.afile_delete are not replaced with a fabricated hook, repository cleanup or B1018 owner policy.
 - B1020/B1021/B1019 own credential/requirement/ID rules, B2208 cloud classification, B003/B004 error/custom-header policy, B124 proxy callbacks and B1103 authenticated data preparation.
