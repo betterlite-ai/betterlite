@@ -8,11 +8,14 @@ use betterlite_redis::redis_client_reuse::error::ClientReuseError;
 use betterlite_redis::redis_live_client::LiveClientError;
 use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
 use betterlite_test_ports::refused_port::RefusedPort;
+use futures_util::future::join;
+use tokio::net::TcpListener;
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tracing::Level;
 
 use super::manager;
-use super::node::redis_node;
+use super::node::{redis_node, stall_startup_pings};
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::build_usage_redis;
 use crate::coord_redis_boot::init::{AdminPing, init_env_fallback};
@@ -133,10 +136,7 @@ async fn live_sentinel_retry_hides_the_service_from_fallback_and_hooks() {
     assert!(events.iter().all(|(_, message)| !message.contains(service)));
 }
 
-#[tokio::test]
-async fn live_fallback_attaches_when_each_startup_ping_fits_the_response_timeout() {
-    let mut tasks = JoinSet::new();
-    let port = redis_node(&mut tasks, Duration::ZERO, Duration::from_millis(250)).await;
+async fn attached_fallback_failures(port: u16) -> Arc<PingFailures> {
     let reader = manager(&[
         ("REDIS_HOST", "127.0.0.1"),
         ("REDIS_PORT", &port.to_string()),
@@ -158,7 +158,32 @@ async fn live_fallback_attaches_when_each_startup_ping_fits_the_response_timeout
     )
     .await
     .expect("the fallback PING gets its full response timeout");
-    tasks.shutdown().await;
     assert!(Arc::ptr_eq(&cache, &caches.spend.caches()[0]));
+    failures
+}
+
+#[tokio::test]
+async fn live_fallback_attaches_when_each_startup_ping_fits_the_response_timeout() {
+    let mut tasks = JoinSet::new();
+    let port = redis_node(&mut tasks, Duration::ZERO, Duration::from_millis(250)).await;
+    let failures = attached_fallback_failures(port).await;
+    tasks.shutdown().await;
     assert!(failures.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn live_timed_out_startup_pings_release_their_sockets_before_fallback() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let startup = attached_fallback_failures(port);
+    let (failures, ()) = timeout(
+        Duration::from_secs(3),
+        join(startup, stall_startup_pings(&listener)),
+    )
+    .await
+    .expect("both startup sockets must close before the fixture answers the fallback PING");
+    let events = failures.0.lock().unwrap();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].0, "async_ping");
+    assert_eq!(events[1].0, "redis_sync_ping");
 }

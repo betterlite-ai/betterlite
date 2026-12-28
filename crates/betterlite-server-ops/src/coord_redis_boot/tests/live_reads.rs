@@ -24,9 +24,8 @@ use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_test_ports::refused_port::RefusedPort;
+use futures_util::StreamExt as _;
 use futures_util::future::{Either, join, select};
-use futures_util::{SinkExt as _, StreamExt as _};
-use redis::{ValueCodec, from_redis_value};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use tokio::io::copy_bidirectional;
@@ -35,10 +34,9 @@ use tokio::runtime::Builder;
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout};
-use tokio_util::codec::Framed;
 use tracing::Level;
 
-use self::node::redis_node;
+use self::node::{await_command, redis_node};
 use super::support::{
     PingOutcome, RecordingCaches, RecordingProbe, block, capture_async_logs, environment, messages,
     params, settings, wiring,
@@ -320,17 +318,7 @@ where
     F: Future<Output = Result<T, CoordRedisError>>,
 {
     let seed = async {
-        let (socket, _peer) = listener.accept().await.unwrap();
-        let mut connection = Framed::new(socket, ValueCodec::default());
-        loop {
-            let command = connection.next().await.unwrap().unwrap();
-            let args = from_redis_value::<Vec<String>>(command).unwrap();
-            if args[0] == handshake {
-                break;
-            }
-            assert_eq!(args[0], "CLIENT");
-            connection.send(b"+OK\r\n".to_vec()).await.unwrap();
-        }
+        let mut connection = await_command(&listener, handshake).await;
         let mut workers = JoinSet::new();
         workers.spawn_blocking(|| {});
         timeout(Duration::from_millis(300), workers.join_next())
@@ -568,8 +556,9 @@ async fn live_cluster_info_timeout_keeps_the_default_version() {
     let wire = wiring();
     let cache = build_usage_redis(&config, &wire, &secrets).await.unwrap();
     assert_eq!(cache.redis_major_version, wire.default_major_version);
-    assert!(cache.transport.cluster_client.initialized());
+    assert!(!cache.transport.cluster_client.initialized());
     assert!(cache.admin.ping(None).await.unwrap());
+    assert!(cache.transport.cluster_client.initialized());
     tasks.shutdown().await;
 }
 
@@ -685,7 +674,8 @@ async fn live_fallback_pings_and_attaches_a_manager_held_host() {
         };
         client.unwrap()
     };
-    assert!(bridge.len() >= 2);
+    // INFO, the two startup probes and the fallback PING each use their own socket.
+    assert_eq!(bridge.len(), 4);
     assert_eq!(redis.transport.settings.port, Some(i64::from(port)));
     assert!(Arc::ptr_eq(&redis, &caches.spend.caches()[0]));
     bridge.shutdown().await;

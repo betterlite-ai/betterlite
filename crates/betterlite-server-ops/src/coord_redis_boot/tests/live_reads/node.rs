@@ -9,6 +9,36 @@ use tokio::task::JoinSet;
 use tokio::time::sleep;
 use tokio_util::codec::Framed;
 
+const INFO: &[u8] = b"$21\r\nredis_version:8.1.0\r\n\r\n";
+
+pub(super) async fn await_command(
+    listener: &TcpListener,
+    expected: &str,
+) -> Framed<TcpStream, ValueCodec> {
+    let (socket, _peer) = listener.accept().await.unwrap();
+    let mut connection = Framed::new(socket, ValueCodec::default());
+    loop {
+        let command = connection.next().await.unwrap().unwrap();
+        let args = from_redis_value::<Vec<String>>(command).unwrap();
+        if args[0] == expected {
+            return connection;
+        }
+        assert_eq!(args[0], "CLIENT");
+        connection.send(b"+OK\r\n".to_vec()).await.unwrap();
+    }
+}
+
+pub(super) async fn stall_startup_pings(listener: &TcpListener) {
+    let mut info = await_command(listener, "INFO").await;
+    info.send(INFO.to_vec()).await.unwrap();
+    let mut first = await_command(listener, "PING").await;
+    let mut second = await_command(listener, "PING").await;
+    assert!(first.next().await.is_none());
+    assert!(second.next().await.is_none());
+    let mut fallback = await_command(listener, "PING").await;
+    fallback.send(b"+PONG\r\n".to_vec()).await.unwrap();
+}
+
 struct Session {
     frames: Framed<TcpStream, ValueCodec>,
     slots: String,
@@ -56,7 +86,7 @@ impl Session {
                 }
                 "INFO" => {
                     sleep(self.info_delay).await;
-                    b"$21\r\nredis_version:8.1.0\r\n\r\n"
+                    INFO
                 }
                 _ => b"+OK\r\n",
             };
