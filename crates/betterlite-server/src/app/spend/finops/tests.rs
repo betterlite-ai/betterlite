@@ -156,31 +156,14 @@ async fn mount_fans_out_configured_vantage_loggers() {
         .vantage_loggers
         .register(Arc::new(FakeVantageLogger), VantageCallbackList::Callbacks);
     let _app = router(Arc::clone(&state), Router::new(), Router::new());
-    for list in [
-        VantageCallbackList::Callbacks,
-        VantageCallbackList::Success,
-        VantageCallbackList::Failure,
-        VantageCallbackList::AsyncSuccess,
-        VantageCallbackList::AsyncFailure,
-    ] {
-        assert!(state.shared.vantage_loggers.has_registered_in(list));
-    }
-    assert_eq!(
-        state
-            .shared
-            .vantage_loggers
-            .remove_from_list(VantageCallbackList::Callbacks),
-        1
-    );
-    for list in [
-        VantageCallbackList::Success,
-        VantageCallbackList::Failure,
-        VantageCallbackList::AsyncSuccess,
-        VantageCallbackList::AsyncFailure,
-    ] {
-        assert!(state.shared.vantage_loggers.has_registered_in(list));
-    }
-    assert_eq!(state.shared.vantage_loggers.snapshot().len(), 1);
+    let loggers = &state.shared.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::Callbacks));
+    assert_eq!(loggers.remove_from_list(VantageCallbackList::Callbacks), 1);
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    assert!(loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+    assert_eq!(loggers.snapshot().len(), 1);
 }
 
 #[tokio::test]
@@ -196,20 +179,12 @@ async fn mount_keeps_database_only_vantage_loggers_in_general_callbacks() {
         .vantage_loggers
         .register(Arc::new(FakeVantageLogger), VantageCallbackList::Callbacks);
     let _app = router(Arc::clone(&state), Router::new(), Router::new());
-    assert!(
-        state
-            .shared
-            .vantage_loggers
-            .has_registered_in(VantageCallbackList::Callbacks)
-    );
-    for list in [
-        VantageCallbackList::Success,
-        VantageCallbackList::Failure,
-        VantageCallbackList::AsyncSuccess,
-        VantageCallbackList::AsyncFailure,
-    ] {
-        assert!(!state.shared.vantage_loggers.has_registered_in(list));
-    }
+    let loggers = &state.shared.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::Callbacks));
+    assert!(!loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncFailure));
 }
 
 const DEADLINE: Duration = Duration::from_secs(15);

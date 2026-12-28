@@ -66,8 +66,7 @@ pub(crate) fn mount(router: Router, state: &ServerState) -> Router {
     router.merge(with_request_timeout(endpoints))
 }
 
-// LiteLLM's _init_litellm_callbacks fans configured CustomLogger instances out of the
-// general callback list into the success, failure and async lists at startup
+// LiteLLM's _init_litellm_callbacks fans configured Vantage loggers out to the success, failure and async lists
 fn fan_out_configured_loggers(callbacks: &[String], loggers: &VantageLoggers) {
     if !callbacks
         .iter()
