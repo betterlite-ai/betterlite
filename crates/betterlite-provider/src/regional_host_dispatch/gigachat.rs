@@ -131,7 +131,7 @@ pub struct GigachatFilesSettings<'settings> {
 // the dependencies the uploader is built from, each injected by the caller that keeps the uploader alive
 pub struct GigachatUploadDeps<'deps> {
     pub client: &'deps ProxiedClient,
-    pub policy: &'deps UserUrlPolicy,
+    pub urls: &'deps UserUrlFetcher<SystemResolver>,
     pub bearer: Arc<dyn GigachatBearer>,
     pub ids: Arc<dyn IdSource>,
 }
@@ -148,7 +148,10 @@ pub fn uploader(
         credentials: settings.credentials.cloned(),
         api_base: settings.api_base.map(str::to_owned),
         api_base_env: settings.api_base_env.map(str::to_owned),
-        downloader: image_downloader(deps.client, deps.policy),
+        downloader: ImageDownloader {
+            urls: deps.urls.clone(),
+            client: deps.client.clone(),
+        },
     };
     GigachatFileUploader::new(
         ProxiedGigachatTransport(deps.client.clone()),

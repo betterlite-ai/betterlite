@@ -1,0 +1,13 @@
+id: B10650
+milestone: R2 bug fixes
+title: "Auth tests and the blocked deployment test are red on main after B1032 and B8636"
+status: todo
+depends_on: []
+file: tasks/B10650-auth-route-fixtures-and-blocked-deployments.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
