@@ -169,10 +169,12 @@ pub(in crate::router_call::endpoints) fn moderation_delay(
             let duration = Duration::try_from_secs_f64(delay).ok()?;
             return (delay <= 120.0_f64).then_some(duration);
         }
-    } else if !matches!(
+    }
+    if !matches!(
         result,
-        Err(TokenUnusable
-            | Network(Deadline(_) | ConnectTimeout(_) | Connect(_) | Request(_) | Body(_)))
+        Ok(_)
+            | Err(TokenUnusable
+                | Network(Deadline(_) | ConnectTimeout(_) | Connect(_) | Request(_) | Body(_)))
     ) {
         return None;
     }

@@ -217,13 +217,16 @@ impl ImageTransport<'_> {
 }
 
 // The shared moderation executor would add a model the caller omitted.
-pub(in crate::router_call::endpoints) async fn model_free<T: WorkloadIdentityTransport>(
+pub(in crate::router_call::endpoints) async fn model_free<T>(
     calls: &Calls<T>,
     deployment: &ChatDeployment,
     request: &ModerationRequest,
     sleeper: &dyn Sleeper,
     identity: Option<&WorkloadIdentityAuth<T>>,
-) -> client::Parsed {
+) -> client::Parsed
+where
+    T: WorkloadIdentityTransport,
+{
     let state = &calls.0;
     let retries = state.default_max_retries;
     let url = deployment
@@ -257,12 +260,15 @@ pub(in crate::router_call::endpoints) async fn model_free<T: WorkloadIdentityTra
     }
     Err(argument("DEFAULT_MAX_RETRIES", "a nonnegative integer"))
 }
-async fn authorized<T: WorkloadIdentityTransport>(
+async fn authorized<T>(
     mut request: OutboundRequest,
     deployment: &ChatDeployment,
     auth: Option<&WorkloadIdentityAuth<T>>,
     state: &SessionState,
-) -> Result<Reply, GenericError> {
+) -> Result<Reply, GenericError>
+where
+    T: WorkloadIdentityTransport,
+{
     let bearer = if let Some(identity) = auth {
         let exchange = Url::parse(TOKEN_EXCHANGE_URL).map_err(EndpointError::Invalid)?;
         let policy = resolve_httpx(&state.environment);

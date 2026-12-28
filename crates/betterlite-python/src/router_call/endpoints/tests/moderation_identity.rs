@@ -73,7 +73,10 @@ impl WorkloadIdentityTransport for IdentityExchange {
     }
 }
 
-fn test_calls<T: WorkloadIdentityTransport>(state: SessionState, exchange: Arc<T>) -> Calls<T> {
+fn test_calls<T>(state: SessionState, exchange: Arc<T>) -> Calls<T>
+where
+    T: WorkloadIdentityTransport,
+{
     let credentials = WorkloadIdentityCredentials::new(
         exchange,
         Arc::new(|| Duration::ZERO),
@@ -347,6 +350,7 @@ fn endpoint_refresh_failure(
     let config = identity_settings(path.to_str().unwrap(), None, retries, &[]);
     let answers = vec![reply("200 OK", &[], MODERATION); retries];
     let case = IdentityCase::new(&config, challenge, None, answers);
+    *case.calls.0.executor.random.lock().unwrap() = StdRng::seed_from_u64(41_u64);
     let url = format!("http://{}/v1/moderations", case.server.address);
     let result = get_runtime().block_on(case.send());
     assert_eq!(
