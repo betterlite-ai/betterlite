@@ -81,6 +81,7 @@ struct NativeRouterEndpoints(Endpoints);
 struct Endpoints {
     completion: RouterCompletion,
     single: Arc<RouterSingleCalls>,
+    blocking: RouterSingleCalls,
     batch: Arc<RouterBatchCalls>,
     factory: Arc<RouterCallTypes>,
 }
@@ -125,7 +126,7 @@ impl Endpoints {
         let Request { call, args } = request;
         let single = &self.single;
         let sync = async |model: &str, operation: Sync<'_>, fields| {
-            let result = single.blocking_call(model, operation, fields).await;
+            let result = self.blocking.blocking_call(model, operation, fields).await;
             Python::attach(|py| sync_answer(py, result.map_err(Error::Call)?))
         };
         let send = async |model: &str, operation: AsyncCall<'_>, fields| {
@@ -176,7 +177,7 @@ impl Endpoints {
             }
         } else {
             let answer = self
-                .single
+                .blocking
                 .blocking_call(&model, Sync::TextCompletion(prompt), args.clone())
                 .await
                 .map_err(Error::Call)?;

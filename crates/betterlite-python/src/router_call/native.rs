@@ -7,8 +7,10 @@ use betterlite_router::routing_value_store::Clock;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_router_ports::router_caches::attempts::{AttemptLeg, DeploymentCallbacks};
+use betterlite_router_ports::router_caches::generic_attempts::{
+    ExecutorCallbacks, MessagesCallbacks,
+};
 use betterlite_router_ports::router_caches::scheduler::request_scheduler;
-use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_call_contract::GenericOutcome;
@@ -41,11 +43,13 @@ const UNSUPPORTED_PASSTHROUGH: &str =
 #[pyclass(module = "betterlite._native")]
 pub(crate) struct NativeRouter {
     _router: Arc<ProxyRouter>,
+    // Compaction keeps weak links to the original generic router and its completion parts.
+    _summary: Arc<RouterGeneric>,
+    pub(super) caches: RouterCaches,
     completion: Arc<RouterCompletion>,
     pub(super) generic: Arc<RouterGeneric>,
     pub(super) endpoints: Services,
     pub(super) session: Arc<SessionState>,
-    _clock: Arc<dyn WrapperClock>,
     _sleeper: TokioSleeper,
 }
 
@@ -72,19 +76,21 @@ impl NativeRouter {
             caches: caches.clone(),
             tool_calls: views,
             scheduler,
-            clock: Arc::clone(&clock),
+            clock,
             runtime,
         })
         .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
         let completion = with_callbacks(&assembled, &caches);
         assembled.endpoints.parts.completion = completion.clone();
+        let generic = observed_generic(&mut assembled.endpoints, &caches)?;
         Ok(Self {
             completion: Arc::new(completion),
             endpoints: assembled.endpoints,
             _router: assembled.router,
-            generic: assembled.generic,
+            generic,
+            _summary: assembled.generic,
+            caches,
             session: assembled.session,
-            _clock: clock,
             _sleeper: TokioSleeper,
         })
     }
@@ -229,15 +235,36 @@ pub(super) fn generic_answer(py: Python<'_>, outcome: GenericOutcome) -> PyResul
     }
 }
 
-// Assembly already shares its parts with the generic router. Only SDK completions own these callbacks.
+pub(super) fn observed_generic(
+    services: &mut Services,
+    caches: &RouterCaches,
+) -> PyResult<Arc<RouterGeneric>> {
+    let parts = &mut services.parts;
+    let clock = &parts.completion.parts.clock;
+    parts.messages = Arc::new(MessagesCallbacks {
+        inner: Arc::clone(&parts.messages),
+        source: Arc::clone(&services.source),
+        cooldowns: Arc::clone(&caches.cooldowns),
+        counters: Arc::clone(&caches.counters),
+        clock: Arc::clone(clock),
+        leg: AttemptLeg::Async,
+    });
+    let entries =
+        ExecutorCallbacks::wrap(&services.entries, &services.source, caches, clock, |_| {
+            AttemptLeg::Async
+        });
+    RouterGeneric::new(parts.clone(), entries)
+        .map(Arc::new)
+        .map_err(|error| native(NativeErrorPayload::plain(VALUE_ERROR, error.to_string())))
+}
+
 pub(super) fn with_callbacks(assembled: &Assembled, caches: &RouterCaches) -> RouterCompletion {
     let base = &assembled.completion;
     let parts = &base.parts;
-    let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&assembled.router));
     let wrap = |inner: &Arc<dyn CallTarget>, leg| {
         Arc::new(DeploymentCallbacks {
             inner: Arc::clone(inner),
-            source: Arc::clone(&source),
+            source: Arc::clone(&assembled.endpoints.source),
             cooldowns: Arc::clone(&caches.cooldowns),
             counters: Arc::clone(&caches.counters),
             clock: Arc::clone(&parts.clock),

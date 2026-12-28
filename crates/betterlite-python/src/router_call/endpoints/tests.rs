@@ -988,3 +988,4 @@ include!("tests/fields_headers.rs");
 include!("tests/embedding_resources.rs");
 include!("tests/video_wiring.rs");
 include!("tests/text.rs");
+include!("tests/callbacks.rs");
