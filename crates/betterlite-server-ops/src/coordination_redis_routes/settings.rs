@@ -1,7 +1,11 @@
 use std::collections::BTreeMap;
 
+use crate::coordination_redis_settings::source::{
+    CacheBackendKind, CoordinationRedisSource, coordination_redis_source,
+};
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use thiserror::Error;
@@ -45,11 +49,14 @@ pub enum SettingsFailure {
     NotAnObject,
     #[error("{0}")]
     Database(String),
+    #[error("{0}")]
+    Secret(String),
 }
 
 pub struct LiveSettings<'view> {
     pub config: &'view Mutex<ProxyConfigState>,
-    pub environment: &'view Mutex<BTreeMap<String, String>>,
+    pub secrets: &'view LiveSecrets,
+    pub backend: CacheBackendKind,
 }
 
 // Every settings helper the route reads from B1652, so this crate never reimplements its semantics.
@@ -83,5 +90,13 @@ pub trait CoordinationSettings: Send + Sync {
         settings: Option<&JsonValue>,
         cache_is_redis: bool,
         environment: &BTreeMap<String, String>,
-    ) -> Option<&'static str>;
+    ) -> Option<&'static str> {
+        let backend = if cache_is_redis {
+            CacheBackendKind::Redis
+        } else {
+            CacheBackendKind::Other
+        };
+        coordination_redis_source(settings, backend, environment)
+            .map(CoordinationRedisSource::as_str)
+    }
 }

@@ -209,27 +209,6 @@ impl CoordinationSettings for FakeSettings {
         }
         scrubbed
     }
-
-    fn source(
-        &self,
-        settings: Option<&JsonValue>,
-        cache_is_redis: bool,
-        environment: &BTreeMap<String, String>,
-    ) -> Option<&'static str> {
-        if settings
-            .and_then(JsonValue::as_object)
-            .is_some_and(|members| !members.is_empty())
-        {
-            return Some("coordination_redis");
-        }
-        if cache_is_redis {
-            return Some("cache_backend");
-        }
-        if environment.contains_key("REDIS_HOST") || environment.contains_key("REDIS_URL") {
-            return Some("environment");
-        }
-        None
-    }
 }
 
 const FIELD_NAMES: [&str; 4] = ["host", "port", "password", "url"];

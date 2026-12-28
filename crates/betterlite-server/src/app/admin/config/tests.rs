@@ -32,6 +32,7 @@ use betterlite_server_mcp::proxy_config_state::{
     state::ProxyConfigState, supported_db_objects::should_load_db_object,
 };
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
+use betterlite_server_ops::coordination_redis_routes::read::settings_response;
 use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
 use betterlite_server_ops::plugin_routes::claim::{SALT_VARIABLE, verify_plugin_session_claim};
 use betterlite_server_ops::settings_api::SettingsState;
@@ -780,15 +781,15 @@ async fn oneshot_settings_select_the_shared_secret_manager() {
 #[tokio::test]
 async fn oneshot_coordination_projects_credentials_without_disclosing_them() {
     let env = BTreeMap::from([("REDIS_HOST".to_owned(), "cache".to_owned())]);
-    let state = state_in(&empty_config(), env);
+    let state = state_for(&empty_config());
     let ports = settings::build(&state);
+    *state.shared.live_secrets.environment.lock().await = env;
     assert!(!ports.sso.store_model_in_db.enabled());
     assert!(!ports.theme.storage.store_model_in_db());
     assert!(!ports.coordination.audit.enabled());
-    assert!(ports.coordination.environment.is_empty());
-    let redis = ports.coordination.settings;
-    let shared = state.shared.live_secrets.environment.as_ref();
-    assert!(ptr::eq(redis.live().unwrap().environment, shared));
+    let redis = &ports.coordination.settings;
+    let inputs = redis.live().unwrap();
+    assert!(ptr::eq(inputs.secrets, &state.shared.live_secrets));
     let saved = redis
         .decode(br#"{"settings":{"host":"cache","password":"sensitive"}}"#)
         .unwrap();
@@ -805,11 +806,8 @@ async fn oneshot_coordination_projects_credentials_without_disclosing_them() {
         redis.scrub("password sensitive", &saved),
         "password ***REDACTED***"
     );
-    assert_eq!(
-        redis.source(settings, false, &BTreeMap::new()),
-        Some("coordination_redis")
-    );
-    assert_eq!(redis.source(None, true, &BTreeMap::new()), None);
+    let reply = settings_response(&ports.coordination).await.unwrap();
+    assert_eq!(reply.source, Some("environment"));
     assert_eq!(redis.current().await.unwrap(), None);
 }
 
