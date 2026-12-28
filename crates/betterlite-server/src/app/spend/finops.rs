@@ -4,7 +4,6 @@ use axum::Router;
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_server_spend::finops::cloudzero_routes::state::CloudZeroRoutesState;
 use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
-use betterlite_server_spend::finops::vantage::store::VantageLoggers;
 use betterlite_server_spend::finops::vantage_exports::ExportState;
 use betterlite_server_spend::finops::vantage_routes::VantageRoutesState;
 use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
@@ -12,7 +11,7 @@ use betterlite_server_spend::finops::{cloudzero_routes, vantage_exports, vantage
 
 use crate::routes::with_request_timeout;
 use crate::state::ServerState;
-use crate::state::shared::shared_stores;
+use crate::state::shared::{Shared, shared_stores};
 
 mod tests;
 
@@ -31,10 +30,6 @@ pub(crate) const PATHS: [&str; 10] = [
 
 pub(crate) fn mount(router: Router, state: &ServerState) -> Router {
     let shared = &state.shared;
-    fan_out_configured_loggers(
-        &state.config.sections.callback_settings.callbacks,
-        &shared.vantage_loggers,
-    );
     let cipher = &state.config.general_settings.cipher;
     let http = Arc::new(shared.http.clone());
     let environment: Arc<dyn EnvironmentLookup> = Arc::new(shared.environment.clone());
@@ -66,12 +61,24 @@ pub(crate) fn mount(router: Router, state: &ServerState) -> Router {
     router.merge(with_request_timeout(endpoints))
 }
 
-// LiteLLM's _init_litellm_callbacks fans configured Vantage loggers out to the success, failure and async lists
-fn fan_out_configured_loggers(callbacks: &[String], loggers: &VantageLoggers) {
-    if !callbacks
-        .iter()
-        .any(|callback| callback.as_str() == VANTAGE_CALLBACK)
-    {
+pub(super) async fn start(shared: &Shared) {
+    let loggers = &shared.vantage_loggers;
+    if !loggers.has_registered_in(VantageCallbackList::Callbacks) {
+        return;
+    }
+    // The scheduler also registers settings-only loggers, which DELETE must remove completely.
+    let live = shared.config_sync.live_config.lock().await;
+    let Some(callbacks) = live.litellm_settings.get("callbacks") else {
+        return;
+    };
+    let configured = callbacks.as_str() == Some(VANTAGE_CALLBACK)
+        || callbacks.as_array().is_some_and(|names| {
+            names
+                .iter()
+                .any(|name| name.as_str() == Some(VANTAGE_CALLBACK))
+        });
+    drop(live);
+    if !configured {
         return;
     }
     for logger in loggers.snapshot() {

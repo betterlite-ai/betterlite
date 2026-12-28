@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::str;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use axum::Router;
@@ -11,15 +12,18 @@ use axum::extract::State;
 use axum::http::{Request, StatusCode};
 use axum::routing::post;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::{DbRow, JsonValue};
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_postgres_fixture::connection::{PostgresFixture, RandomDatabaseName};
 use betterlite_postgres_fixture::seed::FixtureSeed;
+use betterlite_server_ops::config_fields::ports::object_entries;
 use betterlite_server_spend::finops::focus::error::ScheduleError;
 use betterlite_server_spend::finops::focus::export_schedule::ScheduleTrigger;
 use betterlite_server_spend::finops::vantage::error::VantageExportError;
 use betterlite_server_spend::finops::vantage::export::VantageExportLogger;
-use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
+use betterlite_server_spend::finops::vantage::store::{VantageCallbackList, VantageLoggers};
 use chrono::{DateTime, Utc};
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
@@ -40,7 +44,7 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::app;
-use crate::routes::tests::{router, state_for};
+use crate::routes::tests::{router, state_for, state_over};
 use crate::server::application;
 use crate::server::chat_setup::chat_executor;
 use crate::server::inputs::StartupOutputs;
@@ -115,7 +119,10 @@ async fn mount_rejects_aliases(#[case] path: &str) {
     );
 }
 
-struct FakeVantageLogger;
+#[derive(Default)]
+struct FakeVantageLogger {
+    exported: AtomicBool,
+}
 
 impl VantageExportLogger for FakeVantageLogger {
     fn registration_identity(&self) -> CallbackIdentity {
@@ -139,8 +146,30 @@ impl VantageExportLogger for FakeVantageLogger {
         _start_time_utc: Option<DateTime<Utc>>,
         _end_time_utc: Option<DateTime<Utc>>,
     ) -> BoxFuture<'_, Result<(), VantageExportError>> {
-        Box::pin(async { Ok(()) })
+        Box::pin(async {
+            self.exported.store(true, Ordering::Relaxed);
+            Ok(())
+        })
     }
+}
+
+async fn start_vantage(state: &Arc<ServerState>) -> (Router, Arc<FakeVantageLogger>) {
+    let logger = Arc::new(FakeVantageLogger::default());
+    state.shared.vantage_loggers.register(
+        Arc::<FakeVantageLogger>::clone(&logger),
+        VantageCallbackList::Callbacks,
+    );
+    let routes = router(Arc::clone(state), Router::new(), Router::new());
+    app::spend::start(state).await;
+    (routes, logger)
+}
+
+fn assert_event_lists(loggers: &VantageLoggers, configured: bool) {
+    let registered = |list| loggers.has_registered_in(list);
+    assert_eq!(registered(VantageCallbackList::Success), configured);
+    assert_eq!(registered(VantageCallbackList::Failure), configured);
+    assert_eq!(registered(VantageCallbackList::AsyncSuccess), configured);
+    assert_eq!(registered(VantageCallbackList::AsyncFailure), configured);
 }
 
 #[tokio::test]
@@ -151,18 +180,16 @@ async fn mount_fans_out_configured_vantage_loggers() {
     .load("general_settings: {master_key: sk-admin}\nlitellm_settings: {callbacks: [vantage]}")
     .unwrap();
     let state = state_for(&config);
-    state
-        .shared
-        .vantage_loggers
-        .register(Arc::new(FakeVantageLogger), VantageCallbackList::Callbacks);
-    let _app = router(Arc::clone(&state), Router::new(), Router::new());
+    let callbacks = JsonValue::from(config.sections.callback_settings.callbacks);
+    let mut live = state.shared.config_sync.live_config.lock().await;
+    live.litellm_settings
+        .load_yaml(BTreeMap::from([("callbacks".to_owned(), callbacks)]));
+    drop(live);
+    let _started = start_vantage(&state).await;
     let loggers = &state.shared.vantage_loggers;
     assert!(loggers.has_registered_in(VantageCallbackList::Callbacks));
     assert_eq!(loggers.remove_from_list(VantageCallbackList::Callbacks), 1);
-    assert!(loggers.has_registered_in(VantageCallbackList::Success));
-    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
-    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
-    assert!(loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+    assert_event_lists(loggers, true);
     assert_eq!(loggers.snapshot().len(), 1);
 }
 
@@ -174,17 +201,79 @@ async fn mount_keeps_database_only_vantage_loggers_in_general_callbacks() {
     .load("general_settings: {master_key: sk-admin}")
     .unwrap();
     let state = state_for(&config);
-    state
-        .shared
-        .vantage_loggers
-        .register(Arc::new(FakeVantageLogger), VantageCallbackList::Callbacks);
-    let _app = router(Arc::clone(&state), Router::new(), Router::new());
+    let _started = start_vantage(&state).await;
     let loggers = &state.shared.vantage_loggers;
     assert!(loggers.has_registered_in(VantageCallbackList::Callbacks));
-    assert!(!loggers.has_registered_in(VantageCallbackList::Success));
-    assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
-    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
-    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncFailure));
+    assert_event_lists(loggers, false);
+}
+
+async fn db_callback_state(fixture: &PostgresFixture, settings: &str) -> Arc<ServerState> {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("general_settings: {master_key: sk-admin, store_model_in_db: true}")
+    .unwrap();
+    let pool = Pool::builder(Manager::new(fixture.options.config.clone(), NoTls))
+        .build()
+        .unwrap();
+    let store = Arc::new(PostgresStore { pool: Some(pool) });
+    let client = store.session().await.unwrap();
+    client
+        .execute(
+            r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES
+               ('litellm_settings', to_jsonb($1::text)),
+               ('vantage_settings', to_jsonb('{}'::text))"#,
+            &[&settings],
+        )
+        .await
+        .unwrap();
+    drop(client);
+    let state = state_over(&config, Some(RoutedStores::writer_only(store)));
+    let fields = &state.shared.general_settings.state;
+    let rows = &fields.database.as_ref().unwrap().rows;
+    let row = rows.config_param("litellm_settings").await.unwrap();
+    let mut live = state.shared.config_sync.live_config.lock().await;
+    live.store_model_in_db = config.sections.model_public_settings.store_model_in_db;
+    live.litellm_settings.apply_db_row(
+        DbRow::LitellmSettings,
+        object_entries(row.as_ref()).unwrap(),
+    );
+    drop(live);
+    state
+}
+
+#[rstest]
+#[case::list(r#"{"callbacks":["vantage"]}"#, StatusCode::OK)]
+#[case::single(r#"{"callbacks":"vantage"}"#, StatusCode::OK)]
+#[case::unrelated(r#"{"callbacks":["lago"]}"#, StatusCode::NOT_FOUND)]
+#[tokio::test]
+async fn mount_db_callback_after_delete(#[case] settings: &str, #[case] expected: StatusCode) {
+    let fixture = provision().await;
+    let state = db_callback_state(&fixture, settings).await;
+    let (routes, logger) = start_vantage(&state).await;
+    let loggers = &state.shared.vantage_loggers;
+    let request = |method: &str, path: &str, body: &'static str| {
+        Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", "Bearer sk-admin")
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let delete = request("DELETE", "/vantage/delete", "");
+    assert_eq!(
+        routes.clone().oneshot(delete).await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert!(!loggers.has_registered_in(VantageCallbackList::Callbacks));
+    let export = request("POST", "/vantage/export", "{}");
+    assert_eq!(routes.oneshot(export).await.unwrap().status(), expected);
+    let configured = expected == StatusCode::OK;
+    assert_event_lists(loggers, configured);
+    assert_eq!(logger.exported.load(Ordering::Relaxed), configured);
+    drop(state);
+    fixture.close_async().await.unwrap();
 }
 
 const DEADLINE: Duration = Duration::from_secs(15);

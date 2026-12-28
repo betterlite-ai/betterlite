@@ -149,6 +149,7 @@ fn analytics_routes(state: &ServerState) -> Router {
 
 pub async fn start(state: &Arc<ServerState>) {
     let shared = &state.shared;
+    finops::start(shared).await;
     let Some(runtime) = shared.spend_runtime.get() else {
         tracing::error!("the lifespan has not installed spend accounting");
         return;
