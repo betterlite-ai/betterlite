@@ -159,7 +159,7 @@ class Router(RouterCalls, RouterEndpoints):
 
         self._init_state(DeploymentCatalog(text))
         self._apply_options(options)
-        self.default_litellm_params = settings.call_defaults(default_litellm_params, self.timeout)
+        self.default_litellm_params = settings.call_defaults(default_litellm_params, timeout)
         self.chat = Chat(settings.call_values(self.default_litellm_params), router_obj=self)
         self.num_retries = _DEFAULT_RETRIES if retries is None else retries
         self.retry_policy = (
@@ -249,9 +249,7 @@ class Router(RouterCalls, RouterEndpoints):
     def _prepare_chat(self, model: str | None, kwargs: dict[str, CallValue]) -> str:
         if model is None:
             raise ValueError("A model is required for router chat")
-        group = self.model_name_to_deployment_indices.get(model)
-        params = self.model_list[group[0]]["litellm_params"] if group and len(group) == 1 else None
-        prepare_chat(kwargs, self.default_litellm_params, self.request_timeout, params)
+        prepare_chat(kwargs, self.default_litellm_params)
         return model
 
     @override

@@ -27,7 +27,7 @@ import betterlite
 import betterlite._native as native
 import betterlite._router.settings as router_settings
 import betterlite._router_types as router_models
-from betterlite import Router
+from betterlite import Router, exceptions
 from betterlite import router as public_router
 from betterlite._completion.arguments import JSON_OBJECT, CallValue, response_format_value
 from betterlite._completion.classes import Chat
@@ -350,17 +350,19 @@ def test_build_chat(*, asynchronous: bool) -> None:
         outcome = router.chat.completions.create(messages=PROMPT, model="chat")
         assert inspect.isawaitable(outcome) is asynchronous
         assert model_response(asyncio.run(settle_outcome(outcome))).model == GOOD_MODEL
+        with pytest.raises(exceptions.Timeout):
+            asyncio.run(router.acompletion("chat", PROMPT))
         assert defaults == {"acompletion": asynchronous}
 
 
-@pytest.mark.parametrize("params", [
-    {"temperature": 0.2},
-    {"timeout": 8, "max_retries": 3, "metadata": {"source": "client"}},
+@pytest.mark.parametrize(("timeout", "params"), [
+    (None, {}), (12, {"temperature": 0.2}),
+    (12, {"timeout": 8, "max_retries": 3, "metadata": {"source": "client"}}),
 ])
-def test_build_call_defaults(params: dict[str, JsonValue]) -> None:
-    expected = REFERENCE.Router([], timeout=12, default_litellm_params=deepcopy(params))
+def test_build_call_defaults(timeout: float | None, params: dict[str, JsonValue]) -> None:
+    expected = REFERENCE.Router([], timeout=timeout, default_litellm_params=deepcopy(params))
     try:
-        router = Router(timeout=12, default_litellm_params=params)
+        router = Router(timeout=timeout, default_litellm_params=params)
         assert router.default_litellm_params == expected.default_litellm_params
         assert router.chat.params == expected.default_litellm_params
     finally:
@@ -479,7 +481,7 @@ def test_build_package_timeout(
     assert separate["default_litellm_params"] == {"stream_timeout": configured}
     monkeypatch.setenv("REQUEST_TIMEOUT", str(configured))
     assert Router(timeout=5).request_timeout == configured
-    assert recorded[-1] == {"timeout": 5}
+    assert recorded[-1] == {"timeout": 5, "default_litellm_params": {"stream_timeout": configured}}
 
 
 @pytest.mark.parametrize(

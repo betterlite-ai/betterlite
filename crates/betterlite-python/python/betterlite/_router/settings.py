@@ -25,8 +25,7 @@ from betterlite.types.utils.pricing import CustomPricingLiteLLMParams
 __all__ = [
     "CONTENT_FALLBACKS", "CONTEXT_FALLBACKS", "DEFAULT_GENERAL", "DEFAULT_TIMEOUT",
     "FALLBACKS", "RouterOptions", "Strategies", "call_defaults", "call_values", "fallback_list",
-    "native_router", "normalize_strategy", "ptu_pricing", "settings_text", "timeouts",
-    "zero_pricing",
+    "native_router", "normalize_strategy", "ptu_pricing", "settings_text", "timeouts", "zero_pricing",
 ]
 
 DEFAULT_GENERAL: Final[RouterGeneralSettings] = RouterGeneralSettings()
@@ -118,7 +117,9 @@ def fallback_list(
     return deepcopy(supplied)
 
 
-def call_defaults(supplied: Mapping[str, CallValue] | None, timeout: float) -> dict[str, CallValue]:
+def call_defaults(
+    supplied: Mapping[str, CallValue] | None, timeout: float | None,
+) -> dict[str, CallValue]:
     # SDK exceptions cannot be reconstructed by deepcopy. Keep Python mocks for request encoding.
     params: dict[str, CallValue] = {} if supplied is None else dict(supplied)
     match params.get("mock_response"):
@@ -146,7 +147,7 @@ def timeouts(timeout: float | None) -> tuple[float, float | None, float | None, 
     native = timeout if raw or configured is None else configured
     if timeout is None:
         return DEFAULT_TIMEOUT if configured is None else configured, None, native, None
-    return timeout, configured, native, None if raw else configured
+    return timeout, configured, native, configured
 
 
 def ptu_pricing(info: dict[str, JsonValue]) -> bool:

@@ -24,7 +24,6 @@ from betterlite._router import calls
 from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._text.text import sync_answer, text_from_chat, text_stream
 from betterlite.batches._create_retrieve import LiteLLMBatch
-from betterlite.passthrough.timeout_utils import resolve_llm_passthrough_timeout
 from betterlite.types import utils as u
 from betterlite.types.containers import main as ct
 from betterlite.types.llms.openai import OpenAIFileObject, OpenAIModerationResponse
@@ -113,15 +112,10 @@ def logit_bias_value(value: CallValue) -> dict[str, JsonValue]:
     return {str(key): bias for key, bias in fields.items()}
 
 
-def prepare_chat(
-    kwargs: dict[str, CallValue], defaults: dict[str, CallValue],
-    attempt: float | None, deployment: dict[str, JsonValue] | None,
-) -> None:
+def prepare_chat(kwargs: dict[str, CallValue], defaults: dict[str, CallValue]) -> None:
     stream = kwargs.get("stream")
     if stream is not None and stream is not True and stream is not False:
         raise ValueError("stream must be a boolean")
-    if stream is True and attempt is not None:
-        kwargs["timeout"] = resolve_llm_passthrough_timeout(kwargs, deployment, None, attempt)
     if "mock_response" in kwargs:
         return
     match defaults.get("mock_response"):
