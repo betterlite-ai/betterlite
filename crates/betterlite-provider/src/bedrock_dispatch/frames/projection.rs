@@ -146,15 +146,15 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
         return Ok(false);
     }
     // A split reasoning tag stays private, but the next choice must already carry its billing input.
-    if reply.usage.is_some() {
-        shaper.chunks.clear();
-    } else if emit
-        && opening
-        && let Some(held) = shaper.chunks.first().and_then(|row| row.usage.as_ref())
-    {
+    let send = emit || reply.usage.is_some();
+    if send && let Some(mut held) = shaper.chunks.pop().and_then(|row| row.usage) {
+        if let Some(mut current) = chunk.usage {
+            current.cost = current.cost.or(held.cost);
+            held = current;
+        }
         reply.usage = Some(serde_json::to_value(held).map_err(Failure::Encode)?);
     }
-    Ok(emit || reply.usage.is_some())
+    Ok(send)
 }
 
 pub(super) fn usage(

@@ -239,10 +239,12 @@ async fn bedrock_frames(events: &str) -> Vec<String> {
 async fn bedrock_runtime_preserves_price_through_later_counts() {
     let update = UPDATE.replace(r#""cost":0"#, r#""cost":null"#);
     let content = EARLY.replace(r#""role":"assistant","#, "");
-    let events = format!("{content}{STOP}{update}\n\n{DONE}");
+    let stop = STOP.replace(r#""id":"c""#, r#""id":"stop-id""#);
+    let events = format!("{content}{stop}{update}\n\n{DONE}");
     let frames = bedrock_frames(&events).await;
     assert_visible(&frames, Some("0.0125"));
     assert!(frames[0].contains(r#""role":"assistant""#));
+    assert!(frames.iter().all(|frame| frame.contains(r#""id":"c""#)));
     assert!(frames[2].contains(r#""total_tokens":7"#));
 }
 
@@ -719,8 +721,21 @@ async fn bedrock_holds_opening_usage_until_content() {
     assert!(frames[2].contains(r#""total_tokens":6"#));
 }
 
-async fn opening_report() -> (Arc<ServerState>, ChatStreamAnswer) {
-    let opening = UPDATE.replace(r#""cost":0"#, r#""cost":0.125"#);
+#[tokio::test]
+async fn bedrock_held_price_survives_counted_content() {
+    let opening = UPDATE.replace("[]", EMPTY_DELTA);
+    let content = EARLY.replace(r#","cost":0.0125"#, "");
+    let frames = bedrock_frames(&format!("{opening}\n\n{content}{STOP}{DONE}")).await;
+    assert_visible(&frames, Some("0"));
+    assert!(frames[2].contains(r#""total_tokens":6"#));
+}
+
+const EMPTY_DELTA: &str = r#"[{"index":0,"delta":{"content":""}}]"#;
+
+async fn opening_report(choices: &str) -> (Arc<ServerState>, ChatStreamAnswer) {
+    let opening = UPDATE
+        .replace(r#""cost":0"#, r#""cost":0.125"#)
+        .replace("[]", choices);
     let unpriced = STOP.replace(
         r#""delta":{},"finish_reason":"stop""#,
         r#""delta":{"content":"paid"}"#,
@@ -751,9 +766,12 @@ async fn opening_report() -> (Arc<ServerState>, ChatStreamAnswer) {
     (server, answer)
 }
 
+#[rstest]
+#[case::usage_only("[]")]
+#[case::held(EMPTY_DELTA)]
 #[tokio::test]
-async fn bedrock_opening_price_survives_disconnect() {
-    let (server, answer) = opening_report().await;
+async fn bedrock_opening_price_survives_disconnect(#[case] choices: &str) {
+    let (server, answer) = opening_report(choices).await;
     let deployment = server.executor.deployments.first().unwrap();
     let (end, _state) = logged_end(&server);
     let log = end.log.clone();
@@ -772,6 +790,12 @@ async fn bedrock_opening_price_survives_disconnect() {
         "0.125"
     );
     assert_eq!(private.pointer("/0/usage/total_tokens").unwrap(), 7_i64);
+    if choices == EMPTY_DELTA {
+        assert_eq!(
+            private.pointer("/0/choices/0/delta/content").unwrap(),
+            "paid"
+        );
+    }
 }
 
 #[tokio::test]
