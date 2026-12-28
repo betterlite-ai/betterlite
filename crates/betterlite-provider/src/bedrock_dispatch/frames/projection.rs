@@ -139,10 +139,9 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
     } else {
         reply.choices.clear();
     }
-    if let Some(report) = &chunk.usage {
-        let held = !emit && delta.content.as_deref() == Some("") && report.cost.is_none();
+    if reply.usage.is_some() {
         record_usage_summary(shaper, chunk);
-        return Ok(!held);
+        return Ok(true);
     }
     Ok(emit)
 }
@@ -196,6 +195,7 @@ pub(super) fn usage(
 ) -> Result<StreamReply, Failure> {
     let raw = serde_json::to_value(chunk).map_err(Failure::Encode)?;
     let mut reply = chunk_parser(&raw, clock.next_id, clock.now)?;
+    reply.service_tier = None;
     apply_identity(&mut reply, shaper);
     Ok(reply)
 }

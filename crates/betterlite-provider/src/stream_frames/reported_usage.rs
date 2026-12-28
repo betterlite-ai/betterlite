@@ -90,7 +90,7 @@ impl Accumulator {
             return Err(ChunkError::from(error));
         }
         let incoming: Incoming<StreamTokens> = serde_json::from_slice(event)?;
-        let Some(mut projected) = parse_body(incoming.body, model, true)? else {
+        let Some(mut projected) = parse_body(incoming.body, "", true)? else {
             return Ok((None, None));
         };
         let mut show = projected.meaningful()?;
@@ -105,7 +105,7 @@ impl Accumulator {
                 show = true;
             }
         }
-        let body = projected.render(mode)?;
+        let mut body = projected.render(mode)?;
         let mut private = show.then(|| body.clone());
         if let Some(report) = &incoming.usage {
             let mut original: JsonObject = serde_json::from_slice(event)?;
@@ -120,7 +120,7 @@ impl Accumulator {
         let record = Frame { body: &body, usage };
         self.chunks
             .push(serde_json::from_slice(&serde_json::to_vec(&record)?)?);
-        self.keep_identity(projected.chunk);
+        self.keep_identity(projected.chunk, model, &mut body);
         Ok((show.then_some(body), private))
     }
 
@@ -132,7 +132,11 @@ impl Accumulator {
         }
     }
 
-    fn keep_identity(&mut self, mut chunk: Chunk) {
+    fn keep_identity(&mut self, mut chunk: Chunk, alias: &str, body: &mut JsonObject) {
+        if !alias.is_empty() {
+            alias.clone_into(&mut chunk.model);
+            body.insert("model".to_owned(), Json::Text(chunk.model.clone()));
+        }
         if let Some(previous) = self.closing.take() {
             chunk.service_tier = chunk.service_tier.or(previous.service_tier);
             chunk.system_fingerprint = chunk.system_fingerprint.or(previous.system_fingerprint);
