@@ -153,10 +153,10 @@ impl Jobs<'_> {
             gateway_requests: Arc::clone(&shared.gateway_requests),
             heartbeat: Arc::new(heartbeat),
             prometheus_budget: self.budget(config, database, Arc::clone(&loggers)),
-            ptu_rollup: self.ptu(database),
-            spend_capture_rate: self.capture(database, loggers, Arc::clone(&clock)),
+            ptu_rollup: reports::ptu(self, database),
+            spend_capture_rate: reports::capture(self, database, loggers, Arc::clone(&clock)),
             clock,
-            spend_exports: self.exports(database, &self.assembled.process_environment),
+            spend_exports: reports::exports(self, database),
             handles: job_handles(body),
         })
     }

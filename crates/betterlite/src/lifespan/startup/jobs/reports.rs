@@ -98,140 +98,134 @@ impl FallbackMetricPort for FallbackReports {
     }
 }
 
-impl Jobs<'_> {
-    pub(super) fn ptu(&self, database: &DatabaseHandle) -> Arc<dyn PtuRollupJobs> {
-        let shared = &self.assembled.shared;
-        let inputs = PtuRollupInputs {
-            store: PostgresStore::clone(&database.store),
-            deployments: Arc::new(RouterDeployments {
-                router: Arc::clone(&shared.router),
-            }),
-            lock: Arc::clone(&self.model.spend_leases.manager),
-            alerts: Some(Arc::clone(&self.first.failure_alerts)),
-            attribution: Arc::new(LiveAttribution(shared.live_secrets.clone())),
-            clock: Arc::new(SystemWallClock),
+pub(super) fn ptu(jobs: &Jobs<'_>, database: &DatabaseHandle) -> Arc<dyn PtuRollupJobs> {
+    let shared = &jobs.assembled.shared;
+    let inputs = PtuRollupInputs {
+        store: PostgresStore::clone(&database.store),
+        deployments: Arc::new(RouterDeployments {
+            router: Arc::clone(&shared.router),
+        }),
+        lock: Arc::clone(&jobs.model.spend_leases.manager),
+        alerts: Some(Arc::clone(&jobs.first.failure_alerts)),
+        attribution: Arc::new(LiveAttribution(shared.live_secrets.clone())),
+        clock: Arc::new(SystemWallClock),
+    };
+    Arc::new(PtuRollup::new(Arc::new(ScheduledPtuRollup { inputs })))
+}
+
+pub(super) fn capture(
+    jobs: &Jobs<'_>,
+    database: &DatabaseHandle,
+    loggers: Arc<PrometheusLoggers>,
+    clock: Arc<dyn Clock>,
+) -> Arc<dyn CaptureRateJobs> {
+    let shared = &jobs.assembled.shared;
+    Arc::new(CaptureRate::new(CaptureRateParts {
+        store: Arc::clone(&database.store),
+        secrets: shared.secrets.as_ref().clone(),
+        environment: Arc::clone(&shared.environment),
+        workers: Arc::clone(&jobs.assembled.loaded.values.workers),
+        http_get: Arc::new(jobs.assembled.chat.client.clone()),
+        publisher: loggers,
+        alert: Arc::<DbFailureAlerts>::clone(&jobs.first.failure_alerts),
+        clock,
+    }))
+}
+
+pub(super) fn exports(jobs: &Jobs<'_>, database: &DatabaseHandle) -> Arc<dyn SpendExports> {
+    let client = Arc::new(jobs.assembled.chat.client.clone());
+    let manager = &jobs.model.spend_leases.manager;
+    let lock = Arc::clone(manager);
+    let lease = Arc::clone(manager);
+    let cipher = Arc::clone(&jobs.assembled.loaded.values.cipher);
+    let vantage_loggers = Arc::clone(&jobs.assembled.shared.vantage_loggers);
+    let names = callback_names(jobs);
+    let tasks = jobs.first.tasks.clone();
+    let timezone_database = jobs.model.job_settings.timezones.clone();
+    let engine_setup = engines(jobs, database, Arc::clone(&client));
+    let handle = database.clone();
+    let build = async move {
+        let (focus_factory, environment) = engine_setup.await;
+        let adapter: Arc<dyn SpendExports> = Arc::new(FinopsExports {
+            database: handle,
+            cipher,
+            vantage_loggers,
+            names,
+            cloudzero_loggers: Mutex::default(),
+            focus_loggers: Mutex::default(),
+            mavvrik_loggers: Vec::new(),
+            mavvrik_factory: MavvrikEngines::from(focus_factory.clone()),
+            focus_factory,
+            environment,
+            clock: Arc::new(SystemClock),
+            pod_lock: Some(lock),
+            tasks,
+            cloudzero_transport: ProxiedBillingTransport { client },
+            cloudzero_clock: BillingClock,
+            timezone_database,
+            lease: Some(lease),
+        });
+        adapter
+    };
+    Arc::new(LiveExports(build.boxed().shared()))
+}
+
+fn engines(
+    jobs: &Jobs<'_>,
+    database: &DatabaseHandle,
+    client: Arc<ProxiedClient>,
+) -> BoxFuture<'static, (FocusEngines, Env)> {
+    let shared = Arc::clone(&jobs.assembled.shared.environment);
+    let aws = Arc::clone(&jobs.assembled.aws);
+    let store = Arc::clone(&database.store);
+    let process = &jobs.assembled.process_environment;
+    let limits = CLOUDZERO_LIMITS
+        .into_iter()
+        .filter_map(|name| {
+            process
+                .get(name)
+                .map(|text| (name.to_owned(), text.clone()))
+        })
+        .collect::<Env>();
+    Box::pin(async move {
+        let mut environment = shared.lock().await.clone();
+        for name in CLOUDZERO_LIMITS {
+            environment.remove(name);
+        }
+        environment.extend(limits);
+        let parts = EngineParts {
+            environment: Arc::new(environment.clone()),
+            client,
+            aws,
+            store,
         };
-        Arc::new(PtuRollup::new(Arc::new(ScheduledPtuRollup { inputs })))
-    }
+        (FocusEngines { parts }, environment)
+    })
+}
 
-    pub(super) fn capture(
-        &self,
-        database: &DatabaseHandle,
-        loggers: Arc<PrometheusLoggers>,
-        clock: Arc<dyn Clock>,
-    ) -> Arc<dyn CaptureRateJobs> {
-        let shared = &self.assembled.shared;
-        Arc::new(CaptureRate::new(CaptureRateParts {
-            store: Arc::clone(&database.store),
-            secrets: shared.secrets.as_ref().clone(),
-            environment: Arc::clone(&shared.environment),
-            workers: Arc::clone(&self.assembled.loaded.values.workers),
-            http_get: Arc::new(self.assembled.chat.client.clone()),
-            publisher: loggers,
-            alert: Arc::<DbFailureAlerts>::clone(&self.first.failure_alerts),
-            clock,
-        }))
-    }
-
-    pub(super) fn exports(
-        &self,
-        database: &DatabaseHandle,
-        process: &Env,
-    ) -> Arc<dyn SpendExports> {
-        let client = Arc::new(self.assembled.chat.client.clone());
-        let manager = &self.model.spend_leases.manager;
-        let lock = Arc::clone(manager);
-        let lease = Arc::clone(manager);
-        let cipher = Arc::clone(&self.assembled.loaded.values.cipher);
-        let vantage_loggers = Arc::clone(&self.assembled.shared.vantage_loggers);
-        let names = self.callback_names();
-        let tasks = self.first.tasks.clone();
-        let timezone_database = self.model.job_settings.timezones.clone();
-        let engines = self.engines(database, Arc::clone(&client), process);
-        let handle = database.clone();
-        let build = async move {
-            let (focus_factory, environment) = engines.await;
-            let exports: Arc<dyn SpendExports> = Arc::new(FinopsExports {
-                database: handle,
-                cipher,
-                vantage_loggers,
-                names,
-                cloudzero_loggers: Mutex::default(),
-                focus_loggers: Mutex::default(),
-                mavvrik_loggers: Vec::new(),
-                mavvrik_factory: MavvrikEngines::from(focus_factory.clone()),
-                focus_factory,
-                environment,
-                clock: Arc::new(SystemClock),
-                pod_lock: Some(lock),
-                tasks,
-                cloudzero_transport: ProxiedBillingTransport { client },
-                cloudzero_clock: BillingClock,
-                timezone_database,
-                lease: Some(lease),
-            });
-            exports
-        };
-        Arc::new(LiveExports(build.boxed().shared()))
-    }
-
-    fn engines(
-        &self,
-        database: &DatabaseHandle,
-        client: Arc<ProxiedClient>,
-        process: &Env,
-    ) -> BoxFuture<'static, (FocusEngines, Env)> {
-        let shared = Arc::clone(&self.assembled.shared.environment);
-        let aws = Arc::clone(&self.assembled.aws);
-        let store = Arc::clone(&database.store);
-        let limits = CLOUDZERO_LIMITS
-            .into_iter()
-            .filter_map(|name| {
-                process
-                    .get(name)
-                    .map(|text| (name.to_owned(), text.clone()))
-            })
-            .collect::<Env>();
+fn callback_names(jobs: &Jobs<'_>) -> CallbackNames {
+    let overlay = Arc::clone(&jobs.assembled.config_sync.overlay);
+    Arc::new(move || -> BoxFuture<'static, Vec<String>> {
+        let state = Arc::clone(&overlay);
         Box::pin(async move {
-            let mut environment = shared.lock().await.clone();
-            for name in CLOUDZERO_LIMITS {
-                environment.remove(name);
+            let live = state.lock().await.live_config();
+            let config = live.lock().await;
+            let callbacks = config.litellm_settings.get("callbacks");
+            match callbacks {
+                Some(JsonValue::String(name)) => vec![name.clone()],
+                Some(JsonValue::Array(names)) => names
+                    .iter()
+                    .filter_map(JsonValue::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+                None
+                | Some(
+                    JsonValue::Null
+                    | JsonValue::Bool(_)
+                    | JsonValue::Number(_)
+                    | JsonValue::Object(_),
+                ) => Vec::new(),
             }
-            environment.extend(limits);
-            let parts = EngineParts {
-                environment: Arc::new(environment.clone()),
-                client,
-                aws,
-                store,
-            };
-            (FocusEngines { parts }, environment)
         })
-    }
-
-    fn callback_names(&self) -> CallbackNames {
-        let overlay = Arc::clone(&self.assembled.config_sync.overlay);
-        Arc::new(move || -> BoxFuture<'static, Vec<String>> {
-            let state = Arc::clone(&overlay);
-            Box::pin(async move {
-                let live = state.lock().await.live_config();
-                let config = live.lock().await;
-                let callbacks = config.litellm_settings.get("callbacks");
-                match callbacks {
-                    Some(JsonValue::String(name)) => vec![name.clone()],
-                    Some(JsonValue::Array(names)) => names
-                        .iter()
-                        .filter_map(JsonValue::as_str)
-                        .map(str::to_owned)
-                        .collect(),
-                    None
-                    | Some(
-                        JsonValue::Null
-                        | JsonValue::Bool(_)
-                        | JsonValue::Number(_)
-                        | JsonValue::Object(_),
-                    ) => Vec::new(),
-                }
-            })
-        })
-    }
+    })
 }

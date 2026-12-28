@@ -93,11 +93,6 @@ pub async fn job_inputs(shared: &JobShared<'_>, parts: JobParts) -> BackgroundJo
     let general_settings = (parts.current_general_settings)().await;
     let current_alerting = spend_report_alerting(shared, &parts);
     let auth_invalidation = auth_pubsub(shared, parts.additional_caches, parts.byok_credentials);
-    let steps = SyncSteps::new(
-        Arc::clone(shared.deployment_sync),
-        shared.database.clone(),
-        shared.redis.map(Arc::clone),
-    );
     BackgroundJobInputs {
         auth_invalidation: Arc::new(auth_invalidation),
         cleanup_timezone: shared.jobs.timezone.clone(),
@@ -109,7 +104,7 @@ pub async fn job_inputs(shared: &JobShared<'_>, parts: JobParts) -> BackgroundJo
         database: shared.database.clone(),
         db_object_sync: Arc::new(ObjectReloads::new(Arc::clone(shared.object_sync))),
         defaults: parts.defaults,
-        deployment_sync: Arc::new(steps),
+        deployment_sync: Arc::new(deployment_steps(shared)),
         environment,
         gateway_flush: parts.gateway_flush,
         gateway_requests: parts.gateway_requests,
@@ -128,6 +123,14 @@ pub async fn job_inputs(shared: &JobShared<'_>, parts: JobParts) -> BackgroundJo
         timezones: shared.jobs.timezones.clone(),
         tuning: Arc::new(TuningBaseline::new(tuning_parts(shared))),
     }
+}
+
+fn deployment_steps(shared: &JobShared<'_>) -> SyncSteps {
+    SyncSteps::new(
+        Arc::clone(shared.deployment_sync),
+        shared.database.clone(),
+        shared.redis.map(Arc::clone),
+    )
 }
 
 // AuthCacheInvalidationSubscriber over the user cache plus spend_counter_cache's memory tier and byok_credential_cache

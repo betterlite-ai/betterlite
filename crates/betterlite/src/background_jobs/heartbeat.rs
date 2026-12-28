@@ -63,8 +63,13 @@ enum HeartbeatError {
     Timeout(#[from] Elapsed),
 }
 
+struct Worker<'identity> {
+    worker_id: &'identity str,
+    hostname: &'identity str,
+}
+
 enum Statement<'args> {
-    Upsert(&'args str, &'args str),
+    Upsert(&'args Worker<'args>),
     Prune(f64),
     Count(f64),
 }
@@ -75,12 +80,15 @@ impl Statement<'_> {
         database: PostgresDatabase<Transaction<'_>>,
     ) -> Result<Vec<Option<i32>>, DbError> {
         let rows = match self {
-            Self::Upsert(worker, host) => {
-                database.upsert(worker, host).await.map_err(backend)?;
+            Self::Upsert(worker) => {
+                database
+                    .upsert(worker.worker_id, worker.hostname)
+                    .await
+                    .map_err(backend)?;
                 // Only an upsert that has responded can advance to the guarded commit.
                 database
                     .client
-                    .query_one(WORKER_LOCK, &[&worker])
+                    .query_one(WORKER_LOCK, &[&worker.worker_id])
                     .await
                     .map_err(backend)?;
                 // COMMIT disables statement_timeout before firing deferred triggers.
@@ -141,25 +149,35 @@ impl HeartbeatDatabase for HeartbeatStore<'_> {
 
     fn upsert<'db>(
         &'db self,
-        worker: &'db str,
-        host: &'db str,
+        worker_id: &'db str,
+        hostname: &'db str,
     ) -> HeartbeatFuture<'db, (), Self::Error> {
-        Box::pin(async move { self.run(Statement::Upsert(worker, host)).await.map(drop) })
+        Box::pin(async move {
+            let identity = Worker {
+                worker_id,
+                hostname,
+            };
+            self.run(Statement::Upsert(&identity)).await.map(drop)
+        })
     }
 
-    fn prune(&self, seconds: f64) -> HeartbeatFuture<'_, (), Self::Error> {
-        Box::pin(async move { self.run(Statement::Prune(seconds)).await.map(drop) })
+    fn prune(&self, retention_seconds: f64) -> HeartbeatFuture<'_, (), Self::Error> {
+        Box::pin(async move {
+            self.run(Statement::Prune(retention_seconds))
+                .await
+                .map(drop)
+        })
     }
 
-    fn deregister<'db>(&'db self, worker: &'db str) -> HeartbeatFuture<'db, (), Self::Error> {
-        Box::pin(self.remove(worker))
+    fn deregister<'db>(&'db self, worker_id: &'db str) -> HeartbeatFuture<'db, (), Self::Error> {
+        Box::pin(self.remove(worker_id))
     }
 
     fn count_live_workers(
         &self,
-        seconds: f64,
+        window_seconds: f64,
     ) -> HeartbeatFuture<'_, Vec<Option<i32>>, Self::Error> {
-        Box::pin(self.run(Statement::Count(seconds)))
+        Box::pin(self.run(Statement::Count(window_seconds)))
     }
 }
 
