@@ -53,6 +53,11 @@ description: >-
   cases, the first answering 429 on /v1/messages, the next ten anthropic_messages calls after the first never reach it.
 scope:
   paths:
+    - "crates/betterlite-openai/src/text_completion_execution/http.rs"
+    - "crates/betterlite-openai/src/text_completion_transport/stream.rs"
+    - "crates/betterlite-sdk/src/router_single_calls/attempts.rs"
+    - "crates/betterlite-sdk/src/router_single_calls/blocking.rs"
+    - "crates/betterlite-sdk/src/router_single_calls/support.rs"
     - "crates/betterlite-python/src/moderation/text.rs"
     - crates/betterlite-router-ports/src/router_caches.rs
     - crates/betterlite-router-ports/src/router_caches/generic_attempts.rs
