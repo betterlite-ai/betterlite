@@ -1,5 +1,17 @@
 mod tests;
 
+use betterlite_mcp::faults::{
+    classify::{RejectedReply, classify_dcr_rejection, classify_token_rejection},
+    render::{dcr_fault_detail, render_token_fault},
+    types::{CredentialSource as Source, UpstreamOAuthFault},
+};
+use betterlite_server_mcp::mcp::{
+    dcr_flows::{CredentialSource, FaultRenderer, TokenFaultOutcome},
+    oauth_routes::ports::{FlowBody, FlowReply},
+};
+use http::StatusCode;
+use indexmap::IndexMap;
+
 use std::fmt::Display;
 use std::time::Duration;
 
@@ -97,7 +109,7 @@ impl UpstreamForm for UpstreamOauthClient {
             let mut header_value = HeaderValue::from_str(value.expose_secret())
                 .map_err(|error| transport_failure(&error))?;
             header_value.set_sensitive(true);
-            sent.insert(header_name, header_value);
+            sent.append(header_name, header_value);
         }
         // the serializer is not Sync, so it is built and dropped inside this statement, before the post awaits
         let data = Serializer::new(String::new())
@@ -112,5 +124,68 @@ impl UpstreamForm for UpstreamOauthClient {
             data,
         };
         self.exchange(url, sent, body).await
+    }
+}
+
+pub struct Faults;
+
+fn rejected(reply: &UpstreamReply) -> RejectedReply<'_> {
+    RejectedReply {
+        status: reply.status,
+        body: &reply.body,
+    }
+}
+
+impl FaultRenderer for Faults {
+    fn dcr_rejection(&self, reply: &UpstreamReply, log_context: &str) -> (u16, Json) {
+        let fault = classify_dcr_rejection(rejected(reply), log_context);
+        let (status, detail) = dcr_fault_detail(&fault);
+        (status, Json::Text(detail))
+    }
+
+    fn token_rejection(
+        &self,
+        reply: &UpstreamReply,
+        source: CredentialSource,
+        log_context: &str,
+    ) -> TokenFaultOutcome {
+        let credentials = match source {
+            CredentialSource::GatewayStored => Source::GatewayStored,
+            CredentialSource::CallerSupplied => Source::CallerSupplied,
+        };
+        let fault = classify_token_rejection(rejected(reply), credentials, log_context);
+        TokenFaultOutcome {
+            invalid_grant: matches!(&fault, UpstreamOAuthFault::CallerRejected { code, .. } if code == "invalid_grant"),
+            reply: token_reply(&fault),
+        }
+    }
+
+    fn protocol_fault(&self, note: &str) -> FlowReply {
+        token_reply(&UpstreamOAuthFault::ProtocolFault {
+            note: note.to_owned(),
+        })
+    }
+}
+
+fn token_reply(fault: &UpstreamOAuthFault) -> FlowReply {
+    let rendered = render_token_fault(fault);
+    let body = rendered.body;
+    let mut fields = IndexMap::from([("error".to_owned(), Json::Text(body.error))]);
+    if let Some(text) = body.error_description {
+        fields.insert("error_description".to_owned(), Json::Text(text));
+    }
+    if let Some(uri) = body.error_uri {
+        fields.insert("error_uri".to_owned(), Json::Text(uri));
+    }
+    let mut headers = HeaderMap::new();
+    for (name, value) in rendered.headers {
+        if let Ok(header) = HeaderName::from_bytes(name.as_bytes()) {
+            headers.insert(header, HeaderValue::from_static(value));
+        }
+    }
+    FlowReply {
+        status: StatusCode::from_u16(rendered.status).unwrap_or(StatusCode::BAD_GATEWAY),
+        body: FlowBody::Json(Json::Object(fields)),
+        headers,
     }
 }

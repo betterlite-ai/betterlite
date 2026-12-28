@@ -1,5 +1,9 @@
 #![cfg(test)]
 
+use super::Faults;
+use betterlite_server_mcp::mcp::dcr_flows::{CredentialSource, FaultRenderer as _, UpstreamReply};
+use betterlite_server_mcp::mcp::oauth_routes::ports::FlowBody;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -107,4 +111,50 @@ async fn a_refused_connection_is_a_transport_failure() {
     let client = oauth_client();
     client.post_json(&url, &registration).await.unwrap_err();
     client.post_form(&url, &[], &[]).await.unwrap_err();
+}
+
+#[test]
+fn credential_source_decides_whose_client_was_rejected() {
+    let reply = UpstreamReply {
+        status: 401,
+        body:
+            r#"{"error":"invalid_client","error_description":"expired","error_uri":"https://idp"}"#
+                .to_owned(),
+        content_type: None,
+    };
+    let gateway = Faults.token_rejection(&reply, CredentialSource::GatewayStored, "docs");
+    assert_eq!(gateway.reply.status, StatusCode::BAD_GATEWAY);
+    assert!(!gateway.invalid_grant);
+    let caller = Faults.token_rejection(&reply, CredentialSource::CallerSupplied, "docs");
+    assert_eq!(caller.reply.status, StatusCode::UNAUTHORIZED);
+    assert!(!caller.invalid_grant);
+    assert_eq!(caller.reply.headers["cache-control"], "no-store");
+    assert_eq!(caller.reply.headers["pragma"], "no-cache");
+    let FlowBody::Json(body) = caller.reply.body else {
+        panic!("missing rejection body");
+    };
+    assert_eq!(body, serde_json::from_str::<Json>(&reply.body).unwrap());
+    assert_eq!(
+        Faults.dcr_rejection(&reply, "docs"),
+        (400, Json::Text("invalid_client: expired".to_owned()))
+    );
+}
+
+#[test]
+fn bridge_refresh_distinguishes_invalid_grants_from_protocol_errors() {
+    let rejected = UpstreamReply {
+        status: 400,
+        body: r#"{"error":"invalid_grant"}"#.to_owned(),
+        content_type: None,
+    };
+    let outcome = Faults.token_rejection(&rejected, CredentialSource::GatewayStored, "docs");
+    assert!(outcome.invalid_grant);
+    assert_eq!(outcome.reply.status, StatusCode::BAD_REQUEST);
+    let reply = Faults.protocol_fault("missing token");
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    let FlowBody::Json(body) = reply.body else {
+        panic!("missing protocol fault");
+    };
+    let expected = r#"{"error":"server_error","error_description":"missing token"}"#;
+    assert_eq!(body, serde_json::from_str::<Json>(expected).unwrap());
 }
