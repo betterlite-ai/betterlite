@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_config::sections::settings::SettingsStore;
 use betterlite_router::search_tool_routing::entry::SearchToolList;
@@ -9,6 +10,10 @@ use betterlite_server_mcp::proxy_config_state::supported_db_objects::should_load
 use betterlite_server_mcp::search_tool_refresh::{RouterSearchRefresh, SearchRefreshError};
 use betterlite_server_mcp::search_tool_routes::state::PortFuture;
 use betterlite_server_ops::server_registries::vectors::VectorStores;
+use betterlite_server_ops::{
+    db_settings_reload::SettingsReloadError,
+    search_settings_routes::{decode::SearchKind, reload::SearchReload},
+};
 use tokio::sync::Mutex;
 
 use self::objects::sync_objects;
@@ -145,5 +150,20 @@ impl RouterSearchRefresh for DbObjectSync {
             self.reload_search_tools_from_db().await;
             Ok(())
         })
+    }
+}
+
+// An explicit PATCH reloads just the saved kind. Only periodic discovery consults supported_db_objects.
+#[async_trait]
+impl SearchReload for DbObjectSync {
+    async fn reload(&self, kind: SearchKind) -> Result<(), SettingsReloadError> {
+        if let Some(db) = &self.database {
+            match kind {
+                SearchKind::Semantic => db.reload_semantic_filter().await,
+                SearchKind::WebSearch => db.reload_websearch_interception().await,
+                SearchKind::ToolSearch => (),
+            }
+        }
+        Ok(())
     }
 }

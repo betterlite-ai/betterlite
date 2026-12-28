@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tokio::sync::Mutex;
 
 use async_trait::async_trait;
 use betterlite_redis::redis_cache::RedisCache;
@@ -34,7 +35,7 @@ pub trait DisposableRedisFactory: Send + Sync {
 // B8377 builds the client from the validated params; no live coordination cache is swapped.
 pub struct UsageRedisProbe {
     pub wiring: Arc<RedisCacheWiring>,
-    pub environment: Arc<BTreeMap<String, String>>,
+    pub environment: Arc<Mutex<BTreeMap<String, String>>>,
 }
 
 #[async_trait]
@@ -43,7 +44,8 @@ impl DisposableRedisFactory for UsageRedisProbe {
         &self,
         params: &CoordinationRedisParams,
     ) -> Result<Arc<dyn DisposableRedis>, ProbeFailure> {
-        let cache = build_usage_redis(params, self.wiring.as_ref(), self.environment.as_ref())
+        let environment = self.environment.lock().await.clone();
+        let cache = build_usage_redis(params, self.wiring.as_ref(), &environment)
             .await
             .map_err(|error| ProbeFailure {
                 message: error.to_string(),

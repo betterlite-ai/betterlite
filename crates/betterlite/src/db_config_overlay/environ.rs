@@ -1,13 +1,18 @@
 use std::collections::BTreeMap;
+use std::io;
 use std::mem::take;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
+use async_trait::async_trait;
 use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::controls::multipart::DEFAULT_MAX_RECURSE_DEPTH;
 use betterlite_secret_managers::secret_lookup::ports::OidcTokenCache;
 use betterlite_secret_managers::secret_lookup::{SecretLookup, SecretValue};
+use betterlite_server_ops::coord_redis_boot::{
+    env_refs::CoordSecretLookup, error::CoordRedisError,
+};
 use secrecy::ExposeSecret as _;
 use tokio::sync::{Semaphore, oneshot, watch};
 
@@ -85,7 +90,7 @@ where
     Output: Send + 'static,
 {
     let acquired = Arc::clone(&workers.slots).acquire_owned().await;
-    let slot = acquired.map_err(|_closed| OverlayError::WorkerUnavailable)?;
+    let slot = acquired.map_err(|source| OverlayError::WorkersClosed { source })?;
     let (sender, answer) = oneshot::channel();
     let thread = thread::Builder::new()
         .name("config-overlay-worker".to_owned())
@@ -94,6 +99,48 @@ where
     workers.track(thread);
     let outcome = answer.await;
     outcome.map_err(|_closed| OverlayError::WorkerUnavailable)
+}
+
+pub(crate) struct SettingsSecrets {
+    pub(crate) lookup: Arc<SecretLookup>,
+    pub(crate) workers: Arc<Workers>,
+}
+
+#[async_trait]
+impl CoordSecretLookup for SettingsSecrets {
+    async fn get_secret(
+        &self,
+        env: &BTreeMap<String, String>,
+        name: &str,
+    ) -> Result<Option<SecretValue>, CoordRedisError> {
+        let lookup = Arc::clone(&self.lookup);
+        let environment = env.clone();
+        let key = name.to_owned();
+        off_runtime(&self.workers, move || {
+            SecretLookup::get_secret(&lookup, &environment, &key, None)
+        })
+        .await
+        .map_err(lookup_error)?
+        .map_err(CoordRedisError::Secrets)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("settings secret lookup failed: {source}")]
+struct LookupFailure {
+    #[source]
+    source: OverlayError,
+}
+
+pub(super) fn lookup_error(source: OverlayError) -> CoordRedisError {
+    tracing::error!(error = ?source, "settings secret worker failed");
+    if matches!(source, OverlayError::WorkerUnavailable) {
+        return CoordRedisError::LookupMissing;
+    }
+    // The Redis settings reader carries I/O failures through serde_json's error source.
+    CoordRedisError::Settings {
+        source: serde_json::Error::io(io::Error::other(LookupFailure { source })),
+    }
 }
 
 pub(crate) enum ReferenceVisit<'state> {

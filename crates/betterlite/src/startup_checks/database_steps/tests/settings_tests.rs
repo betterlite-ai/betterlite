@@ -18,6 +18,7 @@ use serde::Deserialize;
 use tokio::time::error::Elapsed;
 
 use super::super::migrations::{Operation, RotationOutcome};
+use super::super::settings::StartupMasterKey;
 use super::super::{DatabaseStepError, run_migrations, settings};
 use super::support::capture_logs;
 use super::{CONFIG_TABLE, ConfigDatabase, environment_map, execute_sql, load_config, query_value};
@@ -202,7 +203,7 @@ fn health_check_disabled_reads_the_environment_flag() {
     let config = load_config("", &[]);
     let lookup = SecretLookup::environment_only();
     let disabled_flag = |env| {
-        settings::startup_secrets(&config, env, &lookup)
+        settings::startup_secrets(&config, env, &lookup, StartupMasterKey::Resolve)
             .unwrap()
             .health_check_disabled
     };
@@ -352,9 +353,14 @@ async fn run_migrations_reencrypts_with_environment_master_key() {
         ("NEW_KEY", "env-current-key"),
         ("LITELLM_MIGRATE_FROM_MASTER_KEY", previous_key.as_str()),
     ]);
-    let key = settings::startup_secrets(&config, &environment, &SecretLookup::environment_only())
-        .unwrap()
-        .master_key;
+    let key = settings::startup_secrets(
+        &config,
+        &environment,
+        &SecretLookup::environment_only(),
+        StartupMasterKey::Resolve,
+    )
+    .unwrap()
+    .master_key;
     let outcome = run_migrations(&database.handle, &config, key.as_ref())
         .await
         .unwrap();
@@ -385,9 +391,14 @@ async fn run_migrations_prefers_the_configured_master_key() {
         ("NEW_KEY", "env-current-key"),
         ("LITELLM_MIGRATE_FROM_MASTER_KEY", previous_key.as_str()),
     ]);
-    let key = settings::startup_secrets(&config, &environment, &SecretLookup::environment_only())
-        .unwrap()
-        .master_key;
+    let key = settings::startup_secrets(
+        &config,
+        &environment,
+        &SecretLookup::environment_only(),
+        StartupMasterKey::Resolve,
+    )
+    .unwrap()
+    .master_key;
     let outcome = run_migrations(&database.handle, &config, key.as_ref())
         .await
         .unwrap();
