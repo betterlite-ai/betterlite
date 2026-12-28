@@ -3,8 +3,9 @@ use std::time::Duration;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
+use betterlite_streaming::stream_chunk_shaping::records::{StreamChoice, StreamChunk, StreamDelta};
 
-use super::support::{Harness, args_from, dig, prepared_call, request};
+use super::support::{FakeMetadata, Harness, args_from, dig, json, prepared_call, request};
 use super::{USER, answer_choices, body_text};
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::{class_name, class_status};
@@ -239,6 +240,132 @@ async fn target_mock_stream_is_a_chat_stream() {
         panic!("the mock stream holds its chunks");
     };
     assert_eq!(chunks.len(), 2, "five characters in three-character deltas");
+}
+
+#[tokio::test]
+async fn supplied_stream_keeps_the_delta_and_adds_stop() {
+    let mut harness = Harness::new();
+    harness.metadata = FakeMetadata::resolving("gpt-4o");
+    let call = request(
+        r#"{
+        "model":"openai/gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true,"n":2,
+        "mock_response":{"object":"chat.completion.chunk","id":"sample","model":"custom","created":4,
+            "choices":[{"index":0,"delta":{"content":"litellm.RateLimitError"}}]}
+    }"#,
+    );
+    let plain = harness.target().call(call.clone(), None).await.unwrap();
+    let chunks = mock_chunks(plain);
+    assert_eq!(chunks.len(), 2);
+    let delta = &chunks[0].choices[0].delta;
+    assert_eq!(delta.content.as_deref(), Some("litellm.RateLimitError"));
+    assert_eq!(delta.role.as_deref(), Some("assistant"));
+    assert_eq!(chunks[0].choices[0].finish_reason, None);
+    let finish = &chunks[1].choices[0];
+    assert_eq!(finish.finish_reason.as_deref(), Some("stop"));
+    assert_eq!(finish.delta, StreamDelta::default());
+    assert!(chunks[1].hidden_params.contains_key("usage"));
+    assert!(chunks.iter().all(|chunk| chunk.usage.is_none()));
+    let mut with_usage = call;
+    with_usage.insert(
+        String::from("stream_options"),
+        json(r#"{"include_usage":true}"#),
+    );
+    let outcome = harness.async_target().call(with_usage, None).await.unwrap();
+    let counted = mock_chunks(outcome);
+    assert_eq!(counted.len(), 3);
+    assert_eq!(counted[0].choices, chunks[0].choices);
+    assert_eq!(counted[1].choices, chunks[1].choices);
+    assert!(!counted[1].hidden_params.contains_key("usage"));
+    assert_eq!(counted[2].choices, [StreamChoice::default()]);
+    let usage = counted[2].usage.as_ref().unwrap();
+    assert_eq!(usage.prompt_tokens, 8);
+    assert_eq!(usage.completion_tokens, 7);
+    assert_eq!(usage.total_tokens, 15);
+    assert!(harness.chat.seen().is_empty());
+}
+
+fn mock_chunks(outcome: CallOutcome) -> Vec<StreamChunk> {
+    let CallOutcome::ChatStream(stream) = outcome else {
+        panic!("expected a mock stream");
+    };
+    assert!(stream.converted_from_mock);
+    let encoded = serde_json::to_value(stream.model_response).unwrap();
+    let chunks: Vec<StreamChunk> = serde_json::from_value(encoded).unwrap();
+    assert!(chunks.iter().all(|chunk| chunk.model == "gpt-4o"
+        && chunk.id == "sample"
+        && chunk.created == 1_700_000_000
+        && chunk.object == "chat.completion.chunk"
+        && chunk.choices.len() == 1));
+    chunks
+}
+
+#[tokio::test]
+async fn finished_mock_has_no_second_finish() {
+    let harness = Harness::new();
+    let call = request(
+        r#"{
+        "model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"hi"}],
+        "stream_options":{"include_usage":false},
+        "mock_response":{"object":"chat.completion.chunk","id":"sample",
+            "choices":[{"index":0,"delta":{},"finish_reason":"length"}]}
+    }"#,
+    );
+    let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
+    assert_eq!(chunks.len(), 1);
+    assert!(!chunks[0].hidden_params.contains_key("usage"));
+    assert_eq!(
+        chunks[0].choices[0].finish_reason.as_deref(),
+        Some("length")
+    );
+}
+
+#[tokio::test]
+async fn supplied_usage_moves_to_the_last_chunk() {
+    let harness = Harness::new();
+    let call = request(
+        r#"{
+        "model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"hi"}],
+        "stream_options":{"include_usage":true},
+        "mock_response":{"object":"chat.completion.chunk","id":"sample",
+            "usage":{"prompt_tokens":21,"completion_tokens":13,"total_tokens":34},
+            "choices":[{"index":0,"delta":{"content":"part"}}]}
+    }"#,
+    );
+    let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
+    assert_eq!(chunks.len(), 3);
+    assert_eq!(chunks[0].choices[0].delta.content.as_deref(), Some("part"));
+    assert!(chunks[0].usage.is_none());
+    assert!(chunks[0].hidden_params.contains_key("usage"));
+    assert!(chunks[1].usage.is_none());
+    assert_eq!(chunks[1].choices[0].finish_reason.as_deref(), Some("stop"));
+    let usage = chunks[2].usage.as_ref().unwrap();
+    assert_eq!(usage.prompt_tokens, 21);
+    assert_eq!(usage.completion_tokens, 13);
+    assert_eq!(usage.total_tokens, 34);
+}
+
+#[tokio::test]
+async fn finished_response_is_not_a_stream_mock() {
+    let harness = Harness::new();
+    let call = request(
+        r#"{
+        "model":"gpt-4o","stream":true,"messages":[{"role":"user","content":"hi"}],
+        "mock_response":{"object":"chat.completion","id":"sample",
+            "choices":[{"index":0,"message":{"role":"assistant","content":"done"}}]}
+    }"#,
+    );
+    let error = harness.target().call(call, None).await.unwrap_err();
+    assert_eq!(class_status(&error.class), Some(400));
+}
+
+#[tokio::test]
+async fn streaming_text_sentinel_is_still_rate_limited() {
+    let harness = Harness::new();
+    let call = request(&format!(
+        r#"{{"model":"gpt-4o","messages":[{USER}],"stream":true,"mock_response":"litellm.RateLimitError"}}"#
+    ));
+    let error = harness.target().call(call, None).await.unwrap_err();
+    assert_eq!(class_status(&error.class), Some(429));
 }
 
 #[tokio::test]

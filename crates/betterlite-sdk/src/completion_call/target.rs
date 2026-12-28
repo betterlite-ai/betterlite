@@ -25,8 +25,13 @@ use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::MockSettings;
 use betterlite_redact::secret::Redactor;
+use betterlite_streaming::stream_chunk_shaping::creation::build_chunk;
+use betterlite_streaming::stream_chunk_shaping::tokens::finish_reason_handler;
+use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
+use betterlite_streaming::stream_chunk_shaping::{ChunkShaper, records};
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
 pub(crate) const MAX_MODEL_LIST_DEPLOYMENTS: usize = 100;
@@ -56,7 +61,7 @@ impl CompletionTarget<'_> {
             PreparedCompletion::Dispatch(call) => self.dispatch_call(&call).await,
             PreparedCompletion::ResponsesBridge(call) => Self::bridge_call(&call),
             PreparedCompletion::McpLoop(call) => self.mcp.run(&call, target, acompletion).await,
-            PreparedCompletion::Mock(call) => self.mock_call(&call),
+            PreparedCompletion::Mock(call) => self.mock_call(&call).await,
             PreparedCompletion::Fallbacks(call) => {
                 super::fallbacks::run_fallbacks(self, call, logging, self.ids.as_ref()).await
             }
@@ -90,11 +95,17 @@ impl CompletionTarget<'_> {
             entry: "responses",
         }))
     }
-    fn mock_call(&self, call: &MockCall) -> Result<CallOutcome, CompletionCallError> {
-        let mock_response: Option<MockResponse> = optional_kwarg(&call.call, "mock_response")?;
-        let tool_calls: Option<Vec<MockToolCall>> = optional_kwarg(&call.call, "mock_tool_calls")?;
-        let choice_count = call
-            .call
+    async fn mock_call(&self, call: &MockCall) -> Result<CallOutcome, CompletionCallError> {
+        let request = &call.call;
+        if let Some(mock @ Json::Object(fields)) = request.kwargs.get("mock_response") {
+            let chunk = matches!(fields.get("object"), Some(Json::Text(kind)) if kind == "chat.completion.chunk");
+            if request.stream && chunk {
+                return self.chunk_mock(call, mock).await;
+            }
+        }
+        let mock_response: Option<MockResponse> = optional_kwarg(request, "mock_response")?;
+        let tool_calls: Option<Vec<MockToolCall>> = optional_kwarg(request, "mock_tool_calls")?;
+        let choice_count = request
             .choice_count
             .and_then(|count| u32::try_from(count).ok());
         let Some(mut plan) = resolve_mock(
@@ -108,29 +119,62 @@ impl CompletionTarget<'_> {
         plan.prompt_tokens = call.prompt_tokens.map(u64::try_from).and_then(Result::ok);
         let id = format!("chatcmpl-{}", self.ids.next_call_id());
         let created = u64::try_from(self.clock.now().timestamp()).unwrap_or(0);
-        if call.call.stream {
+        if request.stream {
             let mock::chat::ChatAnswer::Content(content) = mock::chat::answer(&plan)? else {
                 return Err(CompletionCallError::from(MockError::ObjectStream));
             };
             let spec = mock::stream::StreamSpec {
                 content,
                 choice_count: plan.choice_count,
-                model: &call.call.model,
+                model: &request.model,
                 id: &id,
                 created,
             };
-            let chunks: Vec<_> = mock::stream::chunks(&spec).collect();
-            return Ok(CallOutcome::ChatStream(ChatStream {
-                model_response: serde_json::from_value(serde_json::to_value(&chunks)?)?,
-                json_mode: false,
-                converted_from_mock: true,
-                additional_headers: AdditionalHeaders::new(),
-            }));
+            return mock_stream(&mock::stream::chunks(&spec).collect::<Vec<_>>());
         }
-        let response =
-            mock::chat::response(&plan, self.mock.usage, &call.call.model, &id, created)?;
+        let response = mock::chat::response(&plan, self.mock.usage, &request.model, &id, created)?;
         let encoded = serde_json::to_value(&response)?;
         Ok(CallOutcome::Response(serde_json::from_value(encoded)?))
+    }
+    async fn chunk_mock(
+        &self,
+        call: &MockCall,
+        supplied: &Json,
+    ) -> Result<CallOutcome, CompletionCallError> {
+        let options = call.call.non_default_params.get("stream_options");
+        let include_usage = matches!(options, Some(Json::Object(fields))
+            if matches!(fields.get("include_usage"), Some(Json::Bool(true))));
+        let mut shaper = ChunkShaper::new(
+            call.call.model.clone(),
+            Some(String::from("openai")),
+            false,
+            records::JsonObject::new(),
+        );
+        shaper.created = Some(self.clock.now().timestamp());
+        let raw = serde_json::from_value(serde_json::to_value(supplied)?)?;
+        let first =
+            mock::chat::supplied_chunk(&mut shaper, raw, include_usage).map_err(|_error| {
+                CompletionCallError::Field {
+                    field: "mock_response",
+                }
+            })?;
+        let mut chunks = visible_chunks(first, call.acompletion)?;
+        if !shaper.progress.sent_last_chunk {
+            chunks.push(finish_reason_handler(&mut shaper));
+        }
+        if let (None, Some(finish)) = (options, chunks.last_mut()) {
+            let usage = calculate_total_usage(&shaper.chunks);
+            let hidden = serde_json::from_value(serde_json::to_value(usage)?)?;
+            finish.hidden_params.insert("usage".to_owned(), hidden);
+        }
+        if include_usage {
+            let mut last = build_chunk(&mut shaper, records::ChunkArguments::default(), None);
+            let messages = serde_json::from_value(serde_json::to_value(&call.call.messages)?)?;
+            last.usage =
+                mock::chat::stream_usage(shaper.chunks, messages, call.prompt_tokens).await;
+            chunks.push(last);
+        }
+        mock_stream(&chunks)
     }
     async fn model_list(
         &self,
@@ -211,6 +255,32 @@ impl CallTarget for CompletionTarget<'_> {
     ) -> Result<CallOutcome, CallError> {
         retry::with_retries(self, request, logging, self.sleeper).await
     }
+}
+fn visible_chunks(
+    first: Option<records::StreamChunk>,
+    asynchronous: bool,
+) -> Result<Vec<records::StreamChunk>, CompletionCallError> {
+    let Some(mut item) = first else {
+        return Ok(Vec::new());
+    };
+    if let Some(usage) = item.usage.take() {
+        if item.choices.is_empty() {
+            return Ok(Vec::new());
+        }
+        if !asynchronous {
+            let hidden = serde_json::from_value(serde_json::to_value(usage)?)?;
+            item.hidden_params.insert("usage".to_owned(), hidden);
+        }
+    }
+    Ok(vec![item])
+}
+fn mock_stream<T: Serialize>(chunks: &[T]) -> Result<CallOutcome, CompletionCallError> {
+    Ok(CallOutcome::ChatStream(ChatStream {
+        model_response: serde_json::from_value(serde_json::to_value(chunks)?)?,
+        json_mode: false,
+        converted_from_mock: true,
+        additional_headers: AdditionalHeaders::new(),
+    }))
 }
 fn optional_kwarg<T>(
     call: &PreparedCall,
