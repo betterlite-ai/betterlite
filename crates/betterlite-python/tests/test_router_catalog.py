@@ -17,6 +17,7 @@ from test_router_calls import reply
 
 from betterlite import Router
 from betterlite.types.router import (
+    CatalogRow,
     CustomRoutingStrategyBase,
     Deployment,
     ModelGroupInfo,
@@ -41,7 +42,7 @@ class Dumpable(Protocol):
 
 class Peer(Protocol):
     model_names: set[str]
-    model_list: list[dict[str, JsonValue]]
+    model_list: list[CatalogRow]
 
     def __init__(self, model_list: list[dict[str, JsonValue]]) -> None: ...
     def discard(self) -> None: ...
@@ -136,11 +137,13 @@ def test_read_lookup(routers: tuple[Router, Peer]) -> None:
     assert router.has_model_id(candidate_id="red-1") == reference.has_model_id("red-1")
     assert router.get_model_info(id="red-1") == reference.get_model_info("red-1")
     row, other = router.get_deployment("blue-2"), reference.get_deployment("blue-2")
-    assert row is not None and other is not None
+    assert row is not None
+    assert other is not None
     assert row.__class__ is Deployment
     assert row.model_dump() == other.model_dump()
     group, expected = router.get_model_group_info("red"), reference.get_model_group_info("red")
-    assert group is not None and expected is not None
+    assert group is not None
+    assert expected is not None
     assert group.__class__ is ModelGroupInfo
     assert group.model_dump() == expected.model_dump()
     assert not router.has_model_id("red")
@@ -171,11 +174,13 @@ def test_write_deployments(routers: tuple[Router, Peer], provider: CompletionSer
     compare_catalog(router, reference)
     params = {"model": f"openai/{GOOD_MODEL}", "api_base": provider.url, "api_key": GOOD_KEY}
     new = Deployment(
-        model_name="green", litellm_params=params, model_info={"id": "live", "access_groups": ["x"]},
+        model_name="green", litellm_params=params,
+        model_info={"id": "live", "access_groups": ["x"]},
     )
     peer = MODELS.Deployment(**new.model_dump(exclude_none=True))
     added, expected = router.add_deployment(new), reference.add_deployment(peer)
-    assert added is not None and expected is not None
+    assert added is not None
+    assert expected is not None
     assert added.model_dump() == expected.model_dump()
     assert router.add_deployment(new) is reference.add_deployment(peer) is None
     assert router.upsert_deployment(new) is reference.upsert_deployment(peer) is None
@@ -186,7 +191,8 @@ def test_write_deployments(routers: tuple[Router, Peer], provider: CompletionSer
     new.model_name = "moved"
     updated = router.upsert_deployment(new)
     changed = reference.upsert_deployment(MODELS.Deployment(**new.model_dump(exclude_none=True)))
-    assert updated is not None and changed is not None
+    assert updated is not None
+    assert changed is not None
     assert updated.model_dump() == changed.model_dump()
     compare_catalog(router, reference)
     removed = router.delete_deployment(id="live")
@@ -232,6 +238,19 @@ def test_settings(routers: tuple[Router, Peer]) -> None:
     assert router.retry_policy is None
 
 
+def test_settings_numeric(routers: tuple[Router, Peer]) -> None:
+    router, reference = routers
+    router.update_settings(
+        retry_after="2", cooldown_time=12.8, allowed_fails="4", unrelated=True,
+    )
+    reference.update_settings(
+        retry_after="2", cooldown_time=12.8, allowed_fails="4", unrelated=True,
+    )
+    assert jsonable_encoder(router.get_settings()) == jsonable_encoder(reference.get_settings())
+    assert (router.retry_after, router.cooldown_time, router.allowed_fails) == (2, 12, 4)
+    assert "unrelated" not in router.get_settings()
+
+
 def test_settings_order(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
     with pytest.raises(ValueError, match="timeout"):
@@ -252,6 +271,8 @@ def test_settings_groups(routers: tuple[Router, Peer]) -> None:
     assert router.get_model_list() == reference.get_model_list()
     assert router.get_model_names() == reference.get_model_names()
     assert router.model_list == reference.model_list
+    assert router.get_available_deployment("pool")["model_info"]["id"] == "red-1"
+    assert router.get_available_deployment("alias")["model_info"]["id"] == "red-1"
     router.update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED)
     reference.update_settings(routing_strategy="latency-based-routing")
     assert router.routing_strategy == "latency-based-routing"
@@ -278,3 +299,11 @@ def test_select_custom(routers: tuple[Router, Peer]) -> None:
         "set_custom_routing_strategy is not supported by betterlite: "
         "custom routing strategies written in Python cannot run inside the native router"
     )
+
+
+def test_read_proxy_helpers() -> None:
+    helpers = {
+        "get_model_group_usage", "arefresh_model_info", "get_deployment_credentials",
+        "async_get_fully_unhealthy_model_names", "validate_fallbacks",
+    }
+    assert helpers.isdisjoint(dir(Router))

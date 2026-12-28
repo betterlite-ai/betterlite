@@ -1,0 +1,223 @@
+import inspect
+import json
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from functools import cached_property
+from typing import Final, TypeAlias
+
+from pydantic import JsonValue, TypeAdapter
+from typing_extensions import TypedDict
+
+from betterlite._completion.arguments import JSON_OBJECT, CallValue, messages_value
+from betterlite._native import NativeRouter, NativeRouterCatalog
+from betterlite._router import settings
+from betterlite._router.calls import Messages, native_errors
+from betterlite.types.router import (
+    CatalogRow,
+    CustomRoutingStrategyBase,
+    Deployment,
+    ModelGroupInfo,
+    RetryPolicy,
+    RoutingStrategy,
+)
+
+
+class _Attributes(TypedDict):
+    num_retries: int
+    timeout: float
+    retry_policy: RetryPolicy | None
+    fallbacks: list[JsonValue] | None
+    context_window_fallbacks: list[JsonValue] | None
+    routing_strategy: str | None
+    allowed_fails: int
+    cooldown_time: float
+    retry_after: int
+
+
+_Setting: TypeAlias = JsonValue | RoutingStrategy | RetryPolicy
+_Rows: TypeAlias = list[dict[str, JsonValue]]
+_Access: TypeAlias = dict[str, list[str]]
+_Catalog: TypeAlias = tuple[list[CatalogRow], set[str]]
+_ROWS: Final[TypeAdapter[_Rows]] = TypeAdapter(_Rows)
+_ACCESS: Final[TypeAdapter[_Access]] = TypeAdapter(_Access)
+_CATALOG: Final[TypeAdapter[_Catalog]] = TypeAdapter(_Catalog)
+_ROW: Final[TypeAdapter[CatalogRow]] = TypeAdapter(CatalogRow)
+_INFO: Final[TypeAdapter[dict[str, JsonValue] | None]] = TypeAdapter(dict[str, JsonValue] | None)
+_NAMES: Final[TypeAdapter[list[str]]] = TypeAdapter(list[str])
+_FOUND: Final[TypeAdapter[bool]] = TypeAdapter(bool)
+_DEPLOYMENT: Final[TypeAdapter[Deployment | None]] = TypeAdapter(Deployment | None)
+_GROUP: Final[TypeAdapter[ModelGroupInfo | None]] = TypeAdapter(ModelGroupInfo | None)
+_ATTRIBUTES: Final[TypeAdapter[_Attributes]] = TypeAdapter(_Attributes)
+
+
+def _dump(value: _Setting) -> JsonValue:
+    match value:
+        case RoutingStrategy():
+            return value.value
+        case RetryPolicy():
+            return value.model_dump(exclude_none=True)
+        case object():
+            return value
+
+
+def _selection(
+    model: str, messages: Messages | None, inputs: str | list[JsonValue] | None, *,
+    specific: bool | None, request: dict[str, JsonValue] | None,
+) -> str:
+    return json.dumps({
+        "model": model, "messages": None if messages is None else messages_value(list(messages)),
+        "input": inputs, "specific_deployment": specific, "request_kwargs": request,
+    })
+
+
+class RouterCatalog:
+    _native_router: NativeRouter
+    model_list: list[CatalogRow]
+    model_names: set[str]
+    num_retries: int
+    timeout: float
+    retry_policy: RetryPolicy | None
+    fallbacks: list[JsonValue]
+    context_window_fallbacks: list[JsonValue]
+    routing_strategy: str | None
+    allowed_fails: int
+    cooldown_time: float
+    retry_after: int
+
+    @cached_property
+    def _catalog(self) -> NativeRouterCatalog:
+        with native_errors():
+            return NativeRouterCatalog(self._native_router)
+
+    @contextmanager
+    def _change(self) -> Iterator[NativeRouterCatalog]:
+        with native_errors():
+            catalog = self._catalog
+            try:
+                yield catalog
+            finally:
+                self.model_list, self.model_names = _CATALOG.validate_json(catalog.attributes())
+                state = _ATTRIBUTES.validate_json(catalog.get_settings())
+                self.num_retries = state["num_retries"]
+                self.timeout = state["timeout"]
+                self.allowed_fails = state["allowed_fails"]
+                self.cooldown_time = state["cooldown_time"]
+                self.retry_after = state["retry_after"]
+                self.retry_policy = state["retry_policy"]
+                self.routing_strategy = state["routing_strategy"]
+                regular, context = state["fallbacks"], state["context_window_fallbacks"]
+                self.fallbacks = [] if regular is None else regular
+                self.context_window_fallbacks = [] if context is None else context
+
+    def set_model_list(self, model_list: Sequence[Mapping[str, CallValue]]) -> None:
+        text = settings.settings_text(inspect.Signature(), model_list=model_list)
+        with self._change() as catalog:
+            catalog.set_model_list(json.dumps(JSON_OBJECT.validate_json(text)["model_list"]))
+
+    def add_deployment(self, deployment: Deployment) -> Deployment | None:
+        with self._change() as catalog:
+            body = json.dumps(deployment.model_dump(exclude_none=True))
+            answer = catalog.add_deployment(body)
+            return _DEPLOYMENT.validate_json(answer)
+
+    def upsert_deployment(self, deployment: Deployment) -> Deployment | None:
+        with self._change() as catalog:
+            body = json.dumps(deployment.model_dump(exclude_none=True))
+            answer = catalog.upsert_deployment(body)
+            return _DEPLOYMENT.validate_json(answer)
+
+    def delete_deployment(self, id: str) -> Deployment | None:  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10183
+        with self._change() as catalog:
+            return _DEPLOYMENT.validate_json(catalog.delete_deployment(json.dumps(id)))
+
+    def get_deployment(self, model_id: str) -> Deployment | None:
+        with native_errors():
+            return _DEPLOYMENT.validate_json(self._catalog.deployment(json.dumps(model_id)))
+
+    def get_model_info(self, id: str) -> dict[str, JsonValue] | None:  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10802
+        with native_errors():
+            return _INFO.validate_json(self._catalog.model_info(json.dumps(id)))
+
+    def get_model_group_info(self, model_group: str) -> ModelGroupInfo | None:
+        with native_errors():
+            return _GROUP.validate_json(self._catalog.model_group_info(json.dumps(model_group)))
+
+    def get_model_ids(
+        self, model_name: str | None = None,
+        exclude_team_models: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11444
+    ) -> list[str]:
+        with native_errors():
+            ids = self._catalog.model_ids(json.dumps(model_name), json.dumps(exclude_team_models))
+            return _NAMES.validate_json(ids)
+
+    def has_model_id(self, candidate_id: str) -> bool:
+        with native_errors():
+            return _FOUND.validate_json(self._catalog.has_model_id(json.dumps(candidate_id)))
+
+    def get_model_names(self, team_id: str | None = None) -> list[str]:
+        with native_errors():
+            return _NAMES.validate_json(self._catalog.model_names(json.dumps(team_id)))
+
+    def get_model_list(self, model_name: str | None = None, team_id: str | None = None) -> _Rows:
+        with native_errors():
+            return _ROWS.validate_json(
+                self._catalog.model_list(json.dumps(model_name), json.dumps(team_id))
+            )
+
+    def get_model_access_groups(
+        self, model_name: str | None = None, model_access_group: str | None = None,
+        team_id: str | None = None,
+    ) -> _Access:
+        with native_errors():
+            answer = self._catalog.model_access_groups(
+                json.dumps(model_name), json.dumps(model_access_group), json.dumps(team_id)
+            )
+            return _ACCESS.validate_json(answer)
+
+    def get_settings(self) -> dict[str, JsonValue | RetryPolicy]:
+        with native_errors():
+            raw = JSON_OBJECT.validate_json(self._catalog.get_settings())
+        answer: dict[str, JsonValue | RetryPolicy] = {**raw}
+        if raw["retry_policy"] is not None:
+            answer["retry_policy"] = RetryPolicy.model_validate(raw["retry_policy"])
+        match raw["routing_strategy_args"]:
+            case str() as encoded:
+                answer["routing_strategy_args"] = JSON_OBJECT.validate_json(encoded)
+        return answer
+
+    def update_settings(self, **kwargs: _Setting) -> None:
+        pairs = [(key, _dump(value)) for key, value in kwargs.items()]
+        with self._change() as catalog:
+            catalog.update_settings(json.dumps(pairs))
+
+    def get_available_deployment(
+        self, model: str, messages: Messages | None = None,
+        input: str | list[JsonValue] | None = None,  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14157
+        specific_deployment: bool | None = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14158
+        request_kwargs: dict[str, JsonValue] | None = None,
+    ) -> CatalogRow:
+        text = _selection(
+            model, messages, input, specific=specific_deployment, request=request_kwargs
+        )
+        with native_errors():
+            return _ROW.validate_json(self._catalog.available_deployment(text))
+
+    async def async_get_available_deployment(
+        self, model: str, request_kwargs: dict[str, JsonValue], messages: Messages | None = None,
+        input: str | list[JsonValue] | None = None,  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13287
+        specific_deployment: bool | None = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13288
+    ) -> CatalogRow:
+        text = _selection(
+            model, messages, input, specific=specific_deployment, request=request_kwargs
+        )
+        with native_errors():
+            return _ROW.validate_json(await self._catalog.aavailable_deployment(text))
+
+    def set_custom_routing_strategy(
+        self, CustomRoutingStrategy: CustomRoutingStrategyBase,  # noqa: N803  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14719
+    ) -> None:
+        del CustomRoutingStrategy
+        raise NotImplementedError(
+            "set_custom_routing_strategy is not supported by betterlite: "
+            "custom routing strategies written in Python cannot run inside the native router"
+        )
