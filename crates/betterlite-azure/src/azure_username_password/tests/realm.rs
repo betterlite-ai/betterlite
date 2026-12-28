@@ -1,4 +1,7 @@
-use super::fixture::{Fixture, HOST, NOW, PASSWORD, Reply, USERNAME, input_for, openid, token};
+use super::assert_identity;
+use super::fixture::{
+    CLIENT, Fixture, HOST, NOW, PASSWORD, Reply, USERNAME, input_for, openid, token,
+};
 use super::grant;
 use super::scenarios::token_body;
 use crate::azure_client_secret::ClientSecretError;
@@ -324,10 +327,15 @@ fn federated_discovery_is_cached() {
 }
 
 #[rstest]
-#[case::short_first(Some("10"), None)]
-#[case::insertion_order(None, None)]
-#[case::strict_capacity(None, Some("10"))]
-fn throttle_evicts_earliest_expiry(#[case] first: Option<&str>, #[case] last: Option<&str>) {
+#[case::short_first(Some("10"), None, "last", "first")]
+#[case::insertion_order(None, None, "last", "first")]
+#[case::strict_capacity(None, Some("10"), "first", "last")]
+fn throttle_evicts_earliest_expiry(
+    #[case] first: Option<&str>,
+    #[case] last: Option<&str>,
+    #[case] retained: &str,
+    #[case] evicted: &str,
+) {
     let mut replies = vec![Reply::status(429, "/token", "{}"); 1024];
     replies.push(token(&token_body()));
     let fixture = Fixture::new(replies);
@@ -353,16 +361,13 @@ fn throttle_evicts_earliest_expiry(#[case] first: Option<&str>, #[case] last: Op
     assert_eq!(fetch("first", None).unwrap_err().wire_status(), Some(429));
     assert_eq!(fixture.transport.posts().len(), 1023);
     assert_eq!(fetch("last", last).unwrap_err().wire_status(), Some(429));
-    let evicted = if last.is_some() {
-        assert_eq!(fetch("first", None).unwrap_err().wire_status(), Some(429));
-        assert_eq!(fixture.transport.requests().len(), 1025);
-        "last"
-    } else {
-        "first"
-    };
+    assert_eq!(fetch(retained, None).unwrap_err().wire_status(), Some(429));
+    assert_eq!(fixture.transport.requests().len(), 1025);
     let grant = fetch(evicted, None).unwrap();
     assert_eq!(grant.access_token.expose_secret(), "tok-1");
-    assert_eq!(fixture.transport.posts().len(), 1025);
+    let posts = fixture.transport.posts();
+    assert_eq!(posts.len(), 1025);
+    assert_identity(posts.last().unwrap(), CLIENT, USERNAME, PASSWORD, evicted);
     assert_eq!(fixture.transport.requests().len(), 1026);
     assert_eq!(throttle.0.len(), 1024);
 }

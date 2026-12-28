@@ -247,7 +247,7 @@ fn reject_federated(
     }
     let body = Arc::new(reply.body);
     if (200..300).contains(&reply.status) {
-        // Azure Core accepts empty bodies and any valid JSON before MSAL inspects the realm.
+        // Discovery has no Content-Type here, so malformed nonempty bodies allow an immediate retry.
         let text = body.expose_secret();
         if !text.is_empty() {
             serde_json::from_str::<IgnoredAny>(text).map_err(UsernamePasswordError::Realm)?;
