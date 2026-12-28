@@ -215,8 +215,8 @@ async fn post_password(server: &HttpServer) -> Result<GrantReply, UsernamePasswo
     run_blocking(move || transport.send_grant(&request, &GrantClock)).await
 }
 
-async fn conflicting_content_types() {
-    let mut response = http_response(200, GRANT, Some("application/json"));
+async fn conflicting_content_types(first: &'static str) {
+    let mut response = http_response(200, GRANT, Some(first));
     response.headers_mut().append(
         "content-type",
         HeaderValue::from_static("application/octet-stream"),
@@ -224,7 +224,8 @@ async fn conflicting_content_types() {
     let server = serve_replies(vec![response]).await;
     let reply = post_password(&server).await.unwrap();
     let media = reply.content_type.as_deref();
-    assert_eq!(media, Some("application/json, application/octet-stream"));
+    let combined = format!("{first}, application/octet-stream");
+    assert_eq!(media, Some(combined.as_str()));
     let result = reply.decode("client", 0);
     assert!(matches!(
         result,
@@ -268,12 +269,12 @@ async fn retry_stops_on_oauth_rejection() {
     let reply = post_password(&server).await.unwrap();
     let error = reply.decode("client", 0).unwrap_err();
     assert!(matches!(
-    error,
-    UsernamePasswordError::Authentication {
-    status: 403,
-    sdk_status: Some(403),
-    source: PasswordTokenError::OAuth { code: Some(code), .. },
-    } if code == "invalid_grant"
+        error,
+        UsernamePasswordError::Authentication {
+            status: 403,
+            sdk_status: Some(403),
+            source: PasswordTokenError::OAuth { code: Some(code), .. },
+        } if code == "invalid_grant"
     ));
     let seen = server.seen.lock().unwrap();
     assert_eq!(seen.len(), 2);
@@ -295,6 +296,17 @@ async fn retry_exhaustion_preserves_last_reply() {
     assert_eq!(reply.status, 504);
     assert_eq!(reply.content_type.as_deref(), Some("text/plain"));
     assert_eq!(reply.body.expose_secret(), b"unavailable");
+    assert!(matches!(
+        reply.decode("client", 0),
+        Err(UsernamePasswordError::Authentication {
+            status: 504,
+            sdk_status: None,
+            source: PasswordTokenError::RejectedReply {
+                media_type: Some(media),
+                source: ReplyError::UnsupportedMediaType,
+            },
+        }) if media == "text/plain"
+    ));
 }
 
 async fn retry_respects_deadline(delay: &'static str) {
@@ -360,7 +372,7 @@ async fn password_grant_reply(status: u16, media: Option<&'static str>) {
 }
 
 #[rstest]
-#[case::conflicting_content_types(conflicting_content_types())]
+#[case::conflicting_content_types(conflicting_content_types("application/json"))]
 #[case::throttled_then_successful(throttled_then_successful())]
 #[case::retry_stops_on_oauth_rejection(retry_stops_on_oauth_rejection())]
 #[case::retry_exhaustion_preserves_last_reply(retry_exhaustion_preserves_last_reply())]
@@ -374,6 +386,9 @@ async fn password_grant_reply(status: u16, media: Option<&'static str>) {
 #[case::text(password_grant_reply(403, Some("text/plain; charset=utf-8")))]
 #[case::json(password_grant_reply(400, Some("Application/Problem+Json")))]
 #[case::absent(password_grant_reply(401, None))]
+#[case::repeated_after_parameter(conflicting_content_types(
+    r#"application/json; charset="utf-8""#
+))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn azure_http<Scenario: Future<Output = ()> + Send>(#[case] scenario: Scenario) {
     scenario.await;

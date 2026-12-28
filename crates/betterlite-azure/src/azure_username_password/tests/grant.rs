@@ -90,9 +90,11 @@ fn grant(
 #[rstest]
 #[case::binary(200, Some("application/octet-stream"), &token_body())]
 #[case::combined(200, Some("application/json, application/octet-stream"), &token_body())]
+#[case::repeated(200, Some("application/json; version=1, application/octet-stream"), &token_body())]
+#[case::conflict(200, Some("application/json; charset=utf-8; charset=utf-16"), &token_body())]
 #[case::plain(403, Some("text/plain"), r#"{"error":"invalid_grant"}"#)]
-#[case::cp424(403, Some("text/plain; charset=cp424"), "denied")]
 #[case::xml(501, Some("application/xml"), "<error/>")]
+#[case::xml_label(200, Some("application/xml"), &token_body())]
 #[case::missing(403, None, "denied")]
 #[case::empty(400, Some(""), "")]
 #[case::malformed(200, Some("application/json"), "{")]
@@ -110,7 +112,71 @@ fn rejects_non_json_reply(#[case] status: u16, #[case] media: Option<&str>, #[ca
             source: PasswordTokenError::RejectedReply { media_type, .. },
         } if *wire == status && media_type.as_deref() == media
     ));
+    let message = error.to_string();
+    assert!(message.contains(&format!("HTTP {status}")));
+    assert!(
+        message.contains(
+            media
+                .filter(|name| !name.is_empty())
+                .unwrap_or("missing Content-Type")
+        )
+    );
     assert!(!format!("{error} {error:?}").contains("tok-1"));
+}
+
+#[rstest]
+#[case::utf7("application/json; charset=UTF-7")]
+#[case::ucs2("application/json; charset=UCS-2")]
+#[case::cp424("text/plain; charset=cp424")]
+#[case::cp037("text/plain; charset=cp037")]
+#[case::legacy("application/json ; charset=cp037")]
+fn unsupported_encoding(#[case] header: &str) {
+    let body = token_body().replace("user@example.com", "user-\u{e9}@example.com");
+    assert!(matches!(
+        grant(200, Some(header), &body),
+        Err(UsernamePasswordError::Authentication {
+            status: 200,
+            sdk_status: None,
+            source: PasswordTokenError::RejectedReply {
+                media_type: Some(media),
+                source: ReplyError::UnsupportedMediaType,
+            },
+        }) if media == header
+    ));
+    let denial = r#"{"error":{"code":"denied","message":"secret"}}"#;
+    let error = grant(403, Some(header), denial).unwrap_err();
+    assert!(!format!("{error} {error:?}").contains("secret"));
+    assert!(matches!(
+        error,
+        UsernamePasswordError::Authentication {
+            status: 403,
+            sdk_status: None,
+            source: PasswordTokenError::RejectedReply {
+                media_type: Some(media),
+                source: ReplyError::UnsupportedMediaType,
+            },
+        } if media == header
+    ));
+}
+
+#[rstest]
+#[case::missing(None)]
+#[case::empty(Some(""))]
+#[case::json(Some("application/json"))]
+fn malformed_server_reply(#[case] media: Option<&str>) {
+    let error = grant(501, media, "unexpected").unwrap_err();
+    assert!(!format!("{error} {error:?}").contains("unexpected"));
+    assert!(matches!(
+        error,
+        UsernamePasswordError::Authentication {
+            status: 501,
+            sdk_status: None,
+            source: PasswordTokenError::RejectedReply {
+                media_type,
+                source: ReplyError::Json(_),
+            },
+        } if media_type.as_deref() == media
+    ));
 }
 
 #[rstest]
@@ -194,10 +260,20 @@ fn oauth_error_key(
 #[rstest]
 #[case::json("application/json; charset=UTF-8")]
 #[case::vendor(r#"application/vnd.ms+json; charset="utf-8""#)]
+#[case::quoted(r#"application/json ; note="one, two; charset=utf-16"; Charset = "utf-8""#)]
 fn utf8_json_grant(#[case] header: &str) {
-    let body = format!("\u{feff}{}", token_body().replace("tok-1", "caf\u{e9}"));
+    let body = format!("\u{feff}{}", token_body().replace("tok-1", "token-\u{e9}"));
     let token = grant(200, Some(header), &body).unwrap();
-    assert_eq!(token.access_token.expose_secret(), "caf\u{e9}");
+    assert_eq!(token.access_token.expose_secret(), "token-\u{e9}");
+    let denial = format!("\u{feff}{}", r#"{"error":"invalid_grant"}"#);
+    assert!(matches!(
+        grant(403, Some(header), &denial),
+        Err(UsernamePasswordError::Authentication {
+            status: 403,
+            sdk_status: Some(403),
+            source: PasswordTokenError::OAuth { code: Some(code), .. },
+        }) if code == "invalid_grant"
+    ));
 }
 
 #[test]
@@ -322,21 +398,23 @@ fn description_alone_has_no_code() {
     ));
 }
 
-#[test]
-fn malformed_text_is_not_oauth() {
+#[rstest]
+#[case::text("text/plain")]
+#[case::json("application/json")]
+fn malformed_text_is_not_oauth(#[case] media: &str) {
     let capture = Capture::default();
     let subscriber = tracing_subscriber::registry().with(capture.clone());
-    let error = with_default(subscriber, || grant(403, Some("text/plain"), "secret")).unwrap_err();
+    let error = with_default(subscriber, || grant(403, Some(media), "secret")).unwrap_err();
     assert!(matches!(
-        error,
+        &error,
         UsernamePasswordError::Authentication {
             status: 403,
             sdk_status: None,
             source: PasswordTokenError::RejectedReply {
-                source: ReplyError::UnsupportedMediaType,
-                ..
+                media_type: Some(content_type),
+                source: ReplyError::UnsupportedMediaType | ReplyError::Json(_),
             },
-        }
+        } if content_type == media
     ));
     assert!(!format!("{error} {error:?}").contains("secret"));
     assert!(!format!("{:?}", capture.events()).contains("secret"));
