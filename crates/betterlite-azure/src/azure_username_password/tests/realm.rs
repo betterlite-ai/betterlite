@@ -1,6 +1,7 @@
 use super::fixture::{Fixture, HOST, NOW, PASSWORD, Reply, USERNAME, input_for, openid, token};
 use super::grant;
 use super::scenarios::token_body;
+use crate::azure_client_secret::ClientSecretError;
 use crate::azure_username_password::token::{PasswordTokenError, request_token};
 use crate::azure_username_password::{Throttle, UsernamePasswordError};
 use rstest::rstest;
@@ -214,6 +215,47 @@ fn invalid_lifetime_is_auth_failure(#[case] lifetime: &str) {
     ));
 }
 
+#[rstest]
+#[case::absolute_text(r#"900,"expires_on":"1700001800","ext_expires_in":2700"#)]
+#[case::extended_text(r#"900,"expires_on":1700001800,"ext_expires_in":"2700""#)]
+fn ancillary_expiry_keeps_lifetime(#[case] lifetime: &str) {
+    let body = token_body().replace("3600", lifetime);
+    let access = grant::grant(200, None, &body).unwrap();
+    assert_eq!(access.expires_in, 900);
+}
+
+#[rstest]
+#[case::absolute("expires_on", "false")]
+#[case::extended("ext_expires_in", r#"{"message":"private"}"#)]
+fn invalid_ancillary_expiry(#[case] field: &str, #[case] value: &str) {
+    let body = token_body().replace("3600", &format!(r#"900,"{field}":{value}"#));
+    let error = grant::grant(403, None, &body).unwrap_err();
+    assert!(!format!("{error} {error:?}").contains("private"));
+    assert!(matches!(
+        error,
+        UsernamePasswordError::Authentication {
+            status: 403,
+            sdk_status: None,
+            source: PasswordTokenError::FieldType { field: name }
+        } if name == field
+    ));
+}
+
+#[test]
+fn nested_lifetime_is_shared_error() {
+    let body = token_body().replace("3600", "{}");
+    let error = grant::grant(403, None, &body).unwrap_err();
+    assert!(matches!(
+        error,
+        UsernamePasswordError::Token(
+            403,
+            PasswordTokenError::Shared(ClientSecretError::TokenFieldType {
+                field: "expires_in"
+            })
+        )
+    ));
+}
+
 #[test]
 fn empty_realm_failure_is_cached() {
     let fixture = Fixture::new(vec![
@@ -263,35 +305,109 @@ fn federated_discovery_is_cached() {
     assert_eq!(fixture.transport.requests().len(), 4);
 }
 
-#[test]
-fn throttle_evicts_earliest_expiry() {
+#[rstest]
+#[case::short_first(Some("10"), None, "first")]
+#[case::short_last(None, Some("10"), "last")]
+#[case::insertion_order(None, None, "first")]
+fn throttle_evicts_earliest_expiry(
+    #[case] first: Option<&str>,
+    #[case] last: Option<&str>,
+    #[case] evicted: &str,
+) {
     let mut replies = vec![Reply::status(429, "/token", "{}"); 1024];
     replies.push(token(&token_body()));
     let fixture = Fixture::new(replies);
     let mut throttle = Throttle::default();
-    let mut fetch = |scope: &str| {
+    let mut fetch = |scope: &str, retry_after| {
         request_token(
-            &*fixture.transport,
+            &grant::Endpoint {
+                transport: &fixture.transport,
+                media: None,
+                retry_after,
+            },
             &*fixture.clock,
             &grant::authority(),
             &input_for(USERNAME, PASSWORD, Some(scope)),
             &mut throttle,
         )
     };
-    assert_eq!(fetch("first").unwrap_err().wire_status(), Some(429));
-    fixture.clock.set(NOW + 1);
+    assert_eq!(fetch("first", first).unwrap_err().wire_status(), Some(429));
     assert!(
         (1..1023_u16)
-            .all(|index| fetch(&index.to_string()).unwrap_err().wire_status() == Some(429))
+            .all(|index| fetch(&index.to_string(), None).unwrap_err().wire_status() == Some(429))
     );
-    assert_eq!(fetch("first").unwrap_err().wire_status(), Some(429));
+    assert_eq!(fetch("first", None).unwrap_err().wire_status(), Some(429));
     assert_eq!(fixture.transport.posts().len(), 1023);
-    assert_eq!(fetch("last").unwrap_err().wire_status(), Some(429));
+    assert_eq!(fetch("last", last).unwrap_err().wire_status(), Some(429));
     assert_eq!(
-        fetch("first").unwrap().access_token.expose_secret(),
+        fetch(evicted, None).unwrap().access_token.expose_secret(),
         "tok-1"
     );
     assert_eq!(fixture.transport.requests().len(), 1026);
+}
+
+#[test]
+fn grant_outlasts_realm() {
+    let fixture = Fixture::new(vec![
+        openid(HOST),
+        Reply::ok("userrealm", "{}"),
+        Reply::status(403, "userrealm", "{}"),
+        Reply::status(403, "/token", "{}"),
+        Reply::status(429, "/token", "{}"),
+    ]);
+    let provider = fixture
+        .provider(&input_for(USERNAME, PASSWORD, None))
+        .unwrap();
+    let status = || provider.token().unwrap_err().wire_status();
+    assert_eq!(status(), Some(403));
+    fixture.clock.set(NOW + 86_399);
+    assert_eq!(status(), Some(429));
+    fixture.clock.set(NOW + 86_400);
+    assert_eq!(status(), Some(429));
+    assert_eq!(fixture.transport.requests().len(), 4);
+    fixture.clock.set(NOW + 86_459);
+    assert_eq!(status(), Some(403));
+    assert_eq!(fixture.transport.posts().len(), 2);
+}
+
+#[rstest]
+#[case::shared_denial("scope", "changed", 429, 429)]
+#[case::original_status("second", PASSWORD, 403, 400)]
+fn cached_denial_status(
+    #[case] scope: &str,
+    #[case] password: &str,
+    #[case] second: u16,
+    #[case] replay: u16,
+) {
+    let fixture = Fixture::new(vec![
+        Reply::status(400, "/token", r#"{"error":"invalid_grant"}"#),
+        Reply::status(second, "/token", r#"{"error":"denied"}"#),
+    ]);
+    let mut throttle = Throttle::default();
+    let mut fetch = |credentials| {
+        request_token(
+            &*fixture.transport,
+            &*fixture.clock,
+            &grant::authority(),
+            credentials,
+            &mut throttle,
+        )
+        .unwrap_err()
+    };
+    let original = input_for(USERNAME, PASSWORD, Some("scope"));
+    let changed = input_for(USERNAME, password, Some(scope));
+    assert_eq!(fetch(&original).wire_status(), Some(400));
+    fixture.clock.set(NOW + 1);
+    assert_eq!(fetch(&changed).wire_status(), Some(second));
+    assert!(matches!(
+        fetch(&original),
+        UsernamePasswordError::Authentication {
+            status,
+            sdk_status: Some(attached),
+            source: PasswordTokenError::OAuth { .. },
+        } if status == replay && attached == replay
+    ));
+    assert_eq!(fixture.transport.posts().len(), 2);
 }
 
 #[test]

@@ -14,14 +14,14 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/common_utils.py#L186
   - what: A cached grant reply takes precedence over expired realm discovery. A cached 429 can delay a new realm 403 until the grant entry expires.
     why: Betterlite checks its single token cache before discovery. It does not reproduce the order of MSAL's throttled HTTP requests.
-    link: https://github.com/AzureAD/microsoft-authentication-library-for-python/blob/1.39.0/msal/application.py#L2084-L2097
+    link: https://github.com/AzureAD/microsoft-authentication-library-for-python/blob/1.37.0/msal/application.py#L1969-L1982
   - what: Betterlite returns the matching reply with the latest expiry. A shared 429 can mask a password-specific 400 that expires sooner.
     why: Betterlite keeps both replies in one token cache. MSAL wraps the shared HTTP throttle with a separate cache for exact request parameters.
-    link: https://github.com/AzureAD/microsoft-authentication-library-for-python/blob/1.39.0/msal/throttled_http_client.py#L114-L170
+    link: https://github.com/AzureAD/microsoft-authentication-library-for-python/blob/1.37.0/msal/throttled_http_client.py#L114-L170
   - what: A cached OAuth error retains its original SDK status even after a different OAuth error on another scope.
     why: Betterlite derives the status from each reply in its single token cache. It does not track Azure Identity's most recent error and response separately.
-    link: https://github.com/Azure/azure-sdk-for-python/blob/azure-identity_1.26.0/sdk/identity/azure-identity/azure/identity/_internal/msal_client.py#L111-L131
+    link: https://github.com/Azure/azure-sdk-for-python/blob/azure-identity_1.25.2/sdk/identity/azure-identity/azure/identity/_internal/msal_client.py#L111-L131
   - what: When entries expire at the same time, betterlite evicts the one inserted first.
     why: Betterlite orders its single token cache by expiry and insertion order. It does not reproduce the creation time and key comparisons in MSAL's individual cache.
-    link: https://github.com/AzureAD/microsoft-authentication-library-for-python/blob/1.39.0/msal/individual_cache.py#L94-L103
+    link: https://github.com/AzureAD/microsoft-authentication-library-for-python/blob/1.37.0/msal/individual_cache.py#L94-L103
 kept_bugs: []
