@@ -12,4 +12,7 @@ deviations:
   - what: Subject-token validation uses an empty header map and JWT admission errors give a generic token rejection.
     why: OauthRoot carries one exchange context across requests and JwtAdmission returns a sanitized validation error without the underlying outage classification.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/idp_token_exchange.py#L121-L171
+  - what: Authorization rejects a signed UI cookie when its database-backed session key has been revoked.
+    why: Reading only the user id lets a logged-out session authorize new credentials until the cookie expires.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/byok_oauth_endpoints.py#L85-L88
 kept_bugs: []

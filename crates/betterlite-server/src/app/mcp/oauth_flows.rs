@@ -19,9 +19,9 @@ use betterlite_mcp::{
     },
     server_record::MCPServer,
 };
-use betterlite_redis::{
-    config_sync::publish::redis_config_change_publisher, redis_cache::RedisCache,
-};
+use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_secrets::secret_codec::OsNonces;
 use betterlite_server_guardrails::failure_hook::ports::Clock;
 use betterlite_server_mcp::mcp::{
     auth_flows::{AuthFlows, RequestBase},
@@ -45,13 +45,11 @@ use self::{
     },
     store::{Clients, Discovery, Tokens},
     upstream::{Base, Faults, UpstreamOauthClient as Client},
-    users::{Proof, Users},
+    users::{Bridge, Proof, Users},
 };
-use super::{
-    core::McpCore,
-    identity::{Gateway, McpIdentity},
-    tokens::McpTokens,
-};
+use super::core::McpCore;
+use super::identity::{Gateway, McpIdentity};
+use super::tokens::McpTokens;
 use crate::state::{shared::Shared, trusted_network::Slot};
 
 pub type ServerFlows = OauthFlowsImpl<
@@ -62,7 +60,7 @@ pub type ServerFlows = OauthFlowsImpl<
     DbCipher,
     Discovery,
     Users,
-    Users,
+    Bridge<OsNonces>,
     Proof,
     Client,
     Faults,
@@ -215,11 +213,18 @@ fn build_flows(
         core.settings.proxy_base_url.clone().unwrap_or_default(),
     ));
     let cipher: Arc<dyn SealCipher + Send + Sync> = Arc::<StoredSealCipher>::clone(&core.decryptor);
+    let clock = Arc::clone(&dcr.clock);
     let auth = AuthFlows {
         join: Discovery(Arc::clone(&core.registry.slots)),
         users: users.clone(),
-        bridge: users,
-        binding: Proof(Arc::clone(&tokens.binding)),
+        bridge: Bridge {
+            users,
+            nonces: OsNonces,
+        },
+        binding: Proof {
+            binding: Arc::clone(&tokens.binding),
+            clock: Arc::new(move || clock.now().with_timezone(&Utc)),
+        },
         form: dcr.http.clone(),
         faults: Faults,
         tokens: Tokens {

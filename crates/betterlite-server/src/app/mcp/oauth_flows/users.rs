@@ -16,7 +16,7 @@ use betterlite_mcp::{
     },
     gateway_dcr::oauth_error::OauthError,
     oauth_identity_binding::{
-        BindingDenied, EnforceCall, JsonGet, JsonGetError, enforce::IdentityBinder,
+        BindingDenied, EnforceCall, IdentityClock, JsonGet, JsonGetError, enforce::IdentityBinder,
         jwks::IssuerJwks,
     },
     oauth_state::sealed::BridgeAuthorizationCode,
@@ -25,7 +25,7 @@ use betterlite_mcp::{
     ui_session::ContextServers as _,
 };
 use betterlite_models::decisions::Json;
-use betterlite_secrets::secret_codec::OsNonces;
+use betterlite_secrets::secret_codec::NonceSource;
 use betterlite_server_mcp::mcp::{
     active_subjects::classify::GatewayCredential as _,
     auth_flows::{BridgeMint, IdentityBinding, UserAccess},
@@ -147,14 +147,19 @@ impl UserAccess for Users {
     }
 }
 
-impl BridgeMint for Users {
+pub struct Bridge<N> {
+    pub users: Users,
+    pub nonces: N,
+}
+
+impl<N: NonceSource + Send + Sync> BridgeMint for Bridge<N> {
     async fn prepare_mint(
         &self,
         request: &RequestParts,
         server: &MCPServer,
         identity: Option<&BridgeAuthorizationCode>,
     ) -> Result<BridgeMintReady, OauthError> {
-        let Some(callers) = &self.0 else {
+        let Some(callers) = &self.users.0 else {
             return Err(BridgeMintError::IdentityUnavailable.to_oauth_error());
         };
         let id = &server.fields.server_id;
@@ -171,7 +176,7 @@ impl BridgeMint for Users {
         server: &MCPServer,
         refresh_token: Option<&str>,
     ) -> Result<BridgeRefreshReady, OauthError> {
-        let Some(callers) = &self.0 else {
+        let Some(callers) = &self.users.0 else {
             return Err(BridgeMintError::IdentityUnavailable.to_oauth_error());
         };
         let bridge = &callers.bridge;
@@ -190,12 +195,15 @@ impl BridgeMint for Users {
         now: DateTime<Utc>,
     ) -> Result<BridgeTokenBody, OauthError> {
         let id = &server.fields.server_id;
-        finish_bridge_mint(ready, id, token_response, now, &OsNonces)
+        finish_bridge_mint(ready, id, token_response, now, &self.nonces)
             .map_err(BridgeMintError::to_oauth_error)
     }
 }
 
-pub struct Proof(pub Arc<Binding>);
+pub struct Proof {
+    pub binding: Arc<Binding>,
+    pub clock: IdentityClock,
+}
 
 // The refresh-only binding port drops the nonce. Give the full binder the same cached issuer keys.
 struct Keys<'call> {
@@ -228,9 +236,9 @@ impl IdentityBinding for Proof {
         let Some(policy) = &call.server.fields.oauth_identity_binding else {
             return Ok(None);
         };
-        let binding = self.0.as_ref();
-        let jwks = IssuerJwks::new(Keys { policy, binding }, Arc::new(Utc::now));
-        let binder = IdentityBinder::new(jwks, binding, binding, Arc::new(Utc::now));
+        let binding = self.binding.as_ref();
+        let jwks = IssuerJwks::new(Keys { policy, binding }, Arc::clone(&self.clock));
+        let binder = IdentityBinder::new(jwks, binding, binding, Arc::clone(&self.clock));
         binder.enforce_oauth_identity_binding(call).await
     }
 }

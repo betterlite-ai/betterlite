@@ -1,17 +1,19 @@
 #![cfg(test)]
 
-use super::{JsonValue, Keys};
+use super::{Bridge, JsonValue, Keys};
 use crate::app::mcp::state::McpState;
 use crate::routes::tests::{empty_config, state_for, state_over};
 use crate::shared_ports::tests::support::AgentDatabase;
 use aws_lc_rs::hmac;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use betterlite_auth::resolved_key::credential::safe_hash_api_key;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_mcp::{
     oauth_identity_binding::{EnforceCall, JsonGet as _, UserCredentialStore as _},
     oauth_state::sealed::{PassthroughCodeParts, seal_passthrough_code},
     server_record::MCPServer,
 };
+use betterlite_secrets::{error::SecretError, secret_codec::NonceSource};
 use betterlite_server_mcp::mcp::{
     auth_flows::{
         BridgeMint as _, IdentityBinding as _, StoredToken, TokenWrite, UserAccess as _,
@@ -24,8 +26,54 @@ use chrono::Utc;
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use secrecy::SecretString;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 const DOCS: &str = r#"{"server_id":"docs","name":"Docs","transport":"http"}"#;
+
+fn signed_cookie(claims: &str) -> HeaderValue {
+    let head = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
+    let payload = URL_SAFE_NO_PAD.encode(claims);
+    let input = format!("{head}.{payload}");
+    let key = hmac::Key::new(hmac::HMAC_SHA256, b"master");
+    let signature = URL_SAFE_NO_PAD.encode(hmac::sign(&key, input.as_bytes()).as_ref());
+    HeaderValue::from_str(&format!("token={input}.{signature}")).unwrap()
+}
+
+#[tokio::test]
+async fn revoked_cookie_key_blocks_a_signed_unexpired_session() {
+    let db = AgentDatabase::start().await;
+    let hash = safe_hash_api_key("sk-session");
+    db.run(&format!(r#"INSERT INTO "LiteLLM_UserTable" (user_id) VALUES ('amy');
+        INSERT INTO "LiteLLM_VerificationToken" (token,user_id,models) VALUES ('{hash}','amy','{{}}')"#)).await;
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("master"));
+    let cookie = signed_cookie(
+        r#"{"login_method":"sso","user_id":"amy","exp":4102444800,"key":"sk-session"}"#,
+    );
+    let req = RequestParts {
+        method: "GET".to_owned(),
+        uri: "/authorize".parse().unwrap(),
+        headers: HeaderMap::from_iter([(header::COOKIE, cookie)]),
+        client_ip: None,
+    };
+    let stores = RoutedStores::writer_only(Arc::new(db.store()));
+    let live = state_over(&config, Some(stores.clone()));
+    let before = McpState::shared(&live);
+    let users = &before.oauth.flows.0.auth.users;
+    assert_eq!(users.session_user_id(&req).await.as_deref(), Some("amy"));
+    drop(before);
+    drop(live);
+    db.run(r#"DELETE FROM "LiteLLM_VerificationToken""#).await;
+    let revoked = state_over(&config, Some(stores));
+    let after = McpState::shared(&revoked);
+    assert_eq!(
+        after.oauth.flows.0.auth.users.session_user_id(&req).await,
+        None
+    );
+    drop(after);
+    drop(revoked);
+    db.close().await;
+}
 
 #[tokio::test]
 async fn session_requires_a_signed_ui_cookie_and_gateway_keys_are_checked_separately() {
@@ -41,13 +89,7 @@ async fn session_requires_a_signed_ui_cookie_and_gateway_keys_are_checked_separa
     };
     assert_eq!(users.session_user_id(&req).await, None);
     assert!(!users.uses_gateway_credential(&req).await);
-    let head = URL_SAFE_NO_PAD.encode(r#"{"alg":"HS256","typ":"JWT"}"#);
-    let payload =
-        URL_SAFE_NO_PAD.encode(r#"{"login_method":"sso","user_id":"amy","exp":4102444800}"#);
-    let input = format!("{head}.{payload}");
-    let key = hmac::Key::new(hmac::HMAC_SHA256, b"master");
-    let signature = URL_SAFE_NO_PAD.encode(hmac::sign(&key, input.as_bytes()).as_ref());
-    let cookie = HeaderValue::from_str(&format!("token={input}.{signature}")).unwrap();
+    let cookie = signed_cookie(r#"{"login_method":"sso","user_id":"amy","exp":4102444800}"#);
     req.headers.insert(header::COOKIE, cookie);
     assert_eq!(users.session_user_id(&req).await.as_deref(), Some("amy"));
     let unknown = HeaderValue::from_static("Bearer sk-unknown");
@@ -95,7 +137,9 @@ async fn binding_requires_identity_before_any_store() {
     let refresh = auth.bridge.prepare_refresh(&server, None).await;
     assert_eq!(refresh.unwrap_err().status, 500);
     let policy = resolved.fields.oauth_identity_binding.as_ref().unwrap();
-    let binding = &auth.binding.0;
+    let binding = &auth.binding.binding;
+    let bound = (auth.binding.clock)();
+    assert!(bound <= auth.clock.now().with_timezone(&Utc));
     let keys = Keys { policy, binding };
     let metadata = keys.get_json("discovery").await.unwrap();
     let json = r#"{"jwks_uri":"http://127.0.0.1:0"}"#;
@@ -176,12 +220,27 @@ async fn registered_server_access_for_admin_and_reloaded_user() {
     assert_eq!(admin.as_deref(), Some("default_user_id"));
     assert_eq!(users.authorize_credential_user(&req, id).await, admin);
     assert!(users.can_store_credential(&req, None, id).await);
-    let bridge = &flows.auth.bridge;
+    let bridge = Bridge {
+        users: users.clone(),
+        nonces: Nonces(AtomicU8::new(0)),
+    };
     let ready = bridge.prepare_mint(&req, &server, None).await.unwrap();
-    let grant = serde_json::from_str(r#"{"access_token":"upstream"}"#).unwrap();
+    let grant =
+        serde_json::from_str(r#"{"access_token":"upstream","refresh_token":"renew"}"#).unwrap();
     let body = bridge.finish_mint(&ready, &server, &grant, Utc::now());
-    assert!(body.unwrap().expires_in > 0);
+    let minted = body.unwrap();
+    assert!(minted.expires_in > 0);
+    assert!(minted.refresh_token.is_some());
+    assert_eq!(bridge.nonces.0.load(Ordering::Relaxed), 2);
     drop(mcp);
     drop(state);
     db.close().await;
+}
+
+struct Nonces(AtomicU8);
+impl NonceSource for Nonces {
+    fn fill(&self, nonce: &mut [u8]) -> Result<(), SecretError> {
+        nonce.fill(self.0.fetch_add(1, Ordering::Relaxed));
+        Ok(())
+    }
 }
