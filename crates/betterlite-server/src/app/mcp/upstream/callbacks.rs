@@ -177,7 +177,8 @@ impl Catalog {
         let router = state.shared.router.get();
         let mut names = router.as_ref().map_or_else(Vec::new, |active| {
             let snapshot = active.catalog_snapshot();
-            let queries = active.catalog_queries(&snapshot);
+            let indexes = active.indexes_snapshot();
+            let queries = active.catalog_queries(&snapshot, &indexes);
             queries.lookup.get_model_names(None).unwrap_or_default()
         });
         if names.is_empty() {

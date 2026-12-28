@@ -72,7 +72,8 @@ async fn cache_usage(cache: &DualCache<LocalMemoryOps>, event: &ResponseEvent<'_
 fn usage_limits(server: &ServerState, deployment: &ChatDeployment) -> Option<DeploymentUsage> {
     let router = server.shared.router.get()?;
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     let spec = queries.lookup.get_deployment(&deployment.model_id).ok()??;
     let resolved = deployment_model_info(&router, spec, &deployment.model_group);
     match resolved {
