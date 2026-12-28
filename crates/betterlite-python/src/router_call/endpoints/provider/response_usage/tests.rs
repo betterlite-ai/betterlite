@@ -2,8 +2,9 @@
 
 use rstest::rstest;
 
-use super::{Generated, media_tokens};
-use betterlite_tokenizer::count::request::Message;
+use super::{Generated, media_part, media_tokens};
+use betterlite_tokenizer::count::request::{Message, Part};
+use betterlite_tokenizer::image::settings::Settings;
 
 #[rstest]
 #[case::function("response.function_call_arguments.delta")]
@@ -29,4 +30,17 @@ fn response_image_tokens() {
     ]}]"#).unwrap();
     assert_eq!(media_tokens(&mut messages).unwrap(), 340);
     assert_eq!(media_tokens(&mut messages).unwrap(), 0);
+}
+
+#[rstest]
+#[case::empty("", 0)]
+#[case::inline("data:application/pdf;base64,JVBERg==", 85)]
+fn response_file_tokens(#[case] data: &str, #[case] expected: u64) {
+    let input = format!(r#"{{"type":"file","file":{{"filename":"cat","file_data":"{data}"}}}}"#);
+    let mut part: Part = serde_json::from_str(&input).unwrap();
+    assert_eq!(
+        media_part(&mut part, &Settings::default()).unwrap(),
+        expected
+    );
+    assert!(matches!(part, Part::Text(name) if name == "cat"));
 }
