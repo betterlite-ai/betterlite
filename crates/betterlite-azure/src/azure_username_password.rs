@@ -4,13 +4,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD_INDIFFERENT;
 use rust_decimal::{Decimal, Error as DecimalError};
 use secrecy::SecretString;
-use serde::Deserialize;
 use serde_json::Number;
 use serde_with::{OneOrMany, serde_as};
 use thiserror::Error;
 
 use crate::azure_client_secret::ClientSecretError;
-use token::{IdentityClaims, PasswordTokenError};
+use token::{IdentityClaims, PasswordTokenError as TokenError};
 
 pub mod authority;
 pub mod provider;
@@ -24,7 +23,7 @@ mod tests;
 pub const DEFAULT_SCOPE: &str = "https://cognitiveservices.azure.com/.default";
 pub const DEFAULT_AUTHORITY_HOST: &str = "login.microsoftonline.com";
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize)]
 pub struct UsernamePasswordInput {
     pub client_id: String,
     pub username: String,
@@ -39,10 +38,10 @@ pub enum UsernamePasswordError {
     Authority(#[from] ClientSecretError),
     // The provider distinguishes unusable HTTP 200 tokens from failed requests.
     #[error(transparent)]
-    Token(PasswordTokenError),
-    #[error("{}{source}", if matches!(source, PasswordTokenError::RejectedReply { .. }) {
+    Token(TokenError),
+    #[error("{}{source}", if matches!(source, TokenError::RejectedReply { .. }) {
         format!("Authentication failed: HTTP {status}: ")
-    } else if matches!(source, PasswordTokenError::Record(_) | PasswordTokenError::Shared(_)) {
+    } else if matches!(source, TokenError::Record(_) | TokenError::Shared(_)) {
         String::new()
     } else {
         "Authentication failed: ".to_owned()
@@ -51,7 +50,7 @@ pub enum UsernamePasswordError {
         status: u16,
         // Azure Identity attaches the HTTP response only when it can match the OAuth error.
         sdk_status: Option<u16>,
-        source: PasswordTokenError,
+        source: TokenError,
     },
     #[error("Authentication failed: {source}")]
     Transport {
@@ -82,7 +81,7 @@ impl UsernamePasswordError {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(serde::Deserialize)]
 #[serde(try_from = "Number")]
 struct Timestamp(Decimal);
 
@@ -95,7 +94,7 @@ impl TryFrom<Number> for Timestamp {
 }
 
 #[serde_as]
-#[derive(Deserialize)]
+#[derive(serde::Deserialize)]
 struct RawIdentity {
     #[serde_as(as = "OneOrMany<_>")]
     aud: Vec<String>,
@@ -105,20 +104,12 @@ struct RawIdentity {
     nbf: Option<Timestamp>,
 }
 
-fn decode_identity(
-    raw: &str,
-    client_id: &str,
-    now: i64,
-) -> Result<IdentityClaims, PasswordTokenError> {
+fn decode_identity(raw: &str, client_id: &str, now: i64) -> Result<IdentityClaims, TokenError> {
     const SKEW: i64 = 120;
     // MSAL relies on the direct TLS exchange with the token endpoint and decodes only the payload.
-    let payload = raw
-        .split('.')
-        .nth(1)
-        .ok_or(PasswordTokenError::MissingPayload)?;
+    let payload = raw.split('.').nth(1).ok_or(TokenError::MissingPayload)?;
     let decoded = URL_SAFE_NO_PAD_INDIFFERENT.decode(payload)?;
-    let mut identity: RawIdentity =
-        serde_json::from_slice(&decoded).map_err(PasswordTokenError::Shape)?;
+    let mut identity: RawIdentity = serde_json::from_slice(&decoded)?;
     if identity
         .nbf
         .is_some_and(|start| start.0 > Decimal::from(now.saturating_add(SKEW)))
@@ -129,7 +120,7 @@ fn decode_identity(
         .aud
         .into_iter()
         .find(|value| client_id.is_empty() || value == client_id)
-        .ok_or(PasswordTokenError::Audience)?;
+        .ok_or(TokenError::Audience)?;
     identity.claims.aud = Some(matched);
     if identity.exp.0 < Decimal::from(now.saturating_sub(SKEW)) {
         tracing::warn!("Azure ID token has expired");

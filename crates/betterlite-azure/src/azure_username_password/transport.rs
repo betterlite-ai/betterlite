@@ -4,7 +4,6 @@ use std::ops::Div as _;
 use std::str::Utf8Error;
 use std::time::Duration;
 
-use chrono::NaiveDate;
 use http::HeaderMap;
 use num_traits::ToPrimitive as _;
 use regex::Regex;
@@ -15,14 +14,7 @@ use thiserror::Error;
 use crate::azure_client_secret::transport::{Clock, HttpMethod, HttpReply};
 
 use super::UsernamePasswordError as GrantError;
-use super::token::{PasswordToken, PasswordTokenError, decode_password_token};
-use shared::email_date::{mktime_tz, parsedate_tz};
-
-// Core depends on Azure, so share its standalone email parser without a crate cycle.
-#[path = "../../../betterlite-core/src"]
-pub mod shared {
-    pub mod email_date;
-}
+use super::token::{PasswordToken, PasswordTokenError as TokenError, decode_password_token};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
@@ -101,6 +93,14 @@ fn validate_media(header: &str) -> Result<(), ReplyError> {
     Ok(())
 }
 
+fn rejected(status: u16, media_type: Option<String>, source: ReplyError) -> GrantError {
+    GrantError::Authentication {
+        status,
+        sdk_status: None,
+        source: TokenError::RejectedReply { media_type, source },
+    }
+}
+
 impl GrantReply {
     fn json_body(&self) -> Result<&str, ReplyError> {
         validate_media(self.content_type.as_deref().unwrap_or_default().trim())?;
@@ -114,35 +114,24 @@ impl GrantReply {
         let status = self.status;
         let text = self
             .json_body()
-            .map_err(|source| GrantError::Authentication {
-                status,
-                sdk_status: None,
-                source: PasswordTokenError::RejectedReply {
-                    media_type: self.content_type.clone(),
-                    source,
-                },
-            })?;
+            .map_err(|error| rejected(status, self.content_type.clone(), error))?;
         let attached = (400..500).contains(&status);
         let result = if status >= 500 {
-            Err(PasswordTokenError::Http(status))
+            Err(TokenError::Http(status))
         } else {
             decode_password_token(text.as_bytes(), client_id, now, attached)
         };
-        let source = match result {
-            Ok(token) => return Ok(token),
-            Err(error @ (PasswordTokenError::Record(_) | PasswordTokenError::Shared(_)))
-                if status == 200 =>
-            {
-                return Err(GrantError::Token(error));
+        result.map_err(|source| {
+            if status == 200 && matches!(source, TokenError::Record(_) | TokenError::Shared(_)) {
+                return GrantError::Token(source);
             }
-            Err(error) => error,
-        };
-        let sdk_status =
-            (attached && matches!(source, PasswordTokenError::OAuth { .. })).then_some(status);
-        Err(GrantError::Authentication {
-            status,
-            sdk_status,
-            source,
+            let sdk_status =
+                (attached && matches!(source, TokenError::OAuth { .. })).then_some(status);
+            GrantError::Authentication {
+                status,
+                sdk_status,
+                source,
+            }
         })
     }
 }
@@ -159,7 +148,11 @@ pub fn combined_header(headers: &HeaderMap, name: &str) -> Option<String> {
     (!values.is_empty()).then(|| values.join(", "))
 }
 
-pub(super) fn retry_seconds(header: &str, now: i64) -> Result<f64, ReplyError> {
+pub(super) fn retry_seconds(
+    header: &str,
+    now: i64,
+    parse_date: fn(&str) -> Option<i64>,
+) -> Result<f64, ReplyError> {
     let raw = header.trim();
     let number = if raw.contains('_') && !Regex::new("(^|[^0-9])_|_([^0-9]|$)")?.is_match(raw) {
         raw.replace('_', "").parse::<f64>()
@@ -169,18 +162,7 @@ pub(super) fn retry_seconds(header: &str, now: i64) -> Result<f64, ReplyError> {
     if let Ok(delay) = number {
         return Ok(delay.max(0.0));
     }
-    let date = parsedate_tz(raw).ok_or(ReplyError::RetryAfter)?;
-    // Azure constructs a datetime, while mktime_tz alone would roll invalid fields forward.
-    let field = |value| u32::try_from(value).map_err(|_error| ReplyError::RetryAfter);
-    let year = i32::try_from(date.year).map_err(|_error| ReplyError::RetryAfter)?;
-    let day = NaiveDate::from_ymd_opt(year, date.month, field(date.day)?)
-        .ok_or(ReplyError::RetryAfter)?;
-    day.and_hms_opt(field(date.hour)?, field(date.minute)?, field(date.second)?)
-        .ok_or(ReplyError::RetryAfter)?;
-    if date.zone_offset.unwrap_or(0).unsigned_abs() >= 86_400 {
-        return Err(ReplyError::RetryAfter);
-    }
-    mktime_tz(&date)
+    parse_date(raw)
         .and_then(|stamp| stamp.saturating_sub(now).max(0).to_f64())
         .ok_or(ReplyError::RetryAfter)
 }
@@ -190,6 +172,7 @@ pub fn retry_delay(
     headers: &HeaderMap,
     now: i64,
     backoff: Duration,
+    parse_date: fn(&str) -> Option<i64>,
 ) -> Result<Option<Duration>, GrantError> {
     let header = |name| combined_header(headers, name).filter(|value| !value.is_empty());
     let seconds = header("retry-after");
@@ -205,14 +188,8 @@ pub fn retry_delay(
     else {
         return Ok(Some(backoff));
     };
-    let delay = retry_seconds(&value, now).map_err(|source| GrantError::Authentication {
-        status,
-        sdk_status: None,
-        source: PasswordTokenError::RejectedReply {
-            media_type: combined_header(headers, "content-type"),
-            source,
-        },
-    })?;
+    let delay = retry_seconds(&value, now, parse_date)
+        .map_err(|error| rejected(status, combined_header(headers, "content-type"), error))?;
     let wait = delay.div(scale);
     let duration = Duration::try_from_secs_f64(wait).unwrap_or(Duration::MAX);
     Ok(Some(if wait > 0.0 { duration } else { backoff }))

@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::DateTime;
 use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretSlice};
@@ -648,6 +649,7 @@ impl Transport for RetriedPost {
             &headers,
             clock.now_unix_seconds(),
             Duration::ZERO,
+            |_| None,
         )?;
         if delay != Some(Duration::from_secs(2)) || clock.now_unix_seconds() != NOW {
             return Err(UsernamePasswordError::from(io::Error::other(
@@ -790,6 +792,13 @@ fn shared_time_warnings(
 #[case::variant(506, "unused", "", Some(1600))]
 #[case::upper(998, "unused", "", Some(1600))]
 #[case::beyond(999, "unused", "", None)]
+#[case::leading_point(429, "retry-after", ".5", Some(500))]
+#[case::exponent(429, "retry-after", "1e-1", Some(100))]
+#[case::signed(429, "retry-after", "+.1_5E+0_1", Some(1500))]
+#[case::tiny(429, "retry-after", "1e-29", Some(0))]
+#[case::negative(429, "retry-after", "-2", Some(1600))]
+#[case::negative_exponent(429, "retry-after-ms", "1_0e-1", Some(1))]
+#[case::nan(429, "retry-after", "NaN", Some(1600))]
 fn grant_retry_policy(
     #[case] status: u16,
     #[case] name: &'static str,
@@ -804,7 +813,10 @@ fn grant_retry_policy(
             status,
             &headers,
             NOW,
-            Duration::from_millis(GRANT_BACKOFF_MS[1])
+            Duration::from_millis(GRANT_BACKOFF_MS[1]),
+            |text| DateTime::parse_from_rfc2822(text)
+                .ok()
+                .map(|dt| dt.timestamp())
         )
         .unwrap(),
         delay.map(Duration::from_millis)
@@ -830,6 +842,6 @@ fn retry_header_precedence(
         headers.insert("retry-after-ms", HeaderValue::from_static(value));
     }
     headers.insert("x-ms-retry-after-ms", HeaderValue::from_static("75"));
-    let delay = retry_delay(429, &headers, NOW, Duration::ZERO).unwrap();
+    let delay = retry_delay(429, &headers, NOW, Duration::ZERO, |_| None).unwrap();
     assert_eq!(delay, Some(Duration::from_millis(expected)));
 }

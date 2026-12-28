@@ -3,9 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::time::Duration;
 
-use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretSlice, SecretString};
 
@@ -14,7 +12,7 @@ use crate::azure_username_password::UsernamePasswordError;
 use crate::azure_username_password::provider::UsernamePasswordProvider;
 use crate::azure_username_password::token::PasswordTokenError;
 use crate::azure_username_password::transport::{
-    GrantReply, HttpRequest, ReplyError, retry_delay, retry_seconds,
+    GrantReply, HttpRequest, ReplyError, retry_seconds,
 };
 
 use fixture::{
@@ -218,21 +216,6 @@ fn rejection_cause(
 }
 
 fn replay_header(name: &str, bytes: &[u8]) {
-    if let Some(case) = name.strip_prefix("header_retry_") {
-        let mut headers = HeaderMap::new();
-        headers.insert("retry-after", HeaderValue::from_bytes(bytes).unwrap());
-        let delay = retry_delay(429, &headers, fixture::NOW, Duration::ZERO)
-            .map_err(|error| rejection_cause(error, 429, None));
-        match case {
-            "date" => assert_eq!(delay.unwrap(), Some(Duration::from_secs(3))),
-            "decimal" => assert_eq!(delay.unwrap(), Some(Duration::from_millis(1250))),
-            "maximum" | "overflow" => assert_eq!(delay.unwrap(), Some(Duration::MAX)),
-            "joined" | "invalid" | "trailing_separator" | "double_separator" | "exponent_signs"
-            | "leap_second" => assert!(matches!(delay, Err(ReplyError::RetryAfter))),
-            other => panic!("unexpected retry header {other}"),
-        }
-        return;
-    }
     let media = name.strip_prefix("media_").unwrap();
     let header = str::from_utf8(bytes).unwrap();
     let reply = GrantReply {
@@ -277,15 +260,14 @@ fn replay_header(name: &str, bytes: &[u8]) {
 #[case::negative_infinity("-Infinity", Some(0.0))]
 #[case::nan("nan", Some(0.0))]
 #[case::signed_nan("-NaN", Some(0.0))]
-#[case::leap_second("Sat, 31 Dec 2016 23:59:60 GMT", None)]
-#[case::invalid_day("31 Feb 2024 22:13:23 GMT", None)]
-#[case::invalid_zone("14 Nov 2023 22:13:23 +2400", None)]
-#[case::imf_fixdate("Tue, 14 Nov 2023 22:13:23 GMT", Some(3.0))]
-#[case::offset("14 Nov 2023 23:13:23 +0100", Some(3.0))]
-#[case::rfc850("Tuesday, 14-Nov-23 22:13:23 GMT", Some(3.0))]
-#[case::asctime("Tue Nov 14 22:13:23 2023", Some(3.0))]
+#[case::tiny("1e-29", Some(1e-29))]
+#[case::exponent_missing_digits("1e+", None)]
+#[case::exponent_leading_separator("1e_1", None)]
+#[case::exponent_trailing_separator("1e1_", None)]
+#[case::repeated_sign("-+.5", None)]
+#[case::double_point("1.2.3", None)]
 fn azure_retry_after(#[case] raw: &str, #[case] expected: Option<f64>) {
-    let result = retry_seconds(raw, fixture::NOW);
+    let result = retry_seconds(raw, fixture::NOW, |_| None);
     if let Some(wait) = expected {
         assert_eq!(result.unwrap().to_bits(), wait.to_bits());
     } else {

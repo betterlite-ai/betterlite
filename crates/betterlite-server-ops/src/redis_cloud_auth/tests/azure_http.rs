@@ -1,9 +1,12 @@
 use std::collections::VecDeque;
+use std::future::{Ready, ready};
 
 use betterlite_azure::azure_username_password::UsernamePasswordError;
 use betterlite_azure::azure_username_password::token::PasswordTokenError;
-use betterlite_azure::azure_username_password::transport::{GrantReply, ReplyError};
+use betterlite_azure::azure_username_password::transport::{GrantReply, ReplyError, retry_delay};
 use rstest::rstest;
+
+use super::azure_http::retry_date;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct SeenHttp {
@@ -377,6 +380,64 @@ async fn password_grant_reply(status: u16, media: Option<&'static str>) {
     assert_eq!(seen[0].body, "grant_type=password");
 }
 
+fn assert_retry_delay(raw: &[u8], expected: Option<Duration>) {
+    let mut headers = HeaderMap::new();
+    headers.insert("retry-after", HeaderValue::from_bytes(raw).unwrap());
+    let result = retry_delay(
+        429,
+        &headers,
+        GrantClock.now_unix_seconds(),
+        Duration::ZERO,
+        retry_date,
+    );
+    if let Some(delay) = expected {
+        assert_eq!(result.unwrap(), Some(delay));
+    } else {
+        assert!(matches!(
+            result,
+            Err(UsernamePasswordError::Authentication {
+                status: 429,
+                sdk_status: None,
+                source: PasswordTokenError::RejectedReply {
+                    media_type: None,
+                    source: ReplyError::RetryAfter,
+                },
+            })
+        ));
+    }
+}
+
+fn replays_grant_retry_corpus() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fuzz/corpus/azure_grant_retry");
+    let mut replayed = 0_usize;
+    fs::read_dir(root)
+        .unwrap()
+        .try_for_each(|entry| {
+            let path = entry?.path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            let expected = match name {
+                "date" | "eastern" => Some(Duration::from_secs(3)),
+                "decimal" | "signed" => Some(Duration::from_millis(1250)),
+                "fraction" => Some(Duration::from_millis(500)),
+                "exponent" => Some(Duration::from_millis(100)),
+                "maximum" | "overflow" => Some(Duration::MAX),
+                "joined" | "invalid" | "trailing_separator" | "double_separator"
+                | "exponent_signs" | "leap_second" => None,
+                other => panic!("unexpected retry header {other}"),
+            };
+            assert_retry_delay(&fs::read(path)?, expected);
+            replayed += 1_usize;
+            Ok::<(), io::Error>(())
+        })
+        .unwrap();
+    assert!(replayed > 0_usize);
+}
+
+fn date_delay(raw: &str, seconds: Option<u64>) -> Ready<()> {
+    assert_retry_delay(raw.as_bytes(), seconds.map(Duration::from_secs));
+    ready(())
+}
+
 #[rstest]
 #[case::conflicting_content_types(conflicting_content_types("application/json"))]
 #[case::throttled_then_successful(throttled_then_successful(None))]
@@ -411,6 +472,25 @@ async fn password_grant_reply(status: u16, media: Option<&'static str>) {
 #[case::repeated_after_parameter(conflicting_content_types(
     r#"application/json; charset="utf-8""#
 ))]
+#[case::signed_fraction(throttled_then_successful(Some("+1_0e-3")))]
+#[case::tiny(throttled_then_successful(Some("1e-29")))]
+#[case::leap_asctime(date_delay("Tue Nov 14 22:12:60 2023", None))]
+#[case::invalid_day(date_delay("31 Feb 2024 22:13:23 GMT", None))]
+#[case::invalid_zone(date_delay("14 Nov 2023 22:13:23 +2400", None))]
+#[case::imf_fixdate(date_delay("Tue, 14 Nov 2023 22:13:23 GMT", Some(3)))]
+#[case::offset(date_delay("14 Nov 2023 23:13:23 +0100", Some(3)))]
+#[case::rfc850(date_delay("Tuesday, 14-Nov-23 22:13:23 GMT", Some(3)))]
+#[case::asctime(date_delay("Tue Nov 14 22:13:23 2023", Some(3)))]
+#[case::rfc850_offset(date_delay("Tuesday, 14-Nov-23 22:13:23 +0000", Some(3)))]
+#[case::eastern(date_delay("Tuesday, 14-Nov-23 17:13:23 EST", Some(3)))]
+#[case::colon_offset(date_delay("Tuesday, 14-Nov-23 23:13:23 +01:00", Some(3603)))]
+#[case::last_offset(date_delay("14 Nov 2023 22:13:23 -2359", Some(86343)))]
+#[case::corpus(async { replays_grant_retry_corpus() })]
+#[case::invalid_year(date_delay("14 Nov 10000 22:13:23 GMT", None))]
+#[case::hour_rollover(date_delay("14 Nov 2023 24:00:00 GMT", None))]
+#[case::negative_offset_limit(date_delay("14 Nov 2023 22:13:23 -2400", None))]
+#[case::underflow(throttled_then_successful(Some("1e-999")))]
+#[case::overflow(retry_respects_deadline("1e999"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn azure_http<Scenario: Future<Output = ()> + Send>(#[case] scenario: Scenario) {
     scenario.await;

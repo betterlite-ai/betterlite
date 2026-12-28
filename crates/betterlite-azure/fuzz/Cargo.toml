@@ -13,7 +13,6 @@ cargo-fuzz = true
 
 [dependencies]
 betterlite-azure = { path = ".." }
-http = "1.5.0"
 libfuzzer-sys = "0.4.9"
 secrecy.workspace = true
 

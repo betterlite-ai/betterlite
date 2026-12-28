@@ -44,7 +44,7 @@ pub enum PasswordTokenError {
         source: ReplyError,
     },
     #[error("the token response has the wrong shape")]
-    Shape(#[source] serde_json::Error),
+    Shape(#[from] serde_json::Error),
     #[error("{}", description.as_deref().or(code.as_deref()).unwrap_or("the OAuth error is not text"))]
     OAuth {
         description: Option<String>,
@@ -61,7 +61,7 @@ pub enum PasswordTokenError {
     #[error("the token response field {field} has the wrong type")]
     FieldType { field: &'static str },
     #[error("Failed to build AuthenticationRecord from unexpected identity token")]
-    Record(#[source] RecordError),
+    Record(#[from] RecordError),
     #[error(transparent)]
     Shared(#[from] ClientSecretError),
 }
@@ -144,21 +144,19 @@ fn identity_claims(
         if matches!(envelope.access_token, TextField::Missing) {
             return Ok(None);
         }
-        let supplied: ClaimsEnvelope<IdentityClaims> =
-            serde_json::from_slice(bytes).map_err(PasswordTokenError::Shape)?;
+        let supplied: ClaimsEnvelope<IdentityClaims> = serde_json::from_slice(bytes)?;
         return Ok(supplied.id_token_claims);
     };
     // MSAL caches the broker account before OIDC replaces the supplied claims with the ID token.
     if matches!(envelope.error, TextField::Missing)
         && matches!(envelope.client_info, TextField::Missing)
     {
-        let supplied: ClaimsEnvelope<IndexMap<String, IgnoredAny>> =
-            serde_json::from_slice(bytes).map_err(PasswordTokenError::Shape)?;
+        let supplied: ClaimsEnvelope<IndexMap<String, IgnoredAny>> = serde_json::from_slice(bytes)?;
         if let Some(claims) = supplied.id_token_claims
             && !claims.is_empty()
             && !claims.contains_key("sub")
         {
-            return Err(PasswordTokenError::Record(RecordError::ClaimMissing {
+            return Err(PasswordTokenError::from(RecordError::ClaimMissing {
                 claim: "sub",
             }));
         }
@@ -172,15 +170,13 @@ pub(super) fn decode_password_token(
     now: i64,
     attached: bool,
 ) -> Result<PasswordToken, PasswordTokenError> {
-    let envelope: AccessEnvelope =
-        serde_json::from_slice(bytes).map_err(PasswordTokenError::Shape)?;
+    let envelope: AccessEnvelope = serde_json::from_slice(bytes)?;
     let claims = identity_claims(bytes, &envelope, client_id, now)?;
     if envelope.access_token.value("access_token")?.is_none() {
         return Err(missing_token(envelope, attached));
     }
     // the SDK builds the authentication record before it reads the expiry, so a bare access token fails here
-    let record = record::build(claims.as_ref(), envelope.client_info.value("client_info")?)
-        .map_err(PasswordTokenError::Record)?;
+    let record = record::build(claims.as_ref(), envelope.client_info.value("client_info")?)?;
     let token = decode_client_secret_token(bytes).map_err(PasswordTokenError::Shared)?;
     Ok(PasswordToken {
         access_token: token.access_token,
@@ -221,7 +217,9 @@ fn reject_federated(
         headers: vec![("Accept".to_owned(), "application/json".to_owned())],
         form: Vec::new(),
     };
-    let reply = transport.send(&request)?;
+    let reply = transport
+        .send(&request)
+        .map_err(|source| UsernamePasswordError::Transport { source })?;
     if reply.status == 404 {
         return Ok(());
     }
