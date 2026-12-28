@@ -45,7 +45,10 @@ fn managed(
     }
 }
 
-fn vault_secrets(address: SocketAddr, key: &str) -> LiveSecrets {
+pub(in crate::api::speech_providers::tests) fn vault_secrets(
+    address: SocketAddr,
+    key: &str,
+) -> LiveSecrets {
     let environment = BTreeMap::from([
         (String::from("HCP_VAULT_ADDR"), format!("http://{address}")),
         (String::from("HCP_VAULT_TOKEN"), String::from("test-token")),
@@ -93,17 +96,14 @@ async fn live_uncached_vault_key() {
     assert_eq!(local[key], "local");
 }
 
-#[tokio::test]
-async fn live_uncached_cyberark_key() {
-    let server = serve_each(vec![
-        reply("200 OK", &[], "token"),
-        reply("200 OK", &[], "managed"),
-    ])
-    .unwrap();
+pub(in crate::api::speech_providers::tests) fn cyberark_secrets(
+    address: SocketAddr,
+    key: &str,
+) -> LiveSecrets {
     let environment = BTreeMap::from([
         (
             String::from("CYBERARK_API_BASE"),
-            format!("http://{}", server.address),
+            format!("http://{address}"),
         ),
         (String::from("CYBERARK_API_KEY"), String::from("test-key")),
     ]);
@@ -113,14 +113,24 @@ async fn live_uncached_cyberark_key() {
     let conjur = Arc::new(
         CyberArkSecretManager::new(&environment, transport, Arc::new(Instant::now)).unwrap(),
     );
-    let secrets = managed(
+    managed(
         KeyManagementSystem::Cyberark,
         SecretManagerClient::CyberArk(Arc::<CyberArkSecretManager<ConjurHttpTransport>>::clone(
             &conjur,
         )),
         conjur,
-        API_KEY_VARIABLE,
-    );
+        key,
+    )
+}
+
+#[tokio::test]
+async fn live_uncached_cyberark_key() {
+    let server = serve_each(vec![
+        reply("200 OK", &[], "token"),
+        reply("200 OK", &[], "managed"),
+    ])
+    .unwrap();
+    let secrets = cyberark_secrets(server.address, API_KEY_VARIABLE);
     let answers = provider_answers(AudioProvider::Deepgram, &EMPTY, &secrets)
         .await
         .unwrap();

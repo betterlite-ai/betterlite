@@ -26,7 +26,10 @@ use rstest::rstest;
 use secrecy::SecretString;
 use url::Url;
 
-use super::providers::{assert_submission_error, client, globals, mapped_call, submission_timeout};
+use super::providers::{
+    assert_submission_error, client, cyberark_key, globals, mapped_call, submission_timeout,
+    vault_key,
+};
 use super::{ProviderSpeechOperations, SpeechProviderConfigs, SpeechRequestCapture, object};
 use crate::api::runway::tasks::poll::TaskTransport;
 use crate::api::runway::video_lifecycle::artifact::ArtifactTransport;
@@ -539,4 +542,14 @@ async fn speech_retry_exhausted() {
         &WireField::Text(String::from("internal_server_error")),
     );
     assert_eq!(server.finish().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn speech_uncached_vault() {
+    vault_key(RunwayML, SECRET).await;
+}
+
+#[tokio::test]
+async fn speech_uncached_cyberark() {
+    cyberark_key(RunwayML, SECRET).await;
 }
