@@ -99,6 +99,9 @@ async fn shared_view_reload(#[case] kind: VideoCallKind, #[case] original_id: &s
     let row = source.model_list.first_mut().unwrap();
     row.model_info.id = Some(original_id.to_owned());
     row.litellm_params.api_key = Some(SecretString::from("old-key"));
+    if kind == VideoCallKind::GetCharacter {
+        source.sections.provider_resolution.deployments = vec![Some("azure".to_owned())];
+    }
     let (app, state) = boot(&source).await;
     let runtime = VideoRuntime::build(&state).unwrap().unwrap();
     assert!(runtime.view.is_recognized_model("first"));
@@ -471,13 +474,17 @@ mod all_video_entries {
         let server = serve(answer, Duration::ZERO).unwrap();
         let base = format!("http://{}", server.address);
         let (app, _state) = boot(&config(&base, Deployment::OpenAi("cinema"), "")).await;
-        let response = app
-            .oneshot(request(VideoCallKind::Generation))
-            .await
-            .unwrap();
+        let mut call = request(VideoCallKind::Generation);
+        call.headers_mut()
+            .insert("x-litellm-call-id", "video-reply".parse().unwrap());
+        let response = app.oneshot(call).await.unwrap();
         let (parts, stream) = response.into_parts();
         assert_eq!(parts.status, StatusCode::OK);
         assert_eq!(parts.headers.get("x-litellm-model-id").unwrap(), "fixed");
+        assert_eq!(
+            parts.headers.get("x-litellm-call-id").unwrap(),
+            "video-reply"
+        );
         assert_eq!(
             parts.headers.get("x-litellm-attempted-retries").unwrap(),
             "0"
@@ -495,6 +502,38 @@ mod all_video_entries {
         );
         assert!(body.get("_hidden_params").is_none());
         captured(server).await.unwrap();
+    }
+
+    #[rstest]
+    #[case::first(false)]
+    #[case::second(true)]
+    #[tokio::test]
+    async fn character_declaration(#[case] spare_first: bool) {
+        let answer = reply("200 OK", &[("content-type", "application/json")], CHARACTER);
+        let server = serve(answer, Duration::ZERO).unwrap();
+        let base = format!("http://{}", server.address);
+        let mut source = config(&base, Deployment::OpenAi("cinema"), "");
+        let mut spare = source.model_list.first().unwrap().clone();
+        spare.model_info.id = Some("spare".to_owned());
+        spare.model_name = "spare".to_owned();
+        let index = usize::from(spare_first);
+        source.model_list.insert(1_usize.abs_diff(index), spare);
+        let mut providers = vec![None; 2];
+        *providers.get_mut(index).unwrap() = Some("azure".to_owned());
+        source.sections.provider_resolution.deployments = providers;
+        let (app, _state) = boot(&source).await;
+        let response = app
+            .oneshot(request(VideoCallKind::CreateCharacter))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let sent = captured(server).await.unwrap();
+        assert_eq!(sent.line, "POST /openai/v1/videos/characters HTTP/1.1");
+        assert!(
+            sent.head
+                .to_ascii_lowercase()
+                .contains("api-key: cinema-key")
+        );
     }
 
     #[tokio::test]
