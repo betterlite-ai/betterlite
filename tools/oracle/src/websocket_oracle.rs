@@ -1,7 +1,14 @@
+#[path = "helpers/server/b1125/authorization.rs"]
+pub mod authorization;
+#[path = "helpers/server/b1125/events.rs"]
+mod events;
+
 use crate::websocket_driver::compare_transcript;
 use crate::websocket_driver::provider::ProviderObservation;
 use crate::websocket_driver::service::{Arguments, ServiceTag};
+use betterlite_oracle_runner::case::UpstreamAnswer;
 use betterlite_oracle_runner::compare::helper::HelperOutput;
+use betterlite_postgres_fixture::seed::DatabaseFixture;
 use serde::{Deserialize, Serialize};
 use serde_with::{As, FromInto, Same};
 use std::collections::BTreeMap;
@@ -64,13 +71,17 @@ pub struct WebSocketCase {
     pub env: BTreeMap<String, String>,
     #[serde(default)]
     pub config: String,
+    pub database: Option<Box<DatabaseFixture>>,
+    pub max_parallel_requests: Option<i32>,
     #[serde(default)]
-    pub expected_upstream_query: Option<String>,
+    pub http: Vec<UpstreamAnswer>,
     #[serde(default)]
     pub no_upstream: bool,
     #[serde(default)]
+    pub additional_paths: Vec<String>,
+    pub followup_path: Option<String>,
+    pub expected_upstream_query: Option<String>,
     pub expected_upstream_first_text: Option<String>,
-    #[serde(default)]
     pub service: Option<ServiceTag>,
     #[serde(default)]
     pub driver: Driver,
@@ -87,17 +98,13 @@ pub struct WebSocketCase {
     pub negotiated_subprotocol: Option<String>,
     #[serde(deserialize_with = "As::<Vec<FromInto<FixtureFrame>>>::deserialize")]
     pub frames: Vec<Frame>,
-    #[serde(default)]
     pub close: Option<Close>,
     #[serde(default = "default_execution_seconds")]
     pub execution_seconds: u64,
-    #[serde(default)]
     pub upstream_status: Option<u16>,
-    #[serde(default)]
     pub expected_upstream_auth: Option<String>,
-    #[serde(default)]
+    pub expected_upstream_jwt: Option<Box<authorization::ServiceAccount>>,
     pub expected_refusal_body: Option<String>,
-    #[serde(default)]
     pub expected_error: Option<ExpectedError>,
 }
 
@@ -121,20 +128,16 @@ pub(crate) fn upstream_matches(
     case: &WebSocketCase,
     record: &ProviderObservation,
 ) -> Result<(), String> {
-    let query = record
-        .request_uri
-        .split_once('?')
-        .map_or("", |(_, query)| query);
+    let uri = &record.request_uri;
+    let query = uri.split_once('?').map_or("", |(_, query)| query);
+    let authorized = authorization::matches(case, record.authorization.as_deref());
     first_mismatch(&[
         (record.connection_count == 1, "/upstream/connection_count"),
         (
             query == case.expected_upstream_query.as_deref().unwrap_or(""),
             "/upstream/query",
         ),
-        (
-            record.authorization == case.expected_upstream_auth,
-            "/upstream/authorization",
-        ),
+        (authorized, "/upstream/authorization"),
     ])?;
     if case.upstream_status.is_none() {
         direction_matches(&case.frames, &record.frames)?;
@@ -229,7 +232,7 @@ pub fn direction_matches(expected: &[Frame], observed: &[Frame]) -> Result<(), S
             if left.action != right.action {
                 return Err(format!("/{}/frames/{index}/action", peer_name(direction)));
             }
-            if left.text != right.text || left.binary_data != right.binary_data {
+            if !events::same_text(left, right) || left.binary_data != right.binary_data {
                 return Err(changed_peer_path(direction, index, left));
             }
         }
