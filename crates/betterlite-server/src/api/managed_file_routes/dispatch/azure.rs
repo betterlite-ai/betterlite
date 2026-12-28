@@ -230,7 +230,10 @@ impl<Http: Transport + PasswordTransport + OidcTransport + 'static> CredentialSo
     }
 }
 
-fn invalid(error: impl Error) -> SourceFailure {
+fn invalid<Cause>(error: Cause) -> SourceFailure
+where
+    Cause: Error,
+{
     SourceFailure {
         class: "ValueError".to_owned(),
         status: None,
