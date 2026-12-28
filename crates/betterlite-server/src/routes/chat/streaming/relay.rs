@@ -31,7 +31,7 @@ use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as TextChun
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
-use super::items::next_batch;
+use super::items::{close, next_batch};
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
@@ -74,7 +74,7 @@ impl FrameSource<io::Error> for RelaySource {
             }
         }
         if batch.finished {
-            let frames = self.usage.finish()?;
+            let frames = close(&mut self.usage).await?;
             for frame in frames.into_iter().filter(|frame| frame.visible) {
                 let text = serde_json::to_string(&frame.body)?;
                 pending.push_back(Bytes::from(format!("data: {text}\n\n")));

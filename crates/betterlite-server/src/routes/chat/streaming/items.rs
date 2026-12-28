@@ -1,17 +1,19 @@
 use std::fmt::Display;
-use std::io;
 use std::sync::{Arc, PoisonError};
+use std::{io, mem};
 
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_http::error::HttpError;
+use betterlite_http::proxy::timed_out;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::stream::SseParser;
-use betterlite_provider::stream_frames::reported_usage::Accumulator;
+use betterlite_provider::stream_frames::reported_usage::{Accumulator, Closing};
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
+use tokio::task::JoinSet;
 
 use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
@@ -98,16 +100,17 @@ pub(super) async fn next_batch(
     origin: &Origin,
     usage: &Accumulator,
 ) -> io::Result<Batch> {
-    let next = match upstream.next().await {
-        Some(Err(HttpError::Request(error)))
-            if !error.is_timeout()
-                && usage.finish_reason.is_some()
-                && matches!(origin, Origin::Provider(provider) if matches!(provider.slug.as_str(), "openai" | "azure")) =>
-        {
-            None
-        }
-        other => other.transpose().map_err(io::Error::other)?,
-    };
+    let read = upstream.next().await.transpose().map_err(timed_out);
+    if matches!(read, Err(HttpError::Request(_)))
+        && let Origin::Provider(provider) = origin
+        && usage.accepts_disconnect(&provider.slug)
+    {
+        return Ok(Batch {
+            events: Vec::new(),
+            finished: true,
+        });
+    }
+    let next = read.map_err(io::Error::other)?;
     let mut events = match next.as_deref() {
         Some(bytes) => parser.push(bytes).map_err(io::Error::other)?,
         None => parser.finish(),
@@ -120,6 +123,17 @@ pub(super) async fn next_batch(
         events,
         finished: next.is_none() || done.is_some(),
     })
+}
+
+pub(super) async fn close(usage: &mut Accumulator) -> io::Result<Vec<Closing>> {
+    let mut collected = mem::take(usage);
+    let mut jobs = JoinSet::new();
+    jobs.spawn_blocking(move || collected.finish());
+    jobs.join_next()
+        .await
+        .ok_or_else(|| io::Error::other("missing stream assembly"))?
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)
 }
 
 struct Reader {
@@ -150,37 +164,26 @@ impl Reader {
                 }
             }
         }
-        if batch.finished {
-            return self.finished(items);
+        if !batch.finished {
+            return Read {
+                items,
+                ending: Ending::Open,
+            };
         }
-        Read {
-            items,
-            ending: Ending::Open,
-        }
-    }
-
-    fn finished(&mut self, mut items: Vec<Item>) -> Read {
-        match self.usage.finish() {
+        let ending = match close(&mut self.usage).await {
             Ok(frames) => {
                 for frame in frames {
                     let item = self.logged_chunk(frame.body);
-                    if frame.visible {
-                        items.push(Ok(item));
-                    }
+                    items.extend(frame.visible.then_some(Ok(item)));
                 }
+                Ending::Finished
             }
             Err(error) => {
                 items.push(Err(relay_failure(&error)));
-                return Read {
-                    items,
-                    ending: Ending::Failed,
-                };
+                Ending::Failed
             }
-        }
-        Read {
-            items,
-            ending: Ending::Finished,
-        }
+        };
+        Read { items, ending }
     }
 
     fn decode(&mut self, event: &[u8]) -> Decoded {
@@ -194,7 +197,7 @@ impl Reader {
         match client_frame(&sanitized, &source.model, &mut self.usage, &self.origin) {
             Ok(Some(body)) => Decoded::Chunk(body),
             Ok(None) => {
-                if let Some(report) = self.usage.last_report.take() {
+                if let Some(report) = self.usage.billing_chunk(None) {
                     self.log(report);
                 }
                 Decoded::Skipped
@@ -221,12 +224,9 @@ impl Reader {
     }
 
     fn logged_chunk(&mut self, body: JsonObject) -> StreamItem {
-        let billed = self
-            .usage
-            .last_report
-            .take()
-            .unwrap_or_else(|| body.clone());
-        self.log(billed);
+        if let Some(billed) = self.usage.billing_chunk(Some(&body)) {
+            self.log(billed);
+        }
         StreamItem::Chunk(StreamChunk {
             body,
             kind: ChunkKind::ModelStream,

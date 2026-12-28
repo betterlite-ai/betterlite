@@ -1,7 +1,7 @@
 use super::failure::Failure;
 use super::usage::UsageRecord;
 use crate::stream_frames::StreamUsageState;
-use crate::stream_frames::reported_usage::{Accumulator, Incoming, Outgoing, Projected};
+use crate::stream_frames::reported_usage::{Incoming, Outgoing, Projected};
 use betterlite_bedrock::{
     converse_events::response::{ConverseChunk, ConverseDelta},
     converse_usage::Usage as ConverseUsage,
@@ -108,6 +108,10 @@ pub(super) fn stop(model: String, clock: DecoderClock) -> Result<StreamReply, Fa
 }
 #[rustfmt::skip]
 pub(super) fn apply_identity(reply: &mut StreamReply, shaper: &mut ChunkShaper) {
+    // A private opening report cannot set the id of the first visible choice.
+    if reply.choices.is_empty() && shaper.response_id.is_none() {
+        return;
+    }
     let id = shaper.response_id.get_or_insert_with(|| reply.id.clone());
     reply.id.clone_from(id);
     reply.created = *shaper.created.get_or_insert(reply.created);
@@ -126,6 +130,7 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
         .any(|choice| choice.finish_reason.is_some());
     let emit =
         finishes || is_chunk_non_empty(shaper, &delta, &chunk, &ChunkResponseObject::default());
+    let opening = !shaper.progress.sent_first_chunk;
     if emit {
         strip_role_from_delta(shaper, &mut chunk);
         let role = chunk
@@ -136,40 +141,20 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
             choice.delta.role = role;
         }
     }
-    if reply.usage.is_none() {
-        return Ok(emit);
-    }
-    // A held opening delta is billed even when it never becomes a visible choice.
-    if !emit && !shaper.progress.sent_first_chunk && shaper.chunks.is_empty() {
+    if !emit && opening && delta.content.is_some() && shaper.chunks.is_empty() {
         record_usage_only_chunk(shaper, chunk);
         return Ok(false);
     }
-    if !shaper.chunks.is_empty() {
-        merge_held(shaper, reply, chunk)?;
-    }
-    Ok(true)
-}
-
-fn merge_held(
-    shaper: &mut ChunkShaper,
-    reply: &mut StreamReply,
-    chunk: StreamChunk,
-) -> Result<(), Failure> {
-    let mut reports = Accumulator::default();
-    for usage in shaper
-        .chunks
-        .drain(..)
-        .filter_map(|row| row.usage)
-        .chain(chunk.usage)
+    // A split reasoning tag stays private, but the next choice must already carry its billing input.
+    if reply.usage.is_some() {
+        shaper.chunks.clear();
+    } else if emit
+        && opening
+        && let Some(held) = shaper.chunks.first().and_then(|row| row.usage.as_ref())
     {
-        let value = serde_json::to_value(usage).map_err(Failure::Encode)?;
-        reports.record(serde_json::from_value(value).map_err(Failure::Decode)?);
+        reply.usage = Some(serde_json::to_value(held).map_err(Failure::Encode)?);
     }
-    reply.usage = Some(
-        serde_json::to_value(reports.assemble("").map_err(Failure::Decode)?)
-            .map_err(Failure::Encode)?,
-    );
-    Ok(())
+    Ok(emit || reply.usage.is_some())
 }
 
 pub(super) fn usage(
@@ -262,6 +247,7 @@ pub(crate) fn parse_body(
     model: &str,
     include_usage: bool,
 ) -> Result<Option<Projected>, ChunkError> {
+    let mut meaningful = false;
     let mut extensions = Vec::new();
     if let Some(Json::List(choices)) = body.get_mut("choices") {
         for delta in choices.iter_mut().filter_map(delta_fields) {
@@ -272,21 +258,36 @@ pub(crate) fn parse_body(
                 "audio",
                 "reasoning_items",
             ];
-            let kept = keys
+            let kept: JsonObject = keys
                 .into_iter()
                 .filter_map(|key| {
                     let value = delta.shift_remove(key)?;
                     (!matches!(value, Json::Null)).then(|| (String::from(key), value))
                 })
                 .collect();
-            extensions.push(kept);
             delta.retain(|name, _value| TYPED_DELTA_KEYS.contains(&name.as_str()));
+            meaningful |= delta.values().chain(kept.values()).any(nonempty);
+            extensions.push(kept);
         }
     }
     let Some(chunk) = Chunk::parse(&serde_json::to_vec(&body)?, model, include_usage)? else {
         return Ok(None);
     };
-    Ok(Some(Projected { chunk, extensions }))
+    meaningful |= chunk.choices.iter().any(|choice| choice.logprobs.is_some());
+    Ok(Some(Projected {
+        chunk,
+        extensions,
+        meaningful,
+    }))
+}
+
+fn nonempty(value: &Json) -> bool {
+    match value {
+        Json::Object(fields) => !fields.is_empty(),
+        Json::List(items) => !items.is_empty(),
+        Json::Text(text) => !text.is_empty(),
+        Json::Null | Json::Number(_) | Json::Bool(_) => false,
+    }
 }
 
 pub(crate) fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
