@@ -4382,6 +4382,8 @@ dependencies = [
  "betterlite-models",
  "betterlite-openai",
  "betterlite-provider",
+ "betterlite-streaming",
+ "futures-util",
  "libfuzzer-sys",
  "serde_json",
 ]

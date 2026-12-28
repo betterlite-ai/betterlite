@@ -5,10 +5,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::stream::chunk::{Choice, Chunk, ChunkError, Delta};
 use betterlite_openai::text_completion_stream::without_nulls;
 use betterlite_redact::error::RedactionError;
-use betterlite_streaming::collected_assembly::{
-    counter::CollectedCounter,
-    silent::{NoCosts, silent_hooks},
-};
+use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::stream_usage_assembly::{
     UsageTokenCounter, wire::UsageRecord as StreamTokens,
 };
@@ -17,7 +14,6 @@ use betterlite_streaming::streamed_response_assembly::{
     stream_chunk_builder,
 };
 use betterlite_tokenizer::count::request::Message;
-use futures_util::FutureExt as _;
 use rust_decimal::Decimal;
 use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
@@ -26,15 +22,10 @@ use thiserror::Error;
 use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields, parse_body};
 use crate::openai_dispatch::{ReportedCost, ReportedUsage};
 
-#[derive(Deserialize)]
-pub(crate) struct Incoming<Tokens> {
-    pub(crate) usage: Option<ReportedUsage<Tokens>>,
-    #[serde(flatten)]
-    pub(crate) body: JsonObject,
-}
+pub(crate) type Incoming<T> = Frame<JsonObject, Option<ReportedUsage<T>>>;
 
-#[derive(Serialize)]
-pub(crate) struct Outgoing<Body, Tokens> {
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Frame<Body, Tokens> {
     #[serde(flatten)]
     pub(crate) body: Body,
     pub(crate) usage: Tokens,
@@ -48,10 +39,6 @@ pub enum ClosingError {
     Redaction(#[from] RedactionError),
     #[error("cannot assemble stream usage")]
     Assembly(#[from] AssemblyError),
-    #[error("cannot load the bundled tokenizer")]
-    Counter,
-    #[error("collected stream assembly did not complete synchronously")]
-    Pending,
     #[error("no assembled chat response")]
     Missing,
 }
@@ -83,12 +70,10 @@ impl Accumulator {
     where
         M: Serialize,
     {
-        let decoded = serde_json::to_value(messages)
-            .and_then(serde_json::from_value)
-            .ok();
+        let decoded = serde_json::to_value(messages).and_then(serde_json::from_value);
         Self {
             omit_usage: !include_usage,
-            messages: decoded,
+            messages: decoded.ok(),
             chunks: Vec::new(),
             cost: header.filter(|cost| *cost > Decimal::ZERO),
             closing: None,
@@ -132,10 +117,10 @@ impl Accumulator {
     }
 
     pub fn billing_chunk(&mut self, visible: Option<&JsonObject>) -> Option<JsonObject> {
-        if let Some(report) = self.last_report.take() {
-            return Some(report);
+        match self.last_report.take() {
+            Some(original) => Some(original),
+            None => visible.cloned(),
         }
-        visible.cloned()
     }
 
     #[must_use]
@@ -167,49 +152,34 @@ impl Accumulator {
             chunk.service_tier = chunk.service_tier.or(previous.service_tier);
             chunk.system_fingerprint = chunk.system_fingerprint.or(previous.system_fingerprint);
         }
+        let reason = self.finish_reason.as_deref().unwrap_or("stop");
         chunk.choices = vec![Choice {
             index: 0,
             delta: Delta::default(),
-            finish_reason: None,
+            finish_reason: Some(reason.to_owned()),
             logprobs: None,
         }];
         self.closing = Some(chunk);
     }
 
-    fn stop(&self) -> serde_json::Result<Vec<Closing>> {
-        let Some(mut terminal) = self.closing.as_ref().filter(|_| !self.sent_stop).cloned() else {
-            return Ok(Vec::new());
-        };
-        if let Some(choice) = terminal.choices.first_mut() {
-            let reason = self.finish_reason.as_deref().unwrap_or("stop");
-            choice.finish_reason = Some(reason.to_owned());
-        }
-        let body = serde_json::from_slice(&serde_json::to_vec(&terminal)?)?;
-        Ok(vec![Closing {
-            body,
-            visible: true,
-        }])
-    }
-
-    pub fn finish(&mut self) -> Result<Vec<Closing>, ClosingError> {
-        if self.closing.is_none() {
-            return Ok(Vec::new());
-        }
-        let counter = CollectedCounter::bundled().ok_or(ClosingError::Counter)?;
-        self.finish_with(&counter)
-            .now_or_never()
-            .ok_or(ClosingError::Pending)?
-    }
-
-    pub async fn finish_with(
+    pub async fn finish(
         &mut self,
         counter: &dyn UsageTokenCounter,
     ) -> Result<Vec<Closing>, ClosingError> {
         let finished = mem::take(self);
-        let mut frames = finished.stop()?;
-        let Some(body) = &finished.closing else {
+        let mut frames = Vec::new();
+        let Some(mut body) = finished.closing else {
             return Ok(frames);
         };
+        if !finished.sent_stop {
+            frames.push(Closing {
+                body: serde_json::from_slice(&serde_json::to_vec(&body)?)?,
+                visible: true,
+            });
+        }
+        if let Some(choice) = body.choices.first_mut() {
+            choice.finish_reason = None;
+        }
         let reported = finished.chunks.iter().any(|chunk| chunk.usage.is_some());
         if finished.omit_usage && !reported && finished.cost.is_none() {
             return Ok(frames);
@@ -224,15 +194,14 @@ impl Accumulator {
             metadata: None,
             now: i64::try_from(body.created).unwrap_or(i64::MAX),
         };
-        let Some(Response::Chat(mut chat)) =
-            stream_chunk_builder(&request, &silent_hooks()?).await?
-        else {
+        let hooks = silent_hooks()?;
+        let Some(Response::Chat(mut chat)) = stream_chunk_builder(&request, &hooks).await? else {
             return Err(ClosingError::Missing);
         };
         chat.usage.cost = finished.cost;
         let usage = without_nulls(serde_json::to_value(chat.usage)?);
         frames.push(Closing {
-            body: serde_json::from_slice(&serde_json::to_vec(&Outgoing { body, usage })?)?,
+            body: serde_json::from_slice(&serde_json::to_vec(&Frame { body, usage })?)?,
             visible: !finished.omit_usage,
         });
         Ok(frames)
@@ -252,11 +221,8 @@ impl Projected {
             return Ok(reply);
         };
         let mut trace = None;
-        for (delta, mut extension) in choices
-            .iter_mut()
-            .filter_map(delta_fields)
-            .zip(self.extensions.drain(..))
-        {
+        let deltas = choices.iter_mut().filter_map(delta_fields);
+        for (delta, mut extension) in deltas.zip(self.extensions.drain(..)) {
             if matches!(mode, UsageMode::Grafted)
                 && let Some(Json::Object(fields)) = extension.get_mut("provider_specific_fields")
             {

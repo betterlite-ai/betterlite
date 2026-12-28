@@ -1,7 +1,7 @@
 use super::failure::Failure;
 use super::usage::UsageRecord;
 use crate::stream_frames::StreamUsageState;
-use crate::stream_frames::reported_usage::{Incoming, Outgoing, Projected};
+use crate::stream_frames::reported_usage::{Frame as ReportedFrame, Incoming, Projected};
 use betterlite_bedrock::{
     converse_events::response::{ConverseChunk, ConverseDelta},
     converse_usage::Usage as ConverseUsage,
@@ -236,7 +236,7 @@ where
     if include_usage && let Some(mut usage) = incoming.usage {
         usage.tokens.fill_details(state);
         return Ok(Some(serde_json::from_slice(&serde_json::to_vec(
-            &Outgoing { body, usage },
+            &ReportedFrame { body, usage },
         )?)?));
     }
     Ok(Some(Json::Object(body)))
@@ -251,18 +251,17 @@ pub(crate) fn parse_body(
     let mut extensions = Vec::new();
     if let Some(Json::List(choices)) = body.get_mut("choices") {
         for delta in choices.iter_mut().filter_map(delta_fields) {
-            let keys = [
-                "provider_specific_fields",
-                "annotations",
-                "images",
-                "audio",
-                "reasoning_items",
-            ];
-            let kept: JsonObject = keys
-                .into_iter()
-                .filter_map(|key| {
-                    let value = delta.shift_remove(key)?;
-                    (!matches!(value, Json::Null)).then(|| (String::from(key), value))
+            let kept: JsonObject = delta
+                .extract_if(.., |key, value| {
+                    !matches!(value, Json::Null)
+                        && matches!(
+                            key.as_str(),
+                            "provider_specific_fields"
+                                | "annotations"
+                                | "images"
+                                | "audio"
+                                | "reasoning_items"
+                        )
                 })
                 .collect();
             delta.retain(|name, _value| TYPED_DELTA_KEYS.contains(&name.as_str()));
