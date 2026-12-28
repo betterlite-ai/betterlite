@@ -1,0 +1,9 @@
+kind: helper
+name: edenai-media-image-params-and-request
+call:
+  b5838:
+    steps:
+      - {op: image, params: {quality: low, keep: 3}, given: {n: 2, quality: high, style: vivid, ignored: 1}, drop_params: false}
+      - {op: image, params: {model: override}, given: {size: 1024x1024, output_format: png, ignored: 2}, drop_params: true}
+env: {}
+compare: {ignore: []}

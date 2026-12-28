@@ -1,0 +1,9 @@
+kind: helper
+name: edenai-media-video-usage-cost
+call:
+  b5838:
+    steps:
+      - {op: usage, body: '{"object":"video","id":"v1","status":"queued","seconds":"4","cost":0}'}
+      - {op: usage, body: '{"object":"video","id":"v2","status":"completed","usage":{"extra":null,"duration_seconds":3},"cost":0.125}'}
+env: {}
+compare: {ignore: []}

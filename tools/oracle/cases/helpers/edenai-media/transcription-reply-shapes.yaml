@@ -1,0 +1,10 @@
+kind: helper
+name: edenai-media-transcription-reply-shapes
+call:
+  b5838:
+    steps:
+      - {op: transcript, content_type: text/plain, body: hello}
+      - {op: transcript, content_type: Application/JSON, body: '{"text":"hello"}'}
+      - {op: transcript, content_type: "application/json; charset=utf-8", body: '{"text":"hello","usage":{"type":"duration","seconds":3},"cost":0.25}'}
+env: {}
+compare: {ignore: []}

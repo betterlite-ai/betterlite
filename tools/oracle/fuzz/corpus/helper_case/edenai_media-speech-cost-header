@@ -1,0 +1,10 @@
+kind: helper
+name: edenai-media-speech-cost-header
+call:
+  b5838:
+    steps:
+      - {op: cost, headers: {x-edenai-cost: "0.125"}}
+      - {op: cost, headers: {X-EdenAI-Cost: "0"}}
+      - {op: cost, headers: {}}
+env: {}
+compare: {ignore: []}

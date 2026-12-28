@@ -1,0 +1,10 @@
+kind: helper
+name: edenai-media-speech-params-and-body
+call:
+  b5838:
+    steps:
+      - {op: speech, voice: alloy, params: {speed: 1.25, response_format: mp3, instructions: null, custom: 0}}
+      - {op: speech, voice: {id: voice_1}, params: {model: later, input: other}}
+      - {op: speech, voice: alloy, params: {voice: nova}}
+env: {}
+compare: {ignore: []}
