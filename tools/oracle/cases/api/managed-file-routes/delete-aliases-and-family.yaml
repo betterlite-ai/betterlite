@@ -1,10 +1,7 @@
-kind: http_scenario
 name: delete-aliases-and-family
 config: |-
   general_settings:
     master_key: sk-test
-    database_url: "{{postgres}}"
-    disable_prisma_schema_update: true
   router_settings: {num_retries: 0}
   model_list:
     - model_name: m
@@ -13,10 +10,29 @@ config: |-
   files_settings:
     - {custom_llm_provider: openai, api_base: "{{upstream}}/v1", api_key: sk-openai}
 env: {}
-setup: {}
+database:
+  seed: {}
+upstream:
+  - &file
+    status: 200
+    headers: {content-type: application/json}
+    body: {"id":"f","object":"file","filename":"note.txt","purpose":"assistants","bytes":5,"created_at":1}
+  - *file
+  - status: 200
+    headers: {content-type: text/plain}
+    body: "hello"
+  - status: 200
+    headers: {content-type: application/json}
+    body: {"object":"list","data":[{"id":"f","object":"file","filename":"note.txt","purpose":"assistants","bytes":5,"created_at":1}],"first_id":"f","last_id":"f","has_more":false}
+  - &deleted
+    status: 200
+    headers: {content-type: application/json}
+    body: {"id":"f","object":"file","deleted":true}
+  - *deleted
+  - *deleted
+  - *deleted
 steps:
-  - name: upload
-    request:
+  - request:
       method: POST
       path: "/files"
       headers: {"authorization":"Bearer sk-test"}
@@ -25,120 +41,72 @@ steps:
         parts:
           - {"name":"purpose","text":"assistants"}
           - {"name":"file","filename":"note.txt","content_type":"text/plain","text":"hello"}
-    upstream:
-      - {"status":200,"headers":{"content-type":"application/json"},"body":{"id":"f","object":"file","filename":"note.txt","purpose":"assistants","bytes":5,"created_at":1}}
-    compare:
+    compare: &success
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
       ignore: []
-  - name: retrieve
-    request:
+  - request:
       method: GET
       path: "/v1/files/f"
       headers: {"authorization":"Bearer sk-test"}
-    upstream:
-      - {"status":200,"headers":{"content-type":"application/json"},"body":{"id":"f","object":"file","filename":"note.txt","purpose":"assistants","bytes":5,"created_at":1}}
-    compare:
-      headers: [content-type]
-      headers_present: [x-litellm-version]
-      upstream_headers: [authorization]
-      ignore: []
-  - name: download
-    request:
+      body: null
+    compare: *success
+  - request:
       method: GET
       path: "/openai/v1/files/f/content"
       headers: {"authorization":"Bearer sk-test"}
-    upstream:
-      - {"status":200,"headers":{"content-type":"text/plain"},"body":"hello"}
+      body: null
     compare:
       headers: [content-type]
       headers_present: []
       upstream_headers: [authorization]
       ignore: []
-  - name: list
-    request:
+  - request:
       method: GET
       path: "/files"
       headers: {"authorization":"Bearer sk-test"}
-    upstream:
-      - {"status":200,"headers":{"content-type":"application/json"},"body":{"object":"list","data":[{"id":"f","object":"file","filename":"note.txt","purpose":"assistants","bytes":5,"created_at":1}],"first_id":"f","last_id":"f","has_more":false}}
-    compare:
-      headers: [content-type]
-      headers_present: [x-litellm-version]
-      upstream_headers: [authorization]
-      ignore: []
-  - name: delete
-    request:
+      body: null
+    compare: *success
+  - request:
       method: DELETE
       path: "/v1/files/f"
       headers: {"authorization":"Bearer sk-test"}
-    upstream:
-      - {"status":200,"headers":{"content-type":"application/json"},"body":{"id":"f","object":"file","deleted":true}}
-    compare:
-      headers: [content-type]
-      headers_present: [x-litellm-version]
-      upstream_headers: [authorization]
-      ignore: []
-      body: whole
-  - name: short
-    request:
+      body: null
+    compare: *success
+  - request:
       method: DELETE
       path: "/files/f"
       headers: {"authorization":"Bearer sk-test"}
-    upstream:
-      - {"status":200,"headers":{"content-type":"application/json"},"body":{"id":"f","object":"file","deleted":true}}
-    compare:
-      headers: [content-type]
-      headers_present: [x-litellm-version]
-      upstream_headers: [authorization]
-      ignore: []
-      body: whole
-  - name: provider
-    request:
+      body: null
+    compare: *success
+  - request:
       method: DELETE
       path: "/openai/v1/files/f"
       headers: {"authorization":"Bearer sk-test"}
-    upstream:
-      - {"status":200,"headers":{"content-type":"application/json"},"body":{"id":"f","object":"file","deleted":true}}
-    compare:
-      headers: [content-type]
-      headers_present: [x-litellm-version]
-      upstream_headers: [authorization]
-      ignore: []
-      body: whole
-  - name: slash
-    request:
+      body: null
+    compare: *success
+  - request:
       method: DELETE
       path: "/files/nested/f"
       headers: {"authorization":"Bearer sk-test"}
-    upstream:
-      - {"status":200,"headers":{"content-type":"application/json"},"body":{"id":"f","object":"file","deleted":true}}
-    compare:
-      headers: [content-type]
-      headers_present: [x-litellm-version]
-      upstream_headers: [authorization]
-      ignore: []
-      body: whole
-  - name: missing-key
-    request:
+      body: null
+    compare: *success
+  - request:
       method: DELETE
       path: "/files/f"
       headers: {}
-    upstream: []
-    compare:
+      body: null
+    compare: &auth
       headers: [content-type]
       headers_present: []
       upstream_headers: []
-      ignore: []
-  - name: invalid-key
-    request:
+      ignore:
+        - {pointer: /error/message, why: Each gateway writes its own authentication message.}
+  # The unknown Bearer key returns token_not_found_in_db with param key.
+  - request:
       method: DELETE
       path: "/files/f"
       headers: {"authorization":"Bearer sk-wrong"}
-    upstream: []
-    compare:
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore: []
+      body: null
+    compare: *auth

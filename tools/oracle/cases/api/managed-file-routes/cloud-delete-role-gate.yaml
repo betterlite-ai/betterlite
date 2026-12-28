@@ -1,71 +1,57 @@
-kind: http_scenario
 name: cloud-delete-role-gate
 config: |-
   general_settings:
     master_key: sk-test
-    database_url: "{{postgres}}"
-    disable_prisma_schema_update: true
   router_settings: {num_retries: 0}
   model_list:
     - model_name: m
       litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: sk-deploy}
       model_info: {id: d}
 env: {}
-setup:
-  users: [{user_id: user}, {user_id: viewer}, {user_id: admin}]
-  keys:
-    - {token: sk-user, user_id: user, role: internal_user}
-    - {token: sk-viewer, user_id: viewer, role: proxy_admin_viewer}
-    - {token: sk-admin, user_id: admin, role: proxy_admin}
+database:
+  seed:
+    users: [{user_id: user}, {user_id: viewer}, {user_id: admin}]
+    keys:
+      - {token: sk-user, user_id: user, role: internal_user}
+      - {token: sk-viewer, user_id: viewer, role: proxy_admin_viewer}
+      - {token: sk-admin, user_id: admin, role: proxy_admin}
+upstream:
+  - &deleted
+    status: 200
+    headers: {content-type: application/json}
+    body: {"id":"f","object":"file","deleted":true}
+  - *deleted
 steps:
   # The OpenAI prefix lets virtual keys reach the handler with slash-bearing IDs.
-  - name: ordinary
-    request:
+  - request:
       method: DELETE
       path: "/openai/v1/files/s3://bucket/key"
       headers: {"authorization":"Bearer sk-user"}
-    upstream: []
-    compare:
+      body: null
+    compare: &rejected
       headers: [content-type]
       headers_present: []
       upstream_headers: []
       ignore: []
-      body: whole
-  - name: viewer
-    request:
+  - request:
       method: DELETE
       path: "/openai/v1/files/gs://bucket/key"
       headers: {"authorization":"Bearer sk-viewer"}
-    upstream: []
-    compare:
-      headers: [content-type]
-      headers_present: []
-      upstream_headers: []
-      ignore: []
-      body: whole
-  - name: admin
-    request:
+      body: null
+    compare: *rejected
+  - request:
       method: DELETE
       path: "/openai/v1/files/s3://bucket/key"
       headers: {"authorization":"Bearer sk-admin"}
-    upstream:
-      - {"status":200,"headers":{"content-type":"application/json"},"body":{"id":"f","object":"file","deleted":true}}
-    compare:
+      body: null
+    compare: &success
       headers: [content-type]
       headers_present: [x-litellm-version]
       upstream_headers: [authorization]
       ignore: []
-      body: whole
-  - name: case-sensitive
-    request:
+  - request:
       method: DELETE
       path: "/openai/v1/files/GS://bucket/key"
       headers: {"authorization":"Bearer sk-viewer"}
-    upstream:
-      - {"status":200,"headers":{"content-type":"application/json"},"body":{"id":"f","object":"file","deleted":true}}
-    compare:
-      headers: [content-type]
-      headers_present: [x-litellm-version]
-      upstream_headers: [authorization]
-      ignore: []
-      body: whole
+      body: null
+    compare: *success
