@@ -4,10 +4,20 @@ use std::ptr::addr_eq;
 use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
+use rstest::rstest;
 
 use crate::background_jobs::ports::VantageSetup;
 use crate::lifespan::tests::handoff_support::{Extra, HandoffSetup, PLAIN, count, start_handoff};
 use crate::lifespan::tests::position;
+
+const REPORTS: &str = r#"general_settings:
+  master_key: sk-test
+  alerting: [slack]
+litellm_settings:
+  prometheus_initialize_budget_metrics: true
+environment_variables:
+  LITELLM_ENABLE_PTU_COST_ATTRIBUTION: "true"
+"#;
 
 #[tokio::test]
 async fn handoff_jobs_register_once_with_deployment_sync_before_team_budgets() {
@@ -49,17 +59,17 @@ async fn handoff_jobs_register_once_with_deployment_sync_before_team_budgets() {
     handoff.stop().await;
 }
 
+#[rstest]
+#[case::array(JsonValue::Array(vec![JsonValue::String("vantage".to_owned())]), VantageSetup::InConfig, false)]
+#[case::string(JsonValue::String("cloudzero".to_owned()), VantageSetup::Absent, true)]
 #[tokio::test]
-async fn handoff_jobs_read_live_export_callbacks_and_configured_alerting() {
+async fn handoff_jobs_read_live_export_callbacks_and_configured_alerting(
+    #[case] callbacks: JsonValue,
+    #[case] vantage: VantageSetup,
+    #[case] cloudzero: bool,
+) {
     let handoff = start_handoff(HandoffSetup {
-        config: r#"general_settings:
-  master_key: sk-test
-  alerting: [slack]
-litellm_settings:
-  prometheus_initialize_budget_metrics: true
-environment_variables:
-  LITELLM_ENABLE_PTU_COST_ATTRIBUTION: "true"
-"#,
+        config: REPORTS,
         environment: &[("APSCHEDULER_MAX_INSTANCES", "7")],
         extras: &[Extra::Database, Extra::Jobs],
     })
@@ -73,20 +83,24 @@ environment_variables:
     assert_eq!(exports.setup().await.vantage, VantageSetup::Absent);
     let overlay = &handoff.started().config_sync.overlay;
     let live = overlay.lock().await.live_config();
-    let vantage = JsonValue::Array(vec![JsonValue::String("vantage".to_owned())]);
-    let cloudzero = JsonValue::String("cloudzero".to_owned());
-    for (value, expected, enabled) in [
-        (vantage, VantageSetup::InConfig, false),
-        (cloudzero, VantageSetup::Absent, true),
-        (JsonValue::Null, VantageSetup::Absent, false),
-    ] {
-        let mut config = live.lock().await;
-        config.litellm_settings.insert("callbacks", value).unwrap();
-        drop(config);
-        let setup = exports.setup().await;
-        assert_eq!(setup.vantage, expected);
-        assert_eq!(setup.cloudzero, enabled);
-    }
+    let mut config = live.lock().await;
+    config
+        .litellm_settings
+        .insert("callbacks", callbacks)
+        .unwrap();
+    drop(config);
+    let setup = exports.setup().await;
+    assert_eq!(setup.vantage, vantage);
+    assert_eq!(setup.cloudzero, cloudzero);
+    let mut updated = live.lock().await;
+    updated
+        .litellm_settings
+        .insert("callbacks", JsonValue::Null)
+        .unwrap();
+    drop(updated);
+    let cleared = exports.setup().await;
+    assert_eq!(cleared.vantage, VantageSetup::Absent);
+    assert!(!cleared.cloudzero);
     drop(inputs);
     handoff.stop().await;
 }
