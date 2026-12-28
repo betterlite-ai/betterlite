@@ -175,7 +175,7 @@ where
             .settings
             .endpoint(TaskKind::Speech, Some(call.api_base));
         let request = json_request(call.timeout_seconds, &url, headers, &body)?;
-        let submission = submit(self.transport, request).await?;
+        let submission = submit(self.transport, request, "runwayml").await?;
         let transform = RunwaySpeechTransform {
             transport: self.transport,
             clock: &MonotonicClock {

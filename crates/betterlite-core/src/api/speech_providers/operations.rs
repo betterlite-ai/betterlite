@@ -8,16 +8,20 @@ use std::collections::BTreeMap;
 use std::mem;
 
 use betterlite_config::sections::speech_call::Settings;
-use betterlite_http::proxy::UpstreamResponse;
+use betterlite_http::error::HttpError;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse, timed_out};
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::files::transport::StreamReply;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_openai::speech::result::SpeechTransport;
+use betterlite_openai::speech::error::SpeechError;
+use betterlite_openai::speech::result::{SpeechResponse, SpeechTransport};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
+use url::Url;
 
 use super::live_reads::{AudioProvider, CallValues, provider_answers};
 use crate::api::polly::speech::credentials::CredentialResolver;
@@ -25,6 +29,62 @@ use crate::api::runway::tasks::poll::TaskTransport;
 use crate::api::runway::video_lifecycle::artifact::ArtifactTransport;
 use crate::api::speech_call::error::SpeechCallError;
 use crate::api::speech_call::operations::{SpeechOperation, SpeechOperations};
+use crate::api::speech_call::service::SPEECH_BODY_LIMIT;
+
+pub struct SpeechClients<'call, Fresh> {
+    pub shared: &'call ProxiedClient,
+    pub deployment: Option<&'call str>,
+    pub fresh: Fresh,
+}
+
+impl<Fresh> SpeechTransport for SpeechClients<'_, Fresh>
+where
+    Fresh: Fn(&TransportError) -> Option<ProxiedClient> + Sync,
+{
+    async fn send(&self, request: OutboundRequest) -> Result<StreamReply, TransportError> {
+        let Some(id) = self.deployment.filter(|_| !self.shared.network_mock) else {
+            return SpeechTransport::send(self.shared, request).await;
+        };
+        let client = self.shared.deployments.get(id).unwrap_or(self.shared);
+        let RequestBody::Json(data) = &request.body else {
+            return SpeechTransport::send(client, request).await;
+        };
+        // Only the JSON submissions are replayable. Leave the original intact for a fresh connection.
+        let first = OutboundRequest {
+            method: request.method.clone(),
+            url: request.url.clone(),
+            query: request.query.clone(),
+            headers: request.headers.clone(),
+            body: RequestBody::Json(data.clone()),
+            deadline: request.deadline,
+        };
+        match SpeechTransport::send(client, first).await {
+            Err(error @ (TransportError::Connect(_) | TransportError::Request(_))) => {
+                let Some(fresh) = (self.fresh)(&error) else {
+                    return Err(error);
+                };
+                SpeechTransport::send(&fresh, request).await
+            }
+            result => result,
+        }
+    }
+}
+
+impl<Fresh: Sync> TaskTransport for SpeechClients<'_, Fresh> {
+    async fn get(&self, url: Url, headers: HeaderMap) -> Result<UpstreamResponse, TransportError> {
+        TaskTransport::get(self.shared, url, headers).await
+    }
+}
+
+impl<Fresh: Sync> ArtifactTransport for SpeechClients<'_, Fresh> {
+    async fn fetch(
+        &self,
+        request: OutboundRequest,
+        max_bytes: usize,
+    ) -> Result<UpstreamResponse, TransportError> {
+        self.shared.fetch(request, max_bytes).await
+    }
+}
 
 pub struct ProviderSpeechOperations<'deps, T> {
     pub transport: &'deps T,
@@ -70,36 +130,67 @@ where
                 });
             }
         };
-        let reply = send(self.transport, request).await?;
+        let reply = self
+            .transport
+            .send(request)
+            .await
+            .map_err(|source| SpeechCallError::Sdk {
+                class: "APIConnectionError",
+                message: source.to_string(),
+            })?;
         transport::content(reply).await
     }
-}
-
-async fn send<T: SpeechTransport>(
-    client: &T,
-    request: OutboundRequest,
-) -> Result<StreamReply, SpeechCallError> {
-    client
-        .send(request)
-        .await
-        .map_err(|source| SpeechCallError::Sdk {
-            class: "APIConnectionError",
-            message: source.to_string(),
-        })
 }
 
 async fn submit<T: SpeechTransport>(
     client: &T,
     request: OutboundRequest,
+    provider: &str,
 ) -> Result<UpstreamResponse, SpeechCallError> {
-    let mut reply = send(client, request).await?;
+    let mut reply = client.send(request).await.map_err(|source| {
+        let message = source.to_string();
+        if matches!(
+            source,
+            TransportError::ConnectTimeout(_) | TransportError::Deadline(_)
+        ) {
+            provider_error(408, message)
+        } else if provider == "runwayml" {
+            provider_error(500, message)
+        } else {
+            SpeechCallError::Sdk {
+                class: "APIConnectionError",
+                message,
+            }
+        }
+    })?;
+    let status = reply.status;
     let headers = mem::take(&mut reply.headers);
-    let response = transport::content(reply).await?;
+    let body = SpeechResponse::from(reply)
+        .content(SPEECH_BODY_LIMIT)
+        .await
+        .map_err(body_error)?;
+    if !(200..300).contains(&status) {
+        let message = String::from_utf8(body)
+            .unwrap_or_else(|source| format!("the upstream error body is not UTF-8: {source}"));
+        return Err(provider_error(status, message));
+    }
     Ok(UpstreamResponse {
-        status: response.status,
+        status,
         headers,
-        body: response.body,
+        body,
     })
+}
+
+fn body_error(error: SpeechError) -> SpeechCallError {
+    if let SpeechError::Body { source } = error {
+        let failure = timed_out(source);
+        if matches!(failure, HttpError::Timeout) {
+            return provider_error(408, failure.to_string());
+        }
+        SpeechCallError::from(SpeechError::Body { source: failure })
+    } else {
+        SpeechCallError::from(error)
+    }
 }
 
 fn json_request(

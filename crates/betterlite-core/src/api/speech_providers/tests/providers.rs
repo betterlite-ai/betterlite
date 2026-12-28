@@ -2,24 +2,36 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::speech_call::Settings;
 use betterlite_config::types::ProxyTrust;
 use betterlite_context::media_config_selection::text_to_speech::TextToSpeechConfigTag;
+use betterlite_error::envelope::WireField;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
+use futures_util::future::join;
 use http::HeaderMap;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
+use tokio::time::{sleep, timeout};
 use url::Url;
 
-use super::{SpeechProviderConfigs, SpeechRequestCapture, eleven_operation, object, options};
+use super::{
+    ProviderSpeechOperations, SpeechProviderConfigs, SpeechRequestCapture, eleven_operation,
+    object, options,
+};
 use crate::api::runway::tasks::poll::TaskTransport;
 use crate::api::runway::video_lifecycle::artifact::ArtifactTransport;
+use crate::api::speech_call::error::{SpeechCallError, SpeechFailure, exception};
 use crate::api::speech_call::operations::{
-    SpeechConfigSource as _, SpeechOperation, SpeechOperationKind,
+    SpeechConfigSource as _, SpeechOperation, SpeechOperationKind, SpeechOperations as _,
 };
 
 pub(super) fn client() -> ProxiedClient {
@@ -93,4 +105,53 @@ impl ArtifactTransport for SpeechRequestCapture {
     ) -> Result<UpstreamResponse, TransportError> {
         panic!("this call must not download audio")
     }
+}
+
+pub(super) fn assert_submission_error(
+    error: &SpeechCallError,
+    provider: &str,
+    status: u16,
+    error_type: &WireField,
+) {
+    let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
+    let mapped = exception(error, "speech", provider, &redactor);
+    let SpeechFailure::Mapped(class) = mapped.failure else {
+        panic!("submission errors must carry their provider status")
+    };
+    let metadata = class.metadata();
+    assert_eq!(metadata.status_code, status);
+    assert_eq!(metadata.code, status.to_string());
+    assert_eq!(&metadata.error_type, error_type);
+    assert_eq!(metadata.param, WireField::Null);
+}
+
+pub(super) async fn submission_timeout(tag: TextToSpeechConfigTag, partial: bool) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let configs = SpeechProviderConfigs::default();
+    let mut call = mapped_call(&configs, tag, None, "{}");
+    call.timeout_seconds = 0.25;
+    call.api_base = Some(format!("http://{}", listener.local_addr().unwrap()));
+    let provider = call.provider.clone();
+    let operations = ProviderSpeechOperations {
+        transport: &client(),
+        settings: &globals(),
+        secrets: &live_with_reader(Arc::default(), None, Arc::default()),
+        credentials: None,
+    };
+    let slow = async {
+        let (mut socket, _address) = listener.accept().await.unwrap();
+        let mut buffer = [0_u8; 2048];
+        assert_ne!(socket.read(&mut buffer).await.unwrap(), 0);
+        if partial {
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{")
+                .await
+                .unwrap();
+        }
+        sleep(Duration::from_millis(500)).await;
+    };
+    let (result, ()) = timeout(Duration::from_secs(5), join(operations.execute(call), slow))
+        .await
+        .unwrap();
+    assert_submission_error(&result.unwrap_err(), &provider, 408, &WireField::Null);
 }

@@ -34,7 +34,7 @@ pub(super) async fn send<T: SpeechTransport>(
     };
     let url = get_complete_url(base, fallback.as_ref().map(ExposeSecret::expose_secret));
     let request = json_request(operation.timeout_seconds, &url, auth, &payload)?;
-    let reply = submit(operations.transport, request).await?;
+    let reply = submit(operations.transport, request, &operation.provider).await?;
     let audio = decode_speech_reply(&SpeechReply {
         status: reply.status,
         headers: &reply.headers,

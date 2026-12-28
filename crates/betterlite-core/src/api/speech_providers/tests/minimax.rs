@@ -1,10 +1,15 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::speech_call::Settings;
+use betterlite_config::tls::TlsPolicy;
 use betterlite_context::media_config_selection::text_to_speech::TextToSpeechConfigTag::Minimax;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{serve, serve_each};
@@ -13,10 +18,11 @@ use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, liv
 use rstest::rstest;
 use secrecy::SecretString;
 
-use super::providers::{client, globals, mapped_call};
+use super::providers::{client, globals, mapped_call, submission_timeout};
 use super::{ProviderSpeechOperations, SpeechProviderConfigs, SpeechRequestCapture, object};
 use crate::api::speech_call::error::SpeechCallError;
 use crate::api::speech_call::operations::SpeechOperations as _;
+use crate::api::speech_providers::operations::SpeechClients;
 
 const KEY: &str = "MINIMAX_API_KEY";
 const BASE: &str = "MINIMAX_API_BASE";
@@ -257,4 +263,94 @@ async fn speech_record_base_and_status() {
             .contains("authorization: Bearer record")
     );
     assert!(reader.reads.lock().unwrap().is_empty());
+}
+
+#[rstest]
+#[case::headers(false)]
+#[case::body(true)]
+#[tokio::test]
+async fn speech_post_timeout(#[case] partial: bool) {
+    submission_timeout(Minimax, partial).await;
+}
+
+#[tokio::test]
+async fn speech_retries_disconnect() {
+    let server = serve_each(vec![
+        Vec::new(),
+        reply("200 OK", &[], r#"{"audio_file":"YWJj"}"#),
+    ])
+    .unwrap();
+    let configs = SpeechProviderConfigs::default();
+    let mut call = mapped_call(&configs, Minimax, None, "{}");
+    call.api_base = Some(format!("http://{}", server.address));
+    let transport = SpeechClients {
+        shared: &client(),
+        deployment: Some("voice"),
+        fresh: |source: &TransportError| {
+            assert!(matches!(source, TransportError::Request(_)));
+            Some(client())
+        },
+    };
+    let operations = ProviderSpeechOperations {
+        transport: &transport,
+        settings: &globals(),
+        secrets: &live_with_reader(Arc::default(), None, Arc::default()),
+        credentials: None,
+    };
+    assert_eq!(operations.execute(call).await.unwrap().body, b"abc");
+    let requests = server.finish().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].line, requests[1].line);
+    assert_eq!(requests[0].body, requests[1].body);
+    assert!(requests[1].head.contains("authorization: Bearer global"));
+}
+
+fn deployment_clients() -> ProxiedClient {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let config = loader.load("litellm_settings: {ssl_verify: false}\nmodel_list:\n  - model_name: voice\n    litellm_params: {model: minimax/speech-02-hd, ssl_verify: true}").unwrap();
+    let environment = BTreeMap::new();
+    let policy = client().policy;
+    let tls = TlsPolicy::resolve(&config, &environment, None).unwrap();
+    let mut shared = ProxiedClient::outbound_with_tls(&policy, &tls).unwrap();
+    let selected = ProxiedClient::outbound_for_deployment(
+        &shared.policy,
+        &config,
+        &config.model_list[0],
+        &environment,
+    )
+    .unwrap();
+    shared.deployments = Arc::new(BTreeMap::from([(String::from("voice"), selected)]));
+    shared
+}
+
+#[tokio::test]
+async fn speech_uses_deployment_tls() {
+    let shared = deployment_clients();
+    // Closing just the global client makes the selected TLS pool observable on loopback.
+    shared.tracker.close();
+    let transport = SpeechClients {
+        shared: &shared,
+        deployment: Some("voice"),
+        fresh: |_: &TransportError| -> Option<ProxiedClient> {
+            panic!("the deployment client must handle this submission")
+        },
+    };
+    let server = serve(
+        reply("200 OK", &[], r#"{"audio_file":"YWJj"}"#),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let configs = SpeechProviderConfigs::default();
+    let mut call = mapped_call(&configs, Minimax, None, "{}");
+    call.api_base = Some(format!("http://{}", server.address));
+    let operations = ProviderSpeechOperations {
+        transport: &transport,
+        settings: &globals(),
+        secrets: &live_with_reader(Arc::default(), None, Arc::default()),
+        credentials: None,
+    };
+    assert_eq!(operations.execute(call).await.unwrap().body, b"abc");
+    assert_eq!(server.finish().unwrap().line, "POST /v1/t2a_v2 HTTP/1.1");
 }

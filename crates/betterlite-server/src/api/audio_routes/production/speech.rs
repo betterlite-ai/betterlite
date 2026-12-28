@@ -1,3 +1,4 @@
+use std::error::Error as _;
 use std::future::{Future, ready};
 
 use betterlite_core::api::speech_call::call::SpeechCall;
@@ -7,10 +8,12 @@ use betterlite_core::api::speech_chat_bridge::{
     SpeechCompletionCall, SpeechCompletionOutput, SpeechCompletions,
 };
 use betterlite_core::api::speech_providers::config_source::SpeechProviderConfigs;
-use betterlite_core::api::speech_providers::operations::ProviderSpeechOperations;
 use betterlite_core::api::speech_providers::operations::runway::map_failure;
+use betterlite_core::api::speech_providers::operations::{ProviderSpeechOperations, SpeechClients};
 use betterlite_error::envelope::WireField;
 use betterlite_http::error::HttpError;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::files::records::BinaryContent;
@@ -18,6 +21,7 @@ use betterlite_openai::openai_base_config::Object;
 use betterlite_redact::secret::Redactor;
 use futures_util::StreamExt as _;
 use futures_util::stream;
+use hyper::Error as HyperError;
 use indexmap::IndexMap;
 
 use super::super::calls::{AudioFailure, ServedSpeech, SpeechCallInput, generic_failure};
@@ -34,8 +38,14 @@ pub(super) async fn speech(
     let context = routing.context(&snapshot.catalog);
     let settings = &state.config.sections.speech_call;
     let configs = SpeechProviderConfigs::default();
+    let clients = SpeechClients {
+        shared: &state.shared.client,
+        deployment: has_slug(&deployment.litellm_model, &["minimax", "runwayml"])
+            .then_some(deployment.model_id.as_str()),
+        fresh: |error: &TransportError| fresh_client(state, deployment, error),
+    };
     let operations = ProviderSpeechOperations {
-        transport: &state.shared.client,
+        transport: &clients,
         settings,
         secrets: &state.shared.live_secrets,
         credentials: Some(&state.shared.aws_credentials),
@@ -57,6 +67,42 @@ pub(super) async fn speech(
         .await
         .map_err(|error| failure(error, &deployment.litellm_model, &state.executor.redactor))?;
     Ok(served(audio, deployment))
+}
+
+fn fresh_client(
+    state: &ServerState,
+    deployment: &ChatDeployment,
+    error: &TransportError,
+) -> Option<ProxiedClient> {
+    if let TransportError::Request(source) = error {
+        let mut cause = source.source();
+        loop {
+            let current = cause?;
+            if let Some(protocol) = current.downcast_ref::<HyperError>()
+                && (protocol.is_incomplete_message() || protocol.is_parse())
+            {
+                break;
+            }
+            cause = current.source();
+        }
+    }
+    let index = state
+        .executor
+        .deployments
+        .iter()
+        .position(|entry| entry.model_id == deployment.model_id)?;
+    let entry = state.config.model_list.get(index)?;
+    let shared = &state.shared.client;
+    let mut fresh = ProxiedClient::outbound_for_deployment(
+        &shared.policy,
+        &state.config,
+        entry,
+        &state.shared.environment,
+    )
+    .inspect_err(|source| tracing::warn!("could not renew the speech client: {source}"))
+    .ok()?;
+    fresh.tracker = shared.tracker.clone();
+    Some(fresh)
 }
 
 fn request(

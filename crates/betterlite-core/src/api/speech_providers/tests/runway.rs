@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,12 +26,13 @@ use rstest::rstest;
 use secrecy::SecretString;
 use url::Url;
 
-use super::providers::{client, globals, mapped_call};
+use super::providers::{assert_submission_error, client, globals, mapped_call, submission_timeout};
 use super::{ProviderSpeechOperations, SpeechProviderConfigs, SpeechRequestCapture, object};
 use crate::api::runway::tasks::poll::TaskTransport;
 use crate::api::runway::video_lifecycle::artifact::ArtifactTransport;
 use crate::api::speech_call::error::SpeechCallError;
 use crate::api::speech_call::operations::SpeechOperations as _;
+use crate::api::speech_providers::operations::SpeechClients;
 use crate::api::speech_providers::operations::runway::map_failure;
 
 const BASE: &str = "RUNWAYML_API_BASE";
@@ -45,7 +47,22 @@ struct LocalRunway {
 
 impl SpeechTransport for LocalRunway {
     async fn send(&self, request: OutboundRequest) -> Result<StreamReply, TransportError> {
-        SpeechTransport::send(&self.http, request).await
+        let reply = SpeechTransport::send(&self.clients(), request).await?;
+        // Polls and artifacts must still work when the submission pool is closed.
+        if let Some(client) = self.http.deployments.get("voice") {
+            client.tracker.close();
+        }
+        Ok(reply)
+    }
+}
+
+impl LocalRunway {
+    fn clients(&self) -> SpeechClients<'_, impl Fn(&TransportError) -> Option<ProxiedClient>> {
+        SpeechClients {
+            shared: &self.http,
+            deployment: Some("voice"),
+            fresh: |_: &TransportError| None,
+        }
     }
 }
 
@@ -54,7 +71,7 @@ impl TaskTransport for LocalRunway {
         // LiteLLM polls the fixed Runway host even when api_base points to our fixture.
         assert_eq!(url.as_str(), "https://api.dev.runwayml.com/v1/tasks/job-1");
         let local = Url::parse(&self.base).unwrap().join(url.path()).unwrap();
-        TaskTransport::get(&self.http, local, headers).await
+        TaskTransport::get(&self.clients(), local, headers).await
     }
 }
 
@@ -66,7 +83,7 @@ impl ArtifactTransport for LocalRunway {
     ) -> Result<UpstreamResponse, TransportError> {
         assert!(request.headers.is_empty());
         assert_eq!(request.deadline, TransportLimits::DEFAULT.read_timeout);
-        self.http.fetch(request, max_bytes).await
+        self.clients().fetch(request, max_bytes).await
     }
 }
 
@@ -92,8 +109,11 @@ fn local_servers() -> (Serving, Serving<Vec<Request>>) {
 #[tokio::test]
 async fn speech_polls_and_downloads() {
     let (audio, server) = local_servers();
+    let mut shared = client();
+    let deployment = client();
+    shared.deployments = Arc::new(BTreeMap::from([(String::from("voice"), deployment)]));
     let transport = LocalRunway {
-        http: client(),
+        http: shared,
         base: format!("http://{}", server.address),
     };
     let configs = SpeechProviderConfigs::default();
@@ -481,4 +501,42 @@ async fn speech_artifact_error(#[case] status: &str) {
     let error = task_error(reply("200 OK", &[], &done)).await;
     assert_eq!(audio.finish().unwrap().line, "GET /clip.mp3 HTTP/1.1");
     assert_task_error(error, 500, &WireField::Null);
+}
+
+#[rstest]
+#[case::headers(false)]
+#[case::body(true)]
+#[tokio::test]
+async fn speech_post_timeout(#[case] partial: bool) {
+    submission_timeout(RunwayML, partial).await;
+}
+
+#[tokio::test]
+async fn speech_retry_exhausted() {
+    let server = serve_each(vec![Vec::new(), Vec::new()]).unwrap();
+    let configs = SpeechProviderConfigs::default();
+    let mut call = mapped_call(&configs, RunwayML, None, "{}");
+    call.api_base = Some(format!("http://{}", server.address));
+    let transport = SpeechClients {
+        shared: &client(),
+        deployment: Some("voice"),
+        fresh: |source: &TransportError| {
+            assert!(matches!(source, TransportError::Request(_)));
+            Some(client())
+        },
+    };
+    let operations = ProviderSpeechOperations {
+        transport: &transport,
+        settings: &globals(),
+        secrets: &live_with_reader(Arc::default(), None, Arc::default()),
+        credentials: None,
+    };
+    let error = operations.execute(call).await.unwrap_err();
+    assert_submission_error(
+        &error,
+        "runwayml",
+        500,
+        &WireField::Text(String::from("internal_server_error")),
+    );
+    assert_eq!(server.finish().unwrap().len(), 2);
 }
