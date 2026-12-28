@@ -16,6 +16,7 @@ description: >-
   Tests go in `tests/test_router_class.py`: the signature matches LiteLLM's, `get_valid_args()` equals LiteLLM's list, a router built with a model list and fallbacks answers `acompletion` against a local mock server, an unsupported argument set to a non-default value raises `ValueError` naming it, `print_deployment` masks the key and does not change the input, and `from betterlite.router import CustomRoutingStrategyBase` and `from betterlite.types.router import CustomRoutingStrategyBase` give B165's class.
 scope:
   paths:
+  - "crates/betterlite-python/tests/test_router_defaults.py"
   - "crates/betterlite-python/python/betterlite/_router/chat.py"
   - "crates/betterlite-python/python/betterlite/_router/endpoint_table.py"
   - crates/betterlite-python/python/betterlite/_router/__init__.py
