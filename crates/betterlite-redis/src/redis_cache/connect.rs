@@ -1,17 +1,21 @@
+use std::io;
 use std::sync::Arc;
 
+use redis::RedisError;
 use secrecy::ExposeSecret;
-use tokio::runtime::Handle;
+use tokio::time::timeout;
 
 use super::RedisCache;
 use super::error::RedisCacheError;
 use crate::cache_primitives::version::{RedisVersionValue, parse_major_version};
 use crate::list_operations::{RedisListOperations, RedisListOperationsSettings};
-use crate::redis_cache_admin::RedisCacheAdmin;
 use crate::redis_cache_admin::info_parse::InfoValue;
+use crate::redis_cache_admin::{RedisAdminError, RedisCacheAdmin};
 use crate::redis_cache_values::{RedisCacheValues, RedisCacheValuesSettings};
+use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::pool::build_connection_pool;
 use crate::redis_client_reuse::breaker_gate::BreakerGate;
+use crate::redis_client_reuse::error::ClientReuseError;
 use crate::redis_client_reuse::service_hooks::ServiceHooks;
 use crate::redis_client_reuse::store::RedisClientStore;
 use crate::redis_client_reuse::transport::{RedisCacheFamily, RedisTransport};
@@ -21,7 +25,8 @@ use crate::redis_connection_settings::model::settings::{ClientKind, RedisOverrid
 use crate::redis_connection_settings::resolve::resolve_redis_kwargs;
 use crate::redis_connection_settings::target::resolve_target;
 use crate::redis_counters::RedisCounters;
-use crate::redis_live_client::LiveClientFactory;
+use crate::redis_live_client::connection_info::timeouts;
+use crate::redis_live_client::{LiveClientError, LiveClientFactory};
 
 // litellm's RedisCache.__init__ defaults socket_timeout to 5.0 seconds
 const SOCKET_TIMEOUT_SECONDS: f64 = 5.0;
@@ -46,7 +51,7 @@ where
 {
     let transport = resolve_transport(&options, env)?;
     let (values, counters, admin) = build_slices(&transport, &options);
-    let version = read_version(&admin).await;
+    let version = read_version(&transport).await?;
     let redis_major_version = parse_major_version(&version, options.default_major_version);
     let lists = RedisListOperations::new(
         RedisListOperationsSettings {
@@ -136,17 +141,41 @@ fn with_default_socket_timeout(mut overrides: RedisOverrides) -> RedisOverrides 
     overrides
 }
 
-// litellm reads redis_version through the sync client and swallows every failure, so an unreachable Redis still yields a cache
-async fn read_version(admin: &Arc<RedisCacheAdmin>) -> RedisVersionValue {
-    let probing = Arc::clone(admin);
-    let reply = Handle::current()
-        .spawn_blocking(move || probing.info())
-        .await;
-    let Ok(Ok(info)) = reply else {
-        tracing::debug!("the redis version could not be read");
-        return RedisVersionValue::Text(UNKNOWN_VERSION.to_owned());
+// redis-rs wraps the last seed error as an I/O error with only its display text in the detail.
+fn handshake_timed_out(error: &ClientReuseError) -> bool {
+    let ClientReuseError::Live(LiveClientError::Redis(source)) = error else {
+        return false;
     };
-    match info.get("redis_version") {
+    source.is_timeout()
+        || (source.is_io_error()
+            && source.detail().is_some_and(|detail| {
+                detail == RedisError::from(io::Error::from(io::ErrorKind::TimedOut)).to_string()
+            }))
+}
+
+async fn read_version(transport: &RedisTransport) -> Result<RedisVersionValue, RedisCacheError> {
+    let opened = if let RedisClient::Cluster(record) = &transport.async_record {
+        let limits = timeouts(record.socket_timeout, record.socket_connect_timeout)?;
+        let budget = limits.connect.saturating_add(limits.response);
+        let handshake = timeout(budget, transport.async_client())
+            .await
+            .map_err(ClientReuseError::from)?;
+        match handshake {
+            Err(error) if handshake_timed_out(&error) => return Err(RedisCacheError::from(error)),
+            result => result,
+        }
+    } else {
+        transport.async_client().await
+    };
+    let reply = match opened {
+        Ok(client) => RedisCacheAdmin::startup_info(&client).await,
+        Err(error) => Err(RedisAdminError::from(error)),
+    };
+    let Ok(info) = reply else {
+        tracing::debug!("the redis version could not be read");
+        return Ok(RedisVersionValue::Text(UNKNOWN_VERSION.to_owned()));
+    };
+    Ok(match info.get("redis_version") {
         Some(InfoValue::Text(text)) => RedisVersionValue::Text(text.clone()),
         Some(InfoValue::Int(version)) => RedisVersionValue::Integer(*version),
         Some(InfoValue::Float(version)) => RedisVersionValue::Float(*version),
@@ -154,5 +183,5 @@ async fn read_version(admin: &Arc<RedisCacheAdmin>) -> RedisVersionValue {
             tracing::debug!("the redis info reply carries no usable redis_version");
             RedisVersionValue::Text(UNKNOWN_VERSION.to_owned())
         }
-    }
+    })
 }

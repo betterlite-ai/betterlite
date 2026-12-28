@@ -4,7 +4,6 @@ use std::time::Duration;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache::error::RedisCacheError;
-use betterlite_redis::redis_client_reuse::error::ClientReuseError;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
@@ -18,7 +17,6 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
 use secrecy::ExposeSecret as _;
 use serde::de::Error as _;
-use tokio::time::timeout;
 
 use super::env_refs::{References, inferred_overrides, redis_text};
 use super::error::CoordRedisError;
@@ -87,14 +85,14 @@ pub async fn usage_reads(
 ) -> Result<(BTreeMap<String, String>, RedisCacheFamily), CoordRedisError> {
     usage_request(params, secrets)
         .await
-        .map(|(request, env)| (env.copy, request.family))
+        .map(|(request, env)| (env, request.family))
 }
 
 // The proxy hands the nodes that selected RedisClusterCache to its constructor.
 async fn usage_request(
     params: &CoordinationRedisParams,
     secrets: &LiveSecrets,
-) -> Result<(RedisCacheRequest, ClientEnvironment), CoordRedisError> {
+) -> Result<(RedisCacheRequest, BTreeMap<String, String>), CoordRedisError> {
     let mut selection = BTreeMap::new();
     if params.startup_nodes.is_none()
         && let Some(nodes) = secrets.secret_str(REDIS_CLUSTER_NODES).await?
@@ -127,28 +125,11 @@ async fn usage_request(
     Ok((request, env))
 }
 
-pub(super) struct ClientEnvironment {
-    pub(super) copy: BTreeMap<String, String>,
-    limit: Duration,
-}
-
-async fn build_client(
-    wiring: &RedisCacheWiring,
-    request: RedisCacheRequest,
-    env: ClientEnvironment,
-) -> Result<RedisCache, CoordRedisError> {
-    // The synchronous cluster handshake sends PING before redis-rs installs its read timeout.
-    timeout(env.limit, wiring.build(request, &env.copy))
-        .await
-        .map_err(|elapsed| RedisCacheError::from(ClientReuseError::Timeout(elapsed)))?
-        .map_err(CoordRedisError::from)
-}
-
 pub(super) async fn client_environment(
     request: &RedisCacheRequest,
     secrets: &LiveSecrets,
     references: References,
-) -> Result<ClientEnvironment, CoordRedisError> {
+) -> Result<BTreeMap<String, String>, CoordRedisError> {
     let mut answers = BTreeMap::new();
     for (field, source) in references {
         answers.insert(field, redis_text(secrets, &source).await?);
@@ -167,22 +148,22 @@ pub(super) async fn client_environment(
     })
     .await?;
     let settings = resolved.map_err(RedisCacheError::from)?;
-    let (field, seconds) = match settings.socket_connect_timeout {
-        Some(connect) => ("socket_connect_timeout", connect),
-        None => (
-            "socket_timeout",
-            settings.socket_timeout.unwrap_or(DEFAULT_TIMEOUT_SECS),
-        ),
-    };
-    let limit = Duration::try_from_secs_f64(seconds)
-        .map_err(|_source| RedisCacheError::from(LiveClientError::InvalidSetting { field }))?;
+    for (field, seconds) in [
+        ("socket_connect_timeout", settings.socket_connect_timeout),
+        ("socket_timeout", settings.socket_timeout),
+    ] {
+        if seconds.is_some_and(|value| Duration::try_from_secs_f64(value).is_err()) {
+            let error = LiveClientError::InvalidSetting { field };
+            return Err(CoordRedisError::from(RedisCacheError::from(error)));
+        }
+    }
     for (name, value) in answers {
         match value {
             Some(text) => copy.insert(name, text),
             None => copy.remove(&name),
         };
     }
-    Ok(ClientEnvironment { copy, limit })
+    Ok(copy)
 }
 
 struct ClientReads<'read>(
@@ -206,7 +187,10 @@ pub async fn build_usage_redis(
     secrets: &LiveSecrets,
 ) -> Result<RedisCache, CoordRedisError> {
     let (request, env) = usage_request(params, secrets).await?;
-    build_client(wiring, request, env).await
+    wiring
+        .build(request, &env)
+        .await
+        .map_err(CoordRedisError::from)
 }
 
 pub(crate) async fn live_target(secrets: &LiveSecrets) -> Result<bool, RedisSettingsError> {
@@ -223,13 +207,13 @@ pub async fn build_from_live_environment(
         return Ok(None);
     }
     let (request, env) = fallback_request(secrets).await?;
-    build_client(wiring, request, env).await.map(Some)
+    Ok(Some(wiring.build(request, &env).await?))
 }
 
 // The presence check, constructor arguments and client settings are independent manager reads.
 pub(super) async fn fallback_request(
     secrets: &LiveSecrets,
-) -> Result<(RedisCacheRequest, ClientEnvironment), CoordRedisError> {
+) -> Result<(RedisCacheRequest, BTreeMap<String, String>), CoordRedisError> {
     let (_copy, inferred) = read_through_manager(secrets, inferred_request).await?;
     let (request, references) = inferred?;
     let env = client_environment(&request, secrets, references).await?;
