@@ -17,6 +17,7 @@ use betterlite_router::router_core::no_deployment::NoDeploymentType;
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_router::static_eligibility::error::EligibilityError;
 use betterlite_router::static_eligibility::rpm::RateLimited;
+use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as DispatchStrategy;
 use betterlite_router::weighted_failover::FailoverInputs;
 use indexmap::IndexMap;
 
@@ -49,10 +50,10 @@ impl Pool {
             MetadataBucket::Metadata
         };
         let group = failed.group.as_deref().unwrap_or_default();
-        let strategy = match indexes.routing_groups.strategy_for(group) {
-            Some(strategy) => strategy.wire_name(),
-            None => configured_strategy(walk.router.settings.routing_strategy),
-        };
+        let strategy = indexes.routing_groups.strategy_for(group).map_or_else(
+            || configured_strategy(walk.router.settings.routing_strategy),
+            DispatchStrategy::wire_name,
+        );
         let mut pool = Self {
             ids: Vec::new(),
             cooling: Vec::new(),
