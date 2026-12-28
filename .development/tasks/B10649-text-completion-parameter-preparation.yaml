@@ -1,0 +1,66 @@
+id: B10649
+title: "Text completion parameters are prepared once for the gateway and the Python router"
+description: >-
+  LiteLLM prepares text completion parameters per provider before the call: supported parameters, drop_params (call
+  option and the global setting), allowed_openai_params, the n=1 and unvalidated-parameter exceptions, stream_options,
+  extra_query and header order, for text-completion-openai, Fireworks, Together AI and Inception. B8355 rebuilt part of
+  that by hand in the Python binding (crates/betterlite-python/src/router_call/endpoints/provider/text_options.rs and
+  text_options/mapping.rs) on top of betterlite-openai's CompletionExecutor::text_transport, and its reviews kept finding
+  gaps there for 69 attempts.
+
+
+  Move the preparation into betterlite-openai's text_completion_execution (text_completion_execution.rs and
+  text_completion_execution/request.rs), built on the existing ChatParams::supported
+  (betterlite-provider/src/api/chat_params.rs) and map_listed_parameters (betterlite-models/src/params.rs) instead of
+  new tables. Keep HTTP-only work (header order, extra_query) in text_completion_execution/http.rs. Then make the
+  Python text method and moderation/{convert,text}.rs call it, and delete what the binding rebuilt. The gateway and the
+  Python router then share one path.
+
+
+  The open findings of B8355's last review (attempt 69) are the first cases: test_calls_text must use the deployment
+  model the way router.py:4982-5003 does, plus the text_options.rs:189 and :195 and http.rs:101 findings. A LiteLLM bug
+  fixed on the way gets a docs/deviations/B10649.yaml entry with a pinned LiteLLM link.
+scope:
+  paths:
+    - crates/betterlite-openai/src/text_completion_execution.rs
+    - crates/betterlite-openai/src/text_completion_execution/**
+    - crates/betterlite-openai/src/text_completion_request.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/text_options.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/text_options/**
+    - crates/betterlite-python/src/router_call/endpoints/tests/text.rs
+    - crates/betterlite-python/src/moderation/convert.rs
+    - crates/betterlite-python/src/moderation/text.rs
+    - crates/betterlite-python/tests/test_router_endpoints.py
+    - docs/deviations/B10649.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4982-L5003
+    why: The router keeps the deployment model for text completion calls.
+dod:
+  - text: Text completion parameters for the four providers are prepared in betterlite-openai's text_completion_execution and the Python binding calls it, with no second copy left in betterlite-python.
+    proof: [text-execution, text-endpoint, text-calls]
+checks:
+  optional: []
+  commands:
+    - id: text-execution
+      why: the shared text parameter preparation maps a provider's parameters wrong
+      run: >-
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^text_completion_execution::/)'
+    - id: text-endpoint
+      why: the Python router's text method stops reaching the shared preparation
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::endpoints::tests::text::/)'
+    - id: text-calls
+      why: a Python text call returns what LiteLLM would not
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_endpoints.py -k text
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "B8355 owns the Python endpoint methods, their signatures and dispatch; B014 owns the provider dispatch behind each executor."
+pitfalls:
+  - Reuse ChatParams::supported and map_listed_parameters; a new per-provider table in either crate is the copy this task removes.
+review_level: standard
+budget:
+  max_changed_lines: 900
+  max_new_expects: 0
