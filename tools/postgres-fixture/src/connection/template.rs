@@ -53,8 +53,7 @@ async fn publish(
     // a template is built under a random name and renamed once complete, so no clone ever copies half of one
     let unpublished = RandomDatabaseName.next_name();
     let quoted = quote_identifier(&unpublished);
-    let statement = format!("CREATE DATABASE {quoted}");
-    let fixture = create_resource(admin, Resource(unpublished), &statement).await?;
+    let fixture = create_resource(admin, Resource(unpublished), "template1").await?;
     let built = fill_resource(fixture, Work::Statements(statements)).await?;
     let target = quote_identifier(name);
     let rename = format!(
