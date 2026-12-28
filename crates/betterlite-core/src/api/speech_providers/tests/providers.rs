@@ -14,11 +14,8 @@ use betterlite_error::envelope::WireField;
 use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
 use futures_util::future::join;
 use http::HeaderMap;
@@ -27,7 +24,7 @@ use tokio::net::TcpListener;
 use tokio::time::{sleep, timeout};
 use url::Url;
 
-use super::live_reads::http::{cyberark_secrets, vault_secrets};
+use super::live_reads::http::Store;
 use super::{
     ProviderSpeechOperations, SpeechProviderConfigs, SpeechRequestCapture, eleven_operation,
     object, options,
@@ -161,14 +158,15 @@ pub(super) async fn submission_timeout(tag: TextToSpeechConfigTag, partial: bool
     assert_submission_error(&result.unwrap_err(), &provider, 408, &WireField::Null);
 }
 
-async fn managed_key(tag: TextToSpeechConfigTag, secrets: &LiveSecrets) {
+pub(super) async fn managed_key(tag: TextToSpeechConfigTag, store: Store, key: &str) {
+    let (secrets, lookup) = store.start(key);
     let capture = SpeechRequestCapture {
         request: Mutex::default(),
     };
     let operations = ProviderSpeechOperations {
         transport: &capture,
         settings: &Settings::default(),
-        secrets,
+        secrets: &secrets,
         credentials: None,
     };
     let configs = SpeechProviderConfigs::default();
@@ -179,28 +177,5 @@ async fn managed_key(tag: TextToSpeechConfigTag, secrets: &LiveSecrets) {
     assert!(matches!(error, SpeechCallError::Provider { .. }));
     let sent = capture.request.lock().unwrap().take().unwrap();
     assert_eq!(sent.headers["authorization"], "Bearer managed");
-}
-
-pub(super) async fn vault_key(tag: TextToSpeechConfigTag, key: &str) {
-    let response = reply("200 OK", &[], r#"{"data":{"data":{"key":"managed"}}}"#);
-    let server = serve(response, Duration::ZERO).unwrap();
-    managed_key(tag, &vault_secrets(server.address, key)).await;
-    assert_eq!(
-        server.finish().unwrap().line,
-        format!("GET /v1/secret/data/{key} HTTP/1.1")
-    );
-}
-
-pub(super) async fn cyberark_key(tag: TextToSpeechConfigTag, key: &str) {
-    let server = serve_each(vec![
-        reply("200 OK", &[], "token"),
-        reply("200 OK", &[], "managed"),
-    ])
-    .unwrap();
-    managed_key(tag, &cyberark_secrets(server.address, key)).await;
-    let calls = server.finish().unwrap();
-    assert_eq!(
-        calls.last().unwrap().line,
-        format!("GET /secrets/default/variable/{key} HTTP/1.1")
-    );
+    lookup.assert_read();
 }

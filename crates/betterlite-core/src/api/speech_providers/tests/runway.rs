@@ -26,9 +26,9 @@ use rstest::rstest;
 use secrecy::SecretString;
 use url::Url;
 
+use super::live_reads::http::Store;
 use super::providers::{
-    assert_submission_error, client, cyberark_key, globals, mapped_call, submission_timeout,
-    vault_key,
+    assert_submission_error, client, globals, managed_key, mapped_call, submission_timeout,
 };
 use super::{ProviderSpeechOperations, SpeechProviderConfigs, SpeechRequestCapture, object};
 use crate::api::runway::tasks::poll::TaskTransport;
@@ -549,7 +549,7 @@ async fn speech_retry_exhausted() {
 #[case::key(KEY)]
 #[tokio::test]
 async fn speech_uncached_vault(#[case] name: &str) {
-    vault_key(RunwayML, name).await;
+    managed_key(RunwayML, Store::Vault, name).await;
 }
 
 #[rstest]
@@ -557,5 +557,5 @@ async fn speech_uncached_vault(#[case] name: &str) {
 #[case::key(KEY)]
 #[tokio::test]
 async fn speech_uncached_cyberark(#[case] name: &str) {
-    cyberark_key(RunwayML, name).await;
+    managed_key(RunwayML, Store::CyberArk, name).await;
 }

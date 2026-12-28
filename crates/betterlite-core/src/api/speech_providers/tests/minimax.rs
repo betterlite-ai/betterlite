@@ -18,7 +18,8 @@ use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, liv
 use rstest::rstest;
 use secrecy::SecretString;
 
-use super::providers::{client, cyberark_key, globals, mapped_call, submission_timeout, vault_key};
+use super::live_reads::http::Store;
+use super::providers::{client, globals, managed_key, mapped_call, submission_timeout};
 use super::{ProviderSpeechOperations, SpeechProviderConfigs, SpeechRequestCapture, object};
 use crate::api::speech_call::error::SpeechCallError;
 use crate::api::speech_call::operations::SpeechOperations as _;
@@ -357,10 +358,10 @@ async fn speech_uses_deployment_tls() {
 
 #[tokio::test]
 async fn speech_uncached_vault() {
-    vault_key(Minimax, KEY).await;
+    managed_key(Minimax, Store::Vault, KEY).await;
 }
 
 #[tokio::test]
 async fn speech_uncached_cyberark() {
-    cyberark_key(Minimax, KEY).await;
+    managed_key(Minimax, Store::CyberArk, KEY).await;
 }
