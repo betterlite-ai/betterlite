@@ -55,10 +55,11 @@ fn eden_generation_only_selects_eden_and_maps_the_supported_fields() {
     use betterlite_openai::openai_base_config::{Headers, Object};
     use secrecy::SecretString;
 
+    let key = SecretString::from("eden-key");
     let input = PlanInput {
         model: "openai/gpt-image-1-mini",
         api_base: Some("https://mock/v3"),
-        api_key: Some(&SecretString::from("eden-key")),
+        api_key: Some(&key),
         headers: &Headers::new(),
         env: &EdenAiEnv::default(),
     };
@@ -76,7 +77,7 @@ fn eden_generation_only_selects_eden_and_maps_the_supported_fields() {
     assert_eq!(request.plan.url, "https://mock/v3/images/generations");
     assert_eq!(request.body.get("model").unwrap(), input.model);
     assert_eq!(request.body.get("prompt").unwrap(), "lake");
-    assert_eq!(request.body.get("n").unwrap(), 1);
+    assert_eq!(request.body.get("n").unwrap(), 1_i32);
     assert!(!request.body.contains_key("noise"));
     assert!(
         image_request(

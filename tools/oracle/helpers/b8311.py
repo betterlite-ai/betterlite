@@ -59,8 +59,6 @@ class Globals(TypedDict):
 
 
 class OptionalParams(TypedDict):
-    response_format: NotRequired[str]
-    speed: NotRequired[int]
     temperature: NotRequired[int]
     top_p: NotRequired[int]
     stop: NotRequired[list[str]]
@@ -74,6 +72,8 @@ class Case(TypedDict):
     messages: NotRequired[list[Message]]
     input: NotRequired[str]
     voice: NotRequired[str]
+    response_format: NotRequired[str]
+    speed: NotRequired[int]
     api_base: NotRequired[str]
     api_key: NotRequired[str]
     headers: NotRequired[dict[str, str]]
@@ -206,7 +206,7 @@ def params_view(recorded: RequestRecord | None) -> JsonValue:
     }
 
 
-def speech(case: Case, server: AnswerServer, optional: OptionalParams) -> JsonValue:
+def speech(case: Case, server: AnswerServer) -> JsonValue:
     text = case.get("input")
     if text is None:
         raise ValueError("the speech case names no input")
@@ -216,8 +216,8 @@ def speech(case: Case, server: AnswerServer, optional: OptionalParams) -> JsonVa
         voice=case.get("voice"),
         api_base=case.get("api_base"),
         api_key=case.get("api_key"),
-        response_format=optional.get("response_format"),
-        speed=optional.get("speed"),
+        response_format=case.get("response_format"),
+        speed=case.get("speed"),
     )
     recorded = next(item for item in server.requests if item["url"].endswith("/audio/speech"))
     return {"request": request_view(recorded, server.base), "body": recorded["body"]}
@@ -237,7 +237,7 @@ def run(input_value: dict[str, JsonValue]) -> JsonValue:
     try:
         prepared(case, server)
         if case["op"] == "speech":
-            return speech(case, server, optional)
+            return speech(case, server)
         if embedding:
             litellm.embedding(
                 model=f"{case['provider']}/{case['model']}",

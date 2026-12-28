@@ -78,3 +78,63 @@ fn eden_native_transcription_selects_whisper_params_without_a_default_format() {
     assert_eq!(mapped.get("prompt"), params.get("prompt"));
     assert!(transcription_params(AudioTranscriptionConfigTag::OpenAIWhisper, &params).is_none());
 }
+
+#[test]
+fn eden_transcription_assembles_the_request_for_the_native_transport() {
+    use crate::gateway_provider_dispatch::media::transcription_request;
+    use betterlite_openai::api::audio_file_input::{AudioFile, AuthorizedAudioFiles};
+    use betterlite_openai::edenai_common::EdenAiEnv;
+    use betterlite_openai::edenai_transcription::PlanInput;
+    use secrecy::SecretString;
+    use std::collections::BTreeMap;
+    use std::io::{self, Read};
+    use std::path::Path;
+    use std::time::Duration;
+
+    struct MemoryOnly;
+
+    impl AuthorizedAudioFiles for MemoryOnly {
+        fn read(&self, _path: &Path) -> io::Result<Vec<u8>> {
+            panic!("byte input needs no path")
+        }
+
+        fn open(&self, _path: &Path) -> io::Result<Box<dyn Read + Send>> {
+            panic!("byte input needs no path")
+        }
+    }
+
+    let env = EdenAiEnv {
+        api_base: Some(String::from("https://mock/v3")),
+        api_key: Some(SecretString::from("test-key")),
+        global_api_key: None,
+    };
+    let input = PlanInput {
+        model: "openai/whisper-1",
+        api_base: None,
+        api_key: None,
+        headers: &BTreeMap::new(),
+        env: &env,
+    };
+    let timeout = Some(Duration::from_secs(8));
+    let wire = transcription_request(
+        &input,
+        &IndexMap::new(),
+        AudioFile::Bytes(b"wave"),
+        &MemoryOnly,
+        timeout,
+    )
+    .unwrap();
+    assert_eq!(wire.url.as_str(), "https://mock/v3/audio/transcriptions");
+    assert_eq!(
+        wire.headers.get("authorization").unwrap(),
+        "Bearer test-key"
+    );
+    assert_eq!(wire.timeout, timeout);
+    let TranscriptionBody::Encoded(RequestBody::Multipart { parts, .. }) = wire.body else {
+        panic!("expected multipart");
+    };
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].name, "model");
+    assert_eq!(parts[0].data, b"openai/whisper-1");
+    assert_eq!(parts[1].data, b"wave");
+}

@@ -71,6 +71,8 @@ pub(crate) struct Case {
     pub(super) messages: Vec<Message>,
     pub(super) input: Option<String>,
     pub(super) voice: Option<SpeechVoice>,
+    pub(super) response_format: Option<String>,
+    pub(super) speed: Option<i64>,
     pub(super) api_base: Option<String>,
     pub(super) api_key: Option<String>,
     pub(super) headers: Option<BTreeMap<String, String>>,

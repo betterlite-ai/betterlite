@@ -10,7 +10,7 @@ use secrecy::SecretString;
 use serde_json::json;
 
 use super::fixtures::{environment, section_settings};
-use super::input::{Case, Provider, as_object};
+use super::input::{Case, Provider};
 use super::input_failure;
 
 pub(super) fn run(case: &Case) -> HelperResult {
@@ -27,7 +27,13 @@ pub(super) fn run(case: &Case) -> HelperResult {
         api_base: case.api_base.clone(),
         ssl_verify: None,
     };
-    let optional = as_object(case.optional_params.as_ref())?;
+    let mut optional = Object::new();
+    if let Some(format) = &case.response_format {
+        optional.insert(String::from("response_format"), json!(format));
+    }
+    if let Some(speed) = case.speed {
+        optional.insert(String::from("speed"), json!(speed));
+    }
     let call = SpeechCall {
         model: &case.model,
         input: case
@@ -35,7 +41,7 @@ pub(super) fn run(case: &Case) -> HelperResult {
             .as_deref()
             .ok_or_else(|| input_failure(String::from("the speech case names no input")))?,
         voice: None,
-        optional_params: &serde_json::from_value(serde_json::to_value(optional)?)?,
+        optional_params: &optional,
         litellm_params: &Object::new(),
         extra_headers: None,
         params: &params,
