@@ -230,6 +230,7 @@ fn replay_media(category: &str, bytes: &[u8]) {
     };
     match category {
         "json" => assert_eq!(sdk_status, Some(403)),
+        "charset" => assert!(matches!(source, PasswordTokenError::Charset)),
         "text" => {
             assert!(matches!(source, PasswordTokenError::OAuth { .. }));
             assert_eq!(sdk_status, None);

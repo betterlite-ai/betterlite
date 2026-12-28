@@ -83,7 +83,10 @@ fn error_span(text: &str) -> Result<Option<&str>, PasswordTokenError> {
 }
 
 fn matching_json(header: &str, body: &str) -> Result<bool, PasswordTokenError> {
-    let json = !body.is_empty() && json_media(header)?;
+    if body.is_empty() {
+        return Ok(false);
+    }
+    let json = json_media(header)?;
     let mime = header.trim().parse::<Mime>().ok();
     let Some(label) = mime.as_ref().and_then(|kind| kind.get_param(CHARSET)) else {
         return Ok(json);
@@ -96,10 +99,9 @@ fn matching_json(header: &str, body: &str) -> Result<bool, PasswordTokenError> {
         return Err(PasswordTokenError::Charset);
     }
     let encoding = Encoding::for_label(label.as_str().as_bytes()).unwrap_or(UTF_8);
-    let (text, malformed) = encoding.decode_without_bom_handling(body.as_bytes());
-    if malformed {
-        return Err(PasswordTokenError::Charset);
-    }
+    let text = encoding
+        .decode_without_bom_handling_and_without_replacement(body.as_bytes())
+        .ok_or(PasswordTokenError::Charset)?;
     Ok(json && (text == body || error_span(&text)? == error_span(body)?))
 }
 

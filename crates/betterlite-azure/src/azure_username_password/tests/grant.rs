@@ -425,10 +425,12 @@ fn description_alone_has_no_code() {
     ));
 }
 
-#[test]
-fn empty_binary_skips_media_check() {
+#[rstest]
+#[case::binary("application/octet-stream")]
+#[case::charset("application/json; charset=utf-32")]
+fn empty_binary_skips_media_check(#[case] media: &str) {
     assert!(matches!(
-        grant(401, Some("application/octet-stream"), ""),
+        grant(401, Some(media), ""),
         Err(UsernamePasswordError::Authentication {
             status: 401,
             sdk_status: None,
@@ -797,6 +799,7 @@ fn shared_time_warnings(
 #[rstest]
 #[case::below(399, "retry-after", "5", None)]
 #[case::explicit(400, "retry-after", "1.25", Some(1250))]
+#[case::negative(429, "retry-after", "-2", Some(1600))]
 #[case::date(400, "retry-after", "Tue, 14 Nov 2023 22:13:23 GMT", Some(3000))]
 #[case::past(429, "retry-after", "Tue, 14 Nov 2023 22:13:19 GMT", Some(1600))]
 #[case::ms_date(429, "retry-after-ms", "Tue, 14 Nov 2023 22:13:23 GMT", Some(3))]
@@ -829,4 +832,21 @@ fn grant_retry_policy(
         .unwrap(),
         delay.map(Duration::from_millis)
     );
+}
+
+#[test]
+fn retry_header_precedence() {
+    let mut headers = HeaderMap::new();
+    headers.insert("retry-after", HeaderValue::from_static("2"));
+    headers.insert("retry-after-ms", HeaderValue::from_static("50"));
+    headers.insert("x-ms-retry-after-ms", HeaderValue::from_static("75"));
+    for (name, millis) in [
+        ("retry-after", 2000_u64),
+        ("retry-after-ms", 50),
+        ("x-ms-retry-after-ms", 75),
+    ] {
+        let delay = retry_delay(429, &headers, NOW, Duration::ZERO).unwrap();
+        assert_eq!(delay, Some(Duration::from_millis(millis)));
+        headers.remove(name).unwrap();
+    }
 }
