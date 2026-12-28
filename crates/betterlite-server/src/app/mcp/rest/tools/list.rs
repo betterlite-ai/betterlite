@@ -6,10 +6,7 @@ use crate::api::mcp_rest_tools::{
 };
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth as Auth;
-use betterlite_mcp::faults::list_outcomes::{
-    self, ListFaultCategory as Category, OutcomeWireValue as Wire, ServerListFault, ServerListOk,
-    ServerOutcome as Outcome,
-};
+use betterlite_mcp::faults::list_outcomes::{self, ListFaultCategory as Category, ServerListFault};
 use betterlite_mcp::request_headers::raw_headers::RawHeaders;
 use betterlite_mcp::rest_access::error::{RestAccessError as Error, RestDetail};
 use betterlite_mcp::server_record::MCPServer;
@@ -63,22 +60,23 @@ impl ToolListPorts for Ports {
         }
     }
     fn list_fault_http_status(&self, fault: &ListFault) -> u16 {
-        let value = ServerListFault::from(fault);
-        list_outcomes::list_fault_http_status(&value)
+        let tag = match fault.tag {
+            FaultTag::AuthRequired => Category::AuthRequired,
+            FaultTag::Forbidden => Category::Forbidden,
+            FaultTag::Timeout => Category::Timeout,
+            FaultTag::Unreachable => Category::Unreachable,
+            FaultTag::UpstreamError => Category::UpstreamError,
+            FaultTag::Internal => Category::Internal,
+        };
+        list_outcomes::list_fault_http_status(&ServerListFault {
+            tag,
+            status_code: fault.status_code,
+        })
     }
     fn outcome_wire_value(&self, outcome: &ServerOutcome) -> OutcomeWire {
-        let value = match outcome {
-            ServerOutcome::Ok { tool_count } => Outcome::Ok(ServerListOk {
-                tool_count: *tool_count,
-            }),
-            ServerOutcome::Fault(fault) => Outcome::Fault(ServerListFault::from(fault)),
-        };
-        let (status, tool_count, http_status) = match list_outcomes::outcome_wire_value(&value) {
-            Wire::Ok { status, tool_count } => (status, Some(tool_count), None),
-            Wire::Fault {
-                status,
-                http_status,
-            } => (FaultTag::from(status).as_str(), None, http_status),
+        let (status, tool_count, http_status) = match outcome {
+            ServerOutcome::Ok { tool_count } => ("ok", Some(*tool_count), None),
+            ServerOutcome::Fault(fault) => (fault.tag.as_str(), None, fault.status_code),
         };
         OutcomeWire {
             status,
@@ -120,21 +118,5 @@ impl ToolListPorts for Ports {
                 })
             })
             .collect()
-    }
-}
-impl From<&ListFault> for ServerListFault {
-    fn from(fault: &ListFault) -> Self {
-        let tag = match fault.tag {
-            FaultTag::AuthRequired => Category::AuthRequired,
-            FaultTag::Forbidden => Category::Forbidden,
-            FaultTag::Timeout => Category::Timeout,
-            FaultTag::Unreachable => Category::Unreachable,
-            FaultTag::UpstreamError => Category::UpstreamError,
-            FaultTag::Internal => Category::Internal,
-        };
-        Self {
-            tag,
-            status_code: fault.status_code,
-        }
     }
 }

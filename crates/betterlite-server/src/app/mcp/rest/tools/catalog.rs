@@ -130,14 +130,7 @@ impl ToolWarmUp for &Ports {
         h: &HeaderInput<'_>,
     ) {
         let request = Request {
-            headers: HeaderInput {
-                scope: h.scope,
-                per_server: h.per_server,
-                fallback: h.fallback,
-                oauth: h.oauth,
-                raw: h.raw,
-                auth: h.auth,
-            },
+            headers: HeaderInput { ..*h },
             names: None,
             client_ip: None,
             root_path: &self.upstream.clients.settings.scalar_root_path,

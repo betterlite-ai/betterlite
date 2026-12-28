@@ -3,8 +3,10 @@ pub mod tools;
 use self::preview::PreviewFactory;
 use super::state::McpState;
 use crate::api::mcp_preview_routes::{self, PreviewState, runner::TemporaryRunner};
+use crate::app::guardrails::routes::validation::public_errors;
 use crate::state::ServerState;
 use axum::Router;
+use axum::middleware::map_response;
 use betterlite_mcp::mcp_preview::timeouts::Timeouts;
 use betterlite_server_mcp::mcp::preview_staging::openapi::OpenApiLoader;
 use std::sync::Arc;
@@ -34,5 +36,6 @@ pub(super) fn router(mcp: &Arc<McpState>, state: &Arc<ServerState>) -> Router {
             client: state.shared.http.clone(),
         }),
     })
+    .route_layer(map_response(public_errors))
     .merge(tools::Ports::build(mcp, state, upstream).map_or_else(Router::new, tools::router))
 }

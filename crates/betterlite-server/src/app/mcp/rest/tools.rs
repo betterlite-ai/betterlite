@@ -23,7 +23,12 @@ use crate::app::inference::pre_call::pre_call_step;
 use crate::app::mcp::{identity::access::LiveAccessibleSources, upstream::McpUpstream};
 use crate::mcp_proxy_hooks::ProxyLoggingHooks;
 use crate::state::ServerState;
-use axum::Router;
+use axum::body::{Body, HttpBody as _, to_bytes};
+use axum::http::{StatusCode, header};
+use axum::middleware::map_response;
+use axum::response::{IntoResponse as _, Response};
+use axum::{Json, Router};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::mcp_client_resources::settings::ResourceSettings;
 use betterlite_core::skills::search::SkillSearchIndex;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
@@ -148,5 +153,36 @@ pub(super) fn router(services: Ports) -> Router {
         },
         scan: ports.scan.clone(),
     })
-    .merge(mcp_rest_tool_execution::mount(calls))
+    .merge(mcp_rest_tool_execution::mount(calls).route_layer(map_response(tool_reply)))
+}
+
+async fn tool_reply(response: Response) -> Response {
+    let exact_size = response
+        .body()
+        .size_hint()
+        .exact()
+        .and_then(|length| usize::try_from(length).ok());
+    let (StatusCode::OK, Some(size)) = (response.status(), exact_size) else {
+        return response;
+    };
+    let (mut parts, body) = response.into_parts();
+    let Ok(bytes) = to_bytes(body, size).await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let Ok(Json(JsonValue::Object(mut object))) = Json::from_bytes(&bytes) else {
+        return Response::from_parts(parts, Body::from(bytes));
+    };
+    object.entry("_meta").or_insert(JsonValue::Null);
+    object.entry("structuredContent").or_insert(JsonValue::Null);
+    object
+        .entry("resultType")
+        .or_insert_with(|| JsonValue::from("complete"));
+    if let Some(JsonValue::Array(content)) = object.get_mut("content") {
+        for block in content.iter_mut().filter_map(JsonValue::as_object_mut) {
+            block.entry("_meta").or_insert(JsonValue::Null);
+            block.entry("annotations").or_insert(JsonValue::Null);
+        }
+    }
+    parts.headers.remove(header::CONTENT_LENGTH);
+    (parts, Json(object)).into_response()
 }

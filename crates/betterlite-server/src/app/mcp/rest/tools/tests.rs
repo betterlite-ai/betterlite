@@ -165,7 +165,25 @@ async fn virtual_catalog() {
     assert_eq!(outcome.status, "ok");
 }
 
-use super::execution::Local;
+use super::{execution::Local, tool_reply};
+
+#[rstest]
+#[case::absent(
+    r#"{"content":[{"type":"text","text":"failed"}],"isError":true}"#,
+    r#"{"content":[{"type":"text","text":"failed","_meta":null,"annotations":null}],"isError":true,"_meta":null,"structuredContent":null,"resultType":"complete"}"#
+)]
+#[case::present(
+    r#"{"content":[{"type":"text","text":"ok","_meta":{"id":"text"},"annotations":{"audience":["user"],"priority":null,"lastModified":null}}],"isError":false,"_meta":{"id":"upstream"},"structuredContent":{"ok":true}}"#,
+    r#"{"content":[{"type":"text","text":"ok","_meta":{"id":"text"},"annotations":{"audience":["user"],"priority":null,"lastModified":null}}],"isError":false,"_meta":{"id":"upstream"},"structuredContent":{"ok":true},"resultType":"complete"}"#
+)]
+#[tokio::test]
+async fn tool_reply_serializes_metadata(#[case] input: &'static str, #[case] expected: &str) {
+    let response = tool_reply(axum::response::Response::new(Body::from(input))).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let body: JsonValue = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body, serde_json::from_str::<JsonValue>(expected).unwrap());
+}
 use betterlite_mcp::{
     openapi_tools::{output::OpenApiToolOutput, request_headers::OpenApiCallContext},
     tool_registry::handler::{ToolHandler, ToolHandlerError},

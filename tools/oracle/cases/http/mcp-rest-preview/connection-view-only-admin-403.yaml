@@ -15,5 +15,10 @@ steps:
       path: /mcp-rest/test/connection
       headers: {content-type: application/json, authorization: Bearer sk-mcp-user}
       body: {transport: http, url: "http://127.0.0.1:1/mcp"}
-    captures: [{name: denied, source: {body: {pointer: /detail/error}}}]
-    compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+    captures: [{name: denied, source: {body: {pointer: /error/type}}}]
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own admin viewer authorization message}

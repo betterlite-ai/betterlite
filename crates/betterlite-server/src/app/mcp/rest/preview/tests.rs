@@ -11,6 +11,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::mcp_sigv4::McpSigV4Settings;
 use betterlite_mcp::client::sessions::negotiate::ClientCapabilities;
 use betterlite_mcp::mcp_preview::{PreviewRequest, prepare::prepare_client};
@@ -54,7 +55,7 @@ async fn key_before_validation(
 #[rstest]
 #[case::connection(
     "/mcp-rest/test/connection",
-    r#"{"transport":"http"}"#,
+    r#"{"transport":"http","client_secret":"preview-only"}"#,
     StatusCode::UNPROCESSABLE_ENTITY,
     "url or spec_path is required"
 )]
@@ -99,6 +100,13 @@ async fn authenticated_preview(
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
     let body = std::str::from_utf8(&bytes).unwrap();
     assert!(body.contains(message), "{body}");
+    if expected == StatusCode::UNPROCESSABLE_ENTITY {
+        let error: JsonValue = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(error["detail"][0]["type"], "value_error");
+        assert_eq!(error["detail"][0]["loc"], serde_json::json!(["body"]));
+        assert!(error["detail"][0].get("input").is_none());
+        assert!(!body.contains("preview-only"));
+    }
 }
 
 #[tokio::test]
