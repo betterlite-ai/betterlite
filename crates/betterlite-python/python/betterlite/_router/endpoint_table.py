@@ -124,13 +124,11 @@ def chat_arguments(
         raise ValueError("stream must be a boolean")
     if "mock_response" in defaults:
         kwargs.setdefault("mock_response", defaults["mock_response"])
-    for key, value in kwargs.items():
-        match value:
-            case dict() if key != "mock_response":
-                # Only the wire copy needs JSON object keys.
-                kwargs[key] = JSON_OBJECT.validate_json(json.dumps(value))
-            case object():
-                pass
+    if (bias := kwargs.get("logit_bias")) is not None:
+        kwargs["logit_bias"] = logit_bias_value(bias)
+    for key in ("metadata", "litellm_metadata"):
+        if (value := kwargs.get(key)) is not None:
+            kwargs[key] = JSON_OBJECT.validate_json(json.dumps(value))
     return model
 
 

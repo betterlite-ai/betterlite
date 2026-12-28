@@ -40,7 +40,7 @@ from betterlite.caching import Cache, LiteLLMCacheType, disable_cache
 from betterlite.exceptions import BadRequestError, ContextWindowExceededError, InternalServerError
 from betterlite.types import router as router_types
 from betterlite.types.router import AlertingConfig, AllowedFailsPolicy, RouterGeneralSettings
-from betterlite.types.utils import EmbeddingResponse, ModelResponse
+from betterlite.types.utils import EmbeddingResponse, ModelResponse, ModelResponseStream
 
 
 class ReferencePatterns(Protocol):
@@ -641,6 +641,9 @@ def test_build_mock_defaults(provider: CompletionServer) -> None:
     entry = deployment("chat", f"openai/{GOOD_MODEL}", provider.url, GOOD_KEY)
     router = Router([entry], num_retries=0, default_litellm_params={"mock_response": mock})
     assert router.default_litellm_params["mock_response"] is mock
+    chunk = ModelResponseStream()
+    streaming = Router([entry], default_litellm_params={"mock_response": chunk})
+    assert streaming.default_litellm_params["mock_response"] is chunk
     with pytest.raises(BadRequestError, match="too long"):
         asyncio.run(router.acompletion("chat", PROMPT))
     assert not provider.calls

@@ -73,10 +73,9 @@ _METADATA: Final[TypeAdapter[dict[int | str, JsonValue]]] = TypeAdapter(
 )
 _Setting: TypeAlias = (
     InitValue | RoutingStrategy | models.AssistantsTypedDict | Sequence[_InputRow]
-    | Mapping[str, CallValue] | models.AutoRouterCapabilityLimit
     | Sequence[models.GuardrailTypedDict] | Sequence[models.SearchToolTypedDict]
     | Sequence[models.RoutingPlugin] | dict[str, str | models.RouterModelGroupAliasItem]
-    | models.FallbackAccessCheck | models.FallbackBudgetCheck
+    | models.FallbackAccessCheck | models.FallbackBudgetCheck | models.AutoRouterCapabilityLimit
 )
 
 
@@ -133,8 +132,7 @@ def call_defaults(
     copied: dict[str, CallValue] = {} if supplied is None else deepcopy(dict(supplied), memo)
     copied.setdefault("timeout", timeout)
     copied.setdefault("max_retries", 0)
-    metadata = copied.get("metadata")
-    fields = _METADATA.validate_python({} if metadata is None else metadata)
+    fields = {} if copied.get("metadata") is None else _METADATA.validate_python(copied["metadata"])
     copied["metadata"] = {**fields, "caching_groups": deepcopy(caching_groups)}
     return copied
 
@@ -215,8 +213,8 @@ def _deployments(
     return rows
 
 
-def call_values(params: Mapping[str, CallValue]) -> dict[str, CallValue]:
-    fields: dict[str, CallValue] = {}
+def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
+    fields: dict[str, JsonValue] = {}
     key = "default_litellm_params"
     try:
         for key, value in params.items():
@@ -229,8 +227,10 @@ def call_values(params: Mapping[str, CallValue]) -> dict[str, CallValue]:
                     fields[key] = arguments.timeout_value(value)
                 case object() if value is not None and key == "response_format":
                     fields[key] = response_format_value(value)
-                case dict():
-                    fields[key] = value
+                case object() if value is not None and key == "logit_bias":
+                    fields[key] = logit_bias_value(value)
+                case object() if key in {"metadata", "litellm_metadata"}:
+                    fields[key] = JSON.validate_json(json.dumps(value))
                 case object():
                     fields[key] = JSON.validate_python(value)
     except (TypeError, ValueError, UnsupportedCallArgumentError) as error:
