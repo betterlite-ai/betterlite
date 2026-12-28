@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
+use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
 use axum::Router;
@@ -46,6 +47,7 @@ use crate::routes::tests::{router, state_in};
 use crate::state::ServerState;
 
 mod family;
+mod oidc;
 mod storage;
 mod studio;
 
@@ -227,6 +229,7 @@ async fn delete_managed_gate(#[case] id: &str, #[case] required: bool, #[case] s
         r#"{"user_role":"proxy_admin_viewer","api_key":"sk-viewer"}"#,
     ));
     let response = routes(DeleteState {
+        exchange: OnceCell::new(),
         step: pre_call_step(&state),
         server: state,
     })
@@ -254,6 +257,7 @@ async fn forbidden_encoded_model() {
         r#"{"api_key":"sk-team","models":["other"]}"#,
     ));
     let response = routes(DeleteState {
+        exchange: OnceCell::new(),
         step: pre_call_step(&state),
         server: state,
     })
@@ -442,6 +446,7 @@ async fn pre_call_denial_stops_delete() {
     let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
     let (state, hooks) = gateway(&openai_fallback(&base));
     let app = routes(DeleteState {
+        exchange: OnceCell::new(),
         server: state,
         step: Arc::new(Denied),
     });

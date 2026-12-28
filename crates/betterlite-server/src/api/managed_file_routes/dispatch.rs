@@ -26,7 +26,7 @@ use betterlite_vertex::studio_files::RequestParams;
 
 use super::native::{NativeFiles, Runtime};
 use super::reply::Deleted;
-use super::{Failure, Fields, ServerState, envelope, refused};
+use super::{DeleteState, Failure, Fields, ServerState, envelope, refused};
 
 mod anthropic;
 mod azure;
@@ -36,19 +36,20 @@ mod tests;
 
 use self::resources::Resource;
 
-struct Providers<'state>(&'state Arc<ServerState>, Runtime);
+struct Providers<'state>(&'state Arc<DeleteState>, Runtime);
 
 pub(super) async fn execute(
-    server: &Arc<ServerState>,
+    state: &Arc<DeleteState>,
     runtime: Runtime,
     target: Target,
     data: &Fields,
 ) -> Result<Deleted, Failure> {
+    let server = &state.server;
     let shared = &server.shared;
     let tables = CatalogTables::new(Arc::clone(&shared.model_cost));
     let snapshot = tables.model_cost.load();
     let service = FileWrite {
-        providers: Providers(server, runtime),
+        providers: Providers(state, runtime),
         settings: ResourceSdkSettings::from(&server.config.sections.resource_sdk_settings),
         resolution: &tables.context(&snapshot),
         clock: runtime.clock,
@@ -134,13 +135,13 @@ impl FileWriteProviders for Providers<'_> {
 impl Providers<'_> {
     async fn configured(&self, call: ConfigDelete<'_, Self>) -> Result<FileDeleted, Failure> {
         use FileProviderConfig::{GoogleAiStudio, Mistral, Xai};
-        let resource = Resource::for_delete(self.0, self.1.now, &call)?;
+        let resource = Resource::for_delete(&self.0.server, self.1.now, &call)?;
         match call.config {
             GoogleAiStudio | Mistral | Xai => {
                 let files = NativeFiles {
                     runtime: self.1,
-                    config: &self.0.config,
-                    client: &self.0.shared.client,
+                    config: &self.0.server.config,
+                    client: &self.0.server.shared.client,
                     provider: call.config,
                     params: RequestParams {
                         api_base: call.params.api_base.map(str::to_owned),
@@ -174,7 +175,7 @@ impl Providers<'_> {
         };
         let client = files::select_client(files::get_openai_client(args, None, true)?, true)?;
         let api = FilesApi {
-            transport: self.0.shared.client.clone(),
+            transport: self.0.server.shared.client.clone(),
             boundaries: self.1.id,
         };
         api.delete_file(&client, id).await

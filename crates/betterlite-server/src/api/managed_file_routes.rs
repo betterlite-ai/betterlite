@@ -1,7 +1,9 @@
 use super::file_read_route::{FILE_PATH, PROVIDER_FILE_PATH, V1_FILE_PATH};
 use axum::{Router, routing::delete};
+use betterlite_azure::oidc_exchange::AzureOidcExchange;
 use std::mem;
 use std::sync::Arc;
+use tokio::sync::OnceCell;
 
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
@@ -38,6 +40,7 @@ mod routing;
 mod tests;
 
 pub(crate) struct DeleteState {
+    pub(crate) exchange: OnceCell<AzureOidcExchange>,
     pub(crate) server: Arc<ServerState>,
     pub(crate) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
 }
@@ -49,7 +52,7 @@ struct FilePath {
 }
 
 struct Call<'request> {
-    state: &'request DeleteState,
+    state: &'request Arc<DeleteState>,
     caller: Caller<'request>,
     parts: &'request Parts,
     path: &'request FilePath,
@@ -101,7 +104,7 @@ impl Call<'_> {
         let mut fields = self.prepare(intake).await?;
         let (target, outcome) = routing::resolve(self, &mut fields, &provider).await?;
         self.data = transcode(&fields).map_err(|error| refused(500, &error))?;
-        let result = dispatch::execute(server, native::SYSTEM, target, &fields).await?;
+        let result = dispatch::execute(self.state, native::SYSTEM, target, &fields).await?;
         if let Some(model) = outcome.model {
             if let Some(id) = outcome.original_file_id.filter(|value| !value.is_empty()) {
                 tracing::debug!("Deleted file using model: {model}, original_id: {id}");

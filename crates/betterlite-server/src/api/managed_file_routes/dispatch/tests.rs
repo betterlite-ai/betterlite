@@ -1,6 +1,8 @@
 #![cfg(test)]
 
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
+use tokio::sync::OnceCell;
 
 use crate::api::batch_create_route::tests::{seen_lines, upstream};
 use axum::http::StatusCode;
@@ -14,8 +16,10 @@ use secrecy::{ExposeSecret as _, SecretString};
 use super::super::native::SYSTEM;
 use super::super::native::{AdapterError, deployment};
 use super::super::tests::gateway;
+use super::super::{DeleteState, ServerState};
 use super::{ClientKind, Fields, ProviderCall, Providers, Target, UploadTarget, execute};
 use super::{FileProviderConfig, FineTuningTimeout, Resource, cloud};
+use crate::app::inference::pre_call::pre_call_step;
 use betterlite_core::api::file_provider_write::FileWriteProviders as _;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_openai::files::error::FilesError;
@@ -192,7 +196,7 @@ async fn invalid_delete_provider(#[case] provider: &str, #[case] code: &str) {
         provider: provider.to_owned(),
         trusted: None,
     };
-    let Err(failure) = execute(&server, SYSTEM, target, &Fields::new()).await else {
+    let Err(failure) = execute(&delete_state(server), SYSTEM, target, &Fields::new()).await else {
         panic!("this provider cannot delete files")
     };
     assert_eq!(failure.code, code);
@@ -202,7 +206,8 @@ async fn invalid_delete_provider(#[case] provider: &str, #[case] code: &str) {
 #[tokio::test]
 async fn delete_provider_refuses_upload() {
     let (server, _) = gateway("");
-    let providers = Providers(&server, SYSTEM);
+    let state = delete_state(server);
+    let providers = Providers(&state, SYSTEM);
     let call = ProviderCall {
         api_base: None,
         api_version: None,
@@ -230,4 +235,13 @@ async fn delete_provider_refuses_upload() {
         .unwrap_err();
     assert_eq!(error.code, "500");
     assert!(error.message.contains("cannot upload"));
+}
+
+pub(super) fn delete_state(server: Arc<ServerState>) -> Arc<DeleteState> {
+    let step = pre_call_step(&server);
+    Arc::new(DeleteState {
+        step,
+        server,
+        exchange: OnceCell::new(),
+    })
 }
