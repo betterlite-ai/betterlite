@@ -228,13 +228,9 @@ impl Submission {
 
     async fn client(&self, state: &ServerState) -> Result<ProxiedClient, AudioFailure> {
         // A retry must retain the deployment's verification settings even if the global policy is weaker.
-        build_client(
-            state,
-            self.tls.clone(),
-            self.limits,
-            Arc::clone(&self.policy),
-        )
-        .await
+        let tls = self.tls.clone();
+        let policy = Arc::clone(&self.policy);
+        build_client(state, tls, self.limits, policy).await
     }
 }
 
@@ -260,7 +256,10 @@ async fn build_client(
     Ok(client)
 }
 
-fn client_failure(source: impl Display) -> AudioFailure {
+fn client_failure<T>(source: T) -> AudioFailure
+where
+    T: Display,
+{
     let message = "could not initialize the speech client";
     tracing::warn!("{message}: {source}");
     AudioFailure::Other(generic_failure(message.to_owned(), None, None, None, None))
