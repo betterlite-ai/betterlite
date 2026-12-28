@@ -48,7 +48,6 @@ use crate::app::inference::router_completion::tests::{chat_request, install_rout
 use crate::server::application;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::server::shared_state::shared_from_process;
-use crate::state::azure_runtime;
 
 use self::tls::{serve_tls, server_identity};
 use super::{ChatSetupError, chat_executor, chat_executor_over};
@@ -58,20 +57,15 @@ mod row_resolution;
 #[test]
 fn row_live_and_startup_share_custom_provider_names() {
     let yaml = "model_list:\n  - model_name: custom\n    litellm_params:\n      model: my-llm/my-model\nlitellm_settings:\n  custom_provider_map:\n    - {provider: my-llm, custom_handler: handlers.instance}\n";
-    let environment = BTreeMap::new();
-    let config = ConfigLoader {
-        lookup: environment.clone(),
-    }
-    .load(yaml)
-    .unwrap();
-    let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    let state = state_from(yaml, &BTreeMap::new());
+    let chat = &state.executor;
     let rows = RowInputs::new(
-        &config,
-        environment,
+        &state.config,
+        BTreeMap::new(),
         Arc::clone(&chat.model_cost),
-        Arc::new(azure_runtime::build(&config)),
+        Arc::clone(&state.azure_runtime.composition),
     );
-    let mut live = config.model_list[0].clone();
+    let mut live = state.config.model_list[0].clone();
     live.model_info.id = Some("new-id".to_owned());
     let params = serde_json::from_str(r#"{"model":"my-llm/my-model","drop_params":true}"#).unwrap();
     let resolved = rows.resolve(&live, &params).unwrap();
@@ -84,27 +78,20 @@ fn row_live_and_startup_share_custom_provider_names() {
 #[test]
 fn row_only_a_bedrock_entry_without_an_id_uses_the_indexed_aws_settings() {
     let yaml = "model_list:
-  - model_name: chat
-    litellm_params: {model: openai/gpt-4o}
-  - model_name: aws
-    litellm_params: {model: bedrock/m, aws_region_name: us-east-1}
-  - model_name: named
-    model_info: {id: fixed}
-    litellm_params: {model: bedrock/m, aws_region_name: us-west-2}
+  - {model_name: chat, litellm_params: {model: openai/gpt-4o}}
+  - {model_name: aws, litellm_params: {model: bedrock/m, aws_region_name: us-east-1}}
+  - {model_name: named, model_info: {id: fixed}, litellm_params: {model: bedrock/m, aws_region_name: us-west-2}}
 ";
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(yaml)
-    .unwrap();
-    let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
+    let state = state_from(yaml, &BTreeMap::new());
+    let config = &state.config;
+    let chat = &state.executor;
     let defaults = OpenAiDefaults::default();
     let plain = ChatDeployment::resolve(&config.model_list[0], &defaults).unwrap();
     let bedrock = ChatDeployment::resolve(&config.model_list[1], &defaults).unwrap();
     assert_eq!(chat.deployments[0].model_id, plain.model_id);
     assert_eq!(
         chat.deployments[1].model_id,
-        chat_deployment_id(&config, 1, &bedrock)
+        chat_deployment_id(config, 1, &bedrock)
     );
     assert_eq!(chat.deployments[2].model_id, "fixed");
 }
@@ -227,7 +214,18 @@ model_list:
 
 #[test]
 fn row_request_parameters_distinguish_generated_ids() {
-    let yaml = "model_list:\n  - model_name: effort\n    litellm_params: {model: openai/effort, api_key: k}\n  - model_name: effort\n    litellm_params: {model: openai/effort, api_key: k, reasoning_effort: low}\n";
+    let yaml = "\
+model_list:
+  - model_name: effort
+    litellm_params:
+      model: openai/effort
+      api_key: k
+  - model_name: effort
+    litellm_params:
+      model: openai/effort
+      api_key: k
+      reasoning_effort: low
+";
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
