@@ -166,7 +166,7 @@ fn assert_field(request: &Json, path: &[&str], expected: &str) {
 
 // openai_chat_completions.image_generation still posts the SDK body to the deployment's base
 #[tokio::test]
-async fn route_openai_deployment_sends_the_sdk_request() {
+async fn route_openai() {
     let serving = answering(OPENAI_REPLY);
     let base = format!("http://{}/v1", serving.address);
     let route = calls(
@@ -398,29 +398,6 @@ async fn route_stability_deployment_without_a_key_raises_before_the_base_read() 
         failure.message
     );
     assert_eq!(reads(&reader), ["STABILITY_API_KEY"]);
-}
-
-// a tag whose arm the route does not have yet answers LiteLLM's not-supported ValueError before any send
-#[tokio::test]
-async fn route_fal_deployment_answers_not_supported() {
-    let route = calls(
-        &loaded(
-            "fal_ai/fal-ai/flux/dev",
-            Some("http://127.0.0.1:9"),
-            Some("sk-fal"),
-        ),
-        BTreeMap::new(),
-    );
-    let Err(failure) = generated(&route, &IndexMap::new()).await else {
-        panic!("fal_ai is not wired");
-    };
-    assert!(
-        failure
-            .message
-            .contains("image generation config is not supported for fal_ai"),
-        "{}",
-        failure.message
-    );
 }
 
 // AzureChatCompletion.image_generation posts to the deployment's dated path with the key in api-key and no model in the body
@@ -735,7 +712,16 @@ async fn route_cometapi_deployment_posts_the_sdk_body() {
     let mut optional = sized("1024x1024");
     optional.insert(String::from("style"), Json::Text(String::from("vivid")));
     let answer = generated(&route, &optional).await.expect("the generation");
-    assert_eq!(answer.body, body(OPENAI_ANSWER));
+    let expected = body(
+        r#"{
+            "created": 7, "background": null, "output_format": null, "quality": null, "size": null,
+            "data": [{"url": "https://images.example/1.png", "b64_json": null,
+                      "revised_prompt": null, "provider_specific_fields": null}],
+            "usage": {"input_tokens": 0, "input_tokens_details": {"image_tokens": 0, "text_tokens": 0},
+                      "output_tokens": 0, "total_tokens": 0}
+        }"#,
+    );
+    assert_eq!(answer.body, expected);
     let sent = serving.finish().expect("the request");
     assert_eq!(sent.line, "POST /v1/images/generations HTTP/1.1");
     let head = sent.head.to_lowercase();
@@ -743,37 +729,6 @@ async fn route_cometapi_deployment_posts_the_sdk_body() {
     let request = body(&sent.body);
     assert_field(&request, &["model"], r#""dall-e-3""#);
     assert_field(&request, &["style"], r#""vivid""#);
-}
-
-// XInferenceImageGenerationConfig keeps n, size and response_format, then the OpenAI arm posts them with the deployment key
-#[tokio::test]
-async fn route_xinference_deployment_posts_the_mapped_body() {
-    let serving = answering(OPENAI_REPLY);
-    let base = format!("http://{}/v1", serving.address);
-    let route = calls(
-        &loaded("xinference/test-image", Some(&base), Some("sk-xinference")),
-        BTreeMap::new(),
-    );
-    let mut optional = sized("512x512");
-    optional.insert(
-        String::from("response_format"),
-        Json::Text(String::from("b64_json")),
-    );
-    let answer = generated(&route, &optional).await.expect("the generation");
-    assert_eq!(answer.body, body(OPENAI_ANSWER));
-    let sent = serving.finish().expect("the request");
-    assert_eq!(sent.line, "POST /v1/images/generations HTTP/1.1");
-    let head = sent.head.to_lowercase();
-    assert!(
-        head.contains("authorization: bearer sk-xinference"),
-        "{head}"
-    );
-    let request = body(&sent.body);
-    assert_field(&request, &["model"], r#""test-image""#);
-    assert_field(&request, &["prompt"], r#""a lighthouse""#);
-    assert_field(&request, &["n"], "1");
-    assert_field(&request, &["size"], r#""512x512""#);
-    assert_field(&request, &["response_format"], r#""b64_json""#);
 }
 
 // XInferenceImageGenerationConfig lists n, response_format and size only, so a quality is refused before the send
@@ -799,3 +754,5 @@ async fn route_xinference_deployment_refuses_an_option_its_config_lacks() {
         failure.message
     );
 }
+
+mod media_providers;

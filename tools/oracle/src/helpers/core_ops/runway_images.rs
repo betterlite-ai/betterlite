@@ -175,6 +175,7 @@ fn cost(input: &Cost) -> HelperResult {
         let count = i64::try_from(call.data.len()).map_err(failure)?;
         let billing = ImageBilling {
             image_count: count,
+            provider_specific_fields: Vec::new(),
             size: None,
             quality: None,
             usage: None,

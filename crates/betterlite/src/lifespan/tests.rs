@@ -866,6 +866,10 @@ async fn startup_reuses_the_load_lookup() {
     let mut manager = managed_state(Some("sk-managed"));
     manager.hosted_keys = Some(vec!["LOAD_LOOKUP_SECRET".to_owned()]);
     let lookup = Arc::new(secret_lookup(Some(manager)));
+    let redis_ssl = lookup
+        .get_secret(&prepared.inputs.environment, "REDIS_SSL", None)
+        .unwrap();
+    assert!(redis_ssl.is_none());
     let started = startup::start_with_secrets(&mut prepared.inputs, Arc::clone(&lookup))
         .await
         .unwrap()

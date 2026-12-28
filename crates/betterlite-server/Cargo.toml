@@ -86,7 +86,7 @@ hex.workspace = true
 http = "1.5.0"
 http-body = "1.1.0"
 httpdate = "1.0.3"
-hyper = { version = "1.12.0", features = ["http1", "server"] }
+hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { workspace = true, features = ["server-auto", "server-graceful", "tokio", "service"] }
 indexmap = { version = "2.14.2", features = ["serde"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-always", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
@@ -101,6 +101,7 @@ phf.workspace = true
 pyo3 = { version = "0.30.1", default-features = false }
 rand = { version = "0.10.3", default-features = false, features = ["std_rng", "sys_rng"] }
 redis.workspace = true
+rmcp = { version = "=3.9.0", default-features = false, features = ["server"] }
 rust_decimal.workspace = true
 rustls = { workspace = true, features = ["std", "tls12"] }
 secrecy = { workspace = true, features = ["serde"] }
@@ -147,8 +148,10 @@ betterlite-tokenizer = { path = "../betterlite-tokenizer" }
 betterlite-tracing = { path = "../betterlite-tracing" }
 clap = { version = "4.6.7", features = ["derive", "env"] }
 getrandom = "0.4.3"
+hyper = { version = "1.13.1", features = ["client", "http2"] }
 mutants = "0.0.4"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
+rmcp = { version = "=3.9.0", default-features = false, features = ["client", "server", "transport-streamable-http-server"] }
 rstest = "=0.27.0"
 signal-hook = { version = "0.4.6", default-features = false }
 temp-env = { version = "0.3.6", features = ["async_closure"] }

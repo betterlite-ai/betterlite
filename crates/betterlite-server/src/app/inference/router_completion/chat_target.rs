@@ -1,4 +1,4 @@
-mod tests;
+pub(crate) mod tests;
 
 use std::sync::Arc;
 
@@ -136,7 +136,10 @@ fn direct_key(
 }
 
 // main.py's update_environment_variables on the passed logging object, with the model_info and api_base the router wrote
-fn record_attempt(handle: &LoggingHandle, request: &RequestMap) -> Result<(), CallError> {
+pub(in crate::app::inference) fn record_attempt(
+    handle: &LoggingHandle,
+    request: &RequestMap,
+) -> Result<(), CallError> {
     let Some(Json::Text(model)) = request.get("model") else {
         return Err(field_error("model", "a string"));
     };
