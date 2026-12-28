@@ -6,13 +6,36 @@ use betterlite_config::sections::mock_response::{
     MockChatChoice, MockChatMessage, MockChatObject, MockFunctionCall, MockResponse, MockToolCall,
     MockUsage, UsageDefaults,
 };
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_openai::chat::response::ChatUsage;
-use betterlite_streaming::stream_chunk_shaping::ChunkShaper;
-use betterlite_streaming::stream_chunk_shaping::records::JsonObject;
-use betterlite_streaming::stream_chunk_shaping::tokens::finish_reason_handler;
+use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
+use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
+use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, StreamChunk};
+use betterlite_streaming::streamed_response_assembly::cost::{CostInput, StreamLogging as _};
 use rstest::rstest;
+use rust_decimal::Decimal;
+use uuid::Uuid;
 
-use super::{DEFAULT_CONTENT, MAX_MOCK_CHOICES, response, supplied_chunk};
+use super::{DEFAULT_CONTENT, MAX_MOCK_CHOICES, MockPricing, response, supplied_chunk};
+
+#[test]
+fn supplied_mock_uses_catalog_pricing() {
+    let catalog = BundledCatalog::default().get();
+    let first: StreamChunk =
+        serde_json::from_str(r#"{"model":"gpt-5","service_tier":"flex"}"#).unwrap();
+    let prices = MockPricing(&first, &catalog);
+    assert_eq!(prices.provider(), Some("openai"));
+    let usage = serde_json::from_str(r#"{"prompt_tokens":8,"completion_tokens":1}"#).unwrap();
+    let input = CostInput {
+        model: &first.model,
+        usage: &usage,
+        hidden_params: &first.hidden_params,
+    };
+    assert_eq!(
+        prices.response_cost(&input).unwrap(),
+        Some(Decimal::new(1, 5))
+    );
+}
 
 #[test]
 fn supplied_delta_bypasses_text_errors() {
@@ -21,14 +44,21 @@ fn supplied_delta_bypasses_text_errors() {
         "system_fingerprint":"fp","created":2,
         "choices":[{"index":3,"delta":{"content":"litellm.RateLimitError"},"finish_reason":"length"}]
     }"#).unwrap();
-    let mut shaper = ChunkShaper::new(
-        String::from("gpt-4o"),
-        Some(String::from("openai")),
-        false,
-        JsonObject::new(),
+    let mut wrapper = StreamWrapper::new(
+        "openai",
+        StreamSetup {
+            model: String::from("gpt-4o"),
+            stream_options: None,
+            merge_reasoning_in_choices: false,
+            is_function_call: false,
+            base_hidden_params: JsonObject::new(),
+            repeated_chunk_limit: 1,
+            now: system_instant,
+            next_id: Uuid::new_v4,
+        },
     );
-    shaper.created = Some(21);
-    let chunk = supplied_chunk(&mut shaper, input, false).unwrap().unwrap();
+    wrapper.shaper.created = Some(21);
+    let chunk = supplied_chunk(&mut wrapper, input, false).unwrap().unwrap();
     assert_eq!(chunk.id, "given");
     assert_eq!(chunk.model, "gpt-4o");
     assert_eq!(chunk.created, 21);
@@ -41,7 +71,7 @@ fn supplied_delta_bypasses_text_errors() {
         Some("litellm.RateLimitError")
     );
     assert_eq!(choice.finish_reason, None);
-    let finish = finish_reason_handler(&mut shaper);
+    let finish = wrapper.finish().unwrap().unwrap();
     assert_eq!(finish.system_fingerprint.as_deref(), Some("fp"));
     assert_eq!(finish.choices[0].finish_reason.as_deref(), Some("length"));
 }
