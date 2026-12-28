@@ -40,36 +40,37 @@ use crate::api::transcription_call::error::raw_exception;
 // A MiniMax connection failure carries a synthetic 500 even when the first lookup identified OpenAI.
 const MINIMAX_CONNECTION: &str = "MinimaxError";
 
-impl AspeechError<SpeechCallError> {
-    #[must_use]
-    pub fn provider_class(&self, redactor: &Redactor) -> Option<ErrorClass> {
-        let Self::Raised {
-            model,
-            provider,
-            error,
-        } = self
-        else {
-            return None;
-        };
-        if let SpeechCallError::Resolution(source) = error {
-            // The resolver already raised BadRequest, even when the model name looks like a provider error.
-            let details =
-                ResponseDetails::for_provider(source.to_string(), Some(model.clone()), provider);
-            return Some(ErrorClass::BadRequest(Box::new(details)));
-        }
-        if let SpeechCallError::Sdk {
-            class: MINIMAX_CONNECTION,
-            message,
-        } = error
-        {
-            let mut raw = raw_exception(message, Some(500), model, provider);
-            raw.status_code_is_synthesized = true;
-            return Some(dispatch(&DispatchInput::Raw(Box::new(raw)), redactor));
-        }
-        match self.exception(redactor)?.failure {
-            SpeechFailure::Mapped(class) => Some(class),
-            SpeechFailure::Class { .. } => None,
-        }
+#[must_use]
+pub fn provider_class(
+    failure: &AspeechError<SpeechCallError>,
+    redactor: &Redactor,
+) -> Option<ErrorClass> {
+    let AspeechError::Raised {
+        model,
+        provider,
+        error,
+    } = failure
+    else {
+        return None;
+    };
+    if let SpeechCallError::Resolution(source) = error {
+        // The resolver already raised BadRequest, even when the model name looks like a provider error.
+        let details =
+            ResponseDetails::for_provider(source.to_string(), Some(model.clone()), provider);
+        return Some(ErrorClass::BadRequest(Box::new(details)));
+    }
+    if let SpeechCallError::Sdk {
+        class: MINIMAX_CONNECTION,
+        message,
+    } = error
+    {
+        let mut raw = raw_exception(message, Some(500), model, provider);
+        raw.status_code_is_synthesized = true;
+        return Some(dispatch(&DispatchInput::Raw(Box::new(raw)), redactor));
+    }
+    match failure.exception(redactor)?.failure {
+        SpeechFailure::Mapped(class) => Some(class),
+        SpeechFailure::Class { .. } => None,
     }
 }
 

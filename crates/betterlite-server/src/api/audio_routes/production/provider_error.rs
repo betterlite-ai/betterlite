@@ -5,6 +5,7 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_core::api::speech_call::error::SpeechCallError;
 use betterlite_core::api::speech_call_plan::error::AspeechError;
+use betterlite_core::api::speech_providers::provider_class;
 use betterlite_error::envelope::WireField;
 use betterlite_redact::secret::Redactor;
 use serde::{Deserialize, Serialize};
@@ -67,7 +68,7 @@ pub(super) fn provider_failure(
     error: &AspeechError<SpeechCallError>,
     redactor: &Redactor,
 ) -> AudioFailure {
-    let Some(class) = error.provider_class(redactor) else {
+    let Some(class) = provider_class(error, redactor) else {
         return client_failure(error);
     };
     let metadata = class.metadata();

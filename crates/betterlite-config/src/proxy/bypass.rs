@@ -1,35 +1,8 @@
-use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use url::Url;
 
-use super::{ProxyPolicy, environment_proxies, parse_route};
-
-// Keep the policy's public NO_PROXY field slot while distinguishing URL matching from host matching.
-const HTTPX_NO_PROXY_PREFIX: &str = "\0";
-
-impl ProxyPolicy {
-    #[must_use]
-    pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> Self {
-        let mut proxies = environment_proxies(environment);
-        let exclusions = proxies.remove("no").unwrap_or_default();
-        let primary = proxies
-            .into_iter()
-            .filter(|(name, _)| matches!(name.as_str(), "http" | "https" | "all"))
-            .map(|(name, value)| {
-                let prefix = if value.contains("://") { "" } else { "http://" };
-                let route = parse_route(&name, &format!("{prefix}{value}"), None);
-                (name, route)
-            })
-            .collect();
-        Self {
-            no_proxy: format!("{HTTPX_NO_PROXY_PREFIX}{exclusions}"),
-            primary,
-            fallback: BTreeMap::new(),
-            warnings: Vec::new(),
-        }
-    }
-}
+use super::{HTTPX_NO_PROXY_PREFIX, ProxyPolicy};
 
 fn bypasses_url(exclusions: &str, target: &Url, scheme_proxy: bool) -> bool {
     let proxy_scheme = if scheme_proxy { target.scheme() } else { "all" };
@@ -115,12 +88,16 @@ fn bypasses(no_proxy: &str, host: &str) -> bool {
 }
 
 pub(super) fn bypasses_http(policy: &ProxyPolicy, url: &Url) -> bool {
-    if let Some(exclusions) = policy.no_proxy.strip_prefix(HTTPX_NO_PROXY_PREFIX) {
-        bypasses_url(exclusions, url, policy.primary.contains_key(url.scheme()))
-    } else {
-        let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
-        bypasses(&policy.no_proxy, host)
-    }
+    policy
+        .no_proxy
+        .strip_prefix(HTTPX_NO_PROXY_PREFIX)
+        .map_or_else(
+            || {
+                let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+                bypasses(&policy.no_proxy, host)
+            },
+            |exclusions| bypasses_url(exclusions, url, policy.primary.contains_key(url.scheme())),
+        )
 }
 
 pub(super) fn bypasses_websocket(no_proxy: &str, url: &Url) -> bool {

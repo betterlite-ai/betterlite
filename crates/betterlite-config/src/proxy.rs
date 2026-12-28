@@ -15,6 +15,9 @@ use crate::types::ProxyTrust;
 mod bypass;
 use bypass::{bypasses_http, bypasses_websocket};
 
+// Keep the policy's public NO_PROXY field slot while distinguishing URL matching from host matching.
+const HTTPX_NO_PROXY_PREFIX: &str = "\0";
+
 #[derive(Debug, Clone)]
 pub struct ProxyPolicy {
     pub no_proxy: String,
@@ -96,6 +99,27 @@ impl ProxyPolicy {
     }
 
     #[must_use]
+    pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> Self {
+        let mut proxies = environment_proxies(environment);
+        let exclusions = proxies.remove("no").unwrap_or_default();
+        let primary = proxies
+            .into_iter()
+            .filter(|(name, _)| matches!(name.as_str(), "http" | "https" | "all"))
+            .map(|(name, value)| {
+                let prefix = if value.contains("://") { "" } else { "http://" };
+                let route = parse_route(&name, &format!("{prefix}{value}"), None);
+                (name, route)
+            })
+            .collect();
+        Self {
+            no_proxy: format!("{HTTPX_NO_PROXY_PREFIX}{exclusions}"),
+            primary,
+            fallback: BTreeMap::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    #[must_use]
     pub fn route(&self, url: &Url) -> Option<&ProxyRoute> {
         let scheme = url.scheme();
         let excluded = bypasses_http(self, url);
@@ -134,8 +158,7 @@ fn environment_proxies(environment: &BTreeMap<String, String>) -> BTreeMap<Strin
     let mut proxies = BTreeMap::new();
     let mut lowercase = Vec::new();
     for (name, value) in environment {
-        let split = name.len().checked_sub(6);
-        let Some((prefix, suffix)) = split.and_then(|index| name.split_at_checked(index)) else {
+        let Some((prefix, suffix)) = name.split_at_checked(name.len().saturating_sub(6)) else {
             continue;
         };
         if !suffix.eq_ignore_ascii_case("_proxy") {
