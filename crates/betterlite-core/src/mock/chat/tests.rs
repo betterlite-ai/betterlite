@@ -7,9 +7,44 @@ use betterlite_config::sections::mock_response::{
     MockUsage, UsageDefaults,
 };
 use betterlite_openai::chat::response::ChatUsage;
+use betterlite_streaming::stream_chunk_shaping::ChunkShaper;
+use betterlite_streaming::stream_chunk_shaping::records::JsonObject;
+use betterlite_streaming::stream_chunk_shaping::tokens::finish_reason_handler;
 use rstest::rstest;
 
-use super::{DEFAULT_CONTENT, MAX_MOCK_CHOICES, response};
+use super::{DEFAULT_CONTENT, MAX_MOCK_CHOICES, response, supplied_chunk};
+
+#[test]
+fn supplied_delta_bypasses_text_errors() {
+    let input = serde_json::from_str(r#"{
+        "id":"given","model":"custom","object":"chat.completion.chunk",
+        "system_fingerprint":"fp","created":2,
+        "choices":[{"index":3,"delta":{"content":"litellm.RateLimitError"},"finish_reason":"length"}]
+    }"#).unwrap();
+    let mut shaper = ChunkShaper::new(
+        String::from("gpt-4o"),
+        Some(String::from("openai")),
+        false,
+        JsonObject::new(),
+    );
+    shaper.created = Some(21);
+    let chunk = supplied_chunk(&mut shaper, input, false).unwrap().unwrap();
+    assert_eq!(chunk.id, "given");
+    assert_eq!(chunk.model, "gpt-4o");
+    assert_eq!(chunk.created, 21);
+    assert_eq!(chunk.choices.len(), 1);
+    let choice = &chunk.choices[0];
+    assert_eq!(choice.index, 3);
+    assert_eq!(choice.delta.role.as_deref(), Some("assistant"));
+    assert_eq!(
+        choice.delta.content.as_deref(),
+        Some("litellm.RateLimitError")
+    );
+    assert_eq!(choice.finish_reason, None);
+    let finish = finish_reason_handler(&mut shaper);
+    assert_eq!(finish.system_fingerprint.as_deref(), Some("fp"));
+    assert_eq!(finish.choices[0].finish_reason.as_deref(), Some("length"));
+}
 
 fn defaults() -> UsageDefaults {
     UsageDefaults {

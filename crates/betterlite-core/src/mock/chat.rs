@@ -4,18 +4,120 @@ use betterlite_config::sections::mock_response::{
     MockChatChoice, MockChatMessage, MockChatObject, MockResponse, MockToolCall, MockUsage,
     UsageDefaults,
 };
+use betterlite_models::catalog::BundledCatalog;
 use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
 };
 use betterlite_openai::chat::{FunctionCall, ToolCall, choice_finish_reason};
+use betterlite_streaming::collected_assembly::counter::{CollectedCounter, count_messages};
+use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
+use betterlite_streaming::provider_chunk_decode::chunk::{
+    DecodeState, ProviderChunk, ProviderKind, RequestOptions,
+};
+use betterlite_streaming::provider_chunk_decode::creator::chunk_creator;
+use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
+use betterlite_streaming::stream_chunk_shaping::ChunkShaper;
+use betterlite_streaming::stream_chunk_shaping::records::{JsonValue, StreamChunk, Usage};
+use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
+use betterlite_streaming::streamed_response_assembly::response::Response;
+use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
+use betterlite_tokenizer::count::request::Message;
+use betterlite_tokenizer::engine::tiktoken::TiktokenEngine;
+use betterlite_tokenizer::engine::{Engine, assets};
+use betterlite_tokenizer::selection::openai_tokenizer_encoding_name;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
+use serde_json::{from_value, to_value};
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 // LiteLLM's mock_completion answer when the caller and the operator both leave mock_response unset
 pub const DEFAULT_CONTENT: &str = "This is a mock request";
 // LiteLLM builds one choice per n before it answers, so a mock caps n instead of allocating billions
 pub const MAX_MOCK_CHOICES: u32 = 128;
+
+// The mock iterator hands the wrapper a single OpenAI chunk, even when n asks for more.
+pub fn supplied_chunk(
+    shaper: &mut ChunkShaper,
+    raw: JsonValue,
+    send_stream_usage: bool,
+) -> Result<Option<StreamChunk>, ProviderChunkError> {
+    let mut state = DecodeState {
+        model: shaper.model.clone(),
+        kind: ProviderKind::Builtin,
+        received_finish_reason: None,
+        intermittent_finish_reason: None,
+        sent_first_chunk: false,
+        complete_response: String::new(),
+        completion_stream: None,
+        options: RequestOptions {
+            send_stream_usage,
+            is_function_call: false,
+        },
+        repeated_chunk_limit: 1,
+        next_id: shaper.next_id,
+    };
+    let chunk = chunk_creator(shaper, &mut state, &ProviderChunk::Json(Box::new(raw)))?;
+    // The wrapper counts the original chunk before removing usage from the public delta.
+    if let Some(item) = &chunk {
+        shaper.chunks.push(item.clone());
+    }
+    Ok(chunk)
+}
+
+pub async fn stream_usage(
+    chunks: Vec<StreamChunk>,
+    messages: Vec<Message>,
+    prompt_tokens: Option<i64>,
+) -> Option<Usage> {
+    chunks.first()?;
+    let mut jobs = JoinSet::new();
+    // Building the model vocabulary and counting tokens can occupy a runtime worker for a whole call.
+    jobs.spawn_blocking(move || {
+        assembled_usage(&chunks, &messages, prompt_tokens)
+            .unwrap_or_else(|| calculate_total_usage(&chunks))
+    });
+    jobs.join_next().await?.ok()
+}
+
+fn assembled_usage(
+    chunks: &[StreamChunk],
+    messages: &[Message],
+    prompt_tokens: Option<i64>,
+) -> Option<Usage> {
+    let first = chunks.first()?;
+    let model = first.model.as_str();
+    let encoding = openai_tokenizer_encoding_name(model, &BundledCatalog::default().get());
+    let data = assets::bundled(encoding)?;
+    let engine = TiktokenEngine::from_bpe_file(encoding, &data).ok()?;
+    let counter = CollectedCounter {
+        engine: Engine::Tiktoken(Arc::new(engine)),
+    };
+    let count =
+        || prompt_tokens.map_or_else(|| count_messages(&counter, model, Some(messages)), Ok);
+    let projected: Vec<_> = from_value(to_value(chunks).ok()?).ok()?;
+    let request = Request {
+        chunks: Some(&projected),
+        messages: Some(messages),
+        count_prompt_tokens: Some(&count),
+        logging: None,
+        costs: &NoCosts,
+        counter: &counter,
+        metadata: None,
+        now: first.created,
+    };
+    let hooks = silent_hooks().ok()?;
+    let Response::Chat(chat) = stream_chunk_builder(&request, &hooks)
+        .now_or_never()?
+        .ok()??
+    else {
+        return None;
+    };
+    from_value(to_value(chat.usage).ok()?).ok()
+}
+
 pub enum ChatAnswer<'content> {
     Content(&'content str),
     Object(&'content MockChatObject),
