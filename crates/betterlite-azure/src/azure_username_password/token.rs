@@ -1,4 +1,5 @@
 use std::num::ParseIntError;
+use std::sync::Arc;
 
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
@@ -11,10 +12,13 @@ use crate::azure_client_secret::ClientSecretError::TokenExpiryOverflow;
 use crate::azure_client_secret::authority::Authority;
 use crate::azure_client_secret::token::decode_client_secret_token;
 use crate::azure_client_secret::transport::{Clock, HttpMethod};
+use crate::azure_hosted_identity::decode::ReplyScalar;
 
 use super::record::{self, AuthenticationRecord, RecordError};
 use super::transport::{HttpRequest, ReplyError, Transport};
-use super::{Cached, ClaimKeys, Throttle, check_account, decode_identity};
+use super::{
+    Cached, ClaimKeys, Throttle, check_account, check_expiry, check_realm, decode_identity,
+};
 use super::{DEFAULT_SCOPE, UsernamePasswordError, UsernamePasswordInput, scope};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -77,7 +81,9 @@ pub enum PasswordTokenError {
 #[derive(Deserialize)]
 struct AccessEnvelope {
     access_token: Option<TextField<SecretString>>,
-    expires_in: Option<TextField>,
+    expires_on: Option<ReplyScalar>,
+    expires_in: Option<ReplyScalar>,
+    ext_expires_in: Option<ReplyScalar>,
     #[serde(default, with = "unwrap_or_skip")]
     error: Option<TextField>,
     error_description: Option<TextField>,
@@ -109,11 +115,6 @@ impl TextField {
     }
 }
 
-#[derive(Deserialize)]
-struct RealmEnvelope {
-    account_type: Option<String>,
-}
-
 fn identity_claims(
     bytes: &[u8],
     envelope: &AccessEnvelope,
@@ -135,11 +136,10 @@ fn identity_claims(
             (_, None) => true,
         };
         check_account(supplied.client_info.as_deref(), subject)?;
-        if envelope.access_token.is_some()
-            && let Some(TextField::Text(value)) = &envelope.expires_in
-            && let Err(source) = value.parse::<i64>()
-        {
-            return Err(PasswordTokenError::InvalidExpiry(value.clone(), source));
+        if envelope.access_token.is_some() {
+            check_expiry("expires_on", envelope.expires_on.as_ref())?;
+            check_expiry("expires_in", envelope.expires_in.as_ref())?;
+            check_expiry("ext_expires_in", envelope.ext_expires_in.as_ref())?;
         }
     }
     if raw.is_none() && envelope.access_token.is_some() {
@@ -229,17 +229,12 @@ fn reject_federated(
         headers: vec![("Accept".to_owned(), "application/json".to_owned())],
         form: Vec::new(),
     };
-    let federated = UsernamePasswordError::FederatedAccount;
-    for (_, entry) in &throttle.0 {
-        if let Cached::Realm(url, blocked) = entry
-            && (url == instance || *url == request.url)
-        {
-            return (!*blocked).then_some(()).ok_or(federated);
-        }
+    if let Some(result) = throttle.realm(instance, &request.url) {
+        return result;
     }
     let reply = transport.send(&request)?;
     if reply.status == 404 {
-        let unsupported = Cached::Realm(instance.to_owned(), false);
+        let unsupported = Cached::Realm(instance.to_owned(), None);
         throttle.insert(i64::MIN..i64::MAX, unsupported);
         return Ok(());
     }
@@ -250,15 +245,13 @@ fn reject_federated(
             source: PasswordTokenError::Http(reply.status),
         });
     }
-    let realm: RealmEnvelope = serde_json::from_slice(reply.body.expose_secret().as_bytes())
-        .map_err(UsernamePasswordError::Realm)?;
-    let blocked = realm.account_type.as_deref() == Some("Federated");
+    let body = Arc::new(reply.body);
     if (200..300).contains(&reply.status) {
         let now = clock.now_unix_seconds();
-        let valid = now..now.saturating_add(86_400);
-        throttle.insert(valid, Cached::Realm(request.url, blocked));
+        let realm = Cached::Realm(request.url, Some(Arc::clone(&body)));
+        throttle.insert(now..now.saturating_add(86_400), realm);
     }
-    (!blocked).then_some(()).ok_or(federated)
+    check_realm(&body)
 }
 
 pub fn request_token(

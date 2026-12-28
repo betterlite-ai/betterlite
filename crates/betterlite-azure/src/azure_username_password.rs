@@ -1,5 +1,6 @@
 use std::io;
 use std::ops::Range;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD_INDIFFERENT;
@@ -13,6 +14,7 @@ use subtle::ConstantTimeEq as _;
 use thiserror::Error;
 
 use crate::azure_client_secret::ClientSecretError;
+use crate::azure_hosted_identity::decode::ReplyScalar;
 use record::RecordError;
 use token::{IdentityClaims, PasswordTokenError as TokenError};
 use transport::{GrantReply, ReplyError};
@@ -142,15 +144,58 @@ fn check_account(client_info: Option<&str>, subject: bool) -> Result<(), RecordE
     subject.then_some(()).ok_or(missing)
 }
 
+fn check_expiry(field: &'static str, value: Option<&ReplyScalar>) -> Result<(), TokenError> {
+    match value {
+        Some(ReplyScalar::Text(text)) => {
+            text.parse::<i64>()
+                .map_err(|source| TokenError::InvalidExpiry(text.clone(), source))?;
+            Ok(())
+        }
+        Some(ReplyScalar::Bool(_) | ReplyScalar::Nested(_)) => {
+            // The shared decoder reports expires_in type errors after building the record.
+            if field == "expires_in" {
+                return Ok(());
+            }
+            Err(TokenError::FieldType { field })
+        }
+        Some(ReplyScalar::Number(_)) | None => Ok(()),
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct RealmEnvelope {
+    account_type: Option<String>,
+}
+
+fn check_realm(body: &SecretString) -> Result<(), UsernamePasswordError> {
+    let realm: RealmEnvelope =
+        serde_json::from_str(body.expose_secret()).map_err(UsernamePasswordError::Realm)?;
+    if realm.account_type.as_deref() == Some("Federated") {
+        return Err(UsernamePasswordError::FederatedAccount);
+    }
+    Ok(())
+}
+
 enum Cached {
     Grant([String; 4], Option<SecretString>, GrantReply),
-    Realm(String, bool),
+    Realm(String, Option<Arc<SecretString>>),
 }
 
 #[derive(Default)]
 pub struct Throttle(Vec<(Range<i64>, Cached)>);
 
 impl Throttle {
+    fn realm(&self, instance: &str, url: &str) -> Option<Result<(), UsernamePasswordError>> {
+        for (_, entry) in &self.0 {
+            if let Cached::Realm(key, body) = entry
+                && (key == instance || key == url)
+            {
+                return Some(body.as_deref().map_or(Ok(()), check_realm));
+            }
+        }
+        None
+    }
+
     fn insert(&mut self, valid: Range<i64>, reply: Cached) {
         let index = self.0.partition_point(|entry| entry.0.end > valid.end);
         self.0.insert(index, (valid, reply));

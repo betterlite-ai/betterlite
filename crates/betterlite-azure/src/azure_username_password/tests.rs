@@ -773,7 +773,7 @@ fn sleep_reaches_deadline() {
     );
 }
 
-async fn broken_reply(chunk_size: Option<&str>) -> TransportError {
+async fn broken_reply(response_bytes: &[u8]) -> TransportError {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/token", listener.local_addr().unwrap());
     let client = base_builder()
@@ -786,12 +786,8 @@ async fn broken_reply(chunk_size: Option<&str>) -> TransportError {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0_u8; 1024];
             assert_ne!(socket.read(&mut request).await.unwrap(), 0);
-            let header = chunk_size.map_or_else(
-                || "Content-Length: 99\r\n\r\n".to_owned(),
-                |size| format!("Transfer-Encoding: chunked\r\n\r\n{size}\r\n"),
-            );
-            let reply = format!("HTTP/1.1 200 OK\r\n{header}secret");
-            socket.write_all(reply.as_bytes()).await.unwrap();
+            socket.write_all(b"HTTP/1.1 200 OK\r\n").await.unwrap();
+            socket.write_all(response_bytes).await.unwrap();
             socket.shutdown().await.unwrap();
         },
         client.post(url).send(),
@@ -802,22 +798,45 @@ async fn broken_reply(chunk_size: Option<&str>) -> TransportError {
     TransportError::reading(failure)
 }
 
+const TRUNCATED: &[u8] = b"Content-Length: 99\r\n\r\nsecret";
+const BAD_CHUNK: &[u8] = b"Transfer-Encoding: chunked\r\n\r\nX\r\nsecret";
+const OVERFLOW: &[u8] = b"Transfer-Encoding: chunked\r\n\r\n10000000000000000\r\nsecret";
+// gzip of {} with the low bit of the CRC flipped so only decompression fails.
+const BAD_GZIP: &[u8] = b"Content-Encoding: gzip\r\nContent-Length: 22\r\n\r\n\
+    \x1f\x8b\x08\0\0\0\0\0\0\x03\xab\xae\x05\0\x42\xbf\xa6\xa3\x02\0\0\0";
+
+fn check_framing_warning(capture: &Capture, warning: Option<&str>) {
+    let events = capture.events();
+    let Some(message) = warning else {
+        assert!(events.is_empty());
+        return;
+    };
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].level, Level::WARN);
+    assert_eq!(events[0].message, message);
+    assert!(events[0].fields.is_empty());
+}
+
 #[rstest]
-#[case::exhausted(3, &[0, 1600, 3200], None, "Incomplete download.")]
-#[case::unchanged_history(2, &[0, 1600, 1600], None, "Incomplete download.")]
-#[case::initial(0, &[0], None, "Incomplete download.")]
-#[case::invalid_size(3, &[0, 1600, 3200], Some("X"), "Unable to stream download.")]
-#[case::chunk_history(2, &[0, 1600, 1600], Some("X"), "Unable to stream download.")]
-#[case::chunk_overflow(3, &[0, 1600, 3200], Some("10000000000000000"), "Unable to stream download.")]
+#[case::exhausted(3, &[0, 1600, 3200], TRUNCATED, Some("Incomplete download."))]
+#[case::unchanged_history(2, &[0, 1600, 1600], TRUNCATED, Some("Incomplete download."))]
+#[case::initial(0, &[0], TRUNCATED, Some("Incomplete download."))]
+#[case::invalid_size(3, &[0, 1600, 3200], BAD_CHUNK, Some("Unable to stream download."))]
+#[case::chunk_history(2, &[0, 1600, 1600], BAD_CHUNK, Some("Unable to stream download."))]
+#[case::chunk_overflow(3, &[0, 1600, 3200], OVERFLOW, Some("Unable to stream download."))]
+#[case::gzip_checksum(3, &[0, 1600, 3200, 6400], BAD_GZIP, None)]
 #[tokio::test]
 async fn incomplete_grant_budget(
     #[case] throttles: usize,
     #[case] expected: &[u128],
-    #[case] chunk_size: Option<&str>,
-    #[case] warning: &str,
+    #[case] response_bytes: &[u8],
+    #[case] warning: Option<&str>,
 ) {
     let fixture = Fixture::new(Vec::new());
-    let mut incomplete = Some(broken_reply(chunk_size).await);
+    let failure = io::Error::other(broken_reply(response_bytes).await);
+    let mut replies = (0..throttles)
+        .map(|_| attempt(Some(Attempt::Throttled)))
+        .chain([Err(failure), attempt(None)]);
     let capture = Capture::default();
     let _guard = set_default(tracing_subscriber::registry().with(capture.clone()));
     let mut posts = 0_usize;
@@ -828,24 +847,14 @@ async fn incomplete_grant_budget(
         Duration::from_secs(30),
         &mut |_| {
             posts = posts.checked_add(1).unwrap();
-            if posts <= throttles {
-                attempt(Some(Attempt::Throttled))
-            } else if let Some(failure) = incomplete.take() {
-                Err(io::Error::other(failure))
-            } else {
-                attempt(None)
-            }
+            replies.next().unwrap()
         },
         &|delay| waits.lock().unwrap().push(delay.as_millis()),
     );
     assert_eq!(posts, expected.len().checked_add(1).unwrap());
     assert_eq!(waits.into_inner().unwrap(), expected);
-    let events = capture.events();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].level, Level::WARN);
-    assert_eq!(events[0].message, warning);
-    assert!(events[0].fields.is_empty());
-    if throttles < 3 {
+    check_framing_warning(&capture, warning);
+    if throttles < 3 || warning.is_none() {
         assert_eq!(result.unwrap().status, 200);
     } else {
         assert!(

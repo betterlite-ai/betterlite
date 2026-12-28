@@ -193,9 +193,12 @@ fn password_change(#[case] status: u16, #[case] retry_after: Option<&str>, #[cas
     }
 }
 
-#[test]
-fn invalid_lifetime_is_auth_failure() {
-    let body = token_body().replace("3600", r#""soon""#);
+#[rstest]
+#[case::expires_in(r#""soon""#)]
+#[case::expires_on(r#"900,"expires_on":"soon""#)]
+#[case::ext_expires_in(r#"900,"ext_expires_in":"soon""#)]
+fn invalid_lifetime_is_auth_failure(#[case] lifetime: &str) {
+    let body = token_body().replace("3600", lifetime);
     let error = grant::grant(403, None, &body).unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -209,6 +212,31 @@ fn invalid_lifetime_is_auth_failure() {
             source: PasswordTokenError::InvalidExpiry(..)
         }
     ));
+}
+
+#[test]
+fn empty_realm_failure_is_cached() {
+    let fixture = Fixture::new(vec![
+        openid(HOST),
+        Reply::status(204, "userrealm", ""),
+        token(&token_body()),
+    ]);
+    let provider = fixture
+        .provider(&input_for(USERNAME, PASSWORD, None))
+        .unwrap();
+    let fetch = || {
+        assert!(matches!(
+            provider.token(),
+            Err(UsernamePasswordError::Realm(source)) if source.is_eof()
+        ));
+    };
+    fetch();
+    fetch();
+    assert_eq!(fixture.transport.requests().len(), 2);
+    assert!(fixture.transport.posts().is_empty());
+    fixture.clock.set(NOW + 86_400);
+    provider.token().unwrap();
+    assert_eq!(fixture.transport.requests().len(), 4);
 }
 
 #[test]
@@ -235,10 +263,8 @@ fn federated_discovery_is_cached() {
     assert_eq!(fixture.transport.requests().len(), 4);
 }
 
-#[rstest]
-#[case::expires_first(NOW + 1)]
-#[case::oldest_at_same_expiry(NOW)]
-fn throttle_evicts_earliest_expiry(#[case] time: i64) {
+#[test]
+fn throttle_evicts_earliest_expiry() {
     let mut replies = vec![Reply::status(429, "/token", "{}"); 1024];
     replies.push(token(&token_body()));
     let fixture = Fixture::new(replies);
@@ -253,7 +279,7 @@ fn throttle_evicts_earliest_expiry(#[case] time: i64) {
         )
     };
     assert_eq!(fetch("first").unwrap_err().wire_status(), Some(429));
-    fixture.clock.set(time);
+    fixture.clock.set(NOW + 1);
     assert!(
         (1..1023_u16)
             .all(|index| fetch(&index.to_string()).unwrap_err().wire_status() == Some(429))

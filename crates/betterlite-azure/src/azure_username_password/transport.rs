@@ -1,10 +1,9 @@
-use std::error::Error as _;
-use std::fmt;
-use std::io;
+use std::error::Error as StdError;
 use std::io::ErrorKind::{InvalidData, InvalidInput, TimedOut, UnexpectedEof};
 use std::iter::successors;
 use std::str::Utf8Error;
 use std::time::Duration;
+use std::{fmt, io};
 
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::transport_error::TransportError as Wire;
@@ -216,15 +215,16 @@ fn incomplete_read(error: &io::Error) -> bool {
     let Some(Wire::Body(body)) = error.get_ref().and_then(|err| err.downcast_ref::<Wire>()) else {
         return false;
     };
-    for cause in successors(body.source(), |&cause| cause.source()) {
-        match cause.downcast_ref::<io::Error>().map(io::Error::kind) {
-            Some(UnexpectedEof) => tracing::warn!("Incomplete download."),
-            Some(InvalidInput | InvalidData) => tracing::warn!("Unable to stream download."),
-            _ => continue,
-        }
-        return true;
+    // Inside reqwest's timeout layers, hyper wraps framing errors but codecs return I/O errors directly.
+    let layers = successors(Some(body), |&err| err.source()?.downcast_ref());
+    let transport = layers.last().and_then(StdError::source);
+    let framing = transport.and_then(|err| err.source()?.downcast_ref());
+    match framing.map(io::Error::kind) {
+        Some(UnexpectedEof) => tracing::warn!("Incomplete download."),
+        Some(InvalidInput | InvalidData) => tracing::warn!("Unable to stream download."),
+        _ => return false,
     }
-    false
+    true
 }
 
 pub fn retry_post(
