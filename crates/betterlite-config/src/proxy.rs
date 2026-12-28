@@ -98,7 +98,7 @@ impl ProxyPolicy {
     #[must_use]
     pub fn route(&self, url: &Url) -> Option<&ProxyRoute> {
         let scheme = url.scheme();
-        let excluded = bypasses_http(&self.no_proxy, url);
+        let excluded = bypasses_http(self, url);
         self.lookup(excluded, &[scheme, "all"], Some(scheme))
     }
 

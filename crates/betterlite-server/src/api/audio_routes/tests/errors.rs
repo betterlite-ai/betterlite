@@ -14,9 +14,11 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
 use futures_util::future::{Either, join, select};
 use rstest::rstest;
+use rustls::server::Acceptor;
 use tokio::io::AsyncWriteExt as _;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
+use tokio_rustls::LazyConfigAcceptor;
 use url::Url;
 
 use crate::api::audio_routes::calls::{AudioCallType, AudioFailure};
@@ -41,8 +43,27 @@ pub(super) async fn run() {
     empty_filename().await;
 }
 
+async fn speech_tunnel(proxy: &TcpListener, establish: bool) -> TcpStream {
+    let (mut socket, _peer) = proxy.accept().await.unwrap();
+    assert!(
+        receive(&mut socket)
+            .await
+            .starts_with("CONNECT speech.test:443 ")
+    );
+    if establish {
+        socket
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+            .unwrap();
+    }
+    socket
+}
+
+#[rstest]
+#[case::before_reply(false)]
+#[case::during_tls(true)]
 #[tokio::test]
-async fn speech_httpx_connect_eof() {
+async fn speech_httpx_connect_eof(#[case] during_tls: bool) {
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = proxy.local_addr().unwrap();
     let source = format!(
@@ -50,23 +71,18 @@ async fn speech_httpx_connect_eof() {
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
     let serve_proxy = async {
-        let (mut initial, _peer) = proxy.accept().await.unwrap();
-        assert!(
-            receive(&mut initial)
-                .await
-                .starts_with("CONNECT speech.test:443 ")
-        );
-        drop(initial);
-        let (mut retry, _remote) = proxy.accept().await.unwrap();
-        assert!(
-            receive(&mut retry)
-                .await
-                .starts_with("CONNECT speech.test:443 ")
-        );
-        retry
-            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
-            .await
-            .unwrap();
+        let initial = speech_tunnel(&proxy, during_tls).await;
+        if during_tls {
+            // Draining the ClientHello lets the proxy close with a clean EOF.
+            drop(
+                LazyConfigAcceptor::new(Acceptor::default(), initial)
+                    .await
+                    .unwrap(),
+            );
+        } else {
+            drop(initial);
+        }
+        let retry = speech_tunnel(&proxy, true).await;
         let mut tls = speech_tls(b"http/1.1").accept(retry).await.unwrap();
         assert!(receive(&mut tls).await.starts_with("POST /v1/t2a_v2 "));
         tls.write_all(&reply("200 OK", &[], AUDIO)).await.unwrap();
@@ -78,16 +94,69 @@ async fn speech_httpx_connect_eof() {
     assert_eq!(body_bytes(response).await, b"ID3");
 }
 
+#[tokio::test]
+async fn speech_tls_alert_after_post() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{MINIMAX}', api_base: 'https://{address}', api_key: deployed, ssl_verify: false, timeout: 2}}\nlitellm_settings: {{disable_aiohttp_transport: true}}"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let alert = async {
+        let (socket, _peer) = listener.accept().await.unwrap();
+        let mut tls = speech_tls(b"http/1.1").accept(socket).await.unwrap();
+        assert!(receive(&mut tls).await.starts_with("POST /v1/t2a_v2 "));
+        // An invalid record type makes rustls send an encrypted fatal decode_error alert.
+        let session = tls.get_mut().1;
+        let mut invalid = b"\xff\x03\x03\x00\x01\x00".as_slice();
+        assert_eq!(session.read_tls(&mut invalid).unwrap(), 6);
+        session.process_new_packets().unwrap_err();
+        assert!(session.wants_write());
+        tls.flush().await.unwrap();
+    };
+    let request = post_json(state, "/v1/audio/speech", SPEECH_BODY);
+    let (response, ()) = timeout(Duration::from_secs(5), join(request, alert))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    // A replay would need a second TLS connection.
+    timeout(Duration::from_millis(100), listener.accept())
+        .await
+        .unwrap_err();
+}
+
+#[tokio::test]
+async fn custom_minimax_speech_format() {
+    let server = serve_each(vec![reply("200 OK", &[], AUDIO)]).unwrap();
+    let base = server.address;
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    model_info: {{mode: audio_speech}}\n    litellm_params: {{model: minimax/voice-v1, api_base: 'http://{base}', api_key: deployed, response_format: wav}}"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let response = post_json(state, "/v1/audio/speech", SPEECH_BODY).await;
+    assert_eq!(body_bytes(response).await, b"ID3");
+    let calls = server.finish().unwrap();
+    let payload: JsonValue = serde_json::from_str(&calls.first().unwrap().body).unwrap();
+    assert_eq!(
+        payload
+            .pointer("/audio_setting/format")
+            .and_then(JsonValue::as_str),
+        Some("wav")
+    );
+}
+
 #[rstest]
-#[case::openai_chat("openai/gpt-4o")]
-#[case::minimax_chat("minimax/MiniMax-M2")]
+#[case::openai_chat("openai/gpt-4o", "")]
+#[case::minimax_chat("minimax/MiniMax-M2", "")]
+#[case::explicit_chat("minimax/speech-custom", "chat")]
+#[case::other_provider("openai/voice-v1", "audio_speech")]
 #[test]
-fn chat_deployment_rejects_audio_format(#[case] model: &str) {
+fn chat_deployment_rejects_audio_format(#[case] model: &str, #[case] mode: &str) {
     let loader = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     };
     let source = format!(
-        "model_list:\n  - model_name: chat\n    litellm_params: {{model: '{model}', response_format: wav}}"
+        "model_list:\n  - model_name: chat\n    model_info: {{mode: {mode}}}\n    litellm_params: {{model: '{model}', response_format: wav}}"
     );
     let Err(ConfigError::InvalidScalar { path, .. }) = loader.load(&source) else {
         panic!("chat deployment response formats must be objects");
@@ -598,6 +667,9 @@ async fn speech_header_presence(#[case] fields: &str, #[case] supplied: bool) {
 )]
 #[case::matching_port("speech.test:8443", "https://speech.test:8443/submit", false)]
 #[case::other_port("speech.test:8443", "https://speech.test:8444/submit", true)]
+#[case::hostless_port("https://:8443", "https://speech.test:8443/submit", false)]
+#[case::different_port("https://:8443", "https://speech.test:8444/submit", true)]
+#[case::different_scheme("https://:8443", "http://speech.test:8443/submit", true)]
 #[case::exact_host(".example.test", "https://example.test", true)]
 #[case::subdomain(".example.test", "https://speech.example.test", false)]
 #[case::unrelated(".example.test", "https://other.test", true)]
@@ -620,11 +692,24 @@ fn speech_httpx_proxy_url_matching(
     #[case] target: &str,
     #[case] proxied: bool,
 ) {
+    assert_httpx_route("ALL_PROXY", bypass, target, proxied);
+}
+
+#[rstest]
+#[case::scheme_mount("HTTPS_PROXY", "all://", true)]
+#[case::all_mount("ALL_PROXY", "all://", false)]
+#[case::same_scheme("HTTPS_PROXY", "https://", false)]
+#[case::host_mount("HTTPS_PROXY", "runwayml.com", false)]
+#[case::port_mount("HTTPS_PROXY", "https://:8443", false)]
+#[test]
+fn speech_httpx_mount_priority(#[case] name: &str, #[case] bypass: &str, #[case] proxied: bool) {
+    let poll = "https://api.dev.runwayml.com:8443/v1/tasks/job";
+    assert_httpx_route(name, bypass, poll, proxied);
+}
+
+fn assert_httpx_route(name: &str, bypass: &str, target: &str, proxied: bool) {
     let environment = BTreeMap::from([
-        (
-            String::from("ALL_PROXY"),
-            String::from("http://127.0.0.1:8080"),
-        ),
+        (name.to_owned(), String::from("http://127.0.0.1:8080")),
         (String::from("NO_PROXY"), bypass.to_owned()),
     ]);
     let policy = ProxyPolicy::resolve_httpx(&environment);

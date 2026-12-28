@@ -370,8 +370,9 @@ async fn speech_connection_exhausted() {
 #[case::retry_headers(RUNWAY, false, 2, "timeout", None)]
 #[case::retry_body(RUNWAY, true, 2, "timeout", None)]
 #[case::request_timeout(MINIMAX, true, 1, "request_timeout", None)]
-#[case::caller_timeout(MINIMAX, true, 1, "timeout", Some("timeout"))]
-#[case::caller_request_timeout(RUNWAY, true, 1, "timeout", Some("request_timeout"))]
+#[case::caller_timeout(MINIMAX, true, 1, "timeout", Some(r#""timeout":1"#))]
+#[case::caller_request_timeout(RUNWAY, true, 1, "timeout", Some(r#""request_timeout":1"#))]
+#[case::caller_stream_timeout(MINIMAX, true, 1, "timeout", Some(STREAM_TIMEOUT))]
 #[tokio::test]
 async fn speech_route_timeout(
     #[case] model: &str,
@@ -384,11 +385,7 @@ async fn speech_route_timeout(
     let port = listener.local_addr().unwrap().port();
     let base = format!("http://localhost:{port}");
     let (_socket, initial) = (attempts == 2).then(|| refused_provider(port)).unzip();
-    let seconds = if caller_timeout.is_some() {
-        30_u8
-    } else {
-        1_u8
-    };
+    let seconds: u8 = if caller_timeout.is_some() { 30 } else { 1 };
     let source = format!(
         "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{model}', api_base: '{base}', api_key: deployed, {timeout_field}: {seconds}}}"
     );
@@ -402,7 +399,7 @@ async fn speech_route_timeout(
     };
     let body = caller_timeout.map_or_else(
         || SPEECH_BODY.to_owned(),
-        |field| format!(r#"{{"model":"tts","input":"hello","voice":"alloy","{field}":1}}"#),
+        |fields| format!(r#"{{"model":"tts","input":"hello","voice":"alloy",{fields}}}"#),
     );
     let request = post_json(state, SPEECH, &body);
     let (response, ()) = timeout(Duration::from_secs(5), join(request, slow))
@@ -415,6 +412,7 @@ async fn speech_route_timeout(
     }
 }
 
+const STREAM_TIMEOUT: &str = r#""stream":true,"stream_timeout":1"#;
 const TRUNCATED: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{";
 
 async fn accept_post(listener: &TcpListener) -> TcpStream {
@@ -553,6 +551,10 @@ fn submission_limits() -> TransportLimits {
 #[case::invalid_chunk_size(
     Some("LITELLM_HTTP2"),
     b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZ\r\n"
+)]
+#[case::chunk_overflow(
+    Some("LITELLM_HTTP2"),
+    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10000000000000000\r\n"
 )]
 #[tokio::test]
 async fn speech_protocol_retry(#[case] transport_flag: Option<&str>, #[case] first: &[u8]) {

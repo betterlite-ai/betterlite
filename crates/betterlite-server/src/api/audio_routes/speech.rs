@@ -116,8 +116,8 @@ async fn provider_call(
     let timeouts = RequestTimeouts {
         timeout: optional_field(data, "timeout")?.map(Seconds),
         request_timeout: optional_field(data, "request_timeout")?.map(Seconds),
-        stream_timeout: None,
-        stream: false,
+        stream_timeout: optional_field(data, "stream_timeout")?.map(Seconds),
+        stream: optional_field(data, "stream")?.unwrap_or(false),
     };
     state
         .calls

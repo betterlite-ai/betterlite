@@ -24,6 +24,13 @@ pub struct Raw {
 struct RawDeployment {
     #[serde(default)]
     litellm_params: RawParams,
+    #[serde(default)]
+    model_info: RawInfo,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawInfo {
+    mode: Option<RawParam>,
 }
 
 // every OpenAI chat request param a deployment may carry; a flattened group would hide an unknown key from serde_ignored
@@ -124,35 +131,28 @@ impl Section for Raw {
         let mut deployments = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
             let prefix = format!("model_list.{index}.litellm_params");
-            deployments.push(deployment_params(
-                deployment.litellm_params,
-                &prefix,
-                lookup,
-            )?);
+            let mut raw = deployment.litellm_params;
+            let resolved = text_param(raw.model.take(), &format!("{prefix}.model"), lookup)?;
+            let model = resolved.as_deref().unwrap_or_default();
+            let text_format = matches!(raw.response_format, Some(Json::Text(_)));
+            let mut speech = model.starts_with("runwayml/");
+            if text_format && let Some(name) = model.strip_prefix("minimax/") {
+                let path = format!("model_list.{index}.model_info.mode");
+                let mode = text_param(deployment.model_info.mode, &path, lookup)?;
+                let inferred = name.starts_with("speech-");
+                speech = mode.map_or(inferred, |value| value == "audio_speech");
+            }
+            if speech && text_format {
+                raw.response_format = None;
+            }
+            let mut params = DeploymentRequestParams::default();
+            fill_numbers(&mut params, &mut raw, &prefix, lookup)?;
+            fill_texts(&mut params, &mut raw, &prefix, lookup)?;
+            fill_flags_and_shapes(&mut params, raw, &prefix, lookup)?;
+            deployments.push(params);
         }
         Ok(Settings { deployments })
     }
-}
-
-fn deployment_params<L>(
-    mut raw: RawParams,
-    prefix: &str,
-    lookup: &L,
-) -> Result<DeploymentRequestParams, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    let mut params = DeploymentRequestParams::default();
-    let model = text_param(raw.model.take(), &format!("{prefix}.model"), lookup)?;
-    if let (Some(model), Some(Json::Text(_))) = (model, &raw.response_format)
-        && (model.starts_with("minimax/speech-") || model.starts_with("runwayml/"))
-    {
-        raw.response_format = None;
-    }
-    fill_numbers(&mut params, &mut raw, prefix, lookup)?;
-    fill_texts(&mut params, &mut raw, prefix, lookup)?;
-    fill_flags_and_shapes(&mut params, raw, prefix, lookup)?;
-    Ok(params)
 }
 
 fn fill_numbers<L>(

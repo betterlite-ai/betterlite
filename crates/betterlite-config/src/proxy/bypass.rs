@@ -31,10 +31,12 @@ impl ProxyPolicy {
     }
 }
 
-fn bypasses_url(exclusions: &str, target: &Url) -> bool {
+fn bypasses_url(exclusions: &str, target: &Url, scheme_proxy: bool) -> bool {
     exclusions.split(',').map(str::trim).any(|entry| {
         if let Some(scheme) = entry.strip_suffix("://") {
-            return scheme.eq_ignore_ascii_case(target.scheme()) || scheme == "all";
+            // HTTPX replaces identical mounts, but a scheme mount outranks the all:// fallback.
+            return scheme.eq_ignore_ascii_case(target.scheme())
+                || scheme.eq_ignore_ascii_case("all") && !scheme_proxy;
         }
         entry == "*" || pattern(entry).is_some_and(|pattern| matches_url(&pattern, target))
     })
@@ -44,7 +46,10 @@ fn pattern(entry: &str) -> Option<Url> {
     if entry.is_empty() {
         return None;
     }
-    if entry.contains("://") {
+    if let Some((scheme, authority)) = entry.split_once("://") {
+        if authority.starts_with(':') {
+            return Url::parse(&format!("{scheme}://*{authority}")).ok();
+        }
         return Url::parse(entry).ok();
     }
     let address = entry.split('/').next()?;
@@ -101,12 +106,12 @@ fn bypasses(no_proxy: &str, host: &str) -> bool {
         })
 }
 
-pub(super) fn bypasses_http(no_proxy: &str, url: &Url) -> bool {
-    if let Some(exclusions) = no_proxy.strip_prefix(HTTPX_NO_PROXY_PREFIX) {
-        bypasses_url(exclusions, url)
+pub(super) fn bypasses_http(policy: &ProxyPolicy, url: &Url) -> bool {
+    if let Some(exclusions) = policy.no_proxy.strip_prefix(HTTPX_NO_PROXY_PREFIX) {
+        bypasses_url(exclusions, url, policy.primary.contains_key(url.scheme()))
     } else {
         let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
-        bypasses(no_proxy, host)
+        bypasses(&policy.no_proxy, host)
     }
 }
 

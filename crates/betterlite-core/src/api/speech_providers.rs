@@ -31,9 +31,12 @@ fn retry_submission(
             || httpx
                 && successors(source.source(), |cause| cause.source()).any(|cause| {
                     cause.to_string() == "tunnel error: unexpected end of file"
-                        || cause
-                            .downcast_ref::<IoError>()
-                            .is_some_and(|socket| socket.kind() == ErrorKind::ConnectionRefused)
+                        || cause.downcast_ref::<IoError>().is_some_and(|socket| {
+                            matches!(
+                                socket.kind(),
+                                ErrorKind::ConnectionRefused | ErrorKind::UnexpectedEof
+                            )
+                        })
                 });
     }
     let before_headers = matches!(error, TransportError::Request(_));
@@ -63,16 +66,34 @@ fn retry_cause(source: &(dyn StdError + 'static), httpx: bool) -> bool {
             || protocol
                 .source()
                 .and_then(|cause| cause.downcast_ref::<IoError>())
-                .is_some_and(|socket| {
-                    matches!(
-                        socket.kind(),
-                        ErrorKind::UnexpectedEof | ErrorKind::InvalidInput | ErrorKind::InvalidData
-                    )
-                });
+                .is_some_and(framing_error);
     }
     source
         .downcast_ref::<StreamError>()
         .is_some_and(StreamError::is_remote)
+}
+
+fn framing_error(error: &IoError) -> bool {
+    if error.kind() == ErrorKind::UnexpectedEof {
+        return true;
+    }
+    if !matches!(
+        error.kind(),
+        ErrorKind::InvalidInput | ErrorKind::InvalidData
+    ) {
+        return false;
+    }
+    // Hyper's chunk decoder and TLS share IO error kinds. Only replay known HTTP framing errors.
+    let message = error.to_string().to_ascii_lowercase();
+    message.starts_with("invalid chunk ")
+        || message.starts_with("chunk extensions ")
+        || message.starts_with("chunk trailers ")
+        || message.starts_with("invalid trailer ")
+        || message.starts_with("invalid header ")
+        || matches!(
+            message.as_str(),
+            "partial header" | "too many headers" | "invalid new line"
+        )
 }
 
 mod tests;
