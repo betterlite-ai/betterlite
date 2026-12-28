@@ -254,7 +254,7 @@ where
         return Ok(None);
     };
     if include_usage && let Some(raw @ Json::Object(_)) = usage {
-        let mut parsed: U = serde_json::from_slice(&serde_json::to_vec(&raw)?)?;
+        let mut parsed: U = serde_json::from_value(serde_json::to_value(raw)?)?;
         parsed.fill_details(state);
         let projected: Json = serde_json::from_value(serde_json::to_value(parsed)?)?;
         reply.insert(String::from("usage"), projected);
