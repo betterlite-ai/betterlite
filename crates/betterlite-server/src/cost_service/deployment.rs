@@ -55,7 +55,7 @@ pub(crate) async fn calculate(state: &ServerState, slot: usize, bill: Bill<'_>) 
         service: scoped.as_ref().unwrap_or(service),
         counter: &NeverCounts,
     };
-    let context = model_context(state, slot, &bill, &service.lookup)?;
+    let context = model_context(state, slot, &bill)?;
     let empty = JsonObject::new();
     let model = deployment.litellm_model.as_str();
     let request = CostRequest {
@@ -90,12 +90,8 @@ struct ModelContext {
     mantle: Option<String>,
 }
 
-fn model_context(
-    state: &ServerState,
-    slot: usize,
-    bill: &Bill<'_>,
-    lookup: &CatalogLookup,
-) -> Option<ModelContext> {
+fn model_context(state: &ServerState, slot: usize, bill: &Bill<'_>) -> Option<ModelContext> {
+    let lookup = &state.cost_service.service.as_ref().ok()?.lookup;
     let sections = &state.config.sections;
     let deployment = state.executor.deployments.get(slot)?;
     let params = &sections.vertex_embedding_dispatch.deployments.get(slot)?.0;
@@ -159,8 +155,7 @@ fn pricing_for(server: &ServerState, picked: &ChatDeployment, index: usize) -> O
     let service = server.cost_service.service.as_ref().ok()?;
     let builtin = server.shared.model_cost.load();
     let key = |name: &str| registration_key(&service.lookup, &builtin.cost_map, name);
-    let router = server.shared.router_views.handle.get();
-    if let Some(active) = router
+    if let Some(active) = server.shared.router_views.handle.get()
         && let Some(listed) = server.config.model_list.get(index)
     {
         let catalog = active.catalog_snapshot();
@@ -179,9 +174,8 @@ fn pricing_for(server: &ServerState, picked: &ChatDeployment, index: usize) -> O
             return serde_json::from_str(raw.get()).ok();
         }
     }
-    let sections = &server.config.sections;
-    let prices = &sections.deployment_pricing_params;
-    let info = sections.quality_router.deployments.get(index);
+    let prices = &server.config.sections.deployment_pricing_params;
+    let info = server.config.sections.quality_router.deployments.get(index);
     let row = prices.configured_prices(index, info.and_then(|entry| entry.input_cost_per_token))?;
     let rates: JsonObject = transcode(&row)
         .inspect_err(|error| tracing::warn!(%error, "invalid deployment prices"))

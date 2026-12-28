@@ -30,6 +30,23 @@ use crate::cost_service::deployment::{Bill, calculate};
 use crate::state::ServerState;
 use crate::stream_cleanup::ports::CleanupError;
 
+// litellm.stream_chunk_builder(chunks, messages) over the chunks the relay handed the generator
+pub(super) async fn assembled_chunks(
+    chunks: &[JsonObject],
+    messages: Option<&[Json]>,
+    now: SystemTime,
+) -> Result<Option<JsonObject>, CleanupError> {
+    let records = chunks
+        .iter()
+        .map(|chunk| serde_json::to_value(chunk).and_then(serde_json::from_value::<Chunk>))
+        .collect::<Result<Vec<Chunk>, serde_json::Error>>()
+        .map_err(|error| CleanupError::Port(error.to_string()))?;
+    let Some(response) = assemble(&records, messages, now).await? else {
+        return Ok(None);
+    };
+    json_response(&response).map(Some)
+}
+
 async fn assemble(
     records: &[Chunk],
     messages: Option<&[Json]>,
@@ -56,28 +73,15 @@ async fn assemble(
         .map_err(|error| CleanupError::Port(error.to_string()))
 }
 
-// litellm.stream_chunk_builder(chunks, messages) over the chunks the relay handed the generator
-pub(super) async fn assembled_chunks(
-    chunks: &[JsonObject],
-    messages: Option<&[Json]>,
-    now: SystemTime,
-) -> Result<Option<JsonObject>, CleanupError> {
-    let records = chunks
-        .iter()
-        .map(|chunk| serde_json::to_value(chunk).and_then(serde_json::from_value::<Chunk>))
-        .collect::<Result<Vec<Chunk>, serde_json::Error>>()
-        .map_err(|error| CleanupError::Port(error.to_string()))?;
-    let Some(response) = assemble(&records, messages, now).await? else {
-        return Ok(None);
-    };
-    let mut body = serde_json::to_value(&response)
+fn json_response(response: &Response) -> Result<JsonObject, CleanupError> {
+    let mut body = serde_json::to_value(response)
         .and_then(serde_json::from_value::<JsonObject>)
         .map_err(|error| CleanupError::Port(error.to_string()))?;
     // the builder's hidden params leave the dump as LiteLLM's private _hidden_params
     if let Some(hidden) = body.shift_remove("hidden_params") {
         body.insert("_hidden_params".to_owned(), hidden);
     }
-    Ok(Some(body))
+    Ok(body)
 }
 
 // a message the tokenizer cannot read is left out, as LiteLLM's counter skips what it cannot count
@@ -115,8 +119,7 @@ pub(super) fn summed_usage(chunks: &[JsonObject]) -> JsonObject {
 }
 
 pub(crate) struct StreamBilling {
-    pub(crate) pricing: Option<(Arc<ServerState>, usize)>,
-    pub(crate) params: JsonObject,
+    pub(crate) pricing: Option<(Arc<ServerState>, usize, JsonObject)>,
     pub(crate) records: Vec<Chunk>,
 }
 
@@ -127,7 +130,7 @@ impl StreamBilling {
         hidden: &JsonObject,
         model: &str,
     ) -> Option<JsonObject> {
-        let messages = self.params.get("messages").and_then(list);
+        let messages = end.request_data.get("messages").and_then(list);
         let Response::Chat(reply) = assemble(&self.records, messages, (end.logging.now)())
             .await
             .inspect_err(|error| tracing::warn!(%error, "could not assemble streamed chat usage"))
@@ -137,11 +140,7 @@ impl StreamBilling {
         };
         let mut usage: JsonObject =
             transcode(&without_nulls(serde_json::to_value(&reply.usage).ok()?)).ok()?;
-        let cost = match reply.usage.cost {
-            Some(reported) => Some(reported),
-            None => self.cost(&reply, &usage, hidden).await,
-        };
-        if let Some(amount) = cost {
+        if let Some(amount) = self.cost(&reply, &usage, hidden).await {
             usage.insert("cost".to_owned(), decimal_json(amount));
         }
         // Reuse the provider envelope and the same empty choice projection as an upstream usage event.
@@ -164,11 +163,14 @@ impl StreamBilling {
         usage: &JsonObject,
         hidden: &JsonObject,
     ) -> Option<Decimal> {
-        let (server, slot) = self.pricing.as_ref()?;
+        if let Some(reported) = reply.usage.cost {
+            return Some(reported);
+        }
+        let (server, slot, params) = self.pricing.as_ref()?;
         let deployment = server.executor.deployments.get(*slot)?;
         let provider = Provider::slug(deployment);
         let bill = Bill {
-            params: &self.params,
+            params,
             body: &transcode(reply).ok()?,
             call_type: CallType::Acompletion,
             provider: Some(provider),
