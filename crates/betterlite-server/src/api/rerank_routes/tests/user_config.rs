@@ -31,8 +31,11 @@ pub(super) struct Users {
 
 #[async_trait]
 impl UserRouterPorts<dyn UserRerank> for Users {
-    async fn for_config(&self, config: Json) -> Result<Arc<dyn UserRerank>, UserConfigRefusal> {
-        self.seen.lock().unwrap().push(config);
+    async fn for_config(
+        &self,
+        user_config: Json,
+    ) -> Result<Arc<dyn UserRerank>, UserConfigRefusal> {
+        self.seen.lock().unwrap().push(user_config);
         if let Some(error) = &self.refusal {
             return Err(error.clone());
         }
@@ -194,7 +197,7 @@ async fn refusal_runs_failure_hook(#[case] refusal: UserConfigRefusal, #[case] k
     );
     match refusal {
         UserConfigRefusal::Invalid { .. } => {
-            assert_eq!(error_text(&error, "param"), "search_tools")
+            assert_eq!(error_text(&error, "param"), "search_tools");
         }
         UserConfigRefusal::Build(_) => assert!(error_param_is_null(&error)),
     }

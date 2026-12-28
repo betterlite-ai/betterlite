@@ -101,7 +101,7 @@ impl UserRouterSource {
         document: Json,
     ) -> Result<UserRouter, UserConfigRefusal> {
         if let Json::Object(fields) = &document {
-            for name in [
+            [
                 "model_list",
                 "search_tools",
                 "default_litellm_params",
@@ -109,11 +109,10 @@ impl UserRouterSource {
                 "default_fallbacks",
                 "context_window_fallbacks",
                 "content_policy_fallbacks",
-            ] {
-                if let Some(value) = fields.get(name) {
-                    check_destinations(value)?;
-                }
-            }
+            ]
+            .into_iter()
+            .filter_map(|name| fields.get(name))
+            .try_for_each(check_destinations)?;
         }
         self.build(document).await
     }

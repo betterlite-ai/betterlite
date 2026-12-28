@@ -106,6 +106,14 @@ async fn user_search_only_contacts_the_users_web_tool(#[case] installed: bool) {
     r#"{"fallbacks":[{"web":[{"model":"backup","api_base":"https://example.org"}]}]}"#,
     "api_base"
 )]
+#[case::fallback_model(
+    r#"{"default_fallbacks":[{"model":"openai/https://example.org"}]}"#,
+    "through model"
+)]
+#[case::file_url(
+    r#"{"default_litellm_params":{"file_id":"https://example.org/file"}}"#,
+    "through file_id"
+)]
 #[case::invalid(r#"{"search_tools":{}}"#, "search_tools")]
 #[case::bad_entry(r#"{"search_tools":[false]}"#, "search_tools")]
 #[case::misplaced_key(r#"{"search_tools":[{"api_key":"sk-hidden"}]}"#, "api_key")]

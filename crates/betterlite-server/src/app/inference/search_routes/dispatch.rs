@@ -48,7 +48,7 @@ impl SearchSteps {
         key: &UserAPIKeyAuth,
     ) -> Result<Json, ProxyHookError> {
         if let Some(config) = take_user_config(&mut args) {
-            return self.user_search(config, args, key).await;
+            return user::search(self, config, args, key).await;
         }
         let mut data: JsonMap = converted(args).map_err(|class| self.failure(&class))?;
         let server = &self.client.server;

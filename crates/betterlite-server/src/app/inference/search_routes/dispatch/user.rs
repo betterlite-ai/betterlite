@@ -1,3 +1,5 @@
+mod tests;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -16,47 +18,45 @@ use super::{ToolProvider, grant_failure};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_router::handle::RouterHandle;
 
-impl SearchSteps {
-    pub(super) async fn user_search(
-        &self,
-        config: Json,
-        mut args: RequestMap,
-        key: &UserAPIKeyAuth,
-    ) -> Result<Json, ProxyHookError> {
-        let user = self.users.build_for_call(config).await.map_err(refusal)?;
-        let caller = Arc::new(key.clone());
-        let provider = ToolProvider {
-            authorized: match args.get("search_tool_name") {
-                Some(Json::Text(name)) => Some(name.clone()),
-                None | Some(_) => None,
-            },
-            teams: Arc::clone(&self.teams),
-            caller: Arc::clone(&caller),
-            client: Arc::clone(&self.client),
-        };
-        // factory_function binds these separately and the search adapter receives only kwargs.
-        args.shift_remove("custom_llm_provider");
-        args.shift_remove("client");
-        let executor = SearchHops::new(provider, &user.router)?;
-        let request = GenericRequest {
-            call_type: "asearch".to_owned(),
-            args,
-            caller: Some(caller),
-            logging: None,
-        };
-        let outcome = user
-            .calls
-            .call_types
-            .search
-            .search(request, Arc::new(executor))
-            .await
-            .map_err(|error| self.failure(&user_error(error.class())))?;
-        let GenericOutcome::Json(Json::Object(mut fields)) = outcome else {
-            return Err(ProxyHookError::Other("expected a search object".to_owned()));
-        };
-        fields.shift_remove("_hidden_params");
-        Ok(Json::Object(fields))
-    }
+pub(super) async fn search(
+    steps: &SearchSteps,
+    config: Json,
+    mut args: RequestMap,
+    key: &UserAPIKeyAuth,
+) -> Result<Json, ProxyHookError> {
+    let user = steps.users.build_for_call(config).await.map_err(refusal)?;
+    let caller = Arc::new(key.clone());
+    let provider = ToolProvider {
+        authorized: match args.get("search_tool_name") {
+            Some(Json::Text(name)) => Some(name.clone()),
+            None | Some(_) => None,
+        },
+        teams: Arc::clone(&steps.teams),
+        caller: Arc::clone(&caller),
+        client: Arc::clone(&steps.client),
+    };
+    // factory_function binds these separately and the search adapter receives only kwargs.
+    args.shift_remove("custom_llm_provider");
+    args.shift_remove("client");
+    let executor = SearchHops::new(provider, &user.router)?;
+    let request = GenericRequest {
+        call_type: "asearch".to_owned(),
+        args,
+        caller: Some(caller),
+        logging: None,
+    };
+    let outcome = user
+        .calls
+        .call_types
+        .search
+        .search(request, Arc::new(executor))
+        .await
+        .map_err(|error| steps.failure(&user_error(error.class())))?;
+    let GenericOutcome::Json(Json::Object(mut fields)) = outcome else {
+        return Err(ProxyHookError::Other("expected a search object".to_owned()));
+    };
+    fields.shift_remove("_hidden_params");
+    Ok(Json::Object(fields))
 }
 
 // The adapter keeps selection failures unclassified for retries and passes only their text to the route.
