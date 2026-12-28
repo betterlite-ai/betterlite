@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use axum::Router;
 use axum::routing::get;
-
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::worker_heartbeat::SystemWorkerIdentity;
 use betterlite_postgres_fixture::connection::PostgresFixture;
@@ -228,10 +227,16 @@ async fn stored_inputs(
 }
 
 #[rstest]
-#[case::disabled("true", false)]
-#[case::enabled("false", true)]
+#[case::disabled(MASTER, "true", false)]
+#[case::enabled(MASTER, "false", true)]
+#[case::file_owns_refresh(
+    "general_settings:\n  master_key: sk-test\n  disable_model_info_refresh: false\n",
+    "true",
+    true
+)]
 #[tokio::test]
 async fn production_jobs_apply_database_retention_ptu_and_refresh_on_first_sync(
+    #[case] yaml: &str,
     #[case] disabled: &str,
     #[case] refresh: bool,
 ) {
@@ -240,7 +245,7 @@ async fn production_jobs_apply_database_retention_ptu_and_refresh_on_first_sync(
         r#"{{"maximum_spend_logs_retention_period":"7d","disable_model_info_refresh":{disabled}}}"#
     );
     let variables = r#"{"LITELLM_ENABLE_PTU_COST_ATTRIBUTION":"true"}"#;
-    let mut inputs = stored_inputs(&fixture, MASTER, &row, variables).await;
+    let mut inputs = stored_inputs(&fixture, yaml, &row, variables).await;
     let started = startup::start(&mut inputs).await.unwrap().started;
     let scheduler = started.stop.scheduler.as_ref().unwrap().lock().await;
     assert!(scheduler.get_job("spend_log_cleanup_job").is_some());

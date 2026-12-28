@@ -29,7 +29,9 @@ where
     reloads::register(scheduler, inputs).await?;
     // The first add_deployment can replace all three before the remaining jobs are planned.
     inputs.general_settings = (inputs.current_general_settings)().await;
-    inputs.environment = inputs.current_environment.lock().await.clone();
+    inputs
+        .environment
+        .clone_from(&*inputs.current_environment.lock().await);
     inputs.slack_alerting = (inputs.current_alerting)();
     alerting::register(scheduler, inputs, &mut *rng).await?;
     spend::register(scheduler, inputs).await?;

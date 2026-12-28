@@ -92,6 +92,7 @@ impl Jobs<'_> {
     pub(super) async fn refresh_settings(&self, mut settings: SettingsStore) -> SettingsStore {
         let overlay = &self.assembled.config_sync.overlay;
         let current = live_general_settings(Arc::clone(overlay))().await;
+        // The general row leaves the synced UI row and file-owned refresh flag in control.
         settings.apply_db_row(DbRow::GeneralSettings, current.resolved());
         settings
     }

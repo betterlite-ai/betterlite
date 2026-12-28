@@ -50,7 +50,7 @@ where
     let cleanup = register::register_on(&mut scheduler, &mut inputs, rng).await?;
     Ok(inputs::RegisteredJobs {
         scheduler,
-        heartbeat: Arc::clone(&inputs.heartbeat),
+        heartbeat: inputs.heartbeat,
         cleanup,
     })
 }
