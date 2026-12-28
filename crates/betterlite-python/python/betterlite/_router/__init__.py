@@ -12,6 +12,7 @@ from betterlite._completion.arguments import CallValue
 from betterlite._native import NativeRouterEndpoints
 from betterlite._router import settings
 from betterlite._router.calls import RouterCalls, native_errors
+from betterlite._router.chat import RouterChat
 from betterlite._router.endpoints import RouterEndpoints
 from betterlite._router_types import RetryPolicy, RouterGeneralSettings, RouterModelGroupAliasItem
 from betterlite._settings.env import env_number
@@ -202,7 +203,7 @@ class Router(RouterCalls, RouterEndpoints):
         self.default_litellm_params: dict[str, CallValue] = (
             {} if default_litellm_params is None else deepcopy(dict(default_litellm_params))
         )
-        self.chat = settings.RouterChat(self, self.default_litellm_params)
+        self.chat = RouterChat(self, self.default_litellm_params)
         self.apply_default_settings()
 
     def _apply_options(self, options: settings.RouterOptions) -> None:

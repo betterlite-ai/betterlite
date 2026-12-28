@@ -28,6 +28,7 @@ from betterlite._completion.completion import settle_outcome
 from betterlite._completion.stream import CustomStreamWrapper
 from betterlite._custom_routing import CustomRoutingStrategyBase
 from betterlite._native import NativeError, NativeRouterEndpoints
+from betterlite._router.chat import RouterChat
 from betterlite._router.endpoint_table import endpoint_request, text_arguments
 from betterlite._router.settings import normalize_strategy, settings_text
 from betterlite._tool_calls import TOOL_CALLS
@@ -337,6 +338,7 @@ def test_build_chat(provider: CompletionServer, *, asynchronous: bool) -> None:
     if asynchronous:
         defaults["acompletion"] = True
     router = Router([model], default_litellm_params=defaults)
+    assert router.chat.__class__ is RouterChat
     assert router.chat.params["timeout"] == timeout
     assert router.chat.completions.params["timeout"] == timeout
     assert "acompletion" not in router.chat.params
