@@ -1,8 +1,33 @@
+use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use url::Url;
 
-use super::{HTTPX_NO_PROXY_PREFIX, ProxyPolicy};
+use super::{ProxyPolicy, bypasses, environment_proxies, parse_route};
+
+// Keep the policy's public NO_PROXY field slot while distinguishing URL matching from host matching.
+const HTTPX_NO_PROXY_PREFIX: &str = "\0";
+
+#[must_use]
+pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
+    let mut proxies = environment_proxies(environment);
+    let exclusions = proxies.remove("no").unwrap_or_default();
+    let primary = proxies
+        .into_iter()
+        .filter(|(name, _)| matches!(name.as_str(), "http" | "https" | "all"))
+        .map(|(name, value)| {
+            let prefix = if value.contains("://") { "" } else { "http://" };
+            let route = parse_route(&name, &format!("{prefix}{value}"), None);
+            (name, route)
+        })
+        .collect();
+    ProxyPolicy {
+        no_proxy: format!("{HTTPX_NO_PROXY_PREFIX}{exclusions}"),
+        primary,
+        fallback: BTreeMap::new(),
+        warnings: Vec::new(),
+    }
+}
 
 fn bypasses_url(exclusions: &str, target: &Url, scheme_proxy: bool) -> bool {
     let proxy_scheme = if scheme_proxy { target.scheme() } else { "all" };
@@ -66,27 +91,6 @@ fn matches_url(pattern: &Url, target: &Url) -> bool {
     }
 }
 
-fn bypasses(no_proxy: &str, host: &str) -> bool {
-    if no_proxy == "*" {
-        return true;
-    }
-    let lowered = host.to_lowercase();
-    let host_only = lowered
-        .rsplit_once(':')
-        .filter(|(_, port)| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
-        .map_or(lowered.as_str(), |(prefix, _)| prefix);
-    no_proxy
-        .split(',')
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
-        .any(|entry| {
-            let name = entry.trim_start_matches('.').to_lowercase();
-            let suffix = format!(".{name}");
-            // only an IPv6 host loses a tail to the port split, and it has no dots for a suffix
-            lowered.ends_with(&suffix) || host_only == name || lowered == name
-        })
-}
-
 pub(super) fn bypasses_http(policy: &ProxyPolicy, url: &Url) -> bool {
     policy
         .no_proxy
@@ -98,10 +102,4 @@ pub(super) fn bypasses_http(policy: &ProxyPolicy, url: &Url) -> bool {
             },
             |exclusions| bypasses_url(exclusions, url, policy.primary.contains_key(url.scheme())),
         )
-}
-
-pub(super) fn bypasses_websocket(no_proxy: &str, url: &Url) -> bool {
-    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
-    url.port_or_known_default()
-        .is_some_and(|port| bypasses(no_proxy, &format!("{host}:{port}")))
 }

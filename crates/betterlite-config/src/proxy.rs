@@ -12,11 +12,8 @@ use url::Url;
 
 use crate::types::ProxyTrust;
 
-mod bypass;
-use bypass::{bypasses_http, bypasses_websocket};
-
-// Keep the policy's public NO_PROXY field slot while distinguishing URL matching from host matching.
-const HTTPX_NO_PROXY_PREFIX: &str = "\0";
+pub mod bypass;
+use bypass::bypasses_http;
 
 #[derive(Debug, Clone)]
 pub struct ProxyPolicy {
@@ -99,59 +96,53 @@ impl ProxyPolicy {
     }
 
     #[must_use]
-    pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> Self {
-        let mut proxies = environment_proxies(environment);
-        let exclusions = proxies.remove("no").unwrap_or_default();
-        let primary = proxies
-            .into_iter()
-            .filter(|(name, _)| matches!(name.as_str(), "http" | "https" | "all"))
-            .map(|(name, value)| {
-                let prefix = if value.contains("://") { "" } else { "http://" };
-                let route = parse_route(&name, &format!("{prefix}{value}"), None);
-                (name, route)
-            })
-            .collect();
-        Self {
-            no_proxy: format!("{HTTPX_NO_PROXY_PREFIX}{exclusions}"),
-            primary,
-            fallback: BTreeMap::new(),
-            warnings: Vec::new(),
-        }
-    }
-
-    #[must_use]
     pub fn route(&self, url: &Url) -> Option<&ProxyRoute> {
-        let scheme = url.scheme();
-        let excluded = bypasses_http(self, url);
-        self.lookup(excluded, &[scheme, "all"], Some(scheme))
+        lookup(
+            bypasses_http(self, url),
+            &[
+                (&self.primary, url.scheme()),
+                (&self.primary, "all"),
+                (&self.fallback, url.scheme()),
+            ],
+        )
     }
 
     // websockets' get_proxy: NO_PROXY on "host:port", then one scheme order, and never ALL_PROXY or the netrc fallback
     #[must_use]
     pub fn websocket_route(&self, url: &Url) -> Option<&ProxyRoute> {
-        let schemes: &[&str] = if url.scheme() == "wss" {
-            &["wss", "socks", "https"]
+        let host = url.host_str().unwrap_or_default();
+        let bypass_target = url
+            .port_or_known_default()
+            .map(|port| format!("{}:{port}", host.trim_matches(['[', ']'])));
+        let candidates: &[(&BTreeMap<String, ProxyRoute>, &str)] = if url.scheme() == "wss" {
+            &[
+                (&self.primary, "wss"),
+                (&self.primary, "socks"),
+                (&self.primary, "https"),
+            ]
         } else {
-            &["ws", "socks", "https", "http"]
+            &[
+                (&self.primary, "ws"),
+                (&self.primary, "socks"),
+                (&self.primary, "https"),
+                (&self.primary, "http"),
+            ]
         };
-        let excluded = bypasses_websocket(&self.no_proxy, url);
-        self.lookup(excluded, schemes, None)
+        let excluded = bypass_target.is_some_and(|target| bypasses(&self.no_proxy, &target));
+        lookup(excluded, candidates)
     }
+}
 
-    fn lookup(
-        &self,
-        excluded: bool,
-        primary_schemes: &[&str],
-        fallback_scheme: Option<&str>,
-    ) -> Option<&ProxyRoute> {
-        if excluded {
-            return None;
-        }
-        primary_schemes
-            .iter()
-            .find_map(|scheme| self.primary.get(*scheme))
-            .or_else(|| fallback_scheme.and_then(|scheme| self.fallback.get(scheme)))
+fn lookup<'policy>(
+    excluded: bool,
+    candidates: &[(&'policy BTreeMap<String, ProxyRoute>, &str)],
+) -> Option<&'policy ProxyRoute> {
+    if excluded {
+        return None;
     }
+    candidates
+        .iter()
+        .find_map(|(routes, scheme)| routes.get(*scheme))
 }
 
 fn environment_proxies(environment: &BTreeMap<String, String>) -> BTreeMap<String, String> {
@@ -211,6 +202,27 @@ fn fallback_routes(
         }
     }
     routes
+}
+
+fn bypasses(no_proxy: &str, host: &str) -> bool {
+    if no_proxy == "*" {
+        return true;
+    }
+    let lowered = host.to_lowercase();
+    let host_only = lowered
+        .rsplit_once(':')
+        .filter(|(_, port)| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
+        .map_or(lowered.as_str(), |(prefix, _)| prefix);
+    no_proxy
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| {
+            let name = entry.trim_start_matches('.').to_lowercase();
+            let suffix = format!(".{name}");
+            // only an IPv6 host loses a tail to the port split, and it has no dots for a suffix
+            host_only == name || lowered == name || lowered.ends_with(&suffix)
+        })
 }
 
 fn parse_route(name: &str, value: &str, netrc: Option<&Netrc>) -> ProxyRoute {

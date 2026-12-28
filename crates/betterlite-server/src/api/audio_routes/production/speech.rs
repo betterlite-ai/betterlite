@@ -3,6 +3,7 @@ use std::future::{Future, ready};
 use std::sync::Arc;
 
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::proxy::bypass::resolve_httpx;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::runway::speech::response::task_limits;
 use betterlite_core::api::speech_call::call::SpeechCall;
@@ -166,7 +167,7 @@ async fn task_client(
     let limits =
         task_limits(state.config.sections.routing_timeouts.global).map_err(client_failure)?;
     let tls = TlsPolicy::resolve(&state.config, environment, None).map_err(client_failure)?;
-    let policy = Arc::new(ProxyPolicy::resolve_httpx(environment));
+    let policy = Arc::new(resolve_httpx(environment));
     build_client(state, tls, limits, policy).await
 }
 
@@ -195,7 +196,7 @@ impl Submission {
                 .map_err(client_failure)?
                 .unwrap_or(false);
         let policy = if httpx {
-            Arc::new(ProxyPolicy::resolve_httpx(environment))
+            Arc::new(resolve_httpx(environment))
         } else {
             Arc::clone(&state.shared.client.policy)
         };

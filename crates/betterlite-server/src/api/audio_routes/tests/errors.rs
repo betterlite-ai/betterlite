@@ -7,6 +7,7 @@ use axum::body::Body;
 use axum::http::StatusCode;
 use axum::response::Response;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::proxy::bypass::resolve_httpx;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::ProxyTrust;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
@@ -941,7 +942,7 @@ fn assert_httpx_route(name: &str, bypass: &str, target: &str, proxied: bool) {
         (name.to_owned(), String::from("http://127.0.0.1:8080")),
         (String::from("NO_PROXY"), bypass.to_owned()),
     ]);
-    let policy = ProxyPolicy::resolve_httpx(&environment);
+    let policy = resolve_httpx(&environment);
     assert_eq!(
         policy.route(&Url::parse(target).unwrap()).is_some(),
         proxied
