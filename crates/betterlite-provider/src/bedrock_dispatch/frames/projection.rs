@@ -1,7 +1,7 @@
 use super::failure::Failure;
 use super::usage::UsageRecord;
 use crate::openai_dispatch::ReportedUsage;
-use crate::stream_frames::StreamUsageState;
+use crate::stream_frames::{StreamTokens, StreamUsageState};
 use betterlite_bedrock::{
     converse_events::response::{ConverseChunk, ConverseDelta},
     converse_usage::Usage as ConverseUsage,
@@ -25,7 +25,7 @@ use betterlite_streaming::stream_chunk_shaping::{
 use betterlite_streaming::stream_usage_assembly::accumulate::{UsageCounts, absorb_usage_counts};
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::de::Error as _;
 use serde_json::Number;
 #[derive(Serialize)]
 pub(super) struct Frame<Delta, Tokens> {
@@ -200,16 +200,16 @@ pub enum UsageMode {
     Grafted,
 }
 
-pub fn frame(
-    event: &[u8],
-    model: &str,
-    include_usage: bool,
-    mode: UsageMode,
-) -> Result<Option<Json>, ChunkError> {
+pub type Projection = Result<Option<Json>, ChunkError>;
+pub fn frame(event: &[u8], model: &str, include_usage: bool, mode: UsageMode) -> Projection {
     let mut state = StreamUsageState::default();
     match mode {
         UsageMode::Typed => typed_frame(event, model, include_usage, &mut state),
-        UsageMode::Grafted => project::<UsageRecord>(event, model, include_usage, &state),
+        UsageMode::Grafted => project(event, model, include_usage, |raw| {
+            let mut usage: UsageRecord = serde_json::from_slice(&serde_json::to_vec(&raw)?)?;
+            usage.fill_completion_details();
+            serde_json::from_value(serde_json::to_value(usage)?).map(Some)
+        }),
     }
 }
 
@@ -218,46 +218,48 @@ pub fn typed_frame(
     model: &str,
     include_usage: bool,
     state: &mut StreamUsageState,
-) -> Result<Option<Json>, ChunkError> {
-    let observed: StreamRecord = serde_json::from_slice(event)?;
-    state.observe(&observed);
-    project::<ReportedUsage<ChatUsage>>(event, model, include_usage, state)
+) -> Projection {
+    let chunk: StreamRecord = serde_json::from_slice(event)?;
+    state.observe(&chunk);
+    project(event, model, include_usage, |raw| {
+        if raw.is_empty() && state.cost.is_none() {
+            return Err(serde_json::Error::missing_field("prompt_tokens"));
+        }
+        let report: ReportedUsage<StreamTokens> =
+            serde_json::from_slice(&serde_json::to_vec(&raw)?)?;
+        if let Some(cost) = report.cost {
+            state.cost = Some(cost);
+            // LiteLLM saves interim prices for the closing usage and sends just the text delta.
+            if chunk.choices.into_iter().any(|choice| {
+                let text = choice.delta.and_then(|delta| delta.content);
+                choice.finish_reason.is_none() && text.is_some_and(|part| !part.is_empty())
+            }) {
+                return Ok(None);
+            }
+        }
+        let mut usage = ChatUsage::from(report.tokens);
+        state.apply(&mut usage);
+        if let Some(cost) = &state.cost {
+            let value = serde_json::to_value(cost)?;
+            usage.passthrough.insert(String::from("cost"), value);
+        }
+        serde_json::from_value(serde_json::to_value(usage)?).map(Some)
+    })
 }
 
-trait UsageDetails {
-    fn fill_details(&mut self, state: &StreamUsageState);
-}
-
-impl UsageDetails for ReportedUsage<ChatUsage> {
-    fn fill_details(&mut self, state: &StreamUsageState) {
-        state.apply(&mut self.tokens);
-    }
-}
-
-impl UsageDetails for UsageRecord {
-    fn fill_details(&mut self, _state: &StreamUsageState) {
-        self.fill_completion_details();
-    }
-}
-
-fn project<U>(
-    event: &[u8],
-    model: &str,
-    include_usage: bool,
-    state: &StreamUsageState,
-) -> Result<Option<Json>, ChunkError>
+fn project<F>(event: &[u8], model: &str, include_usage: bool, project_usage: F) -> Projection
 where
-    U: DeserializeOwned + UsageDetails + Serialize,
+    F: FnOnce(JsonObject) -> serde_json::Result<Option<Json>>,
 {
     let mut body: JsonObject = serde_json::from_slice(event)?;
     let usage = body.shift_remove("usage");
     let Some(mut reply) = parse_body(body, model, include_usage)? else {
         return Ok(None);
     };
-    if include_usage && let Some(raw @ Json::Object(_)) = usage {
-        let mut parsed: U = serde_json::from_slice(&serde_json::to_vec(&raw)?)?;
-        parsed.fill_details(state);
-        let projected: Json = serde_json::from_value(serde_json::to_value(parsed)?)?;
+    if include_usage
+        && let Some(Json::Object(raw)) = usage
+        && let Some(projected) = project_usage(raw)?
+    {
         reply.insert(String::from("usage"), projected);
     }
     Ok(Some(Json::Object(reply)))

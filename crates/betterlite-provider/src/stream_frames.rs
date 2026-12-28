@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::sync::{Mutex, PoisonError};
 
@@ -20,9 +21,11 @@ use betterlite_streaming::stream_chunk_shaping::records::{
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream, Stream};
+use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::bedrock_dispatch::frames::projection::typed_frame;
+use crate::openai_dispatch::ReportedCost;
 
 mod reasoning;
 
@@ -191,27 +194,46 @@ fn failed<S>(frames: &mut Frames<S>, error: &dyn Display, stage: &'static str) -
     Step::Fail(HttpError::Timeout)
 }
 
+#[derive(Deserialize)]
+pub(crate) struct StreamTokens {
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+    prompt_tokens_details: Option<BTreeMap<String, Option<u64>>>,
+    completion_tokens_details: Option<BTreeMap<String, Option<u64>>>,
+}
+
+impl From<StreamTokens> for ChatUsage {
+    fn from(counts: StreamTokens) -> Self {
+        let prompt_tokens = counts.prompt_tokens.unwrap_or_default();
+        let completion_tokens = counts.completion_tokens.unwrap_or_default();
+        Self {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens: counts
+                .total_tokens
+                .unwrap_or_else(|| prompt_tokens.saturating_add(completion_tokens)),
+            prompt_tokens_details: counts.prompt_tokens_details,
+            completion_tokens_details: counts.completion_tokens_details,
+            passthrough: BTreeMap::new(),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct StreamUsageState {
     non_text: bool,
     reasoning: String,
+    pub(crate) cost: Option<ReportedCost>,
 }
 
 impl StreamUsageState {
     pub fn observe(&mut self, chunk: &StreamRecord) {
-        let first_reasoning = chunk
-            .choices
-            .first()
-            .and_then(|choice| choice.delta.as_ref())
-            .and_then(|delta| delta.reasoning_content.as_deref())
-            .is_some();
-        for choice in &chunk.choices {
-            let Some(delta) = choice.delta.as_ref() else {
-                continue;
-            };
-            if delta.carries_more_than_text() {
-                self.non_text = true;
-            }
+        let choices = &chunk.choices;
+        let first = choices.first().and_then(|choice| choice.delta.as_ref());
+        let first_reasoning = first.is_some_and(|delta| delta.reasoning_content.is_some());
+        for delta in choices.iter().filter_map(|choice| choice.delta.as_ref()) {
+            self.non_text |= delta.carries_more_than_text();
             if first_reasoning && let Some(text) = delta.reasoning_content.as_deref() {
                 self.reasoning.push_str(text);
             }

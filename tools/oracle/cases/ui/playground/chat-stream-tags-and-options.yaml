@@ -88,6 +88,14 @@ upstream:
       - '{"id":"chatcmpl-unknown","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
       - '{"id":"chatcmpl-unknown","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[],"usage":{"prompt_tokens":6,"completion_tokens":2,"total_tokens":8,"cost":"unpriced"}}'
       - '[DONE]'
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-cost-only","object":"chat.completion.chunk","created":1700000023,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-cost-only","object":"chat.completion.chunk","created":1700000023,"model":"brief","choices":[{"index":0,"delta":{"content":"Pear."},"finish_reason":null}]}'
+      - '{"id":"chatcmpl-cost-only","object":"chat.completion.chunk","created":1700000023,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '{"id":"chatcmpl-cost-only","object":"chat.completion.chunk","created":1700000023,"model":"brief","choices":[],"usage":{"cost":0.0007}}'
+      - '[DONE]'
 steps:
   - request:
       method: POST
@@ -205,6 +213,17 @@ steps:
         model: concise
         litellm_trace_id: playground-trace-unknown
         messages: [{role: user, content: Identify the fruit.}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: *short-stream
+  # A provider can report a price without any token totals.
+  - request:
+      method: POST
+      path: /chat/completions
+      body:
+        model: concise
+        litellm_trace_id: playground-trace-cost-only
+        messages: [{role: user, content: Name another fruit.}]
         stream: true
         stream_options: {include_usage: true}
     compare: *short-stream

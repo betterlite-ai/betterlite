@@ -22,17 +22,19 @@ upstream:
     headers: {content-type: text/event-stream}
     events:
       - '{"id":"chatcmpl-price","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      # The correction to zero survives the final report's null cost.
       - >-
         {"id":"chatcmpl-price","object":"chat.completion.chunk","created":1700000000,"model":"brief",
-        "choices":[{"index":0,"delta":{"content":"Plu"},"finish_reason":null}]}
+        "choices":[{"index":0,"delta":{"content":"Plu"},"finish_reason":null}],
+        "usage":{"prompt_tokens":8,"completion_tokens":1,"total_tokens":9,"cost":0.001}}
       - >-
         {"id":"chatcmpl-price","object":"chat.completion.chunk","created":1700000000,"model":"brief",
-        "choices":[{"index":0,"delta":{"content":"to."},"finish_reason":null}]}
+        "choices":[{"index":0,"delta":{"content":"to."},"finish_reason":null}],
+        "usage":{"prompt_tokens":8,"completion_tokens":2,"total_tokens":10,"cost":0.0}}
       - '{"id":"chatcmpl-price","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
-      # The final usage reports numeric zero, which the response comparison checks exactly.
       - >-
         {"id":"chatcmpl-price","object":"chat.completion.chunk","created":1700000000,"model":"brief",
-        "choices":[],"usage":{"prompt_tokens":8,"completion_tokens":3,"total_tokens":11,"cost":0.0}}
+        "choices":[],"usage":{"prompt_tokens":8,"completion_tokens":3,"total_tokens":11,"cost":null}}
       - '[DONE]'
 compare:
   headers: [content-type]
