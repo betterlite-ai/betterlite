@@ -1,27 +1,27 @@
 #![cfg(test)]
 
+use std::collections::BTreeSet;
+
 use super::template_name;
-use crate::connection::{PostgresFixture, RandomDatabaseName};
 use crate::seed::FixtureSeed;
 use crate::seed_sql::schema_statements;
-use crate::tests::{connect_client, postgres_url};
+use crate::tests::{configured_fixture, connect_client, fixture_scalar, postgres_url};
 
 #[tokio::test]
 async fn concurrent_fixtures_clone_one_published_template() {
     let admin_url = postgres_url();
     let seed = FixtureSeed::default();
-    let mut first_task = PostgresFixture::provision_with_name_generator(
-        Some(&admin_url),
-        &seed,
-        &mut RandomDatabaseName,
-    );
-    let mut second_task = PostgresFixture::provision_with_name_generator(
-        Some(&admin_url),
-        &seed,
-        &mut RandomDatabaseName,
-    );
-    let first = first_task.resolve().await.unwrap();
-    let second = second_task.resolve().await.unwrap();
+    let provision = || async {
+        let fixture = configured_fixture(&admin_url, &seed).await;
+        let insert = r#"INSERT INTO "LiteLLM_UserTable" ("user_id") VALUES ('member') RETURNING current_database()"#;
+        let database = fixture_scalar::<String>(&fixture, insert).await;
+        fixture.close_async().await.unwrap();
+        database
+    };
+    // The management tests start four copies of the same schema at once in CI.
+    let (first, second, third, fourth) =
+        tokio::join!(provision(), provision(), provision(), provision());
+    assert_eq!(BTreeSet::from([first, second, third, fourth]).len(), 4);
     let (name, _) = template_name(&schema_statements(&seed).await.unwrap());
     let (admin, _driver) = connect_client(&admin_url).await;
     let row = admin
@@ -33,6 +33,4 @@ async fn concurrent_fixtures_clone_one_published_template() {
         .unwrap();
     assert!(row.get::<_, bool>(0));
     assert!(!row.get::<_, bool>(1));
-    first.close_async().await.unwrap();
-    second.close_async().await.unwrap();
 }
