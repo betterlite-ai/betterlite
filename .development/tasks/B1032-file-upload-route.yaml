@@ -67,6 +67,7 @@ description: >-
   Credential fallbacks: a call that leaves its Azure base, version or key, its Vertex project, location or credentials, or the Anthropic batch base or key unset reads them through ResourceSdkSettings' async azure_credentials, vertex_target and vertex_credential_text over Shared.live_secrets (B10479), never the section's environment fields.
 scope:
   paths:
+  - "crates/betterlite-core/src/api/file_upload_routing/route.rs"
   - crates/betterlite-server/Cargo.toml
   - crates/betterlite-server/src/api/file_upload_route.rs
   - crates/betterlite-server/src/api/file_upload_route/**
@@ -240,8 +241,8 @@ dod:
     the corresponding booleans; an unrecognized value gives 422 detail with type=bool_parsing,
     loc=[body,passthrough],msg="Input should be a valid boolean, unable to interpret input" before
     orchestration. general_settings.max_batch_file_size_mb="1" or true is coerced to 1 by this route's
-    adapter; 1.5 fails with 500/internal_server_error/null/"500" and the adapter's int_from_float error,
-    without provider upload. Team enforced_file_expires_after={anchor:created_at,seconds:true} sends 1;
+    adapter; 1.5 is refused at config load by the file_upload_validation section (ConfigError::InvalidScalar),
+    not on each batch upload as LiteLLM does, and the deviations row records it. Team enforced_file_expires_after={anchor:created_at,seconds:true} sends 1;
     seconds=1.9 truncates to 1. These are not client-positive-range validations. All route exceptions
     invoke the failure hook before EXCEPTION "litellm.proxy.proxy_server.create_file(): Exception
     occured - <error>"; successful expiry selection emits DEBUG "create_file expires_after: <value>".
@@ -325,6 +326,11 @@ oracle_cases:
 - tools/oracle/cases/api/file-upload-route/required-upload-fields.yaml
 - tools/oracle/cases/api/file-upload-route/upload-form-and-configuration-edges.yaml
 deviations:
+- what: >-
+    general_settings.max_batch_file_size_mb=1.5 is refused at config load, where LiteLLM loads it and then fails every
+    batch upload with 500 and pydantic's int_from_float error.
+  why: A fractional size cap is a config mistake, so it stops at the named key at startup instead of breaking each upload (architect 12-26, per Max's fix-and-record rule for LiteLLM bugs).
+  link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L668-L673
 - what: >-
     Managed multi-model uploads currently return 500/internal_server_error/param=null/code="500" with "Managed files
     hook not found" and make no provider calls. betterlite builds no managed files.

@@ -7,11 +7,17 @@ use betterlite_server_mcp::mcp::startup_diagnostics::check_separator;
 
 use crate::app::mcp::core::McpCore;
 use crate::app::mcp::core::health::McpHealth;
+use crate::app::mcp::identity::McpIdentity;
+use crate::app::mcp::tokens::McpTokens;
+use crate::app::mcp::upstream::{McpUpstream, UpstreamBuildError};
 use crate::state::ServerState;
 
 // LiteLLM's MCP module globals: one value per process that the keyed routes, the public routes and start all read
 pub struct McpState {
     pub core: McpCore,
+    pub identity: McpIdentity,
+    pub tokens: McpTokens,
+    pub upstream: Result<Arc<McpUpstream>, Arc<UpstreamBuildError>>,
 }
 
 impl McpState {
@@ -33,6 +39,17 @@ impl McpState {
         }
         // LiteLLM probes the separator at import time, so an invalid one warns once per process
         check_separator(&core.settings.prefix_separator);
-        Self { core }
+        let identity = McpIdentity::build(&core, &state.config, &state.shared);
+        identity.gateway.bind(state);
+        let tokens = McpTokens::build(&core, &identity, &state.shared);
+        let upstream = McpUpstream::build(&core, &tokens, state)
+            .map(Arc::new)
+            .map_err(Arc::new);
+        Self {
+            core,
+            identity,
+            tokens,
+            upstream,
+        }
     }
 }

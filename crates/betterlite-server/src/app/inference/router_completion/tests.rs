@@ -5,6 +5,7 @@ mod budget_selection;
 pub(crate) mod check_loggers;
 mod compaction;
 pub(crate) mod cooldown_selection;
+mod fallback_errors;
 mod runtime_settings;
 
 use std::collections::BTreeMap;

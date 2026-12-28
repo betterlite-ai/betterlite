@@ -5,25 +5,28 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::loader::ConfigLoader;
-use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_router::semantic_router::service::CallerContext;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
 };
-use betterlite_sdk::router_single_calls::RouterSingleCalls;
+use betterlite_sdk::router_completion::types::AttemptScope;
+use betterlite_sdk::router_single_calls::{AsyncCall, RouterSingleCalls};
 use betterlite_semantic::EmbedError;
 use indexmap::IndexMap;
+use uuid::Uuid;
 
 use super::{Embed, query_request, route_embed};
 use crate::app::inference::router_calls::assemble;
 use crate::app::inference::router_calls::tests::sdk_call;
+use crate::app::inference::router_completion::tests::install_router;
 use crate::app::inference::router_completion::{proxy_seam, router_completion};
 use crate::routes::tests::state_for;
 use crate::routing::semantic_router::proxy_server_request;
 
 const CONFIG: &str = "model_list:\n  - model_name: embed\n    model_info:\n      id: embed-one\n    litellm_params:\n      model: openai/text-embedding-3-small\n      api_base: http://127.0.0.1:1/v1\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n";
+const VOYAGE_CONFIG: &str = "model_list:\n  - model_name: embed\n    model_info:\n      id: embed-one\n    litellm_params:\n      model: voyage/voyage-multimodal-3\n      api_key: deployment-key\nrouter_settings:\n  routing_strategy: simple-shuffle\n  num_retries: 0\n";
 const EMBEDDINGS: &str = r#"{"object":"list","model":"text-embedding-3-small","data":[{"object":"embedding","index":0,"embedding":[0.5,1.0]},{"object":"embedding","index":1,"embedding":[2.0,-1.5]}]}"#;
 
 #[derive(Clone, Copy)]
@@ -88,20 +91,14 @@ struct Calls {
     asynchronous: Arc<FakeExecutor>,
 }
 
-fn calls(answer: Answer) -> Calls {
+fn calls_from(source: &str, answer: Answer) -> Calls {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load(CONFIG)
+    .load(source)
     .unwrap();
     let state = state_for(&config);
-    assert!(
-        state
-            .shared
-            .router
-            .install_from_config(&state.config, false, RouterConstruction::default())
-            .unwrap()
-    );
+    assert!(install_router(&state, false));
     let blocking = Arc::new(FakeExecutor {
         answer,
         seen: Mutex::new(Vec::new()),
@@ -175,7 +172,7 @@ fn caller() -> CallerContext {
 
 #[tokio::test]
 async fn route_embedder_documents_run_the_blocking_embedding_call() {
-    let calls = calls(Answer::Vectors);
+    let calls = calls_from(CONFIG, Answer::Vectors);
     let texts_in = vec![String::from("first"), String::from("second")];
     let vectors = route_embed(&calls.single, "embed", Embed::Documents(texts_in))
         .await
@@ -191,10 +188,12 @@ async fn route_embedder_documents_run_the_blocking_embedding_call() {
 
 #[tokio::test]
 async fn route_embedder_query_runs_the_async_embedding_call_with_the_caller_fields() {
-    let calls = calls(Answer::Vectors);
+    let calls = calls_from(CONFIG, Answer::Vectors);
+    let request = query_request("embed", "the whole question", &caller());
+    assert!(!request.contains_key("litellm_trace_id"));
     let call = Embed::Query {
         text: String::from("the whole"),
-        request: Box::new(query_request("embed", "the whole question", &caller())),
+        request: Box::new(request),
     };
     let vectors = route_embed(&calls.single, "embed", call).await.unwrap();
     assert_eq!(vectors, decoded());
@@ -216,15 +215,16 @@ async fn route_embedder_query_runs_the_async_embedding_call_with_the_caller_fiel
         args.get("proxy_server_request"),
         Some(&proxy_server_request("embed", "the whole question"))
     );
-    assert_eq!(
-        args.get("turn_off_message_logging"),
-        Some(&Json::Bool(true))
-    );
+    let logging = args.get("turn_off_message_logging");
+    assert_eq!(logging, Some(&Json::Bool(true)));
     assert_eq!(
         args.get("litellm_session_id"),
         Some(&Json::Text(String::from("session-1")))
     );
-    assert!(!args.contains_key("litellm_trace_id"));
+    let Some(Json::Text(trace)) = args.get("litellm_trace_id") else {
+        panic!("the fallback dispatcher must assign a trace id");
+    };
+    assert_eq!(Uuid::parse_str(trace).unwrap().get_version_num(), 4);
     drop(seen);
 }
 
@@ -249,7 +249,7 @@ fn route_embedder_query_request_sends_a_null_flag_and_no_session_ids_when_the_ca
 
 #[tokio::test]
 async fn route_embedder_a_stream_answer_is_an_error_on_both_calls() {
-    let calls = calls(Answer::Stream);
+    let calls = calls_from(CONFIG, Answer::Stream);
     let first = Embed::Documents(vec![String::from("first")]);
     let documents = route_embed(&calls.single, "embed", first).await;
     let call = Embed::Query {
@@ -261,4 +261,26 @@ async fn route_embedder_a_stream_answer_is_an_error_on_both_calls() {
     assert!(matches!(query, Err(EmbedError::Other(_))));
     assert_eq!(calls.blocking.seen.lock().unwrap().len(), 1);
     assert_eq!(calls.asynchronous.seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn voyage_embedding_keeps_multimodal_content_objects() {
+    let calls = calls_from(VOYAGE_CONFIG, Answer::Vectors);
+    let input: Json =
+        serde_json::from_str(r#"[{"content":[{"type":"text","text":"hi"}]}]"#).unwrap();
+    calls
+        .single
+        .async_call(
+            "embed",
+            AsyncCall::Embedding(input.clone()),
+            IndexMap::new(),
+            &AttemptScope::default(),
+        )
+        .await
+        .unwrap();
+    assert!(calls.blocking.seen.lock().unwrap().is_empty());
+    let seen = calls.asynchronous.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].call_type, "aembedding");
+    assert_eq!(seen[0].args.get("input"), Some(&input));
 }

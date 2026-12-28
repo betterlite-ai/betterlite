@@ -239,7 +239,7 @@ async fn post_stream_line_past_the_bound_is_a_line_failure() {
     let scripted = respond(
         StatusCode::OK,
         "text/event-stream",
-        "data: past-the-bound\n\n",
+        "data: ok\ndata: bad\ndata: past-the-bound\n\n",
     );
     let (lines, _seen) = exchange([scripted], Duration::ZERO, async |base: String| {
         let url = format!("{base}{RUNTIME_PATH}");
@@ -255,6 +255,8 @@ async fn post_stream_line_past_the_bound_is_a_line_failure() {
         streamed.lines.collect::<Vec<_>>().await
     })
     .await;
+    assert_eq!(lines[0].as_ref().unwrap(), "data: ok");
+    assert_eq!(lines.len(), 2);
     assert!(
         lines
             .iter()

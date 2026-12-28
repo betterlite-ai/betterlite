@@ -77,7 +77,7 @@ pub(crate) async fn install_rule(
         registry: Arc::new(setup.state.virtual_key_routes.registry_snapshot()),
         names,
         resolve_model: model_resolver(&setup.state),
-        managed: None,
+        managed: setup.state.auth_admission.managed.clone(),
         checks,
         end_users: Arc::clone(&setup.ports.end_users),
         state: Arc::clone(&setup.state),

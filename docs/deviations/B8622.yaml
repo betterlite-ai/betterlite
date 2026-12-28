@@ -1,0 +1,6 @@
+task: B8622
+deviations:
+  - what: OAuth sessions use the response cache for a second encrypted copy only when its configured type is Redis.
+    why: B8622 requires local response caches to leave session storage to the process table and any database draft. LiteLLM also accepts its local backend because that backend implements asynchronous reads and writes.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L500
+kept_bugs: []

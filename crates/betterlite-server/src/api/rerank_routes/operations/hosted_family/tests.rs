@@ -12,6 +12,7 @@ const FIREWORKS_AI: &str = "fireworks_ai/qwen3-reranker-8b";
 const HUGGINGFACE_REPLY: &str = r#"[{"index":1,"score":0.2},{"index":0,"score":0.9}]"#;
 const COHERE_REPLY: &str = r#"{"id":"azure-1","results":[{"index":1,"relevance_score":0.2},{"index":0,"relevance_score":0.9}],"meta":{"billed_units":{"search_units":1}}}"#;
 const FIREWORKS_REPLY: &str = r#"{"id":"fireworks-1","data":[{"index":1,"relevance_score":0.2},{"index":0,"relevance_score":0.9}],"usage":{"prompt_tokens":3,"total_tokens":3}}"#;
+const RETURN_DOCUMENTS: &str = r#","return_documents":true"#;
 const HUGGINGFACE_BODY: &str = r#"{"raw_scores":false,"truncate":false,"truncation_direction":"Right","query":"q","texts":["a","b"],"return_text":true}"#;
 const AZURE_AI_BODY: &str = r#"{"model":"cohere-rerank-v3-english","query":"q","documents":["a","b"],"return_documents":true}"#;
 const FIREWORKS_AI_BODY: &str = r#"{"model":"fireworks/qwen3-reranker-8b","query":"q","documents":["a","b"],"return_documents":true}"#;
@@ -47,20 +48,25 @@ fn call(key: Option<&str>, serving: &Serving) -> String {
 
 // get_api_credentials computes Hugging Face's base chain even with a key, then drops it
 #[rstest]
-#[case::huggingface(HUGGINGFACE, HUGGINGFACE_REPLY, "/rerank", HUGGINGFACE_BODY, &["HF_API_BASE", "HUGGINGFACE_API_BASE"])]
-#[case::azure_ai(AZURE_AI, COHERE_REPLY, "/v1/rerank", AZURE_AI_BODY, &[])]
-#[case::fireworks_ai(FIREWORKS_AI, FIREWORKS_REPLY, "/inference/v1/rerank", FIREWORKS_AI_BODY, &[])]
+#[case::huggingface(HUGGINGFACE, HUGGINGFACE_REPLY, "/rerank", ("", r#"{"raw_scores":false,"truncate":false,"truncation_direction":"Right","query":"q","texts":["a","b"]}"#), &["HF_API_BASE", "HUGGINGFACE_API_BASE"])]
+#[case::azure_ai(AZURE_AI, COHERE_REPLY, "/v1/rerank", ("", r#"{"model":"cohere-rerank-v3-english","query":"q","documents":["a","b"]}"#), &[])]
+#[case::fireworks_ai(FIREWORKS_AI, FIREWORKS_REPLY, "/inference/v1/rerank", ("", r#"{"model":"fireworks/qwen3-reranker-8b","query":"q","documents":["a","b"]}"#), &[])]
+#[case::huggingface_with_documents(HUGGINGFACE, HUGGINGFACE_REPLY, "/rerank", (RETURN_DOCUMENTS, HUGGINGFACE_BODY), &["HF_API_BASE", "HUGGINGFACE_API_BASE"])]
+#[case::azure_ai_with_documents(AZURE_AI, COHERE_REPLY, "/v1/rerank", (RETURN_DOCUMENTS, AZURE_AI_BODY), &[])]
+#[case::fireworks_ai_with_documents(FIREWORKS_AI, FIREWORKS_REPLY, "/inference/v1/rerank", (RETURN_DOCUMENTS, FIREWORKS_AI_BODY), &[])]
 #[tokio::test]
 async fn hosted_call_key_and_base_post_litellm_request(
     #[case] model: &str,
     #[case] reply: &str,
     #[case] path: &str,
-    #[case] body: &str,
+    #[case] projection: (&str, &str),
     #[case] reads: &[&str],
 ) {
     let live = hosted(&[]);
     let serving = provider("200 OK", reply);
-    let extra = call(Some("call-key"), &serving);
+    let (options, body) = projection;
+    let mut extra = call(Some("call-key"), &serving);
+    extra.push_str(options);
     let (status, bytes) = live.rerank(model, &extra).await;
     assert_eq!(status, 200, "{:?}", error_body(&bytes));
     let sent = serving.finish().expect("the upstream request");

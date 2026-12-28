@@ -40,6 +40,7 @@ pub(super) fn build_parts(input: &Input) -> Parts {
         },
         image_billing: ImageBilling {
             image_count: 1,
+            provider_specific_fields: Vec::new(),
             size: None,
             quality: None,
             usage: None,

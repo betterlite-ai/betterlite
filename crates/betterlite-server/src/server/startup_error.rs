@@ -11,6 +11,7 @@ use thiserror::Error;
 
 use super::chat_setup::vertex_embedding::VertexEmbeddingSetupError;
 use super::error::ChatCallsError;
+use super::listener::ListenerError;
 use super::logging_start::SuccessInputsError;
 use super::parallel_limiter::error::ParallelLimiterError;
 use super::shared_state::SharedStateError;
@@ -18,6 +19,7 @@ use crate::alerting::bindings::AlertBindingError;
 use crate::app::callbacks::hooks::HookError;
 use crate::app::inference::router_calls::error::RouterCallsError;
 use crate::app::management::memory_sso::generation::SsoLoadError;
+use crate::app::mcp::upstream::UpstreamBuildError;
 use crate::proxy_logging::hooks_service::HooksServiceError;
 use crate::proxy_logging::translations::error::TranslationsError;
 use crate::state::sdk_callbacks::error::SdkCallbackError;
@@ -47,10 +49,14 @@ pub enum ServerError {
         source: io::Error,
     },
     #[error(transparent)]
+    Listener(#[from] ListenerError),
+    #[error(transparent)]
     ChatCalls {
         #[from]
         source: Arc<ChatCallsError>,
     },
+    #[error("MCP upstream initialization failed: {0}")]
+    McpUpstream(#[from] Arc<UpstreamBuildError>),
     #[error(transparent)]
     VertexEmbedding(#[from] VertexEmbeddingSetupError),
     #[error(transparent)]

@@ -1,0 +1,15 @@
+task: B8701
+deviations:
+  - what: PUT on a missing toolset returns 404 with the requested ID.
+    why: >-
+      Prisma 0.11 returns None on a missing update. LiteLLM only catches a raised
+      RecordNotFoundError and calls model_dump on None, causing a 500 before
+      the endpoint can send its intended 404.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/toolset_db.py#L151-L162
+  - what: DELETE on a missing toolset returns 404 with the requested ID.
+    why: >-
+      Prisma 0.11 also returns None on a missing delete. LiteLLM tries to
+      decode the absent row and raises a 500. The mounted route uses the
+      endpoint's 404 for this client error, including a repeated delete.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/toolset_db.py#L169-L177
+kept_bugs: []

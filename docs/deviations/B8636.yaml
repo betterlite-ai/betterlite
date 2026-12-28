@@ -1,0 +1,28 @@
+task: B8636
+deviations:
+  - what: >-
+      Vector search and create return HTTP 400 naming user_config and the operation
+      when routing selects the user_config branch. LiteLLM builds a router from
+      that configuration for the request.
+    why: >-
+      B10458 owns per-request vector routers. Until then the startup router cannot
+      honor this configuration, so the port rejects it before provider dispatch.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L513-L514
+  - what: >-
+      ConfigLoader rejects model_list[].litellm_params.project_id. LiteLLM merges
+      that deployment value into rerank calls and sends it to Watsonx.
+    why: >-
+      B002 owns the typed deployment schema and B8611 owns RouterParts::from_config.
+      Neither carries project_id. The HTTP cases use WATSONX_PROJECT_ID. The
+      rerank_watsonx_env_base and rerank_watsonx_provider_error tests use a live
+      deployment as the only source of project_id and check the provider body.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4943-L4958
+  - what: >-
+      ConfigLoader rejects model_list[].model_info.blocked. LiteLLM accepts
+      the flag and refuses a request with HTTP 403 when all deployments are blocked.
+    why: >-
+      B002 owns the typed model_info schema and B8611 owns RouterParts::from_config.
+      They carry id and access_groups but omit blocked. rerank_blocked and
+      vector_blocked_group exercise the refusal using blocked live deployments.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11758-L11763
+kept_bugs: []
