@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use betterlite_config::sections::includes::{IncludeError, MAX_CONFIG_BYTES};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_server_management::bucket_config::error::BucketConfigError;
 use rstest::rstest;
@@ -65,6 +67,40 @@ async fn reload_returns_the_file_config_as_its_own_baseline() {
 }
 
 #[tokio::test]
+async fn reload_uses_included_mcp_settings_in_the_baseline() {
+    let directory = TempDir::new().unwrap();
+    let path = write_config(
+        directory.path(),
+        "include: [servers.yaml]\nlitellm_settings: {public_mcp_servers: [old]}\n",
+    );
+    fs::write(
+        directory.path().join("servers.yaml"),
+        "general_settings: {store_model_in_db: false}\n\
+         litellm_settings: {drop_params: true, public_mcp_servers: [docs]}\n\
+         mcp_servers: {docs: {url: 'https://docs.example/mcp'}}\n",
+    )
+    .unwrap();
+    let mut overlay = state(false, &Arc::new(RecordingRuntime::default()));
+    let result = reload_config(
+        &mut overlay,
+        &file_source(&path),
+        None,
+        &mut BTreeMap::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.baseline.as_ref(), Some(&result.values));
+    assert_eq!(
+        result.values.into_iter().collect::<JsonValue>(),
+        json!({
+            "general_settings": {"store_model_in_db": false},
+            "litellm_settings": {"drop_params": true, "public_mcp_servers": ["docs"]},
+            "mcp_servers": {"docs": {"url": "https://docs.example/mcp"}}
+        })
+    );
+}
+
+#[tokio::test]
 async fn reload_without_a_path_returns_the_empty_sections() {
     let source = ConfigSource {
         config_file_path: None,
@@ -118,6 +154,44 @@ async fn reload_refuses_an_empty_config_file(#[case] yaml: &str) {
 async fn reload_refuses_a_config_file_that_is_not_a_mapping(#[case] yaml: &str) {
     let error = reload_file(yaml, &mut BTreeMap::new()).await.unwrap_err();
     assert!(matches!(error, OverlayError::ConfigNotMapping { .. }));
+}
+
+#[tokio::test]
+async fn reload_rejects_oversized_yaml_before_parsing() {
+    let padding = "x".repeat(usize::try_from(MAX_CONFIG_BYTES).unwrap());
+    let error = reload_file(&format!("[{padding}"), &mut BTreeMap::new())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, OverlayError::ReadConfigFile { source, .. }
+        if source.kind() == ErrorKind::FileTooLarge));
+}
+
+#[tokio::test]
+async fn reload_charges_nested_includes_to_the_root_budget() {
+    let directory = TempDir::new().unwrap();
+    let path = write_config(directory.path(), "include: [first.yaml]\n");
+    fs::write(
+        directory.path().join("first.yaml"),
+        "include: [last.yaml]\n",
+    )
+    .unwrap();
+    let last = directory.path().join("last.yaml");
+    let mut source = b"model_list: []\n# ".to_vec();
+    source.resize(usize::try_from(MAX_CONFIG_BYTES).unwrap(), b'x');
+    fs::write(&last, source).unwrap();
+    let mut overlay = state(false, &Arc::new(RecordingRuntime::default()));
+    let error = reload_config(
+        &mut overlay,
+        &file_source(&path),
+        None,
+        &mut BTreeMap::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(error, OverlayError::Includes(IncludeError::Read { path: failed, source: cause })
+        if failed == last && cause.kind() == ErrorKind::FileTooLarge)
+    );
 }
 
 #[tokio::test]
