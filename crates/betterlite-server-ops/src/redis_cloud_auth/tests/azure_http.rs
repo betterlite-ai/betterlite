@@ -444,7 +444,7 @@ fn replays_grant_retry_corpus() {
                 other => panic!("unexpected retry header {other}"),
             };
             assert_retry_delay(&fs::read(path)?, expected);
-            replayed += 1_usize;
+            replayed = replayed.checked_add(1).unwrap();
             Ok::<(), io::Error>(())
         })
         .unwrap();
@@ -481,7 +481,7 @@ fn absolute_retry_before_deadline() -> Ready<()> {
         retry_date,
         Duration::from_secs(30),
         &mut |_| {
-            posts += 1;
+            posts = posts.checked_add(1).unwrap();
             Ok(UpstreamResponse {
                 status: if posts == 1 { 429 } else { 200 },
                 headers: mem::take(&mut headers),
@@ -566,7 +566,10 @@ fn production_grant_clock() -> Ready<()> {
 #[case::fractional_clock(absolute_retry_before_deadline())]
 #[case::production_clock(production_grant_clock())]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn azure_http<Scenario: Future<Output = ()> + Send>(#[case] scenario: Scenario) {
+async fn azure_http<Scenario>(#[case] scenario: Scenario)
+where
+    Scenario: Future<Output = ()> + Send,
+{
     scenario.await;
 }
 

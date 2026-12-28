@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::io;
+use std::iter::repeat_with;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -460,10 +461,12 @@ fn transport_retry_limit(#[case] step: Attempt, #[case] expected: usize) {
         if source.get_ref().unwrap().is::<TransportError>()));
 }
 
+type RetrySleep = dyn Fn(&dyn Clock, Duration) + Send + Sync;
+
 struct ThrottledEndpoint {
     transport: Arc<FixtureTransport>,
     delay: &'static str,
-    sleep: Box<dyn Fn(&dyn Clock, Duration) + Send + Sync>,
+    sleep: Box<RetrySleep>,
 }
 
 impl Transport for ThrottledEndpoint {
@@ -839,8 +842,8 @@ async fn incomplete_grant_budget(
 ) {
     let fixture = Fixture::new(Vec::new());
     let failure = io::Error::other(broken_reply(response_bytes).await);
-    let mut replies = (0..throttles)
-        .map(|_| attempt(Some(Attempt::Throttled)))
+    let mut replies = repeat_with(|| attempt(Some(Attempt::Throttled)))
+        .take(throttles)
         .chain([Err(failure), attempt(None)]);
     let capture = Capture::default();
     let _guard = set_default(tracing_subscriber::registry().with(capture.clone()));
