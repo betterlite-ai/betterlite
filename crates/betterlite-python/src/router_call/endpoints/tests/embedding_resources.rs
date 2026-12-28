@@ -6,6 +6,7 @@ use crate::embeddings::{convert::EmbeddingArguments, request::build as embedding
 use crate::responses::session::SessionState;
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::{
+    multipart::{MultipartPart, encode},
     outbound::{OutboundRequest, RequestBody},
     transport_error::TransportError,
 };
@@ -636,14 +637,30 @@ fn endpoint_moderation_headers() {
 }
 
 #[rstest]
-#[case::generated("multipart/form-data", None)]
-#[case::explicit("multipart/form-data; boundary=chosen", Some("chosen"))]
-#[case::quoted(r#"multipart/form-data; boundary="Route-42""#, Some("Route-42"))]
-#[case::whitespace("multipart/form-data; boundary=chosen ; charset=UTF-8", Some("chosen"))]
-fn endpoint_moderation_multipart(#[case] content_type: &str, #[case] expected: Option<&str>) {
+#[case::generated("multipart/form-data", None, "hi")]
+#[case::explicit("multipart/form-data; boundary=chosen", Some("chosen"), "a--chosenb")]
+#[case::quoted(r#"multipart/form-data; boundary="Route-42""#, Some("Route-42"), "hi")]
+#[case::whitespace(
+    "multipart/form-data; boundary=chosen ; charset=UTF-8",
+    Some("chosen"),
+    "hi"
+)]
+fn endpoint_moderation_multipart(
+    #[case] content_type: &str,
+    #[case] expected: Option<&str>,
+    #[case] input: &str,
+) {
     let server = serve(reply("200 OK", &[], MODERATION), Duration::ZERO).unwrap();
     let custom = format!("Content-Type: {content_type}");
-    send_moderation(server.address, &[("OPENAI_CUSTOM_HEADERS", &custom)]).unwrap();
+    let executor = moderation_executor(server.address, &[("OPENAI_CUSTOM_HEADERS", &custom)]);
+    let value = serde_json::to_string(input).unwrap();
+    let request = GenericRequest {
+        call_type: "moderation".to_owned(),
+        args: arguments(&format!(r#"{{"input":{value}}}"#)),
+        logging: None,
+        caller: None,
+    };
+    get_runtime().block_on(executor.call(request)).unwrap();
     let sent = server.finish().unwrap();
     assert!(sent.line.starts_with("POST /v1/moderations "));
     let prefix = "content-type: multipart/form-data; boundary=";
@@ -665,8 +682,25 @@ fn endpoint_moderation_multipart(#[case] content_type: &str, #[case] expected: O
     assert_eq!(
         sent.body,
         format!(
-            "--{delimiter}\r\nContent-Disposition: form-data; name=\"input\"\r\n\r\nhi\r\n--{delimiter}--\r\n"
+            "--{delimiter}\r\nContent-Disposition: form-data; name=\"input\"\r\n\r\n{input}\r\n--{delimiter}--\r\n"
         )
+    );
+}
+
+#[rstest]
+#[case::at_end(b"--chosen")]
+#[case::opening(b"first\r\n--chosen\r\nlast")]
+#[case::padded_close(b"first\r\n--chosen-- \t\r\nlast")]
+fn endpoint_multipart_delimiter(#[case] data: &[u8]) {
+    let part = MultipartPart {
+        name: "input".to_owned(),
+        file_name: None,
+        content_type: None,
+        data: data.to_vec(),
+    };
+    let error = encode("chosen", &[part]).unwrap_err();
+    assert!(
+        matches!(error, TransportError::MultipartBoundary { boundary } if boundary == "chosen")
     );
 }
 
@@ -677,6 +711,7 @@ fn endpoint_moderation_redirect() {
         ("Set-Cookie", "route=x; Path=/"),
         ("Set-Cookie", "scope=private; Path=/v1"),
         ("Set-Cookie", "expired=old; Max-Age=0; Path=/"),
+        ("Set-Cookie", "secure=private; Secure; Path=/"),
     ];
     let server = serve_each(vec![
         reply("307 Temporary Redirect", &headers, ""),
@@ -710,6 +745,29 @@ fn endpoint_moderation_redirect() {
             .lines()
             .any(|line| line == "cookie: route=x")
     );
+}
+
+#[test]
+fn endpoint_redirect_cookie_order() {
+    let headers = [
+        ("Location", "/v1/next"),
+        ("Set-Cookie", "route=root; Path=/"),
+        ("Set-Cookie", "route=specific; Path=/v1"),
+        ("Set-Cookie", "a=later; Path=/v1"),
+        ("Set-Cookie", "route=replaced; Path=/v1"),
+    ];
+    let server = serve_each(vec![
+        reply("307 Temporary Redirect", &headers, ""),
+        reply("200 OK", &[], MODERATION),
+    ])
+    .unwrap();
+    send_moderation(server.address, &[("DEFAULT_MAX_RETRIES", "0")]).unwrap();
+    let requests = server.finish().unwrap();
+    let [_, redirected] = requests.as_slice() else {
+        panic!("expected one redirect");
+    };
+    let cookie = "cookie: route=replaced; a=later; route=root";
+    assert!(redirected.head.lines().any(|line| line == cookie));
 }
 
 #[test]

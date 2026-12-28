@@ -230,9 +230,9 @@ where
     let fields = client::headers(state, deployment, identity.is_some())?;
     let workload = identity.filter(|_| fields.get_all(AUTHORIZATION).iter().eq([PLACEHOLDER]));
     let mut backoff = Duration::from_millis(500);
-    let (mut attempt, mut rejected) = (0_i64, None);
+    let mut attempt = 0_i64;
     while attempt <= retries {
-        let auth = workload.map(|config| calls.auth(config, rejected.as_ref()));
+        let auth = workload.map(|config| calls.auth(config, None));
         let mut headers = fields.clone();
         headers.insert("x-stainless-retry-count", HeaderValue::from(attempt));
         let outbound = OutboundRequest {
@@ -243,17 +243,18 @@ where
             headers,
             deadline: deployment.timeout,
         };
-        let result = authorized(outbound, deployment, auth.as_deref(), state).await?;
-        let challenge = matches!(&result, Ok(reply) if reply.status == 401);
-        if challenge && auth.is_some() && rejected.is_none() {
-            rejected = auth;
-            continue;
+        let replay = auth.as_ref().map(|_| outbound.clone());
+        let mut result = authorized(outbound, deployment, auth.as_deref(), state).await?;
+        if matches!(&result, Ok(reply) if reply.status == 401)
+            && let (Some(config), Some(rejected), Some(original)) = (workload, auth, replay)
+        {
+            let refreshed = calls.auth(config, Some(&rejected));
+            result = authorized(original, deployment, Some(refreshed.as_ref()), state).await?;
         }
         let now = Timestamp::from_millisecond(calls.1.now().timestamp_millis()).map_err(Invalid)?;
         if attempt < retries
             && let Some(delay) = moderation_delay(&result, backoff, now, &state.executor.random)
         {
-            rejected = None;
             attempt = attempt.saturating_add(1);
             sleeper.sleep(delay).await;
             backoff = backoff.saturating_mul(2).min(Duration::from_secs(8));

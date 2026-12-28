@@ -57,7 +57,11 @@ pub(super) fn body(input: &Input, head: &mut HeaderMap, state: &Session) -> Chec
         return Ok(RequestBody::Bytes { content_type, data });
     }
     let boundary = (state.executor.next_id)().simple().to_string();
-    Ok(RequestBody::Multipart { boundary, parts })
+    let declared = format!("multipart/form-data; boundary={boundary}");
+    let content_type = HeaderValue::try_from(declared).map_err(Invalid)?;
+    head.insert("content-type", content_type.clone());
+    let data = encode(&boundary, &parts).map_err(transport)?;
+    Ok(RequestBody::Bytes { content_type, data })
 }
 fn connection_failure(error: &IdentityError) -> bool {
     matches!(

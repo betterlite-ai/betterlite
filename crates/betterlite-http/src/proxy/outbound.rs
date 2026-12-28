@@ -1,9 +1,12 @@
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use cookie_store::Cookie;
 use http::Request as HttpRequest;
-use reqwest::cookie::{CookieStore, Jar};
+use indexmap::IndexMap;
+use reqwest::cookie::CookieStore;
 use reqwest::header::{
     AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHORIZATION,
 };
@@ -22,7 +25,7 @@ const SECRET_HEADERS: [HeaderName; 4] = [
     HeaderName::from_static("api-key"),
 ];
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum RequestBody {
     Empty,
     Json(Vec<u8>),
@@ -36,7 +39,7 @@ pub enum RequestBody {
     },
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct OutboundRequest {
     pub method: Method,
     pub url: Url,
@@ -46,18 +49,50 @@ pub struct OutboundRequest {
     pub deadline: Duration,
 }
 
+type Jar = IndexMap<(String, String, String), Cookie<'static>>;
+
 #[derive(Default)]
 struct RedirectCookies(Mutex<HashMap<Origin, Jar>>);
 
 impl CookieStore for RedirectCookies {
     fn set_cookies(&self, headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
         let mut jars = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        CookieStore::set_cookies(jars.entry(url.origin()).or_default(), headers, url);
+        let jar = jars.entry(url.origin()).or_default();
+        for parsed in headers.filter_map(|header| Cookie::parse(header.to_str().ok()?, url).ok()) {
+            let key = (
+                String::from(&parsed.domain),
+                String::from(&parsed.path),
+                parsed.name().to_owned(),
+            );
+            if parsed.is_expired() {
+                jar.shift_remove(&key);
+            } else {
+                jar.insert(key, parsed.into_owned());
+            }
+        }
     }
 
     fn cookies(&self, url: &Url) -> Option<HeaderValue> {
         let jars = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut value = jars.get(&url.origin())?.cookies(url)?;
+        let mut matched: Vec<_> = jars
+            .get(&url.origin())?
+            .values()
+            .filter(|cookie| {
+                !cookie.is_expired()
+                    && cookie.matches(url)
+                    && (cookie.secure() != Some(true) || url.scheme() == "https")
+            })
+            .collect();
+        // A stable sort retains cookie creation order for equal paths.
+        matched.sort_by_key(|cookie| Reverse(cookie.path.len()));
+        if matched.is_empty() {
+            return None;
+        }
+        let pairs: Vec<_> = matched
+            .iter()
+            .map(|cookie| format!("{}={}", cookie.name(), cookie.value()))
+            .collect();
+        let mut value = HeaderValue::from_str(&pairs.join("; ")).ok()?;
         value.set_sensitive(true);
         Some(value)
     }

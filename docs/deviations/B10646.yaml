@@ -6,4 +6,7 @@ deviations:
   - what: Model-free moderation scopes response cookies to the redirect chain and issuing origin.
     why: The cached AsyncOpenAI client's HTTPX jar can share cookies across calls, retries and different ports on the same host. Scoping prevents a provider's cookies from reaching another origin or caller.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L323-L331
+  - what: Multipart uploads reject a field containing a delimiter line for the selected boundary.
+    why: A receiver can interpret that line as the end of the field and parse subsequent content as a different part. Ordinary inline boundary text stays unchanged.
+    link: https://github.com/encode/httpx/blob/0.28.1/httpx/_multipart.py#L237-L242
 kept_bugs: []

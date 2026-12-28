@@ -297,7 +297,8 @@ fn endpoint_identity_replay() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("token");
     fs::write(&path, "mounted").unwrap();
-    let config = identity_settings(path.to_str().unwrap(), None, 0, &[]);
+    let custom = [("OPENAI_CUSTOM_HEADERS", "Content-Type: multipart/form-data")];
+    let config = identity_settings(path.to_str().unwrap(), None, 0, &custom);
     let answers = vec![
         reply("401 Unauthorized", &[("x-should-retry", "false")], "{}"),
         reply("200 OK", &[], MODERATION),
@@ -314,6 +315,24 @@ fn endpoint_identity_replay() {
     assert!(replay.head.contains("authorization: Bearer refreshed"));
     assert!(later.head.contains("authorization: Bearer refreshed"));
     assert_eq!(replay.body, first.body);
+    let prefix = "content-type: multipart/form-data; boundary=";
+    let boundary = first
+        .head
+        .lines()
+        .find_map(|line| line.strip_prefix(prefix))
+        .unwrap();
+    assert!(!boundary.is_empty());
+    assert!(
+        replay
+            .head
+            .lines()
+            .any(|line| line == format!("{prefix}{boundary}"))
+    );
+    assert!(first.body.ends_with(&format!("\r\n--{boundary}--\r\n")));
+    assert!(later.head.lines().any(|line| {
+        line.strip_prefix(prefix)
+            .is_some_and(|next| !next.is_empty() && next != boundary)
+    }));
     assert!(
         requests
             .iter()
