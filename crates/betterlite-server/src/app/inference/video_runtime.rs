@@ -6,9 +6,15 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_core::api::video_router_calls::calls::VideoRouterCalls;
-use betterlite_core::api::video_router_calls::route::VideoRouteView;
+use betterlite_core::api::video_router_calls::route::VideoRouteView as _;
 use betterlite_core::api::video_router_calls::types::VideoCallKind;
+use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels as _;
+use betterlite_core::dispatch::video_content::has_api_key_or_base;
 use betterlite_core::operation::video_content::{Direct, VideoContentRequest};
+use betterlite_error::error::{ErrorClass, ErrorContext, details::ApiDetails};
+use betterlite_models::decisions::Json;
+use betterlite_openai::videos::VideoOptions;
+use betterlite_router::deployment_credentials::selection::is_deployment_blocked;
 use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::GenericOutcome;
@@ -25,7 +31,6 @@ use self::studio::Providers;
 use super::router_calls::error::RouterCallsError;
 use super::router_calls::{CallExecutors, router_calls};
 use crate::app::pass_through::llm_pipeline::views::RouteViews;
-use crate::proxy_router::handle::RouterHandle;
 use crate::state::ServerState;
 
 #[derive(Debug, Error)]
@@ -37,8 +42,7 @@ pub(crate) enum VideoRuntimeError {
 #[derive(Clone)]
 pub(crate) struct VideoRuntime {
     generic: Arc<RouterGeneric>,
-    handle: Arc<RouterHandle>,
-    pub(crate) view: Arc<dyn VideoRouteView + Send + Sync>,
+    pub(crate) view: Arc<RouteViews>,
 }
 
 impl VideoRuntime {
@@ -54,13 +58,12 @@ impl VideoRuntime {
         };
         Ok(Some(Self {
             generic: calls.generic,
-            handle: Arc::clone(handle),
             view: Arc::new(view),
         }))
     }
 
     pub(crate) fn resolve(&self, id: &str) -> Result<Option<String>, LookupError> {
-        let Some(router) = self.handle.get() else {
+        let Some(router) = self.view.views.handle.get() else {
             return Ok(None);
         };
         let snapshot = router.catalog_snapshot();
@@ -70,9 +73,16 @@ impl VideoRuntime {
             .resolve_model_name(Some(id))
     }
 
-    pub(crate) fn bind(&self, sdk: VideoSession) -> Arc<dyn VideoRouterCalls> {
+    pub(crate) fn bind(
+        &self,
+        sdk: VideoSession,
+        fields: &VideoOptions,
+        team: Option<&str>,
+    ) -> Arc<dyn VideoRouterCalls> {
         let bound = Bound {
-            generic: Arc::clone(&self.generic),
+            runtime: self.clone(),
+            team: team.map(str::to_owned),
+            credentials: has_api_key_or_base(fields),
             sdk,
         };
         Arc::new(RouterVideo {
@@ -91,8 +101,9 @@ pub(crate) fn jobs(
         other: Arc::clone(&request.direct),
     });
     if let Some(active) = runtime {
-        request.view = Some(Arc::clone(&active.view));
-        request.router = Some(active.bind(VideoSession::Jobs(Arc::clone(&request.direct))));
+        request.view = Some(Arc::<RouteViews>::clone(&active.view));
+        let sdk = VideoSession::Jobs(Arc::clone(&request.direct));
+        request.router = Some(active.bind(sdk, &request.fields, request.team_id.as_deref()));
     }
 }
 
@@ -104,8 +115,50 @@ pub(crate) enum VideoSession {
 
 // The SDK carries request logging state, which must stay outside the generic call's JSON arguments.
 struct Bound {
-    generic: Arc<RouterGeneric>,
+    runtime: VideoRuntime,
     sdk: VideoSession,
+    credentials: bool,
+    team: Option<String>,
+}
+
+impl Bound {
+    // The proxy rejects fully paused groups before selection, except on its credential shortcut.
+    fn admission(&self, model: &str) -> Result<(), GenericError> {
+        let view = &self.runtime.view;
+        let status = if !self.credentials && view.all_blocked(model, self.team.as_deref()) {
+            403
+        } else {
+            if view.model_names_has(model) {
+                return Ok(());
+            }
+            let Some(router) = view.views.handle.get() else {
+                return Ok(());
+            };
+            let snapshot = router.catalog_snapshot();
+            let queries = router.catalog_queries(&snapshot);
+            let Ok(Some(row)) = queries.lookup.get_deployment(model) else {
+                return Ok(());
+            };
+            if !is_deployment_blocked(row) {
+                return Ok(());
+            }
+            503
+        };
+        let context = ErrorContext {
+            message: format!("No active deployment for {model}"),
+            model: Some(model.to_owned()),
+            provider: None,
+            max_retries: None,
+            num_retries: None,
+            body_type: None,
+            body_param: None,
+            body_code: None,
+        };
+        Err(GenericError::from(ErrorClass::Api(Box::new(ApiDetails {
+            context,
+            status,
+        }))))
+    }
 }
 
 #[async_trait]
@@ -115,8 +168,12 @@ impl GenericDispatch for Bound {
         call_type: &str,
         request: RequestMap,
     ) -> Result<GenericOutcome, GenericError> {
+        if let Some(Json::Text(model)) = request.get("model") {
+            self.admission(model)?;
+        }
         let context = Context::current_with_value(self.sdk.clone());
-        self.generic
+        self.runtime
+            .generic
             .dispatch(call_type, request)
             .with_context(context)
             .await

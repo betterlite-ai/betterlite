@@ -5,6 +5,7 @@ use crate::api::response_tail::logging_view;
 use crate::api::vector_file_routes::failure::internal_error;
 use crate::api::vector_management_read::caller::CallerView;
 use crate::app::inference::video_runtime::{VideoRuntime, VideoRuntimeError, VideoSession};
+use crate::app::pass_through::llm_pipeline::views::RouteViews;
 use crate::auth::auth_identity::AuthContext;
 use crate::error_body::unauthenticated;
 use crate::messages_call::steps::mock_params_disallowed;
@@ -56,6 +57,24 @@ pub(crate) struct Routes {
 enum Source<'route> {
     Live(&'route VideoRuntime),
     Standby(Arc<ProxyRouter>),
+}
+
+impl Source<'_> {
+    fn routing(&self, session: &Arc<Session>, fields: &Object, team: Option<&str>) -> Routing {
+        match self {
+            Self::Live(runtime) => {
+                let sdk = VideoSession::Selected(Arc::<Session>::clone(session));
+                Routing {
+                    view: Arc::<RouteViews>::clone(&runtime.view),
+                    calls: runtime.bind(sdk, fields, team),
+                }
+            }
+            Self::Standby(router) => Routing {
+                view: Arc::new(Catalog(Arc::clone(router))),
+                calls: Arc::<Session>::clone(session),
+            },
+        }
+    }
 }
 
 pub(crate) fn mount(routes: Routes) -> Router {
@@ -227,22 +246,17 @@ impl Call<'_> {
             deployment: None,
             filename: args.uploads.first().map(|file| file.filename.clone()),
         });
-        let routing = self.source.as_ref().map(|source| match source {
-            Source::Live(runtime) => Routing {
-                view: Arc::clone(&runtime.view),
-                calls: runtime.bind(VideoSession::Selected(Arc::<Session>::clone(&session))),
-            },
-            Source::Standby(router) => Routing {
-                view: Arc::new(Catalog(Arc::clone(router))),
-                calls: Arc::<Session>::clone(&session),
-            },
-        });
+        let team = team_id(self.key);
+        let routing = self
+            .source
+            .as_ref()
+            .map(|source| source.routing(&session, &args.fields, team));
         let request = VideoEditRequest {
             args,
             direct: session,
             routing,
             user_model: None,
-            team: team_id(self.key).map(str::to_owned),
+            team: team.map(str::to_owned),
             admin: auth_is_proxy_admin(self.key),
         };
         let context = CallContext::start(CallInputs {
