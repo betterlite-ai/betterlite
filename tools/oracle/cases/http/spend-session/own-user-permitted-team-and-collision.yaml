@@ -1,0 +1,57 @@
+name: b8663-session-own-user-permitted-team-and-collision
+config: |
+  general_settings:
+    master_key: oracle-b8663-session
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: alice}, {user_id: bob}, {user_id: carol}]
+    keys:
+      - {token: sk-session-alice, user_id: alice, role: internal_user}
+      - {token: sk-session-bob, user_id: bob, role: internal_user}
+      - {token: sk-session-carol, user_id: carol, role: internal_user_viewer}
+    teams: [{team_id: blue}, {team_id: red}]
+    scim:
+      users:
+        - {user_id: alice, teams: [blue, red]}
+      teams:
+        - {team_id: blue, members_with_roles: [{user_id: alice, role: admin}, {user_id: bob, role: user}]}
+        - {team_id: red, members_with_roles: [{user_id: alice, role: user}, {user_id: carol, role: admin}]}
+    dashboard:
+      logs:
+        - {request_id: own, call_type: acompletion, start_time: "2024-02-01 08:00:00", end_time: "2024-02-01 08:00:03", key_index: 0, user: alice, session_id: shared}
+        - {request_id: permitted, call_type: asend_message, start_time: "2026-07-14 09:00:00", end_time: "2026-07-14 09:00:03", key_index: 1, user: bob, team_id: blue, session_id: shared}
+        - {request_id: foreign, call_type: acompletion, start_time: "2026-07-14 10:00:00", end_time: "2026-07-14 10:00:03", key_index: 2, user: carol, team_id: red, session_id: shared}
+        - {request_id: substring, call_type: acompletion, start_time: "2026-07-14 11:00:00", end_time: "2026-07-14 11:00:03", key_index: 0, user: alice, session_id: shared-longer}
+steps:
+  - request:
+      method: GET
+      path: /spend/logs/session/ui?session_id=shared
+      headers: {authorization: Bearer oracle-b8663-session}
+      body: null
+    compare: &page {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /spend/logs/session/ui?session_id=shared
+      headers: &alice {authorization: Bearer sk-session-alice}
+      body: null
+    compare: *page
+  - request:
+      method: GET
+      path: /spend/logs/session/ui?session_id=shared&page_size=1&page=2
+      headers: *alice
+      body: null
+    compare: *page
+  - request:
+      method: GET
+      path: /spend/logs/session/ui?session_id=shared
+      headers: {authorization: Bearer sk-session-carol}
+      body: null
+    compare: *page
+  - request:
+      method: GET
+      path: /spend/logs/session/ui?session_id=shared-longer
+      headers: {authorization: Bearer sk-session-bob}
+      body: null
+    compare: *page

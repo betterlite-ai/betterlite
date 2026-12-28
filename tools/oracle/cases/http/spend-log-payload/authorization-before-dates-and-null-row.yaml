@@ -1,0 +1,51 @@
+name: b8663-payload-authorization-before-dates-and-null-row
+config: |
+  general_settings:
+    master_key: oracle-b8663-detail
+env: {}
+upstream: []
+database:
+  seed:
+    users: [{user_id: owner}, {user_id: outsider}]
+    keys:
+      - {token: sk-detail-owner, user_id: owner, role: internal_user}
+      - {token: sk-detail-outsider, user_id: outsider, role: internal_user_viewer}
+    dashboard:
+      logs:
+        - {request_id: stored, call_type: acompletion, start_time: "2026-07-14 08:00:00", end_time: "2026-07-14 08:00:01", key_index: 0, user: owner, response: {id: private}}
+steps:
+  - request:
+      method: GET
+      path: /spend/logs/ui/stored?start_date=bad&end_date=bad
+      headers: &outsider {authorization: Bearer sk-detail-outsider}
+      body: null
+    compare: &exact {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request:
+      method: GET
+      path: /spend/logs/ui/missing?end_date=bad
+      headers: *outsider
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/ui/missing
+      headers: *outsider
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/ui/missing
+      headers: {authorization: Bearer oracle-b8663-detail}
+      body: null
+    compare: *exact
+  - request:
+      method: GET
+      path: /spend/logs/ui/stored?start_date=bad&end_date=bad
+      headers: {authorization: Bearer sk-detail-owner}
+      body: null
+    compare:
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own error message}
