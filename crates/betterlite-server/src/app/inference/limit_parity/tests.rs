@@ -8,7 +8,11 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::proxy_hook_selection::LEGACY_RATE_LIMITING_VARIABLE;
-use betterlite_rate_limit::limiter_records::{RateLimitType, create_rate_limit_keys};
+use betterlite_rate_limit::limiter_records::{
+    CacheCounterValue, RateLimitType, create_rate_limit_keys,
+};
+use betterlite_rate_limit::rate_limit_window_store::CounterCache as _;
+use betterlite_rate_limit::token_adjustments::store::UsageIncrements as _;
 use chrono::{NaiveDateTime, TimeDelta, Utc};
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
@@ -17,12 +21,15 @@ use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
 use self::providers::{First, Hold, first_then_answer, held_provider, streamed_provider};
+use crate::app::inference::router_completion::tests::install_router;
 use crate::app::inference::tests::booted_proxy::{
     ANSWER, Answer, CHAT, CONFIG, HELLO, POLL, POLLS, Proxy, Stored, answering, boot, chat, count,
     hashed, header_text, key, open, provider_calls, read, settles_to, stop,
 };
+use crate::budget_services::tests::support::cache;
 use crate::proxy_logging::adapters::limiter::legacy::slot::InstalledLimiter;
 use crate::proxy_logging::adapters::limiter::tests::support::{event, payload, with_usage};
+use crate::proxy_logging::v3_limiter::caches::UsageCachePorts;
 
 const WAIT: Duration = Duration::from_secs(10);
 const SINGLE_SLOT: &str = r#"{"max_parallel_requests":1}"#;
@@ -269,11 +276,8 @@ async fn child_keeps_parent_stash() {
     let mut child = with_usage(payload(Some("child-call")), Some(CHILD_RESPONSE), None);
     child.metadata.user_api_key_hash = Some(hash);
     let logged = Arc::new(event(child, IndexMap::new()));
-    set.callbacks
-        .success
-        .async_log_success_event(logged)
-        .await
-        .unwrap();
+    let success = &set.callbacks.success;
+    success.async_log_success_event(logged).await.unwrap();
     assert_eq!(count(&proxy, &tokens).await, reserved.checked_add(20_i64));
     // the child charge released nothing, so the parent still holds the key's one slot
     let refused = chat(&proxy, HELLO).await;
@@ -291,6 +295,32 @@ async fn child_keeps_parent_stash() {
     settles_to(&proxy, &tokens, Stored::Count(27_i64)).await;
     assert_eq!(provider_calls(&proxy), 1_usize);
     stop(&proxy).await;
+}
+
+// The signed 64-bit range includes -2^63 and excludes +2^63.
+const OVERFLOW: f64 = f64::from_bits(0x43e0_0000_0000_0000);
+const MIN_I64_FLOAT: f64 = f64::from_bits(0xc3e0_0000_0000_0000);
+
+#[rstest]
+#[case::zero(0.0_f64, CacheCounterValue::Int(0))]
+#[case::whole(7.0_f64, CacheCounterValue::Int(7))]
+#[case::negative(-2.0_f64, CacheCounterValue::Int(-2))]
+#[case::negative_overflow(MIN_I64_FLOAT, CacheCounterValue::Int(i64::MIN))]
+#[case::fractional(1.5_f64, CacheCounterValue::Float(1.5_f64))]
+#[case::positive_overflow(OVERFLOW, CacheCounterValue::Float(OVERFLOW))]
+#[tokio::test]
+async fn settled_counters_preserve_fractions_and_overflow(
+    #[case] amount: f64,
+    #[case] expected: CacheCounterValue,
+) {
+    let ports = UsageCachePorts { cache: cache() };
+    let keys = [String::from("tokens")];
+    ports.set_local_counter("tokens", amount, Some(60)).await;
+    assert_eq!(ports.get_cache("tokens", true).await, Some(expected));
+    assert_eq!(
+        ports.batch_get_cache(&keys, true).await,
+        Some(vec![Some(CacheCounterValue::Float(amount))])
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -330,6 +360,7 @@ async fn summary_usage_is_charged() {
         first_then_answer(First::Summary),
     ))
     .await;
+    assert!(install_router(&proxy.state, false));
     let body = COMPACTION.replace("{{history}}", &"hello world ".repeat(HISTORY_REPEATS));
     let compacted = read(open(proxy.router.clone(), MESSAGES, &body).await).await;
     assert_eq!(compacted.status, StatusCode::OK, "{}", compacted.text);

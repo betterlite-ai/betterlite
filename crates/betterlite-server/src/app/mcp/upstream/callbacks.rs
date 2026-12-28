@@ -1,0 +1,204 @@
+mod checks;
+mod completion;
+mod elicitation;
+mod headers;
+mod tests;
+use super::transport::Target;
+use crate::state::ServerState;
+use crate::state::central_auth_checks::CentralPorts;
+use crate::state::shared::shared_stores;
+use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_mcp::client::sdk_runtime::handler::{SamplingRequest, ServerRequestHandlers};
+use betterlite_mcp::client::sessions::negotiate::ClientCapabilities as EnabledCallbacks;
+use betterlite_mcp::request_context::legacy_callbacks::{
+    CallerCapture, SamplingCall, SamplingHandler,
+};
+use betterlite_mcp::sampling_convert::model_preferences::ModelInfo;
+use betterlite_mcp::sampling_convert::response::SamplingResponse;
+use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
+use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
+use betterlite_server_mcp::mcp::sampling_handler::entry::handle_create_message;
+use betterlite_server_mcp::mcp::sampling_handler::params::CreateMessageRequestParams;
+use betterlite_server_mcp::mcp::sampling_handler::wiring::{
+    SamplingAccess, SamplingCatalog, SamplingContext, SamplingWiring,
+};
+use betterlite_server_mcp::mcp::upstream_client::{
+    callbacks::LegacyCallbacks, ports::CallbackFactory,
+};
+use rmcp::model::{ErrorCode, ErrorData};
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+use tokio::sync::OnceCell;
+use tokio_util::task::TaskTracker;
+
+#[derive(Clone)]
+pub(super) struct Factory {
+    pub(super) state: Weak<ServerState>,
+    pub(super) timeout: Duration,
+    pub(super) tracker: TaskTracker,
+}
+impl CallbackFactory for Factory {
+    fn handlers(
+        &self,
+        caller: CallerCapture<UserAPIKeyAuth>,
+        enabled: EnabledCallbacks,
+    ) -> ServerRequestHandlers {
+        LegacyCallbacks {
+            sampling: self.clone(),
+            elicitation: Arc::new(elicitation::capture(self)),
+        }
+        .handlers(caller, enabled)
+    }
+}
+impl SamplingHandler<UserAPIKeyAuth> for Factory {
+    type Context = ();
+    type Params = SamplingRequest;
+    type Response = Result<SamplingResponse, ErrorData>;
+
+    fn handle<'handler, 'call>(
+        &'handler self,
+        call: SamplingCall<'call, UserAPIKeyAuth, (), SamplingRequest>,
+    ) -> impl Future<Output = Self::Response> + Send + 'handler + 'call {
+        let state = self.state.upgrade();
+        let caller = call.caller.clone();
+        let params = call.params.clone();
+        async move {
+            let input = CreateMessageRequestParams {
+                messages: params.messages,
+                model_preferences: params.model_preferences,
+                system_prompt: params.system_prompt,
+                temperature: params.temperature.map(f64::from),
+                max_tokens: i64::from(params.max_tokens),
+                stop_sequences: params.stop_sequences,
+                metadata: convert(&params.metadata)
+                    .map_err(|error| ErrorData::invalid_params(error.to_string(), None))?,
+                tools: params.tools,
+                tool_choice: params.tool_choice,
+            };
+            let server =
+                state.ok_or_else(|| ErrorData::internal_error("MCP gateway stopped", None))?;
+            let gateway = Gateway::new(server, caller).await?;
+            Box::pin(gateway.run(&input)).await
+        }
+    }
+}
+
+struct Gateway {
+    state: Arc<ServerState>,
+    ports: Arc<CentralPorts>,
+    caller: Option<UserAPIKeyAuth>,
+    headers: Vec<(String, String)>,
+    exclusions: Vec<String>,
+    client_ip: Option<String>,
+    target: OnceCell<Arc<Target>>,
+}
+impl Gateway {
+    async fn new(
+        state: Arc<ServerState>,
+        caller: CallerCapture<UserAPIKeyAuth>,
+    ) -> Result<Self, ErrorData> {
+        let slot = &state.virtual_key_auth.central_ports;
+        let tasks = &state.auth_key_lookup.tasks;
+        let ports = slot
+            .install(&state, || shared_stores(&state.shared), tasks)
+            .ok_or_else(|| ErrorData::internal_error("MCP sampling checks unavailable", None))?;
+        let headers = caller.raw_headers.into_iter().flatten().collect::<Vec<_>>();
+        let exclusions = headers::exclusions(&state, &headers).await;
+        Ok(Self {
+            state,
+            ports,
+            caller: caller.user_api_key_auth,
+            headers,
+            exclusions,
+            client_ip: caller.client_ip,
+            target: OnceCell::new(),
+        })
+    }
+
+    fn model_access(&self) -> ModelAccessContext<'_> {
+        let services = &self.ports.collaborators;
+        ModelAccessContext {
+            view: Some(services.view.as_ref()),
+            global_model_aliases: &services.global_model_aliases,
+            compaction: None,
+            provider: services.provider.as_ref(),
+            max_recurse_depth: self.state.auth_model_patterns.max_recurse_depth,
+        }
+    }
+
+    async fn run(
+        &self,
+        params: &CreateMessageRequestParams,
+    ) -> Result<SamplingResponse, ErrorData> {
+        let models = self.model_access();
+        let admission = self.ports.member_checks.admission(&models);
+        let catalog = Catalog::load(&self.state);
+        let settings = &self.state.config.sections.mcp_tool_helpers;
+        let default_model = settings.default_sampling_model.as_deref();
+        let routes = self.state.virtual_key_routes.registry_snapshot();
+        let wiring = SamplingWiring {
+            catalog: SamplingCatalog {
+                router_model_names: &catalog.names,
+                model_list_names: &[],
+                model_info: &catalog.info,
+                default_model,
+                fallback_sampling_model: default_model,
+            },
+            access: SamplingAccess {
+                context: &models,
+                teams: Some(&self.ports.team_lookup),
+                entities: Some(self),
+                admission: Some(&admission),
+            },
+            budget: self,
+            pipeline: self,
+            route_registry: &routes,
+            route_exclusions: &self.exclusions,
+        };
+        let context = SamplingContext {
+            raw_headers: Some(&self.headers),
+            client_ip: self.client_ip.as_deref(),
+        };
+        handle_create_message(&wiring, &context, params, self.caller.as_ref())
+            .await
+            .map_err(|error| ErrorData::new(ErrorCode(0), error.message, None))
+    }
+}
+
+struct Catalog {
+    names: Vec<String>,
+    info: BTreeMap<String, ModelInfo>,
+}
+impl Catalog {
+    fn load(state: &ServerState) -> Self {
+        let router = state.shared.router.get();
+        let mut names = router.as_ref().map_or_else(Vec::new, |active| {
+            let snapshot = active.catalog_snapshot();
+            let queries = active.catalog_queries(&snapshot);
+            queries.lookup.get_model_names(None).unwrap_or_default()
+        });
+        if names.is_empty() {
+            let configured = &state.config.model_list;
+            names.extend(configured.iter().map(|row| row.model_name.clone()));
+        }
+        let costs = state.cost_service.service.as_ref().ok();
+        let info = names
+            .iter()
+            .filter_map(|name| {
+                let model = router
+                    .as_ref()
+                    .and_then(|installed| installed.model_info(name, None))
+                    .and_then(|row| convert(&row).ok())
+                    .or_else(|| {
+                        let raw = costs?.lookup.resolved(name, None)?;
+                        serde_json::from_str(raw.get()).ok()
+                    })?;
+                Some((name.clone(), model))
+            })
+            .collect();
+        Self { names, info }
+    }
+}
