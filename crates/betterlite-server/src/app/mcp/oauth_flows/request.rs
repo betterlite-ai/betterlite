@@ -26,10 +26,8 @@ use tokio::time::{Duration, timeout};
 
 // The token authorizer needs the request layer to see the caller's team and trusted origin.
 pub fn take_router(oauth: &McpOauth) -> Option<Router> {
-    let server = {
-        let mut slot = oauth.root.lock().unwrap_or_else(PoisonError::into_inner);
-        slot.take()?
-    };
+    let root = &oauth.root;
+    let server = root.lock().unwrap_or_else(PoisonError::into_inner).take()?;
     let context = from_fn_with_state(Arc::clone(&oauth.base), with_request_context);
     Some(server.router().layer(context))
 }

@@ -204,9 +204,11 @@ async fn session_requires_a_signed_ui_cookie_and_gateway_keys_are_checked_separa
     let unknown = HeaderValue::from_static("Bearer sk-unknown");
     req.headers.insert(header::AUTHORIZATION, unknown);
     assert!(users.uses_gateway_credential(&req).await);
-    assert_eq!(users.authorize_credential_user(&req, "docs").await, None);
+    let authorization = users.authorize_credential_user(&req, "docs");
+    assert_eq!(Box::pin(authorization).await, None);
     assert_eq!(users.extract_user_id(&req).await, None);
-    assert!(!users.can_store_credential(&req, Some("amy"), "docs").await);
+    let permission = users.can_store_credential(&req, Some("amy"), "docs");
+    assert!(!Box::pin(permission).await);
     let access = users.user_can_reach("amy", "docs").await.unwrap_err();
     assert_eq!(access.status, StatusCode::INTERNAL_SERVER_ERROR);
 }
@@ -293,6 +295,16 @@ async fn credential_and_cache_keep_the_identity_proof() {
     db.close().await;
 }
 
+fn master_token_request() -> RequestParts {
+    let key = HeaderValue::from_static("Bearer sk-master");
+    RequestParts {
+        headers: HeaderMap::from_iter([(header::AUTHORIZATION, key)]),
+        method: "POST".to_owned(),
+        uri: "/token".parse().unwrap(),
+        client_ip: None,
+    }
+}
+
 #[tokio::test]
 async fn registered_server_access_for_admin_and_reloaded_user() {
     let db = AgentDatabase::start().await;
@@ -316,23 +328,16 @@ async fn registered_server_access_for_admin_and_reloaded_user() {
     let users = &flows.auth.users;
     assert!(users.user_can_reach("amy", id).await.unwrap());
     assert!(!users.user_can_reach("amy", "missing").await.unwrap());
-    let key = HeaderValue::from_static("Bearer sk-master");
-    let req = RequestParts {
-        headers: HeaderMap::from_iter([(header::AUTHORIZATION, key)]),
-        method: "POST".to_owned(),
-        uri: "/token".parse().unwrap(),
-        client_ip: None,
-    };
+    let req = master_token_request();
     let admin = users.extract_user_id(&req).await;
     assert_eq!(admin.as_deref(), Some("default_user_id"));
-    assert_eq!(users.authorize_credential_user(&req, id).await, admin);
-    assert!(users.can_store_credential(&req, None, id).await);
-    let ready = flows
-        .auth
-        .bridge
-        .prepare_mint(&req, &server, None)
-        .await
-        .unwrap();
+    assert_eq!(
+        Box::pin(users.authorize_credential_user(&req, id)).await,
+        admin
+    );
+    assert!(Box::pin(users.can_store_credential(&req, None, id)).await);
+    let bridge = &flows.auth.bridge;
+    let ready = bridge.prepare_mint(&req, &server, None).await.unwrap();
     assert_bridge_tokens(users, &ready, &server);
     drop(mcp);
     drop(state);

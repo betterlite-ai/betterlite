@@ -56,26 +56,28 @@ pub(super) fn database_fault(error: &TeamStoreError) -> Option<DbError> {
         cause: None,
     })
 }
+type StoreRow = StoreAnswer<Option<JsonData>>;
 #[async_trait]
 impl TeamStore for Reads {
-    async fn find_team(&self, id: &str, writer: bool) -> StoreAnswer<Option<JsonData>> {
-        let result = self.store.find_team(id, writer).await;
+    async fn find_team(&self, team_id: &str, use_writer: bool) -> StoreRow {
+        let result = self.store.find_team(team_id, use_writer).await;
         let fault = result.as_ref().err().and_then(database_fault);
         let mut reads = self.cause.lock().unwrap_or_else(PoisonError::into_inner);
         // Only a missing provisional ID leads to alias resolution and an immediate required ID read.
         let alias = reads.miss.take();
         reads.failure = fault.map(|error| {
-            let header = alias.unwrap_or_else(|| id.to_owned());
-            (id.to_owned(), header, error)
+            let header = alias.unwrap_or_else(|| team_id.to_owned());
+            (team_id.to_owned(), header, error)
         });
-        reads.miss = matches!(result, Ok(None)).then(|| id.to_owned());
+        reads.miss = matches!(result, Ok(None)).then(|| team_id.to_owned());
         result
     }
-    async fn find_by_alias(&self, alias: &str) -> StoreAnswer<Vec<JsonData>> {
-        self.store.find_by_alias(alias).await
+    async fn find_by_alias(&self, team_alias: &str) -> StoreAnswer<Vec<JsonData>> {
+        self.store.find_by_alias(team_alias).await
     }
-    async fn find_access_group(&self, id: &str, writer: bool) -> StoreAnswer<Option<JsonData>> {
-        self.store.find_access_group(id, writer).await
+    async fn find_access_group(&self, access_group_id: &str, use_writer: bool) -> StoreRow {
+        let store = &self.store;
+        store.find_access_group(access_group_id, use_writer).await
     }
 }
 

@@ -75,15 +75,7 @@ impl Builder<'_> {
         let values = lowercased_headers(&self.parts.headers);
         let query = self.parts.uri.query().map(str::to_owned);
         let input = self.credential_input(&values, query.as_deref());
-        let header = input.custom_key_header_name;
-        let custom = header.map(|name| custom_key_header(input.headers, name));
-        let mut selected = if let Some(BrowserKey(raw, key)) = self.parts.extensions.get() {
-            let token = custom.or_else(|| get_bearer_token(raw.expose_secret()));
-            let credential = key.get_or_init(async || token.unwrap_or_default()).await;
-            Some(credential.clone())
-        } else {
-            custom.or_else(|| get_api_key(&input).api_key)
-        };
+        let mut selected = self.select_key(&input).await;
         if let Some(resolved) = self.custom(selected.as_ref()).await? {
             return Ok(resolved);
         }
@@ -106,6 +98,17 @@ impl Builder<'_> {
             return Ok(resolved);
         }
         master::credential_gate(&mut self, selected).await
+    }
+
+    async fn select_key(&self, input: &CredentialInput<'_>) -> Option<SecretString> {
+        let header = input.custom_key_header_name;
+        let custom = header.map(|name| custom_key_header(input.headers, name));
+        let Some(BrowserKey(raw, key)) = self.parts.extensions.get() else {
+            return custom.or_else(|| get_api_key(input).api_key);
+        };
+        let token = custom.or_else(|| get_bearer_token(raw.expose_secret()));
+        let credential = key.get_or_init(async || token.unwrap_or_default()).await;
+        Some(credential.clone())
     }
 
     // get_public_key and auth_jwt run before the master key comparison, as they do in prepare, so an unavailable IdP answers first

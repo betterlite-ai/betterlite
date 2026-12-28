@@ -103,10 +103,10 @@ impl FailureContext {
             state: request.extensions().get::<Arc<ServerState>>().cloned(),
             headers: facts.headers,
             route: facts.route,
-            api_key: match request.extensions().get::<BrowserKey>() {
-                Some(key) => key.1.get().unwrap_or(&key.0).clone(),
-                None => extract_key(request.headers()).unwrap_or_default(),
-            },
+            api_key: request.extensions().get::<BrowserKey>().map_or_else(
+                || extract_key(request.headers()).unwrap_or_default(),
+                |key| key.1.get().unwrap_or(&key.0).clone(),
+            ),
             request_data: facts.body,
         }
     }

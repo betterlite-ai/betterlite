@@ -69,7 +69,7 @@ type ServerRoot =
 
 pub struct McpOauth {
     // OauthRoot::router consumes the state when B8624 mounts it.
-    root: Mutex<Option<ServerRoot>>,
+    pub root: Mutex<Option<ServerRoot>>,
     pub flows: Flows,
     pub route_auth: Access,
     pub base: Arc<Base>,

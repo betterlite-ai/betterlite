@@ -77,9 +77,8 @@ impl UserAccess for Users {
     ) -> Option<String> {
         let method = request.method.parse::<Method>().ok()?;
         let writes = &self.0.as_ref()?.writes;
-        writes
-            .authorize_oauth_credential_request(&request.headers, &method, server_id)
-            .await
+        let check = writes.authorize_oauth_credential_request(&request.headers, &method, server_id);
+        Box::pin(check).await
     }
     async fn uses_gateway_credential(&self, request: &RequestParts) -> bool {
         let Some(callers) = &self.0 else {
@@ -101,15 +100,14 @@ impl UserAccess for Users {
         server_id: &str,
     ) -> bool {
         let Some(user_id) = admitted_user_id else {
-            let authorized = self.authorize_credential_user(request, server_id).await;
-            return authorized.is_some();
+            let check = self.authorize_credential_user(request, server_id);
+            return Box::pin(check).await.is_some();
         };
         let Some(callers) = &self.0 else { return false };
         let Ok(auth) = admitted(callers, user_id).await else {
             return false;
         };
-        let writes = &callers.writes;
-        writes.can_store_oauth_credential(&auth, server_id).await
+        Box::pin(callers.writes.can_store_oauth_credential(&auth, server_id)).await
     }
     async fn user_can_reach(&self, user_id: &str, server_id: &str) -> Result<bool, FlowError> {
         let unavailable = || FlowError {

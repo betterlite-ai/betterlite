@@ -21,10 +21,10 @@ impl OauthFlows for Flows {
         self.0.resolve_ephemeral_dcr_client(args)
     }
     async fn authorize_with_server(&self, args: AuthorizeArgs<'_>) -> Reply {
-        self.0.authorize_with_server(args).await
+        Box::pin(self.0.authorize_with_server(args)).await
     }
     async fn exchange_token_with_server(&self, args: TokenArgs<'_>) -> Reply {
-        self.0.exchange_token_with_server(args).await
+        Box::pin(self.0.exchange_token_with_server(args)).await
     }
     async fn register_client_with_server(&self, args: RegisterArgs<'_>) -> Reply {
         self.0.register_client_with_server(args).await

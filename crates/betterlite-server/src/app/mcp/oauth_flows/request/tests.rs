@@ -57,7 +57,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, io, net::SocketAddr, sync::Arc, time::Duration};
 use tokio::time::{Instant, timeout};
 use tower::ServiceExt as _;
 
@@ -106,7 +106,7 @@ async fn discovery(router: &Router, request: Request<Body>) -> Discovery {
 #[tokio::test(start_paused = true)]
 async fn discovery_never_waits_for_a_pending_body(#[case] path: &str) {
     let state = state_for(&empty_config());
-    let pending = stream::pending::<Result<String, std::io::Error>>();
+    let pending = stream::pending::<Result<String, io::Error>>();
     let request = Request::get(path)
         .header(header::HOST, "gateway.test")
         .body(Body::from_stream(pending))
@@ -121,7 +121,7 @@ async fn discovery_never_waits_for_a_pending_body(#[case] path: &str) {
 #[tokio::test(start_paused = true)]
 async fn stalled_forms_stop_at_the_deadline(#[case] path: &str) {
     let state = state_for(&empty_config());
-    let pending = stream::pending::<Result<String, std::io::Error>>();
+    let pending = stream::pending::<Result<String, io::Error>>();
     let request = Request::post(path)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(Body::from_stream(pending))
@@ -265,7 +265,7 @@ struct Exchanged {
 
 async fn issued_team(response: Response) -> String {
     assert_eq!(response.status(), StatusCode::OK);
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let body: Exchanged = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body.user_id, "user-1");
     body.team_id
@@ -285,11 +285,11 @@ struct AliasTimeout;
 
 #[async_trait]
 impl TeamStore for AliasTimeout {
-    async fn find_team(&self, id: &str, _writer: bool) -> StoreAnswer<Option<JsonData>> {
-        if id == "Red" {
+    async fn find_team(&self, team_id: &str, _use_writer: bool) -> StoreAnswer<Option<JsonData>> {
+        if team_id == "Red" {
             return Ok(None);
         }
-        assert_eq!(id, "team-1");
+        assert_eq!(team_id, "team-1");
         let deadline = DbLookupDeadlineExceeded {
             lookup: "team".to_owned(),
             deadline_seconds: 1.0,
@@ -493,7 +493,7 @@ async fn team_header_bytes_and_uncached_team_outages_follow_jwt_auth() {
     );
     let resource = "https://public.test:4443";
     // The UTF-8 bytes C3 A9 name two Latin-1 characters in a request header.
-    let allowed = exchange(&router, &id, "é", resource).await;
+    let allowed = exchange(&router, &id, "\u{e9}", resource).await;
     assert_eq!(issued_team(allowed).await, "red");
     let denied = exchange(&router, &id, "other", resource).await;
     assert_refusal(denied, "invalid_request").await;

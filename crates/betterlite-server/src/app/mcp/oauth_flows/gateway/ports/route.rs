@@ -68,7 +68,7 @@ impl RouteAuth for Access {
         let unavailable = || *missing("OAuth authentication unavailable");
         let owner = self.state.get().ok_or_else(unavailable)?;
         let state = owner.upgrade().ok_or_else(unavailable)?;
-        let raw = self.original(request).map_err(|_| unavailable())?;
+        let raw = self.original(request).map_err(|_error| unavailable())?;
         let (mut parts, body) = raw.into_parts();
         let route = request_route(&parts);
         parts.extensions.insert(Arc::clone(&state));

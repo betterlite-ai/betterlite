@@ -20,7 +20,7 @@ use crate::auth::body_buffering::{max_body_bytes, read_body};
 use crate::auth::failures::unreadable_body_response;
 use crate::auth::request_body_safety::{CoreMetadata, request_model};
 use crate::auth::route_match::{PUBLIC_HEALTH_PATHS, decoded_route_path};
-use crate::auth::stage_request::oauth_fields;
+use crate::auth::stage_request::oauth_data;
 use crate::state::ServerState;
 use axum::body::{Body, Bytes};
 use axum::http::request::Parts;
@@ -101,8 +101,7 @@ pub(crate) async fn authorize(
     };
     // Browser OAuth needs the resolved credential before HTTP admission.
     if parts.extensions.remove::<BrowserKey>().is_some() {
-        parts.extensions.insert(resolved.token);
-        return Ok(Request::from_parts(parts, Body::from(bytes)));
+        return Ok(browser_request(parts, bytes, resolved));
     }
     Box::pin(finish(
         Finish {
@@ -122,6 +121,10 @@ pub(crate) async fn authorize(
     ))
     .await
 }
+fn browser_request(mut parts: Parts, bytes: Bytes, resolved: builder::Resolved) -> Request<Body> {
+    parts.extensions.insert(resolved.token);
+    Request::from_parts(parts, Body::from(bytes))
+}
 async fn receive_request(
     state: &Arc<ServerState>,
     request: Request<Body>,
@@ -138,7 +141,7 @@ async fn receive_request(
     };
     let route = request_route(&parts);
     if parsed.parse_failure.is_none()
-        && let Some(fields) = oauth_fields(&route, parts.uri.query(), &parsed.body)
+        && let Some(fields) = oauth_data(&route, parts.uri.query(), &parsed.body)
     {
         parsed.body = fields;
     }

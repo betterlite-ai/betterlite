@@ -99,14 +99,14 @@ impl AuthorizeSubjectToken for Access {
     async fn authorize(
         &self,
         subject_token: &str,
-        current: &Current,
+        context: &Current,
     ) -> Result<AuthorizedSubject, SubjectTokenDenial> {
         let unavailable = || SubjectTokenDenial {
             source: DenialSource::Http { status: 503 },
             reason: "JWT service unavailable".to_owned(),
             database_cause: None,
         };
-        let facts = current().ok_or_else(unavailable)?;
+        let facts = context().ok_or_else(unavailable)?;
         let owner = self.state.get().ok_or_else(unavailable)?;
         let state = owner.upgrade().ok_or_else(unavailable)?;
         let install = state.jwt_auth.install(&state);

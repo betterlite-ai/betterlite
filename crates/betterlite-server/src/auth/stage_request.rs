@@ -61,7 +61,7 @@ fn auth_body(
     let Some(request_data) = parsed else {
         return JsonObject::new();
     };
-    if let Some(mut fields) = oauth_fields(route, query, &request_data) {
+    if let Some(mut fields) = oauth_data(route, query, &request_data) {
         if classify_media_type(content_type) == MediaTypeKind::Form
             && let Some(Json::Text(raw)) = request_data.get("metadata")
             && let Ok(metadata) = serde_json::from_str(raw)
@@ -79,11 +79,7 @@ fn auth_body(
     populate_request_parameters(&request_data, &RequestData::new(), &query_params, route)
 }
 
-pub(crate) fn oauth_fields(
-    route: &str,
-    query: Option<&str>,
-    body: &JsonObject,
-) -> Option<JsonObject> {
+pub(crate) fn oauth_data(route: &str, raw: Option<&str>, body: &JsonObject) -> Option<JsonObject> {
     let mut path = RequestData::new();
     if route != "/introspect" {
         let id = route
@@ -91,7 +87,7 @@ pub(crate) fn oauth_fields(
             .strip_suffix("/register")?;
         path.insert("server_id".to_owned(), Json::Text(id.to_owned()));
     }
-    let params = query_parameters(query);
+    let params = query_parameters(raw);
     Some(populate_request_parameters(body, &path, &params, route))
 }
 
