@@ -59,6 +59,7 @@ use std::{future::IntoFuture as _, str::FromStr as _};
 use tokio::sync::Notify;
 mod json_endpoint_lookup;
 mod slot_build;
+mod stream;
 const CATALOG: &str = r#"{"gpt-4o": {"litellm_provider": "openai", "mode": "chat", "input_cost_per_token": 0.001, "output_cost_per_token": 0.002}, "dall-e-3": {"litellm_provider": "openai", "mode": "image_generation", "input_cost_per_token": 0, "output_cost_per_token": 0, "input_cost_per_image": 0.04}, "huggingface/eu/org/model": {"litellm_provider": "huggingface", "mode": "chat", "input_cost_per_token": 0, "output_cost_per_token": 0}}"#;
 const EXPLICIT_URL: &str = "https://huggingface.co/huggingface/org/model/raw/main/config.json";
 const INFERRED_URL: &str = "https://huggingface.co/org/model/raw/main/config.json";

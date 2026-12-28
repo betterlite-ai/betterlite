@@ -11,11 +11,11 @@ use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::provider_chunk_decode::chunk::{ProviderChunk, ProviderKind};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::provider_chunk_decode::wrapper::{
-    StreamSetup, StreamWrapper, WrapperError,
+    StreamSetup, StreamWrapper, UsageDelivery, WrapperError, tier_envelope,
 };
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::{
-    JsonObject as ShapingJsonObject, StreamChunk, StreamOptions,
+    JsonObject as ShapingJsonObject, JsonValue, StreamChunk, StreamOptions,
 };
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use futures_util::StreamExt as _;
@@ -95,11 +95,14 @@ impl WrapperSource<'_> {
         };
         let mut wrapper = StreamWrapper::new(self.provider, setup);
         wrapper.decode.kind = self.kind;
+        if self.request.retain_stream_usage {
+            wrapper.usage_delivery = UsageDelivery::AsReported;
+        }
         let frames = Frames {
             source: Source::Reading(chunks),
             wrapper,
             model: self.model.to_owned(),
-            include_usage,
+            include_usage: include_usage || self.request.retain_stream_usage,
             provider: self.provider.to_owned(),
         };
         stream::unfold(frames, |mut state| async move {
@@ -157,16 +160,27 @@ where
 }
 
 fn frame<S>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) -> Step {
-    let counted = reasoning::with_reasoning_details(chunk, &frames.wrapper.shaper.chunks);
-    match chat_chunk(
+    let counted = matches!(frames.wrapper.usage_delivery, UsageDelivery::ClosingTotal)
+        .then(|| reasoning::with_reasoning_details(chunk, &frames.wrapper.shaper.chunks))
+        .flatten();
+    let served = match frames.wrapper.usage_delivery {
+        UsageDelivery::AsReported => chunk.extra.get("service_tier").and_then(JsonValue::as_str),
+        UsageDelivery::ClosingTotal => None,
+    };
+    let projected = chat_chunk(
         counted.as_ref().unwrap_or(chunk),
         &frames.model,
         frames.include_usage,
-    ) {
-        Ok(Some(value)) => match serde_json::to_string(&value) {
-            Ok(text) => Step::Frame(format!("data: {text}\n\n").into_bytes()),
-            Err(error) => failed(frames, &error, stage),
-        },
+    );
+    let encoded = projected.and_then(|frame| match served {
+        Some(tier) => {
+            let fields = frame.map(serde_json::from_value).transpose()?;
+            tier_envelope(chunk, tier, fields).map(Some)
+        }
+        None => frame.as_ref().map(serde_json::to_string).transpose(),
+    });
+    match encoded {
+        Ok(Some(text)) => Step::Frame(format!("data: {text}\n\n").into_bytes()),
         Ok(None) => Step::Retry,
         Err(error) => failed(frames, &error, stage),
     }

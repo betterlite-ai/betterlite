@@ -174,6 +174,7 @@ fn run_items(server: &ServerState, end: &StreamEnd, frames: [&str; 2]) -> ItemSt
         upstream: stream::iter(upstream).boxed(),
         model: "chat".to_owned(),
         include_usage: false,
+        counter: Arc::clone(&server.chat_calls().unwrap().counter),
         executor: Arc::clone(&server.executor),
         hidden: JsonObject::new(),
         end: StreamEnd {

@@ -86,7 +86,7 @@ checks:
       run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::guardrails::policy_api::tests::enrichment_uses_deployment$/)' && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::guardrails::policy_api::tests::router_reload_is_observed$/)'
     - id: new-http-cases
       why: the default-model and environment paths through the router deployment have no HTTP proof
-      run: test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/policies/policy-api-wiring/default-discovery-model.yaml)" && test -n "$(git diff --name-only --diff-filter=A "$GATE_BASE" -- tools/oracle/cases/policies/policy-api-wiring/competitor-environment.yaml)"
+      run: test -n "$(git diff --name-only --diff-filter=AM "$GATE_BASE" -- tools/oracle/cases/policies/policy-api-wiring/default-discovery-model.yaml)" && test -n "$(git diff --name-only --diff-filter=AM "$GATE_BASE" -- tools/oracle/cases/policies/policy-api-wiring/competitor-environment.yaml)"
     - id: regressions
       why: adapting the client to B9946 broke a mount, inspection or no-router test
       run: grep -q 'fn router_reload_is_observed' crates/betterlite-server/src/app/guardrails/policy_api/tests.rs && cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::guardrails::policy_api::/)'

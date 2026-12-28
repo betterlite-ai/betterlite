@@ -1,5 +1,9 @@
 #![cfg(test)]
 
+use super::Faults;
+use betterlite_server_mcp::mcp::dcr_flows::{CredentialSource, FaultRenderer as _, UpstreamReply};
+use betterlite_server_mcp::mcp::oauth_routes::ports::FlowBody;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -107,4 +111,91 @@ async fn a_refused_connection_is_a_transport_failure() {
     let client = oauth_client();
     client.post_json(&url, &registration).await.unwrap_err();
     client.post_form(&url, &[], &[]).await.unwrap_err();
+}
+
+#[test]
+fn credential_source_decides_whose_client_was_rejected() {
+    let reply = UpstreamReply {
+        status: 401,
+        body:
+            r#"{"error":"invalid_client","error_description":"expired","error_uri":"https://idp"}"#
+                .to_owned(),
+        content_type: None,
+    };
+    let gateway = Faults.token_rejection(&reply, CredentialSource::GatewayStored, "docs");
+    assert_eq!(gateway.reply.status, StatusCode::BAD_GATEWAY);
+    assert!(!gateway.invalid_grant);
+    let caller = Faults.token_rejection(&reply, CredentialSource::CallerSupplied, "docs");
+    assert_eq!(caller.reply.status, StatusCode::UNAUTHORIZED);
+    assert!(!caller.invalid_grant);
+    assert_eq!(caller.reply.headers["cache-control"], "no-store");
+    assert_eq!(caller.reply.headers["pragma"], "no-cache");
+    let FlowBody::Json(body) = caller.reply.body else {
+        panic!("missing rejection body");
+    };
+    assert_eq!(body, serde_json::from_str::<Json>(&reply.body).unwrap());
+    assert_eq!(
+        Faults.dcr_rejection(&reply, "docs"),
+        (400, Json::Text("invalid_client: expired".to_owned()))
+    );
+}
+
+#[test]
+fn bridge_refresh_distinguishes_invalid_grants_from_protocol_errors() {
+    let rejected = UpstreamReply {
+        status: 400,
+        body: r#"{"error":"invalid_grant"}"#.to_owned(),
+        content_type: None,
+    };
+    let outcome = Faults.token_rejection(&rejected, CredentialSource::GatewayStored, "docs");
+    assert!(outcome.invalid_grant);
+    assert_eq!(outcome.reply.status, StatusCode::BAD_REQUEST);
+    let reply = Faults.protocol_fault("missing token");
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    let FlowBody::Json(body) = reply.body else {
+        panic!("missing protocol fault");
+    };
+    let expected = r#"{"error":"server_error","error_description":"missing token"}"#;
+    assert_eq!(body, serde_json::from_str::<Json>(expected).unwrap());
+}
+
+use crate::app::mcp::state::McpState;
+use betterlite_server_mcp::mcp::oauth_routes::ports::{OauthFlows as _, RequestParts, ResolveArgs};
+
+#[derive(serde::Deserialize)]
+struct Registration {
+    redirect_uris: Vec<String>,
+}
+
+#[tokio::test]
+async fn upstream_callback_includes_the_server_root() {
+    let seen = Seen::default();
+    let mut tasks = JoinSet::new();
+    let url = upstream(&mut tasks, &seen).await;
+    let input = format!(
+        r#"{{"server_id":"docs","name":"Docs","transport":"http","auth_type":"true_passthrough","authorization_url":"https://idp.test/authorize","registration_url":"{url}"}}"#
+    );
+    let server = serde_json::from_str(&input).unwrap();
+    let mut config = empty_config();
+    config.sections.request_root_paths.server_root_path = "/edge".to_owned();
+    let state = state_for(&config);
+    let area = McpState::shared(&state);
+    let request = RequestParts {
+        method: "GET".to_owned(),
+        uri: "https://gateway.test/authorize".parse().unwrap(),
+        headers: HeaderMap::new(),
+        client_ip: None,
+    };
+    let args = ResolveArgs {
+        request: &request,
+        server: &server,
+        redirect_uri: "http://127.0.0.1:8080/cb",
+        code_challenge: Some("challenge"),
+        code_challenge_method: Some("S256"),
+    };
+    let resolved = area.oauth.flows.resolve_ephemeral_dcr_client(args).await;
+    assert_eq!(resolved.unwrap().unwrap().client_id, "registered");
+    let requests = seen.lock().unwrap();
+    let sent: Registration = serde_json::from_str(&requests.first().unwrap().1).unwrap();
+    assert_eq!(sent.redirect_uris, ["https://gateway.test/edge/callback"]);
 }

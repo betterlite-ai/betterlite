@@ -1,14 +1,14 @@
 id: B6460
 milestone: M5 api families
 title: Router video call wrappers
-status: todo
+status: done
 depends_on: [B016, B6021, B3338, B3339, B3340, B3341, B3342, B9944, B8631, B6022, B10154]
 file: tasks/B6460-router-video-calls.yaml
 covers:
   - "litellm/router.py"
 parent: B093
 split_from: B093
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4788

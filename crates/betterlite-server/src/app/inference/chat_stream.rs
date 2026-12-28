@@ -1,4 +1,4 @@
-mod assembly;
+pub(crate) mod assembly;
 pub(crate) mod end_of_stream;
 pub(crate) mod logging;
 mod parking;
@@ -7,7 +7,7 @@ pub(crate) mod tests;
 
 use std::io;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, Request};
@@ -30,6 +30,7 @@ use futures_util::stream::BoxStream;
 use serde::Serialize;
 use tokio_util::task::TaskTracker;
 
+use self::assembly::{BilledCleanup, StreamBilling, priced_items};
 use self::end_of_stream::StreamEnd;
 use self::logging::{ChatRequestLogging, LoggedRequest, disconnect_cleanup};
 use self::parking::chat_parking;
@@ -43,9 +44,9 @@ use crate::data_generator_select::{AsyncDataGenerator as _, GeneratorInput};
 use crate::management_effects::wrapper::default_management_auth;
 use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::proxy_logging::state::ProxyLogging;
-use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
+use crate::routes::chat::streaming::items::UpstreamItems;
 use crate::server::ServerError;
-use crate::sse_data_generator::types::{StreamSnapshot, StreamSource};
+use crate::sse_data_generator::types::StreamSource;
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
 use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, RequestLogging, SlotRelease};
@@ -85,6 +86,9 @@ pub(crate) struct StreamCaller {
     pub(crate) cache: Option<Box<CacheAttempt>>,
     pub(crate) failure: Option<Arc<FailureExit>>,
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct DeploymentSlot(pub(crate) usize);
 
 pub(crate) struct ChatStreamInput<'input> {
     pub(crate) upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
@@ -172,8 +176,9 @@ pub(crate) async fn chat_stream(
         now: input.now,
     });
     let request_logging: Arc<dyn RequestLogging> = Arc::<ChatRequestLogging>::clone(&logging);
-    let cleanup = disconnect_cleanup(&server, request_logging, input.call_id);
-    let (source, parts) = stream_source(input, logging, tracker);
+    let inner = disconnect_cleanup(&server, request_logging, input.call_id);
+    let (source, parts, billing) = stream_source(input, logging, tracker);
+    let cleanup = BilledCleanup(Arc::new(inner), billing);
     let generator = stream_generator(&server, Arc::new(cleanup), parking).await;
     Ok(generator.generate(GeneratorInput {
         response: source,
@@ -208,36 +213,41 @@ fn stream_source(
     input: ChatStreamInput<'_>,
     logging: Arc<ChatRequestLogging>,
     tracker: TaskTracker,
-) -> (StreamSource, Parts) {
+) -> (StreamSource, Parts, Option<Arc<StreamBilling>>) {
     let log = chunk_log(&input.caller.data, input.deployment);
     let hidden = hidden_params(input.deployment, input.upstream_headers);
-    let snapshot: Arc<dyn StreamSnapshot> = Arc::new(log.clone());
     let request = input.request;
+    let options = request.stream_options.as_ref();
     let source = UpstreamItems {
         upstream: input.upstream,
         model: request.model.clone().unwrap_or_default(),
-        include_usage: request
-            .stream_options
-            .as_ref()
-            .is_some_and(|chosen| chosen.include_usage == Some(true)),
+        include_usage: options.is_some_and(|chosen| chosen.include_usage == Some(true)),
         executor: input.executor,
-        counter: input.counter,
+        counter: Arc::clone(&input.counter),
         hidden: hidden.clone(),
         end: StreamEnd {
             logging,
-            log,
+            log: log.clone(),
             request_data: input.caller.data,
             tracker,
             cache: input.caller.cache,
             failure: input.caller.failure,
         },
     };
+    let parts = input.caller.parts;
+    let row = parts.extensions.get::<(DeploymentSlot, Instant)>();
+    let slot = row.and_then(|(chosen, started)| {
+        let start = (input.now)().checked_sub(started.elapsed())?;
+        Some((chosen.0, input.counter, start))
+    });
+    let (items, billing) =
+        priced_items(source, input.deployment, input.caller.server, request, slot);
     let generated = StreamSource {
-        items: upstream_items(source, input.deployment),
+        items,
         hidden,
-        snapshot: Some(snapshot),
+        snapshot: Some(Arc::new(log)),
     };
-    (generated, input.caller.parts)
+    (generated, parts, billing)
 }
 
 // get_custom_headers' get_logging_caching_headers(request_data): the guardrail and policy headers the request data carries
