@@ -1,0 +1,122 @@
+name: containers-owner-pages
+config: |
+  general_settings:
+    master_key: sk-owner-pages
+  router_settings:
+    num_retries: 0
+  model_list:
+    - model_name: workspace
+      model_info: {id: workspace-deployment}
+      litellm_params:
+        model: openai/gpt-4o
+        api_base: "{{upstream}}/workspace/v1"
+        api_key: sk-workspace
+env:
+  OPENAI_API_KEY: sk-global-openai
+  OPENAI_BASE_URL: "{{upstream}}/global/v1"
+database:
+  seed:
+    dashboard: {}
+    users:
+      - {user_id: owner-a}
+      - {user_id: owner-b}
+    keys:
+      - {token: sk-owner-a, user_id: owner-a, role: internal_user}
+      - {token: sk-owner-b, user_id: owner-b, role: internal_user}
+upstream:
+  - status: 200
+    headers: &json {content-type: application/json}
+    body: {object: list, data: [], first_id: null, last_id: null, has_more: false}
+  - status: 200
+    headers: *json
+    body: &first
+      id: cntr_a1
+      object: container
+      name: first
+      created_at: 1700000500
+      status: running
+      last_active_at: 1700000510
+      expires_after: &expiry {anchor: last_active_at, minutes: 30}
+  - status: 200
+    headers: *json
+    body: &second
+      id: cntr_a2
+      object: container
+      name: second
+      created_at: 1700000540
+      status: running
+      last_active_at: 1700000550
+      expires_after: *expiry
+  - status: 200
+    headers: *json
+    body: &foreign
+      id: cntr_b1
+      object: container
+      name: foreign
+      created_at: 1700000520
+      status: running
+      last_active_at: 1700000530
+      expires_after: *expiry
+  - status: 200
+    headers: *json
+    body:
+      object: list
+      data: [*first, *foreign]
+      first_id: cntr_a1
+      # The next fetch must use cntr_b1 even though that item is filtered out.
+      last_id: cntr_wrong_cursor
+      has_more: true
+  - status: 200
+    headers: *json
+    body:
+      object: list
+      data: [*second]
+      first_id: cntr_a2
+      last_id: cntr_a2
+      has_more: false
+steps:
+  # Prime A's empty allow-set before either user has created a container.
+  - request:
+      method: GET
+      path: /containers?model=workspace
+      headers: &owner {authorization: Bearer sk-owner-a}
+      body: null
+    compare: &page
+      headers: &stable [content-type, x-litellm-model-id, x-litellm-model-name, x-litellm-model-group,
+                x-litellm-model-api-base, x-litellm-cache-key, x-litellm-key-spend, x-litellm-response-cost,
+                x-litellm-attempted-retries, x-litellm-max-retries, x-litellm-attempted-fallbacks]
+      headers_present: [x-litellm-version, x-litellm-call-id, x-litellm-response-duration-ms]
+      upstream_headers: &provider [authorization, api-key, content-type]
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/containers
+      headers: &create {authorization: Bearer sk-owner-a, content-type: application/json}
+      body: {model: workspace, name: first}
+    compare: &object
+      headers: *stable
+      headers_present: [x-litellm-version, x-litellm-call-id, x-litellm-response-duration-ms, x-litellm-callback-duration-ms]
+      upstream_headers: *provider
+      ignore: []
+  - request:
+      method: POST
+      path: /v1/containers
+      headers: *create
+      body: {model: workspace, name: second}
+    compare: *object
+  - request:
+      method: POST
+      path: /containers
+      headers: {authorization: Bearer sk-owner-b, content-type: application/json}
+      body: {model: workspace, name: foreign}
+    compare: *object
+  - request:
+      method: GET
+      path: /v1/containers?model=workspace&limit=1&order=asc
+      headers: *owner
+      body: null
+    captures:
+      - {name: first_owned, source: {body: {pointer: /data/0/id}}}
+      - {name: first_cursor, source: {body: {pointer: /first_id}}}
+      - {name: last_cursor, source: {body: {pointer: /last_id}}}
+    compare: *page
