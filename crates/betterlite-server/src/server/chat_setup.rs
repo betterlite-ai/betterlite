@@ -32,6 +32,7 @@ use uuid::Uuid;
 
 use self::entry::{EntryInputs, EntrySections, resolve_entry};
 use self::vertex_embedding::VertexEmbeddingSetupError;
+use crate::app::inference::router_completion::identity::startup_ids;
 use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::state::azure_runtime;
 use crate::state::shared::Shared;
@@ -237,6 +238,15 @@ fn outbound_client(
     for (resolved, entry) in deployments.iter().zip(&config.model_list) {
         let tls = TlsPolicy::resolve(config, environment, entry.litellm_params.ssl_verify)?;
         by_deployment.insert(resolved.model_id.clone(), pool.client(&tls, &policy)?);
+    }
+    // Both router constructors must find the same pooled client even when their parameter order differs.
+    for (alias, index) in startup_ids(config, environment) {
+        let Some(row) = deployments.get(index) else {
+            continue;
+        };
+        if let Some(pooled) = by_deployment.get(&row.model_id).cloned() {
+            by_deployment.entry(alias).or_insert(pooled);
+        }
     }
     client.deployments = Arc::new(by_deployment);
     Ok(client)

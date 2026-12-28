@@ -28,6 +28,7 @@ use betterlite_openai::chat::deployment::{
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::completion_chat_bridge::{ChatEndpoint, chat_endpoint};
 use betterlite_provider::bedrock_dispatch::runtime::chat_deployment_id;
+use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
@@ -41,6 +42,9 @@ use tokio_rustls::TlsAcceptor;
 use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
+use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::router_completion::router_completion;
+use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
 use crate::server::application;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::server::shared_state::shared_from_process;
@@ -105,6 +109,37 @@ fn row_only_a_bedrock_entry_without_an_id_uses_the_indexed_aws_settings() {
     assert_eq!(chat.deployments[2].model_id, "fixed");
 }
 
+fn tls_acceptor() -> TlsAcceptor {
+    let (certificate, private_key) = server_identity();
+    let origin = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate], private_key)
+        .unwrap();
+    TlsAcceptor::from(Arc::new(origin))
+}
+
+#[tokio::test]
+async fn row_routed_tls_uses_the_generated_deployments_client() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let yaml = format!(
+        "model_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, api_base: 'https://{address}/v1', api_key: k, ssl_verify: false}}\n"
+    );
+    let state = state_from(&yaml, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let acceptor = tls_acceptor();
+    let handle = logging(0.0);
+    let call = router.acompletion(chat_request(), Some(&handle), None);
+    let (_served, answer) = tokio::join!(serve_tls(&listener, &acceptor), call);
+    answer.unwrap();
+    let logged = handle.state.lock().unwrap();
+    let id = model_info_id(&logged.litellm_params).unwrap();
+    assert!(state.executor.client.deployments.contains_key(id));
+}
+
 const ANSWER: &str = r#"{"id":"c1","object":"chat.completion","created":7,"model":"u","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}"#;
 
 #[rstest]
@@ -123,14 +158,7 @@ async fn http_pool_tests_behavior(#[case] verify: &str, #[case] expected: &str) 
     .load(&yaml)
     .unwrap();
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
-    let (certificate, private_key) = server_identity();
-    let origin = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate], private_key)
-        .unwrap();
-    let acceptor = TlsAcceptor::from(Arc::new(origin));
+    let acceptor = tls_acceptor();
     let request = ChatRequest::parse(br#"{"messages":[]}"#).unwrap();
     let deployment = chat.deployments.first().unwrap();
     let (_served, answered) = tokio::join!(
@@ -198,19 +226,8 @@ model_list:
 }
 
 #[test]
-fn a_deployments_reasoning_effort_stays_out_of_its_model_id() {
-    let yaml = "\
-model_list:
-  - model_name: effort
-    litellm_params:
-      model: openai/effort
-      api_key: k
-  - model_name: effort
-    litellm_params:
-      model: openai/effort
-      api_key: k
-      reasoning_effort: low
-";
+fn row_request_parameters_distinguish_generated_ids() {
+    let yaml = "model_list:\n  - model_name: effort\n    litellm_params: {model: openai/effort, api_key: k}\n  - model_name: effort\n    litellm_params: {model: openai/effort, api_key: k, reasoning_effort: low}\n";
     let config = ConfigLoader {
         lookup: BTreeMap::new(),
     }
@@ -221,7 +238,7 @@ model_list:
         panic!("both deployments start");
     };
     // LiteLLM's generate_model_id hashes every litellm_params key and value, so its two ids differ
-    assert_eq!(plain.model_id, effort.model_id);
+    assert_ne!(plain.model_id, effort.model_id);
 }
 
 #[test]

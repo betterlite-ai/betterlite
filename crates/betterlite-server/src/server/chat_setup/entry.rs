@@ -27,6 +27,7 @@ use url::Url;
 
 use super::anthropic_defaults::apply_anthropic_defaults;
 use super::{custom_providers, openai_defaults};
+use crate::app::inference::router_completion::identity::{file_id, startup_ids};
 use crate::server::error::ChatSetupError;
 
 // what resolving one model_list entry reads besides the entry itself
@@ -161,9 +162,12 @@ pub(super) fn resolve_entry(
     // Only startup entries have indexed AWS settings. A live row already carries the router's id.
     if let Some((config, index)) = sections.indexed
         && deployment.model_info.id.is_none()
-        && matches!(provider, Ok(Provider::BedrockChat(_)))
     {
-        chat.model_id = chat_deployment_id(config, index, &chat);
+        if matches!(provider, Ok(Provider::BedrockChat(_))) {
+            chat.model_id = chat_deployment_id(config, index, &chat);
+        } else if let Some(id) = file_id(config, index, inputs.resolution.environment) {
+            chat.model_id = id;
+        }
     }
     chat.use_xai_oauth = sections.use_xai_oauth && matches!(provider, Ok(Provider::XaiMistral(_)));
     Ok(chat)
@@ -172,8 +176,9 @@ pub(super) fn resolve_entry(
 // the startup inputs a row the router gained after startup resolves with, kept for the router's chat target
 pub(crate) struct RowInputs {
     defaults: OpenAiDefaults,
-    globals: GlobalCredentials,
-    tables: CatalogTables,
+    pub(crate) globals: GlobalCredentials,
+    pub(crate) tables: CatalogTables,
+    pub(crate) startup: BTreeMap<String, usize>,
     azure: Arc<Composition>,
     bases: AnthropicBases,
     credentials: Credentials,
@@ -192,6 +197,7 @@ impl RowInputs {
         Self {
             defaults: openai_defaults(config),
             globals: GlobalCredentials::from(config),
+            startup: startup_ids(config, &tables.environment),
             tables,
             azure,
             bases: AnthropicBases::new(config),
