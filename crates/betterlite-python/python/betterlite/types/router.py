@@ -37,14 +37,14 @@ _ENVIRONMENTS: Final[TypeAdapter[list[str]]] = TypeAdapter(list[str])
 
 def _deployment_id(group: str, params: dict[str, JsonValue]) -> str:
     digest = hashlib.sha256(group.encode())
+    # LiteLLM hashes parameters in insertion order and uses JSON only for nested dictionaries.
     for key, value in params.items():
         digest.update(key.encode())
         match value:
             case dict():
-                text = json.dumps(value)
+                digest.update(json.dumps(value).encode())
             case str() | int() | float() | list() | None:
-                text = str(value)
-        digest.update(text.encode())
+                digest.update(str(value).encode())
     return digest.hexdigest()
 
 
@@ -97,9 +97,9 @@ class DeploymentCatalog:
         self.patterns = PatternIndex()
         self.team_patterns: dict[str, PatternIndex] = {}
         loaded = _INPUT.validate_json(settings)
-        self.defaults: dict[str, JsonValue] = (
-            loaded["default_litellm_params"] if "default_litellm_params" in loaded else {}
-        )
+        defaults = loaded.get("default_litellm_params")
+        self.defaults: dict[str, JsonValue] = {} if defaults is None else defaults
+
         entries = loaded.get("model_list")
         if entries is not None:
             for entry in entries:

@@ -183,6 +183,7 @@ def test_build_catalog(chat_url: str) -> None:
     shared: dict[str, JsonValue] = {
         "model": "openai/gpt-4o", "organization": ["x", "y"],
         "api_base": chat_url, "api_key": GOOD_KEY,
+        "metadata": {"source": "constructor", "enabled": True},
     }
     models: list[dict[str, JsonValue]] = [
         deployment("solo", "openai/gpt-4o-mini", chat_url, GOOD_KEY),

@@ -42,7 +42,7 @@ __all__ = [
     "settings_text", "timeouts",
 ]
 
-DEFAULT_GENERAL: Final = RouterGeneralSettings()
+DEFAULT_GENERAL: Final[RouterGeneralSettings] = RouterGeneralSettings()
 DEFAULT_TIMEOUT: Final = 6000.0
 Strategies: TypeAlias = dict[str, list[TaggedPreRoutingStrategy[PreRoutingStrategy]]]
 native_router: Callable[[str, NativeToolCalls], NativeRouter] = NativeRouter
@@ -99,9 +99,9 @@ class RouterOptions(TypedDict):
     deployment_affinity_ttl_seconds: int  # ast-grep-ignore: no-long-names
     model_group_affinity_config: dict[str, list[str]] | None
     enable_health_check_routing: bool
-    health_check_ignore_transient_errors: bool  # ast-grep-ignore: no-long-names
     # ast-grep-ignore: no-long-names
-    background_health_check_model_groups: Sequence[str] | None
+    health_check_ignore_transient_errors: bool
+    background_health_check_model_groups: Sequence[str] | None  # ast-grep-ignore: no-long-names
     provider_budget_config: dict[str, JsonValue] | None
     alerting_config: AlertingConfig | None
 
@@ -214,7 +214,7 @@ def _encode(fields: dict[str, _Setting]) -> str:
         key = "settings"
         try:
             for key, item in fields.items():
-                json.dumps(item, default=_model_value)
+                json.dumps({key: item}, default=_model_value)
         except TypeError as cause:
             raise ValueError(f"Unsupported router setting {key}") from cause
         raise ValueError("Invalid router settings") from error
