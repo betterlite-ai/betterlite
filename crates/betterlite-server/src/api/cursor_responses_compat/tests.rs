@@ -331,9 +331,11 @@ async fn model_routes(#[case] path: &str) {
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
-    let expected:JsonValue=serde_json::from_str(
-        r#"{"object":"list","data":[{"id":"gpt-4o","object":"model","created":1677610602,"owned_by":"openai"}]}"#,
-    ).unwrap();
+    let expected: JsonValue = serde_json::from_str(concat!(
+        r#"{"object":"list","data":[{"id":"gpt-4o","object":"model","created":1677610602,"owned_by":"openai","#,
+        r#""mode":"chat","max_input_tokens":128000,"max_output_tokens":16384}]}"#
+    ))
+    .unwrap();
     assert_eq!(json(response).await, expected);
 }
 

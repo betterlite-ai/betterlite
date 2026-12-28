@@ -307,7 +307,11 @@ async fn messages_failure_hook_keeps_the_upstream_error() {
             .await,
     );
     assert_eq!(error.status(), 400);
-    assert!(error.to_string().contains("bad tool"));
+    // The provider maps the 400 before the failure hook sees it. Its own error must survive the hook.
+    assert_eq!(
+        error.to_string(),
+        "anthropic: the provider rejected the request body"
+    );
     assert_eq!(hook.failures.load(Ordering::SeqCst), 1);
     provider.finish().unwrap();
 }
