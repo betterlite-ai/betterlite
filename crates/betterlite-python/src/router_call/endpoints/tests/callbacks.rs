@@ -347,3 +347,35 @@ async fn endpoint_azure_usage(#[case] streaming: bool, #[case] body: &str) {
         Some(12)
     );
 }
+
+#[tokio::test]
+async fn endpoint_relay_projection() {
+    use super::provider::relay::projection::handler;
+    use betterlite_logging::logging_success::types::{SuccessMode, SuccessResult};
+
+    let (assembled, caches) = endpoint_assembly(CHAT_MODEL, "http://localhost/v1");
+    let services = &assembled.endpoints;
+    let observer = handler(
+        &caches,
+        &services.source,
+        &services.parts.completion.parts.clock,
+    );
+    let state = assembled
+        .session
+        .logging(CHAT_MODEL, ALLM_PASSTHROUGH_ROUTE, Some(true))
+        .unwrap();
+    let body: Json = serde_json::from_str(CHAT_BODY).unwrap();
+    let result = SuccessResult::Chat(body.clone());
+    assert_eq!(
+        observer
+            .stream_assembler
+            .assemble(&state, &result, SuccessMode::Async),
+        Some(body.clone())
+    );
+    assert!(
+        observer
+            .payload_builder
+            .build(&state, &body, state.start_time, EndpointClock.now())
+            .is_none()
+    );
+}

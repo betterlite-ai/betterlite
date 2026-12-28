@@ -1,4 +1,4 @@
-mod projection;
+pub(in crate::router_call::endpoints) mod projection;
 use self::projection::handler;
 use super::{
     Arc, BTreeMap, Executor, GenericError, Json, ProxiedClient, SystemTime, WrapperClock,

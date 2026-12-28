@@ -904,3 +904,46 @@ fn generic_attempts_metadata() {
     let attempt = target.begin("aresponses", &args);
     assert!(serde_json::to_vec(&attempt.params).unwrap().len() < 256);
 }
+
+#[test]
+fn generic_attempts_fact_limits() {
+    let target = target_for(Ok(GenericOutcome::Bytes(Vec::new())));
+    let mut args = call(SECOND, "aresponses").args;
+    let limit = ApiLimits::default().max_json_bytes;
+    let key = "_litellm_router_usage_counted_tokens";
+    let Json::Object(bucket) = args.get_mut("litellm_metadata").unwrap() else {
+        panic!("no stamp")
+    };
+    bucket.insert("deployment".to_owned(), Json::Text("x".repeat(limit)));
+    bucket.insert(
+        "internal_call_origin".to_owned(),
+        Json::Text("x".repeat(limit.saturating_add(1))),
+    );
+    bucket.insert(key.to_owned(), serde_json::from_str("2.5").unwrap());
+    let attempt = target.begin("aresponses", &args);
+    let Some(Json::Object(kept)) = attempt.params.get("litellm_metadata") else {
+        panic!("no callback facts")
+    };
+    assert!(matches!(kept.get("deployment"),Some(Json::Text(model)) if model.len() == limit));
+    assert_eq!(kept.get("internal_call_origin"), Some(&Json::Null));
+    assert_eq!(kept.get(key), Some(&Json::Null));
+}
+
+#[tokio::test]
+async fn generic_attempts_saved_messages() {
+    let (target, mut stream, _) = message_stream(VecDeque::new()).await;
+    assert_eq!(stream.next_chunk().await.unwrap(), None);
+    assert_success(&target, 19);
+}
+
+#[test]
+fn generic_attempts_reasoning() {
+    use crate::router_caches::ReportedUsage;
+    use betterlite_anthropic::usage::ReasoningTokenCounter as _;
+    assert_eq!(
+        ReportedUsage
+            .count_reasoning_tokens("unreported reasoning")
+            .unwrap(),
+        0
+    );
+}

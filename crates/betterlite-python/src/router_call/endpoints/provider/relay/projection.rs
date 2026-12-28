@@ -50,7 +50,7 @@ impl StandardPayloadBuilder for Projection {
     }
 }
 
-pub(super) fn handler(
+pub(in crate::router_call::endpoints) fn handler(
     caches: &RouterCaches,
     source: &Arc<dyn RouterSource>,
     clock: &Arc<dyn WrapperClock>,
