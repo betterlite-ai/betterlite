@@ -176,7 +176,7 @@ struct PythonMockTarget;
 
 #[async_trait]
 impl CallTarget for PythonMockTarget {
-    fn name(&self) -> &'static str {
+    fn name(&self) -> &str {
         "completion"
     }
 
