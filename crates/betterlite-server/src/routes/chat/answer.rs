@@ -14,6 +14,7 @@ use super::failure::internal_failure;
 use super::headers::success_headers;
 use super::{CallContext, PreparedChat};
 
+mod router_logging;
 mod usage;
 
 // the JSON answer with the deployment's success headers; a stepped request's body is what post_call_success_hook hands back

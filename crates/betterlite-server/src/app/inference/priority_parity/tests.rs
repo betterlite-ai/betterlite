@@ -14,7 +14,9 @@ use betterlite_config::sections::proxy_hook_selection::LEGACY_RATE_LIMITING_VARI
 use betterlite_core::routes::CallType;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::registry::phases::CallbackPhase;
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_rate_limit::rate_limiters::legacy_rate_limit_counters::usage_cache::MinuteCounter;
 use betterlite_redis::cache_primitives::decode::CachedValue;
@@ -31,11 +33,14 @@ use tower::ServiceExt as _;
 
 use crate::app::callbacks::hooks::rate_limit::v3::CLASS_NAME;
 use crate::app::inference::evals::tests::capture;
+use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::tests::booted_proxy::{
     ANSWER, Answer, CHAT, CONFIG, HELLO, POLL, Stored, answering, boot, chat, count, hashed,
     header_text, key, provider_calls, read, settles_to, stop,
 };
 use crate::app::start;
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call::step_port::PreCallInput;
 use crate::proxy_logging::startup::startup_event;
 use crate::proxy_logging::state::callbacks::callbacks;
 use crate::proxy_logging::testing::proxy_logging;
@@ -194,6 +199,62 @@ fn install_model_router(state: &ServerState) {
         .install_from_config(&state.config, false, RouterConstruction::default())
         .unwrap();
     assert!(installed);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_logging_uses_router_aliases() {
+    let config = format!("{CONFIG}  model_group_alias: {{chat-alias: limited-chat}}\n");
+    let proxy = Box::pin(boot(&config, &[], key("{}"), answering(ANSWER))).await;
+    install_model_router(&proxy.state);
+    let shared = &proxy.state.shared;
+    startup_event(
+        &shared.proxy_logging,
+        Some(Arc::clone(&shared.router_views)),
+        None,
+    )
+    .unwrap();
+    let headers = HeaderMap::new();
+    let hooks = RouteHooks::for_key(&proxy.state, key("{}"), &headers, CallType::Acompletion);
+    let (parts, _body) = Request::post(CHAT).body(()).unwrap().into_parts();
+    let data = serde_json::from_str(
+        r#"{"model":"chat-alias","messages":[],"metadata":{"model_group":"forged","marker":"kept"}}"#,
+    )
+    .unwrap();
+    let output = pre_call_step(&proxy.state)
+        .pre_call(PreCallInput {
+            data,
+            request: &parts,
+            key: &hooks.key,
+            route_type: RouteType::Completion,
+            version: None,
+            model: None,
+            skip_guardrails: false,
+        })
+        .await
+        .unwrap();
+    let (_id, hooked) = hooks.attach(output);
+    hooked.prepare_chat_log();
+    assert_router_log(&hooked.logging.lock().unwrap());
+    stop(&proxy).await;
+}
+
+fn assert_router_log(state: &LoggingState) {
+    let params = &state.litellm_params;
+    let Json::Object(metadata) = &params["metadata"] else {
+        panic!("missing chat metadata");
+    };
+    let model = Json::Text("chat-alias".to_owned());
+    assert_eq!(metadata["model_group"], model);
+    assert_eq!(metadata["model_group_alias"], model);
+    assert_eq!(metadata["marker"], Json::Text("kept".to_owned()));
+    assert_eq!(
+        params["litellm_trace_id"],
+        Json::Text(state.litellm_trace_id.clone())
+    );
+    assert_eq!(
+        state.model_call_details["litellm_params"],
+        Json::Object(params.clone())
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

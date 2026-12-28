@@ -93,13 +93,8 @@ pub(crate) async fn dispatch_call(
         deadline: None,
         privacy: false,
     });
-    // Router._update_kwargs_before_fallbacks sets the group before success logging can run.
-    if let (Operation::Chat(_), Some(step)) = (&operation, &hooked)
-        && let Some(model) = step.data.get("model").and_then(JsonValue::as_str)
-    {
-        let metadata = JsonValue::from_iter([("model_group", model)]);
-        let edits = JsonMap::from_iter([("metadata".to_owned(), metadata)]);
-        write_back_edits(&step.logging, &JsonMap::new(), &edits);
+    if let (Operation::Chat(_), Some(step)) = (&operation, &hooked) {
+        step.prepare_chat_log();
     }
     let call = dispatch.execute(operation, &context);
     match hooked {
