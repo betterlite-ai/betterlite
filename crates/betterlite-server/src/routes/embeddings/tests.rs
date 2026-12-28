@@ -1,15 +1,14 @@
 #![cfg(test)]
 
-use axum::body::Body;
-use axum::body::to_bytes;
+use axum::body::{Body, to_bytes};
 use axum::extract::FromRequestParts as _;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::{Extension, Router};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::types::Config;
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_http::proxy::UpstreamResponse;
-use betterlite_http::proxy::pool::PoolError;
+use betterlite_http::proxy::{UpstreamResponse, pool::PoolError};
 use betterlite_http::tls::TlsError;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_provider::azure_dispatch::call::Composition;
@@ -17,8 +16,7 @@ use betterlite_provider::operation::OperationError;
 use betterlite_provider::transform_retry::TransformRetryError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_server_base::auth_context::{AuthContext, testing::master_caller};
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
+use rand::{SeedableRng as _, rngs::StdRng};
 use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
 use std::collections::BTreeMap;
@@ -39,9 +37,7 @@ use crate::routing::router_weights::scope;
 use crate::server::chat_setup::provider_call::{CallError, Runtimes};
 use crate::server::chat_setup::{ChatSetupError, chat_executor};
 use crate::server::shared_state::shared;
-use crate::state::ServerState;
-use crate::state::azure_runtime;
-use crate::state::regional_runtime;
+use crate::state::{ServerState, azure_runtime, regional_runtime};
 use async_trait::async_trait;
 use betterlite_core::operation::embedding::{
     EmbeddingCall, EmbeddingCallInput, EmbeddingFailure, EmbeddingResult, route_error,
@@ -60,12 +56,9 @@ async fn embedding_defaults_leave_bedrock_chat_id_and_saved_weight_unchanged() {
   litellm_params: {model: openai/gpt-4, weight: 1}
 - model_name: g
   litellm_params: {model: bedrock/anthropic.claude-v2, aws_region_name: eu-west-1, top_p: 0.7}";
-    let loader = ConfigLoader {
-        lookup: BTreeMap::new(),
-    };
-    let original = state_for(&loader.load(&source.replace(", top_p: 0.7", "")).unwrap());
+    let original = state_for(&config_for(&source.replace(", top_p: 0.7", "")));
     let expected = &original.executor.deployments[1].model_id;
-    let state = state_for(&loader.load(source).unwrap());
+    let state = state_for(&config_for(source));
     assert_eq!(&state.executor.deployments[1].model_id, expected);
     let mut parts = Request::new(()).into_parts().0;
     parts.extensions.insert(weighted("g", expected));
@@ -89,15 +82,32 @@ fn weighted(group: &str, id: &str) -> AuthContext {
 async fn skipped_embedding_cannot_supply_the_survivors_mock() {
     let rows = [
         "model: huggingface/org/embed, tag_regex: ['('], mock_response: [9]",
-        "model: huggingface/org/embed, mock_response: [0.25, 0.5]",
+        "model: huggingface/org/embed, timeout: 0.125, mock_response: [0.25, 0.5]",
     ];
     let state = adapters::paired(rows, ["id: skipped", "id: kept"]);
-    assert_eq!(state.embeddings.executor.deployments.len(), 1);
+    let installed = &state.embeddings.executor.deployments;
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0].timeout, Duration::from_millis(125));
     let router = adapters::routes(Arc::new(state)).layer(Extension(weighted("emb", "kept")));
     let (headers, answer) = exchange(router, adapters::TEXT, StatusCode::OK).await;
     assert_eq!(headers["x-litellm-model-id"], "kept");
     let reply: MockEmbeddingReply = serde_json::from_slice(&answer).unwrap();
     assert_eq!(reply.data[0].embedding, [0.25_f64, 0.5_f64]);
+}
+
+#[tokio::test]
+async fn skipped_group_stays_absent_on_read_through() {
+    let invalid = "model: huggingface/org/embed, tag_regex: ['('], mock_response: [9]";
+    let state = adapters::paired([invalid; 2], [""; 2]);
+    let chat = Arc::clone(&state.executor);
+    let recorder = RecordingReadThrough::new(true);
+    let port: Arc<dyn ModelReadThrough> = Arc::<RecordingReadThrough>::clone(&recorder);
+    let router = embedding_routes(chat, None, Some(port), state.embedding_runtimes())
+        .layer(Extension(Arc::new(state)));
+    let answer = post(router, adapters::TEXT, StatusCode::BAD_REQUEST).await;
+    assert_eq!(recorder.asked(), ["emb"]);
+    let reply: NotFoundReply = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(reply.error.message, litellm_text("emb"));
 }
 
 const STRICT: &str = "litellm_settings: {ssl_verify: false}
@@ -107,8 +117,7 @@ model_list:
 
 #[test]
 fn embedding_reuses_the_startup_client_pool() {
-    let lookup = BTreeMap::new();
-    let config = ConfigLoader { lookup }.load(STRICT).unwrap();
+    let config = config_for(STRICT);
     let mut file = NamedTempFile::new().unwrap();
     let params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
     let cert = params.self_signed(&KeyPair::generate().unwrap()).unwrap();
@@ -131,8 +140,7 @@ fn embedding_reuses_the_startup_client_pool() {
 
 #[test]
 fn embedding_ca_read_error_stays_typed_at_startup() {
-    let lookup = BTreeMap::new();
-    let config = ConfigLoader { lookup }.load(STRICT).unwrap();
+    let config = config_for(STRICT);
     let folder = tempdir().unwrap();
     let missing = folder.path().join("missing.pem").display().to_string();
     let environment = BTreeMap::from([("SSL_CERT_FILE".to_owned(), missing)]);
@@ -592,11 +600,7 @@ async fn azure_embedding_reads_the_key_from_the_live_environment() {
     let source = format!(
         "litellm_settings:\n  api_base: '{base}'\n  api_version: '2024-06-01'\nmodel_list:\n  - {{model_name: emb, litellm_params: {{model: azure/embed-up}}, model_info: {{id: dep-1}}}}\n"
     );
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(&source)
-    .expect("config");
+    let config = config_for(&source);
     let executor =
         chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor");
     let group = shared(
@@ -815,11 +819,7 @@ fn embedding_router(
     read_through: Option<Arc<dyn ModelReadThrough>>,
     azure: &Arc<Composition>,
 ) -> Router {
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load("model_list:\n")
-    .expect("config");
+    let config = config_for("model_list:\n");
     let shared = shared(
         Arc::clone(&executor.model_cost),
         executor.client.clone(),
@@ -849,12 +849,16 @@ fn embedding_executor() -> Arc<ChatExecutor> {
     Arc::new(executor_for(source))
 }
 
-fn executor_for(source: &str) -> ChatExecutor {
-    let config = ConfigLoader {
+fn config_for(source: &str) -> Config {
+    ConfigLoader {
         lookup: BTreeMap::new(),
     }
     .load(source)
-    .expect("config");
+    .expect("config")
+}
+
+fn executor_for(source: &str) -> ChatExecutor {
+    let config = config_for(source);
     chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).expect("executor")
 }
 
