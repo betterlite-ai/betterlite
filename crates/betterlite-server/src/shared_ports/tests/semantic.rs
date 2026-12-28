@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::{
     Router,
@@ -25,6 +26,7 @@ use crate::app::inference::response_cache::{Found, stored_chat};
 use crate::app::inference::router_calls::router_calls;
 use crate::cache_settings_update::manager::CacheReinit as _;
 use crate::routes::tests::state_for;
+use crate::shared_ports::cache::embedding::plain_request;
 use crate::state::ServerState;
 
 #[derive(Clone, Default)]
@@ -40,6 +42,9 @@ async fn record(
     if path == "/embeddings" {
         assert_eq!(headers["authorization"], "Bearer healthy");
         assert!(body.contains("actual"));
+        if body.contains("slow embedding") {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
     }
     if path == "/backup/embeddings" {
         assert_eq!(headers["authorization"], "Bearer backup-key");
@@ -50,21 +55,6 @@ async fn record(
         assert!(body.contains("text-embedding-3-small"));
         assert!(!body.contains("direct-key"));
         if body.contains("reject direct") {
-            let wire: Extra = serde_json::from_str(&body).unwrap();
-            assert_eq!(
-                wire["dimensions"],
-                Json::Number(serde_json::Number::from(2_u32))
-            );
-            for control in [
-                "weight",
-                "order",
-                "ssl_verify",
-                "request_timeout",
-                "timeout",
-                "_litellm_private",
-            ] {
-                assert!(!wire.contains_key(control));
-            }
             return (
                 StatusCode::TOO_MANY_REQUESTS,
                 r#"{"error":{"message":"embedding capacity reached","type":"rate_limit_error"}}"#,
@@ -97,13 +87,17 @@ struct Gateway {
 }
 
 async fn gateway() -> Gateway {
+    gateway_with_timeout(5.0_f64).await
+}
+
+async fn gateway_with_timeout(startup_timeout: f64) -> Gateway {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let seen = Recording::default();
     let router = Router::new().fallback(record).with_state(seen.clone());
     let mut servers = JoinSet::new();
     servers.spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let state = installed_router(&base);
+    let state = installed_router(&base, startup_timeout);
     Gateway {
         state,
         seen,
@@ -112,7 +106,7 @@ async fn gateway() -> Gateway {
     }
 }
 
-fn installed_router(base: &str) -> Arc<ServerState> {
+fn installed_router(base: &str, startup_timeout: f64) -> Arc<ServerState> {
     let source = format!(
         "
 model_list:
@@ -121,7 +115,16 @@ model_list:
     litellm_params: {{model: openai/first, api_key: unavailable, api_base: 'http://127.0.0.1:1', weight: 0}}
   - model_name: embed
     model_info: {{id: serving}}
-    litellm_params: {{model: openai/actual, api_key: healthy, api_base: '{base}', weight: 1, max_parallel_requests: 1}}
+    litellm_params:
+      model: openai/actual
+      api_key: healthy
+      api_base: '{base}'
+      weight: 1
+      max_parallel_requests: 1
+      timeout: {startup_timeout}
+      oci_key: distinctive-cache-test-private-key
+      dimensions: 99
+      extra_headers: {{x-probe: deployment-header}}
   - model_name: backup
     model_info: {{id: spare}}
     litellm_params: {{model: openai/spare, api_key: backup-key, api_base: '{base}/backup'}}
@@ -228,7 +231,8 @@ fn init_redis(gateway: &Gateway) -> Arc<SemanticBackend> {
     let shared = &gateway.state.shared;
     let params = cache_params(
         r#"{"type":"redis-semantic","redis_url":"redis://127.0.0.1:1",
-        "similarity_threshold":1,"redis_semantic_cache_embedding_model":"embed"}"#,
+        "similarity_threshold":1,"redis_semantic_cache_embedding_model":"embed",
+        "semantic_cache_embedding_timeout":3}"#,
     );
     shared.cache_reinit.init_cache(&params).unwrap();
     shared.response_cache.snapshot().unwrap().1.unwrap()
@@ -270,10 +274,8 @@ async fn cache_executor_preserves_gateway_failure_status_and_text() {
         .unwrap();
     let request = GenericRequest {
         call_type: "aembedding".to_owned(),
-        args: serde_json::from_str(
-            r#"{"model":"text-embedding-3-small","input":"reject direct","dimensions":2,
-            "weight":1,"order":1,"ssl_verify":true,"request_timeout":2,"timeout":2,"_litellm_private":"local"}"#,
-        ).unwrap(),
+        args: serde_json::from_str(r#"{"model":"text-embedding-3-small","input":"reject direct"}"#)
+            .unwrap(),
         logging: None,
         caller: None,
     };
@@ -282,6 +284,54 @@ async fn cache_executor_preserves_gateway_failure_status_and_text() {
     };
     assert_eq!(class_status(&error.class()), Some(429_u16));
     assert!(error.to_string().contains("embedding capacity reached"));
+}
+
+#[test]
+fn cache_embedding_request_contains_no_deployment_fields() {
+    let args = serde_json::from_str(
+        r#"{"model":"actual","input":"dimension test","metadata":{"semantic-cache-embedding":true},
+        "azure_ad_token":"distinctive-cache-test-private-key","vertex_credentials":"distinctive-cache-test-private-key",
+        "oci_key":"distinctive-cache-test-private-key","dimensions":99,"api_version":"2024-06-01",
+        "headers":{"x-probe":"deployment-header"}}"#,
+    )
+    .unwrap();
+    let request = plain_request(args).unwrap();
+    assert!(request.passthrough.is_empty());
+    assert_eq!(request.dimensions, None);
+    assert!(!format!("{request:?}").contains("distinctive-cache-test-private-key"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dimension_probe_keeps_deployment_parameters_private() {
+    let gateway = gateway().await;
+    let backend = init_redis(&gateway);
+    backend.index_info().await.unwrap().unwrap_err();
+    let seen = gateway.seen.0.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0, "/embeddings");
+    let wire: Extra = serde_json::from_str(&seen[0].1).unwrap();
+    assert_eq!(wire["input"], Json::Text("dimension test".to_owned()));
+    assert!(
+        wire.keys()
+            .all(|key| matches!(key.as_str(), "input" | "model" | "encoding_format"))
+    );
+    assert!(!seen[0].1.contains("distinctive-cache-test-private-key"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cache_timeout_overrides_startup_deployment_timeout() {
+    let gateway = gateway_with_timeout(0.1_f64).await;
+    let backend = init_redis(&gateway);
+    let SemanticBackend::Redis(cache, _) = backend.as_ref() else {
+        panic!("expected Redis")
+    };
+    assert_eq!(
+        cache.embedder.embed("slow embedding", None).await.unwrap(),
+        [0.5_f32]
+    );
+    let seen = gateway.seen.0.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0, "/embeddings");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

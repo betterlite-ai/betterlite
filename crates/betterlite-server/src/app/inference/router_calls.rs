@@ -54,8 +54,9 @@ use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
 use crate::app::inference::router_completion::{
     AssembledCompletion, RouterSeam, proxy_seam, router_completion as completion_parts,
 };
-use crate::routes::embeddings::vertex::{calls as embedding_calls, semantic_executor};
+use crate::routes::embeddings::vertex::calls as embedding_calls;
 use crate::server::chat_setup::entry::RowInputs;
+use crate::shared_ports::cache::embedding::CacheEmbedding;
 use crate::state::ServerState;
 
 // The call types a generic or single call can name, in lookup order.
@@ -185,7 +186,11 @@ fn cache_executor(state: &ServerState, seam: &RouterSeam<'_>) -> Arc<dyn Generic
         state.shared.cache_reinit.deps.vertex.clone(),
         runtimes,
     );
-    semantic_executor(calls, deployments, state.redactor.as_ref().clone())
+    Arc::new(CacheEmbedding {
+        gateway: calls,
+        deployments,
+        redactor: Arc::clone(&state.redactor),
+    })
 }
 
 fn single_calls(

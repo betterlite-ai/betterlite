@@ -1,5 +1,6 @@
 pub mod params;
 
+pub(crate) mod embedding;
 mod failure;
 mod redis_reads;
 mod reinit;
