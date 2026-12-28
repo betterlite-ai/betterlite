@@ -5,7 +5,6 @@ use betterlite_auth::reservation_settlement::error::SettlementError;
 use betterlite_auth::reservation_settlement::handle::ReservationHandle;
 use betterlite_config::collector::TracebackPolicy;
 use betterlite_core::cost::batch_status::batch_cost_is_final;
-use betterlite_db::spend_attribution::access_groups::ServedDeployments;
 use betterlite_logging::end_user::{
     CostTrackingService,
     EndUserIdError,
@@ -25,7 +24,8 @@ use super::facts::Facts;
 use super::failure::{missing_cost, report};
 use super::json::{object_of, tag_slice, text_of};
 use super::ports::{
-    CallbackAlerts, CallbackCounters, CallbackSettings, CallbackSpendWrite, SpendCacheUpdates,
+    CallbackAlerts, CallbackCounters, CallbackSettings, CallbackSpendWrite, DeploymentSnapshot,
+    SpendCacheUpdates,
 };
 use super::reservation::{handle_from_metadata, release_reservation};
 use super::settle::{Settlement, settle};
@@ -52,7 +52,7 @@ pub struct CostTracker {
     pub updates: Option<Arc<dyn SpendCacheUpdates>>,
     pub alerts: Arc<dyn CallbackAlerts>,
     pub identity: Option<Arc<dyn FailureIdentityLookup>>,
-    pub deployments: Option<Arc<dyn ServedDeployments>>,
+    pub deployments: DeploymentSnapshot,
     pub clock: Arc<dyn Clock>,
     pub tracebacks: watch::Receiver<TracebackPolicy>,
     pub tasks: TaskTracker,

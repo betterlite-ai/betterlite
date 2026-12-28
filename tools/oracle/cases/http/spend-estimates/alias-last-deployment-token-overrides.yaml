@@ -72,8 +72,6 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore: []
-      numeric:
-        - {pointer: /cost, absolute_tolerance: 0.000000000001, why: "LiteLLM multiplies float cost-map prices while betterlite multiplies the same prices as Decimal, so the last digits of a non-dyadic price differ"}
   - request:
       method: POST
       path: /spend/calculate
@@ -84,5 +82,3 @@ steps:
       headers_present: []
       upstream_headers: []
       ignore: []
-      numeric:
-        - {pointer: /cost, absolute_tolerance: 0.000000000001, why: "LiteLLM multiplies float cost-map prices while betterlite multiplies the same prices as Decimal, so the last digits of a non-dyadic price differ"}
