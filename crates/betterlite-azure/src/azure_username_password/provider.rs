@@ -10,7 +10,7 @@ use super::authority;
 use super::record::AuthenticationRecord;
 use super::token;
 use super::transport::Transport;
-use super::{DEFAULT_AUTHORITY_HOST, UsernamePasswordError, UsernamePasswordInput};
+use super::{DEFAULT_AUTHORITY_HOST, Throttle, UsernamePasswordError, UsernamePasswordInput};
 
 // the azure-core bearer policy spends a token that has five minutes left, and the credential renews it
 const REUSE_WINDOW_SECONDS: i64 = 300;
@@ -49,7 +49,7 @@ pub struct UsernamePasswordProvider {
 struct State {
     token: Option<AccessToken>,
     authority: Option<Authority>,
-    throttle: token::Throttle,
+    throttle: Throttle,
 }
 
 // the password, the tokens and the user identity stay out of the Debug output

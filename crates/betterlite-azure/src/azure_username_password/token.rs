@@ -1,11 +1,10 @@
-use std::ops::Range;
+use std::num::ParseIntError;
 
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_with::rust::unwrap_or_skip;
-use subtle::ConstantTimeEq as _;
 use thiserror::Error;
 
 use crate::azure_client_secret::ClientSecretError;
@@ -15,9 +14,9 @@ use crate::azure_client_secret::token::decode_client_secret_token;
 use crate::azure_client_secret::transport::{Clock, HttpMethod};
 
 use super::record::{self, AuthenticationRecord, RecordError};
-use super::transport::{GrantReply, HttpRequest, ReplyError, Transport};
+use super::transport::{HttpRequest, ReplyError, Transport};
+use super::{Cached, Throttle, check_account, decode_identity};
 use super::{DEFAULT_SCOPE, UsernamePasswordError, UsernamePasswordInput, scope};
-use super::{check_account, decode_identity};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct IdentityClaims {
@@ -56,6 +55,8 @@ pub enum PasswordTokenError {
     },
     #[error("{}", message.as_deref().unwrap_or("the token response is missing access_token"))]
     AccessTokenMissing { message: Option<String> },
+    #[error("invalid literal for int() with base 10: '{0}'")]
+    InvalidExpiry(String, #[source] ParseIntError),
     #[error("the identity timestamp exceeds the supported range")]
     Timestamp(#[from] rust_decimal::Error),
     #[error("the identity token has no payload")]
@@ -76,7 +77,8 @@ pub enum PasswordTokenError {
 
 #[derive(Deserialize)]
 struct AccessEnvelope {
-    access_token: Option<TextField>,
+    access_token: Option<TextField<SecretString>>,
+    expires_in: Option<TextField>,
     #[serde(default, with = "unwrap_or_skip")]
     error: Option<TextField>,
     error_description: Option<TextField>,
@@ -92,8 +94,8 @@ struct ClaimsEnvelope<Claims = IdentityClaims> {
 
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum TextField {
-    Text(SecretString),
+enum TextField<T = String> {
+    Text(T),
     Service { code: String },
     Other(IgnoredAny),
 }
@@ -101,7 +103,7 @@ enum TextField {
 impl TextField {
     fn into_text(self, attached: bool) -> Option<String> {
         match self {
-            Self::Text(text) => Some(text.expose_secret().to_owned()),
+            Self::Text(text) => Some(text),
             Self::Other(_ignored) => None,
             Self::Service { code } => attached.then_some(code),
         }
@@ -143,6 +145,11 @@ fn identity_claims(
             (_, None) => true,
         };
         check_account(supplied.client_info.as_deref(), subject)?;
+        if let Some(TextField::Text(value)) = &envelope.expires_in
+            && let Err(source) = value.parse::<i64>()
+        {
+            return Err(PasswordTokenError::InvalidExpiry(value.clone(), source));
+        }
     }
     let Some(token) = raw else {
         return Ok(serde_json::from_slice(bytes)?);
@@ -209,11 +216,12 @@ fn password_form(input: &UsernamePasswordInput, scope: &str) -> Vec<(String, Str
     .collect()
 }
 
-// MSAL asks the user realm endpoint before every password grant; a 404 means the host has none, so the account is managed
 fn reject_federated(
     transport: &dyn Transport,
     instance: &str,
     username: &str,
+    throttle: &mut Throttle,
+    clock: &dyn Clock,
 ) -> Result<(), UsernamePasswordError> {
     let request = HttpRequest {
         method: HttpMethod::Get,
@@ -222,10 +230,18 @@ fn reject_federated(
         headers: vec![("Accept".to_owned(), "application/json".to_owned())],
         form: Vec::new(),
     };
-    let reply = transport
-        .send(&request)
-        .map_err(|source| UsernamePasswordError::Transport { source })?;
+    let federated = UsernamePasswordError::FederatedAccount;
+    for (_, entry) in &throttle.0 {
+        if let Cached::Realm(url, blocked) = entry
+            && (url == instance || *url == request.url)
+        {
+            return (!*blocked).then_some(()).ok_or(federated);
+        }
+    }
+    let reply = transport.send(&request)?;
     if reply.status == 404 {
+        let unsupported = Cached::Realm(instance.to_owned(), false);
+        throttle.insert(i64::MIN..i64::MAX, unsupported);
         return Ok(());
     }
     if reply.status >= 400 {
@@ -237,13 +253,14 @@ fn reject_federated(
     }
     let realm: RealmEnvelope = serde_json::from_slice(reply.body.expose_secret().as_bytes())
         .map_err(UsernamePasswordError::Realm)?;
-    if realm.account_type.as_deref() == Some("Federated") {
-        return Err(UsernamePasswordError::FederatedAccount);
+    let blocked = realm.account_type.as_deref() == Some("Federated");
+    if (200..300).contains(&reply.status) {
+        let now = clock.now_unix_seconds();
+        let valid = now..now.saturating_add(86_400);
+        throttle.insert(valid, Cached::Realm(request.url, blocked));
     }
-    Ok(())
+    (!blocked).then_some(()).ok_or(federated)
 }
-
-pub type Throttle = Option<(Range<i64>, [String; 4], SecretString, GrantReply)>;
 
 pub fn request_token(
     transport: &dyn Transport,
@@ -255,17 +272,12 @@ pub fn request_token(
     let decorated = scope::decorate(input.scope.as_deref().unwrap_or(DEFAULT_SCOPE))?;
     let now = clock.now_unix_seconds();
     let endpoint = &authority.token_endpoint;
-    let password = input.password.expose_secret().as_bytes();
-    let key = [endpoint, &input.client_id, &input.username, &decorated];
-    if let Some((valid, previous, secret, reply)) = throttle
-        && valid.contains(&now)
-        && previous.each_ref() == key
-        && bool::from(password.ct_eq(secret.expose_secret().as_bytes()))
-    {
+    let user = &input.username;
+    let key = [endpoint, &input.client_id, user, &decorated];
+    if let Some(reply) = throttle.lookup(now, key, &input.password) {
         return reply.decode(&input.client_id, now);
     }
-    *throttle = None;
-    reject_federated(transport, &authority.instance, &input.username)?;
+    reject_federated(transport, &authority.instance, user, throttle, clock)?;
     let request = HttpRequest {
         method: HttpMethod::Post,
         url: authority.token_endpoint.clone(),
@@ -276,15 +288,13 @@ pub fn request_token(
     let reply = transport.send_grant(&request, clock)?;
     let received = clock.now_unix_seconds();
     let result = reply.decode(&input.client_id, received);
-    if let Err(UsernamePasswordError::Authentication { source, .. }) = &result
-        && matches!(source, PasswordTokenError::RejectedReply { .. })
-    {
-        return result;
-    }
     let ttl = reply.throttle_seconds()?;
-    if ttl > 0 {
+    let failure = result.as_ref().err();
+    if ttl > 0 && !failure.is_some_and(UsernamePasswordError::content_failure) {
         let valid = received..received.saturating_add(ttl);
-        *throttle = Some((valid, key.map(Clone::clone), input.password.clone(), reply));
+        let shared = failure.is_some() && (reply.status != 400 || reply.retry_after.is_some());
+        let secret = (!shared).then(|| input.password.clone());
+        throttle.insert(valid, Cached::Grant(key.map(Clone::clone), secret, reply));
     }
     result
 }

@@ -1,6 +1,6 @@
 use std::error::Error as _;
 use std::fmt;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::iter::successors;
 use std::str::Utf8Error;
 use std::time::Duration;
@@ -62,6 +62,8 @@ pub struct GrantReply {
 pub enum ReplyError {
     #[error("unsupported token response media type")]
     UnsupportedMediaType,
+    #[error("the token response contains no JSON grant")]
+    NonJson,
     #[error("invalid retry delay")]
     RetryAfter,
     #[error("invalid grant header pattern")]
@@ -70,14 +72,6 @@ pub enum ReplyError {
     Utf8(#[source] Utf8Error),
     #[error("the token response is not JSON")]
     Json(#[from] serde_json::Error),
-}
-
-const fn rejected(status: u16, media_type: Option<String>, source: ReplyError) -> GrantError {
-    GrantError::Authentication {
-        status,
-        sdk_status: None,
-        source: TokenError::RejectedReply { media_type, source },
-    }
 }
 
 impl GrantReply {
@@ -89,7 +83,7 @@ impl GrantReply {
         };
         let integer = Regex::new("^[+-]?[0-9](_?[0-9])*$")
             .map_err(ReplyError::Pattern)
-            .map_err(|error| rejected(self.status, self.content_type.clone(), error))?;
+            .map_err(|error| GrantError::rejected(self.status, self.content_type.clone(), error))?;
         let raw = header.trim();
         if !integer.is_match(raw) {
             return Ok(60);
@@ -103,9 +97,6 @@ impl GrantReply {
         let header = self.content_type.as_deref().unwrap_or_default();
         let lower = header.trim().to_ascii_lowercase();
         let json = Regex::new(r"(?-u)^(application|text)/([0-9a-z+.-]+\+)?json\s*(;|$)")?;
-        if !lower.is_empty() && !json.is_match(&lower) {
-            return Err(ReplyError::UnsupportedMediaType);
-        }
         // Commas outside quoted parameters separate combined Content-Type values.
         let params = Regex::new(r#""(?:\\.|[^"\\])*"|(,)|;\s*charset\s*=\s*(?P<charset>[^;,]*)"#)?;
         for part in params.captures_iter(&lower) {
@@ -116,6 +107,13 @@ impl GrantReply {
         }
         let utf8 = str::from_utf8(self.body.expose_secret()).map_err(ReplyError::Utf8)?;
         let text = utf8.strip_prefix('\u{feff}').unwrap_or(utf8);
+        let is_json = lower.is_empty() || json.is_match(&lower);
+        if text.is_empty() || (!is_json && lower.starts_with("text/")) {
+            return Err(ReplyError::NonJson);
+        }
+        if !is_json {
+            return Err(ReplyError::UnsupportedMediaType);
+        }
         serde_json::from_str::<IgnoredAny>(text)?;
         Ok(text)
     }
@@ -124,7 +122,7 @@ impl GrantReply {
         let status = self.status;
         let text = self
             .json_body()
-            .map_err(|error| rejected(status, self.content_type.clone(), error))?;
+            .map_err(|error| GrantError::rejected(status, self.content_type.clone(), error))?;
         let attached = (400..500).contains(&status);
         let result = if status >= 500 {
             Err(TokenError::Http(status))
@@ -175,7 +173,6 @@ fn delay(raw: &str, shift: i32, date: &dyn Fn() -> Option<Decimal>) -> Result<De
     Ok(match base.trim_matches(['+', '0', '.']) {
         value if value.starts_with('-') || matches!(value, "" | "nan") => Decimal::ZERO,
         _ if parse(&shifted).is_ok_and(|value| value <= midpoint) => Decimal::ZERO,
-        // The grammar admits positive infinity, which saturates just like an overflowing exponent.
         _ => parse(&number).unwrap_or(Decimal::MAX).max(minimum),
     })
 }
@@ -203,7 +200,7 @@ pub fn retry_delay(
         let difference = Decimal::from(date(raw)?).saturating_sub(Decimal::from(now.as_secs()));
         Some(difference.saturating_sub(Decimal::new(i64::from(now.subsec_nanos()), 9)))
     })
-    .map_err(|error| rejected(status, combined_header(headers, "content-type"), error))?;
+    .map_err(|err| GrantError::rejected(status, combined_header(headers, "content-type"), err))?;
     let mut wait = amount.saturating_mul(Decimal::new(1, places));
     wait.rescale(9);
     let nanos = wait.fract().mantissa().to_u32().unwrap_or_default();
@@ -218,9 +215,15 @@ fn incomplete_read(error: &io::Error) -> bool {
     let Some(Wire::Body(body)) = error.get_ref().and_then(|err| err.downcast_ref::<Wire>()) else {
         return false;
     };
-    successors(body.source(), |&cause| cause.source())
-        .filter_map(|cause| cause.downcast_ref::<io::Error>())
-        .any(|cause| cause.kind() == io::ErrorKind::UnexpectedEof)
+    for cause in successors(body.source(), |&cause| cause.source()) {
+        match cause.downcast_ref::<io::Error>().map(io::Error::kind) {
+            Some(ErrorKind::UnexpectedEof) => tracing::warn!("Incomplete download."),
+            Some(ErrorKind::InvalidInput) => tracing::warn!("Unable to stream download."),
+            _ => continue,
+        }
+        return true;
+    }
+    false
 }
 
 pub fn retry_post(
@@ -231,14 +234,14 @@ pub fn retry_post(
     sleep: &dyn Fn(Duration),
 ) -> Result<GrantReply, GrantError> {
     let start = clock.monotonic();
-    let elapsed = || clock.monotonic().duration_since(start);
-    let expired = || io::Error::from(io::ErrorKind::TimedOut);
+    let remaining = || timeout.saturating_sub(clock.monotonic().duration_since(start));
+    let expired = || GrantError::from(io::Error::from(ErrorKind::TimedOut));
     let [mut statuses, mut connections, mut reads] = [0_u8..3, 0..3, 0..3];
     let mut backoff = GRANT_BACKOFF_MS.into_iter().map(Duration::from_millis);
     let mut base = Duration::ZERO;
     loop {
-        let remaining = timeout.checked_sub(elapsed()).ok_or_else(expired)?;
-        let response = send(remaining);
+        let left = remaining();
+        let response = send((!left.is_zero()).then_some(left).ok_or_else(expired)?);
         let truncated = response.as_ref().is_err_and(incomplete_read);
         if !truncated {
             base = backoff.next().unwrap_or_default();
@@ -264,8 +267,8 @@ pub fn retry_post(
                 base
             }
         };
-        if delay >= timeout.saturating_sub(elapsed()) {
-            return Err(GrantError::from(expired()));
+        if delay >= remaining() {
+            return Err(expired());
         }
         sleep(delay);
     }
@@ -287,11 +290,10 @@ pub trait Transport: Send + Sync {
 
     fn send_grant(&self, post: &HttpRequest, _clock: &dyn Clock) -> Result<GrantReply, GrantError> {
         let reply = self.send(post)?;
-        Ok(GrantReply {
+        Ok(GrantReply::from(UpstreamResponse {
             status: reply.status,
-            retry_after: None,
-            content_type: None,
-            body: SecretSlice::from(reply.body.expose_secret().as_bytes().to_vec()),
-        })
+            headers: HeaderMap::new(),
+            body: reply.body.expose_secret().as_bytes().to_vec(),
+        }))
     }
 }

@@ -3,10 +3,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use crate::azure_arc_identity::ArcHost;
 use crate::azure_client_secret::authority::{Authority, discover_authority};
 use crate::azure_client_secret::transport::Clock;
-use crate::azure_username_password::UsernamePasswordInput;
 use crate::azure_username_password::authority::Bridged;
 use crate::azure_username_password::token::{self, PasswordToken};
 use crate::azure_username_password::transport::Transport as PasswordTransport;
+use crate::azure_username_password::{Throttle, UsernamePasswordInput};
 
 use super::super::grant::{ChainToken, Grant, LinkError, UsernamePasswordRecord};
 use super::NativeGrants;
@@ -18,7 +18,7 @@ const REUSE_WINDOW_SECONDS: i64 = 300;
 pub struct State {
     token: Option<ChainToken>,
     authority: Option<Authority>,
-    throttle: token::Throttle,
+    throttle: Throttle,
 }
 
 // the environment branch keeps the SDK's configured tenant, which the B675 wrapper replaces with organizations

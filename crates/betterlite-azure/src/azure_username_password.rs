@@ -1,18 +1,21 @@
 use std::io;
+use std::ops::Range;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD_INDIFFERENT;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use serde::de::{Error as _, IgnoredAny};
 use serde_json::{Error as JsonError, Number};
 use serde_with::{OneOrMany, serde_as};
+use subtle::ConstantTimeEq as _;
 use thiserror::Error;
 
 use crate::azure_client_secret::ClientSecretError;
 use record::RecordError;
 use token::{IdentityClaims, PasswordTokenError as TokenError};
+use transport::{GrantReply, ReplyError};
 
 pub mod authority;
 pub mod provider;
@@ -68,6 +71,20 @@ pub enum UsernamePasswordError {
 }
 
 impl UsernamePasswordError {
+    const fn rejected(status: u16, media_type: Option<String>, source: ReplyError) -> Self {
+        Self::Authentication {
+            status,
+            sdk_status: None,
+            source: TokenError::RejectedReply { media_type, source },
+        }
+    }
+
+    const fn content_failure(&self) -> bool {
+        matches!(self, Self::Authentication {
+            source: TokenError::RejectedReply { source, .. }, ..
+        } if !matches!(source, ReplyError::NonJson))
+    }
+
     #[must_use]
     pub const fn wire_status(&self) -> Option<u16> {
         if let Self::Authentication { status, .. } | Self::Token(status, _) = self {
@@ -101,12 +118,9 @@ fn decode_identity(raw: &str, client_id: &str, now: i64) -> Result<IdentityClaim
     {
         tracing::warn!("Azure ID token is not yet valid");
     }
-    let matched = id
-        .aud
-        .into_iter()
-        .find(|value| client_id.is_empty() || value == client_id)
-        .ok_or(TokenError::Audience)?;
-    id.claims.aud = Some(matched);
+    let mut audiences = id.aud.into_iter();
+    let matched = audiences.find(|value| client_id.is_empty() || value == client_id);
+    id.claims.aud = Some(matched.ok_or(TokenError::Audience)?);
     let exp = id.exp.ok_or_else(|| JsonError::missing_field("exp"))?;
     if timestamp(&exp)? < Decimal::from(now.saturating_sub(SKEW)) {
         tracing::warn!("Azure ID token has expired");
@@ -124,4 +138,41 @@ fn check_account(client_info: Option<&str>, subject: bool) -> Result<(), RecordE
     }
     let missing = RecordError::ClaimMissing { claim: "sub" };
     subject.then_some(()).ok_or(missing)
+}
+
+enum Cached {
+    Grant([String; 4], Option<SecretString>, GrantReply),
+    Realm(String, bool),
+}
+
+#[derive(Default)]
+pub struct Throttle(Vec<(Range<i64>, Cached)>);
+
+impl Throttle {
+    fn insert(&mut self, valid: Range<i64>, reply: Cached) {
+        let index = self.0.partition_point(|entry| entry.0.end > valid.end);
+        self.0.insert(index, (valid, reply));
+        self.0.truncate(1024);
+    }
+
+    fn lookup(
+        &mut self,
+        now: i64,
+        key: [&String; 4],
+        provided: &SecretString,
+    ) -> Option<&GrantReply> {
+        let password = provided.expose_secret().as_bytes();
+        self.0.retain(|entry| entry.0.contains(&now));
+        for (_, entry) in &self.0 {
+            if let Cached::Grant(previous, secret, reply) = entry
+                && previous.each_ref() == key
+                && secret.as_ref().is_none_or(|value| {
+                    bool::from(password.ct_eq(value.expose_secret().as_bytes()))
+                })
+            {
+                return Some(reply);
+            }
+        }
+        None
+    }
 }
