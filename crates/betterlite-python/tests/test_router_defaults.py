@@ -171,21 +171,25 @@ def test_build_mock_batch(tool_server: EndpointServer) -> None:
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("failure", [False, True], ids=["stream", "exception"])
+@pytest.mark.parametrize(
+    ("failure", "group"), [(False, "unknown"), (True, "unknown"), (True, "group")],
+)
 def test_build_mock_selects_first(
-    tool_server: EndpointServer, *, asynchronous: bool, failure: bool,
+    tool_server: EndpointServer, group: Literal["unknown", "group"], *,
+    asynchronous: bool, failure: bool,
 ) -> None:
     entry = deployment(f"{tool_server.url}/v1", GOOD_MODEL, GOOD_KEY, 1)
     mock = ValueError("failed mock") if failure else ModelResponseStream(
         choices=[{"delta": {"content": "hello"}}],
     )
     router = Router([entry], num_retries=0, default_litellm_params={"mock_response": mock})
-    with pytest.raises(BadRequestError) as caught:
+    error, status = (BadRequestError, 400) if group == "unknown" else (InternalServerError, 500)
+    with pytest.raises(error) as caught:
         if asynchronous:
-            _ = asyncio.run(router.acompletion("unknown", PROMPT, stream=True))
+            _ = asyncio.run(router.acompletion(group, PROMPT, stream=True))
         else:
-            _ = router.completion("unknown", PROMPT, stream=True)
-    assert caught.value.status_code == 400
+            _ = router.completion(group, PROMPT, stream=True)
+    assert caught.value.status_code == status
     assert not tool_server.calls
 
 
