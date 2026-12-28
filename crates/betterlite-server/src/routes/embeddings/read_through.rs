@@ -5,12 +5,14 @@ use crate::routing::{router_weights::Scope, routing_budgets::period_inputs};
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::state::ServerState;
 use betterlite_auth::model_grant_intersection::token::GrantToken;
+use betterlite_config::sections::deployment_request_params::Raw as RawDefaults;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::{Section as _, azure_credentials, bedrock_settings};
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_core::dispatch::llm_passthrough::error::ModelBlockedError as Blocked;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels as _;
 use betterlite_models::deployment_filters::get_order_filtered_deployments;
+use betterlite_models::source::CatalogStore;
 use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
@@ -200,12 +202,17 @@ fn has_adapter(server: &ServerState, group: &str, team: Option<&str>, rows: &[Sp
         (public || row.model_group == group) && Adapter::select(row, &chat.model_cost).is_some()
     });
     startup
-        || rows.iter().any(|row| {
-            let name = litellm_model(row);
-            let custom = parameter(&row.litellm_params, "custom_llm_provider");
-            let full = custom.map(|provider| format!("{provider}/{name}"));
-            Adapter::named(full.as_deref().unwrap_or(name), &chat.model_cost).is_some()
-        })
+        || rows
+            .iter()
+            .any(|row| spec_adapter(row, &chat.model_cost).is_some())
+}
+pub(super) fn spec_adapter(row: &Spec, costs: &Arc<CatalogStore>) -> Option<Adapter> {
+    let name = litellm_model(row);
+    let declared = parameter(&row.litellm_params, "custom_llm_provider");
+    let explicit = declared
+        .filter(|provider| !provider.is_empty() && name.split('/').next() != Some(*provider));
+    let full = explicit.map(|provider| format!("{provider}/{name}"));
+    Adapter::named(full.as_deref().unwrap_or(name), costs).map(|(adapter, _)| adapter)
 }
 type Pool<'row> = (&'row access::AccessFilterRequest<'row>, &'row Queries<'row>);
 fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {
@@ -259,15 +266,18 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
     env.remove("LITELLM_DROP_PARAMS");
     let inputs = RowInputs::new(&server.config, env, costs, azure_api);
     let deployment = inputs.resolve(&entry, params)?;
-    let document = serde_json::to_vec(&BTreeMap::from([("model_list", [spec.to_json()])]))?;
+    let document = serde_json::to_string(&BTreeMap::from([("model_list", [spec.to_json()])]))?;
     let lookup = &inputs.environment;
-    let mut aws = serde_json::from_slice::<bedrock_settings::Raw>(&document)?.convert(lookup)?;
-    let mut azure = serde_json::from_slice::<azure_credentials::Raw>(&document)?.convert(lookup)?;
+    let mut aws = serde_json::from_str::<bedrock_settings::Raw>(&document)?.convert(lookup)?;
+    let mut azure = serde_json::from_str::<azure_credentials::Raw>(&document)?.convert(lookup)?;
+    let (raw, _) = RawDefaults::parse(&document)?;
+    let mut defaults = raw.convert(lookup)?.embeddings;
     let settings = Settings {
         verify: entry.litellm_params.ssl_verify,
         mock: serde_json::from_slice(&serde_json::to_vec(&params.get("mock_response"))?)?,
         aws: aws.deployments.pop().unwrap_or_default(),
         token: azure.deployments.pop().and_then(|auth| auth.azure_ad_token),
+        defaults: defaults.pop().unwrap_or_default(),
     };
     Ok((deployment, settings))
 }

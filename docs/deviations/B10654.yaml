@@ -1,0 +1,9 @@
+task: B10654
+deviations:
+  - what: Bedrock embedding batches beyond 2,048 inputs or the upstream body budget return HTTP 400.
+    why: A batch can expand into a separate upstream call per input, so the gateway bounds the expansion before dispatch.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/embed/embedding.py#L451-L467
+kept_bugs:
+  - what: Hugging Face scalar input counts tokens character by character.
+    why: Clients can rely on the usage fields LiteLLM returns for scalar input.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/huggingface/embedding/handler.py#L214-L224

@@ -1,0 +1,119 @@
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use axum::http::StatusCode;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use rstest::rstest;
+
+use super::{EMBEDDING_ANSWER, adapters, installed, post};
+use crate::proxy_router::tests::router_over;
+use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
+use crate::routes::tests::executor_and_shared;
+use crate::state::ServerState;
+
+#[rstest]
+#[case::task("input_type: true", "input_type")]
+#[case::wait("wait_for_model: invalid", "wait_for_model")]
+#[case::top_k("top_k: [3]", "top_k")]
+fn invalid_embedding_defaults_name_the_field(#[case] option: &str, #[case] field: &str) {
+    let source = format!(
+        "model_list:\n- model_name: emb\n  litellm_params: {{model: huggingface/org/embed, {option}}}"
+    );
+    let loader = ConfigLoader {
+        lookup: BTreeMap::new(),
+    };
+    let error = loader.load(&source).unwrap_err();
+    assert!(error.to_string().contains(field), "{error}");
+}
+
+#[rstest]
+#[case::configured("", true, 7, "configured")]
+#[case::overridden(r#", "input_type":"embed", "wait_for_model":false, "top_k":0, "extra_headers":{"x-priority":"request"}"#, false, 0, "request")]
+#[case::null(
+    r#", "input_type":null, "wait_for_model":null, "top_k":null, "extra_headers":null"#,
+    true,
+    7,
+    "configured"
+)]
+#[tokio::test]
+async fn hub_merges_selected_defaults_and_headers(
+    #[case] overrides: &str,
+    #[case] wait: bool,
+    #[case] top_k: u32,
+    #[case] priority: &str,
+) {
+    let upstream = serve(reply("200 OK", &[], "[[0.25,0.5]]"), Duration::ZERO).unwrap();
+    let list = format!(
+        "- model_name: emb\n  litellm_params: {{model: huggingface/org/embed, api_base: http://{}/hub, api_key: own, input_type: feature-extraction, wait_for_model: true, top_k: 7, headers: {{x-configured: 'yes', x-priority: base}}, extra_headers: {{x-priority: configured}}}}",
+        upstream.address
+    );
+    let state = installed(&list, &list);
+    let body = format!(r#"{{"model":"emb","input":["hello"]{overrides}}}"#);
+    let _answer = post(adapters::routes(state), &body, StatusCode::OK).await;
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /hub HTTP/1.1");
+    assert!(sent.head.contains("x-configured: yes"), "{}", sent.head);
+    assert!(sent.head.contains(&format!("x-priority: {priority}")));
+    let options: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(options["inputs"], json!(["hello"]));
+    assert_eq!(options["options"]["wait_for_model"], wait);
+    assert_eq!(options["parameters"]["top_k"], top_k);
+    assert!(options.get("input_type").is_none());
+}
+
+#[rstest]
+#[case::startup(false)]
+#[case::router(true)]
+#[tokio::test]
+async fn hub_resolves_environment_defaults(#[case] catalog: bool) {
+    let upstream = serve(reply("200 OK", &[], "[[0.25,0.5]]"), Duration::ZERO).unwrap();
+    let rows = format!(
+        "- model_name: emb\n  litellm_params: {{model: huggingface/org/embed, api_base: http://{}/hub, api_key: own, input_type: feature-extraction, wait_for_model: os.environ/EMBED_WAIT, use_cache: false}}",
+        upstream.address
+    );
+    let loader = ConfigLoader {
+        lookup: BTreeMap::from([("EMBED_WAIT".to_owned(), "off".to_owned())]),
+    };
+    let config = loader.load(&format!("model_list:\n{rows}")).unwrap();
+    let (chat, shared) = executor_and_shared(&config, loader.lookup, None);
+    if catalog {
+        let materialized = rows.replace("os.environ/EMBED_WAIT", "'off'");
+        let entries = serde_saphyr::from_str(&materialized).unwrap();
+        assert!(shared.router.install(router_over(&config, entries)));
+    }
+    let state = Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)));
+    let _answer = post(adapters::routes(state), adapters::TEXT, StatusCode::OK).await;
+    let sent = upstream.finish().unwrap();
+    let body: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(body["inputs"], "hello");
+    assert_eq!(
+        body["options"],
+        json!({"wait_for_model": false, "use_cache": false})
+    );
+}
+
+#[rstest]
+#[case::hub("huggingface/org/embed", "      input_type: feature-extraction\n", json!(["hello"]))]
+#[case::openai("openai/text-embedding-3-small", "", json!([[15339]]))]
+#[tokio::test]
+async fn pre_call_hook_sees_the_provider_input(
+    #[case] model: &str,
+    #[case] defaults: &str,
+    #[case] input: JsonValue,
+) {
+    let reply_body = if model.starts_with("huggingface/") {
+        "[[0.25,0.5]]"
+    } else {
+        EMBEDDING_ANSWER
+    };
+    let upstream = serve(reply("200 OK", &[], reply_body), Duration::ZERO).unwrap();
+    let (app, _state, test) = hooked_app(model, upstream.address, defaults).await;
+    let request = posted("/v1/embeddings", r#"{"model":"routed","input":[[15339]]}"#);
+    let result = exchanged(app, request, upstream).await;
+    assert_eq!(result.status, StatusCode::OK, "{}", result.body);
+    let calls = test.hooks.pre_call_data();
+    let data = calls.first().unwrap().as_ref().unwrap();
+    assert_eq!(data.get("input"), Some(&input));
+}

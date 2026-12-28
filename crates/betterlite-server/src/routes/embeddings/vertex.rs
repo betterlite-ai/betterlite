@@ -1,5 +1,6 @@
 use crate::state::ServerState;
 use axum::http::HeaderMap;
+use betterlite_config::sections::deployment_request_params::EmbeddingDefaults;
 use betterlite_config::sections::{bedrock_settings::AwsSettings, mock_response::MockResponse};
 use betterlite_config::tls::TlsPolicy;
 use betterlite_http::proxy::ProxiedClient;
@@ -167,6 +168,7 @@ pub(super) struct Settings {
     pub mock: Option<MockResponse>,
     pub aws: AwsSettings,
     pub token: Option<SecretString>,
+    pub defaults: EmbeddingDefaults,
 }
 pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settings> {
     Adapter::select(row, &server.executor.model_cost)?;
@@ -179,6 +181,11 @@ pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Op
         mock: sections.mock_response.deployments.get(index)?.clone(),
         aws: sections.bedrock_settings.deployments.get(index)?.clone(),
         token: azure.azure_ad_token.clone(),
+        defaults: sections
+            .deployment_request_params
+            .embeddings
+            .get(index)?
+            .clone(),
     })
 }
 pub(super) struct Selected(pub EmbeddingState, pub Arc<ServerState>, pub Settings);
@@ -228,6 +235,7 @@ impl Selected {
                 settings: &settings.aws,
                 token: settings.token.as_ref(),
                 hub: &server.config.sections.model_hub_credentials.inner,
+                defaults: &settings.defaults,
             };
             return Ok(Box::pin(adapter.embed(model, &call, context)).await?);
         }

@@ -1,8 +1,12 @@
+use std::fmt;
+
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use serde::Deserialize;
 use serde_json::Number;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
+use crate::raw::RawNumber;
 use crate::resolve::parse_integer;
 use crate::sections::Section;
 
@@ -14,20 +18,20 @@ use convert::{
 mod convert;
 mod tests;
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
     model_list: Vec<RawDeployment>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 struct RawDeployment {
     #[serde(default)]
     litellm_params: RawParams,
 }
 
-// every OpenAI chat request param a deployment may carry; a flattened group would hide an unknown key from serde_ignored
-#[derive(Debug, Default, Deserialize)]
+// A flattened group would hide unknown keys from serde_ignored.
+#[derive(Default, Deserialize)]
 struct RawParams {
     temperature: Option<RawParam>,
     top_p: Option<RawParam>,
@@ -65,6 +69,12 @@ struct RawParams {
     reasoning: Option<Json>,
     output_config: Option<Json>,
     extra_body: Option<Json>,
+    input_type: Option<RawParam>,
+    use_cache: Option<RawParam>,
+    wait_for_model: Option<RawParam>,
+    top_k: Option<RawParam>,
+    headers: Option<HeaderDefaults>,
+    extra_headers: Option<HeaderDefaults>,
 }
 
 // the request params a deployment carries into every call, under the caller's own
@@ -111,6 +121,7 @@ pub struct DeploymentRequestParams {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     pub deployments: Vec<DeploymentRequestParams>,
+    pub embeddings: Vec<EmbeddingDefaults>,
 }
 
 impl Section for Raw {
@@ -120,16 +131,18 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let mut deployments = Vec::with_capacity(self.model_list.len());
+        let mut settings = Settings::default();
         for (index, deployment) in self.model_list.into_iter().enumerate() {
             let prefix = format!("model_list.{index}.litellm_params");
-            deployments.push(deployment_params(
-                deployment.litellm_params,
-                &prefix,
-                lookup,
-            )?);
+            let mut raw = deployment.litellm_params;
+            settings
+                .embeddings
+                .push(embedding_options(&mut raw, &prefix, lookup)?);
+            settings
+                .deployments
+                .push(deployment_params(raw, &prefix, lookup)?);
         }
-        Ok(Settings { deployments })
+        Ok(settings)
     }
 }
 
@@ -157,47 +170,22 @@ fn fill_numbers<L>(
 where
     L: EnvironmentLookup,
 {
-    let path = |key: &str| format!("{prefix}.{key}");
-    params.temperature =
-        resolved_scalar(raw.temperature.take(), &path("temperature"), lookup, number)?;
-    params.top_p = resolved_scalar(raw.top_p.take(), &path("top_p"), lookup, number)?;
-    params.choice_count =
-        resolved_scalar(raw.choice_count.take(), &path("n"), lookup, parse_integer)?;
-    params.max_tokens = resolved_scalar(
-        raw.max_tokens.take(),
-        &path("max_tokens"),
-        lookup,
-        parse_integer,
-    )?;
-    params.max_completion_tokens = resolved_scalar(
-        raw.max_completion_tokens.take(),
-        &path("max_completion_tokens"),
-        lookup,
-        parse_integer,
-    )?;
-    params.presence_penalty = resolved_scalar(
-        raw.presence_penalty.take(),
-        &path("presence_penalty"),
-        lookup,
-        number,
-    )?;
-    params.frequency_penalty = resolved_scalar(
-        raw.frequency_penalty.take(),
-        &path("frequency_penalty"),
-        lookup,
-        number,
-    )?;
+    let path = |key| format!("{prefix}.{key}");
+    let decimal = |value, key| resolved_scalar(value, &path(key), lookup, number);
+    let count = |value, key| resolved_scalar(value, &path(key), lookup, parse_integer);
+    params.temperature = decimal(raw.temperature.take(), "temperature")?;
+    params.top_p = decimal(raw.top_p.take(), "top_p")?;
+    params.choice_count = count(raw.choice_count.take(), "n")?;
+    params.max_tokens = count(raw.max_tokens.take(), "max_tokens")?;
+    params.max_completion_tokens =
+        count(raw.max_completion_tokens.take(), "max_completion_tokens")?;
+    params.presence_penalty = decimal(raw.presence_penalty.take(), "presence_penalty")?;
+    params.frequency_penalty = decimal(raw.frequency_penalty.take(), "frequency_penalty")?;
     params.seed = resolved_scalar(raw.seed.take(), &path("seed"), lookup, parse_seed)?;
-    params.top_logprobs = resolved_scalar(
-        raw.top_logprobs.take(),
-        &path("top_logprobs"),
-        lookup,
-        parse_integer,
-    )?;
+    params.top_logprobs = count(raw.top_logprobs.take(), "top_logprobs")?;
     Ok(())
 }
 
-// the text params read the same way across their fields, so one table names each field once
 fn fill_texts<L>(
     params: &mut DeploymentRequestParams,
     raw: &mut RawParams,
@@ -207,45 +195,22 @@ fn fill_texts<L>(
 where
     L: EnvironmentLookup,
 {
-    let path = |key: &str| format!("{prefix}.{key}");
-    for (value, key, slot) in [
-        (
-            raw.reasoning_effort.take(),
-            "reasoning_effort",
-            &mut params.reasoning_effort,
-        ),
-        (raw.user.take(), "user", &mut params.user),
-        (
-            raw.service_tier.take(),
-            "service_tier",
-            &mut params.service_tier,
-        ),
-        (
-            raw.prompt_cache_key.take(),
-            "prompt_cache_key",
-            &mut params.prompt_cache_key,
-        ),
-        (
-            raw.prompt_cache_retention.take(),
-            "prompt_cache_retention",
-            &mut params.prompt_cache_retention,
-        ),
-        (
-            raw.safety_identifier.take(),
-            "safety_identifier",
-            &mut params.safety_identifier,
-        ),
-        (raw.verbosity.take(), "verbosity", &mut params.verbosity),
-    ] {
-        *slot = text_param(value, &path(key), lookup)?;
-    }
+    let path = |key| format!("{prefix}.{key}");
+    let text = |value, key| text_param(value, &path(key), lookup);
+    params.reasoning_effort = text(raw.reasoning_effort.take(), "reasoning_effort")?;
+    params.user = text(raw.user.take(), "user")?;
+    params.service_tier = text(raw.service_tier.take(), "service_tier")?;
+    params.prompt_cache_key = text(raw.prompt_cache_key.take(), "prompt_cache_key")?;
+    params.prompt_cache_retention =
+        text(raw.prompt_cache_retention.take(), "prompt_cache_retention")?;
+    params.safety_identifier = text(raw.safety_identifier.take(), "safety_identifier")?;
+    params.verbosity = text(raw.verbosity.take(), "verbosity")?;
     Ok(())
 }
 
-// the flag params read the same way across their fields, so one table names each field once
 fn fill_flags_and_shapes<L>(
     params: &mut DeploymentRequestParams,
-    mut raw: RawParams,
+    raw: RawParams,
     prefix: &str,
     lookup: &L,
 ) -> Result<(), ConfigError>
@@ -253,17 +218,11 @@ where
     L: EnvironmentLookup,
 {
     let path = |key: &str| format!("{prefix}.{key}");
-    for (value, key, slot) in [
-        (
-            raw.parallel_tool_calls.take(),
-            "parallel_tool_calls",
-            &mut params.parallel_tool_calls,
-        ),
-        (raw.logprobs.take(), "logprobs", &mut params.logprobs),
-        (raw.store.take(), "store", &mut params.store),
-    ] {
-        *slot = flag_param(value, &path(key), lookup)?;
-    }
+    let flag = |value, key| flag_param(value, &path(key), lookup);
+    let shape = |value, key, kind| check_shape(value, &path(key), kind);
+    params.parallel_tool_calls = flag(raw.parallel_tool_calls, "parallel_tool_calls")?;
+    params.logprobs = flag(raw.logprobs, "logprobs")?;
+    params.store = flag(raw.store, "store")?;
     params.stop = check_shape(raw.stop, &path("stop"), Shape::Stop)?;
     params.logit_bias = check_shape(raw.logit_bias, &path("logit_bias"), Shape::Object)?;
     // Text formats belong to the speech view. Chat formats still require an object.
@@ -277,20 +236,66 @@ where
     params.prediction = check_shape(raw.prediction, &path("prediction"), Shape::Object)?;
     params.audio = check_shape(raw.audio, &path("audio"), Shape::Object)?;
     params.functions = check_shape(raw.functions, &path("functions"), Shape::List)?;
-    params.function_call = check_shape(
-        raw.function_call,
-        &path("function_call"),
-        Shape::TextOrObject,
-    )?;
+    params.function_call = shape(raw.function_call, "function_call", Shape::TextOrObject)?;
     params.thinking = check_shape(raw.thinking, &path("thinking"), Shape::Object)?;
-    params.web_search_options = check_shape(
-        raw.web_search_options,
-        &path("web_search_options"),
-        Shape::Object,
-    )?;
+    params.web_search_options = shape(raw.web_search_options, "web_search_options", Shape::Object)?;
     params.metadata = check_shape(raw.metadata, &path("metadata"), Shape::Object)?;
     params.reasoning = check_shape(raw.reasoning, &path("reasoning"), Shape::Object)?;
     params.output_config = check_shape(raw.output_config, &path("output_config"), Shape::Object)?;
     params.extra_body = check_shape(raw.extra_body, &path("extra_body"), Shape::Object)?;
     Ok(())
+}
+
+type HeaderDefaults = std::collections::BTreeMap<String, String>;
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct EmbeddingDefaults(pub JsonObject);
+
+impl fmt::Debug for EmbeddingDefaults {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("EmbeddingDefaults")
+    }
+}
+
+fn embedding_options<L>(
+    raw: &mut RawParams,
+    prefix: &str,
+    lookup: &L,
+) -> Result<EmbeddingDefaults, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let path = |key| format!("{prefix}.{key}");
+    let mut options = JsonObject::new();
+    if let Some(text) = text_param(raw.input_type.take(), &path("input_type"), lookup)? {
+        options.insert("input_type".to_owned(), Json::Text(text));
+    }
+    let top_k = resolved_scalar(raw.top_k.take(), &path("top_k"), lookup, parse_integer)?;
+    options.extend(top_k.map(|count| ("top_k".to_owned(), Json::Number(Number::from(count)))));
+    for (name, value) in [
+        ("use_cache", raw.use_cache.take()),
+        ("wait_for_model", raw.wait_for_model.take()),
+    ] {
+        // The router's resolved rows carry values read from the environment as text.
+        let flag = if let Some(RawParam::Scalar(RawNumber::Text(text))) = &value
+            && !text.starts_with("os.environ/")
+        {
+            betterlite_env::flag(&path(name), text)?
+        } else {
+            flag_param(value, &path(name), lookup)?
+        };
+        options.extend(flag.map(|flag| (name.to_owned(), Json::Bool(flag))));
+    }
+    for (name, headers) in [
+        ("headers", raw.headers.take()),
+        ("extra_headers", raw.extra_headers.take()),
+    ] {
+        if let Some(fields) = headers {
+            let values = fields
+                .into_iter()
+                .map(|(key, value)| (key, Json::Text(value)));
+            options.insert(name.to_owned(), Json::Object(values.collect()));
+        }
+    }
+    Ok(EmbeddingDefaults(options))
 }

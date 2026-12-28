@@ -9,10 +9,12 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::embedding::route_error;
 use betterlite_core::routes::CallType;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::embedding::EmbeddingRequest;
+use betterlite_openai::embedding::{EmbeddingInput, EmbeddingRequest};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
+use betterlite_provider::provider::embedding::Adapter;
 use betterlite_redact::secret::Redactor;
+use serde::Deserialize as _;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::pre_call::pre_call_step;
@@ -42,7 +44,7 @@ pub(super) struct StepRequest<'req> {
 
 pub(super) async fn stepped_embedding(
     state: &EmbeddingState,
-    request: StepRequest<'_>,
+    mut request: StepRequest<'_>,
     caller: &IntakeCaller,
 ) -> Response {
     let server = &request.server;
@@ -59,6 +61,9 @@ pub(super) async fn stepped_embedding(
         .step
         .get_or_init(|| async { pre_call_step(server) })
         .await;
+    if let Some(texts) = decoded_input(server, &request.data) {
+        request.data.insert("input".to_owned(), texts);
+    }
     let input = PreCallInput {
         data: request.data.clone(),
         request: request.parts,
@@ -73,6 +78,40 @@ pub(super) async fn stepped_embedding(
         Ok(output) => Box::pin(routed_embedding(state, request, hooks, output, caller)).await,
         Err(error) => Box::pin(pre_call_failed(state, error, &hooks.key, server)).await,
     }
+}
+
+fn decoded_input(server: &ServerState, data: &JsonMap) -> Option<JsonValue> {
+    let input = data.get("input")?;
+    input.as_array()?.first()?.as_array()?;
+    let model = data.get("model")?.as_str()?;
+    let costs = &server.executor.model_cost;
+    let adapter = if let Some(router) = server.shared.router.get() {
+        let view = router.catalog_snapshot();
+        let row = router
+            .catalog_queries(&view)
+            .lookup
+            .deployment_by_group_name(model)
+            .ok()??;
+        read_through::spec_adapter(row, costs)?
+    } else {
+        let row = server
+            .executor
+            .deployments
+            .iter()
+            .find(|row| row.model_group == model)?;
+        Adapter::select(row, costs)?.0
+    };
+    if matches!(adapter, Adapter::Foundry) {
+        return None;
+    }
+    let EmbeddingInput::TokenLists(tokens) = EmbeddingInput::deserialize(input).ok()? else {
+        return None;
+    };
+    let runtime = server.anthropic_runtime.runtime.as_deref().ok()?;
+    let texts = tokens
+        .iter()
+        .map(|ids| runtime.engine.decode(ids).map(JsonValue::String));
+    Some(JsonValue::Array(texts.collect::<Result<_, _>>().ok()?))
 }
 
 // the typed request read from the step's data, so hook edits reach the provider, routed on the model the step hands back

@@ -7,6 +7,7 @@ use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::bedrock_embedding_io::credentials::ManagedRegionWorker;
 use betterlite_bedrock::credentials::error::CredentialError as AwsError;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
+use betterlite_config::sections::deployment_request_params::EmbeddingDefaults;
 use betterlite_config::sections::{bedrock_settings::AwsSettings, model_hub_credentials::Inner};
 use betterlite_context::owned_parameter_names::owned_names;
 use betterlite_core::api::rerank_provider_plan::dispatch::provider_failure;
@@ -46,6 +47,7 @@ pub struct Context<'call> {
     pub settings: &'call AwsSettings,
     pub token: Option<&'call SecretString>,
     pub hub: &'call Inner,
+    pub defaults: &'call EmbeddingDefaults,
 }
 pub enum Adapter {
     Foundry,
@@ -128,17 +130,44 @@ fn prepare<'call>(
     let missing = || unavailable(deployment);
     let shared = context.shared.ok_or_else(missing)?;
     let runtime = shared.bedrock.as_ref().ok_or_else(missing)?;
+    let (options, headers) = parameters(input, context.defaults)?;
+    Ok(Call {
+        deployment,
+        shared,
+        aws: Identity(runtime, context.settings),
+        context,
+        model,
+        input: &input.request.input,
+        base: Some(deployment.api_base.as_str()).filter(|base| !base.is_empty()),
+        options,
+        headers,
+    })
+}
+fn parameters(
+    input: &Input<'_>,
+    configured: &EmbeddingDefaults,
+) -> Result<(Object, Headers), Error> {
     let mut defaults: ChatRequest = serde_json::from_str(r#"{"messages":[]}"#).map_err(internal)?;
-    let mut fields: Object = convert(merged_request(deployment, &defaults)).map_err(internal)?;
+    let mut fields: Object =
+        convert(merged_request(&input.deployment, &defaults)).map_err(internal)?;
     let body = |source| Error::Body { source };
-    defaults.passthrough.clone_from(&input.request.passthrough);
+    fields.extend(convert::<_, Object>(&configured.0).map_err(internal)?);
+    let supplied = convert::<_, Object>(input.request)
+        .map_err(internal)?
+        .into_iter();
+    fields.extend(supplied.filter(|(_, value)| *value != Json::Null));
+    for key in ["headers", EXTRA] {
+        if let Some(value) = fields.shift_remove(key) {
+            let header = convert(value).map_err(internal)?;
+            defaults.passthrough.insert(key.to_owned(), header);
+        }
+    }
     if let Some(value) = defaults.passthrough.shift_remove(EXTRA) {
         defaults.supplied_headers().map_err(body)?;
         defaults.passthrough.insert(EXTRA.to_owned(), value);
         defaults.extra_headers().map_err(body)?;
     }
     let headers = defaults.supplied_headers().map_err(body)?;
-    fields.extend(convert::<_, Object>(input.request).map_err(internal)?);
     let owned = owned_names();
     fields.retain(|name, value| {
         !matches!(value, Json::Null)
@@ -148,17 +177,7 @@ fn prepare<'call>(
             && !RESERVED_PARAMETER_NAMES.contains(&name.as_str())
             && !SKIP.split_whitespace().any(|key| key == name)
     });
-    Ok(Call {
-        deployment,
-        shared,
-        aws: Identity(runtime, context.settings),
-        context,
-        model,
-        input: &input.request.input,
-        base: Some(deployment.api_base.as_str()).filter(|base| !base.is_empty()),
-        options: fields,
-        headers: headers.unwrap_or_default(),
-    })
+    Ok((fields, headers.unwrap_or_default()))
 }
 impl<'call> Call<'call> {
     fn texts(&self) -> Result<&'call [String], Error> {
