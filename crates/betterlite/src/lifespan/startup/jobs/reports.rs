@@ -2,7 +2,6 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::database_failures::metrics::SystemWallClock;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
@@ -27,7 +26,7 @@ use crate::background_jobs::adapters::prometheus_jobs::PrometheusLoggers;
 use crate::background_jobs::adapters::ptu_rollup::{PtuRollup, RouterDeployments};
 use crate::background_jobs::bodies::error::JobBodyError;
 use crate::background_jobs::bodies::finops::engines::{EngineParts, FocusEngines, MavvrikEngines};
-use crate::background_jobs::bodies::finops::{CallbackNames, FinopsExports};
+use crate::background_jobs::bodies::finops::{CallbackNames, ExportCallbacks, FinopsExports};
 use crate::background_jobs::bodies::ports::FallbackMetricPort;
 use crate::background_jobs::ports::{
     CaptureRateJobs, ExportJob, PtuRollupJobs, SpendExportKind, SpendExportSetup, SpendExports,
@@ -204,28 +203,12 @@ fn engines(
 }
 
 fn callback_names(jobs: &Jobs<'_>) -> CallbackNames {
-    let overlay = Arc::clone(&jobs.assembled.config_sync.overlay);
-    Arc::new(move || -> BoxFuture<'static, Vec<String>> {
-        let state = Arc::clone(&overlay);
+    let live = Arc::clone(&jobs.assembled.config_sync.shared.live_config);
+    Arc::new(move || -> BoxFuture<'static, ExportCallbacks> {
+        let state = Arc::clone(&live);
         Box::pin(async move {
-            let live = state.lock().await.live_config();
-            let config = live.lock().await;
-            let callbacks = config.litellm_settings.get("callbacks");
-            match callbacks {
-                Some(JsonValue::String(name)) => vec![name.clone()],
-                Some(JsonValue::Array(names)) => names
-                    .iter()
-                    .filter_map(JsonValue::as_str)
-                    .map(str::to_owned)
-                    .collect(),
-                None
-                | Some(
-                    JsonValue::Null
-                    | JsonValue::Bool(_)
-                    | JsonValue::Number(_)
-                    | JsonValue::Object(_),
-                ) => Vec::new(),
-            }
+            let config = state.lock().await;
+            ExportCallbacks::resolve(&config.litellm_settings)
         })
     })
 }

@@ -119,14 +119,14 @@ async fn finops_names_are_read_per_call() {
     let cloudzero = exports.job(SpendExportKind::CloudZero).await.unwrap();
     assert_eq!(cloudzero.id, EXPORT_JOB_NAME);
     assert!(exports.job(SpendExportKind::Focus).await.is_none());
-    assert!(exports.job(SpendExportKind::Vantage).await.is_none());
+    assert!(exports.job(SpendExportKind::Vantage).await.is_some());
     assert!(exports.job(SpendExportKind::Mavvrik).await.is_none());
     names.set(&["focus"]);
     assert!(exports.job(SpendExportKind::CloudZero).await.is_none());
     let focus = exports.job(SpendExportKind::Focus).await.unwrap();
     assert_eq!(focus.id, FOCUS_USAGE_DATA_JOB_NAME);
     names.set(&["mavvrik"]);
-    assert!(exports.job(SpendExportKind::Vantage).await.is_none());
+    assert!(exports.job(SpendExportKind::Vantage).await.is_some());
     assert!(exports.job(SpendExportKind::CloudZero).await.is_none());
     let mavvrik = exports.job(SpendExportKind::Mavvrik).await.unwrap();
     assert_eq!(mavvrik.id, "mavvrik_focus_export_usage_data");
@@ -166,6 +166,7 @@ async fn finops_vantage_name_registers_one_logger() {
     let names = NameList::holding(&["vantage"]);
     let exports = base_exports(handle_without_database(), names.reader());
     let counts = Arc::clone(&exports.focus_factory.counts);
+    assert_eq!(exports.setup().await.vantage, VantageSetup::InConfig);
     let job = exports.job(SpendExportKind::Vantage).await.unwrap();
     assert_eq!(job.id, VANTAGE_USAGE_DATA_JOB_NAME);
     assert!(!job.replace_existing);
@@ -251,6 +252,7 @@ async fn finops_vantage_constructor_failure_skips_the_job() {
     let names = NameList::holding(&["vantage"]);
     let mut exports = base_exports(handle_without_database(), names.reader());
     exports.environment = environment_from(&[("FOCUS_CRON_OFFSET", "soon")]);
+    assert_eq!(exports.setup().await.vantage, VantageSetup::InConfig);
     assert!(exports.job(SpendExportKind::Vantage).await.is_none());
     assert!(exports.vantage_loggers.snapshot().is_empty());
 }
@@ -306,7 +308,7 @@ async fn finops_exporters_need_their_callback_names() {
     let others = [String::from("other")];
     exports.ensure_focus_logger(&others);
     exports.ensure_cloudzero_logger(&others);
-    exports.ensure_vantage_logger(&others);
+    assert_eq!(exports.setup().await.vantage, VantageSetup::Absent);
     assert!(exports.focus_loggers.lock().unwrap().is_empty());
     assert!(exports.cloudzero_loggers.lock().unwrap().is_empty());
     assert!(exports.vantage_loggers.snapshot().is_empty());
