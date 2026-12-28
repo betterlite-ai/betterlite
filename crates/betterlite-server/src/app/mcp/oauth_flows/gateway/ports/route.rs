@@ -94,7 +94,6 @@ impl RouteAuth for Access {
             Ok(authenticated) => authenticated,
             Err(refused) => return Err(rejection(*refused.response).await),
         };
-        let token = checked.extensions().get::<UserAPIKeyAuth>();
-        token.cloned().ok_or_else(unavailable)
+        checked.extensions().get().cloned().ok_or_else(unavailable)
     }
 }

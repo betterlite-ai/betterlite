@@ -76,6 +76,7 @@ fn browser_router(state: &Arc<ServerState>) -> Router {
 #[case::preflight("?model_list=foo", Some("Bearer sk-session"), Some("Bearer master"))]
 #[case::uppercase_preflight("?model_list=foo", Some("BEARER sk-session"), Some("Bearer master"))]
 #[case::after_preflight("", Some("Bearer master"), Some("Bearer sk-session"))]
+#[case::parsed_after_preflight("", Some("Basic sk-session"), None)]
 #[tokio::test]
 async fn browser_failure_hook_matches_the_key_hash_at_denial(
     #[case] query: &str,
@@ -84,7 +85,7 @@ async fn browser_failure_hook_matches_the_key_hash_at_denial(
 ) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("master"));
-    if authorization.is_some() {
+    if authorization.is_some() && alternate.is_some() {
         config.sections.auth_headers.custom_key_header_name = Some("X-LiteLLM-Api-Key".to_owned());
     }
     let state = state_for(&config);
@@ -128,14 +129,19 @@ impl CustomAuth for EmptyCredential {
     }
 }
 
+#[rstest]
+#[case::empty("")]
+#[case::unrecognized_scheme("BEARER sk-session")]
 #[tokio::test]
-async fn empty_authorization_reaches_custom_auth_before_oauth_validation() {
+async fn empty_authorization_reaches_custom_auth_before_oauth_validation(
+    #[case] authorization: &str,
+) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("master"));
     let mut state = state_for(&config);
     Arc::get_mut(&mut state).unwrap().virtual_key_auth.custom = Some(Arc::new(EmptyCredential));
     let request = Request::get("/v1/mcp/server/oauth/docs/authorize")
-        .header(header::AUTHORIZATION, "")
+        .header(header::AUTHORIZATION, authorization)
         .body(Body::empty())
         .unwrap();
     let response = browser_router(&state).oneshot(request).await.unwrap();
