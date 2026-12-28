@@ -130,7 +130,7 @@ async fn refusal(state: &EmbeddingState, step: Step<'_>, cause: Raised, id: &str
         data: hook.data.clone(),
         call_id: Some(id),
         model_id: None,
-        version: None,
+        version: Some(env!("CARGO_PKG_VERSION")),
         redactor,
         notices: &server.proxy_diagnostics.notices,
         timing: sections.detailed_timing,

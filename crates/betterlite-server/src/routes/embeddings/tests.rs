@@ -290,6 +290,7 @@ async fn alerted_refusal(server: Arc<ServerState>, body: &str, status: StatusCod
     let (port, asked) = recorder(true);
     let router = with_refresh(Arc::clone(&server), port);
     let (headers, bytes) = exchange(router, body, status).await;
+    assert_eq!(headers["x-litellm-version"], env!("CARGO_PKG_VERSION"));
     assert!(asked().is_empty());
     let ErrorEnvelope { error } = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(error.param, None);
