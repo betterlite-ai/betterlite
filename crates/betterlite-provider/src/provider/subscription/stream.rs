@@ -20,13 +20,19 @@ use crate::stream_frames::frames;
 
 // A ChatGPT stream is parsed, normalized and shaped before it reaches the client, as the custom handler does.
 pub(super) fn answer(operation: &ChatOperation, response: StreamResponse) -> OperationResult {
+    let usage = if operation.request.retain_stream_usage {
+        UsageMode::Billing
+    } else if uses_usage(&operation.request) {
+        UsageMode::Requested
+    } else {
+        UsageMode::Omit
+    };
     let source = Source {
         upstream: response.body_stream(),
         parser: SseParser::default(),
         pending: VecDeque::new(),
         model: operation.model.clone(),
-        include_usage: operation.request.retain_stream_usage || uses_usage(&operation.request),
-        retain_usage: operation.request.retain_stream_usage,
+        usage,
         failure: None,
         done: false,
     };
@@ -63,13 +69,18 @@ fn chunks(
     .boxed()
 }
 
+enum UsageMode {
+    Omit,
+    Requested,
+    Billing,
+}
+
 struct Source {
     upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
     parser: SseParser,
     pending: VecDeque<Vec<u8>>,
     model: String,
-    include_usage: bool,
-    retain_usage: bool,
+    usage: UsageMode,
     failure: Option<StreamFailure>,
     done: bool,
 }
@@ -105,7 +116,8 @@ impl Source {
             self.done = true;
             return Some(Poll::Ready(None));
         }
-        let mut chunk = match Chunk::parse(event, &self.model, self.include_usage) {
+        let include_usage = matches!(self.usage, UsageMode::Requested | UsageMode::Billing);
+        let mut chunk = match Chunk::parse(event, &self.model, include_usage) {
             Ok(parsed) => parsed?,
             Err(source) => {
                 self.failure = Some(StreamFailure::Chunk { source });
@@ -118,7 +130,9 @@ impl Source {
             && let Ok(billing) = serde_json::from_slice::<BillingChunk>(event)
             && let UsageSlot::Key(Some(record)) = billing.usage
         {
-            if self.retain_usage && record.completion_tokens_details.is_none() {
+            if matches!(self.usage, UsageMode::Billing)
+                && record.completion_tokens_details.is_none()
+            {
                 usage.completion_tokens_details = None;
             }
             if let Some(amount) = record.cost
