@@ -242,6 +242,6 @@ pub(super) fn delete_state(server: Arc<ServerState>) -> Arc<DeleteState> {
     Arc::new(DeleteState {
         step,
         server,
-        exchange: OnceCell::new(),
+        azure: OnceCell::new(),
     })
 }

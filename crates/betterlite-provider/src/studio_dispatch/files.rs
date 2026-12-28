@@ -1,31 +1,23 @@
-use std::collections::BTreeMap;
-use std::time::{Duration, TryFromFloatSecsError};
-
 use betterlite_config::sections::studio_identity::Settings;
 use betterlite_core::api::file_http_upload::plan::encoded_body;
 use betterlite_core::api::file_provider_read::target::ReadOperation;
 use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
-use betterlite_core::api::studio_bindings::error::StudioBindingError;
 use betterlite_core::api::studio_bindings::files::{SessionError, resumable_url};
-use betterlite_core::api::studio_bindings::headers;
+use betterlite_core::api::studio_bindings::{error::StudioBindingError, headers};
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_openai::api::file_type_records::UploadData;
-use betterlite_openai::compatible_wire::header_map;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse as Response};
 use betterlite_openai::files::records::{FileDeleted, FileObject};
+use betterlite_openai::{api::file_type_records::UploadData, compatible_wire::header_map};
 use betterlite_prompts::media_metadata::FileData;
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
-use betterlite_vertex::studio_files::RequestParams;
-use betterlite_vertex::studio_files::error::StudioFilesError;
-use betterlite_vertex::studio_files::metadata::{
-    METADATA_BODY_LIMIT, MetadataShape, decode_studio_file_metadata as metadata,
-};
-use betterlite_vertex::studio_files::plan::{
-    complete_upload_url, create_file_plan, validate_environment,
-};
+use betterlite_vertex::studio_files::metadata::decode_studio_file_metadata as decode;
+use betterlite_vertex::studio_files::metadata::{METADATA_BODY_LIMIT, MetadataShape};
 use betterlite_vertex::studio_files::urls::{decode_delete_response as deleted, target};
+use betterlite_vertex::studio_files::{RequestParams, error::StudioFilesError, plan};
 use http::{HeaderMap, HeaderValue, Method};
+use std::collections::BTreeMap;
+use std::time::{Duration, TryFromFloatSecsError};
 use thiserror::Error;
 use url::Url;
 
@@ -60,7 +52,6 @@ pub enum StudioFileError {
     #[error("Gemini file listing is unsupported")]
     List,
 }
-
 impl StudioFileError {
     #[must_use]
     pub const fn status(&self) -> u16 {
@@ -78,7 +69,7 @@ impl StudioFileError {
         }
     }
 }
-
+type Reply<T> = Result<T, StudioFileError>;
 impl StudioFiles<'_> {
     pub async fn upload(
         &self,
@@ -86,18 +77,19 @@ impl StudioFiles<'_> {
         params: &RequestParams,
         now: i64,
         local: &LocalTimeContext,
-    ) -> Result<FileObject, StudioFileError> {
+    ) -> Reply<FileObject> {
         let base = params.api_base.as_deref();
-        let start = complete_upload_url(base, None, params, self.settings)?;
-        let plan = create_file_plan(Some(file), &start, now)?;
-        let initial = plan.initial_request;
+        let start = plan::complete_upload_url(base, None, params, self.settings)?;
+        let stages = plan::create_file_plan(Some(file), &start, now)?;
+        let initial = stages.initial_request;
         let url = Url::parse(&initial.url)?;
-        let auth = validate_environment(&initial.headers, params.api_key.as_ref(), self.settings)?;
+        let key = params.api_key.as_ref();
+        let auth = plan::validate_environment(&initial.headers, key, self.settings)?;
         let headers = headers::header_map(&auth)?;
         let body = RequestBody::Json(encoded_body(&initial.data)?);
         let opened = self.send(Method::POST, url.clone(), headers, body).await?;
         let session = resumable_url(&url, &opened.headers)?;
-        let upload = plan.upload_request;
+        let upload = stages.upload_request;
         let bytes = match upload.data {
             UploadData::Bytes(content) => content,
             other @ (UploadData::Provider(_) | UploadData::Text(_)) => encoded_body(&other)?,
@@ -106,10 +98,9 @@ impl StudioFiles<'_> {
             content_type: HeaderValue::from_static("application/octet-stream"),
             data: bytes,
         };
-        let result = self
-            .send(Method::POST, session, header_map(&upload.headers)?, payload)
-            .await?;
-        Ok(metadata(&result.body, MetadataShape::Create, local)?)
+        let extra = header_map(&upload.headers)?;
+        let result = self.send(Method::POST, session, extra, payload).await?;
+        Ok(decode(&result.body, MetadataShape::Create, local)?)
     }
 
     pub async fn read(
@@ -117,33 +108,25 @@ impl StudioFiles<'_> {
         operation: ReadOperation<'_>,
         params: &RequestParams,
         local: &LocalTimeContext,
-    ) -> Result<FileObject, StudioFileError> {
+    ) -> Reply<FileObject> {
         let ReadOperation::Retrieve { file_id } = operation else {
             return Err(StudioFileError::List);
         };
         let address = target(file_id, params, self.settings, true)?;
         let reply = self.resource(Method::GET, &address.url, params).await?;
-        Ok(metadata(&reply.body, MetadataShape::Retrieve, local)?)
+        Ok(decode(&reply.body, MetadataShape::Retrieve, local)?)
     }
 
-    pub async fn delete(
-        &self,
-        file_id: &str,
-        params: &RequestParams,
-    ) -> Result<FileDeleted, StudioFileError> {
+    pub async fn delete(&self, file_id: &str, params: &RequestParams) -> Reply<FileDeleted> {
         let address = target(file_id, params, self.settings, false)?;
         let reply = self.resource(Method::DELETE, &address.url, params).await?;
         Ok(deleted(reply.status, Some(&address.url), &reply.body)?)
     }
 
-    async fn resource(
-        &self,
-        method: Method,
-        url: &str,
-        params: &RequestParams,
-    ) -> Result<UpstreamResponse, StudioFileError> {
-        let auth = validate_environment(&BTreeMap::new(), params.api_key.as_ref(), self.settings)?;
-        let headers = headers::header_map(&auth)?;
+    async fn resource(&self, method: Method, url: &str, auth: &RequestParams) -> Reply<Response> {
+        let key = auth.api_key.as_ref();
+        let fields = plan::validate_environment(&BTreeMap::new(), key, self.settings)?;
+        let headers = headers::header_map(&fields)?;
         self.send(method, Url::parse(url)?, headers, RequestBody::Empty)
             .await
     }
@@ -154,7 +137,7 @@ impl StudioFiles<'_> {
         url: Url,
         headers: HeaderMap,
         body: RequestBody,
-    ) -> Result<UpstreamResponse, StudioFileError> {
+    ) -> Reply<Response> {
         let seconds = match self.timeout {
             FineTuningTimeout::Seconds(value) => Some(value),
             FineTuningTimeout::Structured(values) => values.read,
@@ -172,8 +155,7 @@ impl StudioFiles<'_> {
             deadline,
         };
         let limit = self.client.limits.body_bytes.min(METADATA_BODY_LIMIT);
-        let active = self.client.send(request).await?;
-        let reply = active.buffered(limit).await?;
+        let reply = self.client.send(request).await?.buffered(limit).await?;
         if !(200..300).contains(&reply.status) {
             return Err(StudioFileError::Http {
                 status: reply.status,

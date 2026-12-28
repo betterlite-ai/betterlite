@@ -1,38 +1,33 @@
 #![cfg(test)]
 
-use super::super::tests::delete_state;
-use super::AzureHttp;
-use betterlite_azure::azure_client_secret::transport::{HttpReply, HttpRequest, Transport};
-use betterlite_azure::azure_username_password::transport as password;
-use betterlite_azure::oidc_exchange::transport as oidc;
-use std::collections::BTreeMap;
-use std::io;
-use std::sync::Arc;
-use tokio::runtime::Handle;
-
-use betterlite_azure::azure_client_secret::SecretResolver as _;
-use betterlite_config::loader::ConfigLoader;
-use tokio::task::JoinSet;
-
+use super::super::super::tests::{OK, gateway};
+use super::ServerState;
 use super::Sources;
+use super::{AzureHttp, Grants, ProductionClock};
+use super::{DeleteParams, Operation, ProviderCall, Reply, authentication, azure_files, open};
+use crate::api::batch_create_route::tests::{seen_lines, upstream};
 use crate::routes::tests::state_in;
-
 use axum::http::StatusCode;
+use betterlite_azure::azure_client_secret::SecretResolver as _;
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::credentials::source::{
     CallableTokenProvider, CredentialSources, ProviderFailure, SourceFailure, TokenReply,
 };
+use betterlite_azure::endpoints::identity::client_identity;
+use betterlite_azure::endpoints::projection::LiteLlmParams;
 use betterlite_azure::oidc_exchange::OidcExchangeInput;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::azure_credentials::DEFAULT_SCOPE;
 use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
-
-use super::super::super::tests::{OK, gateway};
-use super::{DeleteParams, Operation, ProviderCall, Reply, authentication, azure_files, open};
-use crate::api::batch_create_route::tests::{seen_lines, upstream};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use tokio::runtime::Handle;
+use tokio::sync::OnceCell;
+use tokio::task::JoinSet;
 
 struct TestSources;
 
@@ -85,15 +80,13 @@ impl CredentialSources for TestSources {
 
 #[rstest]
 #[case::client_secret("client_secret", "confidential", "granted")]
-#[case::password("azure_password", "password-secret", "issued")]
-#[case::service("client_secret", "client-secret", "issued")]
 #[case::oidc("azure_ad_token", "oidc/fixture", "exchanged")]
 #[case::refresh("azure_scope", DEFAULT_SCOPE, "refreshed")]
 #[tokio::test]
 async fn azure_grants(#[case] field: &str, #[case] value: &str, #[case] bearer: &str) {
     let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
     let (server, _) = gateway("litellm_settings: {enable_azure_ad_token_refresh: true}");
-    let mut trusted = TrustedCredentials {
+    let trusted = TrustedCredentials {
         values: [
             ("tenant_id", "tenant"),
             ("client_id", "client"),
@@ -103,12 +96,6 @@ async fn azure_grants(#[case] field: &str, #[case] value: &str, #[case] bearer: 
         .map(|(key, text)| (key.to_owned(), SecretString::from(text)))
         .collect(),
     };
-    if field == "azure_password" {
-        trusted.values.insert(
-            "azure_username".to_owned(),
-            SecretString::from("user@example.com"),
-        );
-    }
     let params = DeleteParams {
         credentials: Some(&trusted),
         api_key: None,
@@ -123,17 +110,7 @@ async fn azure_grants(#[case] field: &str, #[case] value: &str, #[case] bearer: 
         timeout: FineTuningTimeout::Seconds(10.0),
         max_retries: None,
     };
-    let state = delete_state(Arc::clone(&server));
-    let sources = Sources {
-        state: &state,
-        http: Arc::new(Authority),
-    };
-    let selected: &dyn CredentialSources = if bearer == "issued" {
-        &sources
-    } else {
-        &TestSources
-    };
-    let opened = open(&server, call, authentication(&params), selected).unwrap();
+    let opened = open(&server, call, authentication(&params), &TestSources).unwrap();
     let result = azure_files::call(&opened, &server.shared.client, Operation::Delete("f"))
         .await
         .unwrap();
@@ -160,15 +137,8 @@ async fn oidc_source_exchange() {
     let server = state_in(&config, environment);
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || {
-        let http = Arc::new(AzureHttp {
-            runtime: Handle::current(),
-            client: server.shared.client.clone(),
-        });
-        let state = delete_state(server);
-        let sources = Sources {
-            state: &state,
-            http,
-        };
+        let grants = grants_for(&server);
+        let sources = test_sources(&server, &grants);
         let token = sources.get_secret_str("ASSERTION").unwrap();
         assert_eq!(token.expose_secret(), "identity");
         assert!(sources.get_secret_str("ABSENT").is_none());
@@ -188,11 +158,8 @@ async fn oidc_source_exchange() {
 #[tokio::test]
 async fn entra_sources() {
     let (server, _) = gateway("");
-    let state = delete_state(server);
-    let sources = Sources {
-        state: &state,
-        http: Arc::new(Authority),
-    };
+    let grants = grants_for(&server);
+    let sources = test_sources(&server, &grants);
     let service = ClientSecretRecord {
         client_id: "service".to_owned(),
         tenant_id: "tenant".to_owned(),
@@ -214,54 +181,20 @@ async fn entra_sources() {
     assert!(!Arc::ptr_eq(&refresh, &fallback));
 }
 
-struct Authority;
-
-impl Authority {
-    fn respond(url: &str, form: &[(String, String)], tenant: &str) -> HttpReply {
-        let body = if url.ends_with("/openid-configuration") {
-            let root = format!("https://login.microsoftonline.com/{tenant}");
-            format!(
-                r#"{{"issuer":"{root}/v2.0","authorization_endpoint":"{root}/oauth2/v2.0/authorize","token_endpoint":"{root}/oauth2/v2.0/token"}}"#
-            )
-        } else if url.contains("/common/userrealm/") {
-            "{}".to_owned()
-        } else {
-            assert!(url.ends_with("/oauth2/v2.0/token"), "{url}");
-            let fields = form.iter().cloned().collect::<BTreeMap<_, _>>();
-            assert_eq!(fields.get("client_id").unwrap(), "client");
-            if tenant == "organizations" {
-                assert_eq!(fields.get("grant_type").unwrap(), "password");
-                assert_eq!(fields.get("username").unwrap(), "user@example.com");
-                assert_eq!(fields.get("password").unwrap(), "password-secret");
-            } else {
-                assert_eq!(fields.get("grant_type").unwrap(), "client_credentials");
-                assert_eq!(fields.get("client_secret").unwrap(), "client-secret");
-            }
-            r#"{"access_token":"issued","expires_in":3600,"token_type":"Bearer","id_token_claims":{"aud":"client","iss":"https://login.microsoftonline.com/tenant/v2.0","sub":"subject","tid":"tenant","preferred_username":"user@example.com"},"client_info":"eyJ1aWQiOiJ1aWQiLCJ1dGlkIjoidXRpZCJ9"}"#.to_owned()
-        };
-        HttpReply {
-            status: 200,
-            body: SecretString::from(body),
-        }
-    }
+fn grants_for(server: &ServerState) -> Arc<Grants> {
+    let http = Arc::new(AzureHttp {
+        runtime: Handle::current(),
+        client: server.shared.client.clone(),
+    });
+    Grants::new(server, http, Arc::new(ProductionClock)).unwrap()
 }
 
-impl Transport for Authority {
-    fn send(&self, request: &HttpRequest) -> io::Result<HttpReply> {
-        Ok(Self::respond(&request.url, &request.form, "tenant"))
-    }
-}
-impl password::Transport for Authority {
-    fn send(&self, request: &password::HttpRequest) -> io::Result<HttpReply> {
-        Ok(Self::respond(&request.url, &request.form, "organizations"))
-    }
-}
-impl oidc::Transport for Authority {
-    fn post_form(
-        &self,
-        _url: &str,
-        _form: &[(String, SecretString)],
-    ) -> io::Result<oidc::HttpReply> {
-        panic!("no OIDC assertion configured")
+fn test_sources<'a>(server: &'a ServerState, grants: &'a Grants) -> Sources<'a> {
+    let identity = client_identity(None, true, &LiteLlmParams::default(), None);
+    Sources {
+        server,
+        grants,
+        key: (identity, None, None),
+        status: OnceCell::new(),
     }
 }

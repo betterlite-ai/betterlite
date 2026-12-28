@@ -46,6 +46,7 @@ use crate::proxy_logging::testing::{RecordingProxyHooks, RecordingStatusWriter};
 use crate::routes::tests::{router, state_in};
 use crate::state::ServerState;
 
+mod azure;
 mod family;
 mod oidc;
 mod storage;
@@ -229,7 +230,7 @@ async fn delete_managed_gate(#[case] id: &str, #[case] required: bool, #[case] s
         r#"{"user_role":"proxy_admin_viewer","api_key":"sk-viewer"}"#,
     ));
     let response = routes(DeleteState {
-        exchange: OnceCell::new(),
+        azure: OnceCell::new(),
         step: pre_call_step(&state),
         server: state,
     })
@@ -257,7 +258,7 @@ async fn forbidden_encoded_model() {
         r#"{"api_key":"sk-team","models":["other"]}"#,
     ));
     let response = routes(DeleteState {
-        exchange: OnceCell::new(),
+        azure: OnceCell::new(),
         step: pre_call_step(&state),
         server: state,
     })
@@ -446,7 +447,7 @@ async fn pre_call_denial_stops_delete() {
     let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
     let (state, hooks) = gateway(&openai_fallback(&base));
     let app = routes(DeleteState {
-        exchange: OnceCell::new(),
+        azure: OnceCell::new(),
         server: state,
         step: Arc::new(Denied),
     });
@@ -613,7 +614,7 @@ impl Write for Log {
     }
 }
 
-fn recording() -> (Log, tracing::subscriber::DefaultGuard) {
+fn recording() -> (Log, subscriber::DefaultGuard) {
     let log = Log::default();
     let writer = log.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -638,7 +639,6 @@ fn missing_credential(log: &Log) -> String {
 
 #[tokio::test]
 async fn warn_before_provider_filter() {
-    let (log, _guard) = recording();
     let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
     let mut models = deployment("first", "a", "https://unused.invalid").replace(
         "openai/gpt-4o",
@@ -647,6 +647,7 @@ async fn warn_before_provider_filter() {
     models.push_str(deployment("second", "b", &base).trim_start_matches("model_list:\n"));
     let (state, _) = gateway(&models);
     let app = router(state, Router::new(), Router::new());
+    let (log, _guard) = recording();
     let response = app.oneshot(delete("/openai/v1/files/f")).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(

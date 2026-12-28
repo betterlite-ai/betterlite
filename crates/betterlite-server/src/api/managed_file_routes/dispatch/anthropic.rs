@@ -1,12 +1,10 @@
-use betterlite_anthropic::files::api::FilesApi;
-use betterlite_anthropic::files::error::FilesError;
+use super::{Failure, Resource, refused};
 use betterlite_anthropic::files::request::{FileCall, FilesClient};
+use betterlite_anthropic::files::{api::FilesApi, error::FilesError};
 use betterlite_core::messages_host_binding::live::{AnthropicReads, anthropic_settings};
 use betterlite_openai::files::records::FileDeleted;
 use chrono::{DateTime, Utc};
 use http::HeaderMap;
-
-use super::{Failure, Resource, refused};
 
 pub(super) async fn delete(resource: &Resource<'_>) -> Result<FileDeleted, Failure> {
     let shared = &resource.server.shared;
@@ -31,11 +29,9 @@ pub(super) async fn delete(resource: &Resource<'_>) -> Result<FileDeleted, Failu
         file_id: resource.id,
         headers: &HeaderMap::new(),
     };
-    match service.delete_file(&client, &call).await {
-        Ok(deleted) => Ok(deleted),
-        Err(FilesError::Provider(provider)) => {
-            Err(refused(provider.status_code, &provider.message))
-        }
-        Err(error) => Err(refused(500, &error)),
-    }
+    let result = service.delete_file(&client, &call).await;
+    result.map_err(|error| match error {
+        FilesError::Provider(provider) => refused(provider.status_code, &provider.message),
+        other => refused(500, &other),
+    })
 }

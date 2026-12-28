@@ -1,8 +1,9 @@
 #![cfg(test)]
 
+use super::super::dispatch::azure::Grants;
 use axum::Router;
 use axum::http::StatusCode;
-use betterlite_azure::oidc_exchange::AzureOidcExchange;
+use betterlite_azure::azure_client_secret::transport::Clock as GrantClock;
 use betterlite_azure::oidc_exchange::transport::Clock;
 use rstest::rstest;
 use std::collections::BTreeMap;
@@ -64,6 +65,12 @@ async fn oidc_delete_errors(#[case] identity: bool, #[case] status: u16, #[case]
 #[derive(Default)]
 struct Seconds(AtomicU32);
 
+impl GrantClock for Seconds {
+    fn now_unix_seconds(&self) -> i64 {
+        i64::from(self.0.load(Ordering::Relaxed))
+    }
+}
+
 impl Clock for Seconds {
     fn now_unix_seconds(&self) -> f64 {
         f64::from(self.0.load(Ordering::Relaxed))
@@ -87,9 +94,8 @@ async fn oidc_reuse_until_expiry() {
     let (host, exchanges, _tokens) = upstream(StatusCode::OK, issued).await;
     let server = configured(&base, &host, true);
     let clock = Arc::new(Seconds::default());
-    let exchange = AzureOidcExchange::new(
-        server.config.sections.azure_oidc_exchange.clone(),
-        server.shared.environment.clone(),
+    let grants = Grants::new(
+        &server,
         Arc::new(AzureHttp {
             runtime: Handle::current(),
             client: server.shared.client.clone(),
@@ -97,7 +103,7 @@ async fn oidc_reuse_until_expiry() {
         Arc::<Seconds>::clone(&clock),
     );
     let app = routes(DeleteState {
-        exchange: OnceCell::from(exchange.unwrap()),
+        azure: OnceCell::from(grants.unwrap()),
         step: pre_call_step(&server),
         server,
     });

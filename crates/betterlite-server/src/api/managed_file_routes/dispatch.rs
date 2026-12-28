@@ -1,7 +1,6 @@
-use std::sync::Arc;
-use std::time::Duration;
-
-use betterlite_core::api::batch_create_route::text_of;
+use self::resources::Resource;
+use super::native::{NativeFiles, Runtime};
+use super::{DeleteState, Failure, Fields, ServerState, envelope, refused, reply::Deleted};
 use betterlite_core::api::file_content_route::status_error_envelope;
 use betterlite_core::api::file_provider_write::service::FileWrite;
 use betterlite_core::api::file_provider_write::{
@@ -9,37 +8,28 @@ use betterlite_core::api::file_provider_write::{
     UploadTarget, WriteParams,
 };
 use betterlite_core::api::file_upload_routing::route::apply_kwargs;
-use betterlite_core::api::managed_file_routes::Target;
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
+use betterlite_core::api::{batch_create_route::text_of, managed_file_routes::Target};
 use betterlite_http::client_kind::ClientKind;
-use betterlite_models::identity::provider_id::ProviderId;
-use betterlite_models::resolution::CatalogTables;
-use betterlite_openai::files::error::FilesError;
+use betterlite_models::{identity::provider_id::ProviderId, resolution::CatalogTables};
 use betterlite_openai::files::records::{FileDeleted, FileObject};
-use betterlite_openai::files::{self, ClientArgs, FilesApi};
+use betterlite_openai::files::{self, ClientArgs, FilesApi, error::FilesError};
 use betterlite_openai::openai_base_config::Object;
-use betterlite_provider::api::file_provider_selection::{
-    FileProviderConfig, file_config_selection,
-};
+use betterlite_provider::api::file_provider_selection::{self, FileProviderConfig};
 use betterlite_vertex::studio_files::RequestParams;
-
-use super::native::{NativeFiles, Runtime};
-use super::reply::Deleted;
-use super::{DeleteState, Failure, Fields, ServerState, envelope, refused};
+use std::{sync::Arc, time::Duration};
 
 mod anthropic;
-mod azure;
+pub(super) mod azure;
 mod cloud;
 mod resources;
 mod tests;
 
-use self::resources::Resource;
-
-struct Providers<'state>(&'state Arc<DeleteState>, Runtime);
+struct Providers<'state>(&'state DeleteState, Runtime);
 
 pub(super) async fn execute(
-    state: &Arc<DeleteState>,
+    state: &DeleteState,
     runtime: Runtime,
     target: Target,
     data: &Fields,
@@ -87,10 +77,8 @@ fn input(target: Target, data: &Fields) -> DeleteInput<(), ()> {
         credentials: target.trusted,
     };
     apply_kwargs(&mut params, data);
-    if let Some(trusted) = &params.credentials
-        && let Some(key) = trusted.values.get("api_key")
-    {
-        params.api_key = Some(key.clone());
+    if let Some(trusted) = &params.credentials {
+        params.api_key = trusted.values.get("api_key").cloned().or(params.api_key);
     }
     DeleteInput {
         file_id: target.file_id,
@@ -107,15 +95,12 @@ impl FileWriteProviders for Providers<'_> {
     type Client = ();
     type Config = FileProviderConfig;
     type Error = Failure;
-
     fn files_config(&self, provider: ProviderId) -> Option<FileProviderConfig> {
-        file_config_selection("", provider)
+        file_provider_selection::file_config_selection("", provider)
     }
-
     async fn upload(&self, _target: UploadTarget<'_, Self>) -> Result<FileObject, Failure> {
         Err(refused(500, &"the delete route cannot upload files"))
     }
-
     async fn delete(&self, target: DeleteTarget<'_, Self>) -> Result<FileDeleted, Failure> {
         match target {
             DeleteTarget::OpenAi { call, file_id } => {

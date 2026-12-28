@@ -1,25 +1,18 @@
-use std::fmt::Display;
-use std::sync::Arc;
-
+use super::{Call, Failure, ServerState};
+use crate::api::fine_tuning_routes::ports::TuningError;
+use crate::api::{fine_tuning_reply, request_intake::IntakeFailure};
+use crate::failure_hook::{hook::FailureKey, ports::RequestStatus};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::proxy_logging::state::{FailureCall, route_hooks};
 use axum::Json;
 use axum::response::{IntoResponse as _, Response};
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_auth::resolved_key::auth::readers::team_id;
+use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, readers::team_id};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::executed_batch_input::row::batch_error;
 use betterlite_core::api::file_content_route::{ErrorEnvelope, error_param_for};
 use betterlite_error::proxy_exception::openai_error_type_for;
-use betterlite_openai::files::records::FileDeleted;
-use betterlite_openai::openai_base_config::Object;
-
-use super::{Call, Failure, ServerState};
-use crate::api::fine_tuning_reply;
-use crate::api::fine_tuning_routes::ports::TuningError;
-use crate::api::request_intake::IntakeFailure;
-use crate::failure_hook::hook::FailureKey;
-use crate::failure_hook::ports::RequestStatus;
-use crate::guardrails::callback_caps::errors::ProxyHookError;
-use crate::proxy_logging::state::{FailureCall, route_hooks};
+use betterlite_openai::{files::records::FileDeleted, openai_base_config::Object};
+use std::{fmt::Display, sync::Arc};
 
 pub(super) struct Deleted {
     pub(super) file: FileDeleted,
@@ -52,10 +45,9 @@ pub(super) fn success(
 pub(super) async fn failure(mut call: Call<'_>, mut error: Failure) -> Response {
     let route = call.parts.uri.path();
     let auth = call.caller.auth;
-    let original = ProxyHookError::Proxy(error.clone());
     let hook = FailureCall {
         request_data: &mut call.data,
-        error: &original,
+        error: &ProxyHookError::Proxy(error.clone()),
         auth,
         key: FailureKey {
             request_route: Some(route.to_owned()),

@@ -91,6 +91,7 @@ hyper-util = { workspace = true, features = ["server-auto", "server-graceful", "
 indexmap = { version = "2.14.2", features = ["serde"] }
 jiff = { version = "0.2.38", default-features = false, features = ["std", "tzdb-bundle-always", "tzdb-bundle-platform", "tzdb-zoneinfo"] }
 jsonwebtoken = { version = "11.1.0", default-features = false, features = ["aws_lc_rs"] }
+lru = "0.18.5"
 multipart-rs = "0.2.3"
 num-traits = "0.2.19"
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace"] }

@@ -1,37 +1,26 @@
+use self::dispatch::azure::Grants;
+use self::reply::{envelope, refused};
 use super::file_read_route::{FILE_PATH, PROVIDER_FILE_PATH, V1_FILE_PATH};
-use axum::{Router, routing::delete};
-use betterlite_azure::oidc_exchange::AzureOidcExchange;
-use std::mem;
-use std::sync::Arc;
-use tokio::sync::OnceCell;
-
-use axum::body::Body;
+use super::provider_hints::{provider_from_body, provider_from_headers, provider_from_query};
+use super::vector_file_resolution::{Caller, last_query_value};
+use super::vector_file_routes::handlers::Authenticated;
+use super::{batch_create_route::failure::pre_call_error, batch_list_route::request::request_body};
+use super::{request_intake::IntakeCaller, request_setup};
+use crate::pre_call::step_port::{PreCall, PreCallInput};
+use crate::{pre_call::route_type::RouteType, state::ServerState};
 use axum::extract::{Path, Request, State};
-use axum::http::request::Parts;
-use axum::response::Response;
+use axum::{Router, body::Body, http::request::Parts, response::Response, routing::delete};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::file_content_route::ProviderHints;
-use betterlite_core::api::managed_file_routes::admit;
-use betterlite_core::api::request_body::{JsonObject, RequestBodyInput};
 use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_core::api::{api_boundaries::ApiLimits, request_body::RequestBodyInput};
+use betterlite_core::api::{file_content_route::ProviderHints, managed_file_routes::admit};
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject as Fields;
 use betterlite_openai::openai_base_config::Object;
 use serde::Deserialize;
-
-use self::reply::{envelope, refused};
-use super::batch_create_route::failure::pre_call_error;
-use super::batch_list_route::request::request_body;
-use super::provider_hints::{provider_from_body, provider_from_headers, provider_from_query};
-use super::request_intake::IntakeCaller;
-use super::request_setup;
-use super::vector_file_resolution::{Caller, last_query_value};
-use super::vector_file_routes::handlers::Authenticated;
-use crate::pre_call::route_type::RouteType;
-use crate::pre_call::step_port::{PreCall, PreCallInput};
-use crate::state::ServerState;
+use std::{mem, sync::Arc};
+use tokio::sync::OnceCell;
 
 mod dispatch;
 pub(super) mod native;
@@ -40,7 +29,7 @@ mod routing;
 mod tests;
 
 pub(crate) struct DeleteState {
-    pub(crate) exchange: OnceCell<AzureOidcExchange>,
+    pub(crate) azure: OnceCell<Arc<Grants>>,
     pub(crate) server: Arc<ServerState>,
     pub(crate) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
 }
@@ -50,15 +39,13 @@ struct FilePath {
     rest: String,
     provider: Option<String>,
 }
-
 struct Call<'request> {
-    state: &'request Arc<DeleteState>,
+    state: &'request DeleteState,
     caller: Caller<'request>,
     parts: &'request Parts,
     path: &'request FilePath,
     data: Object,
 }
-
 type Failure = Box<ProxyException>;
 
 pub(crate) fn routes(shared: DeleteState) -> Router {
@@ -77,14 +64,13 @@ async fn delete_file(
     request: Request,
 ) -> Response {
     let (parts, body) = request.into_parts();
-    let mut data = Object::new();
-    data.insert("file_id".to_owned(), JsonValue::from(path.rest.as_str()));
+    let id = JsonValue::from(path.rest.as_str());
     let mut call = Call {
         state: &state,
         caller: authenticated.caller(),
         parts: &parts,
         path: &path,
-        data,
+        data: Object::from_iter([("file_id".to_owned(), id)]),
     };
     match Box::pin(call.run(&intake, body)).await {
         Ok(response) => response,
@@ -127,18 +113,17 @@ impl Call<'_> {
             query: hint.as_deref(),
             body: None,
         };
-        let decoded: JsonObject;
+        let decoded;
         let sources = [path, hints.header, hints.query];
         if sources.into_iter().flatten().all(str::is_empty) {
             let cached = self.parts.extensions.get::<RequestBodyInput>();
             decoded = if let Some(parsed) = cached.and_then(|input| input.cached_body.as_ref()) {
                 parsed.visible()
             } else {
-                request_body(&ApiLimits::default(), body)
-                    .await
-                    .map_err(|response| {
-                        refused(response.status().as_u16(), &"Invalid file request body")
-                    })?
+                let result = request_body(&ApiLimits::default(), body).await;
+                result.map_err(|reply| {
+                    refused(reply.status().as_u16(), &"Invalid file request body")
+                })?
             };
             hints.body = provider_from_body(&decoded);
         }

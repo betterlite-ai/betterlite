@@ -7,7 +7,7 @@ use tokio::sync::OnceCell;
 
 pub(crate) fn routes(state: &Arc<ServerState>) -> Router {
     let shared = DeleteState {
-        exchange: OnceCell::new(),
+        azure: OnceCell::new(),
         server: Arc::clone(state),
         step: pre_call_step(state),
     };
