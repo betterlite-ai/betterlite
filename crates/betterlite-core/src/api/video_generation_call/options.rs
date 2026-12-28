@@ -34,10 +34,14 @@ pub fn requested_optional_params(
     call: &mut VideoGenerationRequest,
 ) -> Result<RequestedOptions, VideoGenerationCallError> {
     let mut params = requested_params(call);
-    let provider = call.custom_llm_provider.as_deref().or_else(|| {
-        let (prefix, _) = call.model.as_deref()?.split_once('/')?;
-        Some(prefix)
-    });
+    let provider = match call.custom_llm_provider.as_deref() {
+        None | Some("") => call
+            .model
+            .as_deref()
+            .and_then(|model| model.split_once('/'))
+            .map(|(prefix, _)| prefix),
+        explicit => explicit,
+    };
     let reference = match params.shift_remove(INPUT_REFERENCE) {
         None => call.input_reference.clone(),
         // Eden sends a reference object in the JSON body, outside the file upload contract.
