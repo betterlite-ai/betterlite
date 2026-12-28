@@ -24,8 +24,10 @@ use betterlite_core::api::transcription_call::target::{
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
+use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::hosted_vllm_media::API_KEY_ENV;
 use betterlite_openai::speech::request::{SpeechFormat, SpeechOptions};
+use betterlite_router::routing_timeouts::plan::RequestTimeouts;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use rand::SeedableRng as _;
@@ -91,6 +93,22 @@ fn server_state(base: &str, model: &str) -> Arc<ServerState> {
     ))
 }
 
+fn speech_input(model: &str, options: SpeechOptions) -> SpeechCallInput<'_> {
+    SpeechCallInput {
+        model,
+        input: "hello",
+        voice: Some(SpeechVoice::Name(String::from("Joanna"))),
+        api_key: None,
+        custom_llm_provider: None,
+        headers_supplied: !options.extra_headers.is_empty(),
+        response_format: options
+            .response_format
+            .map(|format| format.wire_name().to_owned()),
+        options,
+        timeouts: RequestTimeouts::default(),
+    }
+}
+
 #[tokio::test]
 async fn executor_only_rejects_unavailable_providers() {
     let state = server_state("https://upstream.invalid", "elevenlabs/scribe_v1");
@@ -100,12 +118,7 @@ async fn executor_only_rejects_unavailable_providers() {
         cache: Arc::default(),
     };
     let speech = calls
-        .speech(SpeechCallInput {
-            model: "model",
-            input: "hello",
-            voice: "Joanna",
-            options: &SpeechOptions::default(),
-        })
+        .speech(speech_input("model", SpeechOptions::default()))
         .await;
     let Err(AudioFailure::Other(speech_error)) = speech else {
         panic!("executor-only speech requires a supported provider");
@@ -137,12 +150,7 @@ async fn an_unknown_model_names_the_model_param() {
         cache: Arc::default(),
     };
     let speech = calls
-        .speech(SpeechCallInput {
-            model: "missing",
-            input: "hello",
-            voice: "Joanna",
-            options: &SpeechOptions::default(),
-        })
+        .speech(speech_input("missing", SpeechOptions::default()))
         .await;
     let Err(AudioFailure::Other(error)) = speech else {
         panic!("a model no model_list entry names fails the call");
@@ -169,14 +177,7 @@ async fn vertex_speech_propagates_missing_credentials() {
         instructions: None,
         extra_headers: IndexMap::new(),
     };
-    let result = operations
-        .speech(SpeechCallInput {
-            model: "model",
-            input: "hello",
-            voice: "Joanna",
-            options: &options,
-        })
-        .await;
+    let result = operations.speech(speech_input("model", options)).await;
     assert!(matches!(result, Err(AudioFailure::Other(_))));
 }
 
@@ -239,12 +240,7 @@ async fn speech_providers_live_speech(
         extra_headers: IndexMap::from([(String::from("x-caller"), String::from("test"))]),
     };
     let reply = operations
-        .speech(SpeechCallInput {
-            model: "model",
-            input: "hello",
-            voice: "Joanna",
-            options: &options,
-        })
+        .speech(speech_input("model", options))
         .await
         .unwrap();
     assert_eq!(reply.content_type.as_deref(), Some("audio/mpeg"));
