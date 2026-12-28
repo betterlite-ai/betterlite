@@ -225,7 +225,7 @@ fn text_limit_value(field: &str, bytes: bool) -> Json {
         )]))]),
         ("provider_specific_header", false) => Json::List(vec![
             Json::Object(arguments(
-                r#"{"custom_llm_provider":"unmatched","extra_headers":{"x-scope":"value"}}"#
+                r#"{"custom_llm_provider":"unmatched"}"#
             ));
             257
         ]),
@@ -415,6 +415,15 @@ fn endpoint_text_stream_limit(#[case] count: usize, #[case] bytes: usize) {
 )]
 #[case::drop_params(r#"{"drop_params":true,"max_completion_tokens":2}"#, "{}")]
 #[case::drop_stream(r#"{"stream":false,"additional_drop_params":["stream"]}"#, "{}")]
+#[case::unlimited_read(r#"{"timeout":{"connect":2,"read":null,"pool":2,"write":2}}"#, "{}")]
+#[case::unlimited_request_read(
+    r#"{"request_timeout":{"connect":2,"read":null,"pool":2,"write":2}}"#,
+    "{}"
+)]
+#[case::timeout_precedence(
+    r#"{"timeout":6,"request_timeout":{"connect":2,"read":null,"pool":2,"write":2}}"#,
+    "{}"
+)]
 #[case::default_headers(r#"{"default_headers":{"x-inner":"private"}}"#, "{}")]
 #[case::organization(r#"{"organization":"unused"}"#, "{}")]
 #[case::prompt_cache_retention(r#"{"prompt_cache_retention":"24h"}"#, "{}")]

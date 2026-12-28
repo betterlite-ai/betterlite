@@ -10,6 +10,7 @@ use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
+use betterlite_openai::fireworks_ai_text_completion::extra_body::map_extra_body_params;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
 use betterlite_openai::text_completion_execution::{CompletionCallAnswer, CompletionSend};
 use betterlite_openai::text_completion_request::{
@@ -23,6 +24,7 @@ use betterlite_redact::secret::Redactor;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use futures_util::StreamExt as _;
 use serde::Serialize;
+use serde_json::Value;
 use std::fmt::Display;
 
 #[derive(Debug, Serialize)]
@@ -133,7 +135,7 @@ async fn sent_text(
         .text_transport(deployment, &request, streamed, &session.agent_hosts)
         .await
         .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
-    forward_parameters(&request, &mut transport);
+    forward_parameters(session, &request, &mut transport, facts).await?;
     let mut logger = TracingCompletionLog;
     let answer = executor
         .send(CompletionSend {
@@ -155,14 +157,44 @@ async fn sent_text(
     }
 }
 
-fn forward_parameters(request: &CompletionRequest, transport: &mut TransportRequest) {
-    for name in ["best_of", "echo", "suffix", "extra_body"] {
+async fn forward_parameters(
+    session: &TextSession,
+    request: &CompletionRequest,
+    transport: &mut TransportRequest,
+    facts: &CallFacts<'_>,
+) -> Result<(), CallFailure> {
+    if let Some(body) = request.passthrough.get("extra_body") {
+        if facts.provider == "fireworks_ai" {
+            let mut options = request
+                .optional_params()
+                .map_err(|source| internal_failure(&source, facts))?;
+            if request.stream == Some(true) {
+                options.insert("stream".to_owned(), Value::Bool(true));
+            }
+            options.insert("extra_body".to_owned(), body.clone());
+            // Replace the initial options with the translation of the full caller body.
+            let snapshot = session.model_cost.load();
+            let mut capabilities = snapshot.catalog.as_ref();
+            transport.optional_params = map_extra_body_params(
+                &mut capabilities,
+                transport.model.as_deref().unwrap_or_default(),
+                &options,
+            )
+            .await;
+        } else {
+            transport
+                .optional_params
+                .insert("extra_body".to_owned(), body.clone());
+        }
+    }
+    for name in ["best_of", "echo", "suffix"] {
         if let Some(value) = request.passthrough.get(name) {
             transport
                 .optional_params
                 .insert(name.to_owned(), value.clone());
         }
     }
+    Ok(())
 }
 
 // The provider's stream, read to its end: a trailing usage-only chunk moves its usage onto the last chunk LiteLLM can convert.
@@ -176,10 +208,11 @@ async fn collect_stream(
     while let Some(item) = stream.next().await {
         let chunk =
             item.map_err(|error| provider_failure(&RawSource::Stream(&error), facts, redactor))?;
-        let bytes = serde_json::to_vec(&chunk).map_err(|source| stream_rejected(&source, facts))?;
+        let bytes =
+            serde_json::to_vec(&chunk).map_err(|source| internal_failure(&source, facts))?;
         budget
             .charge(bytes.len())
-            .map_err(|limit| stream_rejected(&limit, facts))?;
+            .map_err(|limit| internal_failure(&limit, facts))?;
         if !chunk.choices.is_empty() {
             kept.push(chunk);
             continue;
@@ -193,15 +226,15 @@ async fn collect_stream(
     }
     let mut chunks = Vec::with_capacity(kept.len());
     for chunk in kept {
-        let shaped = shaped_chunk(chunk, "").map_err(|source| stream_rejected(&source, facts))?;
+        let shaped = shaped_chunk(chunk, "").map_err(|source| internal_failure(&source, facts))?;
         let text =
-            serde_json::to_string(&shaped).map_err(|source| stream_rejected(&source, facts))?;
+            serde_json::to_string(&shaped).map_err(|source| internal_failure(&source, facts))?;
         chunks.push(text);
     }
     Ok(chunks)
 }
 
-fn stream_rejected(source: &impl Display, facts: &CallFacts<'_>) -> CallFailure {
+fn internal_failure(source: &impl Display, facts: &CallFacts<'_>) -> CallFailure {
     raised(
         Raised::InternalServer,
         source.to_string(),
