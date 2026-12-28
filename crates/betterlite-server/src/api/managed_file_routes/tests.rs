@@ -172,6 +172,19 @@ async fn body_selects_nondefault_provider() {
     assert_eq!(seen_lines(&seen), ["DELETE /v1/files/f "]);
 }
 
+#[tokio::test]
+async fn manus_checks_status_before_decoding() {
+    let (base, seen, _tasks) = upstream(StatusCode::NOT_FOUND, OK).await;
+    let (state, hooks) = gateway(&openai_fallback(&base));
+    let app = router(state, Router::new(), Router::new());
+    let request = delete("/manus/v1/files/f");
+    let (status, record) = answer_of(app.oneshot(request).await.unwrap()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{record}");
+    assert_eq!(record.pointer("/error/code").unwrap(), "404");
+    assert_eq!(seen_lines(&seen), ["DELETE /v1/files/f "]);
+    assert_eq!(hooks.calls().failures, 1);
+}
+
 #[rstest]
 #[case::cloud("gs://bucket/key", false, 403)]
 #[case::required("s3://bucket/key", true, 400)]

@@ -54,36 +54,39 @@ impl<'call> Resource<'call> {
         })
     }
 
-    pub(super) async fn anthropic(&self) -> Result<FileDeleted, Failure> {
-        let shared = &self.server.shared;
+    async fn anthropic_client(&self) -> Result<FilesClient, Failure> {
         let reads = AnthropicReads {
             key: self.params.api_key.is_none(),
             base: self.params.api_base.is_none(),
         };
-        let settings = anthropic_settings(&shared.live_secrets, reads)
+        let settings = anthropic_settings(&self.server.shared.live_secrets, reads)
             .await
             .map_err(|error| refused(500, &error))?;
-        let client = FilesClient {
+        Ok(FilesClient {
             api_key: self.params.api_key.cloned(),
             api_base: self.params.api_base.map(str::to_owned),
             settings,
             timeout: self.deadline,
-        };
+        })
+    }
+
+    pub(super) async fn anthropic(&self) -> Result<FileDeleted, Failure> {
+        let client = self.anthropic_client().await?;
         let service = FilesApi {
-            transport: shared.client.clone(),
+            transport: self.server.shared.client.clone(),
             clock: || Utc::now().timestamp(),
         };
         let call = FileCall {
             file_id: self.id,
             headers: &HeaderMap::new(),
         };
-        service.delete_file(&client, &call).await.map_err(|error| {
-            if let FilesError::Provider(provider) = &error {
-                refused(provider.status_code, &provider.message)
-            } else {
-                refused(500, &error)
+        match service.delete_file(&client, &call).await {
+            Ok(deleted) => Ok(deleted),
+            Err(FilesError::Provider(provider)) => {
+                Err(refused(provider.status_code, &provider.message))
             }
-        })
+            Err(error) => Err(refused(500, &error)),
+        }
     }
 
     pub(super) fn manus_config(&self) -> ManusFilesConfig {
@@ -94,7 +97,9 @@ impl<'call> Resource<'call> {
             globals: GlobalCredentials {
                 api_key: settings.api_key,
                 api_base: settings.api_base,
-                ..GlobalCredentials::default()
+                xai_key: None,
+                inception_key: None,
+                lemonade_key: None,
             },
             secrets: shared.secrets.as_ref().clone(),
             environment: shared.environment.clone(),
@@ -116,9 +121,18 @@ impl<'call> Resource<'call> {
         config
             .validate_environment(&mut fields, self.params.api_key)
             .map_err(|error| refused(500, &error))?;
-        let reply = self.send(&url, fields).await?;
+        let body = self.checked_body(&url, fields).await?;
+        decode_deleted_file(&body).map_err(|error| refused(500, &error))
+    }
+
+    pub(super) async fn checked_body(
+        &self,
+        url: &str,
+        fields: BTreeMap<String, String>,
+    ) -> Result<Vec<u8>, Failure> {
+        let reply = self.send(url, fields).await?;
         StatusError::check(reply.status, &reply.body).map_err(files_error)?;
-        decode_deleted_file(&reply.body).map_err(|error| refused(500, &error))
+        Ok(reply.body)
     }
 
     pub(super) async fn send(

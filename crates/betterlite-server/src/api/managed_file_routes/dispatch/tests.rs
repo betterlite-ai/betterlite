@@ -18,6 +18,7 @@ async fn vertex_uses_deployment_credentials() {
     let (server, _) = gateway("");
     let unsupported = r#"{"type":"gdch_service_account"}"#;
     let values = [
+        ("gcs_bucket_name", "bucket"),
         ("vertex_project", "p"),
         ("vertex_location", "us-central1"),
         ("vertex_credentials", unsupported),
@@ -37,7 +38,15 @@ async fn vertex_uses_deployment_credentials() {
         },
         deadline: Duration::from_secs(5),
     };
+    assert_eq!(
+        cloud::vertex_url(&resource).unwrap(),
+        "https://storage.googleapis.com/storage/v1/b/bucket/o/litellm-vertex-files%2Ff"
+    );
     let options = cloud::vertex_options(&resource);
+    assert!(options.api_base.is_none());
+    assert!(options.api_version.is_none());
+    assert!(options.api_key.is_none());
+    assert!(options.organization.is_none());
     assert_eq!(options.vertex_project.as_deref(), Some("p"));
     assert_eq!(options.vertex_location.as_deref(), Some("us-central1"));
     assert_eq!(
@@ -74,6 +83,9 @@ async fn manus_uses_global_credentials() {
         config.globals.api_base.as_deref(),
         Some("https://mock.test/v1")
     );
+    assert!(config.globals.xai_key.is_none());
+    assert!(config.globals.inception_key.is_none());
+    assert!(config.globals.lemonade_key.is_none());
 }
 
 #[rstest]

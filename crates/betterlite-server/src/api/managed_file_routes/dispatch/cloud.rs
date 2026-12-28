@@ -14,9 +14,9 @@ use betterlite_bedrock::signing::target::RegionInputs;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_core::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
 use betterlite_http::proxy::outbound::text_headers;
-use betterlite_openai::files::error::StatusError;
 use betterlite_openai::files::records::FileDeleted;
 use betterlite_vertex::vertex_files::auth::{self, EnvironmentRequest};
+use betterlite_vertex::vertex_files::error::VertexFilesError;
 use betterlite_vertex::vertex_files::records::deleted_file;
 use betterlite_vertex::vertex_files::targets::{ReadTarget, read_url};
 use betterlite_vertex::vertex_gcs_access::bucket::{
@@ -25,7 +25,7 @@ use betterlite_vertex::vertex_gcs_access::bucket::{
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::resources::Resource;
-use super::{Failure, files_error, refused};
+use super::{Failure, refused};
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 
 fn access(resource: &Resource<'_>) -> TrustedModelCredentials {
@@ -42,34 +42,39 @@ fn access(resource: &Resource<'_>) -> TrustedModelCredentials {
 }
 
 pub(super) async fn vertex(resource: &Resource<'_>) -> Result<FileDeleted, Failure> {
+    let url = vertex_url(resource)
+        .map_err(|error| refused(error.status_code().unwrap_or(500), &error))?;
+    let fields = vertex_headers(resource).await?;
+    resource.checked_body(&url, fields).await?;
+    Ok(deleted_file(Some(&url)))
+}
+
+pub(super) fn vertex_url(resource: &Resource<'_>) -> Result<String, VertexFilesError> {
     let env = &resource.server.shared.environment;
-    let buckets = BucketCandidates {
-        deployment: resource.credential("gcs_bucket_name"),
-        deployment_alias: resource.credential("bucket_name"),
-        batch_environment: env.get(GCS_BATCH_BUCKET_ENV).cloned(),
-        environment: env.get(GCS_BUCKET_ENV).cloned(),
-    };
-    let url = read_url(
+    read_url(
         resource.id,
-        &buckets,
+        &BucketCandidates {
+            deployment: resource.credential("gcs_bucket_name"),
+            deployment_alias: resource.credential("bucket_name"),
+            batch_environment: env.get(GCS_BATCH_BUCKET_ENV).cloned(),
+            environment: env.get(GCS_BUCKET_ENV).cloned(),
+        },
         &access(resource),
         ReadTarget::Metadata,
     )
-    .map_err(|error| refused(error.status_code().unwrap_or(500), &error))?;
-    let fields = vertex_headers(resource).await?;
-    let reply = resource.send(&url, fields).await?;
-    StatusError::check(reply.status, &reply.body).map_err(files_error)?;
-    Ok(deleted_file(Some(&url)))
 }
 
 pub(super) fn vertex_options(resource: &Resource<'_>) -> ResourceSdkRequestOptions {
     ResourceSdkRequestOptions {
+        api_base: None,
+        api_version: None,
+        api_key: None,
+        organization: None,
         vertex_project: resource.credential("vertex_project"),
         vertex_location: resource.credential("vertex_location"),
         vertex_credentials: resource
             .credential("vertex_credentials")
             .map(SecretString::from),
-        ..ResourceSdkRequestOptions::default()
     }
 }
 
