@@ -13,7 +13,7 @@ use url::Url;
 use crate::types::ProxyTrust;
 
 mod bypass;
-use bypass::{HTTPX_NO_PROXY_PREFIX, bypasses, bypasses_url};
+use bypass::{bypasses, bypasses_http};
 
 #[derive(Debug, Clone)]
 pub struct ProxyPolicy {
@@ -97,56 +97,31 @@ impl ProxyPolicy {
 
     #[must_use]
     pub fn route(&self, url: &Url) -> Option<&ProxyRoute> {
-        let bypass_target = match self.no_proxy.strip_prefix(HTTPX_NO_PROXY_PREFIX) {
-            Some(exclusions) if bypasses_url(exclusions, url) => return None,
-            Some(_) => None,
-            None => Some(url.host_str().unwrap_or_default().trim_matches(['[', ']'])),
-        };
-        self.lookup(
-            bypass_target,
-            &[
-                (&self.primary, url.scheme()),
-                (&self.primary, "all"),
-                (&self.fallback, url.scheme()),
-            ],
-        )
+        if bypasses_http(&self.no_proxy, url) {
+            return None;
+        }
+        let scheme = url.scheme();
+        self.primary
+            .get(scheme)
+            .or_else(|| self.primary.get("all"))
+            .or_else(|| self.fallback.get(scheme))
     }
 
     // websockets' get_proxy: NO_PROXY on "host:port", then one scheme order, and never ALL_PROXY or the netrc fallback
     #[must_use]
     pub fn websocket_route(&self, url: &Url) -> Option<&ProxyRoute> {
-        let host = url.host_str().unwrap_or_default();
-        let bypass_target = url
-            .port_or_known_default()
-            .map(|port| format!("{}:{port}", host.trim_matches(['[', ']'])));
-        let candidates: &[(&BTreeMap<String, ProxyRoute>, &str)] = if url.scheme() == "wss" {
-            &[
-                (&self.primary, "wss"),
-                (&self.primary, "socks"),
-                (&self.primary, "https"),
-            ]
-        } else {
-            &[
-                (&self.primary, "ws"),
-                (&self.primary, "socks"),
-                (&self.primary, "https"),
-                (&self.primary, "http"),
-            ]
-        };
-        self.lookup(bypass_target.as_deref(), candidates)
-    }
-
-    fn lookup<'policy>(
-        &'policy self,
-        bypass_target: Option<&str>,
-        candidates: &[(&'policy BTreeMap<String, ProxyRoute>, &str)],
-    ) -> Option<&'policy ProxyRoute> {
-        if bypass_target.is_some_and(|target| bypasses(&self.no_proxy, target)) {
+        let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+        if let Some(port) = url.port_or_known_default()
+            && bypasses(&self.no_proxy, &format!("{host}:{port}"))
+        {
             return None;
         }
-        candidates
-            .iter()
-            .find_map(|(routes, scheme)| routes.get(*scheme))
+        let schemes: &[&str] = if url.scheme() == "wss" {
+            &["wss", "socks", "https"]
+        } else {
+            &["ws", "socks", "https", "http"]
+        };
+        schemes.iter().find_map(|scheme| self.primary.get(*scheme))
     }
 }
 

@@ -6,7 +6,7 @@ use url::Url;
 use super::{ProxyPolicy, environment_proxies, parse_route};
 
 // Keep the policy's public NO_PROXY field slot while distinguishing URL matching from host matching.
-pub(super) const HTTPX_NO_PROXY_PREFIX: &str = "\0";
+const HTTPX_NO_PROXY_PREFIX: &str = "\0";
 
 impl ProxyPolicy {
     #[must_use]
@@ -31,7 +31,7 @@ impl ProxyPolicy {
     }
 }
 
-pub(super) fn bypasses_url(exclusions: &str, target: &Url) -> bool {
+fn bypasses_url(exclusions: &str, target: &Url) -> bool {
     exclusions.split(',').map(str::trim).any(|entry| {
         if let Some(scheme) = entry.strip_suffix("://") {
             return scheme.eq_ignore_ascii_case(target.scheme()) || scheme == "all";
@@ -99,4 +99,13 @@ pub(super) fn bypasses(no_proxy: &str, host: &str) -> bool {
             // only an IPv6 host loses a tail to the port split, and it has no dots for a suffix
             lowered.ends_with(&suffix) || host_only == name || lowered == name
         })
+}
+
+pub(super) fn bypasses_http(no_proxy: &str, url: &Url) -> bool {
+    if let Some(exclusions) = no_proxy.strip_prefix(HTTPX_NO_PROXY_PREFIX) {
+        bypasses_url(exclusions, url)
+    } else {
+        let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+        bypasses(no_proxy, host)
+    }
 }
