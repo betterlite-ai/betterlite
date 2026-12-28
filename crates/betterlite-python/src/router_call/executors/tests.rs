@@ -235,6 +235,7 @@ fn assembled_video(name: &str, base: &str) -> Executor {
 #[case::too_many(257, 1, Some("256 header fields"))]
 #[case::byte_limit(1, 0xFFFD, None)]
 #[case::too_large(1, 0xFFFE, Some("64 KiB"))]
+#[case::combined_bytes(2, 0x7FFE, Some("64 KiB"))]
 #[tokio::test]
 async fn video_router_bounds_extra_headers(
     #[case] count: usize,
@@ -258,7 +259,7 @@ async fn video_router_bounds_extra_headers(
             panic!("accepted oversized video headers")
         };
         let details = NativeErrorPayload::from_generic_error(&error);
-        assert_eq!(details.status_code, Some(400));
+        assert_eq!(details.kind, "Exception");
         assert!(details.message.contains("extra_headers"));
         assert!(details.message.contains(expected));
     } else {
@@ -308,4 +309,22 @@ async fn video_list_wraps_items_and_cursors_on_http_errors() {
     assert_eq!(page["last_id"], encoded("end", "last"));
     assert_eq!(page["has_more"], true);
     assert_eq!(page["_hidden_params"]["model_id"], "east");
+}
+
+#[tokio::test]
+async fn video_router_validates_headers_before_decoding_files() {
+    let request = generic_request(
+        r#"{"call_type":"avideo_generation","args":{
+        "extra_headers":{"x-test":3},"input_reference":{"data_base64":"!!!"}
+    }}"#,
+    )
+    .unwrap();
+    let executor = assembled_video(&request.call_type, "https://example.invalid/v1");
+    let Err(error) = executor.call(request).await else {
+        panic!("accepted a non-string header")
+    };
+    assert_eq!(
+        error.to_string(),
+        "the extra_headers argument is not a map of strings"
+    );
 }
