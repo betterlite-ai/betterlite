@@ -141,10 +141,6 @@ fn deployment_params<L>(
 where
     L: EnvironmentLookup,
 {
-    // The speech section validates text formats against the deployment's provider and mode.
-    if matches!(raw.response_format, Some(Json::Text(_))) {
-        raw.response_format = None;
-    }
     let mut params = DeploymentRequestParams::default();
     fill_numbers(&mut params, &mut raw, prefix, lookup)?;
     fill_texts(&mut params, &mut raw, prefix, lookup)?;
@@ -270,6 +266,10 @@ where
     }
     params.stop = check_shape(raw.stop, &path("stop"), Shape::Stop)?;
     params.logit_bias = check_shape(raw.logit_bias, &path("logit_bias"), Shape::Object)?;
+    // The speech section validates text formats against the deployment's provider and mode.
+    if matches!(raw.response_format, Some(Json::Text(_))) {
+        raw.response_format = None;
+    }
     params.response_format =
         check_shape(raw.response_format, &path("response_format"), Shape::Object)?;
     params.tools = check_shape(raw.tools, &path("tools"), Shape::List)?;
