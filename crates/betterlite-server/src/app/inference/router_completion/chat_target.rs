@@ -4,6 +4,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
+use betterlite_error::error::class_message;
+use betterlite_logging::logging_failure::{FailureClock as _, FailureReport};
+use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -11,7 +14,9 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_setup::function_setup::environment::setup_environment;
-use betterlite_sdk::call_wrapper::error::{CallError, field_error, plain_error};
+use betterlite_sdk::call_wrapper::error::{
+    CallError, class_name, class_status, field_error, plain_error,
+};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_request::ports::{ModelMetadata as _, ProviderLookup};
@@ -21,6 +26,7 @@ use crate::app::inference::completion_target::targets::{
     Attempt, CallKind, DeploymentPick, call_target,
 };
 use crate::app::inference::completion_target::{Client, CompletionError};
+use crate::app::inference::failure_logging::FailureExit;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::error::ChatSetupError;
 
@@ -35,6 +41,7 @@ pub(crate) enum Leg {
 pub(crate) struct ChatTarget {
     pub(crate) client: Arc<Client>,
     pub(crate) rows: Arc<RowInputs>,
+    pub(crate) failure: Arc<FailureExit>,
     pub(crate) leg: Leg,
 }
 
@@ -51,10 +58,33 @@ impl ChatTarget {
             (Leg::Blocking, Attempt::Call) => CallKind::BlockingCall,
             (Leg::Blocking, Attempt::Retry) => CallKind::BlockingRetry,
         };
+        let clock = &self.failure.runtime.clock;
+        let start = clock.now();
         if let Some(handle) = logging {
             record_attempt(handle, &request)?;
         }
-        call_target(self, request, logging, kind).await
+        let outcome = call_target(self, request, logging, kind).await;
+        if let (Some(handle), Err(error)) = (logging, &outcome) {
+            let end = clock.now();
+            let mut exception = failure_facts(
+                class_name(&error.class),
+                class_message(&error.class),
+                class_status(&error.class),
+            );
+            exception.litellm_response_headers = error
+                .response_headers
+                .as_ref()
+                .map(|headers| headers.0.clone());
+            let report = FailureReport {
+                exception: Arc::new(exception),
+                traceback: String::new(),
+                start_time: Some(start),
+                end_time: Some(end),
+            };
+            // The retry must see the cooldown before it picks a deployment and overwrites this attempt's state.
+            self.failure.log_call(&handle.state, report).await;
+        }
+        outcome
     }
 }
 
