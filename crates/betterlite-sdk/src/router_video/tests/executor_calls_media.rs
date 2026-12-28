@@ -3,7 +3,10 @@
 use betterlite_models::decisions::Json;
 use rstest::rstest;
 
-use super::{CHARACTER, OBJECT, file, provider_request, text};
+use super::{
+    CHARACTER, JsonValue, OBJECT, class_message, file, plain_args, provider_client,
+    provider_request, text,
+};
 
 #[rstest]
 #[case::edit("avideo_edit", OBJECT, &[("video_id", text("v1")), ("prompt", text("snow"))])]
@@ -63,4 +66,27 @@ async fn executor_calls_preserve_explicit_video_type() {
     assert!(received.body.contains("clip.webm"));
     assert!(received.body.contains("video/quicktime"));
     assert!(!received.body.contains("video/webm"));
+}
+
+#[rstest]
+#[case::invalid_video("video", JsonValue::Bool(false))]
+#[case::invalid_extra_body("extra_body", JsonValue::String("broken".to_owned()))]
+#[case::invalid_tls("ssl_verify", JsonValue::String("no".to_owned()))]
+#[tokio::test]
+async fn executor_calls_reject_invalid_edit_args(#[case] field: &str, #[case] value: JsonValue) {
+    let mut args = plain_args(&[
+        ("video_id", "v1"),
+        ("prompt", "snow"),
+        ("custom_llm_provider", "openai"),
+        ("api_base", "http://127.0.0.1:1"),
+    ]);
+    args.fields.insert(field.to_owned(), value);
+    let error = provider_client()
+        .entries()
+        .edit
+        .call(args)
+        .await
+        .unwrap_err();
+    assert_eq!(error.metadata().status_code, 400);
+    assert!(class_message(&error).contains(field));
 }

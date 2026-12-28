@@ -68,7 +68,8 @@ fn executor_calls_share_the_router_pool(
         "SSL_VERIFY".to_owned(),
         global.to_owned(),
     )]));
-    let source = pool.select(ssl_verify).unwrap();
+    let value = ssl_verify.map(JsonValue::Bool);
+    let source = pool.select(value.as_ref()).unwrap();
     let client = source
         .client(ClientRequest {
             kind: ClientKind::Asynchronous,
@@ -80,7 +81,7 @@ fn executor_calls_share_the_router_pool(
     assert!(Arc::ptr_eq(&client.policy, &base.policy));
     assert!(Arc::ptr_eq(
         &client.deployments,
-        &pool.select(ssl_verify).unwrap().http.deployments
+        &pool.select(value.as_ref()).unwrap().http.deployments
     ));
     let mut characters = source;
     let Err(failure) = characters.select_sync(&Params::new(), None) else {
@@ -104,7 +105,7 @@ async fn executor_calls_override_disabled_tls(#[case] character: bool) {
     ]))
     .1;
     sdk.pool.select(None).unwrap();
-    sdk.pool.select(Some(false)).unwrap();
+    sdk.pool.select(Some(&JsonValue::Bool(false))).unwrap();
     let entries = sdk.entries();
     let entry = if character {
         entries.get_character

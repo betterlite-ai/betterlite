@@ -115,13 +115,11 @@ impl Session<'_> {
         };
         let transport = VideoTransport::new(self.provider.clients, &log, &SharedErrorConvert);
         let mut fields = self.fields;
-        let extra_body = if let Some(JsonValue::String(raw)) = fields.0.get("extra_body") {
+        if let Some(JsonValue::String(raw)) = fields.0.get("extra_body") {
             let body = serde_json::from_str(raw).map_err(|_| invalid("extra_body"))?;
-            fields.0.remove("extra_body");
-            body
-        } else {
-            fields.take("extra_body")?
-        };
+            fields.0.insert("extra_body".to_owned(), body);
+        }
+        let extra_body = fields.take("extra_body")?;
         fields
             .0
             .insert("litellm_logging_obj".to_owned(), JsonValue::Bool(true));

@@ -1,3 +1,4 @@
+use super::{JsonValue, invalid};
 use crate::call_wrapper::error::plain_error;
 use async_trait::async_trait;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
@@ -73,13 +74,15 @@ impl Pool {
 
     pub(in crate::router_video) fn select(
         &self,
-        verify: Option<bool>,
+        verify: Option<&JsonValue>,
     ) -> Result<&Transport, ErrorClass> {
-        let custom = verify.and_then(|key| self.overrides.get(&key));
-        custom
-            .unwrap_or(&self.default)
-            .as_ref()
-            .map_err(|error| plain_error(&error.to_string()))
+        match verify {
+            None | Some(JsonValue::Null) => &self.default,
+            Some(JsonValue::Bool(flag)) => self.overrides.get(flag).unwrap_or(&self.default),
+            Some(_) => return Err(invalid("ssl_verify")),
+        }
+        .as_ref()
+        .map_err(|error| plain_error(&error.to_string()))
     }
 }
 

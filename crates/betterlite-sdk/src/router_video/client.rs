@@ -154,9 +154,7 @@ impl Entry {
             .map_err(|_| invalid("request_timeout"))?;
         let provider = Provider {
             settings: &sdk.settings,
-            clients: sdk
-                .pool
-                .select(fields.get("ssl_verify").and_then(JsonValue::as_bool))?,
+            clients: sdk.pool.select(fields.get("ssl_verify"))?,
             upload: args.uploads.pop(),
         };
         Ok(Session {
@@ -182,9 +180,10 @@ impl Fields {
     }
 
     fn required(&mut self, key: &'static str) -> Result<String, ErrorClass> {
-        match self.take(key)? {
-            Some(value) => Ok(value),
-            None => Err(invalid(key)),
+        if let Some(JsonValue::String(text)) = self.0.remove(key) {
+            Ok(text)
+        } else {
+            Err(invalid(key))
         }
     }
 

@@ -97,11 +97,11 @@ impl Provider<'_> {
             .collect()
     }
 
-    fn video<'a>(
-        &'a self,
-        value: &'a SuppliedMedia,
-        reader: &'a mut Cursor<&'a [u8]>,
-    ) -> MediaBody<'a> {
+    fn video<'media>(
+        &'media self,
+        value: &'media SuppliedMedia,
+        reader: &'media mut Cursor<&'media [u8]>,
+    ) -> MediaBody<'media> {
         match value {
             SuppliedMedia::Text(text) => MediaBody::Text(text),
             SuppliedMedia::Bytes(data) => {
