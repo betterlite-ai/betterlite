@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use betterlite_secrets::secret_codec::secret_map::decode_secret_map;
 use rust_decimal::Decimal;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::budget_permission_rows::JsonData;
@@ -184,19 +185,24 @@ pub(crate) fn decode_server(
     row: &mut JsonData,
     cipher: &DbCipher,
 ) -> Result<McpServerTable, ManagedRowsDecodeError> {
-    let (static_headers, env, pinned_tools, mcp_info) = {
-        let fields = super::object_fields(row)?;
-        let static_headers = take_secret_map(fields, "static_headers", cipher)?;
-        let env = take_secret_map(fields, "env", cipher)?.unwrap_or_default();
-        let pinned_tools = take_pinned_tools(fields)?;
-        let mcp_info = take_mcp_info(fields)?;
-        (static_headers, env, pinned_tools, mcp_info)
-    };
+    let fields = super::object_fields(row)?;
+    let static_headers = take_secret_map(fields, "static_headers", cipher)?;
+    let env = take_secret_map(fields, "env", cipher)?.unwrap_or_default();
+    let pinned_tools = take_pinned_tools(fields)?;
+    let mcp_info = take_column(fields, "mcp_info")?;
+    let credentials = take_column(fields, "credentials")?;
+    let env_vars = take_column(fields, "env_vars")?;
+    let display_names = take_column(fields, "tool_name_to_display_name")?;
+    let descriptions = take_column(fields, "tool_name_to_description")?;
     let mut server: McpServerTable = super::decode_row(row)?;
     server.static_headers = static_headers.map(SecretMapField);
     server.env = SecretMapField(env);
     server.pinned_tools = pinned_tools;
     server.mcp_info = mcp_info;
+    server.credentials = credentials;
+    server.env_vars = env_vars;
+    server.tool_name_to_display_name = display_names;
+    server.tool_name_to_description = descriptions;
     Ok(server)
 }
 
@@ -227,17 +233,18 @@ fn take_pinned_tools(
     parse_pinned_tools(stored).map_err(ManagedRowsDecodeError::PinnedTools)
 }
 
-fn take_mcp_info(
+// The writer stores JSON text. Decode it directly into the column type so metadata objects stay objects.
+fn take_column<T>(
     fields: &mut BTreeMap<String, JsonData>,
-) -> Result<Option<MCPInfo>, ManagedRowsDecodeError> {
-    let Some(value) = fields.remove("mcp_info") else {
-        return Ok(None);
+    name: &str,
+) -> Result<Option<T>, ManagedRowsDecodeError>
+where
+    T: DeserializeOwned,
+{
+    let encoded = match fields.remove(name) {
+        None | Some(JsonData::Null) => return Ok(None),
+        Some(JsonData::String(text)) => text,
+        Some(value) => serde_json::to_string(&value).map_err(ManagedRowsDecodeError::Json)?,
     };
-    if matches!(value, JsonData::Null) {
-        return Ok(None);
-    }
-    let encoded = serde_json::to_string(&value).map_err(ManagedRowsDecodeError::Json)?;
-    serde_json::from_str(&encoded)
-        .map(Some)
-        .map_err(ManagedRowsDecodeError::Json)
+    serde_json::from_str(&encoded).map_err(ManagedRowsDecodeError::Json)
 }
