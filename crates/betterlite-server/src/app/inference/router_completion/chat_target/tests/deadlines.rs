@@ -1,9 +1,15 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
+use betterlite_router::deployment_identity::stable_id::generate_model_id;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
@@ -12,24 +18,30 @@ use rstest::rstest;
 
 use super::{ANSWER, assert_bearer, installed, target};
 use crate::app::inference::router_completion::router_completion;
-use crate::app::inference::router_completion::tests::{install_router, state_from};
+use crate::app::inference::router_completion::tests::startup::loaded_state;
+use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
+use crate::app::inference::user_router::UserRouterSource;
 
 #[rstest]
-#[case::caller_request_timeout(r#","request_timeout":0.1"#, true)]
-#[case::caller_timeout_wins(r#","timeout":5,"request_timeout":0.1"#, false)]
-#[case::deployment_default("", false)]
+#[case::caller_request_timeout("timeout: 5", r#","request_timeout":0.1"#, true)]
+#[case::caller_timeout_wins("timeout: 0.1", r#","timeout":5,"request_timeout":0.1"#, false)]
+#[case::deployment_default("timeout: 0.1", "", true)]
+#[case::deployment_request("request_timeout: 0.1", "", true)]
+#[case::caller_over_deployment_request("request_timeout: 0.1", r#","request_timeout":5"#, false)]
 #[tokio::test]
 async fn assembled_router_selects_timeout_before_merging_deployment_params(
+    #[case] deployment: &str,
     #[case] options: &str,
     #[case] timed_out: bool,
 ) {
     let response = reply("200 OK", &[("content-type", "application/json")], ANSWER);
     let upstream = serve(response, Duration::from_millis(500)).unwrap();
     let yaml = format!(
-        "model_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, timeout: 5, api_key: configured, api_base: 'http://{}/v1'}}\nrouter_settings:\n  num_retries: 0\n",
+        "model_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, {deployment}, api_key: configured, api_base: 'http://{}/v1'}}\nrouter_settings:\n  num_retries: 0\n",
         upstream.address
     );
     let state = state_from(&yaml, &BTreeMap::new());
+    let startup = state.executor.deployments[0].timeout;
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let request = serde_json::from_str(&format!(
@@ -39,17 +51,111 @@ async fn assembled_router_selects_timeout_before_merging_deployment_params(
     let result = router.acompletion(request, None, None).await;
     if timed_out {
         let Err(error) = result else {
-            panic!("the caller's shorter deadline must expire before the response");
+            panic!("the shorter deadline must expire before the response");
         };
         assert_eq!(error.class.metadata().status_code, 408);
     } else {
         assert!(matches!(result.unwrap(), AsyncAnswer::Response(_)));
     }
     assert_bearer(upstream, "configured");
-    assert_eq!(
-        state.executor.deployments[0].timeout,
-        Duration::from_secs(5)
+    assert_eq!(state.executor.deployments[0].timeout, startup);
+}
+
+#[tokio::test]
+async fn user_router_applies_its_own_deployment_request_timeout() {
+    let response = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(response, Duration::from_millis(500)).unwrap();
+    let users = UserRouterSource {
+        state: installed(upstream.address),
+    };
+    let config = format!(
+        r#"{{"model_list":[{{"model_name":"chat","litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"user-key","request_timeout":0.1}}}}],"num_retries":0}}"#,
+        upstream.address
     );
+    let user = users
+        .build(serde_json::from_str(&config).unwrap())
+        .await
+        .unwrap();
+    let router = &user.calls.completion;
+    let Err(error) = router.acompletion(chat_request(), None, None).await else {
+        panic!("user deployment request_timeout was dropped");
+    };
+    assert_eq!(error.class.metadata().status_code, 408);
+    assert_bearer(upstream, "user-key");
+}
+
+#[rstest]
+#[case::first("one", false, "0.5")]
+#[case::second("two", false, "0.1")]
+#[case::live("two", true, "3.0")]
+#[tokio::test]
+async fn startup_request_timeout_belongs_only_to_the_selected_row(
+    #[case] id: &str,
+    #[case] database: bool,
+    #[case] seconds: &str,
+) {
+    let yaml = "router_settings: {timeout: 3}
+model_list:
+  - model_name: chat
+    model_info: {id: one}
+    litellm_params: {model: openai/gpt-4o, request_timeout: 0.5}
+  - model_name: chat
+    model_info: {id: two}
+    litellm_params: {model: openai/gpt-4o, request_timeout: 0.1}";
+    let state = state_from(yaml, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let deployment = Deployment {
+        model_name: "chat".to_owned(),
+        model_info: serde_json::from_str(&format!(r#"{{"id":"{id}","db_model":{database}}}"#))
+            .unwrap(),
+        litellm_params: serde_json::from_str(r#"{"model":"openai/gpt-4o"}"#).unwrap(),
+    };
+    let mut request = chat_request();
+    router
+        .parts
+        .clients
+        .update(&deployment, &mut request)
+        .unwrap();
+    let expected = serde_json::from_str::<Json>(seconds).unwrap();
+    assert_eq!(request.get("timeout"), Some(&expected));
+}
+
+#[tokio::test]
+async fn file_router_uses_the_pre_export_request_timeout_for_a_text_reference() {
+    let response = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(response, Duration::from_millis(500)).unwrap();
+    let yaml = format!(
+        "environment_variables: {{WAIT: '5'}}\nmodel_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: file-key, request_timeout: os.environ/WAIT}}\nrouter_settings:\n  num_retries: 0\n",
+        upstream.address
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([("WAIT".to_owned(), "0.1".to_owned())]),
+    }
+    .load(&yaml)
+    .unwrap();
+    let exported = BTreeMap::from([("WAIT".to_owned(), "5".to_owned())]);
+    let state = Arc::new(loaded_state(&config, &exported));
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    let entry = &mut parts.entries[0];
+    entry
+        .litellm_params
+        .insert("request_timeout".to_owned(), Json::Text("0.1".to_owned()));
+    let id = generate_model_id(&entry.model_name, &entry.litellm_params);
+    assert_eq!(state.executor.deployments[0].model_id, id);
+    parts.generated_ids = vec![Some(id)];
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    let router = router_completion(&state).unwrap().completion;
+    let Err(error) = router.acompletion(chat_request(), None, None).await else {
+        panic!("the file deployment must expire before the response");
+    };
+    assert_eq!(error.class.metadata().status_code, 408);
+    assert_bearer(upstream, "file-key");
 }
 
 #[tokio::test]

@@ -654,7 +654,7 @@ fn clients_and_scheduler_configs_share_their_inputs() {
     let clients = Inputs::clients_config(&state.config);
     assert_eq!(clients.default_max_parallel_requests, Some(4));
     let scheduler = inputs.scheduler_config();
-    assert_eq!(scheduler.timeouts, inputs.timeouts);
+    assert_eq!(scheduler.timeouts, inputs.timeouts.router);
     let expected = inputs.scheduler.as_ref().expect("the queue builds");
     let kept = scheduler.scheduler.as_ref().expect("the queue is wired");
     assert!(Arc::ptr_eq(kept, expected));

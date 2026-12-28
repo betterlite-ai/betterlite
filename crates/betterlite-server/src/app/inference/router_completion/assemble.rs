@@ -5,7 +5,6 @@ use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
 use betterlite_bedrock::signing::target::RegionInputs;
 use betterlite_provider::bedrock_dispatch::runtime::mantle_globals;
 use betterlite_router_ports::completion_ports::api_base::RuntimeApiBase;
-use betterlite_router_ports::completion_ports::clients::ClientsAdapter;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksAdapter;
 use betterlite_router_ports::completion_ports::metrics::MetricsAdapter;
@@ -79,13 +78,12 @@ fn base_adapters(
         source: Arc::clone(&source),
         config: Arc::new(inputs.fallbacks_config(state, seam.config)),
     });
-    let clients: Arc<dyn DeploymentClients> = Arc::new(TimedClients {
-        inner: ClientsAdapter {
-            source: Arc::clone(&source),
-            config: Arc::new(Inputs::clients_config(seam.config)),
-        },
-        timeouts: inputs.timeouts,
-    });
+    let clients: Arc<dyn DeploymentClients> = Arc::new(TimedClients::new(
+        Arc::clone(&source),
+        seam.config,
+        &state.shared.environment,
+        &inputs.timeouts,
+    ));
     let prompts: Arc<dyn PromptManagement> = Arc::new(PromptsAdapter {
         source: Arc::clone(&source),
         routing: Arc::clone(&routing),
