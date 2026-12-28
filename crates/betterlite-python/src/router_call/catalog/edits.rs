@@ -1,4 +1,4 @@
-use super::{NativeRouterCatalog, decode, invalid};
+use super::{decode, invalid};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
@@ -27,7 +27,6 @@ use betterlite_router_ports::proxy_router::construction::NoFetchError;
 use betterlite_router_ports::proxy_router::model_info::tables::live_registration_info;
 use betterlite_router_ports::proxy_router::pre_call_inputs::{RouterParams, RouterTokenLimits};
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
-use betterlite_router_ports::router_source::{NoRouter, RouterSource};
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_tokenizer::count::Counter;
 use futures_util::FutureExt as _;
@@ -35,28 +34,18 @@ use jiff::tz::TimeZoneDatabase;
 use pyo3::PyErr;
 use rand::rngs::StdRng;
 use std::sync::{Arc, PoisonError};
-// The endpoint source lives as long as NativeRouter. Its catalog refers only to the original source.
-pub(super) struct CatalogSource {
-    pub(super) router: Arc<ProxyRouter>,
-    pub(super) _catalog: pyo3::Py<NativeRouterCatalog>,
-}
-impl RouterSource for CatalogSource {
-    fn current(&self) -> Result<Arc<ProxyRouter>, NoRouter> {
-        Ok(Arc::clone(&self.router))
-    }
-}
-
+use tokio::sync::Semaphore;
 pub(super) enum Edit {
     Set(Vec<ModelEntry>),
     Add(DeploymentSpec),
     Upsert(DeploymentSpec),
     Delete(String),
 }
-
 pub(super) struct Live {
     pub(super) router: Arc<ProxyRouter>,
     pub(super) services: Arc<dyn RouteServices>,
     pub(super) counter: Arc<Counter>,
+    pub(super) admission: Arc<Semaphore>,
     pub(super) limits: RouterTokenLimits,
     pub(super) params: RouterParams,
     pub(super) config: RouterConstruction,

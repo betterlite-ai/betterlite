@@ -4,13 +4,10 @@ mod request;
 mod selection;
 mod settings_target;
 mod tests;
-use self::edits::{CatalogSource, Edit, Live};
-use self::selection::Picker;
-use self::settings_target::Target;
+use self::edits::{Edit, Live};
+use self::{selection::Picker, settings_target::Target};
 use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
-use super::endpoints::request::check_size;
-use super::error::native;
-use super::native::NativeRouter;
+use super::{endpoints::request::check_size, error::native, native::NativeRouter};
 use crate::completion::setup::runtime_config;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
@@ -29,26 +26,38 @@ use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_tokenizer::count::runtime::runtime_counter;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
-use pyo3::types::{PyAnyMethods as _, PyModule, PyModuleMethods as _, PyType};
+use pyo3::types::{PyAnyMethods as _, PyDict, PyModule, PyModuleMethods as _, PyType};
 use pyo3::{Bound, Py, PyAny, PyErr, PyResult, Python, pyclass, pymethods};
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use serde::{Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::sync::Arc;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 pub(super) fn register(module: &Bound<'_, PyModule>) -> Result<(), PyErr> {
     let class = module.py().get_type::<NativeRouterCatalog>();
     if !class.hasattr("_catalogs")? {
-        let weak = module.py().import("weakref")?;
-        class.setattr("_catalogs", weak.call_method0("WeakValueDictionary")?)?;
+        class.setattr("_catalogs", PyDict::new(module.py()))?;
     }
     module.add_class::<NativeRouterCatalog>()
 }
-
+// Each native router owns a unique session. The catalog retains only its services.
+impl Drop for NativeRouter {
+    fn drop(&mut self) {
+        let key = Arc::as_ptr(&self.session).addr();
+        Python::try_attach(|py| {
+            let class = py.get_type::<NativeRouterCatalog>();
+            if let Ok(cache) = class.getattr("_catalogs")
+                && let Err(error) = cache.call_method1("pop", (key, py.None()))
+            {
+                error.write_unraisable(py, Some(&class));
+            }
+        });
+    }
+}
 fn invalid<E>(error: E) -> PyErr
 where
     E: Display,
@@ -58,7 +67,6 @@ where
         format!("invalid router catalog input: {error}"),
     ))
 }
-
 fn decode<T>(text: &str) -> Result<T, ConvertError>
 where
     T: DeserializeOwned,
@@ -66,7 +74,6 @@ where
     check_size(text)?;
     serde_json::from_str(text).map_err(|source| ConvertError::Json { source })
 }
-
 fn encode<T>(answer: &T) -> Result<String, PyErr>
 where
     T: Serialize,
@@ -75,7 +82,6 @@ where
         .map_err(|source| ConvertError::Encode { source })
         .map_err(PyErr::from)
 }
-
 #[pyclass(weakref, module = "betterlite._native")]
 struct NativeRouterCatalog {
     target: Target,
@@ -97,12 +103,12 @@ impl NativeRouterCatalog {
         let env = shared.lookup.resolution().environment;
         let session = &router.session;
         let client = Arc::new(session.client.clone());
-        let counter =
-            runtime_counter(&runtime_config(), &client, &session.catalog).map_err(invalid)?;
+        let counter = runtime_counter(&runtime_config(), &client, &session.catalog);
         let live = Live {
             config: RouterConstruction::read(&SecretLookup::environment_only(), env),
             router: shared,
-            counter: Arc::new(counter),
+            counter: Arc::new(counter.map_err(invalid)?),
+            admission: Arc::new(Semaphore::new(4)),
             services: Arc::clone(&retries.services),
             limits: RouterTokenLimits {
                 source: Arc::clone(&source),
@@ -122,33 +128,21 @@ impl NativeRouterCatalog {
         })
     }
 }
-
 #[cfg_attr(test, mutants::skip)]
 #[pymethods]
 impl NativeRouterCatalog {
     #[new]
     #[classmethod]
     #[pyo3(signature = (router, initial="{}"))]
-    fn shared(
-        cls: &Bound<'_, PyType>,
-        router: &Bound<'_, NativeRouter>,
-        initial: &str,
-    ) -> PyResult<Py<Self>> {
+    fn shared(cls: &Bound<'_, PyType>, router: &NativeRouter, initial: &str) -> PyResult<Py<Self>> {
         let cache = cls.getattr("_catalogs")?;
-        let mut owner = router.try_borrow_mut()?;
-        let shared = owner.endpoints.source.current().map_err(invalid)?;
-        // The catalog owns this Arc, so its address cannot be recycled while the cache entry lives.
-        let key = Arc::as_ptr(&shared).addr();
+        let key = Arc::as_ptr(&router.session).addr();
         if let Some(existing) = cache.call_method1("get", (key,))?.extract()? {
             return Ok(existing);
         }
-        let catalog = Py::new(cls.py(), Self::new(&owner, initial)?)?;
-        cache.set_item(key, &catalog)?;
-        owner.endpoints.source = Arc::new(CatalogSource {
-            router: shared,
-            _catalog: catalog.clone_ref(cls.py()),
-        });
-        Ok(catalog)
+        let catalog = Py::new(cls.py(), Self::new(router, initial)?)?;
+        let entry = cache.call_method1("setdefault", (key, catalog))?;
+        entry.extract().map_err(PyErr::from)
     }
     fn model_list(&self, model_name: &str, team_id: &str) -> PyResult<String> {
         let name = decode::<Option<String>>(model_name)?;
@@ -198,13 +192,14 @@ impl NativeRouterCatalog {
         let catalog = CatalogSnapshot { catalog: snapshot };
         let resolution = &installed.resolution;
         let cost_map = &router.cost_map_snapshot();
+        let parameters = ChatParams {
+            resolution,
+            cost_map,
+        };
         let sources = GroupSources {
             deployment_info: &installed.metadata(&catalog),
             providers: &ContextProviderResolver { resolution },
-            parameters: &ChatParams {
-                resolution,
-                cost_map,
-            },
+            parameters: &parameters,
             cost_map,
             fast_mode_catalog: &router.fast_mode,
         };

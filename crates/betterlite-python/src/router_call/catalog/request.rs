@@ -1,3 +1,4 @@
+use super::edits::Live;
 use super::{NativeErrorPayload, encode, invalid, native};
 use betterlite_config::sections::router_weights::Weights;
 use betterlite_models::decisions::Json;
@@ -6,11 +7,10 @@ use betterlite_router::lar1_routing::metadata::Lar1Metadata;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::static_eligibility::error::EligibilityError;
 use betterlite_router::static_eligibility::request::RequestFacts as Facts;
-use betterlite_tokenizer::count::{
-    Counter,
-    request::{Message, TextInput, TokenRequest},
-};
-use pyo3::PyErr;
+use betterlite_router::strategy_dispatch::{strategy::RoutingStrategy, types::IgnoredOverride};
+use betterlite_tokenizer::count::request::{Message, TextInput, TokenRequest};
+use pyo3::types::PyAnyMethods as _;
+use pyo3::{PyErr, Python};
 use pyo3_async_runtimes::tokio::get_runtime;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -25,7 +25,7 @@ pub(super) struct Request {
 }
 #[derive(Default, Deserialize)]
 pub(super) struct Options {
-    input: Option<Json>,
+    pub(super) input: Option<Json>,
     instructions: Option<String>,
     tools: Option<Vec<Json>>,
     system: Option<Json>,
@@ -47,10 +47,8 @@ impl Options {
     pub(super) fn team(&self) -> Option<&str> {
         ["metadata", "litellm_metadata"].iter().find_map(|name| {
             let fields = self.prompt.get(*name)?.as_object()?;
-            fields
-                .get("user_api_key_team_id")?
-                .as_str()
-                .filter(|id| !id.is_empty())
+            let team = fields.get("user_api_key_team_id")?.as_str();
+            team.filter(|id| !id.is_empty())
         })
     }
     pub(super) fn metadata(&self) -> Result<Lar1Metadata, PyErr> {
@@ -63,7 +61,7 @@ impl Options {
     pub(super) fn inputs(&mut self, messages: Option<Vec<Json>>, input: Option<Json>) -> Facts {
         Facts {
             messages,
-            input: input.or_else(|| self.input.take()),
+            input,
             instructions: self.instructions.take(),
             tools: self.tools.take().unwrap_or_default(),
             system: self.system.take(),
@@ -75,8 +73,21 @@ impl Options {
         }
     }
 }
-
-pub(super) async fn count(counter: Arc<Counter>, facts: &Facts) -> Option<usize> {
+pub(super) fn warn(ignored: IgnoredOverride) -> Result<(), PyErr> {
+    let choices = ignored.supported.into_iter();
+    let allowed: Vec<_> = choices.map(RoutingStrategy::wire_name).collect();
+    Python::attach(|py| {
+        let logging = py.import("logging")?;
+        let logger = logging.call_method1("getLogger", ("LiteLLM Router",))?;
+        let message =
+            "Ignoring per-request routing_strategy override '%s'; supported overrides: %s.";
+        logger.call_method1("warning", (message, ignored.raw, allowed))?;
+        Ok(())
+    })
+}
+pub(super) async fn count(live: &Live, facts: &Facts) -> Option<usize> {
+    let permit = Arc::clone(&live.admission).acquire_owned().await.ok()?;
+    let counter = Arc::clone(&live.counter);
     let payload = serde_json::to_vec(&(&facts.input, &facts.messages)).ok()?;
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || {
@@ -91,11 +102,12 @@ pub(super) async fn count(counter: Arc<Counter>, facts: &Facts) -> Option<usize>
             tools: None,
             tool_choice: None,
         };
-        get_runtime().block_on(counter.count(&request)).ok()
+        let result = get_runtime().block_on(counter.count(&request));
+        drop(permit);
+        result.ok()
     });
     tasks.join_next().await?.ok()?
 }
-
 pub(super) fn routing_error(model: &str, error: &RoutingError) -> PyErr {
     let (kind, status, name) = if let RoutingError::NoDeployment(limit) = error {
         let group = &limit.model;

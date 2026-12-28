@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::fs;
+use std::pin::pin;
 use std::sync::Arc;
 
 use betterlite_models::decisions::Json;
@@ -20,8 +20,6 @@ use pyo3::types::{PyAnyMethods as _, PyModule};
 use pyo3::{Bound, Python};
 use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
-use tempfile::NamedTempFile;
-use tracing::subscriber::with_default;
 
 use super::request::Request;
 use super::selection::Picker;
@@ -186,6 +184,27 @@ fn catalog_shared_settings() {
             .call_method1("available_deployment", (request,))
             .unwrap_err();
         assert!(error.is_instance_of::<PyNotImplementedError>(py));
+    });
+}
+
+#[test]
+fn catalog_reader_lifetime() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let class = py.get_type::<NativeRouterCatalog>();
+        let reader = handle.borrow();
+        let catalog = class.call1((&handle,)).unwrap();
+        drop(reader);
+        let weak = py
+            .import("weakref")
+            .unwrap()
+            .call_method1("ref", (&catalog,))
+            .unwrap();
+        drop(catalog);
+        assert!(!weak.call0().unwrap().is_none());
+        drop(handle);
+        assert!(weak.call0().unwrap().is_none());
     });
 }
 
@@ -565,11 +584,12 @@ fn catalog_priority_settings() {
         catalog.update_settings(&update).unwrap();
         let shadow = ROW.replace("blue", "pool");
         catalog.add_deployment(&shadow).unwrap();
+        let strategy = r#"[["routing_strategy","usage-based-routing"]]"#;
+        let collision = catalog.update_settings(strategy).unwrap_err();
+        assert!(collision.to_string().contains("Priority routing group"));
         let request = r#"{"model":"pool"}"#;
-        assert_eq!(
-            catalog.available_deployment(py, request).unwrap(),
-            catalog.deployment(r#""b""#).unwrap()
-        );
+        let real = catalog.available_deployment(py, request).unwrap();
+        assert_eq!(real, catalog.deployment(r#""b""#).unwrap());
         catalog.delete_deployment(r#""b""#).unwrap();
         let restored = values(&catalog.available_deployment(py, request).unwrap());
         assert_eq!(restored.get("model_name"), Some(&parse(r#""red""#)));
@@ -597,6 +617,8 @@ fn catalog_usage_limit() {
             .available_deployment(py, r#"{"model":"red","input":"hello","request_kwargs":{"tools":[{}],"instructions":"ignored by the selector"}}"#)
             .unwrap();
         assert_eq!(exact, catalog.deployment(r#""a""#).unwrap());
+        let indirect = r#"{"model":"red","request_kwargs":{"input":"many words"}}"#;
+        assert_eq!(catalog.available_deployment(py, indirect).unwrap(), exact);
         let chat = r#"{"model":"red","messages":[{"role":"user","content":"several words"}]}"#;
         assert_eq!(catalog.available_deployment(py, chat).unwrap(), answer);
         let both = r#"{"model":"red","messages":[],"input":"several words"}"#;
@@ -606,6 +628,40 @@ fn catalog_usage_limit() {
         catalog.update_settings(latency).unwrap();
         let error = catalog.available_deployment(py, request).unwrap_err();
         assert!(error.to_string().contains("RouterRateLimitError"));
+        let fallback = r#"[["routing_strategy","simple-shuffle"],["fallbacks",[{"*":["red"]}]],["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"latency-based-routing"}]]]"#;
+        catalog.update_settings(fallback).unwrap();
+        let unknown = request.replace("red", "unknown");
+        let limit = catalog.available_deployment(py, &unknown).unwrap_err();
+        assert!(limit.to_string().contains("RouterRateLimitError"));
+    });
+}
+
+#[test]
+fn catalog_token_admission() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
+        catalog
+            .update_settings(r#"[["routing_strategy","usage-based-routing"]]"#)
+            .unwrap();
+        let admission = &catalog.target.live.admission;
+        assert_eq!(admission.available_permits(), 4);
+        let input = r#"{"model":"red","input":"hello"}"#;
+        let first = Picker::new(&catalog, decode(input).unwrap()).unwrap();
+        let second = Picker::new(&catalog, decode(input).unwrap()).unwrap();
+        get_runtime().block_on(async {
+            let held = admission.acquire_many(4).await.unwrap();
+            let mut left = pin!(first.select(false));
+            let mut right = pin!(second.select(false));
+            assert!(left.as_mut().now_or_never().is_none());
+            assert!(right.as_mut().now_or_never().is_none());
+            drop(held);
+            // Both futures queued for admission before submitting any work to the blocking pool.
+            assert_eq!(admission.available_permits(), 2);
+            assert_eq!(left.await.unwrap(), right.await.unwrap());
+            assert_eq!(admission.available_permits(), 4);
+        });
     });
 }
 
@@ -657,6 +713,12 @@ fn catalog_group_tag_policy() {
         let exempt = Picker::new(&catalog, decode(input).unwrap()).unwrap();
         let row = get_runtime().block_on(exempt.select(false)).unwrap();
         assert_eq!(row, catalog.deployment(r#""a""#).unwrap());
+        let virtual_group = r#"[["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"simple-shuffle"}]],["model_group_alias",{"nick":"pool"}]]"#;
+        catalog.update_settings(virtual_group).unwrap();
+        let alias = input.replace("red", "nick");
+        let expanded = Picker::new(&catalog, decode(&alias).unwrap()).unwrap();
+        let mismatch = get_runtime().block_on(expanded.select(false)).unwrap_err();
+        assert!(mismatch.to_string().contains("tags configuration"));
     });
 }
 
@@ -666,17 +728,19 @@ fn catalog_unsupported_override() {
     Python::attach(|py| {
         let handle = router(py);
         let catalog = NativeRouterCatalog::new(&handle.borrow(), "{}").unwrap();
-        let file = NamedTempFile::new().unwrap();
-        let subscriber = tracing_subscriber::fmt()
-            .with_writer(Arc::new(file.reopen().unwrap()))
-            .with_ansi(false)
-            .finish();
+        let logging = py.import("logging").unwrap();
+        let logger = logging
+            .call_method1("getLogger", ("LiteLLM Router",))
+            .unwrap();
+        let file = py.import("io").unwrap().call_method0("StringIO").unwrap();
+        let handler = logging.call_method1("StreamHandler", (&file,)).unwrap();
+        logger.call_method1("addHandler", (&handler,)).unwrap();
         let request = r#"{"model":"red","request_kwargs":{"routing_strategy":"lar1"}}"#;
-        let answer =
-            with_default(subscriber, || catalog.available_deployment(py, request)).unwrap();
+        let answer = catalog.available_deployment(py, request).unwrap();
+        logger.call_method1("removeHandler", (handler,)).unwrap();
         assert_eq!(answer, catalog.deployment(r#""a""#).unwrap());
-        let warning = fs::read_to_string(file.path()).unwrap();
-        assert!(warning.contains("Ignoring unsupported routing strategy override"));
+        let warning: String = file.call_method0("getvalue").unwrap().extract().unwrap();
+        assert!(warning.contains("Ignoring per-request routing_strategy override"));
         assert!(warning.contains("lar1"));
         assert!(warning.contains("simple-shuffle"));
     });

@@ -155,7 +155,8 @@ impl RouterSettingsTarget for Target {
             rows.push(arguments::dump(group, row, &mut args)?);
         }
         let mut groups = parsed.groups;
-        if !self.pending.contains_key("routing_groups") {
+        // Only catalog and alias refreshes run outside the settings initialization pass.
+        if self.pending.is_empty() {
             groups.retain(|group| {
                 group.routing_strategy != GroupStrategy::Priority
                     || !(names.contains(&group.group_name)
