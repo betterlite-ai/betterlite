@@ -13,7 +13,6 @@ use betterlite_mcp::outbound_credentials::adapter::errors::raise_public;
 use betterlite_mcp::outbound_credentials::collaborators::OAuthTokenStore as _;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::rest_access::error::RestAccessError;
-use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::tool_registry::handler::ToolHandlerError;
 use betterlite_mcp::wire_compat::errors::{HttpException, UpstreamAuthError};
 use betterlite_mcp::wire_compat::tool_outcome::{JsonResult, TextResult, ToolOutcome, WireCompat};
@@ -76,11 +75,7 @@ async fn local_auth(ports: &Ports, call: &LocalCall<'_>) -> Result<OpenApiCallCo
     Ok(context)
 }
 
-fn local_auth_error(
-    server: Option<&MCPServer>,
-    error: CallError,
-    failure: &OnceLock<ToolCallFailure>,
-) -> UpstreamAuthError {
+fn local_auth_error(error: CallError) -> ToolCallFailure {
     let response = if let CallError::Client(client) = error {
         client.response()
     } else if let CallError::Spec(source) | CallError::Auth(AuthError::Spec(source)) = error {
@@ -92,19 +87,10 @@ fn local_auth_error(
             headers: Default::default(),
         }
     };
-    let www_authenticate = response.headers.get("www-authenticate").cloned();
-    if www_authenticate.is_none() {
-        // The local port can abort through UpstreamAuth. The REST boundary restores ordinary HTTP failures.
-        let _stored = failure.set(ToolCallFailure::Http {
-            status: response.status_code,
-            detail: JsonValue::String(response.detail),
-            headers: response.headers,
-        });
-    }
-    UpstreamAuthError {
-        status_code: response.status_code,
-        www_authenticate,
-        server_name: server.map_or_else(String::new, |record| record.fields.name.clone()),
+    ToolCallFailure::Http {
+        status: response.status_code,
+        detail: JsonValue::String(response.detail),
+        headers: response.headers,
     }
 }
 
@@ -123,9 +109,11 @@ impl LocalTools for Local<'_> {
         let tool = tools
             .get_tool(request.name)
             .ok_or_else(|| LocalToolError::NotFound(request.name.to_owned()))?;
-        let context = local_auth(self.ports, &request)
-            .await
-            .map_err(|error| local_auth_error(request.server, error, &self.failure))?;
+        let context = local_auth(self.ports, &request).await.map_err(|error| {
+            // NotFound stops dispatch inside the shared port. REST returns the saved HTTP failure.
+            let _saved = self.failure.get_or_init(|| local_auth_error(error));
+            LocalToolError::NotFound(request.name.to_owned())
+        })?;
         let arguments = request
             .arguments
             .iter()

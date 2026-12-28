@@ -634,6 +634,8 @@ async fn call_local_oauth(
     application.oneshot(request).await.unwrap()
 }
 
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+
 #[tokio::test]
 async fn local_openapi_relays_oauth_challenge() {
     let server = serde_json::from_str(r#"{"server_id":"inventory","name":"shop","transport":"http","url":"https://example.invalid","spec_path":"openapi.json","auth_type":"oauth2","oauth2_flow":"authorization_code","allow_all_keys":true,"available_on_public_internet":true}"#).unwrap();
@@ -649,12 +651,16 @@ async fn local_openapi_relays_oauth_challenge() {
         serde_json::from_slice::<JsonValue>(&body).unwrap(),
         serde_json::json!({"detail":"Unauthorized"})
     );
-    assert_eq!(hooks.calls().failures, 0);
+    assert_eq!(hooks.calls().failures, 1);
+    let handed = hooks.handed_failures();
+    assert!(matches!(
+        &handed.first().unwrap().error,
+        ProxyHookError::Other(message) if message == "Unauthorized"
+    ));
 }
 
 #[tokio::test]
 async fn local_oauth_outage_runs_failure_hook() {
-    use crate::guardrails::callback_caps::errors::ProxyHookError;
     use betterlite_http_fixture::{reply::reply, server::serve_each};
 
     let upstream = serve_each(vec![reply("503 Service Unavailable", &[], "")]).unwrap();
