@@ -1,7 +1,7 @@
 import asyncio
 import datetime as dt
 from collections import UserDict
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import closing
 from typing import Final, Literal, NoReturn, Protocol, runtime_checkable
 
@@ -17,13 +17,14 @@ import betterlite._native as native
 from betterlite import Router
 from betterlite._completion.arguments import JSON_OBJECT, CallValue
 from betterlite._completion.completion import settle_outcome
-from betterlite._router import calls
+from betterlite._router import calls, settings
 from betterlite._router.calls import request_text
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.exceptions import BadRequestError, Timeout
 from betterlite.types.utils import ModelResponseStream
 
 DEADLINE: Final = 23.5
+STARTED: Final = dt.datetime(2025, 6, 1, tzinfo=dt.timezone(dt.timedelta(hours=2)))
 ADDRESS: Final[TypeAdapter[tuple[str, int]]] = TypeAdapter(tuple[str, int])
 
 
@@ -45,6 +46,17 @@ class NativeRecorder(list[dict[str, JsonValue]]):
         assert tools is TOOL_CALLS
         self.append(JSON_OBJECT.validate_json(text))
         return native.NativeRouter(text, tools)
+
+
+@pytest.fixture(autouse=False)
+def recorded() -> Iterator[list[dict[str, JsonValue]]]:
+    recorder = NativeRecorder()
+    original = settings.native_router
+    settings.native_router = recorder
+    try:
+        yield recorder
+    finally:
+        settings.native_router = original
 
 
 class ChatRecorder(list[dict[str, JsonValue]]):
@@ -79,14 +91,20 @@ def capture_chat(
     return router, request, sent["body"]
 
 
+def metadata_rows(key: str) -> list[dict[str, CallValue]]:
+    return [
+        {"model_name": "chat", "litellm_params": {"model": "openai/gpt-4o", key: {"at": value}}}
+        for value in (STARTED, STARTED.isoformat())
+    ]
+
+
 def check_chat_mapping(*, asynchronous: bool) -> dict[str, str]:
-    started = dt.datetime(2025, 6, 1, tzinfo=dt.timezone(dt.timedelta(hours=2)))
-    metadata = UserDict({"started": started})
+    metadata = UserDict({"started": STARTED})
     fields = {"metadata": metadata, "litellm_metadata": metadata}
     router, request, _body = capture_chat({**fields, "acompletion": asynchronous}, deployed=fields)
     deployed = router.model_list[0]["litellm_params"]
-    encoded = {"started": started.isoformat()}
-    original = {"started": started}
+    encoded = {"started": STARTED.isoformat()}
+    original = {"started": STARTED}
     extras: dict[str, dict[str, None]] = {
         "metadata": {"caching_groups": None},
         "litellm_metadata": {},

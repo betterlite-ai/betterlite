@@ -1,5 +1,3 @@
-import hashlib
-import json
 import os
 import re
 from collections.abc import Iterator
@@ -13,7 +11,7 @@ import betterlite
 from betterlite import _router_types
 from betterlite._completion.arguments import JSON_OBJECT as _FIELDS
 from betterlite._custom_routing import CustomRoutingStrategyBase
-from betterlite._router.settings import ptu_pricing, zero_pricing
+from betterlite._router.settings import deployment_id, ptu_pricing
 from betterlite._router_types import *  # noqa: F403  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L890
 from betterlite._settings import sets
 from betterlite.exceptions import ModelNotMappedError
@@ -143,6 +141,21 @@ def _inherit_rates(
             pass
 
 
+def _zero_pricing(params: dict[str, JsonValue]) -> None:
+    rates = set(_router_types.SPECIAL_MODEL_INFO_PARAMS).union({
+        "cache_creation_input_token_cost_above_1hr",
+        "cache_creation_input_token_cost_above_200k_tokens",
+        "cache_read_input_token_cost_above_200k_tokens", "google_maps_grounding_cost_per_query",
+    })
+    declared = params.keys() & CustomPricingLiteLLMParams.model_fields.keys()
+    rates.update(key for key in declared if "cost" in key)
+    params.update(dict.fromkeys(rates, 0.0))
+    params["tiered_pricing"] = []
+    params["search_context_cost_per_query"] = {
+        f"search_context_size_{size}": 0.0 for size in ("low", "medium", "high")
+    }
+
+
 def _price_model(info: dict[str, JsonValue], params: dict[str, JsonValue]) -> dict[str, JsonValue]:
     model = _TEXT.validate_python(params["model"])
     provider = params.get("custom_llm_provider")
@@ -150,7 +163,7 @@ def _price_model(info: dict[str, JsonValue], params: dict[str, JsonValue]) -> di
     backend = model if prefix is None else f"{prefix}/{model}"
     view = _lookup(model, prefix)
     if info.get("db_model") is not True and ptu_pricing(info):
-        zero_pricing(params)
+        _zero_pricing(params)
     prices = CustomPricingLiteLLMParams.model_validate(params)
     payload = {**info, **prices.model_dump(mode="json", exclude_none=True)}
     base = info.get("base_model") or params.get("base_model")
@@ -169,19 +182,6 @@ def _price_model(info: dict[str, JsonValue], params: dict[str, JsonValue]) -> di
         alias = backend.replace("responses/", "")
         _register(alias, shared, _lookup(alias))
     return payload
-
-
-def _deployment_id(group: str, params: dict[str, JsonValue]) -> str:
-    digest = hashlib.sha256(group.encode())
-    # LiteLLM hashes parameters in insertion order and uses JSON only for nested dictionaries.
-    for key, value in params.items():
-        digest.update(key.encode())
-        match value:
-            case dict():
-                digest.update(json.dumps(value).encode())
-            case str() | int() | float() | list() | None:
-                digest.update(str(value).encode())
-    return digest.hexdigest()
 
 
 def _organizations(params: dict[str, JsonValue]) -> Iterator[dict[str, JsonValue]]:
@@ -260,7 +260,7 @@ class DeploymentCatalog:
         raw_info = entry.pop("model_info", None)
         info: dict[str, JsonValue] = {} if raw_info is None else _FIELDS.validate_python(raw_info)
         if "id" not in info:
-            info["id"] = _deployment_id(group, params)
+            info["id"] = deployment_id(group, params)
         for expanded in _organizations(params):
             row_info, info = info, _price_model(info, expanded)
             if not _active(row_info):

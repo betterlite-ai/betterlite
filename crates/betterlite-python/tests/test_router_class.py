@@ -4,7 +4,7 @@ import importlib
 import inspect
 import subprocess
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing
 from copy import deepcopy
 from functools import partial
@@ -25,7 +25,6 @@ from test_router_defaults import DEADLINE, stream_deadlines
 from typing_extensions import override
 
 import betterlite
-import betterlite._router.settings as router_settings
 import betterlite._router_types as router_models
 from betterlite import Router, exceptions
 from betterlite import router as public_router
@@ -54,11 +53,10 @@ class ReferenceRouter(Protocol):
     deployment_latency_map: dict[str, int]
     model_id_to_deployment_index_map: dict[str, int]  # ast-grep-ignore: no-long-names
     model_name_to_deployment_indices: dict[str, list[int]]  # ast-grep-ignore: no-long-names
-
     default_litellm_params: dict[str, JsonValue]
 
     def __init__(
-        self, model_list: list[dict[str, JsonValue]], *, timeout: float | None = None,
+        self, model_list: Sequence[Mapping[str, CallValue]], *, timeout: float | None = None,
         default_litellm_params: dict[str, JsonValue] | None = None,
     ) -> None: ...
 
@@ -76,17 +74,7 @@ class ReferenceModule(Protocol):
     def __getattr__(self, name: str) -> type[ReferenceRouter]: ...
 
 
-@pytest.fixture(autouse=False)
-def recorded() -> Iterator[list[dict[str, JsonValue]]]:
-    recorder = checks.NativeRecorder()
-    original = router_settings.native_router
-    router_settings.native_router = recorder
-    try:
-        yield recorder
-    finally:
-        router_settings.native_router = original
-
-
+recorded = checks.recorded
 REFERENCE: Final[ReferenceModule] = importlib.import_module("litellm")
 provider = cooldown.provider
 SIGNATURE: Final = inspect.signature(Router.__init__)
@@ -227,6 +215,20 @@ def test_build_catalog(provider: CompletionServer, monkeypatch: pytest.MonkeyPat
     masked = router.print_deployment(solo)
     assert masked["litellm_params"]["api_key"] == "sk**********"
     assert solo["litellm_params"]["api_key"] == GOOD_KEY
+
+
+@pytest.mark.parametrize("key", ["metadata", "litellm_metadata"])
+def test_build_metadata_ids(key: str) -> None:
+    router = Router(checks.metadata_rows(key))
+    first, second = router.model_list
+    assert first["litellm_params"][key] == second["litellm_params"][key]
+    reference = REFERENCE.Router(checks.metadata_rows(key))
+    try:
+        ids = [first["model_info"]["id"], second["model_info"]["id"]]
+        assert ids == [row["model_info"]["id"] for row in reference.model_list]
+        assert router.model_id_to_deployment_index_map == reference.model_id_to_deployment_index_map
+    finally:
+        reference.discard()
 
 
 def test_build_azure_patterns(monkeypatch: pytest.MonkeyPatch) -> None:

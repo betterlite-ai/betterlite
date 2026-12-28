@@ -1,3 +1,4 @@
+import hashlib
 import inspect
 import json
 import os
@@ -20,12 +21,11 @@ from betterlite._router_types import RouterGeneralSettings, RoutingStrategy
 from betterlite._settings.env import env_bool, env_str
 from betterlite.types.utils import ModelResponse, ModelResponseStream
 from betterlite.types.utils.base import InitValue
-from betterlite.types.utils.pricing import CustomPricingLiteLLMParams
 
 __all__ = [
     "CONTENT_FALLBACKS", "CONTEXT_FALLBACKS", "DEFAULT_GENERAL", "DEFAULT_TIMEOUT", "FALLBACKS",
-    "RouterOptions", "Strategies", "call_defaults", "call_values", "fallback_list", "native_router",
-    "normalize_strategy", "ptu_pricing", "settings_text", "timeouts", "zero_pricing",
+    "RouterOptions", "Strategies", "call_defaults", "call_values", "deployment_id", "fallback_list",
+    "native_router", "normalize_strategy", "ptu_pricing", "settings_text", "timeouts",
 ]
 
 DEFAULT_GENERAL: Final[RouterGeneralSettings] = RouterGeneralSettings()
@@ -34,6 +34,7 @@ FALLBACKS: Final[list[JsonValue]] = []
 CONTEXT_FALLBACKS: Final[list[JsonValue]] = []
 CONTENT_FALLBACKS: Final[list[JsonValue]] = []
 Strategies: TypeAlias = dict[str, list[models.TaggedPreRoutingStrategy[models.PreRoutingStrategy]]]
+_Param: TypeAlias = JsonValue | InstanceOf[ModelResponse] | InstanceOf[table.Metadata]
 native_router: Callable[[str, NativeToolCalls], NativeRouter] = NativeRouter
 _DEFAULT_ALLOWED_FAILS: Final = 3
 _CALLBACKS: Final = frozenset({
@@ -42,27 +43,16 @@ _CALLBACKS: Final = frozenset({
 
 
 def _metadata(value: Mapping[str, CallValue] | models.ModelInfo) -> dict[str, JsonValue]:
-    info = models.ModelInfo.model_validate(value)
-    return info.model_dump(
+    return models.ModelInfo.model_validate(value).model_dump(
         mode="json", exclude_none=True, exclude_unset=True,
         exclude={"id"} if value.get("id") is None else None,  # The router generates stable IDs.
     )
 
 
-_ResponseValue: TypeAlias = JsonValue | InstanceOf[ModelResponse]
-_Params: TypeAlias = dict[str, _ResponseValue | type[BaseModel] | InstanceOf[Exception]]
-
-
-def _deployment_params(params: Mapping[str, CallValue]) -> dict[str, CallValue]:
-    fields = dict(params)
-    table.normalize_params(fields)
-    return fields
-
-
 @pydantic.with_config(ConfigDict(extra="allow", hide_input_in_errors=True))
 class _InputRow(TypedDict):
     model_name: str
-    litellm_params: Annotated[_Params, BeforeValidator(_deployment_params)]
+    litellm_params: dict[str, _Param | type[BaseModel] | InstanceOf[Exception]]
     model_info: NotRequired[Annotated[dict[str, JsonValue], BeforeValidator(_metadata)] | None]
 
 
@@ -160,25 +150,24 @@ def ptu_pricing(info: dict[str, JsonValue]) -> bool:
     )
 
 
-def zero_pricing(params: dict[str, JsonValue]) -> None:
-    rates = set(models.SPECIAL_MODEL_INFO_PARAMS)
-    rates.update({
-        "cache_creation_input_token_cost_above_1hr",
-        "cache_creation_input_token_cost_above_200k_tokens",
-        "cache_read_input_token_cost_above_200k_tokens", "google_maps_grounding_cost_per_query",
-    })
-    declared = params.keys() & CustomPricingLiteLLMParams.model_fields.keys()
-    rates.update(key for key in declared if "cost" in key)
-    params.update(dict.fromkeys(rates, 0.0))
-    params["tiered_pricing"] = []
-    params["search_context_cost_per_query"] = {
-        f"search_context_size_{size}": 0.0 for size in ("low", "medium", "high")
-    }
+def _stable_name(value: CallValue) -> str:
+    kind = type(value)
+    return f"{kind.__module__}.{kind.__qualname__}"
 
 
-def _deployment_param(
-    key: str, value: CallValue, latencies: dict[str, int] | None,
-) -> JsonValue:
+def deployment_id(group: str, params: Mapping[str, JsonValue | table.Metadata]) -> str:
+    digest = hashlib.sha256(group.encode())
+    for key, value in params.items():
+        digest.update(key.encode())
+        match value:
+            case dict():
+                digest.update(json.dumps(value, default=_stable_name).encode())
+            case object():
+                digest.update(str(value).encode())
+    return digest.hexdigest()
+
+
+def _deployment_param(key: str, value: CallValue, latencies: dict[str, int] | None) -> JsonValue:
     if arguments.is_response_format_class(value):
         if key != "response_format":
             raise ValueError(f"Unsupported model_list.litellm_params.{key}")
@@ -194,24 +183,32 @@ def _deployment_param(
             flag = raw is not None and raw.strip().lower() in ("true", "false")
             return env_bool(name) if flag else raw
         case Exception():
-            raise ValueError(
-                f"model_list.litellm_params.{key} cannot store a Python exception"
-            ) from value
+            message = f"model_list.litellm_params.{key} cannot store a Python exception"
+            raise ValueError(message) from value
         case ModelResponse():
             return _model_value(value)
         case object():
-            return JSON.validate_python(value)
+            bias = key == "logit_bias" and value is not None
+            return table.logit_bias_value(value) if bias else JSON.validate_python(value)
 
 
-def _deployments(
-    model_list: Sequence[Mapping[str, CallValue]], latencies: dict[str, int] | None
-) -> list[_InputRow]:
-    rows = _ROWS.validate_python(model_list)
-    for row in rows:
-        params = row["litellm_params"]
-        for key, value in params.items():
+def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> None:
+    raw = row["litellm_params"]
+    metadata = [key for key in ("metadata", "litellm_metadata") if raw.get(key) is not None]
+    params: dict[str, JsonValue | table.Metadata] = {}
+    for key, value in raw.items():
+        if key in metadata:
+            params[key] = table.METADATA.validate_python(value)
+        else:
             params[key] = _deployment_param(key, value, latencies)
-    return rows
+    info = row.get("model_info")
+    # LiteLLM hashes a datetime by its type before its ISO text can collide with a string.
+    if metadata and (info is None or "id" not in info):
+        fields = {} if info is None else info
+        row["model_info"] = {**fields, "id": deployment_id(row["model_name"], params)}
+    for key in metadata:
+        params[key] = table.metadata_value(params[key])
+    raw.update(params)
 
 
 def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
@@ -269,7 +266,10 @@ def settings_text(
 ) -> str:
     fields: dict[str, _Setting] = {}
     if model_list is not None:
-        fields["model_list"] = _deployments(model_list, latencies)
+        rows = _ROWS.validate_python(model_list)
+        for row in rows:
+            _prepare_deployment(row, latencies)
+        fields["model_list"] = rows
     defaults = call_values({} if default_litellm_params is None else default_litellm_params)
     if attempt_timeout is not None:
         defaults["stream_timeout"] = attempt_timeout
