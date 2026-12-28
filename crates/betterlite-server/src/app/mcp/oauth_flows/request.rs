@@ -1,8 +1,5 @@
 mod tests;
-
-use std::net::SocketAddr;
-use std::sync::{Arc, Weak};
-
+use super::ServerRoot;
 use crate::auth::{
     body_buffering::{BufferError, max_body_bytes, read_body},
     failures::{body_too_large_response, unreadable_body_response},
@@ -11,8 +8,9 @@ use axum::{
     Router,
     body::{Body, Bytes},
     extract::{ConnectInfo, Request, State},
+    http::StatusCode,
     middleware::{Next, from_fn_with_state},
-    response::Response,
+    response::{IntoResponse as _, Response},
 };
 use betterlite_auth::trusted_network::request::{NetworkRequest, is_request_from_trusted_proxy};
 use betterlite_auth::trusted_network::settings::TrustedNetworkSettings;
@@ -21,8 +19,9 @@ use betterlite_server_base::middleware::request_root_paths::get_request_root_pat
 use betterlite_server_base::request_host::RequestHost;
 use betterlite_server_mcp::mcp::{auth_flows::RequestBase, oauth_routes::ports::RequestParts};
 use opentelemetry::{Context, context::FutureExt as _};
-
-use super::ServerRoot;
+use std::net::SocketAddr;
+use std::sync::{Arc, Weak};
+use tokio::time::{Duration, timeout};
 
 pub struct Root {
     pub(super) server: ServerRoot,
@@ -31,9 +30,8 @@ pub struct Root {
 
 impl Root {
     pub fn router(self) -> Router {
-        self.server
-            .router()
-            .layer(from_fn_with_state(self.base, with_request_context))
+        let context = from_fn_with_state(self.base, with_request_context);
+        self.server.router().layer(context)
     }
 }
 
@@ -95,20 +93,26 @@ pub async fn with_request_context(
     let base_url = base.resolve(&request);
     let limit = max_body_bytes(&request);
     let (parts, stream) = request.into_parts();
-    // B7321 authenticates before reading the form. Both consumers need the same bounded bytes.
-    let bytes = match read_body(stream, limit).await {
-        Ok(bytes) => bytes,
-        Err(BufferError::TooLarge { observed }) => return body_too_large_response(observed, limit),
-        Err(BufferError::Unreadable(_)) => return unreadable_body_response(),
+    let (bytes, body) = if parts.uri.path().starts_with("/.well-known/") {
+        (Bytes::new(), stream)
+    } else {
+        let read = timeout(Duration::from_secs(30), read_body(stream, limit));
+        match read.await {
+            Ok(Ok(bytes)) => (bytes.clone(), Body::from(bytes)),
+            Ok(Err(BufferError::TooLarge { observed })) => {
+                return body_too_large_response(observed, limit);
+            }
+            Ok(Err(BufferError::Unreadable(_))) => return unreadable_body_response(),
+            Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
+        }
     };
-    let buffered = Request::from_parts(parts, bytes);
     let facts = Arc::new(Facts {
-        request: buffered.clone(),
+        request: Request::from_parts(parts.clone(), bytes),
         base_url,
     });
     // Context copies retained by tracing must never extend the life of credentials.
     let context = Context::current_with_value(Arc::downgrade(&facts));
-    let handler = next.run(buffered.map(Body::from));
+    let handler = next.run(Request::from_parts(parts, body));
     handler.with_context(context).await
 }
 

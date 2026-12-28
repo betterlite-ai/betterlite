@@ -38,12 +38,14 @@ use betterlite_models::decisions::Json;
 use betterlite_server_base::auth_context::master_key_context;
 use betterlite_server_base::middleware::request_root_paths::RequestRootPath;
 use form_urlencoded::Serializer;
+use futures_util::stream;
 use http::{Request, StatusCode, header, request::Builder};
 use rstest::rstest;
 use secrecy::SecretString;
 use serde::Deserialize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
+use tokio::time::{Instant, timeout};
 use tower::ServiceExt as _;
 
 const TEAM: &str = "x-litellm-team-id";
@@ -69,6 +71,39 @@ async fn discovery(router: &Router, request: Request<Body>) -> Discovery {
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
     serde_json::from_slice(&bytes).unwrap()
+}
+
+#[rstest]
+#[case::metadata(DOCUMENT)]
+#[case::keys("/.well-known/jwks.json")]
+#[tokio::test(start_paused = true)]
+async fn discovery_never_waits_for_a_pending_body(#[case] path: &str) {
+    let state = state_for(&empty_config());
+    let pending = stream::pending::<Result<String, std::io::Error>>();
+    let request = Request::get(path)
+        .header(header::HOST, "gateway.test")
+        .body(Body::from_stream(pending))
+        .unwrap();
+    let reply = timeout(Duration::from_secs(1), app(&state).oneshot(request)).await;
+    assert_eq!(reply.unwrap().unwrap().status(), StatusCode::OK);
+}
+
+#[tokio::test(start_paused = true)]
+async fn introspection_stops_reading_a_stalled_form_at_the_deadline() {
+    let state = state_for(&empty_config());
+    let pending = stream::pending::<Result<String, std::io::Error>>();
+    let request = Request::post("/introspect")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from_stream(pending))
+        .unwrap();
+    let router = app(&state);
+    let start = Instant::now();
+    let reply = timeout(Duration::from_secs(31), router.oneshot(request)).await;
+    assert_eq!(
+        reply.unwrap().unwrap().status(),
+        StatusCode::REQUEST_TIMEOUT
+    );
+    assert_eq!(start.elapsed(), Duration::from_secs(30));
 }
 
 #[rstest]
@@ -121,6 +156,7 @@ fn ingress(builder: Builder) -> Builder {
         .header("x-forwarded-for", "203.0.113.1")
 }
 
+#[derive(Clone, Copy)]
 enum TeamCase {
     Standard,
     Enforce,
@@ -555,6 +591,72 @@ async fn policy_hook_sees_the_submitted_fields(
         .unwrap();
     let response = app(&state).oneshot(request).await.unwrap();
     assert_eq!(response.status(), expected);
+}
+
+struct TenantHook;
+
+#[async_trait]
+impl AuthFailureHook for TenantHook {
+    async fn transform(&self, call: FailureHookCall<'_>) -> Result<Option<AuthFailure>, HookError> {
+        let Some(Json::Object(metadata)) = call.request_data.get("metadata") else {
+            return Ok(None);
+        };
+        if metadata.get("tenant") != Some(&Json::Text("red".to_owned())) {
+            return Ok(None);
+        }
+        Refuse {
+            when_model: Some("foo"),
+        }
+        .transform(call)
+        .await
+    }
+}
+
+#[rstest]
+#[case::matched("red", StatusCode::FORBIDDEN)]
+#[case::other("blue", StatusCode::UNAUTHORIZED)]
+#[tokio::test]
+async fn policy_hook_sees_form_metadata_after_client_enrichment(
+    #[case] tenant: &str,
+    #[case] expected: StatusCode,
+) {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from(MASTER));
+    let state = state_for(&config);
+    *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(TenantHook));
+    let metadata = format!(r#"{{"tenant":"{tenant}"}}"#);
+    let form = Serializer::new(String::new())
+        .append_pair("token", "opaque")
+        .append_pair("model_list", "foo")
+        .append_pair("metadata", &metadata)
+        .finish();
+    let request = Request::post("/introspect")
+        .header(header::AUTHORIZATION, "Bearer sk-master")
+        .header(header::USER_AGENT, "integration-test")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form))
+        .unwrap();
+    let response = app(&state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), expected);
+}
+
+#[tokio::test]
+async fn introspection_defers_invalid_json_before_merging_query_policy_fields() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from(MASTER));
+    let state = state_for(&config);
+    let request = Request::post("/introspect?model_list=foo")
+        .header(header::AUTHORIZATION, "Bearer sk-master")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("invalid-json"))
+        .unwrap();
+    let response = app(&state).oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let body: Denial = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body.error.kind, "invalid_request_error");
+    assert_eq!(body.error.param.as_deref(), Some("request_body"));
+    assert_eq!(body.error.code, "400");
 }
 
 struct Counting(AtomicUsize);

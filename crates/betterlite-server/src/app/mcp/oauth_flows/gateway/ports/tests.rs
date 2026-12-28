@@ -271,6 +271,25 @@ async fn populated_authorize_query_does_not_count_as_body_bytes() {
 }
 
 #[tokio::test]
+async fn browser_policy_matches_the_decoded_server_id() {
+    let mut config = empty_config();
+    config.general_settings.master_key = Some(SecretString::from("sk-master"));
+    config.sections.auth_request_policy.allowed_routes =
+        Some(vec!["/v1/mcp/server/oauth/docs/authorize".to_owned()]);
+    let state = state_for(&config);
+    let area = McpState::shared(&state);
+    let mut request = browser("authorize");
+    request.method = "GET".to_owned();
+    request.uri = "/v1/mcp/server/oauth/%64ocs/authorize".parse().unwrap();
+    let data = serde_json::from_str(r#"{"server_id":"docs"}"#).unwrap();
+    area.oauth
+        .route_auth
+        .authenticate(&request, "Bearer sk-master", &data)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn textual_wire_code_preserves_the_rendered_status() {
     let result = rejection(body_too_large_response(13, 12)).await;
     let public = as_proxy_exception(&result);

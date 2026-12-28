@@ -1,20 +1,22 @@
-use super::{Access, Arc, AuthFailure, errors};
+use super::{Access, Arc, AuthFailure, ServerState, errors};
 use crate::auth::{
     auth_errors::FailureContext, auth_identity::AuthContext, failures::stage_failure_response,
-    request_body_safety::request_object,
+    route_match::decoded_route_path,
 };
-use crate::virtual_key_auth::{Preflight, authorize, header_text, preflight};
+use crate::virtual_key_auth::{Preflight, RouteScope, authorize, intake::Source, preflight};
 use axum::body::{Body, Bytes, to_bytes};
 use axum::response::Response;
+use betterlite_auth::auth_errors::request_state::BodySource as _;
 use betterlite_auth::auth_headers::credential::SECURITY_KEY_HEADERS;
+use betterlite_auth::auth_route_patterns::canonical;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_destination::RequestData;
-use betterlite_core::api::request_destination::parameters::populate_request_parameters;
+use betterlite_core::api::request_destination::parameters::populate_request_parameters as populate;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_server_mcp::mcp::oauth_routes::ports::{RequestParts, RouteAuth};
 use betterlite_server_mcp::mcp::oauth_routes::wire::query_parameters;
-use http::{HeaderValue, Request, header};
+use http::{HeaderValue, Request, header, request::Parts};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -97,12 +99,59 @@ impl Access {
     }
 }
 
-fn introspection_data(request: &Request<Bytes>) -> RequestData {
-    let uri = request.uri();
-    let media = header_text(request.headers(), "content-type").unwrap_or_default();
-    let body = request_object(request.body(), &media).unwrap_or_default();
-    let query = query_parameters(uri.query());
-    populate_request_parameters(&body, &RequestData::new(), &query, uri.path())
+fn policy_route(parts: &Parts) -> String {
+    let path = parts.uri.path();
+    let decoded = decoded_route_path(path);
+    let mounted = parts.extensions.get::<RouteScope>();
+    let scope = Ok(mounted.map(|root| canonical::ScopeFields {
+        path: Some(&root.path),
+        root_path: root.root_path.as_deref(),
+        app_root_path: root.app_root_path.as_deref(),
+    }));
+    let url_path = decoded.as_deref().unwrap_or(path);
+    canonical::get_request_route(&canonical::RequestRouteSource { scope, url_path })
+}
+
+async fn policy(
+    raw: Request<Bytes>,
+    state: &Arc<ServerState>,
+    data: &RequestData,
+) -> Result<Request<Body>, AuthFailure> {
+    let (mut parts, bytes) = raw.into_parts();
+    let route = policy_route(&parts);
+    let mut source = Source {
+        parts: &parts,
+        bytes: &bytes,
+        state,
+    };
+    let body = if route == "/introspect"
+        && let Ok(fields) = source.read_body().await
+    {
+        let query = query_parameters(parts.uri.query());
+        populate(&fields, data, &query, &route)
+    } else {
+        data.clone()
+    };
+    if route != "/introspect" || parts.extensions.get::<UserAPIKeyAuth>().is_none() {
+        parts.extensions.remove::<AuthContext>();
+    }
+    parts.extensions.insert(Arc::clone(state));
+    let check = preflight(Preflight {
+        state,
+        route: &route,
+        headers: &parts.headers,
+        body: &body,
+        bytes: &bytes,
+    });
+    let input = Request::from_parts(parts, Body::from(bytes));
+    if let Err(failure) = check {
+        let json =
+            serde_json::to_vec(&body).map_err(|error| *errors::missing(&error.to_string()))?;
+        let context = FailureContext::of(&input, Some(&Bytes::from(json)));
+        let response = context.respond(&failure, stage_failure_response).await;
+        return Err(rejection(response).await);
+    }
+    Ok(input)
 }
 
 impl RouteAuth for Access {
@@ -116,34 +165,12 @@ impl RouteAuth for Access {
         let owner = self.state.get().ok_or_else(unavailable)?;
         let state = owner.upgrade().ok_or_else(unavailable)?;
         let custom = &state.auth_headers.settings.custom_key_header_name;
-        let mut raw = self
-            .request(request, api_key, custom.as_deref())
-            .map_err(|error| AuthFailure::Other {
-                message: error.to_string(),
-                param: None,
-            })?;
-        let route = request.uri.path();
-        let data = (route == "/introspect").then(|| introspection_data(&raw));
-        let body = data.as_ref().unwrap_or(request_data);
-        if data.is_none() || raw.extensions().get::<UserAPIKeyAuth>().is_none() {
-            raw.extensions_mut().remove::<AuthContext>();
-        }
-        raw.extensions_mut().insert(Arc::clone(&state));
-        let policy = preflight(Preflight {
-            state: &state,
-            route,
-            headers: raw.headers(),
-            body,
-            bytes: raw.body(),
-        });
-        let input = raw.map(Body::from);
-        if let Err(failure) = policy {
-            let json =
-                serde_json::to_vec(body).map_err(|error| *errors::missing(&error.to_string()))?;
-            let context = FailureContext::of(&input, Some(&Bytes::from(json)));
-            let response = context.respond(&failure, stage_failure_response).await;
-            return Err(rejection(response).await);
-        }
+        let result = self.request(request, api_key, custom.as_deref());
+        let raw = result.map_err(|error| AuthFailure::Other {
+            message: error.to_string(),
+            param: None,
+        })?;
+        let input = policy(raw, &state, request_data).await?;
         let master = state.config.general_settings.master_key.clone();
         let check = authorize(state, master, input, stage_failure_response);
         let checked = match Box::pin(check).await {
