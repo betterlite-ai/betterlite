@@ -59,28 +59,32 @@ impl ChatCall for AliasedCalls {
 
     async fn complete(
         &self,
-        mut call: ChatCallInput<'_>,
+        call: ChatCallInput<'_>,
         control: ControlOptions,
     ) -> Result<ChatCompletionAnswer, ChatFailure> {
-        call.deployment.model_id.clone_from(&self.executor_id);
-        self.calls.complete(call, control).await
+        self.calls.complete(self.for_executor(call), control).await
     }
 
     async fn stream(
         &self,
-        mut call: ChatCallInput<'_>,
+        call: ChatCallInput<'_>,
         control: ControlOptions,
     ) -> Result<ChatStreamAnswer, ChatFailure> {
-        call.deployment.model_id.clone_from(&self.executor_id);
-        self.calls.stream(call, control).await
+        self.calls.stream(self.for_executor(call), control).await
     }
 
     async fn text(
         &self,
-        mut call: ChatCallInput<'_>,
+        call: ChatCallInput<'_>,
         mode: TextCallMode,
     ) -> Result<ChatResult, ChatFailure> {
+        self.calls.text(self.for_executor(call), mode).await
+    }
+}
+
+impl AliasedCalls {
+    fn for_executor<'call>(&self, mut call: ChatCallInput<'call>) -> ChatCallInput<'call> {
         call.deployment.model_id.clone_from(&self.executor_id);
-        self.calls.text(call, mode).await
+        call
     }
 }

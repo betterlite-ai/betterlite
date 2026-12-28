@@ -82,8 +82,7 @@ pub(crate) fn startup_ids(
     ids
 }
 
-// router_boot hashes before exporting YAML variables. User admission restores section values before hashing.
-// In both cases the installed catalog holds the authoritative IDs, in the order of the admitted startup rows.
+// The installed IDs reflect pre-export variables for file rows and restored section values for user rows.
 pub(super) fn catalog_ids(config: &Config, catalog: &DeploymentCatalog) -> BTreeMap<String, usize> {
     let mut ids = BTreeMap::new();
     for (index, (spec, row)) in catalog.models.iter().zip(&config.model_list).enumerate() {
