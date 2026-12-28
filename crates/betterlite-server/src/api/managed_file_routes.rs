@@ -19,7 +19,7 @@ use betterlite_core::api::{file_content_route::ProviderHints, managed_file_route
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::model_registration::JsonObject as Fields;
 use betterlite_openai::openai_base_config::Object;
-use serde::Deserialize;
+use futures_util::FutureExt as _;
 use std::{mem, sync::Arc};
 use tokio::sync::OnceCell;
 
@@ -35,13 +35,13 @@ pub(crate) struct DeleteState {
     pub(crate) step: Arc<dyn PreCall<UserAPIKeyAuth>>,
 }
 
-#[derive(Deserialize)]
+#[derive(serde::Deserialize)]
 struct FilePath {
     rest: String,
     provider: Option<String>,
 }
 struct Call<'request> {
-    state: &'request DeleteState,
+    state: Arc<DeleteState>,
     caller: Caller<'request>,
     parts: &'request Parts,
     path: &'request FilePath,
@@ -67,22 +67,21 @@ async fn delete_file(
     let (parts, body) = request.into_parts();
     let id = JsonValue::from(path.rest.as_str());
     let mut call = Call {
-        state: &state,
+        state,
         caller: authenticated.caller(),
         parts: &parts,
         path: &path,
         data: Object::from_iter([("file_id".to_owned(), id)]),
     };
-    match Box::pin(call.run(&intake, body)).await {
+    match call.run(&intake, body).boxed().await {
         Ok(response) => response,
-        Err(error) => reply::failure(call, error).await,
+        Err(error) => reply::failure(call, error).boxed().await,
     }
 }
 
 impl Call<'_> {
     async fn run(&mut self, intake: &IntakeCaller, body: Body) -> Result<Response, Failure> {
-        let server = &self.state.server;
-        let options = &server.config.sections.file_upload_options;
+        let options = &self.state.server.config.sections.file_upload_options;
         let required = options.require_managed_files;
         let admitted = admit(&self.path.rest, self.caller.principal, required);
         admitted.await.map_err(envelope)?;
@@ -93,7 +92,7 @@ impl Call<'_> {
             file_paths::validate(self.path.provider.as_deref(), None)?;
         }
         self.data = transcode(&fields).map_err(|error| refused(500, &error))?;
-        let result = dispatch::execute(self.state, native::SYSTEM, target, &fields).await?;
+        let result = dispatch::execute(&self.state, native::SYSTEM, target, &fields).await?;
         if let Some(model) = outcome.model {
             if let Some(id) = outcome.original_file_id.filter(|value| !value.is_empty()) {
                 tracing::debug!("Deleted file using model: {model}, original_id: {id}");
@@ -101,6 +100,7 @@ impl Call<'_> {
                 tracing::debug!("Deleted file using model: {model}");
             }
         }
+        let server = self.state.server.as_ref();
         reply::success(server, self.caller.auth, &self.data, result, &Object::new())
     }
 

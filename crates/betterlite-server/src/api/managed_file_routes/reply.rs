@@ -49,7 +49,7 @@ pub(super) async fn failure(mut call: Call<'_>, mut error: Failure) -> Response 
         traceback: None,
         logging: None,
     };
-    let logging = &call.state.server.shared.proxy_logging;
+    let logging = call.state.server.shared.proxy_logging.as_ref();
     let _replacement = route_hooks::post_call_failure_hook(logging, hook).await;
     tracing::error!("litellm.proxy.proxy_server.delete_file(): Exception occured - {error}");
     error.param = error_param_for(error.param.as_deref());
