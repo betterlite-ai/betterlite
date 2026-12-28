@@ -918,18 +918,34 @@ fn executor_calls_record_edit_details() {
     log.pre_call(&VideoPreCall {
         input: "rain",
         api_key: "fixture",
-        complete_input_dict: &Params::new(),
+        complete_input_dict: &request(&[("prompt", text("rain"))]),
         api_base: "https://example.test",
-        headers: &Headers::new(),
+        headers: &Headers::from([("x-trace".to_owned(), "east".to_owned())]),
         video_id: "vid_1",
     })
     .unwrap();
     let details = log.logging_object().model_call_details;
     assert_eq!(details.get("input"), Some(&text("rain")));
-    let Some(Json::Object(additional)) = details.get("additional_args") else {
-        panic!("missing video arguments")
-    };
-    assert_eq!(additional.get("video_id"), Some(&text("vid_1")));
+    check_edit_log(&details);
+}
+
+fn check_edit_log(details: &Params) {
+    let expected = request(&[
+        ("video_id", text("vid_1")),
+        ("api_base", text("https://example.test")),
+        (
+            "headers",
+            Json::Object(request(&[("x-trace", text("east"))])),
+        ),
+        (
+            "complete_input_dict",
+            Json::Object(request(&[("prompt", text("rain"))])),
+        ),
+    ]);
+    assert_eq!(
+        details.get("additional_args"),
+        Some(&Json::Object(expected))
+    );
 }
 
 #[rstest]
