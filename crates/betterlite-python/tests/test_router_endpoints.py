@@ -25,7 +25,7 @@ from batch_server import (
     parameter_rows,
 )
 from endpoint_server import GOOD_KEY, EndpointServer
-from pydantic import JsonValue
+from pydantic import InstanceOf, JsonValue, TypeAdapter
 from responses_server import DELTAS, GOOD_MODEL, RESPONSES_PATH, ResponsesServer
 from test_batch_list_cancel import ListServer
 from test_containers_crud import CONTAINER, CONTAINER_NAME, CONTAINERS_PATH, ContainerServer
@@ -88,6 +88,7 @@ class Reference(Protocol):
 
 
 LITELLM: Reference = importlib.import_module("litellm")
+TEXT_REPLY: TypeAdapter[TextCompletionResponse] = TypeAdapter(InstanceOf[TextCompletionResponse])
 
 
 def router_for(
@@ -348,20 +349,18 @@ class TextMocks(TypedDict, total=False):
      "local", True),
 ])
 def test_calls_text(model: str, options: TextMocks, want: str, *, drop: bool) -> None:
-    with closing(EndpointServer()) as server:
-        router = router_for(f"{server.url}/v1", model)
-        original = betterlite.drop_params
-        try:
-            betterlite.drop_params = drop
+    original = betterlite.drop_params
+    try:
+        betterlite.drop_params = drop
+        with closing(EndpointServer()) as server:
+            router = router_for(f"{server.url}/v1", model)
             sync = router.text_completion("public", "hello", **options)
-            match sync, asyncio.run(router.atext_completion("public", "hello", **options)):
-                case TextCompletionResponse() as first, TextCompletionResponse() as second:
-                    assert first.choices[0].text == second.choices[0].text == want
-                case object():
-                    pytest.fail("expected text completions")
-        finally:
-            betterlite.drop_params = original
-        assert [call["path"] for call in server.calls] == ([] if options else [text.TEXT_PATH] * 2)
+            asynchronous = asyncio.run(router.atext_completion("public", "hello", **options))
+    finally:
+        betterlite.drop_params = original
+    choices = [TEXT_REPLY.validate_python(reply).choices[0].text for reply in (sync, asynchronous)]
+    assert choices == [want, want]
+    assert server.counts == ({} if options else {text.TEXT_PATH: 2})
 
 
 @pytest.mark.parametrize("drop", [False, True])
@@ -927,7 +926,8 @@ def test_calls_bytes(kind: str) -> None:
     ('[{"data":[]}]', '[{"data":[]}]'), ("false", "false"), ("null", "null"),
 ])
 def test_calls_plain_json(wire: str, expected: str) -> None:
-    assert answer_from("allm_passthrough_route", wire) == JSON.validate_json(expected)
+    result = answer_from("allm_passthrough_route", wire)
+    assert json.dumps(result, separators=(",", ":")) == expected
 
 
 def test_calls_container_server() -> None:
