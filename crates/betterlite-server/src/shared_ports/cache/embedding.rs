@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,13 +6,12 @@ use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::dispatch::log::TracingCallLog;
 use betterlite_core::dispatch::{Dispatch, NoRules};
 use betterlite_core::operation::embedding::{
-    EmbeddingCall, EmbeddingRequest as DispatchEmbeddingRequest, EmbeddingRoute, route_error,
+    EmbeddingRequest as DispatchEmbeddingRequest, EmbeddingRoute, route_error,
 };
 use betterlite_error::parse::extract_facts;
 use betterlite_error::status::status_error_class;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_redact::secret::Redactor;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
@@ -23,10 +21,16 @@ use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, 
 use crate::app::inference::completion_target::targets::DeploymentPick;
 use crate::pre_call::rewrites::resolve_call_id;
 use crate::routes::chat::call_hooks::CallFailure;
-use crate::routes::embeddings::{dispatch_embedding, failed_route, parse_request};
+use crate::routes::embeddings::vertex::EmbeddingCalls;
+use crate::routes::embeddings::{dispatch_embedding, failed_route};
+
+use self::request::routed_request;
+
+mod azure;
+pub(in crate::shared_ports) mod request;
 
 pub(crate) struct CacheEmbedding {
-    pub(crate) gateway: Arc<dyn EmbeddingCall>,
+    pub(crate) gateway: Arc<EmbeddingCalls>,
     pub(crate) deployments: Arc<dyn DeploymentPick>,
     pub(crate) redactor: Arc<Redactor>,
 }
@@ -39,14 +43,16 @@ impl GenericCallExecutor for CacheEmbedding {
             .pick(&request.args)
             .map_err(|error| GenericError::from(error.class))?;
         set_cache_timeout(&mut deployment, &request.args);
-        let body = parse_cache_body(&request.args).map_err(|error| {
+        let body = routed_request(&request.args).map_err(|error| {
             embedding_failure(route_error(&error, &self.redactor), &self.redactor)
         })?;
+        let credentials = azure::credentials(&deployment, &request.args)?;
+        let calls = self.gateway.bind(credentials);
         let operation = DispatchEmbeddingRequest {
             call_id: resolve_call_id(None),
             model_id: deployment.model_id.clone(),
             request: Box::new(body),
-            calls: Arc::clone(&self.gateway),
+            calls,
         };
         let dispatch = Dispatch::new(
             vec![deployment],
@@ -71,18 +77,6 @@ fn set_cache_timeout(deployment: &mut ChatDeployment, args: &RequestMap) {
         deployment.timeout = timeout;
         deployment.timeout_seconds = seconds;
     }
-}
-
-pub(in crate::shared_ports) fn parse_cache_body(
-    args: &RequestMap,
-) -> Result<EmbeddingRequest, EmbeddingError> {
-    // The router consumes cache metadata and resolves the deployment before the provider reads this body.
-    let inbound: BTreeMap<_, _> = ["model", "input"]
-        .into_iter()
-        .filter_map(|key| args.get(key).map(|value| (key, value)))
-        .collect();
-    let bytes = serde_json::to_vec(&inbound).map_err(|source| EmbeddingError::Body { source })?;
-    parse_request(&bytes)
 }
 
 fn dispatch_failure(failure: CallFailure<DispatchError>, redactor: &Redactor) -> GenericError {

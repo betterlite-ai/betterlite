@@ -13,7 +13,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::caching::lookup::json::cache_value_json;
 use betterlite_models::decisions::{Extra, Json};
-use betterlite_openai::embedding::EmbeddingInput;
+use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -35,7 +35,7 @@ use crate::app::inference::router_calls::router_calls;
 use crate::cache_settings_update::manager::CacheReinit as _;
 use crate::routes::embeddings::embedding_routes;
 use crate::routes::tests::state_in;
-use crate::shared_ports::cache::embedding::parse_cache_body;
+use crate::shared_ports::cache::embedding::request::routed_request;
 use crate::state::ServerState;
 
 #[derive(Clone, Default)]
@@ -48,7 +48,7 @@ async fn record(
     body: String,
 ) -> (StatusCode, &'static str) {
     let path = uri.path();
-    inspect_embedding(path, &headers, &body);
+    inspect_embedding(&uri, &headers, &body);
     if path == "/embeddings" && body.contains("slow embedding") {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -69,7 +69,7 @@ async fn record(
             r#"{"object":"list","model":"spare","data":[{"object":"embedding","index":0,"embedding":[1.25]}],"usage":{"total_tokens":1,"prompt_tokens":1}}"#
         }
         "/embeddings" => {
-            r#"{"object":"list","model":"actual","data":[{"object":"embedding","index":0,"embedding":[0.5]}],"usage":{"total_tokens":1,"prompt_tokens":1}}"#
+            r#"{"object":"list","model":"text-embedding-3-large","data":[{"object":"embedding","index":0,"embedding":[0.5]}],"usage":{"total_tokens":1,"prompt_tokens":1}}"#
         }
         "/direct/embeddings" => {
             r#"{"object":"list","model":"text-embedding-3-small","data":[{"object":"embedding","index":0,"embedding":[2.5]}],"usage":{"total_tokens":1,"prompt_tokens":1}}"#
@@ -81,21 +81,32 @@ async fn record(
     (StatusCode::OK, response)
 }
 
-fn inspect_embedding(path: &str, headers: &HeaderMap, body: &str) {
-    match path {
+fn inspect_embedding(uri: &Uri, headers: &HeaderMap, body: &str) {
+    match uri.path() {
         "/embeddings" => {
             assert_eq!(headers["authorization"], "Bearer healthy");
-            assert!(body.contains("actual"));
+            assert!(body.contains("text-embedding-3-large"));
         }
         "/backup/embeddings" => {
             assert_eq!(headers["authorization"], "Bearer backup-key");
             assert!(body.contains("spare"));
         }
         "/openai/deployments/embed-up/embeddings" => {
-            assert_eq!(headers["api-key"], "azure-embed-key");
+            assert_eq!(headers["authorization"], "Bearer azure-embed-token");
+            assert!(!headers.contains_key("api-key"));
+            assert_eq!(headers["ocp-apim-subscription-key"], "overridden");
+            assert_eq!(headers["x-apikey"], "distinctive-azure-header");
+            assert_eq!(headers["x-extra"], "extra-value");
+            assert_eq!(uri.query(), Some("api-version=2024-10-21"));
+            assert!(!body.contains("azure-embed-token"));
+            assert!(!body.contains("distinctive-azure-header"));
+            assert!(!body.contains("overridden"));
         }
         "/nim/embeddings" => {
             assert_eq!(headers["authorization"], "Bearer nim-embed-key");
+            let wire: Extra = serde_json::from_str(body).unwrap();
+            assert_eq!(wire["input_type"], Json::Text("query".to_owned()));
+            assert_eq!(wire["truncate"], Json::Text("END".to_owned()));
         }
         _ => {}
     }
@@ -134,6 +145,7 @@ async fn gateway_with_timeout(startup_timeout: f64) -> Gateway {
 }
 
 fn router_source(base: &str, startup_timeout: f64) -> String {
+    let azure = azure_row(base);
     format!(
         "
 model_list:
@@ -143,7 +155,7 @@ model_list:
   - model_name: embed
     model_info: {{id: serving}}
     litellm_params:
-      model: openai/actual
+      model: openai/text-embedding-3-large
       api_key: healthy
       api_base: '{base}'
       weight: 1
@@ -153,15 +165,16 @@ model_list:
       ttl: 30
       fallbacks: [{{embed: [backup]}}]
       headers: {{X-ApiKey: distinctive-cache-test-private-key}}
+      dimensions: 99
+      user: fixture-user
+      encoding_format: float
   - model_name: backup
     model_info: {{id: spare}}
     litellm_params: {{model: openai/spare, api_key: backup-key, api_base: '{base}/backup'}}
-  - model_name: azure-embed
-    model_info: {{id: azure-embedding}}
-    litellm_params: {{model: azure/embed-up, api_base: '{base}', api_key: azure-embed-key}}
+{azure}
   - model_name: nim-embed
     model_info: {{id: nim-embedding}}
-    litellm_params: {{model: nvidia_nim/nvidia/nv-embedqa-e5-v5, api_base: '{base}/nim', api_key: nim-embed-key}}
+    litellm_params: {{model: nvidia_nim/nvidia/nv-embedqa-e5-v5, api_base: '{base}/nim', api_key: nim-embed-key, input_type: query, truncate: END}}
 router_settings:
   routing_strategy: simple-shuffle
   fallbacks: [{{embed: [backup]}}]
@@ -172,9 +185,23 @@ litellm_settings:
     )
 }
 
+fn azure_row(base: &str) -> String {
+    format!(
+        "  - model_name: azure-embed
+    model_info: {{id: azure-embedding}}
+    litellm_params:
+      model: azure/embed-up
+      api_base: '{base}'
+      azure_ad_token: azure-embed-token
+      api_version: '2024-10-21'
+      headers: {{ocp-apim-subscription-key: original, X-ApiKey: distinctive-azure-header}}
+      extra_headers: {{Ocp-Apim-Subscription-Key: overridden, X-Extra: extra-value}}"
+    )
+}
+
 fn installed_router(base: &str, startup_timeout: f64) -> Arc<ServerState> {
     let source = router_source(base, startup_timeout);
-    let environment = BTreeMap::new();
+    let environment = BTreeMap::from([("AZURE_API_VERSION".to_owned(), "2024-06-01".to_owned())]);
     let config = ConfigLoader {
         lookup: environment.clone(),
     }
@@ -336,20 +363,19 @@ fn cache_embedding_request_omits_secrets_and_controls() {
         "vertex_ai_credentials":"distinctive-cache-test-private-key","oci_key":"distinctive-cache-test-private-key",
         "headers":{"Ocp-Apim-Subscription-Key":"distinctive-cache-test-private-key"},
         "extra_headers":{"X-ApiKey":"distinctive-cache-test-private-key"},
-        "dimensions":99,"user":"fixture-user","encoding_format":"base64",
+        "dimensions":99,"user":"fixture-user","encoding_format":"base64","drop_params":true,
+        "extra_body":{"params":[{"input_type":"query","oci_key":"distinctive-cache-test-private-key",
+        "headers":{"X-ApiKey":"distinctive-cache-test-private-key"}}]},
         "ttl":30,"fallbacks":[{"embed":["backup"]}],"timeout":5}"#,
     )
     .unwrap();
-    let request = parse_cache_body(&args).unwrap();
-    assert_eq!(request.model.as_deref(), Some("actual"));
-    assert_eq!(
-        request.input,
-        EmbeddingInput::Text("dimension test".to_owned())
-    );
-    assert!(request.passthrough.is_empty());
-    assert_eq!(request.dimensions, None);
-    assert_eq!(request.user, None);
-    assert_eq!(request.encoding_format, None);
+    let request = routed_request(&args).unwrap();
+    let expected = EmbeddingRequest::parse(
+        br#"{"model":"actual","input":"dimension test","dimensions":99,"user":"fixture-user",
+        "encoding_format":"base64","extra_body":{"params":[{"input_type":"query"}]}}"#,
+    )
+    .unwrap();
+    assert_eq!(request, expected);
     assert!(!format!("{request:?}").contains("distinctive-cache-test-private-key"));
 }
 
@@ -400,8 +426,10 @@ async fn dimension_probe_omits_deployment_secrets_and_controls() {
     assert_eq!(seen.len(), 1);
     assert_eq!(seen[0].0, "/embeddings");
     let wire: Extra = serde_json::from_str(&seen[0].1).unwrap();
-    let expected: Extra =
-        serde_json::from_str(r#"{"model":"actual","input":"dimension test"}"#).unwrap();
+    let expected: Extra = serde_json::from_str(
+        r#"{"model":"text-embedding-3-large","input":"dimension test","dimensions":99,"user":"fixture-user","encoding_format":"float"}"#,
+    )
+    .unwrap();
     assert_eq!(wire, expected);
 }
 
