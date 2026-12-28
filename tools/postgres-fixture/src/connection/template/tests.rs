@@ -23,9 +23,8 @@ async fn concurrent_fixtures_clone_one_published_template() {
         database
     };
     // The management tests start four copies of the same schema at once in CI.
-    let (first, second, third, fourth) =
-        tokio::join!(provision(), provision(), provision(), provision());
-    assert_eq!(BTreeSet::from([first, second, third, fourth]).len(), 4);
+    let clones = tokio::join!(provision(), provision(), provision(), provision());
+    assert_eq!(BTreeSet::from(<[String; 4]>::from(clones)).len(), 4);
     let (name, _) = template_name(&schema_statements(&seed).await.unwrap());
     let (admin, _driver) = connect_client(&admin_url).await;
     let row = admin
