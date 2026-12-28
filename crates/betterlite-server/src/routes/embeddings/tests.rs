@@ -3,7 +3,9 @@
 use axum::Router;
 use axum::body::Body;
 use axum::body::to_bytes;
+use axum::extract::FromRequestParts as _;
 use axum::http::{HeaderMap, Request, StatusCode};
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_http::proxy::UpstreamResponse;
@@ -12,6 +14,7 @@ use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::operation::OperationError;
 use betterlite_provider::transform_retry::TransformRetryError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_server_base::auth_context::testing::master_caller;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
@@ -24,7 +27,10 @@ use tokio::time::timeout;
 use tower::ServiceExt as _;
 
 use super::{EmbeddingError, embedding_port_failure, embedding_routes, failed_route, render};
+use crate::api::request_intake::IntakeCaller;
 use crate::route_read_through::ModelReadThrough;
+use crate::routes::tests::state_for;
+use crate::routing::router_weights::scope;
 use crate::server::chat_setup::chat_executor;
 use crate::server::chat_setup::provider_call::{CallError, Runtimes};
 use crate::server::shared_state::shared;
@@ -39,6 +45,34 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(serde::Deserialize)]
 struct ErrorEnvelope {
     error: ErrorFields,
+}
+
+#[tokio::test]
+async fn embedding_defaults_leave_bedrock_chat_id_and_saved_weight_unchanged() {
+    let source = "model_list:
+- model_name: g
+  litellm_params: {model: openai/gpt-4, weight: 1}
+- model_name: g
+  litellm_params: {model: bedrock/anthropic.claude-v2, aws_region_name: eu-west-1, top_p: 0.7}";
+    let loader = ConfigLoader {
+        lookup: BTreeMap::new(),
+    };
+    let original = state_for(&loader.load(&source.replace(", top_p: 0.7", "")).unwrap());
+    let expected = &original.executor.deployments[1].model_id;
+    let state = state_for(&loader.load(source).unwrap());
+    assert_eq!(&state.executor.deployments[1].model_id, expected);
+    let saved = format!(r#"{{"router_settings":{{"weights":{{"g":{{"{expected}":1}}}}}}}}"#);
+    let mut auth = master_caller();
+    let fields = serde_json::from_str(&saved).unwrap();
+    auth.principal.source_key.0 = Some(UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap());
+    let mut parts = Request::new(()).into_parts().0;
+    parts.extensions.insert(auth);
+    parts.extensions.insert(Arc::clone(&state));
+    let caller = IntakeCaller::from_request_parts(&mut parts, &())
+        .await
+        .unwrap();
+    let choice = scope(&caller, Some("g")).await;
+    assert_eq!(&choice.pick(&state.executor).unwrap().model_id, expected);
 }
 
 #[derive(serde::Deserialize)]

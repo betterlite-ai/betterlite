@@ -12,9 +12,11 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::provider::embedding::Adapter;
+use betterlite_router::catalog_updates::entries::{ModelEntry, deployment_inputs};
 use futures_util::future::join;
 use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
@@ -709,6 +711,11 @@ async fn hub_preserves_input_defaults_and_private_query(
     let router = gateway(&params, "", BTreeMap::new(), None);
     let (headers, answer) = exchange(router, input, StatusCode::OK).await;
     assert_eq!(headers["x-litellm-model-api-base"], base);
+    let row: ModelEntry =
+        serde_saphyr::from_str(&format!("model_name: emb\nlitellm_params: {{{params}}}")).unwrap();
+    let catalog = deployment_inputs(&[row], &[]);
+    let id = headers["x-litellm-model-id"].to_str().unwrap();
+    assert_eq!(catalog[0].model_info["id"], Json::Text(id.to_owned()));
     check_reply(&answer, (tokens, tokens, tokens));
     let sent = service.finish().unwrap();
     assert_eq!(sent.line, "POST /hub?version=1 HTTP/1.1");
