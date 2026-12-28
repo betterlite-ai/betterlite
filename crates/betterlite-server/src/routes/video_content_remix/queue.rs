@@ -1,5 +1,6 @@
 mod retrieve;
 use super::creation::{Creator, Creators, HostedVllm};
+use super::openai::form_parts;
 use super::openai::{AuthorizationError, Failure, OpenAi, params_api_key};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::fal::video_prepare::{create, decode, params, settings, urls};
@@ -22,6 +23,10 @@ use betterlite_core::api::videos_http_transport::video_config::{
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_openai::edenai_common::EdenAiEnv;
+use betterlite_openai::edenai_videos::{self, EdenAiVideoError, PlanInput};
+use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
+use betterlite_openai::videos::create::VideoCreate;
 use secrecy::SecretString;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio::sync::OnceCell;
@@ -69,6 +74,7 @@ impl Creators {
                     .map_err(|error| AuthorizationError::Runway(Arc::new(error))),
             ),
             openai: Creator::OpenAi(hosted.openai.clone()),
+            eden: Creator::Eden(Eden::from(&hosted)),
             hosted: Creator::Hosted(hosted),
         }
     }
@@ -194,5 +200,81 @@ pub(super) fn upstream(raw: &UpstreamResponse) -> UpstreamReply {
         status: raw.status,
         headers: content::joined_headers(&raw.headers),
         body: raw.body.clone(),
+    }
+}
+
+// The inherited video operations use the same upload and pooled client as the OpenAI transport.
+pub(super) struct Eden {
+    pub(super) openai: OpenAi,
+    pub(super) env: EdenAiEnv,
+}
+
+impl From<&HostedVllm> for Eden {
+    fn from(host: &HostedVllm) -> Self {
+        let vars = &host.environment;
+        Self {
+            openai: host.openai.clone(),
+            env: EdenAiEnv {
+                api_base: vars.get("EDENAI_API_BASE").cloned(),
+                api_key: vars.get("EDENAI_API_KEY").cloned().map(SecretString::from),
+                global_api_key: None,
+            },
+        }
+    }
+}
+
+impl Eden {
+    pub(super) fn headers(
+        &self,
+        model: &str,
+        headers: &Headers,
+        key: Option<&SecretString>,
+        params: Option<&Params>,
+    ) -> Result<Headers, EdenAiVideoError> {
+        let plan = edenai_videos::plan(&PlanInput {
+            model,
+            headers: &headers.clone().into_iter().collect(),
+            api_key: key,
+            litellm_params_api_key: params_api_key(params).as_ref(),
+            api_base: None,
+            env: &self.env,
+        })?;
+        Ok(plan.headers.into_iter().collect())
+    }
+
+    // The creation and list header traits are infallible. Reject missing credentials here before the send.
+    pub(super) fn url(
+        &self,
+        model: &str,
+        base: Option<&str>,
+        params: &Params,
+    ) -> Result<String, Failure> {
+        let key = params_api_key(Some(params));
+        let input = PlanInput {
+            model,
+            headers: &BTreeMap::new(),
+            api_key: None,
+            litellm_params_api_key: key.as_ref(),
+            api_base: base,
+            env: &self.env,
+        };
+        Ok(edenai_videos::plan(&input)?.url)
+    }
+
+    pub(super) fn create(
+        &self,
+        model: &str,
+        prompt: &str,
+        params: &Params,
+        base: &str,
+    ) -> Result<(Params, RequestFiles, String), Failure> {
+        let options: VideoCreate = transcode(params)?;
+        let media = self
+            .openai
+            .upload
+            .as_ref()
+            .map(|file| MediaBody::Bytes(&file.bytes));
+        let form = edenai_videos::create_request(model, prompt, base, &options, media);
+        form_parts(&form.fields, form.files, form.api_base)
     }
 }

@@ -18,6 +18,7 @@ use betterlite_core::api::video_router_calls::types::VideoUpload;
 use betterlite_core::api::video_selection::{
     VideoConfigTag, error::VideoSelectionError, get_provider_video_config,
 };
+use betterlite_core::api::video_status_transport::error::{ProviderFailure, provider_failure};
 use betterlite_core::api::videos_http_transport::video_config::{
     Headers, Params, RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging, VideoReply,
     VideoRequestContext, request_file,
@@ -25,6 +26,7 @@ use betterlite_core::api::videos_http_transport::video_config::{
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_openai::edenai_videos::EdenAiVideoError;
 use betterlite_openai::error::ProviderError;
 use betterlite_openai::hosted_vllm_media::videos::HostedVllmVideoError;
 use betterlite_openai::openai_video_identifiers::multipart::{MediaBody, MultipartPart};
@@ -58,6 +60,8 @@ pub(super) enum AuthorizationError {
 pub(super) enum Failure {
     #[error(transparent)]
     Video(#[from] VideoError),
+    #[error(transparent)]
+    Eden(#[from] EdenAiVideoError),
     #[error(transparent)]
     Shape(#[from] ResponseRewriteError),
     #[error("the route does not support this video operation")]
@@ -271,5 +275,21 @@ impl VideoRemixListConfig for OpenAi {
         headers: ErrorHeaders,
     ) -> ProviderError {
         get_error_class(message, status_code, text_headers(headers))
+    }
+}
+
+pub(super) fn eden_error(error: EdenAiVideoError) -> ProviderFailure {
+    match error {
+        EdenAiVideoError::EdenAi(reply) => ProviderFailure {
+            message: reply.message,
+            status_code: Some(reply.status_code),
+            headers: Some(reply.headers.into_iter().collect()),
+        },
+        EdenAiVideoError::MissingKey(missing) => ProviderFailure {
+            message: missing.to_string(),
+            status_code: Some(missing.status_code),
+            headers: None,
+        },
+        EdenAiVideoError::Video(source) => provider_failure(source),
     }
 }

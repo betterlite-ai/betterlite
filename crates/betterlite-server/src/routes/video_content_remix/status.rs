@@ -32,13 +32,17 @@ use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::videos::VideoOptions;
 use betterlite_openai::videos::config::complete_url;
 use betterlite_openai::videos::segment::path_url;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use serde::Deserialize;
 
 use super::creation::{Creator, Creators};
-use super::openai::OpenAi;
+use super::openai::{OpenAi, eden_error};
+use super::queue::Eden;
 use super::sdk::{Calls, NoBlockingClient, rejected};
+use betterlite_core::api::fal::video_results::content::joined_headers;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_generation_call::providers::VideoGenerationProviders;
+use betterlite_openai::edenai_common::endpoint_url;
+use betterlite_openai::edenai_videos;
 
 // AsyncHTTPHandler over the gateway's pooled client
 pub(super) struct PooledStatus(ProxiedClient);
@@ -89,6 +93,7 @@ impl VideoStatusProviders for Creators {
         };
         match config {
             Creator::OpenAi(openai) => Ok(Some(openai)),
+            Creator::Eden(eden) => Ok(Some(eden)),
             Creator::Queued(queue) => Ok(Some(queue)),
             Creator::Hosted(_) => Ok(None),
         }
@@ -207,8 +212,6 @@ fn status_call<'call>(
         kwargs: input.kwargs,
     };
     let factories = &calls.caller.providers;
-    let redactor =
-        Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(|error| rejected(error.to_string()))?;
     let caller = VideoStatusCaller {
         providers: Creators::for_call(calls.hosted.clone(), calls.now.timestamp(), &request.kwargs),
         handler: VideoStatusHandler {
@@ -216,10 +219,80 @@ fn status_call<'call>(
             logging: env,
             converter: &StatusConverter,
         },
-        redactor,
+        redactor: calls.caller.redactor.clone(),
         request_timeout: calls.caller.request_timeout,
     };
     Ok((caller, request))
 }
 
 type StatusCaller<'call> = VideoStatusCaller<Creators, VideoStatusHandler<'call, OpenAi>>;
+
+impl VideoErrorClasses for Eden {
+    fn get_error_class(&self, message: &str, status: u16, headers: &Headers) -> BaseLlmException {
+        error_class(message, status, headers)
+    }
+}
+
+#[async_trait]
+impl VideoStatusConfig for Eden {
+    type SyncClient = NoBlockingClient;
+    type AsyncClient = PooledStatus;
+
+    fn validate_environment(
+        &self,
+        request: VideoEnvironment<'_>,
+    ) -> Result<Headers, ProviderFailure> {
+        self.headers(
+            request.model,
+            request.headers,
+            request.api_key,
+            request.litellm_params,
+        )
+        .map_err(eden_error)
+    }
+
+    fn get_complete_url(
+        &self,
+        _model: &str,
+        api_base: Option<&str>,
+        _params: &Params,
+    ) -> Result<String, ProviderFailure> {
+        Ok(endpoint_url(api_base, "videos", &self.env))
+    }
+
+    // ast-grep-ignore: no-long-names
+    fn transform_video_status_retrieve_request(
+        &self,
+        id: &str,
+        context: VideoRequestContext<'_>,
+    ) -> Result<(String, Params), ProviderFailure> {
+        self.openai
+            .transform_video_status_retrieve_request(id, context)
+    }
+
+    // ast-grep-ignore: no-long-names
+    fn transform_video_status_retrieve_response(
+        &self,
+        reply: VideoReply<'_>,
+        _client: Option<&NoBlockingClient>,
+    ) -> Result<VideoObject, ProviderFailure> {
+        let raw = reply.raw_response;
+        let video = edenai_videos::status_response(
+            raw.status,
+            &raw.body,
+            reply.custom_llm_provider,
+            &joined_headers(&raw.headers),
+        )
+        .map_err(eden_error)?;
+        transcode(&video).map_err(provider_failure)
+    }
+
+    // ast-grep-ignore: no-long-names
+    async fn async_transform_video_status_retrieve_response(
+        &self,
+        reply: VideoReply<'_>,
+        _client: Option<&PooledStatus>,
+    ) -> Result<VideoObject, ProviderFailure> {
+        self.transform_video_status_retrieve_response(reply, None)
+    }
+}

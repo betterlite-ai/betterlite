@@ -1,13 +1,16 @@
 use std::collections::BTreeMap;
 
-use super::queue::Queue;
+use super::queue::{Eden, Queue};
 use betterlite_core::api::bfl::edit::media::SuppliedMedia;
+use betterlite_core::api::fal::video_results::content::joined_headers;
 use betterlite_core::api::fal::video_results::error::VideoResultsError;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::runway::video_lifecycle::error::VideoLifecycleError;
 use betterlite_core::api::video_generation_call::providers::{
     VideoGenerationConfig, VideoGenerationProviders, openai_video_params,
 };
 use betterlite_models::decisions::Json;
+use betterlite_openai::edenai_videos::{self, EdenAiVideoError};
 // ast-grep-ignore: no-long-names
 use betterlite_core::api::video_records::{VideoCreateOptionalRequestParams, VideoObject};
 use betterlite_core::api::video_selection::VideoConfigTag;
@@ -19,10 +22,9 @@ use betterlite_core::api::videos_http_transport::video_config::{
     VideoReply, VideoRequestContext,
 };
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
-use betterlite_openai::hosted_vllm_media::videos::{self, VideoFormRequest};
-use betterlite_openai::openai_video_identifiers::multipart::MediaBody;
+use betterlite_openai::hosted_vllm_media::videos;
 
-use super::openai::{Failure, OpenAi, form_parts, params_api_key};
+use super::openai::{Failure, OpenAi, params_api_key};
 
 // HostedVLLMVideoConfig extends OpenAIVideoConfig, so the hosted config keeps the OpenAI one for what it inherits
 #[derive(Clone)]
@@ -37,6 +39,7 @@ pub(super) struct HostedVllm {
 pub(super) enum Creator {
     OpenAi(OpenAi),
     Hosted(HostedVllm),
+    Eden(Eden),
     Queued(Queue),
 }
 
@@ -45,6 +48,7 @@ pub(super) struct Creators {
     pub(super) runway: Creator,
     pub(super) openai: Creator,
     pub(super) hosted: Creator,
+    pub(super) eden: Creator,
 }
 
 impl VideoGenerationProviders for Creators {
@@ -57,10 +61,8 @@ impl VideoGenerationProviders for Creators {
             VideoConfigTag::HostedVllm(_) => Some((&self.hosted, &self.hosted)),
             VideoConfigTag::RunwayMl => Some((&self.runway, &self.runway)),
             VideoConfigTag::FalAi => Some((&self.fal, &self.fal)),
-            VideoConfigTag::Azure
-            | VideoConfigTag::EdenAi
-            | VideoConfigTag::Gemini
-            | VideoConfigTag::VertexAi => None,
+            VideoConfigTag::EdenAi => Some((&self.eden, &self.eden)),
+            VideoConfigTag::Azure | VideoConfigTag::Gemini | VideoConfigTag::VertexAi => None,
         }
     }
 }
@@ -76,6 +78,11 @@ impl Creator {
             Self::OpenAi(openai) | Self::Hosted(HostedVllm { openai, .. }) => {
                 openai.transform_video_content_response(response, logging)
             }
+            Self::Eden(_) => Ok(edenai_videos::content_response(
+                response.status,
+                &response.body,
+                &joined_headers(&response.headers),
+            )?),
             Self::Queued(_) => Err(Failure::Operation),
         }
     }
@@ -84,36 +91,9 @@ impl Creator {
         match self {
             Self::OpenAi(openai) => openai,
             Self::Hosted(hosted) => &hosted.openai,
+            Self::Eden(eden) => &eden.openai,
             Self::Queued(queue) => &queue.openai,
         }
-    }
-}
-
-impl HostedVllm {
-    fn create_request(
-        &self,
-        model: &str,
-        prompt: &str,
-        optional_params: &Params,
-        context: VideoRequestContext<'_>,
-    ) -> Result<(Params, RequestFiles, String), Failure> {
-        let media = self
-            .openai
-            .upload
-            .as_ref()
-            .map(|upload| MediaBody::Bytes(upload.bytes.as_slice()));
-        let request = VideoFormRequest {
-            params: optional_params,
-            allowed_hosts: &self.allowed_hosts,
-        };
-        let form = videos::transform_video_create_request(
-            model,
-            prompt,
-            context.api_base,
-            request,
-            media,
-        )?;
-        form_parts(&form.fields, form.files, form.api_base)
     }
 }
 
@@ -135,7 +115,7 @@ impl VideoGenerationConfig for Creator {
         _drop_params: bool,
     ) -> Params {
         let mut params = openai_video_params(options);
-        if matches!(self, Self::Queued(_))
+        if matches!(self, Self::Queued(_) | Self::Eden(_))
             && let Some(SuppliedMedia::Text(text)) = &options.input_reference
         {
             params.insert("input_reference".to_owned(), Json::Text(text.clone()));
@@ -150,6 +130,14 @@ impl VideoHttpConfig for Creator {
     fn validate_environment(&self, request: VideoEnvironment<'_>) -> Headers {
         match self {
             Self::OpenAi(openai) => openai.validate_environment(request),
+            Self::Eden(eden) => eden
+                .headers(
+                    request.model,
+                    request.headers,
+                    request.api_key,
+                    request.litellm_params,
+                )
+                .unwrap_or_default(),
             Self::Queued(queue) => queue.headers(request.headers).unwrap_or_default(),
             // the hosted config sets Authorization over the headers it was handed
             Self::Hosted(hosted) => videos::validate_environment(
@@ -171,6 +159,7 @@ impl VideoHttpConfig for Creator {
     ) -> Result<String, Failure> {
         match self {
             Self::Queued(queue) => queue.base(api_base),
+            Self::Eden(eden) => eden.url(model, api_base, litellm_params),
             Self::OpenAi(openai) => openai.get_complete_url(model, api_base, litellm_params),
             Self::Hosted(hosted) => {
                 videos::get_complete_url(api_base, &hosted.environment).map_err(Failure::Hosted)
@@ -179,7 +168,7 @@ impl VideoHttpConfig for Creator {
     }
 
     fn use_multipart_form_data(&self) -> bool {
-        !matches!(self, Self::Queued(_))
+        matches!(self, Self::OpenAi(_) | Self::Hosted(_))
     }
 
     fn transform_video_create_request(
@@ -194,6 +183,7 @@ impl VideoHttpConfig for Creator {
                 openai.transform_video_create_request(model, prompt, optional_params, context)
             }
             Self::Queued(queue) => queue.create(model, prompt, optional_params, context.api_base),
+            Self::Eden(eden) => eden.create(model, prompt, optional_params, context.api_base),
             Self::Hosted(hosted) => hosted.create_request(model, prompt, optional_params, context),
         }
     }
@@ -207,6 +197,14 @@ impl VideoHttpConfig for Creator {
     ) -> Result<VideoObject, Failure> {
         if let Self::Queued(queue) = self {
             return queue.created(model, &reply, request_data);
+        }
+        if let Self::Eden(_) = self {
+            let video = edenai_videos::create_response(
+                model,
+                &reply.raw_response.body,
+                reply.custom_llm_provider,
+            )?;
+            return Ok(transcode(&video)?);
         }
         self.openai()
             .transform_video_create_response(model, reply, request_data)
@@ -248,6 +246,13 @@ impl VideoHttpConfig for Creator {
     }
     fn error_facts(&self, error: &Failure) -> ErrorFacts {
         let mut facts = self.openai().error_facts(error);
+        if let Failure::Eden(EdenAiVideoError::EdenAi(reply)) = error {
+            facts.status_code = Some(reply.status_code);
+            facts.headers.extend(reply.headers.clone());
+        }
+        if let Failure::Eden(EdenAiVideoError::MissingKey(missing)) = error {
+            facts.status_code = Some(missing.status_code);
+        }
         if let Failure::Result(VideoResultsError::Upstream(reply)) = error {
             facts.status_code = Some(reply.status_code);
             facts.headers.extend(reply.headers.clone());

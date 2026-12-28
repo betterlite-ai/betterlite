@@ -43,6 +43,7 @@ use serde::de::DeserializeOwned;
 use super::creation::{Creators, HostedVllm};
 use super::openai::{Failure as TransformError, OpenAi};
 use super::provider_headers::ProviderHeadersHandler;
+use super::queue::Eden;
 use super::status::status;
 use super::videos::{generation, list};
 
@@ -213,11 +214,12 @@ impl Calls {
     // Remix and list read the same configs, redactor and timeout
     pub(super) fn deps<'deps, 'env>(
         &'deps self,
+        configs: &'deps Eden,
         logging: &'deps mut LoggingState,
         env: &'deps PrePostEnv<'env>,
     ) -> VideoCallDeps<'deps, 'env> {
         VideoCallDeps {
-            configs: &self.caller.providers,
+            configs,
             logging,
             env,
             redactor: &self.caller.redactor,
@@ -255,9 +257,10 @@ impl Direct for Calls {
             source: self.caller.providers.clone(),
         };
         let env = self.env();
+        let configs = Eden::from(&self.hosted);
         let answer = Box::pin(avideo_remix(RemixRequest {
             transport: &transport,
-            deps: self.deps(&mut logging, &env),
+            deps: self.deps(&configs, &mut logging, &env),
             call: &VideoRemixCall::from(input),
             client: None,
         }))
