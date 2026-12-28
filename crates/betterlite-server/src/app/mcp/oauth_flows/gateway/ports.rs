@@ -132,6 +132,7 @@ impl AuthorizeSubjectToken for Access {
             let mut rejected = denial(*errors::denied(error));
             let team = request.headers.get("x-litellm-team-id").map(String::as_str);
             if required_team(&rejected.source, team) {
+                // A skipped fallback candidate cannot explain a later membership denial.
                 rejected.database_cause = cause.get().cloned();
             }
             rejected
@@ -145,8 +146,7 @@ impl AuthorizeSubjectToken for Access {
     }
 }
 
-// TeamUnavailable is a 404. Only mandatory header selection masks it as a 403.
-// The DB fallback scan skips unavailable candidates before making its own decision.
+// Selecting a team by header can mask a TeamUnavailable 404 as a 403.
 fn required_team(source: &DenialSource, header: Option<&str>) -> bool {
     let DenialSource::Proxy { code } = source else {
         return false;
