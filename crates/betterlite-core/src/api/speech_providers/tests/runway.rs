@@ -706,7 +706,20 @@ async fn speech_retry_exhausted() {
     assert!(retry.lock().unwrap().is_none());
 }
 
+fn chunked_creation(extension: &str, trailers: &str) -> Vec<u8> {
+    let (first, second) = CREATE.split_at_checked(10).unwrap();
+    format!(
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+         {:x}{extension}\r\n{first}\r\n{:x}{extension}\r\n{second}\r\n0\r\n{trailers}\r\n",
+        first.len(),
+        second.len()
+    )
+    .into_bytes()
+}
+
 #[rstest]
+#[case::extension_limit(true, &chunked_creation(&format!(";{}", "x".repeat(9216)), ""))]
+#[case::trailer_count(true, &chunked_creation("", &"X-Tag: a\r\n".repeat(101)))]
 #[case::disconnect(false, b"")]
 #[case::malformed(false, b"HTTP/1.1 200 OK\r\nno-colon\r\n\r\n")]
 #[case::truncated(false, b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{")]

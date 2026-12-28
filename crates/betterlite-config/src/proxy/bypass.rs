@@ -53,7 +53,8 @@ fn pattern(entry: &str) -> Option<Url> {
     if entry.is_empty() {
         return None;
     }
-    if let Some((scheme, authority)) = entry.split_once("://") {
+    if let Some((scheme, suffix)) = entry.split_once("://") {
+        let authority = suffix.split(['/', '?', '#']).next()?;
         if authority.is_empty() || authority.starts_with(':') {
             return Url::parse(&format!("{scheme}://*{authority}")).ok();
         }

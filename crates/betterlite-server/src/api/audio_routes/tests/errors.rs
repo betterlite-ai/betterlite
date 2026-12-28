@@ -59,11 +59,42 @@ async fn speech_tunnel(proxy: &TcpListener, establish: bool) -> TcpStream {
     socket
 }
 
+enum ConnectFailure {
+    BeforeReply,
+    Eof,
+    Reset,
+    Alert,
+}
+
+async fn fail_tunnel(proxy: &TcpListener, failure: ConnectFailure) {
+    let establish = !matches!(failure, ConnectFailure::BeforeReply);
+    let initial = speech_tunnel(proxy, establish).await;
+    if !establish {
+        return;
+    }
+    // Wait for the ClientHello so the failure happens after the client accepted CONNECT.
+    let mut hello = LazyConfigAcceptor::new(Acceptor::default(), initial)
+        .await
+        .unwrap();
+    match failure {
+        ConnectFailure::BeforeReply | ConnectFailure::Eof => {}
+        ConnectFailure::Reset => hello.io.set_zero_linger().unwrap(),
+        // TLS fatal handshake_failure.
+        ConnectFailure::Alert => hello
+            .io
+            .write_all(b"\x15\x03\x03\x00\x02\x02\x28")
+            .await
+            .unwrap(),
+    }
+}
+
 #[rstest]
-#[case::before_reply(false)]
-#[case::during_tls(true)]
+#[case::before_reply(ConnectFailure::BeforeReply)]
+#[case::during_tls(ConnectFailure::Eof)]
+#[case::reset(ConnectFailure::Reset)]
+#[case::fatal_alert(ConnectFailure::Alert)]
 #[tokio::test]
-async fn speech_httpx_connect_eof(#[case] during_tls: bool) {
+async fn speech_httpx_connect_retry(#[case] failure: ConnectFailure) {
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = proxy.local_addr().unwrap();
     let source = format!(
@@ -71,17 +102,7 @@ async fn speech_httpx_connect_eof(#[case] during_tls: bool) {
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
     let serve_proxy = async {
-        let initial = speech_tunnel(&proxy, during_tls).await;
-        if during_tls {
-            // Draining the ClientHello lets the proxy close with a clean EOF.
-            drop(
-                LazyConfigAcceptor::new(Acceptor::default(), initial)
-                    .await
-                    .unwrap(),
-            );
-        } else {
-            drop(initial);
-        }
+        fail_tunnel(&proxy, failure).await;
         let retry = speech_tunnel(&proxy, true).await;
         let mut tls = speech_tls(b"http/1.1").accept(retry).await.unwrap();
         assert!(receive(&mut tls).await.starts_with("POST /v1/t2a_v2 "));
@@ -125,18 +146,25 @@ async fn speech_tls_alert_after_post() {
         .unwrap_err();
 }
 
+#[rstest]
+#[case::prefixed("minimax/voice-v1", "voice-v1")]
+#[case::explicit_provider("tts-1, custom_llm_provider: minimax", "tts-1")]
 #[tokio::test]
-async fn custom_minimax_speech_format() {
+async fn custom_minimax_speech_format(#[case] declaration: &str, #[case] model: &str) {
     let server = serve_each(vec![reply("200 OK", &[], AUDIO)]).unwrap();
     let base = server.address;
     let source = format!(
-        "model_list:\n  - model_name: tts\n    model_info: {{mode: audio_speech}}\n    litellm_params: {{model: minimax/voice-v1, api_base: 'http://{base}', api_key: deployed, response_format: wav}}"
+        "model_list:\n  - model_name: tts\n    model_info: {{mode: audio_speech}}\n    litellm_params: {{model: {declaration}, api_base: 'http://{base}', api_key: deployed, response_format: wav}}"
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
     let response = post_json(state, "/v1/audio/speech", SPEECH_BODY).await;
     assert_eq!(body_bytes(response).await, b"ID3");
     let calls = server.finish().unwrap();
     let payload: JsonValue = serde_json::from_str(&calls.first().unwrap().body).unwrap();
+    assert_eq!(
+        payload.get("model").and_then(JsonValue::as_str),
+        Some(model)
+    );
     assert_eq!(
         payload
             .pointer("/audio_setting/format")
@@ -699,6 +727,10 @@ fn speech_httpx_proxy_url_matching(
 #[case::scheme_mount("HTTPS_PROXY", "all://", true)]
 #[case::all_mount("ALL_PROXY", "all://", false)]
 #[case::same_scheme("HTTPS_PROXY", "https://", false)]
+#[case::hostless_path("ALL_PROXY", "https:///", false)]
+#[case::hostless_tie("HTTPS_PROXY", "https:///", true)]
+#[case::hostless_query("ALL_PROXY", "https://?q", false)]
+#[case::hostless_fragment("ALL_PROXY", "https://#fragment", false)]
 #[case::same_priority("ALL_PROXY", "all://*", true)]
 #[case::scheme_beats_all("ALL_PROXY", "https://*", false)]
 #[case::host_mount("HTTPS_PROXY", "runwayml.com", false)]

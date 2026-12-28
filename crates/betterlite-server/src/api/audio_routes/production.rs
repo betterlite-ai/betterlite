@@ -43,7 +43,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 const OPENAI_MAX_RETRIES: u32 = 2;
-const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral", "minimax", "runwayml"];
+const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral"];
 const TRANSCRIPTION_PROVIDERS: &[&str] = &[
     "elevenlabs",
     "deepgram",
@@ -64,20 +64,21 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
     async fn speech(&self, mut call: SpeechCallInput<'_>) -> Result<ServedSpeech, AudioFailure> {
         let (executor, state) = self.executor.resources();
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
-        let index = executor
-            .deployments
-            .iter()
-            .position(|entry| ptr::addr_eq(entry, deployment));
-        if let Some(defaults) =
-            state.and_then(|server| server.config.sections.speech_call.deployments.get(index?))
-        {
+        let rows = &executor.deployments;
+        let index = rows.iter().position(|row| ptr::addr_eq(row, deployment));
+        let options = state.map(|server| &server.config.sections.speech_call.deployments);
+        if let Some(defaults) = options.and_then(|entries| entries.get(index?)) {
             call.inherit(defaults)?;
         }
-        if let Some(model) = deployment.litellm_model.strip_prefix("vertex_ai/") {
-            let server = state.ok_or_else(|| unsupported(deployment))?;
-            return vertex::speech(server, deployment, model, call, &self.vertex_mint).await;
+        let server = || state.ok_or_else(|| unsupported(deployment));
+        if let Some(model) = speech::submission_model(deployment) {
+            return speech::speech(server()?, call, deployment, index, model).await;
         }
-        let voxtral = deployment.litellm_model.strip_prefix("mistral/");
+        let name = &deployment.litellm_model;
+        if let Some(model) = name.strip_prefix("vertex_ai/") {
+            return vertex::speech(server()?, deployment, model, call, &self.vertex_mint).await;
+        }
+        let voxtral = name.strip_prefix("mistral/");
         if let Some(model) = voxtral.or(openai_model(deployment, SPEECH_PROVIDERS)?) {
             let request = SpeechRequest {
                 model,
@@ -86,7 +87,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 options: &call.options,
             };
             let response = if voxtral.is_some() {
-                let config = &state.ok_or_else(|| unsupported(deployment))?.config;
+                let config = &server()?.config;
                 let audio = Audio::bind(&executor.client, &executor.redactor, config, deployment);
                 let reply = audio.speak(request).await;
                 reply.map_err(|error| AudioFailure::Other(audio.failure(&error)))?
@@ -100,8 +101,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 api_base: deployment.api_base.clone(),
             });
         }
-        let server = state.ok_or_else(|| unsupported(deployment))?;
-        speech::speech(server, call, deployment, index).await
+        speech::speech(server()?, call, deployment, index, name).await
     }
     async fn transcription(
         &self,

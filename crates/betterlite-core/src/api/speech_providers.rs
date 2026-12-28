@@ -34,7 +34,11 @@ fn retry_submission(
                         || cause.downcast_ref::<IoError>().is_some_and(|socket| {
                             matches!(
                                 socket.kind(),
-                                ErrorKind::ConnectionRefused | ErrorKind::UnexpectedEof
+                                ErrorKind::ConnectionRefused
+                                    | ErrorKind::ConnectionReset
+                                    | ErrorKind::UnexpectedEof
+                                    // rustls reports handshake alerts as InvalidData during connect.
+                                    | ErrorKind::InvalidData
                             )
                         })
                 });
@@ -86,14 +90,9 @@ fn framing_error(error: &IoError) -> bool {
     // Hyper's chunk decoder and TLS share IO error kinds. Only replay known HTTP framing errors.
     let message = error.to_string().to_ascii_lowercase();
     message.starts_with("invalid chunk ")
-        || message.starts_with("chunk extensions ")
-        || message.starts_with("chunk trailers ")
         || message.starts_with("invalid trailer ")
         || message.starts_with("invalid header ")
-        || matches!(
-            message.as_str(),
-            "partial header" | "too many headers" | "invalid new line"
-        )
+        || matches!(message.as_str(), "partial header" | "invalid new line")
 }
 
 mod tests;

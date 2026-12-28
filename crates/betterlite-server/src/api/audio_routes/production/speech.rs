@@ -17,7 +17,7 @@ use betterlite_http::error::HttpError;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http::tls::{TlsError, apply_policy};
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_router::routing_timeouts::plan::{
     DeploymentTimeouts, RequestTimeouts, select_timeouts,
@@ -33,34 +33,37 @@ use super::support::{Routing, call_logging, has_slug};
 use crate::routing::routing_timeouts;
 use crate::state::ServerState;
 
+pub(super) fn submission_model(deployment: &ChatDeployment) -> Option<&str> {
+    // The resolved model includes custom_llm_provider even when the configured name is bare.
+    match &deployment.provider {
+        Provider::Unsupported { model } if has_slug(model, &["minimax", "runwayml"]) => Some(model),
+        Provider::OpenAi { .. } | Provider::Unsupported { .. } => None,
+    }
+}
+
 pub(super) async fn speech(
     state: &ServerState,
     call: SpeechCallInput<'_>,
     deployment: &ChatDeployment,
     index: Option<usize>,
+    model: &str,
 ) -> Result<ServedSpeech, AudioFailure> {
     let routing = Routing::new(state);
-    let tasks = task_client(state, &deployment.litellm_model, &routing.environment).await?;
-    let submission = Submission::resolve(
-        state,
-        deployment,
-        index,
-        &routing.environment,
-        &call.timeouts,
-    )?;
+    let env = &routing.environment;
+    let tasks = task_client(state, model, env).await?;
+    let submission = Submission::resolve(state, deployment, index, env, &call.timeouts)?;
     let initial = submission.initial(state, deployment).await?;
     let snapshot = state.shared.model_cost.load();
     let context = routing.context(&snapshot.catalog);
     let settings = &state.config.sections.speech_call;
     let configs = SpeechProviderConfigs::default();
-    let (request, runway_versions) = call.provider_request(deployment, submission.timeout.0)?;
+    let (request, versions) = call.provider_request(deployment, model, submission.timeout.0)?;
     let clients = SpeechClients {
         shared: &initial,
         tasks: &tasks,
-        deployment: has_slug(&deployment.litellm_model, &["minimax", "runwayml"])
-            .then_some(deployment.model_id.as_str()),
+        deployment: submission_model(deployment).map(|_| deployment.model_id.as_str()),
         httpx: submission.httpx,
-        runway_versions: &runway_versions,
+        runway_versions: &versions,
         fresh: || async { submission.client(state).await.ok() },
     };
     let operations = ProviderSpeechOperations {
@@ -83,7 +86,7 @@ pub(super) async fn speech(
     let audio = dispatch
         .speech(&request, &mut logging, &state.executor.redactor)
         .await
-        .map_err(|error| failure(error, &deployment.litellm_model, &state.executor.redactor))?;
+        .map_err(|error| failure(error, model, &state.executor.redactor))?;
     Ok(served(audio, deployment))
 }
 
@@ -108,7 +111,7 @@ fn submission_timeout(
     index: Option<usize>,
     request: &RequestTimeouts,
 ) -> Result<Seconds, AudioFailure> {
-    if !has_slug(&deployment.litellm_model, &["minimax", "runwayml"]) {
+    if submission_model(deployment).is_none() {
         return Ok(Seconds(deployment.timeout_seconds));
     }
     let settings = routing_timeouts::resolve(&state.config.sections.routing_timeouts)
@@ -175,7 +178,7 @@ impl Submission {
         deployment: &ChatDeployment,
     ) -> Result<ProxiedClient, AudioFailure> {
         let shared = &state.shared.client;
-        if shared.network_mock || !has_slug(&deployment.litellm_model, &["minimax", "runwayml"]) {
+        if shared.network_mock || submission_model(deployment).is_none() {
             return Ok(shared.clone());
         }
         if !self.httpx

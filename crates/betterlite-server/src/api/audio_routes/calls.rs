@@ -42,9 +42,9 @@ impl SpeechCallInput<'_> {
     pub(super) fn provider_request(
         mut self,
         deployment: &ChatDeployment,
+        model: &str,
         timeout_seconds: f64,
     ) -> Result<(SpeechCall, Vec<String>), AudioFailure> {
-        let model = &deployment.litellm_model;
         let versions = if model.starts_with("runwayml/") {
             combine_runway_versions(&mut self.options.extra_headers)
         } else {
@@ -62,7 +62,7 @@ impl SpeechCallInput<'_> {
             kwargs.insert(String::from("extra_headers"), headers);
         }
         let request = SpeechCall {
-            model: model.clone(),
+            model: model.to_owned(),
             input: self.input.to_owned(),
             voice: self.voice,
             api_key: self.api_key.or_else(|| deployment.api_key.clone()),

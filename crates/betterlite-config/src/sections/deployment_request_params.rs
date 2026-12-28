@@ -5,7 +5,6 @@ use serde_json::Number;
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::resolve::parse_integer;
 use crate::sections::Section;
-
 use convert::{
     RawModalities, RawParam, Shape, check_shape, flag_param, modalities, number, parse_seed,
     resolved_scalar, text_param,
@@ -21,10 +20,9 @@ pub struct Raw {
 }
 
 #[derive(Debug, Default, Deserialize)]
+#[serde(default)]
 struct RawDeployment {
-    #[serde(default)]
     litellm_params: RawParams,
-    #[serde(default)]
     model_info: RawInfo,
 }
 
@@ -37,6 +35,7 @@ struct RawInfo {
 #[derive(Debug, Default, Deserialize)]
 struct RawParams {
     model: Option<RawParam>,
+    custom_llm_provider: Option<RawParam>,
     temperature: Option<RawParam>,
     top_p: Option<RawParam>,
     #[serde(rename = "n")]
@@ -132,18 +131,19 @@ impl Section for Raw {
         for (index, deployment) in self.model_list.into_iter().enumerate() {
             let prefix = format!("model_list.{index}.litellm_params");
             let mut raw = deployment.litellm_params;
-            let resolved = text_param(raw.model.take(), &format!("{prefix}.model"), lookup)?;
-            let model = resolved.as_deref().unwrap_or_default();
-            let text_format = matches!(raw.response_format, Some(Json::Text(_)));
-            let mut speech = model.starts_with("runwayml/");
-            if text_format && let Some(name) = model.strip_prefix("minimax/") {
+            let field = |key, value| text_param(value, &format!("{prefix}.{key}"), lookup);
+            let model = field("model", raw.model.take())?.unwrap_or_default();
+            if matches!(raw.response_format, Some(Json::Text(_))) {
+                let given = field("custom_llm_provider", raw.custom_llm_provider.take())?;
+                let (id, name) = model.split_once('/').unwrap_or(("", &model));
+                let provider = given.as_deref().filter(|key| !key.is_empty()).unwrap_or(id);
                 let path = format!("model_list.{index}.model_info.mode");
-                let mode = text_param(deployment.model_info.mode, &path, lookup)?;
-                let inferred = name.starts_with("speech-");
-                speech = mode.map_or(inferred, |value| value == "audio_speech");
-            }
-            if speech && text_format {
-                raw.response_format = None;
+                let explicit = deployment.model_info.mode.filter(|_| provider == "minimax");
+                let mode = text_param(explicit, &path, lookup)?;
+                let audio = mode.map_or(name.starts_with("speech-"), |kind| kind == "audio_speech");
+                if provider == "runwayml" || provider == "minimax" && audio {
+                    raw.response_format = None;
+                }
             }
             let mut params = DeploymentRequestParams::default();
             fill_numbers(&mut params, &mut raw, &prefix, lookup)?;
