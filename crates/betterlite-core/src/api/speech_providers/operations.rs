@@ -27,7 +27,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 
 use super::live_reads::{AudioProvider, CallValues, lookup, provider_answers};
 use super::runway_config::separate_versions;
-use super::{retry_error, retry_submission};
+use super::{MINIMAX_CONNECTION, retry_error, retry_submission};
 use crate::api::polly::speech::credentials::CredentialResolver;
 use crate::api::runway::tasks::poll::TaskTransport;
 use crate::api::runway::video_lifecycle::artifact::ArtifactTransport;
@@ -159,14 +159,11 @@ where
     }
 }
 
-async fn submit<T>(
+async fn submit<T: SpeechTransport>(
     client: &T,
     request: OutboundRequest,
     provider: &str,
-) -> Result<UpstreamResponse, SpeechCallError>
-where
-    T: SpeechTransport,
-{
+) -> Result<UpstreamResponse, SpeechCallError> {
     let mut reply = client.send(request).await.map_err(|source| {
         let message = source.to_string();
         if matches!(
@@ -178,7 +175,7 @@ where
             provider_error(500, message)
         } else {
             SpeechCallError::Sdk {
-                class: "APIConnectionError",
+                class: MINIMAX_CONNECTION,
                 message,
             }
         }

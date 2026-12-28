@@ -13,23 +13,65 @@ use std::future::{Ready, ready};
 use std::io::{Error as IoError, ErrorKind};
 use std::iter::successors;
 
+use betterlite_error::dispatch::{DispatchInput, dispatch};
+use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ResponseDetails;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::resolution::{ResolutionRequest, resolve};
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_openai::speech::result::SpeechTransport;
+use betterlite_redact::secret::Redactor;
 use h2::Error as StreamError;
 use hyper::Error as HyperError;
 use tokio::sync::Mutex;
 use url::Url;
 
 use crate::api::speech_call::call::SpeechCall;
-use crate::api::speech_call::error::SpeechCallError;
+use crate::api::speech_call::error::{SpeechCallError, SpeechFailure};
 use crate::api::speech_call::operations::{SpeechConfigSource, SpeechOperations};
 use crate::api::speech_call::service::SpeechDispatch;
+use crate::api::speech_call_plan::error::AspeechError;
 use crate::api::speech_call_plan::{AspeechKeywords, SpeechInvoker, SpeechReturn};
 use crate::api::speech_chat_bridge::SpeechCompletions;
+use crate::api::transcription_call::error::raw_exception;
+
+// A MiniMax connection failure carries a synthetic 500 even when the first lookup identified OpenAI.
+const MINIMAX_CONNECTION: &str = "MinimaxError";
+
+impl AspeechError<SpeechCallError> {
+    #[must_use]
+    pub fn provider_class(&self, redactor: &Redactor) -> Option<ErrorClass> {
+        let Self::Raised {
+            model,
+            provider,
+            error,
+        } = self
+        else {
+            return None;
+        };
+        if let SpeechCallError::Resolution(source) = error {
+            // The resolver already raised BadRequest, even when the model name looks like a provider error.
+            let details =
+                ResponseDetails::for_provider(source.to_string(), Some(model.clone()), provider);
+            return Some(ErrorClass::BadRequest(Box::new(details)));
+        }
+        if let SpeechCallError::Sdk {
+            class: MINIMAX_CONNECTION,
+            message,
+        } = error
+        {
+            let mut raw = raw_exception(message, Some(500), model, provider);
+            raw.status_code_is_synthesized = true;
+            return Some(dispatch(&DispatchInput::Raw(Box::new(raw)), redactor));
+        }
+        match self.exception(redactor)?.failure {
+            SpeechFailure::Mapped(class) => Some(class),
+            SpeechFailure::Class { .. } => None,
+        }
+    }
+}
 
 impl AspeechKeywords for SpeechCall {
     fn model(&self) -> Option<&str> {

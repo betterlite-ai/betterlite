@@ -1,8 +1,10 @@
+use super::production::provider_error::client_failure;
+use crate::routing::routing_timeouts;
+use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::speech_call::DeploymentOptions;
-use betterlite_core::api::speech_call::call::SpeechCall;
 use betterlite_core::api::speech_providers::operations::check_extra_headers;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_http::error::HttpError;
@@ -13,9 +15,9 @@ use betterlite_openai::api::audio_file_input::ProcessedAudioFile;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::speech::request::SpeechOptions;
-use betterlite_router::routing_timeouts::plan::RequestTimeouts;
+use betterlite_router::routing_timeouts::plan::{RequestTimeouts, select_timeouts};
+use betterlite_router::routing_timeouts::seconds::Seconds;
 use futures_util::stream::BoxStream;
 use http::HeaderMap;
 use indexmap::IndexMap;
@@ -35,56 +37,41 @@ pub(crate) struct SpeechCallInput<'call> {
     pub(crate) headers_supplied: bool,
     pub(crate) response_format: Option<String>,
     pub(crate) api_key: Option<SecretString>,
+    pub(crate) custom_llm_provider: Option<String>,
     pub(crate) options: SpeechOptions,
     pub(crate) timeouts: RequestTimeouts,
 }
 impl SpeechCallInput<'_> {
-    pub(super) fn provider_request(
-        mut self,
+    pub(super) fn prepare_submission(
+        &mut self,
+        state: &ServerState,
         deployment: &ChatDeployment,
-        model: &str,
-        timeout_seconds: f64,
-    ) -> Result<(SpeechCall, Vec<String>), AudioFailure> {
-        let versions = if model.starts_with("runwayml/") {
-            combine_runway_versions(&mut self.options.extra_headers)
-        } else {
-            if !model.starts_with("minimax/") {
-                self.named_voice()?;
-            }
-            Vec::new()
+        index: Option<usize>,
+        target: Option<&str>,
+    ) -> Result<(Seconds, Option<Vec<String>>), AudioFailure> {
+        let Some(model) = target else {
+            self.named_voice()?;
+            self.custom_llm_provider = None;
+            return Ok((Seconds(deployment.timeout_seconds), None));
         };
-        let options = self.options;
-        let mut kwargs = Object::new();
-        if self.headers_supplied {
-            let headers = serde_json::to_value(&options.extra_headers).map_err(|source| {
-                AudioFailure::Other(generic_failure(source.to_string(), None, None, None, None))
-            })?;
-            kwargs.insert(String::from("extra_headers"), headers);
+        let sections = &state.config.sections;
+        if self.custom_llm_provider.is_none() {
+            let providers = &sections.provider_resolution.deployments;
+            self.custom_llm_provider = index.and_then(|position| providers.get(position)?.clone());
         }
-        let request = SpeechCall {
-            model: model.to_owned(),
-            input: self.input.to_owned(),
-            voice: self.voice,
-            api_key: self.api_key.or_else(|| deployment.api_key.clone()),
-            api_base: Some(deployment.api_base.clone()).filter(|base| !base.is_empty()),
-            api_version: None,
-            organization: deployment.organization.clone(),
-            project: None,
-            custom_llm_provider: None,
-            base_url: None,
-            max_retries: None,
-            timeout_seconds: Some(timeout_seconds),
-            metadata: None,
-            response_format: self.response_format,
-            speed: options.speed,
-            instructions: options.instructions,
-            headers: None,
-            client: None,
-            shared_session: None,
-            aspeech: false,
-            kwargs,
-        };
-        Ok((request, versions))
+        let settings =
+            routing_timeouts::resolve(&sections.routing_timeouts).map_err(client_failure)?;
+        let params = index
+            .and_then(|position| settings.deployments.get(position).copied())
+            .unwrap_or_default();
+        let timeout = select_timeouts(&self.timeouts, &params, &settings.router).attempt;
+        let provider = self
+            .custom_llm_provider
+            .as_deref()
+            .or_else(|| model.split('/').next());
+        let versions = (provider == Some("runwayml"))
+            .then(|| combine_runway_versions(&mut self.options.extra_headers));
+        Ok((timeout, versions))
     }
 
     pub(super) fn inherit(&mut self, defaults: &DeploymentOptions) -> Result<(), AudioFailure> {

@@ -14,6 +14,7 @@ use self::openai::{
     run_speech, run_transcription, speech_connection, transcription_connection,
     transcription_request,
 };
+use self::provider_error::client_failure;
 use self::support::{AudioContext, has_slug};
 use super::calls::{
     AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
@@ -21,10 +22,16 @@ use super::calls::{
 };
 use crate::app::inference::response_cache::CacheStepSlot;
 use crate::routing::simple_shuffle::pick_deployment;
+use crate::state::ServerState;
 use async_trait::async_trait;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::tls::TlsPolicy;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
+use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_http::proxy::{ProxiedClient, base_builder};
+use betterlite_http::tls::{TlsError, apply_policy};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::files::error::StatusError;
@@ -163,6 +170,28 @@ impl<Context> ProductionCalls<Context> {
         transcription::transcription(server, call, deployment).await
     }
 }
+async fn build_client(
+    state: &ServerState,
+    tls: TlsPolicy,
+    limits: TransportLimits,
+    policy: Arc<ProxyPolicy>,
+) -> Result<ProxiedClient, AudioFailure> {
+    let shared = &state.shared.client;
+    // Applying TLS policy can read SSL_CERT_FILE synchronously.
+    let mut client = shared
+        .tracker
+        .spawn_blocking(move || {
+            let builder = apply_policy(base_builder(), &tls)?;
+            ProxiedClient::build(builder, &policy, limits).map_err(TlsError::Http)
+        })
+        .await
+        .map_err(client_failure)?
+        .map_err(client_failure)?;
+    client.tracker = shared.tracker.clone();
+    client.network_mock = shared.network_mock;
+    Ok(client)
+}
+
 async fn openai_transcription(
     executor: &ChatExecutor,
     deployment: &ChatDeployment,

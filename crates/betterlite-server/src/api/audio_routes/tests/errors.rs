@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,6 +12,7 @@ use betterlite_config::types::ProxyTrust;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve_each;
+use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::future::{Either, join, select};
 use rstest::rstest;
 use rustls::server::Acceptor;
@@ -212,14 +214,43 @@ async fn custom_minimax_speech_format(
     );
 }
 
+fn speech_routes(declaration: &str, base: SocketAddr) -> AudioState {
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: {declaration}, api_base: 'http://{base}', api_key: deployed, timeout: 2}}"
+    );
+    configured_routes(config_with(&source, &[]), None, &Arc::default(), None)
+}
+
+#[tokio::test]
+async fn speech_provider_override() {
+    let server = serve_each(vec![reply("200 OK", &[], AUDIO)]).unwrap();
+    let state = speech_routes("tts-1, custom_llm_provider: runwayml", server.address);
+    let body = r#"{"model":"tts","input":"hello","voice":"alloy","custom_llm_provider":"minimax"}"#;
+    let response = post_json(state, "/v1/audio/speech", body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_bytes(response).await, b"ID3");
+    let requests = server.finish().unwrap();
+    assert_eq!(requests.first().unwrap().line, "POST /v1/t2a_v2 HTTP/1.1");
+}
+
+#[rstest]
+#[case::catalog(
+    "tts-1, custom_llm_provider: minimax",
+    JsonValue::from("internal_server_error")
+)]
+#[case::prefixed("minimax/tts-1", JsonValue::Null)]
+#[tokio::test]
+async fn speech_minimax_refusal(#[case] declaration: &str, #[case] kind: JsonValue) {
+    let refused = RefusedPort::bind().unwrap();
+    let state = speech_routes(declaration, refused.address);
+    let response = post_json(state, "/v1/audio/speech", SPEECH_BODY).await;
+    assert_envelope(response, 500, &kind).await;
+}
+
 #[tokio::test]
 async fn speech_minimax_error_uses_initial_provider() {
     let server = serve_each(vec![reply("200 OK", &[], r#"{"status":2}"#)]).unwrap();
-    let base = server.address;
-    let source = format!(
-        "model_list:\n  - model_name: tts\n    litellm_params: {{model: tts-1, custom_llm_provider: minimax, api_base: 'http://{base}', api_key: deployed}}"
-    );
-    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let state = speech_routes("tts-1, custom_llm_provider: minimax", server.address);
     let response = post_json(state, "/v1/audio/speech", SPEECH_BODY).await;
     assert_envelope(response, 200, &JsonValue::Null).await;
     let requests = server.finish().unwrap();
@@ -229,14 +260,12 @@ async fn speech_minimax_error_uses_initial_provider() {
 #[rstest]
 #[case::minimax("speech-02-hd", "minimax")]
 #[case::runway("eleven_multilingual_v2", "runwayml")]
+#[case::rate_limit_in_name("rate-limited-voice", "runwayml")]
 #[tokio::test]
 async fn speech_bare_model_lookup(#[case] model: &str, #[case] provider: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = listener.local_addr().unwrap();
-    let source = format!(
-        "model_list:\n  - model_name: tts\n    litellm_params: {{model: {model}, custom_llm_provider: {provider}, api_base: 'http://{base}', api_key: deployed, timeout: 2}}"
-    );
-    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let state = speech_routes(&format!("{model}, custom_llm_provider: {provider}"), base);
     let response = post_json(state, "/v1/audio/speech", SPEECH_BODY).await;
     timeout(Duration::from_millis(100), listener.accept())
         .await
