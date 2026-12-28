@@ -574,7 +574,7 @@ fn reasoning_is_bounded_across_individually_valid_events() {
         r#""reasoning_content":"""#,
         &format!(r#""reasoning_content":"{content}""#),
     );
-    let accepted = (0_usize..128)
+    let accepted = (0_usize..256)
         .filter_map(|_| {
             usage
                 .push(chunk.as_bytes(), "up", UsageMode::Typed)
@@ -582,9 +582,24 @@ fn reasoning_is_bounded_across_individually_valid_events() {
                 .0
         })
         .count();
-    assert_eq!(accepted, 128);
+    assert_eq!(accepted, 256);
     usage
         .push(chunk.as_bytes(), "up", UsageMode::Typed)
+        .unwrap_err();
+}
+
+#[test]
+fn configured_body_limit_counts_successive_events() {
+    let delta = event(r#"[{"index":0,"delta":{"content":"paid"}}]"#, "null");
+    let limit = delta.len().checked_mul(2).unwrap();
+    let mut usage = Accumulator::new(true, &None::<()>, None, limit);
+    for _ in 0_u8..2 {
+        usage
+            .push(delta.as_bytes(), "up", UsageMode::Typed)
+            .unwrap();
+    }
+    usage
+        .push(delta.as_bytes(), "up", UsageMode::Typed)
         .unwrap_err();
 }
 
@@ -593,7 +608,7 @@ fn reasoning_is_bounded_across_individually_valid_events() {
 #[case::negative(-1,false)]
 #[case::positive(1, true)]
 fn only_positive_header_prices_are_stamped(#[case] cost: i64, #[case] expected: bool) {
-    let mut usage = Accumulator::new(true, &["message"], Some(Decimal::from(cost)));
+    let mut usage = Accumulator::new(true, &["message"], Some(Decimal::from(cost)), 0x1_0000);
     let stop = event(r#"[{"index":0,"delta":{},"finish_reason":"stop"}]"#, "null");
     usage
         .push(stop.as_bytes(), "up", UsageMode::Typed)
@@ -632,7 +647,7 @@ fn empty_extensions_do_not_make_a_priced_delta_visible() {
 #[case::unasked_unpriced(false, "null")]
 #[case::requested_unpriced(true, "null")]
 fn separate_stop_when_assembling_usage(#[case] include_usage: bool, #[case] report: &str) {
-    let mut usage = Accumulator::new(include_usage, &Vec::<String>::new(), None);
+    let mut usage = Accumulator::new(include_usage, &Vec::<String>::new(), None, 0x1_0000);
     let combined = event(
         r#"[{"index":0,"delta":{"content":"hi"},"finish_reason":"length"}]"#,
         report,

@@ -76,9 +76,13 @@ where
     let messages = source.end.log.collected().messages;
     let mut reader = Reader {
         report: None,
-        usage: Accumulator::new(billing.pricing.is_none(), &messages, header)
-            .with_deployment(deployment),
-        remaining: source.executor.client.limits.body_bytes,
+        usage: Accumulator::new(
+            billing.pricing.is_none(),
+            &messages,
+            header,
+            source.executor.client.limits.body_bytes,
+        )
+        .with_deployment(deployment),
         source,
         origin: Origin::from(deployment),
         parser: SseParser::default(),
@@ -112,7 +116,6 @@ struct Reader {
     origin: Origin,
     parser: SseParser,
     billing: Arc<Billing>,
-    remaining: usize,
     usage: Accumulator,
     report: Option<JsonObject>,
 }
@@ -184,10 +187,6 @@ impl Reader {
             Ok(Event::Failed(envelope)) => return Decoded::Failed(provider_failure(&envelope)),
             Err(error) => return Decoded::Failed(relay_failure(&error)),
         };
-        let Some(left) = self.remaining.checked_sub(sanitized.len()) else {
-            return Decoded::Failed(relay_failure(&"chat stream exceeded the body limit"));
-        };
-        self.remaining = left;
         let (visible, record) = match client_frame(&sanitized, "", &mut self.usage, &self.origin) {
             Ok((client, Some(logged))) => (client, logged),
             Ok((_, None)) => return Decoded::Skipped,

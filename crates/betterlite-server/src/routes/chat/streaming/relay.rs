@@ -137,6 +137,7 @@ pub(super) fn relay_bytes(
     let include = options.is_some_and(|chosen| chosen.include_usage == Some(true));
     let hidden = hidden_params(deployment, &answer.upstream_headers);
     let header = hidden_response_cost(Some(&hidden)).ok().flatten();
+    let limit = executor.client.limits.body_bytes;
     let source = RelaySource {
         upstream: answer.body,
         origin: Origin::from(deployment),
@@ -144,7 +145,8 @@ pub(super) fn relay_bytes(
         executor,
         parser: SseParser::default(),
         model: request.model.clone().unwrap_or_default(),
-        usage: Accumulator::new(include, &request.messages, header).with_deployment(deployment),
+        usage: Accumulator::new(include, &request.messages, header, limit)
+            .with_deployment(deployment),
     };
     stream::unfold(Pump::new(source), next_frame)
 }

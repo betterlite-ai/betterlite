@@ -2,9 +2,11 @@ use std::mem;
 
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
-use betterlite_openai::stream::chunk::{Choice, Chunk, ChunkError, Delta};
-use betterlite_openai::text_completion_stream::without_nulls;
+use betterlite_openai::{
+    chat::deployment::{ChatDeployment, Provider},
+    stream::chunk::{Choice, Chunk, ChunkError, Delta},
+    text_completion_stream::without_nulls,
+};
 use betterlite_redact::error::RedactionError;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::stream_usage_assembly::{
@@ -45,16 +47,12 @@ pub enum ClosingError {
     Missing,
 }
 
-// The builder joins tool calls and reasoning across events. Bound the total retained input.
-const STREAM_BYTES: usize = 0x0080_0000;
-
-#[derive(Default)]
 pub struct Accumulator {
     assembly_model: String,
     chunks: Vec<StreamRecord>,
     cost: Option<Decimal>,
     closing: Option<Chunk>,
-    bytes: usize,
+    remaining: usize,
     messages: Option<Vec<Message>>,
     finish_reason: Option<String>,
     sent_stop: bool,
@@ -63,7 +61,7 @@ pub struct Accumulator {
 
 impl Accumulator {
     #[must_use]
-    pub fn new<M>(include_usage: bool, messages: &M, header: Option<Decimal>) -> Self
+    pub fn new<M>(include_usage: bool, messages: &M, header: Option<Decimal>, limit: usize) -> Self
     where
         M: Serialize,
     {
@@ -75,7 +73,7 @@ impl Accumulator {
             chunks: Vec::new(),
             cost: header.filter(|cost| *cost > Decimal::ZERO),
             closing: None,
-            bytes: 0,
+            remaining: limit,
             finish_reason: None,
             sent_stop: false,
         }
@@ -100,11 +98,11 @@ impl Accumulator {
         alias: &str,
         mode: UsageMode,
     ) -> Result<(Option<JsonObject>, Option<JsonObject>), ChunkError> {
-        self.bytes = self.bytes.saturating_add(event.len());
-        if self.bytes > STREAM_BYTES {
-            let error = serde_json::Error::custom("chat stream exceeds 8 MiB");
+        let Some(left) = self.remaining.checked_sub(event.len()) else {
+            let error = serde_json::Error::custom("chat stream exceeded the body limit");
             return Err(ChunkError::from(error));
-        }
+        };
+        self.remaining = left;
         let incoming: Incoming<StreamTokens> = serde_json::from_slice(event)?;
         let Some(mut projected) = parse_body(incoming.body, &self.assembly_model, true)? else {
             return Ok((None, None));

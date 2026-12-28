@@ -2,6 +2,7 @@ use std::fmt::Display;
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_http::error::HttpError;
+use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatUsage;
@@ -23,9 +24,16 @@ use futures_util::stream::{self, BoxStream, Stream};
 use uuid::Uuid;
 
 use crate::bedrock_dispatch::frames::projection::typed_frame;
+use reported_usage::Accumulator;
 
 mod reasoning;
 pub mod reported_usage;
+
+impl Default for Accumulator {
+    fn default() -> Self {
+        Self::new(true, &None::<()>, None, TransportLimits::DEFAULT.body_bytes)
+    }
+}
 
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
 const REPEATED_CHUNK_LIMIT: usize = 100;
