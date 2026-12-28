@@ -46,7 +46,7 @@ use crate::proxy_logging::deferred_stream::RequestParking;
 use crate::proxy_logging::state::ProxyLogging;
 use crate::routes::chat::streaming::items::UpstreamItems;
 use crate::server::ServerError;
-use crate::sse_data_generator::types::StreamSource;
+use crate::sse_data_generator::types::{StreamSnapshot, StreamSource};
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
 use crate::stream_cleanup::ports::{CleanupError, CleanupFuture, RequestLogging, SlotRelease};
@@ -216,18 +216,21 @@ fn stream_source(
 ) -> (StreamSource, Parts, Option<Arc<StreamBilling>>) {
     let log = chunk_log(&input.caller.data, input.deployment);
     let hidden = hidden_params(input.deployment, input.upstream_headers);
+    let snapshot: Arc<dyn StreamSnapshot> = Arc::new(log.clone());
     let request = input.request;
-    let options = request.stream_options.as_ref();
     let source = UpstreamItems {
         upstream: input.upstream,
         model: request.model.clone().unwrap_or_default(),
-        include_usage: options.is_some_and(|chosen| chosen.include_usage == Some(true)),
+        include_usage: request
+            .stream_options
+            .as_ref()
+            .is_some_and(|chosen| chosen.include_usage == Some(true)),
         executor: input.executor,
         counter: Arc::clone(&input.counter),
         hidden: hidden.clone(),
         end: StreamEnd {
             logging,
-            log: log.clone(),
+            log,
             request_data: input.caller.data,
             tracker,
             cache: input.caller.cache,
@@ -245,7 +248,7 @@ fn stream_source(
     let generated = StreamSource {
         items,
         hidden,
-        snapshot: Some(Arc::new(log)),
+        snapshot: Some(snapshot),
     };
     (generated, parts, billing)
 }
@@ -276,11 +279,8 @@ where
 }
 
 // _hidden_params: the deployment id the keepalive lookup reads and process_response_headers over httpx's header dict
-pub(crate) fn hidden_params(
-    deployment: &ChatDeployment,
-    upstream_headers: &HeaderMap,
-) -> JsonObject {
-    let headers = flatten_headers(upstream_headers);
+pub(crate) fn hidden_params(deployment: &ChatDeployment, upstream: &HeaderMap) -> JsonObject {
+    let headers = flatten_headers(upstream);
     let additional = process_response_headers(HeaderSource::Upstream(&headers));
     JsonObject::from([
         (

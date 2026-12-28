@@ -1,15 +1,19 @@
-use std::sync::{Arc, PoisonError};
-use std::{fmt::Display, io, mem};
-
+use super::render::{close, next_batch};
+use crate::sse_data_generator::types::StreamSnapshot as _;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
-use betterlite_http::{error::HttpError, proxy::timed_out};
-use betterlite_models::{decisions::Json, model_registration::JsonObject};
-use betterlite_openai::chat::{deployment::ChatDeployment, execution::ChatExecutor};
-use betterlite_openai::stream::SseParser;
-use betterlite_provider::stream_frames::reported_usage::{Accumulator, Closing};
+use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_tokenizer::count::Counter;
-use futures_util::{StreamExt as _, stream::BoxStream};
-use tokio::{runtime::Handle, task::JoinSet};
+use std::fmt::Display;
+use std::sync::{Arc, PoisonError};
+
+use betterlite_http::error::HttpError;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::stream::SseParser;
+use futures_util::StreamExt as _;
+use futures_util::stream::BoxStream;
 
 use crate::app::inference::chat_stream::assembly::{PartialCharge, StreamBilling as Billing};
 use crate::app::inference::chat_stream::end_of_stream::{StreamEnd, fail_stream, finish_stream};
@@ -17,10 +21,13 @@ use crate::app::inference::failure_logging::FailureExit;
 use crate::routes::completions::streaming::chunks::{Event, Origin, client_frame};
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::{
-    FailureKind, FailureParam, FailureType, ItemStream, StreamFailure, StreamSnapshot as _,
+    FailureKind, FailureParam, FailureType, ItemStream, StreamFailure,
 };
 use crate::stream_chunks::{ChunkKind, StreamChunk, StreamItem};
 
+type Item = Result<StreamItem, StreamFailure>;
+
+// The provider's SSE as CustomStreamWrapper hands it to the generator, one chunk per event
 pub(crate) struct UpstreamItems {
     pub(crate) upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
     pub(crate) model: String,
@@ -29,6 +36,24 @@ pub(crate) struct UpstreamItems {
     pub(crate) counter: Arc<Counter>,
     pub(crate) hidden: JsonObject,
     pub(crate) end: StreamEnd,
+}
+
+#[derive(Clone, Copy)]
+enum Ending {
+    Open,
+    Finished,
+    Failed,
+}
+
+struct Read {
+    items: Vec<Item>,
+    ending: Ending,
+}
+
+enum Decoded {
+    Chunk(JsonObject),
+    Skipped,
+    Failed(StreamFailure),
 }
 
 pub(crate) type RelaySource = (UpstreamItems, Arc<Billing>);
@@ -49,9 +74,8 @@ where
     let header = hidden_response_cost(Some(&source.hidden)).ok().flatten();
     let messages = source.end.log.collected().messages;
     let mut reader = Reader {
-        remaining: source.executor.client.limits.body_bytes,
         usage: Accumulator::new(billing.pricing.is_none(), &messages, header),
-        stopped: false,
+        remaining: source.executor.client.limits.body_bytes,
         source,
         origin: Origin::from(deployment),
         parser: SseParser::default(),
@@ -59,72 +83,34 @@ where
     };
     async_stream::stream! {
         loop {
-            let mut items = Vec::new();
-            let result = Box::pin(reader.read(&mut items)).await;
-            if let Err(failure) = &result {
+            let read = reader.read().await;
+            // only a failed read ends on an error, and the wrapper logs it before the generator sees it
+            if let Some(Err(failure)) = read.items.last() {
                 Box::pin(reader.fail(failure)).await;
             }
-            for item in items {
-                yield Ok(item);
+            for item in read.items {
+                yield item;
             }
-            match result {
-                Ok(false) => continue,
-                Ok(true) => finish_stream(&reader.source.end).await,
-                Err(failure) => yield Err(failure),
+            match read.ending {
+                Ending::Open => {}
+                Ending::Finished => {
+                    finish_stream(&reader.source.end).await;
+                    return;
+                }
+                Ending::Failed => return,
             }
-            return;
         }
     }
     .boxed()
-}
-
-// A final unterminated SSE event can still carry the provider's last usage report.
-pub(super) async fn next_batch(
-    upstream: &mut BoxStream<'static, Result<Vec<u8>, HttpError>>,
-    parser: &mut SseParser,
-    origin: &Origin,
-    usage: &Accumulator,
-) -> io::Result<(Vec<Vec<u8>>, bool)> {
-    let read = upstream.next().await.transpose().map_err(timed_out);
-    if matches!(read, Err(HttpError::Request(_)))
-        && let Origin::Provider(provider) = origin
-        && usage.accepts_disconnect(&provider.slug)
-    {
-        return Ok((Vec::new(), true));
-    }
-    let next = read.map_err(io::Error::other)?;
-    let mut events = match next.as_deref() {
-        Some(bytes) => parser.push(bytes).map_err(io::Error::other)?,
-        None => parser.finish(),
-    };
-    let done = events.iter().position(|event| event == b"[DONE]");
-    events.truncate(done.unwrap_or(events.len()));
-    Ok((events, next.is_none() || done.is_some()))
-}
-
-pub(super) async fn close(
-    usage: &mut Accumulator,
-    counter: &Arc<Counter>,
-) -> io::Result<Vec<Closing>> {
-    let mut collected = mem::take(usage);
-    let tokens = Arc::clone(counter);
-    let mut jobs = JoinSet::new();
-    jobs.spawn_blocking(move || Handle::current().block_on(collected.finish(tokens.as_ref())));
-    jobs.join_next()
-        .await
-        .ok_or_else(|| io::Error::other("missing stream assembly"))?
-        .map_err(io::Error::other)?
-        .map_err(io::Error::other)
 }
 
 struct Reader {
     source: UpstreamItems,
     origin: Origin,
     parser: SseParser,
-    usage: Accumulator,
     billing: Arc<Billing>,
     remaining: usize,
-    stopped: bool,
+    usage: Accumulator,
 }
 
 impl Reader {
@@ -132,7 +118,7 @@ impl Reader {
         if self.billing.pricing.is_some()
             && let Some((body, cost)) = self.billing.finish(&self.source.model).await
         {
-            self.log(body);
+            let _logged = self.logged_chunk(body);
             if let Some(exit) = &mut self.source.end.failure {
                 *exit = Arc::new(FailureExit {
                     runtime: Arc::clone(&exit.runtime),
@@ -144,99 +130,104 @@ impl Reader {
         Box::pin(fail_stream(&self.source.end, failure)).await;
     }
 
-    async fn read(&mut self, items: &mut Vec<StreamItem>) -> Result<bool, StreamFailure> {
+    async fn read(&mut self) -> Read {
         let upstream = &mut self.source.upstream;
         let batch = next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await;
-        let (events, finished) = batch.map_err(|error| relay_failure(&error))?;
-        for event in events {
-            if let Some(body) = self.decode(&event)? {
-                items.push(self.logged_chunk(body));
+        let (events, finished) = match batch {
+            Ok(pair) => pair,
+            Err(error) => return failed_read(&error),
+        };
+        let mut read = self.decoded(events);
+        if !finished || matches!(read.ending, Ending::Failed) {
+            return read;
+        }
+        let mut frames = match close(&mut self.usage, &self.source.counter).await {
+            Ok(frames) => frames,
+            Err(error) => {
+                read.items.push(Err(relay_failure(&error)));
+                read.ending = Ending::Failed;
+                return read;
             }
-        }
-        if !finished {
-            return Ok(false);
-        }
-        let priced = self.billing.pricing.is_some();
-        let mut frames = Vec::new();
-        if !priced || !self.stopped {
-            let closed = close(&mut self.usage, &self.source.counter).await;
-            frames = closed.map_err(|error| relay_failure(&error))?;
-        }
-        let report = if priced {
+        };
+        let report = if self.billing.pricing.is_some() {
             let billed = Box::pin(self.billing.finish(&self.source.model)).await;
             billed.map(|(body, _)| body)
         } else {
-            frames.pop().map(|frame| frame.body)
+            frames.pop()
         };
-        let pending = frames.into_iter().find(|frame| frame.visible);
-        if let Some(stop) = pending.filter(|_| !self.stopped) {
-            items.push(self.logged_chunk(stop.body));
+        for frame in frames {
+            read.items.push(Ok(self.logged_chunk(frame)));
         }
         if let Some(body) = report {
             let item = self.logged_chunk(body);
-            items.extend(self.source.include_usage.then_some(item));
+            read.items
+                .extend(self.source.include_usage.then_some(Ok(item)));
         }
-        Ok(true)
+        read.ending = Ending::Finished;
+        read
     }
 
-    fn decode(&mut self, event: &[u8]) -> Result<Option<JsonObject>, StreamFailure> {
+    fn decoded(&mut self, events: Vec<Vec<u8>>) -> Read {
+        let mut items = Vec::with_capacity(events.len());
+        for event in events {
+            match self.decode(&event) {
+                Decoded::Chunk(body) => items.push(Ok(self.logged_chunk(body))),
+                Decoded::Skipped => {}
+                Decoded::Failed(failure) => {
+                    items.push(Err(failure));
+                    return Read {
+                        items,
+                        ending: Ending::Failed,
+                    };
+                }
+            }
+        }
+        Read {
+            items,
+            ending: Ending::Open,
+        }
+    }
+
+    fn decode(&mut self, event: &[u8]) -> Decoded {
         let source = &self.source;
         let redactor = Some(&source.executor.redactor);
         let sanitized = match Event::decode(event, &source.model, &self.origin, redactor) {
             Ok(Event::Chunk(bytes)) => bytes,
-            Ok(Event::Failed(envelope)) => return Err(provider_failure(&envelope)),
-            Err(error) => return Err(relay_failure(&error)),
+            Ok(Event::Failed(envelope)) => return Decoded::Failed(provider_failure(&envelope)),
+            Err(error) => return Decoded::Failed(relay_failure(&error)),
         };
-        let left = self.remaining.checked_sub(sanitized.len());
-        self.remaining =
-            left.ok_or_else(|| relay_failure(&"chat stream exceeded the body limit"))?;
-        let retained = self.billing.retain(&sanitized);
-        let private = retained.map_err(|error| relay_failure(&error))?;
-        if private && self.billing.pricing.is_some() {
-            return Ok(None);
+        let Some(left) = self.remaining.checked_sub(sanitized.len()) else {
+            return Decoded::Failed(relay_failure(&"chat stream exceeded the body limit"));
+        };
+        self.remaining = left;
+        if self.billing.pricing.is_some() {
+            match self.billing.retain(&sanitized) {
+                Ok(true) => return Decoded::Skipped,
+                Ok(false) => {}
+                Err(error) => return Decoded::Failed(relay_failure(&error)),
+            }
         }
-        let mut body = client_frame(&sanitized, &source.model, &mut self.usage, &self.origin)
-            .map_err(|error| relay_failure(&error))?;
-        if let Some(chunk) = &mut body {
-            self.preserve_stop(chunk);
-        } else if let Some(report) = self.usage.billing_chunk(None)
-            && source.end.logging.logged.is_some()
-        {
-            self.log(report);
+        match client_frame(&sanitized, &source.model, &mut self.usage, &self.origin) {
+            Ok(Some(body)) => Decoded::Chunk(body),
+            Ok(None) => {
+                if let Some(report) = self.usage.billing_chunk(None) {
+                    let _logged = self.logged_chunk(report);
+                }
+                Decoded::Skipped
+            }
+            Err(error) => Decoded::Failed(relay_failure(&error)),
         }
-        Ok(body)
-    }
-
-    fn preserve_stop(&mut self, body: &mut JsonObject) {
-        let records = &self.billing.records;
-        let chunks = records.lock().unwrap_or_else(PoisonError::into_inner);
-        // Keep a trailing text delta and its stop together once the stream has started.
-        if !self.stopped
-            && let [_, .., last] = chunks.as_slice()
-            && let Some(row) = last.choices.first()
-            && let Some(reason) = &row.finish_reason
-            && let Some(Json::List(choices)) = body.get_mut("choices")
-            && let Some(Json::Object(choice)) = choices.first_mut()
-        {
-            choice.insert("finish_reason".to_owned(), Json::Text(reason.clone()));
-            self.stopped = true;
-        }
-    }
-
-    fn log(&self, mut body: JsonObject) {
-        if !self.source.hidden.is_empty() && !body.contains_key("_hidden_params") {
-            let hidden = Json::Object(self.source.hidden.clone());
-            body.insert("_hidden_params".to_owned(), hidden);
-        }
-        let stream = &self.source.end.log.stream;
-        let mut log = stream.lock().unwrap_or_else(PoisonError::into_inner);
-        log.chunks.push(body);
     }
 
     fn logged_chunk(&mut self, mut body: JsonObject) -> StreamItem {
-        if let Some(billed) = self.usage.billing_chunk(Some(&body)) {
-            self.log(billed);
+        let mut logged = self.usage.billing_chunk(Some(&body)).unwrap_or_default();
+        if !self.source.hidden.is_empty() && !logged.contains_key("_hidden_params") {
+            let hidden = Json::Object(self.source.hidden.clone());
+            logged.insert("_hidden_params".to_owned(), hidden);
         }
+        let stream = &self.source.end.log.stream;
+        let mut log = stream.lock().unwrap_or_else(PoisonError::into_inner);
+        log.chunks.push(logged);
         body.shift_remove("_hidden_params");
         StreamItem::Chunk(StreamChunk {
             body,
@@ -246,6 +237,14 @@ impl Reader {
     }
 }
 
+fn failed_read(error: &dyn Display) -> Read {
+    Read {
+        items: vec![Err(relay_failure(error))],
+        ending: Ending::Failed,
+    }
+}
+
+// a stream that breaks is an exception in CustomStreamWrapper, which the generator writes as its error event
 pub(crate) fn relay_failure(error: &dyn Display) -> StreamFailure {
     tracing::warn!(%error, "the chat provider stream failed");
     StreamFailure {
@@ -259,6 +258,7 @@ pub(crate) fn relay_failure(error: &dyn Display) -> StreamFailure {
     }
 }
 
+// the provider's own error event, already classified and sanitized, raised with its type, param and status
 fn provider_failure(envelope: &[u8]) -> StreamFailure {
     let failure = relay_failure(&"the provider sent an error event");
     match serde_json::from_slice::<JsonObject>(envelope) {
@@ -267,6 +267,7 @@ fn provider_failure(envelope: &[u8]) -> StreamFailure {
     }
 }
 
+// what an error event's error object sets on the failure it raises; a text completion stream reads it off its decoded chunk
 pub(crate) fn reported_failure(mut failure: StreamFailure, error: Option<&Json>) -> StreamFailure {
     let Some(Json::Object(fields)) = error else {
         return failure;

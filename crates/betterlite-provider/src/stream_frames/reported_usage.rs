@@ -46,11 +46,6 @@ pub enum ClosingError {
 // The builder joins tool calls and reasoning across events. Bound the total retained input.
 const STREAM_BYTES: usize = 0x0080_0000;
 
-pub struct Closing {
-    pub body: JsonObject,
-    pub visible: bool,
-}
-
 #[derive(Default)]
 pub struct Accumulator {
     chunks: Vec<StreamRecord>,
@@ -92,9 +87,8 @@ impl Accumulator {
     ) -> Result<Option<JsonObject>, ChunkError> {
         self.bytes = self.bytes.saturating_add(event.len());
         if self.bytes > STREAM_BYTES {
-            return Err(ChunkError::from(serde_json::Error::custom(
-                "chat stream exceeds 8 MiB",
-            )));
+            let error = serde_json::Error::custom("chat stream exceeds 8 MiB");
+            return Err(ChunkError::from(error));
         }
         let incoming: Incoming<StreamTokens> = serde_json::from_slice(event)?;
         let Some(mut projected) = parse_body(incoming.body, model, true)? else {
@@ -165,23 +159,19 @@ impl Accumulator {
     pub async fn finish(
         &mut self,
         counter: &dyn UsageTokenCounter,
-    ) -> Result<Vec<Closing>, ClosingError> {
+    ) -> Result<Vec<JsonObject>, ClosingError> {
         let finished = mem::take(self);
         let mut frames = Vec::new();
         let Some(mut body) = finished.closing else {
             return Ok(frames);
         };
         if !finished.sent_stop {
-            frames.push(Closing {
-                body: serde_json::from_slice(&serde_json::to_vec(&body)?)?,
-                visible: true,
-            });
+            frames.push(serde_json::from_slice(&serde_json::to_vec(&body)?)?);
         }
         if let Some(choice) = body.choices.first_mut() {
             choice.finish_reason = None;
         }
-        let reported = finished.chunks.iter().any(|chunk| chunk.usage.is_some());
-        if finished.omit_usage && !reported && finished.cost.is_none() {
+        if finished.omit_usage {
             return Ok(frames);
         }
         let request = Request {
@@ -200,10 +190,8 @@ impl Accumulator {
         };
         chat.usage.cost = finished.cost;
         let usage = without_nulls(serde_json::to_value(chat.usage)?);
-        frames.push(Closing {
-            body: serde_json::from_slice(&serde_json::to_vec(&Frame { body, usage })?)?,
-            visible: !finished.omit_usage,
-        });
+        let report = Frame { body, usage };
+        frames.push(serde_json::from_slice(&serde_json::to_vec(&report)?)?);
         Ok(frames)
     }
 }

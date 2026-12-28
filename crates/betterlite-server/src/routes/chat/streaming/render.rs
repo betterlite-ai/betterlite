@@ -1,5 +1,13 @@
+use betterlite_http::{error::HttpError, proxy::timed_out};
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::stream::SseParser;
+use betterlite_provider::stream_frames::reported_usage::Accumulator;
+use betterlite_tokenizer::count::Counter;
+use futures_util::stream::BoxStream;
 use std::sync::Arc;
 use std::time::SystemTime;
+use std::{io, mem};
+use tokio::{runtime::Handle, task::JoinSet};
 
 use axum::http::HeaderMap;
 use axum::response::Response;
@@ -17,7 +25,7 @@ use crate::routes::chat::call_hooks::Hooked;
 use crate::routes::chat::failure::internal_failure;
 use crate::routes::chat::headers::stream_headers;
 use crate::routes::chat::{CallContext, ChatRouteState, PreparedChat, Stepped};
-use crate::routes::completions::streaming::chunks::first_answer;
+use crate::routes::completions::streaming::chunks::{Origin, first_answer};
 
 pub(crate) async fn render_stream(
     answer: ChatStreamAnswer,
@@ -137,4 +145,43 @@ async fn stepped_caller(
         cache,
         failure: Some(failure),
     })
+}
+
+// A final unterminated SSE event can still carry the provider's last usage report.
+pub(super) async fn next_batch(
+    upstream: &mut BoxStream<'static, Result<Vec<u8>, HttpError>>,
+    parser: &mut SseParser,
+    origin: &Origin,
+    usage: &Accumulator,
+) -> io::Result<(Vec<Vec<u8>>, bool)> {
+    let read = upstream.next().await.transpose().map_err(timed_out);
+    if matches!(read, Err(HttpError::Request(_)))
+        && let Origin::Provider(provider) = origin
+        && usage.accepts_disconnect(&provider.slug)
+    {
+        return Ok((Vec::new(), true));
+    }
+    let next = read.map_err(io::Error::other)?;
+    let mut events = match next.as_deref() {
+        Some(bytes) => parser.push(bytes).map_err(io::Error::other)?,
+        None => parser.finish(),
+    };
+    let done = events.iter().position(|event| event == b"[DONE]");
+    events.truncate(done.unwrap_or(events.len()));
+    Ok((events, next.is_none() || done.is_some()))
+}
+
+pub(super) async fn close(
+    usage: &mut Accumulator,
+    counter: &Arc<Counter>,
+) -> io::Result<Vec<JsonObject>> {
+    let mut collected = mem::take(usage);
+    let tokens = Arc::clone(counter);
+    let mut jobs = JoinSet::new();
+    jobs.spawn_blocking(move || Handle::current().block_on(collected.finish(tokens.as_ref())));
+    jobs.join_next()
+        .await
+        .ok_or_else(|| io::Error::other("missing stream assembly"))?
+        .map_err(io::Error::other)?
+        .map_err(io::Error::other)
 }

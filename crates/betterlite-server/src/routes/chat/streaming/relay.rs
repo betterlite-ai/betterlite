@@ -33,7 +33,7 @@ use betterlite_tokenizer::count::Counter;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
-use super::items::{close, next_batch};
+use super::render::{close, next_batch};
 use crate::app::inference::chat_stream::hidden_params;
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
@@ -74,14 +74,14 @@ impl FrameSource<io::Error> for RelaySource {
             if let Some(chunk) =
                 client_frame(&sanitized, &self.model, &mut self.usage, &self.origin)?
             {
-                let text = serde_json::to_string(&chunk)?;
+                let text = serde_json::to_string(&chunk).map_err(io::Error::other)?;
                 pending.push_back(Bytes::from(format!("data: {text}\n\n")));
             }
         }
         if finished {
             let frames = close(&mut self.usage, &self.counter).await?;
-            for frame in frames.into_iter().filter(|frame| frame.visible) {
-                let text = serde_json::to_string(&frame.body)?;
+            for frame in frames {
+                let text = serde_json::to_string(&frame)?;
                 pending.push_back(Bytes::from(format!("data: {text}\n\n")));
             }
             pending.push_back(Bytes::from_static(b"data: [DONE]\n\n"));
