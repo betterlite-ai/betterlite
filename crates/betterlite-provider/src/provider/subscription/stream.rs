@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::StreamResponse;
 use betterlite_openai::chat::ChatRequest;
@@ -9,6 +10,7 @@ use betterlite_openai::chatgpt::chat::normalizer::ChatGptToolCallNormalizer;
 use betterlite_openai::stream::chunk::{Chunk, ChunkError};
 use betterlite_openai::stream::{SseError, SseParser};
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
+use betterlite_streaming::stream_usage_assembly::wire::{Chunk as BillingChunk, UsageSlot};
 use futures_util::StreamExt;
 use futures_util::stream::{self, BoxStream, Stream};
 
@@ -18,12 +20,19 @@ use crate::stream_frames::frames;
 
 // A ChatGPT stream is parsed, normalized and shaped before it reaches the client, as the custom handler does.
 pub(super) fn answer(operation: &ChatOperation, response: StreamResponse) -> OperationResult {
+    let usage = if operation.request.retain_stream_usage {
+        UsageMode::Billing
+    } else if uses_usage(&operation.request) {
+        UsageMode::Requested
+    } else {
+        UsageMode::Omit
+    };
     let source = Source {
         upstream: response.body_stream(),
         parser: SseParser::default(),
         pending: VecDeque::new(),
         model: operation.model.clone(),
-        include_usage: uses_usage(&operation.request),
+        usage,
         failure: None,
         done: false,
     };
@@ -60,12 +69,18 @@ fn chunks(
     .boxed()
 }
 
+enum UsageMode {
+    Omit,
+    Requested,
+    Billing,
+}
+
 struct Source {
     upstream: BoxStream<'static, Result<Vec<u8>, HttpError>>,
     parser: SseParser,
     pending: VecDeque<Vec<u8>>,
     model: String,
-    include_usage: bool,
+    usage: UsageMode,
     failure: Option<StreamFailure>,
     done: bool,
 }
@@ -101,15 +116,32 @@ impl Source {
             self.done = true;
             return Some(Poll::Ready(None));
         }
-        match Chunk::parse(event, &self.model, self.include_usage) {
-            Ok(Some(chunk)) => Some(Poll::Ready(Some(chunk))),
-            Ok(None) => None,
+        let include_usage = matches!(self.usage, UsageMode::Requested | UsageMode::Billing);
+        let mut chunk = match Chunk::parse(event, &self.model, include_usage) {
+            Ok(parsed) => parsed?,
             Err(source) => {
                 self.failure = Some(StreamFailure::Chunk { source });
                 self.done = true;
-                Some(Poll::Ready(None))
+                return Some(Poll::Ready(None));
+            }
+        };
+        // ChatUsage skips extensions, so restore the reported cost before tool normalization.
+        if let Some(usage) = &mut chunk.usage
+            && let Ok(billing) = serde_json::from_slice::<BillingChunk>(event)
+            && let UsageSlot::Key(Some(record)) = billing.usage
+        {
+            if matches!(self.usage, UsageMode::Billing)
+                && record.completion_tokens_details.is_none()
+            {
+                usage.completion_tokens_details = None;
+            }
+            if let Some(amount) = record.cost
+                && let Ok(cost) = serde_json::to_value(decimal_json(amount))
+            {
+                usage.passthrough.insert(String::from("cost"), cost);
             }
         }
+        Some(Poll::Ready(Some(chunk)))
     }
 
     // The parser's tail can hold events after the last read, so an ended upstream loops back to them.

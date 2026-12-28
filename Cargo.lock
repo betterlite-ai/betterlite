@@ -5211,6 +5211,7 @@ dependencies = [
  "betterlite-server-base",
  "betterlite-server-management",
  "betterlite-server-ops",
+ "betterlite-server-spend",
  "form_urlencoded",
  "libfuzzer-sys",
  "serde",
