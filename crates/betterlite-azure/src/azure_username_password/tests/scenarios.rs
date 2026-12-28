@@ -418,6 +418,7 @@ fn incomplete_results() {
         .unwrap()
         .token()
         .unwrap_err();
+    assert_eq!(bare_error.wire_status(), Some(200));
     assert!(matches!(
         bare_error,
         UsernamePasswordError::Token(PasswordTokenError::Record(_))
@@ -429,6 +430,7 @@ fn incomplete_results() {
         .unwrap()
         .token()
         .unwrap_err();
+    assert_eq!(expiry_error.wire_status(), Some(200));
     assert!(matches!(
         expiry_error,
         UsernamePasswordError::Token(PasswordTokenError::Shared(

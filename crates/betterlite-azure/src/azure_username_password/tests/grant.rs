@@ -1,20 +1,26 @@
 use std::io;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use http::{HeaderMap, HeaderValue};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretSlice, SecretString};
 use tracing::subscriber::with_default;
 use tracing_subscriber::layer::SubscriberExt as _;
 
+use crate::azure_client_secret::ClientSecretError;
 use crate::azure_client_secret::authority::Authority;
 use crate::azure_client_secret::transport::{HttpMethod, HttpReply};
 use crate::azure_username_password::UsernamePasswordError;
+use crate::azure_username_password::record::RecordError;
 use crate::azure_username_password::token::{PasswordToken, PasswordTokenError, request_token};
-use crate::azure_username_password::transport::{GrantReply, HttpRequest, Transport};
+use crate::azure_username_password::transport::{
+    GRANT_BACKOFFS, GrantReply, HttpRequest, Transport, retry_delay,
+};
 
 use super::fixture::{
-    Fixture, HOST, NOW, PASSWORD, USERNAME, input, input_for, openid, token, token_url,
+    Fixture, HOST, NOW, PASSWORD, Reply, USERNAME, input, input_for, openid, token, token_url,
 };
 use super::logs::Capture;
 use super::scenarios::token_body;
@@ -26,6 +32,10 @@ struct Endpoint<'body> {
 }
 
 impl Transport for Endpoint<'_> {
+    fn now_unix_seconds(&self) -> i64 {
+        NOW
+    }
+
     fn send(&self, request: &HttpRequest) -> io::Result<HttpReply> {
         assert_eq!(request.method, HttpMethod::Get);
         Ok(HttpReply {
@@ -65,9 +75,11 @@ fn grant(
     )
 }
 
-#[test]
-fn rejects_binary_grant() {
-    let error = grant(200, Some("application/octet-stream"), &token_body()).unwrap_err();
+#[rstest]
+#[case::binary("application/octet-stream")]
+#[case::combined("application/json, application/octet-stream")]
+fn rejects_binary_grant(#[case] media: &str) {
+    let error = grant(200, Some(media), &token_body()).unwrap_err();
     assert!(matches!(
         error,
         UsernamePasswordError::Authentication {
@@ -91,6 +103,7 @@ fn rejects_binary_grant() {
 fn oauth_response_status(#[case] media: &str, #[case] expected: Option<u16>) {
     let error = grant(403, Some(media), r#"{"error":"invalid_grant"}"#).unwrap_err();
     assert_eq!(error.to_string(), "Authentication failed: invalid_grant");
+    assert_eq!(error.wire_status(), Some(403));
     let UsernamePasswordError::Authentication {
         status,
         sdk_status,
@@ -105,13 +118,42 @@ fn oauth_response_status(#[case] media: &str, #[case] expected: Option<u16>) {
 }
 
 #[rstest]
-#[case::below(399, r#"{"error":"invalid_grant"}"#, None)]
-#[case::lower(400, r#"{"error":0}"#, Some(400))]
-#[case::object(403, r#"{"error":{"code":"denied","message":"secret"}}"#, Some(403))]
-#[case::null(403, r#"{"error":null}"#, Some(403))]
-#[case::empty(403, r#"{"error":""}"#, Some(403))]
-#[case::upper(499, r#"{"error":false,"error_description":"denied"}"#, Some(499))]
-fn oauth_error_key(#[case] status: u16, #[case] body: &str, #[case] expected: Option<u16>) {
+#[case::below(399, r#"{"error":"invalid_grant"}"#, None, Some("invalid_grant"))]
+#[case::lower(400, r#"{"error":0}"#, Some(400), None)]
+#[case::object(
+    403,
+    r#"{"error":{"code":"denied","message":"secret"}}"#,
+    Some(403),
+    Some("denied")
+)]
+#[case::object_without_response(
+    200,
+    r#"{"error":{"code":"denied","message":"secret"}}"#,
+    None,
+    None
+)]
+#[case::nested(
+    403,
+    r#"{"error":{"code":{"value":"secret"},"message":"secret"}}"#,
+    Some(403),
+    None
+)]
+#[case::list(403, r#"{"error":["secret"]}"#, Some(403), None)]
+#[case::service_lower(400, r#"{"error":{"code":"denied"}}"#, Some(400), Some("denied"))]
+#[case::null(403, r#"{"error":null}"#, Some(403), None)]
+#[case::empty(403, r#"{"error":""}"#, Some(403), Some(""))]
+#[case::upper(
+    499,
+    r#"{"error":false,"error_description":"denied"}"#,
+    Some(499),
+    None
+)]
+fn oauth_error_key(
+    #[case] status: u16,
+    #[case] body: &str,
+    #[case] expected: Option<u16>,
+    #[case] service_code: Option<&str>,
+) {
     let error = grant(status, None, body).unwrap_err();
     assert!(!format!("{error} {error:?}").contains("secret"));
     let UsernamePasswordError::Authentication {
@@ -124,7 +166,113 @@ fn oauth_error_key(#[case] status: u16, #[case] body: &str, #[case] expected: Op
     };
     assert_eq!(wire, status);
     assert_eq!(sdk_status, expected);
-    assert!(matches!(source, PasswordTokenError::OAuth { .. }));
+    let PasswordTokenError::OAuth { code, .. } = source else {
+        panic!("expected an OAuth error");
+    };
+    assert_eq!(code.as_deref(), service_code);
+}
+
+#[test]
+fn bom_grant_and_error() {
+    let body = format!("\u{feff}{}", token_body());
+    let token = grant(200, Some("application/json"), &body).unwrap();
+    assert_eq!(token.access_token.expose_secret(), "tok-1");
+    let denial = format!("\u{feff}{}", r#"{"error":"invalid_grant"}"#);
+    let error = grant(403, Some("application/json; charset=utf-8"), &denial).unwrap_err();
+    assert!(matches!(error, UsernamePasswordError::Authentication {
+        status: 403, sdk_status: Some(403), source: PasswordTokenError::OAuth { code: Some(code), .. }
+    } if code == "invalid_grant"));
+}
+
+#[rstest]
+#[case::unquoted("application/json; charset=utf-16", &token_body())]
+#[case::even("application/json; charset=utf-16", "{}")]
+#[case::odd_text("text/plain; charset=utf-16", "{} ")]
+#[case::quoted(
+    r#"application/json; version=2; Charset="UTF-16""#,
+    r#"{"error":"invalid_grant"}"#
+)]
+fn mismatched_charset(#[case] header: &str, #[case] body: &str) {
+    let error = grant(403, Some(header), body).unwrap_err();
+    assert!(matches!(
+        error,
+        UsernamePasswordError::Authentication {
+            status: 403,
+            sdk_status: None,
+            source: PasswordTokenError::Charset | PasswordTokenError::Json(_)
+        }
+    ));
+}
+
+#[rstest]
+#[case::latin("application/json; charset=iso-8859-1")]
+#[case::unknown("application/json; charset=unknown")]
+fn msal_reads_utf8(#[case] header: &str) {
+    let body = token_body().replace("tok-1", "caf\u{e9}");
+    let token = grant(200, Some(header), &body).unwrap();
+    assert_eq!(token.access_token.expose_secret(), "caf\u{e9}");
+}
+
+#[test]
+fn invalid_utf8_in_extra_field() {
+    let reply = GrantReply {
+        status: 403,
+        content_type: Some("application/json".to_owned()),
+        body: SecretSlice::from(b"{\"error\":\"invalid_grant\",\"extra\":\"\xff\"}".to_vec()),
+    };
+    assert!(matches!(
+        reply.decode("client", NOW),
+        Err(UsernamePasswordError::Authentication {
+            status: 403,
+            sdk_status: None,
+            source: PasswordTokenError::Utf8(_)
+        })
+    ));
+}
+
+#[test]
+fn incomplete_grants_retain_status() {
+    let bare = grant(403, None, r#"{"access_token":"access"}"#).unwrap_err();
+    assert!(matches!(
+        bare,
+        UsernamePasswordError::Authentication {
+            status: 403,
+            sdk_status: None,
+            source: PasswordTokenError::Record(RecordError::IdentityTokenMissing)
+        }
+    ));
+    let body = token_body().replace(r#""expires_in":3600,"#, "");
+    let error = grant(401, None, &body).unwrap_err();
+    assert!(matches!(
+        error,
+        UsernamePasswordError::Authentication {
+            status: 401,
+            sdk_status: None,
+            source: PasswordTokenError::Shared(ClientSecretError::TokenExpiresInMissing)
+        }
+    ));
+}
+
+#[test]
+fn provider_rejection_wire_status() {
+    let fixture = Fixture::new(vec![
+        openid(HOST),
+        Reply::status(403, "/oauth2/v2.0/token", r#"{"access_token":"access"}"#),
+    ]);
+    let provider = fixture
+        .provider(&input_for(USERNAME, PASSWORD, None))
+        .unwrap();
+    let error = provider.token().unwrap_err();
+    assert_eq!(error.wire_status(), Some(403));
+    assert!(matches!(
+        error,
+        UsernamePasswordError::Authentication {
+            status: 403,
+            sdk_status: None,
+            source: PasswordTokenError::Record(RecordError::IdentityTokenMissing)
+        }
+    ));
+    assert_eq!(UsernamePasswordError::ReservedScope.wire_status(), None);
 }
 
 #[test]
@@ -136,6 +284,34 @@ fn forbidden_without_error() {
             sdk_status: None,
             source: PasswordTokenError::AccessTokenMissing { .. }
         })
+    ));
+}
+
+#[test]
+fn text_object_has_no_attached_service_code() {
+    let body = r#"{"error":{"code":"denied","message":"secret"}}"#;
+    let error = grant(403, Some("text/plain"), body).unwrap_err();
+    assert!(matches!(
+        error,
+        UsernamePasswordError::Authentication {
+            status: 403,
+            sdk_status: None,
+            source: PasswordTokenError::OAuth { code: None, .. },
+        }
+    ));
+}
+
+#[test]
+fn invalid_raw_identity_precedes_oauth_failure() {
+    let body = r#"{"error":"invalid_grant","id_token":"opaque"}"#;
+    let error = grant(403, None, body).unwrap_err();
+    assert!(matches!(
+        error,
+        UsernamePasswordError::Authentication {
+            status: 403,
+            sdk_status: None,
+            source: PasswordTokenError::MissingPayload,
+        }
     ));
 }
 
@@ -227,7 +403,7 @@ fn server_error_precedes_grant() {
 fn with_identity(claims: &str) -> String {
     let payload = URL_SAFE_NO_PAD.encode(claims);
     format!(
-        r#"{{"id_token":"header.{payload}.sig","access_token":"access","expires_in":900,"id_token_claims":{{"aud":"ignored"}}}}"#
+        r#"{{"id_token":"header.{payload}.sig","access_token":"access","expires_in":900,"id_token_claims":{{"aud":"ignored","iss":"https://fallback/t","sub":"fallback","upn":"other"}}}}"#
     )
 }
 
@@ -243,6 +419,44 @@ fn raw_identity_takes_precedence() {
     assert_eq!(access.record.home_account_id, "subject");
     assert_eq!(access.record.username, "user");
     assert_eq!(access.record.client_id, "client");
+}
+
+#[test]
+fn supplied_account_needs_subject_before_raw_identity() {
+    let valid = with_identity(
+        r#"{"aud":"client","exp":1,"iss":"https://issuer/t","upn":"user","sub":"subject"}"#,
+    );
+    let body = valid.replace(
+        r#","iss":"https://fallback/t","sub":"fallback","upn":"other""#,
+        "",
+    );
+    let error = grant(200, None, &body).unwrap_err();
+    assert!(matches!(
+        error,
+        UsernamePasswordError::Authentication {
+            status: 200,
+            sdk_status: None,
+            source: PasswordTokenError::Record(RecordError::ClaimMissing { claim: "sub" })
+        }
+    ));
+    let empty = body.replace(r#"{"aud":"ignored"}"#, "{}");
+    assert_eq!(grant(200, None, &empty).unwrap().record.username, "user");
+}
+
+#[rstest]
+#[case::client_info(r#""client_info":"eyJ1aWQiOiJ1aWQiLCJ1dGlkIjoidXRpZCJ9""#)]
+#[case::error(r#""error":"invalid_grant""#)]
+fn skips_supplied_subject_check(#[case] field: &str) {
+    let valid = with_identity(
+        r#"{"aud":"client","exp":1,"iss":"https://issuer/t","upn":"user","sub":"subject"}"#,
+    );
+    let body = valid.replace(r#""sub":"fallback""#, r#""tid":"ignored""#);
+    let fields = body.strip_prefix('{').unwrap();
+    let grant_body = format!("{{{field},{fields}");
+    assert_eq!(
+        grant(200, None, &grant_body).unwrap().record.username,
+        "user"
+    );
 }
 
 #[test]
@@ -291,16 +505,30 @@ fn invalid_raw_overrides_claims(#[case] raw: &str) {
 }
 
 #[rstest]
-#[case::casing(r#""aud":"Client","exp":1"#)]
-#[case::array(r#""aud":["other"],"exp":1"#)]
-#[case::no_expiry(r#""aud":"client""#)]
-#[case::bad_start(r#""aud":"client","exp":1,"nbf":"later""#)]
-fn rejects_invalid_identity(#[case] fields: &str) {
+#[case::casing(r#""aud":"Client","exp":1"#, true)]
+#[case::array(r#""aud":["other"],"exp":1"#, true)]
+#[case::no_expiry(r#""aud":"client""#, false)]
+#[case::bad_start(r#""aud":"client","exp":1,"nbf":"later""#, false)]
+#[case::quoted_expiry(r#""aud":"client","exp":"1700000000""#, false)]
+fn rejects_invalid_identity(#[case] fields: &str, #[case] audience: bool) {
     let body = with_identity(&format!(
         r#"{{{fields},"iss":"https://issuer/t","upn":"user","sub":"subject"}}"#
     ));
     let error = grant(200, None, &body).unwrap_err();
     assert!(!format!("{error} {error:?}").contains("user"));
+    let UsernamePasswordError::Authentication {
+        status: 200,
+        sdk_status: None,
+        source,
+    } = error
+    else {
+        panic!("expected a rejected grant");
+    };
+    if audience {
+        assert!(matches!(source, PasswordTokenError::Audience));
+    } else {
+        assert!(matches!(source, PasswordTokenError::Shape(_)));
+    }
 }
 
 #[rstest]
@@ -328,4 +556,100 @@ fn clock_skew_warns(#[case] exp: i64, #[case] nbf: i64, #[case] warnings: usize)
         warnings
     );
     assert!(!format!("{events:?}").contains("private"));
+}
+
+#[test]
+fn default_clock_warns_for_expired_identity() {
+    let body = with_identity(
+        r#"{"aud":"client","exp":1,"iss":"https://issuer/t","upn":"user","sub":"subject"}"#,
+    );
+    let fixture = Fixture::new(vec![token(&body)]);
+    let authority = Authority {
+        instance: HOST.to_owned(),
+        tenant: "organizations".to_owned(),
+        token_endpoint: token_url(HOST),
+    };
+    let capture = Capture::default();
+    let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let credentials = input_for(USERNAME, PASSWORD, None);
+    let access = with_default(subscriber, || {
+        request_token(&*fixture.transport, &authority, &credentials)
+    })
+    .unwrap();
+    assert_eq!(access.expires_in, 900);
+    let events = capture.events();
+    assert!(
+        events
+            .iter()
+            .any(|event| event.message == "Azure ID token has expired")
+    );
+}
+
+#[rstest]
+#[case::inside("client", "1699999880.5", "1700000119.5", &[])]
+#[case::expired("client", "1699999879.5", "1700000120", &["Azure ID token has expired"])]
+#[case::early("client", "1700000000.5", "1700000120.5", &["Azure ID token is not yet valid"])]
+#[case::order("other", "1699999879.5", "1700000120.5", &["Azure ID token is not yet valid"])]
+fn shared_time_warnings(
+    #[case] aud: &str,
+    #[case] exp: &str,
+    #[case] nbf: &str,
+    #[case] expected: &[&str],
+) {
+    let body = with_identity(&format!(
+        r#"{{"aud":"{aud}","exp":{exp},"nbf":{nbf},"iss":"https://issuer/t","upn":"private","sub":"subject"}}"#
+    ));
+    let capture = Capture::default();
+    let subscriber = tracing_subscriber::registry().with(capture.clone());
+    let result = with_default(subscriber, || grant(200, None, &body));
+    if aud == "client" {
+        assert_eq!(result.unwrap().expires_in, 900);
+    } else {
+        assert!(matches!(
+            result,
+            Err(UsernamePasswordError::Authentication {
+                source: PasswordTokenError::Audience,
+                ..
+            })
+        ));
+    }
+    let events = capture.events();
+    let warnings: Vec<_> = events
+        .iter()
+        .filter(|event| event.level == tracing::Level::WARN)
+        .map(|event| event.message.as_str())
+        .collect();
+    assert_eq!(warnings, expected);
+}
+
+#[rstest]
+#[case::below(399, "retry-after", "5", None)]
+#[case::explicit(400, "retry-after", "1.25", Some(1250))]
+#[case::date(400, "retry-after", "Tue, 14 Nov 2023 22:13:23 GMT", Some(3000))]
+#[case::empty(400, "retry-after", "", None)]
+#[case::before(407, "retry-after-ms", "1", None)]
+#[case::timeout(408, "retry-after-ms", "20", Some(20))]
+#[case::throttled(429, "x-ms-retry-after-ms", "25", Some(25))]
+#[case::unimplemented(501, "unused", "1", None)]
+#[case::gateway(502, "retry-after", "0", Some(1600))]
+#[case::unsupported_version(505, "unused", "", None)]
+#[case::variant(506, "unused", "", Some(1600))]
+#[case::upper(998, "unused", "", Some(1600))]
+#[case::beyond(999, "unused", "", None)]
+fn grant_retry_policy(
+    #[case] status: u16,
+    #[case] name: &'static str,
+    #[case] value: &str,
+    #[case] delay: Option<u64>,
+) {
+    let mut headers = HeaderMap::new();
+    headers.insert(name, HeaderValue::from_str(value).unwrap());
+    assert_eq!(
+        GRANT_BACKOFFS.map(|item| item.as_millis()),
+        [0_u128, 1600, 3200]
+    );
+    assert_eq!(
+        retry_delay(status, &headers, NOW, GRANT_BACKOFFS[1]),
+        delay.map(Duration::from_millis)
+    );
 }

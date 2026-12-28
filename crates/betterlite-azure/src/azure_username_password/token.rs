@@ -1,7 +1,6 @@
-use std::slice;
+use std::collections::BTreeMap;
+use std::str::Utf8Error;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD_INDIFFERENT;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -12,8 +11,9 @@ use crate::azure_client_secret::authority::Authority;
 use crate::azure_client_secret::token::decode_client_secret_token;
 use crate::azure_client_secret::transport::HttpMethod;
 
+use super::decode_identity;
 use super::record::{self, AuthenticationRecord, RecordError};
-use super::transport::{HttpRequest, Transport};
+use super::transport::{GrantReply, HttpRequest, Transport};
 use super::{DEFAULT_SCOPE, UsernamePasswordError, UsernamePasswordInput, scope};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -34,7 +34,6 @@ pub struct PasswordToken {
     pub refresh_on: Option<i64>,
     pub refresh_in: Option<i64>,
     pub record: AuthenticationRecord,
-    pub(super) identity_times: Option<IdentityTimes>,
 }
 
 #[derive(Debug, Error)]
@@ -43,6 +42,10 @@ pub enum PasswordTokenError {
     Http(u16),
     #[error("unsupported token response media type")]
     UnsupportedMediaType,
+    #[error("the token response does not use its declared charset")]
+    Charset,
+    #[error("the token response is not UTF-8")]
+    Utf8(#[source] Utf8Error),
     #[error("the token response is not JSON")]
     Json(#[source] serde_json::Error),
     #[error("the token response has the wrong shape")]
@@ -79,14 +82,19 @@ struct AccessEnvelope {
 }
 
 #[derive(Deserialize)]
-struct ClaimsEnvelope {
-    id_token_claims: Option<IdentityClaims>,
+struct ClaimsEnvelope<Claims> {
+    id_token_claims: Option<Claims>,
 }
 
 #[derive(Default, Deserialize)]
 #[serde(untagged)]
 enum TextField {
     Text(SecretString),
+    Service {
+        code: String,
+        #[serde(flatten)]
+        _extra: BTreeMap<String, IgnoredAny>,
+    },
     Other(IgnoredAny),
     #[default]
     #[serde(skip)]
@@ -98,13 +106,14 @@ impl TextField {
         match self {
             Self::Text(text) => Ok(Some(text.expose_secret())),
             Self::Missing => Ok(None),
-            Self::Other(_) => Err(PasswordTokenError::FieldType { field }),
+            Self::Other(_) | Self::Service { .. } => Err(PasswordTokenError::FieldType { field }),
         }
     }
 
-    fn into_text(self) -> Option<String> {
+    fn into_text(self, service_code: bool) -> Option<String> {
         match self {
             Self::Text(text) => Some(text.expose_secret().to_owned()),
+            Self::Service { code, .. } => service_code.then_some(code),
             Self::Other(_) | Self::Missing => None,
         }
     }
@@ -115,52 +124,12 @@ struct RealmEnvelope {
     account_type: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub(super) struct IdentityTimes {
-    pub(super) exp: i64,
-    pub(super) nbf: Option<i64>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Audience {
-    One(String),
-    Many(Vec<String>),
-}
-
-#[derive(Deserialize)]
-struct RawIdentity {
-    aud: Audience,
-    #[serde(flatten)]
-    claims: IdentityClaims,
-    #[serde(flatten)]
-    times: IdentityTimes,
-}
-
-fn decode_identity(raw: &str, client_id: &str) -> Result<RawIdentity, PasswordTokenError> {
-    // MSAL relies on the direct TLS exchange with the token endpoint and decodes only the payload.
-    let payload = raw
-        .split('.')
-        .nth(1)
-        .ok_or(PasswordTokenError::MissingPayload)?;
-    let decoded = URL_SAFE_NO_PAD_INDIFFERENT.decode(payload)?;
-    let mut identity: RawIdentity =
-        serde_json::from_slice(&decoded).map_err(PasswordTokenError::Shape)?;
-    let audiences = match &identity.aud {
-        Audience::One(value) => slice::from_ref(value),
-        Audience::Many(values) => values.as_slice(),
-    };
-    let matched = audiences
-        .iter()
-        .find(|value| client_id.is_empty() || value.as_str() == client_id)
-        .ok_or(PasswordTokenError::Audience)?;
-    identity.claims.aud = Some(matched.clone());
-    Ok(identity)
-}
-
-fn missing_token(error: TextField, description: TextField) -> PasswordTokenError {
-    let detail = description.into_text().filter(|text| !text.is_empty());
-    if matches!(error, TextField::Missing) {
+fn missing_token(envelope: AccessEnvelope, attached: bool) -> PasswordTokenError {
+    let detail = envelope
+        .error_description
+        .into_text(false)
+        .filter(|text| !text.is_empty());
+    if matches!(envelope.error, TextField::Missing) {
         return PasswordTokenError::AccessTokenMissing {
             message: detail
                 .unwrap_or_else(|| "the token response is missing access_token".to_owned()),
@@ -168,32 +137,54 @@ fn missing_token(error: TextField, description: TextField) -> PasswordTokenError
     }
     PasswordTokenError::OAuth {
         description: detail,
-        code: error.into_text(),
+        code: envelope.error.into_text(attached),
     }
 }
 
-pub fn decode_password_token(
+fn identity_claims(
+    bytes: &[u8],
+    envelope: &AccessEnvelope,
+    client_id: &str,
+    now: i64,
+) -> Result<Option<IdentityClaims>, PasswordTokenError> {
+    let Some(raw) = envelope.id_token.value("id_token")? else {
+        if matches!(envelope.access_token, TextField::Missing) {
+            return Ok(None);
+        }
+        let supplied: ClaimsEnvelope<IdentityClaims> =
+            serde_json::from_slice(bytes).map_err(PasswordTokenError::Shape)?;
+        return Ok(supplied.id_token_claims);
+    };
+    // MSAL caches the broker account before OIDC replaces the supplied claims with the ID token.
+    if matches!(envelope.error, TextField::Missing)
+        && matches!(envelope.client_info, TextField::Missing)
+    {
+        let supplied: ClaimsEnvelope<BTreeMap<String, IgnoredAny>> =
+            serde_json::from_slice(bytes).map_err(PasswordTokenError::Shape)?;
+        if let Some(claims) = supplied.id_token_claims
+            && !claims.is_empty()
+            && !claims.contains_key("sub")
+        {
+            return Err(PasswordTokenError::Record(RecordError::ClaimMissing {
+                claim: "sub",
+            }));
+        }
+    }
+    decode_identity(raw, client_id, now).map(Some)
+}
+
+pub(super) fn decode_password_token(
     bytes: &[u8],
     client_id: &str,
+    now: i64,
+    attached: bool,
 ) -> Result<PasswordToken, PasswordTokenError> {
     let envelope: AccessEnvelope =
         serde_json::from_slice(bytes).map_err(PasswordTokenError::Json)?;
-    let identity = envelope
-        .id_token
-        .value("id_token")?
-        .map(|raw| decode_identity(raw, client_id))
-        .transpose()?;
+    let claims = identity_claims(bytes, &envelope, client_id, now)?;
     if envelope.access_token.value("access_token")?.is_none() {
-        return Err(missing_token(envelope.error, envelope.error_description));
+        return Err(missing_token(envelope, attached));
     }
-    let (claims, identity_times) = match identity {
-        Some(raw) => (Some(raw.claims), Some(raw.times)),
-        None => {
-            let supplied: ClaimsEnvelope =
-                serde_json::from_slice(bytes).map_err(PasswordTokenError::Shape)?;
-            (supplied.id_token_claims, None)
-        }
-    };
     // the SDK builds the authentication record before it reads the expiry, so a bare access token fails here
     let record = record::build(claims.as_ref(), envelope.client_info.value("client_info")?)
         .map_err(PasswordTokenError::Record)?;
@@ -205,7 +196,6 @@ pub fn decode_password_token(
         refresh_on: token.refresh_on,
         refresh_in: token.refresh_in,
         record,
-        identity_times,
     })
 }
 
@@ -259,11 +249,11 @@ fn reject_federated(
     Ok(())
 }
 
-pub fn request_token(
+pub(super) fn request_grant(
     transport: &dyn Transport,
     authority: &Authority,
     input: &UsernamePasswordInput,
-) -> Result<PasswordToken, UsernamePasswordError> {
+) -> Result<GrantReply, UsernamePasswordError> {
     let decorated = scope::decorate(input.scope.as_deref().unwrap_or(DEFAULT_SCOPE))?;
     reject_federated(transport, &authority.instance, &input.username)?;
     let request = HttpRequest {
@@ -273,8 +263,16 @@ pub fn request_token(
         headers: vec![("Accept".to_owned(), "application/json".to_owned())],
         form: password_form(input, &decorated),
     };
-    let reply = transport
+    transport
         .send_grant(&request)
-        .map_err(|source| UsernamePasswordError::Transport { source })?;
-    reply.decode(&input.client_id)
+        .map_err(|source| UsernamePasswordError::Transport { source })
+}
+
+pub fn request_token(
+    transport: &dyn Transport,
+    authority: &Authority,
+    input: &UsernamePasswordInput,
+) -> Result<PasswordToken, UsernamePasswordError> {
+    request_grant(transport, authority, input)?
+        .decode(&input.client_id, transport.now_unix_seconds())
 }

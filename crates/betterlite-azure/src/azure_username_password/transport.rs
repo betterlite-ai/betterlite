@@ -1,7 +1,15 @@
 use std::fmt;
 use std::io;
+use std::time::Duration;
 
+use chrono::{DateTime, Utc};
+use encoding_rs::{Encoding, UTF_8};
+use http::HeaderMap;
+use mime::{CHARSET, Mime};
+use num_traits::ToPrimitive as _;
+use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretSlice};
+use serde::de::IgnoredAny;
 
 use crate::azure_client_secret::transport::{HttpMethod, HttpReply};
 
@@ -52,49 +60,72 @@ enum Media {
     Unsupported,
 }
 
-impl GrantReply {
-    fn media(&self) -> Media {
-        let Some(header) = self
-            .content_type
-            .as_deref()
-            .filter(|value| !value.is_empty())
-        else {
-            return Media::Json;
-        };
-        let essence = header.split_once(';').map_or(header, |(kind, _)| kind);
-        let lower = essence.trim().to_ascii_lowercase();
-        // Azure Core retries the XML decoder as JSON, but leaves ordinary text undecoded.
-        if lower.contains("xml") {
-            return Media::Json;
+fn media_type(header: &str) -> Media {
+    if header.is_empty() {
+        return Media::Json;
+    }
+    let essence = header.split_once(';').map_or(header, |(kind, _)| kind);
+    let lower = essence.trim().to_ascii_lowercase();
+    // Azure Core retries the XML decoder as JSON, but leaves ordinary text undecoded.
+    if lower.contains("xml") {
+        return Media::Json;
+    }
+    match lower.split_once('/') {
+        Some(("application" | "text", subtype)) if json_subtype(subtype) => Media::Json,
+        Some(("text", _)) => Media::Text,
+        Some(_) | None => Media::Unsupported,
+    }
+}
+
+fn grant_body<'body>(
+    media: Media,
+    header: &str,
+    body: &'body [u8],
+) -> Result<&'body [u8], PasswordTokenError> {
+    if media == Media::Unsupported && !body.is_empty() {
+        return Err(PasswordTokenError::UnsupportedMediaType);
+    }
+    // Azure Core first decodes the declared charset. MSAL then reads the same bytes as UTF-8.
+    if let Ok(mime) = header.trim().parse::<Mime>()
+        && let Some(label) = mime.get_param(CHARSET)
+        && let Some(encoding) = Encoding::for_label(label.as_str().as_bytes())
+        && encoding != UTF_8
+    {
+        let (text, malformed) = encoding.decode_with_bom_removal(body);
+        if malformed {
+            return Err(PasswordTokenError::Charset);
         }
-        match lower.split_once('/') {
-            Some(("application" | "text", subtype)) if json_subtype(subtype) => Media::Json,
-            Some(("text", _)) => Media::Text,
-            Some(_) | None => Media::Unsupported,
+        if media == Media::Json {
+            serde_json::from_str::<IgnoredAny>(&text).map_err(PasswordTokenError::Json)?;
         }
     }
+    let utf8 = str::from_utf8(body).map_err(PasswordTokenError::Utf8)?;
+    Ok(utf8.strip_prefix('\u{feff}').unwrap_or(utf8).as_bytes())
+}
 
-    pub(super) fn decode(&self, client_id: &str) -> Result<PasswordToken, UsernamePasswordError> {
-        let media = self.media();
-        let status = self.status;
+impl GrantReply {
+    pub fn decode(
+        &self,
+        client_id: &str,
+        now: i64,
+    ) -> Result<PasswordToken, UsernamePasswordError> {
+        let header = self.content_type.as_deref().unwrap_or_default();
         let body = self.body.expose_secret();
-        let result = if media == Media::Unsupported && !body.is_empty() {
-            Err(PasswordTokenError::UnsupportedMediaType)
-        } else if status >= 500 {
-            Err(PasswordTokenError::Http(status))
-        } else {
-            decode_password_token(body, client_id)
-        };
+        let status = self.status;
+        let media = media_type(header);
+        let result = grant_body(media, header, body).and_then(|bytes| {
+            if status >= 500 {
+                return Err(PasswordTokenError::Http(status));
+            }
+            decode_password_token(bytes, client_id, now, status >= 400 && media == Media::Json)
+        });
         let source = match result {
             Ok(token) => return Ok(token),
-            Err(error @ (PasswordTokenError::Record(_) | PasswordTokenError::Shared(_))) => {
-                return Err(UsernamePasswordError::Token(error));
-            }
             Err(error) => error,
         };
         // For text, Azure Identity stores a placeholder that only matches the literal oauth_error.
         let oauth = matches!(&source, PasswordTokenError::OAuth { code, .. }
-            if media == Media::Json || code.as_deref() == Some("oauth_error"));
+        if media == Media::Json || code.as_deref() == Some("oauth_error"));
         let sdk_status = (status >= 400 && oauth).then_some(status);
         Err(UsernamePasswordError::Authentication {
             status,
@@ -116,7 +147,57 @@ fn json_subtype(subtype: &str) -> bool {
     }
 }
 
+pub const GRANT_BACKOFFS: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_millis(1600),
+    Duration::from_millis(3200),
+];
+
+#[must_use]
+pub fn retry_delay(
+    status: u16,
+    headers: &HeaderMap,
+    now: i64,
+    backoff: Duration,
+) -> Option<Duration> {
+    let header = |name| headers.get(name).filter(|value| !value.is_empty());
+    let seconds = header("retry-after");
+    if status < 400
+        || (seconds.is_none() && !matches!(status, 408 | 429 | 500 | 502..=504 | 506..=998))
+    {
+        return None;
+    }
+    let raw = seconds
+        .or_else(|| header("retry-after-ms"))
+        .or_else(|| header("x-ms-retry-after-ms"));
+    let Some(value) = raw.and_then(|item| item.to_str().ok()) else {
+        return Some(backoff);
+    };
+    let delay = if let Ok(number) = value.trim().parse::<Decimal>() {
+        let scale = if seconds.is_some() {
+            1_000_000_000_u64
+        } else {
+            1_000_000_u64
+        };
+        number
+            .max(Decimal::ZERO)
+            .checked_mul(Decimal::from(scale))
+            .and_then(|nanos| nanos.to_u64())
+            .map_or(Duration::MAX, Duration::from_nanos)
+    } else {
+        DateTime::parse_from_rfc2822(value.trim())
+            .ok()
+            .and_then(|date| u64::try_from(date.timestamp().saturating_sub(now)).ok())
+            .map_or(Duration::ZERO, Duration::from_secs)
+    };
+    Some(if delay.is_zero() { backoff } else { delay })
+}
+
 pub trait Transport: Send + Sync {
+    fn now_unix_seconds(&self) -> i64 {
+        Utc::now().timestamp()
+    }
+
     fn send(&self, request: &HttpRequest) -> io::Result<HttpReply>;
 
     fn send_grant(&self, request: &HttpRequest) -> io::Result<GrantReply> {

@@ -5,12 +5,13 @@ use std::io;
 use std::path::Path;
 
 use rstest::rstest;
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret as _, SecretSlice, SecretString};
 
 use crate::azure_client_secret::transport::HttpReply;
+use crate::azure_username_password::UsernamePasswordError;
 use crate::azure_username_password::provider::UsernamePasswordProvider;
-use crate::azure_username_password::token::decode_password_token;
-use crate::azure_username_password::transport::HttpRequest;
+use crate::azure_username_password::token::PasswordTokenError;
+use crate::azure_username_password::transport::{GrantReply, HttpRequest};
 
 use fixture::{
     CLIENT, Fixture, HOST, Reply, USERNAME, form_map, input, input_for, openid, scope_set, token,
@@ -172,15 +173,51 @@ fn replays_the_azure_username_password_corpus() {
             let path = entry?.path();
             let bytes = fs::read(&path)?;
             let name = path.file_name().unwrap().to_str().unwrap();
-            let decoded = decode_password_token(&bytes, CLIENT);
+            let reply = GrantReply {
+                status: 200,
+                content_type: None,
+                body: SecretSlice::from(bytes),
+            };
+            let decoded = reply.decode(CLIENT, fixture::NOW);
             match name.split('_').nth(1).unwrap() {
-                "ok" => assert!(decoded.is_ok(), "{name}"),
-                "bad" => assert!(decoded.is_err(), "{name}"),
-                other => panic!("unexpected corpus category {other}"),
+                "ok" => {
+                    decoded.unwrap();
+                }
+                "bad" => {
+                    decoded.unwrap_err();
+                }
+                category => replay_media(category, reply.body.expose_secret()),
             }
             replayed += 1_usize;
             Ok::<(), io::Error>(())
         })
         .unwrap();
     assert!(replayed > 0_usize);
+}
+
+fn replay_media(category: &str, bytes: &[u8]) {
+    let header = str::from_utf8(bytes).unwrap();
+    let reply = GrantReply {
+        status: 403,
+        content_type: Some(header.to_owned()),
+        body: SecretSlice::from(br#"{"error":"invalid_grant"}"#.to_vec()),
+    };
+    let rejection = reply.decode(CLIENT, fixture::NOW).unwrap_err();
+    let UsernamePasswordError::Authentication {
+        status: 403,
+        sdk_status,
+        source,
+    } = rejection
+    else {
+        panic!("expected a rejected grant");
+    };
+    match category {
+        "json" => assert_eq!(sdk_status, Some(403)),
+        "text" => {
+            assert!(matches!(source, PasswordTokenError::OAuth { .. }));
+            assert_eq!(sdk_status, None);
+        }
+        "unsupported" => assert!(matches!(source, PasswordTokenError::UnsupportedMediaType)),
+        other => panic!("unexpected corpus category {other}"),
+    }
 }
