@@ -7,7 +7,8 @@ use betterlite_openai::text_completion_stream::without_nulls;
 use betterlite_redact::error::RedactionError;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::stream_usage_assembly::{
-    UsageTokenCounter, wire::UsageRecord as StreamTokens,
+    UsageTokenCounter,
+    wire::{Usage, UsageRecord as StreamTokens},
 };
 use betterlite_streaming::streamed_response_assembly::{
     AssemblyError, Request, records::Chunk as StreamRecord, response::Response,
@@ -19,7 +20,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields, parse_body};
+use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields, nonempty, parse_body};
 use crate::openai_dispatch::{ReportedCost, ReportedUsage};
 
 pub(crate) type Incoming<T> = Frame<JsonObject, Option<ReportedUsage<T>>>;
@@ -94,20 +95,22 @@ impl Accumulator {
         let Some(mut projected) = parse_body(incoming.body, model, true)? else {
             return Ok(None);
         };
-        let mut record: StreamRecord = serde_json::from_slice(event)?;
+        let show = self.observe(&mut projected.chunk, projected.meaningful);
+        let body = projected.render(mode)?;
         self.last_report = None;
-        if let Some(report) = incoming.usage {
+        if let Some(report) = &incoming.usage {
             self.last_report = Some(serde_json::from_slice(event)?);
             if let Some(ReportedCost::Number(price)) = report.cost {
                 self.cost = Some(price);
             }
-            record.usage = Some(serde_json::to_value(report.tokens)?);
         }
-        self.chunks.push(record);
-        let show = self.observe(&mut projected.chunk, projected.meaningful);
-        let visible = show.then(|| projected.render(mode)).transpose()?;
+        let usage = incoming.usage.map(|report| report.tokens);
+        // Projection supplies the empty arguments string for a name-only function delta.
+        let record = Frame { body: &body, usage };
+        self.chunks
+            .push(serde_json::from_slice(&serde_json::to_vec(&record)?)?);
         self.keep_identity(projected.chunk);
-        Ok(visible)
+        Ok(show.then_some(body))
     }
 
     pub fn billing_chunk(&mut self, visible: Option<&JsonObject>) -> Option<JsonObject> {
@@ -160,9 +163,9 @@ impl Accumulator {
         &mut self,
         counter: &dyn UsageTokenCounter,
     ) -> Result<Vec<JsonObject>, ClosingError> {
-        let finished = mem::take(self);
+        let mut finished = mem::take(self);
         let mut frames = Vec::new();
-        let Some(mut body) = finished.closing else {
+        let Some(mut body) = finished.closing.take() else {
             return Ok(frames);
         };
         if !finished.sent_stop {
@@ -174,25 +177,43 @@ impl Accumulator {
         if finished.omit_usage {
             return Ok(frames);
         }
+        let mut counted = match finished.assemble(counter, body.created).await {
+            Ok(usage) => usage,
+            Err(error) => {
+                tracing::warn!(%error, "retrying stream assembly with usage only");
+                for record in &mut finished.chunks {
+                    record.choices.clear();
+                }
+                finished.assemble(counter, body.created).await?
+            }
+        };
+        counted.cost = finished.cost;
+        let usage = without_nulls(serde_json::to_value(counted)?);
+        let report = Frame { body, usage };
+        frames.push(serde_json::from_slice(&serde_json::to_vec(&report)?)?);
+        Ok(frames)
+    }
+
+    async fn assemble(
+        &self,
+        counter: &dyn UsageTokenCounter,
+        created: u64,
+    ) -> Result<Usage, ClosingError> {
         let request = Request {
-            chunks: Some(&finished.chunks),
-            messages: finished.messages.as_deref(),
+            chunks: Some(&self.chunks),
+            messages: self.messages.as_deref(),
             logging: None,
             costs: &NoCosts,
             counter,
             count_prompt_tokens: None,
             metadata: None,
-            now: i64::try_from(body.created).unwrap_or(i64::MAX),
+            now: i64::try_from(created).unwrap_or(i64::MAX),
         };
         let hooks = silent_hooks()?;
-        let Some(Response::Chat(mut chat)) = stream_chunk_builder(&request, &hooks).await? else {
+        let Some(Response::Chat(chat)) = stream_chunk_builder(&request, &hooks).await? else {
             return Err(ClosingError::Missing);
         };
-        chat.usage.cost = finished.cost;
-        let usage = without_nulls(serde_json::to_value(chat.usage)?);
-        let report = Frame { body, usage };
-        frames.push(serde_json::from_slice(&serde_json::to_vec(&report)?)?);
-        Ok(frames)
+        Ok(chat.usage)
     }
 }
 
@@ -211,13 +232,12 @@ impl Projected {
         let mut trace = None;
         let deltas = choices.iter_mut().filter_map(delta_fields);
         for (delta, mut extension) in deltas.zip(self.extensions.drain(..)) {
+            let provider = "provider_specific_fields";
             if matches!(mode, UsageMode::Grafted)
-                && let Some(Json::Object(fields)) = extension.get_mut("provider_specific_fields")
+                && let Some(Json::Object(fields)) = extension.get_mut(provider)
             {
                 trace = fields.shift_remove("trace").or(trace);
-                if fields.is_empty() {
-                    extension.shift_remove("provider_specific_fields");
-                }
+                extension.retain(|key, value| key != provider || nonempty(value));
             }
             delta.extend(extension);
         }

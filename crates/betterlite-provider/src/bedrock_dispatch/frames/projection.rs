@@ -20,7 +20,6 @@ use betterlite_streaming::stream_chunk_shaping::{
     ChunkShaper,
     decision::{is_chunk_non_empty, strip_role_from_delta},
     records::{ChunkResponseObject, StreamChunk},
-    usage_totals::record_usage_only_chunk,
 };
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use serde::Serialize;
@@ -130,7 +129,6 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
         .any(|choice| choice.finish_reason.is_some());
     let emit =
         finishes || is_chunk_non_empty(shaper, &delta, &chunk, &ChunkResponseObject::default());
-    let opening = !shaper.progress.sent_first_chunk;
     if emit {
         strip_role_from_delta(shaper, &mut chunk);
         let role = chunk
@@ -140,21 +138,11 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
         if let Some(choice) = reply.choices.first_mut() {
             choice.delta.role = role;
         }
+    } else {
+        // Keep private reports in arrival order so the shared builder sees each partial count.
+        reply.choices.clear();
     }
-    if !emit && opening && delta.content.is_some() && shaper.chunks.is_empty() {
-        record_usage_only_chunk(shaper, chunk);
-        return Ok(false);
-    }
-    // A split reasoning tag stays private, but the next choice must already carry its billing input.
-    let send = emit || reply.usage.is_some();
-    if send && let Some(mut held) = shaper.chunks.pop().and_then(|row| row.usage) {
-        if let Some(mut current) = chunk.usage {
-            current.cost = current.cost.or(held.cost);
-            held = current;
-        }
-        reply.usage = Some(serde_json::to_value(held).map_err(Failure::Encode)?);
-    }
-    Ok(send)
+    Ok(emit || reply.usage.is_some())
 }
 
 pub(super) fn usage(
@@ -251,19 +239,17 @@ pub(crate) fn parse_body(
     let mut extensions = Vec::new();
     if let Some(Json::List(choices)) = body.get_mut("choices") {
         for delta in choices.iter_mut().filter_map(delta_fields) {
-            let kept: JsonObject = delta
-                .extract_if(.., |key, value| {
-                    !matches!(value, Json::Null)
-                        && matches!(
-                            key.as_str(),
-                            "provider_specific_fields"
-                                | "annotations"
-                                | "images"
-                                | "audio"
-                                | "reasoning_items"
-                        )
-                })
-                .collect();
+            let kept: JsonObject = [
+                "provider_specific_fields",
+                "annotations",
+                "images",
+                "audio",
+                "reasoning_items",
+            ]
+            .into_iter()
+            .filter_map(|key| delta.shift_remove_entry(key))
+            .filter(|(_, value)| !matches!(value, Json::Null))
+            .collect();
             delta.retain(|name, _value| TYPED_DELTA_KEYS.contains(&name.as_str()));
             meaningful |= delta.values().chain(kept.values()).any(nonempty);
             extensions.push(kept);
@@ -280,7 +266,7 @@ pub(crate) fn parse_body(
     }))
 }
 
-fn nonempty(value: &Json) -> bool {
+pub(crate) fn nonempty(value: &Json) -> bool {
     match value {
         Json::Object(fields) => !fields.is_empty(),
         Json::List(items) => !items.is_empty(),
