@@ -14,12 +14,12 @@ from completion_server import (
     completion_payload,
 )
 from endpoint_server import GOOD_KEY, RESPONSES, EndpointServer
-from pydantic import JsonValue
+from pydantic import JsonValue, TypeAdapter
 from test_model_info import REFERENCE_COST
 from test_native_router_cooldown import deployment
 from test_native_router_cooldown import provider as provider
 from test_router_calls import PROMPT, drain, reply, stream_of
-from test_router_class import REFERENCE, DeadlineRouter, ReferenceSets
+from test_router_class import DEFAULT_TIMEOUT, REFERENCE, DeadlineRouter, ReferenceSets
 from typing_extensions import TypedDict
 
 import betterlite
@@ -35,6 +35,9 @@ BARE_MODEL: Final = "gpt-4o-mini"
 DEFAULT_TOOLS: Final[list[JsonValue]] = [{"type": "function", "function": {"name": "default"}}]
 DEPLOYMENT_TOOLS: Final[list[JsonValue]] = [{"type": "function", "function": {"name": "region"}}]
 REQUEST_TOOLS: Final[list[JsonValue]] = [{"type": "function", "function": {"name": "lookup"}}]
+ADDRESS: Final[TypeAdapter[tuple[str, int]]] = TypeAdapter(tuple[str, int])
+GLOBAL_DEADLINE: Final = 23.5
+PROBE_LIMIT: Final = 30
 
 
 class ToolOverrides(TypedDict, total=False):
@@ -134,6 +137,54 @@ def test_build_chat_tool_defaults(tool_server: EndpointServer, *, asynchronous: 
     assert body["tools"] == DEPLOYMENT_TOOLS + DEFAULT_TOOLS
     assert body["tool_choice"] == "auto"
     assert router.attempt_timeout == 2
+
+
+class SilentProvider:
+    def __init__(self) -> None:
+        self.requests: list[tuple[bytes, float]] = []
+
+    async def hold(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            headers = await reader.readuntil(b"\r\n\r\n")
+            self.requests.append((headers.splitlines()[0], asyncio.get_running_loop().time()))
+            await asyncio.wait_for(reader.read(), timeout=PROBE_LIMIT)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
+async def measure_deadline(constructor: float | None) -> float:
+    provider = SilentProvider()
+    server = await asyncio.start_server(provider.hold, "127.0.0.1", 0)
+    async with server:
+        host, port = ADDRESS.validate_python(next(iter(server.sockets)).getsockname())
+        entry = deployment(f"http://{host}:{port}/v1", "gpt-3.5-turbo-instruct", GOOD_KEY, 1)
+        router = DeadlineRouter([entry], timeout=constructor, num_retries=0)
+        error = await asyncio.wait_for(router.stream_error(), timeout=PROBE_LIMIT)
+        expired = asyncio.get_running_loop().time()
+    assert error["type"] == "Timeout"
+    ((path, received),) = provider.requests
+    assert path.startswith(b"POST /v1/completions ")
+    return expired - received
+
+
+async def stream_deadlines() -> tuple[float, float]:
+    inherited, explicit = await asyncio.gather(measure_deadline(None), measure_deadline(5))
+    return inherited, explicit
+
+
+@pytest.mark.parametrize("source", ["package", "environment"])
+def test_build_stream_timeout(monkeypatch: pytest.MonkeyPatch, source: str) -> None:
+    monkeypatch.setattr(betterlite, "request_timeout_explicitly_set", False)
+    if source == "environment":
+        monkeypatch.setattr(betterlite, "request_timeout", DEFAULT_TIMEOUT)
+        monkeypatch.setenv("REQUEST_TIMEOUT", str(GLOBAL_DEADLINE))
+    else:
+        monkeypatch.delenv("REQUEST_TIMEOUT", raising=False)
+        monkeypatch.setattr(betterlite, "request_timeout", GLOBAL_DEADLINE)
+    inherited, explicit = asyncio.run(stream_deadlines())
+    assert inherited == pytest.approx(7, abs=1)
+    assert explicit == pytest.approx(GLOBAL_DEADLINE, abs=1)
 
 
 def test_build_provider_fallback(provider: CompletionServer) -> None:

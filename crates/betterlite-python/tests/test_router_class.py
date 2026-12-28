@@ -19,7 +19,7 @@ from endpoint_server import EndpointServer
 from pydantic import JsonValue
 from responses_server import ResponsesServer
 from test_model_info import REFERENCE_COST
-from test_native_router_call import deployment
+from test_native_router_call import ErrorPayload, deployment, generic_error_payload
 from test_router_calls import PROMPT, Answer, reply
 from typing_extensions import override
 
@@ -503,30 +503,12 @@ class DeadlineRouter(Router):
         super()._prepare_call(kwargs)
         self.attempt_timeout = kwargs.get("timeout")
 
-    async def probe(self) -> dict[str, JsonValue]:
-        # Generic dispatch only parses the winning timeout.
+    async def stream_error(self) -> ErrorPayload:
         request = (
             '{"call_type":"text_completion","args":{"model":"group","prompt":"hi",'
-            '"stream":true,"timeout":"probe","mock_response":"ok"}}'
+            '"stream":true,"timeout":7}}'
         )
-        raw = await self._native_router.generic_call(request)
-        return JSON_OBJECT.validate_json(cooldown.TEXT.validate_python(raw))
-
-
-@pytest.mark.parametrize("env", [False, True])
-def test_build_stream_timeout(
-    monkeypatch: pytest.MonkeyPatch, provider: CompletionServer, *, env: bool,
-) -> None:
-    if env:
-        monkeypatch.setenv("REQUEST_TIMEOUT", "23.5")
-    else:
-        monkeypatch.delenv("REQUEST_TIMEOUT", raising=False)
-    betterlite.request_timeout = 23.5
-    entry = deployment("group", "openai/gpt-4o", provider.url, GOOD_KEY)
-    with pytest.raises(NativeError, match=r"kwargs\.timeout"):
-        asyncio.run(DeadlineRouter([entry], num_retries=0).probe())
-    live = DeadlineRouter([entry], timeout=5, num_retries=0)
-    assert "router_chat_messages" in asyncio.run(live.probe())
+        return await generic_error_payload(self._native_router, request)
 
 
 def test_build_timeouts(
