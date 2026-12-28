@@ -7,12 +7,15 @@ from copy import deepcopy
 from typing import Final
 
 from pydantic import ConfigDict, JsonValue, TypeAdapter, with_config
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 import betterlite
 from betterlite import _router_types
+from betterlite._completion.arguments import JSON_OBJECT as _FIELDS
 from betterlite._custom_routing import CustomRoutingStrategyBase
+from betterlite._router.settings import ptu_pricing, zero_pricing
 from betterlite._router_types import *  # noqa: F403  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L890
+from betterlite._settings import sets
 from betterlite.exceptions import ModelNotMappedError
 from betterlite.types.utils.pricing import CustomPricingLiteLLMParams
 
@@ -27,14 +30,13 @@ class CatalogRow(TypedDict):
     model_info: dict[str, JsonValue]
 
 
-class _CatalogInput(TypedDict):
-    model_list: NotRequired[list[dict[str, JsonValue]]]
+class _CatalogInput(TypedDict, total=False):
+    model_list: list[dict[str, JsonValue]]
 
 
 _INPUT: Final[TypeAdapter[_CatalogInput]] = TypeAdapter(_CatalogInput)
 _ROW: Final[TypeAdapter[CatalogRow]] = TypeAdapter(CatalogRow)
 _TEXT: Final[TypeAdapter[str]] = TypeAdapter(str)
-_FIELDS: Final[TypeAdapter[dict[str, JsonValue]]] = TypeAdapter(dict[str, JsonValue])
 _ENVIRONMENTS: Final[TypeAdapter[list[str]]] = TypeAdapter(list[str])
 _SHARED_FIELDS: Final = frozenset({
     "supports_system_messages", "supports_response_schema", "supports_vision",
@@ -62,6 +64,18 @@ _CACHE_RATES: Final = (
     "cache_read_input_token_cost_above_200k_tokens",
 )
 _SERVICE_TIERS: Final = ("_flex", "_balanced", "_priority", "_ultrafast")
+_PROVIDERS: Final = {
+    "openai": sets.open_ai_chat_completion_models, "cohere": sets.cohere_models,
+    "text-completion-openai": sets.open_ai_text_completion_models,
+    "anthropic": sets.anthropic_models, "openrouter": sets.openrouter_models,
+    "vercel_ai_gateway": sets.vercel_ai_gateway_models, "edenai": sets.edenai_models,
+    "vertex_ai-text-models": sets.vertex_text_models,
+    "vertex_ai-chat-models": sets.vertex_chat_models,
+    "vertex_ai-code-text-models": sets.vertex_code_text_models,
+    "vertex_ai-code-chat-models": sets.vertex_code_chat_models,
+    "ai21": sets.ai21_models, "nlp_cloud": sets.nlp_cloud_models, "bedrock": sets.bedrock_models,
+    "aleph_alpha": sets.aleph_alpha_models, "novita": sets.novita_models,
+}
 
 
 def _lookup(model: str, provider: str | None = None) -> dict[str, JsonValue]:
@@ -77,11 +91,14 @@ def _raw_entry(key: JsonValue) -> dict[str, JsonValue]:
 
 
 def _register(key: str, fields: dict[str, JsonValue], view: dict[str, JsonValue]) -> None:
+    provider = fields.get("litellm_provider")
+    models = None if provider is None else _PROVIDERS.get(_TEXT.validate_python(provider))
+    if models is not None:
+        models.add(key.split("/", 1)[-1] if provider == "openrouter" else key)
     canonical = view.get("key")
-    if canonical is not None:
-        mapped = _TEXT.validate_python(canonical)
-        if mapped in betterlite.model_cost:
-            key = mapped
+    mapped = _TEXT.validate_python(canonical) if canonical is not None else key
+    if mapped in betterlite.model_cost:
+        key = mapped
     raw = _raw_entry(key)
     # A lookup projects zero rates onto sparse entries. Only real rates belong in the catalog.
     merged = {**raw, **view}
@@ -90,7 +107,12 @@ def _register(key: str, fields: dict[str, JsonValue], view: dict[str, JsonValue]
             merged.pop(rate, None)
     if merged.get("litellm_provider") is None:
         merged.pop("litellm_provider", None)
-    merged.update(fields)
+    for name, value in fields.items():
+        match raw.get(name), value:
+            case dict() as old, dict():
+                merged[name] = _FIELDS.validate_python(old) | _FIELDS.validate_python(value)
+            case object():
+                merged[name] = value
     betterlite.model_cost[key] = merged
 
 
@@ -100,14 +122,19 @@ def _inherit_rates(
 ) -> None:
     rates = ("input_cost_per_token", "input_cost_per_second", "cost_per_second", "tiered_pricing")
     if payload.get("off_peak_pricing") and not any(field in payload for field in rates):
-        for field, value in _raw_entry(view.get("key")).items():
-            if value is not None:
-                payload.setdefault(field, value)
+        inherited = _raw_entry(view.get("key"))
+        payload.update({
+            key: val for key, val in inherited.items() if val is not None and key not in payload
+        })
     if "input_cost_per_token" in payload:
-        for field in _CACHE_RATES:
-            if (price := view.get(field)) is not None:
-                payload.setdefault(field, price)
-    _inherit_service_tiers(payload, view, base, provider)
+        missing = set(_CACHE_RATES).difference(payload)
+        payload.update({name: view[name] for name in missing if view.get(name) is not None})
+    priced = "input_cost_per_token" in payload or "output_cost_per_token" in payload
+    if priced and not ptu_pricing(payload):
+        source = _lookup(_TEXT.validate_python(base), provider) if base else view
+        for field, value in _raw_entry(source.get("key")).items():
+            if value is not None and field.endswith(_SERVICE_TIERS):
+                payload.setdefault(field, value)
     match payload.get("tiered_pricing"):
         case list() as tiers if view.get("output_cost_per_token"):
             if any("output_cost_per_token" not in _FIELDS.validate_python(tier) for tier in tiers):
@@ -116,24 +143,14 @@ def _inherit_rates(
             pass
 
 
-def _inherit_service_tiers(
-    payload: dict[str, JsonValue], view: dict[str, JsonValue],
-    base: JsonValue, provider: str | None,
-) -> None:
-    if "input_cost_per_token" not in payload and "output_cost_per_token" not in payload:
-        return
-    source = _lookup(_TEXT.validate_python(base), provider) if base else view
-    for field, value in _raw_entry(source.get("key")).items():
-        if value is not None and field.endswith(_SERVICE_TIERS):
-            payload.setdefault(field, value)
-
-
 def _register_pricing(info: dict[str, JsonValue], params: dict[str, JsonValue]) -> None:
     model = _TEXT.validate_python(params["model"])
     provider = params.get("custom_llm_provider")
     prefix = _TEXT.validate_python(provider) if provider is not None else None
     backend = model if prefix is None else f"{prefix}/{model}"
     view = _lookup(model, prefix)
+    if info.get("db_model") is not True and ptu_pricing(info):
+        zero_pricing(params)
     prices = CustomPricingLiteLLMParams.model_validate(params)
     payload = {**info, **prices.model_dump(mode="json", exclude_none=True)}
     base = info.get("base_model") or params.get("base_model")
@@ -143,8 +160,10 @@ def _register_pricing(info: dict[str, JsonValue], params: dict[str, JsonValue]) 
     model_id = _TEXT.validate_python(info["id"])
     _register(model_id, payload, _lookup(model_id) if model_id in betterlite.model_cost else {})
     shared = {key: value for key, value in payload.items() if key in _SHARED_FIELDS}
-    if _raw_entry(backend).get("mode") == "responses" and shared.get("mode") == "chat":
-        shared["mode"] = "responses"
+    mode = _raw_entry(backend).get("mode")
+    downgrade = mode == "responses" and shared.get("mode") == "chat"
+    if mode is not None and (downgrade or shared.get("mode") is None):
+        shared["mode"] = mode
     _register(backend, shared, view)
     if "responses/" in backend:
         alias = backend.replace("responses/", "")
@@ -241,10 +260,10 @@ class DeploymentCatalog:
         info: dict[str, JsonValue] = {} if raw_info is None else _FIELDS.validate_python(raw_info)
         if "id" not in info:
             info["id"] = _deployment_id(group, params)
-        _register_pricing(info, params)
-        if not _active(info):
-            return
         for expanded in _organizations(params):
+            _register_pricing(info, expanded)
+            if not _active(info):
+                continue
             for key in ("rpm", "tpm"):
                 if key in entry and expanded.get(key) is None:
                     expanded[key] = entry[key]

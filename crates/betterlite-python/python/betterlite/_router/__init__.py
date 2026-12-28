@@ -2,7 +2,7 @@ import inspect
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from typing import Final, Literal, TypeVar
+from typing import Final, Literal, Protocol, TypeVar
 
 from pydantic import JsonValue, TypeAdapter
 
@@ -12,7 +12,7 @@ from betterlite._completion.arguments import CallValue
 from betterlite._native import NativeRouterEndpoints
 from betterlite._router import settings
 from betterlite._router.calls import native_errors
-from betterlite._router.chat import RouterCalls
+from betterlite._router.chat import RouterCalls, native_defaults
 from betterlite._router.endpoints import RouterEndpoints
 from betterlite._router_types import RetryPolicy, RouterGeneralSettings, RouterModelGroupAliasItem
 from betterlite._settings.env import env_number
@@ -24,6 +24,14 @@ __all__ = ["Router"]
 _DEFAULT_RETRIES: Final = 2
 _Deployment = TypeVar("_Deployment", models.DeploymentTypedDict, CatalogRow)
 _KEY: Final[TypeAdapter[str]] = TypeAdapter(str)
+
+
+class _ArgumentNames(Protocol):
+    @property
+    def args(self) -> list[str]: ...
+
+    @property
+    def kwonlyargs(self) -> list[str]: ...
 
 
 class Router(RouterCalls, RouterEndpoints):
@@ -140,7 +148,8 @@ class Router(RouterCalls, RouterEndpoints):
             default_priority=default_priority, num_retries=retries,
             max_fallbacks=betterlite.max_fallbacks if max_fallbacks is None else max_fallbacks,
             timeout=native_timeout,
-            stream_timeout=stream_timeout, default_litellm_params=default_litellm_params,
+            stream_timeout=stream_timeout,
+            default_litellm_params=native_defaults(default_litellm_params),
             default_fallbacks=default_fallbacks, fallbacks=self.fallbacks,
             context_window_fallbacks=self.context_window_fallbacks,
             content_policy_fallbacks=self.content_policy_fallbacks,
@@ -259,7 +268,7 @@ class Router(RouterCalls, RouterEndpoints):
 
     @staticmethod
     def get_valid_args() -> list[str]:
-        spec: settings.ArgumentNames = inspect.getfullargspec(Router.__init__)
+        spec: _ArgumentNames = inspect.getfullargspec(Router.__init__)
         return [name for name in spec.args + spec.kwonlyargs if name != "self"]
 
     def apply_default_settings(self) -> None:

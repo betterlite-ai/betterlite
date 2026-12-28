@@ -67,6 +67,10 @@ class ReferenceRouter(Protocol):
     def get_valid_args() -> list[str]: ...
 
 
+class ReferenceSets(Protocol):
+    def __getattr__(self, name: str) -> set[str]: ...
+
+
 class ReferenceModule(Protocol):
     def __getattr__(self, name: str) -> type[ReferenceRouter]: ...
 
@@ -107,6 +111,7 @@ EMPTY_PLUGINS: Final[list[router_types.RoutingPlugin]] = []
 @pytest.fixture(autouse=True)
 def _restore_router_globals() -> Iterator[None]:
     costs = betterlite.model_cost.copy()
+    reference_costs = deepcopy(REFERENCE_COST.model_cost)
     original = (
         betterlite.suppress_debug_info, betterlite.redact_user_api_key_info,
         betterlite.allowed_fails, betterlite.num_retries,
@@ -120,6 +125,8 @@ def _restore_router_globals() -> Iterator[None]:
     finally:
         betterlite.model_cost.clear()
         betterlite.model_cost.update(costs)
+        REFERENCE_COST.model_cost.clear()
+        REFERENCE_COST.model_cost.update(reference_costs)
         if betterlite.cache is not original[-1]:
             disable_cache()
         (
@@ -229,15 +236,33 @@ def test_build_azure_patterns(monkeypatch: pytest.MonkeyPatch) -> None:
     sources: list[JsonValue] = [
         {"parameters": {"endpoint": "os.environ/SEARCH_URL", "key": "os.environ/SEARCH_KEY"}},
     ]
-    entry: dict[str, JsonValue] = {
-        "model_name": "openai/*",
-        "litellm_params": {"model": "openai/gpt-4o", "dataSources": sources},
-        "model_info": {"team_id": "trial", "team_public_model_name": "client/*"},
+    monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
+    monkeypatch.setenv("ROUTER_ORGANIZATION", "dev")
+    params: dict[str, JsonValue] = {
+        "model": "openai/gpt-4o", "organization": "os.environ/ROUTER_ORGANIZATION",
+        "metadata": {"source": "router"}, "tpm": 120, "dataSources": sources,
     }
-    router = Router([entry])
+    entries: list[dict[str, JsonValue]] = [
+        {
+            "model_name": "openai/*", "litellm_params": params, "rpm": 4, "tpm": 240,
+            "model_info": {
+                "supported_environments": ["development"],
+                "team_id": "trial", "team_public_model_name": "client/*",
+            },
+        },
+        {
+            "model_name": "inactive", "litellm_params": {"model": "openai/gpt-4o-mini"},
+            "model_info": {"id": "staged", "supported_environments": ["production"]},
+        },
+        {
+            "model_name": "empty", "model_info": {"id": "absent"},
+            "litellm_params": {"model": "openai/empty", "organization": []},
+        },
+    ]
+    router = Router(entries)
     patterns = router.pattern_router.patterns
     team = router.team_pattern_routers["trial"].patterns
-    reference = REFERENCE.Router([entry])
+    reference = REFERENCE.Router(entries)
     try:
         assert patterns == reference.pattern_router.patterns
         assert team == reference.team_pattern_routers["trial"].patterns
@@ -252,36 +277,13 @@ def test_build_azure_patterns(monkeypatch: pytest.MonkeyPatch) -> None:
     assert router.model_list[0]["litellm_params"]["dataSources"] == [
         {"parameters": {"endpoint": endpoint, "key": GOOD_KEY}},
     ]
-
-
-def test_build_catalog_options(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
-    monkeypatch.setenv("ROUTER_ORGANIZATION", "dev")
-    params: dict[str, JsonValue] = {
-        "model": "openai/gpt-4o", "organization": "os.environ/ROUTER_ORGANIZATION",
-        "metadata": {"source": "router"}, "tpm": 120,
-    }
-    entries: list[dict[str, JsonValue]] = [
-        {
-            "model_name": "openai/*", "litellm_params": params, "rpm": 4, "tpm": 240,
-            "model_info": {
-                "supported_environments": ["development"],
-                "team_id": "trial", "team_public_model_name": "client/*",
-            },
-        },
-        {
-            "model_name": "inactive", "litellm_params": {"model": "openai/gpt-4o-mini"},
-            "model_info": {"supported_environments": ["production"]},
-        },
-    ]
-    router = Router(entries)
     (active,) = router.model_list
     assert active["litellm_params"]["organization"] == "dev"
     assert (active["litellm_params"]["rpm"], active["litellm_params"]["tpm"]) == (4, 120)
     assert router.provider_default_deployment_ids == [active["model_info"]["id"]]
-    assert router.pattern_router.patterns == {"openai/(.*)": [active]}
-    assert router.team_pattern_routers["trial"].patterns == {"client/(.*)": [active]}
-    assert router.model_names == {"openai/*", "inactive"}
+    assert router.model_names == {"openai/*", "inactive", "empty"}
+    assert "staged" in betterlite.model_cost
+    assert {"absent", "openai/empty"}.isdisjoint(betterlite.model_cost)
     assert params["organization"] == "os.environ/ROUTER_ORGANIZATION"
 
 
@@ -304,14 +306,12 @@ def test_build_invalid_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     }
     text = settings_text(SIGNATURE, model_list=[entry])
     monkeypatch.delenv("LITELLM_ENVIRONMENT", raising=False)
-    with pytest.raises(ValueError, match="LITELLM_ENVIRONMENT"):
-        router_types.DeploymentCatalog(text)
-    monkeypatch.setenv("LITELLM_ENVIRONMENT", "invalid")
-    with pytest.raises(ValueError, match="LITELLM_ENVIRONMENT"):
-        router_types.DeploymentCatalog(text)
-    monkeypatch.setenv("LITELLM_ENVIRONMENT", "production")
-    with pytest.raises(ValueError, match="supported_environments"):
-        router_types.DeploymentCatalog(text)
+    for environment in (None, "invalid", "production"):
+        if environment is not None:
+            monkeypatch.setenv("LITELLM_ENVIRONMENT", environment)
+        field = "supported_environments" if environment == "production" else "LITELLM_ENVIRONMENT"
+        with pytest.raises(ValueError, match=field):
+            router_types.DeploymentCatalog(text)
 
 
 def test_build_endpoint() -> None:
@@ -384,17 +384,18 @@ def test_build_defaults() -> None:
     first.cache_kwargs["ttl"] = 1
     first.router_general_settings.async_only_mode = True
     second = Router()
-    assert second.model_list == []
     assert second.model_list is not first.model_list
     assert second.model_names == set()
-    assert second.fallbacks == []
-    assert second.context_window_fallbacks == []
-    assert second.content_policy_fallbacks == []
-    assert second.default_litellm_params == {}
-    assert second.model_group_alias == {}
-    assert second.model_group_retry_policy == {}
-    assert second.routing_strategy_args == {}
-    assert second.cache_kwargs == {}
+    for empty in (
+        second.model_list, second.fallbacks, second.context_window_fallbacks,
+        second.content_policy_fallbacks, second.search_tools, second.guardrail_list,
+        second.routing_plugins,
+        second.default_litellm_params, second.model_group_alias, second.model_group_retry_policy,
+        second.routing_strategy_args, second.cache_kwargs, second.auto_routers,
+        second.adaptive_routers, second.complexity_routers, second.quality_routers,
+        second.team_pattern_routers, second.pattern_router.patterns,
+    ):
+        assert not empty
     assert second.router_general_settings == RouterGeneralSettings()
     assert second.num_retries == RETRIES
 
@@ -428,29 +429,19 @@ def test_build_public_settings() -> None:
 
 def test_build_per_router_state() -> None:
     first, second = Router(), Router()
-    assert first.team_pattern_routers == {}
-    assert first.pattern_router.patterns == {}
-    assert first.pattern_router is not second.pattern_router
-    assert first.team_pattern_routers is not second.team_pattern_routers
-    assert first.search_tools == []
-    assert first.guardrail_list == []
-    assert first.routing_plugins == []
-    assert first.search_tools is not second.search_tools
-    assert first.guardrail_list is not second.guardrail_list
-    assert first.routing_plugins is not second.routing_plugins
-    assert first.cache is not second.cache
-    for registry in (
-        first.auto_routers, first.adaptive_routers, first.complexity_routers, first.quality_routers,
+    for left, right in (
+        (first.pattern_router, second.pattern_router),
+        (first.team_pattern_routers, second.team_pattern_routers),
+        (first.search_tools, second.search_tools), (first.guardrail_list, second.guardrail_list),
+        (first.routing_plugins, second.routing_plugins), (first.cache, second.cache),
     ):
-        assert registry == {}
+        assert left is not right
     first.total_calls["primary"] += 1
     first.fail_calls["primary"] += 1
     first.success_calls["backup"] += 1
     first.deployment_stats["primary"] = {"num_failures": 1}
-    assert second.total_calls == {}
-    assert second.fail_calls == {}
-    assert second.success_calls == {}
-    assert second.deployment_stats == {}
+    assert not (second.total_calls or second.fail_calls or second.success_calls)
+    assert not second.deployment_stats
 
 
 def test_build_shared_cache() -> None:
@@ -697,58 +688,47 @@ def test_settings_call_defaults(recorded: list[dict[str, JsonValue]]) -> None:
     }
 
 
+@pytest.mark.parametrize("deployed", [False, True])
 def test_build_response_format(
-    monkeypatch: pytest.MonkeyPatch, recorded: list[dict[str, JsonValue]],
+    monkeypatch: pytest.MonkeyPatch, recorded: list[dict[str, JsonValue]], *, deployed: bool,
 ) -> None:
-    defaults: dict[str, CallValue] = {"response_format": Answer, "logit_bias": {12: -3}}
-    messages: list[dict[str, JsonValue]] = [{"role": "user", "content": "answer"}]
+    options: dict[str, CallValue] = {"response_format": Answer, "logit_bias": {12: -3}}
     override_format: dict[str, JsonValue] = {"type": "json_object"}
     timeout = httpx.Timeout(9, read=4)
     with ResponsesServer() as server:
         monkeypatch.setenv("OPENAI_API_BASE", server.url)
         monkeypatch.setenv("OPENAI_API_KEY", GOOD_KEY)
-        model = deployment("structured", "openai/gpt-4o", server.url, GOOD_KEY)
-        router = Router([model], default_litellm_params=defaults)
-        router.completion("structured", messages)
-        asyncio.run(router.acompletion("structured", messages))
-        router.completion("structured", messages, response_format=override_format)
-        asyncio.run(router.acompletion("structured", messages, logit_bias={15: 1}))
+        params: dict[str, CallValue] = {
+            "model": "openai/gpt-4o", "api_key": GOOD_KEY, "api_base": server.url,
+        }
+        if deployed:
+            params.update(options)
+        model: dict[str, CallValue] = {"model_name": "structured", "litellm_params": params}
+        router = Router([model], default_litellm_params=None if deployed else options)
+        router.completion("structured", PROMPT)
+        asyncio.run(router.acompletion("structured", PROMPT))
+        router.completion("structured", PROMPT, response_format=override_format)
+        asyncio.run(router.acompletion("structured", PROMPT, logit_bias={15: 1}))
         router.chat.params["model"] = "structured"
-        result = router.chat.completions.create(messages=messages, timeout=timeout)
+        result = router.chat.completions.create(messages=PROMPT, timeout=timeout)
         asyncio.run(settle_outcome(result))
     (settings,) = recorded
     direct, asynchronous, override_sync, override_async, chat = server.calls
     schema = response_format_value(Answer)
     bias: dict[str, JsonValue] = {"12": -3}
-    assert settings["default_litellm_params"] == {"response_format": schema, "logit_bias": bias}
-    assert direct["body"].get("response_format") == schema
-    assert asynchronous["body"].get("response_format") == schema
+    for call in (direct, asynchronous, chat):
+        assert call["body"].get("response_format") == schema
+        assert call["body"].get("logit_bias") == bias
     assert override_sync["body"].get("response_format") == override_format
     assert override_async["body"].get("logit_bias") == {"15": 1}
-    assert direct["body"].get("logit_bias") == bias
-    assert asynchronous["body"].get("logit_bias") == bias
-    assert chat["body"].get("logit_bias") == bias
-    assert chat["body"].get("response_format") == schema
     assert router.chat.params["timeout"] == timeout
-    assert router.chat.params["response_format"] is Answer
-    assert router.default_litellm_params["response_format"] is Answer
-
-
-def test_build_deployment_schema(monkeypatch: pytest.MonkeyPatch) -> None:
-    with ResponsesServer() as server:
-        monkeypatch.setenv("OPENAI_API_BASE", server.url)
-        monkeypatch.setenv("OPENAI_API_KEY", GOOD_KEY)
-        params: dict[str, CallValue] = {
-            "model": "openai/gpt-4o", "api_key": GOOD_KEY, "api_base": server.url,
-            "response_format": Answer, "logit_bias": {12: -3},
-        }
-        router = Router([{"model_name": "schema", "litellm_params": params}])
-        router.completion("schema", PROMPT)
-        (sent,) = server.calls
-    assert sent["body"].get("response_format") == response_format_value(Answer)
-    assert sent["body"].get("logit_bias") == {"12": -3}
-    assert params["response_format"] is Answer
-    assert params["logit_bias"] == {12: -3}
+    if deployed:
+        assert params["response_format"] is Answer
+        assert params["logit_bias"] == {12: -3}
+    else:
+        assert settings["default_litellm_params"] == {"response_format": schema, "logit_bias": bias}
+        assert router.chat.params["response_format"] is Answer
+        assert router.default_litellm_params["response_format"] is Answer
 
 
 def test_build_mock_defaults() -> None:
@@ -783,36 +763,47 @@ def test_build_access_windows(recorded: list[dict[str, JsonValue]]) -> None:
             "start": "09:00:00", "end": "17:30:00", "timezone": "UTC", "team_ids": ["trial"],
         }],
     }
-    row: dict[str, JsonValue] = {
-        "model_name": "team", "litellm_params": {"model": "openai/gpt-4o"}, "model_info": expected,
-    }
-    assert settings["model_list"] == [row]
+    assert settings["model_list"] == [{**entry, "model_info": expected}]
     info = router.model_list[0]["model_info"]
     assert info["id"]
     assert info["access_windows"] == expected["access_windows"]
     assert info["updated_at"] == expected["updated_at"]
 
 
-def test_build_pricing() -> None:
+@pytest.mark.parametrize("enabled", [False, True])
+def test_build_pricing(monkeypatch: pytest.MonkeyPatch, *, enabled: bool) -> None:
+    monkeypatch.setenv("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", str(enabled))
+    terms: dict[str, JsonValue] = {
+        "team_id": "tenant", "ptu_count": 1, "cost_per_ptu_per_hour": 4,
+        "ptu_effective_from": "2025-01-01T00:00:00Z",
+    }
     entries: list[dict[str, JsonValue]] = [
         {
             "model_name": name,
             "litellm_params": {"model": "gpt-4o", "input_cost_per_token": price},
-            "model_info": {"id": name, "input_cost_per_token": 1, "tenant": name, "mode": mode},
+            "model_info": {
+                "id": name, "input_cost_per_token": 1, "tenant": name, "mode": mode,
+                **(terms if name == "custom" else {}),
+            },
         }
         for name, price, mode in (("custom", 0.007, "responses"), ("other-price", 0.003, "chat"))
     ]
-    original = deepcopy(REFERENCE_COST.model_cost)
     backend = "gpt-4o"
     before = JSON_OBJECT.validate_python(betterlite.model_cost[backend])
     reference = REFERENCE.Router(entries)
     try:
-        Router(entries)
+        router = Router(entries)
+        assert router.model_list[0]["litellm_params"] == reference.model_list[0]["litellm_params"]
         for key, price in (("custom", 0.007), ("other-price", 0.003)):
             entry = JSON_OBJECT.validate_python(betterlite.model_cost[key])
             assert entry == REFERENCE_COST.model_cost[key]
-            assert entry["input_cost_per_token"] == price
-            assert entry["cache_read_input_token_cost"] == before["cache_read_input_token_cost"]
+            if enabled and key == "custom":
+                assert entry["input_cost_per_token"] == 0
+                assert entry["tiered_pricing"] == []
+                assert "input_cost_per_token_priority" not in entry
+            else:
+                assert entry["input_cost_per_token"] == price
+                assert entry["cache_read_input_token_cost"] == before["cache_read_input_token_cost"]
         shared = JSON_OBJECT.validate_python(betterlite.model_cost[backend])
         theirs = JSON_OBJECT.validate_python(REFERENCE_COST.model_cost[backend])
         assert shared["input_cost_per_token"] == before["input_cost_per_token"]
@@ -822,8 +813,32 @@ def test_build_pricing() -> None:
         assert "id" not in shared
     finally:
         reference.discard()
-        REFERENCE_COST.model_cost.clear()
-        REFERENCE_COST.model_cost.update(original)
+
+
+def test_build_registration() -> None:
+    sets: ReferenceSets = importlib.import_module("litellm")
+    backend, alias, key = "openai/responses/tenant-llm", "openai/tenant-llm", "deployment-tenant"
+    ours, theirs = betterlite.open_ai_chat_completion_models, sets.open_ai_chat_completion_models
+    for costs in (betterlite.model_cost, REFERENCE_COST.model_cost):
+        costs[backend] = {"mode": "responses", "litellm_provider": "openai"}
+        costs[alias] = {"mode": "chat", "litellm_provider": "openai"}
+    table = "search_context_cost_per_query"
+    rates: dict[str, JsonValue] = {"search_context_size_low": 1, "search_context_size_high": 2}
+    try:
+        for size, rate in rates.items():
+            entry: dict[str, JsonValue] = {
+                "model_name": "tenant", "litellm_params": {"model": backend, table: {size: rate}},
+                "model_info": {"id": key, "litellm_provider": "openai"},
+            }
+            Router([entry])
+            REFERENCE.Router([entry]).discard()
+        assert {backend, alias, key} <= ours.intersection(theirs)
+        for catalog in (betterlite.model_cost, REFERENCE_COST.model_cost):
+            assert JSON_OBJECT.validate_python(catalog[key])[table] == rates
+            assert JSON_OBJECT.validate_python(catalog[alias])["mode"] == "responses"
+    finally:
+        for models in (ours, theirs):
+            models.difference_update((backend, alias, key))
 
 
 def test_build_rate_inheritance() -> None:
@@ -884,10 +899,8 @@ def test_settings_models() -> None:
 @pytest.mark.parametrize(
     ("allowed_fails", "num_retries", "expected"),
     [
-        (None, None, (GLOBAL_FAILS, 0)),
-        (1, None, (1, 0)),
-        (None, RETRIES, (GLOBAL_FAILS, RETRIES)),
-        (1, RETRIES, (1, RETRIES)),
+        (None, None, (GLOBAL_FAILS, 0)), (1, None, (1, 0)),
+        (None, RETRIES, (GLOBAL_FAILS, RETRIES)), (1, RETRIES, (1, RETRIES)),
     ],
 )
 def test_settings_globals(
@@ -963,34 +976,23 @@ def test_methods_lifecycle() -> None:
 @pytest.mark.parametrize(
     ("key", "masked", "redact"),
     [
-        ("abcd", "ab**********", False),
-        ("a", "a**********", False),
-        ("", "**********", False),
-        (GOOD_KEY, "sk**********", True),
+        (None, None, False), ("", "**********", False), ("a", "a**********", False),
+        ("abcd", "ab**********", False), (GOOD_KEY, "sk**********", True),
     ],
 )
-def test_methods_mask(key: str, masked: str, *, redact: bool) -> None:
+def test_methods_mask(key: str | None, masked: str | None, *, redact: bool) -> None:
     betterlite.redact_user_api_key_info = redact
+    params: router_types.LiteLLMParamsTypedDict = {"model": "openai/gpt-4o"}
+    if key is not None:
+        params["api_key"], params["aws_secret_access_key"] = key, GOOD_KEY
     item: router_types.DeploymentTypedDict = {
-        "model_name": "primary",
-        "litellm_params": {
-            "api_key": key, "model": "openai/gpt-4o", "aws_secret_access_key": GOOD_KEY,
-        },
-        "model_info": {"id": "test"},
+        "model_name": "primary", "litellm_params": params, "model_info": {"id": "test"},
     }
-    expected: router_types.LiteLLMParamsTypedDict = {
-        "api_key": masked, "model": "openai/gpt-4o", "aws_secret_access_key": GOOD_KEY,
-    }
+    expected = params.copy()
+    if masked is not None:
+        expected["api_key"] = masked
     printed = Router().print_deployment(item)
     assert printed["litellm_params"] == expected
-    assert item["litellm_params"].get("api_key") == key
+    assert params.get("api_key") == key
+    assert printed["litellm_params"] is not params
     assert printed.get("model_info") is not item.get("model_info")
-
-
-def test_methods_no_key() -> None:
-    item: router_types.DeploymentTypedDict = {
-        "model_name": "primary", "litellm_params": {"model": "test"},
-    }
-    printed = Router().print_deployment(item)
-    assert printed == item
-    assert printed["litellm_params"] is not item["litellm_params"]

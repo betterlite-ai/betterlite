@@ -19,7 +19,23 @@ from betterlite._router.endpoint_table import logit_bias_value
 from betterlite._text.stream import ChunkList
 from betterlite.types.utils import ModelResponse, ModelResponseStream
 
-__all__ = ["RouterCalls", "RouterChat"]
+__all__ = ["RouterCalls", "RouterChat", "native_defaults"]
+
+
+def native_defaults(
+    params: Mapping[str, CallValue] | None,
+) -> dict[str, CallValue] | None:
+    defaults = {} if params is None else dict(params)
+    mock = defaults.get("mock_response")
+    if is_response_format_class(mock):
+        raise ValueError("Unsupported default_litellm_params.mock_response")
+    # Python mocks are consumed by the chat adapter at call time.
+    match mock:
+        case Exception() | ModelResponseStream():
+            del defaults["mock_response"]
+        case object():
+            pass
+    return defaults if defaults or params is not None else None
 
 
 class _MockChunks(ChunkList, calls.ChatSource):

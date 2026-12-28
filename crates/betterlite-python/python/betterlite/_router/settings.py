@@ -36,14 +36,15 @@ from betterlite._router_types import (
     RoutingStrategy,
 )
 from betterlite._settings.env import env_bool, env_str
-from betterlite.types.utils import ModelResponse, ModelResponseStream
+from betterlite.types.utils import ModelResponse
 from betterlite.types.utils.base import InitValue
+from betterlite.types.utils.pricing import CustomPricingLiteLLMParams
 
 __all__ = [
     "CONTENT_FALLBACKS", "CONTEXT_FALLBACKS", "DEFAULT_GENERAL", "DEFAULT_TIMEOUT",
-    "FALLBACKS", "ArgumentNames", "RouterOptions",
+    "FALLBACKS", "RouterOptions",
     "Strategies", "fallback_list", "native_router", "normalize_strategy",
-    "settings_text", "timeouts",
+    "ptu_pricing", "settings_text", "timeouts", "zero_pricing",
 ]
 
 DEFAULT_GENERAL: Final[RouterGeneralSettings] = RouterGeneralSettings()
@@ -152,6 +153,30 @@ def timeouts(timeout: float | None) -> tuple[float, float | None, float | None]:
     return timeout, configured, native
 
 
+def ptu_pricing(info: dict[str, JsonValue]) -> bool:
+    # ModelInfo validated the bounds and the native catalog checked config identities.
+    terms = ("team_id", "ptu_count", "cost_per_ptu_per_hour", "ptu_effective_from")
+    return all(info.get(key) is not None for key in terms) and env_bool(
+        "LITELLM_ENABLE_PTU_COST_ATTRIBUTION"
+    )
+
+
+def zero_pricing(params: dict[str, JsonValue]) -> None:
+    rates = set(models.SPECIAL_MODEL_INFO_PARAMS)
+    rates.update({
+        "cache_creation_input_token_cost_above_1hr",
+        "cache_creation_input_token_cost_above_200k_tokens",
+        "cache_read_input_token_cost_above_200k_tokens", "google_maps_grounding_cost_per_query",
+    })
+    declared = params.keys() & CustomPricingLiteLLMParams.model_fields.keys()
+    rates.update(key for key in declared if "cost" in key)
+    params.update(dict.fromkeys(rates, 0.0))
+    params["tiered_pricing"] = []
+    params["search_context_cost_per_query"] = {
+        f"search_context_size_{size}": 0.0 for size in ("low", "medium", "high")
+    }
+
+
 def _deployment_param(
     key: str, value: CallValue, latencies: dict[str, int] | None,
 ) -> JsonValue:
@@ -240,18 +265,8 @@ def settings_text(
     if model_list is not None:
         fields["model_list"] = _deployments(model_list, latencies)
     if default_litellm_params is not None:
-        defaults = dict(default_litellm_params)
-        # A Python mock is consumed by the chat adapter at call time.
-        mock = defaults.get("mock_response")
-        if is_response_format_class(mock):
-            raise ValueError("Unsupported default_litellm_params.mock_response")
-        match mock:
-            case Exception() | ModelResponseStream():
-                del defaults["mock_response"]
-            case object():
-                pass
         fields["default_litellm_params"] = {
-            key: _call_value(key, value) for key, value in defaults.items()
+            key: _call_value(key, value) for key, value in default_litellm_params.items()
         }
     for name, value in values.items():
         parameter: _Parameter = signature.parameters[name]
@@ -279,11 +294,3 @@ def _encode(fields: dict[str, _Setting]) -> str:
         except TypeError as cause:
             raise ValueError(f"Unsupported router setting {key}") from cause
         raise ValueError("Invalid router settings") from error
-
-
-class ArgumentNames(Protocol):
-    @property
-    def args(self) -> list[str]: ...
-
-    @property
-    def kwonlyargs(self) -> list[str]: ...
