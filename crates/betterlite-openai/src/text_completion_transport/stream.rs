@@ -1,4 +1,5 @@
-use std::{collections::VecDeque, pin::Pin};
+use std::collections::VecDeque;
+use std::pin::Pin;
 
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
@@ -186,6 +187,24 @@ pub async fn next_chunk<E>(state: &mut StreamState<E>) -> Option<Item<E>> {
     }
 }
 
+// The one SSE loop both the text completion and the Azure chat streams run; wrap builds each path's error.
+#[must_use]
+pub fn provider_stream<E>(
+    provider: &str,
+    bytes: ByteStream,
+    setup: StreamSetup,
+    wrap: fn(PumpError) -> E,
+) -> ProviderStream<E>
+where
+    E: Send + 'static,
+{
+    let state = pump(provider, bytes, setup, wrap);
+    Box::pin(stream::unfold(state, |mut source| async move {
+        let item = next_chunk(&mut source).await?;
+        Some((item, source))
+    }))
+}
+
 impl<E> StreamState<E> {
     #[must_use]
     pub fn usage(&self) -> Option<TextUsage> {
@@ -228,36 +247,14 @@ pub(crate) fn tracked_stream(
         ));
     };
     let setup = stream_setup(&call.context, logger, system_instant, Uuid::new_v4);
-    let mut state = pump(
-        TEXT_COMPLETION_PROVIDER,
-        bytes,
-        setup,
-        text_completion_error,
-    );
+    let provider = TEXT_COMPLETION_PROVIDER;
+    let mut state = pump(provider, bytes, setup, text_completion_error);
     state.reports = Some(Reports {
         counts: UsageCounts::default(),
         remaining: 4096,
         bytes: TransportLimits::DEFAULT.body_bytes,
     });
     Ok(state)
-}
-
-// The one SSE loop both the text completion and the Azure chat streams run; wrap builds each path's error.
-#[must_use]
-pub fn provider_stream<E>(
-    provider: &str,
-    bytes: ByteStream,
-    setup: StreamSetup,
-    wrap: fn(PumpError) -> E,
-) -> ProviderStream<E>
-where
-    E: Send + 'static,
-{
-    let state = pump(provider, bytes, setup, wrap);
-    Box::pin(stream::unfold(state, |mut source| async move {
-        let item = next_chunk(&mut source).await?;
-        Some((item, source))
-    }))
 }
 
 #[must_use]

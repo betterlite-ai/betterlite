@@ -26,11 +26,12 @@ use betterlite_sdk::router_call_contract::error::FailureCause;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
+use betterlite_tokenizer::count::request::Message;
 use std::{cell::Cell, sync::Arc};
 
 pub(super) struct Output {
     pub(super) complete: bool,
-    pub(super) prompt: Option<Vec<Json>>,
+    pub(super) prompt: Option<Vec<Message>>,
     pub(super) tokens: Arc<ResponseTokens>,
 }
 
@@ -91,40 +92,30 @@ impl Errors {
     }
 
     fn iteration(&self, error: TextCompletionError, first: bool) -> GenericError {
+        let details = |provider: &str| {
+            let message = self.redactor.redact_string(&error.message);
+            let model = Some(self.model.clone());
+            Box::new(context(message, model, Some(provider.to_owned())))
+        };
         if let ErrorSource::Sdk(source) = *error.source {
             if matches!(error.status, ErrorStatus::Code(_)) {
                 return self.send(TextCompletionFailure::Raw(*source));
             }
-            let raw = context(
-                self.redactor.redact_string(&error.message),
-                Some(self.model.clone()),
-                Some(TEXT_COMPLETION_PROVIDER.to_owned()),
-            );
-            return GenericError::from(ErrorClass::Unclassified(Box::new(raw)));
+            return GenericError::from(ErrorClass::Unclassified(details(TEXT_COMPLETION_PROVIDER)));
         }
         if let ErrorSource::Chunk(ProviderChunkError::Shape {
             source: StreamShapeError::Repetition { .. },
         }) = *error.source
         {
-            let message = self.redactor.redact_string(&error.message);
-            return GenericError::from(ErrorClass::InternalServer(Box::new(context(
-                message,
-                Some(self.model.clone()),
-                Some("openai".to_owned()),
-            ))));
+            return GenericError::from(ErrorClass::InternalServer(details("openai")));
         }
         self.mapped(error.message, first)
     }
 
     fn mapped(&self, message: String, first: bool) -> GenericError {
         let mapped = self.classify(message, None, None);
-        let caught = mid_stream_failure(
-            mapped,
-            String::new(),
-            first,
-            &self.model,
-            Some(TEXT_COMPLETION_PROVIDER),
-        );
+        let provider = Some(TEXT_COMPLETION_PROVIDER);
+        let caught = mid_stream_failure(mapped, String::new(), first, &self.model, provider);
         if caught.original.is_none() {
             return GenericError::from(caught.class);
         }

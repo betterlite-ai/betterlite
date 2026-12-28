@@ -18,7 +18,6 @@ use crate::embeddings::{
 };
 use crate::images::session::ImageSession;
 use crate::moderation::{
-    convert::chat_messages,
     session::TextSession,
     text::{self, TextAnswer},
 };
@@ -110,26 +109,26 @@ impl Resources {
         Ok(GenericOutcome::Json(Json::Object(response)))
     }
     async fn text(&self, mut args: RequestMap, asynchronous: bool) -> Answer {
-        let complete = text_reply::take_complete_response(&mut args)?;
+        let complete_response = text_reply::take_complete_response(&mut args)?;
         let original_messages = text_options::project_prompt(&mut args)?;
         let wire = text_options::prepare(args, &self.text).await?;
-        let input = &wire.arguments;
-        let provider = input.custom_llm_provider.as_deref().unwrap_or_default();
-        let prompt = (input.stream == Some(true))
-            .then(|| chat_messages(input, false, provider).ok())
-            .flatten();
         let globals = GlobalCredentials::default();
         let answer = text::prepare(&self.text, wire.arguments, &globals, None, true)
             .await
             .map_err(|error| GenericError::from(*error.0))?;
         match answer {
             TextAnswer::Text { response } => Ok(GenericOutcome::Json(convert(&response)?)),
-            chunks @ TextAnswer::Chunks { .. } => Ok(GenericOutcome::Json(convert(&chunks)?)),
+            buffered @ TextAnswer::Chunks { .. } => Ok(GenericOutcome::Json(convert(&buffered)?)),
             TextAnswer::Pending(pending) => {
                 let (deployment, mut request) = *pending;
                 request.acompletion = asynchronous;
+                // Token ID prompts have no text messages for the estimator.
+                let prompt = request
+                    .messages
+                    .as_ref()
+                    .and_then(|data| convert(data).ok());
                 let output = text_stream::Output {
-                    complete,
+                    complete: complete_response,
                     prompt,
                     tokens: Arc::clone(&self.tokens),
                 };
@@ -139,7 +138,10 @@ impl Resources {
                 let messages = original_messages.unwrap_or(fallback);
                 let fields = RequestMap::from([
                     ("router_chat_messages".to_owned(), Json::List(messages)),
-                    ("complete_response".to_owned(), Json::Bool(complete)),
+                    (
+                        "complete_response".to_owned(),
+                        Json::Bool(complete_response),
+                    ),
                 ]);
                 Ok(GenericOutcome::Json(Json::Object(fields)))
             }

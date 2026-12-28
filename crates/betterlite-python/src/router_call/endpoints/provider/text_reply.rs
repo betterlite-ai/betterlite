@@ -15,7 +15,6 @@ use betterlite_streaming::streamed_response_assembly::{
     response::{Response, TextUsage},
     stream_chunk_builder,
 };
-use betterlite_tokenizer::count::request::Message;
 use pyo3::PyResult;
 
 pub(in crate::router_call::endpoints) fn take_complete_response(
@@ -41,10 +40,9 @@ pub(super) async fn from_buffer(
     if let Some(last) = decoded.last_mut() {
         last.usage = reported.map(convert).transpose()?;
     }
-    let messages: Option<Vec<Message>> = convert(&output.prompt)?;
     let request = Request {
         chunks: Some(decoded),
-        messages: messages.as_deref(),
+        messages: output.prompt.as_deref(),
         count_prompt_tokens: None,
         logging: None,
         costs: &NoCosts,

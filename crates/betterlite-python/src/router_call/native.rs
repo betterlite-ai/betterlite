@@ -11,11 +11,13 @@ use betterlite_router_ports::router_caches::generic_attempts::{
     ExecutorCallbacks, MessagesCallbacks,
 };
 use betterlite_router_ports::router_caches::scheduler::request_scheduler;
-use betterlite_sdk::call_wrapper::{ports::WrapperClock, target::CallTarget};
+use betterlite_sdk::call_wrapper::ports::WrapperClock;
+use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, SyncAnswer};
 use betterlite_sdk::router_completion::{RouterCompletion, RouterCompletionParts};
-use betterlite_sdk::router_generic::{RouterGeneric, messages_stream::MessagesStream};
+use betterlite_sdk::router_generic::RouterGeneric;
+use betterlite_sdk::router_generic::messages_stream::MessagesStream;
 use betterlite_sdk::router_single_calls::support::JsonStream;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyString};
@@ -268,33 +270,30 @@ pub(super) fn with_callbacks(assembled: &Assembled, caches: &RouterCaches) -> Ro
     }
 }
 
-pub(super) fn from_assembled(
-    mut assembled: Assembled,
-    caches: RouterCaches,
-) -> PyResult<NativeRouter> {
-    install(&mut assembled, &caches)
+pub(super) fn from_assembled(mut built: Assembled, caches: RouterCaches) -> PyResult<NativeRouter> {
+    install(&mut built, &caches)
         .map_err(|error| native(NativeErrorPayload::from_generic_error(&error)))?;
-    let completion = with_callbacks(&assembled, &caches);
-    assembled.endpoints.parts.completion = completion.clone();
-    let parts = &mut assembled.endpoints.parts;
+    let completion = with_callbacks(&built, &caches);
+    let parts = &mut built.endpoints.parts;
+    parts.completion = completion.clone();
     let clock = &completion.parts.clock;
-    let source = &assembled.endpoints.source;
+    let source = &built.endpoints.source;
     let inner = Arc::clone(&parts.messages);
     let messages = MessagesCallbacks::new(inner, source, &caches, clock, AttemptLeg::Async);
     parts.messages = Arc::new(messages);
-    let entries = ExecutorCallbacks::wrap(&assembled.endpoints.entries, |_, executor| {
+    let entries = ExecutorCallbacks::wrap(&built.endpoints.entries, |_, executor| {
         ExecutorCallbacks::new(executor, source, &caches, clock, AttemptLeg::Async)
     });
     let generic = RouterGeneric::new(parts.clone(), entries)
         .map_err(|error| native(NativeErrorPayload::plain(VALUE_ERROR, error.to_string())))?;
     Ok(NativeRouter {
         completion: Arc::new(completion),
-        endpoints: assembled.endpoints,
-        _router: assembled.router,
+        endpoints: built.endpoints,
+        _router: built.router,
         generic: Arc::new(generic),
-        _summary: assembled.generic,
+        _summary: built.generic,
         caches,
-        session: assembled.session,
+        session: built.session,
         _sleeper: TokioSleeper,
     })
 }
