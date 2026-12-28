@@ -7,24 +7,31 @@ use betterlite_error::envelope::error_body_call_id;
 use betterlite_error::proxy_exception::openai_error_type_for;
 use betterlite_redact::secret::Redactor;
 
+use super::hooks::Failure;
+use crate::app::inference::handler_hooks::handler_error;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
+use crate::routes::chat::call_hooks::failure::{RaisedAt, exception_response, hook_exception};
 use crate::routes::chat::headers::failure_headers;
 use crate::server::{ErrorBody, ErrorObject};
 
-pub(super) fn render_failure(
-    failure: &ModerationFailure,
-    call_id: &str,
-    include_call_id: bool,
-) -> Response {
-    let status = StatusCode::from_u16(failure.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+pub(super) fn render_failure(failure: Failure, call_id: &str, include_call_id: bool) -> Response {
+    let problem = match failure {
+        Failure::Call(problem) => problem,
+        Failure::Hook(ProxyHookError::Provider { status, message }) => {
+            ModerationFailure::plain(status, Some("None"), &message)
+        }
+        Failure::Hook(error) => {
+            let exception = hook_exception(handler_error(error), RaisedAt::Clause);
+            return exception_response(&exception, Some(call_id), include_call_id);
+        }
+    };
+    let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = ErrorBody {
         error: ErrorObject {
-            message: failure.message.clone(),
-            error_type: failure.error_type.clone(),
-            param: failure.param.clone(),
-            code: failure
-                .code
-                .clone()
-                .unwrap_or_else(|| failure.status.to_string()),
+            message: problem.message,
+            error_type: problem.error_type,
+            param: problem.param,
+            code: problem.code.unwrap_or_else(|| problem.status.to_string()),
             provider_specific_fields: None,
             litellm_call_id: error_body_call_id(include_call_id, Some(call_id)).map(str::to_owned),
         },

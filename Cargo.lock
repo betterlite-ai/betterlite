@@ -5065,6 +5065,7 @@ dependencies = [
  "http 1.5.0",
  "http-body 1.1.0",
  "httpdate",
+ "hyper",
  "hyper-util",
  "indexmap 2.14.2",
  "jiff",
@@ -5101,6 +5102,7 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-rustls",
+ "tokio-tungstenite 0.30.0",
  "tokio-util",
  "tower",
  "tower-http",
@@ -5185,6 +5187,7 @@ dependencies = [
  "betterlite-core",
  "betterlite-db",
  "betterlite-models",
+ "betterlite-openai",
  "betterlite-prompts",
  "betterlite-server",
  "betterlite-server-base",
@@ -5195,6 +5198,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+ "uuid",
 ]
 
 [[package]]

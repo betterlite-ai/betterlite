@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process;
+use std::process::{self, Command};
 
 use betterlite_oracle_runner::case::BodyKind;
 use betterlite_oracle_runner::helpers::{generate_prisma_client, sync_litellm};
@@ -14,16 +14,18 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value;
 
 use super::{
-    ADMIN_KEY, ADMIN_KEY_VARIABLE, FIXTURE_DIRECTORY, MODE_VARIABLE, PYTHON_PATH_VARIABLE,
-    STARTUP_HOOK, STARTUP_HOOKS_VARIABLE,
+    ADMIN_KEY, ADMIN_KEY_VARIABLE, CaptureBillingFixture, FIXTURE_DIRECTORY, MODE_VARIABLE,
+    PYTHON_PATH_VARIABLE, STARTUP_HOOK, STARTUP_HOOKS_VARIABLE,
 };
 use crate::OracleError;
-use crate::case::{Request, decode_case};
+use crate::case::{Case, Request, decode_case};
 use crate::cli::Options;
 use crate::gateway::{self, GatewayInput};
 use crate::http::{Response, client, send};
 use crate::process::Gateway;
 use crate::runner::DatabaseEnvironment;
+use crate::runner::config::database_document;
+use crate::runner::native_feature_eligibility::child_environment;
 
 const CAPTURE_PATH: &str = "/spend/capture_rate?start_date=2026-09-17&end_date=2026-09-18&project_ids=proj-alpha&project_ids=proj-beta";
 
@@ -55,6 +57,15 @@ fn a_case_without_the_key_stays_plain() {
 fn every_mode_injects_the_fixed_fixture_environment(#[case] mode: &str) {
     let source = fixture_case(mode);
     let decoded = decode_case(Path::new("<bytes>"), source.as_bytes()).expect("case decodes");
+    let files = Path::new("/files");
+    // Both gateways in a self-check run LiteLLM.
+    let python = child_environment(&decoded, true, "", files).unwrap();
+    let rust = child_environment(&decoded, false, "", files).unwrap();
+    assert_eq!(python, decoded.env);
+    assert_eq!(rust[MODE_VARIABLE], mode);
+    assert_eq!(rust[ADMIN_KEY_VARIABLE], ADMIN_KEY);
+    assert!(!rust.contains_key(STARTUP_HOOKS_VARIABLE));
+    assert!(!rust.contains_key(PYTHON_PATH_VARIABLE));
     assert_eq!(
         decoded.env.get(MODE_VARIABLE).map(String::as_str),
         Some(mode)
@@ -71,6 +82,19 @@ fn every_mode_injects_the_fixed_fixture_environment(#[case] mode: &str) {
         decoded.env.get(ADMIN_KEY_VARIABLE).map(String::as_str),
         Some(ADMIN_KEY)
     );
+}
+
+#[test]
+fn unrelated_startup_hooks_and_paths_still_reach_the_rust_gateway() {
+    let source = format!("latest_release_fixture: upstream\n{}", plain_case());
+    let case = decode_case(Path::new("<bytes>"), source.as_bytes()).unwrap();
+    let rust = child_environment(&case, false, "http://localhost", Path::new("/files")).unwrap();
+    assert_eq!(rust["RELEASE_ORACLE_URL"], "http://localhost");
+    assert_eq!(
+        rust[STARTUP_HOOKS_VARIABLE],
+        case.env[STARTUP_HOOKS_VARIABLE]
+    );
+    assert_eq!(rust[PYTHON_PATH_VARIABLE], case.env[PYTHON_PATH_VARIABLE]);
 }
 
 #[test]
@@ -225,6 +249,10 @@ impl Drop for Booted {
 fn boot(mode: &str, suffix: &str) -> Booted {
     let source = CAPTURE_CASE_TEMPLATE.replace("MODE", mode);
     let case = decode_case(Path::new("<bytes>"), source.as_bytes()).expect("the case decodes");
+    boot_case(&case, suffix)
+}
+
+fn boot_case(case: &Case, suffix: &str) -> Booted {
     let repository = root();
     sync_litellm(&repository).expect("the litellm environment syncs");
     generate_prisma_client(&repository).expect("the prisma client generates");
@@ -237,26 +265,60 @@ fn boot(mode: &str, suffix: &str) -> Booted {
     .expect("the fixture database provisions");
     let directory = group_dir(suffix);
     let config_path = directory.join("config.yaml");
-    let url = serde_json::to_string(database.options.url.expose_secret())
-        .expect("the database URL serializes as a YAML string");
-    let config =
-        format!("general_settings:\n  database_url: {url}\n  disable_prisma_schema_update: true\n");
+    let config = database_document(&case.config, database.options.url.expose_secret()).unwrap();
     fs::write(&config_path, config).expect("the gateway config writes");
     let options = Options {
         self_check: true,
         paths: Vec::new(),
     };
+    let environment = child_environment(case, true, "", &directory).unwrap();
     let input = GatewayInput {
         options: &options,
         group_dir: &directory,
         config_path: &config_path,
-        case_env: &case.env,
+        case_env: &environment,
     };
     let gateway = gateway::start(&input, true).expect("the litellm proxy starts");
     Booted {
         gateway,
         database: Some(database),
     }
+}
+
+#[test]
+fn missing_admin_key_returns_503() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("cases/spend/capture-rate/missing-admin-key-503.yaml");
+    let mut case = decode_case(&path, &fs::read(&path).unwrap()).unwrap();
+    assert!(!case.env.contains_key(ADMIN_KEY_VARIABLE));
+    // Keep the mock transport armed even if a regression lets the parent's key through.
+    CaptureBillingFixture::ProviderFailure.apply(&mut case);
+    case.env.remove(ADMIN_KEY_VARIABLE);
+    let booted = boot_case(&case, "missing-key");
+    let step = case.steps.as_ref().unwrap().first().unwrap();
+    let response = send(&client().unwrap(), &booted.gateway.base_url, &step.request).unwrap();
+    assert_eq!(response.status, 503);
+    assert_eq!(
+        response.body["detail"],
+        "OPENAI_ADMIN_KEY is not set on the proxy, so the openai bill cannot be read"
+    );
+}
+
+#[test]
+fn missing_admin_key_still_returns_503_with_a_parent_credential() {
+    let output = Command::new("setpriv")
+        .args(["--pdeathsig", "KILL", "--"])
+        .arg(env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "http::capture_billing::tests::missing_admin_key_returns_503",
+        ])
+        .env(ADMIN_KEY_VARIABLE, ADMIN_KEY)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
 }
 
 fn capture_request(authorization: Option<&str>) -> Request {
