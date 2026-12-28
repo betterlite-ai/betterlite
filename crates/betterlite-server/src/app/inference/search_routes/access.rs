@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::Arc;
 
@@ -6,7 +5,7 @@ use async_trait::async_trait;
 use betterlite_auth::auth_resource_grants::search::{
     GrantResult, can_key_call_search_tool, can_team_call_search_tool,
 };
-use betterlite_auth::auth_team_lookup::error::{Detail, TeamLookupError};
+use betterlite_auth::auth_team_lookup::error::TeamLookupError;
 use betterlite_auth::auth_team_lookup::lookup::{TeamLookup, TeamRequest, TeamSource};
 use betterlite_auth::auth_team_lookup::team::get_team_object;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -16,10 +15,15 @@ use betterlite_core::api::request_principal_metadata::principal::{
 };
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
-use betterlite_error::error::details::ApiDetails;
-use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::proxy_exception::ProxyException;
-use betterlite_sdk::router_completion::types::RouterError;
+use betterlite_models::decisions::Json;
+use betterlite_router::fallback_attempts::hops::request_integer;
+use betterlite_router::fallback_attempts::metadata::{
+    ATTEMPTED_FALLBACKS_KEY, MODEL_GROUP_KEY, ROUTER_METADATA_BUCKETS,
+};
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_server_ops::search_call_routes::ports::{SearchTeamLookup, SearchToolChecks};
 use betterlite_websearch::search_tool_access::authorization::SearchToolGrants;
 use betterlite_websearch::search_tool_access::hook_kwargs::{ParentOtelSpan, SearchCaller};
@@ -183,36 +187,33 @@ impl SearchTeamLookup for ServerTeams {
     }
 }
 
-// Router attempts carry typed API errors. Keep the lookup's HTTP status and the detail the proxy would send.
-pub(super) fn grant_failure(error: SearchGrantError) -> RouterError {
-    let (status, message, body_type, body_param) = match error {
-        SearchGrantError::Denied(denial) => {
-            (403, denial.message, Some(denial.error_type), denial.param)
+pub(super) const FALLBACK_DEPTH: &str = "fallback_depth";
+
+pub(super) fn current_tool(args: &RequestMap, initial_depth: i64) -> Result<&str, GenericError> {
+    let depth = request_integer(args, FALLBACK_DEPTH)
+        .map_err(|error| error.class())?
+        .ok_or_else(|| plain_error("missing search hop depth"))?;
+    let mut names = ROUTER_METADATA_BUCKETS.into_iter().filter_map(|key| {
+        let Some(Json::Object(fields)) = args.get(key) else {
+            return None;
+        };
+        // Search stamps litellm_metadata on entry. A fallback stamps its group
+        // and counter together in the bucket selected by the fallback engine.
+        let active = if depth == initial_depth {
+            key == "litellm_metadata"
+        } else {
+            fields.get(ATTEMPTED_FALLBACKS_KEY) == args.get(FALLBACK_DEPTH)
+        };
+        match fields.get(MODEL_GROUP_KEY) {
+            Some(Json::Text(name)) if active => Some(name.as_str()),
+            None | Some(_) => None,
         }
-        SearchGrantError::Team(source) => {
-            let (status, kind) = source.http().unwrap_or((500, Detail::Text));
-            let message = match kind {
-                Detail::Error => {
-                    let detail = BTreeMap::from([("error", source.to_string())]);
-                    match serde_json::to_string(&detail) {
-                        Ok(encoded) => encoded,
-                        Err(failure) => return RouterError::from(failure),
-                    }
-                }
-                Detail::Text => source.to_string(),
-            };
-            (status, message, None, None)
-        }
+    });
+    let Some(name) = names.next() else {
+        return Err(GenericError::from(plain_error("missing search hop")));
     };
-    let context = ErrorContext {
-        message,
-        model: None,
-        provider: None,
-        max_retries: None,
-        num_retries: None,
-        body_type,
-        body_param,
-        body_code: None,
-    };
-    RouterError::from(ErrorClass::Api(Box::new(ApiDetails { context, status })))
+    if names.any(|other| other != name) {
+        return Err(GenericError::from(plain_error("ambiguous search hop")));
+    }
+    Ok(name)
 }

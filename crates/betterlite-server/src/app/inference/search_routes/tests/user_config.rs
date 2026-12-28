@@ -16,6 +16,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::Number;
 
+use super::super::access::current_tool;
 use super::{
     RESTRICTED_KEY, SEARCH_HEADERS, SearchFailure, TeamAnswer, install_tools, mounted, search_tool,
     send, team_app,
@@ -94,6 +95,7 @@ async fn user_search_only_contacts_the_users_web_tool(#[case] installed: bool) {
 )]
 #[case::invalid(r#"{"search_tools":{}}"#, 400, "search_tools")]
 #[case::bad_entry(r#"{"search_tools":[false]}"#, 400, "search_tools")]
+#[case::misplaced_key(r#"{"search_tools":[{"api_key":"sk-hidden"}]}"#, 400, "api_key")]
 #[case::env(
     r#"{"search_tools":[{"litellm_params":{"api_key":"os.environ/SECRET"}}]}"#,
     400,
@@ -145,6 +147,57 @@ async fn user_search_checks_key_before_building_router() {
     let (status, bytes) = send(app, "/search/web", Some(body)).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{bytes:?}");
     assert!(str::from_utf8(&bytes).unwrap().contains("Key not allowed"));
+}
+
+#[tokio::test]
+async fn unrelated_metadata_is_not_a_search_target() {
+    let user = upstream(SERPER);
+    let tool = web_tool(user.address);
+    let state = state_for(&empty_config());
+    let key = r#"{"api_key":"hashed-key","spend":4,"object_permission":{"object_permission_id":"perm-key","search_tools":["web"]}}"#;
+    let app = mounted(&state, caller_through_key_stage(key));
+    let body = format!(
+        r#"{{"query":"rust","metadata":{{"model_group":"analytics"}},"user_config":{{"search_tools":[{tool}]}}}}"#
+    );
+    let (status, bytes) = send(app, "/v1/search/web", Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    assert_eq!(user.finish().unwrap().line, "POST /user/search HTTP/1.1");
+}
+
+#[test]
+fn search_hop_requires_a_router_stamp() {
+    let request = serde_json::from_str(
+        r#"{"metadata":{"model_group":"analytics"},"litellm_metadata":{"model_group":"web"}}"#,
+    )
+    .unwrap();
+    let missing_depth = current_tool(&request, 0).unwrap_err();
+    assert!(
+        missing_depth
+            .to_string()
+            .contains("missing search hop depth")
+    );
+    let stale = serde_json::from_str(
+        r#"{"fallback_depth":3,"metadata":{"model_group":"analytics"},"litellm_metadata":{"attempted_fallbacks":2,"model_group":"web"}}"#,
+    )
+    .unwrap();
+    assert_eq!(current_tool(&stale, 3).unwrap(), "web");
+    let missing_stamp = current_tool(&stale, 0).unwrap_err();
+    assert!(missing_stamp.to_string().contains("missing search hop"));
+}
+
+#[test]
+fn fallback_uses_only_the_current_hop_stamp() {
+    let request = serde_json::from_str(
+        r#"{"fallback_depth":2,"metadata":{"attempted_fallbacks":1,"model_group":"old"},"litellm_metadata":{"attempted_fallbacks":2,"model_group":"web"}}"#,
+    )
+    .unwrap();
+    assert_eq!(current_tool(&request, 0).unwrap(), "web");
+    let conflict = serde_json::from_str(
+        r#"{"fallback_depth":2,"metadata":{"attempted_fallbacks":2,"model_group":"fake"},"litellm_metadata":{"attempted_fallbacks":2,"model_group":"web"}}"#,
+    )
+    .unwrap();
+    let error = current_tool(&conflict, 0).unwrap_err();
+    assert!(error.to_string().contains("ambiguous search hop"));
 }
 
 #[tokio::test]
