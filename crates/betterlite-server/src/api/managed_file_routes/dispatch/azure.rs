@@ -1,4 +1,4 @@
-use self::password::{Password, Rejected};
+use self::password::{GrantError, Password};
 use super::{DeleteState, Failure, ProviderCall, ServerState, files_error, refused};
 use crate::api::file_content_route::open::{NoCache, NoMaterializer};
 use crate::redis_cloud_auth::{azure_http::AzureHttp, azure_runtime::ProductionClock};
@@ -243,9 +243,9 @@ impl CredentialSources for Sources<'_> {
             let reply = user.token();
             if let Err(UsernamePasswordError::Transport { source }) = &reply
                 && let Some(cause) = source.get_ref()
-                && let Some(rejected) = cause.downcast_ref::<Rejected>()
+                && let Some(GrantError::Rejected(code)) = cause.downcast_ref::<GrantError>()
             {
-                let _first = status.set(rejected.0);
+                let _first = status.set(*code);
             }
             reply.map(|access| access.token)
         })))

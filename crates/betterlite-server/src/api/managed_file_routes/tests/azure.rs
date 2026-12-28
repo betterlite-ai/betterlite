@@ -159,6 +159,9 @@ async fn send(app: &Router, model: &str) -> Response {
 #[case::forbidden(403, DENIED, 403, "permission_error")]
 #[case::error_only(403, r#"{"error":"invalid_grant"}"#, 403, "permission_error")]
 #[case::empty_forbidden(403, "{}", 500, "internal_server_error")]
+#[case::description_only(403, r#"{"error_description":"denied"}"#, 500, "internal_server_error")]
+#[case::invalid_body(403, "invalid response", 500, "internal_server_error")]
+#[case::not_a_rejection(403, VALID, 500, "internal_server_error")]
 #[case::positional(403, r#"[null,"invalid_grant",null]"#, 500, "internal_server_error")]
 #[case::unavailable(503, DENIED, 500, "internal_server_error")]
 #[case::wrong_audience(200, WRONG_AUDIENCE, 500, "internal_server_error")]
@@ -252,6 +255,10 @@ fn replays_the_azure_password_grant_corpus(
 
 #[rstest]
 #[case::response(r#""private-value""#, "invalid Azure password grant response")]
+#[case::lifetime(
+    r#"{"access_token":"private-value","id_token":"invalid","expires_in":"private-value"}"#,
+    "invalid Azure password grant response"
+)]
 #[case::claims(MISSING_EXP, "invalid Azure identity claims")]
 fn grant_decode_errors(#[case] body: &str, #[case] message: &str) {
     let error = password_grant(body.as_bytes(), "client").unwrap_err();
