@@ -5,7 +5,7 @@ use super::handler::{CreateCaller, CreateState, execute};
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
 use crate::api::response_tail::{header_cost, header_input, logging_view};
 use crate::api::responses_read_routes::error::internal;
-use crate::cost_service::deployment::calculate;
+use crate::cost_service::{CostService, deployment::calculate};
 use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
 use crate::keepalive_interval::{DeploymentLookup, PingSetting, ttft_interval_for};
@@ -14,24 +14,28 @@ use crate::state::ServerState;
 use crate::{pre_call::step_port::PreCallOutput, sse_error_frames::SseFailure};
 use axum::{http::HeaderValue, response::Response};
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
+use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::media_relay_logging::spend::decimal_json;
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::responses_input_content::is_truthy;
-use betterlite_core::cost::completion::lookup::CatalogLookup;
+use betterlite_core::cost::completion::lookup::{CatalogLookup, LookupSettings};
 use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
-use betterlite_core::cost::recording::CostRequest;
+use betterlite_core::cost::recording::{CostRequest, PortFailure};
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
 use betterlite_core::routes::CallType;
 use betterlite_core::{cost::special::request::LoggingView, operation::responses::ResponsesResult};
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::model_registration::{JsonObject, merge::update_dictionary};
 use betterlite_models::tool_signals::kwargs::{get_file_search_tool_call, get_web_search_options};
 use betterlite_models::{decisions::Json, model_metadata_resolution::names::ModelCostMap};
 use betterlite_models::{price_lookup::PriceLookup as _, tiered_pricing::Scalar};
 use betterlite_openai::api::responses_objects::ResponsesApiResponse;
 use betterlite_openai::edenai_common::set_response_cost;
 use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
+use betterlite_provider::pricing::grounding::ProviderFormulas;
+use indexmap::IndexMap;
+use serde_json::value::to_raw_value;
 
 const CUSTOM_LLM_PROVIDER: &str = "custom_llm_provider";
 
@@ -143,6 +147,37 @@ pub(crate) fn registration_key(lookup: &CatalogLookup, map: &ModelCostMap, id: &
         return key;
     }
     id.to_owned()
+}
+
+pub(crate) fn deployment_lookup(
+    server: &ServerState,
+    shared: &CostService<ProviderFormulas>,
+    id: &str,
+    rates: &JsonObject,
+) -> Result<CatalogLookup, PortFailure> {
+    let snapshot = server.shared.model_cost.load();
+    let catalog = &snapshot.cost_map.entries;
+    let key = registration_key(&shared.lookup, &snapshot.cost_map, id);
+    let source = catalog.get(&key).map_or("{}", |row| row.get());
+    let mut entry = serde_json::from_str(source)?;
+    update_dictionary(&mut entry, rates);
+    let raw = to_raw_value(&entry)?;
+    let mut entries = IndexMap::from([(key.as_str(), raw.as_ref())]);
+    for (name, price) in catalog {
+        entries.entry(name.as_str()).or_insert(price.as_ref());
+    }
+    let bytes = serde_json::to_vec(&entries)?;
+    let defaults = shared.lookup.resolution();
+    let settings = LookupSettings {
+        known_model_names: defaults.known_model_names.clone(),
+        custom_providers: defaults.custom_providers.clone(),
+        environment: defaults.environment.clone(),
+        policies: defaults.policies,
+        globals: defaults.globals,
+        normalizers: name_normalizers(),
+    };
+    let models = Arc::clone(&snapshot.catalog);
+    Ok(CatalogLookup::new(&bytes, models, settings)?)
 }
 
 // Pricing reads requested options and the tool calls that actually completed from different objects.

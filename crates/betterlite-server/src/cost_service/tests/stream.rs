@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::str;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use axum::body::to_bytes;
@@ -48,6 +48,7 @@ use betterlite_streaming::provider_chunk_decode::wrapper::{
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::StreamOptions;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
+use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -60,7 +61,7 @@ use uuid::Uuid;
 
 use super::{CATALOG, hf_service, hidden_fields};
 use crate::api::responses_routes::processing::{CostInputs, cost_request, registration_key};
-use crate::app::inference::chat_stream::assembly::priced_items;
+use crate::app::inference::chat_stream::assembly::{StreamBilling, priced_items};
 use crate::app::inference::chat_stream::snapshot::ChunkLog;
 use crate::app::inference::chat_stream::tests::{
     DONE, FIRST, LAST, USAGE, WITH_USAGE, assert_invalid_content, billed_stream, booted, config,
@@ -499,10 +500,12 @@ async fn failure_callback_cost(#[case] price: &str, #[case] expected: Decimal) {
 }
 
 #[rstest]
-#[case::percentage(Decimal::new(42, 2), "0.5", Decimal::new(63, 2))]
-#[case::fixed(Decimal::ZERO, "{fixed_amount: 0.1}", Decimal::new(1, 1))]
+#[case::percentage("", Decimal::new(42, 2), "0.5", Decimal::new(63, 2))]
+#[case::fixed("", Decimal::ZERO, "{fixed_amount: 0.1}", Decimal::new(1, 1))]
+#[case::deployment(RATES, Decimal::new(42, 2), "0", Decimal::from(8_i32))]
 #[tokio::test]
 async fn interrupted_xai_margin(
+    #[case] rates: &str,
     #[case] quote: Decimal,
     #[case] margin: &str,
     #[case] charge: Decimal,
@@ -515,7 +518,7 @@ async fn interrupted_xai_margin(
     let fixture = reply("200 OK", &[("content-type", "text/event-stream")], &frames);
     let upstream = serve(fixture, Duration::ZERO).unwrap();
     let yaml =
-        config(&upstream.address.to_string(), "").replace("openai/gpt-4o-mini", "xai/grok-3");
+        config(&upstream.address.to_string(), rates).replace("openai/gpt-4o-mini", "xai/grok-3");
     let settings = format!("litellm_settings:\n  cost_margin_config:\n    xai: {margin}\n");
     let (app, state) = booted(&format!("{yaml}{settings}")).await;
     let charges = failure_charges(&state);
@@ -526,6 +529,34 @@ async fn interrupted_xai_margin(
     assert_eq!(*charges.0.lock().unwrap(), [(2, 3, charge)]);
     let logged = charges.1.lock().unwrap();
     assert_eq!(logged.first().unwrap().cost, Some(quote));
+}
+
+#[tokio::test]
+async fn reuses_hidden_params() {
+    let (_app, state) = booted(&config("127.0.0.1:1", RATES)).await;
+    let counter = Arc::clone(&state.chat_calls().unwrap().counter);
+    let billing = StreamBilling {
+        pricing: Some((state, 0, JsonObject::new(), counter)),
+        log: ChunkLog::default(),
+        hidden: JsonObject::new(),
+        now: SystemTime::now,
+        records: Mutex::default(),
+    };
+    let mut chunk: Chunk = serde_json::from_str(
+        r#"{"_hidden_params":{"custom_llm_provider":"old","region_name":"west"}}"#,
+    )
+    .unwrap();
+    let region = chunk.hidden_object().unwrap().get("region_name").unwrap();
+    let original = region.as_str().unwrap().as_ptr();
+    billing.prepare(&mut chunk).unwrap();
+    let hidden = chunk.hidden_object().unwrap();
+    let retained = hidden.get("region_name").unwrap().as_str().unwrap();
+    assert_eq!(retained, "west");
+    assert_eq!(retained.as_ptr(), original);
+    assert_eq!(
+        hidden.get("custom_llm_provider").unwrap().as_str(),
+        Some("openai")
+    );
 }
 
 #[tokio::test]

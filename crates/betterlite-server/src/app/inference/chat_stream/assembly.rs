@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -173,13 +174,16 @@ impl ResponseCostService for PartialCharge {
 }
 
 impl StreamBilling {
-    fn prepare(&self, first: &mut Chunk) -> Option<&Counter> {
+    pub(crate) fn prepare(&self, first: &mut Chunk) -> Option<&Counter> {
         let (server, slot, _, counter) = self.pricing.as_ref()?;
         let provider = Provider::slug(server.executor.deployments.get(*slot)?);
-        let mut hidden = first.hidden_object().cloned().unwrap_or_default();
+        let key = "custom_llm_provider".to_owned();
         let name = JsonValue::String(provider.to_owned());
-        hidden.insert("custom_llm_provider".to_owned(), name);
-        first.hidden_params = Some(JsonValue::Object(hidden));
+        if let Some(JsonValue::Object(hidden)) = &mut first.hidden_params {
+            hidden.insert(key, name);
+        } else {
+            first.hidden_params = Some(JsonValue::Object(BTreeMap::from([(key, name)])));
+        }
         Some(counter)
     }
 
