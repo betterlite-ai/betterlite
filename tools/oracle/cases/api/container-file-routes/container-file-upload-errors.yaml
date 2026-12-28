@@ -1,0 +1,18 @@
+name: container-file-upload-errors
+config: |
+  model_list: []
+  general_settings: {master_key: sk-test}
+env:
+  OPENAI_BASE_URL: "{{upstream}}/v1"
+  OPENAI_API_KEY: sk-upstream
+upstream: []
+steps:
+  - request:
+      method: POST
+      path: /containers/cntr_box/files
+      headers: &auth {authorization: Bearer sk-test}
+      body_kind: multipart
+      body: &missing {parts: [{name: purpose, text: assistants}]}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /v1/containers/cntr_box/files, headers: *auth, body_kind: multipart, body: *missing}
+    compare: *plain

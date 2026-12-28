@@ -1,0 +1,36 @@
+name: container-file-json-routes
+config: |
+  model_list: []
+  general_settings: {master_key: sk-test}
+env:
+  OPENAI_BASE_URL: "{{upstream}}/v1"
+  OPENAI_API_KEY: sk-upstream
+upstream:
+  - &page
+    status: 200
+    headers: {content-type: application/json}
+    body: {object: list, data: [], first_id: null, last_id: null, has_more: false}
+  - *page
+  - &file
+    status: 200
+    headers: {content-type: application/json}
+    body: {id: cfile_doc, object: container.file, container_id: cntr_box, bytes: 3, created_at: 1700000000, path: /data.txt, source: user}
+  - *file
+  - &deleted
+    status: 200
+    headers: {content-type: application/json}
+    body: {id: cfile_doc, object: container.file.deleted, deleted: true}
+  - *deleted
+steps:
+  - request: {method: GET, path: "/v1/containers/cntr_box/files?limit=3&order=desc&limit=001&after=cfile_prev&unknown=drop", headers: &auth {authorization: Bearer sk-test}, body: null}
+    compare: &ok {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request: {method: GET, path: "/containers/cntr_box/files?after=cfile_doc&limit=2&order=asc&unknown=drop", headers: *auth, body: null}
+    compare: *ok
+  - request: {method: GET, path: "/v1/containers/cntr_box/files/cfile_doc?limit=7&unknown=drop", headers: *auth, body: null}
+    compare: *ok
+  - request: {method: GET, path: /containers/cntr_box/files/cfile_doc, headers: *auth, body: null}
+    compare: *ok
+  - request: {method: DELETE, path: "/v1/containers/cntr_box/files/cfile_doc?after=drop&order=desc", headers: *auth, body: null}
+    compare: *ok
+  - request: {method: DELETE, path: /containers/cntr_box/files/cfile_doc, headers: *auth, body: null}
+    compare: *ok

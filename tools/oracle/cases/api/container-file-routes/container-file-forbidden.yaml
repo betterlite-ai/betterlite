@@ -1,0 +1,46 @@
+name: container-file-forbidden
+config: |
+  model_list: []
+  general_settings: {master_key: sk-test}
+env:
+  OPENAI_BASE_URL: "{{upstream}}/v1"
+  OPENAI_API_KEY: sk-container-files-db
+database:
+  seed:
+    users: [{user_id: owner}, {user_id: stranger}]
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: cntr_private, object: container, name: private, created_at: 1700000000, status: running, expires_after: null, last_active_at: null}
+steps:
+  - request: {method: POST, path: /key/generate, headers: &admin {authorization: Bearer sk-test, content-type: application/json}, body: {user_id: owner}}
+    captures: [{name: owner, source: {body: {pointer: /key}}, secret: true}]
+    compare: &generated
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /key, why: Each proxy generates its own secret.}
+        - {pointer: /key_name, why: The name includes part of the generated key.}
+        - {pointer: /token, why: Each token hashes a different key.}
+        - {pointer: /token_id, why: The token determines this identifier.}
+        - {pointer: /created_at, why: Each database timestamps its own row.}
+        - {pointer: /updated_at, why: Each database timestamps its own row.}
+        - {pointer: /router_settings, why: B770 retains the supplied object while LiteLLM expands defaults.}
+  - request: {method: POST, path: /key/generate, headers: *admin, body: {user_id: stranger}}
+    captures: [{name: stranger, source: {body: {pointer: /key}}, secret: true}]
+    compare: *generated
+  - request: {method: POST, path: /v1/containers, headers: {authorization: "Bearer {{capture:owner:raw}}", content-type: application/json}, body: {name: private}}
+    compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
+  - request: {method: GET, path: /v1/containers/cntr_private/files, headers: &other {authorization: "Bearer {{capture:stranger:raw}}"}, body: null}
+    compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
+  - request: {method: POST, path: /containers/cntr_private/files, headers: *other, body_kind: multipart, body: {parts: [{name: file, filename: data.txt, content_type: text/plain, text: abc}]}}
+    compare: *plain
+  - request: {method: GET, path: /containers/cntr_private/files/cfile_doc, headers: *other, body: null}
+    compare: *plain
+  - request: {method: DELETE, path: /v1/containers/cntr_private/files/cfile_doc, headers: *other, body: null}
+    compare: *plain
+  - request: {method: GET, path: /v1/containers/cntr_private/files/cfile_doc/content, headers: *other, body: null}
+    compare: *plain
+  - request: {method: POST, path: /v1/containers/cntr_private/files, headers: *other, body_kind: multipart, body: {parts: [{name: purpose, text: assistants}]}}
+    compare: *plain
