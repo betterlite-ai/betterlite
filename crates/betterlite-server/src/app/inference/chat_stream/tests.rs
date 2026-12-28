@@ -821,18 +821,18 @@ async fn chunk_log_keeps_chunk_order() {
         serde_json::from_str(r#"{"messages":[{"role":"user","content":"hi"}]}"#).unwrap();
     let log = chunk_log(&data, deployment);
     let after_done = sse(&[FIRST, LAST, DONE, FIRST]);
-    let items: Vec<_> = items_over(&state, after_done, &log, &tracker)
-        .collect()
-        .await;
-    let bodies: Vec<JsonObject> = items
-        .into_iter()
+    let bodies: Vec<_> = items_over(&state, after_done, &log, &tracker)
         .map(|item| {
-            let Ok(StreamItem::Chunk(chunk)) = item else {
+            let Ok(StreamItem::Chunk(mut chunk)) = item else {
                 panic!("not a chunk: {item:?}");
             };
+            let model = Json::Text("gpt-4o-mini".to_owned());
+            let alias = chunk.body.insert("model".to_owned(), model);
+            assert_eq!(alias, Some(Json::Text("chat".to_owned())));
             chunk.body
         })
-        .collect();
+        .collect()
+        .await;
     assert_split_stop(&bodies);
     let collected = log.collected();
     let (terminal, deltas) = collected.chunks.split_last().unwrap();

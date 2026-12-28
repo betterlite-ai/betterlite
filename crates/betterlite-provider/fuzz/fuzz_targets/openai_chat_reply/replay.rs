@@ -13,10 +13,8 @@ pub(super) fn run(bytes: &[u8]) -> (Vec<JsonObject>, Option<JsonObject>) {
     if parsed.peek().is_none() {
         return (Vec::new(), None);
     }
-    let visible = parsed.flatten().collect();
-    let closing = CollectedCounter::bundled().and_then(|counter| {
-        let mut frames = usage.finish(&counter).now_or_never()?.ok()?;
-        frames.pop()
-    });
+    let visible = parsed.filter_map(|(frame, _)| frame).collect();
+    let closing = CollectedCounter::bundled()
+        .and_then(|counter| usage.finish(&counter).now_or_never()?.ok()?.pop());
     (visible, closing)
 }

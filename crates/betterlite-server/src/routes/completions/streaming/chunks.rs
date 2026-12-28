@@ -291,7 +291,7 @@ pub(crate) fn client_frame(
     model: &str,
     usage: &mut Accumulator,
     origin: &Origin,
-) -> Result<Option<JsonObject>, io::Error> {
+) -> Result<(Option<JsonObject>, Option<JsonObject>), io::Error> {
     let mode = match origin {
         Origin::Bedrock => UsageMode::Grafted,
         Origin::Provider(_) => UsageMode::Typed,

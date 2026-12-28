@@ -55,7 +55,6 @@ pub struct Accumulator {
     bytes: usize,
     messages: Option<Vec<Message>>,
     finish_reason: Option<String>,
-    last_report: Option<JsonObject>,
     sent_stop: bool,
     omit_usage: bool,
 }
@@ -75,7 +74,6 @@ impl Accumulator {
             closing: None,
             bytes: 0,
             finish_reason: None,
-            last_report: None,
             sent_stop: false,
         }
     }
@@ -85,7 +83,7 @@ impl Accumulator {
         event: &[u8],
         model: &str,
         mode: UsageMode,
-    ) -> Result<Option<JsonObject>, ChunkError> {
+    ) -> Result<(Option<JsonObject>, Option<JsonObject>), ChunkError> {
         self.bytes = self.bytes.saturating_add(event.len());
         if self.bytes > STREAM_BYTES {
             let error = serde_json::Error::custom("chat stream exceeds 8 MiB");
@@ -93,13 +91,26 @@ impl Accumulator {
         }
         let incoming: Incoming<StreamTokens> = serde_json::from_slice(event)?;
         let Some(mut projected) = parse_body(incoming.body, model, true)? else {
-            return Ok(None);
+            return Ok((None, None));
         };
-        let show = self.observe(&mut projected.chunk, projected.meaningful);
+        let mut show = projected.meaningful;
+        for choice in &mut projected.chunk.choices {
+            let Some(reason) = choice.finish_reason.take() else {
+                continue;
+            };
+            self.finish_reason = Some(reason.clone());
+            if !self.sent_stop && !show {
+                self.sent_stop = true;
+                choice.finish_reason = Some(reason);
+                show = true;
+            }
+        }
         let body = projected.render(mode)?;
-        self.last_report = None;
+        let mut private = show.then(|| body.clone());
         if let Some(report) = &incoming.usage {
-            self.last_report = Some(serde_json::from_slice(event)?);
+            let mut original: JsonObject = serde_json::from_slice(event)?;
+            original.extend(private.unwrap_or_default());
+            private = Some(original);
             if let Some(ReportedCost::Number(price)) = report.cost {
                 self.cost = Some(price);
             }
@@ -110,14 +121,7 @@ impl Accumulator {
         self.chunks
             .push(serde_json::from_slice(&serde_json::to_vec(&record)?)?);
         self.keep_identity(projected.chunk);
-        Ok(show.then_some(body))
-    }
-
-    pub fn billing_chunk(&mut self, visible: Option<&JsonObject>) -> Option<JsonObject> {
-        match self.last_report.take() {
-            Some(original) => Some(original),
-            None => visible.cloned(),
-        }
+        Ok((show.then_some(body), private))
     }
 
     #[must_use]
@@ -126,22 +130,6 @@ impl Accumulator {
             "openai" | "azure" => self.finish_reason.is_some(),
             _ => false,
         }
-    }
-
-    fn observe(&mut self, chunk: &mut Chunk, meaningful: bool) -> bool {
-        let mut show = meaningful;
-        for choice in &mut chunk.choices {
-            let Some(reason) = choice.finish_reason.take() else {
-                continue;
-            };
-            self.finish_reason = Some(reason.clone());
-            if !self.sent_stop && !meaningful {
-                self.sent_stop = true;
-                choice.finish_reason = Some(reason);
-                show = true;
-            }
-        }
-        show
     }
 
     fn keep_identity(&mut self, mut chunk: Chunk) {

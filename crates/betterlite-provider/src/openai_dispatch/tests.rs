@@ -160,27 +160,20 @@ fn reports_after_stop_update_cost_and_counts_independently(
     let frame = usage
         .push(stop.as_bytes(), "client", mode)
         .unwrap()
+        .0
         .unwrap();
     let text = serde_json::to_string(&frame).unwrap();
     assert!(text.contains(r#""finish_reason":"length""#));
     assert!(!text.contains("usage"));
     let update = event(r#"[{"index":0,"delta":{"content":""}}]"#, late);
-    assert!(
-        usage
-            .push(update.as_bytes(), "client", mode)
-            .unwrap()
-            .is_none()
-    );
+    let (updated, _) = usage.push(update.as_bytes(), "client", mode).unwrap();
+    assert!(updated.is_none());
     let last = event(
         "[]",
         r#"{"prompt_tokens":8,"completion_tokens":0,"total_tokens":8}"#,
     );
-    assert!(
-        usage
-            .push(last.as_bytes(), "client", mode)
-            .unwrap()
-            .is_none()
-    );
+    let (counts, _) = usage.push(last.as_bytes(), "client", mode).unwrap();
+    assert!(counts.is_none());
     let closing = finished(&mut usage).pop().unwrap();
     let total = completion_tokens.saturating_add(8);
     let expected: JsonObject = serde_json::from_str(&format!(r#"{{
@@ -203,6 +196,7 @@ fn empty_usage_does_not_invent_a_price(#[case] report: &str) {
         usage
             .push(frame.as_bytes(), "", UsageMode::Typed)
             .unwrap()
+            .0
             .is_none()
     );
     let closed = serde_json::to_string(&finished(&mut usage).pop().unwrap()).unwrap();
@@ -221,6 +215,7 @@ fn details_use_the_whole_stream_and_preserve_extensions() {
     let frame = usage
         .push(first.as_bytes(), "m", UsageMode::Typed)
         .unwrap()
+        .0
         .unwrap();
     let text = serde_json::to_string(&frame).unwrap();
     assert!(text.contains("citations"));
@@ -231,6 +226,7 @@ fn details_use_the_whole_stream_and_preserve_extensions() {
     usage
         .push(reasoning.as_bytes(), "m", UsageMode::Typed)
         .unwrap()
+        .0
         .unwrap();
     let closing = serde_json::to_string(&finished(&mut usage).pop().unwrap()).unwrap();
     assert!(closing.contains(r#""reasoning_tokens":1"#), "{closing}");
@@ -254,12 +250,14 @@ fn grafted_usage_preserves_nested_cache_details() {
         usage
             .push(first.as_bytes(), "m", UsageMode::Grafted)
             .unwrap()
+            .0
             .is_none()
     );
     assert!(
         usage
             .push(last.as_bytes(), "m", UsageMode::Grafted)
             .unwrap()
+            .0
             .is_none()
     );
     let closing = serde_json::to_string(&finished(&mut usage).pop().unwrap()).unwrap();
@@ -290,12 +288,14 @@ fn replacing_prompt_details_drops_earlier_modalities() {
         usage
             .push(early.as_bytes(), "up", UsageMode::Typed)
             .unwrap()
+            .0
             .is_none()
     );
     assert!(
         usage
             .push(late.as_bytes(), "up", UsageMode::Typed)
             .unwrap()
+            .0
             .is_none()
     );
     let closing = serde_json::to_value(finished(&mut usage).pop().unwrap()).unwrap();
@@ -333,6 +333,7 @@ async fn supplied_counts_skip_estimation() {
         usage
             .push(report.as_bytes(), "up", UsageMode::Typed)
             .unwrap()
+            .0
             .is_none()
     );
     let frames = usage.finish(&NoEstimates).await.unwrap();
@@ -349,6 +350,7 @@ async fn malformed_tool_usage_retains_its_typed_cause() {
         usage
             .push(report.as_bytes(), "up", UsageMode::Typed)
             .unwrap()
+            .0
             .is_none()
     );
     let result = usage.finish(&NoEstimates).await;
@@ -377,12 +379,14 @@ fn later_counts_keep_provider_fields_and_cache_breakdown() {
         usage
             .push(first.as_bytes(), "m", UsageMode::Grafted)
             .unwrap()
+            .0
             .is_none()
     );
     assert!(
         usage
             .push(next.as_bytes(), "m", UsageMode::Grafted)
             .unwrap()
+            .0
             .is_none()
     );
     let expected:JsonObject = serde_json::from_str(r#"{
@@ -415,6 +419,7 @@ fn only_usage_leaves_a_meaningful_delta(#[case] delta: &str) {
     let visible = usage
         .push(priced.as_bytes(), "up", UsageMode::Typed)
         .unwrap()
+        .0
         .unwrap();
     let expected: JsonObject = serde_json::from_str(&format!(
         r#"{{"id":"c","object":"chat.completion.chunk","created":7,"model":"up","choices":{choices}}}"#
@@ -432,6 +437,7 @@ fn logprobs_keep_an_otherwise_empty_delta_visible() {
     let frame = usage
         .push(priced.as_bytes(), "up", UsageMode::Typed)
         .unwrap()
+        .0
         .unwrap();
     let text = serde_json::to_string(&frame).unwrap();
     assert!(text.contains("logprobs"));
@@ -445,6 +451,7 @@ fn unpriced_content_still_has_estimated_usage() {
     usage
         .push(chunk.as_bytes(), "up", UsageMode::Typed)
         .unwrap()
+        .0
         .unwrap();
     let estimated = serde_json::to_value(finished(&mut usage).pop().unwrap()).unwrap();
     assert_eq!(
@@ -475,15 +482,18 @@ fn latest_metadata_and_report_survive_a_repeated_stop() {
     usage
         .push(first.as_bytes(), "up", UsageMode::Typed)
         .unwrap()
+        .0
         .unwrap();
     usage
         .push(stop.as_bytes(), "up", UsageMode::Typed)
         .unwrap()
+        .0
         .unwrap();
     assert!(
         usage
             .push(late.as_bytes(), "up", UsageMode::Typed)
             .unwrap()
+            .0
             .is_none()
     );
     let closing = serde_json::to_value(finished(&mut usage).pop().unwrap()).unwrap();
@@ -499,9 +509,13 @@ fn report_supplies_reasoning_and_cache_details() {
         "[]",
         r#"{"completion_tokens":2,"reasoning_tokens":1,"cache_read_input_tokens":2}"#,
     );
-    usage
-        .push(report.as_bytes(), "up", UsageMode::Typed)
-        .unwrap();
+    assert!(
+        usage
+            .push(report.as_bytes(), "up", UsageMode::Typed)
+            .unwrap()
+            .0
+            .is_none()
+    );
     let closing = serde_json::to_value(finished(&mut usage).pop().unwrap()).unwrap();
     assert_eq!(
         closing
@@ -534,10 +548,15 @@ fn grafted_details_observe_the_delta(#[case] delta: &str, #[case] expected: Opti
     usage
         .push(first.as_bytes(), "up", UsageMode::Grafted)
         .unwrap()
+        .0
         .unwrap();
-    usage
-        .push(report.as_bytes(), "up", UsageMode::Grafted)
-        .unwrap();
+    assert!(
+        usage
+            .push(report.as_bytes(), "up", UsageMode::Grafted)
+            .unwrap()
+            .0
+            .is_none()
+    );
     let closing = serde_json::to_value(finished(&mut usage).pop().unwrap()).unwrap();
     let details = closing.pointer("/usage/completion_tokens_details");
     assert_eq!(
@@ -560,6 +579,7 @@ fn reasoning_is_bounded_across_individually_valid_events() {
             usage
                 .push(chunk.as_bytes(), "up", UsageMode::Typed)
                 .unwrap()
+                .0
         })
         .count();
     assert_eq!(accepted, 128);
@@ -578,6 +598,7 @@ fn only_positive_header_prices_are_stamped(#[case] cost: i64, #[case] expected: 
     usage
         .push(stop.as_bytes(), "up", UsageMode::Typed)
         .unwrap()
+        .0
         .unwrap();
     let frames = finished(&mut usage);
     let [report] = frames.as_slice() else {
@@ -601,6 +622,7 @@ fn empty_extensions_do_not_make_a_priced_delta_visible() {
         usage
             .push(chunk.as_bytes(), "up", UsageMode::Typed)
             .unwrap()
+            .0
             .is_none()
     );
 }
@@ -618,6 +640,7 @@ fn separate_stop_when_assembling_usage(#[case] include_usage: bool, #[case] repo
     let visible = usage
         .push(combined.as_bytes(), "up", UsageMode::Typed)
         .unwrap()
+        .0
         .unwrap();
     assert!(
         !serde_json::to_string(&visible)

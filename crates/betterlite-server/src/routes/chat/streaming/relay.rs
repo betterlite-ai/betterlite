@@ -71,7 +71,7 @@ impl FrameSource<io::Error> for RelaySource {
                 }
                 Event::Chunk(bytes) => bytes,
             };
-            if let Some(chunk) =
+            if let (Some(chunk), _) =
                 client_frame(&sanitized, &self.model, &mut self.usage, &self.origin)?
             {
                 let text = serde_json::to_string(&chunk).map_err(io::Error::other)?;
