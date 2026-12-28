@@ -19,8 +19,6 @@ use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::azure_dispatch::call::Composition;
-use betterlite_provider::bedrock_dispatch::runtime::chat_deployment_id;
-use betterlite_provider::provider::Provider;
 use betterlite_provider::self_hosted_dispatch::runtime::{MediaClient, MediaSource};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_router::strategy_dispatch::accepted::accepted;
@@ -69,18 +67,13 @@ pub fn chat_executor_over(
     // the model cost map lets a deployment without a provider prefix resolve like LiteLLM's, over one load of the store
     let snapshot = model_cost.load();
     let known_names = BTreeSet::new();
-    // custom_llm_setup registers each custom_provider_map name, so my-provider/my-model resolves to that provider
-    let custom_map = &config.sections.proxy_custom_dispatch.custom_provider_map;
-    let custom_providers = custom_map
-        .iter()
-        .map(|item| item.provider.clone())
-        .collect();
+    let providers = custom_providers(config);
     let resolution = resolution_context(
         GlobalCredentials::from(config),
         &snapshot.catalog,
         environment,
         &known_names,
-        &custom_providers,
+        &providers,
     );
     let azure = Arc::new(azure_runtime::build(config));
     let mut deployments = chat_deployments(config, &defaults, &resolution, &azure)?;
@@ -105,6 +98,16 @@ pub fn chat_executor_over(
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
         model_cost,
     })
+}
+
+fn custom_providers(config: &Config) -> BTreeSet<String> {
+    config
+        .sections
+        .proxy_custom_dispatch
+        .custom_provider_map
+        .iter()
+        .map(|item| item.provider.clone())
+        .collect()
 }
 
 fn openai_defaults(config: &Config) -> OpenAiDefaults {
@@ -166,17 +169,7 @@ fn chat_deployments(
     let mut resolved = Vec::new();
     for (index, deployment) in config.model_list.iter().enumerate() {
         let sections = EntrySections::of_config(config, index);
-        let mut chat = resolve_entry(&inputs, deployment, sections)?;
-        // the Bedrock id reads the AWS settings the sections keep at this entry's index
-        if deployment.model_info.id.is_none()
-            && matches!(
-                Provider::from_deployment(&chat, azure),
-                Ok(Provider::BedrockChat(_))
-            )
-        {
-            chat.model_id = chat_deployment_id(config, index, &chat);
-        }
-        resolved.push(chat);
+        resolved.push(resolve_entry(&inputs, deployment, sections)?);
     }
     // the builder owns the only model-list zip; the pins fill the deployment seam by id
     vertex_embedding::apply_pins(&mut resolved, &config.sections.vertex_embedding_dispatch);

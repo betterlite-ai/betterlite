@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::loader::ConfigError;
@@ -10,7 +10,7 @@ use betterlite_config::sections::{provider_resolution, xai_oauth_settings};
 use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::resolution::{CatalogTables, ResolutionContext};
 use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::deployment::{
     ChatDeployment, OpenAiDefaults, Provider as DeploymentProvider,
@@ -18,6 +18,7 @@ use betterlite_openai::chat::deployment::{
 use betterlite_provider::aiohttp_openai_dispatch::{DISPATCH_AIOHTTP_BASE, complete_url};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::bedrock_dispatch::runtime::chat_deployment_id;
 use betterlite_provider::provider::Provider;
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
@@ -25,7 +26,7 @@ use thiserror::Error;
 use url::Url;
 
 use super::anthropic_defaults::apply_anthropic_defaults;
-use super::{openai_defaults, resolution_context};
+use super::{custom_providers, openai_defaults};
 use crate::server::error::ChatSetupError;
 
 // what resolving one model_list entry reads besides the entry itself
@@ -39,11 +40,12 @@ pub(crate) struct EntryInputs<'inputs> {
 }
 
 // the config sections keep these settings by model_list index
-pub(crate) struct EntrySections {
-    pub(crate) custom_llm_provider: Option<String>,
-    pub(crate) drop_policy: DeploymentDropPolicy,
-    pub(crate) request_params: DeploymentRequestParams,
-    pub(crate) use_xai_oauth: bool,
+pub(super) struct EntrySections<'config> {
+    indexed: Option<(&'config Config, usize)>,
+    custom_llm_provider: Option<String>,
+    drop_policy: DeploymentDropPolicy,
+    request_params: DeploymentRequestParams,
+    use_xai_oauth: bool,
 }
 
 #[derive(Debug, Error)]
@@ -79,13 +81,14 @@ struct RowEntry<'row> {
     litellm_params: &'row JsonObject,
 }
 
-impl EntrySections {
-    pub(crate) fn of_config(config: &Config, index: usize) -> Self {
+impl<'config> EntrySections<'config> {
+    pub(super) fn of_config(config: &'config Config, index: usize) -> Self {
         let sections = &config.sections;
         let identity = &sections.provider_resolution.deployments;
         let drop_policies = &sections.drop_params.policy.deployments;
         let request_parameters = &sections.deployment_request_params.deployments;
         Self {
+            indexed: Some((config, index)),
             custom_llm_provider: identity.get(index).cloned().flatten(),
             drop_policy: drop_policies.get(index).cloned().unwrap_or_default(),
             request_params: request_parameters.get(index).cloned().unwrap_or_default(),
@@ -94,7 +97,7 @@ impl EntrySections {
     }
 
     // a row outside config.model_list (the database sync, the read-through) has no index into those sections
-    pub(crate) fn of_row(
+    fn of_row(
         litellm_params: &JsonObject,
         environment: &BTreeMap<String, String>,
     ) -> Result<Self, RowError> {
@@ -117,6 +120,7 @@ impl EntrySections {
             .into_iter()
             .next();
         Ok(Self {
+            indexed: None,
             custom_llm_provider: custom_llm_provider.flatten(),
             drop_policy: drop_policies.first().cloned().unwrap_or_default(),
             request_params: request_params.unwrap_or_default(),
@@ -126,10 +130,10 @@ impl EntrySections {
 }
 
 // get_llm_provider runs once per deployment, with the custom_llm_provider its entry declares
-pub(crate) fn resolve_entry(
+pub(super) fn resolve_entry(
     inputs: &EntryInputs<'_>,
     deployment: &ModelDeployment,
-    sections: EntrySections,
+    sections: EntrySections<'_>,
 ) -> Result<ChatDeployment, ChatSetupError> {
     let custom_llm_provider = sections.custom_llm_provider.as_deref();
     let mut chat = ChatDeployment::resolve_with(
@@ -154,19 +158,25 @@ pub(crate) fn resolve_entry(
     if matches!(provider, Ok(Provider::AiohttpOpenAi(_))) {
         apply_aiohttp_defaults(&mut chat, deployment, inputs.defaults)?;
     }
+    // Only startup entries have indexed AWS settings. A live row already carries the router's id.
+    if let Some((config, index)) = sections.indexed
+        && deployment.model_info.id.is_none()
+        && matches!(provider, Ok(Provider::BedrockChat(_)))
+    {
+        chat.model_id = chat_deployment_id(config, index, &chat);
+    }
     chat.use_xai_oauth = sections.use_xai_oauth && matches!(provider, Ok(Provider::XaiMistral(_)));
     Ok(chat)
 }
 
 // the startup inputs a row the router gained after startup resolves with, kept for the router's chat target
 pub(crate) struct RowInputs {
-    pub(crate) defaults: OpenAiDefaults,
-    pub(crate) globals: GlobalCredentials,
-    pub(crate) environment: BTreeMap<String, String>,
-    pub(crate) model_cost: Arc<CatalogStore>,
-    pub(crate) azure: Arc<Composition>,
-    pub(crate) bases: AnthropicBases,
-    pub(crate) credentials: Credentials,
+    defaults: OpenAiDefaults,
+    globals: GlobalCredentials,
+    tables: CatalogTables,
+    azure: Arc<Composition>,
+    bases: AnthropicBases,
+    credentials: Credentials,
 }
 
 impl RowInputs {
@@ -176,11 +186,13 @@ impl RowInputs {
         model_cost: Arc<CatalogStore>,
         azure: Arc<Composition>,
     ) -> Self {
+        let mut tables = CatalogTables::new(model_cost);
+        tables.environment = environment;
+        tables.custom_providers = custom_providers(config);
         Self {
             defaults: openai_defaults(config),
             globals: GlobalCredentials::from(config),
-            environment,
-            model_cost,
+            tables,
             azure,
             bases: AnthropicBases::new(config),
             credentials: config.sections.anthropic_credentials.clone(),
@@ -192,17 +204,10 @@ impl RowInputs {
         deployment: &ModelDeployment,
         litellm_params: &JsonObject,
     ) -> Result<ChatDeployment, RowError> {
-        let sections = EntrySections::of_row(litellm_params, &self.environment)?;
-        let known_names = BTreeSet::new();
-        let custom_providers = BTreeSet::new();
-        let snapshot = self.model_cost.load();
-        let resolution = resolution_context(
-            self.globals.clone(),
-            &snapshot.catalog,
-            &self.environment,
-            &known_names,
-            &custom_providers,
-        );
+        let sections = EntrySections::of_row(litellm_params, &self.tables.environment)?;
+        let snapshot = self.tables.model_cost.load();
+        let mut resolution = self.tables.context(&snapshot);
+        resolution.globals.clone_from(&self.globals);
         let inputs = EntryInputs {
             defaults: &self.defaults,
             resolution: &resolution,
