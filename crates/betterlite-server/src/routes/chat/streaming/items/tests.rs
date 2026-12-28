@@ -21,11 +21,9 @@ use betterlite_logging::passthrough_stream_lifecycle::ports::StreamWork;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::deployment::Provider;
-use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_transport::error::{
     ErrorSource, ErrorStatus, TextCompletionError,
 };
-use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_streaming::stream_chunk_shaping::records::JsonObject as HiddenParams;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::cost::{
@@ -50,9 +48,7 @@ use crate::app::inference::chat_stream::{
     snapshot::ChunkLog,
     tests::{DONE, booted, config},
 };
-use crate::routes::chat::streaming::render::next_batch;
 use crate::routes::chat::streaming::{ChatCalls, relay::relay_bytes, tests::bedrock_exchange};
-use crate::routes::completions::streaming::chunks::Origin;
 use crate::server::error::STREAM_FAILURE_MESSAGE;
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use crate::sse_data_generator::types::{FailureKind, FailureParam, FailureType, StreamFailure};
@@ -350,21 +346,24 @@ async fn generator_bills_the_actual_closing_report(
 #[tokio::test]
 async fn done_discards_the_rest_of_the_batch() {
     let input = format!("{EARLY}{DONE}{UPDATE}\n\n");
-    let mut upstream = stream::iter([Ok(input.into_bytes())]).boxed();
-    let mut parser = SseParser::default();
-    let (events, finished) = next_batch(
-        &mut upstream,
-        &mut parser,
-        &Origin::Bedrock,
-        &Accumulator::default(),
-    )
-    .await
-    .unwrap();
-    assert!(finished);
-    assert_eq!(
-        events,
-        [EARLY.trim().strip_prefix("data: ").unwrap().as_bytes()]
-    );
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let (end, _state) = logged_end(&server);
+    let source = source_for(&server, end, vec![Ok(input.as_bytes().to_vec())]);
+    let items: Vec<_> = upstream_items(source, server.executor.deployments.first().unwrap())
+        .try_collect()
+        .await
+        .unwrap();
+    let billed = serde_json::to_value(&last_chunk(&items).body).unwrap();
+    assert_eq!(billed.pointer("/usage/cost").unwrap().to_string(), "0.0125");
+    let upstream = stream::iter([Ok(input.into_bytes())]).boxed();
+    let request = ChatRequest::parse(ASK.as_bytes()).unwrap();
+    let frames: Vec<_> = direct(&server, upstream, &request, "openai")
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(frames.len(), 4);
+    let closing: Closing = serde_json::from_slice(&frames[2][6..]).unwrap();
+    assert_eq!(closing.usage.cost, Some(Decimal::new(125, 4)));
 }
 
 fn source_for(
