@@ -203,7 +203,13 @@ async fn attempt_arguments(
     start_async_mirrors(router, &mut params, context)?;
     let model_name = text_field(&params, "model")?.to_owned();
     context.model_name = Some(model_name.clone());
-    let mut arguments = finish_arguments(router, &mut params, context, ClientKind::Async)?;
+    let mut arguments = finish_arguments(
+        &mut params,
+        parts.clients.as_ref(),
+        context,
+        ClientKind::Async,
+        router,
+    )?;
     router.record_count(&model_name, CountKind::Total);
     arguments.shift_remove(SILENT_MODEL);
     arguments.shift_remove(INCLUDE_FALLBACK_ERRORS);

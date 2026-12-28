@@ -5,7 +5,7 @@ use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
-use super::ports::ApiBaseLookup;
+use super::ports::{ApiBaseLookup, DeploymentClients};
 use super::types::{AttemptScope, Deployment, DeploymentSlot, RouterError};
 use super::{ATTEMPTED_TARGETS, CONTENT_BLOCKED, RouterCompletion, SILENT_MODEL};
 use crate::call_setup::RequestMap;
@@ -39,18 +39,21 @@ pub(crate) fn prepare_call(request: &mut RequestMap, attempt: &str) -> Result<St
 
 // _update_kwargs_with_deployment and input_kwargs in LiteLLM's order, with the client its path picks.
 pub(crate) fn finish_arguments(
-    router: &RouterCompletion,
     params: &mut JsonObject,
+    clients: &dyn DeploymentClients,
     context: &mut AttemptContext,
     kind: ClientKind,
+    router: &RouterCompletion,
 ) -> Result<RequestMap, RouterError> {
     context
         .request
         .entry(String::from("messages"))
         .or_insert_with(|| context.messages.clone());
-    let clients = router.parts.clients.as_ref();
     clients.update(&context.deployment, &mut context.request)?;
-    if !router.settings.default_litellm_params.is_empty() {
+    let group = context.request.shift_remove_entry("model");
+    let defaults = &router.settings.default_litellm_params;
+    if !defaults.is_empty() {
+        resolve_timeout(&mut context.request, params, defaults);
         router.update_kwargs_with_default_litellm_params(&mut context.request, "metadata")?;
     }
     context.request.shift_remove(SILENT_MODEL);
@@ -65,10 +68,28 @@ pub(crate) fn finish_arguments(
     params.insert(String::from("client"), client);
     params.extend(context.request.clone());
     params.shift_remove(ATTEMPTED_TARGETS);
-    // the request's model is the group name; LiteLLM's kwargs never bind it, so the deployment's stays
-    let model_name = context.model_name.clone().unwrap_or_default();
-    params.insert(String::from("model"), Json::Text(model_name));
+    context.request.extend(group);
     Ok(take(params))
+}
+
+fn resolve_timeout(request: &mut RequestMap, deployment: &JsonObject, defaults: &JsonObject) {
+    let streaming = matches!(request.get("stream"), Some(Json::Bool(true)));
+    let timeout = [&*request, deployment, defaults]
+        .into_iter()
+        .filter(|_| streaming)
+        .map(|source| source.get("stream_timeout"))
+        .chain([
+            request.get("timeout"),
+            request.get("request_timeout"),
+            deployment.get("timeout"),
+            deployment.get("request_timeout"),
+            defaults.get("timeout"),
+        ])
+        .flatten()
+        .find(|value| !matches!(value, Json::Null));
+    if let Some(value) = timeout {
+        request.insert(String::from("timeout"), value.clone());
+    }
 }
 
 pub(crate) fn text_field<'request>(
