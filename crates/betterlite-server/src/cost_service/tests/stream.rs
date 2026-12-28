@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use std::array;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::str;
@@ -564,7 +565,7 @@ fn custom_request(tier: &CustomTier) -> (String, String) {
 #[case::leading_tier_with_error_field(CustomTier::LeadingWithError, Decimal::from(85_i32))]
 #[tokio::test]
 async fn hidden_custom_usage(#[case] tier: CustomTier, #[case] charge: Decimal) {
-    let (python, body) = custom_request(&tier);
+    let (python, request_body) = custom_request(&tier);
     let pricing = format!(
         "{RATES}      input_cost_per_token_priority: 3\n      output_cost_per_token_priority: 4\n"
     );
@@ -584,7 +585,7 @@ async fn hidden_custom_usage(#[case] tier: CustomTier, #[case] charge: Decimal) 
         .unwrap();
     let seen = Arc::new(SeenSuccesses::default());
     record_successes(&state, &seen);
-    let request = posted("/v1/chat/completions", &body);
+    let request = posted("/v1/chat/completions", &request_body);
     let response = app.oneshot(request).await.unwrap();
     let body = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     let text = str::from_utf8(&body).unwrap();
@@ -602,39 +603,35 @@ async fn hidden_custom_usage(#[case] tier: CustomTier, #[case] charge: Decimal) 
 }
 
 fn assert_custom_tier(text: &str, tier: &CustomTier) {
-    if matches!(tier, CustomTier::ReportedCost) {
-        return;
-    }
-    let mut frames = text.lines().filter_map(|line| line.strip_prefix("data: "));
-    let first: Chunk = serde_json::from_str(frames.next().unwrap()).unwrap();
-    let second: Chunk = serde_json::from_str(frames.next().unwrap()).unwrap();
-    let initial = first.choices.first().unwrap().delta.as_ref().unwrap();
-    let following = second.choices.first().unwrap().delta.as_ref().unwrap();
-    assert_eq!(initial.role.as_deref(), Some("assistant"));
-    assert_eq!(following.role, None);
-    let (update, message) = if matches!(tier, CustomTier::WithUsage) {
-        (&first, initial)
-    } else if matches!(tier, CustomTier::Separate) {
-        (&second, initial)
-    } else {
-        (&first, following)
+    let (text_index, tier_index, citation, error) = match tier {
+        CustomTier::ReportedCost => return,
+        CustomTier::WithUsage => (0_usize, 0_usize, None, None),
+        CustomTier::Separate => (0_usize, 1_usize, None, None),
+        CustomTier::Leading => (1_usize, 0_usize, Some("source"), None),
+        CustomTier::LeadingWithError => (1_usize, 0_usize, None, Some(JsonValue::Bool(false))),
     };
-    assert_eq!(message.content.as_deref(), Some("hello"));
-    assert_eq!(update.service_tier.as_deref(), Some("default"));
-    let choice = update.choices.first().unwrap();
-    let delta = choice.delta.as_ref().unwrap();
-    if !matches!(tier, CustomTier::WithUsage) {
-        assert_eq!(delta.content.as_deref().unwrap_or_default(), "");
+    let mut frames = text.lines().filter_map(|line| line.strip_prefix("data: "));
+    let chunks: [Chunk; 2] =
+        array::from_fn(|_| serde_json::from_str(frames.next().unwrap()).unwrap());
+    let choices = chunks
+        .each_ref()
+        .map(|chunk| chunk.choices.first().unwrap());
+    let deltas = choices.map(|choice| choice.delta.as_ref().unwrap());
+    assert_eq!(deltas[0].role.as_deref(), Some("assistant"));
+    assert_eq!(deltas[1].role, None);
+    assert_eq!(deltas[text_index].content.as_deref(), Some("hello"));
+    assert_eq!(chunks[tier_index].service_tier.as_deref(), Some("default"));
+    if tier_index != text_index {
+        assert_eq!(
+            deltas[tier_index].content.as_deref().unwrap_or_default(),
+            ""
+        );
     }
-    let fields = choice.provider_fields().unwrap();
+    let fields = choices[tier_index].provider_fields().unwrap();
     let served_tier = fields.get("service_tier").unwrap();
     assert_eq!(served_tier.as_str(), Some("default"));
-    if matches!(tier, CustomTier::LeadingWithError) {
-        assert_eq!(fields.get("error"), Some(&JsonValue::Bool(false)));
-    }
-    if matches!(tier, CustomTier::Leading) {
-        assert_eq!(fields.get("citation").unwrap().as_str(), Some("source"));
-    }
+    assert_eq!(fields.get("error"), error.as_ref());
+    assert_eq!(fields.get("citation").and_then(JsonValue::as_str), citation);
 }
 
 #[rstest]

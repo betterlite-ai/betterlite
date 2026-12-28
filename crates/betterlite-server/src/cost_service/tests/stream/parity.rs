@@ -293,7 +293,7 @@ async fn disconnect_callback_charge(#[case] hit: bool, #[case] expected: Decimal
         now: SystemTime::now,
         counter: Arc::clone(&state.chat_calls().unwrap().counter),
     };
-    let mut body = chat_stream(input).await.unwrap();
+    let mut body = Box::pin(chat_stream(input)).await.unwrap();
     let frame = body.next().await.unwrap().unwrap();
     assert!(str::from_utf8(&frame).unwrap().contains("good"));
     drop(body);

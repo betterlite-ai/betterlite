@@ -211,8 +211,7 @@ impl StreamBilling {
         let records = || self.records.lock().unwrap_or_else(PoisonError::into_inner);
         let mut chunks = records().clone();
         let messages = self.log.collected().messages;
-        let pricing = self.pricing.as_ref();
-        let counter = pricing.map(|(_, _, _, active)| active.as_ref());
+        let counter = self.pricing.as_ref().map(|(.., active)| active.as_ref());
         let provider = text(&self.hidden, CUSTOM_LLM_PROVIDER);
         let now = (self.logging.now)();
         let assembled = match assemble(&chunks, messages.as_deref(), now, counter, None).await {
@@ -231,11 +230,11 @@ impl StreamBilling {
         let mut usage: JsonObject =
             transcode(&without_nulls(serde_json::to_value(&reply.usage).ok()?)).ok()?;
         let charge = cost(self, &reply, &usage, now).await;
-        let stamped = reply
+        if let Some(amount) = reply
             .usage
             .cost
-            .or_else(|| Charge(provider?, charge.as_ref()?.amount).for_usage(&reply));
-        if let Some(amount) = stamped {
+            .or_else(|| Charge(provider?, charge.as_ref()?.amount).for_usage(&reply))
+        {
             usage.insert("cost".to_owned(), decimal_json(amount));
         }
         let mut body = closing_usage(chunks.pop()?, *reply, model, usage)?;

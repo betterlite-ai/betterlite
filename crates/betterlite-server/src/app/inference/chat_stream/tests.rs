@@ -542,7 +542,7 @@ pub(crate) async fn billed_stream(
     body: &str,
 ) -> Usage {
     let log = ChunkLog::default();
-    let deployment = state.executor.deployments.get(slot).unwrap();
+    let deployment = &state.executor.deployments[slot];
     let model = deployment.litellm_model.split_once('/').unwrap().1;
     let frames = [FIRST, LAST, USAGE, DONE].map(|event| event.replace("gpt-4o-mini", model));
     let raw = frames.each_ref().map(String::as_str);
@@ -563,8 +563,8 @@ pub(crate) async fn billed_stream(
 }
 
 #[rstest]
-#[case::first(0, 8)]
-#[case::second(1, 18)]
+#[case::first(0_usize, 8_i32)]
+#[case::second(1_usize, 18_i32)]
 #[tokio::test]
 async fn same_id_uses_selected_slot(#[case] slot: usize, #[case] expected: i32) {
     let frames = format!("{FIRST}{LAST}{USAGE}{DONE}");
@@ -583,12 +583,9 @@ async fn same_id_uses_selected_slot(#[case] slot: usize, #[case] expected: i32) 
     let (app, state) = booted(&format!("{first}{second}")).await;
     let executor = &state.executor;
     let rows = &executor.deployments;
-    assert_eq!(
-        rows.first().unwrap().model_id,
-        rows.get(1).unwrap().model_id
-    );
+    assert_eq!(rows[0].model_id, rows[1].model_id);
     // Replay the shuffle that chose this row, keeping both the generated IDs and the weights identical.
-    let target = rows.get(slot).unwrap();
+    let target = &rows[slot];
     let seed = (0..64_u64)
         .find(|seed| {
             *executor.random.lock().unwrap() = StdRng::seed_from_u64(*seed);
