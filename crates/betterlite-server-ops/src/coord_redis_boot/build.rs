@@ -159,15 +159,16 @@ impl EnvironmentLookup for ClientReads<'_, '_> {
 fn replay_client(
     request: &RedisCacheRequest,
     probe: &ReadProbe<'_>,
-) -> Result<(), RedisCacheWiringError> {
+) -> Result<(), CoordRedisError> {
     let reads = ClientReads {
         probe,
         family: request.family,
     };
     resolve_redis_kwargs(request.overrides.clone(), ClientKind::Async, &reads)
-        .map_err(RedisCacheError::from)?;
+        .map_err(RedisCacheError::from)
+        .map_err(RedisCacheWiringError::from)?;
     if request.family == RedisCacheFamily::Cluster {
-        drop(probe.lookup(REDIS_CLUSTER_NODES));
+        env_family(probe)?;
     }
     Ok(())
 }

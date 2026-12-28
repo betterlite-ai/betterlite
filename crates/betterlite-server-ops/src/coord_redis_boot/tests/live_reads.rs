@@ -136,7 +136,7 @@ async fn live_usage_reads_eager_and_reached_lazy_names_in_order() {
 
 #[tokio::test]
 async fn live_usage_reads_explicit_nodes_and_skips_overridden_names() {
-    let reader = manager(&[("REDIS_CLUSTER_NODES", "broken")]);
+    let reader = manager(&[]);
     let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
     let config = params(
         r#"{"startup_nodes":[{"host":"cache","port":6380}],"service_name":"main","sentinel_password":"explicit"}"#,
@@ -155,6 +155,26 @@ async fn live_usage_reads_explicit_nodes_and_skips_overridden_names() {
         .map(str::to_owned),
     );
     assert_eq!(*reader.reads.lock().unwrap(), expected);
+}
+
+#[tokio::test]
+async fn live_cluster_recheck_rejects_malformed_manager_nodes() {
+    let reader = manager(&[("REDIS_CLUSTER_NODES", "private-bad-json")]);
+    let secrets = live_with_reader(
+        Arc::clone(&reader),
+        Some(vec!["REDIS_CLUSTER_NODES".to_owned()]),
+        Arc::default(),
+    );
+    let config = params(r#"{"startup_nodes":[{"host":"cache","port":6379}]}"#);
+    let failure = usage_reads(&config, &secrets).await.unwrap_err();
+    assert_eq!(
+        failure.client_diagnostic(),
+        "REDIS_CLUSTER_NODES is not valid JSON"
+    );
+    assert_eq!(
+        reader.reads.lock().unwrap().as_slice(),
+        ["REDIS_CLUSTER_NODES"]
+    );
 }
 
 #[tokio::test]
