@@ -46,15 +46,15 @@ impl Transport for Endpoint<'_> {
 
     fn send_grant(
         &self,
-        request: &HttpRequest,
+        post: &HttpRequest,
         clock: &dyn Clock,
     ) -> Result<GrantReply, UsernamePasswordError> {
-        if request.method != HttpMethod::Post {
+        if post.method != HttpMethod::Post {
             return Err(UsernamePasswordError::from(io::Error::other(
                 "expected a grant POST",
             )));
         }
-        let mut reply = self.transport.send_grant(request, clock)?;
+        let mut reply = self.transport.send_grant(post, clock)?;
         reply.content_type = self.media.map(str::to_owned);
         Ok(reply)
     }
@@ -638,10 +638,10 @@ impl Transport for RetriedPost {
 
     fn send_grant(
         &self,
-        request: &HttpRequest,
+        post: &HttpRequest,
         clock: &dyn Clock,
     ) -> Result<GrantReply, UsernamePasswordError> {
-        let first = self.send(request)?;
+        let first = self.send(post)?;
         let mut headers = HeaderMap::new();
         headers.insert("retry-after", HeaderValue::from_static("2"));
         let delay = retry_delay(
@@ -657,7 +657,7 @@ impl Transport for RetriedPost {
             )));
         }
         self.clock.set(NOW + 2);
-        let reply = self.send(request)?;
+        let reply = self.send(post)?;
         Ok(GrantReply {
             status: reply.status,
             content_type: None,

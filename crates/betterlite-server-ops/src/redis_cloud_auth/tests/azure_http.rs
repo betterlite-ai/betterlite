@@ -387,7 +387,7 @@ fn assert_retry_delay(raw: &[u8], expected: Option<Duration>) {
         429,
         &headers,
         GrantClock.now_unix_seconds(),
-        Duration::ZERO,
+        Duration::from_millis(1600),
         retry_date,
     );
     if let Some(delay) = expected {
@@ -420,7 +420,10 @@ fn replays_grant_retry_corpus() {
                 "decimal" | "signed" => Some(Duration::from_millis(1250)),
                 "fraction" => Some(Duration::from_millis(500)),
                 "exponent" => Some(Duration::from_millis(100)),
-                "maximum" | "overflow" => Some(Duration::MAX),
+                "precise" => Some(Duration::from_nanos(9_007_199_254_740_995)),
+                "subnormal" => Some(Duration::ZERO),
+                "underflow" | "negative_infinity" | "nan" => Some(Duration::from_millis(1600)),
+                "maximum" | "overflow" | "infinity" | "huge_power" => Some(Duration::MAX),
                 "joined" | "invalid" | "trailing_separator" | "double_separator"
                 | "exponent_signs" | "leap_second" => None,
                 other => panic!("unexpected retry header {other}"),
@@ -485,7 +488,7 @@ fn date_delay(raw: &str, seconds: Option<u64>) -> Ready<()> {
 #[case::eastern(date_delay("Tuesday, 14-Nov-23 17:13:23 EST", Some(3)))]
 #[case::colon_offset(date_delay("Tuesday, 14-Nov-23 23:13:23 +01:00", Some(3603)))]
 #[case::last_offset(date_delay("14 Nov 2023 22:13:23 -2359", Some(86343)))]
-#[case::corpus(async { replays_grant_retry_corpus() })]
+#[case::replays_the_retry_corpus(async { replays_grant_retry_corpus() })]
 #[case::invalid_year(date_delay("14 Nov 10000 22:13:23 GMT", None))]
 #[case::hour_rollover(date_delay("14 Nov 2023 24:00:00 GMT", None))]
 #[case::negative_offset_limit(date_delay("14 Nov 2023 22:13:23 -2400", None))]

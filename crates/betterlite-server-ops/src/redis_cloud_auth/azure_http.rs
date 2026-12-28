@@ -218,15 +218,15 @@ impl PasswordTransport for AzureHttp {
         self.form_exchange(Exchange::password(request)?)
     }
 
-    fn send_grant(&self, request: &GrantPost, clock: &dyn Clock) -> Result<GrantReply, GrantError> {
+    fn send_grant(&self, post: &GrantPost, clock: &dyn Clock) -> Result<GrantReply, GrantError> {
         let timeout = io::ErrorKind::TimedOut;
         let start = Instant::now();
-        let post = || {
-            let mut exchange = Exchange::password(request)?;
+        let send = || {
+            let mut exchange = Exchange::password(post)?;
             exchange.deadline = TOKEN_TIMEOUT.checked_sub(start.elapsed()).ok_or(timeout)?;
             self.exchange(exchange)
         };
-        let mut reply = post()?;
+        let mut reply = send()?;
         for base in GRANT_BACKOFF_MS.map(Duration::from_millis) {
             let now = clock.now_unix_seconds();
             let Some(delay) = retry_delay(reply.status, &reply.headers, now, base, retry_date)?
@@ -237,7 +237,7 @@ impl PasswordTransport for AzureHttp {
                 return Err(GrantError::from(io::Error::from(timeout)));
             }
             self.runtime.block_on(async { sleep(delay).await });
-            reply = post()?;
+            reply = send()?;
         }
         Ok(GrantReply {
             status: reply.status,

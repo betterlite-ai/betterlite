@@ -148,7 +148,7 @@ pub fn combined_header(headers: &HeaderMap, name: &str) -> Option<String> {
     (!values.is_empty()).then(|| values.join(", "))
 }
 
-fn delay(header: &str, shift: i64, date: &dyn Fn() -> Option<i64>) -> Result<Decimal, ReplyError> {
+fn delay(header: &str, shift: i32, date: &dyn Fn() -> Option<i64>) -> Result<Decimal, ReplyError> {
     let run = "[0-9](_?[0-9])*";
     let rule = format!(r"(?i-u)^[+-]?(inf(inity)?|nan|({run}\.?|({run})?\.{run})(e[+-]?{run})?)$");
     if !Regex::new(&rule)?.is_match(header) {
@@ -156,14 +156,15 @@ fn delay(header: &str, shift: i64, date: &dyn Fn() -> Option<i64>) -> Result<Dec
     }
     let raw = header.replace('_', "").to_ascii_lowercase();
     let (base, power) = raw.split_once('e').unwrap_or((&raw, "0"));
-    // Half the smallest SDK delay, scaled by 10^324, separates backoff from a zero-nanosecond wait.
-    let exponent = power.parse::<i64>().unwrap_or(i64::MAX);
+    let limit = power.strip_prefix('-').map_or(i32::MAX, |_| i32::MIN);
+    let exponent = power.parse::<i32>().unwrap_or(limit);
     let shifted = format!("{base}e{}", exponent.saturating_add(shift));
-    let midpoint = Decimal::from_i128_with_scale(24_703_282_292_062_327_208_828_439_643, 28);
+    // At 10^324 scale the SDK rounds seconds once, but milliseconds round again after division by 1000.
+    let half = Decimal::from_i128_with_scale(24_703_282_292_062_327_208_828_439_643, 28);
+    let midpoint = half.saturating_mul(Decimal::new(if shift == 321 { 1001 } else { 1000 }, 3));
     Ok(match base.trim_matches(['+', '0', '.']) {
         "inf" | "infinity" => Decimal::MAX,
         value if value.starts_with('-') || matches!(value, "" | "nan") => Decimal::ZERO,
-        _ if power.starts_with('-') && exponent == i64::MAX => Decimal::ZERO,
         _ if parse(&shifted).is_ok_and(|value| value <= midpoint) => Decimal::ZERO,
         _ => parse(&raw).unwrap_or(Decimal::MAX).max(Decimal::new(1, 28)),
     })

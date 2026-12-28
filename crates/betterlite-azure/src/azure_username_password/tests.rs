@@ -285,6 +285,13 @@ const BACKOFF: Duration = Duration::from_millis(1600);
 #[case::exponent_trailing_separator("1e1_", None)]
 #[case::repeated_sign("-+.5", None)]
 #[case::double_point("1.2.3", None)]
+#[case::at_cutoff("2.4703282292062327208828439643e-324", Some(BACKOFF))]
+#[case::past_cutoff("2.4703282292062327208828439644e-324", Some(Duration::ZERO))]
+#[case::long_underflow(&format!("0.{}1e-9223372036854775808", "0".repeat(325)), Some(BACKOFF))]
+#[case::signed_zero("-0.00e+3", Some(BACKOFF))]
+#[case::carry("0.9999999996", Some(Duration::from_secs(1)))]
+#[case::last_second("18446744073709551615.5", Some(Duration::new(u64::MAX, 500_000_000)))]
+#[case::beyond_duration("18446744073709551616", Some(Duration::MAX))]
 fn azure_retry_after(#[case] raw: &str, #[case] expected: Option<Duration>) {
     let mut headers = HeaderMap::new();
     headers.insert("retry-after", HeaderValue::from_str(raw).unwrap());
@@ -304,6 +311,9 @@ fn azure_retry_after(#[case] raw: &str, #[case] expected: Option<Duration>) {
 #[case::underflow("2e-321", BACKOFF)]
 #[case::subnormal("3e-321", Duration::ZERO)]
 #[case::overflow("1e999", Duration::MAX)]
+#[case::at_cutoff("2.4727985574354389536037268083e-321", BACKOFF)]
+#[case::past_cutoff("2.4727985574354389536037268084e-321", Duration::ZERO)]
+#[case::double_rounding("2.471e-321", BACKOFF)]
 fn fractional_retry_milliseconds(#[case] raw: &'static str, #[case] expected: Duration) {
     let mut headers = HeaderMap::new();
     headers.insert("retry-after-ms", HeaderValue::from_static(raw));
