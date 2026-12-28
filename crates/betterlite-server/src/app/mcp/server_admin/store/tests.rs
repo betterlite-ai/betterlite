@@ -442,14 +442,13 @@ async fn fresh_registry_decrypts_stored_globals_once() {
     let registry = &fresh.shared.mcp_registry;
     assert!(registry.servers.read().await.get_registry().is_empty());
     registry.reload_servers_from_database().await.unwrap();
-    {
-        let live = registry.servers.read().await;
-        let server = live.server_by_id("docs", None).unwrap();
-        let entries = server.fields.env_vars.as_ref().unwrap();
-        let runtime_values: Vec<_> = entries.iter().map(|entry| entry.get("value")).collect();
-        let expected_values = expected.map(|value| JsonValue::String(value.to_owned()));
-        assert_eq!(runtime_values, expected_values.each_ref().map(Some))
-    };
+    let live = registry.servers.read().await;
+    let server = live.server_by_id("docs", None).unwrap();
+    let entries = server.fields.env_vars.as_ref().unwrap();
+    let runtime_values: Vec<_> = entries.iter().map(|entry| entry.get("value")).collect();
+    let expected_values = expected.map(|value| JsonValue::String(value.to_owned()));
+    assert_eq!(runtime_values, expected_values.each_ref().map(Some));
+    drop(live);
     db.close().await;
 }
 
