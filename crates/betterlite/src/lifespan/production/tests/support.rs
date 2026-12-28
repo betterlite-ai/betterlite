@@ -376,7 +376,6 @@ pub(super) fn empty_running() -> Running {
     Running {
         state,
         startup: None,
-        heartbeat: None,
         refresh: None,
         pool: None,
     }
@@ -757,6 +756,8 @@ pub(super) fn job_inputs(tuning: Arc<dyn TuningGate>) -> BackgroundJobInputs {
         },
         ptu_rollup: Arc::new(NoopPtu),
         router: Arc::new(RouterHandle::default()),
+        current_environment: Arc::default(),
+        current_alerting: Arc::new(|| None),
         slack_alerting: None,
         spend_capture_rate: Arc::new(NoopCapture),
         spend_exports: Arc::new(NoopExports),
