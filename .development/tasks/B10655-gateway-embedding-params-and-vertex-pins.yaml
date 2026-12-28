@@ -20,6 +20,16 @@ description: >-
   before a provider call or drop them when drop_params is on. Honor allowed_openai_params and additional_drop_params.
 
 
+  On /v1/embeddings provider_embedding_with passes the deployment separately from the cloned client request
+  (provider_call/embedding.rs:79-96). ChatDeployment drops api_version, azure_ad_token, default_headers and
+  extra_headers (betterlite-openai/src/chat/deployment.rs:72-101). Azure loses token-only auth and the provider
+  loses the deployment headers. LiteLLM applies the call options over the deployment's litellm_params
+  (router.py:5966-5968, 5976-5984). Keep default_headers out of the body (main.py:6391-6397).
+  Send the deployment headers with the call. Azure takes api_version, azure_ad_token and the merged headers
+  (main.py:6362-6367, 6453-6486). Pass credentials to betterlite-provider/src/azure_dispatch.rs:134-189
+  without putting them in any request type that implements Debug.
+
+
   Vertex pins use deployment.model_id at both ends. pinned_deployments inserts it in
   betterlite-server/src/server/chat_setup/vertex_embedding/pins.rs:32-38 and VertexEmbeddingCalls::input reads it
   in betterlite-provider/src/vertex_embedding_binding/calls.rs:85-103. Without model_info.id the fields hashed in
@@ -30,8 +40,15 @@ description: >-
   A LiteLLM bug fixed on the way gets a docs/deviations/B10655.yaml entry with a pinned LiteLLM link.
 scope:
   paths:
+    - crates/betterlite-openai/src/chat/deployment.rs
+    - crates/betterlite-openai/src/chat/deployment/tests.rs
     - crates/betterlite-openai/src/request.rs
     - crates/betterlite-openai/src/request/tests.rs
+    - crates/betterlite-provider/src/azure_dispatch.rs
+    - crates/betterlite-provider/src/azure_dispatch/tests.rs
+    - crates/betterlite-provider/src/azure_dispatch/tests/cases.rs
+    - crates/betterlite-provider/src/azure_dispatch/tests/http_dispatch.rs
+    - crates/betterlite-provider/src/azure_dispatch/tests/safety.rs
     - crates/betterlite-provider/src/openai_dispatch.rs
     - crates/betterlite-provider/src/openai_dispatch/compose.rs
     - crates/betterlite-provider/src/openai_dispatch/headers.rs
@@ -41,6 +58,7 @@ scope:
     - crates/betterlite-provider/src/operation.rs
     - crates/betterlite-provider/src/operation/embedding.rs
     - crates/betterlite-provider/src/operation/embedding/tests.rs
+    - crates/betterlite-server/src/routes/embeddings/tests.rs
     - crates/betterlite-server/src/server/chat_setup/provider_call/embedding.rs
     - crates/betterlite-server/src/server/chat_setup/provider_call/embedding/tests.rs
     - crates/betterlite-server/src/server/chat_setup.rs
@@ -68,20 +86,32 @@ references:
     why: The group and the deployment's litellm_params determine the generated id.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5960-L5968
     why: An embedding takes its settings from the selected deployment.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5976-L5984
+    why: The call's arguments override the deployment's litellm_params.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6391-L6397
+    why: The embedding call excludes default_headers and extra_headers from the optional body parameters.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L6453-L6486
+    why: Azure receives the resolved api_base, api_key, api_version and azure_ad_token along with timeout, max_retries and headers.
 dod:
   - text: The OpenAI gateway request sends the merged headers as HTTP headers and keeps both maps out of the body. Tests cover a shared name, an explicit format, the configured default, none and an unset default.
     proof: [header-input, openai-embeddings, gateway-params]
   - text: An older OpenAI model refuses dimensions before sending, drops it under either drop flag and keeps it when allowed. A text-embedding-3 model keeps dimensions. An additional_drop_params entry removes user without losing supported dimensions.
     proof: [gateway-params, operation-params, optional-params]
+  - text: An Azure deployment with only azure_ad_token authenticates on /v1/embeddings. The provider request uses the deployment's api_version and sends both default_headers and extra_headers as HTTP headers. No credential appears in the request's Debug output.
+    proof: [gateway-params, header-input, azure-embeddings]
   - text: Two Vertex deployments in one group with the same model and different pins each use their own settings without explicit ids. An explicit id still selects its original pins.
     proof: [vertex-setup, vertex-call]
 checks:
   optional: []
   commands:
     - id: header-input
-      why: sharing header extraction changes the merge order or bypasses header validation
+      why: deployment resolution loses headers or shared extraction changes their order or bypasses validation
       run: >-
-        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^request::tests::/)'
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^request::tests::/) | test(/^chat::deployment::tests::/)'
+    - id: azure-embeddings
+      why: Azure loses the deployment token, version or headers or exposes credentials in Debug output
+      run: >-
+        cargo nextest run --locked -p betterlite-provider --no-tests=fail -E 'test(/^azure_dispatch::tests::/)'
     - id: openai-embeddings
       why: the gateway and the composed OpenAI call disagree on headers or encoding
       run: >-
@@ -116,5 +146,5 @@ pitfalls:
   - Test Vertex setup from model_list. A test that supplies the same constant id to the pin map and the call cannot catch a generated id collision.
 review_level: standard
 budget:
-  max_changed_lines: 680
+  max_changed_lines: 900
   max_new_expects: 0
