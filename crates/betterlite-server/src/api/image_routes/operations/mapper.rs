@@ -143,10 +143,7 @@ impl OptionalParamsMapper for RouteMapper<'_> {
             Self::OpenAi(family) => merged(non_default_params, optional, |given, mut mapped| {
                 map_family_params(*family, model, given, &mut mapped, drop_params).map(|()| mapped)
             }),
-            Self::EdenAi => converted(&edenai_image::map_openai_params(
-                &converted(non_default_params)?,
-                &converted(optional)?,
-            )),
+            Self::EdenAi => eden_params(non_default_params, optional),
             Self::ModelScope => merged(non_default_params, optional, |given, mut mapped| {
                 modelscope::map_openai_params(given, &mut mapped, model, drop_params)
                     .map(|()| mapped)
@@ -182,6 +179,12 @@ impl OptionalParamsMapper for RouteMapper<'_> {
             Self::Bedrock => bedrock_params(non_default_params, optional, model),
         }
     }
+}
+
+fn eden_params(given: &Params, optional: &Params) -> Result<Params, MapperError> {
+    let non_default = converted(given)?;
+    let existing = converted(optional)?;
+    converted(&edenai_image::map_openai_params(&non_default, &existing))
 }
 
 // one config's map_openai_params over its own params type, its failure raised as LiteLLM's UnsupportedParamsError

@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use super::NoFiles;
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_core::api::speech_providers::live_reads::AudioProvider;
 use betterlite_core::api::speech_providers::settings::SpeechProviderSettings;
@@ -27,9 +26,8 @@ use betterlite_provider::api::transcription_http::config::{
 };
 use betterlite_provider::api::transcription_http::error::TranscriptionHttpError;
 use betterlite_provider::api::transcription_http::reply::TranscriptionReply as HttpReply;
-use betterlite_provider::api::transcription_http::send_request;
 use betterlite_provider::api::transcription_http::{
-    TranscriptionCall as HttpCall, TranscriptionDeps, audio_transcriptions,
+    TranscriptionCall as HttpCall, TranscriptionDeps, audio_transcriptions, send_request,
 };
 use betterlite_provider::dispatch::deepgram::DeepgramTranscription;
 use betterlite_provider::dispatch::elevenlabs::ElevenLabsTranscription;
@@ -41,8 +39,8 @@ use betterlite_provider::gateway_provider_dispatch::media::{
 use secrecy::ExposeSecret;
 
 use super::super::support::pre_post_env;
-use super::ServerTranscription;
 use super::error::{DispatchFailure, dispatch_encode};
+use super::{NoFiles, ServerTranscription};
 use crate::api::audio_routes::calls::AudioFailure;
 
 pub(super) async fn openai(
