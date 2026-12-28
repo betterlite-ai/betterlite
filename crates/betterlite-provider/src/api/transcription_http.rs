@@ -247,12 +247,11 @@ pub fn ordered_request(
     if let Some(content_type) = request.content_type {
         headers.insert(String::from("Content-Type"), content_type);
     }
-    let fields = wire::form_values(request.data)?;
     let files = request.files.unwrap_or_default();
     let body = if files.is_empty() {
-        wire::form(&fields)
+        wire::form(request.data)?
     } else {
-        wire::multipart(&headers, &fields, &files)?
+        wire::multipart(&headers, request.data, &files)?
     };
     Ok(TranscriptionRequest {
         url,
