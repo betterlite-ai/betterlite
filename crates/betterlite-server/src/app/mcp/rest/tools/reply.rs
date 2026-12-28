@@ -2,7 +2,8 @@ use betterlite_mcp::{
     sampling_convert::content::SamplingRole, wire_compat::result_conversion::Theme,
 };
 use betterlite_prompts::arguments::json::{Json, Object};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
+use serde_json::Number;
 
 // The REST endpoint includes the SDK's null defaults. MCP protocol replies use their own wire model.
 #[derive(Deserialize, Serialize)]
@@ -63,8 +64,20 @@ struct BlockFields {
 #[serde(rename_all = "camelCase")]
 struct Annotations {
     audience: Option<Vec<SamplingRole>>,
+    #[serde(default, deserialize_with = "priority")]
     priority: Option<f64>,
     last_modified: Option<String>,
+}
+
+fn priority<'de, D>(deserializer: D) -> Result<Option<f64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    // Tagged content buffers arbitrary-precision fractions as maps that f64 cannot read directly.
+    Option::<Number>::deserialize(deserializer)?
+        .map(f64::deserialize)
+        .transpose()
+        .map_err(D::Error::custom)
 }
 
 #[derive(Deserialize, Serialize)]

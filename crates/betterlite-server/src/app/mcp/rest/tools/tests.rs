@@ -174,6 +174,10 @@ use betterlite_http::proxy::limits::TransportLimits;
     r#"{"content":[{"type":"text","text":"ok","_meta":{"id":"text"},"annotations":{"audience":["user"],"priority":null,"lastModified":null}}],"isError":false,"_meta":{"id":"upstream"},"structuredContent":{"ok":true}}"#,
     r#"{"content":[{"type":"text","text":"ok","_meta":{"id":"text"},"annotations":{"audience":["user"],"priority":null,"lastModified":null}}],"isError":false,"_meta":{"id":"upstream"},"structuredContent":{"ok":true},"resultType":"complete"}"#
 )]
+#[case::fractional_priority(
+    r#"{"content":[{"type":"text","text":"ok","annotations":{"priority":0.5}}]}"#,
+    r#"{"content":[{"type":"text","text":"ok","annotations":{"audience":null,"priority":0.5,"lastModified":null},"_meta":null}],"isError":false,"_meta":null,"structuredContent":null,"resultType":"complete"}"#
+)]
 #[case::typed_defaults(
     r#"{"content":[{"type":"audio","data":"YQ==","mimeType":"audio/wav"}],"structuredContent":{"content":[{"type":"text"}]}}"#,
     r#"{"content":[{"type":"audio","data":"YQ==","mimeType":"audio/wav","annotations":null,"_meta":null}],"structuredContent":{"content":[{"type":"text"}]},"_meta":null,"isError":false,"resultType":"complete"}"#
