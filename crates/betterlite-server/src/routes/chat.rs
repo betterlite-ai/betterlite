@@ -43,7 +43,7 @@ use crate::state::ServerState;
 
 use self::answer::completion_response;
 use self::cached::store_answer;
-use self::call_hooks::{Hooked, StepSlot, dispatch_call, request_data};
+use self::call_hooks::{CallFailure, Hooked, StepSlot, dispatch_call, request_data};
 use self::failed_call::call_failed;
 use self::failure::{dispatch_failure, not_found_failure};
 use self::intake::{bare_prepared, routed_deployment};
@@ -235,8 +235,13 @@ async fn execute_chat(
         model_id: deployment.model_id.clone(),
         request: Box::new(prepared.request.clone()),
         first_message_has_content: prepared.has_content,
-        calls: ChatMcpCall::select(&prepared, deployment)
-            .unwrap_or_else(|| Arc::clone(&state.calls)),
+        calls: match ChatMcpCall::select(&prepared, deployment, &state.calls).await {
+            Ok(calls) => calls,
+            Err(error) => {
+                let failed = CallFailure::Call(error);
+                return Box::pin(call_failed(failed, &prepared, call, deployment)).await;
+            }
+        },
         logging: prepared
             .stepped
             .as_ref()

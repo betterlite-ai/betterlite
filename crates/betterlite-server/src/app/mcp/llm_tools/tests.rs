@@ -83,6 +83,7 @@ struct Record {
     actions: Mutex<Vec<&'static str>>,
     requests: Mutex<Vec<JsonValue>>,
     fail: bool,
+    rate_limit: bool,
 }
 struct Echo(Arc<Record>);
 impl ServerHandler for Echo {
@@ -194,12 +195,28 @@ async fn boot(record: &Arc<Record>, tasks: &mut JoinSet<()>) -> (Router, Arc<Ser
         capture.actions.lock().unwrap().push("model");
         let mut requests = capture.requests.lock().unwrap();
         let first = requests.is_empty();
-        let reply = model_reply(&body, first);
+        let mut reply = if capture.rate_limit && !first {
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({"error":{"type":"requests","message":"slow down","code":"429"}})),
+            )
+                .into_response()
+        } else {
+            model_reply(&body, first)
+        };
+        let remaining = if first { "17" } else { "16" };
+        reply
+            .headers_mut()
+            .insert("x-ratelimit-remaining-requests", remaining.parse().unwrap());
         requests.push(body);
         reply
     });
     let upstream = Router::new()
         .nest_service("/mcp", service)
+        .route("/v1/messages", post(|Json(body): Json<JsonValue>| async move {
+            assert_eq!(body["mcp_servers"][0]["url"], "https://external.example/mcp/foreign");
+            Json(json!({"id":"msg_external","type":"message","role":"assistant","model":"claude-3-haiku-20240307","content":[{"type":"text","text":"anthropic answer"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}))
+        }))
         .route("/chat/completions", model.clone())
         .route("/responses", model);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -211,6 +228,8 @@ async fn boot(record: &Arc<Record>, tasks: &mut JoinSet<()>) -> (Router, Arc<Ser
         "model_list:
   - model_name: mcp-model
     litellm_params: {{model: openai/gpt-4o, api_base: 'http://{addr}', api_key: sk-provider}}
+  - model_name: other-model
+    litellm_params: {{model: anthropic/claude-3-haiku-20240307, api_base: 'http://{addr}', api_key: sk-provider}}
 general_settings:
   master_key: sk-master
   mcp_client_side_auth_header_name: x-company-credential
@@ -431,6 +450,7 @@ async fn chat_tool_failure() {
         actions: Mutex::default(),
         requests: Mutex::default(),
         fail: true,
+        rate_limit: false,
     });
     let body = exchange("/v1/chat/completions", false, &record).await;
     assert!(body.contains("finished"));
@@ -492,6 +512,19 @@ async fn post_gateway(app: Router, path: &str, data: &JsonValue) -> (StatusCode,
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     let status = response.status();
+    if path.ends_with("chat/completions") && status == StatusCode::OK && data["stream"].is_boolean()
+    {
+        let expected = if data["stream"] == true || data["tools"][0]["require_approval"] != "never"
+        {
+            "17"
+        } else {
+            "16"
+        };
+        assert_eq!(
+            response.headers()["x-ratelimit-remaining-requests"],
+            expected
+        );
+    }
     let body = String::from_utf8(
         to_bytes(response.into_body(), usize::MAX)
             .await
@@ -749,6 +782,7 @@ async fn responses_dispatch_failure() {
         actions: Mutex::default(),
         requests: Mutex::default(),
         fail: true,
+        rate_limit: false,
     });
     let body = exchange("/openai/v1/responses", false, &record).await;
     assert!(body.contains("finished"), "{body}");
@@ -756,6 +790,72 @@ async fn responses_dispatch_failure() {
         *record.actions.lock().unwrap(),
         ["list", "model", "call", "model", "list"]
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_gateway_selection() {
+    let record = Arc::default();
+    let mut tasks = JoinSet::new();
+    let (app, state) = boot(&record, &mut tasks).await;
+    let mut data = json!({
+        "model":"other-model","messages":[{"role":"user","content":"go"}],
+        "tools":[{"type":"mcp","server_label":"external","server_url":"https://external.example/mcp/foreign"}]
+    });
+    let path = "/v1/chat/completions";
+    let (status, body) = post_gateway(app.clone(), path, &data).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("anthropic answer"), "{body}");
+    data["model"] = json!("mcp-model");
+    data["tools"][0] = json!({"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","allowed_tools":42,"headers":{"x-secret":"never-send"}});
+    let (rejected, reason) = post_gateway(app, path, &data).await;
+    assert_eq!(rejected, StatusCode::BAD_REQUEST, "{reason}");
+    assert!(reason.contains("allowed_tools"), "{reason}");
+    assert!(!reason.contains("never-send"));
+    assert!(record.actions.lock().unwrap().is_empty());
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn chat_followup_rate_limit() {
+    let record = Arc::new(Record {
+        rate_limit: true,
+        ..Record::default()
+    });
+    let mut tasks = JoinSet::new();
+    let (app, state) = boot(&record, &mut tasks).await;
+    let data = json!({
+        "model":"mcp-model","messages":[{"role":"user","content":"go"}],
+        "tools":[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","require_approval":"never"}]
+    });
+    let (status, body) = post_gateway(app, "/v1/chat/completions", &data).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    assert_eq!(record.requests.lock().unwrap().len(), 2);
+    let error: JsonValue = serde_json::from_str(&body).unwrap();
+    assert_eq!(error["error"]["code"], "429");
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn chat_followup_deadline() {
+    use betterlite_core::{api::chat_mcp_loop::error::ChatMcpError, operation::chat::ChatFailure};
+    use betterlite_openai::chat::execution::ChatError;
+    let elapsed = tokio::time::timeout(Duration::from_secs(1), std::future::pending::<()>())
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        super::chat::loop_failure(ChatMcpError::Timeout(elapsed)),
+        ChatFailure::Route(ChatError::Timeout)
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
