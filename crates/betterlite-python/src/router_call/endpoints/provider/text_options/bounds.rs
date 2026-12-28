@@ -32,8 +32,8 @@ pub(in crate::router_call::endpoints) fn check_body(body: &str) -> Result<(), Er
         ("provider_specific_header", raw.provider_specific_header),
         ("additional_drop_params", raw.additional_drop_params),
     ] {
-        if let Some(value) = value
-            && charge_raw(value).is_none()
+        if let Some(collection) = value
+            && charge_raw(collection).is_none()
         {
             return Err(Error::Call(argument(field, LIMIT)));
         }
