@@ -172,6 +172,8 @@ async fn executor_calls_list_http_errors(
             hidden["additional_headers"]["x-litellm-model-group"],
             "public"
         );
+    } else if decode {
+        assert!(matches!(result, Err(ErrorClass::InternalServer(_))));
     } else {
         assert!(matches!(result, Err(ErrorClass::NotFound(_))));
     }
@@ -224,5 +226,25 @@ async fn executor_calls_list_rejects_malformed_error_pages() {
     ]);
     let result = sdk.entries().list.call(args).await;
     assert_eq!(server.finish().unwrap().line, "GET /v1/videos HTTP/1.1");
-    assert!(matches!(result, Err(ErrorClass::NotFound(_))));
+    assert!(matches!(result, Err(ErrorClass::InternalServer(_))));
+}
+
+#[tokio::test]
+async fn executor_calls_mock_status_before_tls() {
+    let mut sdk = provider_client();
+    sdk.pool = clients(&BTreeMap::from([
+        ("SSL_VERIFY".to_owned(), "false".to_owned()),
+        (
+            "SSL_CERT_FILE".to_owned(),
+            "missing-video-ca.pem".to_owned(),
+        ),
+    ]))
+    .1;
+    let mut args = plain_args(&[("video_id", "video_1"), ("mock_response", OBJECT)]);
+    args.fields
+        .insert("ssl_verify".to_owned(), JsonValue::Bool(true));
+    let VideoReply::Json(video) = sdk.entries().status.call(args).await.unwrap() else {
+        panic!("expected a mock status")
+    };
+    assert_eq!(video["id"], "video_1");
 }

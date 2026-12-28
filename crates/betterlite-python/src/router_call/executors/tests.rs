@@ -27,11 +27,22 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
 use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_router_ports::router_caches::scheduler::request_scheduler;
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_types::ports::Executor;
 use betterlite_sdk::router_container::stack::SessionClock;
 use betterlite_sdk::router_video::executor::{VideoEntry, video_executors};
+use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
 use tokio::runtime::Handle;
+use tokio::time::timeout;
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::rustls::{
+    ServerConfig,
+    crypto::aws_lc_rs,
+    pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer},
+};
 
 #[rstest]
 fn video_names_follow_messages_once_each() {
@@ -101,14 +112,15 @@ fn ca_environment(setting: &str, file: &NamedTempFile) -> BTreeMap<String, Strin
 #[rstest]
 #[case::page("200 OK", r#"{"data":[]}"#)]
 #[case::error_page("400 Bad Request", r#"{"error":{"message":"denied"}}"#)]
+#[case::success_envelope("200 OK", r#"{"error":{"message":"denied"}}"#)]
 #[tokio::test]
 async fn video_list_preserves_routed_pages(#[case] status: &str, #[case] body: &str) {
     let response = video_get("avideo_list", status, body).await.unwrap();
     let VideoReply::Json(value) = response else {
         panic!("expected a video list page")
     };
-    assert_eq!(value.get("data").is_some(), status == "200 OK");
-    if status == "400 Bad Request" {
+    assert_eq!(value.get("data").is_some(), body.contains("data"));
+    if body.contains("error") {
         assert_eq!(value["error"]["message"], "denied");
     }
     let hidden = &value["_hidden_params"];
@@ -206,9 +218,10 @@ async fn video_credentials_load_private_ca_at_setup(#[case] setting: &str, #[cas
     assert!(class_message(&error).contains("SSL_CERT_FILE"));
 }
 
-fn assembled_video(name: &str, base: &str) -> Executor {
+fn assembled_video(name: &str, base: &str, ca: Option<&str>) -> Executor {
+    let verify = serde_json::to_string(&ca).unwrap();
     let settings = format!(
-        r#"{{"model_list":[{{"model_name":"public","litellm_params":{{"model":"openai/sora-2","api_base":"{base}"}}}}]}}"#
+        r#"{{"model_list":[{{"model_name":"public","litellm_params":{{"model":"openai/sora-2","api_base":"{base}","ssl_verify":{verify}}}}}]}}"#
     );
     let config = parse_with_environment(&settings, BTreeMap::new()).unwrap();
     let input = AssemblyInput {
@@ -246,7 +259,7 @@ async fn video_router_bounds_extra_headers(
         r#"{"call_type":"avideo_list","args":{"custom_llm_provider":"openai","mock_response":[]}}"#,
     )
     .unwrap();
-    let executor = assembled_video(&request.call_type, "https://example.invalid/v1");
+    let executor = assembled_video(&request.call_type, "https://example.invalid/v1", None);
     let headers = (0..count)
         .map(|index| (format!("x{index:02}"), Json::Text("x".repeat(bytes))))
         .collect();
@@ -282,7 +295,7 @@ async fn video_router_upload_strips_the_bridge_marker() {
     }}"#,
     )
     .unwrap();
-    let executor = assembled_video(&request.call_type, &base);
+    let executor = assembled_video(&request.call_type, &base, None);
     request.args.insert("api_base".to_owned(), Json::Text(base));
     executor.call(request).await.unwrap();
     let sent = server.finish().unwrap();
@@ -319,7 +332,7 @@ async fn video_router_validates_headers_before_decoding_files() {
     }}"#,
     )
     .unwrap();
-    let executor = assembled_video(&request.call_type, "https://example.invalid/v1");
+    let executor = assembled_video(&request.call_type, "https://example.invalid/v1", None);
     let Err(error) = executor.call(request).await else {
         panic!("accepted a non-string header")
     };
@@ -327,4 +340,193 @@ async fn video_router_validates_headers_before_decoding_files() {
         error.to_string(),
         "the extra_headers argument is not a map of strings"
     );
+}
+
+#[rstest]
+#[case::success("200 OK")]
+#[case::error("404 Not Found")]
+#[tokio::test]
+async fn video_list_merges_provider_metadata(#[case] status: &str) {
+    let body = r#"{"data":[],"_hidden_params":{"model_id":"original","trace":"keep","additional_headers":{"x-provider":"yes"}}}"#;
+    let VideoReply::Json(page) = video_get("avideo_list", status, body).await.unwrap() else {
+        panic!("expected a list page")
+    };
+    let hidden = &page["_hidden_params"];
+    assert_eq!(hidden["model_id"], "original");
+    assert_eq!(hidden["trace"], "keep");
+    assert_eq!(hidden["additional_headers"]["x-provider"], "yes");
+    assert_eq!(
+        hidden["additional_headers"]["x-litellm-model-group"],
+        "public"
+    );
+}
+
+#[rstest]
+#[case::non_json("plain text")]
+#[case::bad_page(r#"{"data":false}"#)]
+#[tokio::test]
+async fn video_list_malformed_success_is_internal(#[case] body: &str) {
+    let class = video_get("avideo_list", "200 OK", body).await.unwrap_err();
+    assert!(matches!(class, ErrorClass::InternalServer(_)));
+}
+
+#[rstest]
+#[case::input("input_reference")]
+#[case::video("video")]
+#[case::body("extra_body")]
+#[tokio::test]
+async fn video_router_bounds_body_before_base64(#[case] key: &str) {
+    let mut request = generic_request(r#"{"call_type":"avideo_generation","args":{}}"#).unwrap();
+    let executor = assembled_video(&request.call_type, "https://example.invalid/v1", None);
+    let data = Json::Text("!".repeat(0x0100_0000));
+    let file = Json::Object(RequestMap::from([("data_base64".to_owned(), data)]));
+    request.args.insert(key.to_owned(), file);
+    let Err(error) = executor.call(request).await else {
+        panic!("oversized video request succeeded")
+    };
+    assert!(error.to_string().contains("16 MiB"), "{error}");
+}
+
+#[rstest]
+#[case::accepted(15, true)]
+#[case::expanded(16, false)]
+#[case::many_empty(22_000, false)]
+#[tokio::test]
+async fn video_router_bounds_expanded_query(#[case] count: usize, #[case] accepted: bool) {
+    let mut request = generic_request(
+        r#"{"call_type":"avideo_list","args":{"custom_llm_provider":"openai","mock_response":[]}}"#,
+    )
+    .unwrap();
+    let executor = assembled_video(&request.call_type, "https://example.invalid/v1", None);
+    let name = if count > 16 {
+        "q".to_owned()
+    } else {
+        "q".repeat(4096)
+    };
+    let values = Json::List(vec![Json::Text(String::new()); count]);
+    let query = Json::Object(RequestMap::from([(name, values)]));
+    request.args.insert("extra_query".to_owned(), query);
+    let answer = executor.call(request).await;
+    if accepted {
+        assert!(matches!(
+            answer.unwrap(),
+            GenericOutcome::Json(Json::List(_))
+        ));
+    } else {
+        let Err(error) = answer else {
+            panic!("expanded query exceeded its budget")
+        };
+        assert!(error.to_string().contains("extra_query"), "{error}");
+    }
+}
+
+fn https_origin(file: &NamedTempFile) -> TlsAcceptor {
+    let signer = KeyPair::generate().unwrap();
+    let mut authority = CertificateParams::new(Vec::<String>::new()).unwrap();
+    authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    authority.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    fs::write(file.path(), authority.self_signed(&signer).unwrap().pem()).unwrap();
+    let issuer = Issuer::from_params(&authority, &signer);
+    let key = KeyPair::generate().unwrap();
+    let identity = CertificateParams::new(vec!["127.0.0.1".to_owned()])
+        .unwrap()
+        .signed_by(&key, &issuer)
+        .unwrap();
+    let private = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
+    let server = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![identity.der().clone()], private)
+        .unwrap();
+    TlsAcceptor::from(Arc::new(server))
+}
+
+async fn serve_content(listener: TcpListener, acceptor: TlsAcceptor) -> bool {
+    let (connection, _) = listener.accept().await.unwrap();
+    let Ok(mut stream) = acceptor.accept(connection).await else {
+        return false;
+    };
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        assert!(head.len() < 0x0001_0000);
+        head.push(stream.read_u8().await.unwrap());
+    }
+    assert!(head.starts_with(b"GET /v1/videos/v/content HTTP/1.1"));
+    stream
+        .write_all(&reply("200 OK", &[], "video"))
+        .await
+        .unwrap();
+    stream.shutdown().await.unwrap();
+    true
+}
+
+#[rstest]
+#[case::global(false, true)]
+#[case::unrelated_global(false, false)]
+#[case::deployment(true, true)]
+#[case::unrelated_deployment(true, false)]
+#[tokio::test]
+async fn video_credentials_verify_https(#[case] deployment: bool, #[case] trusted: bool) {
+    let file = NamedTempFile::new().unwrap();
+    let acceptor = https_origin(&file);
+    if !trusted {
+        let _unrelated = https_origin(&file);
+    }
+    let path = file.path().to_str().unwrap().to_owned();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("https://{}/v1", listener.local_addr().unwrap());
+    let mut request = generic_request(
+        r#"{"call_type":"avideo_content","args":{"video_id":"v","custom_llm_provider":"openai"}}"#,
+    )
+    .unwrap();
+    let executor = if deployment {
+        let entry = assembled_video(&request.call_type, &base, Some(&path));
+        request
+            .args
+            .insert("ssl_verify".to_owned(), Json::Text(path));
+        entry
+    } else {
+        global_content(&path, &request.call_type)
+    };
+    file.close().unwrap();
+    request.args.insert("api_base".to_owned(), Json::Text(base));
+    let (connected, outcome) = timeout(Duration::from_secs(10), async {
+        tokio::join!(serve_content(listener, acceptor), executor.call(request))
+    })
+    .await
+    .unwrap();
+    assert_eq!(connected, trusted);
+    if trusted {
+        assert!(matches!(outcome.unwrap(), GenericOutcome::Bytes(data) if data == b"video"));
+    } else {
+        assert!(outcome.is_err());
+    }
+}
+
+#[tokio::test]
+async fn video_credentials_reject_unconfigured_paths() {
+    let request = generic_request(
+        r#"{"call_type":"avideo_content","args":{"video_id":"v","ssl_verify":"/untrusted.pem"}}"#,
+    )
+    .unwrap();
+    let executor = assembled_video(&request.call_type, "https://example.invalid/v1", None);
+    let Err(error) = executor.call(request).await else {
+        panic!("request could choose a local CA path")
+    };
+    assert!(error.to_string().contains("ssl_verify"));
+}
+
+fn global_content(path: &str, name: &str) -> Executor {
+    let client = outbound_client(&BTreeMap::new()).unwrap();
+    let mut messages = MessagesCore::build("{}").unwrap();
+    messages
+        .host
+        .environment
+        .insert("SSL_VERIFY".to_owned(), path.to_owned());
+    let entries = video_entries(&client, &messages).unwrap();
+    GenericExecutors::new(video_executors(entries))
+        .unwrap()
+        .executor(name)
+        .unwrap()
 }
