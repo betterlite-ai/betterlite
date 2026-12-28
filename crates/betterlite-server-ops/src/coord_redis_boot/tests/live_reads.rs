@@ -15,6 +15,7 @@ use betterlite_secret_managers::secret_types::KeyManagementSystem;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
 use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::future::{Either, select};
+use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, UnixStream};
@@ -179,24 +180,25 @@ async fn live_cluster_recheck_rejects_malformed_manager_nodes() {
     );
 }
 
+#[rstest]
+#[case::empty_list("[]", "needs a connection target")]
+#[case::json_string(r#""private-cluster-value""#, "must be a JSON array")]
+#[case::boolean("true", "must be a JSON array")]
 #[tokio::test]
-async fn live_recheck_rejects_empty_or_wrongly_typed_cluster_answers() {
+async fn live_recheck_rejects_empty_or_wrongly_typed_cluster_answers(
+    #[case] answer: &str,
+    #[case] diagnostic: &str,
+) {
     let config = params(r#"{"startup_nodes":[{"host":"cache","port":6379}]}"#);
-    for (answer, diagnostic) in [
-        ("[]", "needs a connection target"),
-        (r#""private-cluster-value""#, "must be a JSON array"),
-        ("true", "must be a JSON array"),
-    ] {
-        let reader = manager(&[("REDIS_CLUSTER_NODES", answer)]);
-        let secrets = live_with_reader(
-            reader,
-            Some(vec!["REDIS_CLUSTER_NODES".to_owned()]),
-            Arc::default(),
-        );
-        let error = usage_reads(&config, &secrets).await.unwrap_err();
-        assert!(error.client_diagnostic().contains(diagnostic));
-        assert!(!error.to_string().contains("private-cluster-value"));
-    }
+    let reader = manager(&[("REDIS_CLUSTER_NODES", answer)]);
+    let secrets = live_with_reader(
+        reader,
+        Some(vec!["REDIS_CLUSTER_NODES".to_owned()]),
+        Arc::default(),
+    );
+    let error = usage_reads(&config, &secrets).await.unwrap_err();
+    assert!(error.client_diagnostic().contains(diagnostic));
+    assert!(!error.to_string().contains("private-cluster-value"));
 }
 
 #[tokio::test]
