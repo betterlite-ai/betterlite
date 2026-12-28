@@ -491,6 +491,13 @@ fn latest_metadata_and_report_survive_a_repeated_stop() {
         .unwrap()
         .0
         .unwrap();
+    let stray = event(r#"[{"index":0,"delta":{"content":"late text"}}]"#, "null");
+    assert_eq!(
+        usage
+            .push(stray.as_bytes(), "up", UsageMode::Typed)
+            .unwrap(),
+        (None, None)
+    );
     assert!(
         usage
             .push(late.as_bytes(), "up", UsageMode::Typed)
@@ -695,16 +702,27 @@ fn separate_stop_when_assembling_usage(#[case] include_usage: bool, #[case] repo
 }
 
 #[rstest]
-#[case::trace_only("", None)]
-#[case::with_citation(r#","citations":["a"]"#, Some("a"))]
-fn grafted_trace_keeps_other_provider_fields(#[case] fields: &str, #[case] citation: Option<&str>) {
+#[case::trace_only("", None, r#"{"cost":0.5}"#)]
+#[case::with_citation(r#","citations":["a"]"#, Some("a"), r#"{"cost":0.5}"#)]
+#[case::unpriced_trace("", None, "null")]
+fn grafted_trace_keeps_other_provider_fields(
+    #[case] fields: &str,
+    #[case] citation: Option<&str>,
+    #[case] report: &str,
+) {
     let choice = format!(
         r#"[{{"index":0,"delta":{{"provider_specific_fields":{{"trace":{{"action":"NONE"}}{fields}}}}}}}]"#
     );
-    let priced = event(&choice, r#"{"cost":0.5}"#);
+    let trace = event(&choice, report);
     let mut usage = Accumulator::default();
+    let stop = event(r#"[{"index":0,"delta":{},"finish_reason":"stop"}]"#, "null");
+    usage
+        .push(stop.as_bytes(), "up", UsageMode::Grafted)
+        .unwrap()
+        .0
+        .unwrap();
     let (frame, _) = usage
-        .push(priced.as_bytes(), "up", UsageMode::Grafted)
+        .push(trace.as_bytes(), "up", UsageMode::Grafted)
         .unwrap();
     let visible = serde_json::to_value(frame.unwrap()).unwrap();
     assert_eq!(visible.pointer("/trace/action").unwrap(), "NONE");

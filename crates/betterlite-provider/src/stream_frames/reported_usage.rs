@@ -19,8 +19,7 @@ use betterlite_streaming::streamed_response_assembly::{
 };
 use betterlite_tokenizer::count::request::Message;
 use rust_decimal::Decimal;
-use serde::de::Error as _;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::Error as _};
 use thiserror::Error;
 
 use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields, parse_body};
@@ -107,8 +106,12 @@ impl Accumulator {
         let Some(mut projected) = parse_body(incoming.body, &self.assembly_model, true)? else {
             return Ok((None, None));
         };
+        let already_stopped = self.sent_stop;
         let show = self.visible(&mut projected)?;
         let mut body = projected.render(mode)?;
+        if already_stopped && incoming.usage.is_none() && !body.contains_key("trace") {
+            return Ok((None, None));
+        }
         let mut private = show.then(|| body.clone());
         if let Some(report) = &incoming.usage {
             let mut original: JsonObject = serde_json::from_slice(event)?;
@@ -150,10 +153,7 @@ impl Accumulator {
 
     #[must_use]
     pub fn accepts_disconnect(&self, provider: &str) -> bool {
-        match provider {
-            "openai" | "azure" => self.finish_reason.is_some(),
-            _ => false,
-        }
+        matches!(provider, "openai" | "azure") && self.finish_reason.is_some()
     }
 
     fn keep_identity(&mut self, mut chunk: Chunk, alias: &str, body: &mut JsonObject) {
