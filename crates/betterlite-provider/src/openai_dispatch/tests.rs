@@ -599,16 +599,18 @@ fn reasoning_is_bounded_across_individually_valid_events() {
 
 #[test]
 fn configured_body_limit_counts_successive_events() {
-    let delta = event(r#"[{"index":0,"delta":{"content":"paid"}}]"#, "null");
-    let limit = delta.len().checked_mul(2).unwrap();
+    let first = event(r#"[{"index":0,"delta":{"content":"paid"}}]"#, "null");
+    let second = event(r#"[{"index":0,"delta":{"content":"more text"}}]"#, "null");
+    let limit = first.len().checked_add(second.len()).unwrap();
     let mut usage = Accumulator::new(true, &None::<()>, None, limit);
-    for _ in 0_u8..2 {
-        usage
-            .push(delta.as_bytes(), "up", UsageMode::Typed)
-            .unwrap();
-    }
     usage
-        .push(delta.as_bytes(), "up", UsageMode::Typed)
+        .push(first.as_bytes(), "up", UsageMode::Typed)
+        .unwrap();
+    usage
+        .push(second.as_bytes(), "up", UsageMode::Typed)
+        .unwrap();
+    usage
+        .push(first.as_bytes(), "up", UsageMode::Typed)
         .unwrap_err();
 }
 

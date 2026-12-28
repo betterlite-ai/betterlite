@@ -156,9 +156,8 @@ pub(super) async fn next_batch(
     usage: &Accumulator,
 ) -> io::Result<Vec<Vec<u8>>> {
     let read = upstream.next().await.transpose().map_err(timed_out);
-    if matches!(read, Err(HttpError::Request(_)))
-        && let Origin::Provider(provider) = origin
-        && usage.accepts_disconnect(&provider.slug)
+    if let (Err(error), Origin::Provider(provider)) = (&read, origin)
+        && usage.is_terminal_reset(&provider.slug, error)
     {
         return Ok(vec![b"[DONE]".to_vec()]);
     }

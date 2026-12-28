@@ -1,7 +1,7 @@
 use std::mem;
 
-use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_http::error::HttpError;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::{
     chat::deployment::{ChatDeployment, Provider},
     stream::chunk::{Choice, Chunk, ChunkError, Delta},
@@ -152,8 +152,11 @@ impl Accumulator {
     }
 
     #[must_use]
-    pub fn accepts_disconnect(&self, provider: &str) -> bool {
-        matches!(provider, "openai" | "azure") && self.finish_reason.is_some()
+    pub fn is_terminal_reset(&self, provider: &str, error: &HttpError) -> bool {
+        matches!(
+            (provider, &self.finish_reason, error),
+            ("openai" | "azure", Some(_), HttpError::Request(_))
+        )
     }
 
     fn keep_identity(&mut self, mut chunk: Chunk, alias: &str, body: &mut JsonObject) {
@@ -165,11 +168,10 @@ impl Accumulator {
             chunk.service_tier = chunk.service_tier.or(previous.service_tier);
             chunk.system_fingerprint = chunk.system_fingerprint.or(previous.system_fingerprint);
         }
-        let reason = self.finish_reason.as_deref().unwrap_or("stop");
         chunk.choices = vec![Choice {
             index: 0,
             delta: Delta::default(),
-            finish_reason: Some(reason.to_owned()),
+            finish_reason: Some(self.finish_reason.as_deref().unwrap_or("stop").to_owned()),
             logprobs: None,
         }];
         self.closing = Some(chunk);
