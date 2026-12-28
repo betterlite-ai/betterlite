@@ -66,6 +66,11 @@ async fn studio_mock(status: StatusCode, location: bool) -> (String, Requests, J
                     }
                     "/upload/v1beta/files" => status.into_response(),
                     "/bytes?id=7" => format!(r#"{{"file":{META}}}"#).into_response(),
+                    "/v1beta/files/f" if status == StatusCode::NOT_FOUND => (
+                        status,
+                        r#"{"error":{"type":"other","param":"file_id","message":"missing"}}"#,
+                    )
+                        .into_response(),
                     "/v1beta/files/f" if method == Method::DELETE => (status, "{}").into_response(),
                     "/v1beta/files/f" => META.into_response(),
                     _ => StatusCode::NOT_FOUND.into_response(),
@@ -270,5 +275,12 @@ async fn studio_delete_failure(#[case] upstream: StatusCode, #[case] expected: S
     let (status, error) = answer_of(app.oneshot(request).await.unwrap()).await;
     assert_eq!(status, expected, "{error}");
     assert_eq!(error.pointer("/error/code").unwrap(), expected.as_str());
+    assert!(error.pointer("/error/param").unwrap().is_null());
+    let kind = if expected == StatusCode::NOT_FOUND {
+        "invalid_request_error"
+    } else {
+        "internal_server_error"
+    };
+    assert_eq!(error.pointer("/error/type").unwrap(), kind);
     assert_eq!(requests.try_recv().unwrap().3, Method::DELETE);
 }

@@ -13,7 +13,6 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::api::file_type_records::UploadData;
 use betterlite_openai::compatible_wire::header_map;
-use betterlite_openai::files::error::{FilesError, StatusError};
 use betterlite_openai::files::records::{FileDeleted, FileObject, FileUpload};
 use betterlite_prompts::media_metadata::{FileBody, FileData};
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
@@ -46,8 +45,8 @@ pub enum StudioFileError {
     Binding(#[from] StudioBindingError),
     #[error(transparent)]
     Session(#[from] SessionError),
-    #[error(transparent)]
-    Provider(#[from] FilesError),
+    #[error("{message}")]
+    Http { status: u16, message: String },
     #[error("Invalid Studio file URL")]
     Url(#[from] url::ParseError),
     #[error("Invalid upload header")]
@@ -66,12 +65,11 @@ impl StudioFileError {
     #[must_use]
     pub const fn status(&self) -> u16 {
         match self {
-            Self::Provider(FilesError::Status(detail)) => detail.status,
+            Self::Http { status, .. } => *status,
             Self::List => 400,
             Self::Leaf(_)
             | Self::Binding(_)
             | Self::Session(_)
-            | Self::Provider(_)
             | Self::Url(_)
             | Self::Header(_)
             | Self::Encode(_)
@@ -107,7 +105,6 @@ impl StudioFiles<'_> {
         let headers = headers::header_map(&auth)?;
         let body = RequestBody::Json(encoded_body(&initial.data)?);
         let opened = self.send(Method::POST, url.clone(), headers, body).await?;
-        StatusError::check(opened.status, &opened.body)?;
         let session = resumable_url(&url, &opened.headers)?;
         let upload = plan.upload_request;
         let bytes = match upload.data {
@@ -121,7 +118,6 @@ impl StudioFiles<'_> {
         let result = self
             .send(Method::POST, session, header_map(&upload.headers)?, payload)
             .await?;
-        StatusError::check(result.status, &result.body)?;
         Ok(decode_studio_file_metadata(
             &result.body,
             MetadataShape::Create,
@@ -140,7 +136,6 @@ impl StudioFiles<'_> {
         };
         let address = target(file_id, params, self.settings, true)?;
         let reply = self.resource(Method::GET, &address.url, params).await?;
-        StatusError::check(reply.status, &reply.body)?;
         Ok(decode_studio_file_metadata(
             &reply.body,
             MetadataShape::Retrieve,
@@ -155,7 +150,6 @@ impl StudioFiles<'_> {
     ) -> Result<FileDeleted, StudioFileError> {
         let address = target(file_id, params, self.settings, false)?;
         let reply = self.resource(Method::DELETE, &address.url, params).await?;
-        StatusError::check(reply.status, &reply.body)?;
         Ok(decode_delete_response(
             reply.status,
             Some(&address.url),
@@ -204,6 +198,13 @@ impl StudioFiles<'_> {
         };
         let limit = self.client.limits.body_bytes.min(METADATA_BODY_LIMIT);
         let active = self.client.send(request).await?;
-        Ok(active.buffered(limit).await?)
+        let reply = active.buffered(limit).await?;
+        if !(200..300).contains(&reply.status) {
+            return Err(StudioFileError::Http {
+                status: reply.status,
+                message: String::from_utf8_lossy(&reply.body).into_owned(),
+            });
+        }
+        Ok(reply)
     }
 }

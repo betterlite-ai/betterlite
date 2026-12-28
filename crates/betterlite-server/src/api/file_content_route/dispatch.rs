@@ -32,9 +32,7 @@ use betterlite_openai::files::{
     ClientArgs, FilesApi, FilesClient, get_openai_client, select_client,
 };
 use betterlite_provider::api::file_provider_selection::{
-    FileProviderConfig,
-    FileProviderConfig::{Mistral, Xai},
-    file_config_selection,
+    FileProviderConfig, file_config_selection,
 };
 use chrono::{DateTime, FixedOffset};
 
@@ -86,7 +84,7 @@ impl FileContentDispatch for ContentDispatch {
             ContentTarget::Azure(content) => {
                 OpenedClient::Azure(Box::new(open_azure(self, &content)?))
             }
-            ContentTarget::Generic(content) if matches!(content.config, Xai | Mistral) => {
+            ContentTarget::Generic(content) if native::supported(content.config, true) => {
                 return Ok(native::content(
                     &self.config,
                     &self.client,

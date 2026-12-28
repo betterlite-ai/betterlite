@@ -29,8 +29,13 @@ use chrono::{DateTime, FixedOffset, Utc};
 use jiff::tz::TimeZone;
 use uuid::Uuid;
 
-pub(in crate::api) const SUPPORTED: [Provider; 3] =
-    [Provider::GoogleAiStudio, Provider::Mistral, Provider::Xai];
+pub(in crate::api) const fn supported(provider: Provider, content: bool) -> bool {
+    match provider {
+        Provider::GoogleAiStudio => !content,
+        Provider::Mistral | Provider::Xai => true,
+        Provider::Bedrock | Provider::VertexAi | Provider::Anthropic | Provider::Manus => false,
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(in crate::api) struct Runtime {
@@ -262,9 +267,6 @@ pub(in crate::api) enum AdapterError {
 
 impl From<AdapterError> for FilesError {
     fn from(error: AdapterError) -> Self {
-        if let AdapterError::Studio(StudioFileError::Provider(source)) = error {
-            return source;
-        }
         let status = match &error {
             AdapterError::Studio(source) => source.status(),
             AdapterError::Http { status, .. }

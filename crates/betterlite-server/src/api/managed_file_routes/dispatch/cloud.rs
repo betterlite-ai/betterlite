@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use betterlite_bedrock::credentials::CredentialSource as _;
 use betterlite_bedrock::request_policy::{Params, RequestValue};
 use betterlite_bedrock::s3_access::{
     S3AccessParams, TrustedModelCredentials, TrustedValue, frozen_mapping,
@@ -22,6 +23,7 @@ use betterlite_vertex::vertex_files::targets::{ReadTarget, read_url};
 use betterlite_vertex::vertex_gcs_access::bucket::{
     BucketCandidates, GCS_BATCH_BUCKET_ENV, GCS_BUCKET_ENV,
 };
+use futures_util::FutureExt as _;
 use http::HeaderMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -147,14 +149,10 @@ pub(super) async fn bedrock(resource: &Resource<'_>) -> Result<FileDeleted, Fail
         S3FileMethod::Delete,
         Some(resource.id),
         |settings, region| {
-            let aws = settings.clone();
-            let name = region.to_owned();
-            async move {
-                shared
-                    .aws_credentials
-                    .resolve_with_region(&aws, Some(&name))
-                    .await
-            }
+            shared
+                .aws_credentials
+                .resolve(settings.clone(), region.to_owned())
+                .boxed()
         },
     )
     .await

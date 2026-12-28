@@ -35,7 +35,7 @@ use super::ports::{
     FileReadFailure, FileReadHooks, FileReadSdk, FileReadState, FileReply, Operation, ReadCall,
     ReadKey,
 };
-use crate::api::managed_file_routes::native::{NativeFiles, SUPPORTED, SYSTEM};
+use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, supported};
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::state::shared::Shared;
 
@@ -147,7 +147,7 @@ impl FileReadDispatch for ServerReadDispatch {
             ReadTarget::Compatible(read) => self.read_compatible(&read, operation).await,
             ReadTarget::Azure(_) => Err(ServerReadError::Unbuilt { config: "azure" }),
             ReadTarget::Generic(read) => {
-                if !SUPPORTED.contains(&read.config) {
+                if !supported(read.config, false) {
                     return Err(ServerReadError::Unbuilt {
                         config: read.config.class_name(),
                     });

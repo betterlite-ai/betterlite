@@ -1,11 +1,13 @@
 #![cfg(test)]
 
-use super::{FilesError, SessionError, StatusError, StudioFileError};
+use super::{SessionError, StudioFileError};
 
 #[test]
 fn studio_preserves_provider_status() {
-    let failure = StatusError::from_response(429, br#"{"error":{"message":"slow down"}}"#);
-    let error = StudioFileError::from(FilesError::Status(Box::new(failure)));
+    let error = StudioFileError::Http {
+        status: 429,
+        message: "slow down".to_owned(),
+    };
     assert_eq!(error.status(), 429);
     assert_eq!(StudioFileError::List.status(), 400);
     assert_eq!(

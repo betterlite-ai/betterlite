@@ -641,3 +641,22 @@ async fn azure_ad_only_delete() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(seen_lines(&seen), ["DELETE /openai/files/f Bearer ad-only"]);
 }
+
+#[test]
+fn native_capabilities() {
+    use super::native::supported;
+    use betterlite_provider::api::file_provider_selection::FileProviderConfig as Provider;
+    for content in [true, false] {
+        assert!(supported(Provider::Mistral, content));
+        assert!(supported(Provider::Xai, content));
+        assert_eq!(supported(Provider::GoogleAiStudio, content), !content);
+        for provider in [
+            Provider::VertexAi,
+            Provider::Bedrock,
+            Provider::Anthropic,
+            Provider::Manus,
+        ] {
+            assert!(!supported(provider, content));
+        }
+    }
+}
