@@ -799,8 +799,12 @@ async fn the_job_inputs_carry_the_same_deployment_sync_and_router(#[case] with_s
         let args = serde_json::from_str(r#"{"user_spend_check_interval":71}"#).unwrap();
         let update = ProxyLoggingUpdate {
             alerting: Some(vec![AlertDestination::Slack]),
+            alerting_threshold: None,
+            alert_types: None,
             alerting_args: Some(args),
-            ..ProxyLoggingUpdate::default()
+            alert_to_webhook_url: None,
+            alert_type_config: None,
+            redis_cache: None,
         };
         values::update_values(&world.base.logging, update).unwrap();
     }
