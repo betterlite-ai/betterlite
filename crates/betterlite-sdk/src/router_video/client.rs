@@ -101,11 +101,18 @@ impl VideoEntry for Entry {
     async fn call(&self, args: VideoCallArgs) -> Answer {
         let session = self.prepare(args)?;
         match self.kind {
-            VideoCallKind::Generation => session.generation().await,
+            VideoCallKind::Generation | VideoCallKind::List => {
+                let snapshot = self.sdk.catalog.model_cost.load();
+                let context = self.sdk.catalog.context(&snapshot);
+                if self.kind == VideoCallKind::Generation {
+                    session.generation(&context).await
+                } else {
+                    session.list(&context).await
+                }
+            }
             VideoCallKind::Status | VideoCallKind::Content => {
                 session.retrieve(self.kind == VideoCallKind::Content).await
             }
-            VideoCallKind::List => session.list().await,
             VideoCallKind::Remix => session.remix().await,
             VideoCallKind::CreateCharacter => session.create_character().await,
             VideoCallKind::GetCharacter => session.get_character().await,

@@ -17,6 +17,7 @@ use betterlite_core::api::video_status_transport::error::StatusConverter;
 use betterlite_core::api::video_status_transport::handler::VideoStatusHandler;
 use betterlite_error::error::ErrorClass;
 use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_models::resolution::ResolutionContext;
 
 use super::{Answer, Fields, Provider, Session, json};
 use crate::call_wrapper::error::plain_error;
@@ -72,7 +73,8 @@ macro_rules! page_call {
         };
         let transport = VideoRemixListTransport { source: $session.sdk };
         let request = $wrapper { transport: &transport, deps, call: &call, client: None };
-        $call(request $(, $context)?).await.map_err(|failure| failure.class)?
+        let object = $call(request $(, $context)?).await.map_err(|failure| failure.class)?;
+        json(&object)
     }};
 }
 
@@ -99,7 +101,7 @@ impl Fields {
 }
 
 impl Session<'_> {
-    pub(super) async fn generation(mut self) -> Answer {
+    pub(super) async fn generation(mut self, context: &ResolutionContext<'_>) -> Answer {
         let request = self.fields.generation_request(&self.provider)?;
         let caller = VideoGenerationCaller {
             providers: self.provider,
@@ -115,10 +117,8 @@ impl Session<'_> {
                 .unwrap_or_else(PoisonError::into_inner),
             env: &self.env,
         };
-        let snapshot = self.sdk.catalog.model_cost.load();
-        let context = self.sdk.catalog.context(&snapshot);
         let object = caller
-            .avideo_generation(request, None, &context, log)
+            .avideo_generation(request, None, context, log)
             .await
             .map_err(|failure| failure.class)?;
         json(&object)
@@ -157,22 +157,18 @@ impl Session<'_> {
         }
     }
 
-    pub(super) async fn list(mut self) -> Answer {
-        let snapshot = self.sdk.catalog.model_cost.load();
-        let context = self.sdk.catalog.context(&snapshot);
-        let object = page_call!(self, VideoListCall, ListRequest, avideo_list, &context;
+    pub(super) async fn list(mut self, context: &ResolutionContext<'_>) -> Answer {
+        page_call!(self, VideoListCall, ListRequest, avideo_list, context;
             after: self.fields.take("after")?,
             limit: self.fields.take("limit")?,
             order: self.fields.take("order")?,
-        );
-        json(&object)
+        )
     }
 
     pub(super) async fn remix(mut self) -> Answer {
-        let object = page_call!(self, VideoRemixCall, RemixRequest, avideo_remix;
+        page_call!(self, VideoRemixCall, RemixRequest, avideo_remix;
             video_id: self.fields.required("video_id")?,
             prompt: self.fields.required("prompt")?,
-        );
-        json(&object)
+        )
     }
 }

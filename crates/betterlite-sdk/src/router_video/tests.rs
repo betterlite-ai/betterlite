@@ -54,8 +54,8 @@ use betterlite_core::api::video_router_calls::calls::{VideoRouterCalls as _, Vid
 use betterlite_core::api::video_router_calls::types::{
     VideoCallArgs, VideoCallKind, VideoReply, VideoUpload,
 };
-use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
+use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_openai::videos::VideoOptions;
 use rstest::rstest;
@@ -614,6 +614,27 @@ async fn executor_calls_generation_without_reference() {
     assert!(received.head.contains("multipart/form-data"));
     assert!(received.body.contains("rain"));
     assert!(!received.body.contains("input_reference"));
+}
+
+#[rstest]
+#[tokio::test]
+async fn executor_calls_resolve_without_a_provider() {
+    let entries = provider_client().entries();
+    let model = ("model", "openai/sora-2");
+    let generation = plain_args(&[model, ("prompt", "rain"), ("mock_response", OBJECT)]);
+    let VideoReply::Json(video) = entries.generation.call(generation).await.unwrap() else {
+        panic!("generation must return a video object")
+    };
+    assert_eq!(video["id"], "video_1");
+
+    // List resolves an empty model before considering its mock, even with a deployment model in kwargs.
+    let list = plain_args(&[model, ("mock_response", "[]")]);
+    let failure = entries.list.call(list).await.unwrap_err();
+    assert_eq!(failure.metadata().status_code, 400);
+    assert_eq!(
+        class_message(&failure),
+        "Exception - LLM Provider NOT provided. Pass in the LLM provider you are trying to call. You passed model="
+    );
 }
 
 #[rstest]
