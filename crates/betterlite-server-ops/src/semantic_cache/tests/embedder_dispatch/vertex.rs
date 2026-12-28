@@ -124,6 +124,51 @@ async fn embedder_vertex_text_prediction(#[case] routed: bool, #[case] project: 
     );
 }
 
+#[rstest]
+#[case::requester(
+    r#"{"metadata":{"requester_metadata":{"team":"customer"}}}"#,
+    "customer"
+)]
+#[case::sdk_requester(r#"{"litellm_metadata":{"requester_metadata":{"team":"sdk"}}}"#, "sdk")]
+#[case::explicit(
+    r#"{"metadata":{"requester_metadata":{"team":"customer"}},"labels":{"team":"explicit"}}"#,
+    "explicit"
+)]
+#[tokio::test]
+async fn embedder_vertex_requester_labels(#[case] supplied: &str, #[case] team: &'static str) {
+    let route = post(move |Json(body): Json<RequestMap>| async move {
+        let label = ModelValue::Object(RequestMap::from([(
+            "team".to_owned(),
+            ModelValue::Text(team.to_owned()),
+        )]));
+        assert_eq!(body["labels"], label);
+        r#"{"predictions":[{"embeddings":{"values":[0.75],"statistics":{"token_count":1,"truncated":false}}}]}"#
+    });
+    let (base, _server) = serve_routes(Router::new().fallback_service(route)).await;
+    let mut inputs = vertex_inputs(&base);
+    let models = Arc::new(Models::default());
+    install(&models, &base);
+    let mut fields = deployment("vertex_ai/text-embedding-005", &base, None);
+    let mut arguments: RequestMap = serde_json::from_str(supplied).unwrap();
+    let metadata = arguments
+        .shift_remove("metadata")
+        .map(|value| serde_json::from_value(serde_json::to_value(value).unwrap()).unwrap());
+    fields.extend(arguments);
+    models.0.lock().unwrap().as_mut().unwrap().litellm_params = fields;
+    let _routing = attach(&mut inputs, &models);
+    let SemanticBackend::Redis(cache, _) = build(REDIS, &inputs) else {
+        panic!("expected Redis");
+    };
+    assert_eq!(
+        cache
+            .embedder
+            .embed("hello", metadata.as_ref())
+            .await
+            .unwrap(),
+        [0.75_f32]
+    );
+}
+
 fn vertex_inputs(base: &str) -> SemanticDeps {
     let mut inputs = deps(&[("VERTEXAI_API_BASE", base)]);
     let config = ConfigLoader {

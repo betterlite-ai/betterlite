@@ -160,7 +160,7 @@ impl Providers {
             model: params.model.clone(),
             input: EmbeddingInput::Text(params.input.clone()),
             optional_params,
-            litellm_params: None,
+            litellm_params: Some(embedding_options(args, &["metadata", "litellm_metadata"])),
             api_key: params.api_key.clone(),
             api_base: params.api_base.clone(),
             pinned: None,

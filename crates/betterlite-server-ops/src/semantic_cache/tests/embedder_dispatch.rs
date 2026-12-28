@@ -778,8 +778,7 @@ async fn embedder_routes_gemini_through_studio() {
     );
 }
 
-#[tokio::test]
-async fn embedder_calls_mistral_without_router() {
+fn mistral_embedding_app() -> Router {
     let route = post(
         |headers: HeaderMap, Json(body): Json<RequestMap>| async move {
             assert_eq!(headers["authorization"], "Bearer mistral-secret");
@@ -788,7 +787,12 @@ async fn embedder_calls_mistral_without_router() {
             r#"{"object":"list","model":"mistral-embed","data":[{"object":"embedding","index":0,"embedding":[0.75]}],"usage":{"prompt_tokens":1,"total_tokens":1}}"#
         },
     );
-    let (base, _server) = serve_routes(Router::new().route("/v1/embeddings", route)).await;
+    Router::new().route("/v1/embeddings", route)
+}
+
+#[tokio::test]
+async fn embedder_calls_mistral_without_router() {
+    let (base, _server) = serve_routes(mistral_embedding_app()).await;
     let inputs = deps(&[
         ("MISTRAL_AZURE_API_BASE", &base),
         ("MISTRAL_API_KEY", "mistral-secret"),
@@ -802,6 +806,28 @@ async fn embedder_calls_mistral_without_router() {
     };
     assert_eq!(
         cache.embedder.embed("hello", None).await.unwrap(),
+        [0.75_f32]
+    );
+}
+
+#[tokio::test]
+async fn embedder_routed_mistral_uses_sdk_key() {
+    let (base, _server) = serve_routes(mistral_embedding_app()).await;
+    let config = ConfigLoader {
+        lookup: Default::default(),
+    }
+    .load("litellm_settings: {api_key: mistral-secret}")
+    .unwrap();
+    let mut inputs = deps(&[]);
+    inputs.sdk = config.sections.resource_sdk_settings;
+    let models = Arc::new(Models::default());
+    install(&models, &base);
+    models.0.lock().unwrap().as_mut().unwrap().litellm_params =
+        deployment("mistral/mistral-embed", &base, None);
+    let _routing = attach(&mut inputs, &models);
+    let (redis, _) = redis_and_qdrant(&inputs);
+    assert_eq!(
+        redis.embedder.embed("hello", None).await.unwrap(),
         [0.75_f32]
     );
 }

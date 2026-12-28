@@ -163,7 +163,11 @@ impl Providers {
         } else {
             deployment.model = format!("mistral/{}", params.model);
             deployment.api_base = params.api_base.clone().unwrap_or_default();
-            deployment.api_key.clone_from(&params.api_key);
+            let key = params
+                .api_key
+                .as_ref()
+                .or(self.azure.globals.api_key.as_ref());
+            deployment.api_key = key.cloned();
             Provider::XaiMistral(XaiMistral)
         };
         deployment.global_drop_params = self.drop_params || params.drop_params == Some(true);

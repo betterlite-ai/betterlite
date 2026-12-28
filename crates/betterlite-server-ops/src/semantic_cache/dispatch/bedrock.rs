@@ -15,6 +15,7 @@ use betterlite_bedrock::signing::executor::AwsSigningExecutor;
 use betterlite_bedrock::titan_embeddings::{cohere, v2};
 use betterlite_prompts::arguments::json::Object;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
+use futures_util::FutureExt as _;
 use secrecy::SecretString;
 use serde_json::value::to_raw_value;
 
@@ -126,17 +127,15 @@ impl Providers {
             .cloned()
             .map(SecretString::from);
         let mut call = self.bedrock_call(params, args, &extra, token.as_ref())?;
-        let mut prepared = Box::pin(plan(
+        let planned = plan(
             &mut call,
             &runtime.chain.secrets,
             &runtime.worker,
             &runtime.chain,
-        ))
-        .await
-        .map_err(Box::new)?;
-        let request = Box::pin(runtime.signed(&mut prepared, params, extra, token))
-            .await
-            .map_err(Box::new)?;
+        );
+        let mut prepared = planned.boxed().await.map_err(Box::new)?;
+        let signing = runtime.signed(&mut prepared, params, extra, token);
+        let request = signing.boxed().await.map_err(Box::new)?;
         self.bedrock_reply(&request, &prepared, &params.input).await
     }
 

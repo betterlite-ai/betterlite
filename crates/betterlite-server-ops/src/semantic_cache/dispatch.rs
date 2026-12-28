@@ -23,6 +23,7 @@ use betterlite_provider::embedding_rerank_providers::FamilySettings;
 use betterlite_provider::ollama_generate::config::DEFAULT_API_BASE;
 use betterlite_provider::ollama_generate::embed::{embed_url, transform_embedding_request};
 use betterlite_provider::operation::OperationError;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
@@ -176,9 +177,9 @@ impl Providers {
             }
             "openai" => self.openai(&options, &input)?,
             "cohere" | "cohere_chat" => self.cohere(&options, &args)?,
-            "bedrock" => return Box::pin(self.bedrock(&options, &args)).await,
-            "vertex_ai" => return Box::pin(self.vertex_embed(&options, &args)).await,
-            _ => return self.family_embed(&options, &identity, &args).await,
+            "bedrock" => return self.bedrock(&options, &args).boxed().await,
+            "vertex_ai" => return self.vertex_embed(&options, &args).boxed().await,
+            _ => return self.family_embed(&options, &identity, &args).boxed().await,
         };
         headers.extend(options.headers.take().unwrap_or_default());
         headers.extend(options.extra_headers.take().unwrap_or_default());
