@@ -1,0 +1,32 @@
+kind: websocket
+name: realtime-event-repair
+path: /v1/realtime?model=grok
+additional_paths:
+- /realtime?model=grok
+- /openai/v1/realtime?model=grok
+headers: {Authorization: Bearer sk-test}
+requested_subprotocols: []
+expected_http_status: 101
+negotiated_subprotocol: null
+execution_seconds: 15
+env: {LITELLM_MASTER_KEY: sk-test}
+config: |
+  general_settings: {disable_model_info_refresh: true}
+  model_list:
+    - model_name: grok
+      litellm_params: {model: xai/grok-2-realtime, api_base: __WEBSOCKET_PROVIDER__, api_key: sk-xai}
+expected_upstream_query: model=grok-2-realtime
+expected_upstream_auth: Bearer sk-xai
+input:
+  frames:
+  - direction: provider_to_client
+    action: expect
+    text: '{"type":"ping"}'
+  - direction: provider_to_client
+    action: expect
+    text: '{"type":"conversation.item.added","item":{"id":"item_1","type":"message","role":"tool","content":[]}}'
+frames:
+- direction: provider_to_client
+  action: expect
+  text: '{"type":"conversation.item.added","item":{"id":"item_1","type":"message","role":"assistant","content":[]}}'
+close: {initiator: provider, code: 1000, reason: finished}
