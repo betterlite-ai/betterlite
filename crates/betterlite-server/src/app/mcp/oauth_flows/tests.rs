@@ -3,6 +3,12 @@
 use super::{Base, build_flows, registration};
 use crate::app::mcp::state::McpState;
 use crate::routes::tests::{empty_config, state_for};
+use crate::state::auth_errors::AuthFailureHook;
+use async_trait::async_trait;
+use betterlite_auth::auth_errors::{
+    conversion::AuthFailure,
+    ports::{FailureHookCall, HookError},
+};
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_mcp::{
     gateway_authorize::reply::ConsentPage,
@@ -32,6 +38,23 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const CURSOR: &str = "cursor://anysphere.cursor-mcp/oauth/callback";
+
+pub(super) struct Refuse {
+    pub(super) when: fn(&RequestData) -> bool,
+    pub(super) param: &'static str,
+}
+
+#[async_trait]
+impl AuthFailureHook for Refuse {
+    async fn transform(&self, call: FailureHookCall<'_>) -> Result<Option<AuthFailure>, HookError> {
+        Ok((self.when)(call.request_data).then(|| AuthFailure::Http {
+            detail: "access forbidden".to_owned(),
+            param: Some(self.param.to_owned()),
+            status_code: 403,
+            invalid_virtual_key: false,
+        }))
+    }
+}
 
 fn api_key_server(method: &str, path: &str) -> (RequestParts, MCPServer) {
     let request = RequestParts {

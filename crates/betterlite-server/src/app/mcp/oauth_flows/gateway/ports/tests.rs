@@ -3,6 +3,7 @@
 use super::{
     Access, denial, required_team, route::rejection, source_identity, teams::database_fault,
 };
+use crate::app::mcp::oauth_flows::tests::Refuse;
 use crate::app::mcp::state::McpState;
 use crate::auth::{
     auth_model_patterns::ModelAccessRejection,
@@ -11,11 +12,9 @@ use crate::auth::{
     },
 };
 use crate::routes::tests::{empty_config, state_for};
-use crate::state::auth_errors::AuthFailureHook;
 use crate::virtual_key_auth::ports::{CustomAuth, CustomRequest};
 use async_trait::async_trait;
 use betterlite_auth::auth_errors::conversion::{AuthFailure, ClientFailure, as_proxy_exception};
-use betterlite_auth::auth_errors::ports::{FailureHookCall, HookError};
 use betterlite_auth::{
     auth_org_lookup::error::{OrgLookupError, proxy_exception},
     auth_read::table::AuthReadError,
@@ -338,34 +337,19 @@ async fn browser_custom_auth_receives_populated_fields_with_a_small_wire_limit()
     assert_eq!(source_identity(&token).user_id, Some("browser-user"));
 }
 
-struct BrowserHook;
-
-#[async_trait]
-impl AuthFailureHook for BrowserHook {
-    async fn transform(&self, call: FailureHookCall<'_>) -> Result<Option<AuthFailure>, HookError> {
-        let server = call.request_data.get("server_id");
-        let client = call.request_data.get("client_id");
-        if server != Some(&Json::Text("docs".to_owned()))
-            || client != Some(&Json::Text("browser".to_owned()))
-        {
-            return Ok(None);
-        }
-        Ok(Some(AuthFailure::Http {
-            detail: "client refused".to_owned(),
-            param: Some("client_id".to_owned()),
-            status_code: 403,
-            invalid_virtual_key: false,
-        }))
-    }
-}
-
 #[tokio::test]
 async fn browser_credential_failure_hook_receives_route_and_query_fields() {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from("sk-master"));
     config.sections.request_size_limit.max_request_size_mb = Some(0.000_012_f64);
     let state = state_for(&config);
-    *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(BrowserHook));
+    *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse {
+        when: |fields| {
+            matches!(fields.get("server_id"), Some(Json::Text(server)) if server == "docs")
+                && matches!(fields.get("client_id"), Some(Json::Text(client)) if client == "browser")
+        },
+        param: "client_id",
+    }));
     let area = McpState::shared(&state);
     let mut request = browser("authorize?client_id=browser");
     request.method = "GET".to_owned();

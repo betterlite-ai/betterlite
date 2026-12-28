@@ -1,11 +1,11 @@
 #![cfg(test)]
 
+use crate::app::mcp::oauth_flows::tests::Refuse;
 use crate::app::mcp::state::McpState;
 use crate::auth::failures::stage_failure_response;
 use crate::routes::tests::{empty_config, state_for, state_over};
 use crate::shared_ports::tests::support::{AgentDatabase, refused_port};
 use crate::state::ServerState;
-use crate::state::auth_errors::AuthFailureHook;
 use crate::state::jwt_provisioning::build::build;
 use crate::virtual_key_auth::{
     RouteScope, authenticate,
@@ -19,10 +19,7 @@ use axum::{
     middleware::{Next, from_fn_with_state},
     response::Response,
 };
-use betterlite_auth::auth_errors::{
-    conversion::AuthFailure,
-    ports::{FailureHookCall, HookError},
-};
+use betterlite_auth::auth_errors::conversion::AuthFailure;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::identity_rows::user::LiteLLMUserTable;
@@ -449,33 +446,15 @@ async fn skipped_claim_team_outage_does_not_replace_an_unknown_organization_alia
     db.close().await;
 }
 
-struct Refuse {
-    when_model: Option<&'static str>,
-}
-
-#[async_trait]
-impl AuthFailureHook for Refuse {
-    async fn transform(&self, call: FailureHookCall<'_>) -> Result<Option<AuthFailure>, HookError> {
-        if let Some(model) = self.when_model
-            && call.request_data.get("model_list") != Some(&Json::Text(model.to_owned()))
-        {
-            return Ok(None);
-        }
-        Ok(Some(AuthFailure::Http {
-            detail: "access forbidden".to_owned(),
-            param: Some("credential".to_owned()),
-            status_code: 403,
-            invalid_virtual_key: false,
-        }))
-    }
-}
-
 #[tokio::test]
 async fn introspection_uses_the_failure_hook_replacement() {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from(MASTER));
     let state = state_for(&config);
-    *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse { when_model: None }));
+    *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse {
+        when: |_| true,
+        param: "credential",
+    }));
     let request = Request::post("/introspect")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(Body::from("token=opaque"))
@@ -588,7 +567,8 @@ async fn policy_hook_sees_the_submitted_fields(
     config.general_settings.master_key = Some(SecretString::from(MASTER));
     let state = state_for(&config);
     *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse {
-        when_model: Some("foo"),
+        when: |fields| matches!(fields.get("model_list"), Some(Json::Text(model)) if model == "foo"),
+        param: "credential",
     }));
     let request = Request::post("/introspect?model_list=bar")
         .header(header::AUTHORIZATION, "Bearer sk-master")
@@ -599,41 +579,33 @@ async fn policy_hook_sees_the_submitted_fields(
     assert_eq!(response.status(), expected);
 }
 
-struct TenantHook;
-
-#[async_trait]
-impl AuthFailureHook for TenantHook {
-    async fn transform(&self, call: FailureHookCall<'_>) -> Result<Option<AuthFailure>, HookError> {
-        let Some(Json::Object(metadata)) = call.request_data.get("metadata") else {
-            return Ok(None);
-        };
-        if metadata.get("tenant") != Some(&Json::Text("red".to_owned())) {
-            return Ok(None);
-        }
-        Refuse {
-            when_model: Some("foo"),
-        }
-        .transform(call)
-        .await
-    }
-}
-
 #[rstest]
-#[case::matched("red", StatusCode::FORBIDDEN)]
-#[case::other("blue", StatusCode::UNAUTHORIZED)]
+#[case::matched("red", "foo", StatusCode::FORBIDDEN)]
+#[case::other_tenant("blue", "foo", StatusCode::UNAUTHORIZED)]
+#[case::other_model("red", "bar", StatusCode::UNAUTHORIZED)]
 #[tokio::test]
 async fn policy_hook_sees_form_metadata_after_client_enrichment(
     #[case] tenant: &str,
+    #[case] model: &str,
     #[case] expected: StatusCode,
 ) {
     let mut config = empty_config();
     config.general_settings.master_key = Some(SecretString::from(MASTER));
     let state = state_for(&config);
-    *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(TenantHook));
+    *state.auth_errors.hook.lock().unwrap() = Some(Arc::new(Refuse {
+        when: |fields| {
+            let Some(Json::Object(metadata)) = fields.get("metadata") else {
+                return false;
+            };
+            matches!(metadata.get("tenant"), Some(Json::Text(name)) if name == "red")
+                && matches!(fields.get("model_list"), Some(Json::Text(value)) if value == "foo")
+        },
+        param: "credential",
+    }));
     let metadata = format!(r#"{{"tenant":"{tenant}"}}"#);
     let form = Serializer::new(String::new())
         .append_pair("token", "opaque")
-        .append_pair("model_list", "foo")
+        .append_pair("model_list", model)
         .append_pair("metadata", &metadata)
         .finish();
     let request = Request::post("/introspect")
