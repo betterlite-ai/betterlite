@@ -179,7 +179,7 @@ use betterlite_server_mcp::mcp::ops_execution::{
 use futures_util::future::BoxFuture;
 use std::sync::Arc;
 
-struct Echo;
+struct Echo(OpenApiCallContext);
 impl ToolHandler for Echo {
     fn call<'call>(
         &'call self,
@@ -187,12 +187,10 @@ impl ToolHandler for Echo {
         input: &'call OpenApiCallContext,
     ) -> BoxFuture<'call, Result<OpenApiToolOutput, ToolHandlerError>> {
         Box::pin(async move {
-            if args.contains_key("needs_header") {
-                assert_eq!(input.auth_header.as_deref(), Some("caller-token"));
-            }
             let value = args
                 .get("obj")
                 .ok_or_else(|| ToolHandlerError::Failed("missing obj".to_owned()))?;
+            assert!(input == &self.0, "unexpected tool credentials");
             Ok(OpenApiToolOutput::Text(
                 serde_json::to_string(value).unwrap(),
             ))
@@ -213,11 +211,16 @@ fn context() -> CallContext<'static> {
 #[tokio::test]
 async fn registered_local_tool() {
     let ports = ports();
+    let expected = OpenApiCallContext {
+        auth_header: Some("caller-token".to_owned()),
+        extra_headers: BTreeMap::new(),
+        resolved_auth_headers: BTreeMap::new(),
+    };
     ports.mcp.core.registry.tools.register_tool(
         "serialize",
         "serialize",
         Object::new(),
-        Arc::new(Echo),
+        Arc::new(Echo(expected)),
     );
     let executor = &ports;
     assert!(executor.exposes("serialize"));
@@ -230,7 +233,7 @@ async fn registered_local_tool() {
             ..context()
         },
         name: "serialize",
-        arguments: serde_json::from_str(r#"{"obj":{"answer":42},"needs_header":true}"#).unwrap(),
+        arguments: serde_json::from_str(r#"{"obj":{"answer":42}}"#).unwrap(),
         server: None,
     };
     let outcome = LocalTools::call(&executor, request).await.unwrap();
@@ -277,9 +280,12 @@ async fn local_call_needs_authorized_server() {
     let ports = ports();
     let registry = &ports.mcp.core.registry;
     startup::install(registry, &ports.upstream.listing);
-    registry
-        .tools
-        .register_tool("serialize", "serialize", Object::new(), Arc::new(Echo));
+    registry.tools.register_tool(
+        "serialize",
+        "serialize",
+        Object::new(),
+        Arc::new(Echo(OpenApiCallContext::default())),
+    );
     let server: MCPServer =
         serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http"}"#)
             .unwrap();
@@ -516,27 +522,6 @@ async fn catalog_delivery_errors_allow_retry(#[case] alert_type: AlertType) {
     assert!(pending[0].payload.text.contains("tool change"));
 }
 
-struct CheckOpenApi;
-impl ToolHandler for CheckOpenApi {
-    fn call<'call>(
-        &'call self,
-        _arguments: &'call Object,
-        input: &'call OpenApiCallContext,
-    ) -> BoxFuture<'call, Result<OpenApiToolOutput, ToolHandlerError>> {
-        Box::pin(async move {
-            assert_eq!(input.auth_header.as_deref(), Some("Bearer selected"));
-            assert_eq!(
-                input.resolved_auth_headers["Authorization"],
-                "Bearer selected"
-            );
-            assert_eq!(input.extra_headers["X-Trace"], "trace");
-            assert_eq!(input.extra_headers["X-Account"], "owner");
-            assert!(!input.extra_headers.contains_key("Authorization"));
-            Ok(OpenApiToolOutput::Text("authorized".to_owned()))
-        })
-    }
-}
-
 #[tokio::test]
 async fn local_openapi_uses_server_credentials() {
     use secrecy::SecretString;
@@ -550,11 +535,22 @@ async fn local_openapi_uses_server_credentials() {
     )
     .unwrap();
     let name = "shop-get_stock";
+    let expected = OpenApiCallContext {
+        auth_header: Some("Bearer selected".to_owned()),
+        extra_headers: BTreeMap::from([
+            ("X-Trace".to_owned(), "trace".to_owned()),
+            ("X-Account".to_owned(), "owner".to_owned()),
+        ]),
+        resolved_auth_headers: BTreeMap::from([(
+            "Authorization".to_owned(),
+            "Bearer selected".to_owned(),
+        )]),
+    };
     ports.mcp.core.registry.tools.register_tool(
         name,
         "Check stock",
         Object::new(),
-        Arc::new(CheckOpenApi),
+        Arc::new(Echo(expected)),
     );
     let credentials = BTreeMap::from([(
         "shop".to_owned(),
@@ -581,10 +577,10 @@ async fn local_openapi_uses_server_credentials() {
             ..context()
         },
         name,
-        arguments: ToolArguments::new(),
+        arguments: serde_json::from_str(r#"{"obj":"authorized"}"#).unwrap(),
         server: Some(&server),
     };
     let executor = &ports;
     let outcome = LocalTools::call(&executor, request).await.unwrap();
-    assert!(matches!(outcome, ToolOutcome::Text(value) if value.text == "authorized"));
+    assert!(matches!(outcome, ToolOutcome::Text(value) if value.text == "\"authorized\""));
 }
