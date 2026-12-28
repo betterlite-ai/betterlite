@@ -236,7 +236,7 @@ fn grafted_usage_preserves_nested_cache_details() {
     );
     let last = event(
         "[]",
-        r#"{"completion_tokens":6,"cache_read_input_tokens":0,"completion_tokens_details":{"text_tokens":5}}"#,
+        r#"{"completion_tokens":6,"completion_tokens_details":{"text_tokens":5}}"#,
     );
     assert!(
         usage
@@ -261,6 +261,36 @@ fn grafted_usage_preserves_nested_cache_details() {
         closing.contains(r#""completion_tokens_details":{"reasoning_tokens":0,"text_tokens":5}"#)
     );
     assert!(closing.contains(r#""cost":0.5"#));
+}
+
+#[test]
+fn replacing_prompt_details_drops_earlier_modalities() {
+    let mut usage = Accumulator::default();
+    let early = event(
+        "[]",
+        r#"{"prompt_tokens":4,"prompt_tokens_details":{"audio_tokens":2,"web_search_requests":1}}"#,
+    );
+    let late = event(
+        "[]",
+        r#"{"completion_tokens":1,"prompt_tokens_details":{"cached_tokens":3}}"#,
+    );
+    assert!(
+        usage
+            .push(early.as_bytes(), "up", UsageMode::Typed)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        usage
+            .push(late.as_bytes(), "up", UsageMode::Typed)
+            .unwrap()
+            .is_none()
+    );
+    let closing = serde_json::to_value(usage.finish().unwrap().pop().unwrap().body).unwrap();
+    let details = closing.pointer("/usage/prompt_tokens_details").unwrap();
+    assert_eq!(details.get("cached_tokens").unwrap(), 3_i64);
+    assert_eq!(details.get("web_search_requests").unwrap(), 1_i64);
+    assert!(details.get("audio_tokens").is_none());
 }
 
 #[test]
@@ -466,11 +496,9 @@ fn reasoning_is_bounded_across_individually_valid_events() {
         })
         .count();
     assert_eq!(accepted, 128);
-    assert!(
-        usage
-            .push(chunk.as_bytes(), "up", UsageMode::Typed)
-            .is_err()
-    );
+    usage
+        .push(chunk.as_bytes(), "up", UsageMode::Typed)
+        .unwrap_err();
 }
 
 #[rstest]
