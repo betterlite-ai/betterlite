@@ -1,7 +1,9 @@
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::bedrock_dispatch::frames::projection::{Projection, typed_frame};
 use crate::openai_dispatch::{Image, Options, ReportedCost, ReportedUsage};
-use betterlite_http::{error::HttpError, proxy::stream::BodyStream};
+use betterlite_core::api::response_synthetic_events::chunks::payload_bytes;
+use betterlite_http::error::HttpError;
+use betterlite_http::proxy::{limits::TransportLimits, stream::BodyStream};
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat_choices::stream::rename_reasoning;
 use betterlite_openai::text_completion_stream::chat_chunk;
@@ -24,7 +26,7 @@ use betterlite_streaming::streamed_response_assembly::response::Response;
 use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
 use betterlite_tokenizer::image::settings::Settings;
 use betterlite_tokenizer::image::tokens::{self, Mode, calculate_img_tokens};
-use futures_util::{Stream, StreamExt as _, stream};
+use futures_util::{Stream, StreamExt as _, TryStreamExt as _};
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
 use std::io;
@@ -33,6 +35,7 @@ use uuid::Uuid;
 mod reasoning;
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
 const REPEATED_CHUNK_LIMIT: usize = 100;
+const RESPONSE_LIMIT: usize = TransportLimits::DEFAULT.body_bytes;
 pub struct WrapperSource<'call> {
     pub provider: &'call str,
     pub kind: ProviderKind,
@@ -78,52 +81,48 @@ impl WrapperSource<'_> {
         });
         let mut wrapper = Self::reader(self.provider, self.model.to_owned(), options);
         wrapper.decode.kind = self.kind;
-        let state = Wrapped {
-            source: Some(chunks),
-            wrapper,
-            provider: self.provider.to_owned(),
-        };
-        stream::try_unfold(state, next_wrapped).boxed()
-    }
-}
-struct Wrapped<S> {
-    source: Option<S>,
-    wrapper: StreamWrapper,
-    provider: String,
-}
-async fn next_wrapped<S, E>(
-    mut state: Wrapped<S>,
-) -> Result<Option<(Vec<u8>, Wrapped<S>)>, HttpError>
-where
-    S: Stream<Item = Result<ProviderChunk, E>> + Send + Unpin,
-    E: Display,
-{
-    let provider = &state.provider;
-    if let Some(source) = state.source.as_mut() {
-        while let Some(input) = source.next().await {
-            let chunk = input.map_err(|error| failed(provider, &error, "source"))?;
-            let ready = match state.wrapper.push(&chunk) {
-                Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => break,
-                result => result.map_err(|error| failed(provider, &error, "shaped"))?,
-            };
-            if let Some(shaped) = ready
-                && let Some(bytes) = frame(&state.wrapper, &shaped)
-                    .map_err(|error| failed(provider, &error, "written"))?
-            {
-                return Ok(Some((bytes, state)));
+        let provider = self.provider.to_owned();
+        Box::pin(async_stream::stream! {
+            let mut remaining = RESPONSE_LIMIT;
+            let mut source = chunks.map_err(|error| failed(&provider, &error, "source"));
+            while let Some(input) = source.next().await {
+                let chunk = match input.and_then(|item| charge(item, &mut remaining)) {
+                    Ok(chunk) => chunk,
+                    Err(error) => { yield Err(error); return; }
+                };
+                let shaped = match wrapper.push(&chunk) {
+                    Ok(Some(shaped)) => shaped,
+                    Ok(None) => continue,
+                    Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => break,
+                    Err(error) => { yield Err(failed(&provider, &error, "shaped")); return; }
+                };
+                match frame(&wrapper, &shaped) {
+                    Ok(Some(bytes)) => yield Ok(bytes),
+                    Ok(None) => {}
+                    Err(error) => { yield Err(failed(&provider, &error, "written")); return; }
+                }
             }
-        }
-        state.source = None;
+            drop(source);
+            while let Some(ended) = wrapper.finish() {
+                let result = ended.and_then(|chunk| frame(&wrapper, &chunk).map_err(WrapperError::Usage));
+                if let Err(error) = result { yield Err(failed(&provider, &error, "ended")); return; }
+                if let Ok(Some(bytes)) = result { yield Ok(bytes); }
+            }
+        })
     }
-    while let Some(ended) = state.wrapper.finish() {
-        let chunk = ended.map_err(|error| failed(provider, &error, "ended"))?;
-        if let Some(bytes) =
-            frame(&state.wrapper, &chunk).map_err(|error| failed(provider, &error, "ended"))?
-        {
-            return Ok(Some((bytes, state)));
-        }
-    }
-    Ok(None)
+}
+fn charge(chunk: ProviderChunk, remaining: &mut usize) -> Result<ProviderChunk, HttpError> {
+    let bytes = match &chunk {
+        ProviderChunk::Bytes(data) => data.len(),
+        ProviderChunk::Text(text) => text.len(),
+        ProviderChunk::Json(value) => payload_bytes(value),
+        ProviderChunk::Generic(value) => payload_bytes(value),
+    };
+    let cost = bytes.max(size_of::<StreamChunk>());
+    *remaining = remaining.checked_sub(cost).ok_or(HttpError::TooLarge {
+        limit: RESPONSE_LIMIT,
+    })?;
+    Ok(chunk)
 }
 fn frame(wrapper: &StreamWrapper, chunk: &StreamChunk) -> serde_json::Result<Option<Vec<u8>>> {
     let counted = reasoning::with_reasoning_details(chunk, &wrapper.shaper.chunks);

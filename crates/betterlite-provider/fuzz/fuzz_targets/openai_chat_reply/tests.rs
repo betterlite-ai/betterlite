@@ -4,17 +4,23 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::error::HttpError;
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_http::proxy::{ProxiedClient, base_builder};
+use betterlite_http_fixture::server::serve;
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_openai::chat::ChatRequest;
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use betterlite_prompts::media::limits::MAX_REMOTE_URLS;
 use betterlite_prompts::media_fetch::error::ImageFetchError;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
 use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, consolidate, frame};
 use betterlite_provider::openai_dispatch::{Options, QuotedCost, completion};
+use betterlite_provider::stream_frames::WrapperSource;
 use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
+use betterlite_streaming::provider_chunk_decode::chunk::{ProviderChunk, ProviderKind};
 use futures_executor::block_on;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
+use rstest::rstest;
 use std::collections::BTreeMap;
 use std::fs;
 use std::future::{Future, ready};
@@ -22,6 +28,7 @@ use std::path::Path;
 use std::str;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 use tokio::sync::Mutex;
 
 #[test]
@@ -459,17 +466,90 @@ async fn replays_the_priority_finish() {
     assert!(str::from_utf8(usage).unwrap().contains(tier));
 }
 
-#[test]
-fn replays_the_read_error_without_a_finish() {
-    let first = br#"data: {"model":"up","choices":[{"index":0,"delta":{"content":"Hello."}}]}
+const FIRST_EVENT: &[u8] =
+    br#"data: {"model":"up","choices":[{"index":0,"delta":{"content":"Hello."}}]}
 
 "#;
-    let input = stream::iter([Ok(first.to_vec()), Err(HttpError::Timeout)]).boxed();
+
+#[test]
+fn replays_the_read_error_without_a_finish() {
+    let input = stream::iter([Ok(FIRST_EVENT.to_vec()), Err(HttpError::Timeout)]).boxed();
     let mut output = consolidate(input, UPLOAD, None);
     let content = block_on(output.try_next()).unwrap().unwrap();
     assert!(str::from_utf8(&content).unwrap().contains("Hello."));
     block_on(output.try_next()).unwrap_err();
     assert!(block_on(output.try_next()).unwrap().is_none());
+}
+
+#[test]
+fn replays_the_late_timeout() {
+    let input = stream::iter([Ok(length_event().to_vec()), Err(HttpError::Timeout)]).boxed();
+    let mut output = consolidate(input, UPLOAD, None);
+    block_on(output.try_next()).unwrap().unwrap();
+    block_on(output.try_next()).unwrap_err();
+    assert!(block_on(output.try_next()).unwrap().is_none());
+}
+
+fn length_event() -> &'static [u8] {
+    let source = include_str!("../../corpus/openai_chat_reply/stream-length");
+    let (event, _) = source.split_once("data: [DONE]").unwrap();
+    event.as_bytes()
+}
+
+#[rstest]
+#[case::before_finish(FIRST_EVENT, false)]
+#[case::after_finish(length_event(), true)]
+#[tokio::test]
+async fn replays_the_disconnect(#[case] event: &[u8], #[case] finished: bool) {
+    let mut reply = b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n".to_vec();
+    reply.extend_from_slice(event);
+    let server = serve(reply, Duration::ZERO).unwrap();
+    let response = base_builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap()
+        .get(format!("http://{}/", server.address))
+        .send()
+        .await
+        .unwrap();
+    let body = response
+        .bytes_stream()
+        .map_ok(|bytes| bytes.to_vec())
+        .map_err(HttpError::Request);
+    let frames = consolidate(body.boxed(), UPLOAD, None)
+        .try_collect::<Vec<_>>()
+        .await;
+    server.finish().unwrap();
+    if finished {
+        check_stream(b"stream-length", &frames.unwrap());
+    } else {
+        frames.unwrap_err();
+    }
+}
+
+#[test]
+fn replays_the_response_limit() {
+    let request = ChatRequest::parse(br#"{"model":"up","messages":[],"stream":true}"#).unwrap();
+    let source = WrapperSource {
+        provider: "predibase",
+        kind: ProviderKind::Builtin,
+        request: &request,
+        model: "up",
+    };
+    let limit = TransportLimits::DEFAULT.body_bytes;
+    let mut line = br#"data: {"token":{"text":"hi"}}"#.to_vec();
+    line.resize(65_536, b' ');
+    let count = limit.checked_div(line.len()).unwrap();
+    let chunks = stream::iter(
+        (0..=count).map(move |_| Ok::<_, HttpError>(ProviderChunk::Bytes(line.clone()))),
+    );
+    let mut frames = source.frames(chunks);
+    let accepted = block_on(frames.by_ref().take(count).try_collect::<Vec<_>>()).unwrap();
+    assert_eq!(accepted.len(), count);
+    let error = block_on(frames.try_next()).unwrap_err();
+    assert!(matches!(error, HttpError::TooLarge { limit: cap } if cap == limit));
+    assert!(block_on(frames.try_next()).unwrap().is_none());
 }
 
 #[test]

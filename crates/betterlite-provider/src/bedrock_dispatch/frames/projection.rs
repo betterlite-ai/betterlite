@@ -1,10 +1,11 @@
-use super::{DONE, encode, events, failure::Failure, usage::UsageRecord};
+use super::{DONE, InputError, encode, events, failure::Failure, usage::UsageRecord};
 use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime as Runtime;
 use crate::openai_dispatch::{Options, ReportedCost, ReportedUsage};
 use crate::stream_frames::{Event, StreamUsageState as State, WrapperSource};
 use betterlite_bedrock::converse_events::response::{ConverseChunk, ConverseDelta};
 use betterlite_bedrock::{converse_usage::Usage as ConverseUsage, invoke_events::DecoderClock};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
+use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{limits::TransportLimits, stream::BodyStream};
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat_choices::stream::chunk_parser;
@@ -191,20 +192,16 @@ impl Assembly {
     fn push(&mut self, bytes: &[u8]) -> io::Result<Emission> {
         let mut row: Event = from_slice(bytes)?;
         if row.error.is_some() {
-            return encode(&row)
-                .map(Emission::Terminal)
-                .map_err(io::Error::other);
+            return Ok(Emission::Terminal(encode(&row).map_err(io::Error::other)?));
         }
         if self.feed.decode.options.send_stream_usage {
             self.remaining = self
                 .remaining
                 .checked_sub(bytes.len().max(size_of::<Record>()))
                 .ok_or_else(|| io::Error::other("chat stream exceeds the response limit"))?;
-            self.cost = row
-                .usage
-                .as_mut()
-                .and_then(|usage| usage.cost.take())
-                .or(self.cost.take());
+            if let Some(cost) = row.usage.as_mut().and_then(|usage| usage.cost.take()) {
+                self.cost = Some(cost);
+            }
         }
         let emission = match row.shape(&mut self.feed, &mut self.chunks) {
             Ok(true) => Emission::Frame(encode(&row).map_err(io::Error::other)?),
@@ -232,6 +229,10 @@ pub fn consolidate(body: BodyStream, request: &[u8], runtime: Option<Arc<Runtime
         };
         let mut input = events(body);
         while let Some(item) = input.next().await {
+            if let Err(InputError::Read(HttpError::Request(source))) = &item
+                && !source.is_timeout() && state.feed.decode.received_finish_reason.is_some() {
+                break;
+            }
             match item.map_err(io::Error::other).and_then(|bytes| state.push(&bytes)) {
                 Ok(Emission::Skip) => {}
                 Ok(Emission::Frame(bytes)) => yield Ok(bytes),
@@ -242,16 +243,14 @@ pub fn consolidate(body: BodyStream, request: &[u8], runtime: Option<Arc<Runtime
         if let Some(mut last) = state.last {
             if !state.feed.shaper.progress.sent_last_chunk {
                 let frame = finish_frame(&mut last, &mut state.feed.shaper);
-                let failed = frame.is_err();
+                if let Err(error) = frame { yield Err(error); return; }
                 yield frame;
-                if failed { return; }
             }
             if state.feed.decode.options.send_stream_usage {
                 let result = last.summarize(options, &state.chunks, state.cost, runtime.as_deref()).await;
                 let frame = result.and_then(|()| encode(&last).map_err(io::Error::other));
-                let failed = frame.is_err();
+                if let Err(error) = frame { yield Err(error); return; }
                 yield frame;
-                if failed { return; }
             }
         }
         yield Ok(DONE.to_vec());
