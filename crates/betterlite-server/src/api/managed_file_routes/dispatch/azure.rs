@@ -3,6 +3,8 @@ use super::{DeleteState, Failure, ProviderCall, ServerState, files_error, refuse
 use crate::api::file_content_route::open::{NoCache, NoMaterializer};
 use crate::redis_cloud_auth::{azure_http::AzureHttp, azure_runtime::ProductionClock};
 use crate::shared_ports::secrets::azure::{EntraTokens, ProductionAzureTokens};
+use AzureFilesError::{Endpoint, Files};
+use Reply::{Content, Object, Page};
 use betterlite_azure::azure_client_secret::provider::ProviderCache;
 use betterlite_azure::azure_client_secret::transport::{Clock, Transport};
 use betterlite_azure::azure_client_secret::{self, ClientSecretInput, SecretResolver};
@@ -14,9 +16,8 @@ use betterlite_azure::azure_username_password::provider::UsernamePasswordProvide
 use betterlite_azure::azure_username_password::transport::Transport as PasswordTransport;
 use betterlite_azure::azure_username_password::{UsernamePasswordError, UsernamePasswordInput};
 use betterlite_azure::credentials::cache::RefreshProviderCache;
-use betterlite_azure::credentials::source::{
-    CallableTokenProvider, CredentialSources, ProviderFailure, SourceFailure, TokenReply,
-};
+use betterlite_azure::credentials::source::{CallableTokenProvider as Provider, CredentialSources};
+use betterlite_azure::credentials::source::{ProviderFailure, SourceFailure, TokenReply};
 use betterlite_azure::endpoints::identity::client_identity;
 use betterlite_azure::endpoints::projection::{ClientIdentity, LiteLlmParams, SessionKind};
 use betterlite_azure::oidc_exchange::{self, AzureOidcExchange, OidcExchangeInput, transport};
@@ -25,13 +26,10 @@ use betterlite_core::api::file_provider_write::DeleteParams;
 use betterlite_openai::files::records::FileDeleted;
 use lru::LruCache;
 use secrecy::{ExposeSecret as _, SecretString};
-use std::error::Error;
-use std::sync::{Arc, Mutex};
+use std::{error::Error, sync::Arc, sync::Mutex};
 use tokio::{runtime::Handle, sync::OnceCell, task::JoinSet};
-
 pub mod password;
 mod tests;
-
 pub(super) async fn delete(
     state: &DeleteState,
     call: ProviderCall,
@@ -40,10 +38,9 @@ pub(super) async fn delete(
 ) -> Result<FileDeleted, Failure> {
     let server = Arc::clone(&state.server);
     let init = state.azure.get_or_try_init(|| async {
-        let http = Arc::new(AzureHttp {
-            runtime: Handle::current(),
-            client: server.shared.client.clone(),
-        });
+        let runtime = Handle::current();
+        let client = server.shared.client.clone();
+        let http = Arc::new(AzureHttp { runtime, client });
         Grants::new(&server, http, Arc::new(ProductionClock))
     });
     let grants = Arc::clone(init.await.map_err(|error| refused(500, &error))?);
@@ -57,30 +54,24 @@ pub(super) async fn delete(
             key: (identity, call.api_base.clone(), call.api_version.clone()),
             status: OnceCell::new(),
         };
-        open(&server, call, auth, &sources).map_err(|error| {
-            if let AzureFilesError::Endpoint { source } = &error {
-                return refused(source.status().unwrap_or(500), source);
-            }
-            refused(sources.status.into_inner().unwrap_or(500), &error)
+        open(&server, call, auth, &sources).map_err(|error| match error {
+            Endpoint { source } => refused(source.status().unwrap_or(500), &source),
+            other => refused(sources.status.into_inner().unwrap_or(500), &other),
         })
     });
     let joined = tasks.join_next().await;
     let opened = joined.ok_or_else(|| refused(500, &"Azure client missing"))?;
     let client = opened.map_err(|error| refused(500, &error))??;
-    let action = Operation::Delete(id);
-    match azure_files::call(&client, &state.server.shared.client, action).await {
+    let unexpected = "Expected a file deletion result";
+    match azure_files::call(&client, &state.server.shared.client, Operation::Delete(id)).await {
         Ok(Reply::Deleted(deleted)) => Ok(deleted),
-        Ok(Reply::Object(_) | Reply::Page(_) | Reply::Content(_)) => {
-            Err(refused(500, &"Expected a file deletion result"))
-        }
-        Err(AzureFilesError::Files { source }) => Err(files_error(source)),
+        Ok(Object(_) | Page(_) | Content(_)) => Err(refused(500, &unexpected)),
+        Err(Files { source }) => Err(files_error(source)),
         Err(error) => Err(refused(500, &error)),
     }
 }
-
 fn authentication(params: &DeleteParams<'_>) -> LiteLlmParams {
-    let auth = params.credentials;
-    let secret = |name: &str| auth?.values.get(name).cloned();
+    let secret = |name: &str| params.credentials?.values.get(name).cloned();
     let text = |name: &str| secret(name).map(|value| value.expose_secret().to_owned());
     LiteLlmParams {
         azure_ad_token: secret("azure_ad_token"),
@@ -96,7 +87,6 @@ fn authentication(params: &DeleteParams<'_>) -> LiteLlmParams {
         timeout: None,
     }
 }
-
 fn open(
     server: &ServerState,
     call: ProviderCall,
@@ -104,13 +94,12 @@ fn open(
     sources: &dyn CredentialSources,
 ) -> Result<Opened, AzureFilesError> {
     let sections = &server.config.sections;
-    let settings = ClientSettings {
-        api_base: call.api_base,
-        api_version: call.api_version,
-        api_key: call.api_key,
-    };
     Connection {
-        settings,
+        settings: ClientSettings {
+            api_base: call.api_base,
+            api_version: call.api_version,
+            api_key: call.api_key,
+        },
         params,
         is_async: true,
         supplied: None,
@@ -126,7 +115,6 @@ fn open(
     }
     .open()
 }
-
 type ClientKey = (ClientIdentity, Option<String>, Option<String>);
 pub(crate) struct Grants {
     exchange: AzureOidcExchange,
@@ -143,16 +131,16 @@ impl Grants {
         clock: Arc<Time>,
     ) -> Result<Arc<Self>, oidc_exchange::OidcExchangeError>
     where
-        Http: Transport + PasswordTransport + transport::Transport + 'static,
+        Http: Transport + transport::Transport + 'static,
+        Password<Http>: PasswordTransport,
         Time: Clock + transport::Clock + 'static,
     {
         let settings = &server.config.sections;
         let oidc = settings.azure_oidc_exchange.clone();
         let env = server.shared.environment.clone();
+        let password = Arc::new(Password(Arc::clone(&http)));
         let oidc_http = Arc::clone(&http);
-        let oidc_clock = Arc::clone(&clock);
-        let exchange = AzureOidcExchange::new(oidc, env, oidc_http, oidc_clock)?;
-        let password = Arc::new(Password(Arc::<Http>::clone(&http)));
+        let exchange = AzureOidcExchange::new(oidc, env, oidc_http, Arc::<Time>::clone(&clock))?;
         let service = settings.azure_client_secret.clone();
         let clients = ProviderCache::new(http, Arc::<Time>::clone(&clock), service);
         Ok(Arc::new(Self {
@@ -165,7 +153,6 @@ impl Grants {
         }))
     }
 }
-
 struct Sources<'call> {
     server: &'call ServerState,
     grants: &'call Grants,
@@ -173,12 +160,10 @@ struct Sources<'call> {
     // The callable SDK error carries only class and message. Keep the HTTP rejection local to this open.
     status: OnceCell<u16>,
 }
-type Token<'call> = Arc<dyn CallableTokenProvider + 'call>;
+type Token<'call> = Arc<dyn Provider + 'call>;
 type Source<'call> = Result<Token<'call>, SourceFailure>;
 struct Grant<F>(F);
-impl<F: Fn() -> Result<SecretString, E> + Send + Sync, E: Error> CallableTokenProvider
-    for Grant<F>
-{
+impl<F: Fn() -> Result<SecretString, E> + Send + Sync, E: Error> Provider for Grant<F> {
     fn token(&self) -> Result<TokenReply, ProviderFailure> {
         let token = (self.0)().map_err(|error| ProviderFailure {
             class: "ClientAuthenticationError".to_owned(),
@@ -187,18 +172,16 @@ impl<F: Fn() -> Result<SecretString, E> + Send + Sync, E: Error> CallableTokenPr
         Ok(TokenReply::Text(token))
     }
 }
-
 impl Sources<'_> {
-    fn provider(&self, scope: &str, fallback: bool) -> Token<'static> {
+    fn provider(&self, requested: &str, fallback: bool) -> Token<'static> {
         let mut environment = self.server.shared.environment.clone();
         if fallback {
             let kind = DefaultAzureCredential.as_str();
             environment.insert("AZURE_CREDENTIAL".to_owned(), kind.to_owned());
         }
-        Arc::new(EntraTokens {
-            tokens: ProductionAzureTokens { environment },
-            scope: scope.to_owned(),
-        })
+        let tokens = ProductionAzureTokens { environment };
+        let scope = requested.to_owned();
+        Arc::new(EntraTokens { tokens, scope })
     }
 }
 impl SecretResolver for Sources<'_> {
@@ -238,14 +221,13 @@ impl CredentialSources for Sources<'_> {
             UsernamePasswordProvider::new(&input, Some(&grants.host), http, clock).map(Arc::new)
         });
         let user = Arc::clone(cached.map_err(invalid)?);
-        let status = &self.status;
         Ok(Arc::new(Grant(move || {
             let reply = user.token();
             if let Err(UsernamePasswordError::Transport { source }) = &reply
                 && let Some(cause) = source.get_ref()
                 && let Some(GrantError::Rejected(code)) = cause.downcast_ref::<GrantError>()
             {
-                let _first = status.set(*code);
+                let _first = self.status.set(*code);
             }
             reply.map(|access| access.token)
         })))
@@ -265,7 +247,6 @@ impl CredentialSources for Sources<'_> {
         })
     }
 }
-
 fn invalid<Cause: Error>(error: Cause) -> SourceFailure {
     SourceFailure {
         class: "ValueError".to_owned(),

@@ -9,4 +9,7 @@ deviations:
   - what: Gemini file listing returns 400 instead of an unhandled NotImplementedError and 500.
     why: The provider does not support listing. A client can correct the request by choosing a supported operation.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/files/transformation.py#L386-L392
+  - what: File deletion returns 500 internal_server_error and sends no DELETE when the Azure password endpoint returns a complete grant with HTTP 403.
+    why: The pinned SDK accepts the grant and LiteLLM proceeds with deletion. A failed authentication response must never authorize a destructive request.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/azure/common_utils.py#L186-L196
 kept_bugs: []

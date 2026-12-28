@@ -10,7 +10,7 @@ use crate::api::batch_create_route::tests::{seen_lines, upstream};
 use crate::routes::tests::state_in;
 use axum::http::StatusCode;
 use betterlite_azure::azure_client_secret::SecretResolver as _;
-use betterlite_azure::azure_client_secret::transport::{HttpMethod, HttpReply};
+use betterlite_azure::azure_client_secret::transport::HttpMethod;
 use betterlite_azure::azure_default_chain::grant::{ClientSecretRecord, UsernamePasswordRecord};
 use betterlite_azure::azure_username_password::transport::{HttpRequest, Transport};
 use betterlite_azure::credentials::source::{
@@ -27,7 +27,6 @@ use betterlite_models::controls::call_params::TrustedCredentials;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
-use std::io;
 use std::sync::Arc;
 use tokio::runtime::Handle;
 use tokio::sync::OnceCell;
@@ -35,29 +34,27 @@ use tokio::task::JoinSet;
 
 struct TestSources;
 
-struct ServerFailure;
-
-impl Transport for ServerFailure {
-    fn send(&self, _request: &HttpRequest) -> io::Result<HttpReply> {
-        Ok(HttpReply {
-            status: 500,
-            body: SecretString::from("server unavailable"),
-        })
-    }
-}
-
-#[test]
-fn password_server_failure() {
-    let adapter = Password(Arc::new(ServerFailure));
-    let reply = adapter
-        .send(&HttpRequest {
+#[tokio::test]
+async fn password_server_failure() {
+    let (url, seen, _tasks) =
+        upstream(StatusCode::INTERNAL_SERVER_ERROR, "server unavailable").await;
+    let (server, _) = gateway("");
+    let adapter = Password(Arc::new(AzureHttp {
+        runtime: Handle::current(),
+        client: server.shared.client.clone(),
+    }));
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || {
+        adapter.send(&HttpRequest {
             method: HttpMethod::Post,
-            url: "https://authority.example/token".to_owned(),
+            url,
             query: Vec::new(),
             headers: Vec::new(),
             form: vec![("client_id".to_owned(), "client".to_owned())],
         })
-        .unwrap();
+    });
+    let reply = tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert_eq!(seen_lines(&seen), ["POST /v1 "]);
     assert_eq!(reply.status, 500);
     assert_eq!(reply.body.expose_secret(), "server unavailable");
 }
