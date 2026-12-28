@@ -3,20 +3,46 @@
 use super::ports::Ports;
 #[cfg(feature = "testing")]
 use super::{Fixture, settings};
-#[cfg(feature = "testing")]
-use crate::coordination_redis_routes::read::settings_response;
 use crate::coordination_redis_routes::{
     audit::{AuditAdmission, CoordinationRedisAudit, CoordinationRedisAuditEntry},
     invalidation::GeneralSettingsInvalidation,
     probe::{DisposableRedis, DisposableRedisFactory, ProbeFailure},
+    read::settings_response,
     settings::{CoordinationSettings, SettingsDecodeError, SettingsFailure, ValidationFailure},
+    state::CoordinationRedisRoutesState,
 };
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+use tokio::sync::Mutex;
+
+pub(super) fn offline_routes(
+    ports: Arc<Ports>,
+    environment: Arc<Mutex<BTreeMap<String, String>>>,
+) -> CoordinationRedisRoutesState {
+    let probe = OfflineProbe(LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment,
+    });
+    CoordinationRedisRoutesState {
+        settings: Arc::<Ports>::clone(&ports),
+        database: None,
+        invalidation: Arc::<Ports>::clone(&ports),
+        audit: ports,
+        config: Arc::new(ProxyConfigState::new(PathBuf::from("unused"), false)),
+        cache_is_redis: false,
+        #[cfg(not(feature = "testing"))]
+        secrets: probe.0.clone(),
+        #[cfg(feature = "testing")]
+        environment: Arc::default(),
+        probe: Arc::new(probe),
+    }
+}
 
 // B1653 supplies a case map and implements only the probe's build method.
 #[async_trait]
@@ -57,26 +83,20 @@ async fn only_the_oracle_probe_falls_back_to_the_case_map() {
 
 #[tokio::test]
 async fn offline_redis_source_uses_the_supplied_environment() {
-    let ports = Ports::default();
-    let secrets = LiveSecrets {
-        lookup: Arc::new(SecretLookup::environment_only()),
-        environment: Arc::default(),
-    };
-    assert_eq!(
-        ports.live_source(None, false, &secrets).await.unwrap(),
-        None
-    );
-    secrets
-        .environment
+    let environment = Arc::new(Mutex::new(BTreeMap::new()));
+    let mut state = offline_routes(Arc::new(Ports::default()), Arc::clone(&environment));
+    assert_eq!(settings_response(&state).await.unwrap().source, None);
+    environment
         .lock()
         .await
         .insert("REDIS_HOST".to_owned(), "redis.test".to_owned());
     assert_eq!(
-        ports.live_source(None, false, &secrets).await.unwrap(),
+        settings_response(&state).await.unwrap().source,
         Some("environment")
     );
+    state.cache_is_redis = true;
     assert_eq!(
-        ports.live_source(None, true, &secrets).await.unwrap(),
+        settings_response(&state).await.unwrap().source,
         Some("cache_backend")
     );
 }
@@ -117,7 +137,7 @@ impl GeneralSettingsInvalidation for Ports {
         Ok(())
     }
 }
-pub(super) struct OfflineProbe(pub(super) LiveSecrets);
+struct OfflineProbe(LiveSecrets);
 
 #[async_trait]
 impl DisposableRedisFactory for OfflineProbe {
