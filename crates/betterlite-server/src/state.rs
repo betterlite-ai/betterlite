@@ -71,12 +71,11 @@ pub mod team_budget_admission;
 pub mod trusted_network;
 pub mod virtual_key_auth;
 pub mod virtual_key_routes;
-
 use crate::api::responses_routes::polling;
 use crate::app::inference::router_calls::slot;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::{io_token_limits, routing_budgets, routing_state::RoutingState};
-use crate::server::chat_setup::provider_call::Runtimes;
+use crate::server::chat_setup::provider_call::{Runtimes, embedding};
 use crate::server::error::ChatCallsError;
 use crate::state::shared::Shared;
 use betterlite_config::types::Config;
@@ -125,6 +124,7 @@ pub struct ServerState {
     pub auth_tag_budgets: auth_tag_budgets::Slot,
     pub auth_tenant_budgets: auth_tenant_budgets::Slot,
     pub azure_runtime: azure_runtime::Slot,
+    embedding_runtime: azure_runtime::Slot,
     pub budget_admission_handoff: budget_admission_handoff::Slot,
     pub callback_loggers: callback_loggers::Slot,
     pub central_auth_checks: central_auth_checks::Slot,
@@ -172,7 +172,6 @@ pub struct ServerState {
     pub virtual_key_auth: virtual_key_auth::Slot,
     pub virtual_key_routes: virtual_key_routes::Slot,
 }
-
 impl ServerState {
     // the slots resolve their settings once here, so a request never reads the config again
     #[expect(
@@ -185,6 +184,7 @@ impl ServerState {
         Self {
             config: config.clone(),
             responses_polling: polling::store(config),
+            embedding_runtime: embedding::runtime(config, &executor, &shared),
             executor,
             redactor,
             managed_batch_store: Mutex::new(None),
@@ -287,11 +287,11 @@ impl ServerState {
     #[must_use]
     pub(crate) fn embedding_runtimes(&self) -> Runtimes<'_> {
         Runtimes {
-            anthropic: None,
+            anthropic: self.anthropic_runtime.runtime.as_ref().ok(),
             regional: self.regional_runtime.runtime.as_ref().ok(),
             self_hosted: self.self_hosted_runtime.runtime.as_ref().ok(),
             subscription: Some(&self.subscription_runtime),
-            azure: &self.azure_runtime.composition,
+            azure: &self.embedding_runtime.composition,
             logging: None,
             legacy: Some(&self.shared.legacy_providers),
             system_messages_first: false,

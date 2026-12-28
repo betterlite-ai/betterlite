@@ -7,7 +7,9 @@ use betterlite_core::operation::embedding::{
 };
 use betterlite_openai::chat::deployment::Provider as DeploymentProvider;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::provider::embedding::Workers;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
@@ -21,6 +23,8 @@ use crate::server::chat_setup::provider_call::embedding::provider_embedding_with
 struct EmbeddingCalls {
     executor: Arc<ChatExecutor>,
     azure: Arc<Composition>,
+    anthropic: Option<Arc<AnthropicRuntime>>,
+    workers: Workers,
     regional: Option<Arc<RegionalRuntime>>,
     self_hosted: Option<Arc<SelfHostedRuntime>>,
     subscription: Option<Arc<SubscriptionRuntime>>,
@@ -54,7 +58,7 @@ impl EmbeddingCall for EmbeddingCalls {
                 &call.deployment,
                 call.request,
                 Runtimes {
-                    anthropic: None,
+                    anthropic: self.anthropic.as_ref(),
                     regional: self.regional.as_ref(),
                     self_hosted: self.self_hosted.as_ref(),
                     subscription: self.subscription.as_ref(),
@@ -63,6 +67,7 @@ impl EmbeddingCall for EmbeddingCalls {
                     legacy: self.legacy.as_ref(),
                     system_messages_first: false,
                 },
+                &self.workers,
             )
             .await
         };
@@ -102,6 +107,8 @@ pub(super) fn calls(
     Arc::new(EmbeddingCalls {
         executor,
         azure: Arc::clone(runtimes.azure),
+        anthropic: runtimes.anthropic.cloned(),
+        workers: Workers::default(),
         regional: runtimes.regional.cloned(),
         self_hosted: runtimes.self_hosted.cloned(),
         subscription: runtimes.subscription.cloned(),
