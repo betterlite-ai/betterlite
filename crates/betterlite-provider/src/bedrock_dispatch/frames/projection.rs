@@ -6,7 +6,8 @@ use betterlite_bedrock::converse_events::response::{ConverseChunk, ConverseDelta
 use betterlite_bedrock::{converse_usage::Usage as ConverseUsage, invoke_events::DecoderClock};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_http::proxy::{limits::TransportLimits, stream::BodyStream};
-use betterlite_models::{decisions::Json, model_registration::JsonObject};
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat_choices::stream::{chunk_parser, rename_reasoning};
 use betterlite_openai::chat_choices::wire::{StreamDelta, StreamReply};
 use betterlite_openai::stream::chunk::{Chunk, ChunkError};
@@ -264,12 +265,11 @@ fn delta_fields(choice: &mut Json) -> Option<&mut JsonObject> {
     }
     None
 }
-fn project<Tokens: DeserializeOwned + Serialize, Fill: FnOnce(&mut Tokens)>(
-    event: &[u8],
-    model: &str,
-    include_usage: bool,
-    fill: Fill,
-) -> Projection {
+fn project<Tokens, Fill>(event: &[u8], model: &str, include_usage: bool, fill: Fill) -> Projection
+where
+    Tokens: DeserializeOwned + Serialize,
+    Fill: FnOnce(&mut Tokens),
+{
     let mut body: JsonObject = from_slice(event)?;
     let usage = body.shift_remove("usage").filter(|_| include_usage);
     let mut extensions = Vec::new();

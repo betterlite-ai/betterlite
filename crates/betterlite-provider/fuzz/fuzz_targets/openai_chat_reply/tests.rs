@@ -5,6 +5,8 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::price_lookup::PriceLookup as _;
+use betterlite_models::tiered_pricing::coerce_cost_per_token;
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use betterlite_prompts::media::limits::MAX_REMOTE_URLS;
 use betterlite_prompts::media_fetch::error::ImageFetchError;
@@ -637,7 +639,7 @@ fn replays_the_repeated_stream() {
     "0.00509"
 )]
 #[case::per_unit(
-    "litellm_params: {model: openai/gpt-4o, input_cost_per_token: 0.00001, output_cost_per_token: 0.00002, input_cost_per_character: 0.001, input_cost_per_query: 0.002, input_cost_per_audio_per_second: 0.004, input_cost_per_video_per_second: 0.008}",
+    "litellm_params: {model: openai/gpt-4o, input_cost_per_token: 0.00001, output_cost_per_token: 0.00002, input_cost_per_query: 0.002, input_cost_per_audio_per_second: 0.004, input_cost_per_video_per_second: 0.008}\n    model_info: {input_cost_per_character: 0.001, output_cost_per_character: 0.001}",
     r#","prompt_tokens_details":{"text_tokens":5,"character_count":3,"query_count":2,"audio_length_seconds":1.5,"video_length_seconds":2.5}"#,
     "0.03309"
 )]
@@ -719,6 +721,17 @@ fn deployment_context(row: &str) -> StreamContext {
         runtime,
         residency: None,
     }
+}
+
+#[test]
+fn registers_model_info_output_character_rate() {
+    let context = deployment_context(
+        "litellm_params: {model: openai/gpt-4o, input_cost_per_token: 0.00001}\n    model_info: {output_cost_per_character: 0.001}",
+    );
+    let (source, key) = context.pricing.unwrap();
+    let prices = source.raw_cost_map_entry(&key).unwrap();
+    let output = coerce_cost_per_token(prices.get("output_cost_per_character")).unwrap();
+    assert_eq!(output, "0.001".parse::<Decimal>().unwrap());
 }
 
 #[rstest]

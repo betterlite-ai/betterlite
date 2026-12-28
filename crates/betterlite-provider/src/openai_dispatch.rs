@@ -1,13 +1,12 @@
 use betterlite_http::proxy::{ProxiedClient, StreamResponse};
-use betterlite_models::{controls::json_value::JsonValue, cost_breakdown::CostBreakdown};
+use betterlite_models::cost_breakdown::CostBreakdown;
 use betterlite_openai::chat::response::{ChatResponse, ChatUsage};
 use betterlite_openai::credentials::stream_options::apply_stream_options;
-use betterlite_openai::embedding::EmbeddingResponse;
-use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
+use betterlite_openai::{embedding::EmbeddingResponse, openai_base_config::CatalogCapabilities};
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use betterlite_streaming::stream_chunk_shaping::records::StreamOptions;
-use betterlite_streaming::stream_usage_assembly::UsageTokenCounter;
+use betterlite_streaming::stream_usage_assembly::UsageTokenCounter as Counter;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_tokenizer::count::request::{Message, MessageContent, Part};
 use betterlite_tokenizer::image::tokens::Mode;
@@ -32,9 +31,11 @@ use crate::prepared::body::headers::openai_headers;
 use crate::prepared::body::{authorization_value, chat_fields, encode, parse, request_fields};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
+use crate::provider::Adapter;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT as SENTINEL;
+use crate::stream_frames::image_tokens;
 use crate::transform_retry::{TransformRetry, send_with_retry};
-use crate::{provider::Adapter, stream_frames::image_tokens};
+use betterlite_models::controls::json_value::JsonValue;
 pub mod call;
 pub mod compose;
 pub mod dispatch;
@@ -44,7 +45,6 @@ pub mod fixtures;
 pub mod headers;
 pub mod logging;
 pub mod metadata;
-mod recovery;
 mod system_first;
 mod tests;
 pub mod text;
@@ -83,11 +83,10 @@ impl Adapter for OpenAi {
         deployment: &Deployment,
     ) -> Result<Upstream, OperationError> {
         let sent = send_with_retry(client, prepared, deployment, self).await?;
-        let Streaming(response) = sent else {
-            return Ok(sent);
-        };
-        let PreparedKind::Stream(chat) = prepared.kind() else {
-            return Err(unsupported());
+        let (chat, response) = match (prepared.kind(), sent) {
+            (PreparedKind::Stream(chat), Streaming(response)) => (chat, response),
+            (_, Streaming(_)) => return Err(unsupported()),
+            (_, other @ (Buffered(_) | Anthropic(_))) => return Ok(other),
         };
         let (mut head, lease, body) = response.into_parts();
         head.headers_mut().remove(CONTENT_LENGTH);
@@ -173,13 +172,11 @@ pub(crate) struct Image {
     pub(crate) detail: Mode,
 }
 impl Options {
-    pub async fn prompt<F: RemoteMediaFetcher>(
-        &mut self,
-        counter: &dyn UsageTokenCounter,
-        fetcher: Option<&F>,
-        chunks: &[Chunk],
-    ) -> i64 {
-        if chunks.iter().any(|chunk| chunk.usage.is_some()) {
+    pub async fn prompt<F>(&mut self, count: &dyn Counter, src: Option<&F>, rows: &[Chunk]) -> i64
+    where
+        F: RemoteMediaFetcher,
+    {
+        if rows.iter().any(|chunk| chunk.usage.is_some()) {
             return 0;
         }
         let mut images = Vec::new();
@@ -196,11 +193,11 @@ impl Options {
             });
         }
         let messages = self.messages.as_deref();
-        let Ok(text @ 1..) = counter.count_messages(&self.model, messages).await else {
+        let Ok(text @ 1..) = count.count_messages(&self.model, messages).await else {
             return 0;
         };
-        let additional = image_tokens(images, fetcher).await;
-        additional.map_or(0, |count| text.saturating_add(count))
+        let additional = image_tokens(images, src).await;
+        additional.map_or(0, |tokens| text.saturating_add(tokens))
     }
 }
 #[derive(Deserialize)]
@@ -258,12 +255,12 @@ fn chat_request(
     let mut fields = chat_fields(request, &chat.model, catalog, deployment)?;
     system_first::instructions_first(&mut fields, deployment)?;
     fields.shift_remove(SENTINEL);
-    let regional = deployment.regional.as_deref();
-    if regional.is_some_and(|runtime| runtime.hosted.experimental_handler) {
-        if request.stream || !request.passthrough.contains_key(SENTINEL) {
-            fields.insert(String::from("stream"), JsonValue::Bool(request.stream));
-        }
-    } else if request.stream {
+    let regional = deployment.regional.as_ref();
+    let experimental = regional.is_some_and(|runtime| runtime.hosted.experimental_handler);
+    if experimental && (request.stream || !request.passthrough.contains_key(SENTINEL)) {
+        fields.insert(String::from("stream"), JsonValue::Bool(request.stream));
+    }
+    if !experimental && request.stream {
         apply_stream_options(&mut fields, &deployment.api_base);
     }
     let http = PreparedHttp {
@@ -275,11 +272,9 @@ fn chat_request(
         body_limit: None,
     };
     // LiteLLM's for _ in range(2) resend loop runs only when litellm.drop_params is on
-    let attempts = if deployment.global_drop_params { 2 } else { 1 };
-    let retry = TransformRetry::bounded(attempts)?;
     Ok(wrap(Box::new(PreparedChat {
         http,
-        retry,
+        retry: TransformRetry::bounded(if deployment.global_drop_params { 2 } else { 1 })?,
         client_model: request.model.clone(),
     })))
 }
@@ -291,17 +286,20 @@ fn embedding_request(
     object.insert("model".to_owned(), JsonValue::Text(embedding.model.clone()));
     object.shift_remove("mock_response");
     object.shift_remove("mock_tool_calls");
-    let credential = deployment.credential();
-    let key = credential.ok_or(OperationError::MissingApiKey)?;
+    let bytes = encode(object)?;
+    let authorization = deployment
+        .credential()
+        .ok_or(OperationError::MissingApiKey)?;
     let mut headers = HeaderMap::new();
-    headers.insert(AUTHORIZATION, authorization_value(key.expose_secret())?);
+    let bearer = authorization_value(authorization.expose_secret())?;
+    headers.insert(AUTHORIZATION, bearer);
     headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     let http = PreparedHttp {
         method: Method::POST,
         url: deployment.endpoint_for("embeddings"),
         headers,
-        body: encode(object)?,
+        body: bytes,
         deadline: deployment.timeout,
         body_limit: Some(EMBEDDING_BODY_LIMIT),
     };
@@ -311,3 +309,5 @@ fn embedding_request(
         client_model: embedding.request.model.clone(),
     })))
 }
+
+mod recovery;

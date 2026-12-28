@@ -21,9 +21,8 @@ use betterlite_streaming::provider_chunk_decode::wrapper::{
 };
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::{
-    JsonObject as ShapingJsonObject, StreamChunk, StreamOptions,
+    JsonObject as ShapingJsonObject, JsonValue, StreamChunk, StreamOptions, Usage,
 };
-use betterlite_streaming::stream_chunk_shaping::records::{JsonValue, Usage};
 use betterlite_streaming::stream_usage_assembly::{UsageTokenCounter, wire};
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use betterlite_streaming::streamed_response_assembly::response::{ChatResponse, Response};
@@ -72,7 +71,6 @@ impl WrapperSource<'_> {
         };
         StreamWrapper::new(name, setup)
     }
-
     #[must_use]
     pub fn frames<S, E>(self, chunks: S) -> BodyStream
     where
@@ -93,9 +91,8 @@ impl WrapperSource<'_> {
                     Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => break,
                     result => result.map_err(|error| failed(&provider, &error, "shaped"))?,
                 };
-                if let Some(chunk) = item
-                    && let Some(bytes) = frame(&stream, &chunk).map_err(|error| failed(&provider, &error, "written"))?
-                {
+                let Some(chunk) = item else { continue };
+                if let Some(bytes) = frame(&stream, &chunk).map_err(|error| failed(&provider, &error, "written"))? {
                     yield bytes;
                 }
             }
@@ -135,7 +132,10 @@ pub(crate) struct Event {
     #[serde(flatten)]
     pub(crate) extra: JsonObject,
 }
-pub(crate) async fn image_tokens<F: Fetch>(urls: Vec<Image>, src: Option<&F>) -> Option<i64> {
+pub(crate) async fn image_tokens<F>(urls: Vec<Image>, src: Option<&F>) -> Option<i64>
+where
+    F: Fetch,
+{
     let mut sum = 0_i64;
     let mut remaining = 0..MAX_REMOTE_URLS;
     for Image { mut url, detail } in urls {

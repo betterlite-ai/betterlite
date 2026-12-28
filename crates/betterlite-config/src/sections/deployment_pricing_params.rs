@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, mem};
 
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use serde_json::value::RawValue;
+use serde_json::{from_slice, from_str, to_vec, value::RawValue};
 use serde_with::{VecSkipError, serde_as};
 
 use betterlite_models::decisions::{Extra, Json};
@@ -26,14 +26,16 @@ struct RawDeployment<V> {
     // the input struct itself, not an Option: a "?" path would hide unknown keys from the unsupported report
     #[serde(default = "DeploymentPricingInput::default")]
     litellm_params: DeploymentPricingInput<V>,
-    #[serde(default = "RawInfo::default")]
-    model_info: RawInfo<Option<V>>,
+    #[serde(default = "InfoRates::default")]
+    model_info: InfoRates<Option<V>, Option<Schedule<String>>>,
 }
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq, Eq)]
 #[serde(default)]
-struct RawInfo<V> {
-    off_peak_pricing: Option<Schedule<String>>,
+pub struct InfoRates<V, OffPeak> {
+    off_peak_pricing: OffPeak,
     output_cost_per_token: V,
+    input_cost_per_character: V,
+    output_cost_per_character: V,
     #[serde(rename = "cache_read_input_token_cost")]
     cache_read: V,
     #[serde(rename = "cache_creation_input_token_cost")]
@@ -128,14 +130,7 @@ pub struct Settings {
     pub deployments: Vec<DeploymentPricing>,
     // Keep model_info rates separate so routing strategies still see only the declared parameter prices.
     pub off_peak: Vec<Option<Schedule<Decimal>>>,
-    pub info_rates: Vec<InfoRates>,
-}
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct InfoRates {
-    output_token: Option<Decimal>,
-    cache_read: Option<Decimal>,
-    cache_write: Option<Decimal>,
-    tiered_pricing: Option<Json>,
+    pub info_rates: Vec<InfoRates<Option<Decimal>, ()>>,
 }
 #[derive(Serialize)]
 pub struct ConfiguredPrices<'config> {
@@ -149,13 +144,12 @@ impl ConfiguredPrices<'_> {
     where
         F: Fn(&str) -> Option<Box<RawValue>>,
     {
-        let mut rates: Extra = serde_json::from_slice(&serde_json::to_vec(self)?)?;
+        let mut rates: Extra = from_slice(&to_vec(self)?)?;
         if rates.is_empty() {
             return Ok(rates);
         }
-        let backend = |name| -> serde_json::Result<Extra> {
-            lookup(name).map_or_else(|| Ok(Extra::new()), |raw| serde_json::from_str(raw.get()))
-        };
+        let backend =
+            |name| lookup(name).map_or_else(|| Ok(Extra::new()), |raw| from_str(raw.get()));
         let input = self.params.input_token.is_some();
         let tiered = self.params.tiered_pricing.is_some();
         let mut inherited = backend(model)?;
@@ -195,11 +189,14 @@ impl Settings {
         let mut params = self.deployments.get(index)?.clone();
         let info = self.info_rates.get(index)?;
         params.input_token = params.input_token.or(info_input);
-        params.output_token = params.output_token.or(info.output_token);
+        params.output_token = params.output_token.or(info.output_cost_per_token);
+        params.input_character = params.input_character.or(info.input_cost_per_character);
+        params.output_character = params.output_character.or(info.output_cost_per_character);
         params.cache_read_input_token = params.cache_read_input_token.or(info.cache_read);
         params.cache_write_input_token = params.cache_write_input_token.or(info.cache_write);
-        let table = &info.tiered_pricing;
-        params.tiered_pricing = params.tiered_pricing.or_else(|| table.clone());
+        params.tiered_pricing = params
+            .tiered_pricing
+            .or_else(|| info.tiered_pricing.clone());
         Some(ConfiguredPrices {
             params,
             off_peak_pricing: self.off_peak.get(index)?.as_ref(),
@@ -238,17 +235,19 @@ impl Section for ModelList<String> {
             deployments.push(pricing);
             let info = deployment.model_info;
             let block = info.off_peak_pricing;
-            off_peak.push(
-                block
-                    .map(|value| value.resolve(index, lookup))
-                    .transpose()?,
-            );
+            let schedule = block.map(|value| value.resolve(index, lookup));
+            off_peak.push(schedule.transpose()?);
             let rate = |wire: &str, value: Option<String>| {
                 let path = format!("model_list.{index}.model_info.{wire}");
                 resolve_number(value.map(RawNumber::Text), &path, lookup, parse_money)
             };
+            let input = rate("input_cost_per_character", info.input_cost_per_character)?;
+            let output = rate("output_cost_per_character", info.output_cost_per_character)?;
             info_rates.push(InfoRates {
-                output_token: rate("output_cost_per_token", info.output_cost_per_token)?,
+                off_peak_pricing: (),
+                output_cost_per_token: rate("output_cost_per_token", info.output_cost_per_token)?,
+                input_cost_per_character: input,
+                output_cost_per_character: output,
                 cache_read: rate("cache_read_input_token_cost", info.cache_read)?,
                 cache_write: rate("cache_creation_input_token_cost", info.cache_write)?,
                 tiered_pricing: info.tiered_pricing,
@@ -271,6 +270,8 @@ fn first_container_path(loose: &ModelList<Json>) -> Option<String> {
         let info = &deployment.model_info;
         for (wire, value) in [
             ("output_cost_per_token", &info.output_cost_per_token),
+            ("input_cost_per_character", &info.input_cost_per_character),
+            ("output_cost_per_character", &info.output_cost_per_character),
             ("cache_read_input_token_cost", &info.cache_read),
             ("cache_creation_input_token_cost", &info.cache_write),
         ] {
@@ -290,7 +291,7 @@ fn normalize(fields: &mut Extra) {
         }
     }
     if let Some(Json::List(tiers)) = fields.get_mut("tiered_pricing") {
-        const FIELDS: &str = "range max_results_range input_cost_per_token output_cost_per_token output_cost_per_reasoning_token cache_read_input_token_cost cache_creation_input_token_cost input_cost_per_query";
+        const FIELDS: &str = "range max_results_range input_cost_per_token output_cost_per_token output_cost_per_reasoning_token cache_read_input_token_cost cache_creation_input_token_cost cache_creation_input_token_cost_above_1hr input_cost_per_query";
         for tier in tiers {
             if let Json::Object(row) = tier {
                 row.retain(|key, _| FIELDS.split_whitespace().any(|field| field == key));
