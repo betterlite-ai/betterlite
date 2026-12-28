@@ -16,9 +16,24 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::{JoinSet, yield_now};
 
 use super::support::{NoopOidc, block, environment, live};
-use crate::coord_redis_boot::env_refs::{ReferenceRead, resolve_params};
+use crate::coord_redis_boot::env_refs::{
+    EnvironmentSecrets, ReferenceRead, ResolveContext, resolve_params,
+};
 use crate::coord_redis_boot::error::CoordRedisError;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
+
+#[tokio::test]
+async fn oracle_context_resolves_a_host_and_flag_without_a_manager() {
+    let env = environment(&[("HOST", "redis.internal"), ("FLAG", "true")]);
+    let context = ResolveContext {
+        secrets: &EnvironmentSecrets,
+        env: &env,
+    };
+    let config = block(r#"{"host":"os.environ/HOST","ssl":"os.environ/FLAG"}"#);
+    let params = resolve_params(&config, &context).await.unwrap();
+    assert_eq!(params.host.as_deref(), Some("redis.internal"));
+    assert_eq!(params.ssl, Some(true));
+}
 
 #[tokio::test]
 async fn resolve_params_replaces_a_prefixed_value_from_the_environment() {

@@ -155,6 +155,19 @@ async fn live_usage_stops_at_malformed_cluster_nodes() {
 }
 
 #[tokio::test]
+async fn live_usage_preserves_the_override_error_before_lazy_client_reads() {
+    let reader = manager(&[]);
+    let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    let config = params(r#"{"host":"cache", "socket_timeout":[]}"#);
+    let error = usage_reads(&config, &secrets).await.unwrap_err();
+    assert!(matches!(error, CoordRedisError::Overrides { .. }));
+    assert_eq!(
+        reader.reads.lock().unwrap().last().map(String::as_str),
+        Some("REDIS_CLUSTER_NODES")
+    );
+}
+
+#[tokio::test]
 async fn live_db_attaches_the_manager_url() {
     let fixture = RedisFixture::start().await.unwrap();
     let reader = manager(&[("SAVED_URL", fixture.as_ref())]);

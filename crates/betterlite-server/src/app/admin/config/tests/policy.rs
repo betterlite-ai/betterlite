@@ -242,14 +242,16 @@ async fn oneshot_ptu_and_redis_observe_environment_exports_after_mount() {
     let mut live = environment.lock().await;
     live.insert(PTU_COST_ATTRIBUTION_ENV_VAR.to_owned(), "True".to_owned());
     live.insert("REDIS_HOST".to_owned(), "cache".to_owned());
+    live.insert("COORD_SSL".to_owned(), "true".to_owned());
     drop(live);
     assert!(ptu.enabled().await);
     assert!(ptu.configured());
     let saved = redis
-        .decode(br#"{"settings":{"host":"os.environ/REDIS_HOST"}}"#)
+        .decode(br#"{"settings":{"host":"os.environ/REDIS_HOST","ssl":"os.environ/COORD_SSL"}}"#)
         .unwrap();
     let params = redis.validated_params(&saved).await.unwrap();
     assert_eq!(params.host.as_deref(), Some("cache"));
+    assert!(params.ssl.is_none());
     let reply = settings_response(&ports.coordination).await.unwrap();
     assert_eq!(reply.source, Some("environment"));
     environment
