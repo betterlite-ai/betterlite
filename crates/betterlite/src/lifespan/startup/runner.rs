@@ -29,7 +29,7 @@ use crate::background_jobs::ModelInfoRefresh;
 use crate::deployment_sync::ports::DatabaseHandle;
 use crate::lifespan::error::{LifespanError, StepError};
 use crate::lifespan::guardrail_classes::mcp_ports::{McpFill, fill};
-use crate::lifespan::ports::ModelInfoRefreshRequest;
+use crate::lifespan::ports::{Env, ModelInfoRefreshRequest};
 use crate::lifespan::started::config_sync::ConfigSync;
 use crate::lifespan::started::model_sync::ModelSync;
 use crate::startup_checks::database_steps::OpenDatabase;
@@ -51,6 +51,7 @@ pub(super) struct Assembled {
     pub(super) config_sync: ConfigSync,
     pub(super) chat: ChatExecutor,
     pub(super) aws: Arc<AwsCredentialChain>,
+    pub(super) process_environment: Env,
     pub(super) cli: SharedCli,
 }
 
@@ -93,6 +94,7 @@ impl Booting<'_, '_> {
             config_sync,
             chat: resolved.chat,
             aws: Arc::new(resolved.aws),
+            process_environment: resolved.references,
             cli,
         };
         Box::pin(self.finish(first, assembled, built)).await

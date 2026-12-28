@@ -2,29 +2,106 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_db::postgres_store::errors::{DbError, backend};
+use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::worker_heartbeat::{
-    HostnameError, PostgresDatabase, ProxyWorkerHeartbeat, WorkerIdentity,
+    HeartbeatDatabase, HeartbeatFuture, HostnameError, PostgresDatabase, ProxyWorkerHeartbeat,
+    WorkerIdentity,
 };
 use deadpool_postgres::Client;
+use tokio::time::error::Elapsed;
 use tokio::time::timeout;
 
 use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::deployment_sync::ports::DatabaseHandle;
 
-// An interrupted query must not outlive its checkout on a pooled connection.
-struct Pending(Option<PostgresDatabase<Client>>);
+// A checkout with an interrupted transaction must never return to the pool.
+struct Pending(Option<Client>);
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        if let Some(database) = self.0.take() {
-            drop(Client::take(database.client));
+        if let Some(client) = self.0.take() {
+            drop(Client::take(client));
         }
     }
 }
 
-enum HeartbeatOp {
-    Beat,
-    Deregister,
+#[derive(Debug, thiserror::Error)]
+enum HeartbeatError {
+    #[error(transparent)]
+    Database(#[from] DbError),
+    #[error(transparent)]
+    Timeout(#[from] Elapsed),
+}
+
+enum Statement<'args> {
+    Upsert(&'args str, &'args str),
+    Prune(f64),
+    Deregister(&'args str),
+    Count(f64),
+}
+
+struct HeartbeatStore<'database>(&'database PostgresStore);
+
+impl HeartbeatStore<'_> {
+    async fn execute(&self, statement: Statement<'_>) -> Result<Vec<Option<i32>>, DbError> {
+        let mut pending = Pending(None);
+        let client = pending.0.insert(self.0.session().await?);
+        let transaction = client.transaction().await.map_err(backend)?;
+        // The server deadline stays on this transaction even through a transaction pooler.
+        transaction
+            .batch_execute("SET LOCAL statement_timeout = '10s'")
+            .await
+            .map_err(backend)?;
+        let database = PostgresDatabase {
+            client: transaction,
+        };
+        let rows = match statement {
+            Statement::Upsert(worker, host) => {
+                database.upsert(worker, host).await.map(|()| Vec::new())
+            }
+            Statement::Prune(seconds) => database.prune(seconds).await.map(|()| Vec::new()),
+            Statement::Deregister(worker) => database.deregister(worker).await.map(|()| Vec::new()),
+            Statement::Count(seconds) => database.count_live_workers(seconds).await,
+        }
+        .map_err(backend)?;
+        // A write that times out before its response cannot reach this commit.
+        database.client.commit().await.map_err(backend)?;
+        pending.0 = None;
+        Ok(rows)
+    }
+
+    async fn run(&self, statement: Statement<'_>) -> Result<Vec<Option<i32>>, HeartbeatError> {
+        timeout(Duration::from_secs(5), self.execute(statement))
+            .await?
+            .map_err(HeartbeatError::from)
+    }
+}
+
+impl HeartbeatDatabase for HeartbeatStore<'_> {
+    type Error = HeartbeatError;
+
+    fn upsert<'db>(
+        &'db self,
+        worker: &'db str,
+        host: &'db str,
+    ) -> HeartbeatFuture<'db, (), Self::Error> {
+        Box::pin(async move { self.run(Statement::Upsert(worker, host)).await.map(drop) })
+    }
+
+    fn prune(&self, seconds: f64) -> HeartbeatFuture<'_, (), Self::Error> {
+        Box::pin(async move { self.run(Statement::Prune(seconds)).await.map(drop) })
+    }
+
+    fn deregister<'db>(&'db self, worker: &'db str) -> HeartbeatFuture<'db, (), Self::Error> {
+        Box::pin(async move { self.run(Statement::Deregister(worker)).await.map(drop) })
+    }
+
+    fn count_live_workers(
+        &self,
+        seconds: f64,
+    ) -> HeartbeatFuture<'_, Vec<Option<i32>>, Self::Error> {
+        Box::pin(self.run(Statement::Count(seconds)))
+    }
 }
 
 // B731's heartbeat over the proxy's pool: every statement is best effort and its failure only reaches the debug log.
@@ -44,60 +121,19 @@ impl PostgresHeartbeat {
             database,
         })
     }
-
-    async fn execute(&self, op: HeartbeatOp) -> Result<(), DbError> {
-        let mut pending = Pending(None);
-        let client = self.database.store.session().await?;
-        let database = pending.0.insert(PostgresDatabase { client });
-        // Use autocommit so a failed prune cannot undo the worker's upsert.
-        let previous: String = database
-            .client
-            .query_one("SHOW statement_timeout", &[])
-            .await
-            .map_err(backend)?
-            .try_get(0)
-            .map_err(backend)?;
-        database
-            .client
-            .batch_execute("SET statement_timeout = '10s'")
-            .await
-            .map_err(backend)?;
-        match op {
-            HeartbeatOp::Beat => self.heartbeat.beat(database).await,
-            HeartbeatOp::Deregister => self.heartbeat.deregister(database).await,
-        }
-        database
-            .client
-            .query_one(
-                "SELECT set_config('statement_timeout', $1, false)",
-                &[&previous],
-            )
-            .await
-            .map_err(backend)?;
-        pending.0 = None;
-        Ok(())
-    }
-
-    async fn run(&self, op: HeartbeatOp) {
-        let action = match op {
-            HeartbeatOp::Beat => "write",
-            HeartbeatOp::Deregister => "deregister",
-        };
-        match timeout(Duration::from_secs(5), self.execute(op)).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::debug!("Proxy worker heartbeat {action} failed: {error}"),
-            Err(error) => tracing::debug!("Proxy worker heartbeat {action} failed: {error}"),
-        }
-    }
 }
 
 #[async_trait]
 impl WorkerHeartbeat for PostgresHeartbeat {
     async fn beat(&self) {
-        self.run(HeartbeatOp::Beat).await;
+        self.heartbeat
+            .beat(&HeartbeatStore(&self.database.store))
+            .await;
     }
 
     async fn deregister(&self) {
-        self.run(HeartbeatOp::Deregister).await;
+        self.heartbeat
+            .deregister(&HeartbeatStore(&self.database.store))
+            .await;
     }
 }

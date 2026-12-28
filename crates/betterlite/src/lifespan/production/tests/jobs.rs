@@ -127,6 +127,68 @@ async fn production_jobs_roll_back_the_first_beat_on_registration_error() {
     fixture.close_async().await.unwrap();
 }
 
+const DELAY_HEARTBEAT_INSERT: &str = r#"
+    CREATE SEQUENCE heartbeat_inserts;
+    CREATE SEQUENCE heartbeat_deletes;
+    CREATE FUNCTION delay_heartbeat_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+        PERFORM nextval('heartbeat_inserts');
+        PERFORM pg_advisory_xact_lock(7813);
+        RETURN NEW;
+    END; $$;
+    CREATE FUNCTION record_heartbeat_delete() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+        PERFORM nextval('heartbeat_deletes');
+        RETURN NULL;
+    END; $$;
+    CREATE TRIGGER delay_heartbeat BEFORE INSERT ON "LiteLLM_ProxyWorkerHeartbeat"
+        FOR EACH ROW EXECUTE FUNCTION delay_heartbeat_insert();
+    CREATE TRIGGER record_heartbeat_delete AFTER DELETE ON "LiteLLM_ProxyWorkerHeartbeat"
+        FOR EACH STATEMENT EXECUTE FUNCTION record_heartbeat_delete();
+"#;
+
+#[tokio::test]
+async fn production_jobs_discard_delayed_insert_on_startup_rollback() {
+    let fixture = provision().await;
+    let mut env = startup_database_environment(&fixture);
+    let observer = open_seeded_database(&env).await;
+    let store = &observer.handle.store;
+    let mut blocker = store.session().await.unwrap();
+    blocker.batch_execute(DELAY_HEARTBEAT_INSERT).await.unwrap();
+    let gate = "SELECT pg_advisory_xact_lock(7813)";
+    let held = blocker.transaction().await.unwrap();
+    held.batch_execute(gate).await.unwrap();
+    env.extend(environment_map(&[(
+        "PROXY_CONFIG_RELOAD_INTERVAL_SECONDS",
+        "invalid",
+    )]));
+    let mut inputs = lifespan_inputs(base_config(), env, Arc::new(detached_startup()));
+    let result = timeout(Duration::from_secs(15), startup::start(&mut inputs))
+        .await
+        .unwrap();
+    let Err(LifespanError::Step(error)) = result else {
+        panic!("the reload interval must fail registration");
+    };
+    assert_eq!(error.step, "register_jobs");
+    let attempts = "SELECT (SELECT is_called FROM heartbeat_inserts) AND (SELECT is_called FROM heartbeat_deletes)";
+    assert!(
+        held.query_one(attempts, &[])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    );
+    held.rollback().await.unwrap();
+    // Reacquiring the lock waits for the blocked insert transaction to finish.
+    timeout(Duration::from_secs(8), blocker.batch_execute(gate))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(workers(store).await, 0);
+    drop(blocker);
+    close_database(observer).await;
+    fixture.close_async().await.unwrap();
+}
+
 #[tokio::test]
 async fn production_jobs_share_only_enabled_transaction_buffers() {
     let source = "general_settings:\n  master_key: sk-test\n  use_redis_transaction_buffer: true\n";
@@ -306,16 +368,29 @@ async fn production_jobs_validate_the_first_database_settings(#[case] general: &
     fixture.close_async().await.unwrap();
 }
 
+const UNSTAGGERED: &str =
+    "general_settings:\n  master_key: sk-test\n  scheduled_job_stagger:\n    enabled: false\n";
+const DB_FALLBACK_HOUR: &str = r#","PROMETHEUS_FALLBACK_STATS_SEND_TIME_HOURS":"15""#;
+const YAML_FALLBACK_HOUR: &str = "  alerting: [slack]\nenvironment_variables:\n  PROMETHEUS_FALLBACK_STATS_SEND_TIME_HOURS: \"15\"\n";
+
 #[rstest]
-#[case::database_slack(MASTER, r#"{"alerting":["slack"]}"#)]
-#[case::yaml_slack(
-    "general_settings:\n  master_key: sk-test\n  alerting: [slack]\n",
-    "{}"
+#[case::database_slack("", r#"{"alerting":["slack"]}"#, DB_FALLBACK_HOUR, &[], 17)]
+#[case::yaml_slack("  alerting: [slack]\n", "{}", DB_FALLBACK_HOUR, &[], 17)]
+#[case::yaml_hour(YAML_FALLBACK_HOUR, "{}", "", &[], 17)]
+#[case::process_hour(
+    YAML_FALLBACK_HOUR,
+    "{}",
+    DB_FALLBACK_HOUR,
+    &[("PROMETHEUS_FALLBACK_STATS_SEND_TIME_HOURS", "11")],
+    19
 )]
 #[tokio::test]
 async fn production_jobs_query_and_schedule_fallbacks_with_database_prometheus(
-    #[case] yaml: &str,
+    #[case] yaml_extra: &str,
     #[case] general: &str,
+    #[case] db_hour: &str,
+    #[case] initial: &[(&str, &str)],
+    #[case] utc_hour: u32,
 ) {
     let fixture = provision().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -331,37 +406,44 @@ async fn production_jobs_query_and_schedule_fallbacks_with_database_prometheus(
     );
     let mut server = JoinSet::new();
     server.spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let variables = format!(
-        r#"{{"PROMETHEUS_URL":"http://{address}","PROMETHEUS_FALLBACK_STATS_SEND_TIME_HOURS":"15"}}"#
-    );
-    let mut inputs = stored_inputs(&fixture, yaml, general, &variables).await;
+    let variables = format!(r#"{{"PROMETHEUS_URL":"http://{address}"{db_hour}}}"#);
+    let yaml = format!("{UNSTAGGERED}{yaml_extra}");
+    let mut inputs = stored_inputs(&fixture, &yaml, general, &variables).await;
+    inputs.environment.extend(environment_map(initial));
     let started = startup::start(&mut inputs).await.unwrap().started;
     assert_eq!(queries.load(Ordering::SeqCst), 2);
     let scheduler = started.stop.scheduler.as_ref().unwrap().lock().await;
     let job = scheduler.get_job("prometheus_fallback_stats_job").unwrap();
     let midnight = Utc.with_ymd_and_hms(2026, 1, 15, 0, 0, 0).unwrap();
-    let nine_pacific = Utc.with_ymd_and_hms(2026, 1, 15, 17, 0, 0).unwrap();
-    assert_eq!(
-        job.trigger.next_fire_time(None, midnight),
-        Some(nine_pacific)
-    );
+    let expected = Utc.with_ymd_and_hms(2026, 1, 15, utc_hour, 0, 0).unwrap();
+    assert_eq!(job.trigger.next_fire_time(None, midnight), Some(expected));
     drop(scheduler);
     run_shutdown(&inputs, started).await;
     server.shutdown().await;
     fixture.close_async().await.unwrap();
 }
 
+const DB_EXPORT_LIMITS: &str =
+    r#"{"CLOUDZERO_EXPORT_INTERVAL_MINUTES":"13","CLOUDZERO_MAX_FETCHED_DATA_RECORDS":"invalid"}"#;
+
 #[rstest]
-#[case::defaults(&[], 3600)]
-#[case::configured(&[("CLOUDZERO_EXPORT_INTERVAL_MINUTES", "17"), ("CLOUDZERO_MAX_FETCHED_DATA_RECORDS", "128")], 1020)]
+#[case::defaults(MASTER, DB_EXPORT_LIMITS, &[], 3600)]
+#[case::configured(MASTER, DB_EXPORT_LIMITS, &[("CLOUDZERO_EXPORT_INTERVAL_MINUTES", "17"), ("CLOUDZERO_MAX_FETCHED_DATA_RECORDS", "128")], 1020)]
+#[case::yaml(
+    "general_settings:\n  master_key: sk-test\nenvironment_variables:\n  CLOUDZERO_EXPORT_INTERVAL_MINUTES: \"13\"\n  CLOUDZERO_MAX_FETCHED_DATA_RECORDS: invalid\n",
+    "{}",
+    &[],
+    3600
+)]
 #[tokio::test]
 async fn production_jobs_keep_startup_export_limits_for_database_callbacks(
+    #[case] yaml: &str,
+    #[case] variables: &str,
     #[case] initial: &[(&str, &str)],
     #[case] seconds: u32,
 ) {
     let fixture = provision().await;
-    let variables = r#"{"CLOUDZERO_EXPORT_INTERVAL_MINUTES":"13","CLOUDZERO_MAX_FETCHED_DATA_RECORDS":"invalid"}"#;
-    let mut inputs = stored_inputs(&fixture, MASTER, "{}", variables).await;
+    let mut inputs = stored_inputs(&fixture, yaml, "{}", variables).await;
     inputs.environment.extend(environment_map(initial));
     let opened = open_seeded_database(&inputs.environment).await;
     let exports = r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES

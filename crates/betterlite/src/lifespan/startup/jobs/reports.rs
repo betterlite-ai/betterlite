@@ -130,7 +130,7 @@ impl Jobs<'_> {
     pub(super) fn exports(
         &self,
         database: &DatabaseHandle,
-        startup: &Env,
+        process: &Env,
     ) -> Arc<dyn SpendExports> {
         let client = Arc::new(self.assembled.chat.client.clone());
         let manager = &self.model.spend_leases.manager;
@@ -141,7 +141,7 @@ impl Jobs<'_> {
         let names = self.callback_names();
         let tasks = self.first.tasks.clone();
         let timezone_database = self.model.job_settings.timezones.clone();
-        let engines = self.engines(database, Arc::clone(&client), startup);
+        let engines = self.engines(database, Arc::clone(&client), process);
         let handle = database.clone();
         let build = async move {
             let (focus_factory, environment) = engines.await;
@@ -173,17 +173,17 @@ impl Jobs<'_> {
         &self,
         database: &DatabaseHandle,
         client: Arc<ProxiedClient>,
-        startup: &Env,
+        process: &Env,
     ) -> BoxFuture<'static, (FocusEngines, Env)> {
         let shared = Arc::clone(&self.assembled.shared.environment);
         let aws = Arc::clone(&self.assembled.aws);
         let store = Arc::clone(&database.store);
-        // Only these two CloudZero settings are constants loaded before add_deployment.
+        // LiteLLM loads these CloudZero constants before applying YAML or stored environment variables.
         let limits = [
             "CLOUDZERO_EXPORT_INTERVAL_MINUTES",
             "CLOUDZERO_MAX_FETCHED_DATA_RECORDS",
         ]
-        .map(|name| (name, startup.get(name).cloned()));
+        .map(|name| (name, process.get(name).cloned()));
         Box::pin(async move {
             let mut environment = shared.lock().await.clone();
             for (name, value) in limits {

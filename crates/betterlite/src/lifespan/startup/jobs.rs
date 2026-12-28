@@ -114,7 +114,14 @@ impl Jobs<'_> {
             auth_cache: &shared.auth_cache.cache,
             jobs: &self.model.job_settings,
         };
-        job_inputs(&ports, parts).await
+        let mut inputs = job_inputs(&ports, parts).await;
+        // LiteLLM loads the report hour before applying the YAML environment.
+        let hour = "PROMETHEUS_FALLBACK_STATS_SEND_TIME_HOURS";
+        inputs.environment.remove(hour);
+        if let Some(value) = self.assembled.process_environment.get(hour) {
+            inputs.environment.insert(hour.to_owned(), value.clone());
+        }
+        inputs
     }
 
     fn parts(
@@ -149,7 +156,7 @@ impl Jobs<'_> {
             ptu_rollup: self.ptu(database),
             spend_capture_rate: self.capture(database, loggers, Arc::clone(&clock)),
             clock,
-            spend_exports: self.exports(database, environment),
+            spend_exports: self.exports(database, &self.assembled.process_environment),
             handles: job_handles(body),
         })
     }
