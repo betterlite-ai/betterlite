@@ -148,9 +148,22 @@ jobs:
 
       - name: Check whitespace in the change
         if: matrix.part == 'lint'
+        id: change
         env:
           BASE: ${{ inputs.base }}
-        run: git diff --check "$BASE" HEAD
+        run: |
+          git diff --check "$BASE" HEAD
+          if ! git diff --quiet "$BASE" HEAD -- crates/betterlite-server; then echo "server=true" >> "$GITHUB_OUTPUT"; fi
+
+      # Only main fills this cache. The gate restores dependencies after it selects the packages to lint.
+      - name: Find the server lint dependencies
+        if: matrix.part == 'lint' && (github.ref == 'refs/heads/main' || steps.change.outputs.server == 'true')
+        id: lint-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/lint-cache
+          key: server-lint-v1-${{ hashFiles('rust-toolchain.toml', 'Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'clippy.toml') }}
+          lookup-only: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Validate the specs
         if: matrix.part == 'lint'
@@ -396,6 +409,22 @@ jobs:
             fi
           fi
           cargo gate run "${TASK:-B000}" "${selection[@]}"
+
+      - name: Collect the server lint dependencies
+        id: collect
+        if: matrix.part == 'lint' && github.ref == 'refs/heads/main' && steps.lint-cache.outputs.cache-hit != 'true'
+        run: |
+          if compgen -G 'target/debug/deps/libbetterlite_server-*.rmeta' > /dev/null; then
+            bash .github/scripts/lint-cache.sh save
+            if [[ -d target/lint-cache/betterlite-server ]]; then echo "ready=true" >> "$GITHUB_OUTPUT"; fi
+          fi
+
+      - name: Save the server lint dependencies
+        if: github.ref == 'refs/heads/main' && steps.collect.outputs.ready == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/lint-cache
+          key: ${{ steps.lint-cache.outputs.cache-primary-key }}
 
       # betterlite-server's test build dies with exit status 137 when the job runs out of memory, and these lines show how close each part came
       - name: Show the job's peak memory
