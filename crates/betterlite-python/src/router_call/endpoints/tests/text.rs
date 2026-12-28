@@ -106,8 +106,32 @@ fn endpoint_text_header_casing(#[values("text_completion", "atext_completion")] 
     );
     let (result, _line, head, _body) = call_server(name, args, TEXT_REPLY);
     result.unwrap();
-    assert!(head.contains("x-test: base"));
-    assert!(head.contains("x-test: extra"));
+    let mut values: Vec<&str> = head
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .filter(|(key, _)| key.eq_ignore_ascii_case("x-test"))
+        .flat_map(|(_, value)| value.split(',').map(str::trim))
+        .collect();
+    values.sort_unstable();
+    assert_eq!(values, ["base", "extra"]);
+}
+
+#[test]
+fn endpoint_text_affinity_at_header_limit() {
+    let mut args = arguments(
+        r#"{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","provider_affinity_header":"x-session","litellm_session_id":"stable"}"#,
+    );
+    args.insert(
+        "headers".to_owned(),
+        Json::Object(
+            (0_u16..255)
+                .map(|id| (format!("x-{id}"), Json::Text("yes".to_owned())))
+                .collect(),
+        ),
+    );
+    let (result, _line, head, _body) = call_server("text_completion", args, TEXT_REPLY);
+    result.unwrap();
+    assert!(head.contains("x-session: stable"));
 }
 
 #[test]
@@ -129,10 +153,13 @@ fn endpoint_text_bad_session() {
 #[case::invalid_affinity(
     r#"{"provider_affinity_header":"x-session","litellm_session_id":"bad\nsession"}"#
 )]
-fn endpoint_text_rejects_before_mock_or_affinity(#[case] options: &str) {
+fn endpoint_text_rejects_before_mock_or_affinity(
+    #[case] options: &str,
+    #[values("openai/gpt-3.5-turbo-instruct", "together_ai/model")] model: &str,
+) {
     let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
     let mut args = arguments(&format!(
-        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","max_completion_tokens":2,"api_key":"sk-test","api_base":"http://{}/v1"}}"#,
+        r#"{{"model":"{model}","prompt":"cat","max_completion_tokens":2,"api_key":"sk-test","api_base":"http://{}/v1"}}"#,
         server.address
     ));
     args.extend(arguments(options));

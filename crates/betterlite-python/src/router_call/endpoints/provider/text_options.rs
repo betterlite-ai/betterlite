@@ -1,6 +1,7 @@
-use super::fields::{
-    argument, check_text_headers, check_text_options, opt_text, take_map, take_text_map,
-};
+pub(in crate::router_call::endpoints) mod bounds;
+
+use self::bounds::check_text_options;
+use super::fields::{argument, opt_text, take_map, take_text_map};
 use super::{EndpointError, GenericError, Json, RequestMap, convert};
 use crate::completion::ports::SessionTimeouts;
 use crate::images::error::context;
@@ -174,20 +175,29 @@ fn request_headers(fields: &mut RequestMap, provider: &str) -> Result<RequestMap
         );
     }
     fields.insert("extra_headers".to_owned(), Json::Object(headers));
-    let merged = take_text_map(fields, "extra_headers")?
-        .into_iter()
-        .collect();
-    let result = if fields.contains_key("provider_affinity_header") {
-        let affinity: AffinityParams = convert(fields)?;
-        add_provider_affinity_header(&merged, &affinity).map_err(EndpointError::Invalid)?
-    } else {
-        merged
-    };
-    check_text_headers("extra_headers", result.iter())?;
-    Ok(result
+    affinity_headers(fields)
+}
+
+fn affinity_headers(fields: &mut RequestMap) -> Result<RequestMap, GenericError> {
+    let merged = take_text_map(fields, "extra_headers")?;
+    if !fields.contains_key("provider_affinity_header") {
+        return Ok(wire_headers(merged));
+    }
+    let affinity: AffinityParams = convert(fields)?;
+    let combined = add_provider_affinity_header(&merged.into_iter().collect(), &affinity)
+        .map_err(EndpointError::Invalid)?;
+    fields.insert(
+        "extra_headers".to_owned(),
+        Json::Object(wire_headers(combined)),
+    );
+    take_text_map(fields, "extra_headers").map(wire_headers)
+}
+
+fn wire_headers(headers: impl IntoIterator<Item = (String, String)>) -> RequestMap {
+    headers
         .into_iter()
         .map(|(name, value)| (name, Json::Text(value)))
-        .collect())
+        .collect()
 }
 
 fn filter(

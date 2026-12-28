@@ -4,7 +4,7 @@ use self::Call::{
 use super::{
     Error,
     destination::check_caller,
-    provider::{convert, fields::check_text_options},
+    provider::{convert, text_options::bounds::check_text_options},
 };
 use crate::router_call::convert::{ConvertError, OBJECT, REQUEST, TextValue, field, object_text};
 use betterlite_core::api::batch_provider_create::timeout::HttpTimeout;

@@ -809,7 +809,7 @@ fn endpoint_text_streams(#[case] name: &str) {
 #[rstest]
 fn endpoint_text_chat(#[values(false, true)] complete: bool) {
     let args = arguments(&format!(
-        r#"{{"model":"openai/gpt-4o","prompt":"cat","complete_response":{complete}}}"#
+        r#"{{"model":"openai/gpt-4o","prompt":"cat","complete_response":{complete},"max_completion_tokens":2}}"#
     ));
     let GenericOutcome::Json(body) = dispatch("atext_completion", args).unwrap() else {
         panic!("expected chat request")

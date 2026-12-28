@@ -1,5 +1,4 @@
 use super::error::{EndpointError, internal};
-use crate::router_call::endpoints::destination::Budget;
 use betterlite_context::owned_parameter_names::is_litellm_owned_kwarg;
 use betterlite_http::proxy::limits::{TransportLimits, check_headers};
 use betterlite_models::decisions::Json;
@@ -11,27 +10,6 @@ use std::collections::BTreeMap;
 type FieldsResult<T> = Result<T, GenericError>;
 const HEADER_COUNT: usize = 256;
 const HEADER_BYTES: usize = TransportLimits::DEFAULT.header_bytes;
-pub(in crate::router_call::endpoints) fn check_text_options(args: &RequestMap) -> FieldsResult<()> {
-    for field in ["provider_specific_header", "additional_drop_params"] {
-        let Some(value) = args.get(field) else {
-            continue;
-        };
-        let mut budget = Budget {
-            nodes: 1024,
-            bytes: HEADER_BYTES,
-        };
-        if matches!(value, Json::List(items) if items.len() > HEADER_COUNT)
-            || budget.charge(value).is_none()
-        {
-            return Err(argument(
-                field,
-                "at most 256 entries, 1024 JSON values and 64 KiB of keys and values",
-            ));
-        }
-    }
-    Ok(())
-}
-
 pub(super) fn argument(key: &str, expected: &'static str) -> GenericError {
     GenericError::from(FailureCause::Argument {
         key: key.to_owned(),
@@ -86,36 +64,18 @@ pub(super) fn take_text_map(
     if map.len() > HEADER_COUNT {
         return Err(argument(key, "at most 256 header fields"));
     }
+    let mut remaining = HEADER_BYTES;
     for (name, value) in map {
         let Json::Text(text) = value else {
             return Err(argument(key, "a map of strings"));
         };
-        texts.insert(name, text);
-    }
-    check_header_bytes(key, texts.iter())?;
-    Ok(texts)
-}
-pub(super) fn check_text_headers<'header>(
-    key: &str,
-    headers: impl ExactSizeIterator<Item = (&'header String, &'header String)>,
-) -> FieldsResult<()> {
-    if headers.len() > HEADER_COUNT {
-        return Err(argument(key, "at most 256 header fields"));
-    }
-    check_header_bytes(key, headers)
-}
-fn check_header_bytes<'header>(
-    key: &str,
-    headers: impl Iterator<Item = (&'header String, &'header String)>,
-) -> FieldsResult<()> {
-    let mut remaining = HEADER_BYTES;
-    for (name, text) in headers {
         remaining = remaining
             .checked_sub(name.len())
             .and_then(|bytes| bytes.checked_sub(text.len()))
             .ok_or_else(|| argument(key, "header names and values totaling at most 64 KiB"))?;
+        texts.insert(name, text);
     }
-    Ok(())
+    Ok(texts)
 }
 pub(super) fn query_pairs(map: Option<RequestMap>) -> FieldsResult<Vec<(String, String)>> {
     let mut pairs = Vec::new();
