@@ -20,10 +20,13 @@ use crate::api::speech_call::error::SpeechCallError;
 use crate::api::speech_call::operations::SpeechOperation;
 use crate::api::speech_call::service::SPEECH_BODY_LIMIT;
 
-pub(super) async fn send<T: SpeechTransport>(
+pub(super) async fn send<T>(
     operations: &ProviderSpeechOperations<'_, T>,
     operation: &SpeechOperation<'_>,
-) -> Result<BinaryContent, SpeechCallError> {
+) -> Result<BinaryContent, SpeechCallError>
+where
+    T: SpeechTransport,
+{
     let payload = request_body(operation)?;
     let auth = authenticate(operations, operation).await?;
     let base = call_base(operation);
@@ -54,7 +57,10 @@ pub(super) async fn send<T: SpeechTransport>(
 async fn authenticate<T>(
     operations: &ProviderSpeechOperations<'_, T>,
     operation: &SpeechOperation<'_>,
-) -> Result<HeaderMap, SpeechCallError> {
+) -> Result<HeaderMap, SpeechCallError>
+where
+    T: Sync,
+{
     let explicit = call_key(operation);
     let global = operations
         .settings

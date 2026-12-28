@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::future::{Future, poll_fn};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -92,22 +93,22 @@ pub(super) fn mapped_call<'config>(
 }
 
 impl TaskTransport for SpeechRequestCapture {
-    async fn get(
+    fn get(
         &self,
         _url: Url,
         _headers: HeaderMap,
-    ) -> Result<UpstreamResponse, TransportError> {
-        panic!("this call must not poll")
+    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
+        poll_fn(|_| panic!("this call must not poll"))
     }
 }
 
 impl ArtifactTransport for SpeechRequestCapture {
-    async fn fetch(
+    fn fetch(
         &self,
         _request: OutboundRequest,
         _max_bytes: usize,
-    ) -> Result<UpstreamResponse, TransportError> {
-        panic!("this call must not download audio")
+    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
+        poll_fn(|_| panic!("this call must not download audio"))
     }
 }
 
@@ -133,7 +134,7 @@ pub(super) async fn submission_timeout(tag: TextToSpeechConfigTag, partial: bool
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let configs = SpeechProviderConfigs::default();
     let mut call = mapped_call(&configs, tag, None, "{}");
-    call.timeout_seconds = 0.25;
+    call.timeout_seconds = 0.25_f64;
     call.api_base = Some(format!("http://{}", listener.local_addr().unwrap()));
     let provider = call.provider.clone();
     let operations = ProviderSpeechOperations {

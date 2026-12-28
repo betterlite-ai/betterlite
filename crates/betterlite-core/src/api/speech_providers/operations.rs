@@ -70,13 +70,19 @@ where
     }
 }
 
-impl<Fresh: Sync> TaskTransport for SpeechClients<'_, Fresh> {
+impl<Fresh> TaskTransport for SpeechClients<'_, Fresh>
+where
+    Fresh: Sync,
+{
     async fn get(&self, url: Url, headers: HeaderMap) -> Result<UpstreamResponse, TransportError> {
         TaskTransport::get(self.shared, url, headers).await
     }
 }
 
-impl<Fresh: Sync> ArtifactTransport for SpeechClients<'_, Fresh> {
+impl<Fresh> ArtifactTransport for SpeechClients<'_, Fresh>
+where
+    Fresh: Sync,
+{
     async fn fetch(
         &self,
         request: OutboundRequest,
@@ -142,11 +148,14 @@ where
     }
 }
 
-async fn submit<T: SpeechTransport>(
+async fn submit<T>(
     client: &T,
     request: OutboundRequest,
     provider: &str,
-) -> Result<UpstreamResponse, SpeechCallError> {
+) -> Result<UpstreamResponse, SpeechCallError>
+where
+    T: SpeechTransport,
+{
     let mut reply = client.send(request).await.map_err(|source| {
         let message = source.to_string();
         if matches!(

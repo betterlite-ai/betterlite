@@ -128,7 +128,7 @@ async fn speech_polls_and_downloads() {
     );
     call.api_base = Some(format!("{}/custom/", transport.base));
     // The second poll follows a two-second pause, beyond the submission deadline.
-    call.timeout_seconds = 1.0;
+    call.timeout_seconds = 1.0_f64;
     call.extra_headers = Some(object(
         r#"{"x-request-id":"speech-test","X-Runway-Version":"2028-04-04"}"#,
     ));
@@ -395,9 +395,9 @@ struct LateSecret {
 }
 
 impl SyncSecretReader for LateSecret {
-    fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
+    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
         let mut reads = self.reads.lock().unwrap();
-        reads.push(name.to_owned());
+        reads.push(secret_name.to_owned());
         (reads.as_slice() == [SECRET, KEY, SECRET]).then(|| SecretString::from("late"))
     }
 }
@@ -411,8 +411,8 @@ async fn speech_key_during_validation() {
     {
         let mut manager = secrets.lookup.manager.write().unwrap();
         Arc::make_mut(manager.as_mut().unwrap()).client =
-            SecretManagerClient::Vault(Arc::<LateSecret>::clone(&reader));
-    }
+            SecretManagerClient::Vault(Arc::<LateSecret>::clone(&reader))
+    };
     let configs = SpeechProviderConfigs::default();
     let mut call = mapped_call(&configs, RunwayML, None, "{}");
     call.api_base = Some(String::from("https://voice.test"));

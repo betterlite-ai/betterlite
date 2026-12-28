@@ -79,7 +79,10 @@ where
 async fn live_settings<T>(
     operations: &ProviderSpeechOperations<'_, T>,
     operation: &SpeechOperation<'_>,
-) -> Result<RunwaySettings, SpeechCallError> {
+) -> Result<RunwaySettings, SpeechCallError>
+where
+    T: Sync,
+{
     let secrets = operations.secrets;
     // These are import-time constants in LiteLLM, outside the secret-manager chain.
     let imported: BTreeMap<String, String> = {
