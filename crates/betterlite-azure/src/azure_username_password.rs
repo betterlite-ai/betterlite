@@ -49,7 +49,7 @@ pub enum UsernamePasswordError {
     },
     #[error("Authentication failed: {source}")]
     Transport {
-        #[source]
+        #[from]
         source: io::Error,
     },
     #[error("Authentication failed: You cannot use any scope value that is reserved.")]

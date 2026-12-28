@@ -9,6 +9,7 @@ use betterlite_azure::azure_hosted_identity::request::{
     HostedRequest, HostedResponse, HostedTransport,
 };
 use betterlite_azure::azure_managed_identity::imds::ImdsTransport;
+use betterlite_azure::azure_username_password::UsernamePasswordError;
 use betterlite_azure::azure_username_password::transport::{
     GRANT_BACKOFF_MS, GrantReply, HttpRequest as PasswordRequest, Transport as PasswordTransport,
     combined_header, retry_delay,
@@ -210,7 +211,11 @@ impl PasswordTransport for AzureHttp {
         self.form_exchange(Exchange::try_from(request)?)
     }
 
-    fn send_grant(&self, request: &PasswordRequest, clock: &dyn Clock) -> io::Result<GrantReply> {
+    fn send_grant(
+        &self,
+        request: &PasswordRequest,
+        clock: &dyn Clock,
+    ) -> Result<GrantReply, UsernamePasswordError> {
         let timeout = io::ErrorKind::TimedOut;
         let start = Instant::now();
         let post = || {
@@ -225,7 +230,7 @@ impl PasswordTransport for AzureHttp {
                 break;
             };
             if delay >= TOKEN_TIMEOUT.saturating_sub(start.elapsed()) {
-                return Err(io::Error::from(timeout));
+                return Err(UsernamePasswordError::from(io::Error::from(timeout)));
             }
             self.runtime.block_on(async { sleep(delay).await });
             reply = post()?;

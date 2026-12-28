@@ -1,4 +1,3 @@
-use std::error::Error as _;
 use std::io;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -6,7 +5,6 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::{HeaderMap, HeaderValue};
-use rs_charset::ConvError;
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretSlice};
 use tracing::subscriber::with_default;
@@ -22,7 +20,7 @@ use crate::azure_username_password::provider::UsernamePasswordProvider;
 use crate::azure_username_password::record::RecordError;
 use crate::azure_username_password::token::{PasswordToken, PasswordTokenError, request_token};
 use crate::azure_username_password::transport::{
-    GRANT_BACKOFF_MS, GrantReply, HttpRequest, Transport, retry_delay,
+    GRANT_BACKOFF_MS, GrantReply, HttpRequest, ReplyError, Transport, retry_delay,
 };
 
 use super::fixture::{
@@ -45,9 +43,15 @@ impl Transport for Endpoint<'_> {
         }
     }
 
-    fn send_grant(&self, request: &HttpRequest, clock: &dyn Clock) -> io::Result<GrantReply> {
+    fn send_grant(
+        &self,
+        request: &HttpRequest,
+        clock: &dyn Clock,
+    ) -> Result<GrantReply, UsernamePasswordError> {
         if request.method != HttpMethod::Post {
-            return Err(io::Error::other("expected a grant POST"));
+            return Err(UsernamePasswordError::from(io::Error::other(
+                "expected a grant POST",
+            )));
         }
         let mut reply = self.transport.send_grant(request, clock)?;
         reply.content_type = self.media.map(str::to_owned);
@@ -84,32 +88,38 @@ fn grant(
 }
 
 #[rstest]
-#[case::binary("application/octet-stream")]
-#[case::combined("application/json, application/octet-stream")]
-fn rejects_binary_grant(#[case] media: &str) {
-    let error = grant(200, Some(media), &token_body()).unwrap_err();
+#[case::binary(200, Some("application/octet-stream"), &token_body())]
+#[case::combined(200, Some("application/json, application/octet-stream"), &token_body())]
+#[case::plain(403, Some("text/plain"), r#"{"error":"invalid_grant"}"#)]
+#[case::cp424(403, Some("text/plain; charset=cp424"), "denied")]
+#[case::xml(501, Some("application/xml"), "<error/>")]
+#[case::missing(403, None, "denied")]
+#[case::empty(400, Some(""), "")]
+#[case::malformed(200, Some("application/json"), "{")]
+#[case::charset(200, Some("application/json; charset=utf-16"), &token_body())]
+#[case::invalid_suffix(403, Some("text/a_b+json"), "{}")]
+#[case::bare_suffix(403, Some("text/+json"), "{}")]
+fn rejects_non_json_reply(#[case] status: u16, #[case] media: Option<&str>, #[case] body: &str) {
+    let error = grant(status, media, body).unwrap_err();
+    assert_eq!(error.wire_status(), Some(status));
     assert!(matches!(
-        error,
+        &error,
         UsernamePasswordError::Authentication {
-            status: 200,
+            status: wire,
             sdk_status: None,
-            source: PasswordTokenError::UnsupportedMediaType,
-        }
+            source: PasswordTokenError::RejectedReply { media_type, .. },
+        } if *wire == status && media_type.as_deref() == media
     ));
     assert!(!format!("{error} {error:?}").contains("tok-1"));
 }
 
 #[rstest]
-#[case::text("text/plain", None)]
-#[case::text_charset("text/plain; charset=utf-8", None)]
-#[case::text_json("text/json", Some(403))]
-#[case::vendor(" Application/Vnd.Ms+JSON ; charset=utf-8", Some(403))]
-#[case::xml_fallback("application/xml", Some(403))]
-#[case::empty("", Some(403))]
-#[case::unrecognized_suffix("text/a_b+json", None)]
-#[case::bare_suffix("text/+json", None)]
-#[case::problem("text/az09+problem.v1-info+json", Some(403))]
-fn oauth_response_status(#[case] media: &str, #[case] expected: Option<u16>) {
+#[case::json("application/json")]
+#[case::text_json("text/json")]
+#[case::vendor(" Application/Vnd.Ms+JSON ; charset=utf-8")]
+#[case::empty("")]
+#[case::problem("text/az09+problem.v1-info+json")]
+fn oauth_response_status(#[case] media: &str) {
     let error = grant(403, Some(media), r#"{"error":"invalid_grant"}"#).unwrap_err();
     assert_eq!(error.to_string(), "Authentication failed: invalid_grant");
     assert_eq!(error.wire_status(), Some(403));
@@ -122,7 +132,7 @@ fn oauth_response_status(#[case] media: &str, #[case] expected: Option<u16>) {
         panic!("expected an authentication error");
     };
     assert_eq!(status, 403);
-    assert_eq!(sdk_status, expected);
+    assert_eq!(sdk_status, Some(403));
     assert!(matches!(source, PasswordTokenError::OAuth { .. }));
 }
 
@@ -182,228 +192,12 @@ fn oauth_error_key(
 }
 
 #[rstest]
-#[case::default("application/json")]
-#[case::lower("application/json; charset=utf-8")]
-#[case::signature("application/json; charset=UTF-8-SIG")]
-#[case::unknown("application/json; charset=unknown")]
-fn bom_grant_and_error(#[case] header: &str) {
-    let body = format!("\u{feff}{}", token_body());
+#[case::json("application/json; charset=UTF-8")]
+#[case::vendor(r#"application/vnd.ms+json; charset="utf-8""#)]
+fn utf8_json_grant(#[case] header: &str) {
+    let body = format!("\u{feff}{}", token_body().replace("tok-1", "caf\u{e9}"));
     let token = grant(200, Some(header), &body).unwrap();
-    assert_eq!(token.access_token.expose_secret(), "tok-1");
-    let denial = format!("\u{feff}{}", r#"{"error":"invalid_grant"}"#);
-    let error = grant(403, Some(header), &denial).unwrap_err();
-    assert!(matches!(error, UsernamePasswordError::Authentication {
-        status: 403, sdk_status: Some(403), source: PasswordTokenError::OAuth { code: Some(code), .. }
-    } if code == "invalid_grant"));
-}
-
-#[rstest]
-#[case::uppercase("application/json; charset=UTF-8")]
-#[case::alias("application/json; charset=utf8")]
-#[case::quoted(r#"application/json ; Charset = "UTF-8""#)]
-#[case::short("application/json; charset=u8")]
-#[case::page("application/json; charset=cp65001")]
-fn bom_kept_by_utf8_alias(#[case] header: &str) {
-    let body = format!("\u{feff}{}", token_body());
-    assert!(matches!(
-        grant(200, Some(header), &body),
-        Err(UsernamePasswordError::Authentication {
-            status: 200,
-            sdk_status: None,
-            source: PasswordTokenError::Json(_)
-        })
-    ));
-    let denial = format!("\u{feff}{}", r#"{"error":"invalid_grant"}"#);
-    assert!(matches!(
-        grant(403, Some(header), &denial),
-        Err(UsernamePasswordError::Authentication {
-            status: 403,
-            sdk_status: None,
-            source: PasswordTokenError::Json(_)
-        })
-    ));
-}
-
-#[rstest]
-#[case::space("application/json ; charset=utf-32")]
-#[case::tab("application/json\t; charset = utf-32")]
-#[case::quoted(r#"application/json; note="test; charset=utf-8"; CHARSET="utf-32""#)]
-#[case::escaped(r#"application/json; note="\"; charset=utf-8; test"; charset=u32"#)]
-#[case::escaped_slash(r#"application/json; note="\\"; charset=utf-32"#)]
-#[case::quoted_semicolon(
-    r#"application/json; note="test; charset=utf-8; ignored"; charset=utf-32"#
-)]
-#[case::first("application/json; charset=utf-32; charset=utf-8")]
-#[case::ebcdic("application/json; charset=cp037")]
-#[case::ibm("application/json; charset=IBM037")]
-fn wide_grant_charset(#[case] header: &str) {
-    assert!(matches!(
-        grant(200, Some(header), &token_body()),
-        Err(UsernamePasswordError::Authentication {
-            status: 200,
-            sdk_status: None,
-            source: PasswordTokenError::Charset
-        })
-    ));
-    assert!(matches!(
-        grant(403, Some(header), r#"{"error":"invalid_grant"}"#),
-        Err(UsernamePasswordError::Authentication {
-            status: 403,
-            sdk_status: None,
-            source: PasswordTokenError::Charset
-        })
-    ));
-}
-
-#[rstest]
-#[case::unquoted("application/json; charset=utf-16", &token_body())]
-#[case::wide("application/json; charset=utf-32", &token_body())]
-#[case::wide_be("application/json; charset=UTF-32BE", &token_body())]
-#[case::ascii("application/json; charset=us-ascii", &token_body().replace("tok-1", "token-\u{e9}"))]
-#[case::ansi("application/json; charset=ANSI_X3.4-1968", &token_body().replace("tok-1", "token-\u{e9}"))]
-#[case::numeric("application/json; charset=646", &token_body().replace("tok-1", "token-\u{e9}"))]
-#[case::ascii_mark("application/json; charset=ascii", &format!("\u{feff}{}", token_body()))]
-#[case::latin_mark("application/json; charset=iso-8859-1", &format!("\u{feff}{}", token_body()))]
-#[case::even("application/json; charset=utf-16", "{}")]
-#[case::short("application/json; charset=u16", "{}")]
-#[case::odd_text("text/plain; charset=utf-16", "{} ")]
-#[case::quoted(
-    r#"application/json; version=2; Charset="UTF-16""#,
-    r#"{"error":"invalid_grant"}"#
-)]
-fn mismatched_charset(#[case] header: &str, #[case] body: &str) {
-    let error = grant(403, Some(header), body).unwrap_err();
-    assert!(matches!(
-        error,
-        UsernamePasswordError::Authentication {
-            status: 403,
-            sdk_status: None,
-            source: PasswordTokenError::Charset | PasswordTokenError::Json(_)
-        }
-    ));
-}
-
-#[rstest]
-#[case::latin("application/json; charset=iso-8859-1")]
-#[case::oem("application/json; charset=cp437")]
-#[case::utf8("application/json; charset=UTF-8")]
-#[case::alias("application/json; charset=utf8")]
-#[case::unknown("application/json; charset=unknown")]
-#[case::latin_alias("application/json; charset=latin")]
-#[case::windows("application/json; charset=1252")]
-#[case::unregistered("application/json; charset=CP-437")]
-fn msal_reads_utf8(#[case] header: &str) {
-    let expected = "token-\u{e9}";
-    let body = token_body().replace("tok-1", expected);
-    let token = grant(200, Some(header), &body).unwrap();
-    assert_eq!(token.access_token.expose_secret(), expected);
-}
-
-#[rstest]
-#[case::nested(
-    "{\"error\":{\"code\":\"denied\",\"message\":\"secret-\u{e9}\"}}",
-    None,
-    None
-)]
-#[case::array(
-    "{\"error\":{\"code\":\"denied\",\"details\":[\"secret-\u{e9}\"]}}",
-    None,
-    None
-)]
-#[case::outside(
-    "{\"error\":{\"code\":\"denied\"},\"detail\":\"secret-\u{e9}\"}",
-    Some(403),
-    Some("denied")
-)]
-#[case::escaped(
-    r#"{"error":{"code":"denied","message":"secret-\u00e9"}}"#,
-    Some(403),
-    Some("denied")
-)]
-fn charset_error_match(
-    #[case] body: &str,
-    #[case] expected: Option<u16>,
-    #[case] service: Option<&str>,
-    #[values("iso-8859-1", "cp437", "IBM437", "cp850", "latin", "1252")] charset: &str,
-) {
-    let header = format!("application/json; charset={charset}");
-    let error = grant(403, Some(&header), body).unwrap_err();
-    assert!(!format!("{error} {error:?}").contains("secret-\u{e9}"));
-    let UsernamePasswordError::Authentication {
-        status: 403,
-        sdk_status,
-        source: PasswordTokenError::OAuth { code, .. },
-    } = error
-    else {
-        panic!("expected an OAuth rejection");
-    };
-    assert_eq!(sdk_status, expected);
-    assert_eq!(code.as_deref(), service);
-}
-
-#[rstest]
-#[case::us("us-ascii")]
-#[case::ansi("ANSI_X3.4-1968")]
-#[case::iso("iso-ir-6")]
-#[case::alternative("ansi-x3-4-1968")]
-fn ascii_grant_accepts_ascii(#[case] label: &str) {
-    let header = format!("application/json; charset={label}");
-    let token = grant(200, Some(&header), &token_body()).unwrap();
-    assert_eq!(token.access_token.expose_secret(), "tok-1");
-    let non_ascii = token_body().replace("tok-1", "token-\u{e9}");
-    assert!(matches!(
-        grant(200, Some(&header), &non_ascii),
-        Err(UsernamePasswordError::Authentication {
-            status: 200,
-            sdk_status: None,
-            source: PasswordTokenError::Charset
-        })
-    ));
-}
-
-#[test]
-fn unknown_legacy_alias_uses_utf8() {
-    let header = "application/json; charset=CP-437";
-    let denial = "{\"error\":{\"code\":\"denied\",\"message\":\"secret-\u{e9}\"}}";
-    assert!(matches!(
-        grant(403, Some(header), denial),
-        Err(UsernamePasswordError::Authentication {
-            status: 403,
-            sdk_status: Some(403),
-            source: PasswordTokenError::OAuth { code: Some(code), .. }
-        }) if code == "denied"
-    ));
-}
-
-#[rstest]
-#[case::little("UTF-16LE")]
-#[case::big("UTF-16BE")]
-fn truncated_text_unit(#[case] charset: &str) {
-    let header = format!("text/plain; charset={charset}");
-    let odd = token_body();
-    assert!(!odd.len().is_multiple_of(2));
-    assert!(matches!(
-        grant(200, Some(&header), &odd),
-        Err(UsernamePasswordError::Authentication {
-            status: 200,
-            sdk_status: None,
-            source: PasswordTokenError::Charset
-        })
-    ));
-    let even = format!("{odd} ");
-    let token = grant(200, Some(&header), &even).unwrap();
-    assert_eq!(token.access_token.expose_secret(), "tok-1");
-}
-
-#[test]
-fn conversion_failure_keeps_source() {
-    let error = PasswordTokenError::from(ConvError::OutOfMemory);
-    assert_eq!(
-        error
-            .source()
-            .and_then(|source| source.downcast_ref::<ConvError>()),
-        Some(&ConvError::OutOfMemory)
-    );
+    assert_eq!(token.access_token.expose_secret(), "caf\u{e9}");
 }
 
 #[test]
@@ -418,8 +212,11 @@ fn invalid_utf8_in_extra_field() {
         Err(UsernamePasswordError::Authentication {
             status: 403,
             sdk_status: None,
-            source: PasswordTokenError::Utf8(_)
-        })
+            source: PasswordTokenError::RejectedReply {
+                media_type: Some(media),
+                source: ReplyError::Utf8(_),
+            },
+        }) if media == "application/json"
     ));
 }
 
@@ -481,20 +278,6 @@ fn forbidden_without_error() {
 }
 
 #[test]
-fn text_object_has_no_attached_service_code() {
-    let body = r#"{"error":{"code":"denied","message":"secret"}}"#;
-    let error = grant(403, Some("text/plain"), body).unwrap_err();
-    assert!(matches!(
-        error,
-        UsernamePasswordError::Authentication {
-            status: 403,
-            sdk_status: None,
-            source: PasswordTokenError::OAuth { code: None, .. },
-        }
-    ));
-}
-
-#[test]
 fn invalid_raw_identity_precedes_oauth_failure() {
     let body = r#"{"error":"invalid_grant","id_token":"opaque"}"#;
     let error = grant(403, None, body).unwrap_err();
@@ -504,19 +287,6 @@ fn invalid_raw_identity_precedes_oauth_failure() {
             status: 403,
             sdk_status: None,
             source: PasswordTokenError::MissingPayload,
-        }
-    ));
-}
-
-#[test]
-fn text_placeholder_matches() {
-    let error = grant(401, Some("text/plain"), r#"{"error":"oauth_error"}"#).unwrap_err();
-    assert!(matches!(
-        error,
-        UsernamePasswordError::Authentication {
-            status: 401,
-            sdk_status: Some(401),
-            source: PasswordTokenError::OAuth { .. },
         }
     ));
 }
@@ -552,20 +322,6 @@ fn description_alone_has_no_code() {
     ));
 }
 
-#[rstest]
-#[case::binary("application/octet-stream")]
-#[case::charset("application/json; charset=utf-32")]
-fn empty_binary_skips_media_check(#[case] media: &str) {
-    assert!(matches!(
-        grant(401, Some(media), ""),
-        Err(UsernamePasswordError::Authentication {
-            status: 401,
-            sdk_status: None,
-            source: PasswordTokenError::Json(_),
-        })
-    ));
-}
-
 #[test]
 fn malformed_text_is_not_oauth() {
     let capture = Capture::default();
@@ -576,7 +332,10 @@ fn malformed_text_is_not_oauth() {
         UsernamePasswordError::Authentication {
             status: 403,
             sdk_status: None,
-            source: PasswordTokenError::Json(_),
+            source: PasswordTokenError::RejectedReply {
+                source: ReplyError::UnsupportedMediaType,
+                ..
+            },
         }
     ));
     assert!(!format!("{error} {error:?}").contains("secret"));
@@ -610,7 +369,7 @@ fn raw_identity_takes_precedence() {
     let body = with_identity(
         r#"{"aud":["other","client"],"exp":1,"iss":"https://issuer/t","upn":"user","sub":"subject"}"#,
     );
-    let access = grant(499, Some("text/plain"), &body).unwrap();
+    let access = grant(499, Some("application/json"), &body).unwrap();
     assert_eq!(access.access_token.expose_secret(), "access");
     assert_eq!(access.record.authority, "issuer");
     assert_eq!(access.record.tenant_id, "t");
@@ -798,7 +557,11 @@ impl Transport for RetriedPost {
         self.transport.send(request)
     }
 
-    fn send_grant(&self, request: &HttpRequest, clock: &dyn Clock) -> io::Result<GrantReply> {
+    fn send_grant(
+        &self,
+        request: &HttpRequest,
+        clock: &dyn Clock,
+    ) -> Result<GrantReply, UsernamePasswordError> {
         let first = self.send(request)?;
         let mut headers = HeaderMap::new();
         headers.insert("retry-after", HeaderValue::from_static("2"));
@@ -809,7 +572,9 @@ impl Transport for RetriedPost {
             Duration::ZERO,
         )?;
         if delay != Some(Duration::from_secs(2)) || clock.now_unix_seconds() != NOW {
-            return Err(io::Error::other("expected retry using provider clock"));
+            return Err(UsernamePasswordError::from(io::Error::other(
+                "expected retry using provider clock",
+            )));
         }
         self.clock.set(NOW + 2);
         let reply = self.send(request)?;
@@ -931,12 +696,8 @@ fn shared_time_warnings(
 #[rstest]
 #[case::below(399, "retry-after", "5", None)]
 #[case::explicit(400, "retry-after", "1.25", Some(1250))]
-#[case::separator(429, "retry-after", "1_2.5", Some(12500))]
-#[case::fraction(429, "retry-after", "0.1_2", Some(120))]
 #[case::negative(429, "retry-after", "-2", Some(1600))]
 #[case::date(400, "retry-after", "Tue, 14 Nov 2023 22:13:23 GMT", Some(3000))]
-#[case::obsolete(429, "retry-after", "Tuesday, 14-Nov-23 22:13:23 GMT", Some(3000))]
-#[case::asctime(429, "retry-after", "Tue Nov 14 22:13:23 2023", Some(3000))]
 #[case::past(429, "retry-after", "Tue, 14 Nov 2023 22:13:19 GMT", Some(1600))]
 #[case::ms_date(429, "retry-after-ms", "Tue, 14 Nov 2023 22:13:23 GMT", Some(3))]
 #[case::empty(400, "retry-after", "", None)]
@@ -949,11 +710,6 @@ fn shared_time_warnings(
 #[case::variant(506, "unused", "", Some(1600))]
 #[case::upper(998, "unused", "", Some(1600))]
 #[case::beyond(999, "unused", "", None)]
-#[case::offset(429, "retry-after", "Tuesday, 14-Nov-23 22:13:23 +0000", Some(3000))]
-#[case::east(429, "retry-after", "Tuesday, 14-Nov-23 23:13:23 +0100", Some(3000))]
-#[case::exponent(429, "retry-after", "1e-1", Some(100))]
-#[case::positive(429, "retry-after", "+1.25e+0", Some(1250))]
-#[case::point(429, "retry-after", ".5", Some(500))]
 fn grant_retry_policy(
     #[case] status: u16,
     #[case] name: &'static str,

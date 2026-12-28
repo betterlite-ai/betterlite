@@ -233,7 +233,7 @@ fn identity_token_failures() {
 
 fn server_failures() {
     assert_eq!(
-        token_error(500, "unexpected"),
+        token_error(500, "{}"),
         "Authentication failed: HTTP Error: 500"
     );
     let fixture = Fixture::new(vec![openid(HOST), Reply::failure("/oauth2/v2.0/token")]);

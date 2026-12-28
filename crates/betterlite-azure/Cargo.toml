@@ -31,7 +31,6 @@ pem = "4.0.0"
 percent-encoding.workspace = true
 pkcs8 = { version = "0.11.0", default-features = false, features = ["encryption"] }
 regex.workspace = true
-rs-charset = "0.1.1"
 rust_decimal.workspace = true
 secrecy = { workspace = true, features = ["serde"] }
 serde.workspace = true

@@ -1301,7 +1301,6 @@ dependencies = [
  "percent-encoding",
  "pkcs8",
  "regex",
- "rs-charset",
  "rstest",
  "rust_decimal",
  "secrecy",
@@ -11136,12 +11135,6 @@ checksum = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
 dependencies = [
  "cc",
 ]
-
-[[package]]
-name = "rs-charset"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5771d6855a4ac68701c12b9e57227a7b10d287cffa2a98b02236431163aca96"
 
 [[package]]
 name = "rsqlite-vfs"

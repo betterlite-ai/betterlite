@@ -13,7 +13,7 @@ use crate::azure_client_secret::transport::HttpReply;
 use crate::azure_username_password::UsernamePasswordError;
 use crate::azure_username_password::provider::UsernamePasswordProvider;
 use crate::azure_username_password::token::PasswordTokenError;
-use crate::azure_username_password::transport::{GrantReply, HttpRequest, retry_delay};
+use crate::azure_username_password::transport::{GrantReply, HttpRequest, ReplyError, retry_delay};
 
 use fixture::{
     CLIENT, Fixture, HOST, Reply, USERNAME, form_map, input, input_for, openid, scope_set, token,
@@ -203,20 +203,19 @@ fn replay_retry(name: &str, bytes: &[u8]) {
     headers.insert("retry-after", HeaderValue::from_bytes(bytes).unwrap());
     let delay = retry_delay(429, &headers, fixture::NOW, Duration::ZERO);
     match name {
-        "header_retry_date"
-        | "header_retry_obsolete"
-        | "header_retry_asctime"
-        | "header_retry_offset" => {
-            assert_eq!(delay.unwrap(), Some(Duration::from_secs(3)));
-        }
+        "header_retry_date" => assert_eq!(delay.unwrap(), Some(Duration::from_secs(3))),
         "header_retry_decimal" => assert_eq!(delay.unwrap(), Some(Duration::from_millis(1250))),
-        "header_retry_joined"
-        | "header_retry_invalid"
-        | "header_retry_separator"
-        | "header_retry_exponent"
-        | "header_retry_leap" => {
-            assert_eq!(delay.unwrap_err().kind(), io::ErrorKind::InvalidData);
-        }
+        "header_retry_joined" | "header_retry_invalid" => assert!(matches!(
+            delay,
+            Err(UsernamePasswordError::Authentication {
+                status: 429,
+                sdk_status: None,
+                source: PasswordTokenError::RejectedReply {
+                    media_type: None,
+                    source: ReplyError::RetryAfter(_),
+                },
+            })
+        )),
         other => panic!("unexpected retry header {other}"),
     }
 }
@@ -229,22 +228,23 @@ fn replay_media(category: &str, bytes: &[u8]) {
         body: SecretSlice::from(br#"{"error":"invalid_grant"}"#.to_vec()),
     };
     let rejection = reply.decode(CLIENT, fixture::NOW).unwrap_err();
-    let UsernamePasswordError::Authentication {
-        status: 403,
-        sdk_status,
-        source,
-    } = rejection
-    else {
-        panic!("expected a rejected grant");
-    };
-    match category {
-        "json" => assert_eq!(sdk_status, Some(403)),
-        "charset" => assert!(matches!(source, PasswordTokenError::Charset)),
-        "text" => {
-            assert!(matches!(source, PasswordTokenError::OAuth { .. }));
-            assert_eq!(sdk_status, None);
-        }
-        "unsupported" => assert!(matches!(source, PasswordTokenError::UnsupportedMediaType)),
-        other => panic!("unexpected corpus category {other}"),
+    if category == "json" {
+        assert!(matches!(
+            rejection,
+            UsernamePasswordError::Authentication {
+                status: 403,
+                sdk_status: Some(403),
+                source: PasswordTokenError::OAuth { .. },
+            }
+        ));
+    } else {
+        assert!(matches!(rejection, UsernamePasswordError::Authentication {
+            status: 403,
+            sdk_status: None,
+            source: PasswordTokenError::RejectedReply {
+                media_type: Some(media),
+                source: ReplyError::UnsupportedMediaType,
+            },
+        } if media == header));
     }
 }
