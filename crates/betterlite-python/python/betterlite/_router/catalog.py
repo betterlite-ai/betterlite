@@ -14,6 +14,7 @@ from betterlite._router import settings
 from betterlite._router.calls import FAILURE, Messages, native_errors, router_error
 from betterlite.types import router as models
 from betterlite.types.router import CatalogRow, Deployment, RetryPolicy
+from betterlite.types.utils.base import InitValue
 
 
 class _Attributes(BaseModel):
@@ -34,10 +35,6 @@ class _Attributes(BaseModel):
     tag_routing_prefix: str
 
 
-_Setting: TypeAlias = (
-    JsonValue | models.RoutingStrategy | RetryPolicy
-    | Sequence[models.RoutingGroup] | Mapping[str, RetryPolicy]
-)
 _Request: TypeAlias = Mapping[str, JsonValue | models.RoutingStrategy | set[str]]
 _Limit: TypeAlias = tuple[str, float, bool, list[str], list[str]]
 _Rows: TypeAlias = list[dict[str, JsonValue]]
@@ -55,20 +52,23 @@ _GROUP: Final[TypeAdapter[models.ModelGroupInfo | None]] = TypeAdapter(models.Mo
 _LIMIT: Final[TypeAdapter[_Limit]] = TypeAdapter(_Limit)
 
 
+def _map_selection_error(error: NativeError) -> Exception:
+    failure = FAILURE.validate_json(str(error))
+    if failure["type"] == "RouterRateLimitError" and "message" in failure:
+        model, delay, checks, cooling, ids = _LIMIT.validate_json(failure["message"])
+        return models.RouterRateLimitError(
+            model, cooldown_time=delay, enable_pre_call_checks=checks,
+            cooldown_list=cooling, model_ids=ids,
+        )
+    return router_error(error)
+
+
 @contextmanager
 def _selection_errors() -> Iterator[None]:
     try:
         yield
     except NativeError as error:
-        failure = FAILURE.validate_json(str(error))
-        details = failure.get("message")
-        if failure["type"] != "RouterRateLimitError" or details is None:
-            raise router_error(error) from error
-        model, cooldown, checks, cooling, ids = _LIMIT.validate_json(details)
-        raise models.RouterRateLimitError(
-            model, cooldown_time=cooldown, enable_pre_call_checks=checks,
-            cooldown_list=cooling, model_ids=ids,
-        ) from error
+        raise _map_selection_error(error) from error
 
 
 def _selection(
@@ -194,10 +194,10 @@ class RouterCatalog:
                 pass
         return answer
 
-    def update_settings(self, **kwargs: _Setting) -> None:
-        pairs = to_json(list(kwargs.items())).decode()
+    def update_settings(self, **kwargs: InitValue | models.RoutingStrategy) -> None:
+        pairs: list[tuple[str, InitValue | models.RoutingStrategy]] = list(kwargs.items())
         with self._change() as catalog:
-            catalog.update_settings(pairs)
+            catalog.update_settings(to_json(pairs).decode())
 
     def get_available_deployment(
         self, model: str, messages: Messages | None = None,
