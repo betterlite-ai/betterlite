@@ -359,14 +359,18 @@ async fn retry_logs_only_the_first_failed_deployment(#[case] status: &str, #[cas
     assert_retry_log(&handle, before, after);
 }
 
-#[tokio::test]
-async fn user_failure_does_not_cool_a_proxy_row_with_the_same_id() {
+fn failing() -> Serving {
     let headers = [("content-type", "application/json")];
-    let limited = serve(
+    serve(
         reply("500 Internal Server Error", &headers, FAILURE),
         Duration::ZERO,
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+async fn user_failure_does_not_cool_a_proxy_row_with_the_same_id() {
+    let limited = failing();
     let users = UserRouterSource {
         state: installed(limited.address),
     };
@@ -401,26 +405,22 @@ async fn user_failure_does_not_cool_a_proxy_row_with_the_same_id() {
 
 #[tokio::test]
 async fn blocking_failure_leaves_the_route_nothing_to_log() {
-    let upstream = serve(
-        reply(
-            "500 Internal Server Error",
-            &[("content-type", "application/json")],
-            FAILURE,
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let upstream = failing();
     let state = installed(upstream.address);
     let delivered = delivery(&state);
     let seen = record_failures(&state);
     let router = router_completion(&state).unwrap().completion;
     let handle = logging(0.0);
-    let request = attempt(r#","model_info":{"id":"dep-one"}"#);
+    let request = attempt(r#","model_info":{"id":"dep-one"},"litellm_trace_id":"caller-trace""#);
     let leg = &router.parts.sync_target;
     assert_eq!(leg.name(), "completion");
     let error = leg.call(request, Some(&handle)).await.unwrap_err();
     assert_eq!(error.class.metadata().status_code, 500);
     assert_eq!(delivered.sync.lock().unwrap().len(), 1);
+    assert_eq!(
+        delivered.asynchronous.lock().unwrap()[0].trace_id,
+        "caller-trace"
+    );
     assert_eq!(seen.call_ids(), vec![Some("state-call".to_owned())]);
     let route = FailureExit::for_server(&state).unwrap();
     let repeated = FailureReport {
@@ -453,15 +453,7 @@ async fn a_streaming_request_keeps_the_failure_handlers_available() {
 
 #[tokio::test]
 async fn failure_without_a_handle_returns_the_error_without_logging() {
-    let upstream = serve(
-        reply(
-            "500 Internal Server Error",
-            &[("content-type", "application/json")],
-            FAILURE,
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let upstream = failing();
     let state = installed(upstream.address);
     let seen = record_failures(&state);
     let router = router_completion(&state).unwrap().completion;
@@ -703,7 +695,7 @@ async fn async_failure_delivers_only_prepared_async_event() {
     let seen = delivery(&state);
     let handle = logging(0.0);
     let request = attempt(
-        r#","model_info":{"id":"dep-one"},"temperature":0.25,"user":"viewer","no-log":false"#,
+        r#","model_info":{"id":"dep-one"},"temperature":0.25,"user":"viewer","no-log":false,"litellm_session_id":"caller-session","litellm_trace_id":"caller-trace""#,
     );
     let temp = request.get("temperature").cloned().unwrap();
     let mut chat = target(&state);
@@ -719,6 +711,7 @@ async fn async_failure_delivers_only_prepared_async_event() {
         panic!("one asynchronous event is expected");
     };
     assert_eq!(failed.custom_llm_provider.as_deref(), Some("openai"));
+    assert_eq!(failed.trace_id, "caller-session");
     assert_eq!(failed.model_parameters.get("temperature"), Some(&temp));
     drop(events);
     let current = handle.state.lock().unwrap();
@@ -947,4 +940,17 @@ async fn wildcard_keeps_the_configured_provider_prefix_once() {
         assert_eq!(model, expected);
         assert_eq!(picked.litellm_model, expanded);
     }
+}
+
+#[tokio::test]
+async fn prepared_logging_records_the_provider_default_base() {
+    let state = installed(SocketAddr::from(([127, 0, 0, 1], 1)));
+    let handle = logging(0.0);
+    let request = serde_json::from_str(r#"{"model":"groq/llama-3","messages":[{"role":"user","content":"hi"}],"mock_response":"handled"}"#).unwrap();
+    target(&state).call(request, Some(&handle)).await.unwrap();
+    let logged = handle.state.lock().unwrap();
+    assert_eq!(
+        logged.litellm_params.get("api_base"),
+        Some(&Json::Text("https://api.groq.com/openai/v1".to_owned()))
+    );
 }

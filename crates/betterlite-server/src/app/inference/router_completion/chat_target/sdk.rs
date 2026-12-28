@@ -30,7 +30,17 @@ impl CompletionLogging for Prepared<'_> {
             return;
         };
         let mut params = RequestMap::new();
-        if let Some(flag) = prepared.litellm_params.no_log {
+        let call = prepared.litellm_params;
+        for (key, value) in [
+            ("api_base", &call.api_base),
+            ("litellm_session_id", &call.litellm_session_id),
+            ("litellm_trace_id", &call.litellm_trace_id),
+        ] {
+            if let Some(text) = value {
+                params.insert(key.to_owned(), Json::Text(text.clone()));
+            }
+        }
+        if let Some(flag) = call.no_log {
             params.insert("no-log".to_owned(), Json::Bool(flag));
         }
         let mut additional_params = RequestMap::new();
