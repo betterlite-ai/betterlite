@@ -1,4 +1,4 @@
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::{ProxiedClient, StreamResponse};
 use betterlite_models::cost_breakdown::CostBreakdown;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::{ChatResponse, ChatUsage};
@@ -6,7 +6,7 @@ use betterlite_openai::credentials::stream_options::apply_stream_options;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
-use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use http::header::{ACCEPT, AUTHORIZATION, CONTENT_LENGTH, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
@@ -15,10 +15,13 @@ use serde::{Deserialize, Serialize};
 use serde_with::{As, FromInto};
 
 use crate::aiohttp_openai_dispatch::AiohttpChatResponse;
+use crate::bedrock_dispatch::frames::projection::consolidate;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult, RequestKind, success,
 };
+use crate::prepared::PreparedRequest::{Chat, Stream};
+use crate::prepared::Upstream::{Anthropic, Buffered, Streaming};
 use crate::prepared::body::headers::openai_headers;
 use crate::prepared::body::{authorization_value, chat_fields, encode, parse, request_fields};
 use crate::prepared::deployment::Deployment;
@@ -70,8 +73,8 @@ impl Adapter for OpenAi {
         catalog: &CatalogCapabilities,
     ) -> Result<PreparedRequest, OperationError> {
         match request.kind() {
-            RequestKind::Chat(chat) => chat_request(chat, deployment, catalog, false),
-            RequestKind::Stream(chat) => chat_request(chat, deployment, catalog, true),
+            RequestKind::Chat(chat) => chat_request(chat, deployment, catalog, Chat),
+            RequestKind::Stream(chat) => chat_request(chat, deployment, catalog, Stream),
             RequestKind::Embedding(embedding) => embedding_request(embedding, deployment),
             RequestKind::Other => Err(unsupported()),
         }
@@ -92,43 +95,33 @@ impl Adapter for OpenAi {
         upstream: Upstream,
     ) -> Result<OperationResult, OperationError> {
         match (prepared.kind(), upstream) {
-            (PreparedKind::Chat(chat), Upstream::Buffered(response)) => {
+            (PreparedKind::Chat(chat) | PreparedKind::Stream(chat), Buffered(response)) => {
                 if let Some(limit) = recovery::output_limit(chat, &response)? {
                     return Ok(limit);
                 }
                 let body = success(response)?.body;
+                if matches!(prepared.kind(), PreparedKind::Stream(_)) {
+                    return Err(unsupported());
+                }
+                let operation = "chat";
                 completion(&body, chat.client_model.as_deref())
                     .map(OperationResult::Chat)
-                    .map_err(|source| OperationError::Decode {
-                        operation: "chat",
-                        source,
-                    })
+                    .map_err(|source| OperationError::Decode { operation, source })
             }
-            (PreparedKind::Stream(_), Upstream::Streaming(response)) => {
-                Ok(OperationResult::Stream(Box::new(response)))
+            (PreparedKind::Stream(_), Streaming(response)) => {
+                let (mut head, lease, body) = response.into_parts();
+                head.headers_mut().remove(CONTENT_LENGTH);
+                let stream = StreamResponse::from_stream(head, lease, consolidate(body));
+                Ok(OperationResult::Stream(Box::new(stream)))
             }
-            // a refused stream arrives as a finished body, which the caller renders as the provider's own error
-            (PreparedKind::Stream(chat), Upstream::Buffered(response)) => {
-                if let Some(limit) = recovery::output_limit(chat, &response)? {
-                    return Ok(limit);
-                }
-                success(response)?;
-                Err(unsupported())
-            }
-            (PreparedKind::Embedding(embedding), Upstream::Buffered(response)) => {
+            (PreparedKind::Embedding(embedding), Buffered(response)) => {
                 let mut decoded: EmbeddingResponse = parse(response, "embedding")?;
                 decoded.model = embedding.client_model.clone().unwrap_or(decoded.model);
                 Ok(OperationResult::Embedding(Box::new(decoded)))
             }
-            (PreparedKind::Chat(_) | PreparedKind::Embedding(_), Upstream::Streaming(_))
-            | (
-                PreparedKind::Other,
-                Upstream::Buffered(_) | Upstream::Streaming(_) | Upstream::Anthropic(_),
-            )
-            | (
-                PreparedKind::Chat(_) | PreparedKind::Stream(_) | PreparedKind::Embedding(_),
-                Upstream::Anthropic(_),
-            ) => Err(unsupported()),
+            (PreparedKind::Other, Buffered(_)) | (_, Anthropic(_) | Streaming(_)) => {
+                Err(unsupported())
+            }
         }
     }
 }
@@ -212,7 +205,7 @@ fn chat_request(
     chat: &ChatOperation,
     deployment: &Deployment,
     catalog: &CatalogCapabilities,
-    stream: bool,
+    wrap: fn(Box<PreparedChat>) -> PreparedRequest,
 ) -> Result<PreparedRequest, OperationError> {
     let absent = !chat.request.stream
         && chat
@@ -238,16 +231,11 @@ fn chat_request(
     } else {
         TransformRetry::DISABLED
     };
-    let prepared = PreparedChat {
+    Ok(wrap(Box::new(PreparedChat {
         http,
         retry,
         client_model: chat.request.model.clone(),
-    };
-    Ok(if stream {
-        PreparedRequest::Stream(Box::new(prepared))
-    } else {
-        PreparedRequest::Chat(Box::new(prepared))
-    })
+    })))
 }
 
 // LiteLLM's experimental OpenAI handler writes the stream flag it got and adds no stream_options; the SDK pops the flag for buffered calls
