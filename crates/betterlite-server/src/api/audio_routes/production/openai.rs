@@ -84,7 +84,7 @@ async fn connection(
                 .map_err(|error| failure(error.to_string()))?;
             (
                 config.api_base,
-                Some(config.api_key),
+                config.api_key,
                 config.organization,
                 config.project,
             )

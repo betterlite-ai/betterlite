@@ -51,12 +51,17 @@ impl OpenAiSpeech {
         let api_base = Self::base(secrets, [base, settings.api_base.as_deref()]).await?;
         let keys = [key, settings.api_key.as_ref(), settings.openai_key.as_ref()];
         let tiers = keys.map(|tier| tier.map(SecretString::expose_secret));
-        let credential = live_value(secrets, &tiers, &["OPENAI_API_KEY"], read).await?;
+        let api_key = live_value(secrets, &tiers, &["OPENAI_API_KEY"], read).await?;
         let org = [organization, settings.organization.as_deref()];
         let account = live_value(secrets, &org, &["OPENAI_ORGANIZATION"], read).await?;
         let projects = [project, settings.project.as_deref()];
         let selected = live_value(secrets, &projects, &["OPENAI_PROJECT"], read).await?;
-        Self::from_credentials(api_base, credential, account, selected)
+        Ok(Self {
+            api_base,
+            api_key,
+            organization: account.map(|value| value.expose_secret().to_owned()),
+            project: selected.map(|value| value.expose_secret().to_owned()),
+        })
     }
 
     async fn for_branch(
@@ -74,30 +79,12 @@ impl OpenAiSpeech {
         let api_base = Self::base(secrets, [base, settings.api_base.as_deref()]).await?;
         let keys = [key, settings.api_key.as_ref()];
         let tiers = keys.map(|tier| tier.map(SecretString::expose_secret));
-        let credential = live_value(secrets, &tiers, &[], ReadAs::Secret).await?;
-        Self::from_credentials(api_base, credential, None, None)
-    }
-
-    fn from_credentials(
-        api_base: String,
-        credential: Option<SecretString>,
-        organization: Option<SecretString>,
-        project: Option<SecretString>,
-    ) -> Result<Self, SpeechCallError> {
-        // The SDK validates the key only after both scope lookups.
-        let Some(api_key) = credential else {
-            return Err(SpeechCallError::Sdk {
-                class: "OpenAIError",
-                message: String::from(
-                    "The api_key client option must be set either by passing api_key to the client or by setting the OPENAI_API_KEY environment variable",
-                ),
-            });
-        };
+        let api_key = live_value(secrets, &tiers, &[], ReadAs::Secret).await?;
         Ok(Self {
             api_base,
             api_key,
-            organization: organization.map(|value| value.expose_secret().to_owned()),
-            project: project.map(|value| value.expose_secret().to_owned()),
+            organization: None,
+            project: None,
         })
     }
 }
@@ -143,7 +130,7 @@ where
         let config = OpenAiSpeech::for_branch(branch, self.settings, self.secrets).await?;
         let options = speech_options(&branch.optional_params)?;
         let connection = SpeechConnection {
-            api_key: Some(config.api_key),
+            api_key: config.api_key,
             api_base: Some(config.api_base),
             timeout: self.timeout(call)?,
             max_retries: call.max_retries(self.settings),

@@ -1,13 +1,16 @@
 #![cfg(test)]
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_config::sections::speech_call::Settings;
 use betterlite_error::error::ErrorClass;
+use betterlite_http::client_kind::ClientKind;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, ResolvedModel, resolve};
+use betterlite_openai::speech::client::{SuppliedClient, normalize_base};
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use rstest::rstest;
-use secrecy::ExposeSecret as _;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::super::branches::SpeechBranches as _;
 use super::super::call::SpeechCall;
@@ -113,6 +116,46 @@ fn live_groq_speech_never_receives_openai_credentials(#[case] source: &str) {
     );
     assert!(reads(&reader).is_empty());
     assert!(harness.transport.sent().is_empty());
+}
+
+#[rstest]
+#[case::groq("groq/playai-tts", "litellm_settings: {openai_key: unrelated}", &[])]
+#[case::openai("openai/tts-1", "litellm_settings: {}", &[KEY, ORGANIZATION, PROJECT])]
+fn live_supplied_speech_client_uses_its_own_key(
+    #[case] model: &str,
+    #[case] source: &str,
+    #[case] expected_reads: &[&str],
+) {
+    let reader = recording(&[]);
+    let mut harness = speech(&reader);
+    harness.settings = loaded_settings(source, &[]);
+    let mut call = request(model);
+    call.client = Some(SuppliedClient {
+        kind: ClientKind::Sync,
+        api_key: Some(SecretString::from("client-key")),
+        base_url: normalize_base("https://client.test/v1").unwrap(),
+        timeout: Duration::from_secs(5),
+        max_retries: 1,
+        organization: Some(String::from("client-org")),
+        project: Some(String::from("client-project")),
+    });
+    harness.run_ok(&call);
+    let sent = harness.transport.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].url.as_str(), "https://client.test/v1/audio/speech");
+    assert_eq!(
+        header(&sent[0], "authorization").as_deref(),
+        Some("Bearer client-key")
+    );
+    assert_eq!(
+        header(&sent[0], "openai-organization").as_deref(),
+        Some("client-org")
+    );
+    assert_eq!(
+        header(&sent[0], "openai-project").as_deref(),
+        Some("client-project")
+    );
+    assert_eq!(reads(&reader), expected_reads);
 }
 
 #[test]

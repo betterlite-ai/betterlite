@@ -40,7 +40,8 @@ const OPTIONAL_KWARGS: &str = "azure_ad_token tenant_id client_id client_secret 
 // Both the SDK and the gateway's streaming client need the same per-call credentials.
 pub struct OpenAiSpeech {
     pub api_base: String,
-    pub api_key: SecretString,
+    // The supplied SDK client can carry its own key even if all fallback tiers were empty.
+    pub api_key: Option<SecretString>,
     pub organization: Option<String>,
     pub project: Option<String>,
 }

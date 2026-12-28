@@ -23,6 +23,7 @@ use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::TlsPolicy;
+use betterlite_core::api::speech_call::error::SpeechCallError;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http::tls::{TlsError, apply_policy};
@@ -245,7 +246,8 @@ fn speech_failure(error: SpeechError) -> AudioFailure {
     if let SpeechError::Status(status) = error {
         return status_failure(*status);
     }
-    AudioFailure::Other(generic_failure(error.to_string(), None, None, None, None))
+    let message = SpeechCallError::from(error).to_string();
+    AudioFailure::Other(generic_failure(message, None, None, None, None))
 }
 fn transcription_failure(error: TranscriptionError) -> AudioFailure {
     if let TranscriptionError::Status(status) = error {

@@ -80,8 +80,15 @@ impl From<SpeechError> for SpeechCallError {
 // the class the OpenAI SDK raises for each failure B514 can report
 fn sdk(error: &SpeechError) -> SpeechCallError {
     let class = match error {
-        SpeechError::MissingApiKey
-        | SpeechError::BaseUrl { .. }
+        SpeechError::MissingApiKey => {
+            return SpeechCallError::Sdk {
+                class: "OpenAIError",
+                message: String::from(
+                    "The api_key client option must be set either by passing api_key to the client or by setting the OPENAI_API_KEY environment variable",
+                ),
+            };
+        }
+        SpeechError::BaseUrl { .. }
         | SpeechError::Header { .. }
         | SpeechError::Encode { .. }
         | SpeechError::ClientKind { .. } => "OpenAIError",
