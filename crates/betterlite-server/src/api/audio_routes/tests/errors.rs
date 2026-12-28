@@ -405,18 +405,18 @@ fn chat_deployment_response_format(#[case] format: &str, #[case] chat_object: bo
 #[rstest]
 #[case::lowercase_first(
     r#"{"x-runway-version":"2029-01-01","X-Runway-Version":"2028-04-04"}"#,
-    ["2029-01-01", "2028-04-04"]
+    &["2029-01-01", "2028-04-04"]
 )]
 #[case::canonical_first(
     r#"{"X-Runway-Version":"2028-04-04","x-runway-version":"2029-01-01"}"#,
-    ["2028-04-04", "2029-01-01"]
+    &["2028-04-04", "2029-01-01"]
 )]
 #[case::lowercase_only(
     r#"{"x-runway-version":"2029-01-01, 2028-04-04"}"#,
-    ["2029-01-01, 2028-04-04", "2024-11-06"]
+    &["2029-01-01, 2028-04-04", "2024-11-06"]
 )]
 #[tokio::test]
-async fn speech_httpx_runway_versions(#[case] headers: &str, #[case] expected: [&str; 2]) {
+async fn speech_httpx_runway_versions(#[case] headers: &str, #[case] expected: &[&str]) {
     let task = reply("200 OK", &[], r#"{"id":"job"}"#);
     let server = serve_each(vec![task]).unwrap();
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -447,7 +447,7 @@ async fn speech_httpx_runway_versions(#[case] headers: &str, #[case] expected: [
         .lines()
         .filter_map(|line| line.strip_prefix("x-runway-version: "))
         .collect();
-    assert_eq!(versions, expected);
+    assert_eq!(versions.as_slice(), expected);
 }
 
 #[rstest]

@@ -21,4 +21,7 @@ deviations:
   - what: Speech provider overrides can reuse an explicit deployment key on an explicit shared api_base. Runway polls for a shared override use that base and the deployment's TLS verification.
     why: Provider defaults and deployment-private headers can carry credentials, and authenticated polls must verify the shared origin according to the deployment policy.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4892-L4899
+  - what: Runway speech accepts extra_headers supplied by the caller or deployment.
+    why: LiteLLM passes the same keyword twice and raises before sending the request. Betterlite forwards the headers through the provider's existing validation and merge.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8606-L8620
 kept_bugs: []
