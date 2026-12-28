@@ -128,7 +128,7 @@ pub(super) fn harness() -> Harness {
     let state_audit: Arc<dyn ConfigAudit> = Arc::<FakeAudit>::clone(&audit);
     let state = AllowedIpState {
         overlay: state_overlay,
-        general_settings: Arc::clone(&store),
+        general_settings: Arc::<Mutex<SettingsStore>>::clone(&store),
         audit: state_audit,
         database_connected: true,
         store_model_in_db: true,

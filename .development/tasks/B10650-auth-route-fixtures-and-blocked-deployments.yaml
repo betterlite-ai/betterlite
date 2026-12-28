@@ -1,14 +1,52 @@
 id: B10650
 title: "Auth tests and the blocked deployment test are red on main after B1032 and B8636"
 description: >-
-  Main's run 52190253255 at e3144480ca1 found ten betterlite-server tests red. All ten are test defects.
+  B1032 (7da3894f2a4, #4694) registered the production POST /v1/files route (routes/file_upload.rs:9).
+  Auth fixtures register the same method and path, so Axum panics when the routers merge (routes.rs:168, 299-301).
+  Run 52190253255 at e3144480ca1 flagged nine auth tests. Run 52237645359 found 53 collisions, 20 in
+  auth_admission, auth_common_checks, auth_errors and auth_key_budgets and 33 more in the twelve modules below.
 
 
-  Nine auth tests: B1032 (7da3894f2a4, #4694) registered the production POST /v1/files route
-  (routes/file_upload.rs:9), and the auth fixtures register the same method and path, so Axum panics when the routers
-  merge (routes.rs:168, 299-301). Change the route constant in auth/auth_admission/tests.rs,
-  auth/auth_common_checks/tests.rs, auth/auth_errors/tests.rs and auth/auth_key_budgets/tests.rs to
-  /v1/chat/completions, the way auth/auth_model_budgets/tests.rs:43 and 146-152 already do.
+  Use POST /v1/chat/completions in all sixteen fixtures as auth/auth_model_budgets/tests.rs:43,146-152 does.
+  Update the matching allowed_routes literals in auth_request_policy and the lookup assertions in auth_end_users
+  and end_user_identity. Reuse the chat registration in auth_pricing/tests.rs:151-152 so it appears only once.
+
+
+  Run 52237645359 reported these 33 additional failures.
+
+    auth::auth_end_users::tests::absent_message_uses_the_default_text
+    auth::auth_end_users::tests::failure_stops_downstream
+    auth::auth_end_users::tests::resolved_end_user_reaches_the_handler
+    auth::auth_model_grants::tests::failure_stops_downstream
+    auth::auth_model_patterns::tests::allowed_model_reaches_the_route
+    auth::auth_model_patterns::tests::failure_stops_downstream
+    auth::auth_model_patterns::tests::fallback_depth_is_answered_with_the_auth_error
+    auth::auth_org_lookup::tests::failure_stops_downstream
+    auth::auth_org_lookup::tests::stage_is_registered
+    auth::auth_policy_support::tests::failure_stops_downstream
+    auth::auth_policy_support::tests::permitted_requests_reach_the_handler
+    auth::auth_pricing::tests::failure_stops_downstream
+    auth::auth_pricing::tests::form_metadata_tags_are_refused
+    auth::auth_pricing::tests::form_request_carries_its_user
+    auth::auth_pricing::tests::json_metadata_text_is_left_alone
+    auth::auth_pricing::tests::request_checks_refuse
+    auth::auth_pricing::tests::undecodable_form_has_no_fields
+    auth::auth_pricing::tests::unparsable_form_metadata_keeps_the_user
+    auth::auth_pricing::tests::unverifiable_project_spend_answers_503
+    auth::auth_pricing::tests::zero_ceiling_reaches_downstream
+    auth::auth_request_policy::tests::allowed_route_reaches_downstream
+    auth::auth_request_policy::tests::failure_stops_downstream
+    auth::auth_resource_grants::tests::failure_stops_downstream
+    auth::auth_resource_grants::tests::rag_permission_stops_downstream
+    auth::auth_tag_budgets::tests::failure_stops_downstream
+    auth::auth_tag_budgets::tests::resolved_budgets_reach_the_handler
+    auth::auth_tenant_budgets::tests::failure_stops_downstream
+    auth::auth_tenant_budgets::tests::missing_reader_is_unavailable
+    auth::auth_tenant_budgets::tests::tag_lookup_failure_answers_unauthorized
+    auth::central_auth_checks::tests::failure_stops_downstream
+    auth::end_user_identity::tests::failure_stops_downstream
+    auth::end_user_identity::tests::production_validation_drops_an_unknown_id
+    auth::end_user_identity::tests::the_end_user_budget_stage_reads_the_validated_id
 
 
   app::inference::route_ports::tests::unsupported_deployment_keys::case_1_blocked: B8636 (e3144480ca1, #4732) asserts
@@ -24,15 +62,29 @@ scope:
   paths:
     - crates/betterlite-server/src/auth/auth_admission/tests.rs
     - crates/betterlite-server/src/auth/auth_common_checks/tests.rs
+    - crates/betterlite-server/src/auth/auth_end_users/tests.rs
     - crates/betterlite-server/src/auth/auth_errors/tests.rs
     - crates/betterlite-server/src/auth/auth_key_budgets/tests.rs
+    - crates/betterlite-server/src/auth/auth_model_grants/tests.rs
+    - crates/betterlite-server/src/auth/auth_model_patterns/tests.rs
+    - crates/betterlite-server/src/auth/auth_org_lookup/tests.rs
+    - crates/betterlite-server/src/auth/auth_policy_support/tests.rs
+    - crates/betterlite-server/src/auth/auth_pricing/tests.rs
+    - crates/betterlite-server/src/auth/auth_request_policy/tests.rs
+    - crates/betterlite-server/src/auth/auth_resource_grants/tests.rs
+    - crates/betterlite-server/src/auth/auth_tag_budgets/tests.rs
+    - crates/betterlite-server/src/auth/auth_tenant_budgets/tests.rs
+    - crates/betterlite-server/src/auth/central_auth_checks/tests.rs
+    - crates/betterlite-server/src/auth/end_user_identity/tests.rs
     - crates/betterlite-server/src/app/inference/route_ports/tests.rs
     - docs/deviations/B8636.yaml
     - docs/deviations/B10650.yaml
   lint_tables: false
 references:
   - url: https://github.com/betterlite-ai/betterlite/actions/runs/52190253255
-    why: The red scheduled run at e3144480ca1 with these failures.
+    why: The scheduled run reporting the original nine auth failures and the blocked deployment failure.
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/52237645359
+    why: The scheduled run reporting all 53 route collisions across sixteen auth modules.
 dod:
   - text: Every test the checks name passes on the branch, at its cause, with no assertion weakened.
     proof: [red-betterlite-server]
@@ -40,9 +92,9 @@ checks:
   optional: []
   commands:
     - id: red-betterlite-server
-      why: tests of betterlite-server that main's scheduled run 52190253255 reported red still fail
+      why: the auth fixtures or blocked deployment checks from runs 52190253255 and 52237645359 still fail
       run: >-
-        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::auth_(admission|common_checks|errors|key_budgets)::tests::/) | test(/^app::inference::route_ports::tests::unsupported_deployment_keys::/)'
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^auth::(auth_admission|auth_common_checks|auth_end_users|auth_errors|auth_key_budgets|auth_model_grants|auth_model_patterns|auth_org_lookup|auth_policy_support|auth_pricing|auth_request_policy|auth_resource_grants|auth_tag_budgets|auth_tenant_budgets|central_auth_checks|end_user_identity)::tests::/) | test(/^app::inference::route_ports::tests::unsupported_deployment_keys::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
@@ -51,5 +103,5 @@ pitfalls:
   - Two causes sit in one task; fix each at its cause, one commit per cause, and keep the other tests in those files green.
 review_level: standard
 budget:
-  max_changed_lines: 120
+  max_changed_lines: 190
   max_new_expects: 0
