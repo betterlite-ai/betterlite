@@ -40,9 +40,10 @@ use rstest::rstest;
 use super::attempts::{Advancing, FIRST, Fixed, Missing, SECOND, keys, limited, request};
 use super::support::{CONFIG, caches, load, router};
 use crate::completion_ports::error_classes::context;
-use crate::router_caches::attempts::{AttemptLeg, Callbacks};
+use crate::router_caches::attempts::AttemptLeg;
 use crate::router_caches::generic_attempts::ExecutorCallbacks;
 use crate::router_caches::reads::CooldownReads;
+use crate::router_caches::{Attempt, Callbacks};
 use crate::router_source::RouterSource;
 
 const BODY: &str = r#"{"usage":{"total_tokens":19}}"#;
@@ -938,7 +939,7 @@ fn generic_attempts_metadata(#[case] name: &str) {
     };
     bucket.insert("private".to_owned(), data.clone());
     bucket.insert("deployment".to_owned(), data);
-    let attempt = target.begin("aresponses", &args).stamped();
+    let attempt = target.stamped("aresponses", &args);
     let facts = request_facts(&attempt.params);
     assert_eq!(facts.deployment_id, Some(SECOND));
     assert_eq!(facts.model_group, Some("g"));
@@ -960,7 +961,7 @@ fn generic_attempts_fact_limits() {
         Json::Text("x".repeat(limit.saturating_add(1))),
     );
     bucket.insert(key.to_owned(), serde_json::from_str("2.5").unwrap());
-    let attempt = target.begin("aresponses", &args);
+    let attempt = Attempt::begin(&target, "aresponses", &args);
     let Some(Json::Object(kept)) = attempt.params.get("litellm_metadata") else {
         panic!("no callback facts")
     };
@@ -978,7 +979,7 @@ async fn generic_attempts_saved_messages() {
 
 #[test]
 fn generic_attempts_reasoning() {
-    use crate::router_caches::ReportedUsage;
+    use crate::router_caches::attempts::ReportedUsage;
     use betterlite_anthropic::usage::ReasoningTokenCounter as _;
     assert_eq!(
         ReportedUsage

@@ -5,44 +5,42 @@ pub mod scheduler;
 
 mod tests;
 
-use betterlite_anthropic::usage::{ReasoningTokenCounter, calculate_usage};
-use betterlite_core::api::api_boundaries::ApiLimits;
-use betterlite_core::api::responses_stream_primitives::decode::JsonShape;
-use betterlite_core::api::responses_stream_primitives::error_fields::{
-    StreamErrorAttributes, StreamErrorObject, error_status_and_message,
-};
-use betterlite_core::api::responses_stream_primitives::failure::map_stream_error_to_exception;
-use betterlite_core::stream_log_assembly::responses::logging_usage;
-use betterlite_error::error::ErrorClass;
-use betterlite_logging::fields::usage::{ResponseUsage, get_usage_from_response_obj};
-use betterlite_logging::payload::response::object_field;
-use betterlite_models::decisions::Json;
-use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
-use betterlite_router::router_predicates::params::{ParamSupport as _, ResolvedProvider};
-use betterlite_router::routing_state::metadata::COUNTED_TOKENS_KEY;
-use betterlite_sdk::call_setup::RequestMap;
-use std::convert::Infallible;
-
 use std::sync::Arc;
 
 use betterlite_config::types::Config;
+use betterlite_error::error::ErrorClass;
 use betterlite_router::cooldown_decisions::config::{
     CooldownDecisionError, cooldown_policy, cooldown_settings,
 };
 use betterlite_router::cooldown_policy::counter::AllowedFailsStore;
-use betterlite_router::cooldown_policy::service::CooldownPolicyService;
+use betterlite_router::cooldown_policy::failed_call::{FailedCall, retry_after_delay};
+use betterlite_router::cooldown_policy::service::{
+    CooldownAttempt, CooldownPolicyService, CooldownSource,
+};
 use betterlite_router::cooldown_state::cooldown::CooldownCache;
 use betterlite_router::cooldown_state::store::StoreCooldowns;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::router_observations::{
+    RouterObservations,
+    failure::on_async_failure,
+    logged::{counted_tokens, deployment_usage, failure_event, request_facts},
+    success::{ObservationMetadata, SuccessEvent, on_success},
+    usage::DeploymentUsage,
+};
+use betterlite_router::router_predicates::params::ResolvedProvider;
 use betterlite_router::routing_state::Settings as CounterSettings;
 use betterlite_router::routing_state::counter::RouterCounters;
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::routing_value_store::{Clock, RoutingValueStore, StoreError, local_store};
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_call_types::ports::Executor;
+use chrono::{DateTime, FixedOffset};
 
-use self::attempts::{Attempt, AttemptLeg};
-use self::generic_attempts::{ExecutorCallbacks, provider_class};
-use crate::proxy_router::pre_call_inputs::RouterParams;
+use self::attempts::{AttemptLeg, callback_params, response_provider};
+use self::generic_attempts::ExecutorCallbacks;
+use crate::proxy_router::{deployment_info::deployment_model_info, router::ProxyRouter};
 use crate::router_source::RouterSource;
 
 #[derive(Debug, thiserror::Error)]
@@ -102,6 +100,15 @@ impl RouterCaches {
     }
 }
 
+pub struct Callbacks<T: ?Sized> {
+    pub inner: Arc<T>,
+    pub source: Arc<dyn RouterSource>,
+    pub cooldowns: Arc<CooldownPolicyService<RoutingStateStore>>,
+    pub counters: Arc<RouterCounters<RoutingStateStore>>,
+    pub clock: Arc<dyn WrapperClock>,
+    pub leg: AttemptLeg,
+}
+
 impl ExecutorCallbacks {
     #[must_use]
     pub fn wrap(
@@ -128,162 +135,142 @@ impl ExecutorCallbacks {
     }
 }
 
-fn total_tokens(body: &Json) -> i64 {
-    if object_field(body, "kind").and_then(JsonShape::optional_str) == Some("chunks")
-        && let Some(Json::List(chunks)) = object_field(body, "chunks")
+// The cache handles and routing facts for one provider attempt. No catalog guard crosses an await.
+struct Attempt {
+    source: Arc<dyn RouterSource>,
+    cooldowns: Arc<CooldownPolicyService<RoutingStateStore>>,
+    counters: Arc<RouterCounters<RoutingStateStore>>,
+    clock: Arc<dyn WrapperClock>,
+    leg: AttemptLeg,
+    call_type: String,
+    params: RequestMap,
+    provider: Option<ResolvedProvider>,
+    start: DateTime<FixedOffset>,
+}
+
+impl Attempt {
+    fn begin<T>(callbacks: &Callbacks<T>, call_type: &str, request: &RequestMap) -> Self
+    where
+        T: ?Sized,
     {
-        // TextAnswer::Chunks holds serialized chunks and the last usage is cumulative.
-        for chunk in chunks.iter().rev() {
-            if let Json::Text(text) = chunk
-                && text.len() <= ApiLimits::default().max_json_bytes
-                && let Ok(decoded) = serde_json::from_str::<Json>(text)
-                && let Some(fields) = usage_fields(&decoded)
-            {
-                return usage_tokens(Some(fields));
+        let params = callback_params(request);
+        Self {
+            source: Arc::clone(&callbacks.source),
+            cooldowns: Arc::clone(&callbacks.cooldowns),
+            counters: Arc::clone(&callbacks.counters),
+            clock: Arc::clone(&callbacks.clock),
+            leg: callbacks.leg,
+            call_type: call_type.to_owned(),
+            provider: response_provider(&callbacks.source, call_type, request),
+            params,
+            start: callbacks.clock.now(),
+        }
+    }
+
+    async fn failure(&self, class: &ErrorClass, headers: Option<&ResponseHeaders>) {
+        let end = self.clock.now();
+        let Ok(router) = self.source.current() else {
+            return;
+        };
+        let Some(mut failed) = FailedCall::from_attempt(&self.params, class, self.start, end)
+        else {
+            return;
+        };
+        if let Some(held) = headers {
+            failed.header_retry_after = Some(retry_after_delay(
+                held.get("retry-after"),
+                end.timestamp_millis(),
+            ));
+        }
+        self.cool(&router, &failed).await;
+        if self.leg == AttemptLeg::Async {
+            let observations = RouterObservations {
+                counters: self.counters.as_ref(),
+            };
+            let event = failure_event(&self.call_type, request_facts(&self.params));
+            if let Err(source) = on_async_failure(&observations, &event, end.to_utc()) {
+                tracing::error!(%source, "failed to record the deployment request count");
             }
         }
-        return 0;
     }
-    // RagCompletion collects all chunks. Each usage report is cumulative, including the last one.
-    let fields = if let Json::List(chunks) = body {
-        chunks.iter().rev().find_map(usage_fields)
-    } else {
-        usage_fields(body)
-    };
-    usage_tokens(fields)
-}
 
-fn usage_tokens(fields: Option<&RequestMap>) -> i64 {
-    let usage = fields.map_or(ResponseUsage::Absent, |mapping| {
-        ResponseUsage::Mapping(mapping.clone())
-    });
-    match get_usage_from_response_obj(usage, None, &logging_usage) {
-        Ok(counts) => counts.total_tokens,
-        Err(error) => {
-            tracing::debug!(%error, "the deployment answer carried invalid usage");
-            0
-        }
-    }
-}
-
-fn usage_fields(body: &Json) -> Option<&RequestMap> {
-    let response = object_field(body, "response").unwrap_or(body);
-    let Some(Json::Object(fields)) = object_field(response, "usage") else {
-        return None;
-    };
-    Some(fields)
-}
-
-// Messages supply token counts directly and have no reasoning text to tokenize here.
-struct ReportedUsage;
-impl ReasoningTokenCounter for ReportedUsage {
-    type Failure = Infallible;
-    fn count_reasoning_tokens(&self, _text: &str) -> Result<usize, Infallible> {
-        Ok(0)
-    }
-}
-
-fn message_tokens(fields: RequestMap) -> i64 {
-    if !fields.contains_key("input_tokens") && !fields.contains_key("iterations") {
-        return usage_tokens(Some(&fields));
-    }
-    match calculate_usage(&Json::Object(fields), None, None, None, &ReportedUsage) {
-        Ok(usage) => usage.total_tokens,
-        Err(error) => {
-            tracing::debug!(%error, "invalid Messages usage");
-            0
-        }
-    }
-}
-
-const METADATA_FIELDS: &[&str] = &[
-    "model_group",
-    "deployment",
-    "internal_call_origin",
-    COUNTED_TOKENS_KEY,
-];
-
-fn callback_params(request: &RequestMap) -> RequestMap {
-    let mut params = RequestMap::new();
-    for key in ["model_info", "metadata", "litellm_metadata"] {
-        let Some(Json::Object(fields)) = request.get(key) else {
-            continue;
+    async fn cool(&self, router: &ProxyRouter, failed: &FailedCall) {
+        let attempt = CooldownAttempt {
+            deployment_id: &failed.deployment_id,
+            failure: &failed.failure,
+            exception: &failed.exception,
+            header_retry_after: failed.header_retry_after,
+            requested_model_group: failed.requested_model_group.as_deref(),
         };
-        let names: &[&str] = if key == "model_info" {
-            &["id"]
-        } else {
-            METADATA_FIELDS
+        // The retry must see the write, but the catalog lookup cannot cross the await.
+        let pending = {
+            let catalog = router.catalog_snapshot();
+            let lookup = router.catalog_queries(&catalog).lookup;
+            self.cooldowns
+                .cool_deployment(&lookup, CooldownSource::Callback(&attempt))
         };
-        let mut facts = RequestMap::new();
-        for &name in names {
-            let Some(value) = fields.get(name) else {
-                continue;
-            };
-            let kept = match value {
-                Json::Text(text) if text.len() <= ApiLimits::default().max_json_bytes => {
-                    value.clone()
-                }
-                Json::Number(count) if count.as_i64().is_some() => value.clone(),
-                Json::Null
-                | Json::Text(_)
-                | Json::Bool(_)
-                | Json::Number(_)
-                | Json::List(_)
-                | Json::Object(_) => Json::Null,
-            };
-            facts.insert(name.to_owned(), kept);
-        }
-        params.insert(key.to_owned(), Json::Object(facts));
-    }
-    for key in ["timeout", "client_side_timeout"] {
-        if let Some(value @ (Json::Bool(_) | Json::Number(_))) = request.get(key) {
-            params.insert(key.to_owned(), value.clone());
+        if let Err(error) = Box::pin(pending).await {
+            tracing::error!(%error, "failed to apply the deployment cooldown");
         }
     }
-    params
+
+    fn success(&self, tokens: i64) {
+        let now = self.clock.now().to_utc();
+        let Ok(router) = self.source.current() else {
+            return;
+        };
+        let request = request_facts(&self.params);
+        let (Some(id), Some(group)) = (request.deployment_id, request.model_group) else {
+            return;
+        };
+        if self.leg == AttemptLeg::Sync {
+            self.sync_success(id);
+            return;
+        }
+        let catalog = router.catalog_snapshot();
+        let lookup = router.catalog_queries(&catalog).lookup;
+        let deployment = match lookup.get_deployment(id) {
+            Ok(Some(found)) => usage_limits(&router, found, group),
+            Ok(None) => return,
+            Err(error) => {
+                tracing::debug!(%error, "could not read the successful deployment");
+                return;
+            }
+        };
+        let event = SuccessEvent {
+            call_type: Some(&self.call_type),
+            total_tokens: Some(tokens),
+            request,
+            deployment: Some(&deployment),
+        };
+        let metadata = ObservationMetadata {
+            counted_tokens: counted_tokens(&self.params),
+        };
+        let observations = RouterObservations {
+            counters: self.counters.as_ref(),
+        };
+        let _key = on_success(&observations, &event, &metadata, now);
+    }
+
+    fn sync_success(&self, id: &str) {
+        let name = self.call_type.as_str();
+        if matches!(name, "retrieve_batch" | "aretrieve_batch") {
+            return;
+        }
+        if let Err(error) = self.counters.increment_successes_for_minute(id) {
+            tracing::debug!(%error, "failed to count the successful deployment attempt");
+        }
+    }
 }
 
-fn response_terminal(event: &Json, attempt: &Attempt) -> Result<bool, ErrorClass> {
-    let payload = match object_field(event, "type").and_then(JsonShape::optional_str) {
-        Some("response.completed" | "response.incomplete") => return Ok(true),
-        Some("response.failed") => object_field(event, "response").unwrap_or(event),
-        Some("error") => event,
-        _ => return Ok(false),
-    };
-    let error = object_field(payload, "error").unwrap_or(payload);
-    let object = if let Json::Object(fields) = error {
-        StreamErrorObject::Mapping(fields)
-    } else {
-        StreamErrorObject::Attributes(StreamErrorAttributes::default())
-    };
-    if let Some(target) = &attempt.provider
-        && let Ok(redactor) = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
-    {
-        return Err(map_stream_error_to_exception(
-            object,
-            &target.model,
-            &target.custom_llm_provider,
-            &redactor,
-        ));
+fn usage_limits(router: &ProxyRouter, found: &DeploymentSpec, group: &str) -> DeploymentUsage {
+    match deployment_model_info(router, found, group) {
+        Ok(Some(info)) => deployment_usage(found, &info),
+        Ok(None) => deployment_usage(found, &found.model_info),
+        Err(error) => {
+            // The minute success still counts when model info cannot supply the usage limits.
+            tracing::debug!(%error, "could not read the successful deployment's model info");
+            DeploymentUsage::default()
+        }
     }
-    let (status, message) = error_status_and_message(object);
-    Err(provider_class(Some(status), &message))
-}
-
-fn response_provider(
-    source: &Arc<dyn RouterSource>,
-    name: &str,
-    request: &RequestMap,
-) -> Option<ResolvedProvider> {
-    if !matches!(name, "responses" | "aresponses") {
-        return None;
-    }
-    let model = request.get("model")?.optional_str()?;
-    let provider = request
-        .get("custom_llm_provider")
-        .and_then(JsonShape::optional_str);
-    RouterParams {
-        source: Arc::clone(source),
-    }
-    .resolve_provider(model, provider)
 }

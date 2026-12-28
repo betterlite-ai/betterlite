@@ -1,5 +1,4 @@
-use std::mem;
-use std::sync::Arc;
+use std::{mem, sync::Arc};
 
 use async_trait::async_trait;
 use betterlite_core::api::api_boundaries::ApiLimits;
@@ -9,29 +8,28 @@ use betterlite_core::api::messages_native_execute::entry::{
 };
 use betterlite_core::api::messages_native_execute::error::MessagesExecuteError;
 use betterlite_core::api::messages_sse_events::decode_messages_sse_value;
-use betterlite_error::error::ErrorClass;
-use betterlite_error::facts::ResponseFacts;
-use betterlite_error::parse::extract_facts;
-use betterlite_error::status::status_error_class;
+use betterlite_core::api::responses_stream_primitives::decode::decode_responses_stream_value;
+use betterlite_error::{
+    error::ErrorClass, facts::ResponseFacts, parse::extract_facts, status::status_error_class,
+};
 use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_openai::stream::SseParser;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::{
-    GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream,
+    GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream, error::GenericError,
 };
 use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
 use betterlite_sdk::router_generic::ports::{
     MessagesCall, MessagesCallAnswer, MessagesStreamSource,
 };
 
-use super::attempts::{Attempt, Callbacks};
-use super::response_terminal;
-use super::{message_tokens, total_tokens, usage_fields, usage_tokens};
+use super::attempts::{
+    generic_failure, message_tokens, response_terminal, total_tokens, usage_fields, usage_tokens,
+};
+use super::{Attempt, Callbacks};
 use crate::completion_ports::error_classes::context;
-use betterlite_core::api::responses_stream_primitives::decode::decode_responses_stream_value;
-use betterlite_sdk::router_call_contract::error::GenericError;
 
 pub type MessagesCallbacks = Callbacks<dyn MessagesCall>;
 pub type ExecutorCallbacks = Callbacks<dyn GenericCallExecutor>;
@@ -42,11 +40,11 @@ impl<T: MessagesCall + ?Sized> MessagesCall for Callbacks<T> {
         &self,
         input: MessagesNativeCallInput,
     ) -> Result<MessagesCallAnswer, GenericError> {
-        let attempt = self.begin(ANTHROPIC_MESSAGES, &input.forwarded).stamped();
+        let attempt = self.stamped(ANTHROPIC_MESSAGES, &input.forwarded);
         let mut result = match self.inner.call(input).await {
             Ok(answer) => answer,
             Err(error) => {
-                attempt.generic_failure(&error).await;
+                generic_failure(&attempt, &error).await;
                 return Err(error);
             }
         };
@@ -73,7 +71,7 @@ impl<T: MessagesCall + ?Sized> MessagesCall for Callbacks<T> {
 #[async_trait]
 impl<T: GenericCallExecutor + ?Sized> GenericCallExecutor for Callbacks<T> {
     async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
-        let attempt = self.begin(&request.call_type, &request.args).stamped();
+        let attempt = self.stamped(&request.call_type, &request.args);
         match self.inner.call(request).await {
             Ok(GenericOutcome::Stream(inner)) => {
                 Ok(GenericOutcome::Stream(Box::new(ExecutorStream {
@@ -97,7 +95,7 @@ impl<T: GenericCallExecutor + ?Sized> GenericCallExecutor for Callbacks<T> {
                 Ok(reply)
             }
             Err(error) => {
-                attempt.generic_failure(&error).await;
+                generic_failure(&attempt, &error).await;
                 Err(error)
             }
         }
@@ -181,7 +179,7 @@ impl Monitor {
             Err(FailedChunk::Messages(error)) => {
                 return attempt.failure(&message_class(error), None).await;
             }
-            Err(FailedChunk::Executor(error)) => return attempt.generic_failure(error).await,
+            Err(FailedChunk::Executor(error)) => return generic_failure(&attempt, error).await,
         };
         let responses = matches!(attempt.call_type.as_str(), "responses" | "aresponses");
         for value in self.events(bytes) {
