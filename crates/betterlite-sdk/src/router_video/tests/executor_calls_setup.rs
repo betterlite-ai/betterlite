@@ -208,3 +208,33 @@ async fn executor_calls_use_injected_logging_sources() {
     assert_eq!(sources.clock.load(Ordering::Relaxed), 2);
     assert!(sources.ids.load(Ordering::Relaxed) > 0);
 }
+
+#[rstest]
+#[case::exact_count(256, 1, None)]
+#[case::excess_count(257, 1, Some("256 header fields"))]
+#[case::exact_size(1, 0xFFFD, None)]
+#[case::excess_size(1, 0xFFFE, Some("64 KiB"))]
+#[tokio::test]
+async fn executor_calls_bound_python_headers(
+    #[case] count: usize,
+    #[case] bytes: usize,
+    #[case] error: Option<&str>,
+) {
+    let mut sdk = provider_client();
+    sdk.python_router = true;
+    let mut args = plain_args(&[("custom_llm_provider", "openai"), ("mock_response", "[]")]);
+    let headers = (0..count)
+        .map(|index| (format!("x{index:02}"), JsonValue::String("a".repeat(bytes))))
+        .collect();
+    args.fields
+        .insert("extra_headers".to_owned(), JsonValue::Object(headers));
+    let answer = sdk.entries().list.call(args).await;
+    if let Some(message) = error {
+        assert!(class_message(&answer.unwrap_err()).contains(message));
+    } else {
+        assert_eq!(
+            answer.unwrap(),
+            VideoReply::Json(JsonValue::Array(Vec::new()))
+        );
+    }
+}

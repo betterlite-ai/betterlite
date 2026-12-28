@@ -19,8 +19,19 @@ use tempfile::NamedTempFile;
 use super::{generic_executors, video_entries};
 use crate::completion::setup::outbound_client;
 use crate::messages::session::MessagesCore;
+use crate::responses::tool_calls::NativeToolCalls;
+use crate::router_call::assembly::{AssemblyInput, assemble};
 use crate::router_call::convert::{NativeErrorPayload, generic_request};
+use crate::router_call::settings::parse_with_environment;
+use betterlite_models::decisions::Json;
+use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
+use betterlite_router_ports::router_caches::RouterCaches;
+use betterlite_router_ports::router_caches::scheduler::request_scheduler;
+use betterlite_sdk::router_call_contract::GenericOutcome;
+use betterlite_sdk::router_call_types::ports::Executor;
+use betterlite_sdk::router_container::stack::SessionClock;
 use betterlite_sdk::router_video::executor::{VideoEntry, video_executors};
+use tokio::runtime::Handle;
 
 #[rstest]
 fn video_names_follow_messages_once_each() {
@@ -193,4 +204,108 @@ async fn video_credentials_load_private_ca_at_setup(#[case] setting: &str, #[cas
     assert!(request.head.contains("user-agent: router-video"));
     let error = missing.call(args).await.unwrap_err();
     assert!(class_message(&error).contains("SSL_CERT_FILE"));
+}
+
+fn assembled_video(name: &str, base: &str) -> Executor {
+    let settings = format!(
+        r#"{{"model_list":[{{"model_name":"public","litellm_params":{{"model":"openai/sora-2","api_base":"{base}"}}}}]}}"#
+    );
+    let config = parse_with_environment(&settings, BTreeMap::new()).unwrap();
+    let input = AssemblyInput {
+        caches: RouterCaches::new(&config.config, None, Arc::new(|| 0.0_f64)).unwrap(),
+        scheduler: request_scheduler(&config.config, None, Arc::new(|| 0.0_f64)).unwrap(),
+        client: outbound_client(&config.environment).unwrap(),
+        config,
+        clock: Arc::new(SessionClock::start()),
+        runtime: Handle::current(),
+        tool_calls: Arc::new(NativeToolCalls::new().unwrap()),
+    };
+    let router = assemble(input).unwrap();
+    router
+        .endpoints
+        .entries
+        .into_iter()
+        .find(|(operation, _)| operation == name)
+        .unwrap()
+        .1
+}
+
+#[rstest]
+#[case::count_limit(256, 1, None)]
+#[case::too_many(257, 1, Some("256 header fields"))]
+#[case::byte_limit(1, 0xFFFD, None)]
+#[case::too_large(1, 0xFFFE, Some("64 KiB"))]
+#[tokio::test]
+async fn video_router_bounds_extra_headers(
+    #[case] count: usize,
+    #[case] bytes: usize,
+    #[case] reason: Option<&str>,
+) {
+    let mut request = generic_request(
+        r#"{"call_type":"avideo_list","args":{"custom_llm_provider":"openai","mock_response":[]}}"#,
+    )
+    .unwrap();
+    let executor = assembled_video(&request.call_type, "https://example.invalid/v1");
+    let headers = (0..count)
+        .map(|index| (format!("x{index:02}"), Json::Text("x".repeat(bytes))))
+        .collect();
+    request
+        .args
+        .insert("extra_headers".to_owned(), Json::Object(headers));
+    let outcome = executor.call(request).await;
+    if let Some(expected) = reason {
+        let Err(error) = outcome else {
+            panic!("accepted oversized video headers")
+        };
+        let details = NativeErrorPayload::from_generic_error(&error);
+        assert_eq!(details.status_code, Some(400));
+        assert!(details.message.contains("extra_headers"));
+        assert!(details.message.contains(expected));
+    } else {
+        assert!(
+            matches!(outcome.unwrap(), GenericOutcome::Json(Json::List(items)) if items.is_empty())
+        );
+    }
+}
+
+#[tokio::test]
+async fn video_router_upload_strips_the_bridge_marker() {
+    let response = r#"{"id":"v1","object":"video","status":"queued","model":"sora-2"}"#;
+    let server = serve(reply("200 OK", &[], response), Duration::ZERO).unwrap();
+    let base = format!("http://{}/v1", server.address);
+    let mut request = generic_request(
+        r#"{"call_type":"avideo_generation","args":{
+        "model":"sora-2","custom_llm_provider":"openai","prompt":"wave","api_key":"dep",
+        "_file_encoding":"base64",
+        "input_reference":{"filename":"frame.png","content_type":"image/png","data_base64":"YWJj"}
+    }}"#,
+    )
+    .unwrap();
+    let executor = assembled_video(&request.call_type, &base);
+    request.args.insert("api_base".to_owned(), Json::Text(base));
+    executor.call(request).await.unwrap();
+    let sent = server.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/videos HTTP/1.1");
+    assert!(sent.body.contains("frame.png"));
+    assert!(sent.body.contains("abc"));
+    assert!(!sent.body.contains("_file_encoding"));
+}
+
+#[tokio::test]
+async fn video_list_wraps_items_and_cursors_on_http_errors() {
+    let body = r#"{"data":[{"id":"v1","model":"first"},{"id":"v2","model":"last"}],
+        "first_id":"start","last_id":"end","has_more":true}"#;
+    let response = video_get("avideo_list", "400 Bad Request", body)
+        .await
+        .unwrap();
+    let VideoReply::Json(page) = response else {
+        panic!("expected a video list page")
+    };
+    let encoded = |id, model| encode_video_id_with_provider(id, "openai", Some(model));
+    assert_eq!(page["data"][0]["id"], encoded("v1", "first"));
+    assert_eq!(page["data"][1]["id"], encoded("v2", "last"));
+    assert_eq!(page["first_id"], encoded("start", "first"));
+    assert_eq!(page["last_id"], encoded("end", "last"));
+    assert_eq!(page["has_more"], true);
+    assert_eq!(page["_hidden_params"]["model_id"], "east");
 }
