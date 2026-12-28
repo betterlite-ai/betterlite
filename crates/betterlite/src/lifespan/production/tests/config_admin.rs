@@ -51,6 +51,8 @@ use crate::lifespan::production::ProductionStartup;
 use crate::lifespan::started::Started;
 use crate::lifespan::startup;
 
+mod finops;
+
 const CONFIG: &str = "
 general_settings:
   master_key: sk-config-master
@@ -140,6 +142,7 @@ impl Gateway {
     async fn request(&self, from: &str, path: &str, payload: &str, status: StatusCode) -> Bytes {
         let method = match path {
             FLAGS => Method::PATCH,
+            "/vantage/delete" => Method::DELETE,
             GET_ALLOWED_IPS_PATH | PLUGINS | GET_UI_SETTINGS_PATH | CALLBACKS => Method::GET,
             REDIS if payload.is_empty() => Method::GET,
             _ => Method::POST,
@@ -721,5 +724,26 @@ async fn oneshot_storage_guard_changes_before_the_next_config_operation() {
     app.disabled().await;
     drop(held);
     pending_sync.await;
+    app.stop().await;
+}
+
+// proxy_server.py:6053-6061,7951-7961 reads the flag last published by general settings.
+#[tokio::test]
+async fn reload_keeps_storage_disabled() {
+    let yaml = CONFIG.replace("  store_model_in_db: true\n", "");
+    let app = Gateway::start(&yaml, &[("STORE_MODEL_IN_DB", "true")]).await;
+    let shared = &app.started.config_sync.shared;
+    assert!(shared.live_config.lock().await.store_model_in_db);
+    app.set_general_row(r#"{"store_model_in_db":false,"max_parallel_requests":37}"#)
+        .await;
+    app.started.model_sync.sync_port.add_deployment().await;
+    let live = shared.live_config.lock().await;
+    assert!(live.general_settings.get("max_parallel_requests").is_some());
+    assert!(!live.store_model_in_db);
+    drop(live);
+    let loaded = shared.config_overlay.reload_config().await.unwrap();
+    let general = loaded.values.get("general_settings").unwrap();
+    assert!(general.get("max_parallel_requests").is_none());
+    assert!(!shared.live_config.lock().await.store_model_in_db);
     app.stop().await;
 }
