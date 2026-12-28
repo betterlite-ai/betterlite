@@ -206,6 +206,41 @@ async fn production_jobs_discard_a_blocked_heartbeat_and_bound_pool_waits() {
     fixture.close_async().await.unwrap();
 }
 
+#[tokio::test]
+async fn production_jobs_commit_the_beat_even_when_pruning_is_blocked() {
+    let fixture = provision().await;
+    let observer = open_seeded_database(&startup_database_environment(&fixture)).await;
+    let store = &observer.handle.store;
+    let seed = r#"INSERT INTO "LiteLLM_ProxyWorkerHeartbeat" (worker_id, hostname, last_heartbeat_at)
+        VALUES ('stale', 'old', NOW() - INTERVAL '2 hours')"#;
+    execute_sql(store, seed, &[]).await;
+    let mut blocker = store.session().await.unwrap();
+    let lock = blocker.transaction().await.unwrap();
+    let stale = r#"SELECT worker_id FROM "LiteLLM_ProxyWorkerHeartbeat" WHERE worker_id = 'stale' FOR UPDATE"#;
+    lock.query_one(stale, &[]).await.unwrap();
+    let heartbeat = PostgresHeartbeat::new(
+        observer.handle.clone(),
+        Some("healthy"),
+        &SystemWorkerIdentity,
+    )
+    .unwrap();
+    let start = Instant::now();
+    timeout(Duration::from_secs(8), heartbeat.beat())
+        .await
+        .unwrap();
+    assert!(start.elapsed() >= Duration::from_secs(5));
+    assert_eq!(workers(store).await, 2);
+    lock.rollback().await.unwrap();
+    drop(blocker);
+    heartbeat.beat().await;
+    assert_eq!(workers(store).await, 1);
+    heartbeat.deregister().await;
+    assert_eq!(workers(store).await, 0);
+    drop(heartbeat);
+    close_database(observer).await;
+    fixture.close_async().await.unwrap();
+}
+
 const DATABASE_MODE: &[(&str, &str)] = &[("STORE_MODEL_IN_DB", "true")];
 const MASTER: &str = "general_settings:\n  master_key: sk-test\n";
 const INSERT_ENV: &str = r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES ('environment_variables', $1::text::jsonb)"#;

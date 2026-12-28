@@ -12,11 +12,13 @@ use crate::background_jobs::ports::WorkerHeartbeat;
 use crate::deployment_sync::ports::DatabaseHandle;
 
 // An interrupted query must not outlive its checkout on a pooled connection.
-struct Pending(Option<Client>);
+struct Pending(Option<PostgresDatabase<Client>>);
 
 impl Drop for Pending {
     fn drop(&mut self) {
-        drop(self.0.take().map(Client::take));
+        if let Some(database) = self.0.take() {
+            drop(Client::take(database.client));
+        }
     }
 }
 
@@ -45,20 +47,33 @@ impl PostgresHeartbeat {
 
     async fn execute(&self, op: HeartbeatOp) -> Result<(), DbError> {
         let mut pending = Pending(None);
-        let client = pending.0.insert(self.database.store.session().await?);
-        let transaction = client.transaction().await.map_err(backend)?;
-        transaction
-            .batch_execute("SET LOCAL statement_timeout = '10s'")
+        let client = self.database.store.session().await?;
+        let database = pending.0.insert(PostgresDatabase { client });
+        // Use autocommit so a failed prune cannot undo the worker's upsert.
+        let previous: String = database
+            .client
+            .query_one("SHOW statement_timeout", &[])
+            .await
+            .map_err(backend)?
+            .try_get(0)
+            .map_err(backend)?;
+        database
+            .client
+            .batch_execute("SET statement_timeout = '10s'")
             .await
             .map_err(backend)?;
-        let database = PostgresDatabase {
-            client: transaction,
-        };
         match op {
-            HeartbeatOp::Beat => self.heartbeat.beat(&database).await,
-            HeartbeatOp::Deregister => self.heartbeat.deregister(&database).await,
+            HeartbeatOp::Beat => self.heartbeat.beat(database).await,
+            HeartbeatOp::Deregister => self.heartbeat.deregister(database).await,
         }
-        database.client.commit().await.map_err(backend)?;
+        database
+            .client
+            .query_one(
+                "SELECT set_config('statement_timeout', $1, false)",
+                &[&previous],
+            )
+            .await
+            .map_err(backend)?;
         pending.0 = None;
         Ok(())
     }
