@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
@@ -10,30 +9,19 @@ use betterlite_core::operation::embedding::{
 use betterlite_openai::chat::client_mock;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::chat::execution::ChatExecutor;
-use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingResponse};
-use betterlite_provider::azure_dispatch::Azure;
-use betterlite_provider::azure_dispatch::call::{
-    Composition, Credentials, EmbeddingCall as AzureCall, Request,
-};
-use betterlite_provider::azure_dispatch::compose::{prepare, prepared_request};
-use betterlite_provider::operation::{OperationError, OperationResult};
-use betterlite_provider::prepared::PreparedRequest;
-use betterlite_provider::prepared::deployment::Deployment;
-use betterlite_provider::provider::Provider;
+use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
+use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
-use http::HeaderMap;
 
 use super::embedding_port_failure;
 use super::provider_route::embed as provider_embed;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
-use crate::server::chat_setup::provider_call::embedding::{
-    embedding_error, provider_embedding_with,
-};
-use crate::server::chat_setup::provider_call::{CallError, Runtimes};
+use crate::server::chat_setup::provider_call::Runtimes;
+use crate::server::chat_setup::provider_call::embedding::provider_embedding_with;
 
 // the existing embedding implementation, reached through the dispatch pipeline's port
-pub(crate) struct EmbeddingCalls {
+struct EmbeddingCalls {
     executor: Arc<ChatExecutor>,
     azure: Arc<Composition>,
     regional: Option<Arc<RegionalRuntime>>,
@@ -49,18 +37,12 @@ impl EmbeddingCall for EmbeddingCalls {
         &self,
         call: EmbeddingCallInput<'_>,
     ) -> Result<EmbeddingResult, EmbeddingFailure> {
-        self.answer(call, None).await
-    }
-}
-
-impl EmbeddingCalls {
-    async fn answer(
-        &self,
-        call: EmbeddingCallInput<'_>,
-        azure: Option<&Credentials>,
-    ) -> Result<EmbeddingResult, EmbeddingFailure> {
-        let mocked = embedding_mocks_resolve(&self.executor, &call.deployment, call.request)?;
-        let answer = if mocked {
+        let mocked = embedding_mocks_resolve(&self.executor, &call.deployment, call.request)
+            .map_err(EmbeddingFailure::Route)?;
+        if let Some(installed) = self.vertex_call(&call, mocked) {
+            return installed.embed(call).await;
+        }
+        let answered = if mocked {
             provider_embed(
                 &self.executor,
                 &call.deployment,
@@ -70,14 +52,6 @@ impl EmbeddingCalls {
             )
             .await
         } else {
-            if let Some(credentials) = azure {
-                return azure_embedding(&self.executor, &self.azure, call, credentials)
-                    .await
-                    .map_err(embedding_port_failure);
-            }
-            if let Some(installed) = self.vertex_call(&call) {
-                return installed.embed(call).await;
-            }
             provider_embedding_with(
                 &self.executor,
                 &call.deployment,
@@ -95,31 +69,13 @@ impl EmbeddingCalls {
             )
             .await
         };
-        answer.map(embedding_result).map_err(embedding_port_failure)
-    }
-
-    pub(crate) fn bind(self: &Arc<Self>, azure: Option<Credentials>) -> Arc<dyn EmbeddingCall> {
-        match azure {
-            Some(credentials) => Arc::new(AzureAttempt {
-                gateway: Arc::clone(self),
-                credentials,
-            }),
-            None => Arc::<Self>::clone(self),
-        }
-    }
-
-    fn vertex_call<'source>(
-        &'source self,
-        call: &EmbeddingCallInput<'_>,
-    ) -> Option<&'source Arc<dyn EmbeddingCall>> {
-        let vertex_wire = matches!(
-            &call.deployment.provider,
-            DeploymentProvider::Unsupported { model } if model.starts_with("vertex_ai/")
-        );
-        if !vertex_wire {
-            return None;
-        }
-        self.vertex.as_ref()
+        let (response, upstream_headers, upstream_time) =
+            answered.map_err(embedding_port_failure)?;
+        Ok(EmbeddingResult {
+            response,
+            upstream_headers,
+            upstream_time,
+        })
     }
 }
 
@@ -140,11 +96,29 @@ pub(super) fn embedding_mocks_resolve(
     Ok(resolved.and_then(|plan| plan.response).is_some())
 }
 
+impl EmbeddingCalls {
+    // a vertex_ai deployment reaches the installed Vertex call unless a configured mock answers first, as on every other provider
+    fn vertex_call<'source>(
+        &'source self,
+        call: &EmbeddingCallInput<'_>,
+        mocked: bool,
+    ) -> Option<&'source Arc<dyn EmbeddingCall>> {
+        let vertex_wire = matches!(
+            &call.deployment.provider,
+            DeploymentProvider::Unsupported { model } if model.starts_with("vertex_ai/")
+        );
+        if mocked || !vertex_wire {
+            return None;
+        }
+        self.vertex.as_ref()
+    }
+}
+
 pub(crate) fn calls(
     executor: Arc<ChatExecutor>,
     vertex: Option<Arc<dyn EmbeddingCall>>,
     runtimes: Runtimes<'_>,
-) -> Arc<EmbeddingCalls> {
+) -> Arc<dyn EmbeddingCall> {
     Arc::new(EmbeddingCalls {
         executor,
         azure: Arc::clone(runtimes.azure),
@@ -154,106 +128,4 @@ pub(crate) fn calls(
         legacy: runtimes.legacy.cloned(),
         vertex,
     })
-}
-
-struct AzureAttempt {
-    gateway: Arc<EmbeddingCalls>,
-    credentials: Credentials,
-}
-
-#[async_trait]
-impl EmbeddingCall for AzureAttempt {
-    async fn embed(
-        &self,
-        call: EmbeddingCallInput<'_>,
-    ) -> Result<EmbeddingResult, EmbeddingFailure> {
-        self.gateway.answer(call, Some(&self.credentials)).await
-    }
-}
-
-async fn azure_embedding(
-    executor: &ChatExecutor,
-    composition: &Arc<Composition>,
-    call: EmbeddingCallInput<'_>,
-    credentials: &Credentials,
-) -> Result<EmbeddingResult, CallError<EmbeddingError>> {
-    let provider =
-        Provider::from_deployment(&call.deployment, composition).map_err(embedding_error)?;
-    let Provider::Azure(azure) = &provider else {
-        return Err(CallError::Mismatched);
-    };
-    let deployment = Deployment::from_chat(&call.deployment);
-    let request = azure_request(call.request.clone(), credentials.clone(), &deployment)?;
-    let plan = azure_plan(azure, request).await?;
-    let transport = executor
-        .client
-        .deployments
-        .get(&call.deployment.model_id)
-        .unwrap_or(&executor.client);
-    let started = Instant::now();
-    let reply = provider
-        .execute(transport, &plan, &deployment)
-        .await
-        .map_err(embedding_error)?;
-    let upstream_time = started.elapsed();
-    let upstream_headers = reply.headers().clone();
-    let OperationResult::Embedding(response) =
-        provider.decode(&plan, reply).map_err(embedding_error)?
-    else {
-        return Err(CallError::Mismatched);
-    };
-    Ok(embedding_result((
-        *response,
-        upstream_headers,
-        upstream_time,
-    )))
-}
-
-fn embedding_result(
-    (response, upstream_headers, upstream_time): (EmbeddingResponse, HeaderMap, Duration),
-) -> EmbeddingResult {
-    EmbeddingResult {
-        response,
-        upstream_headers,
-        upstream_time,
-    }
-}
-
-async fn azure_plan(
-    azure: &Azure,
-    request: Request,
-) -> Result<PreparedRequest, CallError<EmbeddingError>> {
-    let environment = azure
-        .call_composition(&request)
-        .await
-        .map_err(embedding_error)?;
-    let mut prepared = prepare(&environment, request)
-        .map_err(OperationError::from)
-        .map_err(embedding_error)?;
-    // Any configured header may carry a secret, regardless of its name.
-    for value in prepared.http.headers.values_mut() {
-        value.set_sensitive(true);
-    }
-    Ok(prepared_request(prepared))
-}
-
-fn azure_request(
-    mut request: EmbeddingRequest,
-    mut credentials: Credentials,
-    deployment: &Deployment,
-) -> Result<Request, CallError<EmbeddingError>> {
-    credentials.api_base = (!deployment.api_base.is_empty()).then(|| deployment.api_base.clone());
-    credentials.api_key.clone_from(&deployment.api_key);
-    credentials.timeout = Some(deployment.timeout.as_secs_f64());
-    credentials.extra_body = request
-        .passthrough
-        .shift_remove("extra_body")
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|source| EmbeddingError::Body { source })?;
-    Ok(Request::Embedding(Box::new(AzureCall {
-        model: deployment.model.clone(),
-        request,
-        credentials,
-    })))
 }
