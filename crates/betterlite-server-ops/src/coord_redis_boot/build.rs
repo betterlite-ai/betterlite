@@ -131,9 +131,13 @@ pub(super) async fn client_environment(
     for (field, source) in references {
         answers.insert(field, redis_text(secrets, &source).await?);
     }
-    // Constructor nodes already supply the cluster target, so the lazy lookup is skipped.
+    // Keep the selected manager answer in the copy, but discard stale environment nodes for explicit lists.
     if request.family == RedisCacheFamily::Cluster {
-        answers.insert(REDIS_CLUSTER_NODES.to_owned(), None);
+        let selected = match &request.overrides.startup_nodes {
+            Some(StartupNodesInput::Text(nodes)) => Some(nodes.clone()),
+            Some(StartupNodesInput::Value(_)) | None => None,
+        };
+        answers.insert(REDIS_CLUSTER_NODES.to_owned(), selected);
     }
     let (mut copy, resolved) = read_through_manager(secrets, |probe| {
         let reads = ClientReads(probe, &answers);
