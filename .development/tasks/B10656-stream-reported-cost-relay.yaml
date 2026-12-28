@@ -26,6 +26,8 @@ description: >-
   entry with a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/chat/streaming/render.rs"
+    - "crates/betterlite-server/src/app/inference/chat_stream*"
     - crates/betterlite-provider/src/openai_dispatch.rs
     - crates/betterlite-provider/src/openai_dispatch/tests.rs
     - crates/betterlite-provider/src/stream_frames.rs
