@@ -36,10 +36,10 @@ pub(super) async fn scope(ports: &Ports, call: ScopedCall<'_>) -> Result<Vec<MCP
         .ok()
         .flatten();
     let db = store.as_ref();
-    let groups = |group| async move {
+    Box::pin(allowed_servers(&union(&view), call.auth, &input, |group| async move {
         servers_from_access_groups(&registry.servers, db, &[group], false).await
-    };
-    Box::pin(allowed_servers(&union(&view), call.auth, &input, groups)).await
+    }))
+    .await
 }
 pub(super) async fn denial(ports: &Ports, call: ScopedCall<'_>) -> Denial {
     let names = call.names.unwrap_or_default();
@@ -84,19 +84,16 @@ pub(super) fn catalog<'request>(
     logging: Option<&'request dyn CatalogLogging>,
 ) -> Operations<impl Backend + 'request, impl Credentials + 'request, &'request Ports, Disabled> {
     let registry = &ports.mcp.core.registry;
-    let resolve = move |server: MCPServer,
-                        auth: Option<Auth>,
-                        mut tokens: PrefetchedCredentials| async move {
-        let user = key_identity(auth.as_ref()?).user_id?;
-        let token = tokens.remove(&server.fields.server_id);
-        let stored = ports.valid_token(user, &server, token).await.ok()??;
-        stored.access_token
-    };
     let credentials = StoredCredentials {
         rows: db.map(|source| source.rows),
         cipher: &registry.parts.cipher,
         byok: byok(ports, db, &ports.upstream.clients.settings.scalar_root_path),
-        resolve,
+        resolve: move |server: MCPServer, auth: Option<Auth>, mut tokens: PrefetchedCredentials| async move {
+            let user = key_identity(auth.as_ref()?).user_id?;
+            let token = tokens.remove(&server.fields.server_id);
+            let stored = ports.valid_token(user, &server, token).await.ok()??;
+            stored.access_token
+        },
     };
     let source = Native {
         tools: &ports.upstream.listing,

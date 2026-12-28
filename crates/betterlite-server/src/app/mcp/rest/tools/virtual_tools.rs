@@ -143,9 +143,11 @@ impl McpOperations for Gateway<'_> {
         _scope: &McpRequestScope,
     ) -> Result<Vec<String>, Error> {
         let call = ScopedCall::from_context(&self.context);
-        let resolve = || self.backend.request_scope(call);
-        let result = self.servers.get_or_try_init(resolve).await;
-        let allowed = result.map_err(port_error)?;
+        let allowed = self
+            .servers
+            .get_or_try_init(|| self.backend.request_scope(call))
+            .await
+            .map_err(port_error)?;
         let ids = allowed.iter().map(|server| server.fields.server_id.clone());
         Ok(ids.collect())
     }
