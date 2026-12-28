@@ -11,6 +11,7 @@ use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value;
 use url::Url;
 
+use crate::batches::BatchOperation;
 use crate::batches::error::SdkError;
 use crate::batches::records::{BatchCreate, BatchPage, BatchQuery};
 use crate::batches::sdk::{BatchesSdk, ClientConstructor, SdkArguments, Timeout};
@@ -98,13 +99,6 @@ struct Call<'call> {
     timeout: Option<f64>,
 }
 
-#[derive(Default)]
-struct ErrorFields {
-    error_type: Option<String>,
-    param: Option<String>,
-    code: Option<String>,
-}
-
 fn header_value(name: &str, value: &str) -> Result<HeaderValue, SdkError> {
     HeaderValue::try_from(value).map_err(|source| SdkError::Transport {
         source: TransportError::InvalidHeader {
@@ -114,35 +108,21 @@ fn header_value(name: &str, value: &str) -> Result<HeaderValue, SdkError> {
     })
 }
 
-// The SDK reads type, param and code from body["error"] when it is a mapping and from the body itself otherwise
-fn error_fields(body: &[u8]) -> ErrorFields {
-    let Ok(Value::Object(mut fields)) = serde_json::from_slice::<Value>(body) else {
-        return ErrorFields::default();
-    };
-    let data = fields.remove("error").unwrap_or(Value::Object(fields));
-    let Value::Object(inner) = data else {
-        return ErrorFields::default();
-    };
-    ErrorFields {
-        error_type: inner.get("type").and_then(Value::as_str).map(str::to_owned),
-        param: inner
-            .get("param")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        code: inner.get("code").and_then(Value::as_str).map(str::to_owned),
+pub fn sdk_body(response: UpstreamResponse) -> Result<Vec<u8>, SdkError> {
+    if (200..300).contains(&response.status) {
+        return Ok(response.body);
     }
-}
-
-fn status_error(response: &UpstreamResponse) -> SdkError {
-    let fields = error_fields(&response.body);
+    let data = serde_json::from_slice::<Value>(&response.body).unwrap_or(Value::Null);
+    let fields = data.get("error").unwrap_or(&data);
+    let text = |key| fields.get(key).and_then(Value::as_str).map(str::to_owned);
     let body = str::from_utf8(&response.body).unwrap_or("<body is not UTF-8>");
-    SdkError::Status {
+    Err(SdkError::Status {
         status: response.status,
-        error_type: fields.error_type,
-        param: fields.param,
-        code: fields.code,
+        error_type: text("type"),
+        param: text("param"),
+        code: text("code"),
         message: format!("Error code: {} - {body}", response.status),
-    }
+    })
 }
 
 impl HttpBatchesClient {
@@ -152,7 +132,7 @@ impl HttpBatchesClient {
         method: Method,
         suffix: &str,
         body: RequestBody,
-    ) -> Result<Vec<u8>, SdkError> {
+    ) -> Result<UpstreamResponse, SdkError> {
         let id = encode_segment(&request.batch_id, "batch_id")
             .map_err(|source| SdkError::Path { source })?;
         self.send(Call {
@@ -189,12 +169,18 @@ impl HttpBatchesClient {
                     name: name.clone(),
                     source,
                 })?;
-            headers.insert(header_name, header_value(name, value)?);
+            headers
+                .try_insert(header_name, header_value(name, value)?)
+                .map_err(|_capacity| SdkError::Transport {
+                    source: TransportError::HeadersTooLarge {
+                        limit: self.transport.limits.header_bytes,
+                    },
+                })?;
         }
         Ok(headers)
     }
 
-    async fn send(&self, call: Call<'_>) -> Result<Vec<u8>, SdkError> {
+    async fn send(&self, call: Call<'_>) -> Result<UpstreamResponse, SdkError> {
         let url = Url::parse(&format!(
             "{}{}",
             self.base_url.trim_end_matches('/'),
@@ -206,8 +192,7 @@ impl HttpBatchesClient {
                 .map_err(|_source| SdkError::InvalidTimeout { seconds })?,
             None => self.timeout,
         };
-        let response = self
-            .transport
+        self.transport
             .send_buffered(OutboundRequest {
                 method: call.method,
                 url,
@@ -217,22 +202,10 @@ impl HttpBatchesClient {
                 deadline,
             })
             .await
-            .map_err(|source| SdkError::Transport { source })?;
-        if (200..300).contains(&response.status) {
-            return Ok(response.body);
-        }
-        Err(status_error(&response))
-    }
-}
-
-impl BatchesSdk for HttpBatchesClient {
-    type Page = BatchPage;
-
-    fn kind(&self) -> ClientKind {
-        self.kind
+            .map_err(|source| SdkError::Transport { source })
     }
 
-    async fn create(&self, request: &BatchCreate) -> Result<Vec<u8>, SdkError> {
+    async fn create_response(&self, request: &BatchCreate) -> Result<UpstreamResponse, SdkError> {
         let mut body =
             serde_json::to_value(request).map_err(|source| SdkError::Encode { source })?;
         if let Value::Object(fields) = &mut body {
@@ -254,20 +227,49 @@ impl BatchesSdk for HttpBatchesClient {
         .await
     }
 
+    pub async fn batch_response(
+        &self,
+        operation: BatchOperation<'_>,
+    ) -> Result<UpstreamResponse, SdkError> {
+        match operation {
+            BatchOperation::Create(request) => self.create_response(request).await,
+            BatchOperation::Retrieve(request) => {
+                self.on_batch(request, Method::GET, "", RequestBody::Empty)
+                    .await
+            }
+            BatchOperation::Cancel(request) => {
+                let body = match &request.extra_body {
+                    Some(extra) => RequestBody::Json(
+                        serde_json::to_vec(extra).map_err(|source| SdkError::Encode { source })?,
+                    ),
+                    None => RequestBody::Empty,
+                };
+                self.on_batch(request, Method::POST, "/cancel", body).await
+            }
+        }
+    }
+}
+
+impl BatchesSdk for HttpBatchesClient {
+    type Page = BatchPage;
+
+    fn kind(&self) -> ClientKind {
+        self.kind
+    }
+
+    async fn create(&self, request: &BatchCreate) -> Result<Vec<u8>, SdkError> {
+        sdk_body(self.batch_response(BatchOperation::Create(request)).await?)
+    }
+
     async fn retrieve(&self, request: &BatchQuery) -> Result<Vec<u8>, SdkError> {
-        self.on_batch(request, Method::GET, "", RequestBody::Empty)
-            .await
+        sdk_body(
+            self.batch_response(BatchOperation::Retrieve(request))
+                .await?,
+        )
     }
 
     async fn cancel(&self, request: &BatchQuery) -> Result<Vec<u8>, SdkError> {
-        // the SDK sends extra_body as the cancel body and no body at all without it
-        let body = match &request.extra_body {
-            Some(extra) => RequestBody::Json(
-                serde_json::to_vec(extra).map_err(|source| SdkError::Encode { source })?,
-            ),
-            None => RequestBody::Empty,
-        };
-        self.on_batch(request, Method::POST, "/cancel", body).await
+        sdk_body(self.batch_response(BatchOperation::Cancel(request)).await?)
     }
 
     async fn list(&self, after: Option<&str>, limit: Option<i64>) -> Result<BatchPage, SdkError> {
@@ -288,6 +290,6 @@ impl BatchesSdk for HttpBatchesClient {
                 timeout: None,
             })
             .await?;
-        serde_json::from_slice(&body).map_err(|source| SdkError::Body { source })
+        serde_json::from_slice(&sdk_body(body)?).map_err(|source| SdkError::Body { source })
     }
 }
