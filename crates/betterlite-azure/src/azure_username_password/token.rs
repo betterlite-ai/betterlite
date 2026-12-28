@@ -1,6 +1,7 @@
 use std::str::Utf8Error;
 
 use indexmap::IndexMap;
+use rs_charset::ConvError;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -44,10 +45,14 @@ pub enum PasswordTokenError {
     UnsupportedMediaType,
     #[error("the token response does not use its declared charset")]
     Charset,
+    #[error("the token response could not be converted")]
+    Conversion(#[from] ConvError),
+    #[error("invalid grant header pattern")]
+    Pattern(#[from] regex::Error),
     #[error("the token response is not UTF-8")]
     Utf8(#[source] Utf8Error),
     #[error("the token response is not JSON")]
-    Json(#[source] serde_json::Error),
+    Json(#[from] serde_json::Error),
     #[error("the token response has the wrong shape")]
     Shape(#[source] serde_json::Error),
     #[error("{}", description.as_deref().or(code.as_deref()).unwrap_or("the OAuth error is not text"))]
@@ -177,8 +182,7 @@ pub(super) fn decode_password_token(
     now: i64,
     attached: bool,
 ) -> Result<PasswordToken, PasswordTokenError> {
-    let envelope: AccessEnvelope =
-        serde_json::from_slice(bytes).map_err(PasswordTokenError::Json)?;
+    let envelope: AccessEnvelope = serde_json::from_slice(bytes)?;
     let claims = identity_claims(bytes, &envelope, client_id, now)?;
     if envelope.access_token.value("access_token")?.is_none() {
         return Err(missing_token(envelope, attached));

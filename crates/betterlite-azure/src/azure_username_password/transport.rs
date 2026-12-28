@@ -5,6 +5,7 @@ use std::time::Duration;
 use chrono::{DateTime, NaiveDateTime};
 use http::HeaderMap;
 use num_traits::ToPrimitive as _;
+use regex::Regex;
 use rs_charset::{ConvStatus, Converter, SCONV_FROM_CHARSET, canonical_name};
 use rust_decimal::Decimal;
 use secrecy::{ExposeSecret as _, SecretSlice};
@@ -13,7 +14,7 @@ use serde_json::value::RawValue;
 
 use crate::azure_client_secret::transport::{Clock, HttpMethod, HttpReply};
 
-use super::UsernamePasswordError;
+use super::UsernamePasswordError as GrantError;
 use super::token::{PasswordToken, PasswordTokenError, decode_password_token};
 
 #[derive(Clone, PartialEq, Eq)]
@@ -53,20 +54,6 @@ pub struct GrantReply {
     pub body: SecretSlice<u8>,
 }
 
-fn json_media(header: &str) -> Result<bool, PasswordTokenError> {
-    let essence = header.split_once(';').map_or(header, |(kind, _)| kind);
-    let lower = essence.trim().to_ascii_lowercase();
-    // Azure Core defaults to JSON and retries the XML decoder as JSON.
-    if header.is_empty() || lower.contains("xml") {
-        return Ok(true);
-    }
-    match lower.split_once('/') {
-        Some(("application" | "text", subtype)) if json_subtype(subtype) => Ok(true),
-        Some(("text", _)) => Ok(false),
-        Some(_) | None => Err(PasswordTokenError::UnsupportedMediaType),
-    }
-}
-
 // Azure Identity ignores differences outside the error field when attaching a response.
 #[derive(Deserialize)]
 struct StoredError<'body> {
@@ -75,34 +62,27 @@ struct StoredError<'body> {
 }
 
 fn error_span(text: &str) -> Result<Option<&str>, PasswordTokenError> {
-    serde_json::from_str::<StoredError<'_>>(text)
-        .map(|stored| stored.error.map(RawValue::get))
-        .map_err(PasswordTokenError::Json)
+    let stored: StoredError<'_> = serde_json::from_str(text)?;
+    Ok(stored.error.map(RawValue::get))
 }
 
-// Like Message.get_param, take the first charset and leave its spelling intact.
-fn charset(header: &str) -> &str {
-    let mut quoted = false;
-    let mut escaped = false;
-    let parts = header.split(|ch| {
-        if ch == '"' && !escaped {
-            quoted = !quoted;
-        }
-        escaped = quoted && ch == '\\' && !escaped;
-        ch == ';' && !quoted
-    });
-    parts
-        .skip(1)
-        .filter_map(|part| part.split_once('='))
-        .find(|(key, _)| key.trim().eq_ignore_ascii_case("charset"))
-        .map_or("utf-8", |(_, value)| value.trim().trim_matches('"'))
-}
-
-fn matching_json(header: &str, body: &str, msal: &str) -> Result<bool, PasswordTokenError> {
-    let json = !body.is_empty() && json_media(header)?;
-    let label = charset(header);
+fn charset(header: &str, json: bool) -> Result<Option<&'static str>, PasswordTokenError> {
+    // Skip quoted parameters and retain the first charset's original spelling.
+    let params = Regex::new(r#"(?i)"(?:\\.|[^"\\])*"|;\s*charset\s*=\s*"?([^";]*)"#)?;
+    let label = params
+        .captures_iter(header)
+        .find_map(|captures| captures.get(1))
+        .map_or("utf-8", |value| value.as_str().trim());
     let name = label.to_ascii_lowercase().replace([' ', '_'], "-");
-    let codec = match name.as_str() {
+    // EBCDIC and UTF-8 cannot agree on JSON delimiters.
+    let ebcdic = Regex::new(concat!(
+        "^(?:(?:cp|csibm|ibm)?(?:037|424|500|1026)|(?:cp|ibm)?1140|cp875|ibm039|",
+        "(?:cp|csibm|ibm)01140|ebcdic-(?:cp-(?:ca|nl|us|wt|he|be|ch)|us-37-euro))$"
+    ))?;
+    if json && ebcdic.is_match(&name) {
+        return Err(PasswordTokenError::Charset);
+    }
+    Ok(match name.as_str() {
         "utf-8" if label == "utf-8" => None,
         "u8" | "utf" | "cp65001" | "utf8-ucs2" | "utf8-ucs4" => Some("UTF-8"),
         "646" | "ansi-x3-4-1968" | "ansi-x3.4-1968" | "ansi-x3.4-1986" | "iso-646.irv-1991" => {
@@ -110,31 +90,53 @@ fn matching_json(header: &str, body: &str, msal: &str) -> Result<bool, PasswordT
         }
         "u16" => Some("UTF-16"),
         "u32" => Some("UTF-32"),
-        _ => canonical_name(&name).or_else(|| canonical_name(&name.replace('-', ""))),
-    };
-    let mut decoded = Vec::new();
-    let core = match codec {
-        None => msal,
-        Some("UTF-8") => body,
-        Some(source) => {
-            let mut reader = Converter::new(source, "UTF-8", SCONV_FROM_CHARSET)
-                .ok_or(PasswordTokenError::Charset)?;
-            if reader.convert(body.as_bytes(), &mut decoded) != Ok(ConvStatus::Complete) {
-                return Err(PasswordTokenError::Charset);
-            }
-            str::from_utf8(&decoded).map_err(PasswordTokenError::Utf8)?
-        }
-    };
-    Ok(json && error_span(core)? == error_span(msal)?)
+        "utf-16-le" | "unicodelittleunmarked" => Some("UTF-16LE"),
+        "utf-16-be" | "unicodebigunmarked" => Some("UTF-16BE"),
+        "utf16le" | "utf16be" | "utf32le" | "utf32be" => None,
+        "utf-32-le" | "utf-32-be" => canonical_name(&name.replace('-', "")),
+        "latin" | "latin-1" | "8859" | "iso8859" => Some("ISO-8859-1"),
+        _ => canonical_name(&name).or_else(|| canonical_name(&format!("cp{name}"))),
+    })
 }
 
 impl GrantReply {
-    pub fn decode(
-        &self,
-        client_id: &str,
-        now: i64,
-    ) -> Result<PasswordToken, UsernamePasswordError> {
+    fn matching_json(&self, body: &str, msal: &str) -> Result<bool, PasswordTokenError> {
         let header = self.content_type.as_deref().unwrap_or_default();
+        if body.is_empty() {
+            return Ok(false);
+        }
+        let essence = header.split_once(';').map_or(header, |(kind, _)| kind);
+        let kind = essence.trim().to_ascii_lowercase();
+        let json = header.is_empty()
+            || kind.contains("xml")
+            || Regex::new(r"^(application|text)/([0-9a-z+.-]+\+)?json$")?.is_match(&kind);
+        if !json && !kind.starts_with("text/") {
+            return Err(PasswordTokenError::UnsupportedMediaType);
+        }
+        let mut decoded = Vec::new();
+        let core = match charset(header, json)? {
+            None => msal,
+            Some("UTF-8") => body,
+            Some(source) => {
+                let mut reader = Converter::new(source, "UTF-8", SCONV_FROM_CHARSET)
+                    .ok_or(PasswordTokenError::Charset)?;
+                if (source.starts_with("UTF-16") && !body.len().is_multiple_of(2))
+                    || reader.convert(body.as_bytes(), &mut decoded)? == ConvStatus::Replaced
+                {
+                    return Err(PasswordTokenError::Charset);
+                }
+                str::from_utf8(&decoded).map_err(PasswordTokenError::Utf8)?
+            }
+        };
+        if json && !header.is_empty() {
+            serde_json::from_str::<&RawValue>(core)?;
+        }
+        Ok(json
+            && (400..500).contains(&self.status)
+            && (core == msal || error_span(core)? == error_span(msal)?))
+    }
+
+    pub fn decode(&self, client_id: &str, now: i64) -> Result<PasswordToken, GrantError> {
         let body = self.body.expose_secret();
         let status = self.status;
         let mut attached = false;
@@ -142,11 +144,10 @@ impl GrantReply {
             .map_err(PasswordTokenError::Utf8)
             .and_then(|utf8| {
                 let text = utf8.strip_prefix('\u{feff}').unwrap_or(utf8);
-                let matched = matching_json(header, utf8, text)?;
+                attached = self.matching_json(utf8, text)?;
                 if status >= 500 {
                     return Err(PasswordTokenError::Http(status));
                 }
-                attached = status >= 400 && matched;
                 decode_password_token(text.as_bytes(), client_id, now, attached)
             });
         let source = match result {
@@ -154,7 +155,7 @@ impl GrantReply {
             Err(error @ (PasswordTokenError::Record(_) | PasswordTokenError::Shared(_)))
                 if status == 200 =>
             {
-                return Err(UsernamePasswordError::Token(error));
+                return Err(GrantError::Token(error));
             }
             Err(error) => error,
         };
@@ -162,20 +163,12 @@ impl GrantReply {
         let oauth = matches!(&source, PasswordTokenError::OAuth { code, .. }
         if attached || code.as_deref() == Some("oauth_error"));
         let sdk_status = (status >= 400 && oauth).then_some(status);
-        Err(UsernamePasswordError::Authentication {
+        Err(GrantError::Authentication {
             status,
             sdk_status,
             source,
         })
     }
-}
-
-fn json_subtype(subtype: &str) -> bool {
-    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'.' | b'-');
-    subtype == "json"
-        || subtype
-            .strip_suffix("+json")
-            .is_some_and(|prefix| !prefix.is_empty() && prefix.bytes().all(allowed))
 }
 
 pub const GRANT_BACKOFF_MS: [u64; 3] = [0, 1600, 3200];
@@ -188,6 +181,31 @@ pub fn combined_header(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(|value| value.as_bytes().iter().copied().map(char::from).collect())
         .collect();
     (!values.is_empty()).then(|| values.join(", "))
+}
+
+fn retry_seconds(raw: &str, now: i64) -> io::Result<Decimal> {
+    let digits = "[0-9](?:_?[0-9])*";
+    let numeric = Regex::new(&format!(
+        r"^[+-]?(?:{digits}(?:\.(?:{digits})?)?|\.{digits})(?:[eE][+-]?{digits})?$"
+    ))
+    .map_err(io::Error::other)?;
+    if numeric.is_match(raw) {
+        return raw
+            .replace('_', "")
+            .parse::<Decimal>()
+            .map_err(|source| io::Error::new(io::ErrorKind::InvalidData, source));
+    }
+    let date = DateTime::parse_from_rfc2822(raw)
+        .or_else(|_| DateTime::parse_from_str(raw, "%A, %d-%b-%y %T %z"))
+        .map(|date| date.naive_utc())
+        .or_else(|_| NaiveDateTime::parse_from_str(raw, "%A, %d-%b-%y %T GMT"))
+        .or_else(|_| NaiveDateTime::parse_from_str(raw, "%a %b %e %T %Y"))
+        .map_err(|source| io::Error::new(io::ErrorKind::InvalidData, source))?
+        .and_utc();
+    if date.timestamp_subsec_nanos() != 0 {
+        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    }
+    Ok(Decimal::from(date.timestamp().saturating_sub(now)))
 }
 
 pub fn retry_delay(
@@ -210,22 +228,7 @@ pub fn retry_delay(
     else {
         return Ok(Some(backoff));
     };
-    let raw = value.trim();
-    if raw.match_indices('_').any(|(index, _)| {
-        let (left, right) = raw.split_at(index);
-        !left.as_bytes().last().is_some_and(u8::is_ascii_digit)
-            || !right.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
-    }) {
-        return Err(io::Error::from(io::ErrorKind::InvalidData));
-    }
-    let delay = raw.replace('_', "").parse::<Decimal>().or_else(|_error| {
-        DateTime::parse_from_rfc2822(raw)
-            .map(|date| date.naive_utc())
-            .or_else(|_| NaiveDateTime::parse_from_str(raw, "%A, %d-%b-%y %T GMT"))
-            .or_else(|_| NaiveDateTime::parse_from_str(raw, "%a %b %e %T %Y"))
-            .map(|date| Decimal::from(date.and_utc().timestamp().saturating_sub(now)))
-            .map_err(|source| io::Error::new(io::ErrorKind::InvalidData, source))
-    })?;
+    let delay = retry_seconds(value.trim(), now)?;
     let wait = delay
         .max(Decimal::ZERO)
         .checked_mul(Decimal::from(scale))

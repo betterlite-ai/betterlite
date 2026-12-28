@@ -210,11 +210,11 @@ impl PasswordTransport for AzureHttp {
         self.form_exchange(Exchange::try_from(request)?)
     }
 
-    fn send_grant(&self, grant: &PasswordRequest, clock: &dyn Clock) -> io::Result<GrantReply> {
+    fn send_grant(&self, request: &PasswordRequest, clock: &dyn Clock) -> io::Result<GrantReply> {
         let timeout = io::ErrorKind::TimedOut;
         let start = Instant::now();
         let post = || {
-            let mut exchange = Exchange::try_from(grant)?;
+            let mut exchange = Exchange::try_from(request)?;
             exchange.deadline = TOKEN_TIMEOUT.checked_sub(start.elapsed()).ok_or(timeout)?;
             self.exchange(exchange)
         };

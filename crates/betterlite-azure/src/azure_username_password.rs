@@ -1,5 +1,4 @@
 use std::io;
-use std::slice;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD_INDIFFERENT;
@@ -7,6 +6,7 @@ use rust_decimal::{Decimal, Error as DecimalError};
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::Number;
+use serde_with::{OneOrMany, serde_as};
 use thiserror::Error;
 
 use crate::azure_client_secret::ClientSecretError;
@@ -45,7 +45,6 @@ pub enum UsernamePasswordError {
         status: u16,
         // Azure Identity attaches the HTTP response only when it can match the OAuth error.
         sdk_status: Option<u16>,
-        #[source]
         source: PasswordTokenError,
     },
     #[error("Authentication failed: {source}")]
@@ -89,16 +88,11 @@ impl TryFrom<Number> for Timestamp {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Audience {
-    One(String),
-    Many(Vec<String>),
-}
-
+#[serde_as]
 #[derive(Deserialize)]
 struct RawIdentity {
-    aud: Audience,
+    #[serde_as(as = "OneOrMany<_>")]
+    aud: Vec<String>,
     #[serde(flatten)]
     claims: IdentityClaims,
     exp: Timestamp,
@@ -125,15 +119,12 @@ fn decode_identity(
     {
         tracing::warn!("Azure ID token is not yet valid");
     }
-    let audiences = match &identity.aud {
-        Audience::One(value) => slice::from_ref(value),
-        Audience::Many(values) => values.as_slice(),
-    };
-    let matched = audiences
-        .iter()
-        .find(|value| client_id.is_empty() || value.as_str() == client_id)
+    let matched = identity
+        .aud
+        .into_iter()
+        .find(|value| client_id.is_empty() || value == client_id)
         .ok_or(PasswordTokenError::Audience)?;
-    identity.claims.aud = Some(matched.clone());
+    identity.claims.aud = Some(matched);
     if identity.exp.0 < Decimal::from(now.saturating_sub(SKEW)) {
         tracing::warn!("Azure ID token has expired");
     }
