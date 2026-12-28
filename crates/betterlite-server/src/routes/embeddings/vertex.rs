@@ -13,6 +13,7 @@ use betterlite_provider::provider::Provider;
 use betterlite_provider::provider::embedding::{Adapter, Context, Workers};
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::embedding_mocks_resolve;
 use super::provider_route::embed as provider_embed;
@@ -32,17 +33,19 @@ impl EmbeddingCall for WithCredentials {
     async fn embed(&self, mut call: EmbeddingCallInput<'_>) -> Outcome {
         let config = &self.server.config.sections;
         let row = &mut call.deployment;
-        if row.api_key.is_none() {
-            let global = &config.azure_provider_globals.globals.api_key;
+        let empty = |key: &SecretString| key.expose_secret().is_empty();
+        if row.api_key.as_ref().is_none_or(empty) {
+            let global = config.azure_provider_globals.globals.api_key.as_ref();
+            let env = config.foundry_credentials.api_key.as_ref();
+            let hub = &config.model_hub_credentials.inner.huggingface_key;
             let rows = self.server.executor.deployments.iter();
             row.api_key = match Provider::slug(row) {
-                "huggingface" => config.model_hub_credentials.inner.huggingface_key.clone(),
-                "azure_ai" if global.is_none() && config.foundry_credentials.api_key.is_none() => {
-                    rows.zip(&config.azure_credentials.deployments)
-                        .find(|(deployment, _)| deployment.model_id == row.model_id)
-                        .and_then(|(_, auth)| auth.azure_ad_token.clone())
-                }
-                _ => None,
+                "huggingface" => hub.clone().filter(|key| !empty(key)),
+                "azure_ai" if global.is_none_or(empty) && env.is_none_or(empty) => rows
+                    .zip(&config.azure_credentials.deployments)
+                    .find(|(deployment, _)| deployment.model_id == row.model_id)
+                    .and_then(|(_, auth)| auth.azure_ad_token.clone()),
+                _ => row.api_key.take(),
             };
         }
         self.calls.embed(call).await

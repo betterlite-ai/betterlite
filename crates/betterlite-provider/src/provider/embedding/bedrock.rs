@@ -28,9 +28,7 @@ use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody, text_header
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::cohere_legacy_embedding::execute::LegacyEmbeddingTransport;
 use http::Method;
-use std::mem;
-use std::sync::Arc;
-use std::{convert::Infallible, time::SystemTime};
+use std::{convert::Infallible, mem, sync::Arc, time::SystemTime};
 
 impl Clock for Sources {
     fn now(&self) -> SystemTime {
