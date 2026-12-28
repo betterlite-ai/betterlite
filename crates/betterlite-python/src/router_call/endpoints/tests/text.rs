@@ -497,7 +497,7 @@ fn endpoint_text_option_limits(#[case] field: &str, #[case] bytes: bool) {
 }
 
 fn text_limit_value(field: &str, bytes: bool) -> Json {
-    let oversized = || Json::Text("x".repeat(65_537));
+    let oversized = || Json::Text("x".repeat(0x0001_0001));
     match (field, bytes) {
         ("litellm_session_id", _) => oversized(),
         ("headers", _) => Json::Object(
@@ -645,7 +645,7 @@ fn endpoint_text_chat_complete(#[case] complete_response: bool) {
 }
 
 #[rstest]
-#[case::bytes(129, 131_072)]
+#[case::bytes(129, 0x0002_0000)]
 #[case::chunks(4097, 1)]
 fn endpoint_text_stream_limit(#[case] count: usize, #[case] bytes: usize) {
     let text = "x".repeat(bytes);

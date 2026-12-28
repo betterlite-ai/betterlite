@@ -155,24 +155,25 @@ async fn filter(
         *stream = None;
     }
     set_retries(fields);
-    let mut params: Params = convert(fields)?;
-    params.remove("extra_headers");
-    let request = PreProcessRequest {
-        passed_params: &get_non_default_params(&get_standard_openai_params(&params)),
-        special_params: &non_default_kwargs(&params, Endpoint::Completion),
-        custom_llm_provider: provider,
-        additional_drop_params: &paths,
-        provider_config: None,
-    };
-    let process = |add_provider_specific_params| {
-        let options = PreProcessOptions {
-            remove_sensitive_keys: false,
-            add_provider_specific_params,
+    let (input, mut rest) = {
+        let mut params: Params = convert(fields)?;
+        params.remove("extra_headers");
+        let request = PreProcessRequest {
+            passed_params: &get_non_default_params(&get_standard_openai_params(&params)),
+            special_params: &non_default_kwargs(&params, Endpoint::Completion),
+            custom_llm_provider: provider,
+            additional_drop_params: &paths,
+            provider_config: None,
         };
-        pre_process_non_default_params(&request, options).map_err(EndpointError::Invalid)
+        let process = |add_provider_specific_params| {
+            let options = PreProcessOptions {
+                remove_sensitive_keys: false,
+                add_provider_specific_params,
+            };
+            pre_process_non_default_params(&request, options).map_err(EndpointError::Invalid)
+        };
+        (process(false)?, process(true)?)
     };
-    let input = process(false)?;
-    let mut rest = process(true)?;
     rest.retain(|key, _| !input.contains_key(key));
     rest.extend(mapping::map(input, fields, provider, model, session).await?);
     let filtered = apply_nested_drop_params(rest, &paths).map_err(EndpointError::Invalid)?;
