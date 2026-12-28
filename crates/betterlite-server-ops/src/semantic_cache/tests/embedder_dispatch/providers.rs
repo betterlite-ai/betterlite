@@ -9,7 +9,10 @@ use axum::{
     routing::post,
 };
 use betterlite_config::loader::ConfigLoader;
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::catalog::BundledCatalog;
+use betterlite_provider::data_cloud_dispatch::error::DispatchError as CloudError;
+use betterlite_provider::operation::OperationError;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 use betterlite_router::semantic_embeddings::EmbeddingFailure as _;
 use betterlite_sdk::call_setup::RequestMap;
@@ -19,7 +22,7 @@ use super::{
     Models, Providers, REDIS, SemanticBackend, SemanticDeps, attach, build, deployment, deps,
     install, serve_routes,
 };
-use crate::semantic_cache::dispatch::AdapterRuntimes;
+use crate::semantic_cache::{dispatch::AdapterRuntimes, embedder::CallError};
 
 fn runtime(base: &str) -> SemanticDeps {
     let inputs = deps(&[
@@ -100,6 +103,24 @@ async fn embedder_databricks_uses_sdk_credentials_and_keeps_status() {
         panic!("expected Databricks rate limit");
     };
     assert_eq!(error.status_code(), Some(429_u16));
+}
+
+#[test]
+fn embedder_preserves_operation_status_across_cloud_transport() {
+    let provider_rejection = || OperationError::Provider {
+        response: Box::new(UpstreamResponse {
+            status: 429,
+            headers: HeaderMap::new(),
+            body: Vec::new(),
+        }),
+    };
+    let operation = CallError::from(Box::new(provider_rejection()));
+    let cloud = CallError::from(Box::new(CloudError::Transport(provider_rejection())));
+    assert_eq!(operation.status_code(), Some(429_u16));
+    assert_eq!(cloud.status_code(), Some(429_u16));
+
+    let timeout = CallError::from(Box::new(CloudError::Transport(OperationError::Timeout)));
+    assert_eq!(timeout.status_code(), None);
 }
 
 #[tokio::test]
