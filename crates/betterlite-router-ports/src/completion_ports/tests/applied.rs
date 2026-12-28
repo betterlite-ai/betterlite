@@ -491,6 +491,7 @@ async fn applied_flags_tag_policy_uses_the_resolved_name(#[case] model: &str) {
 #[rstest]
 #[case::shuffle(DispatchStrategy::SimpleShuffle, true)]
 #[case::legacy_usage(DispatchStrategy::UsageBasedRouting, false)]
+#[case::lar1(DispatchStrategy::Lar1, true)]
 #[tokio::test]
 async fn applied_flags_blocking_selection_skips_live_tag_filter(
     #[case] strategy: DispatchStrategy,

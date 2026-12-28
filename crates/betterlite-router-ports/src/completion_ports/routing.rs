@@ -208,10 +208,11 @@ impl Routing for RoutingAdapter {
         // the source reconciles the optional checks with the applied list first, so the lend reads the check a fresh update_settings set
         let router = self.source.current()?;
         let kind = match self.config.strategy {
-            RoutingStrategy::UsageBasedRouting
-            | RoutingStrategy::Lar1
-            | RoutingStrategy::ProviderBudgetRouting => RouteKind::Blocking,
+            RoutingStrategy::UsageBasedRouting | RoutingStrategy::ProviderBudgetRouting => {
+                RouteKind::Blocking
+            }
             RoutingStrategy::SimpleShuffle
+            | RoutingStrategy::Lar1
             | RoutingStrategy::UsageBasedRoutingV2
             | RoutingStrategy::CostBasedRouting
             | RoutingStrategy::LatencyBasedRouting
