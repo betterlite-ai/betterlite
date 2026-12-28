@@ -126,7 +126,7 @@ impl ResponseCacheReinit {
         if let Some(usage) = resolved {
             self.attach_usage(usage);
         }
-        if resolved.is_none() && !self.attach.config.has_redis() {
+        if resolved.is_none() && !self.settings_config.has_redis() {
             tracing::info!(
                 "litellm_config_cache: no Redis configured; cluster-wide cache sharing disabled."
             );
@@ -169,7 +169,7 @@ impl ResponseCacheReinit {
                 caches: UsageCaches {
                     spend_counter: self.attach.spend_counter.as_ref(),
                     cli_sso: self.attach.cli_sso.as_ref(),
-                    config: self.attach.config.as_target(),
+                    config: self.settings_config.as_target(),
                     auth: self.attach.auth.as_ref(),
                 },
                 default_redis_ttl: self.redis_ttl_value(),

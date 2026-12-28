@@ -197,7 +197,9 @@ pub struct ResponseCacheReinit {
     pub slot: Arc<ResponseCacheSlot>,
     pub usage: Arc<Mutex<Option<Arc<RedisCache>>>>,
     pub redis_ttl: Arc<Mutex<Option<f64>>>,
+    // Startup publishes its selected usage Redis. Cache settings replace only the attached caches.
     pub attach: CacheAttachTargets,
+    pub(crate) settings_config: Arc<dyn ConfigCacheSlot + Send + Sync>,
     pub env: CacheRuntimeEnv,
 }
 

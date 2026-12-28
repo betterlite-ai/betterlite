@@ -25,6 +25,7 @@ use betterlite_sdk::router_completion::types::Selection;
 use betterlite_server_ops::semantic_cache::SemanticBackend;
 use rstest::rstest;
 use serde::Deserialize;
+use sha2::{Digest as _, Sha256};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
@@ -39,6 +40,13 @@ use crate::routes::embeddings::embedding_routes;
 use crate::routes::tests::state_in;
 use crate::shared_ports::cache::embedding::client_request;
 use crate::state::ServerState;
+
+const DIRECT_MODEL: &str = "text-embedding-3-small";
+
+fn direct_mock_id() -> String {
+    let identity = format!("{DIRECT_MODEL}model{DIRECT_MODEL}");
+    hex::encode(Sha256::digest(identity.as_bytes()))
+}
 
 #[derive(Clone, Default)]
 struct Recording(Arc<Mutex<Vec<RecordedRequest>>>);
@@ -150,6 +158,7 @@ async fn gateway_with_timeout(startup_timeout: f64) -> Gateway {
 
 fn router_source(base: &str, startup_timeout: f64) -> String {
     let azure = azure_row(base);
+    let mock_id = direct_mock_id();
     format!(
         "
 model_list:
@@ -177,7 +186,7 @@ model_list:
     model_info: {{id: spare}}
     litellm_params: {{model: openai/spare, api_key: backup-key, api_base: '{base}/backup', default_headers: {{X-ApiKey: distinctive-cache-test-default-key}}}}
   - model_name: unrelated
-    model_info: {{id: text-embedding-3-small}}
+    model_info: {{id: '{mock_id}'}}
     litellm_params: {{model: openai/other, mock_response: [9.5]}}
 {azure}
   - model_name: nim-embed
@@ -320,6 +329,14 @@ fn init_redis(gateway: &Gateway) -> Arc<SemanticBackend> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cache_embeds_a_direct_model_through_the_gateway() {
     let gateway = gateway().await;
+    assert!(
+        gateway
+            .state
+            .executor
+            .mock
+            .responses
+            .contains_key(&direct_mock_id())
+    );
     let shared = &gateway.state.shared;
     let params = cache_params(
         r#"{"type":"redis-semantic","redis_url":"redis://127.0.0.1:1",

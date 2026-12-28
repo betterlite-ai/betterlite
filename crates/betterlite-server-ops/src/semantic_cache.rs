@@ -6,7 +6,9 @@ pub mod routed;
 mod tests;
 pub mod tokenizer;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::net::Ipv6Addr;
 use std::sync::{Arc, RwLock, Weak};
 use tokio::sync::OnceCell;
 
@@ -75,7 +77,12 @@ pub fn redis_settings_origin(settings: &RedisConnectionSettings) -> Option<Origi
                 "redis"
             };
             let port = settings.port.unwrap_or(6379);
-            Url::parse(&format!("{scheme}://{}:{port}", host?)).ok()?
+            let server_host = host?;
+            let authority = match server_host.parse::<Ipv6Addr>() {
+                Ok(address) => Cow::Owned(format!("[{address}]")),
+                Err(_) => Cow::Borrowed(server_host),
+            };
+            Url::parse(&format!("{scheme}://{authority}:{port}")).ok()?
         }
         Target::Cluster | Target::Sentinel => return None,
     };

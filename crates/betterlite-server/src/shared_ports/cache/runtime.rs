@@ -54,8 +54,9 @@ impl CacheRuntime {
                 .unwrap_or_else(PoisonError::into_inner) = CloudTarget::Coordination(origin);
         }
         let usage = Arc::new(Mutex::new(usage_redis));
+        let settings_config = Arc::clone(&attach.config);
         attach.config = Arc::new(CoordinationSlot {
-            inner: Arc::clone(&attach.config),
+            inner: Arc::clone(&settings_config),
             origin: Arc::clone(&deps.cloud_target),
             usage: Arc::clone(&usage),
         });
@@ -66,6 +67,7 @@ impl CacheRuntime {
             redis_ttl: Arc::new(Mutex::new(None)),
             deps,
             attach,
+            settings_config,
             env,
         });
         Self {

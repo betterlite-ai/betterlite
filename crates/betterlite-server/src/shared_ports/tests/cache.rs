@@ -9,6 +9,7 @@ use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_server_ops::semantic_cache::EmbeddingRouter as _;
+use secrecy::ExposeSecret as _;
 use tracing::Level;
 
 use super::support::{
@@ -89,6 +90,7 @@ async fn reinit_environment_fallback_logs_and_attaches() {
 async fn reinit_without_redis_logs_the_config_cache_line() {
     let caches = RecordingCaches::new(false);
     let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    assert!(!runtime.reinit.attach.config.has_redis());
     let (outcome, logs) = capture_logs(|| runtime.init_cache(&cache_params("{}")));
     assert!(outcome.expect("the local cache opens").is_none());
     assert!(logs.iter().any(|line| line.message == CONFIG_CACHE_LINE));
@@ -98,6 +100,7 @@ async fn reinit_without_redis_logs_the_config_cache_line() {
 async fn reinit_configured_config_redis_skips_the_line() {
     let caches = RecordingCaches::new(true);
     let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    assert!(runtime.reinit.attach.config.has_redis());
     let (outcome, logs) = capture_logs(|| runtime.init_cache(&cache_params("{}")));
     assert!(outcome.expect("the local cache opens").is_none());
     assert!(
@@ -105,6 +108,32 @@ async fn reinit_configured_config_redis_skips_the_line() {
             .iter()
             .any(|line| line.message.starts_with("litellm_config_cache:"))
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cache_settings_reattach_the_latest_redis_without_publishing_a_startup_client() {
+    let first = refused_port();
+    let second = refused_port();
+    let caches = RecordingCaches::new(false);
+    let runtime = cache_runtime(None, &caches, environment(&[]), router_handle(false), false);
+    let initial = cache_params(&format!(
+        r#"{{"type":"redis","url":"redis://{}"}}"#,
+        first.address
+    ));
+    let latest = format!("redis://{}", second.address);
+    let updated = cache_params(&format!(r#"{{"type":"redis","url":"{latest}"}}"#));
+    runtime.reinit.init_cache(&initial).unwrap();
+    runtime.reinit.init_cache(&updated).unwrap();
+    let spend = caches.spend.caches();
+    let cli = caches.cli.caches();
+    let config = caches.config.target.caches();
+    assert_eq!(spend.len(), 2);
+    let last = &spend[1];
+    let settings = &last.transport.settings;
+    assert_eq!(settings.url.as_ref().unwrap().expose_secret(), latest);
+    assert!(Arc::ptr_eq(last, &cli[1]));
+    assert!(Arc::ptr_eq(last, &config[1]));
+    assert!(runtime.usage_redis().is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

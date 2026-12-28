@@ -296,10 +296,15 @@ fn build_redis_target_excludes_userinfo_and_database() {
     assert_ne!(target, redis_origin(&alternate).unwrap());
 }
 
-#[test]
-fn build_redis_tls_target_requires_the_matching_rediss_url() {
+#[rstest]
+#[case::dns("cache.example", "cache.example")]
+#[case::ipv6("2001:db8::1", "[2001:db8::1]")]
+fn build_redis_tls_target_requires_the_matching_rediss_url(
+    #[case] host: &str,
+    #[case] authority: &str,
+) {
     let deps = deps(&[
-        ("REDIS_HOST", "cache.example"),
+        ("REDIS_HOST", host),
         ("REDIS_PORT", "6380"),
         ("REDIS_SSL", "true"),
     ]);
@@ -313,9 +318,14 @@ fn build_redis_tls_target_requires_the_matching_rediss_url() {
         cloud_target: Arc::clone(&deps.cloud_target),
         fallback_target: options.redis_target(),
     };
-    assert!(connector.uses_cloud(&Url::parse("rediss://cache.example:6380/2").unwrap()));
-    assert!(!connector.uses_cloud(&Url::parse("redis://cache.example:6380/2").unwrap()));
+    assert!(connector.uses_cloud(&Url::parse(&format!("rediss://{authority}:6380/2")).unwrap()));
+    assert!(!connector.uses_cloud(&Url::parse(&format!("redis://{authority}:6380/2")).unwrap()));
     assert!(!connector.uses_cloud(&Url::parse("rediss://other.example:6380/2").unwrap()));
-    assert!(!connector.uses_cloud(&Url::parse("rediss://user@cache.example:6380").unwrap()));
-    assert!(!connector.uses_cloud(&Url::parse("rediss://:password@cache.example:6380").unwrap()));
+    assert!(
+        !connector.uses_cloud(&Url::parse(&format!("rediss://user@{authority}:6380")).unwrap())
+    );
+    assert!(
+        !connector
+            .uses_cloud(&Url::parse(&format!("rediss://:password@{authority}:6380")).unwrap())
+    );
 }

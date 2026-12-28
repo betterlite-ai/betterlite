@@ -1,3 +1,5 @@
+mod tests;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
