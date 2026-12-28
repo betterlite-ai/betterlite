@@ -78,6 +78,8 @@ pub(super) enum EstimateError {
     Tokens(#[from] CountError),
     #[error(transparent)]
     Image(#[from] ImageError),
+    #[error("image URL unavailable")]
+    MissingImage,
 }
 
 #[async_trait]
@@ -91,24 +93,20 @@ impl UsageTokenization for ResponseTokens {
     }
 
     async fn count(&self, request: TokenCountRequest<'_>) -> Result<i64, Self::Error> {
+        let counter = &self.counter;
+        let model = request.model;
         if let Some(text) = request.text {
-            return Ok(self
-                .counter
-                .count_response_text(request.model, text)
-                .await?);
+            return Ok(counter.count_response_text(model, text).await?);
         }
         let mut messages: Vec<Message> = transcode(request.messages.unwrap_or_default())?;
-        let images = image_tokens(&mut messages)?;
-        let count = self
-            .counter
-            .count_messages(request.model, Some(&messages))
-            .await?;
-        Ok(count.checked_add(images).ok_or(CountError::Overflow)?)
+        let media = media_tokens(&mut messages)?;
+        let count = counter.count_messages(model, Some(&messages)).await?;
+        Ok(count.checked_add(media).ok_or(CountError::Overflow)?)
     }
 }
 
 // Keep role and text accounting in the model tokenizer. Never fetch a remote image to measure it.
-fn image_tokens(messages: &mut [Message]) -> Result<i64, EstimateError> {
+fn media_tokens(messages: &mut [Message]) -> Result<i64, EstimateError> {
     let settings = Settings::default();
     let mut total = 0_u64;
     for message in messages {
@@ -116,29 +114,43 @@ fn image_tokens(messages: &mut [Message]) -> Result<i64, EstimateError> {
             continue;
         };
         for part in parts {
-            let Part::Block(block) = part else { continue };
-            let Some(Json::Object(image)) = block.fields.get("image_url") else {
-                continue;
-            };
-            let url = image
-                .get("url")
-                .and_then(JsonShape::optional_str)
-                .unwrap_or_default();
-            let mode: Mode = image
-                .get("detail")
-                .map(transcode)
-                .transpose()?
-                .unwrap_or_default();
-            let tokens = if mode == Mode::High && !url.starts_with("data:") {
-                high_detail_upper_bound(DEFAULT_BASE_TOKENS, &settings)?
-            } else {
-                calculate_img_tokens(url, mode, DEFAULT_BASE_TOKENS, false, &settings)?
-            };
+            let tokens = media_part(part, &settings)?;
             total = total.checked_add(tokens).ok_or(CountError::Overflow)?;
-            *part = Part::Text(String::new());
         }
     }
     Ok(i64::try_from(total).map_err(|_error| CountError::Overflow)?)
+}
+
+fn media_part(part: &mut Part, settings: &Settings) -> Result<u64, EstimateError> {
+    let Part::Block(block) = part else {
+        return Ok(0);
+    };
+    if let Some(Json::Object(file)) = block.fields.get("file") {
+        let name = file.get("filename").and_then(JsonShape::optional_str);
+        let tokens = match file.get("file_data") {
+            Some(Json::Text(data)) if !data.is_empty() => DEFAULT_BASE_TOKENS,
+            _ => 0,
+        };
+        *part = Part::Text(name.unwrap_or_default().to_owned());
+        return Ok(tokens);
+    }
+    let Some(Json::Object(image)) = block.fields.get("image_url") else {
+        return Ok(0);
+    };
+    let url = image
+        .get("url")
+        .and_then(JsonShape::optional_str)
+        .filter(|text| !text.is_empty())
+        .ok_or(EstimateError::MissingImage)?;
+    let detail = image.get("detail").map(transcode).transpose()?;
+    let mode = detail.unwrap_or_default();
+    let tokens = if mode == Mode::High && !url.starts_with("data:") {
+        high_detail_upper_bound(DEFAULT_BASE_TOKENS, settings)?
+    } else {
+        calculate_img_tokens(url, mode, DEFAULT_BASE_TOKENS, false, settings)?
+    };
+    *part = Part::Text(String::new());
+    Ok(tokens)
 }
 
 pub(in crate::router_call::endpoints) struct BilledStream {

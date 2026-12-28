@@ -270,6 +270,8 @@ const TEXT_USAGE: &str = concat!(
 
 #[rstest]
 #[case::reported(r#","stream_options":{"include_usage":true}"#, TEXT_USAGE, 12)]
+#[case::hidden("", TEXT_USAGE, 12)]
+#[case::missing(r#","stream_options":{"include_usage":true}"#, "", 9)]
 #[case::estimated("", "", 9)]
 #[tokio::test]
 async fn endpoint_buffered_usage(
@@ -303,7 +305,7 @@ async fn endpoint_buffered_usage(
     let fields = arguments(&encoded);
     assert_eq!(fields.get("kind"), Some(&Json::Text("chunks".to_owned())));
     assert!(!fields.contains_key("router_text_usage"));
-    assert!(matches!(fields.get("chunks"), Some(Json::List(items)) if !items.is_empty()));
+    assert_text_chunks(&fields, options, usage);
     assert!(
         server
             .finish()
@@ -316,6 +318,22 @@ async fn endpoint_buffered_usage(
         router.caches.counters.read(&endpoint_keys(model).tpm),
         Some(expected)
     );
+}
+
+fn assert_text_chunks(fields: &RequestMap, options: &str, usage: &str) {
+    let Some(Json::List(items)) = fields.get("chunks") else {
+        panic!("missing text chunks")
+    };
+    let Some(Json::Text(last)) = items.last() else {
+        panic!("missing closing chunk")
+    };
+    let chunk = arguments(last);
+    let reported = chunk
+        .get("usage")
+        .and_then(|value| object_field(value, "total_tokens"));
+    let total = if usage.is_empty() { 0_u8 } else { 12 };
+    let expected = (!options.is_empty()).then(|| Json::Number(Number::from(total)));
+    assert_eq!(reported, expected.as_ref());
 }
 
 const RELAY_STREAM: &str = concat!(
@@ -380,7 +398,7 @@ fn estimate_growth() -> usize {
         .unwrap()
 }
 
-fn assert_billed_event(chunk: &[u8], event: &str, counts: [i64; 3]) {
+fn assert_billed_event(chunk: &[u8], event: &str, counts: Option<[i64; 3]>) {
     let terminal: Json = serde_json::from_slice(chunk).unwrap();
     assert_eq!(
         object_field(&terminal, "type"),
@@ -388,7 +406,10 @@ fn assert_billed_event(chunk: &[u8], event: &str, counts: [i64; 3]) {
     );
     let response = object_field(&terminal, "response").unwrap();
     let billed = object_field(response, "usage").unwrap();
-    let [input, output, total] = counts;
+    let Some([input, output, total]) = counts else {
+        assert_eq!(billed, &Json::Null);
+        return;
+    };
     assert_eq!(
         object_field(billed, "input_tokens"),
         Some(&Json::Number(Number::from(input)))
@@ -405,20 +426,27 @@ fn assert_billed_event(chunk: &[u8], event: &str, counts: [i64; 3]) {
 
 const TEXT_INPUT: &str = r#""hello""#;
 const IMAGE_INPUT: &str = r#"[{"role":"user","content":[{"type":"input_text","text":"hello"},{"type":"input_image","image_url":"https://example.invalid/photo.png","detail":"low"}]}]"#;
+const FILE_ID: &str = r#"[{"role":"user","content":[{"type":"input_text","text":"hello"},{"type":"input_image","image_url":"https://example.invalid/photo.png","detail":"low"},{"type":"input_file","file_id":"file-doc"}]}]"#;
+const FILE_DATA: &str = r#"[{"role":"user","content":[{"type":"input_file","filename":"cat","file_data":"data:application/pdf;base64,JVBERg=="}]}]"#;
+const IMAGE_ID: &str =
+    r#"[{"role":"user","content":[{"type":"input_image","file_id":"file-photo","detail":"low"}]}]"#;
 const REMOTE_IMAGE: &str = r#"[{"role":"user","content":[{"type":"input_image","image_url":"https://example.invalid/photo.png","detail":"high"}]}]"#;
 
 #[rstest]
-#[case::image("response.completed", "null", [93, 1, 94], None, IMAGE_INPUT)]
-#[case::remote("response.completed", "null", [1452, 1, 1453], None, REMOTE_IMAGE)]
-#[case::complete("response.completed", "null", [8, 1, 9], None, TEXT_INPUT)]
-#[case::partial("response.incomplete", "null", [8, 1, 9], None, TEXT_INPUT)]
-#[case::exact_billed("response.completed", "null", [8, 1, 9], Some(estimate_growth()), TEXT_INPUT)]
-#[case::large_complete("response.completed", "null", [8, 1, 9], Some(32), TEXT_INPUT)]
-#[case::large_partial("response.incomplete", "null", [8, 1, 9], Some(32), TEXT_INPUT)]
+#[case::image("response.completed", "null", Some([93, 1, 94]), None, IMAGE_INPUT)]
+#[case::mixed("response.completed", "null", Some([93, 1, 94]), None, FILE_ID)]
+#[case::document("response.completed", "null", Some([93, 1, 94]), None, FILE_DATA)]
+#[case::missing_url("response.completed", "null", None, None, IMAGE_ID)]
+#[case::remote("response.completed", "null", Some([1452, 1, 1453]), None, REMOTE_IMAGE)]
+#[case::complete("response.completed", "null", Some([8, 1, 9]), None, TEXT_INPUT)]
+#[case::partial("response.incomplete", "null", Some([8, 1, 9]), None, TEXT_INPUT)]
+#[case::exact_billed("response.completed", "null", Some([8, 1, 9]), Some(estimate_growth()), TEXT_INPUT)]
+#[case::large_complete("response.completed", "null", Some([8, 1, 9]), Some(32), TEXT_INPUT)]
+#[case::large_partial("response.incomplete", "null", Some([8, 1, 9]), Some(32), TEXT_INPUT)]
 #[case::reported(
     "response.completed",
     r#"{"input_tokens":2,"output_tokens":5,"total_tokens":7}"#,
-    [2, 5, 7],
+    Some([2, 5, 7]),
     Some(32),
     TEXT_INPUT
 )]
@@ -426,7 +454,7 @@ const REMOTE_IMAGE: &str = r#"[{"role":"user","content":[{"type":"input_image","
 async fn endpoint_response_usage(
     #[case] event: &str,
     #[case] usage: &str,
-    #[case] counts: [i64; 3],
+    #[case] counts: Option<[i64; 3]>,
     #[case] space_left: Option<usize>,
     #[case] input: &str,
 ) {
@@ -446,7 +474,6 @@ async fn endpoint_response_usage(
     assert_eq!(router.caches.counters.successes_for_minute("first"), 0);
     let chunk = stream.next_chunk().await.unwrap().unwrap();
     assert_billed_event(&chunk, event, counts);
-    let [_, _, total] = counts;
     assert_eq!(stream.chunks(), None);
     assert_eq!(router.caches.counters.successes_for_minute("first"), 1);
     assert_eq!(stream.next_chunk().await.unwrap(), None);
@@ -460,8 +487,12 @@ async fn endpoint_response_usage(
     );
     assert_endpoint_attempt(&router, CHAT_MODEL, false, AttemptLeg::Async).await;
     assert_eq!(
-        router.caches.counters.read(&endpoint_keys(CHAT_MODEL).tpm),
-        Some(total)
+        router
+            .caches
+            .counters
+            .read(&endpoint_keys(CHAT_MODEL).tpm)
+            .unwrap_or_default(),
+        counts.map_or(0, |[_, _, total]| total)
     );
 }
 

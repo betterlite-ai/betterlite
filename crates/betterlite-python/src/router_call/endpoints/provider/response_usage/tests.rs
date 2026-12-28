@@ -2,7 +2,7 @@
 
 use rstest::rstest;
 
-use super::{Generated, image_tokens};
+use super::{Generated, media_tokens};
 use betterlite_tokenizer::count::request::Message;
 
 #[rstest]
@@ -27,6 +27,6 @@ fn response_image_tokens() {
         {"type":"text","text":"hello"},
         {"type":"image_url","image_url":{"url":"https://example.invalid/auto"}}
     ]}]"#).unwrap();
-    assert_eq!(image_tokens(&mut messages).unwrap(), 340);
-    assert_eq!(image_tokens(&mut messages).unwrap(), 0);
+    assert_eq!(media_tokens(&mut messages).unwrap(), 340);
+    assert_eq!(media_tokens(&mut messages).unwrap(), 0);
 }

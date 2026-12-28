@@ -8,11 +8,13 @@ use crate::router_call::error::native;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::collected_assembly::{assemble_collected, counter::CollectedCounter};
+use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue};
 use betterlite_streaming::streamed_response_assembly::{
     Request, records::Chunk, response::Response, stream_chunk_builder,
 };
 use betterlite_tokenizer::count::{Counter, request::Message};
 use pyo3::PyResult;
+use serde::Deserialize;
 use serde_json::Number;
 
 pub(in crate::router_call::endpoints) fn take_complete_response(
@@ -33,7 +35,7 @@ pub(super) async fn from_buffer(
 ) -> Result<Json, GenericError> {
     let decoded = chunks
         .iter()
-        .map(|chunk| serde_json::from_str(chunk).map_err(internal))
+        .map(|chunk| callback_chunk(chunk))
         .collect::<Result<Vec<Chunk>, _>>()?;
     let messages: Option<Vec<Message>> = convert(&prompt)?;
     let request = Request {
@@ -63,12 +65,28 @@ pub(super) async fn from_buffer(
             Response::Chat(chat) => chat.usage.total_tokens,
             Response::Text(text) => text.usage.total_tokens,
         };
-        fields.insert(
-            "router_text_usage".to_owned(),
-            Json::Number(Number::from(total)),
-        );
+        let usage = Json::Number(Number::from(total));
+        fields.insert("router_text_usage".to_owned(), usage);
     }
     Ok(Json::Object(fields))
+}
+
+#[derive(Deserialize)]
+struct Buffered {
+    hidden_params: JsonObject,
+    #[serde(flatten)]
+    chunk: Chunk,
+}
+
+fn callback_chunk(text: &str) -> Result<Chunk, GenericError> {
+    let mut entry: Buffered = serde_json::from_str(text).map_err(internal)?;
+    // The wrapper moves totals into hidden_params unless requested and synthesizes zero for absent usage.
+    let hidden = entry.hidden_params.remove("usage");
+    entry.chunk.usage = entry.chunk.usage.or(hidden).filter(|value| {
+        matches!(value, JsonValue::Object(fields)
+            if fields.get("total_tokens").and_then(JsonValue::as_i64) != Some(0))
+    });
+    Ok(entry.chunk)
 }
 
 pub(in crate::router_call::endpoints) async fn finish_chat(
