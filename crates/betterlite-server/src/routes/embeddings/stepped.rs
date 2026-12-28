@@ -85,7 +85,7 @@ async fn selected(
 ) -> Result<ChatDeployment, read_through::NotFound> {
     let rows = &server.embedding_executor;
     if let Ok(row) = scope(caller, model).await.pick(rows)
-        && let Some(index) = rows.deployments.iter().position(|v| ptr::eq(v, row))
+        && let Some(index) = rows.deployments.iter().position(|v| ptr::addr_eq(v, row))
     {
         let log = Arc::new(TracingCallLog);
         let dispatch = Dispatch::new(vec![row.clone()], Arc::new(NoRules), log);

@@ -219,7 +219,7 @@ fn select_row(state: &ServerState, index: usize) -> &str {
     let draw = (0_u32..100)
         .find_map(|_| {
             let random = executor.random.lock().unwrap().clone();
-            ptr::eq(pick_deployment(executor, "emb").unwrap(), row).then_some(random)
+            ptr::addr_eq(pick_deployment(executor, "emb").unwrap(), row).then_some(random)
         })
         .unwrap();
     *executor.random.lock().unwrap() = draw;
