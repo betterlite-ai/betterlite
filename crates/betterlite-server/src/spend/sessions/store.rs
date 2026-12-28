@@ -1,7 +1,6 @@
 use async_trait::async_trait;
-use betterlite_db::budget_permission_rows::JsonData;
+use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::postgres_store::errors::backend;
-use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::table_ops::rows::RowError;
 use serde::de::DeserializeOwned;
 use tokio_postgres::types::{ToSql, Type};
@@ -13,7 +12,7 @@ use super::ports::{SessionGroupCount, SessionGroupRow, SessionsStore, SessionsSt
 use super::rows::SessionSpendRow;
 
 pub struct PostgresSessions {
-    pub store: PostgresStore,
+    pub stores: RoutedStores,
 }
 
 impl PostgresSessions {
@@ -22,7 +21,7 @@ impl PostgresSessions {
     where
         Item: DeserializeOwned,
     {
-        let client = self.store.session().await?;
+        let client = self.stores.read_target().session().await?;
         let types: Vec<Type> = query.params.iter().map(SessionParam::sql_type).collect();
         let bound: Vec<&(dyn ToSql + Sync)> = query.params.iter().map(SessionParam::bind).collect();
         let sql = format!("SELECT row_to_json(x)::text FROM ({}) x", query.sql);
@@ -56,16 +55,6 @@ impl PostgresSessions {
     }
 }
 
-// the Prisma query_raw serialiser hands a JSONB column back as its text, so hydration decodes metadata afterwards while request_tags stays the text it reads
-fn prisma_text(value: Option<JsonData>) -> Result<Option<JsonData>, SessionsStoreError> {
-    let Some(data) = value else {
-        return Ok(None);
-    };
-    let text = serde_json::to_string(&data)
-        .map_err(|source| SessionsStoreError::Row(RowError::Json(source)))?;
-    Ok(Some(JsonData::String(text)))
-}
-
 #[async_trait]
 impl SessionsStore for PostgresSessions {
     async fn session_groups(
@@ -83,12 +72,7 @@ impl SessionsStore for PostgresSessions {
         &self,
         query: &SessionQuery,
     ) -> Result<Vec<SpendLogListRow>, SessionsStoreError> {
-        let mut rows: Vec<SpendLogListRow> = self.decoded(query).await?;
-        for row in &mut rows {
-            row.metadata = prisma_text(row.metadata.take())?;
-            row.request_tags = prisma_text(row.request_tags.take())?;
-        }
-        Ok(rows)
+        self.decoded(query).await
     }
 
     async fn session_rows(
