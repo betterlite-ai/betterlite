@@ -21,13 +21,15 @@ mod text_chat_projection;
 mod text_defaults;
 mod unsupported_operation;
 
-use std::fs;
+use std::{collections::BTreeMap, fs};
 
 use super::completion;
 use crate::bedrock_dispatch::frames::projection::UsageMode;
 use crate::stream_frames::reported_usage::{Accumulator, ClosingError};
 use async_trait::async_trait;
+use betterlite_config::loader::ConfigLoader;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::stream_usage_assembly::{UsageAssemblyError, UsageTokenCounter};
 use betterlite_streaming::streamed_response_assembly::AssemblyError;
@@ -601,6 +603,30 @@ fn configured_body_limit_counts_successive_events() {
     usage
         .push(delta.as_bytes(), "up", UsageMode::Typed)
         .unwrap_err();
+}
+
+#[rstest]
+#[case::openai("openai/gpt-3.5-turbo", "gpt-3.5-turbo")]
+#[case::azure("azure/chat-slot", "up")]
+fn private_usage_keeps_the_assembly_model(#[case] model: &str, #[case] expected: &str) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(&format!(
+        "model_list:\n  - model_name: chat\n    litellm_params:\n      model: {model}\n"
+    ))
+    .unwrap();
+    let target = config.model_list.first().unwrap();
+    let deployment = ChatDeployment::resolve(target, &OpenAiDefaults::default()).unwrap();
+    let mut usage = Accumulator::default().with_deployment(&deployment);
+    let report = event("[]", r#"{"cost":0.01}"#);
+    let (visible, held) = usage
+        .push(report.as_bytes(), "chat", UsageMode::Typed)
+        .unwrap();
+    assert!(visible.is_none());
+    let private = serde_json::to_value(held.unwrap()).unwrap();
+    assert_eq!(private["model"], expected);
+    assert_eq!(private.pointer("/usage/cost").unwrap().to_string(), "0.01");
 }
 
 #[rstest]
