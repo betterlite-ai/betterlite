@@ -76,7 +76,7 @@ impl NativeRouter {
             runtime,
         })
         .map_err(|error| native(NativeErrorPayload::plain("Exception", error.to_string())))?;
-        Self::from_assembled(assembled, caches)
+        from_assembled(assembled, caches)
     }
 
     #[cfg_attr(test, mutants::skip)]
@@ -260,22 +260,24 @@ pub(super) fn with_callbacks(assembled: &Assembled, caches: &RouterCaches) -> Ro
         counters: Arc::clone(&base.counters),
     }
 }
-impl NativeRouter {
-    pub(super) fn from_assembled(mut assembled: Assembled, caches: RouterCaches) -> PyResult<Self> {
-        install(&mut assembled, &caches)
-            .map_err(|error| native(NativeErrorPayload::from_generic_error(&error)))?;
-        let completion = with_callbacks(&assembled, &caches);
-        assembled.endpoints.parts.completion = completion.clone();
-        let generic = observed_generic(&mut assembled.endpoints, &caches)?;
-        Ok(Self {
-            completion: Arc::new(completion),
-            endpoints: assembled.endpoints,
-            _router: assembled.router,
-            generic,
-            _summary: assembled.generic,
-            caches,
-            session: assembled.session,
-            _sleeper: TokioSleeper,
-        })
-    }
+
+pub(super) fn from_assembled(
+    mut assembled: Assembled,
+    caches: RouterCaches,
+) -> PyResult<NativeRouter> {
+    install(&mut assembled, &caches)
+        .map_err(|error| native(NativeErrorPayload::from_generic_error(&error)))?;
+    let completion = with_callbacks(&assembled, &caches);
+    assembled.endpoints.parts.completion = completion.clone();
+    let generic = observed_generic(&mut assembled.endpoints, &caches)?;
+    Ok(NativeRouter {
+        completion: Arc::new(completion),
+        endpoints: assembled.endpoints,
+        _router: assembled.router,
+        generic,
+        _summary: assembled.generic,
+        caches,
+        session: assembled.session,
+        _sleeper: TokioSleeper,
+    })
 }

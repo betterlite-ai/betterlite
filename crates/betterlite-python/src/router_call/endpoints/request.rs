@@ -44,7 +44,7 @@ pub(super) struct Request {
     pub(super) call: Call,
     pub(super) args: RequestMap,
 }
-pub(in crate::router_call) fn check_size(body: &str) -> Result<(), ConvertError> {
+pub(in crate::router_call) const fn check_size(body: &str) -> Result<(), ConvertError> {
     if body.len() > TransportLimits::DEFAULT.body_bytes {
         return Err(ConvertError::Field {
             field: REQUEST,
