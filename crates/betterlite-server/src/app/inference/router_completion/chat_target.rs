@@ -1,16 +1,18 @@
+mod sdk;
 pub(crate) mod tests;
 
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_error::error::class_message;
+use betterlite_error::rate_limit::{RateLimitCategory, RateLimitDimension};
 use betterlite_logging::logging_failure::{FailureClock as _, FailureReport};
-use betterlite_logging::logging_metadata::exception::failure_facts;
+use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError};
+use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
@@ -20,12 +22,9 @@ use betterlite_sdk::call_wrapper::error::{
 };
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
-use betterlite_sdk::completion_request::ports::{ModelMetadata as _, ProviderLookup};
 use secrecy::SecretString;
 
-use crate::app::inference::completion_target::targets::{
-    Attempt, CallKind, DeploymentPick, call_target,
-};
+use crate::app::inference::completion_target::targets::Attempt;
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
@@ -49,33 +48,32 @@ pub(crate) struct ChatTarget {
 impl ChatTarget {
     async fn attempt(
         &self,
-        request: RequestMap,
+        mut request: RequestMap,
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
-        let kind = match (self.leg, attempt) {
-            (Leg::Async, Attempt::Call) => CallKind::AsyncCall,
-            (Leg::Async, Attempt::Retry) => CallKind::AsyncRetry,
-            (Leg::Blocking, Attempt::Call) => CallKind::BlockingCall,
-            (Leg::Blocking, Attempt::Retry) => CallKind::BlockingRetry,
-        };
         let clock = &self.failure.runtime.clock;
         let start = clock.now();
         if let Some(handle) = logging {
+            request.insert(
+                "acompletion".to_owned(),
+                Json::Bool(matches!(self.leg, Leg::Async)),
+            );
             record_attempt(handle, &request)?;
         }
-        let outcome = call_target(self, request, logging, kind).await;
+        let outcome = self.dispatch(request, logging, attempt).await;
         if let (Some(handle), Err(error)) = (logging, &outcome) {
             let end = clock.now();
-            let mut exception = failure_facts(
-                class_name(&error.class),
-                class_message(&error.class),
-                class_status(&error.class),
-            );
-            exception.litellm_response_headers = error
-                .response_headers
-                .as_ref()
-                .map(|headers| headers.0.clone());
+            let mut exception = exception_facts(error);
+            // The blocking SDK maps provider responses with an empty provider name.
+            if let (Some(_), None | Some("")) =
+                (&error.response_headers, exception.llm_provider.as_deref())
+            {
+                let state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+                exception
+                    .llm_provider
+                    .clone_from(&state.custom_llm_provider);
+            }
             let report = FailureReport {
                 exception: Arc::new(exception),
                 traceback: String::new(),
@@ -115,49 +113,79 @@ impl CallTarget for ChatTarget {
     }
 }
 
-impl DeploymentPick for ChatTarget {
-    fn client(&self) -> &Client {
-        &self.client
-    }
+fn exception_facts(error: &CallError) -> ExceptionFacts {
+    let metadata = error.class.metadata();
+    let mut facts = failure_facts(
+        class_name(&error.class),
+        class_message(&error.class),
+        class_status(&error.class),
+    );
+    facts.llm_provider = metadata.provider;
+    facts.code = metadata.openai_code;
+    facts.category = metadata.rate_limit_category.map(|category| {
+        match category {
+            RateLimitCategory::VendorRateLimit => "vendor_rate_limit",
+            RateLimitCategory::VendorBatchRateLimit => "vendor_batch_rate_limit",
+            RateLimitCategory::LitellmRateLimit => "litellm_rate_limit",
+            RateLimitCategory::LitellmBatchRateLimit => "litellm_batch_rate_limit",
+        }
+        .to_owned()
+    });
+    facts.rate_limit_type = metadata.rate_limit_dimension.map(|dimension| {
+        match dimension {
+            RateLimitDimension::Requests => "requests",
+            RateLimitDimension::Tokens => "tokens",
+            RateLimitDimension::ConcurrentRequests => "concurrent_requests",
+            RateLimitDimension::Budget => "budget",
+            RateLimitDimension::MaxIterations => "max_iterations",
+        }
+        .to_owned()
+    });
+    facts.litellm_response_headers = error
+        .response_headers
+        .as_ref()
+        .map(|headers| headers.0.clone());
+    facts
+}
 
+impl ChatTarget {
     // a config row keeps its startup deployment and client by model_info.id; a row the router gained later resolves here
     fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
         let wanted = model_info_id(request);
         let startup = &self.client.calls.executor.deployments;
         if let Some(id) = wanted
-            && let Some(found) = startup.iter().find(|deployment| deployment.model_id == id)
+            && let Some(found) = startup
+                .iter()
+                .find(|deployment| deployment.model_id == id)
+                .or_else(|| startup.get(*self.rows.startup.get(id)?))
         {
-            return Ok(found.clone());
+            let mut picked = found.clone();
+            if let Some(Json::Text(key)) = request.get("api_key") {
+                picked.api_key = Some(SecretString::from(key.clone()));
+            }
+            if picked.litellm_model.contains('*')
+                && let Some(Json::Text(model)) = request.get("model")
+            {
+                picked.litellm_model.clone_from(model);
+                match &mut picked.provider {
+                    Provider::OpenAi { model: name } => model
+                        .strip_prefix("openai/")
+                        .unwrap_or(model)
+                        .clone_into(name),
+                    Provider::Unsupported { model: name } => name.clone_from(model),
+                }
+            }
+            return Ok(picked);
         }
         let mut row = row_of(request, wanted);
-        // Without an id the SDK dispatch uses the resolved model name, even for an empty model_info.
+        // A direct call must never inherit a configured row's mock, TLS settings or provider credentials.
         if wanted.is_none() {
-            row.model_info.id = Some(direct_key(&self.client, request, &row.litellm_params)?);
+            row.model_info.id = Some((self.client.calls.executor.next_id)().to_string());
         }
         self.rows
             .resolve(&row, request)
             .map_err(|error| row_error(&self.client, &row.model_name, error))
     }
-}
-
-// the model get_llm_provider gives the call's own model and credentials, the name the SDK dispatch looks its deployment up by
-fn direct_key(
-    client: &Client,
-    request: &RequestMap,
-    params: &LiteLlmParams,
-) -> Result<String, CallError> {
-    let provider = text(request, "custom_llm_provider");
-    let lookup = ProviderLookup {
-        model: params.model.as_deref().unwrap_or_default(),
-        custom_llm_provider: provider.as_deref(),
-        api_base: params.api_base.as_deref(),
-        api_key: params.api_key.as_ref(),
-    };
-    let resolved = client
-        .metadata
-        .resolve_provider(&lookup)
-        .map_err(|error| client.deployment_error(lookup.model, CompletionError::Resolve(error)))?;
-    Ok(resolved.model)
 }
 
 // main.py's update_environment_variables on the passed logging object, with the model_info and api_base the router wrote
@@ -169,7 +197,7 @@ pub(in crate::app::inference) fn record_attempt(
         return Err(field_error("model", "a string"));
     };
     let mut environment = setup_environment(model.clone(), request);
-    for key in ["model_info", "api_base"] {
+    for key in ["model_info", "api_base", "no-log", "acompletion"] {
         if let Some(value) = request.get(key) {
             environment
                 .litellm_params

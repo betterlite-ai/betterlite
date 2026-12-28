@@ -6,8 +6,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve, serve_each};
+use betterlite_logging::callback_logger::CallbackLogger;
+use betterlite_logging::callback_logger::error::LoggerError;
+use betterlite_logging::callback_logger::event::LoggerEvent;
 use betterlite_logging::fields::payload::StandardLoggingPayload;
 use betterlite_logging::fields::timestamps::{Moment, timestamp_seconds};
 use betterlite_logging::logging_failure::FailureReport;
@@ -18,27 +23,34 @@ use betterlite_logging::logging_failure::events::map_to_payload;
 use betterlite_logging::logging_metadata::exception::{ExceptionFacts, failure_facts};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_state::events::{LoggingEvent, should_run_logging};
+use betterlite_logging::registry::Registration;
+use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_logging::registry::phases::CallbackList;
+use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router::router_observations::logged::request_facts;
+use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
-use betterlite_sdk::call_wrapper::error::class_name;
+use betterlite_sdk::call_wrapper::error::{CallError, class_name};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_completion::RouterCompletion;
 use chrono::{DateTime, FixedOffset};
+use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Number;
 
-use super::{ChatTarget, Leg};
+use super::{ChatTarget, Leg, exception_facts};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::completion_target::Client;
-use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::router_calls::slot::chat_calls;
-use crate::app::inference::router_completion::inputs::Inputs;
+use crate::app::inference::router_completion::assemble::parts;
+use crate::app::inference::router_completion::identity::file_id;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
 use crate::app::inference::router_completion::{
     assemble_with_targets, attempt_exit, proxy_seam, router_completion,
@@ -139,7 +151,7 @@ async fn a_config_row_keeps_its_startup_deployment_and_the_one_chat_calls() {
 async fn the_routers_generated_id_also_names_the_startup_client() {
     let upstream = answering();
     let yaml = format!(
-        "model_list:\n  - model_name: chat\n    litellm_params:\n      model: openai/gpt-4o\n      api_base: http://{}/v1\n      api_key: startup-key\n",
+        "model_list:\n  - model_name: chat\n    litellm_params:\n      model: openai/gpt-4o\n      ssl_verify: false\n      api_base: http://{}/v1\n      api_key: startup-key\n",
         upstream.address
     );
     let state = state_from(&yaml, &BTreeMap::new());
@@ -155,6 +167,22 @@ async fn the_routers_generated_id_also_names_the_startup_client() {
     assert_eq!(id, state.executor.deployments[0].model_id);
     assert!(state.executor.client.deployments.contains_key(id));
     assert_bearer(upstream, "startup-key");
+}
+
+#[tokio::test]
+async fn typed_router_id_selects_the_startup_row_in_file_order() {
+    let yaml = "model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o, api_key: k, ssl_verify: false}\n";
+    let state = state_from(yaml, &BTreeMap::new());
+    let params =
+        serde_json::from_str(r#"{"model":"openai/gpt-4o","ssl_verify":false,"api_key":"k"}"#)
+            .unwrap();
+    let id = generate_model_id("chat", &params);
+    let startup = &state.executor.deployments[0];
+    assert_ne!(id, startup.model_id);
+    let request = attempt(&format!(r#","model_info":{{"id":"{id}"}}"#));
+    let picked = target(&state).pick(&request).unwrap();
+    assert_eq!(picked.model_id, startup.model_id);
+    assert!(state.executor.client.deployments.contains_key(&id));
 }
 
 // the database sync's upsert publishes its next catalog under the live router's lock; its HandleRouter sits above this crate
@@ -380,6 +408,7 @@ async fn blocking_failure_leaves_the_route_nothing_to_log() {
     )
     .unwrap();
     let state = installed(upstream.address);
+    let delivered = delivery(&state);
     let seen = record_failures(&state);
     let router = router_completion(&state).unwrap().completion;
     let handle = logging(0.0);
@@ -388,6 +417,7 @@ async fn blocking_failure_leaves_the_route_nothing_to_log() {
     assert_eq!(leg.name(), "completion");
     let error = leg.call(request, Some(&handle)).await.unwrap_err();
     assert_eq!(error.class.metadata().status_code, 500);
+    assert_eq!(delivered.sync.lock().unwrap().len(), 1);
     assert_eq!(seen.call_ids(), vec![Some("state-call".to_owned())]);
     let route = FailureExit::for_server(&state).unwrap();
     let repeated = FailureReport {
@@ -458,8 +488,13 @@ async fn a_request_without_model_info_resolves_from_its_own_model_and_credential
     .unwrap();
     let picked = target(&state).pick(&request).unwrap();
     assert_eq!(picked.model_group, "openai/gpt-4o");
-    // B5656 keys the one-deployment dispatch by the SDK's resolved name when no model_info names the row
-    assert_eq!(picked.model_id, "gpt-4o");
+    assert!(
+        !state
+            .executor
+            .client
+            .deployments
+            .contains_key(&picked.model_id)
+    );
     let outcome = target(&state).call(request, None).await.unwrap();
     assert!(matches!(outcome, CallOutcome::Response(_)));
     assert_bearer(upstream, "direct-key");
@@ -487,6 +522,30 @@ async fn an_unresolvable_provider_logs_the_rows_bad_request() {
         request_facts(&current.litellm_params).deployment_id,
         Some("unknown")
     );
+}
+
+#[tokio::test]
+async fn no_log_also_applies_before_provider_resolution() {
+    let state = installed(SocketAddr::from(([127, 0, 0, 1], 1)));
+    let seen = delivery(&state);
+    let handle = logging(0.0);
+    let request = attempt(r#","model_info":{"id":"unknown"},"api_base":"invalid","no-log":true"#);
+    target(&state)
+        .call(request, Some(&handle))
+        .await
+        .unwrap_err();
+    assert!(seen.sync.lock().unwrap().is_empty());
+    assert!(seen.asynchronous.lock().unwrap().is_empty());
+    let current = handle.state.lock().unwrap();
+    assert_eq!(
+        current.litellm_params.get("no-log"),
+        Some(&Json::Bool(true))
+    );
+    assert_eq!(
+        current.litellm_params.get("acompletion"),
+        Some(&Json::Bool(true))
+    );
+    assert!(!should_run_logging(&current, LoggingEvent::AsyncFailure));
 }
 
 #[tokio::test]
@@ -558,7 +617,287 @@ async fn acompletion_through_the_assembled_router_reaches_the_mock() {
 #[tokio::test]
 async fn the_metadata_step_counts_with_the_slot_chat_calls_counter() {
     let state = installed(SocketAddr::from(([127, 0, 0, 1], 1)));
-    let inputs = Inputs::load(&state, &proxy_seam(&state).unwrap()).unwrap();
+    let seam = proxy_seam(&state).unwrap();
+    let leg: Arc<dyn CallTarget> = Arc::new(target(&state));
+    let summary = Arc::new(RouterSummary::default());
+    let (built, _services) = parts(&state, &seam, Arc::clone(&leg), leg, &summary).unwrap();
     let calls = chat_calls(&state).unwrap();
-    assert!(Arc::ptr_eq(&inputs.counter, &calls.counter));
+    // Drop just the assembled metadata port, leaving every other counter owner alive.
+    let owners = Arc::strong_count(&calls.counter);
+    drop(built.metadata);
+    assert_eq!(
+        owners.checked_sub(1),
+        Some(Arc::strong_count(&calls.counter))
+    );
+}
+
+#[derive(Default)]
+struct Delivery {
+    sync: Mutex<Vec<String>>,
+    asynchronous: Mutex<Vec<Arc<StandardLoggingPayload>>>,
+}
+
+#[async_trait]
+impl CallbackLogger for Delivery {
+    fn callback_name(&self) -> &'static str {
+        "external"
+    }
+
+    fn log_failure_event(&self, event: &LoggerEvent) -> Result<(), LoggerError> {
+        self.sync.lock().unwrap().push(event.payload.model.clone());
+        Ok(())
+    }
+
+    async fn async_log_failure_event(&self, event: Arc<LoggerEvent>) -> Result<(), LoggerError> {
+        self.asynchronous
+            .lock()
+            .unwrap()
+            .push(Arc::clone(&event.payload));
+        Ok(())
+    }
+}
+
+fn delivery(state: &ServerState) -> Arc<Delivery> {
+    let capture = Arc::new(Delivery::default());
+    let sink: Arc<dyn CallbackLogger> = Arc::<Delivery>::clone(&capture);
+    let registration = state.shared.callbacks.write().unwrap().register(
+        CallbackIdentity {
+            class_name: "Delivery".to_owned(),
+            attributes: IndexMap::new(),
+        },
+        CallbackSink::Logger(sink),
+        CallbackList::Failure,
+    );
+    assert_eq!(registration, Registration::Registered);
+    capture
+}
+
+fn rate_limited_provider() -> Serving {
+    let body = r#"{"error":{"message":"Rate limit reached","type":"rate_limit_error"}}"#;
+    let headers = [("content-type", "application/json")];
+    serve(
+        reply("429 Too Many Requests", &headers, body),
+        Duration::ZERO,
+    )
+    .unwrap()
+}
+
+struct PreparedFailure;
+
+#[async_trait]
+impl DeploymentFailureListener for PreparedFailure {
+    async fn deployment_failed(&self, event: &DeploymentFailureEvent<'_>) {
+        assert_eq!(event.state.model, "gpt-4o");
+        assert_eq!(event.state.user.as_deref(), Some("viewer"));
+        assert_eq!(event.state.custom_llm_provider.as_deref(), Some("openai"));
+    }
+}
+
+#[tokio::test]
+async fn async_failure_delivers_only_prepared_async_event() {
+    let upstream = rate_limited_provider();
+    let state = installed(upstream.address);
+    let seen = delivery(&state);
+    let handle = logging(0.0);
+    let request = attempt(
+        r#","model_info":{"id":"dep-one"},"temperature":0.25,"user":"viewer","no-log":false"#,
+    );
+    let temp = request.get("temperature").cloned().unwrap();
+    let mut chat = target(&state);
+    let exit = Arc::get_mut(&mut chat.failure).unwrap();
+    let runtime = Arc::get_mut(&mut exit.runtime).unwrap();
+    runtime.listeners.push(Arc::new(PreparedFailure));
+    chat.call(request, Some(&handle)).await.unwrap_err();
+    let body: RequestMap = serde_json::from_str(&upstream.finish().unwrap().body).unwrap();
+    assert_eq!(body.get("temperature"), Some(&temp));
+    assert!(seen.sync.lock().unwrap().is_empty());
+    let events = seen.asynchronous.lock().unwrap();
+    let [failed] = events.as_slice() else {
+        panic!("one asynchronous event is expected");
+    };
+    assert_eq!(failed.custom_llm_provider.as_deref(), Some("openai"));
+    assert_eq!(failed.model_parameters.get("temperature"), Some(&temp));
+    drop(events);
+    let current = handle.state.lock().unwrap();
+    assert_eq!(current.model, "gpt-4o");
+    assert_eq!(current.user.as_deref(), Some("viewer"));
+    assert_eq!(
+        current.litellm_params.get("acompletion"),
+        Some(&Json::Bool(true))
+    );
+}
+
+#[tokio::test]
+async fn no_log_skips_external_callbacks_and_keeps_proxy_bookkeeping() {
+    let upstream = rate_limited_provider();
+    let state = installed(upstream.address);
+    let seen = delivery(&state);
+    let router = router_completion(&state).unwrap().completion;
+    let handle = logging(0.0);
+    let mut request = chat_request();
+    request.insert("no-log".to_owned(), Json::Bool(true));
+    let Err(error) = router.acompletion(request, Some(&handle), None).await else {
+        panic!("the provider refused this attempt");
+    };
+    assert_eq!(error.class.metadata().status_code, 429);
+    assert_bearer(upstream, "startup-key");
+    assert!(seen.sync.lock().unwrap().is_empty());
+    assert!(seen.asynchronous.lock().unwrap().is_empty());
+    let runtime = state.token_limits.as_ref().unwrap();
+    assert_eq!(runtime.counters.failures_for_minute("dep-one"), 1);
+    let failed = failed_payload(&handle.state.lock().unwrap());
+    assert_eq!(failed.model_id.as_deref(), Some("dep-one"));
+}
+
+#[rstest]
+#[case::asynchronous(true)]
+#[case::blocking(false)]
+#[tokio::test]
+async fn provider_headers_rate_limit_preserves_the_classified_error(#[case] asynchronous: bool) {
+    let upstream = rate_limited_provider();
+    let state = installed(upstream.address);
+    let handle = logging(0.0);
+    let router = router_completion(&state).unwrap().completion;
+    let leg = if asynchronous {
+        &router.parts.async_target
+    } else {
+        &router.parts.sync_target
+    };
+    let request = attempt(r#","model_info":{"id":"dep-one"}"#);
+    let error = leg.call(request, Some(&handle)).await.unwrap_err();
+    assert_eq!(error.class.metadata().status_code, 429);
+    assert_bearer(upstream, "startup-key");
+    let failed = failed_payload(&handle.state.lock().unwrap());
+    let info = failed.error_information.unwrap();
+    assert_eq!(info.llm_provider.flatten().as_deref(), Some("openai"));
+    assert_eq!(info.error_code.flatten().as_deref(), Some("429"));
+    assert_eq!(
+        info.error_rate_limit_category.flatten().as_deref(),
+        Some("vendor_rate_limit")
+    );
+}
+
+#[rstest]
+#[case("vendor_rate_limit", "requests")]
+#[case("vendor_batch_rate_limit", "tokens")]
+#[case("litellm_rate_limit", "concurrent_requests")]
+#[case("litellm_batch_rate_limit", "budget")]
+#[case("litellm_rate_limit", "max_iterations")]
+fn failure_facts_keep_the_rate_limit_dimension(#[case] category: &str, #[case] dimension: &str) {
+    let class: ErrorClass = serde_json::from_str(&format!(
+        r#"{{"family":"rate_limit","context":{{"message":"limited","provider":"openai"}},"category":"{category}","dimension":"{dimension}"}}"#
+    )).unwrap();
+    let facts = exception_facts(&CallError::from(class));
+    assert_eq!(facts.code.as_deref(), Some("429"));
+    assert_eq!(facts.category.as_deref(), Some(category));
+    assert_eq!(facts.rate_limit_type.as_deref(), Some(dimension));
+}
+
+#[test]
+fn generated_ids_use_resolved_parameters_in_file_order() {
+    let env = BTreeMap::from([
+        ("KEY".to_owned(), "secret".to_owned()),
+        ("FLAG".to_owned(), "true".to_owned()),
+    ]);
+    let mut config = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load("model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o}\n")
+    .unwrap();
+    let entries = serde_json::from_str(
+        r#"[{"litellm_params":{"api_key":"os.environ/KEY","model":"openai/gpt-4o","timeout":6,"ssl_verify":false,"empty":null,"unset":"os.environ/ABSENT","tags":["os.environ/KEY",{"enabled":"os.environ/FLAG"},[{"literal":"os.environ/KEY"}]]}}]"#
+    ).unwrap();
+    config
+        .document
+        .values
+        .insert("model_list".to_owned(), entries);
+    let expected = serde_json::from_str(
+        r#"{"api_key":"secret","model":"openai/gpt-4o","timeout":6,"ssl_verify":false,"empty":null,"unset":null,"tags":["os.environ/KEY",{"enabled":true},[{"literal":"os.environ/KEY"}]]}"#
+    ).unwrap();
+    assert_eq!(
+        file_id(&config, 0, &env),
+        Some(generate_model_id("chat", &expected))
+    );
+}
+
+#[tokio::test]
+async fn direct_calls_cannot_select_a_configured_mock_by_model_name() {
+    let upstream = answering();
+    let yaml = "model_list:\n  - model_name: private\n    model_info: {id: gpt-4o}\n    litellm_params: {model: openai/other, mock_response: private}\n";
+    let state = state_from(yaml, &BTreeMap::new());
+    assert!(state.executor.mock.responses.contains_key("gpt-4o"));
+    let request = attempt(&format!(
+        r#","api_key":"direct-key","api_base":"http://{}/v1""#,
+        upstream.address
+    ));
+    let chat = target(&state);
+    assert_ne!(chat.pick(&request).unwrap().model_id, "gpt-4o");
+    chat.call(request, None).await.unwrap();
+    assert_bearer(upstream, "direct-key");
+}
+
+#[tokio::test]
+async fn wildcard_deployment_sends_the_expanded_model() {
+    let upstream = answering();
+    let yaml = format!(
+        "model_list:\n  - model_name: alias/*\n    model_info: {{id: pattern}}\n    litellm_params: {{model: openai/*, api_base: 'http://{}/v1', api_key: star}}\n",
+        upstream.address
+    );
+    let state = state_from(&yaml, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let mut request = chat_request();
+    request.insert("model".to_owned(), Json::Text("alias/gpt-4o".to_owned()));
+    let router = router_completion(&state).unwrap().completion;
+    router.acompletion(request, None, None).await.unwrap();
+    let sent: RequestMap = serde_json::from_str(&upstream.finish().unwrap().body).unwrap();
+    assert_eq!(sent.get("model"), Some(&Json::Text("gpt-4o".to_owned())));
+    assert_eq!(state.executor.deployments[0].litellm_model, "openai/*");
+}
+
+#[tokio::test]
+async fn merged_key_overrides_only_one_attempt_at_the_configured_endpoint() {
+    let headers = [("content-type", "application/json")];
+    let upstream = serve_each(vec![
+        reply("200 OK", &headers, ANSWER),
+        reply("200 OK", &headers, ANSWER),
+    ])
+    .unwrap();
+    let state = installed(upstream.address);
+    let chat = target(&state);
+    let first = attempt(
+        r#","model_info":{"id":"dep-one"},"api_key":"allowed-key","api_base":"http://127.0.0.1:1/v1""#,
+    );
+    chat.call(first, None).await.unwrap();
+    chat.call(attempt(r#","model_info":{"id":"dep-one"}"#), None)
+        .await
+        .unwrap();
+    let sent = upstream.finish().unwrap();
+    assert!(
+        sent[0]
+            .head
+            .to_lowercase()
+            .contains("authorization: bearer allowed-key")
+    );
+    assert!(
+        sent[1]
+            .head
+            .to_lowercase()
+            .contains("authorization: bearer startup-key")
+    );
+}
+
+#[tokio::test]
+async fn configured_custom_provider_reaches_sdk_dispatch() {
+    let yaml = "model_list:\n  - model_name: custom\n    model_info: {id: custom-row}\n    litellm_params: {model: my-llm/my-model, mock_response: handled}\nlitellm_settings:\n  custom_provider_map:\n    - {provider: my-llm, custom_handler: handlers.instance}\n";
+    let state = state_from(yaml, &BTreeMap::new());
+    let handle = logging(0.0);
+    let request = serde_json::from_str(r#"{"model":"my-llm/my-model","model_info":{"id":"custom-row"},"messages":[{"role":"user","content":"hi"}]}"#).unwrap();
+    let response = target(&state).call(request, Some(&handle)).await.unwrap();
+    let CallOutcome::Response(body) = response else {
+        panic!("the configured mock answers a completion");
+    };
+    assert!(serde_json::to_string(&body).unwrap().contains("handled"));
+    let logged = handle.state.lock().unwrap();
+    assert_eq!(logged.custom_llm_provider.as_deref(), Some("my-llm"));
+    assert_eq!(logged.model, "my-model");
 }
