@@ -3,8 +3,8 @@ name: edenai-media-transcription-form-fields
 call:
   b5838:
     steps:
-      - {op: form, params: {language: en, model: ignored, extra_body: {language: fr, model: nested, extra_body: hidden, temperature: 0}}}
-      - {op: form, params: {extra_body: ignored}}
-      - {op: form, params: {response_format: text, prompt: hi}}
+      - form: {language: en, model: ignored, extra_body: {language: fr, model: nested, extra_body: hidden, temperature: 0}}
+      - form: {extra_body: ignored}
+      - form: {response_format: text, prompt: hi}
 env: {}
 compare: {ignore: []}

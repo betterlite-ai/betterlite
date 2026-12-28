@@ -3,9 +3,9 @@ name: edenai-media-video-create-input-reference
 call:
   b5838:
     steps:
-      - {op: video, params: {seconds: "4", input_reference: {image_url: "https://example.test/clip.png"}}}
-      - {op: video, params: {input_reference: {file_id: file_lake}}}
-      - {op: video, params: {input_reference: "https://example.test/clip.png"}}
-      - {op: video, params: {}}
+      - video: {seconds: "4", input_reference: {image_url: "https://example.test/clip.png"}}
+      - video: {input_reference: {file_id: file_lake}}
+      - video: {input_reference: "https://example.test/clip.png"}
+      - video: {}
 env: {}
 compare: {ignore: []}

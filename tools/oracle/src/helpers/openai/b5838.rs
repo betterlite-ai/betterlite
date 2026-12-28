@@ -1,6 +1,7 @@
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
+use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_openai::videos::create::VideoCreate;
@@ -10,7 +11,6 @@ use betterlite_openai::{
 };
 use betterlite_oracle_helper_api::error::OrHelperError as _;
 use betterlite_oracle_helper_api::helper::{Helper, HelperResult};
-use http::{HeaderMap, HeaderName, HeaderValue};
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde_json::{Number, json};
@@ -24,31 +24,21 @@ pub(crate) struct Case {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 enum Step {
-    Form {
-        params: IndexMap<String, Json>,
-    },
+    Form(IndexMap<String, Json>),
     Transcript {
         content_type: String,
         body: String,
     },
-    Video {
-        params: VideoCreate,
-    },
-    Usage {
-        body: String,
-    },
-    Error {
-        status: u16,
-    },
+    Video(VideoCreate),
+    Usage(String),
+    Error(u16),
     Speech {
         voice: Option<SpeechVoice>,
         params: Object,
     },
-    Cost {
-        headers: Headers,
-    },
+    Cost(Headers),
     Image {
         params: Object,
         given: Object,
@@ -70,41 +60,27 @@ impl Helper for Op {
 
 fn step(input: &Step) -> HelperResult {
     match input {
-        Step::Form { params } => Ok(json!(audio::form_fields("m", params))),
+        Step::Form(params) => Ok(json!(audio::form_fields("m", params))),
         Step::Transcript { content_type, body } => {
             let reply =
                 audio::transform_response(body.as_bytes(), Some(content_type)).or_value_error()?;
             let headers = serde_json::to_value(reply.hidden_params.get("additional_headers"))?;
             Ok(json!({"text": reply.response.text, "cost": headers.get(RESPONSE_COST_HEADER)}))
         }
-        Step::Video { params } => {
+        Step::Video(params) => {
             let form = videos::create_request("m", "lake", "https://mock/v3/videos", params, None);
             Ok(
                 json!({"data": form.fields, "files": form.files.len(), "multipart": videos::USE_MULTIPART_FORM_DATA}),
             )
         }
-        Step::Usage { body } => {
+        Step::Usage(body) => {
             let raw = body.as_bytes();
             let created = videos::create_response("m", raw, None).or_value_error()?;
             let status =
                 videos::status_response(200, raw, None, &Headers::new()).or_value_error()?;
             Ok(json!([created.usage, status.usage]))
         }
-        Step::Error { status } => {
-            let headers = Headers::new();
-            let failures = [
-                videos::status_response(*status, b"bad", None, &headers).err(),
-                videos::content_response(*status, b"bad", &headers).err(),
-                videos::list_response(*status, b"bad", None, &headers).err(),
-            ];
-            let codes = failures.map(|failure| {
-                let Some(videos::EdenAiVideoError::EdenAi(error)) = failure else {
-                    return None;
-                };
-                Some(error.status_code)
-            });
-            Ok(json!(codes))
-        }
+        Step::Error(status) => Ok(json!(error_statuses(*status))),
         Step::Speech { voice, params } => {
             let (mapped, options) = speech::map_openai_params(voice.as_ref(), params);
             let request = speech::transform_request("m", "hello", mapped.as_deref(), &options);
@@ -112,7 +88,7 @@ fn step(input: &Step) -> HelperResult {
                 json!({"supported": speech::SUPPORTED_PARAMS, "voice": mapped, "body": request.dict_body}),
             )
         }
-        Step::Cost { headers } => speech_cost(headers),
+        Step::Cost(headers) => speech_cost(headers),
         Step::Image { params, given } => {
             let mapped = image::map_openai_params(given, params);
             let body = image::request_body("m", "lake", &mapped);
@@ -122,14 +98,9 @@ fn step(input: &Step) -> HelperResult {
 }
 
 fn speech_cost(input: &Headers) -> HelperResult {
-    let mut headers = HeaderMap::new();
-    for (name, value) in input {
-        let key = HeaderName::from_bytes(name.as_bytes()).or_value_error()?;
-        headers.insert(key, HeaderValue::from_str(value).or_value_error()?);
-    }
     let reply = speech::transform_response(UpstreamResponse {
         status: 200,
-        headers,
+        headers: header_map(input).or_value_error()?,
         body: Vec::new(),
     });
     let cost = reply
@@ -137,4 +108,19 @@ fn speech_cost(input: &Headers) -> HelperResult {
         .map(|amount| Number::from_str(&amount.normalize().to_string()))
         .transpose()?;
     Ok(json!(cost))
+}
+
+fn error_statuses(status: u16) -> [Option<u16>; 3] {
+    let headers = Headers::new();
+    let failures = [
+        videos::status_response(status, b"bad", None, &headers).err(),
+        videos::content_response(status, b"bad", &headers).err(),
+        videos::list_response(status, b"bad", None, &headers).err(),
+    ];
+    failures.map(|failure| {
+        let Some(videos::EdenAiVideoError::EdenAi(error)) = failure else {
+            return None;
+        };
+        Some(error.status_code)
+    })
 }

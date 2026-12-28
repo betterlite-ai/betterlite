@@ -3,7 +3,7 @@ name: edenai-media-video-error-status
 call:
   b5838:
     steps:
-      - {op: error, status: 404}
-      - {op: error, status: 503}
+      - error: 404
+      - error: 503
 env: {}
 compare: {ignore: []}
