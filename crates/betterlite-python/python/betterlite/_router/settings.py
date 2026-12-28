@@ -120,17 +120,17 @@ def fallback_list(
 def call_defaults(
     supplied: Mapping[str, CallValue] | None, timeout: float | None,
 ) -> dict[str, CallValue]:
-    # SDK exceptions cannot be reconstructed by deepcopy. Keep Python mocks for request encoding.
-    params: dict[str, CallValue] = {} if supplied is None else dict(supplied)
-    match params.get("mock_response"):
-        case ModelResponseStream() | Exception() as mock:
-            copied = deepcopy(params, {id(mock): mock})
+    memo: dict[int, CallValue] = {}  # SDK exceptions cannot be reconstructed by deepcopy.
+    match supplied:
+        case {"mock_response": ModelResponseStream() | Exception() as mock}:
+            memo[id(mock)] = mock
         case object():
-            copied = deepcopy(params)
+            pass
+    copied: dict[str, CallValue] = {} if supplied is None else deepcopy(dict(supplied), memo)
     copied.setdefault("timeout", timeout)
     copied.setdefault("max_retries", 0)
     metadata = copied.get("metadata")
-    fields = JSON_OBJECT.validate_python({} if metadata is None else metadata)
+    fields: dict[str, JsonValue] = {} if metadata is None else JSON_OBJECT.validate_python(metadata)
     fields.setdefault("caching_groups", None)
     copied["metadata"] = fields
     return copied
