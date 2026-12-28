@@ -1,32 +1,50 @@
 #![cfg(test)]
 
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_routing_ids::RoutingIdType;
 use betterlite_core::api::file_routing_ids::routing::encode_file_id_with_model;
+use betterlite_core::api::managed_file_routes::Target;
+use betterlite_models::controls::call_params::TrustedCredentials;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::files::records::{FileDeleted, FileKind};
 use betterlite_openai::openai_base_config::Object;
 use rstest::rstest;
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use secrecy::SecretString;
+use tokio::task::yield_now;
 use tower::ServiceExt as _;
+use tracing::{Level, subscriber};
 
 use super::reply::{self, Deleted};
-use super::{DeleteState, routes};
+use super::{DeleteState, dispatch, routes};
 use crate::api::batch_create_route::tests::{answer_of, routed_state, seen_lines, upstream};
 use crate::api::batch_read_routes::tests::{deployment, openai_fallback};
+use crate::api::fine_tuning_routes::ports::TuningError;
+use crate::api::request_intake::IntakeFailure;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::auth_context::testing::caller_through_key_stage;
 use crate::failure_hook::ports::RequestStatus;
+use crate::pre_call::failure::{PreCallError, PreCallFailure};
+use crate::pre_call::route_type::RouteType;
+use crate::pre_call::step_port::{PreCall, PreCallInput, PreCallOutput};
 use crate::proxy_logging::state::callbacks::{
     install_hooks_service, install_request_status_writer,
 };
 use crate::proxy_logging::testing::{RecordingProxyHooks, RecordingStatusWriter};
 use crate::routes::tests::{router, state_for};
 use crate::state::ServerState;
+
+mod family;
+mod studio;
 
 const OK: &str = r#"{"id":"f","object":"file","deleted":true}"#;
 const MASTER: &str = "Bearer sk-test";
@@ -218,7 +236,7 @@ async fn delete_status_headers_and_failures() {
         "https://mock.test/v1"
     );
     assert_eq!(answer_of(response).await.1.get("deleted").unwrap(), false);
-    tokio::task::yield_now().await;
+    yield_now().await;
     assert_eq!(writer.statuses(), [(String::new(), RequestStatus::Success)]);
     assert_eq!(hooks.calls().successes, 0);
 }
@@ -307,8 +325,53 @@ async fn missing_auth_stops_before_hooks() {
     assert_eq!(body.pointer("/error/type").unwrap(), "auth_error");
     assert_eq!(body.pointer("/error/param").unwrap(), "None");
     assert_eq!(body.pointer("/error/code").unwrap(), "401");
+    assert_eq!(
+        body.pointer("/error/message").unwrap(),
+        "Authentication Error, No api key passed in."
+    );
     assert!(seen_lines(&seen).is_empty());
+    assert_eq!(hooks.calls().pre_calls, 0);
     assert_eq!(hooks.calls().failures, 0);
+}
+
+struct Denied;
+
+#[async_trait]
+impl PreCall<UserAPIKeyAuth> for Denied {
+    async fn pre_call(
+        &self,
+        input: PreCallInput<'_, UserAPIKeyAuth>,
+    ) -> Result<PreCallOutput, PreCallError> {
+        assert_eq!(input.route_type, RouteType::FileDelete);
+        assert_eq!(input.data.get("file_id").unwrap(), "f");
+        Err(PreCallError {
+            failure: PreCallFailure::Http {
+                status: 403,
+                detail: JsonValue::from("denied"),
+            },
+            data: input.data,
+        })
+    }
+}
+
+#[tokio::test]
+async fn pre_call_denial_stops_delete() {
+    let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
+    let (state, hooks) = gateway(&openai_fallback(&base));
+    let app = routes(DeleteState {
+        server: state,
+        step: Arc::new(Denied),
+    });
+    let mut request = delete("/files/f");
+    request
+        .extensions_mut()
+        .insert(caller_through_key_stage(r#"{"api_key":"sk-team"}"#));
+    let (status, body) = answer_of(app.oneshot(request).await.unwrap()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(body.pointer("/error/type").unwrap(), "permission_error");
+    assert_eq!(body.pointer("/error/message").unwrap(), "denied");
+    assert_eq!(hooks.calls().failures, 1);
+    assert!(seen_lines(&seen).is_empty());
 }
 
 #[tokio::test]
@@ -321,4 +384,162 @@ async fn unknown_model_stops_before_delete() {
     assert!(seen_lines(&seen).is_empty());
     assert_eq!(hooks.calls().failures, 1);
 }
-mod studio;
+
+#[test]
+fn preparation_failures_preserve_error_fields() {
+    let details = TuningError::Http {
+        status: 403,
+        detail: "denied".to_owned(),
+    };
+    let exception = reply::pre_call(details);
+    assert_eq!(exception.code, "403");
+    assert_eq!(exception.error_type, "permission_error");
+    assert_eq!(exception.message, "denied");
+    let raised = TuningError::Raised {
+        class: "Exception",
+        status: None,
+        message: "gone".to_owned(),
+    };
+    assert_eq!(reply::pre_call(raised).code, "500");
+    let intake = IntakeFailure {
+        status: StatusCode::BAD_REQUEST,
+        error_type: "invalid_request_error",
+        param: Some("file_id".to_owned()),
+        message: "bad id".to_owned(),
+    };
+    let invalid = reply::intake(intake);
+    assert_eq!(invalid.param.as_deref(), Some("file_id"));
+    assert_eq!(invalid.error_type, "invalid_request_error");
+    assert_eq!(invalid.message, "bad id");
+    assert_eq!(invalid.code, "400");
+}
+
+#[rstest]
+#[case::vertex("vertex_ai", "gs://wrong/litellm-vertex-files/f", "gcs_bucket_name")]
+#[case::bedrock("bedrock", "s3://wrong/litellm-bedrock-files/f", "s3_bucket_name")]
+#[tokio::test]
+async fn admin_still_needs_provider_access(
+    #[case] provider: &str,
+    #[case] id: &str,
+    #[case] field: &str,
+) {
+    let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
+    let settings = deployment("m", "d", &base).replace(
+        "openai/gpt-4o",
+        &format!("{provider}/files\n      {field}: allowed"),
+    );
+    let (server, hooks) = gateway(&settings);
+    let response = router(server, Router::new(), Router::new())
+        .oneshot(delete(&format!("/files/{id}?model=m")))
+        .await
+        .unwrap();
+    let (status, error) = answer_of(response).await;
+    assert_ne!(status, StatusCode::OK);
+    let message = error.pointer("/error/message").unwrap().as_str().unwrap();
+    assert!(message.contains("bucket"), "{message}");
+    assert!(seen_lines(&seen).is_empty());
+    assert_eq!(hooks.calls().failures, 1);
+}
+
+#[rstest]
+#[case::azure("azure/gpt-4o", "/openai/files/f")]
+#[case::anthropic("anthropic/claude-3-haiku", "/v1/files/f")]
+#[case::manus("manus/files", "/v1/files/f")]
+#[tokio::test]
+async fn provider_specific_delete(#[case] model: &str, #[case] path: &str) {
+    let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
+    let settings = deployment("m", "d", base.trim_end_matches("/v1")).replace(
+        "openai/gpt-4o",
+        &format!("{model}\n      api_version: '2024-02-01'"),
+    );
+    let (server, _) = gateway(&settings);
+    let response = router(server, Router::new(), Router::new())
+        .oneshot(delete("/files/f?model=m"))
+        .await
+        .unwrap();
+    let (status, result) = answer_of(response).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    assert_eq!(result.get("id").unwrap(), "f");
+    let calls = seen_lines(&seen);
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls
+            .first()
+            .unwrap()
+            .starts_with(&format!("DELETE {path} "))
+    );
+}
+
+#[tokio::test]
+async fn signed_storage_delete() {
+    let (base, seen, _tasks) = upstream(StatusCode::NO_CONTENT, "").await;
+    let (server, _) = gateway("");
+    let settings = [
+        ("s3_endpoint_url", base.trim_end_matches("/v1")),
+        ("s3_bucket_name", "allowed"),
+        ("s3_region_name", "us-east-1"),
+        ("s3_access_key_id", "akid"),
+        ("s3_secret_access_key", "secret"),
+    ];
+    let values = settings
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), SecretString::from(value)))
+        .collect();
+    let id = "s3://allowed/litellm-bedrock-files/f";
+    let target = Target {
+        file_id: id.to_owned(),
+        provider: "bedrock".to_owned(),
+        trusted: Some(TrustedCredentials { values }),
+    };
+    let result = dispatch::execute(&server, target, &JsonObject::new())
+        .await
+        .unwrap();
+    assert_eq!(result.file.id, id);
+    assert!(result.file.deleted);
+    let calls = seen_lines(&seen);
+    assert_eq!(calls.len(), 1);
+    let line = calls.first().unwrap();
+    assert!(
+        line.starts_with(
+            "DELETE /allowed/litellm-bedrock-files/f AWS4-HMAC-SHA256 Credential=akid/"
+        ),
+        "{line}"
+    );
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn debug_log_names_original_id() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_ansi(false)
+        .with_max_level(Level::DEBUG)
+        .with_writer(move || writer.clone())
+        .finish();
+    let _guard = subscriber::set_default(subscriber);
+    let (base, seen, _tasks) = upstream(StatusCode::OK, OK).await;
+    let (state, _) = gateway(&deployment("m", "d", &base));
+    let app = router(state, Router::new(), Router::new());
+    let id = encode_file_id_with_model("f", "m", RoutingIdType::File);
+    let response = app.oneshot(delete(&format!("/files/{id}"))).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(seen_lines(&seen).len(), 1);
+    let output = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        output.contains("Deleted file using model: m, original_id: f"),
+        "{output}"
+    );
+}

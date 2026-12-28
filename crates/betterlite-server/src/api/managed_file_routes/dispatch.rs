@@ -6,8 +6,8 @@ use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::file_content_route::status_error_envelope;
 use betterlite_core::api::file_provider_write::service::FileWrite;
 use betterlite_core::api::file_provider_write::{
-    DeleteInput, DeleteTarget, FileWriteError, FileWriteProviders, ProviderCall, UploadTarget,
-    WriteParams,
+    ConfigDelete, DeleteInput, DeleteTarget, FileWriteError, FileWriteProviders, ProviderCall,
+    UploadTarget, WriteParams,
 };
 use betterlite_core::api::file_upload_routing::route::apply_kwargs;
 use betterlite_core::api::managed_file_routes::Target;
@@ -31,7 +31,10 @@ use super::reply::Deleted;
 use super::{Failure, Fields, ServerState, envelope, refused};
 
 mod azure;
+mod cloud;
 mod native;
+mod resources;
+use self::resources::Resource;
 
 struct Providers<'state>(&'state ServerState);
 
@@ -125,34 +128,49 @@ impl FileWriteProviders for Providers<'_> {
                 self.openai(call, file_id).await.map_err(files_error)
             }
             DeleteTarget::Azure { call, file_id, .. } => azure::delete(self.0, call, file_id).await,
-            DeleteTarget::Config(call) => match call.config {
-                FileProviderConfig::GoogleAiStudio => {
-                    let files = StudioFiles {
-                        client: &self.0.shared.client,
-                        settings: &self.0.config.sections.studio_identity,
-                        timeout: call.timeout,
-                    };
-                    files
-                        .delete(call.file_id, call.params)
-                        .await
-                        .map_err(|error| refused(error.status(), &error))
-                }
-                FileProviderConfig::Mistral | FileProviderConfig::Xai => {
-                    native::delete(self.0, call).await
-                }
-                FileProviderConfig::VertexAi
-                | FileProviderConfig::Anthropic
-                | FileProviderConfig::Bedrock
-                | FileProviderConfig::Manus => Err(refused(
-                    400,
-                    &format!("Unsupported file provider {}", call.config.class_name()),
-                )),
-            },
+            DeleteTarget::Config(call) => self.configured(call).await,
         }
     }
 }
 
 impl Providers<'_> {
+    async fn configured(&self, call: ConfigDelete<'_, Self>) -> Result<FileDeleted, Failure> {
+        let seconds = match call.timeout {
+            FineTuningTimeout::Seconds(value) => Some(value),
+            FineTuningTimeout::Structured(values) => values.read,
+        };
+        let resource = Resource {
+            server: self.0,
+            params: call.params.clone(),
+            id: call.file_id,
+            deadline: seconds
+                .map(Duration::try_from_secs_f64)
+                .transpose()
+                .map_err(|error| refused(500, &error))?
+                .unwrap_or(self.0.shared.client.limits.read_timeout),
+        };
+        match call.config {
+            FileProviderConfig::GoogleAiStudio => {
+                let files = StudioFiles {
+                    client: &self.0.shared.client,
+                    settings: &self.0.config.sections.studio_identity,
+                    timeout: call.timeout,
+                };
+                files
+                    .delete(call.file_id, call.params)
+                    .await
+                    .map_err(|error| refused(error.status(), &error))
+            }
+            FileProviderConfig::Mistral | FileProviderConfig::Xai => {
+                native::delete(self.0, call).await
+            }
+            FileProviderConfig::VertexAi => cloud::vertex(&resource).await,
+            FileProviderConfig::Bedrock => cloud::bedrock(&resource).await,
+            FileProviderConfig::Anthropic => resource.anthropic().await,
+            FileProviderConfig::Manus => resource.manus().await,
+        }
+    }
+
     async fn openai(&self, call: ProviderCall, id: &str) -> Result<FileDeleted, FilesError> {
         let seconds = match call.timeout {
             FineTuningTimeout::Seconds(value) => Some(value),

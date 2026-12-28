@@ -112,7 +112,7 @@ impl StudioFiles<'_> {
         let upload = plan.upload_request;
         let bytes = match upload.data {
             UploadData::Bytes(content) => content,
-            other => encoded_body(&other)?,
+            other @ (UploadData::Provider(_) | UploadData::Text(_)) => encoded_body(&other)?,
         };
         let payload = RequestBody::Bytes {
             content_type: HeaderValue::from_static("application/octet-stream"),

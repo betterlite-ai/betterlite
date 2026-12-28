@@ -1,0 +1,183 @@
+use std::collections::BTreeMap;
+use std::time::SystemTime;
+
+use betterlite_bedrock::request_policy::{Params, RequestValue};
+use betterlite_bedrock::s3_access::{
+    S3AccessParams, TrustedModelCredentials, TrustedValue, frozen_mapping,
+};
+use betterlite_bedrock::s3_listing::requests::{S3FileMethod, S3FilesRequest, object_file_request};
+use betterlite_bedrock::s3_listing::responses::{
+    S3RawResponse, S3ResponseRequest, delete_file_response,
+};
+use betterlite_bedrock::s3_signing::validate_environment;
+use betterlite_bedrock::signing::target::RegionInputs;
+use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use betterlite_core::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
+use betterlite_http::proxy::outbound::text_headers;
+use betterlite_openai::files::error::StatusError;
+use betterlite_openai::files::records::FileDeleted;
+use betterlite_vertex::vertex_files::auth::{self, EnvironmentRequest};
+use betterlite_vertex::vertex_files::records::deleted_file;
+use betterlite_vertex::vertex_files::targets::{ReadTarget, read_url};
+use betterlite_vertex::vertex_gcs_access::bucket::{
+    BucketCandidates, GCS_BATCH_BUCKET_ENV, GCS_BUCKET_ENV,
+};
+use secrecy::{ExposeSecret as _, SecretString};
+
+use super::resources::Resource;
+use super::{Failure, files_error, refused};
+use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
+
+fn access(resource: &Resource<'_>) -> TrustedModelCredentials {
+    let names = [
+        "s3_bucket_name",
+        "s3_output_bucket_name",
+        "allow_legacy_cloud_file_ids",
+    ];
+    frozen_mapping(names.into_iter().filter_map(|name| {
+        resource
+            .credential(name)
+            .map(|value| (name.to_owned(), TrustedValue::Text(value)))
+    }))
+}
+
+pub(super) async fn vertex(resource: &Resource<'_>) -> Result<FileDeleted, Failure> {
+    let env = &resource.server.shared.environment;
+    let buckets = BucketCandidates {
+        deployment: resource.credential("gcs_bucket_name"),
+        deployment_alias: resource.credential("bucket_name"),
+        batch_environment: env.get(GCS_BATCH_BUCKET_ENV).cloned(),
+        environment: env.get(GCS_BUCKET_ENV).cloned(),
+    };
+    let url = read_url(
+        resource.id,
+        &buckets,
+        &access(resource),
+        ReadTarget::Metadata,
+    )
+    .map_err(|error| refused(error.status_code().unwrap_or(500), &error))?;
+    let fields = vertex_headers(resource).await?;
+    let reply = resource.send(&url, fields).await?;
+    StatusError::check(reply.status, &reply.body).map_err(files_error)?;
+    Ok(deleted_file(Some(&url)))
+}
+
+async fn vertex_headers(resource: &Resource<'_>) -> Result<BTreeMap<String, String>, Failure> {
+    let server = resource.server;
+    let settings = ResourceSdkSettings::from(&server.config.sections.resource_sdk_settings);
+    let options = ResourceSdkRequestOptions {
+        vertex_project: resource.credential("vertex_project"),
+        vertex_location: resource.credential("vertex_location"),
+        vertex_credentials: resource
+            .credential("vertex_credentials")
+            .map(SecretString::from),
+        ..ResourceSdkRequestOptions::default()
+    };
+    let secrets = &server.shared.live_secrets;
+    let target = settings
+        .vertex_target(&options, secrets)
+        .await
+        .map_err(|error| refused(500, &error))?;
+    let credentials = ResourceSdkSettings::vertex_credential_text(&options, secrets)
+        .await
+        .map_err(|error| refused(500, &error))?
+        .map(|value| ConfiguredCredentials::from_text(value.expose_secret().to_owned()))
+        .transpose()
+        .map_err(|error| refused(500, &error))?;
+    let request = EnvironmentRequest {
+        headers: BTreeMap::new(),
+        api_key: resource.params.api_key,
+        credentials: credentials.as_ref(),
+        project: target.project.as_deref(),
+    };
+    let headers = auth::validate_environment(request, &vertex_credential_cache(server))
+        .await
+        .map_err(|error| refused(500, &error))?;
+    Ok(headers
+        .into_iter()
+        .map(|(name, value)| (name, value.expose_secret().to_owned()))
+        .collect())
+}
+
+fn s3_parameters(resource: &Resource<'_>) -> Params {
+    let Some(trusted) = resource.params.credentials else {
+        return Params::new();
+    };
+    trusted
+        .values
+        .iter()
+        .filter(|(name, _)| name.starts_with("s3_") || name.starts_with("aws_"))
+        .map(|(name, value)| (name.clone(), RequestValue::Secret(value.clone())))
+        .collect()
+}
+
+pub(super) async fn bedrock(resource: &Resource<'_>) -> Result<FileDeleted, Failure> {
+    let shared = &resource.server.shared;
+    let environment = &shared.environment;
+    let mut params = s3_parameters(resource);
+    let request = S3FilesRequest {
+        optional_params: &Params::new(),
+        litellm_params: &mut params,
+        access: &S3AccessParams {
+            trusted: access(resource),
+            bucket_name: None,
+            output_bucket_name: None,
+        },
+        environment,
+        region_inputs: RegionInputs {
+            environment_region_name: environment.get("AWS_REGION_NAME").map(String::as_str),
+            environment_region: environment.get("AWS_REGION").map(String::as_str),
+            session_region: None,
+        },
+        now: SystemTime::now(),
+    };
+    let signed = object_file_request(
+        request,
+        S3FileMethod::Delete,
+        Some(resource.id),
+        |settings, region| {
+            let aws = settings.clone();
+            let name = region.to_owned();
+            async move {
+                shared
+                    .aws_credentials
+                    .resolve_with_region(&aws, Some(&name))
+                    .await
+            }
+        },
+    )
+    .await
+    .map_err(|error| refused(error.status_code().unwrap_or(500), &error))?;
+    send_signed(resource, &signed.url, &mut params).await
+}
+
+async fn send_signed(
+    resource: &Resource<'_>,
+    url: &str,
+    params: &mut Params,
+) -> Result<FileDeleted, Failure> {
+    let mut headers = BTreeMap::new();
+    for (name, value) in validate_environment(&Params::new(), params) {
+        let RequestValue::Text(text) = value else {
+            return Err(refused(500, &"invalid S3 header"));
+        };
+        headers.insert(name, text);
+    }
+    let reply = resource.send(url, headers).await?;
+    let fields: Vec<_> = text_headers(&reply.headers);
+    let raw = S3RawResponse {
+        status: reply.status,
+        body: &reply.body,
+        headers: &fields,
+        request: S3ResponseRequest {
+            method: "DELETE",
+            url,
+        },
+    };
+    let args = Params::from([(
+        "file_id".to_owned(),
+        RequestValue::Text(resource.id.to_owned()),
+    )]);
+    delete_file_response(&raw, Some(&args))
+        .map_err(|error| refused(error.status_code().unwrap_or(500), &error))
+}
