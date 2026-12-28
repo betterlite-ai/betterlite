@@ -1,11 +1,26 @@
 #![cfg(test)]
 
+use betterlite_config::{proxy::ProxyPolicy, types::ProxyTrust};
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::{ProxiedClient, StreamResponse};
+use betterlite_http_fixture::{reply::reply, server::serve};
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
+use betterlite_openai::stream::SseParser;
 use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, frame};
-use betterlite_provider::openai_dispatch::{QuotedCost, completion};
+use betterlite_provider::openai_dispatch::{OpenAi, QuotedCost, completion};
+use betterlite_provider::operation::OperationResult;
+use betterlite_provider::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
+use betterlite_provider::provider::Adapter as _;
 use betterlite_provider::stream_frames::ProviderOrigin;
+use betterlite_provider::transform_retry::TransformRetry;
+use futures_util::TryStreamExt as _;
+use http::{HeaderMap, Method};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+use url::Url;
 
 #[test]
 fn replays_the_openai_chat_corpus() {
@@ -136,4 +151,101 @@ fn replays_the_reported_cost_correction() {
     assert!(
         matches!(usage.get("total_tokens"), Some(Json::Number(count)) if count.as_u64() == Some(11))
     );
+}
+
+#[test]
+fn replays_the_empty_interim_usage_before_cost() {
+    let origin = ProviderOrigin::new("openai");
+    let delta = br#"{"id":"c","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{"content":"Pear."}}],"usage":{}}"#;
+    let first = origin
+        .project_frame(delta, "client", true)
+        .unwrap()
+        .unwrap();
+    let visible = serde_json::to_string(&first).unwrap();
+    assert!(visible.contains(r#""content":"Pear.""#));
+    assert!(!visible.contains(r#""usage""#));
+    let report = include_bytes!("../../corpus/openai_chat_reply/frame-cost-only");
+    let final_frame = origin
+        .project_frame(report, "client", true)
+        .unwrap()
+        .unwrap();
+    let cost: Json = serde_json::from_str("0.0007").unwrap();
+    assert_eq!(frame_usage(&final_frame).get("cost"), Some(&cost));
+}
+
+async fn decode_openai_stream(body: &str) -> StreamResponse {
+    let answer = reply("200 OK", &[("content-type", "text/event-stream")], body);
+    let upstream = serve(answer, Duration::ZERO).unwrap();
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    let client = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let http = PreparedHttp {
+        method: Method::POST,
+        url: Url::parse(&format!("http://{}/chat/completions", upstream.address)).unwrap(),
+        headers: HeaderMap::new(),
+        body: br#"{"stream":true,"stream_options":{"include_usage":true}}"#.to_vec(),
+        deadline: Duration::from_secs(5),
+        body_limit: None,
+    };
+    let provider_response = client
+        .send(OutboundRequest {
+            method: http.method.clone(),
+            url: http.url.clone(),
+            headers: http.headers.clone(),
+            body: RequestBody::Json(http.body.clone()),
+            deadline: http.deadline,
+            query: Vec::new(),
+        })
+        .await
+        .unwrap();
+    let prepared = PreparedRequest::Stream(Box::new(PreparedChat {
+        http,
+        retry: TransformRetry::DISABLED,
+        client_model: None,
+    }));
+    let result = OpenAi
+        .decode(&prepared, Upstream::Streaming(provider_response))
+        .unwrap();
+    upstream.finish().unwrap();
+    let OperationResult::Stream(response) = result else {
+        panic!("expected an OpenAI stream");
+    };
+    *response
+}
+
+#[tokio::test]
+async fn replays_the_reported_cost_before_bare_stop() {
+    let body = concat!(
+        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Peach.\"}}],\"usage\":{\"cost\":0.001}}\n\n",
+        "data: {\"id\":\"c\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"up\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let response = decode_openai_stream(body).await;
+    let bytes = response.body_stream().try_concat().await.unwrap();
+    let events = SseParser::default().push(&bytes).unwrap();
+    let [delta, stop, closing, done] = events.as_slice() else {
+        panic!("expected text, stop, closing usage and DONE");
+    };
+    let origin = ProviderOrigin::new("openai");
+    let message = origin
+        .project_frame(delta, "client", true)
+        .unwrap()
+        .unwrap();
+    let terminal = origin.project_frame(stop, "client", true).unwrap().unwrap();
+    let usage = origin
+        .project_frame(closing, "client", true)
+        .unwrap()
+        .unwrap();
+    assert!(
+        !serde_json::to_string(&message)
+            .unwrap()
+            .contains(r#""usage""#)
+    );
+    assert!(
+        serde_json::to_string(&terminal)
+            .unwrap()
+            .contains(r#""finish_reason":"stop""#)
+    );
+    let price: Json = serde_json::from_str("0.001").unwrap();
+    assert_eq!(frame_usage(&usage).get("cost"), Some(&price));
+    assert_eq!(done.as_slice(), b"[DONE]");
 }

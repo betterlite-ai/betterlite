@@ -22,7 +22,6 @@ use uuid::Uuid;
 
 use crate::bedrock_dispatch::frames::projection::{Projection, typed_frame};
 use crate::openai_dispatch::{ReportedCost, ReportedUsage};
-
 mod reasoning;
 
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
@@ -210,14 +209,12 @@ impl From<StreamTokens> for ChatUsage {
         }
     }
 }
-
 #[derive(Debug, Default)]
 pub struct StreamUsageState {
     non_text: bool,
     reasoning: String,
     cost: Option<ReportedCost>,
 }
-
 impl StreamUsageState {
     pub(crate) fn report(&mut self, raw: &JsonObject, interim: bool) -> JsonResult<Option<Json>> {
         let report: ReportedUsage<StreamTokens> =
@@ -279,7 +276,6 @@ impl StreamUsageState {
         u64::try_from(tokens.len()).ok()
     }
 }
-
 #[derive(Debug)]
 pub struct ProviderOrigin {
     pub slug: String,
@@ -294,7 +290,11 @@ impl ProviderOrigin {
         }
     }
     pub fn project_frame(&self, event: &[u8], model: &str, include_usage: bool) -> Projection {
-        let mut state = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
-        typed_frame(event, model, include_usage, &mut state)
+        typed_frame(
+            event,
+            model,
+            include_usage,
+            &mut self.usage.lock().unwrap_or_else(PoisonError::into_inner),
+        )
     }
 }

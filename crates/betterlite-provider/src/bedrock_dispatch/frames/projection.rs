@@ -219,11 +219,13 @@ pub(crate) fn with_closing_usage(response: StreamResponse) -> StreamResponse {
         let frame = super::encode(&fields).map_err(io::Error::other)?;
         if let Some(Json::Object(usage)) = fields.get("usage") {
             let chunk = serde_json::from_slice(&event)?;
-            if !is_interim(&chunk) {
-                pending = None;
-            } else if usage.get("cost").is_some_and(|cost| *cost != Json::Null) {
-                fields.insert(String::from("choices"), Json::List(Vec::new()));
-                pending = Some(super::encode(&fields).map_err(io::Error::other)?);
+            match (is_interim(&chunk), usage.get("cost")) {
+                (true, Some(cost)) if *cost != Json::Null => {
+                    fields.insert(String::from("choices"), Json::List(Vec::new()));
+                    pending = Some(super::encode(&fields).map_err(io::Error::other)?);
+                }
+                (true, Some(_) | None) => {}
+                (false, _) => pending = None,
             }
         }
         Ok(Some((frame, (source, pending))))
@@ -231,7 +233,6 @@ pub(crate) fn with_closing_usage(response: StreamResponse) -> StreamResponse {
     .chain(stream::iter([Ok(super::DONE.to_vec())]));
     StreamResponse::from_stream(head, lease, frames)
 }
-
 pub type Projection = Result<Option<Json>, ChunkError>;
 pub fn frame(event: &[u8], model: &str, include_usage: bool, mode: UsageMode) -> Projection {
     let mut state = StreamUsageState::default();
@@ -257,7 +258,6 @@ pub fn typed_frame(
         state.report(&raw, is_interim(&chunk))
     })
 }
-
 fn project<F>(event: &[u8], model: &str, include_usage: bool, project_usage: F) -> Projection
 where
     F: FnOnce(JsonObject) -> serde_json::Result<Option<Json>>,
