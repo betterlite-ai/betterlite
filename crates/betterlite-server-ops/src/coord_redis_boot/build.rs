@@ -101,26 +101,16 @@ async fn usage_request(
         selection.insert(REDIS_CLUSTER_NODES.to_owned(), text);
     }
     let family = usage_family(params, &selection)?;
-    let mut overrides = usage_overrides(params)?;
+    let mut request = usage_cache_request(params, family)?;
+    request
+        .overrides
+        .socket_timeout
+        .get_or_insert(CACHE_TIMEOUT);
     if family == RedisCacheFamily::Cluster
         && let Some(nodes) = selection.remove(REDIS_CLUSTER_NODES)
     {
-        overrides.startup_nodes = Some(StartupNodesInput::Text(nodes));
+        request.overrides.startup_nodes = Some(StartupNodesInput::Text(nodes));
     }
-    let request = RedisCacheRequest {
-        overrides,
-        family,
-        namespace: params
-            .extra
-            .get("namespace")
-            .and_then(JsonValue::as_str)
-            .map(str::to_owned),
-        redis_flush_size: params
-            .extra
-            .get("redis_flush_size")
-            .and_then(JsonValue::as_u64)
-            .and_then(|size| usize::try_from(size).ok()),
-    };
     let env = client_environment(&request, secrets, Vec::new()).await?;
     Ok((request, env))
 }
@@ -235,7 +225,10 @@ pub(super) fn inferred_request(
 }
 
 // litellm hands RedisCache every model_dump field, so the cache's own namespace and flush size come from the block and the client never sees them.
-fn usage_overrides(params: &CoordinationRedisParams) -> Result<RedisOverrides, CoordRedisError> {
+fn usage_cache_request(
+    params: &CoordinationRedisParams,
+    family: RedisCacheFamily,
+) -> Result<RedisCacheRequest, CoordRedisError> {
     let mut carried = params.clone();
     carried.password = None;
     carried.url = None;
@@ -255,13 +248,25 @@ fn usage_overrides(params: &CoordinationRedisParams) -> Result<RedisOverrides, C
         .collect();
     let mut overrides = serde_json::from_value::<RedisOverrides>(JsonValue::Object(settings))
         .map_err(|source| CoordRedisError::Overrides { source })?;
-    overrides.socket_timeout.get_or_insert(CACHE_TIMEOUT);
     overrides.password = params.password.clone().map(Some);
     overrides.url = params.url.clone().map(Some);
     overrides
         .sentinel_password
         .clone_from(&params.sentinel_password);
-    Ok(overrides)
+    Ok(RedisCacheRequest {
+        overrides,
+        family,
+        namespace: params
+            .extra
+            .get("namespace")
+            .and_then(JsonValue::as_str)
+            .map(str::to_owned),
+        redis_flush_size: params
+            .extra
+            .get("redis_flush_size")
+            .and_then(JsonValue::as_u64)
+            .and_then(|size| usize::try_from(size).ok()),
+    })
 }
 
 // An empty, zero, false or null JSON value in REDIS_CLUSTER_NODES names no nodes, so it selects the plain client.
