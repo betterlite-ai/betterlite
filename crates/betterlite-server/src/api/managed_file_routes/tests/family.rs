@@ -10,7 +10,7 @@ use rstest::rstest;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
-use super::{MASTER, OK, answer_of, delete, deployment, gateway, router};
+use super::{MASTER, OK, answer_of, delete, deployment, gateway, router, seen_lines, upstream};
 
 const FILE: &str = r#"{"id":"f","object":"file","bytes":5,"created_at":1,"filename":"note.txt","purpose":"assistants"}"#;
 
@@ -154,6 +154,19 @@ async fn unknown_provider_in_path(#[case] request: Request<Body>) {
     let (state, _) = gateway("files_settings: []");
     let app = router(state, Router::new(), Router::new());
     assert_invalid_request(app, request).await;
+}
+
+#[tokio::test]
+async fn model_overrides_upload_path() {
+    let (base, seen, _tasks) = upstream(StatusCode::OK, FILE).await;
+    let (state, _) = gateway(&deployment("m", "d", &base));
+    let app = router(state, Router::new(), Router::new());
+    let mut request = upload("azure", "assistants");
+    *request.uri_mut() = "/unknown-provider/v1/files?model=m".parse().unwrap();
+    let (status, record) = answer_of(app.oneshot(request).await.unwrap()).await;
+    assert_eq!(status, StatusCode::OK, "{record}");
+    assert_eq!(record.get("id").unwrap(), "file-bGl0ZWxsbTpmO21vZGVsLG0");
+    assert_eq!(seen_lines(&seen), ["POST /v1/files Bearer sk-batch-read"]);
 }
 
 async fn assert_invalid_request(app: Router, request: Request<Body>) {
