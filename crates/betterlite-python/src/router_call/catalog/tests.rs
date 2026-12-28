@@ -262,6 +262,8 @@ fn catalog_registration() {
         let catalog = NativeRouterCatalog::new(&handle.borrow()).unwrap();
         let shared = &catalog.target.router;
         let before = shared.live_snapshot();
+        let groups = catalog.model_access_groups("null", "null", "null").unwrap();
+        assert_eq!(groups, r#"{"staff":["red"]}"#);
         let info = DiscoveredDeploymentModelInfo {
             catalog: shared.catalog_snapshot(),
             index: 0,
@@ -270,6 +272,11 @@ fn catalog_registration() {
         shared.discovery.store("a", info.clone());
         catalog.add_deployment(ROW).unwrap();
         let registered = shared.live_snapshot();
+        let updated = catalog.model_access_groups("null", "null", "null").unwrap();
+        assert_eq!(
+            values(&updated).get("staff"),
+            Some(&parse(r#"["red","blue"]"#))
+        );
         assert!(!Arc::ptr_eq(&before, &registered));
         assert!(shared.discovery.get("a").is_some());
         assert_eq!(catalog.add_deployment(ROW).unwrap(), "null");
