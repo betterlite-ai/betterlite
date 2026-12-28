@@ -1,23 +1,24 @@
+pub(in crate::router_call::endpoints) mod client;
 use super::{
-    Answer, Calls, GenericError, GenericOutcome, Json, Registry, RequestMap, SessionState, Target,
-    collect, convert,
-    error::{EndpointError, provider_status, status},
-    fields::{argument, opt_text, reject_remaining},
+    Answer, Calls, GenericError, GenericOutcome, Json, Provider, SessionState, Target, collect,
+    convert,
+    error::{provider_status, status},
+    fields::{opt_text, reject_remaining},
 };
-use crate::embeddings::{error::CallFailure, session::header_map};
-use crate::{completion::ports::TokioSleeper, images::session::SilentImageLogger};
+use crate::completion::ports::TokioSleeper;
+use crate::embeddings::error::CallFailure;
+use crate::embeddings::session::header_map;
+use crate::images::session::SilentImageLogger;
 use async_trait::async_trait;
-use betterlite_config::sections::{Section as _, azure_endpoints};
 use betterlite_core::operation::image_generation::{
     ImageGenerationCall, ImageGenerationResult, ImageRouteFailure,
 };
 use betterlite_core::operation::moderation::route_error;
-use betterlite_core::{email_date, retry_after::should_retry};
-use betterlite_http::error::HttpError;
-use betterlite_http::proxy::{JsonPost, ProxiedClient, UpstreamResponse};
-use betterlite_http::proxy::{outbound::OutboundRequest, transport_error::TransportError};
+use betterlite_http::proxy::{
+    ProxiedClient, UpstreamResponse, outbound::OutboundRequest, transport_error::TransportError,
+};
 use betterlite_models::call_helpers::headers::{HeaderSource, process_response_headers};
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider as ChatProvider};
 use betterlite_openai::files::error::StatusError;
 use betterlite_openai::image_generation::call::ImageGenerationCall as Image;
 use betterlite_openai::image_generation::error::ImageGenerationFailure;
@@ -27,17 +28,11 @@ use betterlite_openai::image_generation::request::{
 };
 use betterlite_openai::image_generation::transport::ImageGenerationTransport;
 use betterlite_openai::moderation_execution::{self, ModerationError};
-use betterlite_openai::moderation_request::{ModerationRequest, ModerationRequestError};
-use betterlite_openai::moderation_response::ModerationResponse;
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
-use betterlite_sdk::completion_call::ports::Sleeper;
 use http::HeaderMap;
-use jiff::Timestamp;
-use rand::{RngExt as _, rngs::StdRng};
 use serde_json::Number;
-use std::ops::Div as _;
 use std::sync::{Mutex, PoisonError};
-use std::time::Duration;
 pub(super) fn embedding_error(error: CallFailure) -> GenericError {
     match error {
         CallFailure::Class(class) => GenericError::from(*class),
@@ -56,7 +51,8 @@ fn with_headers(mut body: Json, headers: RequestMap) -> Json {
     }
     body
 }
-pub(super) async fn moderate(state: &SessionState, target: Target, mut args: RequestMap) -> Answer {
+pub(super) async fn moderate(provider: &Provider, target: Target, mut args: RequestMap) -> Answer {
+    let state = &provider.calls.0;
     let deployment = target.resolve(state)?;
     let call_id = opt_text(&mut args, "litellm_call_id")?
         .unwrap_or_else(|| (state.executor.next_id)().to_string());
@@ -64,34 +60,31 @@ pub(super) async fn moderate(state: &SessionState, target: Target, mut args: Req
     let model = args.shift_remove("model").unwrap_or(Json::Null);
     let ignored = "timeout request_timeout drop_params organization base_url deployment_id api_type user \
                    extra_headers extra_body default_headers extra_query headers";
-    args.retain(|key, _| !ignored.split_whitespace().any(|name| name == key.as_str()));
+    for key in ignored.split_whitespace() {
+        args.shift_remove(key);
+    }
     reject_remaining(&args)?;
     let request = convert(&fields)?;
-    let result = if model == Json::Null {
-        let settings = azure_endpoints::Raw::default()
-            .convert(&state.environment)
-            .map_err(EndpointError::Invalid)?;
-        let retries = u64::try_from(settings.default_max_retries)
-            .map_err(|_| argument("DEFAULT_MAX_RETRIES", "a nonnegative integer"))?;
-        Registry::model_free(state, &deployment, &request, retries, &TokioSleeper).await
+    let response = if model == Json::Null {
+        provider
+            .moderation
+            .send(&deployment, &request, &TokioSleeper)
+            .await?
     } else {
         moderation_execution::send(&state.executor, &deployment, &request)
             .await
-            .map(|outcome| outcome.response)
+            .map_err(|error| moderation_failure(error, &deployment.litellm_model, state))?
+            .response
     };
-    if let Err(ModerationError::Http { source }) = &result
-        && model == Json::Null
-        && matches!(source, HttpError::Request(_))
-    {
-        return Err(status(None, "Connection error.".to_owned()));
-    }
-    let response =
-        result.map_err(|err| moderation_failure(err, &deployment.litellm_model, state))?;
     // Moderation has no billable usage.
     let hidden = RequestMap::from([
         ("litellm_model_name".to_owned(), model),
         ("litellm_call_id".to_owned(), Json::Text(call_id)),
         ("response_cost".to_owned(), Json::Number(Number::from(0_u8))),
+        (
+            "additional_headers".to_owned(),
+            Json::Object(RequestMap::new()),
+        ),
     ]);
     let mut body: RequestMap = convert(&response)?;
     body.insert("_hidden_params".to_owned(), Json::Object(hidden));
@@ -121,7 +114,7 @@ impl ImageGenerationCall for Calls {
         prompt: &str,
         optional_params: &RequestMap,
     ) -> Result<ImageGenerationResult, ImageRouteFailure> {
-        let Provider::OpenAi { model } = deployment.provider else {
+        let ChatProvider::OpenAi { model } = deployment.provider else {
             let message = "unsupported image provider";
             return Err(ImageRouteFailure::plain(400, None, message));
         };
@@ -138,12 +131,12 @@ impl ImageGenerationCall for Calls {
             delegate_async: true,
             now_seconds: self.1.now().timestamp(),
         };
+        let prepared = begin_image_generation(input, &mut SilentImageLogger)
+            .map_err(|error| image_error(&error))?;
         let transport = ImageTransport {
             client: &self.0.client,
             rejected: Mutex::new(None),
         };
-        let prepared = begin_image_generation(input, &mut SilentImageLogger)
-            .map_err(|error| transport.failure(&error, &self.0))?;
         let sent = send_image_generation(&prepared, &transport).await;
         let result = finish_image_generation(&prepared, sent, &mut SilentImageLogger)
             .map_err(|error| transport.failure(&error, &self.0))?;
@@ -153,6 +146,17 @@ impl ImageGenerationCall for Calls {
             body: with_headers(body, result.provider_headers.additional_headers),
             reply: result.reply,
         })
+    }
+}
+fn image_error(error: &ImageGenerationFailure) -> ImageRouteFailure {
+    let message = error.to_string();
+    let details = StatusError::from_response(error.status().unwrap_or(500), message.as_bytes());
+    ImageRouteFailure {
+        status: details.status,
+        error_type: details.error_type,
+        param: details.param,
+        code: details.code,
+        message,
     }
 }
 fn image_options(model: &str, fields: &RequestMap) -> RequestMap {
@@ -181,120 +185,17 @@ impl ImageGenerationTransport for ImageTransport<'_> {
 }
 
 impl ImageTransport<'_> {
-    fn failure(&self, error: &ImageGenerationFailure, state: &SessionState) -> ImageRouteFailure {
+    fn failure(self, error: &ImageGenerationFailure, state: &SessionState) -> ImageRouteFailure {
         let mut rejected = self.rejected.lock().unwrap_or_else(PoisonError::into_inner);
-        let (details, message) = if let Some(details) = rejected.take() {
-            let message = state.redactor.redact_internal_details(&details.message);
-            (details, message)
-        } else {
-            let message = error.to_string();
-            let details =
-                StatusError::from_response(error.status().unwrap_or(500), message.as_bytes());
-            (details, message)
-        };
-        ImageRouteFailure {
-            status: details.status,
-            error_type: details.error_type,
-            param: details.param,
-            code: details.code,
-            message,
+        match rejected.take() {
+            Some(details) => ImageRouteFailure {
+                status: details.status,
+                error_type: details.error_type,
+                param: details.param,
+                code: details.code,
+                message: state.redactor.redact_internal_details(&details.message),
+            },
+            None => image_error(error),
         }
-    }
-}
-
-impl Registry {
-    // The shared moderation executor would add a model the caller omitted.
-    pub(in crate::router_call::endpoints) async fn model_free(
-        state: &SessionState,
-        deployment: &ChatDeployment,
-        request: &ModerationRequest,
-        retries: u64,
-        sleeper: &dyn Sleeper,
-    ) -> Result<ModerationResponse, ModerationError> {
-        let url = deployment
-            .endpoint_for("moderations")
-            .map_err(|source| ModerationError::Endpoint { source })?;
-        let authorization = deployment
-            .credential()
-            .ok_or(ModerationError::MissingApiKey)?;
-        let body = serde_json::to_vec(request)
-            .map_err(|source| ModerationRequestError::Encode { source })?;
-        let (mut attempt, mut backoff) = (0_u64, Duration::from_millis(500));
-        let rng = &state.executor.random;
-        loop {
-            let post = JsonPost {
-                url: url.clone(),
-                authorization: authorization.clone(),
-                headers: Self::moderation_headers(state, attempt),
-                body: body.clone(),
-                timeout: deployment.timeout,
-                body_limit: 0x0200_0000,
-            };
-            let result = state.client.post_json(post).await;
-            if attempt < retries
-                && let Some(delay) = Self::moderation_delay(&result, backoff, Timestamp::now(), rng)
-            {
-                sleeper.sleep(delay).await;
-                attempt = attempt.saturating_add(1);
-                backoff = backoff.saturating_mul(2).min(Duration::from_secs(8));
-                continue;
-            }
-            let response = result.map_err(|source| ModerationError::Http { source })?;
-            if (200..300).contains(&response.status) {
-                return Ok(ModerationResponse::parse(&response.body)?);
-            }
-            let rejected = Box::new(response);
-            return Err(ModerationError::Provider { response: rejected });
-        }
-    }
-
-    fn moderation_headers(state: &SessionState, attempt: u64) -> Vec<(&'static str, String)> {
-        let mut headers = vec![("x-stainless-retry-count", attempt.to_string())];
-        for (name, key) in [
-            ("openai-organization", "OPENAI_ORG_ID"),
-            ("openai-project", "OPENAI_PROJECT_ID"),
-        ] {
-            if let Some(value) = state.environment.get(key).filter(|text| !text.is_empty()) {
-                headers.push((name, value.clone()));
-            }
-        }
-        headers
-    }
-
-    pub(in crate::router_call::endpoints) fn moderation_delay(
-        result: &Result<UpstreamResponse, HttpError>,
-        backoff: Duration,
-        now: Timestamp,
-        rng: &Mutex<StdRng>,
-    ) -> Option<Duration> {
-        if let Ok(response) = result {
-            let headers = ResponseHeaders::from(&response.headers);
-            let hint = headers.get("x-should-retry");
-            let directive = hint.and_then(|text| text.parse::<bool>().ok());
-            let code = response.status;
-            if (200..300).contains(&code) || !directive.unwrap_or_else(|| should_retry(code)) {
-                return None;
-            }
-            let standard = headers.get("retry-after");
-            let seconds = headers
-                .get("retry-after-ms")
-                .and_then(|text| text.parse::<f64>().ok())
-                .map(|milliseconds| milliseconds.div(1_000.0_f64))
-                .or_else(|| standard?.parse().ok())
-                .or_else(|| {
-                    let date = email_date::parsedate_tz(standard?)?;
-                    let target = Timestamp::from_second(email_date::mktime_tz(&date)?).ok()?;
-                    Some(target.duration_since(now).as_secs_f64())
-                });
-            if let Some(delay) = seconds.filter(|value| value.is_finite() && *value > 0.0_f64) {
-                let duration = Duration::try_from_secs_f64(delay).ok()?;
-                return (delay <= 120.0_f64).then_some(duration);
-            }
-        }
-        if result.is_err() && !matches!(result, Err(HttpError::Timeout | HttpError::Request(_))) {
-            return None;
-        }
-        let mut random = rng.lock().unwrap_or_else(PoisonError::into_inner);
-        Some(backoff.mul_f64(random.random::<f64>().mul_add(-0.25, 1.0)))
     }
 }

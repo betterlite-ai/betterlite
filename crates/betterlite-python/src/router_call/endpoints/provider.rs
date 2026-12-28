@@ -2,7 +2,7 @@ mod batches;
 pub(super) mod error;
 pub(super) mod fields;
 mod files;
-mod media;
+pub(super) mod media;
 pub(in crate::router_call) mod relay;
 mod resources;
 mod response_usage;
@@ -12,6 +12,7 @@ pub(in crate::router_call) mod text_stream;
 mod vector;
 mod video;
 use self::error::{EndpointError, internal};
+use self::media::client::Client;
 use self::resources::Resources;
 use crate::responses::session::SessionState;
 use async_trait::async_trait;
@@ -37,6 +38,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::BTreeMap, sync::Arc, time::SystemTime};
 struct Provider {
     calls: Arc<Calls>,
+    moderation: Client<ProxiedClient>,
     resources: Resources,
     api_base: Arc<RuntimeApiBase>,
 }
@@ -70,6 +72,11 @@ pub(in crate::router_call) fn entries(
     let api_base = Arc::new(RuntimeApiBase::bundled());
     let executor: Executor = Arc::new(Provider {
         calls: Arc::new(calls),
+        moderation: Client::new(
+            Arc::clone(&state),
+            Arc::clone(&clock),
+            Arc::new(client.clone()),
+        ),
         resources,
         api_base: Arc::clone(&api_base),
     });
@@ -147,7 +154,7 @@ impl GenericCallExecutor for Provider {
                     .embedding(&request.call_type, args, &self.calls.0)
                     .await?
             }
-            "moderation" => media::moderate(&self.calls.0, convert(&args)?, args).await?,
+            "moderation" => media::moderate(self, convert(&args)?, args).await?,
             name => self.resources.invoke(name, args, &self.calls.0).await?,
         };
         metadata.stamp(&mut outcome);

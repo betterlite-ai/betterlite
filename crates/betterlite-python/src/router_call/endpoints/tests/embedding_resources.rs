@@ -1,16 +1,24 @@
-use super::provider::Registry;
+use super::provider::media::client::{Client, moderation_delay};
 use crate::embeddings::{convert::EmbeddingArguments, request::build as embedding_request};
 use crate::responses::session::SessionState;
+use betterlite_http::proxy::{
+    outbound::{OutboundRequest, RequestBody},
+    transport_error::TransportError,
+};
 use betterlite_http::{error::HttpError, proxy::UpstreamResponse};
 use betterlite_http_fixture::server::serve_each;
 use betterlite_openai::moderation_request::ModerationRequest;
+use betterlite_openai::workload_identity::transport::WorkloadIdentityTransport;
 use betterlite_sdk::completion_call::ports::Sleeper;
 use http::HeaderMap;
 use jiff::Timestamp;
 use rand::{RngExt as _, SeedableRng as _, rngs::StdRng};
+use secrecy::ExposeSecret as _;
+use std::fs;
 use std::io::ErrorKind;
 use std::net::TcpListener;
 use std::sync::Mutex;
+use tempfile::tempdir;
 
 fn send_moderation(
     address: SocketAddr,
@@ -27,8 +35,7 @@ fn send_moderation(
     );
     let client = outbound_client(&env).unwrap();
     let tools = NativeToolCalls::new().unwrap();
-    let mut ports =
-        provider::entries(&client, Arc::new(SystemClock::new()), env, tools.cache).unwrap();
+    let mut ports = provider::entries(&client, Arc::new(EndpointClock), env, tools.cache).unwrap();
     super::destination::guard(&mut ports.entries, [], &FallbackSettings::default());
     let executors = GenericExecutors::new(ports.entries).unwrap();
     let executor = executors.executor("moderation").unwrap();
@@ -419,7 +426,7 @@ fn endpoint_model_free_wait(
         body: Vec::new(),
     });
     let now = Timestamp::from_millisecond(250).unwrap();
-    let delay = Registry::moderation_delay(&result, Duration::ZERO, now, &rng);
+    let delay = moderation_delay(&result, Duration::ZERO, now, &rng);
     assert_eq!(delay.map(|wait| wait.as_micros()), expected);
 }
 
@@ -437,8 +444,7 @@ fn endpoint_model_free_backoff(#[case] seconds: &str) {
         headers,
         body: Vec::new(),
     });
-    let delay =
-        Registry::moderation_delay(&result, Duration::from_secs(8), Timestamp::UNIX_EPOCH, &rng);
+    let delay = moderation_delay(&result, Duration::from_secs(8), Timestamp::UNIX_EPOCH, &rng);
     assert!((Duration::from_secs(6)..Duration::from_secs(8)).contains(&delay.unwrap()));
 }
 
@@ -447,13 +453,10 @@ fn endpoint_model_free_transport() {
     let rng = Mutex::new(StdRng::seed_from_u64(0_u64));
     let now = Timestamp::UNIX_EPOCH;
     let wait = Duration::from_millis(500);
-    let delay = Registry::moderation_delay(&Err(HttpError::Timeout), wait, now, &rng);
+    let delay = moderation_delay(&Err(HttpError::Timeout), wait, now, &rng);
     assert!((Duration::from_millis(375)..wait).contains(&delay.unwrap()));
     let too_large = Err(HttpError::TooLarge { limit: 1 });
-    assert_eq!(
-        Registry::moderation_delay(&too_large, wait, now, &rng),
-        None
-    );
+    assert_eq!(moderation_delay(&too_large, wait, now, &rng), None);
     let mut headers = HeaderMap::new();
     headers.insert("x-should-retry", "true".parse().unwrap());
     let success = Ok(UpstreamResponse {
@@ -461,7 +464,7 @@ fn endpoint_model_free_transport() {
         headers,
         body: Vec::new(),
     });
-    assert_eq!(Registry::moderation_delay(&success, wait, now, &rng), None);
+    assert_eq!(moderation_delay(&success, wait, now, &rng), None);
 }
 
 #[test]
@@ -511,8 +514,7 @@ impl Sleeper for RetryWaits {
     }
 }
 
-#[test]
-fn endpoint_moderation_schedule() {
+fn retry_schedule_replies() -> Vec<Vec<u8>> {
     let repeated = [("retry-after", "121"), ("retry-after", "1")];
     let mut replies = vec![reply("500 Server Error", &repeated, "{}"); 6];
     let headers = [
@@ -521,9 +523,17 @@ fn endpoint_moderation_schedule() {
         ("retry-after", "1.25"),
     ];
     replies.push(reply("429 Rate Limited", &headers, "{}"));
+    let date = [("Retry-After", "Tue, 03 Mar 2026 06:13:47 GMT")];
+    replies.push(reply("500 Server Error", &date, "{}"));
     replies.push(reply("200 OK", &[], MODERATION));
+    replies
+}
+
+#[test]
+fn endpoint_moderation_schedule() {
+    let replies = retry_schedule_replies();
     let server = serve_each(replies).unwrap();
-    let config = r#"{"environment":{"OPENAI_API_KEY":"sk-test"}}"#;
+    let config = r#"{"environment":{"OPENAI_API_KEY":"sk-test","DEFAULT_MAX_RETRIES":"8"}}"#;
     let base = format!("http://{}/v1", server.address);
     let tools = NativeToolCalls::new().unwrap();
     let state = SessionState::build(config, tools.cache).unwrap();
@@ -534,15 +544,21 @@ fn endpoint_moderation_schedule() {
     let request = ModerationRequest::parse(br#"{"input":"hi"}"#).unwrap();
     let waits = RetryWaits(Mutex::new(Vec::new()));
     let mut random = state.executor.random.lock().unwrap().clone();
-    let send = Registry::model_free(&state, &deployment, &request, 7, &waits);
+    let client = Client::new(
+        Arc::new(state),
+        Arc::new(EndpointClock),
+        Arc::new(IdentityExchange::default()),
+    );
+    let send = client.send(&deployment, &request, &waits);
     get_runtime().block_on(send).unwrap();
-    assert_eq!(server.finish().unwrap().len(), 8);
+    assert_eq!(server.finish().unwrap().len(), 9);
     let mut expected = [500_u64, 1000, 2000, 4000, 8000, 8000]
         .map(|millis| {
             Duration::from_millis(millis).mul_f64(random.random::<f64>().mul_add(-0.25, 1.0))
         })
         .to_vec();
     expected.push(Duration::from_millis(1250));
+    expected.push(Duration::from_secs(37));
     assert_eq!(waits.0.into_inner().unwrap(), expected);
 }
 
@@ -556,4 +572,164 @@ fn endpoint_moderation_refused() {
     assert_eq!(payload.kind, "APIConnectionError");
     assert!(payload.response_headers.is_none());
     assert!(payload.sdk_body.is_none());
+}
+
+#[test]
+fn endpoint_moderation_headers() {
+    let custom =
+        " OpenAI-Project : overridden \nX-Trace: first\nX-Trace: a:b\nx-stainless-retry-count: 100";
+    let settings = [
+        ("OPENAI_PROJECT_ID", "proj-local"),
+        ("OPENAI_ORG_ID", "org-router"),
+        ("OPENAI_CUSTOM_HEADERS", custom),
+    ];
+    let replies = vec![
+        reply("429 Rate Limited", &[("retry-after-ms", "1")], "{}"),
+        reply("200 OK", &[], MODERATION),
+    ];
+    let (answer, requests) = model_free_call(replies, &settings);
+    assert!(matches!(
+        answer.unwrap(),
+        GenericOutcome::Json(Json::Object(_))
+    ));
+    let [first, second] = requests.as_slice() else {
+        panic!("expected two moderation attempts");
+    };
+    assert!(first.head.contains("x-stainless-retry-count: 0"));
+    assert!(second.head.contains("x-stainless-retry-count: 1"));
+    assert!(requests.iter().all(|sent| {
+        sent.head.contains("openai-project: overridden")
+            && sent.head.contains("openai-organization: org-router")
+            && sent.head.contains("x-trace: a:b")
+            && !sent.head.contains("proj-local")
+            && !sent.head.contains("x-trace: first")
+            && !sent.head.contains("x-stainless-retry-count: 100")
+    }));
+}
+
+#[rstest]
+#[case::name("bad name: secret".to_owned())]
+#[case::value("x-name: secret\rforged".to_owned())]
+#[case::size(format!("x:{}", " ".repeat(TransportLimits::DEFAULT.header_bytes.saturating_sub(1))))]
+#[case::count("x-name: value\n".repeat(257))]
+fn endpoint_bad_custom_headers(#[case] custom: String) {
+    let port = RefusedPort::bind().unwrap();
+    let setting = "OPENAI_CUSTOM_HEADERS";
+    let Err(error) = send_moderation(port.address, &[(setting, &custom)]) else {
+        panic!("invalid custom headers accepted");
+    };
+    assert!(error.to_string().contains(setting));
+    assert!(!error.to_string().contains("secret"));
+}
+
+#[test]
+fn endpoint_custom_header_limits() {
+    let mut custom = "x: a\n".repeat(256);
+    let remaining = TransportLimits::DEFAULT
+        .header_bytes
+        .checked_sub(custom.len())
+        .unwrap();
+    custom.push_str(&" ".repeat(remaining));
+    let (result, requests) = model_free_call(
+        vec![reply("200 OK", &[], MODERATION)],
+        &[("OPENAI_CUSTOM_HEADERS", &custom)],
+    );
+    assert!(matches!(
+        result.unwrap(),
+        GenericOutcome::Json(Json::Object(_))
+    ));
+    let [sent] = requests.as_slice() else {
+        panic!("expected one moderation request");
+    };
+    assert!(sent.head.contains("x: a"));
+}
+
+#[derive(Default)]
+struct IdentityExchange(Mutex<usize>);
+
+impl WorkloadIdentityTransport for IdentityExchange {
+    async fn send_buffered(
+        &self,
+        request: OutboundRequest,
+    ) -> Result<UpstreamResponse, TransportError> {
+        assert_eq!(request.url.as_str(), "https://auth.openai.com/oauth/token");
+        assert_eq!(request.deadline, Duration::from_secs(10));
+        let RequestBody::Json(body) = request.body else {
+            panic!("expected the token exchange JSON");
+        };
+        let fields = arguments(&String::from_utf8(body).unwrap());
+        assert_eq!(
+            fields.get("subject_token"),
+            Some(&Json::Text("mounted".to_owned()))
+        );
+        assert_eq!(
+            fields.get("identity_provider_id"),
+            Some(&Json::Text("provider".to_owned()))
+        );
+        assert_eq!(
+            fields.get("service_account_id"),
+            Some(&Json::Text("account".to_owned()))
+        );
+        let mut count = self.0.lock().unwrap();
+        *count = count.saturating_add(1);
+        Ok(UpstreamResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: br#"{"access_token":"exchanged","expires_in":3600}"#.to_vec(),
+        })
+    }
+}
+
+fn identity_settings(path: &str, key: Option<&str>) -> String {
+    let mut env = BTreeMap::from([
+        ("OPENAI_IDENTITY_PROVIDER_ID", "provider"),
+        ("OPENAI_SERVICE_ACCOUNT_ID", "account"),
+        ("OPENAI_IDENTITY_TOKEN_FILE", path),
+    ]);
+    if let Some(value) = key {
+        env.insert("OPENAI_API_KEY", value);
+    }
+    serde_json::to_string(&BTreeMap::from([("environment", env)])).unwrap()
+}
+
+#[rstest]
+#[case::identity(None, None, Some("Bearer exchanged"), 1)]
+#[case::static_key(Some("sk-test"), None, Some("Bearer sk-test"), 0)]
+#[case::untrusted(None, Some("https://openai.example/v1"), None, 0)]
+#[case::insecure(None, Some("http://api.openai.com/v1"), None, 0)]
+fn endpoint_moderation_identity(
+    #[case] key: Option<&str>,
+    #[case] base: Option<&str>,
+    #[case] expected: Option<&str>,
+    #[case] exchanges: usize,
+) {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("token");
+    fs::write(&path, "mounted\n").unwrap();
+    let config = identity_settings(path.to_str().unwrap(), key);
+    let state = SessionState::build(&config, NativeToolCalls::new().unwrap().cache).unwrap();
+    let deployment = TextSession::build(&config)
+        .unwrap()
+        .moderation_deployment("omni-moderation-latest", None, base.map(str::to_owned))
+        .unwrap();
+    let exchange = Arc::new(IdentityExchange::default());
+    let client = Client::new(
+        Arc::new(state),
+        Arc::new(EndpointClock),
+        Arc::clone(&exchange),
+    );
+    let auth = get_runtime().block_on(client.authorization(&deployment));
+    if let Some(value) = expected {
+        assert_eq!(auth.unwrap().expose_secret(), value);
+        let cached = get_runtime()
+            .block_on(client.authorization(&deployment))
+            .unwrap();
+        assert_eq!(cached.expose_secret(), value);
+    } else {
+        assert_eq!(
+            super::NativeErrorPayload::from_sdk_error(&auth.unwrap_err()).status_code,
+            Some(401)
+        );
+    }
+    assert_eq!(*exchange.0.lock().unwrap(), exchanges);
 }
