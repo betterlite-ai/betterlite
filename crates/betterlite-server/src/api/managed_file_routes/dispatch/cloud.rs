@@ -27,7 +27,7 @@ use futures_util::FutureExt as _;
 use http::HeaderMap;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::resources::Resource;
+use super::resources::{Resource, checked_body};
 use super::{Failure, ServerState, refused};
 use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 
@@ -47,7 +47,7 @@ pub(super) async fn vertex(resource: &Resource<'_>) -> Result<FileDeleted, Failu
     let (url, options) = vertex_request(resource)
         .map_err(|error| refused(error.status_code().unwrap_or(500), &error))?;
     let fields = vertex_headers(resource.server, resource.params.api_key, &options).await?;
-    resource.checked_body(&url, fields).await?;
+    resource.send(&url, fields).await.and_then(checked_body)?;
     Ok(deleted_file(Some(&url)))
 }
 

@@ -87,18 +87,8 @@ impl<'call> Resource<'call> {
             .validate_environment(&mut fields, self.params.api_key)
             .map_err(|error| refused(500, &error))?;
         let headers = header_map(&fields).map_err(|error| refused(500, &error))?;
-        let body = self.checked_body(&url, headers).await?;
+        let body = self.send(&url, headers).await.and_then(checked_body)?;
         decode_deleted_file(&body).map_err(|error| refused(500, &error))
-    }
-
-    pub(super) async fn checked_body(
-        &self,
-        url: &str,
-        headers: HeaderMap,
-    ) -> Result<Vec<u8>, Failure> {
-        let reply = self.send(url, headers).await?;
-        StatusError::check(reply.status, &reply.body).map_err(files_error)?;
-        Ok(reply.body)
     }
 
     pub(super) async fn send(
@@ -131,4 +121,9 @@ impl<'call> Resource<'call> {
             .get(name)
             .map(|value| value.expose_secret().to_owned())
     }
+}
+
+pub(super) fn checked_body(reply: UpstreamResponse) -> Result<Vec<u8>, Failure> {
+    StatusError::check(reply.status, &reply.body).map_err(files_error)?;
+    Ok(reply.body)
 }

@@ -1,4 +1,4 @@
-use std::ptr::eq;
+use std::ptr::addr_eq;
 use std::sync::OnceLock;
 
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
@@ -114,7 +114,7 @@ impl CredentialSource for DeleteCatalog<'_> {
         let mut trusted = project(params)?;
         let mut credential = text_of(params, "litellm_credential_name");
         if let Some(initial) = self.original
-            && eq(initial, catalog.as_ref())
+            && addr_eq(initial, catalog.as_ref())
             && let Some(index) = row.id().and_then(|id| catalog.id_index.get(id))
         {
             self.configure(*index, &mut trusted)?;
