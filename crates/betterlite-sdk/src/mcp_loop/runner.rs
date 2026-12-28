@@ -42,10 +42,7 @@ use super::outcome::{attach_metadata, convert_outcome, execute_context, outcome_
 use super::runner_support::plan_error;
 use super::service::{McpService, McpTransports};
 use super::transport::{TargetProxy, TargetTransport, drive_target_task};
-use super::{
-    CallContext as Context, Catalog, Execute, Grants, Log, McpToolListing as Listing, PortRunner,
-    Registry,
-};
+use super::{CallContext as Context, Catalog, Execute, Grants, Listing, Log, PortRunner, Registry};
 // LiteLLM's MCP client defaults to 60s per request; the whole gateway loop gets a wider bound.
 const PLAN_TIMEOUT: Duration = Duration::from_secs(60);
 const LOOP_TIMEOUT: Duration = Duration::from_secs(300);
@@ -81,6 +78,24 @@ impl ChatMcpRunner {
             plan_timeout: PLAN_TIMEOUT,
             loop_timeout: LOOP_TIMEOUT,
         })
+    }
+    fn worker(&self) -> PortRunner<McpService> {
+        let cancellation = self.service.cancelled.child_token();
+        PortRunner {
+            discovery: DiscoverySettings {
+                header_name: MCP_AUTH_HEADER.to_owned(),
+                tags: SelectionSettings::default(),
+            },
+            prefixes: PrefixPolicy::default(),
+            settings: ExecuteSettings::default(),
+            error: plan_error,
+            service: self.service.for_call(cancellation),
+            counter: Some(self.counter.clone()),
+            limits: self.limits,
+            clock: self.clock,
+            plan_timeout: self.plan_timeout,
+            loop_timeout: self.loop_timeout,
+        }
     }
 }
 
@@ -262,27 +277,11 @@ impl McpLoopRunner for ChatMcpRunner {
         target: &dyn CallTarget,
         _acompletion: bool,
     ) -> Result<CallOutcome, CompletionCallError> {
-        let cancellation = self.service.cancelled.child_token();
-        let _cancel_on_drop = cancellation.clone().drop_guard();
-        let service = self.service.for_call(cancellation);
-        let cleanup = service.tracker.clone();
+        let worker = self.worker();
+        let _cancel_on_drop = worker.service.cancelled.clone().drop_guard();
+        let cleanup = worker.service.tracker.clone();
         let (sender, receiver) = mpsc::channel(1);
         let proxy = TargetProxy { requests: sender };
-        let worker = PortRunner {
-            discovery: DiscoverySettings {
-                header_name: MCP_AUTH_HEADER.to_owned(),
-                tags: SelectionSettings::default(),
-            },
-            prefixes: PrefixPolicy::default(),
-            settings: ExecuteSettings::default(),
-            error: plan_error,
-            service,
-            counter: Some(self.counter.clone()),
-            limits: self.limits,
-            clock: self.clock,
-            plan_timeout: self.plan_timeout,
-            loop_timeout: self.loop_timeout,
-        };
         let prepared = call.clone();
         let task = self.service.tracker.spawn_on(
             async move {

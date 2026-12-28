@@ -5,7 +5,7 @@ use betterlite_config::sections::responses_mcp_execute::Settings;
 use betterlite_core::api::{
     api_boundaries::ApiLimits,
     chat_mcp_plans::{ChatMcpPlanError, records::ChatMcpPlansResult},
-    responses_mcp_discovery::{McpToolListing, records::DiscoverySettings},
+    responses_mcp_discovery::{McpToolListing as Listing, records::DiscoverySettings},
     responses_mcp_execute::{
         McpToolExecution as Execute, logging::ExecutionLog as Log, records::CallContext,
     },
@@ -71,7 +71,7 @@ static COUNTER: LazyLock<Option<CollectedCounter>> = LazyLock::new(CollectedCoun
 
 // A gateway already owns the transport, cancellation and session cleanup.
 #[derive(Clone)]
-pub struct PortRunner<P: McpToolListing> {
+pub struct PortRunner<P: Listing> {
     service: P,
     discovery: DiscoverySettings,
     settings: Settings,
@@ -85,7 +85,7 @@ pub struct PortRunner<P: McpToolListing> {
 }
 impl ChatMcpRunner {
     #[must_use]
-    pub fn with_ports<P: McpToolListing>(
+    pub fn with_ports<P: Listing>(
         service: P,
         discovery: DiscoverySettings,
         settings: Settings,
