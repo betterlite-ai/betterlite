@@ -33,6 +33,38 @@ fn object(value: &JsonData) -> &BTreeMap<String, JsonData> {
     fields
 }
 
+#[test]
+fn list_timestamps_use_utc_and_preserve_fractional_seconds() {
+    let row: SpendLogListRow = serde_json::from_str(
+        r#"{
+            "request_id":"r1", "call_type":"acompletion",
+            "startTime":"2026-07-14T08:00:00",
+            "completionStartTime":"2026-07-14T08:00:01.125",
+            "endTime":"2026-07-14T10:00:03+02:00"
+        }"#,
+    )
+    .unwrap();
+    let wire = as_json(&row);
+    let fields = object(&wire);
+    assert_eq!(
+        fields.get("startTime"),
+        Some(&json(r#""2026-07-14T08:00:00+00:00""#))
+    );
+    assert_eq!(
+        fields.get("completionStartTime"),
+        Some(&json(r#""2026-07-14T08:00:01.125+00:00""#))
+    );
+    assert_eq!(
+        fields.get("endTime"),
+        Some(&json(r#""2026-07-14T08:00:03+00:00""#))
+    );
+    let plain = as_json(&list_row("r2", None, None));
+    assert_eq!(
+        object(&plain).get("completionStartTime"),
+        Some(&JsonData::Null)
+    );
+}
+
 #[tokio::test]
 async fn identical_session_ids_stay_separate_per_key() {
     let mut second = aggregate("s1", "k2");

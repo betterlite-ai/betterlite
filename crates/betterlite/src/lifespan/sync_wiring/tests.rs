@@ -3,18 +3,21 @@
 mod database_ui;
 mod live_settings;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
 use std::future::{Future, ready};
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_auth::agent_registry::AgentRegistry;
 use betterlite_auth::auth_cache::AuthCache;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
+use betterlite_auth::auth_pubsub::channel::INVALIDATION_CHANNEL;
+use betterlite_auth::auth_pubsub::message::{Invalidation, encode};
+use betterlite_cache::backend::memory::MemoryCacheOps as _;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::disk::Clock as CacheClock;
 use betterlite_cache::dual_cache::{CacheOptions, DualCache};
@@ -29,6 +32,7 @@ use betterlite_config::sections::scheduled_job_stagger::Settings as StaggerSetti
 use betterlite_config::sections::settings::{JsonValue, Section, SettingsStore};
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::types::GeneralSettings;
+use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_core::api::anthropic_beta_config::matrix::BetaMatrix;
 use betterlite_db::auxiliary_repository::repository::TableError;
 use betterlite_db::gateway_request_tracking::SystemClock as RequestClock;
@@ -46,10 +50,6 @@ use betterlite_guardrails::guardrail_startup::runtime::GuardrailRuntime;
 use betterlite_guardrails::tool_policy::{RequestToolNames, ToolPolicyLookup};
 use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_logging::registry::CallbackRegistry;
-use betterlite_mcp::credential_contracts::byok_cache::{
-    BYOK_CREDENTIAL_CACHE_MAX_SIZE, BYOK_CREDENTIAL_CACHE_TTL_SECS, ByokCredentialCache,
-    SystemClock as ByokClock,
-};
 use betterlite_models::capture_rate::settings::SpendCaptureRateCheckSettings;
 use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::outcome::Unavailable;
@@ -58,6 +58,8 @@ use betterlite_models::reload::ReloadOutcome;
 use betterlite_models::source::CatalogProvenance;
 use betterlite_prompts::registry::mutation::prompt_registry_mutation::callbacks::PromptCallbackManager;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
+use betterlite_redis::redis_cache::RedisCache;
+use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -82,6 +84,7 @@ use betterlite_server_ops::periodic_reloads::sources::{
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::server_registries::PassThroughState;
+use betterlite_server_ops::server_registries::mcp::McpRegistry;
 use betterlite_server_passthrough::pass_through_credentials::ProviderResolver;
 use betterlite_vertex::credential_sources::sdk::{CredentialClock, SystemClock as VertexClock};
 use betterlite_vertex::token_cache::error::CredentialCacheError;
@@ -94,6 +97,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 use tempfile::TempDir;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio::time::{sleep, timeout};
 use tokio_util::task::TaskTracker;
 
 use super::deployment::{
@@ -108,6 +112,7 @@ use super::overlay::{OverlayBuild, OverlayInputs, build_overlay};
 use super::port::SyncPortAdapter;
 use super::read_through::{ReadThroughInputs, build_read_through};
 use super::values::{SyncValues, config_params, sync_values};
+use crate::background_jobs::adapters::spend_flush::tests::support::redis_cache;
 use crate::background_jobs::inputs::{
     BackgroundJobHandles, CurrentGeneralSettings, LockedJobFactory, PrometheusBudget,
 };
@@ -315,6 +320,7 @@ struct Base {
 
 struct Registries {
     router: Arc<RouterHandle>,
+    mcp: Arc<McpRegistry>,
     callbacks: Arc<RwLock<CallbackRegistry>>,
     credentials: Arc<CredentialRegistry>,
     auth_cache: Arc<AuthCache<DualCache<LocalMemoryOps>>>,
@@ -374,7 +380,7 @@ impl World {
 
     fn store(&self) -> DatabaseObjectStore {
         object_store(StoreInputs {
-            mcp: mcp_registry(&loaded_config("{}")),
+            mcp: Arc::clone(&self.registries.mcp),
             values: &self.base.values,
             database: &self.database,
             overlay: &self.overlay.state,
@@ -464,6 +470,7 @@ fn registries() -> Registries {
     let cleanup_job: JobFn = Arc::new(|| -> BoxFuture<'static, ()> { Box::pin(async {}) });
     Registries {
         router: Arc::new(RouterHandle::default()),
+        mcp: mcp_registry(&loaded_config("{}")),
         callbacks: Arc::new(RwLock::new(CallbackRegistry::new(8_usize))),
         credentials: Arc::new(CredentialRegistry::default()),
         auth_cache: Arc::new(auth.cache),
@@ -591,7 +598,7 @@ fn job_handles() -> BackgroundJobHandles {
     }
 }
 
-fn job_parts(base: &Base, slack_alerting: Option<SlackAlertingArgs>) -> JobParts {
+fn job_parts(world: &World, slack_alerting: Option<SlackAlertingArgs>) -> JobParts {
     let settings = SettingsStore::from(Section::GeneralSettings);
     let current: CurrentGeneralSettings = Arc::new(move || -> BoxFuture<'static, SettingsStore> {
         Box::pin(ready(settings.clone()))
@@ -603,13 +610,8 @@ fn job_parts(base: &Base, slack_alerting: Option<SlackAlertingArgs>) -> JobParts
     );
     JobParts {
         additional_caches: Vec::new(),
-        byok_credentials: Arc::new(ByokCredentialCache {
-            max_size: BYOK_CREDENTIAL_CACHE_MAX_SIZE,
-            ttl: Duration::from_secs(BYOK_CREDENTIAL_CACHE_TTL_SECS),
-            clock: Box::new(ByokClock),
-            entries: Mutex::new(HashMap::new()),
-        }),
-        logging: Arc::clone(&base.logging),
+        byok_credentials: Arc::clone(&world.registries.mcp.byok_credentials),
+        logging: Arc::clone(&world.base.logging),
         slack_alerting,
         tasks: TaskTracker::new(),
         clock: Arc::new(JobSystemClock),
@@ -796,11 +798,7 @@ async fn the_job_inputs_carry_the_same_deployment_sync_and_router(
     let world = world();
     let sync = build_deployment_sync(&world.deployment());
     let with_slack = slack_alerting.is_some();
-    let inputs = job_inputs(
-        &world.job_shared(&sync),
-        job_parts(&world.base, slack_alerting),
-    )
-    .await;
+    let inputs = job_inputs(&world.job_shared(&sync), job_parts(&world, slack_alerting)).await;
     assert!(Arc::ptr_eq(&inputs.router, &world.registries.router));
     // the sync steps, the auth invalidation and the tuning gate each hold the one DeploymentSync
     assert_eq!(Arc::strong_count(&sync), 4_usize);
@@ -823,6 +821,65 @@ async fn the_job_inputs_carry_the_same_deployment_sync_and_router(
     assert_eq!(
         reloaded(&world.overlay.state).await,
         Some(JsonValue::Bool(true))
+    );
+}
+
+async fn publish_to_subscriber(redis: &RedisCache, message: &Invalidation) {
+    let publisher = redis.transport.pubsub_client().await.unwrap();
+    let payload = encode(message);
+    // Redis discards a publish that races the subscriber's first SUBSCRIBE.
+    while publisher
+        .publish(INVALIDATION_CHANNEL, &payload)
+        .await
+        .unwrap()
+        == 0
+    {
+        sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[rstest]
+#[case::delete(None)]
+#[case::value(Some(0.0_f64))]
+#[tokio::test]
+async fn auth_invalidation_evicts_the_registry_byok_cache(#[case] new_value: Option<f64>) {
+    let fixture = RedisFixture::start().await.unwrap();
+    let redis = redis_cache(&fixture).await;
+    let world = world();
+    let sync = build_deployment_sync(&world.deployment());
+    let mut shared = world.job_shared(&sync);
+    shared.redis = Some(&redis);
+    let mut parts = job_parts(&world, None);
+    let counters = Arc::new(LocalMemoryOps::new(1024, Arc::new(|| 0.0_f64)).unwrap());
+    parts.additional_caches.push(Arc::clone(&counters));
+    let inputs = job_inputs(&shared, parts).await;
+    let cache = &world.registries.mcp.byok_credentials;
+    cache.cache_byok_credential("user:1", "server", None);
+    cache.cache_byok_credential("user:2", "server", None);
+    let cached = |user: &str| cache.get_cached_byok_credential(user, "server").is_some();
+    assert!(cached("user:1"));
+    let message = Invalidation {
+        cache_key: "mcp_byok_credential:user:1:server".to_owned(),
+        new_value,
+        ttl: None,
+    };
+    counters
+        .set_cache(&message.cache_key, CacheValue::Integer(1), None)
+        .unwrap();
+    inputs.auth_invalidation.start();
+    let delivered = timeout(Duration::from_secs(5), async {
+        publish_to_subscriber(&redis, &message).await;
+        while cached("user:1") {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    sync.stop_auth_invalidation().await;
+    delivered.expect("the subscriber should evict the cached absence before its TTL");
+    assert!(cached("user:2"));
+    assert_eq!(
+        counters.get_cache(&message.cache_key).unwrap(),
+        new_value.map(CacheValue::Float)
     );
 }
 

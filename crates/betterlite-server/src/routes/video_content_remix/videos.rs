@@ -21,7 +21,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
 
-use super::creation::{Creator, Creators};
+use super::creation::Creators;
 use super::sdk::{Calls, rejected};
 
 // video_generation's declared arguments; every other key is one of its loose keywords
@@ -113,10 +113,7 @@ pub(super) async fn generation(
     let mut hosted = calls.hosted.clone();
     hosted.openai.upload = upload;
     let caller = VideoGenerationCaller {
-        providers: Creators {
-            openai: Creator::OpenAi(hosted.openai.clone()),
-            hosted: Creator::Hosted(hosted),
-        },
+        providers: Creators::for_call(hosted, calls.now.timestamp(), &request.kwargs),
         handler: TransportGenerationHandler,
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)
             .map_err(|error| rejected(error.to_string()))?,

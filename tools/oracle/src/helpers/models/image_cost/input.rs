@@ -165,6 +165,7 @@ impl BillingInput {
     pub(crate) fn into_billing(self) -> Result<ImageBilling, Box<HelperError>> {
         Ok(ImageBilling {
             image_count: self.image_count,
+            provider_specific_fields: Vec::new(),
             size: self.size,
             quality: self.quality,
             usage: self.usage.map(UsageViewInput::into_view).transpose()?,

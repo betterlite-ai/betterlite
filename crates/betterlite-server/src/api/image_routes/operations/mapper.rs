@@ -8,6 +8,7 @@ use betterlite_context::media_config_selection::image_generation::ImageGeneratio
 use betterlite_context::non_default_params::Params;
 use betterlite_context::non_default_params::error::MapperError;
 use betterlite_context::non_default_params::mapper::OptionalParamsMapper;
+use betterlite_core::api::media_providers::{Mapping, Profile};
 use betterlite_core::api::runway::images::{
     SUPPORTED_OPENAI_PARAMS as RUNWAY_PARAMS, params as runway,
 };
@@ -16,6 +17,7 @@ use betterlite_foundry::image_generation::config::FoundryImageConfig;
 use betterlite_foundry::image_generation::flux::supported_params as flux_supported_params;
 use betterlite_foundry::image_generation::params::map_openai_params as map_flux_params;
 use betterlite_foundry::mai_images::params as mai;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::dashscope_image::params as dashscope;
 use betterlite_openai::image_generation::family::{
     ImageFamily, map_openai_params as map_family_params, select_image_family,
@@ -29,8 +31,7 @@ use self::media::MediaMapper;
 mod media;
 
 // The config classes whose map_openai_params the route's wired tags run, each over its existing port
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RouteMapper {
+pub(super) enum RouteMapper<'store> {
     OpenAi(ImageFamily),
     ModelScope,
     Dashscope,
@@ -40,14 +41,18 @@ pub(super) enum RouteMapper {
     // AzureFoundryMAIImageGenerationConfig, which the Azure and the Azure AI selectors both answer for a MAI model
     Mai,
     Runway,
+    Fal(Profile, &'store CatalogStore),
     // BedrockImageGeneration.get_config_class: Titan, Nova Canvas, Stability 3 or Stability by the model name
     Bedrock,
-    Media(MediaMapper),
+    Media(&'static MediaMapper),
 }
 
-impl RouteMapper {
+impl<'store> RouteMapper<'store> {
     // a tag without a mapper here has no send arm on the route yet
-    pub(super) fn for_tag(tag: &ImageGenerationConfigTag) -> Option<Self> {
+    pub(super) fn for_tag(
+        tag: &ImageGenerationConfigTag,
+        store: &'store CatalogStore,
+    ) -> Option<Self> {
         match tag {
             ImageGenerationConfigTag::OpenAi(model) => {
                 Some(Self::OpenAi(select_image_family(model)))
@@ -65,22 +70,24 @@ impl RouteMapper {
             ImageGenerationConfigTag::DashscopeFamily(_brand) => Some(Self::Dashscope),
             ImageGenerationConfigTag::Stability(_model) => Some(Self::Stability),
             ImageGenerationConfigTag::RunwayMl(_model) => Some(Self::Runway),
-            ImageGenerationConfigTag::Recraft(_model) => Some(Self::Media(MediaMapper::Recraft)),
+            ImageGenerationConfigTag::FalAi(model) => {
+                Some(Self::Fal(Profile::select(model), store))
+            }
+            ImageGenerationConfigTag::Recraft(_model) => Some(Self::Media(&MediaMapper::Recraft)),
             ImageGenerationConfigTag::BlackForestLabs(_model) => {
-                Some(Self::Media(MediaMapper::BlackForestLabs))
+                Some(Self::Media(&MediaMapper::BlackForestLabs))
             }
             ImageGenerationConfigTag::Xinference(_model) => {
-                Some(Self::Media(MediaMapper::Xinference))
+                Some(Self::Media(&MediaMapper::Xinference))
             }
             ImageGenerationConfigTag::Aiml(_model) => {
-                Some(Self::Media(MediaMapper::Compatible(Host::Aiml)))
+                Some(Self::Media(&MediaMapper::Compatible(Host::Aiml)))
             }
             ImageGenerationConfigTag::CometApi(_model) => {
-                Some(Self::Media(MediaMapper::Compatible(Host::CometApi)))
+                Some(Self::Media(&MediaMapper::Compatible(Host::CometApi)))
             }
             ImageGenerationConfigTag::Gemini(_)
             | ImageGenerationConfigTag::LiteLlmProxy
-            | ImageGenerationConfigTag::FalAi(_)
             | ImageGenerationConfigTag::VertexAi(_)
             | ImageGenerationConfigTag::OpenRouter(_)
             | ImageGenerationConfigTag::EdenAi => None,
@@ -99,7 +106,7 @@ impl RouteMapper {
     }
 }
 
-impl OptionalParamsMapper for RouteMapper {
+impl OptionalParamsMapper for RouteMapper<'_> {
     fn supported_openai_params(&self, model: &str) -> Vec<String> {
         let names: &[&str] = match self {
             Self::OpenAi(family) => family.supported_params(),
@@ -109,6 +116,7 @@ impl OptionalParamsMapper for RouteMapper {
             Self::FoundryFlux => flux_supported_params(model),
             Self::Mai => &mai::SUPPORTED_OPENAI_PARAMS,
             Self::Runway => &RUNWAY_PARAMS,
+            Self::Fal(profile, _) => profile.supported(),
             Self::Media(media) => media.supported_openai_params(model),
             Self::Bedrock => match select_family(Some(model)) {
                 Family::Titan => titan::SUPPORTED_OPENAI_PARAMS,
@@ -151,6 +159,15 @@ impl OptionalParamsMapper for RouteMapper {
             }),
             Self::Runway => merged(non_default_params, optional, |given, mapped| {
                 runway::map_openai_params(given, mapped, model, drop_params)
+            }),
+            Self::Fal(profile, store) => merged(non_default_params, optional, |given, mapped| {
+                let snapshot = store.load();
+                let context = Mapping {
+                    model,
+                    drop_params,
+                    catalog: &snapshot.catalog,
+                };
+                profile.map_openai_params(given, mapped, context)
             }),
             Self::Media(media) => {
                 media.map_openai_params(non_default_params, optional, model, drop_params)
