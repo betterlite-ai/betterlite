@@ -160,7 +160,7 @@ impl Endpoints {
         mut args: RequestMap,
         asynchronous: bool,
     ) -> PyResult<Py<PyAny>> {
-        let messages = if asynchronous {
+        let (messages, complete_response) = if asynchronous {
             let scope = AttemptScope::default();
             let answer = self
                 .single
@@ -168,9 +168,9 @@ impl Endpoints {
                 .await
                 .map_err(Error::Call)?;
             if let AsyncAnswer::Response(body) = &answer
-                && let Some(messages) = chat_messages(body)
+                && let Some(handoff) = chat_handoff(body)
             {
-                messages
+                handoff
             } else {
                 return Python::attach(|py| async_answer(py, answer));
             }
@@ -181,20 +181,23 @@ impl Endpoints {
                 .await
                 .map_err(Error::Call)?;
             if let SyncAnswer::Response(body) = &answer
-                && let Some(messages) = chat_messages(body)
+                && let Some(handoff) = chat_handoff(body)
             {
-                messages
+                handoff
             } else {
                 return Python::attach(|py| sync_answer(py, answer));
             }
         };
         args.insert("messages".to_owned(), messages);
         args.insert("model".to_owned(), Json::Text(model));
-        self.chat_text(args).await
+        self.chat_text(args, complete_response).await
     }
-    async fn chat_text(&self, mut args: RequestMap) -> PyResult<Py<PyAny>> {
-        let complete_response =
-            text_reply::take_complete_response(&mut args).map_err(Error::Call)?;
+    async fn chat_text(
+        &self,
+        mut args: RequestMap,
+        complete_response: bool,
+    ) -> PyResult<Py<PyAny>> {
+        args.shift_remove("complete_response");
         let answer = self
             .completion
             .acompletion(args, None, None)
@@ -252,11 +255,13 @@ impl Endpoints {
         Ok(outcome)
     }
 }
-fn chat_messages(body: &Json) -> Option<Json> {
+fn chat_handoff(body: &Json) -> Option<(Json, bool)> {
     let Json::Object(fields) = body else {
         return None;
     };
-    fields.get("router_chat_messages").cloned()
+    let messages = fields.get("router_chat_messages")?.clone();
+    let complete_response = matches!(fields.get("complete_response"), Some(Json::Bool(true)));
+    Some((messages, complete_response))
 }
 fn batch_json(answers: BatchAnswers) -> Result<Json, ConvertError> {
     match answers {

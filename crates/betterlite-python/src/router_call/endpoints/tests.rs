@@ -24,7 +24,7 @@ use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
 use serde_json::Number;
 
-use super::chat_messages;
+use super::chat_handoff;
 use super::request::{Call, Request, Routed};
 use super::wiring::{AssistantCalls, direct};
 use super::{Error, PassthroughBody, Relay, batch_json, provider, register};
@@ -806,15 +806,17 @@ fn endpoint_text_streams(#[case] name: &str) {
     assert!(chunk.contains("trees"), "{chunk}");
 }
 
-#[test]
-fn endpoint_text_chat() {
-    let args = serde_json::from_str(r#"{"model":"openai/gpt-4o","prompt":"cat"}"#).unwrap();
+#[rstest]
+fn endpoint_text_chat(#[values(false, true)] complete: bool) {
+    let args = arguments(&format!(
+        r#"{{"model":"openai/gpt-4o","prompt":"cat","complete_response":{complete}}}"#
+    ));
     let GenericOutcome::Json(body) = dispatch("atext_completion", args).unwrap() else {
         panic!("expected chat request")
     };
     let messages: Json = serde_json::from_str(r#"[{"role":"user","content":"cat"}]"#).unwrap();
-    assert_eq!(chat_messages(&body), Some(messages));
-    assert_eq!(chat_messages(&Json::Bool(true)), None);
+    assert_eq!(chat_handoff(&body), Some((messages, complete)));
+    assert_eq!(chat_handoff(&Json::Bool(true)), None);
 }
 
 #[test]

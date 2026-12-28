@@ -90,6 +90,7 @@ LITELLM: Reference = importlib.import_module("litellm")
 
 def router_for(
     base: str | None, model: str, key: str = GOOD_KEY, *, group: str = "public",
+    **defaults: JsonValue,
 ) -> RouterEndpoints:
     params: dict[str, JsonValue] = {
         "model": model if "/" in model else f"openai/{model}", "api_key": key,
@@ -100,6 +101,7 @@ def router_for(
         "model_name": group, "litellm_params": params, "model_info": {"id": "east"},
     }
     settings: dict[str, JsonValue] = {"model_list": [entry], "num_retries": 0}
+    settings["default_litellm_params"] = defaults
     native = NativeRouter(json.dumps(settings), TOOL_CALLS)
     return RouterEndpoints(NativeRouterEndpoints(native))
 
@@ -274,9 +276,8 @@ def test_calls_configured_fallback() -> None:
 def test_calls_mock_embedding() -> None:
     with closing(EndpointServer()) as server:
         router = router_for(f"{server.url}/v1", "text-embedding-3-small")
-        result = asyncio.run(router.aembedding("public", "hi", mock_response=[0.2]))
-        match result:
-            case EmbeddingResponse():
+        match asyncio.run(router.aembedding("public", "hi", mock_response=[0.2])):
+            case EmbeddingResponse() as result:
                 item = JSON_OBJECT.validate_python(result.data[0])
                 assert item["embedding"] == [0.2]
             case object():
@@ -419,15 +420,19 @@ async def text_parts(router: RouterEndpoints) -> list[str | None]:
             pytest.fail("expected a text stream")
 
 
-@pytest.mark.parametrize("stream", [False, True])
-def test_calls_chat_text(*, stream: bool) -> None:
+@pytest.mark.parametrize(("mode", "options"), [
+    ("buffered", {}), ("default", {"stream": True}),
+    ("override", {"stream": True, "complete_response": False}),
+])
+def test_calls_chat_text(mode: str, options: dict[str, CallValue]) -> None:
     with closing(text.TextServer()) as server:
-        router = router_for(server.url, text.CHAT_MODEL)
-        pending = router.atext_completion("public", "hello", stream=stream, complete_response=True)
-        match asyncio.run(pending):
-            case TextCompletionResponse() as answer:
-                expected = "".join(text.STREAM_PARTS) if stream else text.CHAT_ANSWER
+        router = router_for(server.url, text.CHAT_MODEL, complete_response=True)
+        match asyncio.run(router.atext_completion("public", "hello", **options)):
+            case TextCompletionResponse() as answer if mode != "override":
+                expected = text.CHAT_ANSWER if mode == "buffered" else "".join(text.STREAM_PARTS)
                 assert answer.choices[0].text == expected
+            case TextCompletionStreamWrapper() as stream if mode == "override":
+                asyncio.run(stream.completion_stream.aclose())
             case object():
                 pytest.fail("expected the chat reply as text")
         (request,) = server.calls
@@ -435,13 +440,16 @@ def test_calls_chat_text(*, stream: bool) -> None:
         assert request["body"]["messages"] == [{"role": "user", "content": "hello"}]
 
 
-def test_calls_text_stream() -> None:
+@pytest.mark.parametrize("complete", [False, True])
+def test_calls_text_stream(*, complete: bool) -> None:
     with closing(text.TextServer()) as server:
         router = router_for(server.url, text.TEXT_MODEL)
         expected = [f"hello {part}" for part in text.STREAM_PARTS]
-        match router.text_completion("public", "hello", stream=True):
-            case TextCompletionStreamWrapper() as stream:
+        match router.text_completion("public", "hello", stream=True, complete_response=complete):
+            case TextCompletionStreamWrapper() as stream if not complete:
                 assert [part.choices[0].text for part in stream][: len(expected)] == expected
+            case TextCompletionResponse() as reply if complete:
+                assert reply.choices[0].text == "".join(expected)
             case object():
                 pytest.fail("expected a blocking stream")
         assert asyncio.run(text_parts(router))[: len(expected)] == expected
@@ -450,23 +458,19 @@ def test_calls_text_stream() -> None:
 def test_calls_batch_operations() -> None:
     with BatchServer() as create, ListServer() as pages:
         router = router_for(create.url, GOOD_MODEL)
+        timeout = httpx.Timeout(6, connect=2)
         asyncio.run(router.acreate_batch(
-            "public", input_file_id=INPUT_FILE_ID, endpoint=ENDPOINT, completion_window=WINDOW,
-            timeout=httpx.Timeout(6, connect=2),
+            "public", input_file_id=INPUT_FILE_ID, endpoint=ENDPOINT,
+            completion_window=WINDOW, timeout=timeout,
         ))
-        asyncio.run(router.aretrieve_batch(
-            "public", batch_id=BATCH_ID, timeout=httpx.Timeout(6, connect=2),
-        ))
+        asyncio.run(router.aretrieve_batch("public", batch_id=BATCH_ID, timeout=timeout))
         assert [call["path"] for call in create.calls] == [BATCH_PATH, f"{BATCH_PATH}/{BATCH_ID}"]
         listing = router_for(pages.url, GOOD_MODEL)
-        listed = asyncio.run(listing.alist_batches(
+        page = JSON_OBJECT.validate_python(asyncio.run(listing.alist_batches(
             "public", extra_headers={"x-trace": "batch"}, extra_body={"note": "batch"},
-        ))
-        page = JSON_OBJECT.validate_python(listed)
+        )))
         assert MESSAGES.validate_python(page["data"])
-        asyncio.run(listing.acancel_batch(
-            "public", batch_id=BATCH_ID, timeout=httpx.Timeout(6, connect=2),
-        ))
+        asyncio.run(listing.acancel_batch("public", batch_id=BATCH_ID, timeout=timeout))
         assert [call["path"] for call in pages.calls] == [
             BATCH_PATH, f"{BATCH_PATH}/{BATCH_ID}/cancel",
         ]
@@ -691,8 +695,7 @@ def test_calls_provider_error(status: int) -> None:
             case object():
                 pytest.fail("expected the rate limit class")
     else:
-        assert raised.value.type is None
-        assert raised.value.code is None
+        assert raised.value.type is raised.value.code is None
 
 
 @pytest.mark.parametrize("moderation", [False, True])
@@ -818,8 +821,7 @@ def test_calls_video_status() -> None:
     error = raised.value
     assert error.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
     assert error.type == "internal_server_error"
-    assert error.param is None
-    assert error.code is None
+    assert error.param is error.code is None
     with rejecting_provider(400, "sora-2", kind="video") as valid:
         result = asyncio.run(valid.avideo_status(model="public", video_id="vid-1"))
     match result:
@@ -832,9 +834,7 @@ def test_calls_video_status() -> None:
 
 def check_bodyless(error: BadRequestError, status: HTTPStatus) -> None:
     assert error.status_code == status
-    assert error.type is None
-    assert error.param is None
-    assert error.code is None
+    assert error.type is error.param is error.code is None
 
 
 @pytest.mark.parametrize("operation", ["create", "retrieve", "moderation", "cancel", "file"])

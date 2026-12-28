@@ -1,6 +1,7 @@
 use super::error::{internal, status};
 use super::fields::argument;
 use super::{GenericError, Json, RequestMap, convert};
+use crate::moderation::text::StreamBudget;
 use crate::router_call::convert::NativeErrorPayload;
 use crate::router_call::endpoints::Error;
 use crate::router_call::error::native;
@@ -38,12 +39,18 @@ pub(in crate::router_call::endpoints) async fn finish_chat(
         return Ok(AsyncAnswer::Stream(stream));
     }
     let mut decoded = Vec::new();
+    let mut budget = StreamBudget::default();
     while let Some(chunk) = stream
         .next_chunk()
         .await
         .map_err(|error| native(NativeErrorPayload::from_router_error(&error)))?
     {
-        decoded.push(convert(&chunk).map_err(Error::Call)?);
+        let bytes = serde_json::to_vec(&chunk).map_err(|error| Error::Call(internal(error)))?;
+        budget
+            .charge(bytes.len())
+            .map_err(|error| Error::Call(internal(error)))?;
+        let item = serde_json::from_slice(&bytes).map_err(|error| Error::Call(internal(error)))?;
+        decoded.push(item);
     }
     let response = assemble(&decoded).map_err(Error::Call)?;
     let mut fields: RequestMap = convert(&response).map_err(Error::Call)?;

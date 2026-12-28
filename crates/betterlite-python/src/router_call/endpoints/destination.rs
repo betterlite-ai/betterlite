@@ -25,13 +25,13 @@ const CHAINS: [&str; 3] = [
 ];
 
 // The router's depth limit cannot bound a wide group or a large parameter value.
-struct Budget {
-    nodes: usize,
-    bytes: usize,
+pub(super) struct Budget {
+    pub(super) nodes: usize,
+    pub(super) bytes: usize,
 }
 
 impl Budget {
-    fn charge(&mut self, value: &Json) -> Option<()> {
+    pub(super) fn charge(&mut self, value: &Json) -> Option<()> {
         self.nodes = self.nodes.checked_sub(1)?;
         match value {
             Json::Object(fields) => {

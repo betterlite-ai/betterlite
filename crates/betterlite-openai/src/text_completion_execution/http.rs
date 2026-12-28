@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -146,6 +147,7 @@ impl HttpCompletionSdk {
         let Some(Value::Object(fields)) = extra else {
             return Ok(headers);
         };
+        let mut overridden = HashSet::new();
         for (name, value) in fields {
             let text = value.as_str().ok_or_else(|| SdkError::Other {
                 message: format!("the extra header {name} is not a string"),
@@ -154,7 +156,12 @@ impl HttpCompletionSdk {
                 HeaderName::try_from(name.as_str()).map_err(|source| SdkError::Other {
                     message: format!("the extra header name {name} is not valid: {source}"),
                 })?;
-            headers.insert(header_name, header_value(&name, text)?);
+            if overridden.insert(header_name.clone()) {
+                headers.remove(&header_name);
+            }
+            headers
+                .try_append(header_name, header_value(&name, text)?)
+                .map_err(sdk_other)?;
         }
         Ok(headers)
     }

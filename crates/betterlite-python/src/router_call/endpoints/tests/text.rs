@@ -1,6 +1,8 @@
 use super::provider::{text_options, text_reply};
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_sdk::router_single_calls::support::JsonStream;
+use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
 const TEXT_REPLY: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"gpt-3.5-turbo-instruct","choices":[{"index":0,"text":"hi","logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
 
@@ -45,7 +47,7 @@ fn endpoint_text_mock(#[case] options: &str) {
         panic!("expected local completion")
     };
     let messages: Json = serde_json::from_str(r#"[{"role":"user","content":"cat"}]"#).unwrap();
-    assert_eq!(chat_messages(&body), Some(messages));
+    assert_eq!(chat_handoff(&body), Some((messages, false)));
 }
 
 #[rstest]
@@ -97,6 +99,17 @@ fn endpoint_text_headers(
     assert!(!body.contains("session_id"));
 }
 
+#[rstest]
+fn endpoint_text_header_casing(#[values("text_completion", "atext_completion")] name: &str) {
+    let args = arguments(
+        r#"{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","headers":{"x-test":"base"},"extra_headers":{"X-Test":"extra"}}"#,
+    );
+    let (result, _line, head, _body) = call_server(name, args, TEXT_REPLY);
+    result.unwrap();
+    assert!(head.contains("x-test: base"));
+    assert!(head.contains("x-test: extra"));
+}
+
 #[test]
 fn endpoint_text_bad_session() {
     let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
@@ -109,6 +122,119 @@ fn endpoint_text_bad_session() {
     let payload = super::NativeErrorPayload::from_generic_error(&error);
     assert_eq!(payload.kind, "BadRequestError");
     assert_eq!(payload.status_code, Some(400));
+}
+
+#[rstest]
+#[case::mock(r#"{"mock_response":"local"}"#)]
+#[case::invalid_affinity(
+    r#"{"provider_affinity_header":"x-session","litellm_session_id":"bad\nsession"}"#
+)]
+fn endpoint_text_rejects_before_mock_or_affinity(#[case] options: &str) {
+    let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
+    let mut args = arguments(&format!(
+        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","max_completion_tokens":2,"api_key":"sk-test","api_base":"http://{}/v1"}}"#,
+        server.address
+    ));
+    args.extend(arguments(options));
+    let error = failure("text_completion", args);
+    assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    assert_eq!(payload.kind, "UnsupportedParamsError");
+    assert_eq!(payload.status_code, Some(400));
+}
+
+#[rstest]
+#[case::fireworks("fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct")]
+#[case::inception("text-completion-inception/mercury-coder")]
+fn endpoint_text_provider_limit(#[case] model: &str) {
+    let args = arguments(&format!(
+        r#"{{"model":"{model}","prompt":"cat","max_completion_tokens":5,"drop_params":true}}"#,
+    ));
+    let (result, _line, _head, body) = call_server("text_completion", args, TEXT_REPLY);
+    result.unwrap();
+    let fields = arguments(&body);
+    assert_eq!(
+        fields.get("max_tokens"),
+        Some(&Json::Number(Number::from(5_u8)))
+    );
+    assert!(!fields.contains_key("max_completion_tokens"));
+}
+
+#[rstest]
+#[case::guided("", "", r#"{"type":"json_schema","json_schema":{"name":"choice","schema":{"type":"string","enum":["yes","no"]}}}"#)]
+#[case::explicit(
+    r#","response_format":{"type":"json_object"}"#,
+    r#","response_format":{"type":"text"}"#,
+    r#"{"type":"json_object"}"#
+)]
+fn endpoint_text_fireworks_extra_body(
+    #[case] response_format: &str,
+    #[case] nested_format: &str,
+    #[case] expected: &str,
+) {
+    let args = arguments(&format!(
+        r#"{{"model":"fireworks_ai/accounts/fireworks/models/llama-v3p1-8b-instruct","prompt":"cat","extra_body":{{"best_of":3,"guided_choice":["yes","no"],"note":"keep"{nested_format}}}{response_format}}}"#,
+    ));
+    let (result, _line, _head, body) = call_server("text_completion", args, TEXT_REPLY);
+    result.unwrap();
+    let fields = arguments(&body);
+    let format: Json = serde_json::from_str(expected).unwrap();
+    assert_eq!(fields.get("response_format"), Some(&format));
+    assert_eq!(fields.get("note"), Some(&Json::Text("keep".to_owned())));
+    assert!(!fields.contains_key("best_of"));
+    assert!(!fields.contains_key("guided_choice"));
+}
+
+#[rstest]
+#[case::affinity_bytes("litellm_session_id", false)]
+#[case::affinity_count("headers", false)]
+#[case::scopes_count("provider_specific_header", false)]
+#[case::scopes_bytes("provider_specific_header", true)]
+#[case::drops_count("additional_drop_params", false)]
+#[case::drops_bytes("additional_drop_params", true)]
+fn endpoint_text_option_limits(#[case] field: &str, #[case] bytes: bool) {
+    let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
+    let mut args = arguments(&format!(
+        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","provider_affinity_header":"x-session","litellm_session_id":"stable"}}"#,
+        server.address
+    ));
+    args.insert(field.to_owned(), text_limit_value(field, bytes));
+    let error = failure("text_completion", args);
+    assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    let expected = if matches!(field, "litellm_session_id" | "headers") {
+        "extra_headers"
+    } else {
+        field
+    };
+    assert!(payload.message.contains(expected));
+}
+
+fn text_limit_value(field: &str, bytes: bool) -> Json {
+    let oversized = || Json::Text("x".repeat(65_537));
+    match (field, bytes) {
+        ("litellm_session_id", _) => oversized(),
+        ("headers", _) => Json::Object(
+            (0_u16..256)
+                .map(|id| (format!("x-{id}"), Json::Text("yes".to_owned())))
+                .collect(),
+        ),
+        ("provider_specific_header", true) => Json::List(vec![Json::Object(RequestMap::from([(
+            "custom_llm_provider".to_owned(),
+            oversized(),
+        )]))]),
+        ("provider_specific_header", false) => Json::List(vec![
+            Json::Object(arguments(
+                r#"{"custom_llm_provider":"unmatched","extra_headers":{"x-scope":"value"}}"#
+            ));
+            257
+        ]),
+        ("additional_drop_params", true) => Json::List(vec![oversized()]),
+        ("additional_drop_params", false) => {
+            Json::List(vec![Json::Text("temperature".to_owned()); 257])
+        }
+        _ => panic!("unexpected field"),
+    }
 }
 
 #[rstest]
@@ -233,6 +359,42 @@ fn endpoint_text_chat_complete(#[case] complete_response: bool) {
 }
 
 #[rstest]
+#[case::bytes(129, 131_072)]
+#[case::chunks(4097, 1)]
+fn endpoint_text_stream_limit(#[case] count: usize, #[case] bytes: usize) {
+    let text = "x".repeat(bytes);
+    let mut body = String::new();
+    for id in 0..count {
+        writeln!(
+            &mut body,
+            "data: {{\"id\":\"cmpl-{id}\",\"object\":\"text_completion\",\"created\":1,\"model\":\"gpt-3.5-turbo-instruct\",\"choices\":[{{\"index\":0,\"text\":\"{text}\",\"finish_reason\":null}}]}}\n",
+        )
+        .unwrap();
+    }
+    body.push_str("data: [DONE]\n\n");
+    let server = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], &body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let args = arguments(&format!(
+        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":true,"complete_response":true}}"#,
+        server.address
+    ));
+    let error = failure("atext_completion", args);
+    let payload = super::NativeErrorPayload::from_generic_error(&error);
+    assert_eq!(payload.status_code, Some(500));
+    assert!(payload.message.contains("4096 chunks or 16 MiB"));
+    assert!(
+        server
+            .finish()
+            .unwrap()
+            .line
+            .starts_with("POST /v1/completions ")
+    );
+}
+
+#[rstest]
 #[case::nested_headers(
     r#"{"extra_body":{"headers":{"x-inner":"body"},"extra_headers":{"x-extra":"body"}}}"#,
     r#"{"headers":{"x-inner":"body"},"extra_headers":{"x-extra":"body"}}"#
@@ -252,6 +414,7 @@ fn endpoint_text_chat_complete(#[case] complete_response: bool) {
     "{}"
 )]
 #[case::drop_params(r#"{"drop_params":true,"max_completion_tokens":2}"#, "{}")]
+#[case::drop_stream(r#"{"stream":false,"additional_drop_params":["stream"]}"#, "{}")]
 #[case::default_headers(r#"{"default_headers":{"x-inner":"private"}}"#, "{}")]
 #[case::organization(r#"{"organization":"unused"}"#, "{}")]
 #[case::prompt_cache_retention(r#"{"prompt_cache_retention":"24h"}"#, "{}")]
@@ -303,7 +466,7 @@ fn endpoint_text_body(#[case] options: &str, #[case] expected: &str) {
 )]
 #[case::litellm_metadata(r#"{"litellm_metadata":{"model_group":"public"},"max_retries":3}"#, 0)]
 fn endpoint_text_retries(#[case] options: &str, #[case] retries: u8) {
-    let wire = text_options::prepare(arguments(options)).unwrap();
+    let wire = text_options::prepare(arguments(options), &BTreeSet::new()).unwrap();
     let expected = Json::Number(Number::from(retries));
     assert_eq!(wire.arguments.extra.get("max_retries"), Some(&expected));
     assert!(!wire.arguments.extra.contains_key("num_retries"));
@@ -314,9 +477,18 @@ fn endpoint_text_retries(#[case] options: &str, #[case] retries: u8) {
 #[case::request_timeout(r#"{"request_timeout":3}"#, 3)]
 #[case::timeout(r#"{"timeout":2,"request_timeout":3}"#, 2)]
 #[case::phases(r#"{"timeout":{"connect":1,"read":4}}"#, 4)]
+#[case::unlimited_read(r#"{"timeout":{"connect":2,"read":null,"pool":2,"write":2}}"#, 600)]
+#[case::unlimited_alias(
+    r#"{"request_timeout":{"connect":2,"read":null,"pool":2,"write":2}}"#,
+    600
+)]
+#[case::override_alias(
+    r#"{"timeout":6,"request_timeout":{"connect":2,"read":null,"pool":2,"write":2}}"#,
+    6
+)]
 #[case::force_timeout(r#"{"force_timeout":1}"#, 600)]
 fn endpoint_text_timeout(#[case] options: &str, #[case] seconds: u64) {
-    let wire = text_options::prepare(arguments(options)).unwrap();
+    let wire = text_options::prepare(arguments(options), &BTreeSet::new()).unwrap();
     assert_eq!(
         wire.arguments.custom_llm_provider.as_deref(),
         Some("openai")

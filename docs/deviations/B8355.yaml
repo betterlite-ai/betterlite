@@ -45,6 +45,15 @@ deviations:
   - what: Async router text completion with stream and complete_response enabled returns the assembled text completion.
     why: LiteLLM attempts synchronous iteration of the asynchronous provider call and raises an APIConnectionError before sending it.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1692-L1700
+  - what: Blocking router text completion with stream and complete_response enabled returns the assembled text completion.
+    why: LiteLLM passes the assembled response back through its stream wrapper and raises APIConnectionError when the wrapper iterates it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1826-L1830
+  - what: Buffered text streams reject output beyond 4096 chunks or 16 MiB of serialized chunk data.
+    why: An event size limit alone leaves retained stream output unbounded.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L1826-L1830
+  - what: Text completion bounds scoped headers and drop paths at 256 entries, 1024 JSON values and 64 KiB per collection. The final header budget includes affinity.
+    why: Nonmatching provider scopes and generated affinity headers can otherwise bypass the final caller-header limit.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5723-L5740
 kept_bugs:
   - what: Video status validates the GET body even on HTTP errors. A valid VideoObject succeeds and an invalid error envelope yields a handled 500.
     why: LiteLLM callers rely on the transformed video status and its validation error class.

@@ -1,7 +1,11 @@
 use self::Call::{
     Adapter, Aembedding, Aimage, Atext, Embedding, Image, Rerank, Speech, Text, Transcribe,
 };
-use super::{Error, destination::check_caller, provider::convert};
+use super::{
+    Error,
+    destination::check_caller,
+    provider::{convert, fields::check_text_options},
+};
 use crate::router_call::convert::{ConvertError, OBJECT, REQUEST, TextValue, field, object_text};
 use betterlite_core::api::batch_provider_create::timeout::HttpTimeout;
 use betterlite_models::decisions::Json;
@@ -42,6 +46,9 @@ pub(super) struct Request {
 impl Request {
     pub(super) fn parse(name: &str, body: &str) -> Result<Self, Error> {
         let mut values = object_text(body, REQUEST, OBJECT)?;
+        if matches!(name, "text_completion" | "atext_completion") {
+            check_text_options(&values).map_err(Error::Call)?;
+        }
         prepare_args(name, &mut values)?;
         let args = &mut values;
         let model = |fields: &mut RequestMap| text(fields, "model");
