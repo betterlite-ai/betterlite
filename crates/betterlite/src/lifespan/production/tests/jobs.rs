@@ -8,6 +8,7 @@ use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_db::worker_heartbeat::SystemWorkerIdentity;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{TimeZone as _, Utc};
+use deadpool_postgres::{Client, Transaction};
 use futures_util::future::join;
 use rstest::rstest;
 use tokio::net::TcpListener;
@@ -148,6 +149,15 @@ const DELAY_HEARTBEAT_INSERT: &str = r#"
         FOR EACH STATEMENT EXECUTE FUNCTION record_heartbeat_delete();
 "#;
 
+async fn assert_no_late_heartbeat(store: &PostgresStore, blocker: &Client, gate: &str) {
+    // Reacquiring the lock waits for the blocked insert transaction to finish.
+    timeout(Duration::from_secs(8), blocker.batch_execute(gate))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(workers(store).await, 0);
+}
+
 #[tokio::test]
 async fn production_jobs_discard_delayed_insert_on_startup_rollback() {
     let fixture = provision().await;
@@ -179,12 +189,7 @@ async fn production_jobs_discard_delayed_insert_on_startup_rollback() {
             .get::<_, bool>(0)
     );
     held.rollback().await.unwrap();
-    // Reacquiring the lock waits for the blocked insert transaction to finish.
-    timeout(Duration::from_secs(8), blocker.batch_execute(gate))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(workers(store).await, 0);
+    assert_no_late_heartbeat(store, &blocker, gate).await;
     drop(blocker);
     close_database(observer).await;
     fixture.close_async().await.unwrap();
@@ -214,14 +219,31 @@ const DELAY_HEARTBEAT_COMMIT: &str = r#"
 "#;
 
 const ROLLBACK_REACHED: &str = "
-    SELECT (SELECT is_called FROM heartbeat_deletes) OR EXISTS (
+    SELECT EXISTS (
         SELECT FROM pg_locks
         WHERE locktype = 'advisory' AND NOT granted AND objsubid = 1
           AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
     )";
 
+async fn release_trigger(held: Transaction<'_>, delay: Duration) {
+    // The trigger waits on a two-key lock, so only deregistration waits on the single-key lock.
+    while !held
+        .query_one(ROLLBACK_REACHED, &[])
+        .await
+        .unwrap()
+        .get::<_, bool>(0)
+    {
+        sleep(Duration::from_millis(10)).await;
+    }
+    sleep(delay).await;
+    held.rollback().await.unwrap();
+}
+
+#[rstest]
+#[case::during_deregistration(Duration::ZERO)]
+#[case::past_deregistration_deadline(Duration::from_secs(12))]
 #[tokio::test]
-async fn production_jobs_wait_for_delayed_heartbeat_commit_on_rollback() {
+async fn production_jobs_wait_for_delayed_heartbeat_commit_on_rollback(#[case] delay: Duration) {
     let fixture = provision().await;
     let mut env = startup_database_environment(&fixture);
     let observer = open_seeded_database(&env).await;
@@ -229,32 +251,16 @@ async fn production_jobs_wait_for_delayed_heartbeat_commit_on_rollback() {
     let mut blocker = store.session().await.unwrap();
     blocker.batch_execute(DELAY_HEARTBEAT_COMMIT).await.unwrap();
     let held = blocker.transaction().await.unwrap();
-    held.batch_execute("SELECT pg_advisory_xact_lock(7814, 0)")
-        .await
-        .unwrap();
+    let gate = "SELECT pg_advisory_xact_lock(7814, 0)";
+    held.batch_execute(gate).await.unwrap();
     env.extend(environment_map(&[(
         "PROXY_CONFIG_RELOAD_INTERVAL_SECONDS",
         "invalid",
     )]));
     let mut inputs = lifespan_inputs(base_config(), env, Arc::new(detached_startup()));
-    // Release COMMIT only after rollback attempts the delete or waits for the worker lock.
-    let release = async move {
-        timeout(Duration::from_secs(10), async {
-            while !held
-                .query_one(ROLLBACK_REACHED, &[])
-                .await
-                .unwrap()
-                .get::<_, bool>(0)
-            {
-                sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        held.rollback().await.unwrap();
-    };
+    let release = release_trigger(held, delay);
     let (result, ()) = timeout(
-        Duration::from_secs(18),
+        Duration::from_secs(25),
         join(startup::start(&mut inputs), release),
     )
     .await
@@ -263,15 +269,12 @@ async fn production_jobs_wait_for_delayed_heartbeat_commit_on_rollback() {
         panic!("the reload interval must fail registration");
     };
     assert_eq!(error.step, "register_jobs");
-    let removed = "SELECT is_called FROM heartbeat_rows_deleted";
-    assert!(
-        blocker
-            .query_one(removed, &[])
-            .await
-            .unwrap()
-            .get::<_, bool>(0)
-    );
-    assert_eq!(workers(store).await, 0);
+    assert_no_late_heartbeat(store, &blocker, gate).await;
+    let cleanup = "SELECT (SELECT is_called FROM heartbeat_deletes),
+                          (SELECT is_called FROM heartbeat_rows_deleted)";
+    let recorded = blocker.query_one(cleanup, &[]).await.unwrap();
+    assert!(recorded.get::<_, bool>(0));
+    assert!(!recorded.get::<_, bool>(1));
     drop(blocker);
     close_database(observer).await;
     fixture.close_async().await.unwrap();

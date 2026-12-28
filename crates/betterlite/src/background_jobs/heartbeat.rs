@@ -83,7 +83,13 @@ impl HeartbeatStore<'_> {
                     .client
                     .query_one(WORKER_LOCK, &[&worker])
                     .await
-                    .map(|_row| Vec::new())
+                    .map_err(backend)?;
+                // COMMIT disables statement_timeout before firing deferred triggers.
+                database
+                    .client
+                    .batch_execute("SET CONSTRAINTS ALL IMMEDIATE")
+                    .await
+                    .map(|()| Vec::new())
             }
             Statement::Prune(seconds) => database.prune(seconds).await.map(|()| Vec::new()),
             Statement::Count(seconds) => database.count_live_workers(seconds).await,
