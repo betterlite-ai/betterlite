@@ -11,7 +11,9 @@ use betterlite_server_ops::coordination_redis_routes::{
     database::{DatabaseGeneralSettings, GeneralSettingsRows},
     invalidation::ConfigParamInvalidation,
     probe::UsageRedisProbe,
-    settings::{CoordinationSettings, SettingsDecodeError, SettingsFailure, ValidationFailure},
+    settings::{
+        CoordinationSettings, LiveSettings, SettingsDecodeError, SettingsFailure, ValidationFailure,
+    },
     state::CoordinationRedisRoutesState,
 };
 use betterlite_server_ops::coordination_redis_settings::{
@@ -24,41 +26,35 @@ use betterlite_server_ops::coordination_redis_settings::{
 };
 
 use super::super::ConfigCacheInvalidator;
-use crate::state::audit_sink::Parts;
-use crate::state::shared::Shared;
+use crate::state::{audit_sink::Parts, shared::Shared};
 
 pub(super) fn coordination(shared: &Arc<Shared>) -> CoordinationRedisRoutesState {
-    let environment = Arc::clone(&shared.live_secrets.environment);
-    let settings = Settings {
-        shared: Arc::clone(shared),
-        store: shared
-            .db
-            .as_ref()
-            .map(|store| DatabaseGeneralSettingsStore {
-                store: Arc::clone(store),
-                availability: Availability::default(),
-            }),
-    };
-    let database = shared
-        .routed_db
-        .clone()
-        .map(|stores| -> Arc<dyn GeneralSettingsRows> {
-            Arc::new(DatabaseGeneralSettings { stores })
-        });
+    let db = shared.db.as_ref();
+    let store = db.map(|database| DatabaseGeneralSettingsStore {
+        store: Arc::clone(database),
+        availability: Availability::default(),
+    });
+    let routed = shared.routed_db.clone();
+    let database = routed.map(|stores| -> Arc<dyn GeneralSettingsRows> {
+        Arc::new(DatabaseGeneralSettings { stores })
+    });
     CoordinationRedisRoutesState {
-        settings: Arc::new(settings),
+        settings: Arc::new(Settings {
+            shared: Arc::clone(shared),
+            store,
+        }),
         database,
         invalidation: Arc::new(ConfigParamInvalidation {
             invalidator: Arc::new(ConfigCacheInvalidator::from(shared.as_ref())),
         }),
         probe: Arc::new(UsageRedisProbe {
             wiring: Arc::clone(&shared.cache_reinit.env.wiring),
-            environment: Arc::clone(&environment),
+            environment: Arc::clone(&shared.live_secrets.environment),
         }),
         audit: Arc::<Parts>::clone(&shared.audit),
-        config: Arc::clone(&shared.config_sync.live_config),
+        config: Arc::clone(&shared.proxy_config),
         cache_is_redis: false,
-        environment,
+        environment: Arc::new(shared.environment.clone()),
     }
 }
 
@@ -69,6 +65,13 @@ struct Settings {
 
 #[async_trait]
 impl CoordinationSettings for Settings {
+    fn live(&self) -> Option<LiveSettings<'_>> {
+        Some(LiveSettings {
+            config: &self.shared.config_sync.live_config,
+            environment: &self.shared.live_secrets.environment,
+        })
+    }
+
     fn decode(&self, bytes: &[u8]) -> Result<JsonValue, SettingsDecodeError> {
         decode_coordination_settings(bytes).map_err(|error| match error {
             DecodeError::Bounded(_) => SettingsDecodeError::InvalidJson,
@@ -81,10 +84,8 @@ impl CoordinationSettings for Settings {
     async fn current(&self) -> Result<Option<JsonValue>, SettingsFailure> {
         let values = self.shared.config_sync.live_config.lock().await.snapshot();
         let config = JsonValue::Object(values.into_iter().collect());
-        let store = self
-            .store
-            .as_ref()
-            .map(|db| -> &dyn GeneralSettingsStore { db });
+        let rows = self.store.as_ref();
+        let store = rows.map(|db| -> &dyn GeneralSettingsStore { db });
         current_settings(store, &config)
             .await
             .map_err(|error| SettingsFailure::Database(error.to_string()))
@@ -103,17 +104,14 @@ impl CoordinationSettings for Settings {
             secrets: self.shared.config_sync.settings_secrets.as_ref(),
             env: &environment,
         };
-        validated_params(settings, &context)
-            .await
-            .map_err(|error| match error {
-                ValidationError::InvalidFields(fields) => {
-                    ValidationFailure::InvalidFields(fields.0)
-                }
-                ValidationError::MissingTarget => ValidationFailure::MissingTarget,
-                ValidationError::Resolution(source) => {
-                    ValidationFailure::Resolution(source.to_string())
-                }
-            })
+        let resolved = validated_params(settings, &context).await;
+        resolved.map_err(|error| match error {
+            ValidationError::InvalidFields(fields) => ValidationFailure::InvalidFields(fields.0),
+            ValidationError::MissingTarget => ValidationFailure::MissingTarget,
+            ValidationError::Resolution(source) => {
+                ValidationFailure::Resolution(source.to_string())
+            }
+        })
     }
 
     fn values(&self, settings: Option<&JsonValue>) -> JsonValue {
@@ -141,12 +139,8 @@ impl CoordinationSettings for Settings {
         _cache_is_redis: bool,
         environment: &BTreeMap<String, String>,
     ) -> Option<&'static str> {
-        let backend = if self
-            .shared
-            .response_cache
-            .get()
-            .is_some_and(|cache| matches!(cache.backend, Backend::Redis(_)))
-        {
+        let response = self.shared.response_cache.get();
+        let backend = if response.is_some_and(|cache| matches!(cache.backend, Backend::Redis(_))) {
             CacheBackendKind::Redis
         } else {
             CacheBackendKind::Other

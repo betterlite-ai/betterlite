@@ -53,10 +53,7 @@ pub(super) fn settings(fake: &Arc<Fixture>) -> SettingsState {
             invalidation: Arc::<Ports>::clone(&ports),
             probe: Arc::<Ports>::clone(&ports),
             audit: Arc::<Ports>::clone(&ports),
-            config: Arc::new(AsyncMutex::new(ProxyConfigState::new(
-                PathBuf::from("unused"),
-                false,
-            ))),
+            config: Arc::new(ProxyConfigState::new(PathBuf::from("unused"), false)),
             cache_is_redis: false,
             environment: Arc::default(),
         },

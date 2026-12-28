@@ -16,7 +16,6 @@ use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_server_base::auth_context::AuthContext;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
-use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::sleep;
 use tower::ServiceExt as _;
 
@@ -439,9 +438,9 @@ pub(crate) struct Harness {
     pub(crate) invalidation: Arc<FakeInvalidation>,
     pub(crate) probe: Arc<FakeProbe>,
     pub(crate) audit: Arc<RecordingAudit>,
-    pub(crate) config: Arc<AsyncMutex<ProxyConfigState>>,
+    pub(crate) config: Arc<ProxyConfigState>,
     pub(crate) cache_is_redis: bool,
-    pub(crate) environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
+    pub(crate) environment: Arc<BTreeMap<String, String>>,
     pub(crate) timeline: Arc<Mutex<Vec<&'static str>>>,
 }
 
@@ -508,15 +507,16 @@ impl Harness {
         proxy_config
             .general_settings
             .load_yaml(parts.general_settings_yaml);
+        let config = Arc::new(proxy_config);
         Self {
             settings: Arc::new(parts.settings),
             database,
             invalidation,
             probe,
             audit,
-            config: Arc::new(AsyncMutex::new(proxy_config)),
+            config,
             cache_is_redis: parts.cache_is_redis.0,
-            environment: Arc::new(AsyncMutex::new(parts.environment)),
+            environment: Arc::new(parts.environment),
             timeline,
         }
     }

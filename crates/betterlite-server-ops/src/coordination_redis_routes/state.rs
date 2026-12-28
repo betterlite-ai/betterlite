@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use tokio::sync::Mutex;
 
 use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 
@@ -18,8 +17,8 @@ pub struct CoordinationRedisRoutesState {
     pub invalidation: Arc<dyn GeneralSettingsInvalidation>,
     pub probe: Arc<dyn DisposableRedisFactory>,
     pub audit: Arc<dyn CoordinationRedisAudit>,
-    pub config: Arc<Mutex<ProxyConfigState>>,
+    pub config: Arc<ProxyConfigState>,
     // litellm.cache.cache is a plain RedisCache or RedisClusterCache, the cache_backend source.
     pub cache_is_redis: bool,
-    pub environment: Arc<Mutex<BTreeMap<String, String>>>,
+    pub environment: Arc<BTreeMap<String, String>>,
 }

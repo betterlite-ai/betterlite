@@ -118,7 +118,6 @@ async fn oneshot_ui_patch_publishes_to_the_live_general_settings() {
 async fn disable_storage(state: &Arc<ServerState>) {
     let ports = settings::build(state);
     let live = &state.shared.config_sync.live_config;
-    assert!(ports.coordination.config.lock().await.store_model_in_db);
     let callback = callbacks::settings(state);
     let initial_guard = live.lock().await;
     assert!(callback.store_model_in_db.store_model_in_db());

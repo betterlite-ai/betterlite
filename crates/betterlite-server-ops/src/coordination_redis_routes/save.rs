@@ -27,7 +27,11 @@ pub async fn save(
     let Some(database) = state.database.as_deref() else {
         return Err(RouteError::NoDatabase);
     };
-    if !state.config.lock().await.store_model_in_db {
+    let enabled = match state.settings.live() {
+        Some(live) => live.config.lock().await.store_model_in_db,
+        None => state.config.store_model_in_db_enabled(),
+    };
+    if !enabled {
         return Err(RouteError::StorageDisabled);
     }
     let saved = state.settings.current().await.map_err(RouteError::Read)?;
@@ -47,12 +51,12 @@ async fn reject_owned(
     settings: &JsonValue,
 ) -> Result<(), RouteError> {
     let changed = BTreeMap::from([(COORDINATION_REDIS_KEY.to_owned(), settings.clone())]);
-    let ownership = state
-        .config
-        .lock()
-        .await
-        .reject_config_owned_writes(Section::GeneralSettings, &changed);
-    match ownership {
+    let live = match state.settings.live() {
+        Some(inputs) => Some(inputs.config.lock().await),
+        None => None,
+    };
+    let config = live.as_deref().unwrap_or(&state.config);
+    match config.reject_config_owned_writes(Section::GeneralSettings, &changed) {
         Ok(()) => Ok(()),
         Err(ConfigStateError::ConfigOwned(detail)) => Err(RouteError::ConfigOwned(detail)),
         Err(error) => Err(RouteError::Internal(error.to_string())),
