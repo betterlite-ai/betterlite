@@ -1,6 +1,4 @@
-use std::convert::Infallible;
-use std::sync::Arc;
-use std::time::SystemTime;
+use std::{convert::Infallible, sync::Arc, time::SystemTime};
 
 use async_trait::async_trait;
 use betterlite_logging::datadog_llm_obs::values::as_text;
@@ -8,10 +6,8 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_provider::api::chat_params::ChatParams;
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
 use betterlite_router::fallback_attempts::metadata::ROUTER_METADATA_BUCKETS;
-use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_router::model_group_info::error::GroupInfoError;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
 use betterlite_router::model_group_info::provider::ContextProviderResolver;
@@ -37,14 +33,16 @@ use serde_json::Number;
 
 use super::{ProxyRouter, RouterCaches, WrapperClock};
 
-struct Usage<T: ?Sized> {
+struct Observed<T: ?Sized> {
     inner: Arc<T>,
+    usage: Arc<Usage>,
+}
+
+struct Usage {
     router: Arc<ProxyRouter>,
     counters: Arc<dyn CounterSink>,
     clock: Arc<dyn WrapperClock>,
 }
-
-type VideoList = Usage<dyn GenericAttempt>;
 
 pub(super) fn install(
     fallbacks: &mut Arc<dyn GenericFallbacks>,
@@ -52,16 +50,20 @@ pub(super) fn install(
     caches: &RouterCaches,
     clock: &Arc<dyn WrapperClock>,
 ) {
-    *fallbacks = Arc::new(Usage {
-        inner: Arc::clone(fallbacks),
+    let counters = Arc::clone(&caches.counters);
+    let usage = Usage {
         router: Arc::clone(router),
-        counters: Arc::clone(&caches.counters),
+        counters,
         clock: Arc::clone(clock),
+    };
+    *fallbacks = Arc::new(Observed {
+        inner: Arc::clone(fallbacks),
+        usage: Arc::new(usage),
     });
 }
 
 #[async_trait]
-impl GenericFallbacks for Usage<dyn GenericFallbacks> {
+impl GenericFallbacks for Observed<dyn GenericFallbacks> {
     fn update(
         &self,
         model: &str,
@@ -79,18 +81,16 @@ impl GenericFallbacks for Usage<dyn GenericFallbacks> {
         if name != Some("avideo_list") {
             return self.inner.run(run, attempt).await;
         }
-        let list = VideoList {
+        let list = Observed {
             inner: attempt,
-            router: Arc::clone(&self.router),
-            counters: Arc::clone(&self.counters),
-            clock: Arc::clone(&self.clock),
+            usage: Arc::clone(&self.usage),
         };
         self.inner.run(run, Arc::new(list)).await
     }
 }
 
 #[async_trait]
-impl GenericAttempt for VideoList {
+impl GenericAttempt for Observed<dyn GenericAttempt> {
     async fn call(&self, mut request: RequestMap) -> Answer {
         // The deployment defaults can replace model_group, and every fallback chooses a new model.
         let group = request.get("model").and_then(as_text).map(str::to_owned);
@@ -105,38 +105,33 @@ impl GenericAttempt for VideoList {
         let GenericOutcome::Json(Json::Object(page)) = result else {
             return Ok(result);
         };
-        let rows = group_rows(&self.router, group.as_deref())
+        let rows = group
+            .as_deref()
+            .map(|name| {
+                let snapshot = self.usage.router.catalog_snapshot();
+                let lookup = self.usage.router.catalog_queries(&snapshot).lookup;
+                lookup.get_model_list(Some(name), None)
+            })
+            .transpose()
             .map_err(|error| plain_error(&error.to_string()))?;
         let headers = ResponseHeadersRequest {
             response: Response::Object(page),
             model_group: group.as_deref(),
             request_kwargs: Some(&kwargs),
             model_list: rows.as_deref(),
-            metadata: self,
-            cache: self,
-            now: SystemTime::from(self.clock.now()),
+            metadata: self.usage.as_ref(),
+            cache: self.usage.as_ref(),
+            now: SystemTime::from(self.usage.clock.now()),
         };
         let stamped = set_response_headers(headers)
             .await
             .map_err(|error| plain_error(&error.to_string()))?;
         let Response::Object(body) = stamped else {
-            return Err(GenericError::from(plain_error(
-                "expected a video list dictionary",
-            )));
+            let error = plain_error("expected a video list dictionary");
+            return Err(GenericError::from(error));
         };
         Ok(GenericOutcome::Json(Json::Object(body)))
     }
-}
-
-fn group_rows(
-    router: &ProxyRouter,
-    group: Option<&str>,
-) -> Result<Option<Vec<DeploymentSpec>>, LookupError> {
-    let snapshot = router.catalog_snapshot();
-    let lookup = router.catalog_queries(&snapshot).lookup;
-    group
-        .map(|name| lookup.get_model_list(Some(name), None))
-        .transpose()
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -148,7 +143,7 @@ enum MetadataError {
 }
 
 #[async_trait]
-impl GroupMetadata for VideoList {
+impl GroupMetadata for Usage {
     type Error = MetadataError;
 
     async fn cached_group_info(
@@ -182,7 +177,7 @@ impl GroupMetadata for VideoList {
 }
 
 #[async_trait]
-impl UsageCounterCache for VideoList {
+impl UsageCounterCache for Usage {
     type Error = Infallible;
 
     async fn batch_get(&self, keys: &[String]) -> Result<Option<Vec<Option<Json>>>, Self::Error> {
