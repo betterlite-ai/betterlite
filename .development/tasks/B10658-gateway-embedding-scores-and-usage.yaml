@@ -1,0 +1,108 @@
+id: B10658
+title: "Gateway embedding responses carry Hugging Face similarity scores and Bedrock image and query counts"
+description: >-
+  B10654 connects the gateway to two adapters whose replies do not fit the OpenAI response types.
+  Hugging Face returns indexed similarities or a list of scores
+  (betterlite-openai/src/huggingface_embedding/response.rs:75-90, 132-136).
+  Bedrock already returns image_count and query_count
+  (betterlite-bedrock/src/bedrock_embedding_io/response_projection.rs:16-23, 96-118).
+  In betterlite-openai/src/embedding.rs:72-77, 99-103 add a scalar serde_json::Number to
+  EmbeddingVector and optional counts to PromptTokensDetails. Omit absent counts on the wire.
+
+
+  Carry the adapter reply through betterlite-core/src/operation/embedding.rs:67-71 and both paths in
+  betterlite-server/src/routes/embeddings/stepped.rs:139-152. Keep the provider's score indices and order.
+  The cache path in routes/embeddings/cached.rs:147-168 keeps the provider reply for logging.
+  Extend betterlite-cache/src/types/embedding.rs:7-12 and both conversions in
+  app/inference/response_cache/embedding.rs:83-113. Pass fresh prompt details to the existing merge
+  instead of setting them to None at lines 66-74.
+
+
+  Handle the new variants in every exhaustive match, including the cache log, SageMaker's Cohere
+  conversion, tests and oracle helpers. Keep scores numeric in betterlite-python/src/embeddings/response.rs:169-183.
+  Reject a scalar where MongoDB search and the RAG embedder require a vector
+  (betterlite-openai/src/mongodb_vector_store/search.rs:37-46 and betterlite-python/src/rag_calls/embedder.rs:182-195).
+  Add the gateway cases in routes/embeddings/tests/responses.rs.
+  Record any LiteLLM bug fixed here in docs/deviations/B10658.yaml with a pinned link.
+scope:
+  paths:
+    - crates/betterlite-openai/src/embedding.rs
+    - crates/betterlite-openai/src/embedding/tests.rs
+    - crates/betterlite-openai/src/mongodb_vector_store/search.rs
+    - crates/betterlite-openai/src/mongodb_vector_store/tests.rs
+    - crates/betterlite-openai/src/dashscope_embedding/tests.rs
+    - crates/betterlite-core/src/operation/embedding.rs
+    - crates/betterlite-core/src/caching/lookup/embedding.rs
+    - crates/betterlite-server/src/routes/embeddings/cached.rs
+    - crates/betterlite-server/src/routes/embeddings/stepped.rs
+    - crates/betterlite-server/src/routes/embeddings/tests.rs
+    - crates/betterlite-server/src/routes/embeddings/tests/responses.rs
+    - crates/betterlite-server/src/app/inference/response_cache/embedding.rs
+    - crates/betterlite-server/src/app/inference/response_cache/tests.rs
+    - crates/betterlite-cache/src/types/embedding.rs
+    - crates/betterlite-bedrock/src/sagemaker_embedding/cohere.rs
+    - crates/betterlite-bedrock/src/embedding_call/tests/cases/titan.rs
+    - crates/betterlite-bedrock/src/embedding_call/tests/support.rs
+    - crates/betterlite-python/src/embeddings/response.rs
+    - crates/betterlite-python/src/embeddings/convert/tests.rs
+    - crates/betterlite-python/src/rag_calls/embedder.rs
+    - crates/betterlite-python/src/rag_calls/embedder/tests.rs
+    - tools/oracle/src/helpers/bedrock/other_embedding_call/output.rs
+    - tools/oracle/src/helpers/core_ops/b4305/fixtures/reporting.rs
+    - docs/deviations/B10658.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/huggingface/embedding/handler.py#L83-L89
+    why: Both similarity tags compare the first sentence with the remaining sentences.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/huggingface/embedding/handler.py#L184-L201
+    why: The reply keeps supplied indices for similarities and enumerates plain scores.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/embed/amazon_titan_multimodal_transformation.py#L74-L85
+    why: Titan counts requests with inputImage.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/embed/amazon_nova_transformation.py#L293-L309
+    why: Nova counts images in single and segmented embedding requests.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/embed/twelvelabs_marengo_transformation.py#L74-L101
+    why: Marengo bills text queries and images separately even when all token totals are zero.
+dod:
+  - text: POST /v1/embeddings returns numeric scores for both a plain list and indexed similarities from a mock Hugging Face upstream. Tests check zero, a negative score and indices supplied out of order.
+    proof: [gateway-replies, wire]
+  - text: Titan and Nova image replies keep usage.prompt_tokens_details.image_count. Marengo text keeps query_count with zero tokens. A mixed Marengo batch keeps both counts. A reply with neither count gains no new fields.
+    proof: [gateway-replies, bedrock, wire]
+  - text: Tests cover scalar conversion in both cache directions and preserve counts on a full hit and a partial merge. The merge adds cached and fresh counts once. Existing float arrays and base64 strings round trip unchanged.
+    proof: [gateway-replies, cache, wire]
+  - text: Python record conversion preserves the number. MongoDB search and RAG return their existing vector errors for a score.
+    proof: [wire, python]
+checks:
+  optional: []
+  commands:
+    - id: gateway-replies
+      why: the route loses a score or usage detail during dispatch, logging or a cache merge
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::/) | test(/^app::inference::response_cache::tests::/)'
+    - id: wire
+      why: a score changes shape, an old reply gains fields or a vector search accepts a scalar
+      run: >-
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^(embedding|huggingface_embedding|dashscope_embedding|mongodb_vector_store)::tests::/)'
+    - id: bedrock
+      why: the shared type changes a Bedrock reply or breaks the SageMaker conversion
+      run: >-
+        cargo nextest run --locked -p betterlite-bedrock --no-tests=fail -E 'test(/^(embedding_call|bedrock_embedding_io)::tests::/) | test(/^sagemaker_embedding::(cohere::|hf::)?tests::/)'
+    - id: cache
+      why: the new payload breaks existing cache records or the lookup log
+      run: >-
+        cargo nextest run --locked -p betterlite-cache --no-tests=fail -E 'test(/^handler::tests::embedding_format::/) | test(/^embedding_merge::tests::/)'
+        && cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^caching::lookup::tests::lookup_embedding::/) | test(/^operation::embedding::tests::/)'
+    - id: python
+      why: the Python binding wraps a score in a list or RAG accepts it as a vector
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^embeddings::convert::tests::/) | test(/^rag_calls::embedder::tests::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10654 owns adapter selection. Keep the provider transforms, pricing rules and cache key format unchanged.
+pitfalls:
+  - A similarity depends on the source sentence. Never reuse it as an independent embedding of the other sentence.
+  - A text-only Marengo reply can have a nonzero query_count and no image_count. Keep the adapter's details even when prompt_tokens is zero.
+review_level: standard
+budget:
+  max_changed_lines: 480
+  max_new_expects: 0
