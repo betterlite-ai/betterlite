@@ -82,14 +82,14 @@ impl Target {
     }
 
     pub(super) fn view(&self) -> Result<SettingsView, PyErr> {
-        let selector = self.dispatch.state().selector;
-        let latency_routing_args = match selector.map(|current| current.args) {
-            Some(SelectorArgs::Latency(args)) => Some(encode(&arguments::LatencyView(args))?),
+        let args = self.dispatch.state().selector.map(|current| current.args);
+        let encoded = match args {
+            Some(SelectorArgs::Latency(value)) => Some(encode(&arguments::LatencyView(value))),
             Some(SelectorArgs::Usage(_) | SelectorArgs::Fixed) | None => None,
         };
-        Ok(SettingsView {
+        encoded.transpose().map(|text| SettingsView {
             routing_groups: self.rows.clone(),
-            latency_routing_args,
+            latency_routing_args: text,
         })
     }
 }
