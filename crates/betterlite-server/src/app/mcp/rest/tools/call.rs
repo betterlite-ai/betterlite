@@ -34,7 +34,7 @@ use chrono::Utc;
 use std::{collections::BTreeMap, fmt::Display};
 use tokio::sync::OnceCell;
 
-fn failure<E: Display>(error: E) -> Failure {
+pub(super) fn failure<E: Display>(error: E) -> Failure {
     Failure::Internal {
         error_type: "MCPToolCallError".to_owned(),
         message: error.to_string(),

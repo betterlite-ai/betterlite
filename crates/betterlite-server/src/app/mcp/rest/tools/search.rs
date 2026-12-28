@@ -7,7 +7,7 @@ use betterlite_config::types::Config;
 use betterlite_semantic::{Embedder, SemanticTextIndex};
 use betterlite_server_mcp::mcp::search_handlers::ports::{RouterEmbedders, SearchSettings};
 use betterlite_server_mcp::mcp::tool_search::settings::{
-    MCPToolSearchSettings, MCPToolSearchSettingsError,
+    MCPToolSearchSettings, MCPToolSearchSettingsError as SettingsError,
 };
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -34,7 +34,6 @@ impl<'call> RequestSearch<'call> {
         caller: &UserAPIKeyAuth,
         index: &'call Mutex<SemanticTextIndex>,
     ) -> Result<Self, RouterCallsError> {
-        let config = &state.config;
         let embeddings = if state.shared.router.get().is_some() {
             Some(CallerEmbedders {
                 router: router_embedder(state)?,
@@ -44,7 +43,7 @@ impl<'call> RequestSearch<'call> {
             None
         };
         Ok(Self {
-            config,
+            config: &state.config,
             index,
             embeddings,
         })
@@ -58,14 +57,12 @@ impl SearchSettings for RequestSearch<'_> {
         let skills = &self.config.sections.claude_skill_write;
         skills.skill_search_embedding_model.as_deref()
     }
-    fn mcp_tool_search_settings(
-        &self,
-    ) -> Result<MCPToolSearchSettings, MCPToolSearchSettingsError> {
+    fn mcp_tool_search_settings(&self) -> Result<MCPToolSearchSettings, SettingsError> {
         let settings = &self.config.sections.search_settings.mcp_tool_search;
         serde_json::to_value(settings)
             .and_then(serde_json::from_value)
             .map_err(|error| {
-                use MCPToolSearchSettingsError::{SimilarityThresholdOutOfRange, TopKOutOfRange};
+                use SettingsError::{SimilarityThresholdOutOfRange, TopKOutOfRange};
                 if error.to_string() == SimilarityThresholdOutOfRange.to_string() {
                     SimilarityThresholdOutOfRange
                 } else {

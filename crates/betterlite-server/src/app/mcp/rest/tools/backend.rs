@@ -172,14 +172,8 @@ impl GatewayBackend for Ports {
         call: ExecuteCall<'_>,
         _progress: Option<&dyn ProgressSink>,
     ) -> Result<ToolCallResult, Error> {
-        invoke!(
-            self,
-            Direct,
-            Call,
-            call,
-            call.requested_server_id.as_deref(),
-            call.guardrail_context
-        )
+        let server = call.requested_server_id.as_deref();
+        invoke!(self, Direct, Call, call, server, call.guardrail_context)
     }
     async fn dispatch_virtual(
         &self,

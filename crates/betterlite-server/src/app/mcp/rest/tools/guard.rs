@@ -1,5 +1,6 @@
 mod tests;
 use super::{Ports, ProxyLoggingHooks, ScanSettings};
+use crate::alerting::runtime::error::AlertRuntimeError;
 use crate::api::mcp_rest_tools::facts::CallerFacts;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::post_call_hooks::PostCallServices;
@@ -13,8 +14,11 @@ use crate::proxy_logging::{
 };
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_core::routes::{CallType, hook_call_type::HookCallType};
 use betterlite_db::mcp_stored_contracts::JsonValue;
+use betterlite_http::proxy::transport_error::TransportError;
+use betterlite_logging::alert_dispatch::{Alert, AlertLevel};
 use betterlite_logging::passthrough_stream_logging::types::EndpointType;
 use betterlite_mcp::client::tools::result::CallToolResult;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
@@ -22,18 +26,32 @@ use betterlite_server_mcp::mcp::{
     catalog_guard::guard::{GuardrailCallContext, GuardrailFailure, GuardrailHook},
     hook_payloads::{GuardrailContext, McpHookKwargs, ToolArguments, to_llm::AuthGuardrails},
     ops_execution::{guardrails::PostCallGuardrails, types::RequestData},
-    tool_listing::alerts::{AlertRequest, AlertSender},
+    tool_listing::alerts::{AlertRequest, AlertSender, AlertType as CatalogAlert},
     tool_listing::catalog::Logging,
     tool_precheck::{data::synthetic_data, hooks::McpGuardrailHooks as _},
 };
+use indexmap::IndexMap;
 use std::sync::{Arc, PoisonError};
-use std::{collections::BTreeMap, convert::Infallible, fmt::Display};
+use std::{collections::BTreeMap, fmt::Display};
 impl AlertSender for Ports {
-    type Error = Infallible;
-    async fn send(&self, request: AlertRequest<'_>) -> Result<(), Infallible> {
-        let alert_type = request.alert_type.as_str();
-        tracing::warn!(alert_type, level = request.level, "{}", request.message);
-        Ok(())
+    type Error = AlertRuntimeError<TransportError>;
+    async fn send(&self, request: AlertRequest<'_>) -> Result<(), Self::Error> {
+        let alert_type = match request.alert_type {
+            CatalogAlert::PinnedToolsChanged => AlertType::McpPinnedToolsChanged,
+            CatalogAlert::ToolDescriptionBlocked => AlertType::McpToolDescriptionBlocked,
+        };
+        let empty = IndexMap::new();
+        let alert = Alert {
+            message: request.message,
+            level: AlertLevel::Medium,
+            alert_type,
+            alerting_metadata: &empty,
+            user_info: None,
+            request_model: None,
+            api_base: None,
+            kwargs: &empty,
+        };
+        self.hooks.logging.slack_alerting().send_alert(alert).await
     }
 }
 

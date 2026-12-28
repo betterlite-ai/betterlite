@@ -1,6 +1,6 @@
 mod tests;
 use super::tokens::{database, rows};
-use super::{Ports, execution::byok};
+use super::{Ports, call, execution::byok};
 use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure;
 use crate::app::mcp::identity::access::registry::snapshot;
 use betterlite_mcp::client::tools::result::ToolCallResult;
@@ -43,10 +43,7 @@ impl From<ExecutionError<RestAccessError>> for ToolCallFailure {
                         detail: response.detail,
                         headers: response.headers.into_iter().collect(),
                     },
-                    None => Self::Internal {
-                        error_type: "MCPToolCallError".to_owned(),
-                        message: failure.to_string(),
-                    },
+                    None => call::failure(failure),
                 }
             }
         }
@@ -54,29 +51,23 @@ impl From<ExecutionError<RestAccessError>> for ToolCallFailure {
 }
 
 // B4728 logs the final result. Execution adds server and cost metadata for the post-call guardrails.
-pub(super) struct Details {
-    data: Mutex<RequestData>,
-    snapshot: OnceLock<RequestData>,
-}
+pub(super) struct Details(Mutex<RequestData>, OnceLock<RequestData>);
 impl From<&RequestData> for Details {
     fn from(data: &RequestData) -> Self {
-        Self {
-            data: Mutex::new(sanitized_request_data(data)),
-            snapshot: OnceLock::new(),
-        }
+        Self(Mutex::new(sanitized_request_data(data)), OnceLock::new())
     }
 }
 impl ToolCallLog for Details {
     fn set_tool_metadata(&self, metadata: &StandardLoggingMcpToolCall, model: &str) {
-        let mut data = self.data.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut data = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         data.insert("model".to_owned(), Json::Text(model.to_owned()));
         if let Ok(value) = convert(metadata) {
             data.insert("mcp_tool_call_metadata".to_owned(), value);
         }
     }
     fn call_details(&self) -> Option<&RequestData> {
-        Some(self.snapshot.get_or_init(|| {
-            let mut data = self.data.lock().unwrap_or_else(PoisonError::into_inner);
+        Some(self.1.get_or_init(|| {
+            let mut data = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             mem::take(&mut *data)
         }))
     }

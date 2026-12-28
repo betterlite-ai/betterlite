@@ -445,12 +445,12 @@ pub(super) fn operation(caller: UserAPIKeyAuth) -> OperationContext {
 }
 
 use betterlite_mcp::client::tools::progress::ProgressHost as _;
-use betterlite_server_mcp::mcp::tool_listing::alerts::{AlertRequest, AlertSender as _, AlertType};
+use betterlite_server_mcp::mcp::tool_listing::alerts::AlertType;
 use std::fs;
 use tracing::{Level, subscriber::set_default};
 
 #[tokio::test]
-async fn reports_progress_and_alerts() {
+async fn reports_progress() {
     let ports = ports();
     let file = tempfile::NamedTempFile::new().unwrap();
     let subscriber = tracing_subscriber::fmt()
@@ -460,18 +460,42 @@ async fn reports_progress_and_alerts() {
         .finish();
     let guard = set_default(subscriber);
     ports.report(3.0, Some(4.0)).await.unwrap();
-    ports
-        .send(AlertRequest {
-            message: "tool change",
-            level: "warning",
-            alert_type: AlertType::PinnedToolsChanged,
-            metadata: BTreeMap::new(),
-        })
-        .await
-        .unwrap();
     drop(guard);
     let logs = fs::read_to_string(file.path()).unwrap();
     assert!(logs.contains("MCP tool progress"));
-    assert!(logs.contains("mcp_pinned_tools_changed"));
-    assert!(logs.contains("tool change"));
+}
+
+use betterlite_server_mcp::mcp::catalog_guard::CatalogAlert;
+
+#[rstest]
+#[case::drift(AlertType::PinnedToolsChanged)]
+#[case::blocked(AlertType::ToolDescriptionBlocked)]
+#[tokio::test]
+async fn catalog_delivery_errors_allow_retry(#[case] alert_type: AlertType) {
+    let ports = ports();
+    let runtime = ports.hooks.logging.slack_alerting();
+    let config = serde_json::json!({"alerting":["slack"],"alert_types":[alert_type.as_str()]});
+    runtime
+        .update_values(serde_json::from_value(config).unwrap())
+        .unwrap();
+    let alert = CatalogAlert {
+        message: "tool change".to_owned(),
+        signature: "s1".to_owned(),
+    };
+    let report = || {
+        ports
+            .alerts
+            .report(("svc", "service"), alert_type, Some(&alert), &ports)
+    };
+    report().await;
+    assert!(runtime.snapshot().delivery.queue.pending().is_empty());
+    let webhook = serde_json::json!({"alert_to_webhook_url":{(alert_type.as_str()):"https://example.invalid/hooks"}});
+    runtime
+        .update_values(serde_json::from_value(webhook).unwrap())
+        .unwrap();
+    report().await;
+    report().await;
+    let pending = runtime.snapshot().delivery.queue.pending();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].payload.text.contains("tool change"));
 }
