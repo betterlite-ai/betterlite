@@ -12,12 +12,15 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
 use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_sdk::call_wrapper::ports::IdSource;
 use rstest::rstest;
 
 use super::resolved::{RouterTuning, executor};
 use crate::api::fine_tuning_cancel::ports::{CancelError, ResolvedModelExecutor as _};
 use crate::api::fine_tuning_routes::ports::{ResolvedModelExecutor as _, TuningError};
+use crate::app::inference::router_calls::router_calls;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
+use crate::state::ServerState;
 
 const JOB: &str = r#"{"id":"ftjob-1","object":"fine_tuning.job","created_at":1720000000,"model":"gpt-4o-mini","status":"queued","training_file":"file-train","organization_id":"org-a","result_files":[],"seed":3,"hyperparameters":{"n_epochs":3}}"#;
 const PAGE: &str = r#"{"object":"list","data":[{"id":"ftjob-2","object":"fine_tuning.job","created_at":1720000100,"model":"gpt-4o-mini","status":"running","training_file":"file-train","organization_id":"org-a","result_files":[],"seed":4,"hyperparameters":{"n_epochs":2}}],"has_more":false}"#;
@@ -51,13 +54,12 @@ fn group_config(first: SocketAddr, second: SocketAddr) -> String {
     )
 }
 
-// the router executor the server builds from this config
-fn port(source: &str) -> Option<Arc<RouterTuning>> {
+fn installed(source: &str) -> Arc<ServerState> {
     let environment =
         BTreeMap::from(RETRY_ENVIRONMENT.map(|(name, value)| (name.to_owned(), value.to_owned())));
     let state = state_from(source, &environment);
     assert!(install_router(&state, false));
-    executor(&state)
+    state
 }
 
 fn data(text: &str) -> JsonMap {
@@ -77,6 +79,14 @@ fn hidden_text<'map>(hidden: &'map JsonMap, key: &str) -> Option<&'map str> {
     hidden.get(key).and_then(JsonValue::as_str)
 }
 
+struct FixedCallId;
+
+impl IdSource for FixedCallId {
+    fn next_call_id(&self) -> String {
+        String::from("fixed-call-id")
+    }
+}
+
 fn failure(error: TuningError) -> (&'static str, String, Option<u16>) {
     let TuningError::Raised {
         class,
@@ -93,7 +103,7 @@ fn failure(error: TuningError) -> (&'static str, String, Option<u16>) {
 async fn router_create_with_a_unified_file_reaches_a_deployment_with_its_key() {
     let upstream = serve(reply("200 OK", &JSON_HEADERS, JOB), Duration::ZERO).unwrap();
     let address = upstream.address;
-    let tuning = port(&group_config(address, address)).unwrap();
+    let tuning = executor(&installed(&group_config(address, address))).unwrap();
     let body = format!(r#"{{"model":"ft-group","training_file":"{UNIFIED_FILE}"}}"#);
     let Ok(Some(job)) = tuning.create(&data(&body), UNIFIED_FILE).await else {
         panic!("the routed create failed");
@@ -123,7 +133,10 @@ async fn router_create_retries_a_500_on_the_other_deployment() {
     ])
     .unwrap();
     let address = upstream.address;
-    let tuning = port(&group_config(address, address)).unwrap();
+    // Retryable statuses do not skip a deployment. Cool it on the first failure so the retry has one choice.
+    let config = format!("{}  allowed_fails: 0\n", group_config(address, address));
+    let state = installed(&config);
+    let tuning = executor(&state).unwrap();
     let body = format!(r#"{{"model":"ft-group","training_file":"{UNIFIED_FILE}"}}"#);
     let Ok(Some(job)) = tuning.create(&data(&body), UNIFIED_FILE).await else {
         panic!("the retried create failed");
@@ -135,12 +148,78 @@ async fn router_create_retries_a_500_on_the_other_deployment() {
     };
     assert_eq!(retried.line, "POST /v1/fine_tuning/jobs HTTP/1.1");
     assert_ne!(bearer(failed), bearer(retried));
+    let failed_id = if bearer(failed) == "sk-a" {
+        "ft-a"
+    } else {
+        "ft-b"
+    };
+    let runtime = state.token_limits.as_ref().unwrap();
+    assert_eq!(runtime.counters.failures_for_minute(failed_id), 1);
+    let group = ["ft-a".to_owned(), "ft-b".to_owned()];
+    assert_eq!(
+        runtime.cooldowns.local_cooling_ids(&group).unwrap(),
+        vec![failed_id.to_owned()]
+    );
+}
+
+#[tokio::test]
+async fn router_create_stamps_the_injected_call_id() {
+    let upstream = serve(reply("200 OK", &JSON_HEADERS, JOB), Duration::ZERO).unwrap();
+    let address = upstream.address;
+    let state = installed(&group_config(address, address));
+    let tuning = RouterTuning {
+        calls: Arc::new(router_calls(&state).unwrap()),
+        redactor: Arc::clone(&state.redactor),
+        ids: Arc::new(FixedCallId),
+    };
+    let body = format!(r#"{{"model":"ft-group","training_file":"{UNIFIED_FILE}"}}"#);
+    let Ok(Some(job)) = tuning.create(&data(&body), UNIFIED_FILE).await else {
+        panic!("the routed create failed");
+    };
+    assert_eq!(
+        hidden_text(&job.hidden, "litellm_call_id"),
+        Some("fixed-call-id")
+    );
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /v1/fine_tuning/jobs HTTP/1.1"
+    );
+}
+
+#[tokio::test]
+async fn router_create_keeps_a_supplied_call_id() {
+    let upstream = serve(reply("200 OK", &JSON_HEADERS, JOB), Duration::ZERO).unwrap();
+    let address = upstream.address;
+    let state = installed(&group_config(address, address));
+    let tuning = RouterTuning {
+        calls: Arc::new(router_calls(&state).unwrap()),
+        redactor: Arc::clone(&state.redactor),
+        ids: Arc::new(FixedCallId),
+    };
+    let body = format!(
+        r#"{{"model":"ft-group","training_file":"{UNIFIED_FILE}","litellm_call_id":"given-id"}}"#
+    );
+    let Ok(Some(job)) = tuning.create(&data(&body), UNIFIED_FILE).await else {
+        panic!("the routed create failed");
+    };
+    assert_eq!(
+        hidden_text(&job.hidden, "litellm_call_id"),
+        Some("given-id")
+    );
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /v1/fine_tuning/jobs HTTP/1.1"
+    );
 }
 
 #[tokio::test]
 async fn router_list_sends_after_and_limit_and_answers_the_page() {
     let upstream = serve(reply("200 OK", &JSON_HEADERS, PAGE), Duration::ZERO).unwrap();
-    let tuning = port(&group_config(upstream.address, upstream.address)).unwrap();
+    let tuning = executor(&installed(&group_config(
+        upstream.address,
+        upstream.address,
+    )))
+    .unwrap();
     let Ok(Some(page)) = tuning
         .list(&data(r#"{"model":"ft-group"}"#), Some("ft_prev"), Some(7))
         .await
@@ -165,7 +244,11 @@ async fn router_retrieve_and_cancel_with_a_unified_job_id_reach_the_job() {
         reply("200 OK", &JSON_HEADERS, JOB),
     ])
     .unwrap();
-    let tuning = port(&group_config(upstream.address, upstream.address)).unwrap();
+    let tuning = executor(&installed(&group_config(
+        upstream.address,
+        upstream.address,
+    )))
+    .unwrap();
     let fields = data(r#"{"model":"ft-group","fine_tuning_job_id":"ftjob-1"}"#);
     let Ok(Some(retrieved)) = tuning.retrieve(&fields, "ftjob-1").await else {
         panic!("the routed retrieve failed");
@@ -198,7 +281,11 @@ async fn router_provider_404_keeps_its_status_through_the_port() {
         reply("404 Not Found", &JSON_HEADERS, NOT_FOUND),
     ])
     .unwrap();
-    let tuning = port(&group_config(upstream.address, upstream.address)).unwrap();
+    let tuning = executor(&installed(&group_config(
+        upstream.address,
+        upstream.address,
+    )))
+    .unwrap();
     let fields = data(r#"{"model":"ft-group","fine_tuning_job_id":"ftjob-1"}"#);
     let Err(error) = tuning.retrieve(&fields, "ftjob-1").await else {
         panic!("the provider 404 answered a job");
@@ -240,7 +327,7 @@ async fn missing_group_message(tuning: &RouterTuning, call: Port) -> String {
 #[tokio::test]
 async fn router_calls_answer_every_fine_tuning_call_type(#[case] call: Port) {
     let unused: SocketAddr = "127.0.0.1:1".parse().unwrap();
-    let tuning = port(&group_config(unused, unused)).unwrap();
+    let tuning = executor(&installed(&group_config(unused, unused))).unwrap();
     let message = missing_group_message(&tuning, call).await;
     assert!(!message.contains(NO_EXECUTOR), "{message}");
     assert!(message.contains("missing-group"), "{message}");
@@ -248,7 +335,9 @@ async fn router_calls_answer_every_fine_tuning_call_type(#[case] call: Port) {
 
 #[tokio::test]
 async fn router_with_an_empty_model_list_answers_the_no_deployment_error() {
-    let Some(tuning) = port("model_list: []\nrouter_settings:\n  num_retries: 0\n") else {
+    let Some(tuning) = executor(&installed(
+        "model_list: []\nrouter_settings:\n  num_retries: 0\n",
+    )) else {
         panic!("a config with an empty model_list got no router executor");
     };
     let fields = data(r#"{"model":"ft-group","training_file":"file-train"}"#);

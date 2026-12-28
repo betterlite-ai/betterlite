@@ -1,0 +1,18 @@
+task: B10640
+deviations:
+  - what: An MCP single-use marker lookup returns unavailable on a Redis read failure. LiteLLM's Redis client can swallow that failure and return the same value it returns for a missing key.
+    why: A failed read cannot establish that a token is unused. The shared guard fails closed, as shown by with_a_redis_client_the_guard_is_shared_and_fails_closed_on_a_fault.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L1676-L1693
+  - what: An unsupported provider in request-supplied user_config returns HTTP 400 when invalid deployments are rejected.
+    why: >-
+      The caller must correct the provider name. LiteLLM raises a bare Exception that the proxy reports as HTTP 500
+      (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3742-L3746).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9651-L9656
+  - what: An invalid tag_regex pattern in request-supplied user_config returns HTTP 400 when invalid deployments are rejected.
+    why: >-
+      The caller must correct the pattern. LiteLLM propagates the ValueError
+      (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9075-L9076)
+      and the proxy reports HTTP 500
+      (https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3742-L3747).
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9043-L9048
+kept_bugs: []
