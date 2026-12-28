@@ -1,15 +1,24 @@
 #![cfg(test)]
 
+use std::sync::Arc;
+
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
+use betterlite_models::model_catalog_keys::ModelCostKeys;
+use betterlite_models::model_registration::{
+    CostMapFetcher as _, JsonObject, ModelInfoLookup as _,
+};
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
 use betterlite_router::strategy_dispatch::args::{SelectorArgs, UsageArgs};
+use betterlite_router_ports::proxy_router::construction::NoFetchError;
+use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
+use futures_util::FutureExt as _;
 use pyo3::prelude::*;
 use rstest::rstest;
-use std::sync::Arc;
 
-use super::NativeRouterCatalog;
+use super::edits::Live;
+use super::selection::Request;
+use super::{NativeRouterCatalog, decode};
 use crate::completion::error::NativeError;
 use crate::responses::tool_calls::NativeToolCalls;
 use crate::router_call::native::NativeRouter;
@@ -229,7 +238,8 @@ fn catalog_lar1() {
         let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"a","type":"cloud-smart"}},{"model_name":"red","litellm_params":{"model":"openai/gpt-4o-mini"},"model_info":{"id":"b","type":"deep"}}]"#;
         catalog.set_model_list(rows).unwrap();
         catalog.update_settings(r#"[["routing_strategy","lar1"],["routing_strategy_args",{"confidence_threshold_high":0.9}]]"#).unwrap();
-        let request = r#"{"model":"red","request_kwargs":{"metadata":{"confidence":0.8}}}"#;
+        let request =
+            r#"{"model":"red","request_kwargs":{"metadata":{"lar1":{"confidence":0.8}}}}"#;
         assert_eq!(
             catalog.available_deployment(py, request).unwrap(),
             catalog.deployment(r#""a""#).unwrap()
@@ -274,5 +284,119 @@ fn catalog_registration() {
             serde_json::from_str(&catalog.attributes().unwrap()).unwrap();
         assert_eq!(attributes.1, ["blue"]);
         assert_eq!(attributes.0[0].get("tag"), Some(&parse(r#""pool""#)));
+    });
+}
+
+#[test]
+fn catalog_alias_shadowing() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow()).unwrap();
+        let pairs = r#"[["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"simple-shuffle"}]],["model_group_alias",{"pool":"red"}]]"#;
+        catalog.update_settings(pairs).unwrap();
+        assert_eq!(catalog.model_names("null").unwrap(), r#"["pool","red"]"#);
+    });
+}
+
+#[test]
+fn catalog_request_fields() {
+    let json = r#"{"model":"red","messages":[{"role":"user","content":"hey"}],"input":"first","request_kwargs":{"input":"other","system":"test","instructions":"guide","allowed_model_region":"eu","tools":[{}],"response_format":{},"_target_order":4,"_router_weights":{"red":{"a":1}},"metadata":{"lar1":{"confidence":0.8}}}}"#;
+    let mut request: Request = decode(json).unwrap();
+    let (facts, weights, metadata) = request.inputs();
+    assert_eq!(
+        facts.messages,
+        Some(vec![parse(r#"{"role":"user","content":"hey"}"#)])
+    );
+    assert_eq!(facts.input, Some(parse(r#""first""#)));
+    assert_eq!(facts.system, Some(parse(r#""test""#)));
+    assert_eq!(facts.instructions.as_deref(), Some("guide"));
+    assert_eq!(facts.allowed_model_region.as_deref(), Some("eu"));
+    assert_eq!(facts.tools, vec![parse("{}")]);
+    assert!(facts.response_format);
+    assert_eq!(facts.target_order, Some(4));
+    assert!(weights.unwrap()["red"].contains_key("a"));
+    assert_eq!(metadata, Some(parse(r#"{"confidence":0.8}"#)));
+}
+
+#[test]
+fn catalog_fallback_and_wildcard() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow()).unwrap();
+        catalog
+            .update_settings(r#"[["fallbacks",[{"*":["red"]}]]]"#)
+            .unwrap();
+        let fallback = catalog
+            .available_deployment(py, r#"{"model":"unlisted"}"#)
+            .unwrap();
+        assert_eq!(fallback, catalog.deployment(r#""a""#).unwrap());
+        catalog.update_settings(r#"[["fallbacks",[]]]"#).unwrap();
+        let wildcard = ROW
+            .replace("blue", "openai/*")
+            .replace("openai/gpt-4o-mini", "openai/*");
+        catalog.set_model_list(&format!("[{wildcard}]")).unwrap();
+        let matched = values(
+            &catalog
+                .available_deployment(py, r#"{"model":"gpt-4o"}"#)
+                .unwrap(),
+        );
+        let Some(Json::Object(info)) = matched.get("model_info") else {
+            panic!("missing model_info");
+        };
+        assert_eq!(info.get("id"), Some(&parse(r#""b""#)));
+    });
+}
+
+#[test]
+fn catalog_registration_metadata() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let shared = handle.borrow().endpoints.source.current().unwrap();
+        let live = Live::new(&shared);
+        let snapshot = shared.live_snapshot();
+        let record = shared.model_info("gpt-4o", None).unwrap();
+        assert!(record.contains_key("max_input_tokens"));
+        assert!(snapshot.metadata_caches.full.cache_info().currsize > 0);
+        live.clear_caches();
+        assert_eq!(snapshot.metadata_caches.full.cache_info().currsize, 0);
+        let registry = shared.registry.lock().unwrap();
+        let mut keys = ModelCostKeys::default();
+        let read = live
+            .get_model_info("gpt-4o", &registry.model_cost, &mut keys)
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.get("max_input_tokens"), record.get("max_input_tokens"));
+        drop(registry);
+        let fetch = live
+            .get_model_cost_map("https://example.invalid", 1)
+            .now_or_never();
+        assert!(matches!(fetch, Some(Err(NoFetchError))));
+    });
+}
+
+#[test]
+fn catalog_rejections() {
+    Python::initialize();
+    Python::attach(|py| {
+        let handle = router(py);
+        let mut catalog = NativeRouterCatalog::new(&handle.borrow()).unwrap();
+        let strategy = catalog
+            .update_settings(r#"[["routing_strategy","bad"]]"#)
+            .unwrap_err();
+        assert!(strategy.is_instance_of::<NativeError>(py));
+        let unknown = ROW.replace("openai/gpt-4o-mini", "unlisted_vendor_xyz/missing");
+        let provider = catalog.add_deployment(&unknown).unwrap_err();
+        assert!(provider.is_instance_of::<NativeError>(py));
+        let window = r#"[{"model_name":"blue","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"access_windows":[{}]}}]"#;
+        let access = catalog.set_model_list(window).unwrap_err();
+        assert!(access.is_instance_of::<NativeError>(py));
+        let malformed = r#"[{"model_name":"blue","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"supported_environments":"wrong"}}]"#;
+        let environment = catalog.set_model_list(malformed).unwrap_err();
+        assert!(environment.is_instance_of::<NativeError>(py));
+        assert_eq!(catalog.model_names("null").unwrap(), r#"["red"]"#);
     });
 }

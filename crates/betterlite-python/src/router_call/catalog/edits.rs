@@ -29,7 +29,7 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
-use pyo3::PyResult;
+use pyo3::PyErr;
 use uuid::Uuid;
 
 use super::{decode, invalid};
@@ -41,7 +41,7 @@ pub(super) enum Edit {
     Delete(String),
 }
 
-pub(super) fn deployment(body: &str) -> PyResult<DeploymentSpec> {
+pub(super) fn deployment(body: &str) -> Result<DeploymentSpec, PyErr> {
     let entry: ModelEntry = decode(body)?;
     require_model(&entry.litellm_params).map_err(invalid)?;
     DeploymentSpec::new(
@@ -54,7 +54,7 @@ pub(super) fn deployment(body: &str) -> PyResult<DeploymentSpec> {
     .map_err(invalid)
 }
 
-struct Live<'router> {
+pub(super) struct Live<'router> {
     router: &'router ProxyRouter,
     config: RouterConstruction,
     timezones: TimeZoneDatabase,
@@ -146,13 +146,25 @@ impl CatalogEffects for Live<'_> {
     }
 }
 
-impl Live<'_> {
+impl<'router> Live<'router> {
+    pub(super) fn new(router: &'router ProxyRouter) -> Self {
+        let config = RouterConstruction::read(
+            &SecretLookup::environment_only(),
+            router.lookup.resolution().environment,
+        );
+        Self {
+            router,
+            config,
+            timezones: TimeZoneDatabase::from_env(),
+        }
+    }
+
     fn edit(
         &self,
         registry: &mut ModelRegistry,
         handle: &CatalogHandle,
         edit: Edit,
-    ) -> PyResult<Option<DeploymentSpec>> {
+    ) -> Result<Option<DeploymentSpec>, PyErr> {
         let context = self.router.lookup.resolution();
         let environment = RegistrationEnvironment {
             lookup: self,
@@ -193,15 +205,8 @@ impl Live<'_> {
     }
 }
 
-pub(super) fn apply(router: &ProxyRouter, edit: Edit) -> PyResult<Option<DeploymentSpec>> {
-    let live = Live {
-        router,
-        config: RouterConstruction::read(
-            &SecretLookup::environment_only(),
-            router.lookup.resolution().environment,
-        ),
-        timezones: TimeZoneDatabase::from_env(),
-    };
+pub(super) fn apply(router: &ProxyRouter, edit: Edit) -> Result<Option<DeploymentSpec>, PyErr> {
+    let live = Live::new(router);
     let reset = matches!(edit, Edit::Set(_));
     let registration = !matches!(edit, Edit::Delete(_));
     // The registry lock serializes the whole read-modify-publish cycle across catalog handles.

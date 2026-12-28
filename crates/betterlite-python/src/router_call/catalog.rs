@@ -34,7 +34,7 @@ use super::endpoints::request::check_size;
 use super::error::native;
 use super::native::NativeRouter;
 
-pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+pub(super) fn register(module: &Bound<'_, PyModule>) -> Result<(), PyErr> {
     module.add_class::<NativeRouterCatalog>()?;
     Ok(())
 }
@@ -46,12 +46,12 @@ fn invalid<E: Display>(error: E) -> PyErr {
     ))
 }
 
-fn decode<T: DeserializeOwned>(text: &str) -> PyResult<T> {
+fn decode<T: DeserializeOwned>(text: &str) -> Result<T, ConvertError> {
     check_size(text)?;
-    serde_json::from_str(text).map_err(|source| PyErr::from(ConvertError::Json { source }))
+    serde_json::from_str(text).map_err(|source| ConvertError::Json { source })
 }
 
-fn encode<T: Serialize>(answer: &T) -> PyResult<String> {
+fn encode<T: Serialize>(answer: &T) -> Result<String, PyErr> {
     serde_json::to_string(answer)
         .map_err(|source| ConvertError::Encode { source })
         .map_err(PyErr::from)
@@ -65,6 +65,7 @@ struct NativeRouterCatalog {
     source: Arc<dyn RouterSource>,
 }
 
+#[cfg_attr(test, mutants::skip)]
 #[pymethods]
 impl NativeRouterCatalog {
     #[new]

@@ -21,7 +21,7 @@ use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router::strategy_dispatch::types::ArgsUpdate;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
-use pyo3::PyResult;
+use pyo3::PyErr;
 use serde_json::to_value;
 
 use super::super::endpoints::Services;
@@ -31,7 +31,7 @@ use super::{encode, invalid};
 pub(super) fn initial(
     services: &Services,
     router: &ProxyRouter,
-) -> PyResult<RouterRuntimeSettings> {
+) -> Result<RouterRuntimeSettings, PyErr> {
     let calls = &services.parts.completion.settings;
     let retries = &services.fallbacks;
     let empty = JsonValue::Object(iter::empty().collect());
@@ -93,7 +93,7 @@ pub(super) struct Target {
 }
 
 impl Target {
-    pub(super) fn new(router: Arc<ProxyRouter>) -> PyResult<Self> {
+    pub(super) fn new(router: Arc<ProxyRouter>) -> Result<Self, PyErr> {
         let strategy = RoutingStrategy::SimpleShuffle;
         let dispatch = StrategyDispatch::new(strategy, None).map_err(invalid)?;
         Ok(Self {
@@ -130,7 +130,7 @@ impl Target {
         lookup
     }
 
-    pub(super) fn view(&self) -> PyResult<SettingsView> {
+    pub(super) fn view(&self) -> Result<SettingsView, PyErr> {
         let selector = self.dispatch.state().selector;
         let latency_routing_args = match selector.map(|current| current.args) {
             Some(SelectorArgs::Latency(args)) => Some(encode(&arguments::Latency::from(args))?),

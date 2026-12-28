@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::sections::router_weights::Weights;
+use betterlite_config::types::RouterFallback;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
@@ -26,7 +27,7 @@ use betterlite_router::strategy_dispatch::types::StrategyOverride;
 use betterlite_router_ports::proxy_router::pre_call_inputs::{RouterParams, RouterTokenLimits};
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_router_ports::router_source::RouterSource;
-use pyo3::PyResult;
+use pyo3::PyErr;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use serde::Deserialize;
@@ -44,7 +45,7 @@ pub(super) struct Request {
 
 #[derive(Default, Deserialize)]
 struct Options {
-    metadata: Option<Json>,
+    metadata: Option<BTreeMap<String, Json>>,
     input: Option<Json>,
     instructions: Option<String>,
     tools: Option<Vec<Json>>,
@@ -58,7 +59,7 @@ struct Options {
 }
 
 impl Request {
-    fn inputs(&mut self) -> (RequestFacts, Option<Weights>, Option<Json>) {
+    pub(super) fn inputs(&mut self) -> (RequestFacts, Option<Weights>, Option<Json>) {
         let options = self.request_kwargs.take().unwrap_or_default();
         let facts = RequestFacts {
             messages: self.messages.take(),
@@ -72,7 +73,8 @@ impl Request {
             input_token_count: None,
             compaction_pending: false,
         };
-        (facts, options.weights, options.metadata)
+        let lar1 = options.metadata.and_then(|mut items| items.remove("lar1"));
+        (facts, options.weights, lar1)
     }
 }
 
@@ -81,6 +83,7 @@ struct View {
     snapshot: Arc<DeploymentCatalog>,
     aliases: BTreeMap<String, String>,
     groups: RoutingGroupIndex,
+    fallbacks: Vec<RouterFallback>,
 }
 
 // The SDK has no authenticated team, access filter or proxy reservations.
@@ -114,8 +117,7 @@ impl CandidateView for View {
     }
 
     fn default_fallback(&self) -> Option<String> {
-        first_default_fallback(&self.router.settings.fallbacks)
-            .map(|target| target_model_group(target).to_owned())
+        first_default_fallback(&self.fallbacks).map(|target| target_model_group(target).to_owned())
     }
 
     fn inferred_provider(&self, model: &str) -> Option<String> {
@@ -134,8 +136,18 @@ pub(super) struct Picker {
 }
 
 impl Picker {
-    pub(super) fn new(owner: &NativeRouterCatalog, request: Request) -> PyResult<Self> {
+    pub(super) fn new(owner: &NativeRouterCatalog, request: Request) -> Result<Self, PyErr> {
         let target = &owner.target;
+        let fallbacks = owner
+            .settings
+            .values
+            .get("fallbacks")
+            .cloned()
+            .map(serde_json::from_value::<Option<Vec<RouterFallback>>>)
+            .transpose()
+            .map_err(invalid)?
+            .flatten()
+            .unwrap_or_default();
         let args = target
             .dispatch
             .state()
@@ -160,11 +172,12 @@ impl Picker {
                 snapshot: target.router.catalog_snapshot(),
                 aliases: arguments::resolved(&target.aliases),
                 groups: target.groups.clone(),
+                fallbacks,
             },
         })
     }
 
-    pub(super) async fn select(mut self) -> PyResult<String> {
+    pub(super) async fn select(mut self) -> Result<String, PyErr> {
         let (facts, weights, metadata) = self.request.inputs();
         let model = &self.request.model;
         let group = self.view.aliases.get(model).unwrap_or(model);
@@ -214,7 +227,7 @@ impl View {
         dispatch: &mut StrategyDispatch,
         groups: &RoutingGroups,
         lar1: Option<Lar1Strategy>,
-    ) -> PyResult<Route> {
+    ) -> Result<Route, PyErr> {
         let resolver = CatalogResolver {
             catalog: &self.snapshot,
             model_group_alias: &self.aliases,
@@ -251,7 +264,7 @@ impl Route {
         context: &RouteContext<'_>,
         dispatch: &mut StrategyDispatch,
         metadata: Option<&Json>,
-    ) -> PyResult<DeploymentSpec> {
+    ) -> Result<DeploymentSpec, PyErr> {
         match self {
             Self::BuiltIn(resolved) => {
                 let mut random = StdRng::try_from_rng(&mut SysRng).map_err(invalid)?;
