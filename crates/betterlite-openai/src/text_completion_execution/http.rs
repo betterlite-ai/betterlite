@@ -4,8 +4,14 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::{CompletionExecutor, CompletionSend};
+use crate::text_completion_transport::{
+    error::{TextCompletionError, TextCompletionFailure},
+    stream::{StreamState, tracked_stream},
+};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::transport_error::TransportError;
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
@@ -219,7 +225,7 @@ async fn streamed_completion(
     facts: &Mutex<Option<UpstreamFacts>>,
 ) -> Result<RawCompletion, SdkError> {
     let started = Instant::now();
-    let response = client.send(request).await.map_err(sdk_other)?;
+    let response = client.send(request).await.map_err(stream_transport)?;
     let elapsed = started.elapsed();
     let status = response.response.status().as_u16();
     let headers = response.response.headers().clone();
@@ -266,4 +272,27 @@ where
     SdkError::Other {
         message: source.to_string(),
     }
+}
+
+fn stream_transport(source: TransportError) -> SdkError {
+    if matches!(
+        source,
+        TransportError::Deadline(_) | TransportError::ConnectTimeout(_)
+    ) {
+        return status_error(408, HeaderMap::new(), b"Request timed out.");
+    }
+    sdk_other(source)
+}
+
+pub async fn open_stream(
+    executor: &CompletionExecutor,
+    call: CompletionSend<'_>,
+) -> Result<StreamState<TextCompletionError>, TextCompletionFailure> {
+    let mut keyed = call.deployment.clone();
+    keyed.api_key.clone_from(&call.request.api_key);
+    let transport = executor.transport(&keyed, &Arc::default());
+    let provider = executor.route(call.deployment).text_provider();
+    let begun = transport.begin(call.request, provider, &mut *call.logger)?;
+    let sent = transport.send(&begun, None).await?;
+    tracked_stream(&begun, sent, call.logger)
 }

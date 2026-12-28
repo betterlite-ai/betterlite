@@ -1,0 +1,13 @@
+general_settings:
+  master_key: sk-priority-master
+  token_rate_limit_type: output
+litellm_settings:
+  callbacks: [dynamic_rate_limiter_v3]
+model_list:
+  - model_name: limited-chat
+    litellm_params:
+      model: openai/gpt-4o-mini
+      api_base: "{{upstream}}"
+      api_key: oracle-key
+      tpm: 3
+router_settings: {num_retries: 0}
