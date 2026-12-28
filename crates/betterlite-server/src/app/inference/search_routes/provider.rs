@@ -50,6 +50,18 @@ impl SearchClient {
         .await
     }
 
+    // The search adapter already discarded every caller credential and bound the selected tool's values.
+    pub(super) async fn selected(&self, mut params: RequestMap) -> Result<Json, RouterError> {
+        let attempt = SearchAttempt {
+            search_provider: parameter(&mut params, "search_provider")?
+                .ok_or_else(|| invalid("search_provider"))?,
+            api_key: parameter(&mut params, "api_key")?,
+            api_base: parameter(&mut params, "api_base")?,
+            params,
+        };
+        self.send(attempt).await
+    }
+
     pub(super) async fn send(&self, attempt: SearchAttempt) -> Result<Json, RouterError> {
         let request = arguments(attempt)?;
         let shared = &self.server.shared;

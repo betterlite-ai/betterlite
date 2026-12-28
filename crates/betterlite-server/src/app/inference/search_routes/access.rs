@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::Arc;
 
@@ -5,7 +6,7 @@ use async_trait::async_trait;
 use betterlite_auth::auth_resource_grants::search::{
     GrantResult, can_key_call_search_tool, can_team_call_search_tool,
 };
-use betterlite_auth::auth_team_lookup::error::TeamLookupError;
+use betterlite_auth::auth_team_lookup::error::{Detail, TeamLookupError};
 use betterlite_auth::auth_team_lookup::lookup::{TeamLookup, TeamRequest, TeamSource};
 use betterlite_auth::auth_team_lookup::team::get_team_object;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -15,7 +16,10 @@ use betterlite_core::api::request_principal_metadata::principal::{
 };
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_error::error::details::ApiDetails;
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::proxy_exception::ProxyException;
+use betterlite_sdk::router_completion::types::RouterError;
 use betterlite_server_ops::search_call_routes::ports::{SearchTeamLookup, SearchToolChecks};
 use betterlite_websearch::search_tool_access::authorization::SearchToolGrants;
 use betterlite_websearch::search_tool_access::hook_kwargs::{ParentOtelSpan, SearchCaller};
@@ -177,4 +181,38 @@ impl SearchTeamLookup for ServerTeams {
             None => Err(TeamLookupError::NoDatabase),
         }
     }
+}
+
+// Router attempts carry typed API errors. Keep the lookup's HTTP status and the detail the proxy would send.
+pub(super) fn grant_failure(error: SearchGrantError) -> RouterError {
+    let (status, message, body_type, body_param) = match error {
+        SearchGrantError::Denied(denial) => {
+            (403, denial.message, Some(denial.error_type), denial.param)
+        }
+        SearchGrantError::Team(source) => {
+            let (status, kind) = source.http().unwrap_or((500, Detail::Text));
+            let message = match kind {
+                Detail::Error => {
+                    let detail = BTreeMap::from([("error", source.to_string())]);
+                    match serde_json::to_string(&detail) {
+                        Ok(encoded) => encoded,
+                        Err(failure) => return RouterError::from(failure),
+                    }
+                }
+                Detail::Text => source.to_string(),
+            };
+            (status, message, None, None)
+        }
+    };
+    let context = ErrorContext {
+        message,
+        model: None,
+        provider: None,
+        max_retries: None,
+        num_retries: None,
+        body_type,
+        body_param,
+        body_code: None,
+    };
+    RouterError::from(ErrorClass::Api(Box::new(ApiDetails { context, status })))
 }

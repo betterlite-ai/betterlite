@@ -11,6 +11,7 @@ use std::sync::Arc;
 use axum::Router;
 use betterlite_config::tls::TlsPolicy;
 use betterlite_context::core_settings::CoreSettings;
+use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_http::proxy::pool::ClientPool;
 use betterlite_server_ops::search_call_routes;
 use betterlite_server_ops::search_call_routes::ports::{SearchCallState, SearchTeamLookup};
@@ -23,21 +24,27 @@ use self::tools::RouterSearchTools;
 use super::pre_call::pre_call_step;
 use super::router_calls::RouterCalls;
 use super::router_routing::router_routing;
+use super::user_router::UserRouterSource;
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::state::ServerState;
 
 pub(super) fn routes(state: &Arc<ServerState>, calls: &RouterCalls) -> Router {
     let teams = Arc::new(ServerTeams {
         server: Arc::clone(state),
     });
-    let search = search_router(state, calls, teams);
-    search.merge(decisions_router(state, calls))
+    let users = Arc::new(UserRouterSource {
+        state: Arc::clone(state),
+    });
+    let search = search_router(Arc::clone(&users), calls, teams);
+    search.merge(decisions_router(&users, calls))
 }
 
 fn search_router(
-    state: &Arc<ServerState>,
+    users: Arc<UserRouterSource>,
     calls: &RouterCalls,
     teams: Arc<dyn SearchTeamLookup>,
 ) -> Router {
+    let state = &users.state;
     let shared = &state.shared;
     let client = SearchClient {
         server: Arc::clone(state),
@@ -61,6 +68,15 @@ fn search_router(
                 Arc::clone(&shared.router),
                 Arc::clone(&calls.generic),
             ),
+            users,
         }),
     })
+}
+
+fn refusal(error: UserConfigRefusal) -> ProxyHookError {
+    let status = error.status();
+    let detail = match error {
+        UserConfigRefusal::Invalid { message, .. } | UserConfigRefusal::Build(message) => message,
+    };
+    ProxyHookError::Http { status, detail }
 }

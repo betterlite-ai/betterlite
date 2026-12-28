@@ -17,8 +17,10 @@ use betterlite_config::types::Config;
 use betterlite_core::api::request_destination::RequestData;
 use betterlite_core::api::user_router_ports::UserConfigRefusal;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_router::search_tool_routing::entry::{SearchToolEntry, search_tools_from_value};
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
@@ -28,6 +30,7 @@ use self::admission::{load_config, router_parts};
 use self::error::UserRouterError;
 use crate::app::inference::router_calls::{RouterCalls, calls_over};
 use crate::app::inference::router_completion::{RouterSeam, assemble_completion};
+use crate::health_access_and_connections::credential_scope::reject_os_environ_references;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
@@ -53,6 +56,7 @@ struct LoadedConfig {
     config: Config,
     router_config: Option<Config>,
     cache_responses: bool,
+    search_tools: Vec<SearchToolEntry>,
     executor: ChatExecutor,
     cache: Arc<DualCache<LocalMemoryOps>>,
     construction: RouterConstruction,
@@ -91,7 +95,8 @@ fn assemble(state: &Arc<ServerState>, loaded: LoadedConfig) -> Result<UserRouter
     // cache_responses only switches on a response cache the proxy already holds, never installs one
     let cache_enabled = loaded.cache_responses && shared.response_cache.get().is_some();
     let declared = loaded.router_config.as_ref().unwrap_or(&loaded.config);
-    let parts = router_parts(declared, cache_enabled, loaded.construction);
+    let mut parts = router_parts(declared, cache_enabled, loaded.construction);
+    parts.search_tools = loaded.search_tools;
     let built =
         ProxyRouter::build(parts).map_err(|source| UserRouterError::Router(Box::new(source)))?;
     let router = Arc::new(RouterHandle::new(Some(built)));
@@ -124,13 +129,14 @@ fn assemble(state: &Arc<ServerState>, loaded: LoadedConfig) -> Result<UserRouter
 
 fn prepare(
     environment: &BTreeMap<String, String>,
-    user_config: Json,
+    mut user_config: Json,
     construction: RouterConstruction,
     model_cost: Arc<CatalogStore>,
-) -> Result<LoadedConfig, UserRouterError> {
+) -> Result<LoadedConfig, UserConfigRefusal> {
+    let search_tools = take_search_tools(&mut user_config)?;
     let (config, router_config, cache_responses, carried_construction) =
         load_config(environment, user_config, construction, &model_cost)?;
-    let random = StdRng::try_from_rng(&mut SysRng)?;
+    let random = StdRng::try_from_rng(&mut SysRng).map_err(UserRouterError::Random)?;
     let executor = chat_executor_over(&config, environment, random, model_cost)
         .map_err(|source| UserRouterError::Executor(Box::new(source)))?;
     let memory = LocalMemoryOps::new(CACHE_MAX_SIZE_PER_ITEM_KIB, wall_clock())
@@ -141,8 +147,20 @@ fn prepare(
         config,
         router_config,
         cache_responses,
+        search_tools,
         executor,
         cache: Arc::new(DualCache::new(Arc::new(memory), None, settings)),
         construction: carried_construction,
     })
+}
+
+// This argument bypasses the YAML loader, so it must pass the same environment scan as the remaining arguments.
+fn take_search_tools(config: &mut Json) -> Result<Vec<SearchToolEntry>, UserConfigRefusal> {
+    let Json::Object(fields) = config else {
+        return Err(UserConfigRefusal::from(UserRouterError::NotObject));
+    };
+    let mut argument = JsonObject::new();
+    argument.extend(fields.shift_remove_entry("search_tools"));
+    reject_os_environ_references(&argument).map_err(UserRouterError::Environment)?;
+    search_tools_from_value(argument.shift_remove("search_tools").unwrap_or(Json::Null))
 }
