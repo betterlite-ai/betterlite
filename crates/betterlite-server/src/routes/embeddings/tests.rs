@@ -27,6 +27,7 @@ use std::time::Duration;
 use tempfile::{NamedTempFile, tempdir};
 use tower::ServiceExt as _;
 
+use super::provider_route::embed;
 use super::read_through::resolve;
 use super::{EmbeddingError, embedding_port_failure, embedding_routes, failed_route, render};
 use crate::api::request_intake::IntakeCaller;
@@ -628,17 +629,10 @@ async fn provider_framework_tests_behavior(
     #[case] error_type: &str,
 ) {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap();
-    let response = render(
-        embedding_port_failure(error).route(&redactor),
-        "call-7",
-        None,
-        None,
-    );
+    let failure = embedding_port_failure(error).route(&redactor);
+    let response = render(failure, "call-7", None, None);
     assert_eq!(response.status().as_u16(), status);
-    assert_eq!(
-        response.headers().get("x-litellm-call-id").unwrap(),
-        "call-7"
-    );
+    assert_eq!(response.headers()["x-litellm-call-id"], "call-7");
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let reply: ErrorEnvelope = serde_json::from_slice(&body).unwrap();
     assert_eq!(reply.error.error_type, error_type);
@@ -651,9 +645,16 @@ async fn an_unmocked_embedding_goes_through_the_provider_framework() {
     let executor = executor_for(
         "model_list:\n  - {model_name: emb, litellm_params: {model: nlp_cloud/embed, api_base: 'http://127.0.0.1:1', api_key: k}}\n",
     );
-    let router = embedding_router(Arc::new(executor), None, None, &azure_composition());
+    let azure = azure_composition();
+    let request = super::parse_request(adapters::TEXT.as_bytes()).unwrap();
+    let row = &executor.deployments[0];
+    let direct = embed(&executor, row, &request, &azure, None)
+        .await
+        .unwrap_err();
+    let router = embedding_router(Arc::new(executor), None, None, &azure);
     let body = post(router, adapters::TEXT, StatusCode::NOT_IMPLEMENTED).await;
     let envelope: ErrorEnvelope = serde_json::from_slice(&body).expect("JSON");
+    assert_eq!(direct.to_string(), envelope.error.message);
     assert_eq!(
         envelope.error.message,
         "betterlite does not serve nlp_cloud embeddings yet"
