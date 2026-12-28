@@ -7,7 +7,6 @@ use betterlite_mcp::client::http_transport::error::McpHttpError;
 use betterlite_mcp::client::sdk_transport::error::SdkError;
 use betterlite_openai::request::is_credential_header;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
-use betterlite_server_base::credential_headers::CREDENTIAL_HEADER_NAMES;
 use betterlite_server_mcp::mcp::debug::preview::upstream::{
     BodyState, UpstreamFailure, UpstreamResponse,
 };
@@ -33,7 +32,6 @@ pub(super) fn report_headers(headers: &ResponseHeaders) -> IndexMap<String, Stri
             !is_unsafe_header_name(bare)
                 && !is_credential_header(bare)
                 && bare != "www-authenticate"
-                && !CREDENTIAL_HEADER_NAMES.contains(&bare)
         })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect()

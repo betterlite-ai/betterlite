@@ -6,6 +6,7 @@ use betterlite_mcp::client::http_transport::error::McpHttpError;
 use betterlite_mcp::client::sdk_transport::error::SdkError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use betterlite_server_base::credential_headers::CREDENTIAL_HEADER_NAMES;
 use betterlite_server_mcp::mcp::debug::preview::describe_upstream_http_failure;
 use betterlite_server_mcp::mcp::debug::preview::upstream::UpstreamFailure as _;
 use bytes::Bytes;
@@ -16,16 +17,25 @@ use url::Url;
 
 use super::{Diagnostic, report_headers};
 
+#[test]
+fn hides_gateway_credentials() {
+    let headers: ResponseHeaders = CREDENTIAL_HEADER_NAMES
+        .iter()
+        .map(|name| (format!("llm_provider-{name}"), "private".to_owned()))
+        .collect();
+    assert!(report_headers(&headers).is_empty());
+}
+
 #[rstest]
 #[case::cookie("LLM_PROVIDER-Set-Cookie")]
 #[case::key("llm_provider-X-API-Key")]
+#[case::nested("llm_provider-llm_provider-Authorization")]
+#[case::challenge("llm_provider-WWW-Authenticate")]
+#[case::proxy("llm_provider-Proxy-Authenticate")]
 #[case::access_token("x-access-token")]
 #[case::provider_access_token("llm_provider-x-access-token")]
 #[case::auth_token("x-auth-token")]
 #[case::provider_auth_token("llm_provider-x-auth-token")]
-#[case::nested("llm_provider-llm_provider-Authorization")]
-#[case::challenge("llm_provider-WWW-Authenticate")]
-#[case::proxy("llm_provider-Proxy-Authenticate")]
 fn hides_chained_credentials(#[case] name: &str) {
     let headers: ResponseHeaders = [
         (name.to_owned(), "private".to_owned()),
