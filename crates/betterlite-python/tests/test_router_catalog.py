@@ -38,6 +38,13 @@ METHODS: Final = (
     "update_settings", "get_available_deployment", "async_get_available_deployment",
     "set_custom_routing_strategy",
 )
+RANKED_ROWS: Final[list[dict[str, JsonValue]]] = [
+    {
+        "model_name": "pool", "model_info": {"id": tier, "type": tier},
+        "litellm_params": {"model": "openai/gpt-4o", "tags": [tier], "order": order},
+    }
+    for order, tier in enumerate(("cloud-smart", "deep"), 1)
+]
 
 
 class Dumpable(Protocol):
@@ -534,14 +541,9 @@ def test_select_override(red_pair: Router) -> None:
 
 @pytest.fixture(autouse=False)
 def ranked_router() -> Router:
-    rows: list[dict[str, JsonValue]] = [
-        {
-            "model_name": "pool", "model_info": {"id": tier, "type": tier},
-            "litellm_params": {"model": "openai/gpt-4o", "tags": [tier], "order": order},
-        }
-        for order, tier in enumerate(("cloud-smart", "deep"), 1)
-    ]
-    return Router(rows)
+    router = Router()
+    router.set_model_list(deepcopy(RANKED_ROWS))
+    return router
 
 
 @pytest.mark.parametrize(("settings", "options", "expected"), [
