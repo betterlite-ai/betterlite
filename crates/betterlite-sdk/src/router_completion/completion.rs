@@ -141,13 +141,7 @@ fn sync_arguments(
     start_sync_mirrors(router, &mut params, context)?;
     let model_name = text_field(&params, "model")?.to_owned();
     context.model_name = Some(model_name);
-    finish_arguments(
-        &mut params,
-        parts.clients.as_ref(),
-        context,
-        ClientKind::Sync,
-        router,
-    )
+    finish_arguments(router, &mut params, context, ClientKind::Sync)
 }
 
 async fn check_sync(routing: &dyn Routing, context: &AttemptContext) -> Result<(), RouterError> {

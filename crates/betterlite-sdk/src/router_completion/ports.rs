@@ -5,6 +5,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use chrono::{DateTime, FixedOffset};
+use serde_json::Number;
 
 use super::types::{
     AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, Picked, PreparedHidden,
@@ -42,6 +43,14 @@ pub trait ErrorStamps: Send + Sync {
     fn stamp(&self, error: &mut RouterError, deployment: &Deployment, request: &RequestMap);
 }
 
+// The router's effective settings before default_litellm_params, in seconds.
+#[derive(Clone, Default)]
+pub struct CompletionTimeouts {
+    pub timeout: Option<Number>,
+    pub stream_timeout: Option<Number>,
+    pub request_timeout: Option<Number>,
+}
+
 // B310's fallback walk, which runs each hop through B017's retry loop before moving on.
 #[async_trait]
 pub trait FallbackRuns: Send + Sync {
@@ -59,6 +68,10 @@ pub trait FallbackRuns: Send + Sync {
     // a walk with no live router behind it has no runtime chains, so the settings chains stand
     fn router_chains(&self) -> RouterChains {
         RouterChains::default()
+    }
+
+    fn router_timeouts(&self) -> CompletionTimeouts {
+        CompletionTimeouts::default()
     }
 }
 

@@ -5,7 +5,7 @@ use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
-use super::ports::{ApiBaseLookup, DeploymentClients};
+use super::ports::{ApiBaseLookup, CompletionTimeouts};
 use super::types::{AttemptScope, Deployment, DeploymentSlot, RouterError};
 use super::{ATTEMPTED_TARGETS, CONTENT_BLOCKED, RouterCompletion, SILENT_MODEL};
 use crate::call_setup::RequestMap;
@@ -39,21 +39,22 @@ pub(crate) fn prepare_call(request: &mut RequestMap, attempt: &str) -> Result<St
 
 // _update_kwargs_with_deployment and input_kwargs in LiteLLM's order, with the client its path picks.
 pub(crate) fn finish_arguments(
+    router: &RouterCompletion,
     params: &mut JsonObject,
-    clients: &dyn DeploymentClients,
     context: &mut AttemptContext,
     kind: ClientKind,
-    router: &RouterCompletion,
 ) -> Result<RequestMap, RouterError> {
     context
         .request
         .entry(String::from("messages"))
         .or_insert_with(|| context.messages.clone());
+    let clients = router.parts.clients.as_ref();
     clients.update(&context.deployment, &mut context.request)?;
     let group = context.request.shift_remove_entry("model");
     let defaults = &router.settings.default_litellm_params;
     if !defaults.is_empty() {
-        resolve_timeout(&mut context.request, params, defaults);
+        let timeouts = router.parts.fallbacks.router_timeouts();
+        resolve_timeout(&mut context.request, params, timeouts, defaults);
         router.update_kwargs_with_default_litellm_params(&mut context.request, "metadata")?;
     }
     context.request.shift_remove(SILENT_MODEL);
@@ -72,18 +73,39 @@ pub(crate) fn finish_arguments(
     Ok(take(params))
 }
 
-fn resolve_timeout(request: &mut RequestMap, deployment: &JsonObject, defaults: &JsonObject) {
+fn resolve_timeout(
+    request: &mut RequestMap,
+    deployment: &JsonObject,
+    router: CompletionTimeouts,
+    defaults: &JsonObject,
+) {
     let streaming = matches!(request.get("stream"), Some(Json::Bool(true)));
-    let stream = [&*request, deployment, defaults].map(|source| source.get("stream_timeout"));
-    let ordinary =
-        [&*request, deployment].map(|map| [map.get("timeout"), map.get("request_timeout")]);
-    let timeout = stream
+    let stream_timeout = router.stream_timeout.map(Json::Number);
+    let per_attempt = router.request_timeout.map(Json::Number);
+    let timeout = router.timeout.map(Json::Number);
+    let stream = [
+        request.get("stream_timeout"),
+        deployment.get("stream_timeout"),
+        stream_timeout.as_ref(),
+        per_attempt.as_ref(),
+        defaults.get("stream_timeout"),
+    ];
+    let ordinary = [
+        request.get("timeout"),
+        request.get("request_timeout"),
+        deployment.get("timeout"),
+        deployment.get("request_timeout"),
+        per_attempt.as_ref(),
+        timeout.as_ref(),
+        defaults.get("timeout"),
+    ];
+    let selected = stream
         .into_iter()
         .filter(|_| streaming)
-        .chain(ordinary.into_iter().flatten())
-        .chain([defaults.get("timeout")])
-        .find_map(|field| field.filter(|value| !matches!(value, Json::Null)));
-    if let Some(value) = timeout {
+        .chain(ordinary)
+        .flatten()
+        .find(|value| !matches!(value, Json::Null));
+    if let Some(value) = selected {
         request.insert(String::from("timeout"), value.clone());
     }
 }
