@@ -11,6 +11,13 @@ const TOOLSET_ROUTES: [&str; 2] = [TOOLSET_PATH, TOOLSET_DETAIL_PATH];
 
 pub(super) fn admits(route: &str, method: &str) -> bool {
     (route == "/v1/mcp/make_public" && method == "POST")
+        || matches!(
+            (method, route),
+            (
+                "POST",
+                "/mcp-rest/test/connection" | "/mcp-rest/test/tools/list"
+            )
+        )
         || check_route_access(route, &TOOL_ROUTE_PATTERNS)
         || check_route_access(route, &TOOLSET_ROUTES)
         || classifier::is_mcp_discovery_route(route, Some(method))
