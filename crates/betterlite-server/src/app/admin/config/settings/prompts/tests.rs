@@ -11,6 +11,7 @@ use crate::proxy_logging::testing::proxy_logging_with_limiter;
 use crate::proxy_router::tests::model_id_of;
 use crate::proxy_router::tests::{load_config, router_from_config};
 use crate::routes::tests::state_for;
+use crate::state::ServerState;
 use crate::state::auth_key_lookup::tests::{config, database};
 use crate::state::sdk_callbacks::tests::entry;
 use async_trait::async_trait;
@@ -88,10 +89,14 @@ async fn oneshot_prediction_uses_the_deployment_and_access_view() {
             .overridden_hooks
             .contains(&RequestHook::DeploymentCall)
     }));
+    check_deployment_view(&host, &state);
+}
+
+fn check_deployment_view(host: &Host, state: &ServerState) {
     assert!(host.limiter().is_some());
     assert!(host.access_context().view.is_some());
     let deps = host.access_dependencies();
-    assert!(deps.now > 0.0);
+    assert!(deps.now > 0.0_f64);
     assert_eq!(deps.teams.is_some(), host.resources.ports.is_some());
     assert_eq!(deps.projects.is_some(), host.resources.ports.is_some());
     assert_eq!(
@@ -147,29 +152,20 @@ async fn oneshot_prediction_shares_usage_cache_and_catalog_prices() {
     let model = "claude-sonnet-4-20250514";
     assert_eq!(services.minimum.minimum_tokens(model), 8192);
     assert_eq!(services.billing_time, DateTime::UNIX_EPOCH);
-    assert!(
-        host.resources
-            .prices
-            .public_lookup()
-            .raw_cost_map_entry(model)
-            .is_some()
-    );
+    check_catalog_prices(&host.resources.prices, model).await;
+}
+
+async fn check_catalog_prices(prices: &Prices, model: &str) {
+    assert!(prices.public_lookup().raw_cost_map_entry(model).is_some());
     assert_eq!(
-        host.resources
-            .prices
+        prices
             .resolve_model(model, Some("anthropic"))
             .unwrap()
             .provider,
         "anthropic"
     );
-    assert!(
-        host.resources
-            .prices
-            .deployment_price(None, model)
-            .await
-            .is_none()
-    );
-    check_prices(&host.resources.prices, model).await;
+    assert!(prices.deployment_price(None, model).await.is_none());
+    check_prices(prices, model).await;
 }
 
 async fn check_prices(prices: &Prices, model: &str) {
@@ -228,7 +224,7 @@ async fn prediction(app: &Router, id: &str) -> (StatusCode, String) {
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), 65_536).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
     (status, String::from_utf8(bytes.to_vec()).unwrap())
 }
 
@@ -252,14 +248,20 @@ async fn oneshot_prediction_tracks_catalog_replacements_after_mount() {
     let (status, body) = prediction(&app, &id).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("unsupported_prompt_shape"));
+    check_live_transforms(&app, &state, &id).await;
+    *live.catalog.write().unwrap() = Arc::new(DeploymentCatalog::default());
+    assert_eq!(prediction(&app, &id).await.0, StatusCode::NOT_FOUND);
+}
+
+async fn check_live_transforms(app: &Router, state: &ServerState, id: &str) {
     let callback: Arc<dyn ProxyCallback> = Arc::new(PromptRewrite);
     let source = Arc::new(Rewrites(RwLock::new(Some(Arc::clone(&callback)))));
     add_proxy_callbacks(&state.shared.proxy_logging, Arc::<Rewrites>::clone(&source));
-    let transformed = prediction(&app, &id).await;
+    let transformed = prediction(app, id).await;
     assert!(transformed.1.contains("unsupported_request_transform"));
     *source.0.write().unwrap() = None;
     assert!(
-        prediction(&app, &id)
+        prediction(app, id)
             .await
             .1
             .contains("unsupported_prompt_shape")
@@ -273,13 +275,11 @@ async fn oneshot_prediction_tracks_catalog_replacements_after_mount() {
         .unwrap()
         .insert("registered".to_owned(), callback);
     assert!(
-        prediction(&app, &id)
+        prediction(app, id)
             .await
             .1
             .contains("unsupported_prompt_shape")
     );
-    *live.catalog.write().unwrap() = Arc::new(DeploymentCatalog::default());
-    assert_eq!(prediction(&app, &id).await.0, StatusCode::NOT_FOUND);
 }
 
 struct Rewrites(RwLock<Option<Arc<dyn ProxyCallback>>>);
@@ -301,7 +301,7 @@ impl ProxyCallback for PromptRewrite {
         hooks
     }
 
-    fn class_name(&self) -> &str {
+    fn class_name(&self) -> &'static str {
         "PromptRewrite"
     }
     fn is_base_logger(&self) -> bool {

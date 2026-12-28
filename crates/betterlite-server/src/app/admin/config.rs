@@ -1,6 +1,6 @@
 mod callbacks;
 mod persistence;
-pub(crate) mod settings;
+pub mod settings;
 mod tests;
 
 use std::sync::Arc;
@@ -89,14 +89,14 @@ pub(crate) const PATHS: [&str; 47] = [
 struct Projection(ConfigMap);
 
 impl Projection {
-    fn set<T: Serialize>(&mut self, name: &str, value: T) {
+    fn set(&mut self, name: &str, value: impl Serialize) {
         match serde_json::to_value(value) {
             Ok(field) => self.0.extend([(name.to_owned(), field)]),
             Err(error) => tracing::warn!(%error, name, "could not encode a setting"),
         }
     }
 
-    fn optional<T: Serialize>(&mut self, name: &str, value: Option<T>) {
+    fn optional(&mut self, name: &str, value: Option<impl Serialize>) {
         if let Some(field) = value {
             self.set(name, field);
         }

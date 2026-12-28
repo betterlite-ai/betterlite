@@ -2,19 +2,20 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::super::Projection;
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::types::Config;
-use betterlite_router::retry_policy::policy::RetryPolicy;
-use betterlite_router::router_runtime_settings::applied::AppliedSettings;
-use betterlite_router::router_runtime_settings::{RouterRuntimeSettings, SettingsView};
-use betterlite_server_ops::callback_config::ports::RouterSettingsReader;
-use betterlite_server_ops::config_update::routing_group::RoutingGroupEntry;
-use betterlite_server_ops::deployment_sync_port::DeploymentSyncPort;
+use betterlite_config::{sections::settings::JsonValue, types::Config};
+use betterlite_router::{
+    retry_policy::policy::RetryPolicy,
+    router_runtime_settings::{RouterRuntimeSettings, SettingsView, applied::AppliedSettings},
+};
+use betterlite_server_ops::{
+    callback_config::ports::RouterSettingsReader, config_update::routing_group::RoutingGroupEntry,
+    deployment_sync_port::DeploymentSyncPort,
+};
 
-use crate::router_settings::view::current_values;
-use crate::router_views::RouterViews;
-use crate::routing::latency_observations::latency_settings;
-use crate::state::ServerState;
+use crate::{
+    router_settings::view::current_values, router_views::RouterViews,
+    routing::latency_observations::latency_settings, state::ServerState,
+};
 
 pub(super) struct LiveSettings {
     routers: Arc<RouterViews>,
@@ -49,10 +50,11 @@ impl RouterSettingsReader for LiveSettings {
         }
         let mut latency = self.latency.clone();
         if let Some(JsonValue::Object(arguments)) = settings.0.get("routing_strategy_args") {
-            for (name, value) in &mut latency {
-                if let Some(argument) = arguments.get(name) {
-                    *value = argument.clone();
-                }
+            for (value, argument) in latency
+                .iter_mut()
+                .filter_map(|(name, value)| arguments.get(name).map(|argument| (value, argument)))
+            {
+                value.clone_from(argument);
             }
         }
         let view = SettingsView {
@@ -113,7 +115,6 @@ fn overlay(values: &mut Projection, current: &AppliedSettings) {
 
 fn startup_values(config: &Config) -> BTreeMap<String, JsonValue> {
     let sections = &config.sections;
-    let tags = &sections.tag_routing;
     let mut values = Projection(current_values(config));
     let policies = &sections.retry_policy.model_group_retry_policy;
     let per_group = policies
@@ -125,14 +126,11 @@ fn startup_values(config: &Config) -> BTreeMap<String, JsonValue> {
         "enable_weighted_failover",
         sections.weighted_failover.enabled,
     );
-    values.set(
-        "enable_tag_filtering",
-        tags.enable_tag_filtering.unwrap_or(false),
-    );
-    values.set(
-        "tag_routing_prefix",
-        tags.tag_routing_prefix.as_deref().unwrap_or_default(),
-    );
+    let tags = &sections.tag_routing;
+    let enabled = tags.enable_tag_filtering.unwrap_or(false);
+    let prefix = tags.tag_routing_prefix.as_deref().unwrap_or_default();
+    values.set("enable_tag_filtering", enabled);
+    values.set("tag_routing_prefix", prefix);
     values.0
 }
 

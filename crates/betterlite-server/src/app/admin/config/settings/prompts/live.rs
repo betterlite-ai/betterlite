@@ -16,8 +16,7 @@ use serde::Deserialize;
 use tower::ServiceExt as _;
 
 use super::{Catalog, Host, Prices, Resources};
-use crate::proxy_logging::state::callbacks::callbacks;
-use crate::router_views::RouterViews;
+use crate::{proxy_logging::state::callbacks::callbacks, router_views::RouterViews};
 
 pub(super) struct Predictions {
     pub(super) routers: Arc<RouterViews>,
@@ -55,23 +54,19 @@ impl Predictions {
             .routers
             .current()
             .map(|view| view.router.catalog_snapshot());
-        if let Some(previous) = self.mounted.load().as_ref() {
-            let same = match (&catalog, &previous.catalog) {
+        if let Some(previous) = self.mounted.load().as_ref()
+            && match (&catalog, &previous.catalog) {
                 (Some(new), Some(old)) => Arc::ptr_eq(new, old),
                 (None, None) => true,
                 (None, Some(_)) | (Some(_), None) => false,
-            };
-            if same {
-                return Ok(previous.app.clone());
             }
+        {
+            return Ok(previous.app.clone());
         }
         let mut access = self.aliases.clone();
         if let Some(current) = &catalog {
-            access.deployments = current
-                .models
-                .iter()
-                .map(deployment)
-                .collect::<Result<_, _>>()?;
+            let deployments = current.models.iter().map(deployment);
+            access.deployments = deployments.collect::<Result<_, _>>()?;
         }
         let host = Host {
             resources: Arc::clone(&self.resources),
@@ -88,14 +83,14 @@ impl Predictions {
 }
 
 #[derive(Deserialize)]
-struct Access {
+struct Metadata {
     access_groups: Option<Vec<String>>,
     team_id: Option<String>,
     team_public_model_name: Option<String>,
 }
 
 fn deployment(spec: &DeploymentSpec) -> Result<Deployment, serde_json::Error> {
-    let metadata: Access = serde_json::from_value(serde_json::to_value(&spec.model_info)?)?;
+    let metadata: Metadata = serde_json::from_value(serde_json::to_value(&spec.model_info)?)?;
     Ok(Deployment {
         model_name: spec.model_name.clone(),
         access_groups: metadata.access_groups.unwrap_or_default(),

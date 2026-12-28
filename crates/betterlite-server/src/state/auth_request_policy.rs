@@ -1,6 +1,6 @@
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Once};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 
 use betterlite_auth::request_body_safety::{ModelGrantLookup, ModelGrants};
 use betterlite_config::sections::auth_request_policy::Settings;
@@ -24,9 +24,9 @@ impl PolicySettings for Settings {
 
 // Authentication reads the last commit even while an unrelated field update owns the live lock.
 pub struct RunningSettings {
-    pub(crate) seed: Once,
-    pub(crate) committed: Mutex<SettingsStore>,
-    pub(crate) storage: AtomicBool,
+    pub seed: Once,
+    pub committed: Mutex<SettingsStore>,
+    pub storage: AtomicBool,
     // A field write can restore the same live values after a reload read a different database row.
     pub field_revision: AtomicU64,
 }
@@ -44,10 +44,9 @@ impl From<&ProxyConfigState> for RunningSettings {
 
 impl RunningSettings {
     pub(crate) fn general(&self) -> MutexGuard<'_, SettingsStore> {
-        match self.committed.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
+        self.committed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn publish(&self, config: &ProxyConfigState) {
@@ -66,9 +65,8 @@ impl PolicySettings for LivePolicy {
     fn current(&self) -> Settings {
         let current = self.snapshot.general();
         let list = |key: &str| {
-            current.get(key).and_then(|value| {
-                serde_json::from_value(value.clone()).unwrap_or_else(|_invalid| Some(Vec::new()))
-            })
+            let value = current.get(key)?;
+            serde_json::from_value(value.clone()).unwrap_or_else(|_invalid| Some(Vec::new()))
         };
         Settings {
             allowed_ips: list("allowed_ips"),
@@ -91,8 +89,8 @@ pub struct Slot {
 }
 
 impl fmt::Debug for Slot {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.debug_struct("Slot").finish_non_exhaustive()
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Slot").finish_non_exhaustive()
     }
 }
 

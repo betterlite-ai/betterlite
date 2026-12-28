@@ -11,8 +11,9 @@ use axum::{
 };
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_config::sections::settings::{DbRow, JsonValue, Section};
-use betterlite_server_mcp::proxy_config_state::database::SectionWrite;
+use betterlite_server_mcp::proxy_config_state::database::{ConfigStateDatabase, SectionWrite};
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
+use betterlite_server_ops::config_fields::ports::ConfigFieldRows;
 use betterlite_server_ops::config_overlay_port::{ConfigOverlayPort, ConfigOverlayPortError};
 use betterlite_server_ops::coordination_redis_routes::read::settings_response;
 use betterlite_server_ops::plugin_routes::headers::KeyHeaderName as _;
@@ -61,8 +62,8 @@ async fn oneshot_remount_keeps_the_published_ip_policy() {
         current
             .general_settings
             .apply_db_row(DbRow::GeneralSettings, ips);
-        state.shared.config_sync.policy.publish(&current);
-    }
+        state.shared.config_sync.policy.publish(&current)
+    };
     let remount = SettingsSlot::new(&loaded, &state.shared);
     let policy = remount
         .policy
@@ -154,20 +155,7 @@ async fn oneshot_field_writer_keeps_non_general_rows_separate() {
     )
     .await;
     let db = persistence::fields(&state).database.unwrap();
-    let environment = BTreeMap::from([("FEATURE".to_owned(), JsonValue::Bool(true))]);
-    let sealed = db.store.seal_environment(&environment).unwrap();
-    assert_eq!(sealed, environment);
-    db.store
-        .merge_environment_variables(&sealed, &BTreeSet::new())
-        .await
-        .unwrap();
-    let saved = db
-        .rows
-        .config_param("environment_variables")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(saved.get("FEATURE"), environment.get("FEATURE"));
+    assert_environment_row(db.store.as_ref(), db.rows.as_ref()).await;
     let general = serde_json::from_str(r#"{"allowed_ips":["10.0.0.1"]}"#).unwrap();
     db.store
         .insert_config(&[("general_settings".to_owned(), general)])
@@ -191,6 +179,22 @@ async fn oneshot_field_writer_keeps_non_general_rows_separate() {
     drop(state);
     service.service.shutdown().await;
     fixture.close_async().await.unwrap();
+}
+
+async fn assert_environment_row(store: &dyn ConfigStateDatabase, rows: &dyn ConfigFieldRows) {
+    let environment = BTreeMap::from([("FEATURE".to_owned(), JsonValue::Bool(true))]);
+    let sealed = store.seal_environment(&environment).unwrap();
+    assert_eq!(sealed, environment);
+    store
+        .merge_environment_variables(&sealed, &BTreeSet::new())
+        .await
+        .unwrap();
+    let saved = rows
+        .config_param("environment_variables")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved.get("FEATURE"), environment.get("FEATURE"));
 }
 
 #[rstest]

@@ -22,9 +22,9 @@ use rust_decimal::Decimal;
 use std::sync::{Arc, PoisonError};
 
 use super::Resources;
-use crate::cost_service::CostService;
-use crate::spend::{
-    reports::query_service::query_raw_rows, runtime::pricing::SpendPricingSource as _,
+use crate::{
+    cost_service::CostService,
+    spend::{reports::query_service::query_raw_rows, runtime::pricing::SpendPricingSource as _},
 };
 
 pub(super) struct Rows(pub(super) Arc<PostgresStore>);
@@ -39,8 +39,12 @@ impl RawRows for Rows {
 pub(super) struct Prices(pub(super) Arc<CostService<ProviderFormulas>>);
 
 impl SavingsPricingContext for Prices {
-    fn resolve_model(&self, model: &str, provider: Option<&str>) -> Option<ModelIdentity> {
-        self.0.resolve_model(model, provider)
+    fn resolve_model(
+        &self,
+        model: &str,
+        custom_llm_provider: Option<&str>,
+    ) -> Option<ModelIdentity> {
+        self.0.resolve_model(model, custom_llm_provider)
     }
     async fn deployment_price(
         &self,
@@ -72,8 +76,15 @@ impl<'prices> From<&'prices Prices> for CatalogCacheCostService<'prices> {
 }
 
 impl CacheCostService for Prices {
-    fn buckets(&self, prefix: i64, suffix: i64, read: i64, ttl: u32) -> CacheTokenBuckets {
-        CatalogCacheCostService::from(self).buckets(prefix, suffix, read, ttl)
+    fn buckets(
+        &self,
+        prefix_tokens: i64,
+        suffix_tokens: i64,
+        read_tokens: i64,
+        ttl_seconds: u32,
+    ) -> CacheTokenBuckets {
+        let service = CatalogCacheCostService::from(self);
+        service.buckets(prefix_tokens, suffix_tokens, read_tokens, ttl_seconds)
     }
     fn scenario(
         &self,

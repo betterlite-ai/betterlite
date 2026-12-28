@@ -15,6 +15,7 @@ use betterlite_secret_managers::{
 };
 use betterlite_server_base::auth_context::testing::master_caller;
 use betterlite_server_management::config_override_support::environment::EnvironmentSnapshot;
+use betterlite_server_ops::settings_api::SettingsState;
 use betterlite_server_ops::vault_config_routes::{self, PROBE_PATH};
 use rstest::rstest;
 
@@ -32,7 +33,7 @@ impl HttpExchange for Probe {
         })
     }
     fn send_blocking(&self, _request: HttpRequest) -> Result<HttpResponse, HttpError> {
-        panic!("probe should use the async transport")
+        Err(HttpError::BlockingInAsyncRuntime)
     }
 }
 
@@ -86,27 +87,7 @@ async fn oneshot_probes_follow_managers_selected_before_mount_and_on_reload() {
             ("CYBERARK_API_KEY".to_owned(), "secret".to_owned()),
         ]),
     };
-    let installed = {
-        let mut vault = startup.vault.runtime.lock().unwrap();
-        vault
-            .control
-            .initialize(KeyManagementSystem::HashicorpVault, &env)
-            .unwrap();
-        vault.control.vault_client().unwrap()
-    };
-    let mut mounted = settings::build(&state);
-    let active = mounted
-        .vault
-        .runtime
-        .lock()
-        .unwrap()
-        .control
-        .vault_client()
-        .unwrap();
-    assert!(Arc::ptr_eq(&installed, &active));
-    assert!(Arc::clone(&installed).cyberark_client().is_none());
-    let vault_writer: Arc<dyn StoredKeyWriter> = installed;
-    assert_selected_writer(&state, &vault_writer);
+    let mut mounted = mount_with_vault(&state, &startup, &env);
     mounted.vault.exchange = Arc::new(Probe);
     let app = vault_config_routes::router(mounted.vault).layer(Extension(master_caller()));
     let (status, _) = send(&app, Method::POST, PROBE_PATH, None, "").await;
@@ -133,4 +114,33 @@ async fn oneshot_probes_follow_managers_selected_before_mount_and_on_reload() {
     assert_selected_writer(&state, &cyberark_writer);
     let (again, _) = send(&app, Method::POST, PROBE_PATH, None, "").await;
     assert_eq!(again, StatusCode::BAD_REQUEST);
+}
+
+fn mount_with_vault(
+    state: &Arc<ServerState>,
+    startup: &SettingsState,
+    environment: &EnvironmentSnapshot,
+) -> SettingsState {
+    let installed = {
+        let mut vault = startup.vault.runtime.lock().unwrap();
+        vault
+            .control
+            .initialize(KeyManagementSystem::HashicorpVault, environment)
+            .unwrap();
+        vault.control.vault_client().unwrap()
+    };
+    let mounted = settings::build(state);
+    let active = mounted
+        .vault
+        .runtime
+        .lock()
+        .unwrap()
+        .control
+        .vault_client()
+        .unwrap();
+    assert!(Arc::ptr_eq(&installed, &active));
+    assert!(Arc::clone(&installed).cyberark_client().is_none());
+    let vault_writer: Arc<dyn StoredKeyWriter> = installed;
+    assert_selected_writer(state, &vault_writer);
+    mounted
 }

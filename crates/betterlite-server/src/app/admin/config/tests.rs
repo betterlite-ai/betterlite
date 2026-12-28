@@ -268,22 +268,7 @@ async fn oneshot_callbacks_read_live_router_settings() {
             .install(router_from_config(&loaded, false))
     );
     let reply = callback_reply(&app).await;
-    assert_eq!(
-        reply.router_settings.get("num_retries"),
-        Some(&JsonValue::from(4_i64))
-    );
-    assert_eq!(
-        reply.router_settings.get("enable_weighted_failover"),
-        Some(&JsonValue::Bool(true))
-    );
-    assert_eq!(
-        reply.router_settings.get("tag_routing_prefix"),
-        Some(&JsonValue::from("group-"))
-    );
-    assert_eq!(
-        reply.router_settings.get("model_group_retry_policy"),
-        Some(&serde_json::from_str::<JsonValue>("{}").unwrap())
-    );
+    assert_callback_defaults(&reply);
     let router = state.shared.router.get().unwrap();
     let values = BTreeMap::from([
         ("num_retries".to_owned(), JsonValue::from(0_i64)),
@@ -302,6 +287,25 @@ async fn oneshot_callbacks_read_live_router_settings() {
     assert_eq!(
         updated.router_settings.get("tag_routing_prefix"),
         reply.router_settings.get("tag_routing_prefix")
+    );
+}
+
+fn assert_callback_defaults(reply: &CallbackReply) {
+    assert_eq!(
+        reply.router_settings.get("num_retries"),
+        Some(&JsonValue::from(4_i64))
+    );
+    assert_eq!(
+        reply.router_settings.get("enable_weighted_failover"),
+        Some(&JsonValue::Bool(true))
+    );
+    assert_eq!(
+        reply.router_settings.get("tag_routing_prefix"),
+        Some(&JsonValue::from("group-"))
+    );
+    assert_eq!(
+        reply.router_settings.get("model_group_retry_policy"),
+        Some(&serde_json::from_str::<JsonValue>("{}").unwrap())
     );
 }
 
@@ -549,10 +553,7 @@ async fn oneshot_latency_arguments_include_the_router_defaults() {
     );
     let app = routes::tests::router(state, Router::new(), Router::new());
     let reply = callback_reply(&app).await;
-    let args = reply
-        .router_settings
-        .get("routing_strategy_args")
-        .unwrap()
+    let args = reply.router_settings["routing_strategy_args"]
         .as_str()
         .unwrap();
     let values: BTreeMap<String, JsonValue> = serde_json::from_str(args).unwrap();

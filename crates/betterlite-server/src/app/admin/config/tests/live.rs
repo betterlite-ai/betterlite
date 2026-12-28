@@ -118,17 +118,14 @@ async fn oneshot_ui_patch_publishes_to_the_live_general_settings() {
 async fn disable_storage(state: &Arc<ServerState>) {
     let ports = settings::build(state);
     let live = &state.shared.config_sync.live_config;
-    assert!(ports.sso.store_model_in_db.enabled());
     assert!(ports.coordination.config.lock().await.store_model_in_db);
-    assert!(ports.ui.config.store_model_in_db());
-    assert!(ports.theme.storage.store_model_in_db());
     let callback = callbacks::settings(state);
-    let reading = live.lock().await;
+    let initial_guard = live.lock().await;
     assert!(callback.store_model_in_db.store_model_in_db());
     assert!(ports.sso.store_model_in_db.enabled());
     assert!(ports.ui.config.store_model_in_db());
     assert!(ports.theme.storage.store_model_in_db());
-    drop(reading);
+    drop(initial_guard);
     let mut updating = live.lock().await;
     updating.store_model_in_db = false;
     // A stored request to enable storage has not changed the running flag yet.
@@ -141,9 +138,9 @@ async fn disable_storage(state: &Arc<ServerState>) {
     assert!(!ports.sso.store_model_in_db.enabled());
     assert!(!ports.ui.config.store_model_in_db());
     assert!(!ports.theme.storage.store_model_in_db());
-    let reading = live.lock().await;
+    let final_guard = live.lock().await;
     assert!(!callback.store_model_in_db.store_model_in_db());
-    drop(reading);
+    drop(final_guard);
 }
 
 #[rstest]
@@ -311,7 +308,7 @@ async fn concurrent_save(state: &ServerState) -> LivePolicy {
 async fn check_saved_values(policy: &LivePolicy) {
     let current = policy.store.state.config.lock().await;
     let settings = &current.general_settings;
-    let snapshot = current.snapshot.get("general_settings").unwrap();
+    let snapshot = &current.snapshot["general_settings"];
     assert_eq!(
         settings.get("max_parallel_requests"),
         Some(&JsonValue::from(9_i64))
@@ -440,7 +437,7 @@ async fn oneshot_callbacks_read_saved_strategy_alias_and_routing_groups() {
         Some(&JsonValue::from("least-busy"))
     );
     assert_eq!(
-        saved.get("model_group_alias").unwrap().get("fast"),
+        saved["model_group_alias"].get("fast"),
         Some(&JsonValue::from("route-fast"))
     );
     let groups: JsonValue = serde_json::from_str(r#"[
@@ -601,10 +598,10 @@ pub(super) async fn ip_request(
     ip: Option<&str>,
     status: StatusCode,
 ) -> Bytes {
-    let (method, body) = match ip {
-        Some(address) => (Method::POST, Body::from(format!(r#"{{"ip":"{address}"}}"#))),
-        None => (Method::GET, Body::empty()),
-    };
+    let (method, body) = ip.map_or_else(
+        || (Method::GET, Body::empty()),
+        |address| (Method::POST, Body::from(format!(r#"{{"ip":"{address}"}}"#))),
+    );
     let request = Request::builder()
         .method(method)
         .uri(path)
@@ -646,7 +643,16 @@ async fn oneshot_allowed_ip_changes_apply_to_the_next_authenticated_request() {
     ip_request(&app, first, get, None, StatusCode::FORBIDDEN).await;
     let bytes = ip_request(&app, second, get, None, StatusCode::OK).await;
     let list: BTreeMap<String, Vec<String>> = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(list.get("data").unwrap(), &[second]);
+    assert_eq!(&list["data"], &[second]);
+    assert_reloaded_allowlist(&app, &state, first, second).await;
+    drop(app);
+    drop(state);
+    started.service.shutdown().await;
+    fixture.close_async().await.unwrap();
+}
+
+async fn assert_reloaded_allowlist(app: &Router, state: &ServerState, first: &str, second: &str) {
+    let get = GET_ALLOWED_IPS_PATH;
     let row = BTreeMap::from([(
         "allowed_ips".to_owned(),
         JsonValue::Array(vec![JsonValue::from(first)]),
@@ -656,11 +662,11 @@ async fn oneshot_allowed_ip_changes_apply_to_the_next_authenticated_request() {
         .apply_db_row(DbRow::GeneralSettings, row);
     state.shared.config_sync.policy.publish(&live);
     drop(live);
-    ip_request(&app, second, get, None, StatusCode::FORBIDDEN).await;
-    let fresh = ip_request(&app, first, get, None, StatusCode::OK).await;
+    ip_request(app, second, get, None, StatusCode::FORBIDDEN).await;
+    let fresh = ip_request(app, first, get, None, StatusCode::OK).await;
     let stored: BTreeMap<String, Vec<String>> = serde_json::from_slice(&fresh).unwrap();
-    assert_eq!(stored.get("data").unwrap(), &[first]);
-    let stage = AuthRequestPolicyStageInput {
+    assert_eq!(&stored["data"], &[first]);
+    let input = AuthRequestPolicyStageInput {
         context: master_caller(),
         content_length: None,
         forwarded_for: Some(second.to_owned()),
@@ -670,15 +676,11 @@ async fn oneshot_allowed_ip_changes_apply_to_the_next_authenticated_request() {
         body: Bytes::new(),
         slot: Some(state.auth_request_policy.clone()),
     };
-    let diagnostic = format!("{stage:?}");
+    let diagnostic = format!("{input:?}");
     assert!(diagnostic.contains("has_slot: true"));
     assert!(!diagnostic.contains(first));
     let policy = state.auth_request_policy.settings.current();
     assert_eq!(policy.allowed_ips.unwrap(), [first]);
-    drop(app);
-    drop(state);
-    started.service.shutdown().await;
-    fixture.close_async().await.unwrap();
 }
 
 #[derive(Default)]
@@ -709,7 +711,7 @@ impl ProxyCallback for WebLogger {
     fn overrides(&self) -> HookOverrides {
         HookOverrides::default()
     }
-    fn class_name(&self) -> &str {
+    fn class_name(&self) -> &'static str {
         "WebSearchInterceptionLogger"
     }
     fn is_base_logger(&self) -> bool {
@@ -808,7 +810,9 @@ impl SecretManagerSelection for UnusedManager {
         _kind: KeyManagementSystem,
         _environment: &EnvironmentSnapshot,
     ) -> Result<(), SecretManagerInitError> {
-        panic!("no manager initialization")
+        Err(SecretManagerInitError {
+            message: "unexpected manager initialization".to_owned(),
+        })
     }
 }
 

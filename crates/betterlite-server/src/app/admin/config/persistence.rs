@@ -93,7 +93,9 @@ fn apply_saved(
     ] {
         if *current == before {
             *current = after;
-        } else if before != after {
+            continue;
+        }
+        if before != after {
             let changes = changed_section_keys(&row(section, &before), &row(section, &after));
             if let Some(merged) =
                 merge_section_values(&row(section, current), &changes.changed, &changes.removed)
@@ -122,20 +124,20 @@ fn reconcile(current: &mut ConfigMap, baseline: &ConfigMap, saved: ConfigMap) {
         if original == Some(&value) {
             continue;
         }
-        if let (Some(JsonValue::Object(live)), JsonValue::Object(next)) =
-            (current.get_mut(&name), &value)
-        {
-            let before = original.and_then(JsonValue::as_object);
-            live.retain(|key, _| {
-                next.contains_key(key) || before.is_none_or(|old| !old.contains_key(key))
-            });
-            for (key, field) in next {
-                if before.and_then(|old| old.get(key)) != Some(field) {
-                    live.insert(key.clone(), field.clone());
-                }
+        match (current.get_mut(&name), value) {
+            (Some(JsonValue::Object(live)), JsonValue::Object(next)) => {
+                let before = original.and_then(JsonValue::as_object);
+                live.retain(|key, _| {
+                    next.contains_key(key) || before.is_none_or(|old| !old.contains_key(key))
+                });
+                live.extend(
+                    next.into_iter()
+                        .filter(|(key, field)| before.and_then(|old| old.get(key)) != Some(field)),
+                );
             }
-        } else {
-            current.insert(name, value);
+            (_, replacement) => {
+                current.insert(name, replacement);
+            }
         }
     }
 }

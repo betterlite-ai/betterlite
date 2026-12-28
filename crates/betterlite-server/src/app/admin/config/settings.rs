@@ -11,8 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 use async_trait::async_trait;
 use axum::{Extension, Router, body::Body, http::Request};
 use betterlite_auth::auth_identity::records::Principal;
-use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::types::Config;
+use betterlite_config::{sections::settings::JsonValue, types::Config};
 use betterlite_server_base::{auth_context::AuthContext, key_fields::values::Amount};
 use betterlite_server_management::{
     config_override_support::environment::RuntimeEnvironment,
@@ -30,12 +29,14 @@ use tokio::sync::Mutex as AsyncMutex;
 use tower::ServiceExt as _;
 
 use super::Projection;
-use crate::proxy_logging::state::callbacks::callbacks;
-use crate::routes::with_request_timeout;
-use crate::shared_ports::audit::ConfigAuditLog;
-use crate::state::{ServerState, auth_request_policy::LivePolicy, shared::Shared};
+use crate::{
+    proxy_logging::state::callbacks::callbacks,
+    routes::with_request_timeout,
+    shared_ports::audit::ConfigAuditLog,
+    state::{ServerState, auth_request_policy::LivePolicy, shared::Shared},
+};
 
-pub(crate) struct SettingsSlot {
+pub struct SettingsSlot {
     pub(crate) policy: Arc<LivePolicy>,
     routers: Mutex<Option<Arc<SettingsRouters>>>,
     teams: Arc<Teams>,
@@ -45,22 +46,22 @@ impl SettingsSlot {
     pub(crate) fn new(config: &Config, shared: &Shared) -> Self {
         let snapshot = Arc::clone(&shared.config_sync.policy);
         snapshot.seed.call_once(|| {
-            if let Ok(mut initial) = shared.config_sync.live_config.try_lock() {
-                // In-memory servers have no file overlay. A remount must preserve even an empty policy.
-                if initial.config_file_path.as_os_str().is_empty()
-                    && initial.general_settings.iter().next().is_none()
-                {
-                    initial.general_settings.load_yaml(initial_policy(config));
-                }
-                snapshot.publish(&initial);
+            let Ok(mut initial) = shared.config_sync.live_config.try_lock() else {
+                return;
+            };
+            // In-memory servers have no file overlay. A remount must preserve even an empty policy.
+            if initial.config_file_path.as_os_str().is_empty()
+                && initial.general_settings.iter().next().is_none()
+            {
+                initial.general_settings.load_yaml(initial_policy(config));
             }
-        });
-        let policy = Arc::new(LivePolicy {
-            store: Arc::clone(&shared.general_settings),
-            snapshot,
+            snapshot.publish(&initial);
         });
         Self {
-            policy,
+            policy: Arc::new(LivePolicy {
+                store: Arc::clone(&shared.general_settings),
+                snapshot,
+            }),
             routers: Mutex::default(),
             teams: Arc::default(),
         }
@@ -77,11 +78,8 @@ fn initial_policy(config: &Config) -> BTreeMap<String, JsonValue> {
     fields.optional("allowed_routes", policy.allowed_routes.as_ref());
     fields.optional("max_request_size_mb", policy.max_request_size_mb);
     fields.optional("max_response_size_mb", policy.max_response_size_mb);
-    let headers = &config.sections.auth_headers;
-    fields.optional(
-        "litellm_key_header_name",
-        headers.custom_key_header_name.as_ref(),
-    );
+    let custom_header = &config.sections.auth_headers.custom_key_header_name;
+    fields.optional("litellm_key_header_name", custom_header.as_ref());
     fields.0
 }
 

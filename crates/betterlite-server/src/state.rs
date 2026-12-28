@@ -165,7 +165,7 @@ pub struct ServerState {
     pub request_setup: request_setup::Slot,
     pub sdk_callbacks: sdk_callbacks::Slot,
     pub self_hosted_runtime: self_hosted_runtime::Slot,
-    pub(crate) settings: SettingsSlot,
+    pub settings: SettingsSlot,
     pub spend_runtime: spend_runtime::Slot,
     // the server's one subscription runtime, shared by every chatgpt and github_copilot deployment
     pub subscription_runtime: Arc<SubscriptionRuntime>,
@@ -176,6 +176,7 @@ pub struct ServerState {
 }
 
 impl ServerState {
+    // the slots resolve their settings once here, so a request never reads the config again
     #[expect(
         clippy::too_many_lines,
         reason = "one Slot::new per planned state entry"

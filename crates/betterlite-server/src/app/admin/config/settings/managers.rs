@@ -1,6 +1,5 @@
-use std::fmt::Display;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::{fmt::Display, path::PathBuf};
 
 use betterlite_config::sections::key_management_settings::Settings;
 use betterlite_config::tls::{TlsPolicy, Verification};
@@ -39,8 +38,7 @@ use betterlite_server_ops::{
 };
 use tokio::time::Instant;
 
-use crate::state::ServerState;
-use crate::state::audit_sink::Parts;
+use crate::state::{ServerState, audit_sink::Parts};
 
 type Vault = HashicorpSecretManager<VaultHttpTransport>;
 type Cyber = CyberArkSecretManager<ConjurHttpTransport>;
@@ -147,7 +145,7 @@ impl SecretManagerSelection for Control {
     fn initialize(
         &mut self,
         kind: KeyManagementSystem,
-        env: &EnvironmentSnapshot,
+        environment: &EnvironmentSnapshot,
     ) -> Result<(), SecretManagerInitError> {
         let exchange = Arc::clone(&self.exchange);
         let clock = Arc::new(Instant::now);
@@ -157,11 +155,12 @@ impl SecretManagerSelection for Control {
                     exchange,
                     tls: self.tls.clone(),
                 };
-                let vault = Vault::new(&env.values, transport, clock);
+                let vault = Vault::new(&environment.values, transport, clock);
                 manager_ports(vault, SecretManagerClient::Vault)
             }
             KeyManagementSystem::Cyberark => {
-                let cyber = Cyber::new(&env.values, ConjurHttpTransport { exchange }, clock);
+                let cyber =
+                    Cyber::new(&environment.values, ConjurHttpTransport { exchange }, clock);
                 manager_ports(cyber, SecretManagerClient::CyberArk)
             }
             KeyManagementSystem::AwsKms
