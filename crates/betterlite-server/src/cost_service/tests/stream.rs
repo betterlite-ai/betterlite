@@ -602,7 +602,7 @@ async fn hidden_custom_usage(#[case] tier: CustomTier, #[case] charge: Decimal) 
 }
 
 fn assert_custom_tier(text: &str, tier: &CustomTier) {
-    if matches!(tier, CustomTier::ReportedCost | CustomTier::WithUsage) {
+    if matches!(tier, CustomTier::ReportedCost) {
         return;
     }
     let mut frames = text.lines().filter_map(|line| line.strip_prefix("data: "));
@@ -612,7 +612,9 @@ fn assert_custom_tier(text: &str, tier: &CustomTier) {
     let following = second.choices.first().unwrap().delta.as_ref().unwrap();
     assert_eq!(initial.role.as_deref(), Some("assistant"));
     assert_eq!(following.role, None);
-    let (update, message) = if matches!(tier, CustomTier::Separate) {
+    let (update, message) = if matches!(tier, CustomTier::WithUsage) {
+        (&first, initial)
+    } else if matches!(tier, CustomTier::Separate) {
         (&second, initial)
     } else {
         (&first, following)
@@ -621,7 +623,9 @@ fn assert_custom_tier(text: &str, tier: &CustomTier) {
     assert_eq!(update.service_tier.as_deref(), Some("default"));
     let choice = update.choices.first().unwrap();
     let delta = choice.delta.as_ref().unwrap();
-    assert_eq!(delta.content.as_deref().unwrap_or_default(), "");
+    if !matches!(tier, CustomTier::WithUsage) {
+        assert_eq!(delta.content.as_deref().unwrap_or_default(), "");
+    }
     let fields = choice.provider_fields().unwrap();
     assert_eq!(
         fields.get("service_tier").unwrap().as_str(),

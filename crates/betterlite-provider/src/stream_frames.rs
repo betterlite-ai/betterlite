@@ -20,7 +20,6 @@ use betterlite_streaming::stream_chunk_shaping::records::{
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream, Stream};
-use serde_json::json;
 use uuid::Uuid;
 
 use crate::bedrock_dispatch::frames::projection::typed_frame;
@@ -172,15 +171,12 @@ fn frame<S>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) ->
         &frames.model,
         frames.include_usage,
     );
-    let encoded = projected.and_then(|frame| match (frame, served) {
-        (Some(mut value), Some(tier)) => {
-            if let Some(fields) = value.as_object_mut() {
-                fields.insert("service_tier".to_owned(), json!(tier));
-            }
-            serde_json::to_string(&value).map(Some)
+    let encoded = projected.and_then(|frame| match served {
+        Some(tier) => {
+            let fields = frame.map(serde_json::from_value).transpose()?;
+            tier_envelope(chunk, tier, fields).map(Some)
         }
-        (None, Some(tier)) => tier_envelope(chunk, tier).map(Some),
-        (frame, None) => frame.as_ref().map(serde_json::to_string).transpose(),
+        None => frame.as_ref().map(serde_json::to_string).transpose(),
     });
     match encoded {
         Ok(Some(text)) => Step::Frame(format!("data: {text}\n\n").into_bytes()),

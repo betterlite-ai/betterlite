@@ -1,4 +1,4 @@
-use serde_json::json;
+use serde::Serialize;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -149,31 +149,84 @@ impl StreamWrapper {
     }
 }
 
+#[derive(Serialize)]
+struct TierEnvelope<'frame> {
+    id: &'frame str,
+    object: &'frame str,
+    created: i64,
+    model: &'frame str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    system_fingerprint: Option<&'frame str>,
+    choices: Vec<TierChoice<'frame>>,
+    service_tier: &'frame str,
+}
+
+#[derive(Serialize)]
+struct TierChoice<'frame> {
+    index: i64,
+    delta: TierDelta<'frame>,
+}
+
+#[derive(Serialize)]
+struct TierDelta<'frame> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    role: Option<&'frame str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    content: Option<&'frame str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    provider_specific_fields: Option<&'frame JsonObject>,
+}
+
 // Keep provider metadata nested so an "error" field cannot turn a tier update into a stream failure.
-pub fn tier_envelope(chunk: &StreamChunk, tier: &str) -> serde_json::Result<String> {
-    let choices: Vec<_> = chunk
+pub fn tier_envelope(
+    chunk: &StreamChunk,
+    tier: &str,
+    projected: Option<JsonObject>,
+) -> serde_json::Result<String> {
+    if let Some(mut fields) = projected {
+        fields.insert(
+            "service_tier".to_owned(),
+            JsonValue::String(tier.to_owned()),
+        );
+        preserve_tier_fields(chunk, &mut fields);
+        return serde_json::to_string(&fields);
+    }
+    let choices = chunk
         .choices
         .iter()
-        .map(|choice| {
-            json!({
-                "index": choice.index,
-                "delta": {
-                    "role": choice.delta.role,
-                    "content": choice.delta.content,
-                    "provider_specific_fields": choice.delta.provider_specific_fields,
-                }
-            })
+        .map(|choice| TierChoice {
+            index: choice.index,
+            delta: TierDelta {
+                role: choice.delta.role.as_deref(),
+                content: choice.delta.content.as_deref(),
+                provider_specific_fields: choice.delta.provider_specific_fields.as_ref(),
+            },
         })
         .collect();
-    serde_json::to_string(&json!({
-        "id": chunk.id,
-        "object": chunk.object,
-        "created": chunk.created,
-        "model": chunk.model,
-        "system_fingerprint": chunk.system_fingerprint,
-        "choices": choices,
-        "service_tier": tier,
-    }))
+    serde_json::to_string(&TierEnvelope {
+        id: &chunk.id,
+        object: &chunk.object,
+        created: chunk.created,
+        model: &chunk.model,
+        system_fingerprint: chunk.system_fingerprint.as_deref(),
+        choices,
+        service_tier: tier,
+    })
+}
+
+fn preserve_tier_fields(chunk: &StreamChunk, projected: &mut JsonObject) {
+    let Some(JsonValue::Array(choices)) = projected.get_mut("choices") else {
+        return;
+    };
+    for (choice, original) in choices.iter_mut().zip(&chunk.choices) {
+        if let JsonValue::Object(fields) = choice
+            && let Some(JsonValue::Object(delta)) = fields.get_mut("delta")
+            && let Some(metadata) = &original.delta.provider_specific_fields
+        {
+            let provider_fields = JsonValue::Object(metadata.clone());
+            delta.insert("provider_specific_fields".to_owned(), provider_fields);
+        }
+    }
 }
 
 // is_model_response_stream_empty once the usage is stripped: a chunk with any field that still carries data goes out.
