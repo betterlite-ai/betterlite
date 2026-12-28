@@ -169,6 +169,10 @@ async fn tool_reply(response: Response) -> Response {
     let Ok(Json(result)) = Json::<CallToolResult>::from_bytes(&bytes) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    let rendered = Json(reply::Rest(result)).into_response();
+    if rendered.status() != StatusCode::OK {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     parts.headers.remove(header::CONTENT_LENGTH);
-    (parts, Json(reply::Rest(result))).into_response()
+    (parts, rendered).into_response()
 }

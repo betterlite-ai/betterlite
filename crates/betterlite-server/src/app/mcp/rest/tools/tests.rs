@@ -183,18 +183,18 @@ use betterlite_http::proxy::limits::TransportLimits;
         {"type":"text","text":"ok","annotations":{"audience":["user"]}},
         {"type":"image","data":"YQ==","mimeType":"image/png","annotations":{"priority":0},"custom":true},
         {"type":"resource_link","name":"a","uri":"file:///a"},
-        {"type":"resource_link","name":"doc","uri":"file:///doc","icons":[{"src":"file:///icon"}]},
+        {"type":"resource_link","name":"doc","uri":"file:///doc","icons":[{"src":"file:///icon"}],"_meta":{"id":"doc"}},
         {"type":"resource","resource":{"uri":"file:///doc","text":"body"}},
-        {"type":"resource","resource":{"uri":"file:///img","blob":"YQ=="}}
+        {"type":"resource","resource":{"uri":"file:///img","blob":"YQ==","_meta":{"id":"img"}}}
     ],"isError":false}"#,
     r#"{"content":[
         {"type":"text","text":"ok","annotations":{"audience":["user"],"priority":null,"lastModified":null},"_meta":null},
-        {"type":"image","data":"YQ==","mimeType":"image/png","annotations":{"audience":null,"priority":0,"lastModified":null},"_meta":null,"custom":true},
+        {"type":"image","data":"YQ==","mimeType":"image/png","annotations":{"audience":null,"priority":0.0,"lastModified":null},"_meta":null},
         {"type":"resource_link","name":"a","uri":"file:///a","title":null,"description":null,"mimeType":null,"size":null,"icons":null,"annotations":null,"_meta":null},
         {"type":"resource_link","name":"doc","uri":"file:///doc","title":null,"description":null,"mimeType":null,"size":null,
-         "icons":[{"src":"file:///icon","mimeType":null,"sizes":null,"theme":null}],"annotations":null,"_meta":null},
+         "icons":[{"src":"file:///icon","mimeType":null,"sizes":null,"theme":null}],"annotations":null,"_meta":{"id":"doc"}},
         {"type":"resource","resource":{"uri":"file:///doc","text":"body","mimeType":null,"_meta":null},"annotations":null,"_meta":null},
-        {"type":"resource","resource":{"uri":"file:///img","blob":"YQ==","mimeType":null,"_meta":null},"annotations":null,"_meta":null}
+        {"type":"resource","resource":{"uri":"file:///img","blob":"YQ==","mimeType":null,"_meta":{"id":"img"}},"annotations":null,"_meta":null}
     ],"isError":false,"structuredContent":null,"_meta":null,"resultType":"complete"}"#
 )]
 #[tokio::test]
@@ -205,16 +205,30 @@ async fn tool_reply_serializes_metadata(#[case] input: &'static str, #[case] exp
     assert_eq!(body, serde_json::from_str::<JsonValue>(expected).unwrap());
 }
 
+#[rstest]
+#[case::at_limit(0_usize, StatusCode::OK)]
+#[case::over_limit(1_usize, StatusCode::INTERNAL_SERVER_ERROR)]
 #[tokio::test]
-async fn oversized_local_tool_reply() {
+async fn local_tool_reply_limit(#[case] excess: usize, #[case] status: StatusCode) {
     use crate::api::mcp_rest_tools::reply::ToolListReply;
     use betterlite_mcp::wire_compat::{
         result_conversion::complete_call_tool_result, tool_outcome::TextResult,
     };
-    let text = "x".repeat(TransportLimits::DEFAULT.body_bytes);
+    let overhead = r#"{"content":[{"type":"text","text":""}],"isError":false}"#.len();
+    let length = TransportLimits::DEFAULT.body_bytes.saturating_add(excess);
+    let text = "x".repeat(length.saturating_sub(overhead));
     let local = ToolOutcome::Text(TextResult { text });
     let result = complete_call_tool_result(local, WireCompat::Legacy);
-    let response = ToolListReply::json(200, &result).into_response();
+    let reply = ToolListReply::json(200, &result);
+    assert_eq!(reply.body.len(), length);
+    assert_eq!(tool_reply(reply.into_response()).await.status(), status);
+}
+
+#[tokio::test]
+async fn invalid_tool_result_returns_http_failure() {
+    let response = Response::new(Body::from(
+        r#"{"content":[{"type":"resource","resource":{"uri":"file:///empty"}}]}"#,
+    ));
     assert_eq!(
         tool_reply(response).await.status(),
         StatusCode::INTERNAL_SERVER_ERROR

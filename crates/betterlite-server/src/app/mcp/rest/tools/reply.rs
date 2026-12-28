@@ -7,7 +7,6 @@ use betterlite_prompts::arguments::json::Object;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use serde::ser::{Error as _, SerializeMap, SerializeStruct as _};
 use serde::{Deserialize, Serialize, Serializer};
-use serde_json::Number;
 
 // Only REST includes the SDK's null defaults. MCP transports omit absent fields.
 pub(super) struct Rest<T>(pub(super) T);
@@ -30,26 +29,28 @@ impl Serialize for Rest<CallToolResult> {
 #[serde(rename_all = "camelCase")]
 struct Annotations {
     audience: Option<Vec<SamplingRole>>,
-    priority: Option<Number>,
+    priority: Option<f64>,
     last_modified: Option<String>,
-    #[serde(flatten)]
-    extra: Object,
 }
 
 #[derive(Deserialize)]
-struct Extensions {
+struct BlockFields {
     annotations: Option<Annotations>,
+    #[serde(rename = "_meta")]
+    meta: Option<Object>,
+}
+
+#[derive(Deserialize)]
+struct LinkFields {
     icons: Option<Vec<Icon>>,
     #[serde(flatten)]
-    metadata: Metadata,
+    block: BlockFields,
 }
 
 #[derive(Deserialize)]
 struct Metadata {
     #[serde(rename = "_meta")]
     meta: Option<Object>,
-    #[serde(flatten)]
-    extra: Object,
 }
 
 impl Serialize for Rest<&ContentBlock> {
@@ -76,7 +77,12 @@ impl Serialize for Rest<&ContentBlock> {
                 block.serialize_entry("description", &link.description)?;
                 block.serialize_entry("mimeType", &link.mime_type)?;
                 block.serialize_entry("size", &link.size)?;
-                &link.extra
+                let fields: LinkFields = convert(&link.extra).map_err(S::Error::custom)?;
+                let icons = fields
+                    .icons
+                    .map(|items| items.into_iter().map(Rest).collect::<Vec<_>>());
+                block.serialize_entry("icons", &icons)?;
+                return finish_block(block, &fields.block);
             }
             ContentBlock::Resource(embedded) => {
                 block.serialize_entry("type", "resource")?;
@@ -84,33 +90,15 @@ impl Serialize for Rest<&ContentBlock> {
                 &embedded.extra
             }
         };
-        let link = matches!(self.0, ContentBlock::ResourceLink(_));
-        finish_block(block, extra, link)
+        let fields = convert(extra).map_err(S::Error::custom)?;
+        finish_block(block, &fields)
     }
 }
 
-fn finish_block<M: SerializeMap>(
-    mut block: M,
-    extra: &Object,
-    link: bool,
-) -> Result<M::Ok, M::Error> {
-    let fields: Extensions = convert(extra).map_err(M::Error::custom)?;
+fn finish_block<M: SerializeMap>(mut block: M, fields: &BlockFields) -> Result<M::Ok, M::Error> {
     block.serialize_entry("annotations", &fields.annotations)?;
-    if link || fields.icons.is_some() {
-        let icons = fields
-            .icons
-            .map(|items| items.into_iter().map(Rest).collect::<Vec<_>>());
-        block.serialize_entry("icons", &icons)?;
-    }
-    finish(block, &fields.metadata)
-}
-
-fn finish<M: SerializeMap>(mut map: M, fields: &Metadata) -> Result<M::Ok, M::Error> {
-    map.serialize_entry("_meta", &fields.meta)?;
-    for (name, value) in &fields.extra {
-        map.serialize_entry(name, value)?;
-    }
-    map.end()
+    block.serialize_entry("_meta", &fields.meta)?;
+    block.end()
 }
 
 impl Serialize for Rest<Icon> {
@@ -131,11 +119,13 @@ impl Serialize for Rest<&ResourceContents> {
         resource.serialize_entry("mimeType", &self.0.mime_type)?;
         if let Some(text) = &self.0.text {
             resource.serialize_entry("text", text)?;
-        }
-        if let Some(blob) = &self.0.blob {
+        } else if let Some(blob) = &self.0.blob {
             resource.serialize_entry("blob", blob)?;
+        } else {
+            return Err(S::Error::custom("a tool resource requires text or blob"));
         }
-        let fields = convert(&self.0.extra).map_err(S::Error::custom)?;
-        finish(resource, &fields)
+        let fields: Metadata = convert(&self.0.extra).map_err(S::Error::custom)?;
+        resource.serialize_entry("_meta", &fields.meta)?;
+        resource.end()
     }
 }
