@@ -477,11 +477,12 @@ async fn huggingface_key_headers_options_and_usage(
     #[case] expected: &str,
 ) {
     let service = serve(reply("200 OK", &[], VECTOR), Duration::ZERO).unwrap();
-    let params = format!(
-        "model: huggingface/org/embed, api_base: http://{}/hub{explicit}",
-        service.address
-    );
-    let environment = BTreeMap::from([("HUGGINGFACE_API_KEY".to_owned(), key.to_owned())]);
+    let params = format!("model: huggingface/org/embed{explicit}");
+    let base = format!("http://{}/hub", service.address);
+    let environment = BTreeMap::from([
+        (KEY.to_owned(), key.to_owned()),
+        ("HF_API_BASE".to_owned(), base),
+    ]);
     let router = gateway(&params, settings, environment, None);
     check_reply(&post(router, HUB, StatusCode::OK).await, (3, 3, 3));
     let sent = service.finish().unwrap();

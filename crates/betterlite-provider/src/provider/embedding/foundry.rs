@@ -43,10 +43,7 @@ impl TextEmbedding for Call<'_> {
         let url = format!("{}/embeddings", base.trim_end_matches('/'));
         let key = call.api_key.ok_or(Fault::ApiKeyMissing)?.expose_secret();
         let auth = Headers::from([("authorization".to_owned(), format!("Bearer {key}"))]);
-        let headers = header_map(&auth).map_err(|source| Fault::Header {
-            name: "authorization",
-            source,
-        })?;
+        let headers = header_map(&auth).map_err(internal)?;
         let body = serde_json::to_vec(&Text {
             model: call.model,
             input: self.input,
@@ -85,7 +82,7 @@ pub(super) async fn embed(call: Call<'_>, out: &mut HeaderMap) -> Reply {
 }
 async fn send(mut call: Call<'_>, globals: &Globals<'_>, out: &mut HeaderMap) -> Reply {
     let auth = &call.context.config.sections.azure_credentials.deployments;
-    let row = auth.get(call.index);
+    let row = auth.get(call.context.index);
     let token = row.and_then(|entry| entry.azure_ad_token.as_ref());
     let key = resolve_key(call.deployment.api_key.as_ref(), globals);
     let request = Wire {

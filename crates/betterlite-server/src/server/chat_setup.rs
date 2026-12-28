@@ -241,9 +241,12 @@ fn outbound_client(
         }
     };
     let mut by_deployment = BTreeMap::new();
-    for (resolved, entry) in deployments.iter().zip(&config.model_list) {
+    for (index, (resolved, entry)) in deployments.iter().zip(&config.model_list).enumerate() {
         let tls = TlsPolicy::resolve(config, environment, entry.litellm_params.ssl_verify)?;
-        by_deployment.insert(resolved.model_id.clone(), pool.client(&tls, &policy)?);
+        let pooled = pool.client(&tls, &policy)?;
+        // Chat IDs can coincide across rows with different certificate verification policies.
+        by_deployment.insert(format!("embedding:{index}"), pooled.clone());
+        by_deployment.insert(resolved.model_id.clone(), pooled);
     }
     client.deployments = Arc::new(by_deployment);
     Ok(client)

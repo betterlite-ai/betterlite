@@ -24,25 +24,30 @@ pub(super) struct Bound(pub(super) Arc<ServerState>, pub(super) Next);
 type Outcome = Result<EmbeddingResult, EmbeddingFailure>;
 #[async_trait]
 impl EmbeddingCall for Bound {
-    async fn embed(&self, call: EmbeddingCallInput<'_>) -> Outcome {
+    async fn embed(&self, mut call: EmbeddingCallInput<'_>) -> Outcome {
         let Self(server, other) = self;
         let view = &server.embeddings;
         let row = &call.deployment;
         let catalog = &view.executor.model_cost.load().catalog;
+        let rows = &view.executor.deployments;
         if let Some((adapter, model)) = Adapter::select(row, catalog)
-            && !embedding_mocks_resolve(&view.executor, row, call.request)
-                .map_err(EmbeddingFailure::Route)?
+            && let Some(index) = rows.iter().position(|entry| entry.model_id == row.model_id)
+            && let Some(original) = server.executor.deployments.get(index)
         {
+            if embedding_mocks_resolve(&server.executor, original, call.request)? {
+                call.deployment.model_id.clone_from(&original.model_id);
+                return other.embed(call).await;
+            }
             let client = &view.executor.client;
+            let key = format!("embedding:{index}");
             let runtimes = server.embedding_runtimes();
             let context = Context {
-                client: client.deployments.get(&row.model_id).unwrap_or(client),
+                client: client.deployments.get(&key).unwrap_or(client),
                 shared: runtimes.anthropic.map(Arc::as_ref),
                 azure: runtimes.azure,
                 workers: &view.workers,
-                ids: &view.ids,
+                index,
                 config: &server.config,
-                environment: &server.shared.environment,
             };
             return Ok(Box::pin(adapter.embed(model, &call, context)).await?);
         }

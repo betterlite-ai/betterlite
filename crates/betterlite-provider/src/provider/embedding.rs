@@ -1,6 +1,6 @@
 use crate::anthropic_dispatch::gateway::{logging, runtime::AnthropicRuntime};
 use crate::azure_dispatch::call::Composition;
-use crate::bedrock_dispatch::runtime::{BedrockRuntime, identity};
+use crate::bedrock_dispatch::runtime::BedrockRuntime;
 use crate::enterprise_ml_dispatch::{sagemaker::Tokenizer, transport::AwsCredentials};
 use crate::prepared::body::convert;
 use async_trait::async_trait;
@@ -8,11 +8,9 @@ use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::bedrock_embedding_io::credentials::ManagedRegionWorker;
 use betterlite_bedrock::credentials::error::CredentialError as AwsError;
 use betterlite_bedrock::signing::executor::AwsSigningExecutor;
-use betterlite_config::{
-    loader::EnvironmentLookup, sections::bedrock_settings::AwsSettings, types::Config,
-};
+use betterlite_config::{sections::bedrock_settings::AwsSettings, types::Config};
 use betterlite_context::owned_parameter_names::owned_names;
-use betterlite_core::operation::embedding::{EmbeddingCallInput, EmbeddingResult};
+use betterlite_core::operation::embedding::{EmbeddingCallInput as Input, EmbeddingResult};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::{catalog::ModelCatalog, params::classification::RESERVED_PARAMETER_NAMES};
@@ -28,6 +26,7 @@ use std::{error::Error as Cause, io, slice, time::Instant};
 use thiserror::Error as ThisError;
 use tokio::sync::OnceCell;
 type Reply = Result<EmbeddingResponse, Error>;
+type Answer = Result<EmbeddingResult, Error>;
 mod bedrock;
 mod foundry;
 mod huggingface;
@@ -42,9 +41,8 @@ pub struct Context<'call> {
     pub shared: Option<&'call AnthropicRuntime>,
     pub azure: &'call Composition,
     pub workers: &'call Workers,
-    pub ids: &'call [String],
+    pub index: usize,
     pub config: &'call Config,
-    pub environment: &'call (dyn EnvironmentLookup + Sync),
 }
 pub enum Adapter {
     Foundry,
@@ -55,7 +53,6 @@ pub enum Adapter {
 struct Call<'call> {
     shared: &'call AnthropicRuntime,
     aws: Identity<'call>,
-    index: usize,
     deployment: &'call Row,
     context: &'call Context<'call>,
     model: &'call str,
@@ -79,12 +76,7 @@ impl Adapter {
             _ => None,
         }
     }
-    pub async fn embed(
-        self,
-        model: &str,
-        input: &EmbeddingCallInput<'_>,
-        context: Context<'_>,
-    ) -> Result<EmbeddingResult, Error> {
+    pub async fn embed(self, model: &str, input: &Input<'_>, context: Context<'_>) -> Answer {
         let started = Instant::now();
         let mut call = prepare(model, input, &owned_names(), &context)?;
         let shared = call.shared;
@@ -92,11 +84,9 @@ impl Adapter {
         if !matches!(self, Self::Foundry)
             && let EmbeddingInput::TokenLists(lists) = call.input
         {
-            let texts = lists
-                .iter()
-                .map(|ids| shared.engine.decode(ids))
-                .collect::<Result<_, _>>()
-                .map_err(|_error| invalid("input"))?;
+            let decoded_rows = lists.iter().map(|ids| shared.engine.decode(ids));
+            let result: Result<_, _> = decoded_rows.collect();
+            let texts = result.map_err(|_error| invalid("input"))?;
             decoded = EmbeddingInput::Texts(texts);
             call.input = &decoded;
         }
@@ -124,7 +114,7 @@ const EXTRA: &str = "extra_headers";
 const SKIP: &str = "azure_ad_token mock_tool_calls default_headers deployment_id stream headers";
 fn prepare<'call>(
     model: &'call str,
-    input: &'call EmbeddingCallInput<'_>,
+    input: &'call Input<'_>,
     owned: &[String],
     context: &'call Context<'call>,
 ) -> Result<Call<'call>, Error> {
@@ -132,9 +122,8 @@ fn prepare<'call>(
     let missing = || unavailable(deployment);
     let shared = context.shared.ok_or_else(missing)?;
     let runtime = shared.bedrock.as_ref().ok_or_else(missing)?;
-    let index = identity(context.ids, Some(&deployment.model_id)).ok_or_else(missing)?;
     let rows = &runtime.settings.deployments;
-    let settings = rows.get(index).ok_or_else(missing)?;
+    let settings = rows.get(context.index).ok_or_else(missing)?;
     let mut defaults: ChatRequest = serde_json::from_str(r#"{"messages":[]}"#).map_err(internal)?;
     let mut fields: Object = convert(merged_request(deployment, &defaults)).map_err(internal)?;
     let body = |source| Error::Body { source };
@@ -158,7 +147,6 @@ fn prepare<'call>(
         deployment,
         shared,
         aws: Identity { runtime, settings },
-        index,
         context,
         model,
         input: &input.request.input,

@@ -277,6 +277,7 @@ impl ServerState {
             shared,
         }
     }
+
     // built on first use, since a fixture may still take the executor through Arc::get_mut after ServerState::new
     pub(crate) fn chat_calls(&self) -> Result<Arc<ChatCalls>, Arc<ChatCallsError>> {
         self.chat_calls
@@ -284,6 +285,7 @@ impl ServerState {
             .get_or_init(|| slot::chat_calls(self).map_err(Arc::new))
             .clone()
     }
+
     #[must_use]
     pub(crate) fn embedding_runtimes(&self) -> Runtimes<'_> {
         Runtimes {

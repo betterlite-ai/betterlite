@@ -5,8 +5,9 @@ use betterlite_models::decisions::Json;
 use betterlite_provider::provider::embedding::{Adapter, Workers};
 use betterlite_reporting::safe_proxy_config::ConfigValue as Value;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use betterlite_secret_managers::secret_lookup::text_to_bool;
+use std::sync::Arc;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use axum::http::HeaderMap;
@@ -148,29 +149,30 @@ fn studio_embedding_settings(inputs: &mut Deployment, settings: &VertexDispatchS
 pub(crate) struct Bindings {
     pub executor: Arc<ChatExecutor>,
     pub dispatch: Arc<Dispatch>,
-    pub ids: Vec<String>,
     pub workers: Workers,
 }
 impl Bindings {
     pub(crate) fn new(config: &Config, chat: &ChatExecutor, shared: &Shared) -> Self {
         let mut deployments = chat.deployments.clone();
-        let mut client = chat.client.clone();
-        let mut clients = BTreeMap::new();
-        for (index, row) in deployments.iter_mut().enumerate() {
-            let selected = client.deployments.get(&row.model_id);
-            bind_id(config, shared, chat, index, row);
-            if let Some(http) = selected {
-                clients.insert(row.model_id.clone(), http.clone());
+        let catalog = &chat.model_cost.load().catalog;
+        let models = deployments.iter_mut().zip(&config.model_list);
+        for (pos, (row, model)) in models.enumerate() {
+            if model.model_info.id.is_none()
+                && Adapter::select(row, catalog).is_some()
+                && let Some(Value::List(rows)) = config.document.values.get("model_list")
+                && let Some(Value::Object(entry)) = rows.get(pos)
+                && let Some(params) = entry.get("litellm_params")
+                && let Json::Object(fields) = resolved(params, Some(shared))
+            {
+                row.model_id = generate_model_id(&row.model_group, &fields);
             }
         }
-        client.deployments = Arc::new(clients);
-        let ids = deployments.iter().map(|row| row.model_id.clone()).collect();
         let log = Arc::new(TracingCallLog);
         let dispatch = Dispatch::new(deployments.clone(), Arc::new(NoRules), log);
         let rng = chat.random.lock().unwrap_or_else(PoisonError::into_inner);
         let executor = Arc::new(ChatExecutor {
             deployments,
-            client,
+            client: chat.client.clone(),
             vertex_dispatch_settings: chat.vertex_dispatch_settings.clone(),
             vertex_chat: None,
             model_cost: Arc::clone(&chat.model_cost),
@@ -186,40 +188,32 @@ impl Bindings {
         Self {
             executor,
             dispatch: Arc::new(dispatch),
-            ids,
             workers: Workers::default(),
         }
     }
 }
-fn bind_id(cfg: &Config, env: &Shared, chat: &ChatExecutor, pos: usize, row: &mut ChatDeployment) {
-    let catalog = &chat.model_cost.load().catalog;
-    if Adapter::select(row, catalog).is_some()
-        && !chat.mock.responses.contains_key(&row.model_id)
-        && let Some(model) = cfg.model_list.get(pos)
-        && model.model_info.id.is_none()
-        && let Some(Value::List(rows)) = cfg.document.values.get("model_list")
-        && let Some(Value::Object(entry)) = rows.get(pos)
-        && let Some(params) = entry.get("litellm_params")
-        && let Json::Object(fields) = resolved(params, env)
-    {
-        row.model_id = generate_model_id(&row.model_group, &fields);
-    }
-}
-fn resolved(value: &Value, shared: &Shared) -> Json {
-    let resolve = |item: &Value| resolved(item, shared);
+fn resolved(value: &Value, env: Option<&Shared>) -> Json {
     match value {
         Value::Null => Json::Null,
         Value::Bool(flag) => Json::Bool(*flag),
         Value::Number(number) => Json::Number(number.clone()),
         Value::Text(text) => {
-            let env = &shared.environment;
-            let name = text.strip_prefix("os.environ/");
-            Json::Text(name.and_then(|key| env.get(key)).unwrap_or(text).clone())
+            if let (Some(key), Some(state)) = (text.strip_prefix("os.environ/"), env) {
+                return state.environment.get(key).map_or(Json::Null, |v| {
+                    text_to_bool(v).map_or_else(|| Json::Text(v.clone()), Json::Bool)
+                });
+            }
+            Json::Text(text.clone())
         }
-        Value::List(items) => Json::List(items.iter().map(resolve).collect()),
-        Value::Object(entries) => {
-            let fields = entries.iter().map(|(key, val)| (key.clone(), resolve(val)));
-            Json::Object(fields.collect())
+        Value::List(items) => {
+            let entries = items
+                .iter()
+                .map(|v| resolved(v, env.filter(|_| matches!(v, Value::Object(_)))));
+            Json::List(entries.collect())
+        }
+        Value::Object(map) => {
+            let items = map.iter().map(|(k, v)| (k.clone(), resolved(v, env)));
+            Json::Object(items.collect())
         }
     }
 }
