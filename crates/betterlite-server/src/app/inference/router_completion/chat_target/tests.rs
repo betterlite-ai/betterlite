@@ -23,6 +23,7 @@ use crate::app::inference::router_calls::slot::chat_calls;
 use crate::app::inference::router_completion::inputs::Inputs;
 use crate::app::inference::router_completion::tests::state_from;
 use crate::app::inference::router_completion::{proxy_seam, router_completion};
+use crate::proxy_router::handle::RouterHandle;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::state::ServerState;
 
@@ -113,8 +114,8 @@ async fn a_config_row_keeps_its_startup_deployment_and_the_one_chat_calls() {
 }
 
 // the database sync's upsert publishes its next catalog under the live router's lock; its HandleRouter sits above this crate
-fn upsert(state: &ServerState, spec: DeploymentSpec) {
-    let router = state.shared.router.get().unwrap();
+pub(crate) fn upsert(handle: &RouterHandle, spec: DeploymentSpec) {
+    let router = handle.get().unwrap();
     let mut catalog = (*router.catalog_snapshot()).clone();
     catalog.index_patterns(&spec).unwrap();
     catalog.model_names.insert(spec.model_name.clone());
@@ -141,7 +142,7 @@ async fn a_row_the_router_gained_after_startup_is_called() {
         upstream.address
     );
     upsert(
-        &state,
+        &state.shared.router,
         DeploymentSpec {
             model_name: String::from("fresh"),
             litellm_params: serde_json::from_str(&litellm_params).unwrap(),

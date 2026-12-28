@@ -262,8 +262,11 @@ async fn decisions_executors_register_each_call_type_once() {
     assert_eq!(names, ["adecisions", "asystemone"]);
     GenericExecutors::new(executors).unwrap();
     let calls = router_calls(&state).unwrap();
+    let stored = state.shared.router_calls.get().unwrap();
+    assert!(Arc::ptr_eq(&calls.decisions, &stored.decisions));
+    drop(calls);
     // RouterCalls.decisions and the two executors, whose one list the generic and single calls share
-    assert_eq!(Arc::strong_count(&calls.decisions), 3);
+    assert_eq!(Arc::strong_count(&stored.decisions), 3);
 }
 
 #[tokio::test]

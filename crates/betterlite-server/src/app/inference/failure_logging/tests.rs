@@ -7,6 +7,7 @@ use betterlite_core::cost::recording::PortFailure;
 use betterlite_logging::logging_failure::FailureReport;
 use betterlite_logging::logging_metadata::exception::failure_facts;
 use betterlite_logging::logging_state::LoggingState;
+use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::Utc;
@@ -48,7 +49,7 @@ pub(crate) fn request_state(exit: &FailureExit, stamped: &str) -> Arc<Mutex<Logg
     let mut state = factory
         .logging_state("acompletion", CALL_ID, &JsonMap::new())
         .unwrap();
-    state.litellm_params.extend(object(stamped));
+    update_environment_variables(&mut state, &object(stamped), CallUpdate::default()).unwrap();
     Arc::new(Mutex::new(state))
 }
 
