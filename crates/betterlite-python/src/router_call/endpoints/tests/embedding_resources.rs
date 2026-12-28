@@ -561,8 +561,8 @@ fn endpoint_moderation_schedule() {
         transport,
         cached: Mutex::default(),
     };
-    let send = model_free(&client, &deployment, &request, &waits);
-    get_runtime().block_on(send).unwrap();
+    let pending = model_free(&client, &deployment, &request, &waits);
+    get_runtime().block_on(pending).unwrap();
     assert_eq!(server.finish().unwrap().len(), 9);
     let mut expected = [500_u64, 1000, 2000, 4000, 8000, 8000]
         .map(|millis| {
@@ -661,22 +661,55 @@ fn endpoint_custom_header_limits() {
     assert!(sent.head.contains("x: a"));
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Challenge {
+    Accept,
+    Refresh,
+    Reject,
+    Timeout,
+    Connect,
+}
+
 struct IdentityExchange {
     exchanges: Mutex<usize>,
     sends: Mutex<Vec<String>>,
-    reject_again: bool,
+    challenge: Challenge,
 }
 
 impl IdentityExchange {
+    fn token_reply(&self) -> Result<UpstreamResponse, TransportError> {
+        let mut count = self.exchanges.lock().unwrap();
+        *count = count.saturating_add(1);
+        if *count == 2 && matches!(self.challenge, Challenge::Timeout | Challenge::Connect) {
+            let client = outbound_client(&BTreeMap::new()).unwrap();
+            let cause = client.client.get("://").build().unwrap_err();
+            return Err(if self.challenge == Challenge::Timeout {
+                TransportError::Deadline(cause)
+            } else {
+                TransportError::Connect(cause)
+            });
+        }
+        Ok(UpstreamResponse {
+            status: 200,
+            headers: HeaderMap::new(),
+            body: if *count == 1 {
+                br#"{"access_token":"exchanged","expires_in":3600}"#.to_vec()
+            } else {
+                br#"{"access_token":"refreshed","expires_in":3600}"#.to_vec()
+            },
+        })
+    }
+
     fn moderation(&self, headers: &HeaderMap) -> UpstreamResponse {
         let count = headers.get("x-stainless-retry-count").unwrap();
-        assert_eq!(count, "0");
+        let retried = *self.exchanges.lock().unwrap() == 3;
+        assert_eq!(count, if retried { "1" } else { "0" });
         let auth = headers.get("authorization").unwrap().to_str().unwrap();
         let mut sends = self.sends.lock().unwrap();
         sends.push(auth.to_owned());
         assert!(sends.len() <= 2);
-        let denied = self.reject_again || auth == "Bearer exchanged";
+        let denied = self.challenge == Challenge::Reject
+            || (self.challenge != Challenge::Accept && auth == "Bearer exchanged");
         UpstreamResponse {
             status: if denied { 401 } else { 200 },
             headers: HeaderMap::new(),
@@ -715,17 +748,7 @@ impl WorkloadIdentityTransport for IdentityExchange {
             fields.get("service_account_id"),
             Some(&Json::Text("account".to_owned()))
         );
-        let mut count = self.exchanges.lock().unwrap();
-        *count = count.saturating_add(1);
-        Ok(UpstreamResponse {
-            status: 200,
-            headers: HeaderMap::new(),
-            body: if *count == 1 {
-                br#"{"access_token":"exchanged","expires_in":3600}"#.to_vec()
-            } else {
-                br#"{"access_token":"refreshed","expires_in":3600}"#.to_vec()
-            },
-        })
+        self.token_reply()
     }
 }
 
@@ -757,24 +780,27 @@ fn endpoint_moderation_identity(
     let path = dir.path().join("token");
     fs::write(&path, "mounted\n").unwrap();
     let config = identity_settings(path.to_str().unwrap(), key);
-    let client = identity_client(&config, None, false);
+    let client = identity_client(&config, None, Challenge::Accept);
     let deployment = TextSession::build(&config)
         .unwrap()
         .moderation_deployment("omni-moderation-latest", None, base.map(str::to_owned))
         .unwrap();
-    let mut headers = HeaderMap::new();
-    let auth = get_runtime().block_on(client.authorization(&deployment, &mut headers));
+    let request = ModerationRequest::parse(br#"{"input":"hi"}"#).unwrap();
+    let waits = RetryWaits(Mutex::default());
+    let run = || get_runtime().block_on(model_free(&client, &deployment, &request, &waits));
     if let Some(value) = expected {
-        assert_eq!(auth.unwrap(), key.is_none());
-        assert_eq!(headers.get("authorization").unwrap(), value);
-        headers.clear();
-        get_runtime()
-            .block_on(client.authorization(&deployment, &mut headers))
-            .unwrap();
-        assert_eq!(headers.get("authorization").unwrap(), value);
-    } else {
+        run().unwrap();
+        run().unwrap();
         assert_eq!(
-            super::NativeErrorPayload::from_sdk_error(&auth.unwrap_err()).status_code,
+            client.transport.sends.lock().unwrap().as_slice(),
+            [value, value]
+        );
+    } else {
+        let Err(error) = run() else {
+            panic!("unexpected workload authentication")
+        };
+        assert_eq!(
+            super::NativeErrorPayload::from_sdk_error(&error).status_code,
             Some(401)
         );
     }
@@ -784,7 +810,7 @@ fn endpoint_moderation_identity(
 fn identity_client(
     config: &str,
     custom: Option<&str>,
-    reject_again: bool,
+    challenge: Challenge,
 ) -> Client<IdentityExchange> {
     let mut state = SessionState::build(config, NativeToolCalls::new().unwrap().cache).unwrap();
     if let Some(value) = custom {
@@ -795,7 +821,7 @@ fn identity_client(
     let exchange = Arc::new(IdentityExchange {
         exchanges: Mutex::default(),
         sends: Mutex::default(),
-        reject_again,
+        challenge,
     });
     Client {
         state: Arc::new(state),
@@ -806,18 +832,18 @@ fn identity_client(
 }
 
 #[rstest]
-#[case::refresh(None, false)]
-#[case::exhausted(None, true)]
-#[case::override_header(Some("Authorization: Bearer configured"), false)]
-#[case::override_rejected(Some("Authorization: Bearer configured"), true)]
-fn endpoint_identity_retry(#[case] custom: Option<&str>, #[case] reject_again: bool) {
+#[case::refresh(None, Challenge::Refresh)]
+#[case::exhausted(None, Challenge::Reject)]
+#[case::override_header(Some("Authorization: Bearer configured"), Challenge::Refresh)]
+#[case::override_rejected(Some("Authorization: Bearer configured"), Challenge::Reject)]
+fn endpoint_identity_retry(#[case] custom: Option<&str>, #[case] challenge: Challenge) {
     let dir = tempdir().unwrap();
     let path = dir.path().join("token");
     let config = identity_settings(path.to_str().unwrap(), None);
     if custom.is_none() {
         fs::write(&path, "mounted").unwrap();
     }
-    let client = identity_client(&config, custom, reject_again);
+    let client = identity_client(&config, custom, challenge);
     let deployment = TextSession::build(&config)
         .unwrap()
         .moderation_deployment("omni-moderation-latest", None, None)
@@ -825,7 +851,7 @@ fn endpoint_identity_retry(#[case] custom: Option<&str>, #[case] reject_again: b
     let request = ModerationRequest::parse(br#"{"input":"hi"}"#).unwrap();
     let waits = RetryWaits(Mutex::default());
     let result = get_runtime().block_on(model_free(&client, &deployment, &request, &waits));
-    if reject_again {
+    if challenge == Challenge::Reject {
         let Err(error) = result else {
             panic!("expected authentication failure")
         };
@@ -846,4 +872,93 @@ fn endpoint_identity_retry(#[case] custom: Option<&str>, #[case] reject_again: b
         assert_eq!(sends.as_slice(), ["Bearer exchanged", "Bearer refreshed"]);
         assert_eq!(*exchange.exchanges.lock().unwrap(), 2);
     }
+}
+
+#[rstest]
+#[case::timeout(Challenge::Timeout, 0, "Timeout")]
+#[case::connection(Challenge::Connect, 0, "APIConnectionError")]
+#[case::retry(Challenge::Timeout, 1, "")]
+fn endpoint_refresh_failure(
+    #[case] challenge: Challenge,
+    #[case] retries: usize,
+    #[case] kind: &str,
+) {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("token");
+    fs::write(&path, "mounted").unwrap();
+    let config = identity_settings(path.to_str().unwrap(), None);
+    let mut client = identity_client(&config, None, challenge);
+    Arc::get_mut(&mut client.state).unwrap().default_max_retries = i64::try_from(retries).unwrap();
+    let deployment = TextSession::build(&config)
+        .unwrap()
+        .moderation_deployment("omni-moderation-latest", None, None)
+        .unwrap();
+    let request = ModerationRequest::parse(br#"{"input":"hi"}"#).unwrap();
+    let waits = RetryWaits(Mutex::default());
+    let result = get_runtime().block_on(model_free(&client, &deployment, &request, &waits));
+    assert_eq!(waits.0.lock().unwrap().len(), retries);
+    let exchange = &client.transport;
+    let sends = exchange.sends.lock().unwrap();
+    assert_eq!(
+        *exchange.exchanges.lock().unwrap(),
+        2_usize.saturating_add(retries)
+    );
+    if retries == 0 {
+        let Err(error) = result else {
+            panic!("expected a transport failure")
+        };
+        let payload = super::NativeErrorPayload::from_sdk_error(&error);
+        assert_eq!(payload.kind, kind);
+        assert_eq!(payload.message, "https://api.openai.com/v1/moderations");
+        assert!(payload.response_headers.is_none());
+        assert_eq!(sends.as_slice(), ["Bearer exchanged"]);
+    } else {
+        result.unwrap();
+        assert_eq!(sends.as_slice(), ["Bearer exchanged", "Bearer refreshed"]);
+    }
+}
+
+#[rstest]
+#[case::invalid_proxy(&[("HTTP_PROXY","http://127.0.0.1:99999")], "proxy")]
+#[case::unsupported_proxy(&[("HTTP_PROXY","socks5://127.0.0.1:1")], "proxy")]
+#[case::missing_key(&[("OPENAI_API_KEY",""),("OPENAI_CUSTOM_HEADERS","Authorization: Bearer custom")], "API")]
+fn endpoint_moderation_rejected(#[case] config: &[(&str, &str)], #[case] detail: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let Err(error) = send_moderation(listener.local_addr().unwrap(), config) else {
+        panic!("request accepted")
+    };
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+    assert!(error.to_string().contains(detail));
+}
+
+#[rstest]
+#[case::variants("authorization: Custom\ncontent-type: text/plain", false, &["Bearer sk-test", "Custom"], &["application/json", "text/plain"])]
+#[case::exact("Authorization: Custom\nContent-Type: text/plain", false, &["Custom"], &["text/plain"])]
+#[case::basic("Authorization: Custom", true, &["Basic dTpw"], &["application/json"])]
+fn endpoint_moderation_defaults(
+    #[case] custom: &str,
+    #[case] basic: bool,
+    #[case] expected_auth: &[&str],
+    #[case] expected_types: &[&str],
+) {
+    let server = serve_each(vec![reply("200 OK", &[], MODERATION)]).unwrap();
+    let base = format!("http://u:p@{}/v1", server.address);
+    let mut settings = vec![("OPENAI_CUSTOM_HEADERS", custom)];
+    if basic {
+        settings.push(("OPENAI_BASE_URL", base.as_str()));
+    }
+    send_moderation(server.address, &settings).unwrap();
+    let requests = server.finish().unwrap();
+    let [sent] = requests.as_slice() else {
+        panic!("expected one moderation")
+    };
+    let values = |prefix: &str| {
+        sent.head
+            .lines()
+            .filter_map(|line| line.strip_prefix(prefix))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(values("authorization: "), expected_auth);
+    assert_eq!(values("content-type: "), expected_types);
 }
