@@ -119,7 +119,7 @@ pub enum CloudTarget {
 
 impl CloudTarget {
     #[must_use]
-    pub fn origin<'a>(&'a self, fallback: Option<&'a Origin>) -> Option<&'a Origin> {
+    pub const fn origin<'url>(&'url self, fallback: Option<&'url Origin>) -> Option<&'url Origin> {
         match self {
             Self::Environment => fallback,
             Self::Coordination(origin) => origin.as_ref(),
