@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use super::NoFiles;
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
 use betterlite_core::api::speech_providers::live_reads::AudioProvider;
 use betterlite_core::api::speech_providers::settings::SpeechProviderSettings;
@@ -9,8 +10,12 @@ use betterlite_core::api::transcription_call::dispatch::{
 use betterlite_core::api::transcription_call::target::{
     InjectedTranscription, OpenAiTranscription, TranscriptionInput,
 };
+use betterlite_http::client_kind::ClientKind;
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
+use betterlite_openai::api::audio_file_input::{AudioFile, AudioTuple, TupleContent};
+use betterlite_openai::edenai_common::EdenAiEnv;
+use betterlite_openai::edenai_transcription::PlanInput;
 use betterlite_openai::hosted_vllm_media::resolved_api_key;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::transcription::call::{TranscriptionCall, TranscriptionRequest};
@@ -22,12 +27,17 @@ use betterlite_provider::api::transcription_http::config::{
 };
 use betterlite_provider::api::transcription_http::error::TranscriptionHttpError;
 use betterlite_provider::api::transcription_http::reply::TranscriptionReply as HttpReply;
+use betterlite_provider::api::transcription_http::send_request;
 use betterlite_provider::api::transcription_http::{
     TranscriptionCall as HttpCall, TranscriptionDeps, audio_transcriptions,
 };
 use betterlite_provider::dispatch::deepgram::DeepgramTranscription;
 use betterlite_provider::dispatch::elevenlabs::ElevenLabsTranscription;
 use betterlite_provider::dispatch::hosted_vllm::HostedVllmTranscription;
+use betterlite_provider::gateway_provider_dispatch::context::DispatchSettings;
+use betterlite_provider::gateway_provider_dispatch::media::{
+    TranscriptionError, transcription_reply, transcription_request,
+};
 use secrecy::ExposeSecret;
 
 use super::super::support::pre_post_env;
@@ -116,6 +126,7 @@ pub(super) async fn native(
 ) -> Result<TranscriptionAnswer, DispatchFailure> {
     let input = &operation.input;
     match operation.config {
+        Some(AudioTranscriptionConfigTag::EdenAI) => edenai(server, input).await,
         Some(AudioTranscriptionConfigTag::ElevenLabs) => {
             let provider = AudioProvider::ElevenLabsTranscription;
             let answers = server.answers(provider, input).await?;
@@ -147,10 +158,55 @@ pub(super) async fn native(
             | AudioTranscriptionConfigTag::Soniox
             | AudioTranscriptionConfigTag::VertexGemini
             | AudioTranscriptionConfigTag::VertexAI
-            | AudioTranscriptionConfigTag::Gemini
-            | AudioTranscriptionConfigTag::EdenAI,
+            | AudioTranscriptionConfigTag::Gemini,
         )
         | None => Err(DispatchFailure::Unsupported),
+    }
+}
+
+async fn edenai(
+    server: &ServerTranscription<'_>,
+    input: &TranscriptionInput<'_>,
+) -> Result<TranscriptionAnswer, DispatchFailure> {
+    let settings = &server.state.config.sections.gateway_provider_keys;
+    let plan = PlanInput {
+        model: input.model,
+        api_base: input.api_base,
+        api_key: input.api_key,
+        headers: &BTreeMap::new(),
+        env: &EdenAiEnv::from(DispatchSettings::from(settings)),
+    };
+    let audio = AudioFile::Tuple(AudioTuple {
+        filename: &input.file.filename,
+        content: Some(TupleContent::Bytes(&input.file.file_content)),
+    });
+    let wire = transcription_request(
+        &plan,
+        &input.optional_params_map(),
+        audio,
+        &NoFiles,
+        Some(input.timeout),
+    )
+    .map_err(eden_failure)?;
+    let raw = send_request(&server.state.shared.client, wire, ClientKind::Asynchronous)
+        .await
+        .map_err(http_failure)?;
+    transcription_reply(&raw)
+        .map(reply_answer)
+        .map_err(|error| eden_failure(TranscriptionError::Provider(error)))
+}
+
+fn eden_failure(error: TranscriptionError) -> DispatchFailure {
+    match error {
+        TranscriptionError::Http(http) => http_failure(http),
+        TranscriptionError::Provider(provider) => DispatchFailure::Provider {
+            status: Some(provider.status_code()),
+            message: provider.to_string(),
+        },
+        TranscriptionError::Url(url) => DispatchFailure::Provider {
+            status: Some(400),
+            message: url.to_string(),
+        },
     }
 }
 

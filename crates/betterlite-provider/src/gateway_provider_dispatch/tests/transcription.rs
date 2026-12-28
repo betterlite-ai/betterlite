@@ -6,6 +6,7 @@ use betterlite_openai::api::transcription_contract::{
 };
 use betterlite_openai::edenai_transcription::form_fields;
 use indexmap::IndexMap;
+use serde_json::Number;
 use url::Url;
 
 use crate::api::transcription_http::config::Headers;
@@ -66,17 +67,23 @@ fn ordered_form_keeps_repeated_fields_and_named_audio() {
 
 #[test]
 fn eden_native_transcription_selects_whisper_params_without_a_default_format() {
-    use crate::gateway_provider_dispatch::media::transcription_params;
     use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
-
-    let params = IndexMap::from([
-        ("prompt".to_owned(), Json::Text("hi".to_owned())),
-        ("unknown".to_owned(), Json::Null),
+    use betterlite_context::non_default_params::Params;
+    use betterlite_core::api::speech_providers::mappers::SpeechProviderMappers;
+    use betterlite_models::controls::json_value::JsonValue;
+    let params = Params::from([
+        ("prompt".to_owned(), JsonValue::Text("hi".to_owned())),
+        ("unknown".to_owned(), JsonValue::Null),
     ]);
-    let mapped = transcription_params(AudioTranscriptionConfigTag::EdenAI, &params).unwrap();
+    let mappers = SpeechProviderMappers::default();
+    let mapper = mappers
+        .select("edenai", Some(AudioTranscriptionConfigTag::EdenAI))
+        .unwrap();
+    let mapped = mapper
+        .map_openai_params(&params, Params::new(), "openai/whisper-1", false)
+        .unwrap();
     assert_eq!(mapped.len(), 1);
     assert_eq!(mapped.get("prompt"), params.get("prompt"));
-    assert!(transcription_params(AudioTranscriptionConfigTag::OpenAIWhisper, &params).is_none());
 }
 
 #[test]
@@ -137,4 +144,54 @@ fn eden_transcription_assembles_the_request_for_the_native_transport() {
     assert_eq!(parts[0].name, "model");
     assert_eq!(parts[0].data, b"openai/whisper-1");
     assert_eq!(parts[1].data, b"wave");
+}
+
+#[test]
+fn eden_transcription_retains_cost_and_upstream_headers_outside_the_reply() {
+    use crate::gateway_provider_dispatch::media::transcription_reply;
+    use betterlite_http::proxy::UpstreamResponse;
+    use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
+    use http::{HeaderMap, HeaderValue};
+    let mut headers = HeaderMap::new();
+    headers.insert("content-type", HeaderValue::from_static("application/json"));
+    headers.insert("x-request-id", HeaderValue::from_static("clip-id"));
+    let raw = UpstreamResponse {
+        status: 200,
+        headers,
+        body: br#"{"text":"wave","cost":0,"usage":{"type":"duration","seconds":2}}"#.to_vec(),
+    };
+    let reply = transcription_reply(&raw).unwrap();
+    let additional = reply.provider_headers.additional_headers;
+    assert_eq!(
+        additional.get(RESPONSE_COST_HEADER),
+        Some(&Json::Number(Number::from(0_u32)))
+    );
+    assert_eq!(
+        additional.get("llm_provider-x-request-id"),
+        Some(&Json::Text("clip-id".to_owned()))
+    );
+    assert!(reply.response.extra.contains_key("usage"));
+    assert!(!reply.response.extra.contains_key("cost"));
+}
+
+#[test]
+fn eden_plain_transcription_has_null_usage_and_no_cost() {
+    use crate::gateway_provider_dispatch::media::transcription_reply;
+    use betterlite_http::proxy::UpstreamResponse;
+    use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
+    use http::HeaderMap;
+    let raw = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: b"hello\n".to_vec(),
+    };
+    let reply = transcription_reply(&raw).unwrap();
+    assert_eq!(reply.response.text.as_deref(), Some("hello\n"));
+    assert!(reply.response.extra.get("usage").unwrap().is_null());
+    assert!(
+        !reply
+            .provider_headers
+            .additional_headers
+            .contains_key(RESPONSE_COST_HEADER)
+    );
 }

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use betterlite_core::api::vector_store_http_write::error::handle_error;
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_pre_post::args::{AdditionalArgs, RawBody};
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::pre_call::{PreCall, pre_call};
@@ -25,7 +26,7 @@ use crate::api::transcription_contract::AudioFile;
 use self::config::{ClientSource, Headers, TranscriptionHttpConfig, UrlInput, Validation};
 use self::error::{TranscriptionHttpError, send_failure_facts, status_facts};
 use self::reply::TranscriptionReply;
-use self::wire::{TranscriptionRequest, TranscriptionTransport as _};
+use self::wire::{TranscriptionRequest, TranscriptionTransport};
 
 // The arguments llm_http_handler.py's audio_transcriptions hands its two helpers
 pub struct TranscriptionCall<'call> {
@@ -110,16 +111,27 @@ where
     let prepared = prepare(config, call, log)?;
     let request = wire::wire_request(prepared, call.timeout)?;
     let client = wire::select_client(deps, mode, call.litellm_params, call.shared_session)?;
+    let answer = send_request(client.get(), request, mode).await?;
+    reply::transform_response(config, call.optional_params, &answer)
+}
+
+// Ordered native uploads share the regular transcription timeout and provider error handling.
+pub async fn send_request(
+    client: &impl TranscriptionTransport,
+    request: TranscriptionRequest,
+    mode: ClientKind,
+) -> Result<UpstreamResponse, TranscriptionHttpError> {
+    let timeout = request.timeout;
     let started = Instant::now();
-    let reply = client.get().send(request).await;
+    let reply = client.send(request).await;
     let answer = reply.map_err(|error| {
         TranscriptionHttpError::Provider(handle_error(
-            &send_failure_facts(&error, mode, call.timeout, started.elapsed()),
+            &send_failure_facts(&error, mode, timeout, started.elapsed()),
             None,
         ))
     })?;
     if (200..300).contains(&answer.status) {
-        return reply::transform_response(config, call.optional_params, &answer);
+        return Ok(answer);
     }
     Err(TranscriptionHttpError::Provider(handle_error(
         &status_facts(&answer),

@@ -1,11 +1,13 @@
-use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
+use crate::api::transcription_http::reply::TranscriptionReply;
 use betterlite_context::media_config_selection::image_generation::ImageGenerationConfigTag;
+use betterlite_http::proxy::UpstreamResponse;
+use betterlite_models::call_helpers::headers::{AdditionalHeaders, set_provider_response_headers};
 use betterlite_models::decisions::Json;
 use betterlite_openai::api::audio_file_input::{AudioFile, AuthorizedAudioFiles};
 use betterlite_openai::edenai_image::{self, EdenAiImageError, ImagePlan};
 use betterlite_openai::edenai_transcription::{self, EdenAiTranscriptionError, TransformInput};
+use betterlite_openai::files::stream::flatten_headers;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_openai::transcription::config::map_openai_params;
 use indexmap::IndexMap;
 use std::time::Duration;
 use thiserror::Error;
@@ -37,15 +39,33 @@ pub fn image_request(
     }))
 }
 
-#[must_use]
-pub fn transcription_params(
-    tag: AudioTranscriptionConfigTag,
-    given: &IndexMap<String, Json>,
-) -> Option<IndexMap<String, Json>> {
-    if tag != AudioTranscriptionConfigTag::EdenAI {
-        return None;
-    }
-    Some(map_openai_params(edenai_transcription::FAMILY, given))
+pub fn transcription_reply(
+    raw: &UpstreamResponse,
+) -> Result<TranscriptionReply, EdenAiTranscriptionError> {
+    let content_type = raw
+        .headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok());
+    let mut decoded = edenai_transcription::transform_response(&raw.body, content_type)?;
+    decoded
+        .response
+        .extra
+        .entry("usage".to_owned())
+        .or_default();
+    let additional = if let Some(Json::Object(headers)) =
+        decoded.hidden_params.shift_remove("additional_headers")
+    {
+        headers
+    } else {
+        AdditionalHeaders::new()
+    };
+    Ok(TranscriptionReply {
+        response: decoded.response,
+        provider_headers: set_provider_response_headers(
+            &additional,
+            &flatten_headers(&raw.headers),
+        ),
+    })
 }
 
 #[derive(Debug, Error)]
