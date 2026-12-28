@@ -499,6 +499,7 @@ impl Transport for ThrottledEndpoint {
 #[case::clamped("3601", 3600)]
 #[case::fraction(".5", 60)]
 #[case::zero("0", 0)]
+#[case::negative_overflow("-9999999999999999999999999999999", 0)]
 fn terminal_throttle(#[case] delay: &'static str, #[case] seconds: i64) {
     let denial = Reply::status(429, "/oauth2/v2.0/token", r#"{"error":"slow_down"}"#);
     let mut replies = vec![openid(HOST)];
@@ -792,6 +793,9 @@ async fn incomplete_grant_budget(
 #[test]
 fn whole_second_clock() {
     let fixture = Fixture::new(Vec::new());
+    let before = Instant::now();
+    let monotonic = fixture.clock.monotonic();
+    assert!((before..=Instant::now()).contains(&monotonic));
     assert_eq!(fixture.clock.now_unix(), Duration::from_secs(1_700_000_000));
     fixture.clock.set(12);
     assert_eq!(fixture.clock.now_unix(), Duration::from_secs(12));

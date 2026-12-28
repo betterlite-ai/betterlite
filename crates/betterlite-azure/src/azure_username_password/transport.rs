@@ -173,9 +173,9 @@ fn delay(raw: &str, shift: i32, date: &dyn Fn() -> Option<Decimal>) -> Result<De
     let midpoint = half.saturating_mul(Decimal::new(if shift == 321 { 1001 } else { 1000 }, 3));
     let minimum = Decimal::new(1, 28);
     Ok(match base.trim_matches(['+', '0', '.']) {
-        "inf" | "infinity" => Decimal::MAX,
         value if value.starts_with('-') || matches!(value, "" | "nan") => Decimal::ZERO,
         _ if parse(&shifted).is_ok_and(|value| value <= midpoint) => Decimal::ZERO,
+        // The grammar admits positive infinity, which saturates just like an overflowing exponent.
         _ => parse(&number).unwrap_or(Decimal::MAX).max(minimum),
     })
 }
