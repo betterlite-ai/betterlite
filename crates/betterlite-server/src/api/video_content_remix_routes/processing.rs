@@ -30,7 +30,7 @@ use crate::api::vector_file_routes::failure::internal_error;
 use crate::auth::auth_context_sources::rewrite::Markers;
 use crate::auth::auth_headers::lowercased_headers;
 use crate::custom_headers::custom_headers;
-use crate::custom_headers::input::KeyHeaderView;
+use crate::custom_headers::input::{CustomHeadersInput, KeyHeaderView};
 use crate::error_handlers::handlers::proxy_exception_response;
 use crate::error_handlers::request::{ErrorRequest, ProxyFailure};
 use crate::messages_call::steps::mock_params_disallowed;
@@ -41,12 +41,12 @@ pub(crate) async fn run(
     routes: &Routes,
     request: &Parts,
     key: &UserAPIKeyAuth,
-    data: Object,
+    request_data: Object,
     (route, id, uploads): (Endpoint, &str, Vec<VideoUpload>),
 ) -> Response {
     // Capture the public name before pre-call defaults and deployment routing change it.
-    let requested = requested_model(request, &data);
-    let (prepared, headers) = match prepare_call(routes, request, key, data, route).await {
+    let requested = requested_model(request, &request_data);
+    let (prepared, template) = match prepare_call(routes, request, key, request_data, route).await {
         Ok(call) => call,
         Err(response) => return *response,
     };
@@ -56,7 +56,8 @@ pub(crate) async fn run(
         deadline: None,
         privacy: false,
     });
-    let response_data = prepared.data.clone();
+    let data = prepared.data.clone();
+    let headers = custom_headers(&template, routes.server.config.sections.detailed_timing);
     let mut job = match (routes.bind)(prepared, key) {
         Ok(bound) => bound,
         Err(response) => return *response,
@@ -79,13 +80,7 @@ pub(crate) async fn run(
         Endpoint::Call(call) => Some(call),
     };
     match json_result(call, job, &context).await {
-        Ok(result) => finish_json(
-            routes,
-            key,
-            result,
-            &response_data,
-            (requested.as_deref(), headers),
-        ),
+        Ok(result) => finish_json(routes, template, result, &data, requested.as_deref()),
         Err(error) => failure(routes, request, &headers, &BTreeMap::new(), error),
     }
 }
@@ -122,10 +117,10 @@ async fn json_result(
 
 fn finish_json(
     routes: &Routes,
-    key: &UserAPIKeyAuth,
+    mut input: CustomHeadersInput,
     mut result: JsonValue,
     data: &Object,
-    (requested, mut headers): (Option<&str>, HeaderMap),
+    requested: Option<&str>,
 ) -> Response {
     if let Some(body) = result.as_object_mut() {
         let hidden = match body.remove("_hidden_params") {
@@ -134,22 +129,21 @@ fn finish_json(
         };
         restamp::override_model(body, &hidden, data, requested);
         finish_body(body, data);
-        let Ok(view) = KeyHeaderView::from_key(key) else {
-            return internal_error();
-        };
-        let mut input = header_input(
-            view,
-            None,
+        let mut updated = header_input(
+            input.key,
+            input.call_id.as_deref(),
             &hidden,
-            &Object::new(),
+            &input.request_data,
             header_cost(&hidden, data),
         );
-        input.extra.retain(|(name, _)| !is_unsafe_header_name(name));
-        headers.extend(custom_headers(
-            &input,
-            routes.server.config.sections.detailed_timing,
-        ));
+        updated.version = input.version;
+        updated.logging = input.logging;
+        updated
+            .extra
+            .retain(|(name, _)| !is_unsafe_header_name(name));
+        input = updated;
     }
+    let headers = custom_headers(&input, routes.server.config.sections.detailed_timing);
     (headers, Json(result)).into_response()
 }
 
@@ -159,7 +153,7 @@ async fn prepare_call(
     key: &UserAPIKeyAuth,
     data: Object,
     route: Endpoint,
-) -> Result<(PreCallOutput, HeaderMap), Box<Response>> {
+) -> Result<(PreCallOutput, CustomHeadersInput), Box<Response>> {
     let input = PreCallInput {
         data,
         request,
@@ -174,12 +168,13 @@ async fn prepare_call(
         .pre_call(input)
         .await
         .map_err(|error| Box::new(pre_call_failure(error)))?;
-    let headers = headers(routes, key, &prepared).ok_or_else(|| Box::new(internal_error()))?;
+    let template = header_template(key, &prepared).ok_or_else(|| Box::new(internal_error()))?;
     let reject = |message| {
+        let timing = routes.server.config.sections.detailed_timing;
         Box::new(failure(
             routes,
             request,
-            &headers,
+            &custom_headers(&template, timing),
             &BTreeMap::new(),
             invalid(message, None),
         ))
@@ -195,10 +190,10 @@ async fn prepare_call(
             "video api_base must come from the deployment".to_owned(),
         ));
     }
-    Ok((prepared, headers))
+    Ok((prepared, template))
 }
 
-fn headers(routes: &Routes, key: &UserAPIKeyAuth, prepared: &PreCallOutput) -> Option<HeaderMap> {
+fn header_template(key: &UserAPIKeyAuth, prepared: &PreCallOutput) -> Option<CustomHeadersInput> {
     let (logging, request) = logging_view(prepared).ok()?;
     let mut input = header_input(
         KeyHeaderView::from_key(key).ok()?,
@@ -209,10 +204,7 @@ fn headers(routes: &Routes, key: &UserAPIKeyAuth, prepared: &PreCallOutput) -> O
     );
     input.version = Some(env!("CARGO_PKG_VERSION").to_owned());
     input.logging = Some(logging);
-    Some(custom_headers(
-        &input,
-        routes.server.config.sections.detailed_timing,
-    ))
+    Some(input)
 }
 
 fn invalid(message: String, param: Option<String>) -> DispatchError {
