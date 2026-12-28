@@ -351,21 +351,23 @@ fn endpoint_text_inception_defaults() {
 fn endpoint_text_provider_limit(
     #[case] model: &str,
     #[values(
-        r#""max_completion_tokens":5"#,
-        r#""max_completion_tokens":5,"max_tokens":8"#,
-        r#""max_tokens":8,"max_completion_tokens":5"#
+        (r#""max_tokens":8"#, 8_u8),
+        (r#""max_completion_tokens":5"#, 5_u8),
+        (r#""max_completion_tokens":5,"max_tokens":8"#, 5_u8),
+        (r#""max_tokens":8,"max_completion_tokens":5"#, 5_u8)
     )]
-    limits: &str,
+    limits: (&str, u8),
 ) {
+    let (options, expected) = limits;
     let args = arguments(&format!(
-        r#"{{"model":"{model}","prompt":"cat",{limits},"drop_params":true}}"#,
+        r#"{{"model":"{model}","prompt":"cat",{options},"drop_params":true}}"#,
     ));
     let (result, _line, _head, body) = call_server("text_completion", args, TEXT_REPLY);
     result.unwrap();
     let fields = arguments(&body);
     assert_eq!(
         fields.get("max_tokens"),
-        Some(&Json::Number(Number::from(5_u8)))
+        Some(&Json::Number(Number::from(expected)))
     );
     assert!(!fields.contains_key("max_completion_tokens"));
 }
