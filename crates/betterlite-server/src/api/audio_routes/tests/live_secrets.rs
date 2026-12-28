@@ -184,6 +184,7 @@ async fn live_transcription_keeps_a_deployment_key_and_reads_organization() {
 #[case::project(r#""project":"proj-test""#, &[KEY, ORGANIZATION])]
 #[case::both(r#""organization":"org-test","project":"proj-test""#, &[KEY])]
 #[case::empty(r#""organization":"","project":"""#, &[KEY, ORGANIZATION, PROJECT])]
+#[case::null(r#""organization":null,"project":null"#, &[KEY, ORGANIZATION, PROJECT])]
 #[tokio::test]
 async fn live_speech_reads_only_unsupplied_scopes(#[case] fields: &str, #[case] expected: &[&str]) {
     let upstream = Upstream {
@@ -204,6 +205,23 @@ async fn live_speech_reads_only_unsupplied_scopes(#[case] fields: &str, #[case] 
     assert_eq!(reader.reads.lock().unwrap().as_slice(), expected);
     let calls = upstream.calls.lock().unwrap();
     assert_eq!(calls[0].headers["authorization"], "Bearer managed");
+    assert!(!calls[0].headers.contains_key("openai-organization"));
+    assert!(!calls[0].headers.contains_key("openai-project"));
+}
+
+#[rstest]
+#[case("organization")]
+#[case("project")]
+#[tokio::test]
+async fn live_speech_rejects_non_text_scopes_before_lookup(#[case] field: &str) {
+    let reader = Arc::new(RecordingReader::default());
+    let state = routes("http://127.0.0.1:9", None, &reader);
+    let body = format!(r#"{{"model":"tts","input":"hello","voice":"alloy","{field}":true}}"#);
+    let response = post_json(state, SPEECH, &body).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let error = body_json(response).await;
+    assert_eq!(error.pointer("/error/param").unwrap().as_str(), Some(field));
+    assert!(reader.reads.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

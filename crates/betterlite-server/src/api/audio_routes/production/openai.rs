@@ -32,10 +32,15 @@ use super::{
     transcription_failure,
 };
 use crate::api::audio_routes::calls::{
-    AudioCallType, AudioFailure, ServedTranscription, SpeechCallInput, TranscriptionCallInput,
-    generic_failure, text_field,
+    AudioFailure, ServedTranscription, SpeechCallInput, TranscriptionCallInput, generic_failure,
+    text_field,
 };
 use crate::state::ServerState;
+
+enum Endpoint<'call> {
+    Speech([Option<&'call str>; 2]),
+    Transcription,
+}
 
 // Chat deployments include startup defaults. Only borrow the sanitized URL for an explicit base.
 fn declared<'call>(
@@ -61,7 +66,7 @@ async fn connection(
     deployment: &ChatDeployment,
     state: Option<&ServerState>,
     index: Option<usize>,
-    kind: AudioCallType,
+    endpoint: Endpoint<'_>,
     request_key: Option<&SecretString>,
 ) -> Result<ConnectionBase, AudioFailure> {
     let Some(server) = state else {
@@ -71,10 +76,10 @@ async fn connection(
     let sections = &server.config.sections;
     let secrets = &server.shared.live_secrets;
     let failure = |message| AudioFailure::Other(generic_failure(message, None, None, None, None));
-    let (api_base, api_key, organization, project) = match kind {
-        AudioCallType::Speech => {
+    let (api_base, api_key, organization, project) = match endpoint {
+        Endpoint::Speech(scopes) => {
             let settings = &sections.speech_call;
-            let config = OpenAiSpeech::openai_config(url, key, [None, None], settings, secrets)
+            let config = OpenAiSpeech::openai_config(url, key, scopes, settings, secrets)
                 .await
                 .map_err(|error| failure(error.to_string()))?;
             (
@@ -84,7 +89,7 @@ async fn connection(
                 config.project,
             )
         }
-        AudioCallType::Transcription => {
+        Endpoint::Transcription => {
             let settings = &sections.transcription_call;
             let config = openai_credentials("openai", url, key, settings, secrets)
                 .await
@@ -111,7 +116,8 @@ pub(super) async fn run_speech<Context: AudioContext>(
 ) -> Result<SpeechResponse, AudioFailure> {
     let (executor, state) = context.resources();
     let key = call.api_key.as_ref();
-    let base = connection(deployment, state, index, AudioCallType::Speech, key).await?;
+    let scopes = [call.organization.as_deref(), call.project.as_deref()];
+    let base = connection(deployment, state, index, Endpoint::Speech(scopes), key).await?;
     let mut logger = SilentSpeechLogger;
     let future = audio_speech(
         SpeechCall {
@@ -169,7 +175,7 @@ pub(super) async fn serve_transcription(
         deployment,
         state,
         index,
-        AudioCallType::Transcription,
+        Endpoint::Transcription,
         key.as_ref(),
     )
     .await?;

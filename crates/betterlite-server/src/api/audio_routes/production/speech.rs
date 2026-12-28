@@ -155,8 +155,10 @@ fn request(
             .map(|entry| entry.api_base.clone())
             .filter(|base| !base.is_empty()),
         api_version: None,
-        organization: connection.and_then(|entry| entry.organization.clone()),
-        project: None,
+        organization: call
+            .organization
+            .or_else(|| connection.and_then(|entry| entry.organization.clone())),
+        project: call.project,
         custom_llm_provider: call.custom_llm_provider,
         base_url: None,
         max_retries: None,
