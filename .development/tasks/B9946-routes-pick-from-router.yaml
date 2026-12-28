@@ -159,6 +159,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+- "Which row dispatch picks when rows share one model_info.id (a mock, wildcard, generated or live row declaring another row's ID): B10670."
 - "RouterCompletion's handle parameter, the dispatch key, the upstream headers in _hidden_params and the pub function_setup builder: B10463."
 - "The chat route's move onto RouterCompletion: B10418. Completions and embeddings onto RouterSingleCalls: B10419."
 - "The adapters: B8630. The assembly's other parts and settings: B10548. The owned SDK targets and their ports: B10547. RouterCalls and completion_parts: B8631. The metadata port and its step: B10435."
