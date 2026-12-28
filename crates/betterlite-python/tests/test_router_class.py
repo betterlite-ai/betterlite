@@ -33,6 +33,8 @@ from betterlite.types.router import (
     LiteLLMParamsTypedDict,
     RetryPolicy,
     RouterGeneralSettings,
+    RouterModelGroupAliasItem,
+    RoutingPlugin,
     RoutingStrategy,
 )
 from betterlite.types.utils import EmbeddingResponse, ModelResponse
@@ -51,6 +53,9 @@ REFERENCE: Final[ReferenceModule] = importlib.import_module("litellm")
 SIGNATURE: Final = inspect.signature(Router.__init__)
 RETRIES: Final = 2
 GLOBAL_FAILS: Final = 7
+EMPTY_FALLBACKS: Final[list[str]] = []
+MODEL_ALIASES: Final[dict[str, str | RouterModelGroupAliasItem]] = {"x": "y"}
+EMPTY_PLUGINS: Final[list[RoutingPlugin]] = []
 
 
 @pytest.fixture(autouse=True)
@@ -266,14 +271,14 @@ def test_settings_nondefaults() -> None:
     [
         ("enable_weighted_failover", partial(Router, enable_weighted_failover=True)),
         ("tag_filtering_match_any", partial(Router, tag_filtering_match_any=False)),
-        ("default_fallbacks", partial(Router, default_fallbacks=[])),
+        ("default_fallbacks", partial(Router, default_fallbacks=EMPTY_FALLBACKS)),
         ("redis_host", partial(Router, redis_host="cache")),
-        ("model_group_alias", partial(Router, model_group_alias={"x": "y"})),
+        ("model_group_alias", partial(Router, model_group_alias=MODEL_ALIASES)),
         (
             "router_general_settings",
             partial(Router, router_general_settings=RouterGeneralSettings(async_only_mode=True)),
         ),
-        ("plugins", partial(Router, plugins=[])),
+        ("plugins", partial(Router, plugins=EMPTY_PLUGINS)),
         ("auto_router_capability_limit", partial(Router, auto_router_capability_limit=int)),
     ],
 )
@@ -335,20 +340,31 @@ def test_settings_models() -> None:
         Router(routing_strategy="unknown-strategy")
 
 
-def test_settings_globals() -> None:
+@pytest.mark.parametrize(
+    ("allowed_fails", "num_retries", "expected"),
+    [
+        (None, None, (GLOBAL_FAILS, 0)),
+        (1, None, (1, 0)),
+        (None, RETRIES, (GLOBAL_FAILS, RETRIES)),
+        (1, RETRIES, (1, RETRIES)),
+    ],
+)
+def test_settings_globals(
+    allowed_fails: int | None, num_retries: int | None, expected: tuple[int, int]
+) -> None:
     betterlite.allowed_fails = GLOBAL_FAILS
     betterlite.num_retries = 0
     betterlite.suppress_debug_info = False
-    assert JSON_OBJECT.validate_json(settings_text(SIGNATURE, allowed_fails=1)) == {
-        "litellm_allowed_fails": GLOBAL_FAILS, "allowed_fails": 1,
-    }
-    router = Router()
+    router = Router(allowed_fails=allowed_fails, num_retries=num_retries)
     assert betterlite.suppress_debug_info
-    assert router.allowed_fails == GLOBAL_FAILS
-    assert router.num_retries == 0
-    explicit = Router(allowed_fails=1, num_retries=RETRIES)
-    assert explicit.allowed_fails == 1
-    assert explicit.num_retries == RETRIES
+    assert (router.allowed_fails, router.num_retries) == expected
+    text = settings_text(SIGNATURE, allowed_fails=allowed_fails)
+    if allowed_fails is None:
+        assert JSON_OBJECT.validate_json(text) == {"litellm_allowed_fails": GLOBAL_FAILS}
+    else:
+        assert JSON_OBJECT.validate_json(text) == {
+            "litellm_allowed_fails": GLOBAL_FAILS, "allowed_fails": allowed_fails,
+        }
 
 
 def test_build_global_fallbacks() -> None:
