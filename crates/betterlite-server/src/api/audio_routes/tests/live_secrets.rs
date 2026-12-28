@@ -17,11 +17,12 @@ use crate::api::audio_routes::AudioState;
 use crate::api::audio_routes::production::upstream::{Upstream, serve};
 
 const KEY: &str = "OPENAI_API_KEY";
+const ORGANIZATION: &str = "OPENAI_ORGANIZATION";
 const PROJECT: &str = "OPENAI_PROJECT";
 const SPEECH: &str = "/v1/audio/speech";
 const TRANSCRIPTION: &str = "/v1/audio/transcriptions";
 
-fn routes(base: &str, hosted: &str, reader: &Arc<RecordingReader>) -> AudioState {
+fn routes(base: &str, hosted: Option<&str>, reader: &Arc<RecordingReader>) -> AudioState {
     let source = format!(
         "model_list:
   - model_name: tts
@@ -31,7 +32,7 @@ fn routes(base: &str, hosted: &str, reader: &Arc<RecordingReader>) -> AudioState
 environment_variables: {{OPENAI_API_KEY: local}}"
     );
     let config = config_with(&source, &[(KEY, "startup")]);
-    configured_routes(config, Some(hosted), reader, None)
+    configured_routes(config, hosted, reader, None)
 }
 
 fn keyed_form(key: &str) -> (String, Vec<u8>) {
@@ -89,7 +90,7 @@ async fn live_routes_rotate_the_hosted_key(
     };
     let (base, mut server) = serve(upstream.clone()).await;
     let reader = Arc::new(RecordingReader::default());
-    let state = routes(&base, KEY, &reader);
+    let state = routes(&base, Some(KEY), &reader);
     set_key(&reader, "first");
     send(state.clone(), path).await;
     set_key(&reader, "rotated");
@@ -134,7 +135,7 @@ async fn live_multipart_key_skips_the_manager_and_stays_out_of_the_form() {
     let (base, mut server) = serve(upstream.clone()).await;
     let reader = Arc::new(RecordingReader::default());
     set_key(&reader, "unused");
-    upload(routes(&base, KEY, &reader), keyed_form("caller-key")).await;
+    upload(routes(&base, Some(KEY), &reader), keyed_form("caller-key")).await;
     server.shutdown().await;
     let calls = upstream.calls.lock().unwrap();
     assert_eq!(calls.len(), 1);
@@ -174,7 +175,34 @@ async fn live_transcription_keeps_a_deployment_key_and_reads_organization() {
     assert_eq!(calls[0].headers["authorization"], "Bearer deployed");
     assert_eq!(calls[1].headers["authorization"], "Bearer caller-key");
     assert_eq!(calls[2].headers["authorization"], "Bearer deployed");
-    assert_eq!(*reader.reads.lock().unwrap(), ["OPENAI_ORGANIZATION"; 3]);
+    assert_eq!(*reader.reads.lock().unwrap(), [ORGANIZATION; 3]);
+}
+
+#[rstest]
+#[case::organization(r#""organization":"org-test""#, &[KEY, PROJECT])]
+#[case::project(r#""project":"proj-test""#, &[KEY, ORGANIZATION])]
+#[case::both(r#""organization":"org-test","project":"proj-test""#, &[KEY])]
+#[case::empty(r#""organization":"","project":"""#, &[KEY, ORGANIZATION, PROJECT])]
+#[tokio::test]
+async fn live_speech_reads_only_unsupplied_scopes(#[case] fields: &str, #[case] expected: &[&str]) {
+    let upstream = Upstream {
+        calls: Arc::default(),
+        status: StatusCode::OK,
+        body: "audio",
+        media: "audio/mpeg",
+        location: None,
+    };
+    let (base, mut server) = serve(upstream.clone()).await;
+    let reader = Arc::new(RecordingReader::default());
+    set_key(&reader, "managed");
+    let body = format!(r#"{{"model":"tts","input":"hello","voice":"alloy",{fields}}}"#);
+    let response = post_json(routes(&base, None, &reader), SPEECH, &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_bytes(response).await, b"audio");
+    server.shutdown().await;
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), expected);
+    let calls = upstream.calls.lock().unwrap();
+    assert_eq!(calls[0].headers["authorization"], "Bearer managed");
 }
 
 #[tokio::test]
@@ -189,7 +217,7 @@ async fn live_unhosted_key_comes_from_shared_environment() {
     let (base, mut server) = serve(upstream.clone()).await;
     let reader = Arc::new(RecordingReader::default());
     set_key(&reader, "unused");
-    send(routes(&base, PROJECT, &reader), SPEECH).await;
+    send(routes(&base, Some(PROJECT), &reader), SPEECH).await;
     server.shutdown().await;
     let calls = upstream.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 1);
@@ -221,8 +249,5 @@ async fn live_base_replaces_the_default_and_keeps_a_deployment_key() {
     let calls = upstream.calls.lock().unwrap().clone();
     assert_eq!(calls[0].path, SPEECH);
     assert_eq!(calls[0].headers["authorization"], "Bearer deployed");
-    assert_eq!(
-        *reader.reads.lock().unwrap(),
-        [name, "OPENAI_ORGANIZATION", PROJECT]
-    );
+    assert_eq!(*reader.reads.lock().unwrap(), [name, ORGANIZATION, PROJECT]);
 }
