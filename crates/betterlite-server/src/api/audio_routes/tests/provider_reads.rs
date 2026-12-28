@@ -90,7 +90,7 @@ fn production_routes(
     }
     dependencies.live_secrets = live_with_reader(
         Arc::clone(reader),
-        Some(key.into_iter().map(str::to_owned).collect()),
+        key.map(|name| vec![name.to_owned()]),
         Arc::new(AsyncMutex::new(local)),
     );
     dependencies.secrets = Arc::clone(&dependencies.live_secrets.lookup);
@@ -247,7 +247,7 @@ async fn speech_override_target_key(#[case] provider: &str, #[case] key: &str) {
     let body = format!(r#"{{"model":"tts","input":"hello","custom_llm_provider":"{provider}"}}"#);
     let response = post_json(state, SPEECH, &body).await;
     assert!(!response.status().is_success());
-    assert!(reader.reads.lock().unwrap().is_empty());
+    assert_eq!(*reader.reads.lock().unwrap(), [key]);
     let calls = server.finish().unwrap();
     let sent = &calls.first().unwrap().head;
     assert!(sent.contains("authorization: Bearer target\r\n"));
