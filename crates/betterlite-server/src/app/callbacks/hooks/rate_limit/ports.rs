@@ -1,8 +1,10 @@
+use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
-use betterlite_cache::dual_cache::CacheOptions;
+use betterlite_cache::backend::memory::local::LocalMemoryOps;
+use betterlite_cache::dual_cache::{CacheOptions, DualCache};
 use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_rate_limit::dynamic_admission::hook::{ModelGroupInfoError, ModelGroupInfoSource};
@@ -16,9 +18,10 @@ use betterlite_rate_limit::rate_limit_window_store::CounterCache;
 use betterlite_router::deployment_model_info::deployment_info::get_model_info;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot;
 use betterlite_router::model_group_info::error::GroupInfoError;
-use betterlite_router::model_group_usage::counters::BatchCounters;
+use betterlite_router::model_group_usage::counters::{BatchCounters, UsageCounterCache};
 use betterlite_router::model_group_usage::usage::{UsageSeries, group_counter_totals};
 use num_traits::ToPrimitive as _;
+use serde_json::Number;
 
 use crate::app::callbacks::catalog::prometheus::router::LiveRouterPorts;
 use crate::proxy_logging::v3_limiter::caches::UsageCachePorts;
@@ -107,7 +110,7 @@ impl DynamicLimitRouter for LiveRouterPorts {
                 tracing::debug!(%error, "the model list read failed");
                 RouterReadError::GroupUsage
             })?;
-        let counters = BatchCounters {
+        let counters = UsageCounters {
             cache: self.counters.as_ref(),
         };
         let deployments = Some(model_list.as_slice());
@@ -126,6 +129,34 @@ impl DynamicLimitRouter for LiveRouterPorts {
         let catalog = CatalogSnapshot { catalog: &snapshot };
         let deployment = get_model_info(&catalog, id).ok().flatten()?;
         Some(deployment.model_name.clone())
+    }
+}
+
+struct UsageCounters<'cache> {
+    cache: &'cache DualCache<LocalMemoryOps>,
+}
+
+#[async_trait]
+impl UsageCounterCache for UsageCounters<'_> {
+    type Error = Infallible;
+
+    async fn batch_get(&self, keys: &[String]) -> Result<Option<Vec<Option<Json>>>, Infallible> {
+        let reader = BatchCounters { cache: self.cache };
+        let Some(mut values) = reader.batch_get(keys).await? else {
+            return Ok(None);
+        };
+        // DualCache stores its increments as floats, but the router totals sum integer counters.
+        for value in values.iter_mut().flatten() {
+            if let Json::Number(number) = value
+                && number.is_f64()
+                && let Some(amount) = number.as_f64()
+                && amount.fract() == 0.0_f64
+                && let Some(whole) = amount.to_i64()
+            {
+                *number = Number::from(whole);
+            }
+        }
+        Ok(Some(values))
     }
 }
 

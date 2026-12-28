@@ -1,7 +1,7 @@
 id: B9250
 milestone: M4 keys, spend and management
 title: Legacy dynamic and session limiter HTTP parity
-status: todo
+status: done
 depends_on: [B055, B804, B8399, B8610, B8749, B8803, B10346, B10341]
 file: tasks/B9250-legacy-dynamic-limit-http.yaml
 covers:
@@ -11,7 +11,7 @@ covers:
   - "litellm/proxy/hooks/max_iterations_limiter.py"
 parent: B072
 split_from: B072
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4697
