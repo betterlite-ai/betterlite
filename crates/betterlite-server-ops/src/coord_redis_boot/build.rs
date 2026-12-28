@@ -215,21 +215,24 @@ pub async fn build_from_live_environment(
 pub(super) async fn fallback_request(
     secrets: &LiveSecrets,
 ) -> Result<(RedisCacheRequest, ClientEnvironment), CoordRedisError> {
-    let (_copy, inferred) = read_through_manager(secrets, |probe| {
-        let family = env_family(probe)?;
-        let (overrides, references) = inferred_overrides(probe, family)?;
-        let request = RedisCacheRequest {
-            overrides,
-            family,
-            namespace: None,
-            redis_flush_size: None,
-        };
-        Ok::<_, CoordRedisError>((request, references))
-    })
-    .await?;
+    let (_copy, inferred) = read_through_manager(secrets, inferred_request).await?;
     let (request, references) = inferred?;
     let client = client_environment(&request, secrets, references).await?;
     Ok((request, client))
+}
+
+fn inferred_request(
+    probe: &ReadProbe<'_>,
+) -> Result<(RedisCacheRequest, ReferenceValues), CoordRedisError> {
+    let family = env_family(probe)?;
+    let (overrides, references) = inferred_overrides(probe, family)?;
+    let request = RedisCacheRequest {
+        overrides,
+        family,
+        namespace: None,
+        redis_flush_size: None,
+    };
+    Ok((request, references))
 }
 
 // litellm hands RedisCache every model_dump field, so the cache's own namespace and flush size come from the block and the client never sees them.
