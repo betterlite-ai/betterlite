@@ -23,11 +23,12 @@ use betterlite_mcp::{
     credentials::AuthValue,
     faults::list_outcomes::{ListCarrier, ListFaultCategory, ServerListFault},
     rest_access::headers::ServerAuthHeader,
+    server_record::MCPServer,
 };
 use betterlite_server_mcp::mcp::{
     catalog_guard::{
         CatalogAlert,
-        types::{MCPServer, MCPTool},
+        types::{MCPServer as GuardServer, MCPTool},
     },
     ops_gateway::backend::{GatewayBackend as _, ListingCall, context_headers},
     ops_listing::backend::DiscoveryKind,
@@ -74,7 +75,7 @@ struct Logging;
 impl CatalogLogging for Logging {
     fn scan<'call>(
         &'call self,
-        _server: &'call MCPServer,
+        _server: &'call GuardServer,
         tools: Vec<MCPTool>,
         _drift: Option<CatalogAlert>,
     ) -> BoxFuture<'call, Vec<MCPTool>> {
