@@ -37,10 +37,7 @@ impl Registration {
         let inputs = jobs.inputs(config, handle).await?;
         self.heartbeat = Some(Arc::clone(&inputs.heartbeat));
         self.deployment = Some(Arc::clone(&jobs.model.deployment_sync));
-        let Some(registered) = startup.register_jobs(inputs).await? else {
-            self.heartbeat = None;
-            return Ok(());
-        };
+        let registered = startup.register_jobs(inputs).await?;
         self.heartbeat = Some(registered.heartbeat);
         let shared = Arc::new(AsyncMutex::new(registered.scheduler));
         self.scheduler = Some(Arc::clone(&shared));

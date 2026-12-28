@@ -447,10 +447,7 @@ impl StartupSteps for RecordingStartup {
         self.record_step("WarmSpend")
     }
 
-    fn register_jobs(
-        &self,
-        _inputs: BackgroundJobInputs,
-    ) -> StepFuture<'_, Option<RegisteredJobs>> {
+    fn register_jobs(&self, _inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
         self.recorder.push("register_jobs".to_owned());
         Box::pin(async {
             Err(StepError::new(

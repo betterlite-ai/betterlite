@@ -184,13 +184,12 @@ impl StartupSteps for ProductionStartup {
             Ok(())
         }))
     }
-    fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, Option<RegisteredJobs>> {
+    fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
         Box::pin(async move {
             let mut rng = StdRng::try_from_rng(&mut SysRng)
                 .map_err(|source| StepError::new("register_jobs", RngSeedFailure { source }))?;
             let jobs = register_background_jobs(inputs, &mut rng).await;
-            jobs.map(Some)
-                .map_err(|error| StepError::new("register_jobs", error))
+            jobs.map_err(|error| StepError::new("register_jobs", error))
         })
     }
     fn default_team_budgets<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run> {

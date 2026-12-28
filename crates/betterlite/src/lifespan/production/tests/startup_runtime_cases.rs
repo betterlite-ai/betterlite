@@ -445,7 +445,6 @@ async fn register_jobs_returns_the_scheduler_shutdown_later_pauses() {
     let jobs = startup
         .register_jobs(job_inputs(Arc::new(OkTuning)))
         .await
-        .unwrap()
         .unwrap();
     assert_eq!(jobs.scheduler.state(), SchedulerState::Running);
     assert!(

@@ -168,7 +168,7 @@ impl StartupSteps for ReportingStartup {
         self.inner.warm_spend(db, cfg, cache)
     }
 
-    fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, Option<RegisteredJobs>> {
+    fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
         self.inner.register_jobs(inputs)
     }
 

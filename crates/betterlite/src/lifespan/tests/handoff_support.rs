@@ -90,7 +90,6 @@ pub(crate) enum Extra {
     Tracked,
     LegacyLimiter,
     LateFailure,
-    Jobs,
 }
 
 pub(crate) struct HandoffSetup<'setup> {
@@ -157,9 +156,6 @@ fn stage_extras(harness: &mut Harness, extras: &[Extra]) {
         failing.push(StartupStep::PromptInjection);
     }
     harness.startup.track_worker_task = extras.contains(&Extra::Tracked);
-    if extras.contains(&Extra::Jobs) {
-        harness.startup.schedule = Answer::Yes;
-    }
     if extras.contains(&Extra::LegacyLimiter) {
         harness
             .environment

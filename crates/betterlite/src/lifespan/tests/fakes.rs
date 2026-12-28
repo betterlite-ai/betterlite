@@ -147,7 +147,6 @@ pub(super) struct RecordingStartup {
     pub(super) track_worker_task: bool,
     pub(super) opened_store: Mutex<Option<Arc<PostgresStore>>>,
     pub(super) audit_token: Mutex<Option<CancellationToken>>,
-    pub(super) schedule: Answer,
     pub(super) job_inputs: Mutex<Option<BackgroundJobInputs>>,
     fixtures: Mutex<Vec<PostgresFixture>>,
 }
@@ -171,7 +170,6 @@ impl RecordingStartup {
             track_worker_task: false,
             opened_store: Mutex::new(None),
             audit_token: Mutex::new(None),
-            schedule: Answer::No,
             job_inputs: Mutex::new(None),
             fixtures: Mutex::new(Vec::new()),
         }
@@ -457,12 +455,12 @@ impl StartupSteps for RecordingStartup {
         self.log_step(StartupStep::WarmSpend)
     }
 
-    fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, Option<RegisteredJobs>> {
+    fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
         let logged = self.log_step(StartupStep::BackgroundJobs);
         Box::pin(async move {
             logged.await?;
             *self.job_inputs.lock().unwrap() = Some(inputs);
-            Ok(self.schedule.is_yes().then(registered_jobs))
+            Ok(registered_jobs())
         })
     }
 

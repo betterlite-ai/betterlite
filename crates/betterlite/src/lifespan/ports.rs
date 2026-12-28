@@ -251,7 +251,7 @@ pub trait StartupSteps: Send + Sync {
         cfg: &'run Config,
         cache: &'run Arc<GatewayAuthCache>,
     ) -> StepUnit<'run>;
-    fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, Option<RegisteredJobs>>;
+    fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs>;
     fn default_team_budgets<'run>(&'run self, db: Db<'run>, cfg: &'run Config) -> StepUnit<'run>;
     fn ui_settings<'run>(
         &'run self,

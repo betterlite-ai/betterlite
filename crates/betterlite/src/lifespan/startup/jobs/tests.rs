@@ -22,7 +22,7 @@ environment_variables:
 #[tokio::test]
 async fn handoff_jobs_register_once_with_deployment_sync_before_team_budgets() {
     let handoff = start_handoff(HandoffSetup {
-        extras: &[Extra::Database, Extra::Jobs],
+        extras: &[Extra::Database],
         ..PLAIN
     })
     .await;
@@ -71,7 +71,7 @@ async fn handoff_jobs_read_live_export_callbacks_and_configured_alerting(
     let handoff = start_handoff(HandoffSetup {
         config: REPORTS,
         environment: &[("APSCHEDULER_MAX_INSTANCES", "7")],
-        extras: &[Extra::Database, Extra::Jobs],
+        extras: &[Extra::Database],
     })
     .await;
     let inputs = handoff.take_job_inputs().unwrap();
