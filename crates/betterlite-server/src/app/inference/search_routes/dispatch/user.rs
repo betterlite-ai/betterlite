@@ -196,8 +196,11 @@ impl AttemptDispatch for SearchDispatch<'_> {
     // The search adapter already exhausted this tool, including all of its retries.
     async fn availability(&mut self) -> Result<Availability, RoutingError> {
         Ok(Availability {
+            healthy_deployments: 0,
             all_deployments: self.source.model_group_size(&self.hop.model_group),
-            ..Availability::default()
+            context_window_fallbacks: None,
+            content_policy_fallbacks: None,
+            regular_fallbacks: None,
         })
     }
 
