@@ -1,12 +1,7 @@
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_auth::auth_resource_grants::search::{
-    can_key_call_search_tool, can_team_call_search_tool,
-};
-use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_context::core_settings::{CoreSettings, SettingsError};
 use betterlite_core::search::live::{LiveSearch, asearch_live};
@@ -18,19 +13,15 @@ use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_logging::logging_pre_post::env::TracingSink;
 use betterlite_models::decisions::Json;
 use betterlite_provider::api::rerank_operations::logging::logging_state;
-use betterlite_router::search_tool_routing::attempt::{SearchAttempt, select_attempt};
-use betterlite_router::search_tool_routing::entry::SearchToolList;
-use betterlite_router::search_tool_routing::error::SearchToolRoutingError;
+use betterlite_router::search_tool_routing::attempt::SearchAttempt;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
-use betterlite_sdk::router_completion::types::{AsyncAnswer, AsyncAttempt, RouterError};
-use betterlite_server_ops::search_call_routes::ports::SearchTeamLookup;
+use betterlite_sdk::router_completion::types::RouterError;
 use betterlite_vertex::genai::session::logging_env;
 use serde::de::DeserializeOwned;
 
-use super::access::{SearchGrantError, grant_failure};
 use crate::state::ServerState;
 
 mod tests;
@@ -201,61 +192,5 @@ impl GenericCallExecutor for SearchClient {
             .await
             .map_err(|error| error.class)?;
         Ok(GenericOutcome::Json(body))
-    }
-}
-
-pub(super) struct ToolAttempt {
-    pub(super) provider: ToolProvider,
-    pub(super) tools: Arc<SearchToolList>,
-}
-
-pub(super) struct ToolProvider {
-    pub(super) caller: Arc<UserAPIKeyAuth>,
-    pub(super) authorized: Option<String>,
-    pub(super) teams: Arc<dyn SearchTeamLookup>,
-    pub(super) client: Arc<SearchClient>,
-}
-
-#[async_trait]
-impl AsyncAttempt for ToolAttempt {
-    async fn call(&self, mut request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        let Some(Json::Text(group)) = request.get("model") else {
-            return Err(RouterError::from(
-                SearchToolRoutingError::NameRequired.to_string(),
-            ));
-        };
-        self.provider
-            .check_target(group)
-            .await
-            .map_err(grant_failure)?;
-        let name = group.clone();
-        request.shift_remove("model");
-        let picked = {
-            let random = &self.provider.client.server.executor.random;
-            let mut rng = random.lock().unwrap_or_else(PoisonError::into_inner);
-            select_attempt(&self.tools, &name, &request, &mut *rng)
-                .map_err(|error| RouterError::from(error.to_string()))?
-        };
-        let body = self.provider.client.send(picked).await?;
-        Ok(AsyncAnswer::Response(Box::new(body)))
-    }
-}
-
-// The endpoint already checked the named tool. A model-only call or a fallback can select another one.
-impl ToolProvider {
-    pub(super) async fn check_target(&self, name: &str) -> Result<(), SearchGrantError> {
-        if self.authorized.as_deref() == Some(name) {
-            return Ok(());
-        }
-        can_key_call_search_tool(name, &self.caller).map_err(SearchGrantError::Denied)?;
-        if let Some(id) = team_id(&self.caller).filter(|value| !value.is_empty()) {
-            let team = self
-                .teams
-                .team_object(id)
-                .await
-                .map_err(SearchGrantError::Team)?;
-            can_team_call_search_tool(name, Some(&team.team)).map_err(SearchGrantError::Denied)?;
-        }
-        Ok(())
     }
 }

@@ -267,6 +267,7 @@ async fn parameterized_fallback_ignores_unrelated_metadata_with_matching_count()
 )]
 #[case::nested(r#"{"model":"allowed-tool","fallbacks":["web"]}"#)]
 #[case::denied_then_allowed(r#""web",{"model":"allowed-tool","query":"later"}"#)]
+#[case::first_denial(r#""web","another""#)]
 #[tokio::test]
 async fn user_fallback_cannot_bypass_tool_permissions(#[case] target: &str) {
     let user = upstream(SERPER);
@@ -278,6 +279,11 @@ async fn user_fallback_cannot_bypass_tool_permissions(#[case] target: &str) {
     );
     let (status, bytes) = send(app, "/search/allowed-tool", Some(&body)).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{bytes:?}");
+    let answer: SearchFailure = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        answer.error.message.contains("search tool: web"),
+        "{bytes:?}"
+    );
     assert!(matches!(user.finish(), Err(FixtureError::NoRequest)));
 }
 
@@ -497,35 +503,18 @@ async fn same_group_fallback_after_rate_limit(
 }
 
 #[rstest]
-#[case::absent(
-    "",
-    r#""web""#,
-    StatusCode::BAD_REQUEST,
-    "Search tool 'primary' not found"
-)]
-#[case::throttled_then_denied(
-    "",
-    r#""web","denied""#,
-    StatusCode::TOO_MANY_REQUESTS,
-    "backup throttled"
-)]
-#[case::first_denial(
-    "",
-    r#""denied","another","web""#,
-    StatusCode::FORBIDDEN,
-    "search tool: denied"
-)]
+#[case::absent("", r#""web""#, "Search tool 'primary' not found")]
+#[case::throttled_then_denied("", r#""web","denied""#, "Search tool 'primary' not found")]
+#[case::denied_then_throttled("", r#""denied","another","web""#, "Search tool 'primary' not found")]
 #[case::incomplete(
     r#"{"search_tool_name":"primary"},"#,
     r#""web""#,
-    StatusCode::BAD_REQUEST,
     "search_provider not found in litellm_params for search tool 'primary'"
 )]
 #[tokio::test]
 async fn failed_provider_fallback_preserves_primary_selection_error(
     #[case] primary: &str,
     #[case] targets: &str,
-    #[case] expected: StatusCode,
     #[case] detail: &str,
 ) {
     let wire = reply("429 Too Many Requests", &SEARCH_HEADERS, "backup throttled");
@@ -538,9 +527,9 @@ async fn failed_provider_fallback_preserves_primary_selection_error(
     let key = r#"{"api_key":"hashed-key","object_permission":{"object_permission_id":"perm-key","search_tools":["primary","web"]}}"#;
     let app = mounted(&state, caller_through_key_stage(key));
     let (status, bytes) = send(app, "/search/primary", Some(&body)).await;
-    assert_eq!(status, expected, "{bytes:?}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
     let answer: SearchFailure = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(answer.error.code, expected.as_str());
+    assert_eq!(answer.error.code, "400");
     assert!(answer.error.message.contains(detail), "{bytes:?}");
     assert_eq!(user.finish().unwrap().line, "POST /user/search HTTP/1.1");
 }

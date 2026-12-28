@@ -1,5 +1,6 @@
 mod tests;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
@@ -8,16 +9,17 @@ use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_call_types::ports::{Executor, Search};
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterError,
 };
 
-use super::super::access::grant_failure;
 use super::super::pipeline::SearchSteps;
-use super::super::provider::{SearchClient, ToolProvider};
+use super::super::provider::SearchClient;
 use super::super::refusal;
+use super::{ToolProvider, grant_failure};
 use crate::app::inference::user_router::UserRouter;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 
@@ -91,7 +93,11 @@ impl AsyncAttempt for AuthorizedSearch {
         };
         self.provider.check_target(group).await.map_err(|error| {
             let failure = grant_failure(error);
-            self.hop.record(&failure.class, true);
+            self.hop
+                .denial
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert_with(|| failure.class.clone());
             failure
         })?;
         let caller = Arc::clone(&self.provider.caller);
@@ -100,33 +106,36 @@ impl AsyncAttempt for AuthorizedSearch {
     }
 }
 
-#[derive(Default)]
-struct HopFailures {
-    first: Option<ErrorClass>,
-    denied: bool,
+struct TrackedProvider {
+    executor: Executor,
+    ran: Arc<AtomicBool>,
+}
+
+#[async_trait]
+impl GenericCallExecutor for TrackedProvider {
+    async fn call(&self, request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        self.ran.store(true, Ordering::Relaxed);
+        self.executor.call(request).await
+    }
 }
 
 struct SearchHop {
     search: Arc<dyn Search>,
-    failures: Mutex<HopFailures>,
+    denial: Mutex<Option<ErrorClass>>,
+    provider_ran: Arc<AtomicBool>,
 }
 
 impl From<&UserRouter> for SearchHop {
     fn from(owner: &UserRouter) -> Self {
         Self {
             search: Arc::clone(&owner.calls.call_types.search),
-            failures: Mutex::default(),
+            denial: Mutex::default(),
+            provider_ran: Arc::default(),
         }
     }
 }
 
 impl SearchHop {
-    fn record(&self, class: &ErrorClass, denied: bool) {
-        let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-        failures.first.get_or_insert_with(|| class.clone());
-        failures.denied |= denied;
-    }
-
     async fn run(
         &self,
         mut args: RequestMap,
@@ -143,17 +152,15 @@ impl SearchHop {
             caller: Some(caller),
             logging: None,
         };
+        let tracked = Arc::new(TrackedProvider {
+            executor,
+            ran: Arc::clone(&self.provider_ran),
+        });
         let outcome = self
             .search
-            .search(request, executor)
+            .search(request, tracked)
             .await
-            .map_err(|error| {
-                let class = error.class();
-                if !matches!(class, ErrorClass::Unclassified(_)) {
-                    self.record(&class, false);
-                }
-                RouterError::from(class)
-            })?;
+            .map_err(|error| RouterError::from(error.class()))?;
         let GenericOutcome::Json(body) = outcome else {
             return Err(RouterError::from("expected a search object"));
         };
@@ -167,10 +174,12 @@ impl SearchHop {
         if !selection_failure(&context.message) {
             return ErrorClass::Unclassified(context);
         }
-        // A later rejection must not hide a failure from an already authorized provider.
-        let mut failures = self.failures.lock().unwrap_or_else(PoisonError::into_inner);
-        if failures.denied
-            && let Some(first) = failures.first.take()
+        if !self.provider_ran.load(Ordering::Relaxed)
+            && let Some(first) = self
+                .denial
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
         {
             return first;
         }
