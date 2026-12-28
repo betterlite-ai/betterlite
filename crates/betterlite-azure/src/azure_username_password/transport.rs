@@ -1,6 +1,7 @@
 use std::error::Error as _;
 use std::fmt;
-use std::io::{self, ErrorKind};
+use std::io;
+use std::io::ErrorKind::{InvalidData, InvalidInput, TimedOut, UnexpectedEof};
 use std::iter::successors;
 use std::str::Utf8Error;
 use std::time::Duration;
@@ -217,8 +218,8 @@ fn incomplete_read(error: &io::Error) -> bool {
     };
     for cause in successors(body.source(), |&cause| cause.source()) {
         match cause.downcast_ref::<io::Error>().map(io::Error::kind) {
-            Some(ErrorKind::UnexpectedEof) => tracing::warn!("Incomplete download."),
-            Some(ErrorKind::InvalidInput) => tracing::warn!("Unable to stream download."),
+            Some(UnexpectedEof) => tracing::warn!("Incomplete download."),
+            Some(InvalidInput | InvalidData) => tracing::warn!("Unable to stream download."),
             _ => continue,
         }
         return true;
@@ -235,7 +236,7 @@ pub fn retry_post(
 ) -> Result<GrantReply, GrantError> {
     let start = clock.monotonic();
     let remaining = || timeout.saturating_sub(clock.monotonic().duration_since(start));
-    let expired = || GrantError::from(io::Error::from(ErrorKind::TimedOut));
+    let expired = || GrantError::from(io::Error::from(TimedOut));
     let [mut statuses, mut connections, mut reads] = [0_u8..3, 0..3, 0..3];
     let mut backoff = GRANT_BACKOFF_MS.into_iter().map(Duration::from_millis);
     let mut base = Duration::ZERO;

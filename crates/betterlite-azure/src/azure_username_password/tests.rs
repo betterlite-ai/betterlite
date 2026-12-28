@@ -208,7 +208,7 @@ fn replays_the_azure_username_password_corpus() {
                 }
                 _ => replay_header(name, reply.body.expose_secret()),
             }
-            replayed += 1_usize;
+            replayed = replayed.checked_add(1).unwrap();
             Ok::<(), io::Error>(())
         })
         .unwrap();
@@ -769,7 +769,7 @@ fn sleep_reaches_deadline() {
     );
 }
 
-async fn broken_reply(chunked: bool) -> TransportError {
+async fn broken_reply(chunk_size: Option<&str>) -> TransportError {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/token", listener.local_addr().unwrap());
     let client = base_builder()
@@ -782,12 +782,12 @@ async fn broken_reply(chunked: bool) -> TransportError {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0_u8; 1024];
             assert_ne!(socket.read(&mut request).await.unwrap(), 0);
-            let reply: &[u8] = if chunked {
-                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nX\r\nsecret"
-            } else {
-                b"HTTP/1.1 200 OK\r\nContent-Length: 99\r\n\r\nsecret"
-            };
-            socket.write_all(reply).await.unwrap();
+            let header = chunk_size.map_or_else(
+                || "Content-Length: 99\r\n\r\n".to_owned(),
+                |size| format!("Transfer-Encoding: chunked\r\n\r\n{size}\r\n"),
+            );
+            let reply = format!("HTTP/1.1 200 OK\r\n{header}secret");
+            socket.write_all(reply.as_bytes()).await.unwrap();
             socket.shutdown().await.unwrap();
         },
         client.post(url).send(),
@@ -799,20 +799,21 @@ async fn broken_reply(chunked: bool) -> TransportError {
 }
 
 #[rstest]
-#[case::exhausted(3, &[0, 1600, 3200], false, "Incomplete download.")]
-#[case::unchanged_history(2, &[0, 1600, 1600], false, "Incomplete download.")]
-#[case::initial(0, &[0], false, "Incomplete download.")]
-#[case::invalid_size(3, &[0, 1600, 3200], true, "Unable to stream download.")]
-#[case::chunk_history(2, &[0, 1600, 1600], true, "Unable to stream download.")]
+#[case::exhausted(3, &[0, 1600, 3200], None, "Incomplete download.")]
+#[case::unchanged_history(2, &[0, 1600, 1600], None, "Incomplete download.")]
+#[case::initial(0, &[0], None, "Incomplete download.")]
+#[case::invalid_size(3, &[0, 1600, 3200], Some("X"), "Unable to stream download.")]
+#[case::chunk_history(2, &[0, 1600, 1600], Some("X"), "Unable to stream download.")]
+#[case::chunk_overflow(3, &[0, 1600, 3200], Some("10000000000000000"), "Unable to stream download.")]
 #[tokio::test]
 async fn incomplete_grant_budget(
     #[case] throttles: usize,
     #[case] expected: &[u128],
-    #[case] chunked: bool,
+    #[case] chunk_size: Option<&str>,
     #[case] warning: &str,
 ) {
     let fixture = Fixture::new(Vec::new());
-    let mut incomplete = Some(broken_reply(chunked).await);
+    let mut incomplete = Some(broken_reply(chunk_size).await);
     let capture = Capture::default();
     let _guard = set_default(tracing_subscriber::registry().with(capture.clone()));
     let mut posts = 0_usize;
