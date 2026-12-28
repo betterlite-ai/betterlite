@@ -1,29 +1,23 @@
-use super::{Call, Failure, ServerState};
+use super::{Call, Failure, JsonValue, Object, Response, ServerState, UserAPIKeyAuth};
 use crate::api::fine_tuning_routes::ports::TuningError;
 use crate::api::{fine_tuning_reply, request_intake::IntakeFailure};
 use crate::failure_hook::{hook::FailureKey, ports::RequestStatus};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::proxy_logging::state::{FailureCall, route_hooks};
-use axum::Json;
-use axum::response::{IntoResponse as _, Response};
-use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, readers::team_id};
-use betterlite_config::sections::settings::JsonValue;
+use axum::{Json, response::IntoResponse as _};
+use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_core::api::executed_batch_input::row::batch_error;
 use betterlite_core::api::file_content_route::{ErrorEnvelope, error_param_for};
 use betterlite_error::proxy_exception::openai_error_type_for;
-use betterlite_openai::{files::records::FileDeleted, openai_base_config::Object};
+use betterlite_openai::files::records::FileDeleted;
 use std::{fmt::Display, sync::Arc};
-
-pub(super) struct Deleted {
-    pub(super) file: FileDeleted,
-    pub(super) hidden: Object,
-}
 
 pub(super) fn success(
     server: &ServerState,
     key: &UserAPIKeyAuth,
     data: &Object,
-    reply: Deleted,
+    file: FileDeleted,
+    hidden: &Object,
 ) -> Result<Response, Failure> {
     let logging = Arc::clone(&server.shared.proxy_logging);
     let call_id = data.get("litellm_call_id").and_then(JsonValue::as_str);
@@ -31,15 +25,11 @@ pub(super) fn success(
     drop(server.shared.http.tracker.spawn(async move {
         route_hooks::update_request_status(&logging, &id, RequestStatus::Success).await;
     }));
-    let headers = fine_tuning_reply::success_headers(
-        env!("CARGO_PKG_VERSION"),
-        server.config.sections.detailed_timing,
-        key,
-        &reply.hidden,
-        None,
-    )
-    .map_err(|error| refused(500, &error))?;
-    Ok((headers, Json(reply.file)).into_response())
+    let version = env!("CARGO_PKG_VERSION");
+    let timing = server.config.sections.detailed_timing;
+    let result = fine_tuning_reply::success_headers(version, timing, key, hidden, None);
+    let headers = result.map_err(|error| refused(500, &error))?;
+    Ok((headers, Json(file)).into_response())
 }
 
 pub(super) async fn failure(mut call: Call<'_>, mut error: Failure) -> Response {

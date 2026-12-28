@@ -27,7 +27,7 @@ use tower::ServiceExt as _;
 use tracing::{Level, subscriber};
 
 use super::native::native_name;
-use super::reply::{self, Deleted};
+use super::reply;
 use super::{DeleteState, routes};
 use crate::api::batch_create_route::tests::{answer_of, seen_lines, upstream};
 use crate::api::batch_read_routes::tests::{deployment, openai_fallback};
@@ -277,18 +277,16 @@ async fn delete_status_headers_and_failures() {
     install_request_status_writer(&state.shared.proxy_logging, recorder);
     let auth = caller_through_key_stage(r#"{"api_key":"sk-team"}"#);
     let key = auth.principal.source_key.0.as_ref().unwrap();
-    let result = Deleted {
-        file: FileDeleted {
-            id: "f".to_owned(),
-            object: FileKind::File,
-            deleted: false,
-        },
-        hidden: serde_json::from_str(
-            r#"{"model_id":"d","cache_key":"c","api_base":"https://mock.test/v1?secret=x"}"#,
-        )
-        .unwrap(),
+    let file = FileDeleted {
+        id: "f".to_owned(),
+        object: FileKind::File,
+        deleted: false,
     };
-    let response = reply::success(&state, key, &Object::new(), result).unwrap();
+    let hidden = serde_json::from_str(
+        r#"{"model_id":"d","cache_key":"c","api_base":"https://mock.test/v1?secret=x"}"#,
+    )
+    .unwrap();
+    let response = reply::success(&state, key, &Object::new(), file, &hidden).unwrap();
     let headers = response.headers();
     assert_eq!(headers.get("x-litellm-model-id").unwrap(), "d");
     assert_eq!(headers.get("x-litellm-cache-key").unwrap(), "c");

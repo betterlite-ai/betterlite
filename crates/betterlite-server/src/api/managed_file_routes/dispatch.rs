@@ -1,6 +1,6 @@
 use self::resources::Resource;
 use super::native::{NativeFiles, Runtime};
-use super::{DeleteState, Failure, Fields, ServerState, envelope, refused, reply::Deleted};
+use super::{DeleteState, Failure, Fields, ServerState, envelope, refused};
 use betterlite_core::api::file_content_route::status_error_envelope;
 use betterlite_core::api::file_provider_write::{
     ConfigDelete, DeleteInput, DeleteTarget, FileWriteError, FileWriteProviders, ProviderCall,
@@ -14,7 +14,6 @@ use betterlite_http::client_kind::ClientKind;
 use betterlite_models::{identity::provider_id::ProviderId, resolution::CatalogTables};
 use betterlite_openai::files::records::{FileDeleted, FileObject};
 use betterlite_openai::files::{self, ClientArgs, FilesApi, error::FilesError};
-use betterlite_openai::openai_base_config::Object;
 use betterlite_provider::api::file_provider_selection::{self, FileProviderConfig};
 use betterlite_vertex::studio_files::RequestParams;
 use std::{sync::Arc, time::Duration};
@@ -32,7 +31,7 @@ pub(super) async fn execute(
     runtime: Runtime,
     target: Target,
     data: &Fields,
-) -> Result<Deleted, Failure> {
+) -> Result<FileDeleted, Failure> {
     let server = &state.server;
     let shared = &server.shared;
     let tables = CatalogTables::new(Arc::clone(&shared.model_cost));
@@ -48,14 +47,10 @@ pub(super) async fn execute(
     let request = input(target, data);
     let mode = ClientKind::Asynchronous;
     let result = service.delete_file(mode, &request).await;
-    let file = result.map_err(|error| match error {
+    result.map_err(|error| match error {
         FileWriteError::Provider(failure) => failure,
         other if other.bad_request().is_some() => refused(400, &other),
         other => refused(500, &other),
-    })?;
-    Ok(Deleted {
-        file,
-        hidden: Object::new(),
     })
 }
 

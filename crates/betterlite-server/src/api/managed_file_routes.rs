@@ -83,9 +83,8 @@ impl Call<'_> {
         let server = &self.state.server;
         let options = &server.config.sections.file_upload_options;
         let required = options.require_managed_files;
-        admit(&self.path.rest, self.caller.principal, required)
-            .await
-            .map_err(envelope)?;
+        let admitted = admit(&self.path.rest, self.caller.principal, required);
+        admitted.await.map_err(envelope)?;
         let provider = self.provider(body).await?;
         let mut fields = self.prepare(intake).await?;
         let (target, outcome) = routing::resolve(self, &mut fields, &provider).await?;
@@ -98,7 +97,7 @@ impl Call<'_> {
                 tracing::debug!("Deleted file using model: {model}");
             }
         }
-        reply::success(server, self.caller.auth, &self.data, result)
+        reply::success(server, self.caller.auth, &self.data, result, &Object::new())
     }
 
     async fn provider(&self, body: Body) -> Result<String, Failure> {
@@ -121,16 +120,13 @@ impl Call<'_> {
                 parsed.visible()
             } else {
                 let result = request_body(&ApiLimits::default(), body).await;
-                result.map_err(|reply| {
-                    refused(reply.status().as_u16(), &"Invalid file request body")
-                })?
+                let message = "Invalid file request body";
+                result.map_err(|reply| refused(reply.status().as_u16(), &message))?
             };
             hints.body = provider_from_body(&decoded);
         }
-        hints
-            .provider()
-            .map(str::to_owned)
-            .map_err(|error| refused(400, &error))
+        let provider = hints.provider().map_err(|error| refused(400, &error))?;
+        Ok(provider.to_owned())
     }
 
     async fn prepare(&mut self, intake: &IntakeCaller) -> Result<Fields, Failure> {
