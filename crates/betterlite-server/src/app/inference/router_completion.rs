@@ -27,7 +27,6 @@ use self::check_loggers::register_check_loggers;
 use self::settings::router_settings;
 use crate::app::inference::completion_target::{Client, SetupError};
 use crate::app::inference::failure_logging::FailureExit;
-use crate::app::inference::router_calls::slot::chat_calls;
 use crate::proxy_logging::failure_ports::runtime::failure_runtime;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routes::chat::streaming::ChatCalls;
@@ -54,7 +53,7 @@ pub enum RouterPortError {
     #[error("the token counter cannot be built: {0}")]
     Counter(#[source] Box<CountError>),
     #[error("the chat calls cannot be built: {0}")]
-    Calls(#[source] Box<ChatCallsError>),
+    Calls(#[source] Arc<ChatCallsError>),
     #[error("the compaction arming table cannot be built: {0}")]
     Armings(#[source] Box<ArmingsError>),
     #[error("the completion target cannot be built: {0}")]
@@ -99,7 +98,7 @@ pub(crate) fn proxy_seam(state: &ServerState) -> Result<RouterSeam<'_>, RouterPo
         router: Arc::clone(&state.shared.router),
         config: &state.config,
         runtime: state.token_limits.as_ref(),
-        calls: chat_calls(state).map_err(|source| RouterPortError::Calls(Box::new(source)))?,
+        calls: state.chat_calls().map_err(RouterPortError::Calls)?,
         cache: Arc::clone(&state.shared.cache),
         budgets: true,
     })
