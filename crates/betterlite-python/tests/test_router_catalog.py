@@ -346,26 +346,31 @@ def test_read_proxy_helpers() -> None:
     assert helpers.isdisjoint(dir(Router))
 
 
-def test_write_timestamps(routers: tuple[Router, Peer]) -> None:
-    router, _ = routers
-    entry = Deployment(
-        model_name="reserved", litellm_params={"model": "openai/gpt-4o"},
+@pytest.fixture(autouse=False)
+def reserved() -> Deployment:
+    windows: list[JsonValue] = [
+        {"start": "00:00", "end": "12:00", "timezone": "UTC", "team_ids": ["team"]},
+        {"start": "12:00", "end": "00:00", "timezone": "UTC", "team_ids": ["team"]},
+    ]
+    return Deployment(
+        model_name="private", litellm_params={"model": "openai/gpt-4o"},
         model_info={
-            "id": "reserved-1", "created_at": "2026-01-02T03:04:05Z",
-            "access_windows": [
-                {"start": "08:00", "end": "12:00", "timezone": "UTC", "team_ids": ["one"]},
-            ],
+            "id": "private-1", "created_at": "2026-01-02T03:04:05Z", "access_windows": windows,
         },
     )
-    added = router.add_deployment(entry)
+
+
+def test_write_timestamps(routers: tuple[Router, Peer], reserved: Deployment) -> None:
+    router, _ = routers
+    added = router.add_deployment(reserved)
     assert added is not None
-    assert added.model_info.created_at == entry.model_info.created_at
-    assert added.model_info.access_windows == entry.model_info.access_windows
-    entry.model_name = "rescheduled"
-    updated = router.upsert_deployment(entry)
+    assert added.model_info.created_at == reserved.model_info.created_at
+    assert added.model_info.access_windows == reserved.model_info.access_windows
+    reserved.model_name = "rescheduled"
+    updated = router.upsert_deployment(reserved)
     assert updated is not None
-    assert updated.model_info.created_at == entry.model_info.created_at
-    assert updated.model_info.access_windows == entry.model_info.access_windows
+    assert updated.model_info.created_at == reserved.model_info.created_at
+    assert updated.model_info.access_windows == reserved.model_info.access_windows
 
 
 def test_settings_models(routers: tuple[Router, Peer]) -> None:
@@ -468,25 +473,22 @@ def test_select_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     assert router.get_available_deployment("prod")["model_info"]["id"] == "prod-1"
 
 
-def test_select_reservation(routers: tuple[Router, Peer]) -> None:
+@pytest.mark.parametrize(("team", "granted"), [("team", True), ("other", False)])
+def test_select_reservation(
+    routers: tuple[Router, Peer], reserved: Deployment, team: str, *, granted: bool,
+) -> None:
     router, _ = routers
-    router.add_deployment(Deployment(
-        model_name="private", litellm_params={"model": "openai/gpt-4o"},
-        model_info={
-            "id": "private-1", "access_windows": [
-                {"start": "00:00", "end": "12:00", "timezone": "UTC", "team_ids": ["team"]},
-                {"start": "12:00", "end": "00:00", "timezone": "UTC", "team_ids": ["team"]},
-            ],
-        },
-    ))
-    selected = router.get_available_deployment(
-        "private", request_kwargs={"metadata": {"user_api_key_team_id": "team"}},
-    )
-    assert selected["model_info"]["id"] == "private-1"
-    with pytest.raises(BadRequestError, match="reserved"):
-        router.get_available_deployment(
-            "private", request_kwargs={"metadata": {"user_api_key_team_id": "other"}},
-        )
+    router.add_deployment(reserved)
+    options: dict[str, JsonValue] = {"metadata": {"user_api_key_team_id": team}}
+    if granted:
+        selected = router.get_available_deployment("private", request_kwargs=options)
+        assert selected["model_info"]["id"] == "private-1"
+        assert asyncio.run(router.async_get_available_deployment("private", options)) == selected
+    else:
+        with pytest.raises(BadRequestError, match="reserved"):
+            router.get_available_deployment("private", request_kwargs=options)
+        with pytest.raises(BadRequestError, match="reserved"):
+            asyncio.run(router.async_get_available_deployment("private", options))
 
 
 @pytest.fixture(autouse=False)
@@ -558,6 +560,7 @@ def ranked_router() -> Router:
         "deep",
     ),
     ({"enable_tag_filtering": True}, {"metadata": {"tags": ["deep"]}}, "deep"),
+    ({"enable_tag_filtering": True}, {"metadata": {"tags": ["other", "deep"]}}, "deep"),
     (
         {"enable_tag_filtering": True, "tag_routing_prefix": "route:"},
         {"metadata": {"tags": ["route:deep"]}},
@@ -714,7 +717,7 @@ def test_select_group_tags(
     (["default"], {"tags": ["route:!default"], "inherited_tags": ["route:!default"]}, True),
 ])
 def test_select_tag_errors(
-    tags: list[str], metadata: dict[str, JsonValue], *, allow: bool,
+    tags: list[JsonValue], metadata: dict[str, JsonValue], *, allow: bool,
 ) -> None:
     router = Router()
     router.add_deployment(Deployment(

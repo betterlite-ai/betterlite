@@ -126,7 +126,7 @@ impl Picker {
         let policy = TagPolicy {
             enable_tag_filtering: flag.and_then(JsonValue::as_bool),
             routing_prefix: text.to_owned(),
-            ..TagPolicy::default()
+            match_any: true,
         };
         let raw = settings.get("fallbacks").cloned().unwrap_or_default();
         let fallbacks: Option<Vec<_>> = serde_json::from_value(raw).map_err(invalid)?;
