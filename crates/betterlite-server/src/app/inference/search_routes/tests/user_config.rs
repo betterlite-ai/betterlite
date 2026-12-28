@@ -367,7 +367,7 @@ async fn same_group_fallback_after_rate_limit(
     let state = state_for(&empty_config());
     serper_base(&state, user.address).await;
     let body = format!(
-        r#"{{"query":"rust","num_retries":0,"fallback_depth":1,"max_fallbacks":3,"user_config":{{"fallbacks":[{{"web":[{{"model":"web","query":"retry"}}]}}],"search_tools":[{WEB}]}}}}"#
+        r#"{{"query":"rust","num_retries":0,"fallback_depth":1,"max_fallbacks":3,"user_config":{{"fallbacks":[{{"web":[{{"model":"web","query":"https://example.org/retry"}}]}}],"search_tools":[{WEB}]}}}}"#
     );
     let (status, bytes) = send(mounted(&state, master_caller()), "/search/web", Some(&body)).await;
     assert_eq!(status, expected, "{bytes:?}");
@@ -376,7 +376,11 @@ async fn same_group_fallback_after_rate_limit(
         panic!("expected two search attempts");
     };
     assert!(first.body.contains("rust"));
-    assert!(second.body.contains("retry"));
+    let payload: JsonObject = serde_json::from_str(&second.body).unwrap();
+    assert_eq!(
+        payload.get("q"),
+        Some(&Json::Text("https://example.org/retry".to_owned()))
+    );
 }
 
 #[rstest]
