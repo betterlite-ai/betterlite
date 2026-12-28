@@ -47,6 +47,8 @@ description: >-
   and runway-speech-polling.yaml (task create, poll and artifact steps).
 scope:
   paths:
+    - "crates/betterlite-config/src/sections/deployment_request_params.rs"
+    - "crates/betterlite-config/src/proxy.rs"
     - "crates/betterlite-config/src/sections/speech_call.rs"
     - "crates/betterlite-server/src/api/audio_routes/calls.rs"
     - "crates/betterlite-server/src/api/audio_routes/speech.rs"
