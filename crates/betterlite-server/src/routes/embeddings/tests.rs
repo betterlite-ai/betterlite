@@ -966,6 +966,25 @@ async fn unknown_model_redacts_a_key_like_model() {
 }
 
 mod adapters;
+
+async fn exchange(router: Router, body: &str, expected: StatusCode) -> (HeaderMap, Vec<u8>) {
+    let request = Request::post("/v1/embeddings")
+        .header("content-type", "application/json")
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let response = router.oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = to_bytes(response.into_body(), 0x0100_0000).await.unwrap();
+    assert_eq!(status, expected, "{bytes:?}");
+    (headers, bytes.to_vec())
+}
+
+async fn post(router: Router, body: &str, expected: StatusCode) -> Vec<u8> {
+    let (_, bytes) = exchange(router, body, expected).await;
+    bytes
+}
+
 mod call_hooks;
 mod regional;
 mod subscription;
