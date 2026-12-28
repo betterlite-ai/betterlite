@@ -1,11 +1,10 @@
-use super::{Headers, MediaBody, Params, Provider, SuppliedMedia, TransformError, transcode};
-use std::io;
-
 use super::wire::{
     RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging, VideoReply, VideoRequestContext,
 };
+use super::{Headers, MediaBody, Params, Provider, SuppliedMedia, TransformError, transcode};
 use betterlite_core::api::video_generation_call::providers as generation;
 use betterlite_core::api::video_records::VideoObject;
+use std::io;
 // ast-grep-ignore: no-long-names
 use betterlite_core::api::video_records::VideoCreateOptionalRequestParams as CreateParams;
 use betterlite_http::proxy::UpstreamResponse;
@@ -15,12 +14,7 @@ use betterlite_openai::videos::content::content_request;
 use betterlite_openai::videos::create::{create_request, create_response};
 
 impl generation::VideoGenerationConfig for Provider<'_> {
-    fn map_openai_params(
-        &self,
-        options: &CreateParams,
-        _model: &str,
-        _drop_params: bool,
-    ) -> Params {
+    fn map_openai_params(&self, options: &CreateParams, _: &str, _: bool) -> Params {
         let mut params = generation::openai_video_params(options);
         // Binary references already travel with the upload, but text has to cross the parameter map.
         if let Some(SuppliedMedia::Text(text)) = &options.input_reference {
@@ -29,7 +23,6 @@ impl generation::VideoGenerationConfig for Provider<'_> {
         params
     }
 }
-
 impl VideoHttpConfig for Provider<'_> {
     type Error = TransformError;
     environment!(TransformError);

@@ -1,5 +1,4 @@
-use std::io::{self, Cursor};
-
+use super::{Provider, SuppliedMedia, Transport};
 use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_core::api::video_content_call::providers::{Selection, VideoContentProviders};
 use betterlite_core::api::video_edit_call::VideoEditConfigLookup;
@@ -20,8 +19,7 @@ use betterlite_openai::video_edits::error::VideoEditError;
 use betterlite_openai::videos::config::{VideoCredentials, validate_environment};
 use betterlite_openai::videos::error::VideoError;
 use secrecy::{ExposeSecret as _, SecretString as Key};
-
-use super::{Provider, SuppliedMedia, Transport};
+use std::io::{self, Cursor};
 use wire::{Headers, Params};
 
 macro_rules! base_url {
@@ -31,7 +29,6 @@ macro_rules! base_url {
         }
     };
 }
-
 macro_rules! environment {
     ($failure:ty) => {
         fn validate_environment(&self, request: VideoEnvironment<'_>) -> Headers {
@@ -110,7 +107,6 @@ impl Provider<'_> {
         Ok(file)
     }
 }
-
 impl VideoGenerationProviders for Provider<'_> {
     type Config = Self;
     type Source = Transport;
@@ -118,7 +114,6 @@ impl VideoGenerationProviders for Provider<'_> {
         matches!(tag, VideoConfigTag::OpenAi).then_some((self, self.clients))
     }
 }
-
 impl VideoContentProviders for Provider<'_> {
     type Config = Self;
     type Source = Transport;
@@ -127,18 +122,14 @@ impl VideoContentProviders for Provider<'_> {
         Ok(matches!(tag, Some(VideoConfigTag::OpenAi)).then_some((self, self.clients)))
     }
 }
-
+type Status<'call> = Result<Option<&'call StatusConfig<'call, Transport>>, SelectionError>;
 impl VideoStatusProviders for Provider<'_> {
     type Factories = Transport;
-    fn video_config(
-        &self,
-        provider: ProviderId,
-    ) -> Result<Option<&StatusConfig<'_, Transport>>, SelectionError> {
+    fn video_config(&self, provider: ProviderId) -> Status<'_> {
         let tag = get_provider_video_config(None, provider)?;
         Ok(matches!(tag, Some(VideoConfigTag::OpenAi)).then_some(self))
     }
 }
-
 macro_rules! lookup {
     ($port:ident,$config:ident) => {
         impl $port for Provider<'_> {
@@ -148,7 +139,6 @@ macro_rules! lookup {
         }
     };
 }
-
 lookup!(VideoConfigLookup, VideoRemixListConfig);
 lookup!(VideoEditConfigLookup, BaseVideoConfig);
 lookup!(VideoExtensionConfigLookup, BaseVideoConfig);

@@ -33,7 +33,7 @@ pub(super) struct Executors {
 
 pub(super) fn generic_executors(
     client: &ProxiedClient,
-    paths: &[(&str, Option<&str>)],
+    paths: &[&str],
     environment: &BTreeMap<String, String>,
 ) -> Result<Executors, SessionError> {
     let messages = MessagesCore::build("{}")?;
@@ -50,7 +50,7 @@ pub(super) fn generic_executors(
 fn video_entries(
     client: &ProxiedClient,
     messages: &MessagesCore,
-    paths: &[(&str, Option<&str>)],
+    paths: &[&str],
     environment: &BTreeMap<String, String>,
 ) -> Result<VideoEntries, SessionError> {
     let host = &messages.host;

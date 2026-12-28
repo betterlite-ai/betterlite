@@ -28,22 +28,15 @@ impl CharacterProviderFailure for TransformError {
         self.to_string()
     }
 }
-
 impl ErrorClasses for Provider<'_> {
     type Error = TransformError;
-    fn get_error_class(
-        &self,
-        message: &str,
-        status_code: u16,
-        _headers: &ResponseHeaders,
-    ) -> Self::Error {
+    fn get_error_class(&self, message: &str, status_code: u16, _: &ResponseHeaders) -> Self::Error {
         TransformError::Response {
             status: status_code,
             message: message.to_owned(),
         }
     }
 }
-
 impl CharacterConfig for Provider<'_> {
     fn validate_environment(&self, environment: CharacterEnvironment<'_>) -> RequestHeaders {
         let param = match environment.litellm_params.get("api_key") {
@@ -64,22 +57,20 @@ impl CharacterConfig for Provider<'_> {
         let request = create(name, self.video(video, &mut reader), context.api_base);
         let mut parts = Vec::new();
         for part in request.files {
-            parts.push(match part {
-                CharacterPart::Text { field, text } => MultipartPart {
-                    name: field.to_owned(),
-                    file_name: None,
-                    content_type: None,
-                    data: text.as_bytes().to_vec(),
-                },
+            let (key, file_name, content_type, data) = match part {
+                CharacterPart::Text { field, text } => {
+                    (field.to_owned(), None, None, text.as_bytes().to_vec())
+                }
                 CharacterPart::File(source) => {
                     let file = self.file(source)?;
-                    MultipartPart {
-                        name: file.field,
-                        file_name: file.filename,
-                        content_type: file.content_type,
-                        data: file.content,
-                    }
+                    (file.field, file.filename, file.content_type, file.content)
                 }
+            };
+            parts.push(MultipartPart {
+                name: key,
+                file_name,
+                content_type,
+                data,
             });
         }
         Ok((request.url, parts))

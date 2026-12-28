@@ -1,7 +1,7 @@
 use super::{Cursor, Provider, transcode};
 use betterlite_core::api::video_edit_transport::config::{
     BaseVideoConfig, Headers, Params, RequestFile, RequestFiles, VideoEditInput, VideoEnvironment,
-    VideoExtensionInput, VideoReply, VideoRequestContext,
+    VideoExtensionInput, VideoReply, VideoRequestContext as Context,
 };
 use betterlite_core::api::video_edit_transport::error::BoxError;
 use betterlite_core::api::video_records::VideoObject;
@@ -28,17 +28,13 @@ macro_rules! edit_input {
 
 impl BaseVideoConfig for Provider<'_> {
     environment!(BoxError);
-    fn get_video_edit_prefetch_params(
-        &self,
-        _id: &str,
-        _context: VideoRequestContext<'_>,
-    ) -> Option<(String, Params)> {
+    fn get_video_edit_prefetch_params(&self, _: &str, _: Context<'_>) -> Option<(String, Params)> {
         None
     }
     fn transform_video_edit_request(
         &self,
         input: VideoEditInput<'_>,
-        context: VideoRequestContext<'_>,
+        context: Context<'_>,
     ) -> Result<(String, Params, Option<RequestFiles>), BoxError> {
         let mut reader = Cursor::default();
         let form = transform_video_edit_request(edit_input!(VideoEditRequest, input, context,
@@ -72,7 +68,7 @@ impl BaseVideoConfig for Provider<'_> {
     fn transform_video_extension_request(
         &self,
         input: VideoExtensionInput<'_>,
-        context: VideoRequestContext<'_>,
+        context: Context<'_>,
     ) -> Result<(String, Params), BoxError> {
         let VideoExtension { url, body } =
             extension(edit_input!(VideoExtensionRequest, input, context,

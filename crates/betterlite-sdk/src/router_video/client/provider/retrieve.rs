@@ -55,13 +55,11 @@ impl VideoRemixListConfig for Provider<'_> {
         get_error_class(message, status_code, text_headers(headers))
     }
 }
-
 impl VideoErrorClasses for Provider<'_> {
     fn get_error_class(&self, error_message: &str, status_code: u16, headers: &Headers) -> Status {
         error_class(error_message, status_code, headers)
     }
 }
-
 #[async_trait]
 impl VideoStatusConfig for Provider<'_> {
     type SyncClient = NoBlocking;
@@ -74,7 +72,6 @@ impl VideoStatusConfig for Provider<'_> {
         Ok(self.headers(request.headers, request.api_key, request.litellm_params))
     }
     base_url!(get_complete_url, ProviderFailure);
-
     // ast-grep-ignore: no-long-names
     fn transform_video_status_retrieve_request(
         &self,

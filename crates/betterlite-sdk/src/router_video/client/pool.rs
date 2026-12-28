@@ -47,7 +47,7 @@ impl Pool {
         config: &Config,
         environment: &BTreeMap<String, String>,
         client: &ProxiedClient,
-        python_bundles: Option<&[(&str, Option<&str>)]>,
+        python_bundles: Option<&[&str]>,
     ) -> Result<Self, TlsPolicyError> {
         let mut vars = environment.clone();
         if python_bundles.is_some() {
@@ -69,28 +69,27 @@ impl Pool {
             Verification::Enabled | Verification::CaFile(_) => enabled.clone(),
         };
         let mut cache = HashMap::new();
-        let lookup = |key: &str| environment.get(key).map(String::as_str);
-        for &(raw, reference) in python_bundles.unwrap_or_default() {
-            let value = reference.map_or(Some(raw), |key| lookup(key).filter(|v| !v.is_empty()));
-            let key = JsonValue::String(raw.to_owned());
-            cache.entry(key).or_insert_with(|| match value {
-                None => default.clone(),
-                Some(path) if Path::new(path).exists() => {
-                    let mut tls = verified.clone();
-                    tls.ca_file = Some(path.to_owned());
-                    tls.verification = Verification::CaFile(path.to_owned());
-                    build(tls)
-                }
-                Some(text) if recognized_bool(text) == Some(false) => disabled.clone(),
-                Some(_) => enabled.clone(),
-            });
+        let literal = |path: &str| {
+            if Path::new(path).exists() {
+                let mut tls = verified.clone();
+                tls.ca_file = Some(path.to_owned());
+                tls.verification = Verification::CaFile(path.to_owned());
+                build(tls)
+            } else if recognized_bool(path) == Some(false) {
+                disabled.clone()
+            } else {
+                enabled.clone()
+            }
+        };
+        for &path in python_bundles.unwrap_or_default() {
+            let key = JsonValue::String(path.to_owned());
+            cache.entry(key).or_insert_with(|| literal(path));
         }
         cache.insert(JsonValue::Null, default);
         cache.insert(JsonValue::Bool(true), enabled);
         cache.insert(JsonValue::Bool(false), disabled);
         Ok(Self(cache))
     }
-
     pub(in crate::router_video) fn select(&self, verify: Option<&JsonValue>) -> Transport {
         let key = verify.unwrap_or(&JsonValue::Null);
         let clients = self.0.get(key).cloned();
@@ -112,7 +111,6 @@ impl Transport {
         self.clients.as_deref().map_err(|_cached| unavailable)
     }
 }
-
 impl CharacterClients for &Transport {
     type AsyncClient = AsyncSender;
     type SyncClient = SyncSender;
@@ -130,14 +128,12 @@ impl CharacterClients for &Transport {
         })
     }
 }
-
 impl video::ClientSource for Transport {
     type Client = ProxiedClient;
     fn client(&self, _: video::ClientRequest<'_>) -> Result<Self::Client, video::ClientError> {
         Ok(self.ready(PoolError::Closed)?.http.clone())
     }
 }
-
 impl EditSource for Transport {
     type Client = ProxiedClient;
     fn sync_client(&self, _: Option<bool>) -> Result<Self::Client, EditError> {
@@ -147,7 +143,6 @@ impl EditSource for Transport {
         Ok(self.ready(PoolError::Closed)?.http.clone())
     }
 }
-
 impl remix::VideoClientSource for &Transport {
     type AsyncClient = ProxiedClient;
     type SyncClient = NoBlocking;
@@ -159,7 +154,6 @@ impl remix::VideoClientSource for &Transport {
         Ok(self.ready(PoolError::Closed)?.http.clone())
     }
 }
-
 impl status::ClientFactories for Transport {
     type Asynchronous = StatusClient;
     type Synchronous = NoBlocking;
@@ -170,7 +164,6 @@ impl status::ClientFactories for Transport {
         Ok(StatusClient(self.ready(PoolError::Closed)?.http.clone()))
     }
 }
-
 pub struct StatusClient(ProxiedClient);
 #[async_trait]
 impl status::AsyncClient for StatusClient {
@@ -186,7 +179,6 @@ impl status::SyncClient for NoBlocking {
         Err(TransportError::Closed)
     }
 }
-
 impl remix::VideoSyncClient for NoBlocking {
     fn send(&self, _request: WriteRequest) -> Result<UpstreamResponse, TransportError> {
         Err(TransportError::Closed)

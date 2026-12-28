@@ -14,19 +14,17 @@ use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
 use rstest::rstest;
 use std::fs;
 use std::time::Duration;
-use tempfile::NamedTempFile;
+use tempfile::{Builder, NamedTempFile};
 
 use super::{generic_executors, payload_bytes, video_entries};
 use crate::completion::setup::outbound_client;
 use crate::messages::session::MessagesCore;
 use crate::responses::tool_calls::NativeToolCalls;
-use crate::router_call::assembly::{AssemblyInput, assemble};
+use crate::router_call::assembly::{Assembled, AssemblyInput, assemble};
 use crate::router_call::convert::{NativeErrorPayload, generic_request};
 use crate::router_call::settings::parse_with_environment;
-use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
-use betterlite_router::fallback_attempts::targets::apply_target;
 use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_router_ports::router_caches::scheduler::request_scheduler;
 use betterlite_sdk::call_setup::RequestMap;
@@ -233,19 +231,24 @@ async fn video_credentials_load_private_ca_at_setup(#[case] setting: &str, #[cas
 }
 
 fn assembled_video(name: &str, base: &str) -> Executor {
-    configured_video(name, base, None, "", BTreeMap::new())
+    configured_video(base, None, "", BTreeMap::new())
+        .endpoints
+        .entries
+        .into_iter()
+        .find(|(operation, _)| operation == name)
+        .unwrap()
+        .1
 }
 
 fn configured_video(
-    name: &str,
     base: &str,
     ca: Option<&str>,
     options: &str,
     environment: BTreeMap<String, String>,
-) -> Executor {
+) -> Assembled {
     let verify = serde_json::to_string(&ca).unwrap();
     let settings = format!(
-        r#"{{"model_list":[{{"model_name":"public","litellm_params":{{"model":"openai/sora-2","api_base":"{base}","ssl_verify":{verify}}}}}]{options}}}"#
+        r#"{{"num_retries":0,"model_list":[{{"model_name":"public","litellm_params":{{"model":"openai/sora-2","api_key":"test","api_base":"{base}","ssl_verify":{verify}}}}}]{options}}}"#
     );
     let config = parse_with_environment(&settings, environment).unwrap();
     let input = AssemblyInput {
@@ -257,14 +260,7 @@ fn configured_video(
         runtime: Handle::current(),
         tool_calls: Arc::new(NativeToolCalls::new().unwrap()),
     };
-    let router = assemble(input).unwrap();
-    router
-        .endpoints
-        .entries
-        .into_iter()
-        .find(|(operation, _)| operation == name)
-        .unwrap()
-        .1
+    assemble(input).unwrap()
 }
 
 #[rstest]
@@ -501,11 +497,7 @@ fn deployment_setting<'setting>(
             (source != "global").then_some("os.environ/VIDEO_CA")
         }
         "environment" | "env_false" => {
-            let value = if source == "environment" {
-                path
-            } else {
-                "false"
-            };
+            let value = if source == "env_false" { "false" } else { path };
             environment.insert("VIDEO_CA".to_owned(), value.to_owned());
             Some("os.environ/VIDEO_CA")
         }
@@ -518,6 +510,15 @@ fn deployment_setting<'setting>(
                 None
             }
         }
+        "reference_named_true" => {
+            environment.insert("SSL_CERT_FILE".to_owned(), path.to_owned());
+            environment.insert("VIDEO_CA".to_owned(), "true".to_owned());
+            Some("os.environ/VIDEO_CA")
+        }
+        "literal_named_true" => {
+            environment.insert("SSL_CERT_FILE".to_owned(), path.to_owned());
+            Some("true")
+        }
         "off" | "true" => {
             environment.insert("SSL_VERIFY".to_owned(), "false".to_owned());
             Some(source)
@@ -528,16 +529,12 @@ fn deployment_setting<'setting>(
     }
 }
 
-fn content_executor(
-    request: &mut GenericRequest,
-    base: &str,
-    source: &str,
-    path: &str,
-) -> Executor {
+fn content_router(base: &str, source: &str, path: &str) -> (Assembled, GenericRequest) {
     let mut environment = BTreeMap::new();
     let mut options = String::new();
+    let mut args = r#""model":"public""#.to_owned();
     let ca = match source {
-        "fallback" | "fallback_ref" | "collision" => {
+        "fallback" | "fallback_ref" | "collision" | "request" | "primary" => {
             environment.insert("VIDEO_CA".to_owned(), "false".to_owned());
             let value = if source == "fallback" {
                 path
@@ -545,31 +542,32 @@ fn content_executor(
                 "os.environ/VIDEO_CA"
             };
             let bundle = serde_json::to_string(value).unwrap();
-            let target = format!(r#"{{"model":"backup","ssl_verify":{bundle}}}"#);
-            let parameters = serde_json::from_str::<FallbackTarget>(&target).unwrap();
-            apply_target(&mut request.args, &parameters).unwrap();
-            options = format!(r#","fallbacks":[{{"public":[{target}]}}]"#);
-            (source == "collision").then_some(value)
+            let target = format!(r#"{{"model":"public","ssl_verify":{bundle}}}"#);
+            let chain = format!(r#","fallbacks":[{{"initial":[{target}]}}]"#);
+            if source != "primary" {
+                args = r#""model":"initial","mock_testing_fallbacks":true"#.to_owned();
+            }
+            if source == "request" {
+                args.push_str(&chain);
+            } else {
+                options = chain;
+            }
+            matches!(source, "collision" | "request" | "primary").then_some(value)
         }
         "default_ref" => {
             environment.insert("VIDEO_CA".to_owned(), "false".to_owned());
-            let value = "os.environ/VIDEO_CA";
-            options = format!(r#","default_litellm_params":{{"ssl_verify":"{value}"}}"#);
-            request
-                .args
-                .insert("ssl_verify".to_owned(), Json::Text(value.to_owned()));
+            options =
+                r#","default_litellm_params":{"ssl_verify":"os.environ/VIDEO_CA"}"#.to_owned();
             None
         }
         _ => deployment_setting(source, path, &mut environment),
     };
-    let executor = configured_video(&request.call_type, base, ca, &options, environment);
-    if let Some(value) = ca {
-        request
-            .args
-            .entry("ssl_verify".to_owned())
-            .or_insert_with(|| Json::Text(value.to_owned()));
-    }
-    executor
+    let router = configured_video(base, ca, &options, environment);
+    let request = generic_request(&format!(
+        r#"{{"call_type":"avideo_content","args":{{"video_id":"v",{args}}}}}"#
+    ))
+    .unwrap();
+    (router, request)
 }
 
 #[rstest]
@@ -594,6 +592,8 @@ fn content_executor(
 #[case::resolved_false("env_false", true)]
 #[case::fallback_collision("collision", false)]
 #[case::unrelated_unset("unset", false)]
+#[case::request_fallback("request", false)]
+#[case::primary_with_literal_fallback("primary", true)]
 #[tokio::test]
 async fn video_credentials_verify_https(#[case] source: &str, #[case] trusted: bool) {
     let file = NamedTempFile::new().unwrap();
@@ -601,18 +601,36 @@ async fn video_credentials_verify_https(#[case] source: &str, #[case] trusted: b
     if !trusted {
         let _unrelated = https_origin(&file);
     }
+    verify_content(source, trusted, file, acceptor).await;
+}
+
+#[tokio::test]
+async fn video_credentials_boolean_before_file_for_references_only() {
+    let literal = Builder::new()
+        .prefix("true")
+        .rand_bytes(0)
+        .tempfile_in(".")
+        .unwrap();
+    let literal_server = https_origin(&literal);
+    let roots = NamedTempFile::new().unwrap();
+    let env_server = https_origin(&roots);
+    verify_content("reference_named_true", true, roots, env_server).await;
+    let unrelated = NamedTempFile::new().unwrap();
+    let _other = https_origin(&unrelated);
+    verify_content("literal_named_true", true, unrelated, literal_server).await;
+}
+
+async fn verify_content(source: &str, trusted: bool, file: NamedTempFile, acceptor: TlsAcceptor) {
     let path = file.path().to_str().unwrap().to_owned();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("https://{}/v1", listener.local_addr().unwrap());
-    let mut request = generic_request(
-        r#"{"call_type":"avideo_content","args":{"video_id":"v","custom_llm_provider":"openai"}}"#,
-    )
-    .unwrap();
-    let executor = content_executor(&mut request, &base, source, &path);
+    let (router, request) = content_router(&base, source, &path);
     file.close().unwrap();
-    request.args.insert("api_base".to_owned(), Json::Text(base));
     let (connected, outcome) = timeout(Duration::from_secs(10), async {
-        tokio::join!(serve_content(listener, acceptor), executor.call(request))
+        tokio::join!(
+            serve_content(listener, acceptor),
+            router.generic.generic_call(request)
+        )
     })
     .await
     .unwrap();
