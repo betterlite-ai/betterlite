@@ -57,6 +57,20 @@ def _organizations(params: dict[str, JsonValue]) -> Iterator[dict[str, JsonValue
             yield params
 
 
+def _resolve_source(source: JsonValue) -> None:
+    match source:
+        case {"parameters": dict() as fields}:
+            for key in ("endpoint", "key"):
+                match fields.get(key):
+                    case str() as value if value.startswith("os.environ/"):
+                        raw = os.environ.get(value.removeprefix("os.environ/"))
+                        fields[key] = "" if raw is None else raw
+                    case object():
+                        pass
+        case object():
+            pass
+
+
 def _active(info: dict[str, JsonValue]) -> bool:
     supported = info.get("supported_environments")
     if supported is None:
@@ -89,7 +103,6 @@ class DeploymentCatalog:
         self.rows: list[CatalogRow] = []
         self.names: set[str] = set()
         self.models: list[str] = []
-        self.latencies: dict[str, int] = {}
         self.by_id: dict[str, int] = {}
         self.by_name: dict[str, list[int]] = {}
         self.by_team: dict[tuple[str, str], list[int]] = {}
@@ -112,14 +125,18 @@ class DeploymentCatalog:
         group = _TEXT.validate_python(entry.pop("model_name"))
         self.names.add(group)
         params = _FIELDS.validate_python(entry.pop("litellm_params"))
-        if "model" in params:
-            self.latencies[_TEXT.validate_python(params["model"])] = 0
         raw_info = entry.pop("model_info", None)
         info: dict[str, JsonValue] = {} if raw_info is None else _FIELDS.validate_python(raw_info)
         if "id" not in info:
             info["id"] = _deployment_id(group, params)
         if not _active(info):
             return
+        match params.get("dataSources"):
+            case list() as sources:
+                for source in sources:
+                    _resolve_source(source)
+            case object():
+                pass
         for expanded in _organizations(params):
             for key in ("rpm", "tpm"):
                 if key in entry and expanded.get(key) is None:

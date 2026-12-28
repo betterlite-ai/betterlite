@@ -134,9 +134,10 @@ class Router(RouterCalls, RouterEndpoints):
             background_health_check_model_groups=background_health_check_model_groups,
             provider_budget_config=provider_budget_config, alerting_config=alerting_config,
         )
+        self.deployment_latency_map: dict[str, int] = {}
         text = settings.settings_text(
             _SIGNATURE,
-            model_list=model_list,
+            model_list=model_list, latencies=self.deployment_latency_map,
             redis_url=redis_url, redis_host=redis_host, redis_port=redis_port,
             redis_password=redis_password, redis_db=redis_db,
             cache_responses=cache_responses, cache_kwargs=cache_kwargs,
@@ -203,7 +204,9 @@ class Router(RouterCalls, RouterEndpoints):
         self.default_litellm_params: dict[str, CallValue] = (
             {} if default_litellm_params is None else deepcopy(dict(default_litellm_params))
         )
-        self.chat = Chat(catalog.defaults, settings.ChatCalls(self))
+        catalog.defaults.pop("timeout", None)
+        calls = settings.ChatCalls(self, self.default_litellm_params.get("timeout"))
+        self.chat = Chat(catalog.defaults, calls)
         self.apply_default_settings()
 
     def _apply_options(self, options: settings.RouterOptions) -> None:
@@ -242,7 +245,6 @@ class Router(RouterCalls, RouterEndpoints):
         self.model_names = catalog.names
         self.deployment_names = catalog.models
         self.healthy_deployments = self.model_list
-        self.deployment_latency_map = catalog.latencies
         self.provider_default_deployment_ids = catalog.pattern_ids
         self.pattern_router = catalog.patterns
         self.team_pattern_routers = catalog.team_patterns
