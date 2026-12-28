@@ -210,7 +210,7 @@ async fn replays_the_disconnect(#[case] event: &[u8], #[case] finished: bool) {
 }
 
 #[tokio::test]
-async fn fails_on_bad_gzip_trailer_after_finish() {
+async fn replays_the_bad_gzip_trailer_after_finish() {
     // One stored DEFLATE block with enough padding to deliver the finish before checking the CRC.
     let length = 32_768_u16;
     let mut reply =
@@ -257,7 +257,7 @@ fn replays_the_response_limit() {
 }
 
 #[test]
-fn charges_inherited_response_ids() {
+fn replays_the_inherited_response_id_limit() {
     let id = "a".repeat(262_144);
     let first = format!(r#"{{"id":"{id}","choices":[{{"index":0,"delta":{{"content":"hi"}}}}]}}"#);
     let initial = ProviderChunk::Json(serde_json::from_str(&first).unwrap());

@@ -46,12 +46,13 @@ upstream:
       - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
       - >-
         {"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief",
-        "choices":[{"index":0,"delta":{"content":"Mars","provider_specific_fields":{"search_results":[]}},"finish_reason":null}]}
+        "choices":[{"index":0,"delta":{"content":"Mars","provider_specific_fields":{"search_results":[]}},"finish_reason":null}],
+        "usage":{"prompt_tokens":12,"completion_tokens":1,"total_tokens":13,"cost":0.001}}
       - >-
         {"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief",
         "choices":[{"index":0,"delta":{"content":"."},"finish_reason":null}]}
-      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
-      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2,"total_tokens":14,"cost":0}}'
+      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"cost":0}}'
+      - '{"id":"chatcmpl-left","object":"chat.completion.chunk","created":1700000000,"model":"brief","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":2,"total_tokens":14,"cost":null}}'
       - '[DONE]'
   - status: 200
     headers: *sse
@@ -87,6 +88,19 @@ upstream:
       - '{"id":"chatcmpl-unknown","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{"content":"A fig."},"finish_reason":null}]}'
       - '{"id":"chatcmpl-unknown","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
       - '{"id":"chatcmpl-unknown","object":"chat.completion.chunk","created":1700000022,"model":"brief","choices":[],"usage":{"prompt_tokens":6,"completion_tokens":2,"total_tokens":8,"cost":"unpriced"}}'
+      - '[DONE]'
+  - status: 200
+    headers: *sse
+    events:
+      - '{"id":"chatcmpl-counters","object":"chat.completion.chunk","created":1700000023,"model":"brief","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}'
+      - >-
+        {"id":"chatcmpl-counters","object":"chat.completion.chunk","created":1700000023,"model":"brief",
+        "choices":[{"index":0,"delta":{"content":"Hello."},"finish_reason":null}],
+        "usage":{"prompt_tokens":9,"completion_tokens":4,"total_tokens":13,"cache_read_input_tokens":2,
+        "cache_creation_input_tokens":3,"reasoning_tokens":1,
+        "prompt_tokens_details":{"cache_creation_token_details":{"ephemeral_5m_input_tokens":3}}}}
+      - '{"id":"chatcmpl-counters","object":"chat.completion.chunk","created":1700000023,"model":"brief","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}'
+      - '{"id":"chatcmpl-counters","object":"chat.completion.chunk","created":1700000023,"model":"brief","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":4,"total_tokens":13}}'
       - '[DONE]'
 steps:
   - request:
@@ -205,6 +219,17 @@ steps:
         model: concise
         litellm_trace_id: playground-trace-unknown
         messages: [{role: user, content: Identify the fruit.}]
+        stream: true
+        stream_options: {include_usage: true}
+    compare: *short-stream
+  - request:
+      method: POST
+      path: /chat/completions
+      headers: {authorization: Bearer oracle-master, content-type: application/json}
+      body:
+        model: concise
+        litellm_trace_id: playground-trace-counters
+        messages: [{role: user, content: Greet me.}]
         stream: true
         stream_options: {include_usage: true}
     compare: *short-stream

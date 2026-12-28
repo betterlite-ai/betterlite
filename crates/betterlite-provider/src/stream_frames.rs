@@ -29,7 +29,6 @@ use crate::bedrock_dispatch::frames::projection::{Projection, typed_frame};
 use crate::openai_dispatch::ReportedCost;
 
 mod reasoning;
-
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
 const REPEATED_CHUNK_LIMIT: usize = 100;
 const RESPONSE_LIMIT: usize = TransportLimits::DEFAULT.body_bytes;
@@ -283,7 +282,6 @@ pub struct ProviderOrigin {
     pub slug: String,
     pub usage: Mutex<StreamUsageState>,
 }
-
 impl ProviderOrigin {
     #[must_use]
     pub fn new(name: &str) -> Self {
@@ -293,7 +291,11 @@ impl ProviderOrigin {
     }
 
     pub fn project_frame(&self, event: &[u8], model: &str, include: bool) -> Projection {
-        let mut state = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
-        typed_frame(event, model, include, &mut state)
+        typed_frame(
+            event,
+            model,
+            include,
+            &mut self.usage.lock().unwrap_or_else(PoisonError::into_inner),
+        )
     }
 }
