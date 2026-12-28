@@ -1,10 +1,11 @@
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use betterlite_bedrock::bedrock_embedding_io::credentials::ManagedRegionWorker;
 use betterlite_bedrock::bedrock_embedding_io::transport::ClientFactory as EmbeddingClientFactory;
 use betterlite_bedrock::count_call::handler::{CountTokensHandler, CountTokensTransport};
 use betterlite_bedrock::credentials::CredentialSource;
-use betterlite_bedrock::embedding_call::Clock;
+use betterlite_bedrock::embedding_call::{Clock, EmbeddingCallResponse};
 use betterlite_bedrock::embedding_jobs::transport::StatusTransport;
 use betterlite_bedrock::image_call::transport::ClientFactory as ImageClientFactory;
 use betterlite_bedrock::rerank::transport::ClientFactory as RerankClientFactory;
@@ -101,4 +102,27 @@ where
         }
     };
     Ok(OperationResult::BedrockOther(result))
+}
+
+// An embedding-only caller has no file resolver, transcription binding or image transport.
+pub(crate) async fn dispatch_embedding<Source, Factory, Transport>(
+    request: OperationRequest,
+    operation: BedrockOtherOperation<'_, '_, '_, (), ()>,
+    services: &Services<'_, Source, Factory, Transport, ()>,
+    log: &mut LogContext<'_, '_>,
+) -> Result<EmbeddingCallResponse, BedrockOtherError<Infallible>>
+where
+    Source: CredentialSource,
+    Factory: EmbeddingClientFactory + Sync,
+    Factory::Client: LegacyEmbeddingTransport,
+    Transport: LegacyEmbeddingTransport,
+{
+    let (
+        OperationRequest::BedrockOther(BedrockOtherRequest),
+        BedrockOtherOperation::Embedding(call),
+    ) = (request, operation)
+    else {
+        return Err(BedrockOtherError::UnsupportedOperation);
+    };
+    Ok(embedding(call, services, log).await?)
 }

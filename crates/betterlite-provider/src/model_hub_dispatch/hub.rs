@@ -8,8 +8,9 @@ use betterlite_prompts::arguments::json::Json;
 use http::Method;
 use secrecy::{ExposeSecret as _, SecretString};
 
+use super::HubDispatchError;
+use super::embedding::EmbeddingDeps;
 use super::transport::WireRequest;
-use super::{DispatchDeps, HubDispatchError};
 const HUB_URL: &str = "https://huggingface.co";
 pub const EXPAND: (&str, &str) = ("expand", "inferenceProviderMapping");
 const PIPELINE_TAG: &str = "pipeline_tag";
@@ -43,12 +44,16 @@ pub fn mapping_headers(token: Option<&SecretString>) -> Headers {
     headers
 }
 // GET https://huggingface.co/api/models/{model_id} on the dispatch's Hub client, with no status check
-pub async fn model_info(
-    deps: &DispatchDeps<'_>,
+pub async fn model_info<'deps, D>(
+    services: D,
     model_id: &str,
     headers: &Headers,
     query: &[(&str, &str)],
-) -> Result<HubResponse, HubDispatchError> {
+) -> Result<HubResponse, HubDispatchError>
+where
+    EmbeddingDeps<'deps>: From<D>,
+{
+    let deps = EmbeddingDeps::<'deps>::from(services);
     let url = format!("{HUB_URL}/api/models/{model_id}");
     let request = WireRequest {
         method: Method::GET,
