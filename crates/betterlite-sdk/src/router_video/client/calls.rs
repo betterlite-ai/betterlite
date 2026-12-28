@@ -1,4 +1,4 @@
-use super::provider::retrieve::python_page;
+use super::provider::retrieve::decode_page;
 use betterlite_core::api::video_content_call::error::VideoContentCallError as Content;
 use betterlite_core::api::video_content_call::handler::ContentTransportHandler;
 use betterlite_core::api::video_content_call::{VideoContentCaller, VideoContentRequest};
@@ -155,7 +155,7 @@ fn recover_page(mut failed: VideoCallFailure, redactor: &Redactor) -> Answer {
     if let VideoCallError::Transport(WireError::Provider(error)) = &mut failed.error
         && !error.status_code_is_synthesized
     {
-        let source = match python_page(error.message.as_bytes()) {
+        let source = match decode_page(error.message.as_bytes()) {
             Ok(page) => return json(&page),
             Err(source) => source,
         };

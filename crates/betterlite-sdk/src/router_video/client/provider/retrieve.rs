@@ -47,7 +47,7 @@ impl VideoRemixListConfig for Provider<'_> {
     }
     fn transform_video_list_response(&self, reply: Reply<'_>) -> Result<Params, Failure> {
         if self.sdk.python_router {
-            return python_page(&reply.raw_response.body);
+            return decode_page(&reply.raw_response.body);
         }
         list::converted(&reply)
     }
@@ -109,7 +109,7 @@ impl VideoStatusConfig for Provider<'_> {
 }
 
 // Only a dictionary containing data goes through the OpenAI identifier transformation.
-pub(in crate::router_video::client) fn python_page(body: &[u8]) -> Result<Params, Failure> {
+pub(in crate::router_video::client) fn decode_page(body: &[u8]) -> Result<Params, Failure> {
     let fields: Params = serde_json::from_slice(body).map_err(config_failure)?;
     if !fields.contains_key("data") {
         return Ok(fields);
