@@ -10,6 +10,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_http::proxy::base_builder;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as CapturedRequest;
 use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_prompts::arguments::json::Object;
@@ -233,6 +234,40 @@ fn paired(params: [&str; 2]) -> ServerState {
     ServerState::new(&config, Arc::new(executor), Arc::new(shared))
 }
 
+async fn call_foundry_row(router: Router, state: &ServerState, index: usize) {
+    let executor = &state.executor;
+    let row = &executor.deployments[index];
+    assert!(row.api_key.is_none());
+    // Replay the seeded draw that selects this row without changing its credentials or weight.
+    let draw = (0_u32..100)
+        .find_map(|_| {
+            let random = executor.random.lock().unwrap().clone();
+            (pick_deployment(executor, "emb").unwrap().model_id == row.model_id).then_some(random)
+        })
+        .unwrap();
+    *executor.random.lock().unwrap() = draw;
+    let (headers, answer) = exchange(
+        router,
+        r#"{"model":"emb","input":["hello"]}"#,
+        StatusCode::OK,
+    )
+    .await;
+    check_reply(&answer, (4, 0, 4));
+    assert_eq!(headers["x-litellm-model-id"], row.model_id.as_str());
+}
+
+fn check_foundry_request(sent: &CapturedRequest, token: &str) {
+    let authorization = sent
+        .head
+        .lines()
+        .filter_map(|line| line.strip_prefix("authorization: "));
+    assert_eq!(
+        authorization.collect::<Vec<_>>(),
+        [format!("Bearer {token}")]
+    );
+    check_body(&sent.body, r#"{"model":"embed","input":["hello"]}"#);
+}
+
 #[tokio::test]
 async fn foundry_uses_only_the_selected_deployments_entra_token() {
     let service = serve_each(vec![reply("200 OK", &[], FOUNDRY); 2]).unwrap();
@@ -246,32 +281,12 @@ async fn foundry_uses_only_the_selected_deployments_entra_token() {
     let executor = &state.executor;
     let router = embedding_routes(Arc::clone(executor), None, None, state.embedding_runtimes())
         .layer(Extension(Arc::clone(&state)));
-    for row in &executor.deployments {
-        assert!(row.api_key.is_none());
-        // Replay the seeded draw that selects this row, using one router and one credential store.
-        let draw = (0..100)
-            .find_map(|_| {
-                let random = executor.random.lock().unwrap().clone();
-                (pick_deployment(executor, "emb").unwrap().model_id == row.model_id)
-                    .then_some(random)
-            })
-            .unwrap();
-        *executor.random.lock().unwrap() = draw;
-        let (headers, answer) = exchange(
-            router.clone(),
-            r#"{"model":"emb","input":["hello"]}"#,
-            StatusCode::OK,
-        )
-        .await;
-        check_reply(&answer, (4, 0, 4));
-        assert_eq!(headers["x-litellm-model-id"], row.model_id.as_str());
-    }
+    call_foundry_row(router.clone(), &state, 0).await;
+    call_foundry_row(router, &state, 1).await;
     let requests = service.finish().unwrap();
-    for (sent, key) in requests.iter().zip(["first", "second"]) {
-        assert!(sent.head.contains(&format!("authorization: Bearer {key}")));
-        assert_eq!(sent.head.matches("authorization:").count(), 1);
-        check_body(&sent.body, r#"{"model":"embed","input":["hello"]}"#);
-    }
+    assert_eq!(requests.len(), 2);
+    check_foundry_request(&requests[0], "first");
+    check_foundry_request(&requests[1], "second");
 }
 
 #[rstest]
@@ -282,9 +297,13 @@ fn sagemaker_rows_keep_distinct_clients(#[case] first: &str, #[case] second: &st
     let state = paired(params.each_ref().map(String::as_str));
     let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
     let aws = runtime.bedrock.as_ref().unwrap();
-    for (row, id) in state.executor.deployments.iter().zip(&aws.ids) {
-        assert_eq!(&row.model_id, id);
-    }
+    let expected: Vec<_> = state
+        .executor
+        .deployments
+        .iter()
+        .map(|row| row.model_id.as_str())
+        .collect();
+    assert_eq!(aws.ids, expected);
 }
 
 #[tokio::test]
