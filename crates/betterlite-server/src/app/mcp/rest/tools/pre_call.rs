@@ -9,6 +9,7 @@ use betterlite_server_mcp::mcp::catalog_guard::headers::{
     HeaderSanitizeContext, logging_safe_mcp_headers,
 };
 use http::{HeaderMap, header::HOST};
+use std::iter::once;
 use std::sync::Arc;
 
 pub(super) const SECRET_FIELDS: &str = "secret_fields";
@@ -60,6 +61,9 @@ impl Ports {
         let protected_host = scan
             .upstream_credential_names
             .iter()
+            .map(String::as_str)
+            .chain(scan.custom_key_header_name.as_deref())
+            .chain(once(scan.client_side_auth_header_name.as_str()))
             .any(|name| name.eq_ignore_ascii_case(HOST.as_str()));
         let excluded: Vec<_> = headers
             .keys()

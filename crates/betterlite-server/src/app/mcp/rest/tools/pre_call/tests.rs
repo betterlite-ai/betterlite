@@ -9,15 +9,25 @@ use crate::routes::tests::state_for;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
-use http::{Request, header::AUTHORIZATION};
+use http::{
+    Request,
+    header::{AUTHORIZATION, HOST},
+};
+use rstest::rstest;
 use std::{collections::BTreeMap, sync::Arc};
 
+#[rstest]
+#[case::ordinary_host("general_settings: {user_header_name: X-User}", "gateway.example")]
+#[case::host_is_key(
+    "general_settings: {user_header_name: X-User, litellm_key_header_name: Host}",
+    "localhost"
+)]
 #[tokio::test]
-async fn pre_call_filters_live_credentials() {
+async fn pre_call_filters_live_credentials(#[case] config_text: &str, #[case] logged_host: &str) {
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
-    .load("general_settings: {user_header_name: X-User}")
+    .load(config_text)
     .unwrap();
     let state = state_for(&config);
     let mcp = McpState::shared(&state);
@@ -36,6 +46,7 @@ async fn pre_call_filters_live_credentials() {
         ServerRegistry::new(settings, vec![server], Vec::new());
     let (parts, ()) = Request::post("/mcp-rest/tools/call")
         .header(AUTHORIZATION, "Bearer gateway-key")
+        .header(HOST, "gateway.example")
         .header("X-Vendor-Token", "upstream-secret")
         .header("X-User", "owner")
         .body(())
@@ -57,6 +68,10 @@ async fn pre_call_filters_live_credentials() {
     assert_eq!(parts.headers["x-vendor-token"], "upstream-secret");
     assert_eq!(parts.headers[AUTHORIZATION], "Bearer gateway-key");
     let data = JsonValue::Object(output.data);
+    assert_eq!(
+        data["proxy_server_request"]["url"],
+        format!("http://{logged_host}/mcp-rest/tools/call")
+    );
     let proxy = data.pointer("/proxy_server_request/headers").unwrap();
     let metadata = data.pointer("/metadata/headers").unwrap();
     assert_eq!(proxy["x-user"], "owner");
