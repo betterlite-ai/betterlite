@@ -11,26 +11,85 @@ use betterlite_router::routing_groups::group::RoutingGroup;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
 use betterlite_router::strategy_dispatch::groups::GroupStrategy;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use tokio_util::task::TaskTracker;
 
 use super::{CheckCollaborators, install_router_cell, router_config, state_for};
 
-fn allowed(checks: &CheckCollaborators) -> bool {
-    let context = ModelAccessContext {
+fn access_context(checks: &CheckCollaborators) -> ModelAccessContext<'_> {
+    ModelAccessContext {
         view: Some(checks.view.as_ref()),
         global_model_aliases: &checks.global_model_aliases,
         compaction: None,
         provider: checks.provider.as_ref(),
         max_recurse_depth: 10,
-    };
+    }
+}
+
+fn can_call(
+    checks: &CheckCollaborators,
+    grant: &ModelGrantPattern,
+    object: ModelAccessObject,
+    model: &RequestedModels,
+) -> bool {
+    can_object_call_model(model, grant, object, &access_context(checks), 0).is_allowed()
+}
+
+fn allowed(checks: &CheckCollaborators) -> bool {
     let grant = ModelGrantPattern {
         models: vec![String::from("chat")],
         team_id: None,
         team_model_aliases: BTreeMap::new(),
         key_model_aliases: BTreeMap::new(),
     };
-    let requested = RequestedModels::One(String::from("short"));
-    can_object_call_model(&requested, &grant, ModelAccessObject::Key, &context, 0).is_allowed()
+    can_call(
+        checks,
+        &grant,
+        ModelAccessObject::Key,
+        &RequestedModels::One(String::from("short")),
+    )
+}
+
+fn team_allowed(checks: &CheckCollaborators, model: &str) -> bool {
+    let grant = ModelGrantPattern {
+        models: vec![String::from("all-team-models")],
+        team_id: Some(String::from("team-a")),
+        team_model_aliases: BTreeMap::new(),
+        key_model_aliases: BTreeMap::new(),
+    };
+    can_call(
+        checks,
+        &grant,
+        ModelAccessObject::Team,
+        &RequestedModels::One(model.to_owned()),
+    )
+}
+
+fn replace_team_group(router: &ProxyRouter, group: &str, alias: &str) {
+    let known = router
+        .catalog_snapshot()
+        .name_index
+        .keys()
+        .cloned()
+        .collect();
+    let mut indexes = router.indexes_snapshot();
+    let indexes_mut = Arc::make_mut(&mut indexes);
+    indexes_mut.aliases.clear();
+    indexes_mut
+        .aliases
+        .insert(alias.to_owned(), AliasTarget::Name(group.to_owned()));
+    let groups = vec![RoutingGroup {
+        group_name: group.to_owned(),
+        models: vec![String::from("chat")],
+        routing_strategy: GroupStrategy::Routing(RoutingStrategy::SimpleShuffle),
+        routing_strategy_args: None,
+        model_priorities: None,
+    }];
+    indexes_mut.routing_groups =
+        RoutingGroupIndex::build(groups, &known, &indexes_mut.alias_targets())
+            .unwrap()
+            .index;
+    *router.indexes.write().unwrap() = indexes;
 }
 
 #[tokio::test]
@@ -42,23 +101,6 @@ async fn indexes_team_grant_follows_callable_groups_and_aliases() {
     let tasks = TaskTracker::new();
     let ports = slot.install(&state, || None, &tasks).unwrap();
     let checks = &ports.collaborators;
-    let context = ModelAccessContext {
-        view: Some(checks.view.as_ref()),
-        global_model_aliases: &checks.global_model_aliases,
-        compaction: None,
-        provider: checks.provider.as_ref(),
-        max_recurse_depth: 10,
-    };
-    let grant = ModelGrantPattern {
-        models: vec![String::from("all-team-models")],
-        team_id: Some(String::from("team-a")),
-        team_model_aliases: BTreeMap::new(),
-        key_model_aliases: BTreeMap::new(),
-    };
-    let allowed = |model: &str| {
-        let requested = RequestedModels::One(model.to_owned());
-        can_object_call_model(&requested, &grant, ModelAccessObject::Team, &context, 0).is_allowed()
-    };
     let router = slot
         .router
         .lock()
@@ -68,48 +110,22 @@ async fn indexes_team_grant_follows_callable_groups_and_aliases() {
         .handle
         .get()
         .unwrap();
-    let known = router
-        .catalog_snapshot()
-        .name_index
-        .keys()
-        .cloned()
-        .collect();
-    let replace = |group: &str, alias: &str| {
-        let mut indexes = router.indexes_snapshot();
-        let indexes_mut = Arc::make_mut(&mut indexes);
-        indexes_mut.aliases.clear();
-        indexes_mut
-            .aliases
-            .insert(alias.to_owned(), AliasTarget::Name(group.to_owned()));
-        let groups = vec![RoutingGroup {
-            group_name: group.to_owned(),
-            models: vec![String::from("chat")],
-            routing_strategy: GroupStrategy::Routing(RoutingStrategy::SimpleShuffle),
-            routing_strategy_args: None,
-            model_priorities: None,
-        }];
-        indexes_mut.routing_groups =
-            RoutingGroupIndex::build(groups, &known, &indexes_mut.alias_targets())
-                .unwrap()
-                .index;
-        *router.indexes.write().unwrap() = indexes;
-    };
-    replace("initial", "initial-alias");
-    assert!(allowed("initial"));
-    assert!(allowed("initial-alias"));
+    replace_team_group(&router, "initial", "initial-alias");
+    assert!(team_allowed(checks, "initial"));
+    assert!(team_allowed(checks, "initial-alias"));
     assert!(
         checks
             .view
             .model_names()
             .contains(&String::from("initial-alias"))
     );
-    assert!(!allowed("replacement"));
-    assert!(!allowed("replacement-alias"));
-    replace("replacement", "replacement-alias");
-    assert!(!allowed("initial"));
-    assert!(!allowed("initial-alias"));
-    assert!(allowed("replacement"));
-    assert!(allowed("replacement-alias"));
+    assert!(!team_allowed(checks, "replacement"));
+    assert!(!team_allowed(checks, "replacement-alias"));
+    replace_team_group(&router, "replacement", "replacement-alias");
+    assert!(!team_allowed(checks, "initial"));
+    assert!(!team_allowed(checks, "initial-alias"));
+    assert!(team_allowed(checks, "replacement"));
+    assert!(team_allowed(checks, "replacement-alias"));
     assert!(
         checks
             .view

@@ -45,6 +45,7 @@ use crate::proxy_logging::session_hooks::fields::caller_tool_calls;
 use crate::proxy_logging::testing::proxy_logging;
 use crate::proxy_logging::v3_limiter::{V3LimiterInputs, v3_limiter};
 use crate::proxy_router::handle::RouterHandle;
+use crate::proxy_router::router::ProxyRouter;
 use crate::proxy_router::tests::router_from_config;
 use crate::router_views::RouterViews;
 use crate::routes::tests::empty_config;
@@ -281,28 +282,30 @@ async fn hook_ports_translation_reads_the_installed_router() {
     );
 }
 
+fn router_with_malformed_groups() -> ProxyRouter {
+    let mut router = router_from_config(&router_config(), bool::default());
+    let indexes = Arc::make_mut(router.indexes.get_mut().unwrap());
+    for (name, target) in [
+        ("unsupported-alias", AliasTarget::Unsupported(Json::Null)),
+        ("empty-alias", AliasTarget::Name(String::new())),
+        (
+            "missing-model-alias",
+            AliasTarget::Item {
+                model: None,
+                hidden: None,
+            },
+        ),
+    ] {
+        indexes.aliases.insert(String::from(name), target);
+    }
+    router
+}
+
 #[tokio::test]
 async fn hook_ports_model_groups_read_the_installed_router() {
     let handle = Arc::new(RouterHandle::default());
     let ports = installed_ports(Arc::clone(&handle));
-    let mut router = router_from_config(&router_config(), bool::default());
-    let indexes = Arc::make_mut(router.indexes.get_mut().unwrap());
-    indexes.aliases.insert(
-        String::from("unsupported-alias"),
-        AliasTarget::Unsupported(Json::Null),
-    );
-    indexes.aliases.insert(
-        String::from("empty-alias"),
-        AliasTarget::Name(String::new()),
-    );
-    indexes.aliases.insert(
-        String::from("missing-model-alias"),
-        AliasTarget::Item {
-            model: None,
-            hidden: None,
-        },
-    );
-    assert!(handle.install(router));
+    assert!(handle.install(router_with_malformed_groups()));
     assert_eq!(
         ports.model_groups.resolve("chat-alias").as_deref(),
         Some("chat")
