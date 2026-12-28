@@ -1,0 +1,6 @@
+task: B9694
+deviations:
+  - what: Wrapped provider streams stop when the cumulative chunk cost exceeds the 16 MiB response budget.
+    why: A provider can send an unlimited sequence of individually valid events. Charging payload bytes and a minimum cost per chunk bounds retained history.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2075-L2079
+kept_bugs: []
