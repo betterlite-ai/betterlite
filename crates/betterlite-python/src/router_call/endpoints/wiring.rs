@@ -12,6 +12,7 @@ use betterlite_router_ports::call_ports::batch_retrieve::{HealthyListAdapter, Mo
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types, vector::VectorAdapter};
 use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
 use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
+use betterlite_router_ports::router_caches::RouterCaches;
 use betterlite_router_ports::router_caches::attempts::AttemptLeg;
 use betterlite_router_ports::router_caches::generic_attempts::ExecutorCallbacks;
 use betterlite_sdk::router_batch_calls::{BatchCallPorts, RouterBatchCalls};
@@ -70,24 +71,23 @@ impl Services {
     }
     fn observed(
         &self,
-        router: &NativeRouter,
+        caches: &RouterCaches,
         leg: fn(&str) -> AttemptLeg,
     ) -> Vec<(String, Executor)> {
-        ExecutorCallbacks::wrap(
-            &self.entries,
-            &self.source,
-            &router.caches,
-            &self.parts.completion.parts.clock,
-            leg,
-        )
+        let source = &self.source;
+        let clock = &self.parts.completion.parts.clock;
+        ExecutorCallbacks::wrap(&self.entries, |name, inner| {
+            ExecutorCallbacks::new(inner, source, caches, clock, leg(name))
+        })
     }
     pub(super) fn build(
         &self,
         router: &NativeRouter,
     ) -> Result<NativeRouterEndpoints, DuplicateCallType> {
-        let entries = self.observed(router, |_| AttemptLeg::Async);
+        let caches = &router.caches;
+        let entries = self.observed(caches, |_| AttemptLeg::Async);
         let single = Arc::new(self.single(entries.clone())?);
-        let blocking = self.single(self.observed(router, |_| AttemptLeg::Sync))?;
+        let blocking = self.single(self.observed(caches, |_| AttemptLeg::Sync))?;
         let batch = Arc::new(RouterBatchCalls::new(
             self.parts.clone(),
             self.batch_ports(),
@@ -107,7 +107,7 @@ impl Services {
             Arc::clone(&self.source),
             Arc::clone(&router.generic),
             &self.parts,
-            self.observed(router, factory_leg),
+            self.observed(caches, factory_leg),
             owners,
         )?;
         Ok(NativeRouterEndpoints(Endpoints {

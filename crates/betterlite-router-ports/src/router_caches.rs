@@ -108,18 +108,14 @@ pub struct Callbacks<T: ?Sized> {
 
 impl ExecutorCallbacks {
     #[must_use]
-    pub fn wrap(
-        entries: &[(String, Executor)],
-        source: &Arc<dyn RouterSource>,
-        caches: &RouterCaches,
-        clock: &Arc<dyn WrapperClock>,
-        leg: fn(&str) -> AttemptLeg,
-    ) -> Vec<(String, Executor)> {
+    pub fn wrap<F>(entries: &[(String, Executor)], decorate: F) -> Vec<(String, Executor)>
+    where
+        F: Fn(&str, Executor) -> Self,
+    {
         entries
             .iter()
             .map(|(name, inner)| {
-                let wrapped = Self::new(Arc::clone(inner), source, caches, clock, leg(name));
-                let outer: Executor = Arc::new(wrapped);
+                let outer: Executor = Arc::new(decorate(name, Arc::clone(inner)));
                 (name.clone(), outer)
             })
             .collect()

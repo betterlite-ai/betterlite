@@ -82,14 +82,10 @@ impl MessagesCall for Reply<MessagesCallAnswer> {
 fn target_for<T>(result: Result<T, GenericError>) -> Callbacks<Reply<T>> {
     let loaded = load(&CONFIG.replace("gpt-4o-mini}", "gpt-4o-mini, tpm: 1200}"));
     let built = caches(&loaded);
-    Callbacks {
-        source: Arc::new(router(&loaded)),
-        counters: built.counters,
-        cooldowns: built.cooldowns,
-        leg: AttemptLeg::Async,
-        clock: Arc::new(Fixed),
-        inner: Arc::new(Reply(Mutex::new(Some(result)))),
-    }
+    let source: Arc<dyn RouterSource> = Arc::new(router(&loaded));
+    let clock: Arc<dyn WrapperClock> = Arc::new(Fixed);
+    let inner = Arc::new(Reply(Mutex::new(Some(result))));
+    Callbacks::new(inner, &source, &built, &clock, AttemptLeg::Async)
 }
 
 fn call(id: &str, name: &str) -> GenericRequest {
@@ -371,19 +367,30 @@ async fn generic_attempts_registry() {
     let clock: Arc<dyn WrapperClock> = Arc::new(Fixed);
     let reply = Ok(GenericOutcome::Bytes(vec![9]));
     let inner: Executor = Arc::new(Reply(Mutex::new(Some(reply))));
-    let entries = ExecutorCallbacks::wrap(
-        &[(VIDEO.to_owned(), inner)],
-        &source,
-        &built,
-        &clock,
-        |_| AttemptLeg::Async,
-    );
-    let (name, wrapped) = entries.first().unwrap();
+    let failure = Err::<GenericOutcome, _>(GenericError::from(limited().class));
+    let denied: Executor = Arc::new(Reply(Mutex::new(Some(failure))));
+    let registry = [(VIDEO.to_owned(), inner), ("embedding".to_owned(), denied)];
+    let entries = ExecutorCallbacks::wrap(&registry, |route, executor| {
+        let leg = if route == VIDEO {
+            AttemptLeg::Async
+        } else {
+            AttemptLeg::Sync
+        };
+        ExecutorCallbacks::new(executor, &source, &built, &clock, leg)
+    });
+    let [(name, wrapped), (other, blocking)] = entries.as_slice() else {
+        panic!("registry changed")
+    };
     assert_eq!(name, VIDEO);
     let outcome = wrapped.call(call(SECOND, name)).await.unwrap();
     assert!(matches!(outcome, GenericOutcome::Bytes(bytes) if bytes == [9]));
     assert_eq!(built.counters.successes_for_minute(SECOND), 1);
     assert_eq!(built.counters.read(&keys(SECOND).rpm), Some(1));
+    assert_eq!(other, "embedding");
+    let error = blocking.call(call(FIRST, other)).await.err().unwrap();
+    assert_eq!(error.class(), limited().class);
+    assert_eq!(built.counters.failures_for_minute(FIRST), 1);
+    assert_eq!(built.counters.read(&keys(FIRST).rpm), None);
 }
 
 #[rstest]

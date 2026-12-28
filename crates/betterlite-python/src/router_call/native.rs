@@ -280,8 +280,8 @@ pub(super) fn from_assembled(
         AttemptLeg::Async,
     );
     parts.messages = Arc::new(messages);
-    let entries = ExecutorCallbacks::wrap(&services.entries, source, &caches, clock, |_| {
-        AttemptLeg::Async
+    let entries = ExecutorCallbacks::wrap(&services.entries, |_, inner| {
+        ExecutorCallbacks::new(inner, source, &caches, clock, AttemptLeg::Async)
     });
     let generic = RouterGeneric::new(parts.clone(), entries)
         .map_err(|error| native(NativeErrorPayload::plain(VALUE_ERROR, error.to_string())))?;
