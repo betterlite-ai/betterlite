@@ -213,8 +213,9 @@ def _encode(fields: dict[str, _Setting]) -> str:
     except TypeError as error:
         key = "settings"
         try:
-            for key, item in fields.items():
-                json.dumps({key: item}, default=_model_value)
+            for name, item in fields.items():
+                key = name
+                json.dumps(item, default=_model_value)
         except TypeError as cause:
             raise ValueError(f"Unsupported router setting {key}") from cause
         raise ValueError("Invalid router settings") from error
