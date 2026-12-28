@@ -14,5 +14,4 @@ steps:
       body_kind: multipart
       body: &missing {parts: [{name: purpose, text: assistants}]}
     compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
-  - request: {method: POST, path: /v1/containers/cntr_box/files, headers: *auth, body_kind: multipart, body: *missing}
-    compare: *plain
+  - {request: {method: POST, path: /v1/containers/cntr_box/files, headers: *auth, body_kind: multipart, body: *missing}, compare: *plain}

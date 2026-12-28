@@ -34,13 +34,8 @@ steps:
     compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}
   - request: {method: GET, path: /v1/containers/cntr_private/files, headers: &other {authorization: "Bearer {{capture:stranger:raw}}"}, body: null}
     compare: &plain {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
-  - request: {method: POST, path: /containers/cntr_private/files, headers: *other, body_kind: multipart, body: {parts: [{name: file, filename: data.txt, content_type: text/plain, text: abc}]}}
-    compare: *plain
-  - request: {method: GET, path: /containers/cntr_private/files/cfile_doc, headers: *other, body: null}
-    compare: *plain
-  - request: {method: DELETE, path: /v1/containers/cntr_private/files/cfile_doc, headers: *other, body: null}
-    compare: *plain
-  - request: {method: GET, path: /v1/containers/cntr_private/files/cfile_doc/content, headers: *other, body: null}
-    compare: *plain
-  - request: {method: POST, path: /v1/containers/cntr_private/files, headers: *other, body_kind: multipart, body: {parts: [{name: purpose, text: assistants}]}}
-    compare: *plain
+  - {request: {method: POST, path: /containers/cntr_private/files, headers: *other, body_kind: multipart, body: {parts: [{name: file, filename: data.txt, content_type: text/plain, text: abc}]}}, compare: *plain}
+  - {request: {method: GET, path: /containers/cntr_private/files/cfile_doc, headers: *other, body: null}, compare: *plain}
+  - {request: {method: DELETE, path: /v1/containers/cntr_private/files/cfile_doc, headers: *other, body: null}, compare: *plain}
+  - {request: {method: GET, path: /v1/containers/cntr_private/files/cfile_doc/content, headers: *other, body: null}, compare: *plain}
+  - {request: {method: POST, path: /v1/containers/cntr_private/files, headers: *other, body_kind: multipart, body: {parts: [{name: purpose, text: assistants}]}}, compare: *plain}

@@ -12,41 +12,22 @@ upstream: []
 steps:
   - request: {method: GET, path: /v1/containers/cntr_box/files, headers: {}, body: null}
     compare: &denied {headers: [content-type], headers_present: [], upstream_headers: [], ignore: [{pointer: /error/message, why: Each proxy writes its own authentication message.}]}
-  - request: {method: POST, path: /v1/containers/cntr_box/files, headers: {}, body: null}
-    compare: *denied
-  - request: {method: GET, path: /v1/containers/cntr_box/files/cfile_doc, headers: {}, body: null}
-    compare: *denied
-  - request: {method: DELETE, path: /v1/containers/cntr_box/files/cfile_doc, headers: {}, body: null}
-    compare: *denied
-  - request: {method: GET, path: /v1/containers/cntr_box/files/cfile_doc/content, headers: {}, body: null}
-    compare: *denied
-  - request: {method: GET, path: /containers/cntr_box/files, headers: {}, body: null}
-    compare: *denied
-  - request: {method: POST, path: /containers/cntr_box/files, headers: {}, body: null}
-    compare: *denied
-  - request: {method: GET, path: /containers/cntr_box/files/cfile_doc, headers: {}, body: null}
-    compare: *denied
-  - request: {method: DELETE, path: /containers/cntr_box/files/cfile_doc, headers: {}, body: null}
-    compare: *denied
-  - request: {method: GET, path: /containers/cntr_box/files/cfile_doc/content, headers: {}, body: null}
-    compare: *denied
-  - request: {method: GET, path: /v1/containers/cntr_box/files, headers: {authorization: Bearer sk-wrong}, body: null}
-    compare: *denied
-  - request: {method: POST, path: /v1/containers/cntr_box/files, headers: {authorization: Bearer sk-wrong}, body: null}
-    compare: *denied
-  - request: {method: GET, path: /v1/containers/cntr_box/files/cfile_doc, headers: {authorization: Bearer sk-wrong}, body: null}
-    compare: *denied
-  - request: {method: DELETE, path: /v1/containers/cntr_box/files/cfile_doc, headers: {authorization: Bearer sk-wrong}, body: null}
-    compare: *denied
-  - request: {method: GET, path: /v1/containers/cntr_box/files/cfile_doc/content, headers: {authorization: Bearer sk-wrong}, body: null}
-    compare: *denied
-  - request: {method: GET, path: /containers/cntr_box/files, headers: {authorization: Bearer sk-wrong}, body: null}
-    compare: *denied
-  - request: {method: POST, path: /containers/cntr_box/files, headers: {authorization: Bearer sk-wrong}, body: null}
-    compare: *denied
-  - request: {method: GET, path: /containers/cntr_box/files/cfile_doc, headers: {authorization: Bearer sk-wrong}, body: null}
-    compare: *denied
-  - request: {method: DELETE, path: /containers/cntr_box/files/cfile_doc, headers: {authorization: Bearer sk-wrong}, body: null}
-    compare: *denied
-  - request: {method: GET, path: /containers/cntr_box/files/cfile_doc/content, headers: {authorization: Bearer sk-wrong}, body: null}
-    compare: *denied
+  - {request: {method: POST, path: /v1/containers/cntr_box/files, headers: {}, body: null}, compare: *denied}
+  - {request: {method: GET, path: /v1/containers/cntr_box/files/cfile_doc, headers: {}, body: null}, compare: *denied}
+  - {request: {method: DELETE, path: /v1/containers/cntr_box/files/cfile_doc, headers: {}, body: null}, compare: *denied}
+  - {request: {method: GET, path: /v1/containers/cntr_box/files/cfile_doc/content, headers: {}, body: null}, compare: *denied}
+  - {request: {method: GET, path: /containers/cntr_box/files, headers: {}, body: null}, compare: *denied}
+  - {request: {method: POST, path: /containers/cntr_box/files, headers: {}, body: null}, compare: *denied}
+  - {request: {method: GET, path: /containers/cntr_box/files/cfile_doc, headers: {}, body: null}, compare: *denied}
+  - {request: {method: DELETE, path: /containers/cntr_box/files/cfile_doc, headers: {}, body: null}, compare: *denied}
+  - {request: {method: GET, path: /containers/cntr_box/files/cfile_doc/content, headers: {}, body: null}, compare: *denied}
+  - {request: {method: GET, path: /v1/containers/cntr_box/files, headers: {authorization: Bearer sk-wrong}, body: null}, compare: *denied}
+  - {request: {method: POST, path: /v1/containers/cntr_box/files, headers: {authorization: Bearer sk-wrong}, body: null}, compare: *denied}
+  - {request: {method: GET, path: /v1/containers/cntr_box/files/cfile_doc, headers: {authorization: Bearer sk-wrong}, body: null}, compare: *denied}
+  - {request: {method: DELETE, path: /v1/containers/cntr_box/files/cfile_doc, headers: {authorization: Bearer sk-wrong}, body: null}, compare: *denied}
+  - {request: {method: GET, path: /v1/containers/cntr_box/files/cfile_doc/content, headers: {authorization: Bearer sk-wrong}, body: null}, compare: *denied}
+  - {request: {method: GET, path: /containers/cntr_box/files, headers: {authorization: Bearer sk-wrong}, body: null}, compare: *denied}
+  - {request: {method: POST, path: /containers/cntr_box/files, headers: {authorization: Bearer sk-wrong}, body: null}, compare: *denied}
+  - {request: {method: GET, path: /containers/cntr_box/files/cfile_doc, headers: {authorization: Bearer sk-wrong}, body: null}, compare: *denied}
+  - {request: {method: DELETE, path: /containers/cntr_box/files/cfile_doc, headers: {authorization: Bearer sk-wrong}, body: null}, compare: *denied}
+  - {request: {method: GET, path: /containers/cntr_box/files/cfile_doc/content, headers: {authorization: Bearer sk-wrong}, body: null}, compare: *denied}
