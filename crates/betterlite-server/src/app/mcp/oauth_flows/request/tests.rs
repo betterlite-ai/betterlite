@@ -559,23 +559,39 @@ impl AuthBackend for RejectJwt {
     }
 }
 
+enum FailureCase {
+    Credential { jwt: bool, hook: Refuse },
+    MalformedBody(ProxyErrorTypes),
+}
+
 struct CountFailures {
     calls: AtomicUsize,
-    hook: Refuse,
-    jwt: bool,
+    case: FailureCase,
 }
 
 #[async_trait]
 impl AuthFailureHook for CountFailures {
     async fn transform(&self, call: FailureHookCall<'_>) -> Result<Option<AuthFailure>, HookError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        if self.jwt {
-            let AuthFailure::Proxy { exception, .. } = call.original else {
-                panic!("expected a JWT dispatch denial");
-            };
-            assert_eq!(exception.param.as_deref(), Some("jwt"));
+        match &self.case {
+            FailureCase::Credential { jwt, hook } => {
+                if *jwt {
+                    assert!(matches!(
+                        call.original,
+                        AuthFailure::Proxy { exception, .. } if exception.param.as_deref() == Some("jwt")
+                    ));
+                }
+                hook.transform(call).await
+            }
+            FailureCase::MalformedBody(expected) => {
+                assert_eq!(call.error_type, *expected);
+                if call.error_type == ProxyErrorTypes::BadRequestError {
+                    assert_eq!(source_identity(call.identity).user_id, Some("custom-user"));
+                    assert!(call.request_data.is_empty());
+                }
+                Ok(None)
+            }
         }
-        self.hook.transform(call).await
     }
 }
 
@@ -611,13 +627,13 @@ async fn introspection_uses_the_failure_hook_replacement(
     config.general_settings.master_key = Some(SecretString::from(MASTER));
     config.sections.auth_backend_dispatch.enable_jwt_auth.0 = jwt;
     let state = state_for(&config);
+    let hook = Refuse {
+        when: |call| matches!(call.request_data.get("client_id"), Some(Json::Text(id)) if id == "browser"),
+        param: "credential",
+    };
     let counter = Arc::new(CountFailures {
-        jwt,
         calls: AtomicUsize::new(0),
-        hook: Refuse {
-            when: |call| matches!(call.request_data.get("client_id"), Some(Json::Text(id)) if id == "browser"),
-            param: "credential",
-        },
+        case: FailureCase::Credential { jwt, hook },
     });
     *state.auth_errors.hook.lock().unwrap() = Some(Arc::<CountFailures>::clone(&counter));
     let mut builder = Request::post(path);
@@ -794,24 +810,6 @@ async fn policy_hook_sees_form_metadata_after_client_enrichment(
     assert_eq!(response.status(), expected);
 }
 
-struct BodyFailure {
-    calls: AtomicUsize,
-    expected: ProxyErrorTypes,
-}
-
-#[async_trait]
-impl AuthFailureHook for BodyFailure {
-    async fn transform(&self, call: FailureHookCall<'_>) -> Result<Option<AuthFailure>, HookError> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        assert_eq!(call.error_type, self.expected);
-        if self.expected == ProxyErrorTypes::BadRequestError {
-            assert_eq!(source_identity(call.identity).user_id, Some("custom-user"));
-            assert!(call.request_data.is_empty());
-        }
-        Ok(None)
-    }
-}
-
 #[rstest]
 #[case::query_only(None, 1, ProxyErrorTypes::BadRequestError)]
 #[case::excluded(Some("/token"), 0, ProxyErrorTypes::AuthError)]
@@ -826,11 +824,11 @@ async fn introspection_defers_invalid_json_before_merging_query_policy_fields(
         allowed.map(|route| vec![route.to_owned()]);
     config.general_settings.master_key = Some(SecretString::from(MASTER));
     let (state, resolved) = counting_state(&config);
-    let failures = Arc::new(BodyFailure {
+    let failures = Arc::new(CountFailures {
         calls: AtomicUsize::new(0),
-        expected,
+        case: FailureCase::MalformedBody(expected),
     });
-    *state.auth_errors.hook.lock().unwrap() = Some(Arc::<BodyFailure>::clone(&failures));
+    *state.auth_errors.hook.lock().unwrap() = Some(Arc::<CountFailures>::clone(&failures));
     let request = Request::post("/introspect?model_list=foo")
         .header(header::AUTHORIZATION, "Bearer sk-master")
         .header(header::CONTENT_TYPE, "application/json")
