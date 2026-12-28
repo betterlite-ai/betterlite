@@ -10,7 +10,7 @@ pub(crate) mod upstream;
 mod vertex;
 
 use self::cached::Lookup;
-use self::openai::{connection, run_speech, run_transcription};
+use self::openai::{connection, run_speech, serve_transcription};
 use self::provider_error::client_failure;
 use self::support::{AudioContext, has_slug};
 use super::calls::{
@@ -155,7 +155,7 @@ impl<Context> ProductionCalls<Context> {
             return transcription::served(answer, deployment);
         }
         if let Some(model) = openai_model(deployment, TRANSCRIPTION_PROVIDERS)? {
-            return run_transcription(executor, state, deployment, model, call).await;
+            return serve_transcription(executor, state, deployment, model, call).await;
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
         transcription::transcription(server, call, deployment).await

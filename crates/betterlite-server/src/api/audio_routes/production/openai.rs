@@ -19,29 +19,41 @@ use betterlite_openai::transcription::config::{TranscriptionFamily, map_openai_p
 use betterlite_openai::transcription::logging::{
     TranscriptionLogger, TranscriptionPostCall, TranscriptionPreCall,
 };
+use betterlite_openai::transcription::reply::TranscriptionReply;
 use betterlite_openai::transcription::transport::TranscriptionTransport;
 use indexmap::IndexMap;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::ptr;
 use uuid::Uuid;
 
 use super::{
-    ConnectionBase, connection_base, speech_failure, transcription, transcription_failure,
+    ConnectionBase, OPENAI_MAX_RETRIES, connection_base, speech_failure, transcription,
+    transcription_failure,
 };
 use crate::api::audio_routes::calls::{
     AudioCallType, AudioFailure, ServedTranscription, TranscriptionCallInput, generic_failure,
+    text_field,
 };
 use crate::state::ServerState;
 
-// Chat deployments already contain startup defaults. Only the explicitly configured tiers can skip a live read.
-fn declared(state: &ServerState, index: Option<usize>, base: &mut ConnectionBase) {
-    if let Some(entry) = index.and_then(|position| state.config.model_list.get(position)) {
-        let params = &entry.litellm_params;
-        if params.api_base.as_deref().is_none_or(str::is_empty) {
-            base.api_base = None;
-        }
-        base.api_key.clone_from(&params.api_key);
-    }
+// Chat deployments include startup defaults. Only borrow the sanitized URL for an explicit base.
+fn declared<'call>(
+    deployment: &'call ChatDeployment,
+    server: &'call ServerState,
+    index: Option<usize>,
+    request_key: Option<&'call SecretString>,
+) -> (Option<&'call str>, Option<&'call SecretString>) {
+    let params = index
+        .and_then(|position| server.config.model_list.get(position))
+        .map(|entry| &entry.litellm_params);
+    let url = params
+        .and_then(|row| row.api_base.as_deref())
+        .is_some_and(|base| !base.is_empty())
+        .then_some(deployment.api_base.as_str());
+    let key = request_key
+        .filter(|value| !value.expose_secret().is_empty())
+        .or_else(|| params?.api_key.as_ref());
+    (url, key)
 }
 
 pub(super) async fn connection(
@@ -51,37 +63,42 @@ pub(super) async fn connection(
     kind: AudioCallType,
     request_key: Option<&SecretString>,
 ) -> Result<ConnectionBase, AudioFailure> {
-    let mut base = connection_base(deployment);
     let Some(server) = state else {
-        return Ok(base);
+        return Ok(connection_base(deployment));
     };
-    declared(server, index, &mut base);
-    let url = base.api_base.as_deref();
-    let key = request_key.or(base.api_key.as_ref());
+    let (url, key) = declared(deployment, server, index, request_key);
     let sections = &server.config.sections;
     let secrets = &server.shared.live_secrets;
     let failure = |message| AudioFailure::Other(generic_failure(message, None, None, None, None));
-    match kind {
+    let (api_base, api_key, organization, project) = match kind {
         AudioCallType::Speech => {
             let settings = &sections.speech_call;
             let config = OpenAiSpeech::openai_config(url, key, [None, None], settings, secrets)
                 .await
                 .map_err(|error| failure(error.to_string()))?;
-            base.api_base = Some(config.api_base);
-            base.api_key = Some(config.api_key);
-            base.organization = config.organization;
-            base.project = config.project;
+            (
+                config.api_base,
+                Some(config.api_key),
+                config.organization,
+                config.project,
+            )
         }
         AudioCallType::Transcription => {
             let settings = &sections.transcription_call;
             let config = openai_credentials("openai", url, key, settings, secrets)
                 .await
                 .map_err(|error| failure(error.to_string()))?;
-            base.api_base = Some(config.api_base);
-            base.api_key = config.api_key;
+            (config.api_base, config.api_key, config.organization, None)
         }
-    }
-    Ok(base)
+    };
+    Ok(ConnectionBase {
+        api_base: Some(api_base),
+        api_key,
+        organization,
+        project,
+        timeout: deployment.timeout,
+        max_retries: OPENAI_MAX_RETRIES,
+    })
 }
 
 pub(super) async fn run_speech(
@@ -123,17 +140,15 @@ fn transcription_request<'model>(
     } else {
         TranscriptionFamily::Whisper
     };
-    let mut params = call.data.clone();
-    params.shift_remove("model");
     TranscriptionRequest {
         model,
         family: Some(family),
-        optional_params: map_openai_params(family, &params),
+        optional_params: map_openai_params(family, call.data),
         atranscription: true,
     }
 }
 
-pub(super) async fn run_transcription(
+pub(super) async fn serve_transcription(
     executor: &ChatExecutor,
     state: Option<&ServerState>,
     deployment: &ChatDeployment,
@@ -143,7 +158,15 @@ pub(super) async fn run_transcription(
     let request = transcription_request(model, &call);
     let rows = &executor.deployments;
     let index = rows.iter().position(|row| ptr::addr_eq(row, deployment));
-    let base = connection(deployment, state, index, AudioCallType::Transcription, None).await?;
+    let key = text_field(call.data, "api_key").map(SecretString::from);
+    let base = connection(
+        deployment,
+        state,
+        index,
+        AudioCallType::Transcription,
+        key.as_ref(),
+    )
+    .await?;
     let exchange = TranscriptionCall {
         input: call.upload.filename.clone(),
         file: call.upload,
@@ -157,11 +180,7 @@ pub(super) async fn run_transcription(
         },
         boundary: Uuid::new_v4(),
     };
-    let mut logger = SilentTranscriptionLogger;
-    let (outbound, pending) =
-        audio_transcriptions(&exchange, &request, &mut logger).map_err(transcription_failure)?;
-    let sent = TranscriptionTransport::send(&executor.client, outbound).await;
-    let reply = finish_transcription(pending, sent, &mut logger).map_err(transcription_failure)?;
+    let reply = run_transcription(executor, &exchange, &request).await?;
     transcription::served(
         TranscriptionAnswer::Reply(Box::new(TranscriptionProviderReply {
             response: reply.response,
@@ -169,6 +188,18 @@ pub(super) async fn run_transcription(
         })),
         deployment,
     )
+}
+
+pub(super) async fn run_transcription(
+    executor: &ChatExecutor,
+    exchange: &TranscriptionCall<'_>,
+    request: &TranscriptionRequest<'_>,
+) -> Result<TranscriptionReply, AudioFailure> {
+    let mut logger = SilentTranscriptionLogger;
+    let (outbound, pending) =
+        audio_transcriptions(exchange, request, &mut logger).map_err(transcription_failure)?;
+    let sent = TranscriptionTransport::send(&executor.client, outbound).await;
+    finish_transcription(pending, sent, &mut logger).map_err(transcription_failure)
 }
 
 struct SilentSpeechLogger;
