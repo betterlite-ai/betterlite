@@ -170,7 +170,7 @@ fn fill_numbers<L>(
 where
     L: EnvironmentLookup,
 {
-    let path = |key| format!("{prefix}.{key}");
+    let path = |key: &str| format!("{prefix}.{key}");
     let decimal = |value, key| resolved_scalar(value, &path(key), lookup, number);
     let count = |value, key| resolved_scalar(value, &path(key), lookup, parse_integer);
     params.temperature = decimal(raw.temperature.take(), "temperature")?;
@@ -195,7 +195,7 @@ fn fill_texts<L>(
 where
     L: EnvironmentLookup,
 {
-    let path = |key| format!("{prefix}.{key}");
+    let path = |key: &str| format!("{prefix}.{key}");
     let text = |value, key| text_param(value, &path(key), lookup);
     params.reasoning_effort = text(raw.reasoning_effort.take(), "reasoning_effort")?;
     params.user = text(raw.user.take(), "user")?;

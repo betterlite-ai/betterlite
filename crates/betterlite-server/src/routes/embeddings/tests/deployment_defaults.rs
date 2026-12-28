@@ -5,13 +5,40 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::Provider;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use rstest::rstest;
 
-use super::{EMBEDDING_ANSWER, adapters, installed, post};
+use super::{EMBEDDING_ANSWER, adapters, config_for, installed, post, resolve, state_for};
 use crate::proxy_router::tests::router_over;
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
 use crate::routes::tests::executor_and_shared;
 use crate::state::ServerState;
+
+#[rstest]
+#[case::prefix("{model: my-llm/my-model}")]
+#[case::declared("{model: my-model, custom_llm_provider: my-llm}")]
+fn admitted_embedding_resolves_a_registered_provider(#[case] params: &str) {
+    let source = "litellm_settings:\n  custom_provider_map:\n  - {provider: my-llm, custom_handler: local.handler}";
+    let state = state_for(&config_for(source));
+    let spec = DeploymentSpec::new(
+        "emb".to_owned(),
+        serde_saphyr::from_str(params).unwrap(),
+        serde_saphyr::from_str("{id: registered}").unwrap(),
+        JsonObject::new(),
+        String::new,
+    )
+    .unwrap();
+    let (row, _) = resolve(&state, &spec).unwrap();
+    assert_eq!(row.model_id, "registered");
+    assert_eq!(
+        row.provider,
+        Provider::Unsupported {
+            model: "my-llm/my-model".to_owned()
+        }
+    );
+}
 
 #[rstest]
 #[case::task("input_type: true", "input_type")]

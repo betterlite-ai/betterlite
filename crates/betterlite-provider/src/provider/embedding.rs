@@ -15,6 +15,7 @@ use betterlite_core::operation::embedding::{EmbeddingCallInput as Input, Embeddi
 use betterlite_error::dispatch::{DispatchInput, dispatch};
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::resolution::{CatalogTables, inferred::inferred_provider};
 use betterlite_models::{params::classification::RESERVED_PARAMETER_NAMES, source::CatalogStore};
 use betterlite_openai::chat::deployment::{ChatDeployment as Row, Provider as DeploymentProvider};
@@ -130,7 +131,7 @@ fn prepare<'call>(
     let missing = || unavailable(deployment);
     let shared = context.shared.ok_or_else(missing)?;
     let runtime = shared.bedrock.as_ref().ok_or_else(missing)?;
-    let (options, headers) = parameters(input, context.defaults)?;
+    let (options, headers) = parameters(input, &context.defaults.0)?;
     Ok(Call {
         deployment,
         shared,
@@ -143,15 +144,12 @@ fn prepare<'call>(
         headers,
     })
 }
-fn parameters(
-    input: &Input<'_>,
-    configured: &EmbeddingDefaults,
-) -> Result<(Object, Headers), Error> {
+fn parameters(input: &Input<'_>, configured: &JsonObject) -> Result<(Object, Headers), Error> {
     let mut defaults: ChatRequest = serde_json::from_str(r#"{"messages":[]}"#).map_err(internal)?;
     let mut fields: Object =
         convert(merged_request(&input.deployment, &defaults)).map_err(internal)?;
     let body = |source| Error::Body { source };
-    fields.extend(convert::<_, Object>(&configured.0).map_err(internal)?);
+    fields.extend(convert::<_, Object>(configured).map_err(internal)?);
     let supplied = convert::<_, Object>(input.request)
         .map_err(internal)?
         .into_iter();
