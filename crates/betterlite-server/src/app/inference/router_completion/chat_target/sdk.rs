@@ -1,5 +1,5 @@
 use std::sync::PoisonError;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
@@ -154,19 +154,20 @@ fn apply_timeout(request: &RequestMap, deployment: &mut ChatDeployment) -> Resul
     let stream_timeout = if model_info_id(request).is_some()
         && matches!(request.get("stream"), Some(Json::Bool(true)))
     {
-        seconds(request, "stream_timeout")
+        seconds(request, "stream_timeout")?
     } else {
         None
     };
     let Some(value) = stream_timeout
-        .or_else(|| seconds(request, "timeout"))
-        .or_else(|| seconds(request, "request_timeout"))
+        .or(seconds(request, "timeout")?)
+        .or(seconds(request, "request_timeout")?)
     else {
         return Ok(());
     };
-    deployment.timeout = Duration::try_from_secs_f64(value)
+    deployment.timeout = value
+        .duration("timeout")
         .map_err(|_error| field_error("timeout", "a non-negative duration"))?;
-    deployment.timeout_seconds = value;
+    deployment.timeout_seconds = value.0;
     Ok(())
 }
 

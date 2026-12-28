@@ -163,6 +163,7 @@ pub(crate) fn startup_ids(
 ) -> BTreeMap<String, usize> {
     let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
     let mut ids = BTreeMap::new();
+    let mut admitted = BTreeMap::new();
     let mut files = BTreeMap::new();
     let mut explicit = BTreeMap::new();
     for (index, entry) in parts.entries.iter_mut().enumerate() {
@@ -176,13 +177,11 @@ pub(crate) fn startup_ids(
             files.insert(key, index);
         }
         let params = &mut entry.litellm_params;
-        let declared = params.len();
         restore_user_params(config, index, params);
-        if params.len() != declared {
-            ids.insert(generate_model_id(&entry.model_name, params), index);
-        }
+        admitted.insert(generate_model_id(&entry.model_name, params), index);
     }
-    // A partial typed entry can hash to the complete file ID of a different row in the same group.
+    // Both admission and file loading produce complete IDs that can collide with another row's partial typed ID.
+    ids.extend(admitted);
     ids.extend(files);
     ids.extend(explicit);
     ids

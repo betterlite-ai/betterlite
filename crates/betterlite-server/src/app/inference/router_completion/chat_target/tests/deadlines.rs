@@ -7,6 +7,7 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -16,7 +17,7 @@ use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, Deployment};
 use rstest::rstest;
 
-use super::{ANSWER, assert_bearer, installed, target};
+use super::{ANSWER, assert_bearer, installed, target, upsert};
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::loaded_state;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
@@ -82,6 +83,97 @@ async fn user_router_applies_its_own_deployment_request_timeout() {
     };
     assert_eq!(error.class.metadata().status_code, 408);
     assert_bearer(upstream, "user-key");
+}
+
+#[rstest]
+#[case::with_provider(0, "5.0")]
+#[case::without_provider(1, "0.1")]
+#[tokio::test]
+async fn user_router_timeouts_follow_the_admitted_ids(#[case] index: usize, #[case] seconds: &str) {
+    let users = UserRouterSource {
+        state: installed("127.0.0.1:1".parse().unwrap()),
+    };
+    let config = serde_json::from_str(r#"{"model_list":[
+        {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o","custom_llm_provider":"openai"}},
+        {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o","request_timeout":0.1}}
+    ],"timeout":5}"#).unwrap();
+    let user = users.build(config).await.unwrap();
+    let catalog = user.router.get().unwrap().catalog_snapshot();
+    assert_ne!(catalog.models[0].id(), catalog.models[1].id());
+    let row = &catalog.models[index];
+    assert!(!row.litellm_params.contains_key("request_timeout"));
+    let deployment = Deployment {
+        model_name: row.model_name.clone(),
+        model_info: row.model_info.clone(),
+        litellm_params: row.litellm_params.clone(),
+    };
+    let mut request = chat_request();
+    let clients = &user.calls.completion.parts.clients;
+    clients.update(&deployment, &mut request).unwrap();
+    assert_eq!(
+        request.get("timeout"),
+        Some(&serde_json::from_str::<Json>(seconds).unwrap())
+    );
+}
+
+#[rstest]
+#[case::timeout("timeout", false)]
+#[case::request_timeout("request_timeout", false)]
+#[case::stream_timeout("stream_timeout", true)]
+#[tokio::test]
+async fn live_deployment_applies_the_timeout_resolved_as_text(
+    #[case] field: &str,
+    #[case] stream: bool,
+) {
+    let response = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve(response, Duration::from_millis(500)).unwrap();
+    let state = installed(upstream.address);
+    let router = router_completion(&state).unwrap().completion;
+    let params = format!(
+        r#"{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"database-key","{field}":"0.1"}}"#,
+        upstream.address
+    );
+    upsert(
+        &state.shared.router,
+        DeploymentSpec {
+            model_name: "live".to_owned(),
+            model_info: serde_json::from_str(r#"{"id":"live-entry","db_model":true}"#).unwrap(),
+            litellm_params: serde_json::from_str(&params).unwrap(),
+            extra: RequestMap::new(),
+        },
+    );
+    let mut request = chat_request();
+    request.insert("model".to_owned(), Json::Text("live".to_owned()));
+    request.insert("stream".to_owned(), Json::Bool(stream));
+    let Err(error) = router.acompletion(request, None, None).await else {
+        panic!("the database deployment must expire before the delayed response");
+    };
+    assert_eq!(error.class.metadata().status_code, 408);
+    assert_bearer(upstream, "database-key");
+}
+
+#[rstest]
+#[case::invalid("not-a-duration")]
+#[case::negative("-1")]
+#[case::overflow("1e350")]
+#[tokio::test]
+async fn invalid_live_timeout_names_the_field_without_echoing_its_value(#[case] value: &str) {
+    let state = installed("127.0.0.1:1".parse().unwrap());
+    let router = router_completion(&state).unwrap().completion;
+    let deployment = Deployment {
+        model_name: "live".to_owned(),
+        model_info: serde_json::from_str(r#"{"id":"live-entry","db_model":true}"#).unwrap(),
+        litellm_params: RequestMap::from([("timeout".to_owned(), Json::Text(value.to_owned()))]),
+    };
+    let error = router
+        .parts
+        .clients
+        .update(&deployment, &mut chat_request())
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "the timeout value must be a non-negative number of seconds"
+    );
 }
 
 #[rstest]

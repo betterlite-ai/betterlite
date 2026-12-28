@@ -10,11 +10,11 @@ use betterlite_router::routing_timeouts::seconds::Seconds;
 use betterlite_router_ports::completion_ports::clients::ClientsAdapter;
 use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::call_wrapper::error::{CallError, field_error};
 use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 use serde_json::Number;
 
-use super::chat_target::seconds;
 use super::identity::startup_ids;
 use super::inputs::Inputs;
 use crate::routing::routing_timeouts::TimeoutSettings;
@@ -46,8 +46,8 @@ impl TimedClients {
         }
     }
 
-    // User routers omit request_timeout from their typed entries and file routers can carry it as text.
-    fn configured(&self, deployment: &Deployment) -> DeploymentTimeouts {
+    // User routers omit request_timeout from their typed entries. Live deployments have no section index.
+    fn configured(&self, deployment: &Deployment) -> Result<DeploymentTimeouts, CallError> {
         let info = &deployment.model_info;
         let loaded = if let Some(Json::Text(id)) = info.get("id")
             && !matches!(info.get("db_model"), Some(Json::Bool(true)))
@@ -57,16 +57,28 @@ impl TimedClients {
             DeploymentTimeouts::default()
         };
         let params = &deployment.litellm_params;
-        DeploymentTimeouts {
-            timeout: seconds(params, "timeout").map(Seconds).or(loaded.timeout),
-            request_timeout: seconds(params, "request_timeout")
-                .map(Seconds)
-                .or(loaded.request_timeout),
-            stream_timeout: seconds(params, "stream_timeout")
-                .map(Seconds)
-                .or(loaded.stream_timeout),
-        }
+        Ok(DeploymentTimeouts {
+            timeout: seconds(params, "timeout")?.or(loaded.timeout),
+            request_timeout: seconds(params, "request_timeout")?.or(loaded.request_timeout),
+            stream_timeout: seconds(params, "stream_timeout")?.or(loaded.stream_timeout),
+        })
     }
+}
+
+// Database sync and file loading can leave resolved environment references as text.
+pub(super) fn seconds(fields: &RequestMap, key: &str) -> Result<Option<Seconds>, CallError> {
+    let invalid = || field_error(key, "a non-negative number of seconds");
+    let value = match fields.get(key) {
+        Some(Json::Number(number)) => Some(number.as_f64().ok_or_else(invalid)?),
+        Some(Json::Text(text)) => {
+            betterlite_env::number::<f64>(key, text).map_err(|_error| invalid())?
+        }
+        None | Some(Json::Null) => None,
+        Some(Json::Bool(_) | Json::List(_) | Json::Object(_)) => return Err(invalid()),
+    };
+    value
+        .map(|raw| Seconds::new(key, raw).map_err(|_error| invalid()))
+        .transpose()
 }
 
 impl DeploymentClients for TimedClients {
@@ -75,11 +87,11 @@ impl DeploymentClients for TimedClients {
         self.inner.update(deployment, request)?;
         let caller = RequestTimeouts {
             stream: matches!(request.get("stream"), Some(Json::Bool(true))),
-            timeout: seconds(request, "timeout").map(Seconds),
-            request_timeout: seconds(request, "request_timeout").map(Seconds),
-            stream_timeout: seconds(request, "stream_timeout").map(Seconds),
+            timeout: seconds(request, "timeout")?,
+            request_timeout: seconds(request, "request_timeout")?,
+            stream_timeout: seconds(request, "stream_timeout")?,
         };
-        let configured = self.configured(deployment);
+        let configured = self.configured(deployment)?;
         let applied = self.inner.source.current()?.applied_settings();
         let router = applied.router_timeouts(self.timeouts);
         let selected = select_timeouts(&caller, &configured, &router);
