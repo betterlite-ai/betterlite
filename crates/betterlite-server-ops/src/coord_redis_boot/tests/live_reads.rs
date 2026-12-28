@@ -21,7 +21,7 @@ use super::support::{
 };
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::usage_reads;
-use crate::coord_redis_boot::env_refs::{ReferenceRead, resolve_params};
+use crate::coord_redis_boot::env_refs::ReferenceRead;
 use crate::coord_redis_boot::error::CoordRedisError;
 use crate::coord_redis_boot::init::{
     AdminPing, buffer_redis, init_env_fallback, init_from_config, init_from_db,
@@ -49,7 +49,8 @@ async fn live_config_reads_the_manager_password() {
     let reader = manager(&[("COORD_PASSWORD", "remote-only")]);
     let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
     let config = block(r#"{"host":"cache", "password":"os.environ/COORD_PASSWORD"}"#);
-    let resolved = resolve_params(&config, &ReferenceRead::Secret(&secrets))
+    let resolved = config
+        .resolve_params(&secrets, ReferenceRead::Secret)
         .await
         .unwrap();
     assert_eq!(resolved.password.unwrap().expose_secret(), "remote-only");
@@ -61,14 +62,16 @@ async fn live_config_rejects_a_boolean_password_and_accepts_ssl() {
     let reader = manager(&[("COORD_PASSWORD", "True"), ("FLAG", "true")]);
     let secrets = live_with_reader(reader, None, Arc::default());
     let config = block(r#"{"host":"cache", "password":"os.environ/COORD_PASSWORD"}"#);
-    let error = resolve_params(&config, &ReferenceRead::Secret(&secrets))
+    let error = config
+        .resolve_params(&secrets, ReferenceRead::Secret)
         .await
         .unwrap_err();
     assert!(matches!(error, CoordRedisError::Params(_)));
     assert!(error.to_string().contains("password"));
     assert!(!error.to_string().to_lowercase().contains("true"));
     let flags = block(r#"{"ssl":"os.environ/FLAG","aws_iam_auth":"os.environ/COORD_PASSWORD"}"#);
-    let resolved = resolve_params(&flags, &ReferenceRead::Secret(&secrets))
+    let resolved = flags
+        .resolve_params(&secrets, ReferenceRead::Secret)
         .await
         .unwrap();
     assert_eq!(resolved.ssl, Some(true));

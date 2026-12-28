@@ -10,7 +10,7 @@ use tokio::time::timeout;
 
 use super::attach::{UsageAttach, attach_usage_redis};
 use super::build::{build_from_live_environment, build_usage_redis};
-use super::env_refs::{ReferenceRead, ReferenceSource, resolve_params};
+use super::env_refs::{ReferenceRead, ReferenceSource};
 use super::error::CoordRedisError;
 use super::settings::{
     CoordinationGeneralSettings, CoordinationLitellmSettings, CoordinationRedisBlock,
@@ -44,7 +44,8 @@ pub async fn config_coordination_params(
     let Some(block) = settings.general_settings.coordination_redis.as_ref() else {
         return Ok(None);
     };
-    let params = resolve_params(block, secrets).await?;
+    let live = secrets.live();
+    let params = block.resolve_params(&live, ReferenceRead::Secret).await?;
     if !params.has_connection_target() {
         return Err(CoordRedisError::MissingTarget);
     }
@@ -57,9 +58,7 @@ pub async fn init_from_config(
     wiring: &RedisCacheWiring,
     attach: &UsageAttach<'_>,
 ) -> Result<Option<Arc<RedisCache>>, CoordRedisError> {
-    let Some(params) =
-        config_coordination_params(settings, &ReferenceRead::Secret(secrets)).await?
-    else {
+    let Some(params) = config_coordination_params(settings, secrets).await? else {
         return Ok(None);
     };
     let cache = Arc::new(build_usage_redis(&params, wiring, secrets).await?);
@@ -81,7 +80,7 @@ pub async fn init_from_db(
     let Some(block) = persisted else {
         return Ok(None);
     };
-    let params = resolve_params(block, &ReferenceRead::Secret(secrets)).await?;
+    let params = block.resolve_params(secrets, ReferenceRead::Secret).await?;
     if !params.has_connection_target() {
         tracing::warn!(
             "coordination_redis saved in the database names no connection target; ignoring it."

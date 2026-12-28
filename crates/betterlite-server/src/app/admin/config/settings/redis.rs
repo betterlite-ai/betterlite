@@ -5,7 +5,6 @@ use betterlite_cache::configuration::cache::Backend;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::database_replica::availability::Availability;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
-use betterlite_server_ops::coord_redis_boot::env_refs::ReferenceRead;
 use betterlite_server_ops::coordination_redis_routes::{
     database::{DatabaseGeneralSettings, GeneralSettingsRows},
     invalidation::ConfigParamInvalidation,
@@ -105,11 +104,7 @@ impl CoordinationSettings for Settings {
         &self,
         settings: &JsonValue,
     ) -> Result<CoordinationRedisParams, ValidationFailure> {
-        let resolved = validated_params(
-            settings,
-            &ReferenceRead::SecretStr(&self.shared.live_secrets),
-        )
-        .await;
+        let resolved = validated_params(settings, &self.shared.live_secrets).await;
         resolved.map_err(|error| match error {
             ValidationError::InvalidFields(fields) => ValidationFailure::InvalidFields(fields.0),
             ValidationError::MissingTarget => ValidationFailure::MissingTarget,

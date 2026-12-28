@@ -39,12 +39,10 @@ async fn oracle_context_resolves_a_host_and_flag_without_a_manager() {
 async fn resolve_params_replaces_a_prefixed_value_from_the_environment() {
     let env = environment(&[("COORD_HOST", "redis.internal")]);
     let secrets = live(env);
-    let params = resolve_params(
-        &block(r#"{"host": "os.environ/COORD_HOST"}"#),
-        &ReferenceRead::Secret(&secrets),
-    )
-    .await
-    .expect("the reference resolves");
+    let params = block(r#"{"host": "os.environ/COORD_HOST"}"#)
+        .resolve_params(&secrets, ReferenceRead::Secret)
+        .await
+        .expect("the reference resolves");
     assert_eq!(params.host.as_deref(), Some("redis.internal"));
 }
 
@@ -52,12 +50,10 @@ async fn resolve_params_replaces_a_prefixed_value_from_the_environment() {
 async fn resolve_params_leaves_a_missing_reference_unset() {
     let env = environment(&[]);
     let secrets = live(env);
-    let params = resolve_params(
-        &block(r#"{"host": "os.environ/ABSENT"}"#),
-        &ReferenceRead::Secret(&secrets),
-    )
-    .await
-    .expect("an unresolved reference is unset");
+    let params = block(r#"{"host": "os.environ/ABSENT"}"#)
+        .resolve_params(&secrets, ReferenceRead::Secret)
+        .await
+        .expect("an unresolved reference is unset");
     assert!(params.host.is_none());
 }
 
@@ -65,12 +61,10 @@ async fn resolve_params_leaves_a_missing_reference_unset() {
 async fn resolve_params_coerces_the_port_reference_to_a_number() {
     let env = environment(&[("COORD_PORT", "6380")]);
     let secrets = live(env);
-    let params = resolve_params(
-        &block(r#"{"port": "os.environ/COORD_PORT"}"#),
-        &ReferenceRead::Secret(&secrets),
-    )
-    .await
-    .expect("the port reference resolves");
+    let params = block(r#"{"port": "os.environ/COORD_PORT"}"#)
+        .resolve_params(&secrets, ReferenceRead::Secret)
+        .await
+        .expect("the port reference resolves");
     assert_eq!(params.port, Some(6380));
 }
 
@@ -78,12 +72,10 @@ async fn resolve_params_coerces_the_port_reference_to_a_number() {
 async fn resolve_params_turns_an_empty_port_reference_into_none() {
     let env = environment(&[("COORD_PORT", "")]);
     let secrets = live(env);
-    let params = resolve_params(
-        &block(r#"{"port": "os.environ/COORD_PORT"}"#),
-        &ReferenceRead::Secret(&secrets),
-    )
-    .await
-    .expect("an empty reference counts as unset");
+    let params = block(r#"{"port": "os.environ/COORD_PORT"}"#)
+        .resolve_params(&secrets, ReferenceRead::Secret)
+        .await
+        .expect("an empty reference counts as unset");
     assert!(params.port.is_none());
 }
 
@@ -92,7 +84,8 @@ async fn resolve_params_coerces_the_ssl_reference_to_a_bool() {
     let env = environment(&[("COORD_SSL", "TRUE"), ("COORD_IAM", "off")]);
     let secrets = live(env);
     let text = r#"{"ssl": "os.environ/COORD_SSL", "aws_iam_serverless": "os.environ/COORD_IAM"}"#;
-    let params = resolve_params(&block(text), &ReferenceRead::Secret(&secrets))
+    let params = block(text)
+        .resolve_params(&secrets, ReferenceRead::Secret)
         .await
         .expect("the flag references resolve");
     assert_eq!(params.ssl, Some(true));
@@ -103,12 +96,10 @@ async fn resolve_params_coerces_the_ssl_reference_to_a_bool() {
 async fn resolve_params_rejects_a_boolean_reference_outside_a_typed_field() {
     let env = environment(&[("COORD_USER", "true")]);
     let secrets = live(env);
-    let error = resolve_params(
-        &block(r#"{"username": "os.environ/COORD_USER"}"#),
-        &ReferenceRead::Secret(&secrets),
-    )
-    .await
-    .expect_err("a username is text, not a boolean");
+    let error = block(r#"{"username": "os.environ/COORD_USER"}"#)
+        .resolve_params(&secrets, ReferenceRead::Secret)
+        .await
+        .expect_err("a username is text, not a boolean");
     assert!(matches!(error, CoordRedisError::Params(_)));
 }
 
@@ -120,7 +111,8 @@ async fn resolve_params_reads_through_the_secret_lookup() {
     ]);
     let secrets = live(env);
     let text = r#"{"host": "os.environ/COORD_HOST", "ssl": "os.environ/COORD_SSL"}"#;
-    let params = resolve_params(&block(text), &ReferenceRead::Secret(&secrets))
+    let params = block(text)
+        .resolve_params(&secrets, ReferenceRead::Secret)
         .await
         .expect("the environment references resolve");
     assert_eq!(params.host.as_deref(), Some("coordinator.internal"));
@@ -133,12 +125,10 @@ async fn resolve_params_uses_a_looked_up_password_over_the_environment() {
     *reader.answers.lock().unwrap() = environment(&[("COORD_PASSWORD", "from-the-manager")]);
     let env = environment(&[("COORD_PASSWORD", "from-the-env")]);
     let secrets = live_with_reader(reader, None, Arc::new(AsyncMutex::new(env)));
-    let params = resolve_params(
-        &block(r#"{"password": "os.environ/COORD_PASSWORD"}"#),
-        &ReferenceRead::Secret(&secrets),
-    )
-    .await
-    .expect("the password reference resolves");
+    let params = block(r#"{"password": "os.environ/COORD_PASSWORD"}"#)
+        .resolve_params(&secrets, ReferenceRead::Secret)
+        .await
+        .expect("the password reference resolves");
     let password = params.password.as_ref().expect("the password is set");
     assert_eq!(password.expose_secret(), "from-the-manager");
 }
@@ -147,12 +137,10 @@ async fn resolve_params_uses_a_looked_up_password_over_the_environment() {
 async fn resolve_params_keeps_the_url_reference_in_a_secret_string() {
     let env = environment(&[("COORD_URL", "redis://:s3cr3t@coordinator.internal:6379")]);
     let secrets = live(env);
-    let params = resolve_params(
-        &block(r#"{"url": "os.environ/COORD_URL"}"#),
-        &ReferenceRead::Secret(&secrets),
-    )
-    .await
-    .expect("the url reference resolves");
+    let params = block(r#"{"url": "os.environ/COORD_URL"}"#)
+        .resolve_params(&secrets, ReferenceRead::Secret)
+        .await
+        .expect("the url reference resolves");
     let url = params.url.as_ref().expect("the url is set");
     assert_eq!(
         url.expose_secret(),
@@ -164,12 +152,10 @@ async fn resolve_params_keeps_the_url_reference_in_a_secret_string() {
 async fn resolve_params_keeps_a_password_literal_in_a_secret_string() {
     let env = environment(&[]);
     let secrets = live(env);
-    let params = resolve_params(
-        &block(r#"{"password": "literal-secret"}"#),
-        &ReferenceRead::Secret(&secrets),
-    )
-    .await
-    .expect("a literal password needs no lookup");
+    let params = block(r#"{"password": "literal-secret"}"#)
+        .resolve_params(&secrets, ReferenceRead::Secret)
+        .await
+        .expect("a literal password needs no lookup");
     let password = params.password.as_ref().expect("the password is set");
     assert_eq!(password.expose_secret(), "literal-secret");
 }
@@ -178,12 +164,10 @@ async fn resolve_params_keeps_a_password_literal_in_a_secret_string() {
 async fn resolve_params_rejects_a_boolean_secret_in_the_password_field() {
     let env = environment(&[("COORD_PASSWORD", "true")]);
     let secrets = live(env);
-    let error = resolve_params(
-        &block(r#"{"password": "os.environ/COORD_PASSWORD"}"#),
-        &ReferenceRead::Secret(&secrets),
-    )
-    .await
-    .expect_err("a password must be text");
+    let error = block(r#"{"password": "os.environ/COORD_PASSWORD"}"#)
+        .resolve_params(&secrets, ReferenceRead::Secret)
+        .await
+        .expect_err("a password must be text");
     assert!(matches!(error, CoordRedisError::Params(_)));
     assert!(error.to_string().contains("password"), "{error}");
 }
@@ -193,7 +177,8 @@ async fn resolve_params_leaves_values_without_the_prefix_alone() {
     let env = environment(&[("COORD_HOST", "redis.internal")]);
     let secrets = live(env);
     let text = r#"{"host": "redis.internal", "port": 6379, "ssl": true, "password": null, "service_name": "environment/COORD_HOST", "startup_nodes": [{"host": "os.environ/COORD_HOST", "port": 6379}]}"#;
-    let params = resolve_params(&block(text), &ReferenceRead::Secret(&secrets))
+    let params = block(text)
+        .resolve_params(&secrets, ReferenceRead::Secret)
         .await
         .expect("nothing needs resolving");
     assert_eq!(params.host.as_deref(), Some("redis.internal"));
@@ -212,18 +197,17 @@ async fn resolve_params_leaves_values_without_the_prefix_alone() {
 async fn resolve_params_rejects_a_block_that_is_not_a_mapping() {
     let env = environment(&[]);
     let secrets = live(env);
-    let error = resolve_params(
-        &block(r#""redis://localhost""#),
-        &ReferenceRead::Secret(&secrets),
-    )
-    .await
-    .expect_err("a non-mapping block fails");
+    let error = block(r#""redis://localhost""#)
+        .resolve_params(&secrets, ReferenceRead::Secret)
+        .await
+        .expect_err("a non-mapping block fails");
     assert!(matches!(error, CoordRedisError::NotMapping));
     assert_eq!(
         error.to_string(),
         "general_settings.coordination_redis must be a mapping of Redis connection params"
     );
-    let array_error = resolve_params(&block("[1, 2]"), &ReferenceRead::Secret(&secrets))
+    let array_error = block("[1, 2]")
+        .resolve_params(&secrets, ReferenceRead::Secret)
         .await
         .expect_err("an array block fails");
     assert!(matches!(array_error, CoordRedisError::NotMapping));
@@ -233,12 +217,10 @@ async fn resolve_params_rejects_a_block_that_is_not_a_mapping() {
 async fn resolve_params_names_a_reference_with_the_wrong_typed_value() {
     let env = environment(&[("COORD_PORT", "not-a-number")]);
     let secrets = live(env);
-    let error = resolve_params(
-        &block(r#"{"port": "os.environ/COORD_PORT"}"#),
-        &ReferenceRead::Secret(&secrets),
-    )
-    .await
-    .expect_err("the port text does not parse");
+    let error = block(r#"{"port": "os.environ/COORD_PORT"}"#)
+        .resolve_params(&secrets, ReferenceRead::Secret)
+        .await
+        .expect_err("the port text does not parse");
     assert!(matches!(error, CoordRedisError::Environment(_)));
     assert_eq!(
         error.to_string(),
@@ -250,12 +232,10 @@ async fn resolve_params_names_a_reference_with_the_wrong_typed_value() {
 async fn resolve_params_names_a_flag_reference_that_is_not_a_boolean_word() {
     let env = environment(&[("COORD_SSL", "maybe")]);
     let secrets = live(env);
-    let error = resolve_params(
-        &block(r#"{"ssl": "os.environ/COORD_SSL"}"#),
-        &ReferenceRead::Secret(&secrets),
-    )
-    .await
-    .expect_err("the ssl text is not a boolean word");
+    let error = block(r#"{"ssl": "os.environ/COORD_SSL"}"#)
+        .resolve_params(&secrets, ReferenceRead::Secret)
+        .await
+        .expect_err("the ssl text is not a boolean word");
     assert_eq!(
         error.to_string(),
         "environment variable COORD_SSL must be a bool"
@@ -310,11 +290,9 @@ async fn secret_lookup_runs_a_blocking_oidc_read_off_the_worker() {
         lookup,
         environment: Arc::default(),
     };
-    let outcome = resolve_params(
-        &block(r#"{"password": "os.environ/oidc/google/audience"}"#),
-        &ReferenceRead::Secret(&secrets),
-    )
-    .await;
+    let outcome = block(r#"{"password": "os.environ/oidc/google/audience"}"#)
+        .resolve_params(&secrets, ReferenceRead::Secret)
+        .await;
     assert!(
         !blocked_the_worker.load(Ordering::SeqCst),
         "the blocking OIDC read ran on the async worker"
@@ -333,12 +311,10 @@ async fn secret_lookup_runs_a_blocking_oidc_read_off_the_worker() {
 async fn resolve_params_reports_a_lookup_failure() {
     let env = environment(&[]);
     let secrets = live(env);
-    let error = resolve_params(
-        &block(r#"{"host": "os.environ/oidc/no-audience"}"#),
-        &ReferenceRead::Secret(&secrets),
-    )
-    .await
-    .expect_err("the lookup fails");
+    let error = block(r#"{"host": "os.environ/oidc/no-audience"}"#)
+        .resolve_params(&secrets, ReferenceRead::Secret)
+        .await
+        .expect_err("the lookup fails");
     assert!(matches!(error, CoordRedisError::Secrets(_)));
     assert_eq!(
         error.to_string(),
