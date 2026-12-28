@@ -90,7 +90,8 @@ steps:
   - request:
       method: GET
       path: /global/spend/report?start_date=2026-07-2x&end_date=2026-07-20
-      headers: {authorization: Bearer oracle-b8662-global-reversed}
+      # Uvicorn closes the socket after LiteLLM's uncaught date error. Keep it out of the pool.
+      headers: {authorization: Bearer oracle-b8662-global-reversed, connection: close}
       body: null
     compare:
       headers: [content-type]

@@ -18,7 +18,7 @@ async fn priced(state: &EstimatesState, body: &str) -> Result<Decimal, EstimateE
     estimate(
         &state.cost,
         state.counter.as_ref(),
-        state.router.as_deref(),
+        (state.router)().as_deref(),
         &request,
         SystemTime::from(state.clock.now()),
     )

@@ -1,14 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use betterlite_auth::auth_request_models::sources::DispatchContext;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::passthrough_request_policies::Settings;
-use betterlite_core::api::request_principal_metadata::Metadata;
-use betterlite_core::api::request_setup_options::{
-    CallbackVarsDecryption, RequestSetupOptions, RequestSetupSettings,
-};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::pool::PoolError;
 use betterlite_logging::private_json::safe_json::{DEFAULT_MAX_RECURSE_DEPTH, safe_dumps};
@@ -26,6 +22,7 @@ use super::logging::{
 };
 use super::steps::{logging_payload, strip_litellm_keys, to_request_data, upstream_client};
 use super::types::{IncomingRequest, PassThroughArgs, PreCallInput, PreparedRequest, ProxyHooks};
+use crate::config_overlay_port::runtime_overrides::url_policy::{LiveProviderHosts, callbacks};
 use betterlite_server_guardrails::failure_hook::lift::PASS_THROUGH_CALL_TYPE;
 use betterlite_server_passthrough::passthrough::callbacks::resolve_team_callback_wiring;
 use betterlite_server_passthrough::passthrough::request_context::{
@@ -47,30 +44,24 @@ pub trait PassThroughClientPool: Send + Sync {
 
 pub struct RequestPrep {
     deps: PassThroughDeps,
-    callbacks: RequestSetupOptions<(), PlaintextDecryption, BTreeMap<String, String>>,
+    destinations: Option<LiveProviderHosts>,
     paths: BTreeSet<String>,
 }
 
 impl RequestPrep {
     #[must_use]
     pub const fn new(deps: PassThroughDeps) -> Self {
-        let callbacks = RequestSetupOptions {
-            settings: RequestSetupSettings {
-                callback_disabling: false,
-                missing_session_id: None,
-                otel_v2_enabled: false,
-                default_team_settings: Vec::new(),
-                allowed_hosts: Vec::new(),
-            },
-            session_ids: (),
-            decryption: PlaintextDecryption,
-            environment: BTreeMap::<String, String>::new(),
-        };
         Self {
             deps,
-            callbacks,
+            destinations: None,
             paths: BTreeSet::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_destinations(mut self, destinations: LiveProviderHosts) -> Self {
+        self.destinations = Some(destinations);
+        self
     }
 
     pub fn prepare(
@@ -102,7 +93,7 @@ impl RequestPrep {
         progress: &mut Progress,
     ) -> Result<Arc<PassThroughLoggingObject>, PrepareFailure> {
         let team_callbacks = resolve_team_callback_wiring(
-            &self.callbacks,
+            &callbacks(self.destinations.as_ref()),
             &inputs.key.principal,
             PASS_THROUGH_CALL_TYPE,
         );
@@ -235,13 +226,5 @@ impl RequestPrep {
         )
         .map_err(|error| progress.fail(error))?;
         Ok(kwargs)
-    }
-}
-
-struct PlaintextDecryption;
-
-impl CallbackVarsDecryption for PlaintextDecryption {
-    fn decrypt(&self, metadata: &Metadata) -> Metadata {
-        metadata.clone()
     }
 }
