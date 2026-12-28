@@ -156,7 +156,8 @@ impl EmbeddingRouter for RouterHandle {
     fn deployment(&self, model: &str) -> Option<DeploymentSpec> {
         let router = self.get()?;
         let catalog = router.catalog_snapshot();
-        let queries = router.catalog_queries(&catalog);
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&catalog, &indexes);
         let mut row = queries
             .lookup
             .deployment_by_group_name(model)
