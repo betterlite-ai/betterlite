@@ -49,7 +49,11 @@ pub(crate) fn finish_arguments(
         .request
         .entry(String::from("messages"))
         .or_insert_with(|| context.messages.clone());
+    let requested_choice = context.request.contains_key("tool_choice");
     clients.update(&context.deployment, &mut context.request)?;
+    if let (false, Some(Json::Null)) = (requested_choice, context.request.get("tool_choice")) {
+        context.request.shift_remove("tool_choice");
+    }
     context.request.shift_remove(SILENT_MODEL);
     let kwargs = provider_kwargs(router, &context.request)?;
     let potential = match kind {

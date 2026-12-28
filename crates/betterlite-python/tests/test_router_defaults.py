@@ -90,3 +90,15 @@ def test_build_tool_defaults(
     assert sent["path"] == CHAT_PATH
     assert body["model"] == selected
     assert (body["tools"], body["tool_choice"]) == expected
+
+
+def test_build_null_tool_choice(tool_server: EndpointServer) -> None:
+    entry = deployment(f"{tool_server.url}/v1", GOOD_MODEL, GOOD_KEY, 1)
+    params = JSON_OBJECT.validate_python(entry["litellm_params"])
+    entry["litellm_params"] = {**params, "tools": DEPLOYMENT_TOOLS, "tool_choice": None}
+    router = Router([entry], num_retries=0, default_litellm_params={"tool_choice": "auto"})
+    _ = router.completion("group", PROMPT)
+    (sent,) = tool_server.calls
+    body = JSON_OBJECT.validate_json(sent["body"])
+    assert body["tools"] == DEPLOYMENT_TOOLS
+    assert body["tool_choice"] == "auto"
