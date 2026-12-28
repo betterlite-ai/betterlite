@@ -322,10 +322,12 @@ fn metadata_only_chunks_keep_bounded_history() {
     )
     .unwrap();
     let input = ProviderChunk::Generic(Box::new(generic));
-    for _ in 0..128_usize {
+    let all_silent = (0..128_usize).all(|_| {
         let chunk = wrapper.push(&input).unwrap().unwrap();
-        assert!(chat_chunk(&chunk, "custom-model", true).unwrap().is_none());
-    }
+        assert!(wrapper.shaper.chunks.len() <= 2);
+        chat_chunk(&chunk, "custom-model", true).unwrap().is_none()
+    });
+    assert!(all_silent);
     assert_eq!(wrapper.shaper.chunks.len(), 2);
 }
 

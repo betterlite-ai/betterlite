@@ -65,14 +65,15 @@ pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment)
 }
 
 pub(crate) fn relay(source: UpstreamItems, row: &ChatDeployment, bill: Arc<Billing>) -> ItemStream {
-    let mut reader = Reader {
-        remaining: source.executor.client.limits.body_bytes,
-        source,
-        origin: Origin::from(row),
-        parser: SseParser::default(),
-        billing: bill,
-    };
+    let origin = Origin::from(row);
     async_stream::stream! {
+        let mut reader = Reader {
+            remaining: source.executor.client.limits.body_bytes,
+            source,
+            origin,
+            parser: SseParser::default(),
+            billing: bill,
+        };
         loop {
             let read = reader.read().await;
             // only a failed read ends on an error, and the wrapper logs it before the generator sees it
