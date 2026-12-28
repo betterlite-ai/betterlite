@@ -11,6 +11,7 @@ use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::Config;
+use betterlite_core::api::video_router_calls::route::VideoRouteView as _;
 use betterlite_core::api::video_router_calls::types::VideoCallKind;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
@@ -246,6 +247,25 @@ fn check_counts(state: &Arc<ServerState>, successes: u64) {
 }
 
 #[tokio::test]
+async fn deployment_id() {
+    let answer = reply("200 OK", &[("content-type", "application/json")], JOB);
+    let server = serve(answer, Duration::ZERO).unwrap();
+    let base = format!("http://{}", server.address);
+    let (app, state) = boot(&config(&base, "cinema", "")).await;
+    let input = Request::post("/videos")
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"model":"fixed","prompt":"sky"}"#))
+        .unwrap();
+    let response = app.oneshot(input).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    check_counts(&state, 1);
+    let sent = captured(server).await.unwrap();
+    assert_eq!(sent.line, "POST /videos HTTP/1.1");
+    assert!(sent.body.contains("sky"));
+}
+
+#[tokio::test]
 async fn remix_rejection() {
     let body = r#"{"error":{"type":"invalid_request_error","message":"invalid prompt"}}"#;
     let answer = reply(
@@ -294,10 +314,12 @@ async fn studio_generation() {
     let server = serve(answer, Duration::ZERO).unwrap();
     let base = format!("http://{}", server.address);
     let (app, _state) = boot(&studio_config(&base)).await;
+    let body = r#"{"model":"studio","prompt":"sky","seconds":"8","size":"1280x720","custom_llm_provider":"openai"}"#;
     let request = Request::post("/videos")
-        .header("authorization","Bearer oracle-master")
-        .header("content-type","application/json")
-        .body(Body::from(r#"{"model":"studio","prompt":"sky","seconds":"8","size":"1280x720","custom_llm_provider":"openai"}"#)).unwrap();
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", "application/json")
+        .body(Body::from(body))
+        .unwrap();
     let response = app.oneshot(request).await.unwrap();
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
@@ -317,7 +339,7 @@ async fn studio_generation() {
     );
     let data: JsonValue = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(data.pointer("/instances/0/prompt").unwrap(), "sky");
-    assert_eq!(data.pointer("/parameters/durationSeconds").unwrap(), 8);
+    assert_eq!(data.pointer("/parameters/durationSeconds").unwrap(), 8_i32);
     assert_eq!(data.pointer("/parameters/aspectRatio").unwrap(), "16:9");
     assert_eq!(data.pointer("/parameters/resolution").unwrap(), "720p");
 }
