@@ -1,0 +1,54 @@
+id: B10651
+title: "Streamed chat cost uses the shared deployment pricing path"
+description: >-
+  The responses routes already price a request from the deployment's registered pricing: pricing_for reads the
+  deployment entry that register_pricing stored (B9710's deployment_cost_payload, with off-peak, cache, service-tier and
+  tiered-output rates), deployment_service lays it over the catalog, and priced calls ServiceCost::calculate
+  (crates/betterlite-server/src/api/responses_routes/handler.rs:165-202, processing.rs:131-198). Streamed chat
+  completions do not use that path, so their usage.cost misses deployment pricing. B9694 grew a second pricing
+  implementation for this and dropped it; this task does it once.
+
+
+  Move pricing_for and deployment_service into crates/betterlite-server/src/cost_service so the responses routes and
+  chat stream assembly (crates/betterlite-server/src/app/inference/chat_stream/assembly.rs) share one calculator. Keep a
+  numeric cost the provider reported through B2227's stamping contract
+  (crates/betterlite-streaming/src/streamed_response_assembly/cost.rs:41-63) and the billing-time clock of B068's
+  calculation (cost_service/calculation.rs:19-37). No new pricing tables or inheritance code: B9710's payload is the one
+  source. A LiteLLM bug fixed on the way gets a docs/deviations/B10651.yaml entry with a pinned LiteLLM link.
+scope:
+  paths:
+    - crates/betterlite-server/src/cost_service.rs
+    - crates/betterlite-server/src/cost_service/**
+    - crates/betterlite-server/src/api/responses_routes/handler.rs
+    - crates/betterlite-server/src/api/responses_routes/processing.rs
+    - crates/betterlite-server/src/app/inference/chat_stream/assembly.rs
+    - crates/betterlite-server/src/app/inference/chat_stream/tests.rs
+    - docs/deviations/B10651.yaml
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py
+    why: LiteLLM prices a streamed chat response from the deployment's model_info like any other call.
+dod:
+  - text: A streamed chat completion on a deployment with custom pricing reports the same usage.cost as the responses route prices for the same usage, through one shared function in cost_service.
+    proof: [stream-cost, responses-cost]
+checks:
+  optional: []
+  commands:
+    - id: stream-cost
+      why: streamed chat cost ignores the deployment's registered pricing
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::inference::chat_stream::tests::/) | test(/^cost_service::tests::/)'
+    - id: responses-cost
+      why: moving the pricing lookup breaks the responses routes' cost
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^api::responses_routes::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - "B9710 owns the deployment pricing payload and its inheritance; B2227 owns cost stamping; B068 owns the calculator; B9694 owns the dashboard playground requests."
+pitfalls:
+  - A second copy of off-peak, service-tier or cache-rate inheritance anywhere is the bug this task removes; call deployment_cost_payload's registered result instead.
+review_level: standard
+budget:
+  max_changed_lines: 700
+  max_new_expects: 0
