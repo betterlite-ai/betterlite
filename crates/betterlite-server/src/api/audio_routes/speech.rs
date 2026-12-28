@@ -23,7 +23,6 @@ use betterlite_openai::speech::request::{SpeechFormat, SpeechOptions};
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
 use rust_decimal::Decimal;
-use secrecy::SecretString;
 use serde::de::DeserializeOwned;
 use std::{io, mem, str::from_utf8};
 pub(super) async fn speech(
@@ -109,7 +108,7 @@ async fn provider_call(
         return Err(missing_argument("input"));
     };
     let voice = optional_field(data, "voice")?;
-    let api_key = optional_field::<String>(data, "api_key")?.map(SecretString::from);
+    let api_key = optional_field(data, "api_key")?;
     let options = speech_options(data)?;
     state
         .calls
@@ -173,13 +172,13 @@ fn speech_options(data: &JsonObject) -> Result<SpeechOptions, AudioFailure> {
         extra_headers: optional_field(data, "extra_headers")?.unwrap_or_default(),
     })
 }
-fn optional_field<T: DeserializeOwned>(
-    data: &JsonObject,
-    name: &str,
-) -> Result<Option<T>, AudioFailure> {
+fn optional_field<T>(data: &JsonObject, name: &str) -> Result<Option<T>, AudioFailure>
+where
+    T: DeserializeOwned,
+{
     serde_json::to_value(data.get(name))
         .and_then(serde_json::from_value)
-        .map_err(|_| {
+        .map_err(|_invalid| {
             AudioFailure::Other(generic_failure(
                 format!("the speech request has an invalid {name}"),
                 Some(String::from("invalid_request_error")),
