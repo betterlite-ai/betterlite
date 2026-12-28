@@ -107,7 +107,7 @@ impl Resources {
     async fn text(&self, mut args: RequestMap) -> Answer {
         let complete_response = text_reply::take_complete_response(&mut args)?;
         let original_messages = text_options::project_prompt(&mut args)?;
-        let wire = text_options::prepare(args, &self.text.capabilities.chat_models)?;
+        let wire = text_options::prepare(args, &self.text).await?;
         let answer = text::call(&self.text, wire)
             .await
             .map_err(|error| GenericError::from(*error.0))?;

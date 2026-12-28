@@ -144,8 +144,12 @@ impl HttpCompletionSdk {
                 header_value("openai-organization", organization)?,
             );
         }
-        let Some(Value::Object(fields)) = extra else {
-            return Ok(headers);
+        let fields = match extra {
+            Some(Value::Object(fields)) => fields.into_iter().collect::<Vec<_>>(),
+            Some(pairs @ Value::Array(_)) => serde_json::from_value(pairs).map_err(sdk_other)?,
+            None | Some(Value::Bool(_) | Value::Null | Value::Number(_) | Value::String(_)) => {
+                return Ok(headers);
+            }
         };
         let mut overridden = HashSet::new();
         for (name, value) in fields {

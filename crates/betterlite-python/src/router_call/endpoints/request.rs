@@ -4,7 +4,7 @@ use self::Call::{
 use super::{
     Error,
     destination::check_caller,
-    provider::{convert, text_options::bounds::check_text_options},
+    provider::{convert, text_options::bounds::check_body},
 };
 use crate::router_call::convert::{ConvertError, OBJECT, REQUEST, TextValue, field, object_text};
 use betterlite_core::api::batch_provider_create::timeout::HttpTimeout;
@@ -45,10 +45,10 @@ pub(super) struct Request {
 }
 impl Request {
     pub(super) fn parse(name: &str, body: &str) -> Result<Self, Error> {
-        let mut values = object_text(body, REQUEST, OBJECT)?;
         if matches!(name, "text_completion" | "atext_completion") {
-            check_text_options(&values).map_err(Error::Call)?;
+            check_body(body)?;
         }
+        let mut values = object_text(body, REQUEST, OBJECT)?;
         prepare_args(name, &mut values)?;
         let args = &mut values;
         let model = |fields: &mut RequestMap| text(fields, "model");

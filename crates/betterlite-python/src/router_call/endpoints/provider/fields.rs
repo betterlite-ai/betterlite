@@ -5,6 +5,7 @@ use betterlite_models::decisions::Json;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use http::{HeaderMap, HeaderName, HeaderValue, header::AUTHORIZATION};
+use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
 use std::collections::BTreeMap;
 type FieldsResult<T> = Result<T, GenericError>;
@@ -57,14 +58,17 @@ pub(super) fn take_text_map(
     fields: &mut RequestMap,
     key: &str,
 ) -> FieldsResult<BTreeMap<String, String>> {
-    let mut texts = BTreeMap::new();
     let Some(map) = take_map(fields, key)? else {
-        return Ok(texts);
+        return Ok(BTreeMap::new());
     };
+    Ok(header_values(map, key)?.into_iter().collect())
+}
+pub(super) fn header_values(map: RequestMap, key: &str) -> FieldsResult<IndexMap<String, String>> {
     if map.len() > HEADER_COUNT {
         return Err(argument(key, "at most 256 header fields"));
     }
     let mut remaining = HEADER_BYTES;
+    let mut texts = IndexMap::new();
     for (name, value) in map {
         let Json::Text(text) = value else {
             return Err(argument(key, "a map of strings"));

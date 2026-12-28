@@ -1,11 +1,10 @@
 pub(in crate::router_call::endpoints) mod bounds;
-
-use self::bounds::check_text_options;
-use super::fields::{argument, opt_text, take_map, take_text_map};
+mod mapping;
+use super::fields::{argument, header_values, opt_text, take_map};
 use super::{EndpointError, GenericError, Json, RequestMap, convert};
 use crate::completion::ports::SessionTimeouts;
-use crate::images::error::context;
 use crate::moderation::convert::{SettingsWire, TextArguments, TextCallWire};
+use crate::moderation::session::TextSession;
 use betterlite_context::non_default_params::{
     Params,
     filters::{Endpoint, get_non_default_params, get_standard_openai_params, non_default_kwargs},
@@ -13,23 +12,18 @@ use betterlite_context::non_default_params::{
 };
 use betterlite_core::api::responses_parameters::nested::apply_nested_drop_params;
 use betterlite_core::message_utilities::small_helpers::should_run_mock_completion;
-use betterlite_error::error::ErrorClass;
-use betterlite_models::call_helpers::drop_params::normalize_drop_params;
 use betterlite_models::headers::{
     affinity::{AffinityParams, add_provider_affinity_header},
     provider_specific::{ProviderSpecificHeader, provider_specific_headers},
 };
+use betterlite_openai::agent_and_diffusion_hosts::inception_fim::SUPPORTED_PARAMS as FIM;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_policy::SUPPORTED_PARAMS;
-use betterlite_openai::{
-    agent_and_diffusion_hosts::inception_fim::SUPPORTED_PARAMS as INCEPTION_PARAMS,
-    fireworks_ai_text_completion::supported::SUPPORTED_OPENAI_PARAMS as FIREWORKS_PARAMS,
-};
 use betterlite_sdk::completion_request::{
     call::PreparedTimeout,
     ports::{CompletionTimeout as _, TimeoutRequest},
 };
 use serde_json::Number;
-use std::collections::BTreeSet;
 
 const MOCK_OPTIONS: [&str; 3] = ["mock_response", "mock_tool_calls", "mock_timeout"];
 
@@ -61,62 +55,40 @@ pub(super) fn project_prompt(args: &mut RequestMap) -> Result<Option<Vec<Json>>,
     Ok(Some(vec![original]))
 }
 
-pub(in crate::router_call::endpoints) fn prepare(
+pub(in crate::router_call::endpoints) async fn prepare(
     mut args: RequestMap,
-    chat_models: &BTreeSet<String>,
+    session: &TextSession,
 ) -> Result<TextCallWire, GenericError> {
-    check_text_options(&args)?;
+    bounds::check_text_options(&args)?;
     let timeout = args.shift_remove("timeout");
     let mut arguments: TextArguments = convert(&args)?;
     let model = arguments.model.as_deref().unwrap_or_default();
-    let provider = selected_provider(model, &mut arguments.custom_llm_provider);
+    if !model.contains('/') {
+        arguments
+            .custom_llm_provider
+            .get_or_insert_with(|| "openai".to_owned());
+    }
+    let (prefix, bare) = model.split_once('/').unwrap_or(("openai", model));
+    let provider = match arguments.custom_llm_provider.as_deref().unwrap_or(prefix) {
+        "openai" if !session.capabilities.chat_models.contains(bare) => "text-completion-openai",
+        other => other,
+    };
     let fields = &mut arguments.extra;
     arguments.timeout = deadline(timeout.as_ref(), fields, provider)?;
-    let supported = supported_options(model, provider, chat_models);
-    let (mut filtered, body) = filter(fields, provider, supported, &mut arguments.stream)?;
+    let (mut filtered, mut options) =
+        filter(fields, provider, bare, session, &mut arguments.stream).await?;
     let headers = request_headers(fields, provider)?;
     carry_mocks(fields, &mut filtered);
     if !headers.is_empty() {
-        filtered.insert("extra_headers".to_owned(), Json::Object(headers));
+        // The shared completion request and JSON object maps both sort header names.
+        options.insert("extra_headers".to_owned(), convert(&headers)?);
     }
     arguments.extra = filtered;
-    arguments.provider_body = body;
+    arguments.provider_options = options;
     Ok(TextCallWire {
         arguments,
         settings: SettingsWire::default(),
     })
-}
-
-// main.py retags OpenAI text models before selecting scoped headers.
-fn selected_provider<'request>(
-    model: &'request str,
-    configured: &'request mut Option<String>,
-) -> &'request str {
-    if !model.contains('/') {
-        configured.get_or_insert_with(|| "openai".to_owned());
-    }
-    match configured
-        .as_deref()
-        .or_else(|| model.split_once('/').map(|(prefix, _)| prefix))
-    {
-        None | Some("openai") => "text-completion-openai",
-        Some(other) => other,
-    }
-}
-
-fn supported_options(
-    model: &str,
-    provider: &str,
-    chat_models: &BTreeSet<String>,
-) -> Option<&'static [&'static str]> {
-    let model_name = model.split_once('/').map_or(model, |(_, bare)| bare);
-    match provider {
-        "text-completion-openai" if !chat_models.contains(model_name) => Some(&SUPPORTED_PARAMS),
-        "fireworks_ai" => Some(&FIREWORKS_PARAMS),
-        "text-completion-inception" => Some(INCEPTION_PARAMS),
-        "together_ai" => Some(&SUPPORTED_PARAMS),
-        _ => None,
-    }
 }
 
 fn carry_mocks(fields: &mut RequestMap, filtered: &mut RequestMap) {
@@ -155,7 +127,10 @@ fn deadline(
     }
 }
 
-fn request_headers(fields: &mut RequestMap, provider: &str) -> Result<RequestMap, GenericError> {
+fn request_headers(
+    fields: &mut RequestMap,
+    provider: &str,
+) -> Result<Vec<(String, String)>, GenericError> {
     let mut headers = take_map(fields, "headers")?.unwrap_or_default();
     headers.extend(take_map(fields, "extra_headers")?.unwrap_or_default());
     if let Some(scoped) = fields
@@ -167,51 +142,31 @@ fn request_headers(fields: &mut RequestMap, provider: &str) -> Result<RequestMap
         } else {
             convert(&scoped)?
         };
-        let matching = provider_specific_headers(Some(&entries), Some(provider));
-        headers.extend(
-            matching
-                .into_iter()
-                .map(|(name, value)| (name, Json::Text(value))),
-        );
+        for (name, value) in provider_specific_headers(Some(&entries), Some(provider)) {
+            headers.insert(name, Json::Text(value));
+        }
     }
-    fields.insert("extra_headers".to_owned(), Json::Object(headers));
-    affinity_headers(fields)
-}
-
-fn affinity_headers(fields: &mut RequestMap) -> Result<RequestMap, GenericError> {
-    let merged = take_text_map(fields, "extra_headers")?;
+    let merged = header_values(headers, "extra_headers")?;
     if !fields.contains_key("provider_affinity_header") {
-        return Ok(wire_headers(merged));
+        return Ok(merged.into_iter().collect());
     }
     let affinity: AffinityParams = convert(fields)?;
-    let combined = add_provider_affinity_header(&merged.into_iter().collect(), &affinity)
-        .map_err(EndpointError::Invalid)?;
-    fields.insert(
-        "extra_headers".to_owned(),
-        Json::Object(wire_headers(combined)),
-    );
-    take_text_map(fields, "extra_headers").map(wire_headers)
+    let combined =
+        add_provider_affinity_header(&merged, &affinity).map_err(EndpointError::Invalid)?;
+    let checked = header_values(convert(&combined)?, "extra_headers")?;
+    Ok(checked.into_iter().collect())
 }
 
-fn wire_headers<Headers>(headers: Headers) -> RequestMap
-where
-    Headers: IntoIterator<Item = (String, String)>,
-{
-    headers
-        .into_iter()
-        .map(|(name, value)| (name, Json::Text(value)))
-        .collect()
-}
-
-fn filter(
+async fn filter(
     fields: &mut RequestMap,
     provider: &str,
-    supported: Option<&[&str]>,
+    model: &str,
+    session: &TextSession,
     stream: &mut Option<bool>,
-) -> Result<(RequestMap, RequestMap), GenericError> {
+) -> Result<(RequestMap, Object), GenericError> {
     fields.shift_remove("engine");
     fields.shift_remove("prompt_cache_retention");
-    let paths = drop_paths(fields)?;
+    let paths = names(fields, "additional_drop_params")?;
     if paths.iter().any(|name| name == "stream") {
         *stream = None;
     }
@@ -231,56 +186,40 @@ fn filter(
         remove_sensitive_keys: false,
         add_provider_specific_params: true,
     };
-    let mapped =
+    let processed =
         pre_process_non_default_params(&request, options).map_err(EndpointError::Invalid)?;
-    let mut filtered = apply_nested_drop_params(mapped, &paths).map_err(EndpointError::Invalid)?;
-    let body = filtered.remove("extra_body");
-    let drop = normalize_drop_params(fields.get("drop_params")) == Some(true);
-    provider_options(&mut filtered, provider, supported, drop)?;
-    Ok((
-        convert(&filtered)?,
-        body.as_ref().map(convert).transpose()?.unwrap_or_default(),
-    ))
+    let (input, mut rest): (Params, Params) = processed
+        .into_iter()
+        .partition(|(key, _)| standard.contains_key(key));
+    rest.extend(mapping::map(input, fields, provider, model, session).await?);
+    let filtered = apply_nested_drop_params(rest, &paths).map_err(EndpointError::Invalid)?;
+    split_options(filtered, provider)
 }
 
-fn drop_paths(fields: &RequestMap) -> Result<Vec<String>, GenericError> {
-    Ok(fields
-        .get("additional_drop_params")
-        .filter(|value| !matches!(value, Json::Null))
-        .map(convert)
-        .transpose()?
-        .unwrap_or_default())
-}
-
-fn provider_options(
-    fields: &mut Params,
+fn split_options(
+    mut filtered: Params,
     provider: &str,
-    supported: Option<&[&str]>,
-    drop: bool,
-) -> Result<(), GenericError> {
-    let Some(supported) = supported else {
-        return Ok(());
+) -> Result<(RequestMap, Object), GenericError> {
+    let typed = if provider == "text-completion-inception" {
+        FIM
+    } else {
+        &SUPPORTED_PARAMS
     };
-    if matches!(provider, "fireworks_ai" | "text-completion-inception")
-        && let Some(limit) = fields.remove("max_completion_tokens")
-    {
-        fields.insert("max_tokens".to_owned(), limit);
+    let options: Params = filtered
+        .extract_if(.., |key, _| !typed.contains(&key.as_str()))
+        .collect();
+    let mut passthrough: Object = convert(&options)?;
+    passthrough.retain(|name, value| {
+        name != "extra_body" || value.as_object().is_none_or(|body| !body.is_empty())
+    });
+    Ok((convert(&filtered)?, passthrough))
+}
+
+fn names(fields: &RequestMap, key: &str) -> Result<Vec<String>, GenericError> {
+    match fields.get(key) {
+        None | Some(Json::Null) => Ok(Vec::new()),
+        Some(value) => convert(value),
     }
-    let accepts = |name: &str| {
-        supported.contains(&name) || matches!(name, "max_retries" | "best_of" | "echo" | "suffix")
-    };
-    if drop {
-        fields.retain(|name, _| accepts(name));
-    } else if let Some(name) = fields.keys().find(|name| !accepts(name)) {
-        return Err(GenericError::from(ErrorClass::UnsupportedParams(Box::new(
-            context(
-                format!("betterlite does not support the {name} text completion parameter"),
-                None,
-                Some(provider.to_owned()),
-            ),
-        ))));
-    }
-    Ok(())
 }
 
 fn set_retries(fields: &mut RequestMap) {

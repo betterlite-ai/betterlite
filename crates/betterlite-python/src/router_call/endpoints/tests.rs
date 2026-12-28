@@ -184,10 +184,14 @@ fn endpoint_batches() {
 }
 
 fn registry() -> GenericExecutors {
-    let client = outbound_client(&BTreeMap::new()).unwrap();
+    executors_with(BTreeMap::new())
+}
+
+fn executors_with(env: BTreeMap<String, String>) -> GenericExecutors {
+    let client = outbound_client(&env).unwrap();
     let clock = Arc::new(SystemClock::new());
     let tools = NativeToolCalls::new().unwrap();
-    let ports = provider::entries(&client, clock, BTreeMap::new(), tools.cache).unwrap();
+    let ports = provider::entries(&client, clock, env, tools.cache).unwrap();
     GenericExecutors::new(ports.entries).unwrap()
 }
 

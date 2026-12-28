@@ -1,6 +1,7 @@
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_openai::moderation_request::ModerationInput;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_policy::SUPPORTED_PARAMS;
 use betterlite_openai::text_completion_request::{CompletionPrompt, CompletionRequest};
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
@@ -52,7 +53,7 @@ pub(crate) struct TextArguments {
     pub(crate) custom_llm_provider: Option<String>,
     // Only the router supplies provider fields after filtering routing keys and applying body limits.
     #[serde(skip)]
-    pub(crate) provider_body: IndexMap<String, Json>,
+    pub(crate) provider_options: Object,
     #[serde(flatten)]
     pub(crate) extra: IndexMap<String, Json>,
 }
@@ -148,12 +149,6 @@ pub(crate) fn body(arguments: &TextArguments) -> Result<IndexMap<String, Json>, 
     body.insert(String::from("prompt"), prompt_value);
     if let Some(stream) = arguments.stream {
         body.insert(String::from("stream"), Json::Bool(stream));
-    }
-    if !arguments.provider_body.is_empty() {
-        body.insert(
-            "extra_body".to_owned(),
-            Json::Object(arguments.provider_body.clone()),
-        );
     }
     for (name, value) in &arguments.extra {
         let field = name.as_str();

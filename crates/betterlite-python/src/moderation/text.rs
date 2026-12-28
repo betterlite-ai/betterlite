@@ -11,6 +11,7 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::fireworks_ai_text_completion::extra_body::map_extra_body_params;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
 use betterlite_openai::text_completion_execution::{CompletionCallAnswer, CompletionSend};
 use betterlite_openai::text_completion_request::{
@@ -134,7 +135,8 @@ async fn sent_text(
         .text_transport(deployment, &request, streamed, &session.agent_hosts)
         .await
         .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
-    forward_parameters(session, &request, &mut transport, facts).await?;
+    let options = &arguments.provider_options;
+    forward_parameters(session, &request, &mut transport, facts, options).await?;
     let mut logger = TracingCompletionLog;
     let answer = executor
         .send(CompletionSend {
@@ -161,30 +163,27 @@ async fn forward_parameters(
     request: &CompletionRequest,
     transport: &mut TransportRequest,
     facts: &CallFacts<'_>,
+    provider_options: &Object,
 ) -> Result<(), CallFailure> {
-    if let Some(body) = request.passthrough.get("extra_body") {
-        if facts.provider == "fireworks_ai" {
-            let mut options = request
-                .optional_params()
-                .map_err(|source| internal_failure(&source, facts))?;
-            if let Some(stream) = transport.optional_params.get("stream") {
-                options.insert("stream".to_owned(), stream.clone());
-            }
-            options.insert("extra_body".to_owned(), body.clone());
-            // Replace the initial options with the translation of the full caller body.
-            let snapshot = session.model_cost.load();
-            let mut capabilities = snapshot.catalog.as_ref();
-            transport.optional_params = map_extra_body_params(
-                &mut capabilities,
-                transport.model.as_deref().unwrap_or_default(),
-                &options,
-            )
-            .await;
-        } else {
-            transport
-                .optional_params
-                .insert("extra_body".to_owned(), body.clone());
+    if !provider_options.is_empty() && facts.provider == "fireworks_ai" {
+        let mut options = request
+            .optional_params()
+            .map_err(|source| internal_failure(&source, facts))?;
+        if let Some(stream) = transport.optional_params.get("stream") {
+            options.insert("stream".to_owned(), stream.clone());
         }
+        options.extend(provider_options.clone());
+        // Replace the initial options with the translation of the full caller body.
+        let snapshot = session.model_cost.load();
+        let mut capabilities = snapshot.catalog.as_ref();
+        transport.optional_params = map_extra_body_params(
+            &mut capabilities,
+            transport.model.as_deref().unwrap_or_default(),
+            &options,
+        )
+        .await;
+    } else {
+        transport.optional_params.extend(provider_options.clone());
     }
     for name in ["best_of", "echo", "suffix"] {
         if let Some(value) = request.passthrough.get(name) {
