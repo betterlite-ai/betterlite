@@ -979,7 +979,9 @@ async fn broken_audio_keeps_report_and_done() {
     let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
     let audio = EARLY.replace(TEXT, r#""audio":{"data":"A","transcript":"paid"}"#);
     let request = ChatRequest::parse(ASK.as_bytes()).unwrap();
-    let upstream = stream::iter([Ok(format!("{audio}{DONE}").into_bytes())]).boxed();
+    let unpriced = UPDATE.replace(r#""cost":0"#, r#""cost":null"#);
+    let upstream =
+        stream::iter([Ok(format!("{audio}{STOP}{unpriced}\n\n{DONE}").into_bytes())]).boxed();
     let frames: Vec<_> = direct(&server, upstream, &request, "openai")
         .try_collect()
         .await
@@ -992,7 +994,7 @@ async fn broken_audio_keeps_report_and_done() {
             .contains(r#""finish_reason":"stop""#)
     );
     let closing: Closing = serde_json::from_slice(&frames[2][6..]).unwrap();
-    assert_eq!(closing.usage.total_tokens, 6);
+    assert_eq!(closing.usage.total_tokens, 7);
     assert_eq!(closing.usage.cost, Some(Decimal::new(125, 4)));
     assert_eq!(frames[3].as_ref(), DONE.as_bytes());
 }
