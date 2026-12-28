@@ -17,6 +17,7 @@ ignored = ["betterlite-models", "betterlite-prompts", "betterlite-server-base", 
 
 [dependencies]
 betterlite-auth = { path = "../../betterlite-auth" }
+betterlite-config = { path = "../../betterlite-config" }
 betterlite-core = { path = "../../betterlite-core" }
 betterlite-db = { path = "../../betterlite-db" }
 betterlite-models = { path = "../../betterlite-models" }
@@ -407,6 +408,13 @@ bench = false
 [[bin]]
 name = "responses_ws_auth"
 path = "fuzz_targets/responses_ws_auth.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_update_fields"
+path = "fuzz_targets/mcp_update_fields.rs"
 test = false
 doc = false
 bench = false
