@@ -14,7 +14,7 @@ use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 
 use super::error_classes::parallel_limit_error;
-use super::errors::{RETRY_SKIPPED, integer, list, object, text};
+use super::errors::{EXCLUDED_IDS, RETRY_SKIPPED, integer, list, object, text};
 use crate::router_source::RouterSource;
 
 // B303's cached clients and deployment slot plus the kwargs update with the chosen deployment.
@@ -90,6 +90,8 @@ pub(crate) fn update_request(
     metadata_key: &str,
     mode: RequestUpdateMode,
 ) {
+    request.shift_remove(EXCLUDED_IDS);
+    request.shift_remove(RETRY_SKIPPED);
     let metadata = object(request, metadata_key);
     let request_tags = tags_from(metadata.get("tags"));
     let tools = list(request, "tools");
@@ -208,7 +210,6 @@ impl DeploymentClients for ClientsAdapter {
         let _router = self.source.current()?;
         let key = router_metadata_key(text(request, "original_function"));
         update_request(deployment, request, key, RequestUpdateMode::Completion);
-        request.shift_remove(RETRY_SKIPPED);
         Ok(())
     }
 
