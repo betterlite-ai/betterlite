@@ -15,11 +15,13 @@ use betterlite_core::api::file_routing_ids::RoutingIdType;
 use betterlite_core::api::file_routing_ids::routing::encode_file_id_with_model;
 use betterlite_openai::files::records::{FileDeleted, FileKind};
 use betterlite_openai::openai_base_config::Object;
+use betterlite_provider::api::file_provider_selection::FileProviderConfig as Provider;
 use rstest::rstest;
 use tokio::task::yield_now;
 use tower::ServiceExt as _;
 use tracing::{Level, subscriber};
 
+use super::native::native_name;
 use super::reply::{self, Deleted};
 use super::{DeleteState, routes};
 use crate::api::batch_create_route::tests::{answer_of, routed_state, seen_lines, upstream};
@@ -646,24 +648,19 @@ async fn azure_ad_only_delete() {
     assert_eq!(seen_lines(&seen), ["DELETE /openai/files/f Bearer ad-only"]);
 }
 
-#[test]
-fn native_capabilities() {
-    use super::native::native_name;
-    use betterlite_provider::api::file_provider_selection::FileProviderConfig as Provider;
-    for content in [true, false] {
-        assert_eq!(native_name(Provider::Mistral, content), Some("mistral"));
-        assert_eq!(native_name(Provider::Xai, content), Some("xai"));
-        assert_eq!(
-            native_name(Provider::GoogleAiStudio, content),
-            (!content).then_some("gemini")
-        );
-        for provider in [
-            Provider::VertexAi,
-            Provider::Bedrock,
-            Provider::Anthropic,
-            Provider::Manus,
-        ] {
-            assert_eq!(native_name(provider, content), None);
-        }
-    }
+#[rstest]
+#[case::mistral(Provider::Mistral, Some("mistral"), Some("mistral"))]
+#[case::xai(Provider::Xai, Some("xai"), Some("xai"))]
+#[case::gemini(Provider::GoogleAiStudio, Some("gemini"), None)]
+#[case::vertex(Provider::VertexAi, None, None)]
+#[case::bedrock(Provider::Bedrock, None, None)]
+#[case::anthropic(Provider::Anthropic, None, None)]
+#[case::manus(Provider::Manus, None, None)]
+fn native_capabilities(
+    #[case] provider: Provider,
+    #[case] files: Option<&str>,
+    #[case] content: Option<&str>,
+) {
+    assert_eq!(native_name(provider, false), files);
+    assert_eq!(native_name(provider, true), content);
 }
