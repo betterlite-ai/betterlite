@@ -20,7 +20,7 @@ use betterlite_server_mcp::mcp::{
     oauth_root::JwtSigner as _,
     oauth_routes::ports::{OauthFlows as _, RequestParts, RouteAuth as _},
 };
-use http::HeaderMap;
+use http::{HeaderMap, HeaderValue};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -95,15 +95,18 @@ async fn browser_uses_os_tokens_and_renders_the_client() {
     });
     assert!(page.contains("https://cli.example"));
     assert!(page.contains(&handle));
+    let mut headers = HeaderMap::new();
+    headers.insert("x-forwarded-host", HeaderValue::from_static("spoof.test"));
     let request = RequestParts {
         method: "GET".to_owned(),
         uri: "https://gateway.test/authorize".parse().unwrap(),
-        headers: HeaderMap::new(),
+        headers,
         client_ip: None,
     };
     let base = oauth.flows.request_base_url(&request);
     assert_eq!(base, "https://gateway.test");
     let root = oauth.root.lock().unwrap().take().unwrap();
+    assert!(root.exchange_context.is_empty());
     let auth = &root.subject_tokens.authorizer;
     let proof = auth.authorize("invalid", &request.headers).await;
     proof.unwrap_err();

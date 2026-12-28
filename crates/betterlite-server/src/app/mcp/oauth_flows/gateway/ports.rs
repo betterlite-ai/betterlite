@@ -158,7 +158,7 @@ impl RouteAuth for Gateway {
                     Denied::Http { status, .. } => *status,
                     Denied::Proxy { code, .. } => code
                         .as_deref()
-                        .and_then(|code| code.parse().ok())
+                        .and_then(|value| value.parse().ok())
                         .unwrap_or(401),
                     Denied::Unclassified(_) => 503,
                 };

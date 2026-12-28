@@ -168,11 +168,9 @@ async fn registered_server_access_for_admin_and_reloaded_user() {
     let users = &flows.auth.users;
     assert!(users.user_can_reach("amy", id).await.unwrap());
     assert!(!users.user_can_reach("amy", "missing").await.unwrap());
-    let mut headers = HeaderMap::new();
     let key = HeaderValue::from_static("Bearer sk-master");
-    headers.insert(header::AUTHORIZATION, key);
     let req = RequestParts {
-        headers,
+        headers: HeaderMap::from_iter([(header::AUTHORIZATION, key)]),
         method: "POST".to_owned(),
         uri: "/token".parse().unwrap(),
         client_ip: None,
