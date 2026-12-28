@@ -560,7 +560,7 @@ impl AuthBackend for RejectJwt {
 }
 
 enum FailureCase {
-    Credential { jwt: bool, hook: Refuse },
+    Credential { jwt: bool },
     MalformedBody(ProxyErrorTypes),
 }
 
@@ -574,13 +574,20 @@ impl AuthFailureHook for CountFailures {
     async fn transform(&self, call: FailureHookCall<'_>) -> Result<Option<AuthFailure>, HookError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         match &self.case {
-            FailureCase::Credential { jwt, hook } => {
+            FailureCase::Credential { jwt } => {
                 if *jwt {
                     assert!(matches!(
                         call.original,
                         AuthFailure::Proxy { exception, .. } if exception.param.as_deref() == Some("jwt")
                     ));
                 }
+                let hook = Refuse {
+                    when: |failure| {
+                        let client = failure.request_data.get("client_id");
+                        matches!(client, Some(Json::Text(id)) if id == "browser")
+                    },
+                    param: "credential",
+                };
                 hook.transform(call).await
             }
             FailureCase::MalformedBody(expected) => {
@@ -627,13 +634,9 @@ async fn introspection_uses_the_failure_hook_replacement(
     config.general_settings.master_key = Some(SecretString::from(MASTER));
     config.sections.auth_backend_dispatch.enable_jwt_auth.0 = jwt;
     let state = state_for(&config);
-    let hook = Refuse {
-        when: |call| matches!(call.request_data.get("client_id"), Some(Json::Text(id)) if id == "browser"),
-        param: "credential",
-    };
     let counter = Arc::new(CountFailures {
         calls: AtomicUsize::new(0),
-        case: FailureCase::Credential { jwt, hook },
+        case: FailureCase::Credential { jwt },
     });
     *state.auth_errors.hook.lock().unwrap() = Some(Arc::<CountFailures>::clone(&counter));
     let mut builder = Request::post(path);
