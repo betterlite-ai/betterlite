@@ -8,7 +8,7 @@ use betterlite_http_fixture::error::FixtureError;
 use betterlite_models::decisions::Json;
 use betterlite_provider::bedrock_dispatch::runtime::identity;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::deployment_identity::stable_id::generate_model_id;
+use betterlite_router::deployment_identity::stable_id::{generate_model_id, generated_ids};
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use rstest::rstest;
@@ -16,7 +16,7 @@ use rstest::rstest;
 use super::{ChatTarget, Leg, answering, assert_bearer, attempt, installed, target};
 use crate::app::inference::completion_target::targets::DeploymentPick;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
-use crate::app::inference::router_completion::identity::{file_id, startup_ids};
+use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::{load_before_exports, loaded_state};
 use crate::app::inference::router_completion::tests::{chat_request, state_from};
@@ -82,16 +82,11 @@ model_list:
     }
     .load(yaml)
     .unwrap();
-    let exported = config
-        .environment_variables
-        .keys()
-        .map(|name| (name.clone(), "changed".to_owned()))
-        .collect();
     let expected = serde_json::from_str(
         r#"{"api_base":"https://original.test/v1","api_key":"true","model":"openai/gpt-4o","api_version":"v1","ssl_verify":true}"#
     ).unwrap();
     let id = generate_model_id("chat", &expected);
-    assert_eq!(file_id(&config, 0, &exported), Some(id));
+    assert_eq!(generated_ids(&config)[0], Some(id));
 }
 
 #[test]
@@ -115,17 +110,12 @@ model_list:
     }
     .load(yaml)
     .unwrap();
-    let exported = config
-        .environment_variables
-        .keys()
-        .map(|name| (name.clone(), "changed".to_owned()))
-        .collect();
     let expected = serde_json::from_str(
         r#"{"model":"gpt-4o","custom_llm_provider":"openai","realtime_protocol":"websocket","keepalive_seconds":"12","mock_response":"mock reply"}"#,
     )
     .unwrap();
     assert_eq!(
-        file_id(&config, 0, &exported),
+        generated_ids(&config)[0],
         Some(generate_model_id("chat", &expected))
     );
 }
@@ -159,15 +149,11 @@ model_list:
         ("VALUE".to_owned(), "7".to_owned()),
     ]);
     let config = ConfigLoader { lookup }.load(yaml).unwrap();
-    let exported = BTreeMap::from([
-        ("SETTING".to_owned(), "replaced".to_owned()),
-        ("VALUE".to_owned(), "9".to_owned()),
-    ]);
     let expected = serde_json::from_str(
         r#"{"model":"bedrock/m","custom_llm_provider":"bedrock","aws_region_name":"bedrock","aws_access_key_id":"bedrock","aws_secret_access_key":"bedrock","aws_session_token":"bedrock","aws_session_name":"bedrock","aws_profile_name":"bedrock","aws_role_name":"bedrock","aws_web_identity_token":"bedrock","aws_sts_endpoint":"bedrock","aws_external_id":"bedrock","timeout":"7","stream_timeout":"7","max_retries":"7","rpm":"7","tpm":"7","weight":"7"}"#
     ).unwrap();
     let original = generate_model_id("aws", &expected);
-    assert_eq!(file_id(&config, 0, &exported), Some(original));
+    assert_eq!(generated_ids(&config)[0], Some(original));
 }
 
 #[test]
@@ -194,18 +180,11 @@ model_list:
     }
     .load(yaml)
     .unwrap();
-    let exported = BTreeMap::from([
-        ("REGION".to_owned(), "changed".to_owned()),
-        ("ACCOUNT".to_owned(), "changed".to_owned()),
-        ("TEMP".to_owned(), "9".to_owned()),
-        ("TOKENS".to_owned(), "9".to_owned()),
-        ("FLAG".to_owned(), "true".to_owned()),
-    ]);
     let expected = serde_json::from_str(
         r#"{"model":"bedrock/m","user":"caller","aws_region_name":"us-east-1","service_tier":"default","store":false,"temperature":"0.5","max_tokens":"48"}"#
     ).unwrap();
     assert_eq!(
-        file_id(&config, 0, &exported),
+        generated_ids(&config)[0],
         Some(generate_model_id("aws", &expected))
     );
 }
@@ -233,7 +212,7 @@ model_list:
         r#"{{"model":"bedrock/m","aws_region_name":"us-east-1","ssl_verify":false,"{field}":"original"}}"#
     )).unwrap();
     assert_eq!(
-        file_id(&config, 0, &exported),
+        generated_ids(&config)[0],
         Some(generate_model_id("aws", &expected))
     );
     let state = loaded_state(&config, &exported);
@@ -286,15 +265,11 @@ model_list:
     }
     .load(yaml)
     .unwrap();
-    let exported = BTreeMap::from([
-        ("VALUE".to_owned(), "9".to_owned()),
-        ("FLAG".to_owned(), "false".to_owned()),
-    ]);
     let expected = serde_json::from_str(
         r#"{"model":"bedrock/m","max_parallel_requests":"1","mock_response":"1","temperature":"1","top_p":"1","n":"1","max_tokens":"1","max_completion_tokens":"1","presence_penalty":"1","frequency_penalty":"1","seed":"1","top_logprobs":"1","parallel_tool_calls":true,"logprobs":true,"store":true,"use_xai_oauth":true}"#
     ).unwrap();
     assert_eq!(
-        file_id(&config, 0, &exported),
+        generated_ids(&config)[0],
         Some(generate_model_id("aws", &expected))
     );
 }
@@ -334,7 +309,7 @@ model_list:
     let original =
         serde_json::from_str(&format!(r#"{{"model":"bedrock/m","{field}":"1200"}}"#)).unwrap();
     let id = generate_model_id("aws", &original);
-    assert_eq!(startup_ids(&config, &exported).get(&id), Some(&0));
+    assert_eq!(startup_ids(&config).get(&id), Some(&0));
 }
 
 fn bedrock_timeout_catalog(config: &Config) -> (Arc<DeploymentCatalog>, String, String) {
@@ -349,7 +324,10 @@ fn bedrock_timeout_catalog(config: &Config) -> (Arc<DeploymentCatalog>, String, 
     parts.entries[1].litellm_params = params("1e-1");
     let first = generate_model_id("aws", &parts.entries[0].litellm_params);
     let second = generate_model_id("aws", &parts.entries[1].litellm_params);
-    parts.generated_ids = vec![Some(first.clone()), Some(second.clone())];
+    assert_eq!(
+        parts.generated_ids,
+        [Some(first.clone()), Some(second.clone())]
+    );
     let catalog = ProxyRouter::build(parts).unwrap().catalog_snapshot();
     (catalog, first, second)
 }
@@ -376,8 +354,8 @@ model_list:
     ]);
     let state = loaded_state(&config, &exported);
     let (catalog, first, second) = bedrock_timeout_catalog(&config);
-    let aliases = startup_ids(&config, &exported);
-    let rows = installed_rows(&config, &catalog, &aliases, &exported);
+    let aliases = startup_ids(&config);
+    let rows = installed_rows(&config, &catalog, &aliases);
     assert_eq!(rows.get(&first), Some(&0));
     assert_eq!(rows.get(&second), Some(&1));
     let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
@@ -402,17 +380,20 @@ async fn full_file_ids_select_the_correct_bedrock_runtime_despite_typed_alias_co
     );
     let env = BTreeMap::new();
     let state = state_from(&yaml, &env);
-    let first = file_id(&state.config, 0, &env).unwrap();
-    let second = file_id(&state.config, 1, &env).unwrap();
+    let first = generated_ids(&state.config)[0].clone().unwrap();
+    let second = generated_ids(&state.config)[1].clone().unwrap();
     let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
-    parts.generated_ids = vec![Some(first.clone()), Some(second.clone())];
+    assert_eq!(
+        parts.generated_ids,
+        [Some(first.clone()), Some(second.clone())]
+    );
     parts.entries[regional].litellm_params.insert(
         "aws_region_name".to_owned(),
         Json::Text("us-east-1".to_owned()),
     );
     let router = ProxyRouter::build(parts).unwrap();
-    let aliases = startup_ids(&state.config, &env);
-    let installed_ids = installed_rows(&state.config, &router.catalog_snapshot(), &aliases, &env);
+    let aliases = startup_ids(&state.config);
+    let installed_ids = installed_rows(&state.config, &router.catalog_snapshot(), &aliases);
     assert_eq!(installed_ids.get(&first), Some(&0));
     assert_eq!(installed_ids.get(&second), Some(&1));
     assert!(state.shared.router.install(router));
@@ -448,4 +429,72 @@ async fn cache_deployment_picker_needs_only_the_gateway_and_row_inputs() {
     ));
     let request = attempt(r#","model_info":{"id":"dep-two"}"#);
     assert_eq!(picker.pick(&request).unwrap().model_id, "dep-two");
+}
+
+#[test]
+fn capturing_identity_does_not_accept_unknown_parameters() {
+    let source = "model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o, unknown_identity_field: value}";
+    let error = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(source)
+    .unwrap_err();
+    assert!(error.to_string().contains("unknown_identity_field"));
+}
+
+#[test]
+fn identity_retains_secret_references_without_printing_them() {
+    let config = ConfigLoader {
+        lookup: BTreeMap::from([("KEY".to_owned(), "sensitive-value".to_owned())]),
+    }
+    .load("model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o, api_key: os.environ/KEY}")
+    .unwrap();
+    let expected =
+        serde_json::from_str(r#"{"model":"openai/gpt-4o","api_key":"sensitive-value"}"#).unwrap();
+    assert_eq!(
+        generated_ids(&config)[0],
+        Some(generate_model_id("chat", &expected))
+    );
+    let debug = format!("{:?}", config.sections.deployment_identity);
+    assert!(!debug.contains("sensitive-value"));
+}
+
+#[rstest]
+#[case::configured_answer("mock_response: same")]
+#[case::configured_timeout("mock_timeout: true")]
+fn mock_setup_keeps_the_complete_router_identity(#[case] setting: &str) {
+    let source = format!(
+        "model_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, ssl_verify: true, {setting}}}\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, ssl_verify: false, {setting}}}"
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    let chat = &state.executor;
+    let [first, second] = chat.deployments.as_slice() else {
+        panic!("both mock rows must load");
+    };
+    assert_ne!(first.model_id, second.model_id);
+    assert_eq!(
+        generated_ids(&state.config),
+        [Some(first.model_id.clone()), Some(second.model_id.clone())]
+    );
+    assert!(chat.mock.responses.contains_key(&first.model_id));
+    assert!(chat.mock.responses.contains_key(&second.model_id));
+}
+
+#[test]
+fn explicit_ids_take_precedence_over_generated_ids_in_either_order() {
+    let params = serde_json::from_str(r#"{"model":"openai/gpt-4o"}"#).unwrap();
+    let id = generate_model_id("chat", &params);
+    let source = format!(
+        "model_list:\n  - {{model_name: chat, litellm_params: {{model: openai/gpt-4o}}}}\n  - {{model_name: other, model_info: {{id: '{id}'}}, litellm_params: {{model: openai/gpt-4o-mini}}}}\n  - {{model_name: chat, litellm_params: {{model: openai/gpt-4o}}}}"
+    );
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(&source)
+    .unwrap();
+    assert_eq!(
+        generated_ids(&config),
+        [Some(id.clone()), None, Some(id.clone())]
+    );
+    assert_eq!(startup_ids(&config), BTreeMap::from([(id, 1)]));
 }

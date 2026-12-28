@@ -59,7 +59,7 @@ pub(crate) fn tls_state(address: SocketAddr) -> (Arc<ServerState>, String) {
         .litellm_params
         .insert("drop_params".to_owned(), Json::Bool(true));
     let id = generate_model_id(&entry.model_name, &entry.litellm_params);
-    parts.generated_ids = vec![Some(id.clone())];
+    assert_eq!(parts.generated_ids, [Some(id.clone())]);
     assert!(
         state
             .shared

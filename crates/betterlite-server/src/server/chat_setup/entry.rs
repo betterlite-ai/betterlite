@@ -22,6 +22,7 @@ use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::bedrock_dispatch::runtime::chat_deployment_id;
 use betterlite_provider::provider::Provider;
+use betterlite_router::deployment_identity::stable_id::generated_ids;
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
 use thiserror::Error;
@@ -29,7 +30,7 @@ use url::Url;
 
 use super::anthropic_defaults::apply_anthropic_defaults;
 use super::{custom_providers, openai_defaults};
-use crate::app::inference::router_completion::identity::{file_id, startup_ids};
+use crate::app::inference::router_completion::identity::startup_ids;
 use crate::server::error::ChatSetupError;
 
 // what resolving one model_list entry reads besides the entry itself
@@ -165,8 +166,8 @@ pub(super) fn resolve_entry(
     if let Some((config, index)) = sections.indexed
         && deployment.model_info.id.is_none()
     {
-        if let Some(id) = file_id(config, index, inputs.resolution.environment) {
-            chat.model_id = id;
+        if let Some(Some(id)) = generated_ids(config).get(index) {
+            chat.model_id.clone_from(id);
         }
         if matches!(provider, Ok(Provider::BedrockChat(_))) {
             chat.model_id = chat_deployment_id(config, index, &chat);
@@ -197,7 +198,7 @@ impl RowInputs {
         model_cost: Arc<CatalogStore>,
         azure: Arc<Composition>,
     ) -> Self {
-        let startup = startup_ids(config, &environment);
+        let startup = startup_ids(config);
         Self {
             defaults: openai_defaults(config),
             globals: GlobalCredentials::from(config),

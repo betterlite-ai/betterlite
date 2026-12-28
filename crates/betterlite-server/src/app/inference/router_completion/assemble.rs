@@ -81,7 +81,6 @@ fn base_adapters(
     let clients: Arc<dyn DeploymentClients> = Arc::new(TimedClients::new(
         Arc::clone(&source),
         seam.config,
-        &state.shared.environment,
         &inputs.timeouts,
     ));
     let prompts: Arc<dyn PromptManagement> = Arc::new(PromptsAdapter {

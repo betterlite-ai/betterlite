@@ -36,7 +36,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::Provider;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
-use betterlite_router::deployment_identity::stable_id::generate_model_id;
+use betterlite_router::deployment_identity::stable_id::{generate_model_id, generated_ids};
 use betterlite_router::router_observations::logged::request_facts;
 use betterlite_router_ports::completion_ports::compaction::summary::RouterSummary;
 use betterlite_sdk::call_setup::RequestMap;
@@ -58,7 +58,6 @@ use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::router_calls::slot::chat_calls;
 use crate::app::inference::router_completion::assemble::parts;
-use crate::app::inference::router_completion::identity::file_id;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
 use crate::app::inference::router_completion::{
     assemble_with_targets, attempt_exit, proxy_seam, router_completion,
@@ -184,12 +183,15 @@ async fn the_routers_generated_id_also_names_the_startup_client() {
 async fn typed_router_id_selects_the_startup_row_in_file_order() {
     let yaml = "model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o, api_key: k, ssl_verify: false}\n";
     let state = state_from(yaml, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let params =
-        serde_json::from_str(r#"{"model":"openai/gpt-4o","ssl_verify":false,"api_key":"k"}"#)
+        serde_json::from_str(r#"{"model":"openai/gpt-4o","api_key":"k","ssl_verify":false}"#)
             .unwrap();
     let id = generate_model_id("chat", &params);
     let startup = &state.executor.deployments[0];
-    assert_ne!(id, startup.model_id);
+    assert_eq!(catalog.models[0].id(), Some(id.as_str()));
+    assert_eq!(id, startup.model_id);
     let request = attempt(&format!(r#","model_info":{{"id":"{id}"}}"#));
     let picked = target(&state).picker.pick(&request).unwrap();
     assert_eq!(picked.model_id, startup.model_id);
@@ -787,27 +789,27 @@ fn failure_facts_keep_the_rate_limit_dimension(#[case] category: &str, #[case] d
 
 #[test]
 fn generated_ids_use_resolved_parameters_in_file_order() {
-    let env = BTreeMap::from([
+    let lookup = BTreeMap::from([
         ("KEY".to_owned(), "secret".to_owned()),
         ("FLAG".to_owned(), "true".to_owned()),
     ]);
-    let mut config = ConfigLoader {
-        lookup: env.clone(),
-    }
-    .load("model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o}\n")
-    .unwrap();
-    let entries = serde_json::from_str(
-        r#"[{"litellm_params":{"api_key":"os.environ/KEY","model":"openai/gpt-4o","timeout":6,"ssl_verify":false,"empty":null,"unset":"os.environ/ABSENT","tags":["os.environ/KEY",{"enabled":"os.environ/FLAG"},[{"literal":"os.environ/KEY"}]]}}]"#
-    ).unwrap();
-    config
-        .document
-        .values
-        .insert("model_list".to_owned(), entries);
+    let yaml = "model_list:
+  - model_name: chat
+    litellm_params:
+      api_key: os.environ/KEY
+      model: openai/gpt-4o
+      timeout: 6
+      ssl_verify: false
+      extra_body:
+        empty: null
+        unset: os.environ/ABSENT
+        tags: [os.environ/KEY, {enabled: os.environ/FLAG}, [{literal: os.environ/KEY}]]";
+    let config = ConfigLoader { lookup }.load(yaml).unwrap();
     let expected = serde_json::from_str(
-        r#"{"api_key":"secret","model":"openai/gpt-4o","timeout":6,"ssl_verify":false,"empty":null,"unset":null,"tags":["os.environ/KEY",{"enabled":true},[{"literal":"os.environ/KEY"}]]}"#
+        r#"{"api_key":"secret","model":"openai/gpt-4o","timeout":6,"ssl_verify":false,"extra_body":{"empty":null,"unset":null,"tags":["os.environ/KEY",{"enabled":true},[{"literal":"os.environ/KEY"}]]}}"#
     ).unwrap();
     assert_eq!(
-        file_id(&config, 0, &env),
+        generated_ids(&config)[0],
         Some(generate_model_id("chat", &expected))
     );
 }

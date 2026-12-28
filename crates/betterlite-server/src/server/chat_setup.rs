@@ -13,6 +13,7 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogStore;
+use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
@@ -78,7 +79,7 @@ pub fn chat_executor_over(
     );
     let azure = Arc::new(azure_runtime::build(config));
     let mut deployments = chat_deployments(config, &defaults, &resolution, &azure)?;
-    let mock = mock_settings(config, &mut deployments);
+    let mock = startup_mocks(config, &mut deployments);
     Ok(ChatExecutor {
         vertex_dispatch_settings: config.sections.vertex_dispatch_settings(environment)?,
         // installed by the application builder once the process-wide credential state exists
@@ -99,6 +100,19 @@ pub fn chat_executor_over(
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
         model_cost,
     })
+}
+
+// The mock builder must keep the executor's resolved key, including any Bedrock runtime suffix.
+fn startup_mocks(config: &Config, deployments: &mut [ChatDeployment]) -> MockSettings {
+    let mocks = &config.sections.mock_response;
+    if !mocks.deployments.iter().any(Option::is_some) && !mocks.mock_timeouts.contains(&true) {
+        return mock_settings(config, deployments);
+    }
+    let mut indexed = config.clone();
+    for (row, deployment) in indexed.model_list.iter_mut().zip(deployments.iter()) {
+        row.model_info.id = Some(deployment.model_id.clone());
+    }
+    mock_settings(&indexed, deployments)
 }
 
 fn custom_providers(config: &Config) -> BTreeSet<String> {
@@ -239,8 +253,8 @@ fn outbound_client(
         let tls = TlsPolicy::resolve(config, environment, entry.litellm_params.ssl_verify)?;
         by_deployment.insert(resolved.model_id.clone(), pool.client(&tls, &policy)?);
     }
-    // Both router constructors must find the same pooled client even when their parameter order differs.
-    for (alias, index) in startup_ids(config, environment) {
+    // Provider-specific executor keys and router IDs must select the same TLS client.
+    for (alias, index) in startup_ids(config) {
         let Some(row) = deployments.get(index) else {
             continue;
         };

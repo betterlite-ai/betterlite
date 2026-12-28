@@ -30,12 +30,11 @@ impl TimedClients {
     pub(super) fn new(
         source: Arc<dyn RouterSource>,
         config: &Config,
-        environment: &BTreeMap<String, String>,
         settings: &TimeoutSettings,
     ) -> Self {
-        let mut ids = startup_ids(config, environment);
+        let mut ids = startup_ids(config);
         if let Ok(router) = source.current() {
-            ids = installed_rows(config, &router.catalog_snapshot(), &ids, environment);
+            ids = installed_rows(config, &router.catalog_snapshot(), &ids);
         }
         let deployments = ids
             .into_iter()

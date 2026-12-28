@@ -65,8 +65,8 @@ fn unrelated_catalog_rows_cannot_claim_a_startup_client(
         .insert("model".to_owned(), Json::Text(model.to_owned()));
     row.model_info
         .insert("db_model".to_owned(), Json::Bool(database));
-    let aliases = startup_ids(&state.config, &BTreeMap::new());
-    assert!(installed_rows(&state.config, &catalog, &aliases, &BTreeMap::new()).is_empty());
+    let aliases = startup_ids(&state.config);
+    assert!(installed_rows(&state.config, &catalog, &aliases).is_empty());
 }
 
 #[tokio::test]
@@ -77,17 +77,19 @@ async fn file_mapping_uses_the_router_id_before_dispatching_by_executor_key() {
         upstream.address
     );
     let state = state_from(&yaml, &BTreeMap::new());
-    assert!(install_router(&state, false));
-    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
-    let id = catalog.models[0].id().unwrap();
+    let mut chat = target(&state);
+    let id = "router-file-row";
+    Arc::get_mut(&mut chat.picker.rows)
+        .unwrap()
+        .startup
+        .insert(id.to_owned(), 0);
     assert_ne!(id, state.executor.deployments[0].model_id);
     let request = serde_json::from_str(&format!(
         r#"{{"model":"openai/gpt-4o","model_info":{{"id":"{id}"}},
         "model_file_id_mapping":{{"file-1":{{"{id}":"provider-file"}}}},
         "messages":[{{"role":"user","content":[{{"type":"file","file":{{"file_id":"file-1"}}}}]}}]}}"#
     )).unwrap();
-    let router = router_completion(&state).unwrap().completion;
-    router.parts.async_target.call(request, None).await.unwrap();
+    chat.call(request, None).await.unwrap();
     let sent = upstream.finish().unwrap();
     assert!(sent.body.contains(r#""file_id":"provider-file""#));
     assert!(!sent.body.contains("file-1"));

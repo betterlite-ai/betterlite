@@ -275,7 +275,7 @@ fn file_timeout_router(address: SocketAddr, wait: &str) -> (Arc<ServerState>, St
         .litellm_params
         .insert("request_timeout".to_owned(), Json::Text(wait.to_owned()));
     let id = generate_model_id(&entry.model_name, &entry.litellm_params);
-    parts.generated_ids = vec![Some(id.clone())];
+    assert_eq!(parts.generated_ids, [Some(id.clone())]);
     let built = ProxyRouter::build(parts).unwrap();
     assert!(state.shared.router.install(built));
     (state, id)
@@ -335,7 +335,6 @@ fn catalog_text_cannot_alias_an_unrelated_file_row(
     }
     .load(&yaml)
     .unwrap();
-    let env = BTreeMap::from([("WAIT".to_owned(), "5".to_owned())]);
     let params = serde_json::from_str(&format!(
         r#"{{"model":"openai/gpt-4o","api_key":"{key}","request_timeout":"{wait}"}}"#
     ))
@@ -348,8 +347,8 @@ fn catalog_text_cannot_alias_an_unrelated_file_row(
         litellm_params: params,
         extra: RequestMap::new(),
     });
-    let aliases = startup_ids(&config, &env);
-    assert!(installed_rows(&config, &catalog, &aliases, &env).is_empty());
+    let aliases = startup_ids(&config);
+    assert!(installed_rows(&config, &catalog, &aliases).is_empty());
 }
 
 #[rstest]
@@ -362,9 +361,8 @@ async fn file_router_uses_the_pre_export_request_timeout_for_a_text_reference(#[
     let upstream = serve(response, Duration::from_millis(500)).unwrap();
     let (state, id) = file_timeout_router(upstream.address, wait);
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
-    let env = &state.shared.environment;
-    let aliases = startup_ids(&state.config, env);
-    let selected = installed_rows(&state.config, &catalog, &aliases, env);
+    let aliases = startup_ids(&state.config);
+    let selected = installed_rows(&state.config, &catalog, &aliases);
     assert_eq!(selected.get(&id), Some(&0));
     let router = router_completion(&state).unwrap().completion;
     let handle = logging(0.0);

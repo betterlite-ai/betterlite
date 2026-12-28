@@ -28,6 +28,7 @@ use betterlite_openai::chat::deployment::{
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::completion_chat_bridge::{ChatEndpoint, chat_endpoint};
 use betterlite_provider::bedrock_dispatch::runtime::chat_deployment_id;
+use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
@@ -43,7 +44,6 @@ use tokio_util::task::TaskTracker;
 use tower::ServiceExt as _;
 
 use crate::app::inference::attempt_metadata::tests::logging;
-use crate::app::inference::router_completion::identity::file_id;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::tls_state;
 use crate::app::inference::router_completion::tests::{chat_request, state_from};
@@ -90,7 +90,7 @@ fn row_only_a_bedrock_entry_without_an_id_uses_the_indexed_aws_settings() {
     let defaults = OpenAiDefaults::default();
     let plain = ChatDeployment::resolve(&config.model_list[0], &defaults).unwrap();
     let mut bedrock = ChatDeployment::resolve(&config.model_list[1], &defaults).unwrap();
-    bedrock.model_id = file_id(config, 1, &BTreeMap::new()).unwrap();
+    bedrock.model_id = generated_ids(config)[1].clone().unwrap();
     assert_eq!(chat.deployments[0].model_id, plain.model_id);
     assert_eq!(
         chat.deployments[1].model_id,
