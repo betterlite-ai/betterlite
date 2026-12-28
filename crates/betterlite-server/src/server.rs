@@ -1,13 +1,13 @@
 pub mod chat_setup;
 
-use crate::app::inference::router_completion::identity::public_chat_ids;
 use crate::app::{self, inference::router_calls::router_calls, management::memory_sso};
 use crate::middleware::request_stack;
 use crate::proxy_logging::translations::error::TranslationsError;
 use crate::proxy_logging::translations::registry::{
     install_translations, translation_registry, translations,
 };
-use crate::routes::chat::{CallContext, chat_routes_with_call_id, headers::failure_headers};
+use crate::routes::chat::headers::failure_headers;
+use crate::routes::chat::{CallContext, chat_routes_with_call_id};
 use crate::routes::{self, embeddings::embedding_routes, guarded};
 use crate::server::connections::{Background, Bound, serve_until_stopped};
 use crate::server::filter::{ComponentRoutes, filter_route};
@@ -191,8 +191,7 @@ pub(crate) async fn application(
     let error_body = &config.sections.error_body_call_id;
     let include_call_id = error_body.include_call_id_in_error_body;
     let llm_router = router_calls(&state)?;
-    let chat_routes = chat_routes_with_call_id(calls, include_call_id)?;
-    let endpoints = public_chat_ids(chat_routes, config, &executor.deployments);
+    let endpoints = chat_routes_with_call_id(calls, include_call_id)?;
     let embeddings = embedding_routes(executor, vertex, read_through, state.embedding_runtimes());
     memory_sso::generation::load(&state).await?;
     let routed = routes::router(Arc::clone(&state), endpoints, embeddings, &llm_router)

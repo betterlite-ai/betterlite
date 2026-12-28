@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_core::operation::chat::{ChatCallInput, ChatResult, TextCallMode};
+use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatResult, TextCallMode};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
@@ -18,7 +18,6 @@ use super::{
     provider_error, target,
 };
 use crate::app::inference::attempt_metadata::tests::logging;
-use crate::app::inference::router_completion::chat_target::dispatch::calls_for;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
 use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
@@ -49,7 +48,7 @@ fn bedrock_tls_policies_have_distinct_runtime_indices_and_clients() {
 #[case::different_group("other", "openai/gpt-4o", false)]
 #[case::different_model("chat", "openai/gpt-4o-mini", false)]
 #[case::database_row("chat", "openai/gpt-4o", true)]
-fn unrelated_catalog_rows_cannot_claim_a_startup_client(
+fn unrelated_catalog_rows_do_not_inherit_startup_timeouts(
     #[case] group: &str,
     #[case] model: &str,
     #[case] database: bool,
@@ -70,21 +69,15 @@ fn unrelated_catalog_rows_cannot_claim_a_startup_client(
 }
 
 #[tokio::test]
-async fn file_mapping_uses_the_router_id_before_dispatching_by_executor_key() {
+async fn file_mapping_and_dispatch_use_the_same_generated_id() {
     let upstream = answering();
     let yaml = format!(
         "model_list:\n  - model_name: chat\n    litellm_params: {{model: openai/gpt-4o, api_key: k, ssl_verify: false, api_base: 'http://{}/v1'}}\n",
         upstream.address
     );
     let state = state_from(&yaml, &BTreeMap::new());
-    let mut chat = target(&state);
-    let id = "router-file-row";
-    Arc::get_mut(&mut chat.picker.rows)
-        .unwrap()
-        .startup
-        .ids
-        .insert(id.to_owned(), 0);
-    assert_ne!(id, state.executor.deployments[0].model_id);
+    let chat = target(&state);
+    let id = &state.executor.deployments[0].model_id;
     let request = serde_json::from_str(&format!(
         r#"{{"model":"openai/gpt-4o","model_info":{{"id":"{id}"}},
         "model_file_id_mapping":{{"file-1":{{"{id}":"provider-file"}}}},
@@ -187,14 +180,11 @@ async fn proxy_user_and_agent_reach_failure_callbacks_without_request_secrets() 
 }
 
 #[tokio::test]
-async fn aliased_stream_prepares_controls_and_uses_the_startup_mock() {
+async fn stream_prepares_controls_and_uses_the_startup_mock() {
     let yaml = "model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o, mock_response: hi}\n";
     let state = state_from(yaml, &BTreeMap::new());
-    let calls = state.chat_calls().unwrap();
-    let mut deployment = state.executor.deployments[0].clone();
-    let mut request = attempt(r#","model_info":{"id":"router-alias"}"#);
-    let gateway = calls_for(&calls, &mut deployment, &mut request);
-    assert_eq!(deployment.model_id, "router-alias");
+    let gateway = state.chat_calls().unwrap();
+    let deployment = state.executor.deployments[0].clone();
     let chat = ChatRequest::parse(
         br#"{"model":"chat","messages":[],"stream":true,"stream_chunk_size":7}"#,
     )
@@ -214,7 +204,7 @@ async fn aliased_stream_prepares_controls_and_uses_the_startup_mock() {
 }
 
 #[tokio::test]
-async fn aliased_text_deployment_keeps_its_gateway_endpoint() {
+async fn text_deployment_keeps_its_gateway_endpoint() {
     let body = r#"{"id":"cmpl-1","object":"text_completion","created":7,"model":"gpt-3.5-turbo-instruct","choices":[{"index":0,"text":"hello","finish_reason":"stop","logprobs":null}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}"#;
     let response = reply("200 OK", &[("content-type", "application/json")], body);
     let upstream = serve(response, Duration::ZERO).unwrap();
@@ -223,12 +213,10 @@ async fn aliased_text_deployment_keeps_its_gateway_endpoint() {
         upstream.address
     );
     let state = state_from(&yaml, &BTreeMap::new());
-    let calls = state.chat_calls().unwrap();
-    let mut deployment = state.executor.deployments[0].clone();
-    let mut request = attempt(r#","model_info":{"id":"router-alias"}"#);
-    let gateway = calls_for(&calls, &mut deployment, &mut request);
+    let gateway = state.chat_calls().unwrap();
+    let deployment = state.executor.deployments[0].clone();
     let ChatEndpoint::Text { convert } = gateway.endpoint(&deployment) else {
-        panic!("the alias must still address the text endpoint");
+        panic!("the deployment must address the text endpoint");
     };
     let chat =
         ChatRequest::parse(br#"{"model":"chat","messages":[{"role":"user","content":"hi"}]}"#)

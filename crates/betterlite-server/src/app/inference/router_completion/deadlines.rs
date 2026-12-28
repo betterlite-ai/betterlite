@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use betterlite_config::types::Config;
@@ -14,15 +15,15 @@ use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 use serde_json::Number;
 
-use super::identity::StartupRows;
 use super::identity::catalog::installed_rows;
+use super::identity::startup_ids;
 use super::inputs::Inputs;
 use crate::routing::routing_timeouts::TimeoutSettings;
 
 pub(super) struct TimedClients {
     inner: ClientsAdapter,
     timeouts: RouterTimeouts,
-    startup: StartupRows,
+    startup: BTreeMap<String, usize>,
     deployments: Vec<DeploymentTimeouts>,
 }
 
@@ -32,9 +33,9 @@ impl TimedClients {
         config: &Config,
         settings: &TimeoutSettings,
     ) -> Self {
-        let mut startup = StartupRows::new(config);
+        let mut startup = startup_ids(config);
         if let Ok(router) = source.current() {
-            startup.ids = installed_rows(config, &router.catalog_snapshot(), &startup.ids);
+            startup = installed_rows(config, &router.catalog_snapshot(), &startup);
         }
         Self {
             inner: ClientsAdapter {
@@ -48,15 +49,14 @@ impl TimedClients {
     }
 
     // Live deployments have no section index, even if an old startup row used the same id.
-    fn loaded(&self, deployment: &Deployment, request: &RequestMap) -> DeploymentTimeouts {
+    fn loaded(&self, deployment: &Deployment) -> DeploymentTimeouts {
         let info = &deployment.model_info;
         if let Some(Json::Text(id)) = info.get("id")
             && !matches!(info.get("db_model"), Some(Json::Bool(true)))
         {
             self.startup
-                .alternate(id, request)
-                .or_else(|| self.startup.ids.get(id).copied())
-                .and_then(|index| self.deployments.get(index))
+                .get(id)
+                .and_then(|index| self.deployments.get(*index))
                 .copied()
                 .unwrap_or_default()
         } else {
@@ -71,7 +71,7 @@ impl TimedClients {
         router: &RouterTimeouts,
         stream: bool,
     ) -> Result<Seconds, CallError> {
-        let loaded = self.loaded(deployment, request);
+        let loaded = self.loaded(deployment);
         let defaults = select_timeouts(&RequestTimeouts::default(), &loaded, router);
         let params = &deployment.litellm_params;
         if stream {

@@ -2,7 +2,7 @@ pub(crate) mod assemble;
 pub(super) mod chat_target;
 mod check_loggers;
 mod deadlines;
-pub(crate) mod identity;
+mod identity;
 mod inputs;
 mod settings;
 mod source;
@@ -26,7 +26,6 @@ use thiserror::Error;
 use self::assemble::parts;
 use self::chat_target::{ChatTarget, Leg, LoggedTarget};
 use self::check_loggers::register_check_loggers;
-use self::identity::catalog::installed_rows;
 use self::settings::router_settings;
 use crate::app::inference::completion_target::{Client, SetupError};
 use crate::app::inference::failure_logging::FailureExit;
@@ -152,17 +151,12 @@ pub(crate) fn assemble_completion(
 ) -> Result<Assembled, RouterPortError> {
     let client = Arc::new(Client::over_calls(state, Arc::clone(&seam.calls)));
     let failure = Arc::new(attempt_exit(state, seam)?);
-    let mut inputs = RowInputs::new(
+    let rows = Arc::new(RowInputs::new(
         seam.config,
         state.shared.environment.clone(),
         Arc::clone(&seam.calls.executor.model_cost),
         Arc::clone(&state.azure_runtime.composition),
-    );
-    if let Some(router) = seam.router.get() {
-        inputs.startup.ids =
-            installed_rows(seam.config, &router.catalog_snapshot(), &inputs.startup.ids);
-    }
-    let rows = Arc::new(inputs);
+    ));
     let target = |leg| -> Arc<dyn CallTarget> {
         Arc::new(LoggedTarget {
             picker: ChatTarget {

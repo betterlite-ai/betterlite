@@ -20,9 +20,7 @@ use betterlite_openai::chat::deployment::{
 use betterlite_provider::aiohttp_openai_dispatch::{DISPATCH_AIOHTTP_BASE, complete_url};
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
 use betterlite_provider::azure_dispatch::call::Composition;
-use betterlite_provider::bedrock_dispatch::runtime::chat_deployment_id;
 use betterlite_provider::provider::Provider;
-use betterlite_router::deployment_identity::stable_id::generated_ids;
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
 use thiserror::Error;
@@ -30,7 +28,6 @@ use url::Url;
 
 use super::anthropic_defaults::apply_anthropic_defaults;
 use super::{custom_providers, openai_defaults};
-use crate::app::inference::router_completion::identity::StartupRows;
 use crate::server::error::ChatSetupError;
 
 // what resolving one model_list entry reads besides the entry itself
@@ -44,8 +41,7 @@ pub(crate) struct EntryInputs<'inputs> {
 }
 
 // the config sections keep these settings by model_list index
-pub(super) struct EntrySections<'config> {
-    indexed: Option<(&'config Config, usize)>,
+pub(super) struct EntrySections {
     custom_llm_provider: Option<String>,
     drop_policy: DeploymentDropPolicy,
     request_params: DeploymentRequestParams,
@@ -85,14 +81,13 @@ struct RowEntry<'row> {
     litellm_params: &'row JsonObject,
 }
 
-impl<'config> EntrySections<'config> {
-    pub(super) fn of_config(config: &'config Config, index: usize) -> Self {
+impl EntrySections {
+    pub(super) fn of_config(config: &Config, index: usize) -> Self {
         let sections = &config.sections;
         let identity = &sections.provider_resolution.deployments;
         let drop_policies = &sections.drop_params.policy.deployments;
         let request_parameters = &sections.deployment_request_params.deployments;
         Self {
-            indexed: Some((config, index)),
             custom_llm_provider: identity.get(index).cloned().flatten(),
             drop_policy: drop_policies.get(index).cloned().unwrap_or_default(),
             request_params: request_parameters.get(index).cloned().unwrap_or_default(),
@@ -124,7 +119,6 @@ impl<'config> EntrySections<'config> {
             .into_iter()
             .next();
         Ok(Self {
-            indexed: None,
             custom_llm_provider: custom_llm_provider.flatten(),
             drop_policy: drop_policies.first().cloned().unwrap_or_default(),
             request_params: request_params.unwrap_or_default(),
@@ -137,7 +131,7 @@ impl<'config> EntrySections<'config> {
 pub(super) fn resolve_entry(
     inputs: &EntryInputs<'_>,
     deployment: &ModelDeployment,
-    sections: EntrySections<'_>,
+    sections: EntrySections,
 ) -> Result<ChatDeployment, ChatSetupError> {
     let custom_llm_provider = sections.custom_llm_provider.as_deref();
     let mut chat = ChatDeployment::resolve_with(
@@ -162,17 +156,6 @@ pub(super) fn resolve_entry(
     if matches!(provider, Ok(Provider::AiohttpOpenAi(_))) {
         apply_aiohttp_defaults(&mut chat, deployment, inputs.defaults)?;
     }
-    // Only startup entries have indexed AWS settings. A live row already carries the router's id.
-    if let Some((config, index)) = sections.indexed
-        && deployment.model_info.id.is_none()
-    {
-        if let Some(Some(id)) = generated_ids(config).get(index) {
-            chat.model_id.clone_from(id);
-        }
-        if matches!(provider, Ok(Provider::BedrockChat(_))) {
-            chat.model_id = chat_deployment_id(config, index, &chat);
-        }
-    }
     chat.use_xai_oauth = sections.use_xai_oauth && matches!(provider, Ok(Provider::XaiMistral(_)));
     Ok(chat)
 }
@@ -185,7 +168,6 @@ pub(crate) struct RowInputs {
     pub(crate) model_cost: Arc<CatalogStore>,
     providers: BTreeSet<String>,
     registry: JSONProviderRegistry,
-    pub(crate) startup: StartupRows,
     azure: Arc<Composition>,
     bases: AnthropicBases,
     credentials: Credentials,
@@ -198,11 +180,9 @@ impl RowInputs {
         model_cost: Arc<CatalogStore>,
         azure: Arc<Composition>,
     ) -> Self {
-        let startup = StartupRows::new(config);
         Self {
             defaults: openai_defaults(config),
             globals: GlobalCredentials::from(config),
-            startup,
             environment,
             model_cost,
             providers: custom_providers(config),

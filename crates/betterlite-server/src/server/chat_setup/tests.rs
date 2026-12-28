@@ -22,12 +22,9 @@ use betterlite_http_fixture::request::Request as ProviderRequest;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::deployment::{
-    ChatDeployment, DeploymentError, OpenAiDefaults, Provider,
-};
+use betterlite_openai::chat::deployment::{ChatDeployment, DeploymentError, Provider};
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::completion_chat_bridge::{ChatEndpoint, chat_endpoint};
-use betterlite_provider::bedrock_dispatch::runtime::chat_deployment_id;
 use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_server_management::python_hooks::PythonHooks;
@@ -78,7 +75,7 @@ fn row_live_and_startup_share_custom_provider_names() {
 }
 
 #[test]
-fn row_only_a_bedrock_entry_without_an_id_uses_the_indexed_aws_settings() {
+fn row_bedrock_keeps_the_declared_or_generated_router_id() {
     let yaml = "model_list:
   - {model_name: chat, litellm_params: {model: openai/gpt-4o}}
   - {model_name: aws, litellm_params: {model: bedrock/m, aws_region_name: us-east-1}}
@@ -87,15 +84,9 @@ fn row_only_a_bedrock_entry_without_an_id_uses_the_indexed_aws_settings() {
     let state = state_from(yaml, &BTreeMap::new());
     let config = &state.config;
     let chat = &state.executor;
-    let defaults = OpenAiDefaults::default();
-    let plain = ChatDeployment::resolve(&config.model_list[0], &defaults).unwrap();
-    let mut bedrock = ChatDeployment::resolve(&config.model_list[1], &defaults).unwrap();
-    bedrock.model_id = generated_ids(config)[1].clone().unwrap();
-    assert_eq!(chat.deployments[0].model_id, plain.model_id);
-    assert_eq!(
-        chat.deployments[1].model_id,
-        chat_deployment_id(config, 1, &bedrock)
-    );
+    let generated = generated_ids(config);
+    assert_eq!(generated[0].as_ref(), Some(&chat.deployments[0].model_id));
+    assert_eq!(generated[1].as_ref(), Some(&chat.deployments[1].model_id));
     assert_eq!(chat.deployments[2].model_id, "fixed");
 }
 

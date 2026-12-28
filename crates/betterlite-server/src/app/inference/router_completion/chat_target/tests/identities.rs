@@ -29,7 +29,7 @@ use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::{load_before_exports, loaded_state};
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
-use crate::state::ServerState;
+use crate::app::inference::tests::booted_proxy;
 
 #[rstest]
 #[case::explicit("model_info: {id: staging}, ", "model_info: {id: production}, ")]
@@ -63,18 +63,6 @@ async fn filtered_catalog_uses_the_active_rows_client(#[case] first: &str, #[cas
         .unwrap();
     assert_bearer(production, "production-key");
     assert!(matches!(staging.finish(), Err(FixtureError::NoRequest)));
-}
-
-#[tokio::test]
-async fn an_exact_executor_key_takes_precedence_over_a_generated_alias() {
-    let state = installed("127.0.0.1:1".parse().unwrap());
-    let mut chat = target(&state);
-    let rows = Arc::get_mut(&mut chat.picker.rows).unwrap();
-    rows.startup.ids.insert("dep-two".to_owned(), 0);
-    let request = attempt(r#","model_info":{"id":"dep-two"}"#);
-    let picked = chat.picker.pick(&request).unwrap();
-    assert_eq!(picked.model_id, "dep-two");
-    assert_eq!(picked.litellm_model, "openai/gpt-4o-mini");
 }
 
 #[test]
@@ -490,47 +478,8 @@ fn mock_setup_keeps_the_complete_router_identity(#[case] setting: &str) {
     assert!(chat.mock.responses.contains_key(&second.model_id));
 }
 
-#[tokio::test]
-async fn explicit_ids_take_precedence_over_generated_ids_in_either_order() {
-    let upstream = answering();
-    let params = r#"{"model":"openai/gpt-4o","ssl_verify":false,"mock_response":"mock"}"#;
-    let id = generate_model_id("other", &serde_json::from_str(params).unwrap());
-    let mock = format!("  - model_name: other\n    litellm_params: {params}");
-    let source = format!(
-        "model_list:
-{mock}
-  - model_name: chat
-    model_info: {{id: '{id}'}}
-    litellm_params: {{model: openai/gpt-4o-mini, api_key: real-key, api_base: 'http://{}/v1'}}
-{mock}",
-        upstream.address
-    );
-    let state = state_from(&source, &BTreeMap::new());
-    assert_eq!(
-        generated_ids(&state.config),
-        [Some(id.clone()), None, Some(id.clone())]
-    );
-    let chat = &state.executor;
-    let [first, real, last] = chat.deployments.as_slice() else {
-        panic!("the real deployment must load between the mocks");
-    };
-    assert_eq!(real.model_id, id);
-    assert_ne!(first.model_id, last.model_id);
-    assert!(!chat.mock.responses.contains_key(&id));
-    assert!(chat.mock.responses.contains_key(&first.model_id));
-    assert!(chat.mock.responses.contains_key(&last.model_id));
-    assert_eq!(startup_ids(&state.config), BTreeMap::from([(id, 1)]));
-    assert!(install_router(&state, false));
-    let router = router_completion(&state).unwrap().completion;
-    router
-        .acompletion(chat_request(), None, None)
-        .await
-        .unwrap();
-    assert_bearer(upstream, "real-key");
-}
-
 fn reserved_mock() -> (String, String) {
-    let params = r#"{"model":"openai/gpt-4o","mock_response":"hello"}"#;
+    let params = r#"{"model":"openai/gpt-4o","mock_response":"hello","rpm":10}"#;
     let id = generate_model_id("chat", &serde_json::from_str(params).unwrap());
     let source = format!(
         "model_list:
@@ -538,7 +487,7 @@ fn reserved_mock() -> (String, String) {
     litellm_params: {params}
   - model_name: other
     model_info: {{id: '{id}'}}
-    litellm_params: {{model: openai/gpt-4o-mini}}"
+    litellm_params: {{model: openai/gpt-4o-mini, rpm: 10}}"
     );
     (source, id)
 }
@@ -551,7 +500,7 @@ async fn chat_header_uses_the_generated_id_when_another_group_declares_it(#[case
     let (source, id) = reserved_mock();
     let (app, state) = Box::pin(booted(&source)).await;
     assert_eq!(generated_ids(&state.config)[0].as_ref(), Some(&id));
-    assert_ne!(state.executor.deployments[0].model_id, id);
+    assert_eq!(state.executor.deployments[0].model_id, id);
     let request = Request::post("/v1/chat/completions")
         .header("content-type", "application/json")
         .body(Body::from(format!(
@@ -563,20 +512,83 @@ async fn chat_header_uses_the_generated_id_when_another_group_declares_it(#[case
     assert_eq!(response.headers()["x-litellm-model-id"], id.as_str());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dynamic_rate_limiter_finds_the_mock_by_its_generated_id() {
+    let (source, id) = reserved_mock();
+    let config = format!(
+        "{source}\nlitellm_settings: {{callbacks: [dynamic_rate_limiter]}}\ngeneral_settings: {{master_key: sk-test-master}}"
+    );
+    let provider = booted_proxy::answering(booted_proxy::ANSWER);
+    let proxy = Box::pin(booted_proxy::boot(
+        &config,
+        &[],
+        booted_proxy::key("{}"),
+        provider,
+    ))
+    .await;
+    assert!(install_router(&proxy.state, false));
+    let answer = booted_proxy::chat(&proxy, r#"{"model":"chat","messages":[]}"#).await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(answer.headers["x-litellm-model-id"], id.as_str());
+    assert!(
+        answer
+            .headers
+            .contains_key("x-ratelimit-remaining-model-requests")
+    );
+    assert!(
+        answer
+            .headers
+            .contains_key("x-ratelimit-remaining-litellm-project-requests")
+    );
+    booted_proxy::stop(&proxy).await;
+}
+
+#[tokio::test]
+async fn startup_db_model_keeps_its_bedrock_runtime() {
+    let upstream = answering();
+    let yaml = format!(
+        "model_list:
+  - model_name: chat
+    model_info: {{id: configured, db_model: true}}
+    litellm_params: {{model: bedrock/chat_completions/test, api_key: trusted, api_base: 'http://{}', aws_region_name: us-east-1}}
+router_settings: {{num_retries: 0}}",
+        upstream.address
+    );
+    let state = state_from(&yaml, &BTreeMap::new());
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    // The typed model list omits the db_model flag that file startup passes to the router.
+    parts.entries[0]
+        .model_info
+        .insert("db_model".to_owned(), Json::Bool(true));
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    let router = router_completion(&state).unwrap().completion;
+    router
+        .acompletion(chat_request(), None, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /openai/v1/chat/completions HTTP/1.1"
+    );
+}
+
 #[rstest]
 #[case::database(true)]
 #[case::read_through(false)]
 #[tokio::test]
-async fn live_upsert_cannot_address_a_private_startup_key(#[case] database: bool) {
+async fn live_upsert_uses_its_own_id_for_dispatch_and_logging(#[case] database: bool) {
     let upstream = answering();
-    let (source, id) = reserved_mock();
-    let state = state_from(&source, &BTreeMap::new());
+    let source = "model_list:\n  - model_name: chat\n    litellm_params: {model: openai/gpt-4o, mock_response: hello}";
+    let state = state_from(source, &BTreeMap::new());
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
-    let key = &state.executor.deployments[0].model_id;
-    assert_ne!(key, &id);
-    assert!(state.executor.mock.responses.contains_key(key));
-    let mut model_info = RequestMap::from([("id".to_owned(), Json::Text(key.clone()))]);
+    let key = "live-id";
+    let mut model_info = RequestMap::from([("id".to_owned(), Json::Text(key.to_owned()))]);
     if database {
         model_info.insert("db_model".to_owned(), Json::Bool(true));
     }
@@ -602,18 +614,17 @@ async fn live_upsert_cannot_address_a_private_startup_key(#[case] database: bool
         .unwrap();
     assert_bearer(upstream, "live-key");
     let logged = handle.state.lock().unwrap();
-    assert_eq!(model_info_id(&logged.litellm_params), Some(key.as_str()));
+    assert_eq!(model_info_id(&logged.litellm_params), Some(key));
 }
 
 #[tokio::test]
 async fn selecting_the_implicit_mock_keeps_the_declared_upstream_idle() {
     let upstream = answering();
     let params = r#"{"model":"openai/gpt-4o","ssl_verify":false,"mock_response":"implicit-only"}"#;
-    let id = generate_model_id("chat", &serde_json::from_str(params).unwrap());
     let source = format!(
         "model_list:
   - model_name: real
-    model_info: {{id: '{id}'}}
+    model_info: {{id: real}}
     litellm_params: {{model: openai/gpt-4o, api_key: real-key, api_base: 'http://{}/v1'}}
   - model_name: chat
     litellm_params: {params}
@@ -638,46 +649,32 @@ router_settings: {{num_retries: 0}}",
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
-fn real_rows_with_shared_id() -> (Arc<ServerState>, String) {
-    let params = r#"{"model":"openai/gpt-4o","api_base":"https://first.example/v1","ssl_verify":false,"request_timeout":0.1}"#;
-    let id = generate_model_id("chat", &serde_json::from_str(params).unwrap());
-    let source = format!(
-        "model_list:
-  - model_name: chat
-    litellm_params: {params}
-  - model_name: chat
-    model_info: {{id: '{id}'}}
-    litellm_params: {{model: openai/gpt-4o, api_base: 'https://second.example/v1', request_timeout: 5}}"
-    );
-    let state = state_from(&source, &BTreeMap::new());
-    assert!(install_router(&state, false));
-    (state, id)
-}
-
 #[rstest]
-#[case::implicit(0, "0.1", "acompletion")]
-#[case::declared(1, "5.0", "acompletion")]
-#[case::alternate_metadata(0, "0.1", "_ageneric_api_call_with_fallbacks")]
+#[case::implicit(0, "0.1")]
+#[case::declared(1, "5.0")]
 #[tokio::test]
-async fn a_shared_router_id_keeps_each_real_endpoint_and_deadline(
+async fn each_router_id_keeps_its_endpoint_and_deadline(
     #[case] index: usize,
     #[case] seconds: &str,
-    #[case] function: &str,
 ) {
-    let (state, id) = real_rows_with_shared_id();
+    let yaml = "model_list:
+  - model_name: chat
+    litellm_params: {model: openai/gpt-4o, api_base: https://first.example/v1, ssl_verify: false, request_timeout: 0.1}
+  - model_name: chat
+    model_info: {id: second}
+    litellm_params: {model: openai/gpt-4o, api_base: https://second.example/v1, request_timeout: 5}";
+    let state = state_from(yaml, &BTreeMap::new());
+    assert!(install_router(&state, false));
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let row = &catalog.models[index];
-    assert_eq!(row.id(), Some(id.as_str()));
+    let startup = &state.executor.deployments[index];
+    assert_eq!(row.id(), Some(startup.model_id.as_str()));
     let deployment = Deployment {
         model_name: row.model_name.clone(),
         model_info: row.model_info.clone(),
         litellm_params: row.litellm_params.clone(),
     };
     let mut request = chat_request();
-    request.insert(
-        "original_function".to_owned(),
-        Json::Text(function.to_owned()),
-    );
     let router = router_completion(&state).unwrap().completion;
     router
         .parts
@@ -688,16 +685,8 @@ async fn a_shared_router_id_keeps_each_real_endpoint_and_deadline(
         request.get("timeout"),
         Some(&serde_json::from_str::<Json>(seconds).unwrap())
     );
-    let startup = &state.executor.deployments;
-    assert_ne!(startup[0].model_id, startup[1].model_id);
-    assert_eq!(startup[1].model_id, id);
     let picked = target(&state).picker.pick(&request).unwrap();
-    assert_eq!(picked.endpoint, startup[index].endpoint);
-    assert!(
-        state
-            .executor
-            .client
-            .deployments
-            .contains_key(&picked.model_id)
-    );
+    assert_eq!(picked.endpoint, startup.endpoint);
+    let clients = &state.executor.client.deployments;
+    assert!(clients.contains_key(&picked.model_id));
 }

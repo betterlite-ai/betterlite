@@ -1,4 +1,4 @@
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
@@ -22,7 +22,6 @@ use betterlite_sdk::completion_request::ports::{
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 
-use super::dispatch::calls_for;
 use super::{ChatTarget, Leg, model_info_id};
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick as _};
 use crate::app::inference::router_completion::deadlines::{ordinary_timeout, seconds};
@@ -179,8 +178,11 @@ impl ChatTarget {
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
-        let mut deployment = self.pick(&request)?;
-        let calls = calls_for(&self.client.calls, &mut deployment, &mut request);
+        let deployment = self.pick(&request)?;
+        if model_info_id(&request).is_none() {
+            set_direct_id(&mut request, &deployment.model_id);
+        }
+        let calls = Arc::clone(&self.client.calls);
         let bridge = self.client.bridge();
         let deadline = Deadline(deployment.timeout);
         let prepared = Prepared(logging);
@@ -207,4 +209,15 @@ impl ChatTarget {
             Attempt::Retry => target.retry(request, logging).await,
         }
     }
+}
+
+// Without a router pick, the SDK would dispatch by model name instead of the resolved deployment ID.
+fn set_direct_id(request: &mut RequestMap, id: &str) {
+    let mut info = match request.shift_remove("model_info") {
+        Some(Json::Object(fields)) => fields,
+        Some(Json::Null | Json::Text(_) | Json::Bool(_) | Json::List(_) | Json::Number(_))
+        | None => RequestMap::new(),
+    };
+    info.insert("id".to_owned(), Json::Text(id.to_owned()));
+    request.insert("model_info".to_owned(), Json::Object(info));
 }

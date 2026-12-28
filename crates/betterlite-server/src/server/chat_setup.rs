@@ -19,9 +19,9 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
-use betterlite_provider::azure_dispatch::call::Composition;
 use betterlite_provider::self_hosted_dispatch::runtime::{MediaClient, MediaSource};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router::strategy_dispatch::accepted::accepted;
 use rand::rngs::StdRng;
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,7 +33,6 @@ use uuid::Uuid;
 
 use self::entry::{EntryInputs, EntrySections, resolve_entry};
 use self::vertex_embedding::VertexEmbeddingSetupError;
-use crate::app::inference::router_completion::identity::startup_ids;
 use crate::routing::strategy_dispatch::strategy_from_config;
 use crate::state::azure_runtime;
 use crate::state::shared::Shared;
@@ -65,20 +64,7 @@ pub fn chat_executor_over(
     accepted(strategy_from_config(
         config.router_settings.routing_strategy,
     ))?;
-    let defaults = openai_defaults(config);
-    // the model cost map lets a deployment without a provider prefix resolve like LiteLLM's, over one load of the store
-    let snapshot = model_cost.load();
-    let known_names = BTreeSet::new();
-    let providers = custom_providers(config);
-    let resolution = resolution_context(
-        GlobalCredentials::from(config),
-        &snapshot.catalog,
-        environment,
-        &known_names,
-        &providers,
-    );
-    let azure = Arc::new(azure_runtime::build(config));
-    let mut deployments = chat_deployments(config, &defaults, &resolution, &azure)?;
+    let mut deployments = chat_deployments(config, environment, &model_cost)?;
     let mock = startup_mocks(config, &mut deployments);
     Ok(ChatExecutor {
         vertex_dispatch_settings: config.sections.vertex_dispatch_settings(environment)?,
@@ -102,7 +88,7 @@ pub fn chat_executor_over(
     })
 }
 
-// The mock builder must keep the executor's resolved key, including any Bedrock runtime suffix.
+// Supply the loaded ID so the mock builder does not recompute it from a subset of the parameters.
 fn startup_mocks(config: &Config, deployments: &mut [ChatDeployment]) -> MockSettings {
     let mocks = &config.sections.mock_response;
     if !mocks.deployments.iter().any(Option::is_some) && !mocks.mock_timeouts.contains(&true) {
@@ -169,43 +155,42 @@ pub(crate) fn resolution_context<'context>(
 // each model_list entry resolves through the one per-entry function the router's chat target uses for its rows
 fn chat_deployments(
     config: &Config,
-    defaults: &OpenAiDefaults,
-    resolution: &ResolutionContext<'_>,
-    azure: &Arc<Composition>,
+    environment: &BTreeMap<String, String>,
+    model_cost: &CatalogStore,
 ) -> Result<Vec<ChatDeployment>, ChatSetupError> {
+    let defaults = openai_defaults(config);
+    // the model cost map lets a deployment without a provider prefix resolve like LiteLLM's, over one load of the store
+    let snapshot = model_cost.load();
+    let known_names = BTreeSet::new();
+    let providers = custom_providers(config);
+    let resolution = resolution_context(
+        GlobalCredentials::from(config),
+        &snapshot.catalog,
+        environment,
+        &known_names,
+        &providers,
+    );
+    let azure = Arc::new(azure_runtime::build(config));
     let bases = AnthropicBases::new(config);
     let inputs = EntryInputs {
-        defaults,
-        resolution,
-        azure,
+        defaults: &defaults,
+        resolution: &resolution,
+        azure: &azure,
         bases: &bases,
         credentials: &config.sections.anthropic_credentials,
     };
+    let generated = generated_ids(config);
     let mut resolved = Vec::new();
     for (index, deployment) in config.model_list.iter().enumerate() {
         let sections = EntrySections::of_config(config, index);
-        resolved.push(resolve_entry(&inputs, deployment, sections)?);
+        let mut chat = resolve_entry(&inputs, deployment, sections)?;
+        if let Some(Some(id)) = generated.get(index) {
+            chat.model_id.clone_from(id);
+        }
+        resolved.push(chat);
     }
-    reserve_declared_ids(config, &mut resolved);
     vertex_embedding::apply_pins(&mut resolved, &config.sections.vertex_embedding_dispatch);
     Ok(resolved)
-}
-
-// TLS clients and mocks share executor keys, even when the router gives two rows the same public ID.
-fn reserve_declared_ids(config: &Config, deployments: &mut [ChatDeployment]) {
-    let declared = config
-        .model_list
-        .iter()
-        .filter_map(|row| row.model_info.id.as_deref())
-        .collect::<BTreeSet<_>>();
-    for (index, (row, deployment)) in config.model_list.iter().zip(deployments).enumerate() {
-        if row.model_info.id.is_some() {
-            continue;
-        }
-        while declared.contains(deployment.model_id.as_str()) {
-            deployment.model_id = format!("generated:{index}:{}", deployment.model_id);
-        }
-    }
 }
 
 fn unix_seconds() -> u64 {
@@ -269,15 +254,6 @@ fn outbound_client(
     for (resolved, entry) in deployments.iter().zip(&config.model_list) {
         let tls = TlsPolicy::resolve(config, environment, entry.litellm_params.ssl_verify)?;
         by_deployment.insert(resolved.model_id.clone(), pool.client(&tls, &policy)?);
-    }
-    // Provider-specific executor keys and router IDs must select the same TLS client.
-    for (alias, index) in startup_ids(config) {
-        let Some(row) = deployments.get(index) else {
-            continue;
-        };
-        if let Some(pooled) = by_deployment.get(&row.model_id).cloned() {
-            by_deployment.entry(alias).or_insert(pooled);
-        }
     }
     client.deployments = Arc::new(by_deployment);
     Ok(client)
