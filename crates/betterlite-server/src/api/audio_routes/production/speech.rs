@@ -17,6 +17,8 @@ use betterlite_http::error::HttpError;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http::tls::{TlsError, apply_policy};
+use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_router::routing_timeouts::plan::{
@@ -49,12 +51,11 @@ pub(super) async fn speech(
     model: &str,
 ) -> Result<ServedSpeech, AudioFailure> {
     let routing = Routing::new(state);
-    let env = &routing.environment;
-    let tasks = task_client(state, model, env).await?;
-    let submission = Submission::resolve(state, deployment, index, env, &call.timeouts)?;
-    let initial = submission.initial(state, deployment).await?;
     let snapshot = state.shared.model_cost.load();
     let context = routing.context(&snapshot.catalog);
+    let submission = Submission::resolve(state, deployment, index, &context, &call.timeouts)?;
+    let tasks = task_client(state, model, context.environment).await?;
+    let initial = submission.initial(state, deployment).await?;
     let settings = &state.config.sections.speech_call;
     let configs = SpeechProviderConfigs::default();
     let (request, versions) = call.provider_request(deployment, model, submission.timeout.0)?;
@@ -132,13 +133,24 @@ struct Submission {
 }
 
 impl Submission {
+    // aspeech looks up the configured model before applying custom_llm_provider.
     fn resolve(
         state: &ServerState,
         deployment: &ChatDeployment,
         index: Option<usize>,
-        environment: &BTreeMap<String, String>,
+        context: &ResolutionContext<'_>,
         request: &RequestTimeouts,
     ) -> Result<Self, AudioFailure> {
+        let original = deployment.litellm_model.as_str();
+        if submission_model(deployment).is_some_and(|model| model != original)
+            && inferred_provider(original, context).is_none()
+        {
+            let message = String::from("the speech model has no known provider");
+            let mut error = generic_failure(message, Some(String::new()), None, Some(400), None);
+            error.param = None;
+            return Err(AudioFailure::Other(error));
+        }
+        let environment = context.environment;
         let verify = index
             .and_then(|position| state.config.model_list.get(position))
             .and_then(|entry| entry.litellm_params.ssl_verify);
@@ -158,15 +170,14 @@ impl Submission {
         let duration = timeout
             .duration("the speech attempt timeout")
             .map_err(client_failure)?;
-        let limits = TransportLimits {
-            connect_timeout: duration,
-            read_timeout: duration,
-            ..TransportLimits::DEFAULT
-        };
         Ok(Self {
             timeout,
             tls,
-            limits,
+            limits: TransportLimits {
+                connect_timeout: duration,
+                read_timeout: duration,
+                ..TransportLimits::DEFAULT
+            },
             policy,
             httpx,
         })

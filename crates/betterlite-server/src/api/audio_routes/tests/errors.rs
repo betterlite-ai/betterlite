@@ -22,10 +22,10 @@ use tokio_rustls::LazyConfigAcceptor;
 use url::Url;
 
 use crate::api::audio_routes::calls::{AudioCallType, AudioFailure};
-use crate::api::audio_routes::{render, transcription};
+use crate::api::audio_routes::{AudioState, render, transcription};
 
 use super::provider_reads::{
-    AUDIO, MINIMAX, RUNWAY, configured_routes, receive, runway_poll, speech_tls,
+    AUDIO, MINIMAX, RUNWAY, assert_envelope, configured_routes, receive, runway_poll, speech_tls,
 };
 use super::support::{
     FakeCalls, FakeHooks, Part, SPEECH_BODY, SPEECH_CONFIG, WHISPER_CONFIG, audio_state,
@@ -88,6 +88,31 @@ async fn fail_tunnel(proxy: &TcpListener, failure: ConnectFailure) {
     }
 }
 
+fn proxy_routes(proxy: &TcpListener) -> AudioState {
+    let address = proxy.local_addr().unwrap();
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{MINIMAX}', api_base: 'https://speech.test', api_key: deployed, ssl_verify: false, timeout: 2}}\nlitellm_settings: {{disable_aiohttp_transport: true}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{address}'"
+    );
+    configured_routes(config_with(&source, &[]), None, &Arc::default(), None)
+}
+
+#[tokio::test]
+async fn speech_proxy_read_reset() {
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let request = post_json(proxy_routes(&proxy), "/v1/audio/speech", SPEECH_BODY);
+    let reset = async {
+        let socket = speech_tunnel(&proxy, false).await;
+        socket.set_zero_linger().unwrap();
+    };
+    let (response, ()) = timeout(Duration::from_secs(5), join(request, reset))
+        .await
+        .unwrap();
+    timeout(Duration::from_millis(100), proxy.accept())
+        .await
+        .unwrap_err();
+    assert_envelope(response, 500, &JsonValue::Null).await;
+}
+
 #[rstest]
 #[case::before_reply(ConnectFailure::BeforeReply)]
 #[case::during_tls(ConnectFailure::Eof)]
@@ -96,11 +121,7 @@ async fn fail_tunnel(proxy: &TcpListener, failure: ConnectFailure) {
 #[tokio::test]
 async fn speech_httpx_connect_retry(#[case] failure: ConnectFailure) {
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = proxy.local_addr().unwrap();
-    let source = format!(
-        "model_list:\n  - model_name: tts\n    litellm_params: {{model: '{MINIMAX}', api_base: 'https://speech.test', api_key: deployed, ssl_verify: false, timeout: 2}}\nlitellm_settings: {{disable_aiohttp_transport: true}}\nenvironment_variables:\n  HTTPS_PROXY: 'http://{address}'"
-    );
-    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let state = proxy_routes(&proxy);
     let serve_proxy = async {
         fail_tunnel(&proxy, failure).await;
         let retry = speech_tunnel(&proxy, true).await;
@@ -147,14 +168,23 @@ async fn speech_tls_alert_after_post() {
 }
 
 #[rstest]
-#[case::prefixed("minimax/voice-v1", "voice-v1")]
-#[case::explicit_provider("tts-1, custom_llm_provider: minimax", "tts-1")]
+#[case::prefixed("minimax/voice-v1", "voice-v1", "model_info: {mode: audio_speech}")]
+#[case::explicit_provider(
+    "tts-1, custom_llm_provider: minimax",
+    "tts-1",
+    "model_info: {mode: audio_speech}"
+)]
+#[case::catalog("tts-1, custom_llm_provider: minimax", "tts-1", "")]
 #[tokio::test]
-async fn custom_minimax_speech_format(#[case] declaration: &str, #[case] model: &str) {
+async fn custom_minimax_speech_format(
+    #[case] declaration: &str,
+    #[case] model: &str,
+    #[case] info: &str,
+) {
     let server = serve_each(vec![reply("200 OK", &[], AUDIO)]).unwrap();
     let base = server.address;
     let source = format!(
-        "model_list:\n  - model_name: tts\n    model_info: {{mode: audio_speech}}\n    litellm_params: {{model: {declaration}, api_base: 'http://{base}', api_key: deployed, response_format: wav}}"
+        "model_list:\n  - model_name: tts\n    {info}\n    litellm_params: {{model: {declaration}, api_base: 'http://{base}', api_key: deployed, response_format: wav}}"
     );
     let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
     let response = post_json(state, "/v1/audio/speech", SPEECH_BODY).await;
@@ -171,6 +201,24 @@ async fn custom_minimax_speech_format(#[case] declaration: &str, #[case] model: 
             .and_then(JsonValue::as_str),
         Some("wav")
     );
+}
+
+#[rstest]
+#[case::minimax("speech-02-hd", "minimax")]
+#[case::runway("eleven_multilingual_v2", "runwayml")]
+#[tokio::test]
+async fn speech_bare_model_lookup(#[case] model: &str, #[case] provider: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = listener.local_addr().unwrap();
+    let source = format!(
+        "model_list:\n  - model_name: tts\n    litellm_params: {{model: {model}, custom_llm_provider: {provider}, api_base: 'http://{base}', api_key: deployed, timeout: 2}}"
+    );
+    let state = configured_routes(config_with(&source, &[]), None, &Arc::default(), None);
+    let response = post_json(state, "/v1/audio/speech", SPEECH_BODY).await;
+    timeout(Duration::from_millis(100), listener.accept())
+        .await
+        .unwrap_err();
+    assert_envelope(response, 400, &JsonValue::Null).await;
 }
 
 #[rstest]

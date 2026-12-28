@@ -25,11 +25,13 @@ fn retry_submission(
     httpx: bool,
 ) -> bool {
     if let TransportError::Connect(source) = error {
-        // Hyper-util's private tunnel error reports a clean CONNECT disconnect without an IO cause.
+        // Hyper-util wraps CONNECT reads in a private tunnel error, so stop before its nested socket reset.
+        let mut causes = successors(source.source(), |cause| cause.source())
+            .take_while(|cause| cause.to_string() != "tunnel error: io error establishing tunnel");
         return source.is_dns()
             || client.policy.route(source.url().unwrap_or(url)).is_none()
             || httpx
-                && successors(source.source(), |cause| cause.source()).any(|cause| {
+                && causes.any(|cause| {
                     cause.to_string() == "tunnel error: unexpected end of file"
                         || cause.downcast_ref::<IoError>().is_some_and(|socket| {
                             matches!(

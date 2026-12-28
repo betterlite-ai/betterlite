@@ -297,7 +297,7 @@ async fn speech_prepared_options(#[case] model: &str, #[case] voice: &str, #[cas
     );
 }
 
-async fn assert_envelope(response: Response, status: u16, kind: &JsonValue) {
+pub(super) async fn assert_envelope(response: Response, status: u16, kind: &JsonValue) {
     assert_eq!(response.status().as_u16(), status);
     let body = body_json(response).await;
     assert_eq!(body.pointer("/error/type"), Some(kind), "{body:?}");
