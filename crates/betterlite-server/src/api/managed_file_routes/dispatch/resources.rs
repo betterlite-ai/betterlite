@@ -1,25 +1,20 @@
-use std::collections::BTreeMap;
-use std::time::{Duration, SystemTime};
-
+use super::FineTuningTimeout;
+use super::{ConfigDelete, Failure, Providers, ServerState, files_error, refused};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::file_provider_write::DeleteParams;
-use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
-use betterlite_http::proxy::UpstreamResponse;
+use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings as Settings;
+use betterlite_http::proxy::UpstreamResponse as Reply;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::compatible_wire::header_map;
-use betterlite_openai::files::error::StatusError;
-use betterlite_openai::files::records::FileDeleted;
+use betterlite_openai::files::{error::StatusError, records::FileDeleted};
 use betterlite_provider::api::file_contracts::config::{BaseFilesConfig as _, FileParams};
-use betterlite_provider::manus_files::ManusFilesConfig;
-use betterlite_provider::manus_files::reply::decode_deleted_file;
+use betterlite_provider::manus_files::{ManusFilesConfig, reply::decode_deleted_file};
 use chrono::{DateTime, Utc};
 use http::{HeaderMap, Method};
 use secrecy::ExposeSecret as _;
-
-use super::{
-    ConfigDelete, Failure, FineTuningTimeout, Providers, ServerState, files_error, refused,
-};
+use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
 
 pub(super) struct Resource<'call> {
     pub(super) server: &'call ServerState,
@@ -55,8 +50,7 @@ impl<'call> Resource<'call> {
 
     pub(super) fn manus_config(&self) -> ManusFilesConfig {
         let shared = &self.server.shared;
-        let settings =
-            ResourceSdkSettings::from(&self.server.config.sections.resource_sdk_settings);
+        let settings = Settings::from(&self.server.config.sections.resource_sdk_settings);
         let now = self.now;
         ManusFilesConfig {
             globals: GlobalCredentials {
@@ -78,24 +72,18 @@ impl<'call> Resource<'call> {
         if let Some(base) = self.params.api_base {
             params.insert("api_base".to_owned(), JsonValue::from(base));
         }
-        let (url, _query) = config
-            .transform_delete_file_request(self.id, &FileParams::new(), &params)
-            .await
-            .map_err(|error| refused(500, &error))?;
+        let empty = FileParams::new();
+        let target = config.transform_delete_file_request(self.id, &empty, &params);
+        let (url, _query) = target.await.map_err(|error| refused(500, &error))?;
         let mut fields = BTreeMap::new();
-        config
-            .validate_environment(&mut fields, self.params.api_key)
-            .map_err(|error| refused(500, &error))?;
+        let auth = config.validate_environment(&mut fields, self.params.api_key);
+        auth.map_err(|error| refused(500, &error))?;
         let headers = header_map(&fields).map_err(|error| refused(500, &error))?;
         let body = self.send(&url, headers).await.and_then(checked_body)?;
         decode_deleted_file(&body).map_err(|error| refused(500, &error))
     }
 
-    pub(super) async fn send(
-        &self,
-        url: &str,
-        mut headers: HeaderMap,
-    ) -> Result<UpstreamResponse, Failure> {
+    pub(super) async fn send(&self, url: &str, mut headers: HeaderMap) -> Result<Reply, Failure> {
         for value in headers.values_mut() {
             value.set_sensitive(true);
         }
@@ -108,22 +96,19 @@ impl<'call> Resource<'call> {
             deadline: self.deadline,
         };
         let client = &self.server.shared.client;
-        client
-            .send_buffered(request)
-            .await
-            .map_err(|error| refused(500, &error))
+        let response = client.send_buffered(request).await;
+        response.map_err(|error| refused(500, &error))
     }
 
     pub(super) fn credential(&self, name: &str) -> Option<String> {
-        self.params
-            .credentials?
-            .values
+        let values = &self.params.credentials?.values;
+        values
             .get(name)
             .map(|value| value.expose_secret().to_owned())
     }
 }
 
-pub(super) fn checked_body(reply: UpstreamResponse) -> Result<Vec<u8>, Failure> {
+pub(super) fn checked_body(reply: Reply) -> Result<Vec<u8>, Failure> {
     StatusError::check(reply.status, &reply.body).map_err(files_error)?;
     Ok(reply.body)
 }

@@ -2,10 +2,9 @@ use self::resources::Resource;
 use super::native::{NativeFiles, Runtime};
 use super::{DeleteState, Failure, Fields, ServerState, envelope, refused, reply::Deleted};
 use betterlite_core::api::file_content_route::status_error_envelope;
-use betterlite_core::api::file_provider_write::service::FileWrite;
 use betterlite_core::api::file_provider_write::{
     ConfigDelete, DeleteInput, DeleteTarget, FileWriteError, FileWriteProviders, ProviderCall,
-    UploadTarget, WriteParams,
+    UploadTarget, WriteParams, service::FileWrite,
 };
 use betterlite_core::api::file_upload_routing::route::apply_kwargs;
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
@@ -102,17 +101,16 @@ impl FileWriteProviders for Providers<'_> {
         Err(refused(500, &"the delete route cannot upload files"))
     }
     async fn delete(&self, target: DeleteTarget<'_, Self>) -> Result<FileDeleted, Failure> {
+        use DeleteTarget::{Azure, Config, OpenAi};
         match target {
-            DeleteTarget::OpenAi { call, file_id } => {
-                self.openai(call, file_id).await.map_err(files_error)
-            }
-            DeleteTarget::Azure {
+            OpenAi { call, file_id } => self.openai(call, file_id).await.map_err(files_error),
+            Azure {
                 call,
                 file_id,
                 params,
                 ..
             } => azure::delete(self.0, call, file_id, params).await,
-            DeleteTarget::Config(call) => self.configured(call).await,
+            Config(call) => self.configured(call).await,
         }
     }
 }
@@ -123,15 +121,14 @@ impl Providers<'_> {
         let resource = Resource::for_delete(&self.0.server, self.1.now, &call)?;
         match call.config {
             GoogleAiStudio | Mistral | Xai => {
+                let api_base = call.params.api_base.map(str::to_owned);
+                let api_key = call.params.api_key.cloned();
                 let files = NativeFiles {
                     runtime: self.1,
                     config: &self.0.server.config,
                     client: &self.0.server.shared.client,
                     provider: call.config,
-                    params: RequestParams {
-                        api_base: call.params.api_base.map(str::to_owned),
-                        api_key: call.params.api_key.cloned(),
-                    },
+                    params: RequestParams { api_key, api_base },
                     timeout: call.timeout,
                 };
                 let result = files.delete(call.file_id).await;

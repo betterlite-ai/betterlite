@@ -16,9 +16,7 @@ use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::records::{FileCreate, FileDeleted, FileObject};
 use betterlite_openai::files::{self, ClientArgs, FilesApi};
-use betterlite_provider::api::file_provider_selection::{
-    FileProviderConfig, file_config_selection,
-};
+use betterlite_provider::api::file_provider_selection::{self, FileProviderConfig};
 use betterlite_vertex::studio_files::RequestParams;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use std::{collections::BTreeMap, future::ready, time::Duration};
@@ -63,7 +61,8 @@ impl FileWriteProviders for Providers<'_> {
     type Error = Failure;
 
     fn files_config(&self, provider: ProviderId) -> Option<Self::Config> {
-        file_config_selection("", provider).filter(|config| native_name(*config, false).is_some())
+        let selected = file_provider_selection::file_config_selection("", provider);
+        selected.filter(|config| native_name(*config, false).is_some())
     }
 
     async fn upload(&self, target: UploadTarget<'_, Self>) -> Result<FileObject, Failure> {
@@ -73,22 +72,18 @@ impl FileWriteProviders for Providers<'_> {
                 return self.azure(call, &data).await;
             }
             UploadTarget::Config(upload) => {
+                let api_key = upload.api_key.cloned();
+                let api_base = upload.api_base.map(str::to_owned);
                 let files = NativeFiles {
                     runtime: SYSTEM,
                     config: &self.0.config,
                     client: &self.0.shared.client,
                     provider: upload.config,
-                    params: RequestParams {
-                        api_key: upload.api_key.cloned(),
-                        api_base: upload.api_base.map(str::to_owned),
-                    },
+                    params: RequestParams { api_key, api_base },
                     timeout: upload.timeout,
                 };
-                return files
-                    .upload(upload.data)
-                    .await
-                    .map_err(FilesError::from)
-                    .map_err(files_error);
+                let reply = files.upload(upload.data).await;
+                return reply.map_err(FilesError::from).map_err(files_error);
             }
         };
         let args = ClientArgs {

@@ -149,20 +149,19 @@ impl Grants {
         let settings = &server.config.sections;
         let oidc = settings.azure_oidc_exchange.clone();
         let env = server.shared.environment.clone();
-        let provider_http = Arc::clone(&http);
-        let provider_clock = Arc::clone(&clock);
+        let oidc_http = Arc::clone(&http);
+        let oidc_clock = Arc::clone(&clock);
+        let exchange = AzureOidcExchange::new(oidc, env, oidc_http, oidc_clock)?;
         let password = Arc::new(Password(Arc::<Http>::clone(&http)));
-        let user_clock = Arc::clone(&clock);
-        let exchange = AzureOidcExchange::new(oidc, env, http, clock)?;
         let service = settings.azure_client_secret.clone();
-        let clients = ProviderCache::new(provider_http, provider_clock, service);
+        let clients = ProviderCache::new(http, Arc::<Time>::clone(&clock), service);
         Ok(Arc::new(Self {
             exchange,
             host: settings.azure_oidc_exchange.azure_authority_host.clone(),
             clients: Mutex::new(clients),
             users: Mutex::new(LruCache::new(azure_client_secret::PROVIDER_CACHE_CAPACITY)),
             password,
-            clock: user_clock,
+            clock,
         }))
     }
 }
@@ -181,12 +180,11 @@ impl<F: Fn() -> Result<SecretString, E> + Send + Sync, E: Error> CallableTokenPr
     for Grant<F>
 {
     fn token(&self) -> Result<TokenReply, ProviderFailure> {
-        (self.0)()
-            .map(TokenReply::Text)
-            .map_err(|error| ProviderFailure {
-                class: "ClientAuthenticationError".to_owned(),
-                message: error.to_string(),
-            })
+        let token = (self.0)().map_err(|error| ProviderFailure {
+            class: "ClientAuthenticationError".to_owned(),
+            message: error.to_string(),
+        })?;
+        Ok(TokenReply::Text(token))
     }
 }
 
@@ -222,9 +220,8 @@ impl CredentialSources for Sources<'_> {
         let mut cache = self.grants.clients.lock().map_err(invalid)?;
         let host = Some(self.grants.host.as_str());
         let client = cache.provider(&input, self, host).map_err(invalid)?;
-        Ok(Arc::new(Grant(move || {
-            client.token().map(|reply| reply.token)
-        })))
+        let grant = Grant(move || client.token().map(|reply| reply.token));
+        Ok(Arc::new(grant))
     }
     fn username_password(&self, record: &UsernamePasswordRecord) -> Source<'_> {
         let input = UsernamePasswordInput {

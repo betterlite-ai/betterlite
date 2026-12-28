@@ -1,32 +1,31 @@
-use tokio::sync::OnceCell;
-
+use super::{Call, Failure, Fields, ServerState, envelope, last_query_value, refused};
+use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants, failed};
+use crate::api::{batch_list_route::credentials::NoProviders, vector_file_resolution::header_text};
+use crate::state::entity_model_access::content::production_rule;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
-use betterlite_core::api::file_credentials::hints::ModelHints;
 use betterlite_core::api::file_credentials::routing::{
     AuthorizedCredentialsError, RoutingOutcome, RoutingRequest, handle_model_based_routing,
 };
-use betterlite_core::api::file_credentials::team::apply_team_credentials;
+use betterlite_core::api::file_credentials::{hints::ModelHints, team::apply_team_credentials};
 use betterlite_core::api::managed_file_routes::{Target, target};
-use betterlite_core::api::model_credentials::{
-    CredentialLookupError, CredentialSource, trusted_snapshot,
-};
+use betterlite_core::api::model_credentials::CredentialLookupError::Source;
+use betterlite_core::api::model_credentials::{CredentialSource, trusted_snapshot};
 use betterlite_error::proxy_exception::ProxyException;
-use betterlite_models::controls::call_params::TrustedCredentials;
-use betterlite_models::decisions::Json;
-use betterlite_models::decisions::Json::Text;
+use betterlite_models::{controls::call_params::TrustedCredentials, decisions::Json};
 use betterlite_router::deployment_credentials::params::CredentialParams;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::sync::OnceCell;
 
-use super::{Call, Failure, Fields, ServerState, envelope, last_query_value, refused};
-use crate::api::batch_list_route::credentials::NoProviders;
-use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants, failed};
-use crate::api::vector_file_resolution::header_text;
-use crate::state::entity_model_access::content::production_rule;
+pub(super) const STORAGE_FIELDS: [&str; 3] = [
+    "s3_bucket_name",
+    "s3_output_bucket_name",
+    "allow_legacy_cloud_file_ids",
+];
 
 pub(super) async fn resolve(
     call: &Call<'_>,
@@ -34,7 +33,6 @@ pub(super) async fn resolve(
     provider: &str,
 ) -> Result<(Target, RoutingOutcome), Failure> {
     let server = &call.state.server;
-    let principal = call.caller.principal;
     let installed = server.shared.router.get().map(|router| DeleteCatalog {
         view: ConfigCatalog { router },
         server,
@@ -51,6 +49,7 @@ pub(super) async fn resolve(
                 credentials: &CredentialSnapshot::default(),
                 deployments: None,
             };
+            let principal = call.caller.principal;
             apply_team_credentials(data, Some(&catalog), principal, provider, &context)
                 .map_err(|error| refused(500, &error))?;
         }
@@ -106,12 +105,12 @@ impl CredentialSource for DeleteCatalog<'_> {
             return Ok(None);
         }
         let mut fields = Fields::from([
-            ("model".to_owned(), Text(name)),
-            ("custom_llm_provider".to_owned(), Text(provider)),
+            ("model".to_owned(), Json::Text(name)),
+            ("custom_llm_provider".to_owned(), Json::Text(provider)),
         ]);
         for key in ["api_base", "api_version", "organization"] {
             if let Some(value) = trusted.values.get(key) {
-                fields.insert(key.to_owned(), Text(value.expose_secret().to_owned()));
+                fields.insert(key.to_owned(), Json::Text(value.expose_secret().to_owned()));
             }
         }
         self.trusted
@@ -151,9 +150,9 @@ impl DeleteCatalog<'_> {
             }
         }
         if self.provider.is_some() {
-            trusted.values.remove("s3_bucket_name");
-            trusted.values.remove("s3_output_bucket_name");
-            trusted.values.remove("allow_legacy_cloud_file_ids");
+            for field in STORAGE_FIELDS {
+                trusted.values.remove(field);
+            }
         }
     }
 }
@@ -174,31 +173,21 @@ async fn route(
         hints: &hints,
         check_file_id_encoding: true,
     };
-    let rule = production_rule(
-        server,
-        call.caller.auth,
-        &server.shared.http.tracker,
-        catalog,
-    )?;
+    let tracker = &server.shared.http.tracker;
+    let rule = production_rule(server, call.caller.auth, tracker, catalog)?;
     let grants = ContentGrants::Entity {
         rule: &rule,
         max_recurse_depth: server.auth_model_patterns.max_recurse_depth,
     };
-    handle_model_based_routing(catalog, &grants, &request, call.caller.principal)
-        .await
-        .map_err(denied)
+    let routing = handle_model_based_routing(catalog, &grants, &request, call.caller.principal);
+    routing.await.map_err(denied)
 }
 
 fn denied(error: AuthorizedCredentialsError<ProxyException, ProxyException>) -> Failure {
+    use AuthorizedCredentialsError::{Credentials, Unauthorized};
     match error {
-        AuthorizedCredentialsError::Unauthorized(exception)
-        | AuthorizedCredentialsError::Credentials(CredentialLookupError::Source {
-            source: exception,
-            ..
-        }) => Box::new(exception),
-        AuthorizedCredentialsError::Credentials(source) => {
-            refused(source.status().unwrap_or(500), &source)
-        }
+        Unauthorized(source) | Credentials(Source { source, .. }) => Box::new(source),
+        Credentials(cause) => refused(cause.status().unwrap_or(500), &cause),
     }
 }
 

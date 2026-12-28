@@ -1,43 +1,29 @@
-use std::collections::BTreeMap;
-
+use super::super::routing::STORAGE_FIELDS;
+use super::resources::{Resource, checked_body};
+use super::{Failure, ServerState, refused};
+use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use betterlite_bedrock::credentials::CredentialSource as _;
 use betterlite_bedrock::request_policy::{Params, RequestValue};
-use betterlite_bedrock::s3_access::{
-    S3AccessParams, TrustedModelCredentials, TrustedValue, frozen_mapping,
-};
+use betterlite_bedrock::s3_access::{self, S3AccessParams, TrustedValue};
 use betterlite_bedrock::s3_listing::requests::{S3FileMethod, S3FilesRequest, object_file_request};
-use betterlite_bedrock::s3_listing::responses::{
-    S3RawResponse, S3ResponseRequest, delete_file_response,
-};
-use betterlite_bedrock::s3_signing::validate_environment;
-use betterlite_bedrock::signing::target::RegionInputs;
+use betterlite_bedrock::s3_listing::responses::{self, S3RawResponse, S3ResponseRequest};
+use betterlite_bedrock::{s3_signing::validate_environment, signing::target::RegionInputs};
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_core::api::resource_sdk_settings::{ResourceSdkRequestOptions, ResourceSdkSettings};
 use betterlite_http::proxy::outbound::text_headers;
 use betterlite_openai::files::records::FileDeleted;
 use betterlite_vertex::google_count_tokens::transport::header_map;
 use betterlite_vertex::vertex_files::auth::{self, EnvironmentRequest};
-use betterlite_vertex::vertex_files::error::VertexFilesError;
-use betterlite_vertex::vertex_files::records::deleted_file;
 use betterlite_vertex::vertex_files::targets::{ReadTarget, read_url};
-use betterlite_vertex::vertex_gcs_access::bucket::{
-    BucketCandidates, GCS_BATCH_BUCKET_ENV, GCS_BUCKET_ENV,
-};
+use betterlite_vertex::vertex_files::{error::VertexFilesError, records::deleted_file};
+use betterlite_vertex::vertex_gcs_access::bucket::{self, BucketCandidates};
 use futures_util::FutureExt as _;
 use http::HeaderMap;
 use secrecy::{ExposeSecret as _, SecretString};
+use std::collections::BTreeMap;
 
-use super::resources::{Resource, checked_body};
-use super::{Failure, ServerState, refused};
-use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
-
-fn access(resource: &Resource<'_>) -> TrustedModelCredentials {
-    let names = [
-        "s3_bucket_name",
-        "s3_output_bucket_name",
-        "allow_legacy_cloud_file_ids",
-    ];
-    frozen_mapping(names.into_iter().filter_map(|name| {
+fn access(resource: &Resource<'_>) -> s3_access::TrustedModelCredentials {
+    s3_access::frozen_mapping(STORAGE_FIELDS.into_iter().filter_map(|name| {
         let value = resource.credential(name)?;
         Some((name.to_owned(), TrustedValue::Text(value)))
     }))
@@ -60,13 +46,14 @@ pub(super) fn vertex_request(
         &BucketCandidates {
             deployment: resource.credential("gcs_bucket_name"),
             deployment_alias: resource.credential("bucket_name"),
-            batch_environment: env.get(GCS_BATCH_BUCKET_ENV).cloned(),
-            environment: env.get(GCS_BUCKET_ENV).cloned(),
+            batch_environment: env.get(bucket::GCS_BATCH_BUCKET_ENV).cloned(),
+            environment: env.get(bucket::GCS_BUCKET_ENV).cloned(),
         },
         &access(resource),
         ReadTarget::Metadata,
     )?;
-    let values = resource.params.credentials.map(|auth| &auth.values);
+    let auth = resource.params.credentials;
+    let secret = auth.and_then(|entry| entry.values.get("vertex_credentials"));
     let options = ResourceSdkRequestOptions {
         api_base: None,
         api_version: None,
@@ -74,9 +61,7 @@ pub(super) fn vertex_request(
         organization: None,
         vertex_project: resource.credential("vertex_project"),
         vertex_location: resource.credential("vertex_location"),
-        vertex_credentials: values
-            .and_then(|map| map.get("vertex_credentials"))
-            .cloned(),
+        vertex_credentials: secret.cloned(),
     };
     Ok((url, options))
 }
@@ -88,10 +73,8 @@ pub(super) async fn vertex_headers(
 ) -> Result<HeaderMap, Failure> {
     let settings = ResourceSdkSettings::from(&server.config.sections.resource_sdk_settings);
     let secrets = &server.shared.live_secrets;
-    let target = settings
-        .vertex_target(options, secrets)
-        .await
-        .map_err(|error| refused(500, &error))?;
+    let resolved = settings.vertex_target(options, secrets).await;
+    let target = resolved.map_err(|error| refused(500, &error))?;
     let credentials = ResourceSdkSettings::vertex_credential_text(options, secrets)
         .await
         .map_err(|error| refused(500, &error))?
@@ -104,19 +87,16 @@ pub(super) async fn vertex_headers(
         credentials: credentials.as_ref(),
         project: target.project.as_deref(),
     };
-    let headers = auth::validate_environment(request, &vertex_credential_cache(server))
-        .await
-        .map_err(|error| refused(500, &error))?;
+    let validated = auth::validate_environment(request, &vertex_credential_cache(server)).await;
+    let headers = validated.map_err(|error| refused(500, &error))?;
     header_map(&headers).map_err(|error| refused(500, &error))
 }
 
 fn s3_parameters(resource: &Resource<'_>) -> Params {
-    let Some(trusted) = resource.params.credentials else {
-        return Params::new();
-    };
-    trusted
-        .values
-        .iter()
+    let credentials = resource.params.credentials;
+    credentials
+        .into_iter()
+        .flat_map(|auth| &auth.values)
         .filter(|(name, _)| name.starts_with("s3_") || name.starts_with("aws_"))
         .map(|(name, value)| {
             let parameter = if name == "aws_session_tags" {
@@ -175,7 +155,6 @@ async fn send_signed(
     }
     let fields = header_map(&headers).map_err(|error| refused(500, &error))?;
     let reply = resource.send(url, fields).await?;
-
     let raw = S3RawResponse {
         status: reply.status,
         body: &reply.body,
@@ -187,6 +166,6 @@ async fn send_signed(
     };
     let id = RequestValue::Text(resource.id.to_owned());
     let args = Params::from([("file_id".to_owned(), id)]);
-    delete_file_response(&raw, Some(&args))
+    responses::delete_file_response(&raw, Some(&args))
         .map_err(|error| refused(error.status_code().unwrap_or(500), &error))
 }

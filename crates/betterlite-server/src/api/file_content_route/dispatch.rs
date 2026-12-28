@@ -87,15 +87,14 @@ impl FileContentDispatch for ContentDispatch {
                 OpenedClient::Azure(Box::new(open_azure(self, &content)?))
             }
             ContentTarget::Generic(content) if native_name(content.config, true).is_some() => {
+                let api_key = content.params.api_key;
+                let api_base = content.params.api_base;
                 let files = NativeFiles {
                     config: &self.config,
                     client: &self.client,
                     runtime: SYSTEM,
                     provider: content.config,
-                    params: RequestParams {
-                        api_key: content.params.api_key,
-                        api_base: content.params.api_base,
-                    },
+                    params: RequestParams { api_key, api_base },
                     timeout: content.mode.timeout,
                 };
                 return Ok(files.content(operation).await.map_err(FilesError::from)?);

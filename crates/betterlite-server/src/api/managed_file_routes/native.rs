@@ -20,8 +20,7 @@ use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use betterlite_vertex::studio_files::RequestParams;
 use chrono::{DateTime, FixedOffset, Utc};
 use jiff::tz::TimeZone;
-use std::result::Result as StdResult;
-use std::{sync::Arc, time::SystemTime};
+use std::{result::Result as StdResult, sync::Arc, time::SystemTime};
 use uuid::Uuid;
 
 pub(in crate::api) const fn native_name(provider: Provider, content: bool) -> Option<&'static str> {
@@ -58,11 +57,8 @@ pub(in crate::api) struct NativeFiles<'call> {
 }
 type Result<T> = StdResult<T, AdapterError>;
 impl NativeFiles<'_> {
-    pub(in crate::api) async fn content(
-        &self,
-        operation: ContentOperation<'_>,
-    ) -> Result<ContentReply> {
-        let ContentOperation::Buffered { request } = operation else {
+    pub(in crate::api) async fn content(&self, op: ContentOperation<'_>) -> Result<ContentReply> {
+        let ContentOperation::Buffered { request } = op else {
             return Err(AdapterError::Reply);
         };
         let action = Action::ReadContent(request.file_id.clone());
@@ -112,6 +108,7 @@ impl NativeFiles<'_> {
     }
 
     pub(in crate::api) async fn read(&self, operation: ReadOperation<'_>) -> Result<ReadAnswer> {
+        use Reply::{Batch, Batches, Bytes, Deleted, File, List};
         if let Some((studio, local)) = self.studio() {
             let item = studio.read(operation, &self.params, &local).await?;
             return Ok(ReadAnswer::File(Box::new(item)));
@@ -121,11 +118,9 @@ impl NativeFiles<'_> {
             ReadOperation::List { purpose } => Action::List(purpose.map(str::to_owned)),
         };
         match self.execute(action).await?.body {
-            Reply::File(record) => Ok(ReadAnswer::File(record)),
-            Reply::List(records) => Ok(ReadAnswer::Listing(FileListing::Files(records))),
-            Reply::Deleted(_) | Reply::Batch(_) | Reply::Batches(_) | Reply::Bytes(_) => {
-                Err(AdapterError::Reply)
-            }
+            File(record) => Ok(ReadAnswer::File(record)),
+            List(records) => Ok(ReadAnswer::Listing(FileListing::Files(records))),
+            Deleted(_) | Batch(_) | Batches(_) | Bytes(_) => Err(AdapterError::Reply),
         }
     }
 

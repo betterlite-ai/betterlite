@@ -147,15 +147,14 @@ impl FileReadDispatch for ServerReadDispatch {
             ReadTarget::Compatible(read) => self.read_compatible(&read, operation).await,
             ReadTarget::Azure(_) => Err(ServerReadError::Unbuilt { config: "azure" }),
             ReadTarget::Generic(read) if native_name(read.config, false).is_some() => {
+                let api_key = read.api_key;
+                let api_base = read.api_base;
                 let files = NativeFiles {
                     runtime: SYSTEM,
                     config: &self.config,
                     client: &self.files.transport,
                     provider: read.config,
-                    params: RequestParams {
-                        api_key: read.api_key,
-                        api_base: read.api_base,
-                    },
+                    params: RequestParams { api_key, api_base },
                     timeout: read.mode.timeout,
                 };
                 Ok(files.read(operation).await.map_err(FilesError::from)?)
