@@ -144,3 +144,14 @@ async fn invalid_file_list(#[case] provider: &str, #[case] model: &str, #[case] 
     );
     assert_eq!(body.pointer("/error/code").unwrap(), "400");
 }
+
+#[tokio::test]
+async fn non_native_file_list() {
+    let (state, _) = gateway("");
+    let app = router(state, Router::new(), Router::new());
+    let response = app.oneshot(get("/anthropic/v1/files")).await.unwrap();
+    let (status, body) = answer_of(response).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let message = body.pointer("/error/message").unwrap().as_str().unwrap();
+    assert!(message.contains("AnthropicFilesConfig"), "{message}");
+}

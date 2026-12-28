@@ -116,3 +116,26 @@ async fn oidc_reuse_until_expiry() {
         ["DELETE /openai/files/f Bearer issued"; 3]
     );
 }
+
+#[tokio::test]
+async fn invalid_azure_grant() {
+    let (base, deletes, _files) = upstream(StatusCode::OK, OK).await;
+    let settings = deployment("m", "d", base.trim_end_matches("/v1"))
+        .replace(
+            "openai/gpt-4o",
+            "azure/gpt-4o\n      api_version: '2024-02-01'",
+        )
+        .replace(
+            "api_key: sk-batch-read",
+            "client_id: app\n      tenant_id: invalid/tenant\n      client_secret: confidential",
+        );
+    let server = gateway_in(&settings, BTreeMap::new());
+    let app = router(server, Router::new(), Router::new());
+    let response = app.oneshot(delete("/files/f?model=m")).await.unwrap();
+    let (status, body) = answer_of(response).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    let message = body.pointer("/error/message").unwrap().as_str().unwrap();
+    assert!(message.contains("Invalid tenant ID"), "{message}");
+    assert!(!message.contains("confidential"));
+    assert!(seen_lines(&deletes).is_empty());
+}
