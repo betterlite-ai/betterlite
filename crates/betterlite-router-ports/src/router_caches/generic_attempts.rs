@@ -1,5 +1,10 @@
 use std::{mem, sync::Arc};
 
+use super::attempts::{
+    generic_failure, message_tokens, response_terminal, total_tokens, usage_fields, usage_tokens,
+};
+use super::{Attempt, Callbacks};
+use crate::completion_ports::error_classes::context;
 use async_trait::async_trait;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::messages_native_call::records::MessagesNativeCallInput;
@@ -20,16 +25,10 @@ use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::{
     GenericCallExecutor, GenericOutcome, GenericRequest, GenericStream, error::GenericError,
 };
-use betterlite_sdk::router_generic::ANTHROPIC_MESSAGES;
-use betterlite_sdk::router_generic::ports::{
-    MessagesCall, MessagesCallAnswer, MessagesStreamSource,
+use betterlite_sdk::router_generic::{
+    ANTHROPIC_MESSAGES,
+    ports::{MessagesCall, MessagesCallAnswer, MessagesStreamSource},
 };
-
-use super::attempts::{
-    generic_failure, message_tokens, response_terminal, total_tokens, usage_fields, usage_tokens,
-};
-use super::{Attempt, Callbacks};
-use crate::completion_ports::error_classes::context;
 
 pub type MessagesCallbacks = Callbacks<dyn MessagesCall>;
 pub type ExecutorCallbacks = Callbacks<dyn GenericCallExecutor>;
@@ -78,12 +77,13 @@ impl<T: GenericCallExecutor + ?Sized> GenericCallExecutor for Callbacks<T> {
             Ok(GenericOutcome::Json(mut body)) => {
                 let name = attempt.call_type.as_str();
                 let text = matches!(name, "text_completion" | "atext_completion");
-                if text
-                    && let Json::Object(fields) = &mut body
+                if let (true, Json::Object(fields)) = (text, &mut body)
                     && let Some(Json::Number(tokens)) = fields.shift_remove("router_text_usage")
                 {
                     attempt.success(tokens.as_i64().unwrap_or_default());
-                } else if !text || object_field(&body, "router_chat_messages").is_none() {
+                    return Ok(GenericOutcome::Json(body));
+                }
+                if !text || object_field(&body, "router_chat_messages").is_none() {
                     attempt.success(total_tokens(&body));
                 }
                 Ok(GenericOutcome::Json(body))
