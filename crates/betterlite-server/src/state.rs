@@ -73,6 +73,7 @@ pub mod virtual_key_auth;
 pub mod virtual_key_routes;
 
 use crate::api::responses_routes::polling;
+use crate::app::admin::config::settings::SettingsSlot;
 use crate::app::inference::router_calls::slot;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::routing::{io_token_limits, routing_budgets, routing_state::RoutingState};
@@ -164,6 +165,7 @@ pub struct ServerState {
     pub request_setup: request_setup::Slot,
     pub sdk_callbacks: sdk_callbacks::Slot,
     pub self_hosted_runtime: self_hosted_runtime::Slot,
+    pub settings: SettingsSlot,
     pub spend_runtime: spend_runtime::Slot,
     // the server's one subscription runtime, shared by every chatgpt and github_copilot deployment
     pub subscription_runtime: Arc<SubscriptionRuntime>,
@@ -180,6 +182,7 @@ impl ServerState {
         reason = "one Slot::new per planned state entry"
     )]
     pub fn new(config: &Config, executor: Arc<ChatExecutor>, shared: Arc<Shared>) -> Self {
+        let settings = SettingsSlot::new(config, &shared);
         let anthropic_runtime = bedrock_runtime::install(config, &shared, &executor);
         let redactor = Arc::new(Redactor::clone(&executor.redactor));
         Self {
@@ -218,7 +221,7 @@ impl ServerState {
             auth_policy_support: auth_policy_support::Slot::new(config, &shared),
             auth_pricing: auth_pricing::Slot::new(config, &shared),
             auth_request_models: auth_request_models::Slot::new(config, &shared),
-            auth_request_policy: auth_request_policy::Slot::new(config, &shared),
+            auth_request_policy: settings.policy.slot(config, &shared),
             auth_resource_grants: auth_resource_grants::Slot::new(config, &shared),
             auth_route_policy: auth_route_policy::Slot::new(config, &shared),
             auth_tag_budgets: auth_tag_budgets::Slot::new(config, &shared),
@@ -262,6 +265,7 @@ impl ServerState {
             request_setup: request_setup::Slot::new(config, &shared),
             sdk_callbacks: sdk_callbacks::Slot::default(),
             self_hosted_runtime: self_hosted_runtime::Slot::new(config, &shared),
+            settings,
             spend_runtime: spend_runtime::Slot::new(config, &shared),
             subscription_runtime: Arc::new(SubscriptionRuntime::new(
                 config,
