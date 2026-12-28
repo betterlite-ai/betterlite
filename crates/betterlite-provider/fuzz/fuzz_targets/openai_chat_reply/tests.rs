@@ -11,7 +11,7 @@ use betterlite_prompts::media_fetch::error::ImageFetchError;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::{AnthropicRuntime, beta_config};
 use betterlite_provider::bedrock_dispatch::frames::projection::{UsageMode, consolidate, frame};
 use betterlite_provider::openai_dispatch::{Options, QuotedCost, completion};
-use betterlite_provider::prepared::deployment::{Deployment, StreamContext, StreamPrices};
+use betterlite_provider::prepared::deployment::{Deployment, StreamContext};
 use betterlite_secret_managers::secret_lookup::{SecretLookup, live::LiveSecrets};
 use futures_executor::block_on;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
@@ -359,14 +359,9 @@ const DEPLOYMENTS: &str = "model_list:
 
 #[tokio::test]
 async fn replays_the_deployment_prices() {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(DEPLOYMENTS)
-    .unwrap();
-    let prices = StreamPrices::from_config(&config);
     let ids = ["one", "two", "three", "four", "five"].map(String::from);
     let runtime = pricing_runtime(DEPLOYMENTS);
+    let prices = &runtime.stream_prices;
     let context = |name| StreamContext {
         runtime: Arc::clone(&runtime),
         pricing: prices.select(&ids, Some(name)),
@@ -601,6 +596,56 @@ fn replays_the_repeated_stream() {
 }
 
 #[rstest]
+#[case::all_day(
+    "litellm_params: {model: openai/gpt-4o}\n    model_info: {off_peak_pricing: {hours_utc: '00:00-00:00', input_cost_per_token: 0.000001, output_cost_per_token: 0.000002}}",
+    "",
+    "0.000009"
+)]
+#[case::scheduled_input_only(
+    "litellm_params: {model: openai/gpt-4o}\n    model_info: {off_peak_pricing: {hours_utc: '00:00-00:00', input_cost_per_token: 0.000001}}",
+    "",
+    "0.000025"
+)]
+#[case::cache_only(
+    "litellm_params: {model: openai/gpt-4o, cache_read_input_token_cost: 0.000002}",
+    r#","prompt_tokens_details":{"cached_tokens":3}"#,
+    "0.00002875"
+)]
+#[case::unknown_base(
+    "litellm_params: {model: openai/gpt-4o}\n    model_info: {base_model: my-custom-model}",
+    "",
+    "0.0000325"
+)]
+#[case::info_read(
+    "litellm_params: {model: openai/gpt-4o, input_cost_per_token: 0.00001, output_cost_per_token: 0.00002}\n    model_info: {cache_read_input_token_cost: 0.000002}",
+    r#","prompt_tokens_details":{"cached_tokens":3}"#,
+    "0.000066"
+)]
+#[case::info_write(
+    "litellm_params: {model: openai/gpt-4o, input_cost_per_token: 0.00001, output_cost_per_token: 0.00002}\n    model_info: {cache_creation_input_token_cost: 0.00003}",
+    r#","prompt_tokens_details":{"cache_write_tokens":2}"#,
+    "0.00013"
+)]
+#[case::labeled_tier(
+    "litellm_params: {model: openai/gpt-4o}\n    model_info: {tiered_pricing: [{tier: 1, label: first, range: [1, 100], input_cost_per_token: 0.00002}]}",
+    "",
+    "0.00012"
+)]
+#[case::per_image(
+    "litellm_params: {model: openai/gpt-4o, input_cost_per_token: 0.00001, output_cost_per_token: 0.00002, input_cost_per_image: 0.005}",
+    r#","prompt_tokens_details":{"text_tokens":5,"image_count":1}"#,
+    "0.00509"
+)]
+#[case::per_unit(
+    "litellm_params: {model: openai/gpt-4o, input_cost_per_token: 0.00001, output_cost_per_token: 0.00002, input_cost_per_character: 0.001, input_cost_per_query: 0.002, input_cost_per_audio_per_second: 0.004, input_cost_per_video_per_second: 0.008}",
+    r#","prompt_tokens_details":{"text_tokens":5,"character_count":3,"query_count":2,"audio_length_seconds":1.5,"video_length_seconds":2.5}"#,
+    "0.03309"
+)]
+#[case::search_pin(
+    "litellm_params: {model: openai/gpt-4o}\n    model_info: {base_model: gpt-4o-search-preview}",
+    r#","server_tool_use":{"web_search_requests":1}"#,
+    "0.0250325"
+)]
 #[case::info(
     "litellm_params: {model: openai/gpt-4o}\n    model_info: {input_cost_per_token: 0.00001}",
     "",
@@ -658,17 +703,62 @@ fn replays_the_repeated_stream() {
 )]
 #[tokio::test]
 async fn bills_deployment_usage(#[case] row: &str, #[case] details: &str, #[case] expected: &str) {
+    let context = deployment_context(row);
+    let source = usage_stream("gpt-4o", details);
+    let summary = stream_usage(context, UPLOAD, source.as_bytes()).await;
+    assert_cost(&summary, expected);
+}
+
+fn deployment_context(row: &str) -> StreamContext {
     let settings = format!("model_list:\n  - model_name: demo\n    {row}");
     let runtime = pricing_runtime(&settings);
-    let context = StreamContext {
+    StreamContext {
         pricing: runtime
             .stream_prices
             .select(&[String::from("demo")], Some("demo")),
         runtime,
         residency: None,
-    };
-    let source = usage_stream("gpt-4o", details);
-    let summary = stream_usage(context, UPLOAD, source.as_bytes()).await;
+    }
+}
+
+#[rstest]
+#[case::info_pin(
+    "input_cost_per_token: 0.00001, output_cost_per_token: 0.00002, base_model: gpt-4o",
+    "gpt-4o-2024-05-13",
+    "0.00009625"
+)]
+#[case::params_pin(
+    "input_cost_per_token: 0.00001, output_cost_per_token: 0.00002, base_model: gpt-4o-2024-05-13",
+    "null",
+    "0.00009625"
+)]
+#[case::priority_only("input_cost_per_token_priority: 0.00001", "null", "0.00005")]
+#[tokio::test]
+async fn bills_priority_rates(#[case] fields: &str, #[case] base: &str, #[case] expected: &str) {
+    let row = format!(
+        "litellm_params: {{model: openai/gpt-4o, {fields}}}\n    model_info: {{base_model: {base}}}"
+    );
+    let priority = include_bytes!("../../corpus/openai_chat_reply/stream-priority");
+    let summary = stream_usage(deployment_context(&row), UPLOAD, priority).await;
+    assert_cost(&summary, expected);
+}
+
+#[rstest]
+#[case::default_size("", "0.01009")]
+#[case::tool(
+    r#","tools":[{"type":"function"},{"type":"web_search_preview","search_context_size":"low"}]"#,
+    "0.00509"
+)]
+#[case::explicit(r#","web_search_options":{"search_context_size":"high"},"tools":[{"type":"web_search","search_context_size":"low"}]"#, "0.02009")]
+#[tokio::test]
+async fn bills_search_rates(#[case] options: &str, #[case] expected: &str) {
+    let context = deployment_context(
+        "litellm_params: {model: openai/gpt-4o, input_cost_per_token: 0.00001, output_cost_per_token: 0.00002, search_context_cost_per_query: {search_context_size_low: 0.005, search_context_size_medium: 0.01, search_context_size_high: 0.02}}",
+    );
+    let request =
+        format!(r#"{{"model":"gpt-4o","stream_options":{{"include_usage":true}}{options}}}"#);
+    let source = usage_stream("gpt-4o", r#","server_tool_use":{"web_search_requests":1}"#);
+    let summary = stream_usage(context, request.as_bytes(), source.as_bytes()).await;
     assert_cost(&summary, expected);
 }
 
@@ -720,14 +810,14 @@ async fn bills_regional_processing() {
     assert_cost(&summary, "0.00004675");
 }
 
+#[rstest]
+#[case::known("gpt-4o-search-preview")]
+#[case::unmapped("upstream-alias")]
 #[tokio::test]
-async fn bills_web_search() {
+async fn bills_web_search(#[case] served: &str) {
     let runtime = pricing_runtime("litellm_settings: {}");
     let request = br#"{"model":"gpt-4o-search-preview","stream_options":{"include_usage":true}}"#;
-    let source = usage_stream(
-        "gpt-4o-search-preview",
-        r#","server_tool_use":{"web_search_requests":1}"#,
-    );
+    let source = usage_stream(served, r#","server_tool_use":{"web_search_requests":1}"#);
     let summary = priced_usage(&runtime, request, source.as_bytes()).await;
     assert_cost(&summary, "0.0250325");
 }

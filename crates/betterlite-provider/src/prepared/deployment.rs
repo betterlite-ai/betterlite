@@ -4,13 +4,14 @@ use std::time::{Duration, TryFromFloatSecsError};
 use betterlite_bedrock::aws_endpoints::live_reads::AwsEnvironment;
 use betterlite_config::types::Config;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
+use betterlite_core::cost::completion::lookup::CatalogLookup as Prices;
+use betterlite_core::cost::context::{IdentityRequest, billing_model_name};
 use betterlite_http::proxy::transport_error::TransportError;
-use betterlite_models::controls::{call_params::DropParams, json_value::JsonValue};
-use betterlite_models::decisions::Json;
+use betterlite_models::controls::call_params::DropParams;
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_models::headers::affinity::AffinityError;
-use betterlite_models::model_registration::builtin::CACHE_PRICING_FIELDS;
-use betterlite_models::price_lookup::{PriceLookup as _, PricedModel};
-use betterlite_models::token_rates::deployment::DeploymentPricing;
+use betterlite_models::lookup::cost_map_keys::cost_map_backend_model;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::credentials::{DataResidency, infer_openai_data_residency};
 use indexmap::IndexMap;
@@ -22,76 +23,76 @@ use crate::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use crate::azure_dispatch::call::Composition;
 use crate::bedrock_dispatch::runtime::{BedrockRuntime, identity};
 use crate::legacy_dispatch::settings::LegacyInputs;
+use crate::operation::OperationError;
+use crate::provider::Provider;
 use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use crate::self_hosted_dispatch::runtime::SelfHostedRuntime;
-use crate::{operation::OperationError, prepared::body::convert, provider::Provider};
 // LiteLLM's DEFAULT_REQUEST_TIMEOUT_SECONDS
 const DEFAULT_TIMEOUT_SECONDS: f64 = 6000.0;
 const DEFAULT_OPENAI_BASE: &str = "https://api.openai.com/v1";
 const RESERVED_PARAMS: [&str; 3] = ["self", "params", "__class__"];
 pub struct StreamContext {
     pub runtime: Arc<AnthropicRuntime>,
-    pub pricing: Option<StreamPrice>,
+    pub pricing: Option<(Arc<Prices>, String)>,
     pub residency: Option<DataResidency>,
 }
-#[derive(Clone)]
-pub enum StreamPrice {
-    Base(String),
-    Custom(Arc<DeploymentPricing>),
+// Keep deployment keys separate from provider names, even if an upstream alias matches a key.
+pub struct StreamPrices {
+    pub rows: Vec<Option<String>>,
+    pub registered: Arc<Prices>,
+    pub catalog: Arc<Prices>,
 }
-impl StreamContext {
-    pub(crate) fn resolve(&self, configured: &str, served: &str) -> Option<PricedModel> {
-        let catalog = &self.runtime.lookup;
-        let lookup = |model: &str| catalog.effective_priced_model(model, Some("openai"));
-        let rates = match &self.pricing {
-            Some(StreamPrice::Base(base)) => return lookup(base),
-            Some(StreamPrice::Custom(price)) => price.as_ref(),
-            None => return lookup(served).or_else(|| lookup(configured)),
-        };
-        let mut priced = lookup(configured).unwrap_or_default();
-        let tiers = ["_priority", "_flex", "_balanced", "_ultrafast"];
-        priced.record.retain(|key, _| {
-            (rates.input_token.is_some() && CACHE_PRICING_FIELDS.contains(&key.as_str()))
-                || (rates.tiered_pricing.is_some() && key == "output_cost_per_token")
-                || tiers.iter().any(|tier| key.ends_with(tier))
-        });
-        priced.record.append(&mut convert(rates).ok()?);
-        priced.tiered_pricing = match &rates.tiered_pricing {
-            Some(table) => convert(table).ok()?,
-            None => Vec::new(),
-        };
-        Some(priced)
-    }
-}
-// Keep the same order as the server's deployment IDs, including unpriced rows.
-pub struct StreamPrices(Vec<Option<StreamPrice>>);
 impl StreamPrices {
-    #[must_use]
-    pub fn from_config(config: &Config) -> Self {
+    pub(crate) fn entries(
+        config: &Config,
+        catalog: &Prices,
+    ) -> serde_json::Result<(Vec<Option<String>>, Vec<u8>)> {
         let sections = &config.sections;
         let info = &sections.model_info_v1.deployments;
-        let prices = &sections.deployment_pricing_params;
         let pins = &sections.vertex_embedding_dispatch.deployments;
         let metadata = &sections.quality_router.deployments;
-        let entries = info.iter().zip(metadata).zip(pins).enumerate();
-        let rows = entries.map(|(index, ((model, detail), pin))| {
-            let rates = prices.deployment_rates(index, detail.input_cost_per_token)?;
-            if rates != DeploymentPricing::default() {
-                Some(StreamPrice::Custom(Arc::new(rates)))
-            } else if let Some(Json::Text(name)) = pin.0.get("base_model") {
-                Some(StreamPrice::Base(name.clone()))
-            } else {
-                model.base_model.clone().map(StreamPrice::Base)
+        let pricing = &sections.deployment_pricing_params;
+        let backend = |name: &str| catalog.resolved(name, Some("openai"));
+        let mut entries = JsonObject::new();
+        let mut rows = Vec::new();
+        let targets = config.model_list.iter().zip(info).zip(pins).zip(metadata);
+        for (index, (((deployment, detail), pin), rates)) in targets.enumerate() {
+            let params = &deployment.litellm_params;
+            let model = params.model.as_deref().unwrap_or_default();
+            let base = detail.base_model.clone().map_or(Json::Null, Json::Text);
+            let meta = JsonObject::from([("base_model".to_owned(), base)]);
+            let tier = cost_map_backend_model(&pin.0, &meta);
+            let mut selected = tier.map(str::to_owned);
+            if let Some(row) = pricing.configured_prices(index, rates.input_cost_per_token) {
+                let payload = row.payload(backend, model, tier.unwrap_or(model))?;
+                if !payload.is_empty() {
+                    entries.insert(format!("openai/stream-{index}"), Json::Object(payload));
+                    selected = Some(model.to_owned());
+                }
             }
-        });
-        Self(rows.collect())
+            rows.push(selected);
+        }
+        Ok((rows, serde_json::to_vec(&entries)?))
     }
     #[must_use]
-    pub fn select(&self, ids: &[String], id: Option<&str>) -> Option<StreamPrice> {
-        if ids.len() != self.0.len() {
-            return None;
-        }
-        self.0.get(identity(ids, id)?)?.clone()
+    pub fn select(&self, ids: &[String], id: Option<&str>) -> Option<(Arc<Prices>, String)> {
+        let index = identity(ids, id).filter(|_| ids.len() == self.rows.len())?;
+        let base = self.rows.get(index)?.as_ref()?;
+        let key = format!("openai/stream-{index}");
+        let request = IdentityRequest {
+            model: None,
+            response: None,
+            base_model: None,
+            region_name: None,
+            custom_pricing: Some(true),
+            custom_llm_provider: Some("openai"),
+            router_model_id: Some(&key),
+        };
+        let source = self.registered.as_ref();
+        Some(match billing_model_name(&request, source, source) {
+            Some(name) => (Arc::clone(&self.registered), name),
+            None => (Arc::clone(&self.catalog), base.clone()),
+        })
     }
 }
 // The trusted values a deployment hands to its provider; none of them come from the request body.
@@ -179,6 +180,7 @@ impl Deployment {
     }
     pub fn from_params(mut params: IndexMap<String, JsonValue>) -> Result<Self, DeploymentError> {
         params.retain(|name, _| !RESERVED_PARAMS.contains(&name.as_str()));
+        let affinity = params.shift_remove("provider_affinity_header");
         let mut text = |key| parse::text(params.shift_remove(key), key);
         let model = text("model")?.ok_or(DeploymentError::MissingModel)?;
         let api_base = text("api_base")?.unwrap_or_else(|| String::from(DEFAULT_OPENAI_BASE));
@@ -195,9 +197,7 @@ impl Deployment {
             additional_drop_params: Vec::new(),
             global_drop_params: false,
             openai_system_messages_first: false,
-            provider_affinity_header: parse::affinity_header(
-                params.shift_remove("provider_affinity_header"),
-            )?,
+            provider_affinity_header: parse::affinity_header(affinity)?,
             anthropic: None,
             regional: None,
             self_hosted: None,

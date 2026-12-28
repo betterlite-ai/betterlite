@@ -1,17 +1,14 @@
 use crate::bedrock_dispatch::frames::projection::ReportedUsage;
 use crate::openai_dispatch::{Image, Options, ReportedCost};
 use crate::prepared::{body::convert, deployment::StreamContext};
-use crate::pricing::grounding::{GroundingPricing, ProviderFormulas};
 use betterlite_core::cost::usage::tiers::resolve_billable_service_tier;
 use betterlite_http::{error::HttpError, proxy::stream::BodyStream};
-use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_models::token_cost::{GenericCostRequest, generic_cost_per_token};
-use betterlite_models::tool_fees::billing::{self, BuiltInToolBilling, BuiltInToolRequest};
-use betterlite_models::tool_fees::prices::ToolPrices;
+use betterlite_models::tool_fees::{ports::ToolPriceSource as _, scalar::web_search_rate};
 use betterlite_models::tool_signals::kwargs::get_web_search_options;
-use betterlite_models::tool_signals::response::ToolBillingResponse;
-use betterlite_models::{decisions::Json, model_registration::JsonObject};
+use betterlite_models::tool_signals::response::{ToolBillingResponse, includes_web_search_call};
+use betterlite_models::{cost_usage::CostUsage, decisions::Json, model_registration::JsonObject};
 use betterlite_openai::text_completion_stream::{chat_chunk, without_nulls};
 use betterlite_openai::{chat::ChatRequest, chat_choices::wire::StreamChoice};
 use betterlite_prompts::media::{inline::RemoteMediaFetcher as Fetch, limits::MAX_REMOTE_URLS};
@@ -19,11 +16,14 @@ use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::provider_chunk_decode::chunk::{ProviderChunk, ProviderKind};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
-use betterlite_streaming::provider_chunk_decode::wrapper::WrapperError;
-use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
+use betterlite_streaming::provider_chunk_decode::wrapper::{
+    StreamSetup, StreamWrapper, WrapperError,
+};
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
-use betterlite_streaming::stream_chunk_shaping::records::JsonValue;
-use betterlite_streaming::stream_chunk_shaping::records::{StreamChunk, StreamOptions, Usage};
+use betterlite_streaming::stream_chunk_shaping::records::{
+    JsonObject as ShapingJsonObject, StreamChunk, StreamOptions,
+};
+use betterlite_streaming::stream_chunk_shaping::records::{JsonValue, Usage};
 use betterlite_streaming::stream_usage_assembly::{UsageTokenCounter, wire};
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use betterlite_streaming::streamed_response_assembly::response::{ChatResponse, Response};
@@ -34,8 +34,7 @@ use chrono::DateTime;
 use futures_util::{Stream, StreamExt as _, TryStreamExt as _};
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
-use serde_with::skip_serializing_none;
-use std::{collections::BTreeMap, fmt::Display, io, sync::Mutex};
+use std::{fmt::Display, io, sync::Mutex};
 use uuid::Uuid;
 mod reasoning;
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
@@ -60,6 +59,20 @@ where
     .frames(chunks)
 }
 impl WrapperSource<'_> {
+    pub(crate) fn reader(name: &str, model: String, flags: Option<StreamOptions>) -> StreamWrapper {
+        let setup = StreamSetup {
+            model,
+            stream_options: flags,
+            merge_reasoning_in_choices: false,
+            is_function_call: false,
+            base_hidden_params: ShapingJsonObject::new(),
+            repeated_chunk_limit: REPEATED_CHUNK_LIMIT,
+            now: system_instant,
+            next_id: Uuid::new_v4,
+        };
+        StreamWrapper::new(name, setup)
+    }
+
     #[must_use]
     pub fn frames<S, E>(self, chunks: S) -> BodyStream
     where
@@ -70,7 +83,7 @@ impl WrapperSource<'_> {
         let options = given.map(|input| StreamOptions {
             include_usage: input.include_usage == Some(true),
         });
-        let mut stream = reader(self.provider, self.model.to_owned(), options);
+        let mut stream = Self::reader(self.provider, self.model.to_owned(), options);
         stream.decode.kind = self.kind;
         let provider = self.provider.to_owned();
         async_stream::try_stream! {
@@ -95,19 +108,6 @@ impl WrapperSource<'_> {
         }.boxed()
     }
 }
-pub(crate) fn reader(name: &str, model: String, flags: Option<StreamOptions>) -> StreamWrapper {
-    let setup = StreamSetup {
-        model,
-        stream_options: flags,
-        merge_reasoning_in_choices: false,
-        is_function_call: false,
-        base_hidden_params: BTreeMap::new(),
-        repeated_chunk_limit: REPEATED_CHUNK_LIMIT,
-        now: system_instant,
-        next_id: Uuid::new_v4,
-    };
-    StreamWrapper::new(name, setup)
-}
 fn frame(wrapper: &StreamWrapper, chunk: &StreamChunk) -> serde_json::Result<Option<Vec<u8>>> {
     let counted = reasoning::with_reasoning_details(chunk, &wrapper.shaper.chunks);
     let current = counted.as_ref().unwrap_or(chunk);
@@ -120,7 +120,7 @@ fn failed(provider: &str, error: &dyn Display, stage: &'static str) -> HttpError
     tracing::warn!(message = %error, stage, "the {provider} provider stream failed");
     HttpError::Timeout
 }
-#[skip_serializing_none]
+#[serde_with::skip_serializing_none]
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(crate) struct Event {
@@ -192,8 +192,7 @@ impl Event {
         Ok(())
     }
 }
-fn price(context: &StreamContext, options: &Options, chat: &ChatResponse) -> Option<ReportedCost> {
-    let source = &chat.usage;
+fn counters(source: &wire::Usage) -> Option<(CostUsage, PromptExtras)> {
     let mut usage: CostUsage = convert(source).ok()?;
     usage.completion_details = convert(&source.completion_tokens_details).ok()?;
     let mut extras = PromptExtras::default();
@@ -203,52 +202,53 @@ fn price(context: &StreamContext, options: &Options, chat: &ChatResponse) -> Opt
         extras.cache_write_tokens = info.cache_write_tokens;
         extras.cache_creation_tokens = info.cache_creation_tokens;
         extras.cache_creation_token_details = convert(&info.cache_creation_token_details).ok()?;
-        extras.cached_tokens_details = convert(info.extra.get("cached_tokens_details")).ok()?;
+        let fields = &info.extra;
+        extras.cached_tokens_details = convert(fields.get("cached_tokens_details")).ok()?;
+        extras.character_count = convert(fields.get("character_count")).ok()?;
+        extras.image_count = convert(fields.get("image_count")).ok()?;
+        extras.query_count = convert(fields.get("query_count")).ok()?;
+        extras.audio_length_seconds = convert(fields.get("audio_length_seconds")).ok()?;
+        extras.video_length_seconds = convert(fields.get("video_length_seconds")).ok()?;
     }
+    Some((usage, extras))
+}
+fn price(context: &StreamContext, options: &Options, chat: &ChatResponse) -> Option<ReportedCost> {
+    let (usage, extras) = counters(&chat.usage)?;
+    let body = without_nulls(serde_json::to_value(chat).ok()?);
+    let response = ToolBillingResponse::Chat(serde_json::from_value(body).ok()?);
+    let search = get_web_search_options(&convert(options).ok()?).ok()?;
     let served = chat.hidden_params.get("provider_response_model");
     let model = served.and_then(JsonValue::as_str).unwrap_or(&chat.model);
+    let runtime = &context.runtime;
     let requested = options.service_tier.as_deref();
     let tier = resolve_billable_service_tier(requested, chat.service_tier.as_deref());
     let region: Option<String> = convert(context.residency).ok()?;
-    let input = GenericCostRequest {
-        model,
-        custom_llm_provider: Some("openai"),
-        usage: &usage,
-        prompt_extras: &extras,
-        supplied_pricing: Some(&context.resolve(&options.model, model)?),
-        service_tier: tier.as_deref(),
-        data_residency: region.as_deref(),
-        vertex_location: None,
-        moment: DateTime::from_timestamp(chat.created, 0)?,
-    };
-    let runtime = &context.runtime;
-    let cost = generic_cost_per_token(&input, &runtime.lookup, &runtime.database).ok()?;
-    let tokens = cost.prompt_cost.checked_add(cost.completion_cost)?;
-    let fees = tools(context, options, chat, model)?;
-    let total = runtime.adjust(tokens.checked_add(fees)?)?;
-    (total > Decimal::ZERO).then_some(ReportedCost::Number(total))
-}
-fn tools(ctx: &StreamContext, opts: &Options, chat: &ChatResponse, model: &str) -> Option<Decimal> {
-    let mut params = billing::BuiltInToolParams::default();
-    let body = without_nulls(serde_json::to_value(chat).ok()?);
-    params.web_search_options = get_web_search_options(&opts.params).ok()?;
-    let policy = GroundingPricing {
-        formulas: ProviderFormulas,
-        model_key: Some(model),
-    };
-    let billing = BuiltInToolBilling {
-        source: &ctx.runtime.lookup,
-        policy: &policy,
-        prices: &ToolPrices::PINNED,
-    };
-    let request = BuiltInToolRequest {
-        model,
-        custom_llm_provider: Some("openai"),
-        response: &ToolBillingResponse::Chat(serde_json::from_value(body).ok()?),
-        google_maps_requests: None,
-        params: &params,
-    };
-    billing.cost_for_built_in_tools(&request).ok()
+    let catalog = &runtime.stream_prices.catalog;
+    let fallback = [(catalog, model), (catalog, options.model.as_str())];
+    let first = context.pricing.iter().map(|(map, key)| (map, key.as_str()));
+    for (source, name) in first.chain(fallback) {
+        let input = GenericCostRequest {
+            model: name,
+            custom_llm_provider: Some("openai"),
+            usage: &usage,
+            prompt_extras: &extras,
+            supplied_pricing: None,
+            service_tier: tier.as_deref(),
+            data_residency: region.as_deref(),
+            vertex_location: None,
+            moment: DateTime::from_timestamp(chat.created, 0)?,
+        };
+        if let Ok(cost) = generic_cost_per_token(&input, source.as_ref(), &runtime.database) {
+            let tokens = cost.prompt_cost.checked_add(cost.completion_cost)?;
+            let info = includes_web_search_call(&response)
+                .then(|| source.model_info(name, Some("openai")).ok())
+                .flatten();
+            let fees = web_search_rate(search.as_ref(), info.as_ref()).ok()?;
+            let total = runtime.adjust(tokens.checked_add(fees)?)?;
+            return (total > Decimal::ZERO).then_some(ReportedCost::Number(total));
+        }
+    }
+    None
 }
 #[derive(Debug, Default)]
 pub struct StreamUsageState {
@@ -267,14 +267,15 @@ impl StreamUsageState {
         }
     }
     pub(crate) fn apply(&self, usage: &mut wire::Usage) {
-        if let Some(count) = self.reasoning_tokens() {
-            let capped = count.min(usage.completion_tokens);
-            let details = usage.completion_tokens_details.get_or_insert_default();
-            if details.reasoning_tokens.is_none() {
-                details.reasoning_tokens = Some(capped);
-                let text = usage.completion_tokens.saturating_sub(capped);
-                details.text_tokens = details.text_tokens.or(Some(text));
-            }
+        let Some(reasoning) = self.reasoning_tokens() else {
+            return;
+        };
+        let capped = reasoning.min(usage.completion_tokens);
+        let text = usage.completion_tokens.saturating_sub(capped);
+        let details = usage.completion_tokens_details.get_or_insert_default();
+        if details.reasoning_tokens.is_none() {
+            details.reasoning_tokens = Some(capped);
+            details.text_tokens = details.text_tokens.or(Some(text));
         }
     }
     fn reasoning_tokens(&self) -> Option<i64> {

@@ -1,10 +1,12 @@
+use betterlite_tokenizer::count::{Counter, error::CountError, runtime::runtime_counter};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use betterlite_anthropic::{credentials::AnthropicSettings, option_primitives::OptionDefaults};
+use betterlite_anthropic::credentials::AnthropicSettings;
+use betterlite_anthropic::option_primitives::OptionDefaults;
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
-use betterlite_config::cost_adjustments::{AdjustmentKind, Settings};
+use betterlite_config::cost_adjustments::{AdjustmentKind as Kind, Settings};
 use betterlite_config::sections::anthropic_capability_catalog::Settings as Budgets;
 use betterlite_config::sections::anthropic_completion::OptionValues;
 use betterlite_config::sections::anthropic_option_primitives::OptionValues as PrimitiveOptionValues;
@@ -17,7 +19,8 @@ use betterlite_core::api::{anthropic_beta_config::BetaConfigLoader, api_boundari
 use betterlite_core::cost::completion::lookup::CatalogLookup as Prices;
 use betterlite_core::cost::completion::lookup::{LookupError, LookupSettings, NoHfConfig};
 use betterlite_cost::adjustments::apply_cost_adjustment;
-use betterlite_http::{proxy::ProxiedClient, user_url::validate::SystemResolver};
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::user_url::validate::SystemResolver;
 use betterlite_models::catalog::{BundledCatalog, CatalogError, ModelCatalog};
 use betterlite_models::fireworks_catalog_metadata::Catalog;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
@@ -31,7 +34,6 @@ use betterlite_redact::error::RedactionError;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
-use betterlite_tokenizer::count::{Counter, error::CountError, runtime::runtime_counter};
 use betterlite_tokenizer::engine::tiktoken::{Encoding, TiktokenEngine};
 use betterlite_tokenizer::engine::{Engine, assets::bundled, error::EngineError};
 use jiff::tz::TimeZoneDatabase;
@@ -45,7 +47,7 @@ use crate::anthropic_dispatch::gateway::logging::TracingStreamLogger;
 use crate::bedrock_dispatch::runtime::{BedrockRuntime, user_urls};
 use crate::bedrock_dispatch::transform::{Inputs, Payload, assemble};
 use crate::operation::OperationError;
-use crate::prepared::deployment::StreamPrices;
+use crate::prepared::deployment::StreamPrices as Rates;
 
 pub struct AnthropicBases {
     pub globals: Globals,
@@ -76,8 +78,7 @@ pub struct AnthropicRuntime {
     pub settings: AnthropicSettings,
     pub beta: Arc<BetaConfigLoader>,
     pub catalog: Arc<ModelCatalog>,
-    pub stream_prices: StreamPrices,
-    pub lookup: Prices,
+    pub stream_prices: Rates,
     pub adjustments: Settings,
     pub database: TimeZoneDatabase,
     pub map: ModelCostMap,
@@ -121,22 +122,14 @@ impl AnthropicRuntime {
         assemble(inputs, self, &mut capabilities, &catalogs).await
     }
     pub(crate) fn adjust(&self, cost: Decimal) -> Option<Decimal> {
-        let provider = Some("openai");
-        let discount = apply_cost_adjustment(
-            AdjustmentKind::Discount,
-            cost,
-            provider,
-            &self.adjustments.cost_discount_config,
-        )
-        .ok()?;
-        let margin = apply_cost_adjustment(
-            AdjustmentKind::Margin,
-            discount.final_cost,
-            provider,
-            &self.adjustments.cost_margin_config,
-        )
-        .ok()?;
-        Some(margin.final_cost)
+        let rates = &self.adjustments;
+        let apply = |kind, amount, entries| {
+            apply_cost_adjustment(kind, amount, Some("openai"), entries)
+                .ok()
+                .map(|value| value.final_cost)
+        };
+        let net = apply(Kind::Discount, cost, &rates.cost_discount_config)?;
+        apply(Kind::Margin, net, &rates.cost_margin_config)
     }
     pub fn new(
         config: &Config,
@@ -153,9 +146,8 @@ impl AnthropicRuntime {
             bases: AnthropicBases::new(config),
             settings: settings(config),
             beta,
-            lookup: prices(config, &bytes, Arc::clone(&catalog))?,
+            stream_prices: prices(config, &bytes, &catalog)?,
             catalog,
-            stream_prices: StreamPrices::from_config(config),
             map: ModelCostMap::parse(&bytes)?,
             patterns: CandidatePatterns::new()?,
             source: serde_json::from_slice(&bytes)?,
@@ -231,8 +223,8 @@ fn settings(config: &Config) -> AnthropicSettings {
         anthropic_version: AnthropicSettings::default().anthropic_version,
     }
 }
-fn prices(config: &Config, raw: &[u8], catalog: Arc<ModelCatalog>) -> Result<Prices, LookupError> {
-    let settings = LookupSettings {
+fn prices(config: &Config, raw: &[u8], models: &Arc<ModelCatalog>) -> Result<Rates, RuntimeError> {
+    let setup = || LookupSettings {
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),
         environment: environment(config),
@@ -240,7 +232,15 @@ fn prices(config: &Config, raw: &[u8], catalog: Arc<ModelCatalog>) -> Result<Pri
         globals: GlobalCredentials::from(config),
         normalizers: name_normalizers(),
     };
-    Prices::new(raw, catalog, settings)
+    let lookup = |entries: &[u8]| Prices::new(entries, Arc::clone(models), setup()).map(Arc::new);
+    let bundled = lookup(raw)?;
+    let (rows, entries) = Rates::entries(config, &bundled)?;
+    let registered = lookup(&entries)?;
+    Ok(Rates {
+        rows,
+        registered,
+        catalog: bundled,
+    })
 }
 fn engine() -> Result<Engine, RuntimeError> {
     let encoding = Encoding::Cl100kBase;

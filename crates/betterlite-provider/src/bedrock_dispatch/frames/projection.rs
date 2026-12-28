@@ -1,7 +1,7 @@
 use super::{DONE, encode, events, failure::Failure, usage::UsageRecord};
 use crate::openai_dispatch::{Options, ReportedCost};
 use crate::prepared::deployment::StreamContext;
-use crate::stream_frames::{Event, ProviderOrigin, StreamUsageState as State, reader};
+use crate::stream_frames::{Event, ProviderOrigin, StreamUsageState as State, WrapperSource};
 use betterlite_bedrock::converse_events::response::{ConverseChunk, ConverseDelta};
 use betterlite_bedrock::{converse_usage::Usage as ConverseUsage, invoke_events::DecoderClock};
 use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
@@ -56,14 +56,15 @@ pub(super) struct TextDelta {
 }
 impl From<ConverseChunk> for Frame<ConverseDelta, ConverseUsage> {
     fn from(chunk: ConverseChunk) -> Self {
+        let choice = Choice {
+            delta: chunk.delta,
+            index: chunk.index,
+            finish_reason: chunk.finish_reason,
+        };
         Self {
             id: Some(chunk.id),
             model: Some(chunk.model),
-            choices: [Choice {
-                delta: chunk.delta,
-                index: chunk.index,
-                finish_reason: chunk.finish_reason,
-            }],
+            choices: [choice],
             usage: chunk.usage,
         }
     }
@@ -133,8 +134,7 @@ fn record_usage_summary(shaper: &mut ChunkShaper, chunk: StreamChunk) {
     total.total_tokens = total.prompt_tokens.saturating_add(total.completion_tokens);
     let writes = (CACHE_CREATION, counts.cache_creation);
     for (name, count) in [writes, (CACHE_READ, counts.cache_read)] {
-        if let Some(value) = count {
-            let counter = JsonValue::Number(Number::from(value));
+        if let Some(counter) = count.map(Number::from).map(JsonValue::Number) {
             total.extra.insert(name.to_owned(), counter);
         }
     }
@@ -220,7 +220,7 @@ pub fn consolidate(body: BodyStream, request: &[u8], context: Option<StreamConte
     let mut options = from_slice::<Options>(request).unwrap_or_default();
     Box::pin(async_stream::try_stream! {
         let (mut input, mut remaining) = (events(body), TransportLimits::DEFAULT.body_bytes);
-        let mut stream = reader("openai", options.model.clone(), options.stream_options.take());
+        let mut stream = WrapperSource::reader("openai", options.model.clone(), options.stream_options.take());
         let (mut chunks, mut cost, mut summary) = (Vec::new(), None, None);
         while let Some(bytes) = input.try_next().await.map_err(io::Error::other)? {
             let mut row: Event = from_slice(&bytes)?;

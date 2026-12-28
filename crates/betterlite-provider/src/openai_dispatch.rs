@@ -1,5 +1,4 @@
 use betterlite_http::proxy::{ProxiedClient, StreamResponse};
-use betterlite_models::model_registration::JsonObject;
 use betterlite_models::{controls::json_value::JsonValue, cost_breakdown::CostBreakdown};
 use betterlite_openai::chat::response::{ChatResponse, ChatUsage};
 use betterlite_openai::credentials::stream_options::apply_stream_options;
@@ -33,10 +32,9 @@ use crate::prepared::body::headers::openai_headers;
 use crate::prepared::body::{authorization_value, chat_fields, encode, parse, request_fields};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedKind, PreparedRequest, Upstream};
-use crate::provider::Adapter;
 use crate::regional_host_dispatch::gateway::prepare::TEXT_COMPLETION_STREAM_ABSENT as SENTINEL;
-use crate::stream_frames::image_tokens;
 use crate::transform_retry::{TransformRetry, send_with_retry};
+use crate::{provider::Adapter, stream_frames::image_tokens};
 pub mod call;
 pub mod compose;
 pub mod dispatch;
@@ -110,12 +108,10 @@ impl Adapter for OpenAi {
                 if matches!(prepared.kind(), PreparedKind::Stream(_)) {
                     return Err(unsupported());
                 }
-                completion(&checked.body, chat.client_model.as_deref())
-                    .map(OperationResult::Chat)
-                    .map_err(|source| OperationError::Decode {
-                        operation: "chat",
-                        source,
-                    })
+                let reply = completion(&checked.body, chat.client_model.as_deref());
+                let operation = "chat";
+                let result = reply.map(OperationResult::Chat);
+                result.map_err(|source| OperationError::Decode { operation, source })
             }
             (PreparedKind::Stream(_), Streaming(response)) => {
                 Ok(OperationResult::Stream(Box::new(response)))
@@ -152,15 +148,23 @@ pub(crate) enum ReportedCost {
     Number(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal),
     Breakdown(Box<CostBreakdown>),
 }
-#[derive(Default, Deserialize)]
+#[serde_with::skip_serializing_none]
+#[derive(Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Options {
     pub(crate) model: String,
     pub(crate) stream_options: Option<StreamOptions>,
-    #[serde(flatten)]
-    pub(crate) params: JsonObject,
     pub(crate) service_tier: Option<String>,
+    #[serde(skip_serializing)]
     pub(crate) messages: Option<Vec<Message>>,
+    pub(crate) web_search_options: Option<Search>,
+    pub(crate) tools: Option<Vec<Search>>,
+}
+#[serde_with::skip_serializing_none]
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Search {
+    r#type: Option<String>,
+    search_context_size: Option<String>,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -271,11 +275,8 @@ fn chat_request(
         body_limit: None,
     };
     // LiteLLM's for _ in range(2) resend loop runs only when litellm.drop_params is on
-    let retry = if deployment.global_drop_params {
-        TransformRetry::bounded(2)?
-    } else {
-        TransformRetry::DISABLED
-    };
+    let attempts = if deployment.global_drop_params { 2 } else { 1 };
+    let retry = TransformRetry::bounded(attempts)?;
     Ok(wrap(Box::new(PreparedChat {
         http,
         retry,
@@ -290,9 +291,8 @@ fn embedding_request(
     object.insert("model".to_owned(), JsonValue::Text(embedding.model.clone()));
     object.shift_remove("mock_response");
     object.shift_remove("mock_tool_calls");
-    let key = deployment
-        .credential()
-        .ok_or(OperationError::MissingApiKey)?;
+    let credential = deployment.credential();
+    let key = credential.ok_or(OperationError::MissingApiKey)?;
     let mut headers = HeaderMap::new();
     headers.insert(AUTHORIZATION, authorization_value(key.expose_secret())?);
     headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
