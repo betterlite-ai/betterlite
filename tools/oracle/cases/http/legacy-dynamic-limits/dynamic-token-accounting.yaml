@@ -4,16 +4,20 @@ config: |
   general_settings:
     master_key: oracle-master
     token_rate_limit_type: output
-  litellm_settings:
-    callbacks: [dynamic_rate_limiter_v3]
-  model_list:
-    - model_name: limited-chat
-      litellm_params:
-        model: openai/gpt-4o-mini
-        api_base: "{{upstream}}"
-        api_key: oracle-key
-        tpm: 10
-  router_settings: {num_retries: 0}
+  # Keep numeric limits and retries out of the database fixture's root config rewrite.
+  include: [inference.yaml]
+config_files:
+  inference.yaml: |
+    litellm_settings:
+      callbacks: [dynamic_rate_limiter_v3]
+    model_list:
+      - model_name: limited-chat
+        litellm_params:
+          model: openai/gpt-4o-mini
+          api_base: "{{upstream}}"
+          api_key: oracle-key
+          tpm: 10
+    router_settings: {num_retries: 0}
 env: {}
 database:
   seed:
