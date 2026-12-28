@@ -158,6 +158,9 @@ async fn binary_response(#[case] file: &str, #[case] media: &str) {
     let mut result = bytes_reply(bytes);
     result
         .headers
+        .insert(CONTENT_TYPE, HeaderValue::from_static("application/custom"));
+    result
+        .headers
         .insert("x-result", HeaderValue::from_static("custom"));
     let fixture = Fixture::new(FakeProcessing::replying(result));
     let path = format!("{FILES}/{file}/content");
@@ -172,7 +175,7 @@ async fn binary_response(#[case] file: &str, #[case] media: &str) {
     );
     let calls = fixture.processing.processed();
     let ContainerRequestData::Json(data) = &calls[0].data else {
-        panic!("expected JSON")
+        panic!("expected JSON");
     };
     assert_eq!(data["file_id"].as_str(), Some(file));
 }
@@ -196,7 +199,7 @@ async fn upload_response() {
     assert_eq!(calls[0].route_type, "aupload_container_file");
     assert_eq!(fixture.access.events()[0], "check:box:alice:openai");
     let ContainerRequestData::Form(data) = &calls[0].data else {
-        panic!("expected form")
+        panic!("expected form");
     };
     let text = |value: &str| ContainerFormValue::Field(FormValue::Text(value.to_owned()));
     assert_eq!(data["container_id"], text("cntr-upstream"));

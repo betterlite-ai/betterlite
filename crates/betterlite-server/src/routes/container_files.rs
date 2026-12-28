@@ -1,4 +1,5 @@
 mod processing;
+mod tests;
 
 use std::sync::Arc;
 use std::time::Instant;

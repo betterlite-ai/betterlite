@@ -5,6 +5,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::header::ALLOW;
 use axum::http::{Method, Request, StatusCode};
+use betterlite_config::loader::ConfigLoader;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
 use rstest::rstest;
@@ -16,7 +17,6 @@ use crate::api::batch_create_route::tests::answer_of;
 use crate::api::container_file_requests::tests::support::{
     FakeProcessing, bytes_reply, json_reply,
 };
-use crate::app::tests::master_key_config;
 use crate::routes::tests::{router, state_in};
 
 #[rstest]
@@ -32,12 +32,12 @@ async fn route_aliases(
     #[case] expected: &str,
     #[values("", "/v1")] prefix: &str,
 ) {
-    let reply = if path == CONTENT {
+    let result = if path == CONTENT {
         bytes_reply(b"raw")
     } else {
         json_reply()
     };
-    let fixture = Fixture::new(FakeProcessing::replying(reply));
+    let fixture = Fixture::new(FakeProcessing::replying(result));
     let uri = format!("{prefix}{path}");
     let response = fixture.send(request(method, &uri, FILE_PART)).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -85,7 +85,12 @@ async fn mounted_list_preserves_query() {
         ),
         ("OPENAI_API_KEY".to_owned(), "sk-upstream".to_owned()),
     ]);
-    let state = state_in(&master_key_config(), env);
+    let config = ConfigLoader {
+        lookup: env.clone(),
+    }
+    .load("model_list: []\ngeneral_settings: {master_key: sk-master}\n")
+    .unwrap();
+    let state = state_in(&config, env);
     let app = router(state, Router::new(), Router::new());
     let call = Request::get("/v1/containers/box/files?order=asc&limit=2&limit=001&junk=x&after=f")
         .header("authorization", "Bearer sk-master")

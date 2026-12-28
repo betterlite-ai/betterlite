@@ -15,6 +15,7 @@ use betterlite_openai::api::container_contracts::catalog::ContainerEndpoint;
 use betterlite_openai::containers::container_file_http::ContainerFileHttpError;
 use betterlite_openai::containers::container_file_http::request::parse_method;
 use betterlite_openai::containers::container_file_http::transport::ContainerMethod;
+use betterlite_openai::openai_base_config::Object;
 use indexmap::IndexMap;
 
 use super::container_file_requests::requests::{ContainerFileRequests, UploadRequest};
@@ -127,7 +128,7 @@ async fn upload(
         Err(error) => return detail_response(400, error.detail()),
     };
     // Only the names are needed to prevent client overrides of the configured provider destination.
-    let fields = form
+    let fields: Object = form
         .items
         .iter()
         .map(|part| {
@@ -135,7 +136,9 @@ async fn upload(
             (name.to_owned(), JsonValue::Null)
         })
         .collect();
-    if let Err(response) = validate_destination(&fields) {
+    if fields.contains_key("file")
+        && let Err(response) = validate_destination(&fields)
+    {
         return *response;
     }
     let input = UploadRequest {

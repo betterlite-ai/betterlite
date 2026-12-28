@@ -1,11 +1,14 @@
 use std::sync::Arc;
 
+use axum::body::to_bytes;
 use axum::http::{HeaderValue, Method, StatusCode};
 use rstest::rstest;
 
 use super::{Fixture, request};
 use crate::api::container_file_requests::ContainerRequestData;
-use crate::api::container_file_requests::tests::support::{FakeProcessing, json_reply};
+use crate::api::container_file_requests::tests::support::{
+    FakeProcessing, bytes_reply, json_reply,
+};
 
 #[rstest]
 #[case::header("azure", "azure")]
@@ -36,7 +39,7 @@ async fn json_access(#[case] header: &str, #[case] chosen: &str) {
     );
     let calls = fixture.processing.processed();
     let ContainerRequestData::Json(data) = &calls[0].data else {
-        panic!("expected JSON")
+        panic!("expected JSON");
     };
     assert_eq!(data["container_id"].as_str(), Some("cntr-upstream"));
     assert_eq!(data["file_id"].as_str(), Some("doc"));
@@ -59,5 +62,18 @@ async fn no_params_picks_provider() {
     assert_eq!(
         fixture.processing.processed()[0].data,
         ContainerRequestData::Json(serde_json::from_str(expected).unwrap())
+    );
+}
+
+#[tokio::test]
+async fn passes_through_reply() {
+    let fixture = Fixture::new(FakeProcessing::replying(bytes_reply(b"raw reply")));
+    let response = fixture
+        .send(request(Method::GET, "/containers/box/files", ""))
+        .await;
+    assert_eq!(response.headers()["x-litellm-call-id"], "call-1");
+    assert_eq!(
+        to_bytes(response.into_body(), 100).await.unwrap().as_ref(),
+        b"raw reply"
     );
 }

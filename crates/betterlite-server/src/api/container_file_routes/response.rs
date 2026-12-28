@@ -12,8 +12,7 @@ impl IntoResponse for ContainerFileRequestError {
     fn into_response(self) -> Response {
         match self {
             Self::AccessDenied(_) => detail_response(403, "Forbidden"),
-            Self::Form(error) => detail_response(400, &error.to_string()),
-            Self::MissingFileField => detail_response(400, &self.to_string()),
+            Self::Form(_) | Self::MissingFileField => detail_response(400, &self.to_string()),
             Self::Processing(exception) => exception_response(&exception),
         }
     }
