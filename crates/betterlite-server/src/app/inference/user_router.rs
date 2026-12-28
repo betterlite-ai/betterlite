@@ -22,8 +22,12 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_router::retry_policy::policy::{RetryPolicies, RetryPolicy};
+use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::search_tool_routing::entry::{SearchToolEntry, search_tools_from_value};
+use betterlite_router_ports::completion_ports::fallbacks::{FallbacksAdapter, FallbacksConfig};
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
+use betterlite_sdk::router_completion::ports::FallbackRuns;
 use rand::SeedableRng as _;
 use rand::rngs::{StdRng, SysRng};
 use tokio::task::JoinSet;
@@ -31,12 +35,14 @@ use tokio::task::JoinSet;
 use self::admission::{load_config, router_parts};
 use self::error::UserRouterError;
 use crate::app::inference::router_calls::{RouterCalls, calls_over};
-use crate::app::inference::router_completion::{RouterSeam, assemble_completion};
+use crate::app::inference::router_completion::{RouterPortError, RouterSeam, assemble_completion};
 use crate::health_access_and_connections::credential_scope::reject_os_environ_references;
 use crate::proxy_router::handle::RouterHandle;
 use crate::routes::chat::streaming::ChatCalls;
+use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
 use crate::routing::io_token_limits::Runtime as RoutingRuntime;
 use crate::routing::routing_value_store::wall_clock;
+use crate::routing::{retry_policy, routing_timeouts};
 use crate::server::chat_setup::chat_executor_over;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::shared_state::CACHE_MAX_SIZE_PER_ITEM_KIB;
@@ -51,6 +57,7 @@ pub struct UserRouterSource {
 pub struct UserRouter {
     pub router: Arc<RouterHandle>,
     pub calls: Arc<RouterCalls>,
+    pub(super) search_fallbacks: Arc<dyn FallbackRuns>,
 }
 
 // the user's Config with the deployments resolved by the same startup step as the proxy's
@@ -171,13 +178,58 @@ fn assemble(state: &Arc<ServerState>, loaded: LoadedConfig) -> Result<UserRouter
     };
     // its checks stay off litellm.callbacks: LiteLLM keeps the first logger of each check class there, so a later router's never logs
     let completion = assemble_completion(state, &seam)
-        .map_err(|source| UserRouterError::Completion(Box::new(source)))?
-        .assembled;
-    let calls = calls_over(state, &seam, completion)
+        .map_err(|source| UserRouterError::Completion(Box::new(source)))?;
+    let fallbacks = search_fallbacks(state, &seam, completion.services)
+        .map_err(|source| UserRouterError::Completion(Box::new(source)))?;
+    let calls = calls_over(state, &seam, completion.assembled)
         .map_err(|source| UserRouterError::Calls(Box::new(source)))?;
     Ok(UserRouter {
         router,
         calls: Arc::new(calls),
+        search_fallbacks: Arc::new(fallbacks),
+    })
+}
+
+// Search retries use tool availability, so the outer walk must never repeat an exhausted group.
+fn search_fallbacks(
+    state: &Arc<ServerState>,
+    seam: &RouterSeam<'_>,
+    services: Arc<dyn RouteServices>,
+) -> Result<FallbacksAdapter, RouterPortError> {
+    let sections = &seam.config.sections;
+    let timeouts = routing_timeouts::resolve(&sections.routing_timeouts)
+        .map_err(|source| RouterPortError::Timeouts(Box::new(source)))?;
+    let policies = RetryPolicies {
+        global: Some(RetryPolicy {
+            bad_request: None,
+            authentication: None,
+            timeout: None,
+            rate_limit: None,
+            content_policy: None,
+            internal_server: None,
+            service_unavailable: None,
+            not_found: None,
+            fallback: Some(0),
+        }),
+        model_group: BTreeMap::new(),
+    };
+    let config = FallbacksConfig {
+        policies,
+        num_retries: 0,
+        backoff: retry_policy::resolve(&sections.retry_policy).backoff,
+        timeouts: timeouts.router,
+        max_fallbacks: sections.fallback_plans.max_fallbacks,
+        access: Some(Arc::new(FallbackAccess {
+            state: Arc::downgrade(state),
+        })),
+        budget: Some(Arc::new(FallbackBudget {
+            state: Arc::downgrade(state),
+        })),
+        services,
+    };
+    Ok(FallbacksAdapter {
+        source: Arc::<RouterHandle>::clone(&seam.router),
+        config: Arc::new(config),
     })
 }
 

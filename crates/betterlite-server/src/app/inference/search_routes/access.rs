@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::Arc;
 
@@ -5,7 +6,7 @@ use async_trait::async_trait;
 use betterlite_auth::auth_resource_grants::search::{
     GrantResult, can_key_call_search_tool, can_team_call_search_tool,
 };
-use betterlite_auth::auth_team_lookup::error::TeamLookupError;
+use betterlite_auth::auth_team_lookup::error::{Detail, TeamLookupError};
 use betterlite_auth::auth_team_lookup::lookup::{TeamLookup, TeamRequest, TeamSource};
 use betterlite_auth::auth_team_lookup::team::get_team_object;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -15,13 +16,10 @@ use betterlite_core::api::request_principal_metadata::principal::{
 };
 use betterlite_db::team_rows::archived::LiteLLMTeamTableCachedObj;
 use betterlite_db::team_rows::team::LiteLLMTeamTable;
+use betterlite_error::error::details::ApiDetails;
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::proxy_exception::ProxyException;
-use betterlite_models::decisions::Json;
-use betterlite_router::search_tool_routing::entry::{SearchToolEntry, SearchToolList};
-use betterlite_router::search_tool_routing::error::SearchToolRoutingError;
-use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::plain_error;
-use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_completion::types::RouterError;
 use betterlite_server_ops::search_call_routes::ports::{SearchTeamLookup, SearchToolChecks};
 use betterlite_websearch::search_tool_access::authorization::SearchToolGrants;
 use betterlite_websearch::search_tool_access::hook_kwargs::{ParentOtelSpan, SearchCaller};
@@ -29,7 +27,6 @@ use betterlite_websearch::search_tool_access::search_metadata::{
     SearchMetadataSource, SearchMetadataValue, SearchRequestMetadata,
 };
 use indexmap::IndexMap;
-use serde_json::Number;
 use serde_json::value::RawValue;
 use tracing::Instrument as _;
 
@@ -186,64 +183,36 @@ impl SearchTeamLookup for ServerTeams {
     }
 }
 
-pub(super) struct SearchTargets(Arc<[SearchToolEntry]>);
-
-impl SearchTargets {
-    // SearchDispatch removes model before merging params, so only the picked tool can supply this index.
-    pub(super) fn bind(tools: &SearchToolList) -> Self {
-        let originals = tools.entries();
-        let mut scoped = originals.to_vec();
-        for (index, tool) in scoped.iter_mut().enumerate() {
-            tool.litellm_params.extra.shift_remove("fallback_depth");
-            tool.litellm_params
-                .extra
-                .insert("model".to_owned(), Json::Number(Number::from(index)));
+// Router attempts carry typed API errors. Keep the lookup's HTTP status and the detail the proxy would send.
+pub(super) fn grant_failure(error: SearchGrantError) -> RouterError {
+    let (status, message, body_type, body_param) = match error {
+        SearchGrantError::Denied(denial) => {
+            (403, denial.message, Some(denial.error_type), denial.param)
         }
-        tools.replace(scoped);
-        Self(originals)
-    }
-
-    // Selection failures never reach the provider executor, so recover them from its original tool list.
-    pub(super) fn selection_error(&self, name: &str) -> Option<SearchToolRoutingError> {
-        let mut matches = self
-            .0
-            .iter()
-            .filter(|tool| tool.search_tool_name.as_deref() == Some(name))
-            .peekable();
-        if matches.peek().is_none() {
-            return Some(SearchToolRoutingError::NotFound {
-                name: name.to_owned(),
-            });
+        SearchGrantError::Team(source) => {
+            let (status, kind) = source.http().unwrap_or((500, Detail::Text));
+            let message = match kind {
+                Detail::Error => {
+                    let detail = BTreeMap::from([("error", source.to_string())]);
+                    match serde_json::to_string(&detail) {
+                        Ok(encoded) => encoded,
+                        Err(failure) => return RouterError::from(failure),
+                    }
+                }
+                Detail::Text => source.to_string(),
+            };
+            (status, message, None, None)
         }
-        matches
-            .any(|tool| {
-                tool.litellm_params
-                    .search_provider
-                    .as_deref()
-                    .is_none_or(str::is_empty)
-            })
-            .then(|| SearchToolRoutingError::ProviderMissing {
-                name: name.to_owned(),
-            })
-    }
-
-    pub(super) fn current_tool(&self, args: &mut RequestMap) -> Result<&str, GenericError> {
-        let missing = || plain_error("missing search tool");
-        let Some(Json::Number(index)) = args.shift_remove("model") else {
-            return Err(GenericError::from(missing()));
-        };
-        let tool = index
-            .as_u64()
-            .and_then(|value| usize::try_from(value).ok())
-            .and_then(|position| self.0.get(position))
-            .ok_or_else(missing)?;
-        // The adapter would pass through a non-null provider model, even for names with multiple tools.
-        if let Some(model) = tool.litellm_params.extra.get("model")
-            && !matches!(model, Json::Null)
-        {
-            args.insert("model".to_owned(), model.clone());
-        }
-        let name = tool.search_tool_name.as_deref().ok_or_else(missing)?;
-        Ok(name)
-    }
+    };
+    let context = ErrorContext {
+        message,
+        model: None,
+        provider: None,
+        max_retries: None,
+        num_retries: None,
+        body_type,
+        body_param,
+        body_code: None,
+    };
+    RouterError::from(ErrorClass::Api(Box::new(ApiDetails { context, status })))
 }

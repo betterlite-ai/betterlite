@@ -1,19 +1,17 @@
 mod user;
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::auth_resource_grants::search::{
     can_key_call_search_tool, can_team_call_search_tool,
 };
-use betterlite_auth::auth_team_lookup::error::Detail;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_auth::resolved_key::auth::readers::team_id;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_error::envelope::WireField;
-use betterlite_error::error::details::ApiDetails;
-use betterlite_error::error::{ErrorClass, ErrorContext, class_message};
+use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_error::proxy_exception::{
     ExceptionCode, ProxyException, ProxyExceptionInit, openai_error_type_for,
 };
@@ -24,16 +22,17 @@ use betterlite_router::search_tool_routing::attempt::select_attempt;
 use betterlite_router::search_tool_routing::entry::SearchToolList;
 use betterlite_router::search_tool_routing::error::SearchToolRoutingError;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterError,
 };
 use betterlite_server_ops::search_call_routes::ports::SearchTeamLookup;
 
-use super::access::SearchGrantError;
+use super::access::{SearchGrantError, grant_failure};
 use super::pipeline::SearchSteps;
 use super::provider::SearchClient;
 use crate::app::inference::google_sdk_call::converted;
-use crate::app::inference::user_router::take_user_config;
+use crate::app::inference::user_router::{UserRouter, take_user_config};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::messages_call::plan::{MessagesRoute, plan_messages_route, route_input};
 use crate::messages_call::{merge_overrides, team_model};
@@ -71,7 +70,7 @@ impl SearchSteps {
                 if let Some(mapped) = team_model(self.routing.as_ref(), &input) {
                     request.insert(MODEL.to_owned(), Json::Text(mapped));
                 }
-                self.routed(&router, request, key).await
+                self.routed(&router, request, key, None).await
             }
             MessagesRoute::Direct => self.client.direct(request).await,
             MessagesRoute::Blocked => return Err(rejected(403, "the search model is blocked")),
@@ -91,37 +90,38 @@ impl SearchSteps {
         router: &ProxyRouter,
         mut request: RequestMap,
         key: &UserAPIKeyAuth,
+        user: Option<&UserRouter>,
     ) -> Result<Json, RouterError> {
-        let group = match request
-            .get("search_tool_name")
-            .or_else(|| request.get(MODEL))
-        {
-            Some(Json::Text(name)) if !name.is_empty() => name.clone(),
-            None | Some(_) => {
-                return Err(RouterError::from(
-                    SearchToolRoutingError::NameRequired.to_string(),
-                ));
-            }
-        };
-        let authorized = request
-            .contains_key("search_tool_name")
-            .then(|| group.clone());
-        request.insert(MODEL.to_owned(), Json::Text(group.clone()));
-        update_kwargs_before_fallbacks(&mut request, &group, &router.aliases, "litellm_metadata")
-            .map_err(|error| RouterError::from(error.class()))?;
+        let authorized = prepare_tool(router, &mut request)?;
         let caller = Arc::new(key.clone());
-        let run = self.fallback_run(request, Arc::clone(&caller));
-        let attempt = ToolAttempt {
+        let (completion, fallbacks) = match user {
+            Some(router_calls) => (
+                &router_calls.calls.completion,
+                &router_calls.search_fallbacks,
+            ),
+            None => (&self.completion, &self.completion.parts.fallbacks),
+        };
+        let attempt = Arc::new(ToolAttempt {
             provider: ToolProvider {
-                caller,
+                caller: Arc::clone(&caller),
                 authorized,
                 teams: Arc::clone(&self.teams),
                 client: Arc::clone(&self.client),
             },
             tools: Arc::clone(&router.search_tools),
-        };
-        let fallbacks = &self.completion.parts.fallbacks;
-        let answer = fallbacks.run(Box::new(run), Arc::new(attempt)).await?;
+            user: user.map(|owner| user::SearchHop {
+                search: Arc::clone(&owner.calls.call_types.search),
+                denial: Mutex::default(),
+            }),
+        });
+        let run = Self::fallback_run(completion, request, caller);
+        let answer = fallbacks
+            .run(Box::new(run), Arc::<ToolAttempt>::clone(&attempt))
+            .await
+            .map_err(|error| match &attempt.user {
+                Some(hop) => RouterError::from(hop.exhausted(error.class)),
+                None => error,
+            })?;
         let AsyncAnswer::Response(mut body) = answer else {
             return Err(RouterError::from("a search cannot return a stream"));
         };
@@ -131,9 +131,13 @@ impl SearchSteps {
         Ok(*body)
     }
 
-    fn fallback_run(&self, request: RequestMap, caller: Arc<UserAPIKeyAuth>) -> FallbackRun {
-        let settings = &self.completion.settings;
-        let live = self.completion.parts.fallbacks.router_chains();
+    fn fallback_run(
+        completion: &RouterCompletion,
+        request: RequestMap,
+        caller: Arc<UserAPIKeyAuth>,
+    ) -> FallbackRun {
+        let settings = &completion.settings;
+        let live = completion.parts.fallbacks.router_chains();
         let chain = |name: &str, updated: Option<Json>, configured: &Json| {
             request
                 .get(name)
@@ -183,9 +187,31 @@ impl SearchSteps {
     }
 }
 
+fn prepare_tool(
+    router: &ProxyRouter,
+    request: &mut RequestMap,
+) -> Result<Option<String>, RouterError> {
+    let group = match request
+        .get("search_tool_name")
+        .or_else(|| request.get(MODEL))
+    {
+        Some(Json::Text(name)) if !name.is_empty() => name.clone(),
+        None | Some(_) => {
+            return Err(RouterError::from(
+                SearchToolRoutingError::NameRequired.to_string(),
+            ));
+        }
+    };
+    request.insert(MODEL.to_owned(), Json::Text(group.clone()));
+    update_kwargs_before_fallbacks(request, &group, &router.aliases, "litellm_metadata")
+        .map_err(|error| RouterError::from(error.class()))?;
+    Ok(request.contains_key("search_tool_name").then_some(group))
+}
+
 struct ToolAttempt {
     provider: ToolProvider,
     tools: Arc<SearchToolList>,
+    user: Option<user::SearchHop>,
 }
 
 struct ToolProvider {
@@ -198,19 +224,31 @@ struct ToolProvider {
 #[async_trait]
 impl AsyncAttempt for ToolAttempt {
     async fn call(&self, mut request: RequestMap) -> Result<AsyncAnswer, RouterError> {
-        let Some(Json::Text(group)) = request.shift_remove(MODEL) else {
+        let Some(Json::Text(group)) = request.get(MODEL) else {
             return Err(RouterError::from(
                 SearchToolRoutingError::NameRequired.to_string(),
             ));
         };
-        self.provider
-            .check_target(&group)
+        let grant = self
+            .provider
+            .check_target(group)
             .await
-            .map_err(grant_failure)?;
+            .map_err(grant_failure);
+        if let Some(hop) = &self.user {
+            let denial = grant.as_ref().err().map(|error| error.class.clone());
+            *hop.denial.lock().unwrap_or_else(PoisonError::into_inner) = denial;
+            grant?;
+            let caller = Some(Arc::clone(&self.provider.caller));
+            let executor = Arc::<SearchClient>::clone(&self.provider.client);
+            return hop.run(request, caller, executor).await;
+        }
+        grant?;
+        let name = group.clone();
+        request.shift_remove(MODEL);
         let picked = {
             let random = &self.provider.client.server.executor.random;
             let mut rng = random.lock().unwrap_or_else(PoisonError::into_inner);
-            select_attempt(&self.tools, &group, &request, &mut *rng)
+            select_attempt(&self.tools, &name, &request, &mut *rng)
                 .map_err(|error| RouterError::from(error.to_string()))?
         };
         let body = self.provider.client.send(picked).await?;
@@ -235,38 +273,4 @@ impl ToolProvider {
         }
         Ok(())
     }
-}
-
-// Router attempts carry typed API errors. Keep the lookup's HTTP status and the detail the proxy would send.
-fn grant_failure(error: SearchGrantError) -> RouterError {
-    let (status, message, body_type, body_param) = match error {
-        SearchGrantError::Denied(denial) => {
-            (403, denial.message, Some(denial.error_type), denial.param)
-        }
-        SearchGrantError::Team(source) => {
-            let (status, kind) = source.http().unwrap_or((500, Detail::Text));
-            let message = match kind {
-                Detail::Error => {
-                    let detail = BTreeMap::from([("error", source.to_string())]);
-                    match serde_json::to_string(&detail) {
-                        Ok(encoded) => encoded,
-                        Err(failure) => return RouterError::from(failure),
-                    }
-                }
-                Detail::Text => source.to_string(),
-            };
-            (status, message, None, None)
-        }
-    };
-    let context = ErrorContext {
-        message,
-        model: None,
-        provider: None,
-        max_retries: None,
-        num_retries: None,
-        body_type,
-        body_param,
-        body_code: None,
-    };
-    RouterError::from(ErrorClass::Api(Box::new(ApiDetails { context, status })))
 }

@@ -13,12 +13,14 @@ use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::search::records::SearchResponse;
+use betterlite_router::search_tool_routing::attempt::select_attempt;
 use betterlite_router::search_tool_routing::entry::SearchToolList;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::Number;
 
-use super::super::access::SearchTargets;
 use super::{
     RESTRICTED_KEY, SEARCH_HEADERS, SearchFailure, TeamAnswer, install_tools, mounted, search_tool,
     send, team_app,
@@ -216,41 +218,29 @@ async fn unrelated_metadata_is_not_a_search_target() {
     assert_eq!(user.finish().unwrap().line, "POST /user/search HTTP/1.1");
 }
 
-#[test]
-fn search_hop_restores_only_the_selected_provider_model() {
+#[rstest]
+#[case::absent("default", None)]
+#[case::present("web", Some("provider-model"))]
+#[case::null("other", None)]
+fn search_hop_restores_only_the_selected_provider_model(
+    #[case] name: &str,
+    #[case] expected: Option<&str>,
+) {
     let mut web = search_tool("web");
     let model = Json::Text("provider-model".to_owned());
-    web.litellm_params
-        .extra
-        .insert("model".to_owned(), model.clone());
-    web.litellm_params.extra.insert(
-        "fallback_depth".to_owned(),
-        Json::Text("ignored".to_owned()),
-    );
+    web.litellm_params.extra.insert("model".to_owned(), model);
     let mut other = search_tool("other");
     other
         .litellm_params
         .extra
         .insert("model".to_owned(), Json::Null);
-    let tools = SearchToolList::new(vec![search_tool("web"), web, other]);
-    let targets = SearchTargets::bind(&tools);
-    assert!(targets.selection_error("web").is_none());
-    let snapshot = tools.entries();
-    let mut entries = snapshot
-        .iter()
-        .map(|tool| tool.litellm_params.extra.clone());
-    let mut first = entries.next().unwrap();
-    assert_eq!(targets.current_tool(&mut first).unwrap(), "web");
-    assert!(!first.contains_key("model"));
-    let missing = targets.current_tool(&mut first).unwrap_err();
-    assert!(missing.to_string().contains("missing search tool"));
-    let mut second = entries.next().unwrap();
-    assert!(!second.contains_key("fallback_depth"));
-    assert_eq!(targets.current_tool(&mut second).unwrap(), "web");
-    assert_eq!(second.get("model"), Some(&model));
-    let mut third = entries.next().unwrap();
-    assert_eq!(targets.current_tool(&mut third).unwrap(), "other");
-    assert!(!third.contains_key("model"));
+    let tools = SearchToolList::new(vec![search_tool("default"), web, other]);
+    let mut random = StdRng::seed_from_u64(42);
+    let picked = select_attempt(&tools, name, &JsonObject::new(), &mut random).unwrap();
+    assert_eq!(
+        picked.params.get("model").cloned(),
+        expected.map(|value| Json::Text(value.to_owned()))
+    );
 }
 
 #[tokio::test]
@@ -431,6 +421,101 @@ async fn failed_provider_fallback_preserves_primary_selection_error(
     let answer: SearchFailure = serde_json::from_slice(&bytes).unwrap();
     assert!(answer.error.message.contains(detail), "{bytes:?}");
     assert_eq!(user.finish().unwrap().line, "POST /user/search HTTP/1.1");
+}
+
+#[tokio::test]
+async fn search_exhausts_retries_once_before_switching_tools() {
+    let user = serve_each(vec![
+        reply("429 Too Many Requests", &SEARCH_HEADERS, "first"),
+        reply("429 Too Many Requests", &SEARCH_HEADERS, "retry"),
+        reply("200 OK", &SEARCH_HEADERS, SERPER),
+    ])
+    .unwrap();
+    let state = state_for(&empty_config());
+    serper_base(&state, user.address).await;
+    let body = format!(
+        r#"{{"query":"rust","num_retries":1,"user_config":{{
+            "model_list":[{{"model_name":"primary","litellm_params":{{"model":"openai/gpt-4o","api_key":"unused"}}}}],
+            "fallbacks":[{{"primary":["web"]}}],
+            "search_tools":[
+                {{"search_tool_name":"primary","litellm_params":{{"search_provider":"serper","api_key":"sk-primary"}}}},
+                {WEB}
+            ]
+        }}}}"#
+    );
+    let (status, bytes) = send(
+        mounted(&state, master_caller()),
+        "/search/primary",
+        Some(&body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    let sent = user.finish().unwrap();
+    let [first, retry, fallback] = sent.as_slice() else {
+        panic!("expected initial attempt, retry and backup");
+    };
+    assert!(first.head.to_lowercase().contains("x-api-key: sk-primary"));
+    assert!(retry.head.to_lowercase().contains("x-api-key: sk-primary"));
+    assert!(fallback.head.to_lowercase().contains("x-api-key: sk-user"));
+}
+
+#[tokio::test]
+async fn parameterized_backup_runs_its_own_search_retries() {
+    let user = serve_each(vec![
+        reply("429 Too Many Requests", &SEARCH_HEADERS, "try again"),
+        reply("200 OK", &SEARCH_HEADERS, SERPER),
+    ])
+    .unwrap();
+    let state = state_for(&empty_config());
+    serper_base(&state, user.address).await;
+    let body = format!(
+        r#"{{"query":"rust","num_retries":0,"user_config":{{
+            "fallbacks":[{{"primary":[{{"model":"web","num_retries":1}}]}}],
+            "search_tools":[{WEB}]
+        }}}}"#
+    );
+    let app = mounted(&state, master_caller());
+    let (status, bytes) = send(app, "/search/primary", Some(&body)).await;
+    assert_eq!(status, StatusCode::OK, "{bytes:?}");
+    let sent = user.finish().unwrap();
+    assert_eq!(sent.len(), 2);
+    assert!(
+        sent.iter()
+            .all(|call| call.head.to_lowercase().contains("x-api-key: sk-user"))
+    );
+}
+
+#[tokio::test]
+async fn context_failure_before_selection_survives_throttled_fallback() {
+    let wire = reply("429 Too Many Requests", &SEARCH_HEADERS, "backup throttled");
+    let backup = serve(wire, Duration::ZERO).unwrap();
+    let state = state_from(
+        "general_settings: {dangerously_allow_mock_testing_request_params: true}",
+        &BTreeMap::new(),
+    );
+    serper_base(&state, backup.address).await;
+    let body = format!(
+        r#"{{"query":"rust","mock_testing_context_fallbacks":true,"num_retries":0,
+            "user_config":{{
+                "context_window_fallbacks":[{{"primary":["web"]}}],
+                "search_tools":[
+                    {{"search_tool_name":"primary","litellm_params":{{"search_provider":"serper","api_key":"sk-primary"}}}},
+                    {WEB}
+                ]
+            }}
+        }}"#
+    );
+    let app = mounted(&state, master_caller());
+    let (status, bytes) = send(app, "/search/primary", Some(&body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bytes:?}");
+    let answer: SearchFailure = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(answer.error.code, "400");
+    assert!(
+        answer.error.message.contains("Context_Window_Fallbacks"),
+        "{bytes:?}"
+    );
+    let sent = backup.finish().unwrap();
+    assert!(sent.head.to_lowercase().contains("x-api-key: sk-user"));
 }
 
 #[tokio::test]
