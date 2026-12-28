@@ -115,15 +115,14 @@ pub(super) fn summed_usage(chunks: &[JsonObject]) -> JsonObject {
 }
 
 pub(crate) struct StreamBilling {
-    pub(crate) server: Arc<ServerState>,
-    pub(crate) slot: Option<usize>,
+    pub(crate) pricing: Option<(Arc<ServerState>, usize)>,
     pub(crate) params: JsonObject,
     pub(crate) records: Vec<Chunk>,
 }
 
 impl StreamBilling {
     pub(crate) async fn finish(
-        mut self,
+        &mut self,
         end: &StreamEnd,
         hidden: &JsonObject,
         model: &str,
@@ -165,8 +164,8 @@ impl StreamBilling {
         usage: &JsonObject,
         hidden: &JsonObject,
     ) -> Option<Decimal> {
-        let slot = self.slot?;
-        let deployment = self.server.executor.deployments.get(slot)?;
+        let (server, slot) = self.pricing.as_ref()?;
+        let deployment = server.executor.deployments.get(*slot)?;
         let provider = Provider::slug(deployment);
         let bill = Bill {
             params: &self.params,
@@ -182,7 +181,7 @@ impl StreamBilling {
                 hidden_params: Some(hidden),
             }),
         };
-        let amount = Box::pin(calculate(&self.server, slot, bill)).await?;
+        let amount = Box::pin(calculate(server, *slot, bill)).await?;
         let charge = Charge(provider, amount);
         let input = CostInput {
             model: &reply.model,

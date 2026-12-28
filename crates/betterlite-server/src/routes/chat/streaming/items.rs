@@ -55,14 +55,13 @@ enum Decoded {
 }
 
 // the generator writes its own [DONE], so the provider's never becomes an item
-#[cfg(test)]
 pub(crate) fn upstream_items(source: UpstreamItems, deployment: &ChatDeployment) -> ItemStream {
-    relay(Reader {
-        source,
-        origin: Origin::from(deployment),
-        parser: SseParser::default(),
-        billing: None,
-    })
+    let billing = StreamBilling {
+        pricing: None,
+        params: source.end.request_data.clone(),
+        records: Vec::new(),
+    };
+    relay(source, deployment, billing)
 }
 
 pub(crate) fn priced_items(
@@ -70,27 +69,30 @@ pub(crate) fn priced_items(
     deployment: &ChatDeployment,
     server: Arc<ServerState>,
     request: &ChatRequest,
-    slot: Option<usize>,
+    selected: Option<usize>,
 ) -> ItemStream {
+    let Some(slot) = selected else {
+        return upstream_items(source, deployment);
+    };
     let params = transcode(&merged_request(deployment, request)).unwrap_or_else(|error| {
         tracing::warn!(%error, "cannot merge streamed chat billing options");
         source.end.request_data.clone()
     });
     let billing = StreamBilling {
-        server,
-        slot,
+        pricing: Some((server, slot)),
         params,
         records: Vec::new(),
     };
-    relay(Reader {
+    relay(source, deployment, billing)
+}
+
+fn relay(source: UpstreamItems, deployment: &ChatDeployment, billing: StreamBilling) -> ItemStream {
+    let mut reader = Reader {
         source,
         origin: Origin::from(deployment),
         parser: SseParser::default(),
-        billing: Some(billing),
-    })
-}
-
-fn relay(mut reader: Reader) -> ItemStream {
+        billing,
+    };
     async_stream::stream! {
         loop {
             let read = reader.read().await;
@@ -104,9 +106,8 @@ fn relay(mut reader: Reader) -> ItemStream {
             match read.ending {
                 Ending::Open => {}
                 Ending::Finished => {
-                    if let Some(billing) = reader.billing.take()
-                        && let Some(body) = Box::pin(billing.finish(&reader.source.end, &reader.source.hidden, &reader.source.model)).await
-                    {
+                    let UpstreamItems { end, hidden, model, .. } = &reader.source;
+                    if let Some(body) = Box::pin(reader.billing.finish(end, hidden, model)).await {
                         let item = reader.logged_chunk(body);
                         if reader.source.include_usage {
                             yield Ok(item);
@@ -126,7 +127,7 @@ struct Reader {
     source: UpstreamItems,
     origin: Origin,
     parser: SseParser,
-    billing: Option<StreamBilling>,
+    billing: StreamBilling,
 }
 
 impl Reader {
@@ -192,18 +193,11 @@ impl Reader {
             Err(error) => return Decoded::Failed(relay_failure(&error)),
         };
         // A provider can split usage over several frames. Only the completed usage goes to the client.
-        if let Some(billing) = &mut self.billing {
-            match serde_json::from_slice(&sanitized) {
-                Ok(chunk) => billing.records.push(chunk),
-                Err(error) => return Decoded::Failed(relay_failure(&error)),
-            }
+        match serde_json::from_slice(&sanitized) {
+            Ok(chunk) => self.billing.records.push(chunk),
+            Err(error) => return Decoded::Failed(relay_failure(&error)),
         }
-        match client_frame(
-            &sanitized,
-            &source.model,
-            self.billing.is_none() && source.include_usage,
-            &self.origin,
-        ) {
+        match client_frame(&sanitized, &source.model, false, &self.origin) {
             Ok(Some(Json::Object(body))) => Decoded::Chunk(body),
             Ok(
                 Some(Json::Null | Json::Bool(_) | Json::Number(_) | Json::Text(_) | Json::List(_))
