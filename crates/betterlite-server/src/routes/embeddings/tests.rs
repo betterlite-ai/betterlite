@@ -931,6 +931,7 @@ async fn unknown_model_redacts_a_key_like_model() {
     assert!(!reply.error.message.contains("sk-secretsecretsecretsecret"));
 }
 
+mod adapters;
 mod call_hooks;
 mod regional;
 mod subscription;
