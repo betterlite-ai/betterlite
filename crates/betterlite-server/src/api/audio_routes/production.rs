@@ -10,14 +10,11 @@ pub(crate) mod upstream;
 mod vertex;
 
 use self::cached::Lookup;
-use self::openai::{
-    run_speech, run_transcription, speech_connection, transcription_connection,
-    transcription_request,
-};
+use self::openai::{connection, run_speech, run_transcription};
 use self::provider_error::client_failure;
 use self::support::{AudioContext, has_slug};
 use super::calls::{
-    AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
+    AudioCallType, AudioCalls, AudioFailure, ServedSpeech, ServedTranscription, SpeechCallInput,
     TranscriptionCallInput, generic_failure,
 };
 use crate::app::inference::response_cache::CacheStepSlot;
@@ -26,9 +23,6 @@ use crate::state::ServerState;
 use async_trait::async_trait;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::tls::TlsPolicy;
-use betterlite_core::api::transcription_call::dispatch::{
-    TranscriptionAnswer, TranscriptionProviderReply,
-};
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_http::proxy::{ProxiedClient, base_builder};
 use betterlite_http::tls::{TlsError, apply_policy};
@@ -37,7 +31,6 @@ use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::files::error::StatusError;
 use betterlite_openai::speech::error::SpeechError;
 use betterlite_openai::speech::request::SpeechRequest;
-use betterlite_openai::transcription::call::TranscriptionCall;
 use betterlite_openai::transcription::error::TranscriptionError;
 use betterlite_provider::compatible_providers_m_z::audio;
 use betterlite_provider::prepared::deployment::Deployment;
@@ -48,7 +41,6 @@ use secrecy::SecretString;
 use std::ptr;
 use std::sync::Arc;
 use std::time::Duration;
-use uuid::Uuid;
 const OPENAI_MAX_RETRIES: u32 = 2;
 const SPEECH_PROVIDERS: &[&str] = &["elevenlabs", "aws_polly", "mistral"];
 const TRANSCRIPTION_PROVIDERS: &[&str] = &[
@@ -97,8 +89,8 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
                 reply.map_err(|error| AudioFailure::Other(audio.failure(&error)))?
             } else {
                 let key = call.api_key.as_ref();
-                let connection = speech_connection(deployment, state, index, key).await?;
-                run_speech(request, connection, executor).await?
+                let base = connection(deployment, state, index, AudioCallType::Speech, key).await?;
+                run_speech(request, base, executor).await?
             };
             return Ok(ServedSpeech {
                 content_type: response.content_type,
@@ -163,7 +155,7 @@ impl<Context> ProductionCalls<Context> {
             return transcription::served(answer, deployment);
         }
         if let Some(model) = openai_model(deployment, TRANSCRIPTION_PROVIDERS)? {
-            return openai_transcription(executor, state, deployment, model, call).await;
+            return run_transcription(executor, state, deployment, model, call).await;
         }
         let server = state.ok_or_else(|| unsupported(deployment))?;
         transcription::transcription(server, call, deployment).await
@@ -191,35 +183,6 @@ async fn build_client(
     Ok(client)
 }
 
-async fn openai_transcription(
-    executor: &ChatExecutor,
-    state: Option<&ServerState>,
-    deployment: &ChatDeployment,
-    model: &str,
-    call: TranscriptionCallInput<'_>,
-) -> Result<ServedTranscription, AudioFailure> {
-    let request = transcription_request(model, &call);
-    let rows = &executor.deployments;
-    let index = rows.iter().position(|row| ptr::addr_eq(row, deployment));
-    let reply = run_transcription(
-        executor,
-        &TranscriptionCall {
-            input: call.upload.filename.clone(),
-            file: call.upload,
-            connection: transcription_connection(deployment, state, index).await?,
-            boundary: Uuid::new_v4(),
-        },
-        &request,
-    )
-    .await?;
-    transcription::served(
-        TranscriptionAnswer::Reply(Box::new(TranscriptionProviderReply {
-            response: reply.response,
-            provider_headers: reply.provider_headers,
-        })),
-        deployment,
-    )
-}
 fn openai_model<'deployment>(
     deployment: &'deployment ChatDeployment,
     providers: &[&str],
@@ -238,6 +201,8 @@ fn openai_model<'deployment>(
 pub(super) struct ConnectionBase {
     pub(super) api_key: Option<SecretString>,
     pub(super) api_base: Option<String>,
+    pub(super) organization: Option<String>,
+    pub(super) project: Option<String>,
     pub(super) timeout: Duration,
     pub(super) max_retries: u32,
 }
@@ -246,6 +211,8 @@ pub(super) fn connection_base(deployment: &ChatDeployment) -> ConnectionBase {
     ConnectionBase {
         api_key: deployment.api_key.clone(),
         api_base,
+        organization: deployment.organization.clone(),
+        project: None,
         timeout: deployment.timeout,
         max_retries: OPENAI_MAX_RETRIES,
     }
