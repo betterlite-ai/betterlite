@@ -148,7 +148,7 @@ impl StreamCompletion for Counted {
     }
 }
 
-const USAGE: &str = concat!(
+pub(crate) const USAGE: &str = concat!(
     r#"data: {"id":"c3","object":"chat.completion.chunk","created":7,"model":"gpt-4o-mini","#,
     r#""choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#,
     "\n\n"
@@ -159,7 +159,7 @@ fn charge_keeps_provider() {
     assert_eq!(Charge("xai", Decimal::ZERO).provider(), Some("xai"));
 }
 
-const WITH_USAGE: &str = r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
+pub(crate) const WITH_USAGE: &str = r#"{"model":"chat","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#;
 
 #[derive(Deserialize)]
 struct UsageFrame {
@@ -489,14 +489,14 @@ impl StreamCleanup<UserAPIKeyAuth> for SeenCleanup {
     }
 }
 
-fn sse(frames: &[&str]) -> Vec<Result<Vec<u8>, HttpError>> {
+pub(crate) fn sse(frames: &[&str]) -> Vec<Result<Vec<u8>, HttpError>> {
     frames
         .iter()
         .map(|frame| Ok(frame.as_bytes().to_vec()))
         .collect()
 }
 
-fn item_source(
+pub(crate) fn item_source(
     state: &ServerState,
     upstream: Vec<Result<Vec<u8>, HttpError>>,
     log: &ChunkLog,

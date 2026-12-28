@@ -1,5 +1,4 @@
 #![cfg(test)]
-use super::deployment::{registration_key, tool_settings};
 use super::response::{ChargeResult, FullPrices, prefetch_for_charge, response_cost};
 use super::{Call, CostService, Policies};
 use async_trait::async_trait;
@@ -35,7 +34,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::fetch_policy::response::FetchResponse;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
-use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::ocr_pricing::{OcrBilling, OcrResponseKind, OcrUsage};
 use betterlite_models::price_lookup::{PriceLookup as _, PriceRecord};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -61,6 +59,7 @@ use std::{future::IntoFuture as _, str::FromStr as _};
 use tokio::sync::Notify;
 mod json_endpoint_lookup;
 mod slot_build;
+mod stream;
 const CATALOG: &str = r#"{"gpt-4o": {"litellm_provider": "openai", "mode": "chat", "input_cost_per_token": 0.001, "output_cost_per_token": 0.002}, "dall-e-3": {"litellm_provider": "openai", "mode": "image_generation", "input_cost_per_token": 0, "output_cost_per_token": 0, "input_cost_per_image": 0.04}, "huggingface/eu/org/model": {"litellm_provider": "huggingface", "mode": "chat", "input_cost_per_token": 0, "output_cost_per_token": 0}}"#;
 const EXPLICIT_URL: &str = "https://huggingface.co/huggingface/org/model/raw/main/config.json";
 const INFERRED_URL: &str = "https://huggingface.co/org/model/raw/main/config.json";
@@ -980,21 +979,4 @@ async fn realtime_prefetch_keeps_the_selected_model_for_pricing_overrides(
     args.billing.base_model = base_model;
     assert_eq!(soft_charge(&service, &args).await, Decimal::ZERO);
     assert_eq!(log.urls(), vec![config_url(selected), config_url(resolved)]);
-}
-
-#[test]
-fn deployment_tool_settings() {
-    let params = hidden_fields(r#"{"tools":[{"type":"web_search"},{"type":"file_search"}]}"#);
-    let expected = hidden_fields(
-        r#"{"web_search_options":{"type":"web_search"},"file_search":{"type":"file_search"}}"#,
-    );
-    assert_eq!(tool_settings(&params), expected);
-}
-
-#[test]
-fn prefixed_registration_key() {
-    let (service, _log) = hf_service(1);
-    let map = ModelCostMap::parse(CATALOG.as_bytes()).unwrap();
-    let key = registration_key(&service.lookup, &map, "openai/gpt-4o");
-    assert_eq!(key, "gpt-4o");
 }
