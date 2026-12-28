@@ -7,21 +7,22 @@ use betterlite_redis::cache_primitives::version::{RedisVersionValue, parse_major
 use betterlite_redis::list_operations::{RedisListOperations, RedisListOperationsSettings};
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache::error::RedisCacheError;
-use betterlite_redis::redis_cache_admin::info_parse::InfoValue;
 use betterlite_redis::redis_cache_admin::{RedisAdminError, RedisCacheAdmin};
 use betterlite_redis::redis_cache_values::{RedisCacheValues, RedisCacheValuesSettings};
+use betterlite_redis::redis_client_factories::dispatch::build_client;
 use betterlite_redis::redis_client_factories::pool::build_connection_pool;
 use betterlite_redis::redis_client_reuse::breaker_gate::BreakerGate;
-use betterlite_redis::redis_client_reuse::transport::RedisTransport;
+use betterlite_redis::redis_client_reuse::error::ClientReuseError;
+use betterlite_redis::redis_client_reuse::transport::{RedisCacheFamily, RedisTransport};
 use betterlite_redis::redis_connection_settings::model::settings::{
-    RedisConnectionSettings, Target,
+    ClientKind, RedisConnectionSettings, Target,
 };
 use betterlite_redis::redis_counters::RedisCounters;
 use betterlite_router::redis_failure_policy::RedisFailurePolicy;
 use betterlite_router::redis_failure_policy::gate::PolicyGate;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
-use tokio::runtime::Handle;
+use redis::{InfoDict, Value, cmd, from_redis_value};
 use tokio::time::timeout;
 
 use super::attach::{UsageAttach, attach_usage_redis};
@@ -183,7 +184,7 @@ fn buffer_wanted(flag: Option<&BoolOrText>) -> bool {
     }
 }
 
-// A changed sync seed must be installed before INFO and both health checks share the transport.
+// Only the sync client follows the refreshed seeds.
 pub(super) async fn split_cluster(
     request: RedisCacheRequest,
     wiring: &RedisCacheWiring,
@@ -201,52 +202,54 @@ pub(super) async fn split_cluster(
         )
     };
     let mut clients = transport(original.settings)?;
+    let version = cluster_version(wiring, &sync, request.family).await?;
     clients.sync_client = transport(sync)?.sync_client;
     let shared = Arc::new(clients);
     let gate: Arc<dyn BreakerGate> = Arc::new(PolicyGate::new(
         RedisFailurePolicy::new(wiring.policy, BreakerMetrics::new(None)),
         Arc::clone(&wiring.clock),
     ));
+    let hooks = Arc::clone(&wiring.hooks);
     let admin = Arc::new(RedisCacheAdmin::new(
         Arc::clone(&shared),
         request.namespace.clone(),
-        Arc::clone(&wiring.hooks),
+        Arc::clone(&hooks),
         Arc::clone(&gate),
     ));
-    let counters = RedisCounters::new(
-        shared,
-        request.namespace,
-        wiring.default_ttl,
-        Arc::clone(&wiring.hooks),
-        gate,
-    );
-    let version = cluster_version(Arc::clone(&admin), Arc::clone(&counters.transport)).await?;
+    let counters = RedisCounters::new(shared, request.namespace, wiring.default_ttl, hooks, gate);
     let flush_size = request.redis_flush_size;
     let default_major = wiring.default_major_version;
     let cache = cluster_cache(counters, admin, flush_size, version, default_major);
-    cache.admin.setup_health_pings().await;
+    let _health = timeout(PING_TIMEOUT, cache.admin.ping(None)).await;
     Ok(cache)
 }
 
 async fn cluster_version(
-    admin: Arc<RedisCacheAdmin>,
-    transport: Arc<RedisTransport>,
+    wiring: &RedisCacheWiring,
+    sync: &RedisConnectionSettings,
+    family: RedisCacheFamily,
 ) -> Result<RedisVersionValue, RedisCacheError> {
-    let info = Handle::current()
-        .spawn_blocking(move || {
-            transport.sync_client.query::<String>(&redis::cmd("PING"))?;
-            Ok::<_, RedisCacheError>(admin.info().ok())
-        })
-        .await??;
-    let version = info.and_then(|mut fields| fields.shift_remove("redis_version"));
-    Ok(match version {
-        Some(InfoValue::Text(text)) => RedisVersionValue::Text(text),
-        Some(InfoValue::Int(number)) => RedisVersionValue::Integer(number),
-        Some(InfoValue::Float(value)) => RedisVersionValue::Float(value),
-        Some(InfoValue::Bool(_) | InfoValue::List(_) | InfoValue::Map(_)) | None => {
-            RedisVersionValue::Text("Unknown".to_owned())
-        }
+    // The blocking cluster handshake reads its first PING before it sets a socket timeout.
+    let record = build_client(sync, ClientKind::Sync)?;
+    let client = timeout(PING_TIMEOUT, async {
+        let opened = wiring.factory.open_async(&record, None).await?;
+        opened.query::<String>(&cmd("PING")).await?;
+        Ok::<_, RedisCacheError>(opened)
     })
+    .await
+    .map_err(ClientReuseError::Timeout)??;
+    let reply = timeout(PING_TIMEOUT, client.query::<Value>(&cmd("INFO"))).await;
+    let fields = match reply {
+        Ok(Ok(Value::Map(nodes))) if family == RedisCacheFamily::Cluster => nodes
+            .into_iter()
+            .find_map(|(_node, value)| from_redis_value::<InfoDict>(value).ok()),
+        Ok(Ok(value)) => from_redis_value::<InfoDict>(value).ok(),
+        Ok(Err(_)) | Err(_) => None,
+    };
+    let version = fields.and_then(|info| info.get("redis_version"));
+    Ok(RedisVersionValue::Text(
+        version.unwrap_or_else(|| "Unknown".to_owned()),
+    ))
 }
 
 fn cluster_cache(

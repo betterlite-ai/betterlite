@@ -2,15 +2,20 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
+use betterlite_redis::redis_cache::error::RedisCacheError;
+use betterlite_redis::redis_client_reuse::error::ClientReuseError;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::nodes::StartupNodesInput;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use betterlite_test_ports::refused_port::RefusedPort;
+use futures_util::future::join;
 use futures_util::{SinkExt as _, StreamExt as _};
 use redis::{ValueCodec, from_redis_value};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tokio_util::codec::Framed;
 
 use super::{manager, params, wiring};
@@ -19,6 +24,7 @@ use crate::coord_redis_boot::build::{
     client_environment, fallback_request, live_target, usage_request,
 };
 use crate::coord_redis_boot::error::CoordRedisError;
+use crate::redis_cache_wiring::build::RedisCacheWiringError;
 
 pub(super) async fn start_node(tasks: &mut JoinSet<()>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -48,6 +54,46 @@ async fn serve(stream: TcpStream, port: u16) {
             break;
         }
     }
+}
+
+async fn withhold_first_ping(listener: TcpListener) {
+    let (stream, _peer) = listener.accept().await.unwrap();
+    let mut frames = Framed::new(stream, ValueCodec::default());
+    loop {
+        let frame = frames.next().await.unwrap().unwrap();
+        let args = from_redis_value::<Vec<String>>(frame).unwrap();
+        if args[0] == "PING" {
+            break;
+        }
+        assert_eq!(args[0], "CLIENT");
+        frames.send(b"+OK\r\n".to_vec()).await.unwrap();
+    }
+    // A timeout on a blocking task alone would leave this socket open.
+    assert!(frames.next().await.is_none());
+}
+
+#[tokio::test]
+async fn live_replacement_closes_a_stalled_first_ping() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let nodes = format!(r#"[{{"host":"127.0.0.1","port":{port}}}]"#);
+    let reader = manager(&[(REDIS_CLUSTER_NODES, &nodes)]);
+    let secrets = live_with_reader(reader, None, Arc::default());
+    let config = params(r#"{"startup_nodes":[{"host":"cache","port":6379}]}"#);
+    let wire = wiring();
+    let build = build_usage_redis(&config, &wire, &secrets);
+    let (result, ()) = timeout(
+        Duration::from_secs(4),
+        join(build, withhold_first_ping(listener)),
+    )
+    .await
+    .expect("the replacement must time out and close its connection");
+    assert!(matches!(
+        result,
+        Err(CoordRedisError::Build(RedisCacheWiringError::Connect(
+            RedisCacheError::ClientReuse(ClientReuseError::Timeout(_))
+        )))
+    ));
 }
 
 fn replace_answer(reader: &RecordingReader, answer: &str) {
