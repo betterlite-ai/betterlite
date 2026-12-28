@@ -1,8 +1,5 @@
 use super::{chat::BridgedReply, dispatch::Dispatched, handler::placed, provider::Provider};
-use crate::app::mcp::{
-    llm_tools::{McpLlmTools, credential_names},
-    state::McpState,
-};
+use crate::app::mcp::{llm_tools::McpLlmTools, state::McpState};
 use async_trait::async_trait;
 use betterlite_auth::admitted_key::key_identity;
 use betterlite_core::api::{
@@ -149,7 +146,7 @@ impl Provider {
             },
             proxy_logging: true,
             key_header_name: ports.key_header.clone(),
-            upstream_header_names: credential_names(&ports.registered_servers()),
+            upstream_header_names: ports.credential_names(&ports.registered_servers()),
             limits,
             timeout,
             toolsets: ports,

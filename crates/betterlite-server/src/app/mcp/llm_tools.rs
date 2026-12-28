@@ -73,12 +73,14 @@ impl<A> McpLlmTools<A> {
             .and_then(|state| state.mcp_area.get().cloned())
             .ok_or_else(|| UnionError::Failed("MCP is unavailable".to_owned()))
     }
-}
-pub(crate) fn credential_names<'a, S: IntoIterator<Item = &'a MCPServer>>(
-    servers: S,
-) -> Vec<String> {
-    servers
-        .into_iter()
-        .flat_map(|server| server.fields.extra_headers.iter().flatten().cloned())
-        .collect()
+    pub(crate) fn credential_names<'a>(
+        &self,
+        servers: impl IntoIterator<Item = &'a MCPServer>,
+    ) -> Vec<String> {
+        servers
+            .into_iter()
+            .flat_map(|server| server.fields.extra_headers.iter().flatten().cloned())
+            .chain([self.settings.header_name.clone()])
+            .collect()
+    }
 }

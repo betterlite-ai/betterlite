@@ -1,4 +1,4 @@
-use super::{McpLlmTools, credential_names};
+use super::McpLlmTools;
 use crate::{
     routes::chat::PreparedChat, server::chat_setup::provider_call::control_options,
     state::ServerState,
@@ -89,7 +89,7 @@ impl ChatMcpCall {
             &plan,
             ports.key.as_deref().cloned(),
             ports.key_header.clone(),
-            credential_names(&ports.registered_servers()),
+            ports.credential_names(&ports.registered_servers()),
         )
         .map_err(failure)?;
         Ok(Round {

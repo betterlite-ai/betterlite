@@ -1,6 +1,5 @@
 #![cfg(test)]
 use super::{
-    credential_names,
     execution::Progress,
     listing::{Access, Catalog, raw, rows},
 };
@@ -28,7 +27,13 @@ use uuid::Uuid;
 use super::{McpLlmTools, hooks};
 use crate::{
     app::start,
+    failure_hook::hook::FailureHookInput,
+    guardrails::{
+        callback_caps::errors::{HttpException, ProxyHookError},
+        pre_call_hook::prompt::PromptTemplates,
+    },
     proxy_logging::{
+        ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall},
         state::callbacks::install_hooks_service,
         testing::{RecordingProxyHooks, proxy_logging},
     },
@@ -48,6 +53,8 @@ use betterlite_core::api::{
     responses_mcp_discovery::{ToolListingRequest, ToolsetLookup, ToolsetLookupRequest},
     responses_mcp_selection::ports::{McpServerRegistry as _, ToolsetCatalog},
 };
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use futures_util::future::BoxFuture;
 use rand::{SeedableRng as _, rngs::StdRng};
 use rmcp::{
     RoleServer, ServerHandler,
@@ -206,6 +213,7 @@ async fn boot(record: &Arc<Record>, tasks: &mut JoinSet<()>) -> (Router, Arc<Ser
     litellm_params: {{model: openai/gpt-4o, api_base: 'http://{addr}', api_key: sk-provider}}
 general_settings:
   master_key: sk-master
+  mcp_client_side_auth_header_name: x-company-credential
 mcp_servers:
   alpha:
     server_id: alpha
@@ -263,6 +271,53 @@ mcp_servers:
     (app, state)
 }
 
+struct CheckedHooks(Arc<RecordingProxyHooks>);
+impl ProxyHooks for CheckedHooks {
+    fn pre_call_hook<'a>(
+        &'a self,
+        call: PreCall<'a>,
+    ) -> BoxFuture<'a, Result<Option<JsonMap>, ProxyHookError>> {
+        self.0.pre_call_hook(call)
+    }
+    fn during_call_hook<'a>(
+        &'a self,
+        call: DuringCall<'a>,
+    ) -> BoxFuture<'a, Result<(), ProxyHookError>> {
+        self.0.during_call_hook(call)
+    }
+    fn post_call_success_hook<'a>(
+        &'a self,
+        call: SuccessCall<'a>,
+    ) -> BoxFuture<'a, Result<JsonValue, ProxyHookError>> {
+        self.0.post_call_success_hook(call)
+    }
+    fn post_call_failure_hook<'a>(
+        &'a self,
+        call: FailureHookInput<'a>,
+    ) -> BoxFuture<'a, Option<HttpException>> {
+        for field in ["metadata", "proxy_server_request"] {
+            let headers = call.request_data[field]["headers"].as_object().unwrap();
+            assert_eq!(headers["x-visible"], "kept");
+            assert!(
+                !headers
+                    .keys()
+                    .any(|name| name.eq_ignore_ascii_case("x-company-credential"))
+            );
+            assert!(!headers.values().any(|value| value == "private-value"));
+        }
+        self.0.post_call_failure_hook(call)
+    }
+    fn post_call_response_headers_hook<'a>(
+        &'a self,
+        call: HeadersCall<'a>,
+    ) -> BoxFuture<'a, BTreeMap<String, String>> {
+        self.0.post_call_response_headers_hook(call)
+    }
+    fn set_prompt_templates(&self, templates: Arc<dyn PromptTemplates>) {
+        self.0.set_prompt_templates(templates);
+    }
+}
+
 async fn exchange(path: &str, stream: bool, record: &Arc<Record>) -> String {
     let mut tasks = JoinSet::new();
     let (app, state) = boot(record, &mut tasks).await;
@@ -270,10 +325,14 @@ async fn exchange(path: &str, stream: bool, record: &Arc<Record>) -> String {
     if record.fail {
         install_hooks_service(
             &state.shared.proxy_logging,
-            Arc::<RecordingProxyHooks>::clone(&recorded.hooks),
+            Arc::new(CheckedHooks(Arc::clone(&recorded.hooks))),
         );
     }
     let mut data = json!({"model":"mcp-model","stream":stream,"tools":[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","require_approval":"never"}]});
+    if record.fail {
+        data["tools"][0]["headers"] =
+            json!({"X-Company-Credential":"private-value", "x-visible":"kept"});
+    }
     if path.ends_with("responses") {
         data["tools"][0]["server_url"] = json!("https://gateway.example/mcp/alpha");
         data["input"] = json!("go");
@@ -571,7 +630,10 @@ async fn registry_and_headers() {
     assert_eq!(server.fields.server_id, "alpha");
     let headers = BTreeMap::from([(String::from("x-extra"), String::from("per-key"))]);
     server.fields.extra_headers = Some(headers.keys().cloned().collect());
-    assert_eq!(credential_names([&server]), ["x-extra"]);
+    assert_eq!(
+        ports.credential_names([&server]),
+        ["x-extra", "x-company-credential"]
+    );
     let secrets = raw(Some(&headers));
     let (key, value) = secrets.first().unwrap();
     assert_eq!(key, "x-extra");

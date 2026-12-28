@@ -1,5 +1,5 @@
 use super::{
-    McpLlmTools, credential_names, hooks,
+    McpLlmTools, hooks,
     listing::{byok, raw, rows},
 };
 use crate::app::mcp::{identity::access::registry::snapshot, state::McpState};
@@ -119,7 +119,7 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
         };
         let guard = convert(&call.context.guardrail_context).map_err(transport)?;
         let scan = HeaderSanitizeContext {
-            upstream_credential_names: &credential_names(servers.get_registry()),
+            upstream_credential_names: &self.credential_names(servers.get_registry()),
             identity_header_names: &self.identity_headers,
             custom_key_header_name: self.key_header.as_deref(),
             client_side_auth_header_name: &self.settings.header_name,
