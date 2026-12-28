@@ -1,6 +1,7 @@
 import json
 from collections.abc import Mapping
 from copy import deepcopy
+from typing import Final
 
 from typing_extensions import override
 
@@ -20,6 +21,14 @@ from betterlite._text.stream import ChunkList
 from betterlite.types.utils import ModelResponse, ModelResponseStream
 
 __all__ = ["RouterCalls", "RouterChat", "native_defaults"]
+
+# Routing decisions precede the completion defaults. Only explicit call arguments can change them.
+_ROUTING_ARGUMENTS: Final = frozenset({
+    "model", "messages", "timeout", "request_timeout", "stream_timeout",
+    "num_retries", "retry_after", "retry_policy", "model_group_retry_policy",
+    "fallbacks", "context_window_fallbacks", "content_policy_fallbacks",
+    "default_fallbacks", "max_fallbacks", "disable_fallbacks", "include_fallback_errors",
+})
 
 
 def native_defaults(
@@ -66,9 +75,9 @@ class RouterCalls(calls.RouterCalls):
                         self.default_litellm_params[name] = deepcopy(value)
         self.chat = RouterChat(self, self.default_litellm_params)
 
-    def _apply_defaults(self, model: str, kwargs: dict[str, CallValue]) -> RouterStream | None:
+    def _merge_params(self, kwargs: dict[str, CallValue]) -> None:
         for key, value in self.default_litellm_params.items():
-            if value is None or key in ("model", "messages"):
+            if value is None or key in _ROUTING_ARGUMENTS:
                 continue
             if key == "metadata" and (metadata := kwargs.get(key)) is not None:
                 # LiteLLM overlays metadata defaults but gives ordinary call arguments priority.
@@ -80,7 +89,12 @@ class RouterCalls(calls.RouterCalls):
         if (bias := kwargs.get("logit_bias")) is not None:
             kwargs["logit_bias"] = logit_bias_value(bias)
         if (request_timeout := kwargs.get("request_timeout")) is not None:
+            if kwargs.get("timeout") is None:
+                kwargs["timeout"] = request_timeout
             kwargs["request_timeout"] = timeout_value(request_timeout)
+
+    def _apply_defaults(self, model: str, kwargs: dict[str, CallValue]) -> RouterStream | None:
+        self._merge_params(kwargs)
         mock = kwargs.get("mock_response")
         if is_response_format_class(mock):
             raise ValueError("mock_response must be an instance")
