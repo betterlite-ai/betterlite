@@ -1,25 +1,68 @@
+use std::sync::Arc;
+
 use axum::Json;
+use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
+use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
+use betterlite_core::api::container_ownership::errors::ContainerOwnershipError;
+use betterlite_db::auxiliary_repository::repository::TableError;
+use betterlite_db::database_availability::chain::Chain;
+use betterlite_db::database_availability::projection::service_unavailable_error;
+use betterlite_db::database_faults::native::is_native_transport_error;
+use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 
 use crate::api::container_file_requests::{
-    ContainerFileDownload, ContainerFileRequestError, ContainerProcessingBody,
+    ContainerFileDownload, ContainerFileRequestError as Failure, ContainerProcessingBody,
     ContainerProcessingReply,
 };
-use crate::api::vector_file_routes::failure::{detail_response, exception_response};
+use crate::api::container_routes::error::ContainerRouteError;
+use crate::api::llm_api_exception::response::failure_response;
+use crate::api::vector_file_routes::failure::detail_response;
+use crate::state::ServerState;
 
-impl IntoResponse for ContainerFileRequestError {
-    fn into_response(self) -> Response {
-        match self {
-            Self::AccessDenied(_) => detail_response(403, "Forbidden"),
-            Self::Form(_) | Self::MissingFileField => detail_response(400, &self.to_string()),
-            Self::Processing(exception) => exception_response(&exception),
+pub(super) fn render<T: IntoResponse>(parts: &Parts, result: Result<T, Failure>) -> Response {
+    match result {
+        Ok(reply) => reply.into_response(),
+        Err(Failure::Processing(exception)) => {
+            let server = parts.extensions.get::<Arc<ServerState>>();
+            let settings = server.map(|state| &state.config.sections.error_body_call_id);
+            failure_response(
+                &exception,
+                settings.is_some_and(|config| config.include_call_id_in_error_body),
+            )
+        }
+        Err(Failure::AccessDenied(ContainerOwnershipError::Table(TableError::Database(
+            source,
+        )))) if is_native_transport_error(&source) => {
+            let outage = service_unavailable_error(&Chain::default());
+            let error = ErrorObject {
+                message: outage.message,
+                error_type: WireField::Text(outage.error_type.to_owned()),
+                param: WireField::Text(outage.param.to_owned()),
+                code: WireField::Text(outage.code.to_owned()),
+            };
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(ErrorResponse { error }),
+            )
+                .into_response()
+        }
+        Err(Failure::AccessDenied(ContainerOwnershipError::NoIdentityScope)) => {
+            detail_response(403, "Forbidden")
+        }
+        Err(Failure::AccessDenied(error)) => ContainerRouteError::Access(error).into_response(),
+        Err(error @ (Failure::Form(_) | Failure::MissingFileField)) => {
+            detail_response(400, &error.to_string())
         }
     }
 }
 
 impl IntoResponse for ContainerFileDownload {
     fn into_response(self) -> Response {
+        if self.headers.contains_key(CONTENT_TYPE) {
+            return (self.headers, self.bytes).into_response();
+        }
         let media = if self.content_type.starts_with("text/") {
             format!("{}; charset=utf-8", self.content_type)
         } else {

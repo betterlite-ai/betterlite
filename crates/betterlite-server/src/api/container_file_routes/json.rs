@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::request::Parts;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use betterlite_core::api::container_ownership::ContainerForwardingParams;
 use betterlite_prompts::arguments::json::{Json, Object};
 use indexmap::IndexMap;
 
-use super::Endpoint;
+use super::{Endpoint, response};
 use crate::api::container_file_requests::{
     ContainerFileRequestError, ContainerProcessingReply, ContainerRequestData, ProviderHints,
     RequestFailure, pick_provider,
@@ -24,10 +24,8 @@ pub(super) async fn handle(
     let Some(caller) = parts.extensions.get::<AuthContext>() else {
         return unauthenticated();
     };
-    endpoint
-        .process_json_request(&parts, &path, caller)
-        .await
-        .into_response()
+    let result = endpoint.process_json_request(&parts, &path, caller).await;
+    response::render(&parts, result)
 }
 
 impl Endpoint {

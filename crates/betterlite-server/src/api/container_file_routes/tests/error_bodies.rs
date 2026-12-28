@@ -24,7 +24,7 @@ use crate::api::container_file_requests::tests::support::{
 };
 use crate::app::tests::master_key_config;
 use crate::auth::auth_identity::AuthContext;
-use crate::routes::tests::{router, state_for, state_over};
+use crate::routes::tests::{ReplicaPair, router, state_for, state_over};
 
 #[rstest]
 #[case::list(Method::GET, FILES)]
@@ -73,6 +73,22 @@ async fn lookup_outage(#[case] identity: AuthContext) {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["error"]["type"], "no_db_connection");
     assert_eq!(body["error"]["code"], "503");
+    assert_eq!(body["error"]["param"], "None");
+}
+
+#[tokio::test]
+async fn missing_ownership_table() {
+    let pair = ReplicaPair::open().await;
+    pair.seed(r#"ALTER TABLE "LiteLLM_ManagedObjectTable" RENAME TO missing_objects"#)
+        .await;
+    let state = state_over(&master_key_config(), Some(pair.stores.clone()));
+    let app = ContainerFileRoutes::routes(&state);
+    let call = request(Method::POST, FILES, FILE_PART);
+    let (status, body) = answer_of(app.oneshot(call).await.unwrap()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(body["error"]["message"], "Internal server error");
+    drop(state);
+    pair.close().await;
 }
 
 #[tokio::test]
@@ -152,10 +168,8 @@ async fn mapped_once(#[case] method: Method, #[case] path: &str, #[case] include
     assert_eq!(body["error"]["param"], "file");
     assert_eq!(body["error"]["code"], "400");
     assert_eq!(body["error"]["provider_specific_fields"]["reason"], "quota");
-    let id = body["error"]
-        .get("litellm_call_id")
-        .and_then(JsonValue::as_str);
-    assert_eq!(id, include.then_some("failed"));
+    let expected = include.then(|| JsonValue::from("failed"));
+    assert_eq!(body["error"].get("litellm_call_id"), expected.as_ref());
     assert_eq!(
         fixture.processing.failures(),
         [RequestFailure::Process(proxy_failure())]
@@ -164,7 +178,12 @@ async fn mapped_once(#[case] method: Method, #[case] path: &str, #[case] include
 
 #[tokio::test]
 async fn mounted_exception_headers() {
-    let state = state_for(&master_key_config());
+    let mut config = master_key_config();
+    config
+        .sections
+        .error_body_call_id
+        .include_call_id_in_error_body = true;
+    let state = state_for(&config);
     let app = router(state, Router::new(), Router::new());
     let form = format!("{}{FILE_PART}", PURPOSE.replace("purpose", "extra_body"));
     let call = Request::post(FILES)
@@ -177,6 +196,7 @@ async fn mounted_exception_headers() {
     assert_eq!(response.headers()["x-litellm-call-id"], "failed-upload");
     let (status, body) = answer_of(response).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"]["litellm_call_id"], "failed-upload");
     assert!(
         body["error"]["message"]
             .as_str()

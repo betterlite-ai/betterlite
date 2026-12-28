@@ -8,7 +8,7 @@ use axum::Router;
 use axum::extract::{Path, Request, State};
 use axum::http::header::ALLOW;
 use axum::http::request::Parts;
-use axum::response::{IntoResponse as _, Response};
+use axum::response::Response;
 use axum::routing::{MethodFilter, head, on};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_openai::api::container_contracts::catalog::{
@@ -119,11 +119,11 @@ async fn download(
     let Some(caller) = parts.extensions.get::<AuthContext>() else {
         return unauthenticated();
     };
-    endpoint
+    let result = endpoint
         .requests
         .process_file_content_request(&parts, &container, &file, caller)
-        .await
-        .into_response()
+        .await;
+    response::render(&parts, result)
 }
 
 async fn upload(
@@ -157,9 +157,9 @@ async fn upload(
         route_type: &endpoint.route_type,
         form,
     };
-    endpoint
+    let result = endpoint
         .requests
         .process_file_upload_request(&parts, &container, caller, &input)
-        .await
-        .into_response()
+        .await;
+    response::render(&parts, result)
 }
