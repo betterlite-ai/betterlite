@@ -1,1 +1,0 @@
-{"id":"chat-one","object":"chat.completion","created":1,"model":"up","service_tier":"default","choices":[{"index":0,"message":{"role":"assistant","content":"A fig.","refusal":null,"provider_specific_fields":{"search_results":[{"data":[{"file_id":"fig"}]}]}},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7,"cost":null}}

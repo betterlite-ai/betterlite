@@ -1,9 +1,11 @@
+use std::fmt::Display;
 use std::sync::{Mutex, PoisonError};
-use std::{collections::BTreeMap, fmt::Display};
 
 use betterlite_http::error::HttpError;
-use betterlite_models::{decisions::Json, model_registration::JsonObject};
-use betterlite_openai::chat::{ChatRequest, response::ChatUsage};
+use betterlite_models::decisions::Json;
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::response::ChatUsage;
+use betterlite_openai::stream::chunk::ChunkError;
 use betterlite_openai::text_completion_stream::chat_chunk;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::provider_chunk_decode::chunk::{ProviderChunk, ProviderKind};
@@ -12,16 +14,16 @@ use betterlite_streaming::provider_chunk_decode::wrapper::{
     StreamSetup, StreamWrapper, WrapperError,
 };
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
-use betterlite_streaming::stream_chunk_shaping::records::{StreamChunk, StreamOptions};
+use betterlite_streaming::stream_chunk_shaping::records::{
+    JsonObject as ShapingJsonObject, StreamChunk, StreamOptions,
+};
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream, Stream};
-use serde::{Deserialize, de::Error as _};
-use serde_json::Result as JsonResult;
 use uuid::Uuid;
 
-use crate::bedrock_dispatch::frames::projection::{Projection, typed_frame};
-use crate::openai_dispatch::{ReportedCost, ReportedUsage};
+use crate::bedrock_dispatch::frames::projection::typed_frame;
+
 mod reasoning;
 
 // litellm.constants.REPEATED_CHUNK_LIMIT: the wrapper fails a model that repeats a chunk this many times.
@@ -80,10 +82,12 @@ impl WrapperSource<'_> {
         let include_usage = options.is_some_and(|given| given.include_usage == Some(true));
         let setup = StreamSetup {
             model: self.model.to_owned(),
-            stream_options: options.map(|_| StreamOptions { include_usage }),
+            stream_options: options.map(|given| StreamOptions {
+                include_usage: given.include_usage == Some(true),
+            }),
             merge_reasoning_in_choices: false,
             is_function_call: false,
-            base_hidden_params: BTreeMap::new(),
+            base_hidden_params: ShapingJsonObject::new(),
             repeated_chunk_limit: REPEATED_CHUNK_LIMIT,
             now: system_instant,
             next_id: Uuid::new_v4,
@@ -153,8 +157,11 @@ where
 
 fn frame<S>(frames: &mut Frames<S>, chunk: &StreamChunk, stage: &'static str) -> Step {
     let counted = reasoning::with_reasoning_details(chunk, &frames.wrapper.shaper.chunks);
-    let reply = counted.as_ref().unwrap_or(chunk);
-    match chat_chunk(reply, &frames.model, frames.include_usage) {
+    match chat_chunk(
+        counted.as_ref().unwrap_or(chunk),
+        &frames.model,
+        frames.include_usage,
+    ) {
         Ok(Some(value)) => match serde_json::to_string(&value) {
             Ok(text) => Step::Frame(format!("data: {text}\n\n").into_bytes()),
             Err(error) => failed(frames, &error, stage),
@@ -184,65 +191,27 @@ fn failed<S>(frames: &mut Frames<S>, error: &dyn Display, stage: &'static str) -
     Step::Fail(HttpError::Timeout)
 }
 
-#[derive(Deserialize)]
-struct StreamTokens {
-    prompt_tokens: Option<u64>,
-    completion_tokens: Option<u64>,
-    total_tokens: Option<u64>,
-    prompt_tokens_details: Option<BTreeMap<String, Option<u64>>>,
-    completion_tokens_details: Option<BTreeMap<String, Option<u64>>>,
-}
-
-impl From<StreamTokens> for ChatUsage {
-    fn from(counts: StreamTokens) -> Self {
-        let prompt_tokens = counts.prompt_tokens.unwrap_or_default();
-        let completion_tokens = counts.completion_tokens.unwrap_or_default();
-        Self {
-            prompt_tokens,
-            completion_tokens,
-            total_tokens: counts
-                .total_tokens
-                .unwrap_or_else(|| prompt_tokens.saturating_add(completion_tokens)),
-            prompt_tokens_details: counts.prompt_tokens_details,
-            completion_tokens_details: counts.completion_tokens_details,
-            passthrough: BTreeMap::new(),
-        }
-    }
-}
 #[derive(Debug, Default)]
 pub struct StreamUsageState {
     non_text: bool,
     reasoning: String,
-    cost: Option<ReportedCost>,
 }
-impl StreamUsageState {
-    pub(crate) fn report(&mut self, raw: &JsonObject, interim: bool) -> JsonResult<Option<Json>> {
-        let report: ReportedUsage<StreamTokens> =
-            serde_json::from_slice(&serde_json::to_vec(raw)?)?;
-        if let Some(cost) = report.cost {
-            self.cost = Some(cost);
-        }
-        if interim && (raw.is_empty() || self.cost.is_some() || raw.contains_key("cost")) {
-            return Ok(None);
-        }
-        if raw.is_empty() && self.cost.is_none() {
-            return Err(serde_json::Error::missing_field("prompt_tokens"));
-        }
-        let mut usage = ChatUsage::from(report.tokens);
-        self.apply(&mut usage);
-        if let Some(cost) = &self.cost {
-            let value = serde_json::to_value(cost)?;
-            usage.passthrough.insert(String::from("cost"), value);
-        }
-        serde_json::from_value(serde_json::to_value(usage)?).map(Some)
-    }
 
+impl StreamUsageState {
     pub fn observe(&mut self, chunk: &StreamRecord) {
-        let choices = &chunk.choices;
-        let first = choices.first().and_then(|choice| choice.delta.as_ref());
-        let first_reasoning = first.is_some_and(|delta| delta.reasoning_content.is_some());
-        for delta in choices.iter().filter_map(|choice| choice.delta.as_ref()) {
-            self.non_text |= delta.carries_more_than_text();
+        let first_reasoning = chunk
+            .choices
+            .first()
+            .and_then(|choice| choice.delta.as_ref())
+            .and_then(|delta| delta.reasoning_content.as_deref())
+            .is_some();
+        for choice in &chunk.choices {
+            let Some(delta) = choice.delta.as_ref() else {
+                continue;
+            };
+            if delta.carries_more_than_text() {
+                self.non_text = true;
+            }
             if first_reasoning && let Some(text) = delta.reasoning_content.as_deref() {
                 self.reasoning.push_str(text);
             }
@@ -276,11 +245,13 @@ impl StreamUsageState {
         u64::try_from(tokens.len()).ok()
     }
 }
+
 #[derive(Debug)]
 pub struct ProviderOrigin {
     pub slug: String,
     pub usage: Mutex<StreamUsageState>,
 }
+
 impl ProviderOrigin {
     #[must_use]
     pub fn new(slug: &str) -> Self {
@@ -289,7 +260,13 @@ impl ProviderOrigin {
             usage: Mutex::new(StreamUsageState::default()),
         }
     }
-    pub fn project_frame(&self, event: &[u8], model: &str, include_usage: bool) -> Projection {
+
+    pub fn project_frame(
+        &self,
+        event: &[u8],
+        model: &str,
+        include_usage: bool,
+    ) -> Result<Option<Json>, ChunkError> {
         typed_frame(
             event,
             model,

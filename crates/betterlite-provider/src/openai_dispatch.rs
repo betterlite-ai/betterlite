@@ -1,7 +1,7 @@
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::{controls::json_value::JsonValue, cost_breakdown::CostBreakdown};
+use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::response::{ChatResponse, ChatUsage};
+use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::credentials::stream_options::apply_stream_options;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
@@ -9,13 +9,10 @@ use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, Method};
 use indexmap::IndexMap;
-use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
-use serde::{Deserialize, Serialize};
-use serde_with::{As, FromInto};
+use serde::Deserialize;
 
 use crate::aiohttp_openai_dispatch::AiohttpChatResponse;
-use crate::bedrock_dispatch::frames::projection::with_closing_usage;
 use crate::operation::{
     ChatCompletion, ChatOperation, EmbeddingOperation, OperationError, OperationRequest,
     OperationResult, RequestKind, success,
@@ -48,6 +45,7 @@ const EMBEDDING_BODY_LIMIT: usize = 0x0200_0000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OpenAi;
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OpenAiRequest;
 
@@ -104,9 +102,9 @@ impl Adapter for OpenAi {
                         source,
                     })
             }
-            (Stream(_), Upstream::Streaming(response)) => Ok(OperationResult::Stream(Box::new(
-                with_closing_usage(response),
-            ))),
+            (Stream(_), Upstream::Streaming(response)) => {
+                Ok(OperationResult::Stream(Box::new(response)))
+            }
             // a refused stream arrives as a finished body, which the caller renders as the provider's own error
             (Stream(chat), Upstream::Buffered(response)) => {
                 if let Some(limit) = recovery::output_limit(chat, &response)? {
@@ -127,54 +125,24 @@ impl Adapter for OpenAi {
     }
 }
 
-// The proxy preserves the exact wire spelling. The dashboard only displays a usable amount.
-#[derive(Debug, Serialize)]
-#[serde(transparent)]
-pub struct QuotedCost {
-    pub original: String,
-    #[serde(skip)]
-    pub amount: Option<Decimal>,
-}
-impl From<String> for QuotedCost {
-    fn from(original: String) -> Self {
-        let amount = original.trim().parse().ok();
-        Self { original, amount }
-    }
-}
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(untagged)]
-pub(crate) enum ReportedCost {
-    Text(#[serde(deserialize_with = "As::<FromInto<String>>::deserialize")] QuotedCost),
-    Number(#[serde(with = "rust_decimal::serde::arbitrary_precision")] Decimal),
-    Breakdown(Box<CostBreakdown>),
-}
-#[derive(Deserialize, Serialize)]
-pub(crate) struct ReportedUsage<Tokens> {
-    #[serde(flatten)]
-    pub(crate) tokens: Tokens,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) cost: Option<ReportedCost>,
-}
 #[derive(Deserialize)]
 struct ReplyExtras {
     choices: Vec<ChoiceExtras>,
-    usage: Option<ReportedUsage<ChatUsage>>,
 }
+
 #[derive(Deserialize)]
 struct ChoiceExtras {
     message: MessageExtras,
 }
+
 #[derive(Deserialize)]
 struct MessageExtras {
     provider_specific_fields: Option<IndexMap<String, JsonValue>>,
 }
+
 pub fn completion(body: &[u8], model: Option<&str>) -> serde_json::Result<ChatCompletion> {
-    let mut reply = serde_json::from_slice::<ChatResponse>(body)?.for_client(model);
+    let reply = serde_json::from_slice::<ChatResponse>(body)?.for_client(model);
     let extras: ReplyExtras = serde_json::from_slice(body)?;
-    if let Some(cost) = extras.usage.and_then(|usage| usage.cost) {
-        let value = serde_json::to_value(cost)?;
-        reply.usage.passthrough.insert(String::from("cost"), value);
-    }
     let key = "provider_specific_fields";
     let supplied = |row: &ChoiceExtras| row.message.provider_specific_fields.is_some();
     if !extras.choices.iter().any(supplied) {

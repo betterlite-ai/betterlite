@@ -1,1 +1,0 @@
-{"id":"chat-one","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{}}],"usage":{"cost":0.0007}}
