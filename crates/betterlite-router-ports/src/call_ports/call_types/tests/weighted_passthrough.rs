@@ -1,15 +1,20 @@
 #![cfg(test)]
 
 use std::future::ready;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_sdk::router_call_types::ports::Executor;
+use betterlite_sdk::router_completion::ports::{CallCompaction, Compaction};
+use betterlite_sdk::router_completion::types::{Deployment, RouterError};
 use betterlite_sdk::router_generic::RouterGeneric;
 use rstest::rstest;
 
@@ -40,11 +45,50 @@ async fn run_generic(
         .await
 }
 
-#[rstest]
-#[case::passthrough(true)]
-#[case::disabled(false)]
-#[tokio::test]
-async fn applied_flags_weighted_passthrough_consumes_exclusions(#[case] passthrough: bool) {
+#[derive(Default)]
+struct SelectionLog {
+    attempts: Arc<Mutex<Vec<(String, Option<Json>)>>>,
+}
+
+impl Compaction for SelectionLog {
+    fn begin(&self, _surface: &str) -> Arc<dyn CallCompaction> {
+        Arc::new(Self {
+            attempts: Arc::clone(&self.attempts),
+        })
+    }
+}
+
+#[async_trait]
+impl CallCompaction for SelectionLog {
+    async fn arm(
+        &self,
+        group: &str,
+        request: &RequestMap,
+        _messages: &Json,
+        _caller: Option<&UserAPIKeyAuth>,
+    ) -> Result<(), RouterError> {
+        let exclusions = request.get("_excluded_deployment_ids").cloned();
+        self.attempts
+            .lock()
+            .unwrap()
+            .push((group.to_owned(), exclusions));
+        Ok(())
+    }
+
+    fn pending(&self, _request: &RequestMap) -> bool {
+        false
+    }
+
+    async fn compact(
+        &self,
+        _deployment: &Deployment,
+        request: RequestMap,
+    ) -> Result<RequestMap, RouterError> {
+        Ok(request)
+    }
+}
+
+fn blocked_alternative(selections: &Arc<SelectionLog>) -> RouterGeneric {
     let mut blocked = entry("chat", "dep-b", "openai/gpt-4o-mini");
     blocked
         .model_info
@@ -56,7 +100,20 @@ async fn applied_flags_weighted_passthrough_consumes_exclusions(#[case] passthro
         &[("enable_weighted_failover", "true"), ("num_retries", "0")],
     );
     let source: Arc<dyn RouterSource> = Arc::new(Arc::clone(&router));
-    let generic = RouterGeneric::new(services(router, &source), Vec::new()).unwrap();
+    let mut ports = services(router, &source);
+    Arc::get_mut(&mut ports.completion.parts)
+        .unwrap()
+        .compaction = Arc::<SelectionLog>::clone(selections);
+    RouterGeneric::new(ports, Vec::new()).unwrap()
+}
+
+#[rstest]
+#[case::passthrough(true)]
+#[case::disabled(false)]
+#[tokio::test]
+async fn applied_flags_weighted_passthrough_consumes_exclusions(#[case] passthrough: bool) {
+    let selections = Arc::new(SelectionLog::default());
+    let generic = blocked_alternative(&selections);
     let recorder = Arc::new(RetryTool::default());
     let args = RequestMap::from([
         (String::from("model"), text("chat")),
@@ -66,10 +123,17 @@ async fn applied_flags_weighted_passthrough_consumes_exclusions(#[case] passthro
         ),
     ]);
     let result = run_generic(&generic, &recorder, args).await;
+    let attempts = selections.attempts.lock().unwrap();
+    assert_eq!(
+        attempts.as_slice(),
+        [
+            (String::from("chat"), None),
+            (String::from("chat"), Some(Json::List(vec![text("dep-a")]))),
+        ]
+    );
     let calls = recorder.0.lock().unwrap();
     if !passthrough {
-        assert!(result.is_err());
-        assert_eq!(calls.len(), 1);
+        assert_primary_failure(result, &calls);
         return;
     }
     result.unwrap();
@@ -79,6 +143,21 @@ async fn applied_flags_weighted_passthrough_consumes_exclusions(#[case] passthro
     assert_eq!(first.args.get("model"), Some(&text("openai/gpt-4o")));
     assert_eq!(retry.args.get("model"), Some(&text("chat")));
     assert!(!retry.args.contains_key("_excluded_deployment_ids"));
+}
+
+fn assert_primary_failure(result: Result<GenericOutcome, GenericError>, calls: &[GenericRequest]) {
+    let Err(GenericError::Failed(failure)) = result else {
+        panic!("expected the original provider failure");
+    };
+    assert_eq!(failure.failed_deployment_id.as_deref(), Some("dep-a"));
+    let FailureCause::Class(ErrorClass::InternalServer(details)) = failure.cause else {
+        panic!("expected an internal server error from dep-a");
+    };
+    assert_eq!(details.message, "the deployment is down");
+    let [first] = calls else {
+        panic!("expected one provider call and no passthrough call");
+    };
+    assert_eq!(first.args.get("model"), Some(&text("openai/gpt-4o")));
 }
 
 struct CoolingAfterFailure {

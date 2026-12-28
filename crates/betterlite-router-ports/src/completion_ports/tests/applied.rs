@@ -488,26 +488,35 @@ async fn applied_flags_tag_policy_uses_the_resolved_name(#[case] model: &str) {
     assert!(error.to_string().contains("model=chat and tags=['west']"));
 }
 
-#[rstest]
-#[case::shuffle(DispatchStrategy::SimpleShuffle, true)]
-#[case::legacy_usage(DispatchStrategy::UsageBasedRouting, false)]
-#[case::lar1(DispatchStrategy::Lar1, true)]
-#[tokio::test]
-async fn applied_flags_blocking_selection_skips_live_tag_filter(
-    #[case] strategy: DispatchStrategy,
-    #[case] async_filter: bool,
-) {
+fn east_only(strategy: DispatchStrategy) -> (Arc<ProxyRouter>, RoutingAdapter) {
     let mut east = entry("chat", "dep-east", "openai/gpt-4o");
     east.litellm_params
         .insert(String::from("tags"), Json::List(vec![text("east")]));
     let router = Arc::new(ProxyRouter::build(parts(vec![east])).unwrap());
     let mut routing = super::adapter(Arc::clone(&router));
     Arc::get_mut(&mut routing.config).unwrap().strategy = strategy;
+    (router, routing)
+}
+
+fn west_tagged_request() -> RequestMap {
     let mut request = chat_request("chat");
     request.insert(
         String::from("metadata"),
         serde_json::from_str(r#"{"tags":["west"]}"#).unwrap(),
     );
+    request
+}
+
+#[rstest]
+#[case::shuffle(DispatchStrategy::SimpleShuffle, true)]
+#[case::legacy_usage(DispatchStrategy::UsageBasedRouting, false)]
+#[tokio::test]
+async fn applied_flags_blocking_selection_skips_live_tag_filter(
+    #[case] strategy: DispatchStrategy,
+    #[case] async_filter: bool,
+) {
+    let (router, routing) = east_only(strategy);
+    let request = west_tagged_request();
     let messages = request.get("messages").unwrap();
     let selection = Selection("chat", messages, None, &request, None, None);
     install_applied(&router, &[("enable_tag_filtering", "true")]);
@@ -523,6 +532,19 @@ async fn applied_flags_blocking_selection_skips_live_tag_filter(
     }
     let picked = routing.select_sync(&selection).await.unwrap();
     assert_eq!(picked.model_info.get("id"), Some(&text("dep-east")));
+}
+
+#[tokio::test]
+async fn applied_flags_lar1_async_selection_uses_live_tag_filter() {
+    let (router, routing) = east_only(DispatchStrategy::Lar1);
+    let request = west_tagged_request();
+    let messages = request.get("messages").unwrap();
+    let selection = Selection("chat", messages, None, &request, None, None);
+    let picked = routing.select(&selection).await.unwrap();
+    assert_eq!(picked.model_info.get("id"), Some(&text("dep-east")));
+    install_applied(&router, &[("enable_tag_filtering", "true")]);
+    let error = routing.select(&selection).await.unwrap_err();
+    assert!(error.to_string().contains("model=chat and tags=['west']"));
 }
 
 #[tokio::test]
