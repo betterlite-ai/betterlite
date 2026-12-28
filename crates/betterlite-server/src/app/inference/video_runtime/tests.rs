@@ -152,64 +152,103 @@ fn check_counts(state: &Arc<ServerState>, successes: u64) {
 
 mod runtime_assembly {
     use axum::Router;
-    use axum::body::{Body, to_bytes};
-    use axum::http::{Request, StatusCode};
-    use betterlite_config::loader::ConfigLoader;
+    use axum::body::to_bytes;
+    use axum::http::StatusCode;
     use betterlite_config::sections::settings::JsonValue;
     use betterlite_core::api::video_router_calls::route::VideoRouteView as _;
-    use std::collections::BTreeMap;
+    use betterlite_core::api::video_router_calls::types::VideoCallKind;
+    use betterlite_http_fixture::error::FixtureError;
+    use betterlite_http_fixture::reply::reply;
+    use betterlite_http_fixture::server::serve;
+    use rstest::rstest;
     use std::sync::Arc;
+    use std::time::Duration;
     use tower::ServiceExt as _;
 
-    use super::{Deployment, VideoRuntime, boot, config, router_calls};
+    use super::{CHARACTER, Deployment, JOB, VideoRuntime, boot, config, request, router_calls};
+    use crate::api::video_content_remix_routes::tests::captured;
+    use crate::proxy_logging::state::callbacks::install_hooks_service;
+    use crate::proxy_logging::testing::RecordingProxyHooks;
     use crate::routes::tests::{router, state_for};
 
+    #[rstest]
+    #[case::create(VideoCallKind::Generation, JOB)]
+    #[case::remix(VideoCallKind::Remix, JOB)]
+    #[case::character(VideoCallKind::CreateCharacter, CHARACTER)]
+    #[case::edit(VideoCallKind::Edit, JOB)]
     #[tokio::test]
-    async fn shared_router() {
-        let source = config("http://localhost", Deployment::OpenAi("cinema"), "");
-        let absent = state_for(&source);
-        assert!(VideoRuntime::build(&absent).unwrap().is_none());
-        assert!(absent.shared.router_calls.get().is_none());
-        let (_app, state) = boot(&source).await;
+    async fn shared_router(#[case] kind: VideoCallKind, #[case] body: &str) {
+        let answer = reply("200 OK", &[("content-type", "application/json")], body);
+        let provider = serve(answer, Duration::ZERO).unwrap();
+        let base = format!("http://{}", provider.address);
+        let source = config(&base, Deployment::OpenAi("cinema"), "");
+        let (app, state) = boot(&source).await;
         let runtime = VideoRuntime::build(&state).unwrap().unwrap();
         let shared = router_calls(&state).unwrap();
         assert!(Arc::ptr_eq(&runtime.generic, &shared.generic));
         assert!(runtime.view.model_names_has("cinema"));
         assert_eq!(runtime.resolve("fixed").unwrap().as_deref(), Some("cinema"));
+        let hooks = Arc::new(RecordingProxyHooks::default());
+        install_hooks_service(
+            &state.shared.proxy_logging,
+            Arc::<RecordingProxyHooks>::clone(&hooks),
+        );
+        let response = app.oneshot(request(kind)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(hooks.calls().pre_calls, 1);
+        captured(provider).await.unwrap();
     }
 
+    #[rstest]
+    #[case::edit(VideoCallKind::Edit, "/videos/edits")]
+    #[case::extension(VideoCallKind::Extension, "/videos/extensions")]
+    #[case::character(VideoCallKind::CreateCharacter, "/videos/characters")]
+    #[case::lookup(VideoCallKind::GetCharacter, "/videos/characters/")]
     #[tokio::test]
-    async fn edit_without_router() {
-        let source = ConfigLoader {
-            lookup: BTreeMap::new(),
-        }
-        .load("general_settings: {master_key: oracle-master}")
-        .unwrap();
+    async fn edit_without_router(#[case] kind: VideoCallKind, #[case] path: &str) {
+        let provider = serve(reply("200 OK", &[], JOB), Duration::ZERO).unwrap();
+        let base = format!("http://{}", provider.address);
+        let source = config(
+            &base,
+            Deployment::OpenAi("cinema"),
+            ", completion_model: cinema",
+        );
         let state = state_for(&source);
+        assert!(VideoRuntime::build(&state).unwrap().is_none());
+        assert!(state.shared.router_calls.get().is_none());
         let app = router(Arc::clone(&state), Router::new(), Router::new());
-        let body = r#"{"model":"cinema","video":{"id":"video_a"},"prompt":"sky"}"#;
-        let input = Request::post("/videos/edits")
-            .header("authorization", "Bearer oracle-master")
-            .header("content-type", "application/json")
-            .body(Body::from(body))
-            .unwrap();
-        let response = app.oneshot(input).await.unwrap();
+        let response = app.oneshot(request(kind)).await.unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
         let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
         let message = result.pointer("/error/message").unwrap().as_str().unwrap();
-        assert!(message.contains("/videos/edits"));
+        assert!(message.contains(path), "{message}");
+        assert_eq!(
+            result.pointer("/error/type").unwrap(),
+            "invalid_request_error"
+        );
+        assert_eq!(result.pointer("/error/code").unwrap(), "400");
+        assert_eq!(result.pointer("/error/param").unwrap(), &JsonValue::Null);
         assert!(state.shared.router.get().is_none());
+        assert!(matches!(
+            captured(provider).await,
+            Err(FixtureError::NoRequest)
+        ));
     }
 }
 
 mod router_failure {
+    use super::{JOB, router_calls};
+    use crate::routes;
+    use axum::Router;
     use axum::body::to_bytes;
     use axum::http::StatusCode;
     use betterlite_config::sections::deployment_construction::RouterConstruction;
     use betterlite_core::api::video_router_calls::types::VideoCallKind;
+    use betterlite_http_fixture::error::FixtureError;
     use betterlite_http_fixture::reply::reply;
     use betterlite_http_fixture::server::serve;
+    use rstest::rstest;
     use std::sync::Arc;
     use std::time::Duration;
     use tower::ServiceExt as _;
@@ -221,9 +260,16 @@ mod router_failure {
     use crate::app::inference::video_runtime::VideoRuntimeError;
     use crate::routes::tests::state_for;
 
+    #[rstest]
+    #[case::create(VideoCallKind::Generation)]
+    #[case::remix(VideoCallKind::Remix)]
+    #[case::character(VideoCallKind::CreateCharacter)]
+    #[case::edit(VideoCallKind::Edit)]
     #[tokio::test]
-    async fn construction() {
-        let source = config("http://localhost", Deployment::OpenAi("cinema"), "");
+    async fn construction(#[case] kind: VideoCallKind) {
+        let provider = serve(reply("200 OK", &[], JOB), Duration::ZERO).unwrap();
+        let base = format!("http://{}", provider.address);
+        let source = config(&base, Deployment::OpenAi("cinema"), "");
         let mut state = state_for(&source);
         Arc::get_mut(&mut state).unwrap().token_limits = None;
         assert!(
@@ -241,6 +287,15 @@ mod router_failure {
             RouterCallsError::Completion(RouterPortError::MissingTokenLimits)
         ));
         assert!(state.shared.router_calls.get().is_none());
+        // Other route groups need working calls to mount while video constructors see the failure.
+        let calls = router_calls(&state_for(&source)).unwrap();
+        let app = routes::router(state, Router::new(), Router::new(), &calls);
+        let response = app.oneshot(request(kind)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(matches!(
+            captured(provider).await,
+            Err(FixtureError::NoRequest)
+        ));
     }
 
     #[tokio::test]

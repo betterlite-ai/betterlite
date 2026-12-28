@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use axum::Router;
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
@@ -50,6 +51,7 @@ pub(super) fn configured_gateway(
     .unwrap();
     let source = format!(
         "general_settings: {{master_key: sk-test, completion_model: m1}}
+router_settings: {{num_retries: 0}}
 model_list:
   - model_name: m1
     litellm_params: {{model: {model}, api_base: 'http://{}{suffix}', {credential}}}
@@ -73,25 +75,43 @@ pub(super) fn unresolved_gateway(model: &str) -> (Router, Serving) {
     // Admission can identify a deployment by API base even when the generic call cannot infer its model.
     let source = format!(
         "general_settings: {{master_key: sk-test, completion_model: m1}}
+router_settings: {{num_retries: 0}}
 model_list:
   - model_name: m1
     litellm_params: {{model: {model}, api_base: 'https://api.groq.com/openai/v1', api_key: sk-upstream}}
     model_info: {{id: dep1}}"
     );
     let lookup = BTreeMap::<String, String>::new();
-    let config = ConfigLoader { lookup }.load(&source).unwrap();
+    let mut config = ConfigLoader { lookup }.load(&source).unwrap();
     let mut executor = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let deployment = executor.deployments.first_mut().unwrap();
     deployment
         .override_base(&format!("http://{}/v1", upstream.address))
         .unwrap();
+    config
+        .model_list
+        .first_mut()
+        .unwrap()
+        .litellm_params
+        .api_base = Some(deployment.api_base.clone());
     let model_cost = Arc::clone(&executor.model_cost);
     let runtime = shared(model_cost, executor.client.clone(), BTreeMap::new()).unwrap();
     let state = ServerState::new(&config, Arc::new(executor), Arc::new(runtime));
     (application(Arc::new(state)), upstream)
 }
 
+pub(super) fn install(server: &ServerState) {
+    assert!(
+        server
+            .shared
+            .router
+            .install_from_config(&server.config, false, RouterConstruction::default())
+            .unwrap()
+    );
+}
+
 fn application(server: Arc<ServerState>) -> Router {
+    install(&server);
     let hooks = Arc::new(RecordingProxyHooks::default());
     hooks.set_headers(BTreeMap::from([
         ("x-character-hook".to_owned(), "ran".to_owned()),

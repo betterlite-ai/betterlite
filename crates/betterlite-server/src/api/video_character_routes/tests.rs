@@ -627,6 +627,7 @@ fn for_test(parts: Option<RouterParts>) -> Routes {
     let server = state_for(&empty_config());
     Routes {
         server,
+        runtime: Ok(None),
         pre_call: Arc::new(Inspect),
         standby: parts.map(|config| Arc::new(ProxyRouter::build(config).unwrap())),
         dispatch: Dispatch::new(Vec::new(), Arc::new(NoRules), Arc::new(TracingCallLog)),
@@ -812,7 +813,9 @@ model_list:
     model_info: {id: dep1}",
     )
     .unwrap();
-    let app = router(state_for(&config), Router::new(), Router::new());
+    let state = state_for(&config);
+    upstream::install(&state);
+    let app = router(state, Router::new(), Router::new());
     let mut call = request(Method::GET, GET);
     call.headers_mut()
         .insert("custom-llm-provider", provider.parse().unwrap());

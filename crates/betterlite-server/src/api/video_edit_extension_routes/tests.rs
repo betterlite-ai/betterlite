@@ -12,7 +12,6 @@ use crate::pre_call::step_port::PreCallInput;
 use crate::proxy_logging::ports::{DuringCall, HeadersCall, PreCall, ProxyHooks, SuccessCall};
 use crate::proxy_logging::state::callbacks::install_hooks_service;
 use crate::proxy_router::router::ProxyRouter;
-use crate::proxy_router::standby::{ServingRouter, standby_router};
 use crate::state::ServerState;
 use betterlite_config::types::Config;
 use betterlite_core::api::video_edit_call::VideoEditConfigLookup;
@@ -66,7 +65,7 @@ async fn finish(server: Serving) -> Result<Captured, FixtureError> {
 
 fn config_for(base: &str) -> Config {
     let source = format!(
-        "general_settings: {{master_key: sk-test}}\nmodel_list:\n  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_base: '{base}', api_key: sk-upstream}}\n    model_info: {{id: film}}"
+        "general_settings: {{master_key: sk-test}}\nrouter_settings: {{num_retries: 0}}\nmodel_list:\n  - model_name: cinema\n    litellm_params: {{model: openai/sora-2, api_base: '{base}', api_key: sk-upstream}}\n    model_info: {{id: film}}"
     );
     ConfigLoader {
         lookup: BTreeMap::new(),
@@ -75,8 +74,20 @@ fn config_for(base: &str) -> Config {
     .unwrap()
 }
 
-fn app(base: &str) -> Router {
+fn configured(base: &str) -> Arc<ServerState> {
     let state = state_for(&config_for(base));
+    assert!(
+        state
+            .shared
+            .router
+            .install_from_config(&state.config, false, RouterConstruction::default())
+            .unwrap()
+    );
+    state
+}
+
+fn app(base: &str) -> Router {
+    let state = configured(base);
     router(state, Router::new(), Router::new()).layer(Extension(TaskTracker::new()))
 }
 fn post(path: &str, body: &str) -> Request<Body> {
@@ -255,14 +266,9 @@ fn unchanged_model(#[case] model: &str) {
 // Supply the authenticated context so B052 cannot reject malformed JSON before the route reads it.
 fn authenticated_routes(base: &str) -> Router {
     let server = state_for(&config_for(base));
-    let serving = ServingRouter {
-        installed: Arc::clone(&server.shared.router),
-        standby: standby_router(&server.shared.client.tracker, || None::<Arc<ProxyRouter>>),
-    };
     mount(Routes {
         step: pre_call_step(&server),
         server,
-        serving,
         router: None,
     })
     .layer(Extension(master_caller()))
@@ -615,7 +621,7 @@ async fn hook_headers(#[case] reject: bool, #[case] status: StatusCode) {
         r#"{"id":"job","object":"video","status":"queued","model":"sora-2"}"#,
     );
     let server = serve(answer, Duration::ZERO).unwrap();
-    let state = state_for(&config_for(&format!("http://{}", server.address)));
+    let state = configured(&format!("http://{}", server.address));
     install_hooks_service(&state.shared.proxy_logging, Arc::new(Hooks { reject }));
     let gateway = router(state, Router::new(), Router::new()).layer(Extension(TaskTracker::new()));
     let response = gateway.oneshot(post("/videos/edits", BODY)).await.unwrap();
