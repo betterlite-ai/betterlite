@@ -35,27 +35,29 @@ pub fn mask_api_base(api_base: &str) -> String {
     if !base.contains(['=', '@']) {
         return api_base.to_owned();
     }
-    let masker =
+    let classifier =
         SensitiveDataMasker::with_patterns(["apikey", "sig", "signature"], Vec::<String>::new());
     let mut masked = String::with_capacity(api_base.len());
-    let parts = base.split_once('?');
-    let prefix = parts.map_or(base, |(start, _)| start);
-    // A bare credential can have a question mark in its value or a later field.
-    let bare = prefix
+    let starts_with_fields = base
         .split_once('=')
-        .is_some_and(|(name, _)| !name.contains([':', '/']))
-        && prefix
-            .split('&')
-            .filter_map(|field| field.split_once('='))
-            .any(|(name, _)| sensitive_name(name, &masker));
-    if bare {
-        append_query(&mut masked, base, &masker);
-    } else if let Some((location, query)) = parts {
-        append_location(&mut masked, location);
-        masked.push('?');
-        append_query(&mut masked, query, &masker);
+        .is_some_and(|(name, _)| !name.contains([':', '/', '?']));
+    // In a bare value, '?' belongs to the secret unless it introduces another assignment.
+    let parts = base.split_once('?').filter(|(_, suffix)| {
+        !starts_with_fields
+            || suffix
+                .split('&')
+                .next()
+                .is_some_and(|first| first.contains('='))
+    });
+    let prefix = parts.map_or(base, |(start, _)| start);
+    if starts_with_fields {
+        append_query(&mut masked, prefix, &classifier);
     } else {
-        append_location(&mut masked, base);
+        append_location(&mut masked, prefix);
+    }
+    if let Some((_, query)) = parts {
+        masked.push('?');
+        append_query(&mut masked, query, &classifier);
     }
     masked.push_str(fragment);
     masked
@@ -98,13 +100,7 @@ fn append_location(masked: &mut String, location: &str) {
     masked.push_str(path);
 }
 
-fn sensitive_name(name: &str, masker: &SensitiveDataMasker) -> bool {
-    let clean = name.replace(URL_IGNORED, "");
-    let decoded = percent_decode_str(&clean).decode_utf8_lossy();
-    masker.is_sensitive_key(&decoded, &[])
-}
-
-fn append_query(masked: &mut String, query: &str, masker: &SensitiveDataMasker) {
+fn append_query(masked: &mut String, query: &str, classifier: &SensitiveDataMasker) {
     for (index, field) in query.split('&').enumerate() {
         if index != 0 {
             masked.push('&');
@@ -113,7 +109,9 @@ fn append_query(masked: &mut String, query: &str, masker: &SensitiveDataMasker) 
             masked.push_str(field);
             continue;
         };
-        let shown = if sensitive_name(name, masker) {
+        let clean = name.replace(URL_IGNORED, "");
+        let decoded = percent_decode_str(&clean).decode_utf8_lossy();
+        let shown = if classifier.is_sensitive_key(&decoded, &[]) {
             API_BASE_MASK
         } else {
             value
