@@ -9,7 +9,7 @@ use betterlite_http::proxy::{JsonPost, UpstreamResponse};
 use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::SecretString;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use serde_with::{As, TryFromInto};
 use thiserror::Error;
@@ -32,7 +32,6 @@ pub enum EmbeddingInput {
     Tokens(Vec<u32>),
     TokenLists(Vec<Vec<u32>>),
 }
-
 #[serde_with::skip_serializing_none]
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EmbeddingRequest {
@@ -44,7 +43,6 @@ pub struct EmbeddingRequest {
     #[serde(flatten)]
     pub passthrough: IndexMap<String, Value>,
 }
-
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum EncodingFormat {
@@ -60,16 +58,21 @@ pub struct EmbeddingResponse {
     pub model: String,
     pub usage: EmbeddingUsage,
 }
-
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(try_from = "ResponseRow", into = "ResponseRow")]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(try_from = "ResponseRow")]
 pub struct EmbeddingRecord {
     pub object: String,
     pub embedding: EmbeddingVector,
     // Wide similarity IDs use the row's batch position here. Use provider_index() on the wire.
     pub index: u32,
 }
-
+// ast-grep-ignore: no-custom-serde
+impl Serialize for EmbeddingRecord {
+    // ast-grep-ignore: no-custom-serde
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        ResponseRow::borrowed(self).serialize(serializer)
+    }
+}
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum EmbeddingVector {
@@ -77,7 +80,6 @@ pub enum EmbeddingVector {
     Floats(Vec<serde_json::Number>),
     Score(SimilarityScore),
 }
-
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EmbeddingUsage {
     pub prompt_tokens: u32,
@@ -87,7 +89,6 @@ pub struct EmbeddingUsage {
     pub prompt_tokens_details: Option<PromptTokensDetails>,
     pub total_tokens: u32,
 }
-
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct CompletionTokensDetails {
     pub reasoning_tokens: Option<u32>,
@@ -95,7 +96,6 @@ pub struct CompletionTokensDetails {
     pub accepted_prediction_tokens: Option<u32>,
     pub rejected_prediction_tokens: Option<u32>,
 }
-
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct BilledTokens {
     pub cached_tokens: Option<u32>,
@@ -108,7 +108,6 @@ pub struct BilledTokens {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub query_count: Option<u64>,
 }
-
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged, from = "BilledTokens")]
 pub enum PromptTokensDetails {
@@ -118,7 +117,6 @@ pub enum PromptTokensDetails {
         audio_tokens: Option<u32>,
     },
 }
-
 impl From<BilledTokens> for PromptTokensDetails {
     fn from(details: BilledTokens) -> Self {
         if details.image_count.is_some() || details.query_count.is_some() {

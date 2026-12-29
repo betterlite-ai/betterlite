@@ -35,7 +35,7 @@ pub struct SimilaritiesReply {
 pub struct SimilarityScore {
     pub value: Number,
     #[serde(skip)]
-    provider_index: Option<u64>,
+    pub provider_index: Option<u64>,
 }
 
 impl From<Number> for EmbeddingVector {
@@ -48,9 +48,9 @@ impl From<Number> for EmbeddingVector {
 }
 
 #[derive(Deserialize, Serialize)]
-pub(crate) struct ResponseRow {
-    object: String,
-    embedding: EmbeddingVector,
+pub(crate) struct ResponseRow<Object = String, Vector = EmbeddingVector> {
+    object: Object,
+    embedding: Vector,
     index: u64,
 }
 
@@ -112,12 +112,12 @@ impl TryFrom<ResponseRow> for GatewayRecord {
     }
 }
 
-impl From<GatewayRecord> for ResponseRow {
-    fn from(record: GatewayRecord) -> Self {
-        Self {
+impl ResponseRow {
+    pub(crate) fn borrowed(record: &GatewayRecord) -> ResponseRow<&str, &EmbeddingVector> {
+        ResponseRow {
             index: record.provider_index(),
-            object: record.object,
-            embedding: record.embedding,
+            object: &record.object,
+            embedding: &record.embedding,
         }
     }
 }
