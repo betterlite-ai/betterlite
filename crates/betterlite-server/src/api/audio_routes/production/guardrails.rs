@@ -92,8 +92,8 @@ impl ServedTranscription {
                 return Ok(());
             }
         };
-        // Translation can create a private litellm_metadata bucket on the scan copy.
-        // Only names in the bucket shared with the proxy reach its response headers.
+
+        // Only metadata shared with the proxy can supply applied guardrail names.
         let key = metadata_name_from_data(request).as_str();
         for (name, value) in headers {
             if name != APPLIED_HEADER {
