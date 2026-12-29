@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::convert::Infallible;
+use std::future::ready;
 use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -9,6 +11,7 @@ use betterlite_auth::auth_model_lists::providers::ProviderModels;
 use betterlite_models::available_models::cache::CacheError;
 use betterlite_models::available_models::parameters::LiteLlmParams;
 use betterlite_models::identity::provider_id::ProviderId;
+use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use secrecy::ExposeSecret;
 use sha2::{Digest as _, Sha256};
@@ -82,14 +85,16 @@ impl Drop for Owner {
 }
 
 impl Owner {
-    pub(crate) fn run(
-        self,
-        catalog: &CatalogModels,
-        fetch: &Fetch,
-    ) -> Result<Vec<String>, ListingError> {
-        let models = catalog.fetch(fetch)?;
+    fn run(self, catalog: &CatalogModels, fetch: &Fetch) -> Vec<String> {
+        let models = match catalog.fetch(fetch) {
+            Ok(models) => models,
+            Err(error) => {
+                tracing::warn!(%error, "Error getting valid models");
+                return Vec::new();
+            }
+        };
         self.finished.send_replace(models.clone());
-        Ok(models)
+        models
     }
 }
 
@@ -141,11 +146,7 @@ impl Flights {
         // The worker retains the key and permit through completion even if the requesting HTTP future is dropped.
         tasks.spawn_blocking(move || owner.run(&shared, &fetch));
         match tasks.join_next().await {
-            Some(Ok(Ok(models))) => models,
-            Some(Ok(Err(error))) => {
-                tracing::warn!(%error, "Error getting valid models");
-                Vec::new()
-            }
+            Some(Ok(models)) => models,
             Some(Err(error)) => {
                 tracing::warn!(%error, "provider listing worker failed");
                 Vec::new()
@@ -209,47 +210,49 @@ impl Listing<'_> {
         Ok(Vec::new())
     }
 
-    fn finish(&self, answers: Vec<(String, Vec<String>)>) -> bool {
-        if answers.is_empty() {
-            return false;
+    async fn resolve_with<Loader, Response, Error>(&self, load: Loader) -> Result<bool, Error>
+    where
+        Loader: Fn(String, Fetch) -> Response,
+        Response: Future<Output = Result<(String, Vec<String>), Error>>,
+    {
+        let pending = mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner));
+        if pending.is_empty() {
+            return Ok(false);
+        }
+        let mut answers = Vec::with_capacity(pending.len());
+        for (key, fetch) in pending {
+            answers.push(load(key, fetch).await?);
         }
         self.answers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .extend(answers);
-        true
+        Ok(true)
     }
 
-    // Slot cannot wait for a worker, so publish its answers only when the entire batch succeeds.
+    // Slot supplies only ready results, so one poll handles the batch without waiting for permits.
     pub(crate) fn resolve_now(&self) -> Result<bool, ListingError> {
-        let pending = mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner));
-        let answers = pending
-            .into_iter()
-            .map(|(key, fetch)| {
-                let owner = self.catalog.flights.try_start(&key)?;
-                let models = owner.run(self.catalog, &fetch).unwrap_or_else(|error| {
-                    tracing::warn!(%error, "Error getting valid models");
-                    Vec::new()
-                });
-                Ok((key, models))
-            })
-            .collect::<Result<_, ListingError>>()?;
-        Ok(self.finish(answers))
+        self.resolve_with(|key, fetch| {
+            let owner = self.catalog.flights.try_start(&key);
+            ready(owner.map(|worker| (key, worker.run(self.catalog, &fetch))))
+        })
+        .now_or_never()
+        .unwrap_or(Err(ListingError::Busy))
     }
 
     pub(crate) async fn resolve(&self) -> bool {
-        let pending = mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner));
-        let mut answers = Vec::with_capacity(pending.len());
-        for (key, fetch) in pending {
-            let load = self.catalog.flights.load(self.catalog, &key, fetch);
-            let models = timeout(LISTING_TIMEOUT, load)
-                .await
-                .unwrap_or_else(|error| {
-                    tracing::warn!(%error, "provider listing timed out");
-                    Vec::new()
-                });
-            answers.push((key, models));
-        }
-        self.finish(answers)
+        let Ok(resolved) = self
+            .resolve_with(|key, fetch| async move {
+                let load = self.catalog.flights.load(self.catalog, &key, fetch);
+                let models = timeout(LISTING_TIMEOUT, load)
+                    .await
+                    .unwrap_or_else(|error| {
+                        tracing::warn!(%error, "provider listing timed out");
+                        Vec::new()
+                    });
+                Ok::<_, Infallible>((key, models))
+            })
+            .await;
+        resolved
     }
 }
