@@ -1,3 +1,5 @@
+use std::str;
+
 use rstest::rstest;
 
 use crate::logging_pre_post::masking::mask_api_base;
@@ -52,6 +54,21 @@ use crate::logging_pre_post::masking::mask_api_base;
 #[case::secure_websocket("wss:user@host/v1", "wss:host/v1")]
 #[case::ftp("ftp:///user@host/v1", "ftp:///host/v1")]
 #[case::custom_scheme("custom://user:password@host", "custom://host")]
+#[case::newline_before_key(
+    "https://h/v1?\nkey=abcdef1234&region=eu",
+    "https://h/v1?\nkey=*****&region=eu"
+)]
+#[case::ignored_inside_escape(
+    "https://h/?ac\tcess%5\rFtoken=abcd&r\negion=eu",
+    "https://h/?ac\tcess%5\rFtoken=*****&r\negion=eu"
+)]
+#[case::split_slashes("https:/\n/user@host/v1", "https:/\n/host/v1")]
+#[case::split_scheme("ht\ttps:\ruser@host/v1", "ht\ttps:\rhost/v1")]
+#[case::split_custom_slashes("custom:\t/\r/user@host", "custom:\t/\r/host")]
+#[case::custom_backslash(r"custom://key=abc\def@host/v1", "custom://host/v1")]
+#[case::bare_with_query("key=abcdef&next=/v1?region=eu", "key=*****&next=/v1?region=eu")]
+#[case::bare_question_mark("token=abc?def", "token=*****")]
+#[case::relative_query("a=b?key=abcd", "a=b?key=*****")]
 fn redacts_credentials(#[case] api_base: &str, #[case] expected: &str) {
     assert_eq!(mask_api_base(api_base), expected);
 }
@@ -82,6 +99,20 @@ fn redacts_credentials(#[case] api_base: &str, #[case] expected: &str) {
     "https://h/key=path&token=ok#?key=fragment"
 )]
 #[case::relative_path("models//name@version", "models//name@version")]
+#[case::encoded_newline("https://h/?%0Akey=abc", "https://h/?%0Akey=abc")]
+#[case::path_backslash(r"https://host\name@v1", r"https://host\name@v1")]
 fn logging_pre_post_behavior_tests_behavior(#[case] api_base: &str, #[case] expected: &str) {
     assert_eq!(mask_api_base(api_base), expected);
+}
+
+#[rstest]
+fn replays_the_mask_api_base_corpus(
+    #[files("fuzz/corpus/mask_api_base/*")]
+    #[mode = bytes]
+    bytes: &[u8],
+) {
+    if let Ok(base) = str::from_utf8(bytes) {
+        let masked = mask_api_base(base);
+        assert!(!masked.contains("corpus-secret"));
+    }
 }
