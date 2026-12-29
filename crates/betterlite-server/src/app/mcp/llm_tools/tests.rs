@@ -12,7 +12,10 @@ use betterlite_core::api::{
         McpToolExecution as _,
         logging::{ExecutionLog as _, LogRequest},
     },
-    responses_mcp_selection::ports::ToolsetPermissionSource as _,
+    responses_mcp_selection::{
+        permissions::apply_toolset_permissions, ports::ToolsetPermissionSource as _,
+        records::McpPermissionContext,
+    },
 };
 use betterlite_server_mcp::mcp::{
     ops_listing::scope::Scope as _, tool_precheck::checks::KeyTeamToolAccess as _,
@@ -20,7 +23,7 @@ use betterlite_server_mcp::mcp::{
 use secrecy::ExposeSecret as _;
 use uuid::Uuid;
 
-use super::McpLlmTools;
+use super::{MCPServer, McpLlmTools};
 use crate::state::shared::Shared;
 use crate::{
     app::start,
@@ -48,7 +51,9 @@ use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::types::Config;
 use betterlite_config::{loader::ConfigLoader, sections::settings::JsonValue};
 use betterlite_core::api::{
-    responses_mcp_discovery::{ToolListingRequest, ToolsetLookup, ToolsetLookupRequest},
+    responses_mcp_discovery::{
+        AllowedServersRequest, ToolListingRequest, ToolsetLookup, ToolsetLookupRequest,
+    },
     responses_mcp_selection::ports::{McpServerRegistry as _, ToolsetCatalog},
 };
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
@@ -626,22 +631,22 @@ fn caller(source: &str) -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
 }
 
-#[tokio::test]
-async fn mixed_toolset_and_direct() {
-    use betterlite_core::api::{
-        responses_mcp_discovery::AllowedServersRequest,
-        responses_mcp_selection::permissions::apply_toolset_permissions,
-        responses_mcp_selection::records::McpPermissionContext,
-    };
+async fn toolset_fixture(server: &str) -> (ReplicaPair, Arc<ServerState>) {
     let pair = ReplicaPair::open().await;
-    pair.seed(
+    pair.seed(&format!(
         r#"
         INSERT INTO "LiteLLM_MCPToolsetTable" (toolset_id, toolset_name, tools)
-        VALUES ('kit-id', 'kit', '[{"server_id":"beta-id","tool_name":"echo"}]'::jsonb);
+        VALUES ('kit-id', 'kit', '[{{"server_id":"{server}","tool_name":"echo"}}]'::jsonb);
     "#,
-    )
+    ))
     .await;
     let state = state_over(&empty_config(), Some(pair.stores.clone()));
+    (pair, state)
+}
+
+#[tokio::test]
+async fn mixed_toolset_and_direct() {
+    let (pair, state) = toolset_fixture("beta-id").await;
     let direct = "d6067e63-d93f-46a1-9e45-7d7636db6875";
     let config = json!({
         "alpha":{"server_id":direct,"transport":"http","url":"http://127.0.0.1:1/mcp","allow_all_keys":true},
@@ -677,6 +682,16 @@ async fn mixed_toolset_and_direct() {
     };
     assert_eq!(alpha.fields.server_id, direct);
     assert_eq!(beta.fields.server_id, "beta-id");
+    assert_mixed_grants(&ports, &input, alpha, beta).await;
+    pair.close().await;
+}
+
+async fn assert_mixed_grants(
+    ports: &McpLlmTools,
+    input: &AllowedServersRequest<'_, UserAPIKeyAuth>,
+    alpha: &MCPServer,
+    beta: &MCPServer,
+) {
     let services = ports.services().unwrap();
     let auth = effective(&services, input.auth, input.permissions)
         .await
@@ -696,7 +711,7 @@ async fn mixed_toolset_and_direct() {
     let grants = serde_json::to_value(&merged).unwrap();
     let permissions = &grants["object_permission"]["mcp_tool_permissions"];
     assert_eq!(permissions["other-id"], json!(["read"]));
-    access::assert_direct(&ports, &key).await;
+    access::assert_direct(ports, &key).await;
     assert_eq!(
         access.tools(beta, merged.as_ref()).await.unwrap(),
         Some(vec![String::from("echo"), String::from("read")])
@@ -705,20 +720,11 @@ async fn mixed_toolset_and_direct() {
         access.tools(beta, Some(&key)).await.unwrap(),
         Some(vec![String::from("read")])
     );
-    pair.close().await;
 }
 
 #[tokio::test]
 async fn toolset_grants() {
-    let pair = ReplicaPair::open().await;
-    pair.seed(
-        r#"
-        INSERT INTO "LiteLLM_MCPToolsetTable" (toolset_id, toolset_name, tools)
-        VALUES ('kit-id', 'kit', '[{"server_id":"alpha","tool_name":"echo"}]'::jsonb);
-    "#,
-    )
-    .await;
-    let state = state_over(&empty_config(), Some(pair.stores.clone()));
+    let (pair, state) = toolset_fixture("alpha").await;
     drop(McpState::shared(&state));
     let mut ports = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
     assert!(ToolsetCatalog::has_database(&ports));
@@ -785,6 +791,11 @@ async fn registry_and_headers() {
         ports.resolve_display_name("speak", &server).await.unwrap(),
         "alpha-echo"
     );
+    assert_tool_access(&ports, &area, &server).await;
+    shutdown(&state, &mut tasks).await;
+}
+
+async fn assert_tool_access(ports: &McpLlmTools, area: &McpState, server: &MCPServer) {
     let registry = &area.core.registry;
     registry
         .owners
@@ -804,7 +815,7 @@ async fn registry_and_headers() {
     let services = ports.services().unwrap();
     let scope = &services;
     assert_eq!(
-        scope.tools(&server, Some(&auth)).await.unwrap(),
+        scope.tools(server, Some(&auth)).await.unwrap(),
         Some(vec![String::from("echo")])
     );
     assert!(
@@ -819,12 +830,6 @@ async fn registry_and_headers() {
             .await
             .unwrap()
     );
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
 }
 
 #[tokio::test]

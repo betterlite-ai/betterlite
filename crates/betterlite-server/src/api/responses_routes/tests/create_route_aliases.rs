@@ -20,6 +20,7 @@ use betterlite_context::local_ttl_cache::CacheValue;
 use betterlite_core::api::responses_agentic_execution::executor::{
     ContinuationExecutor as _, ResponsesContinuation,
 };
+use betterlite_core::api::responses_create::interception::{CreateInterception as _, DispatchArgs};
 use betterlite_http_fixture::{
     reply::reply,
     server::{serve, serve_each},
@@ -27,6 +28,7 @@ use betterlite_http_fixture::{
 use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::value::RawValue;
+use std::error::Error as _;
 use std::{collections::BTreeMap, net::SocketAddr, sync::Arc, time::Duration};
 use tower::ServiceExt as _;
 #[rstest]
@@ -279,6 +281,9 @@ async fn mcp_round_isolates_bridge_reply() {
     assert!(Arc::ptr_eq(&nested.sdk, &provider.sdk));
 }
 
+const GATEWAY_TOOL: &str =
+    r#"{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha"}"#;
+
 #[rstest]
 #[case::credentials(r#"{"secret_fields":{"raw_headers":42}}"#, "null", "raw_headers")]
 #[case::guardrails(r#"{"guardrails":false}"#, "null", "sequence")]
@@ -289,21 +294,14 @@ async fn invalid_discovery_input(
     #[case] metadata: &str,
     #[case] reason: &str,
 ) {
-    use betterlite_core::api::responses_create::interception::{
-        CreateInterception as _, DispatchArgs,
-    };
-    use std::error::Error as _;
     let provider = continuation_for("127.0.0.1:8000".parse().unwrap()).provider;
     let gateway = mcp_calls::interception(&provider).await;
-    let tools: Vec<_> = serde_json::from_str(
-        r#"[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha"}]"#,
-    )
-    .unwrap();
-    let metadata = serde_json::from_str(metadata).unwrap();
+    let tools = [serde_json::from_str(GATEWAY_TOOL).unwrap()];
+    let context = serde_json::from_str(metadata).unwrap();
     let args = DispatchArgs {
         model: "gpt-4o",
         input: &serde_json::from_str(r#""go""#).unwrap(),
-        metadata: Some(&metadata),
+        metadata: Some(&context),
         kwargs: &serde_json::from_str(fields).unwrap(),
         is_async: true,
         tools: Some(&tools),

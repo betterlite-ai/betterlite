@@ -1,6 +1,6 @@
 use super::{
     McpLlmTools, McpState, Record, RecordingProxyHooks, UserAPIKeyAuth, boot, caller,
-    install_hooks_service, logging_wiring, post_gateway, proxy_logging,
+    install_hooks_service, post_gateway, proxy_logging, shutdown,
 };
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use async_trait::async_trait;
@@ -187,12 +187,7 @@ async fn logged_tools(#[case] url: &str, #[case] requested: Option<Vec<String>>)
         let requests = record.requests.lock().unwrap();
         assert!(requests.last().unwrap().to_string().contains("rewritten"));
     }
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
+    shutdown(&state, &mut tasks).await;
     let events = capture.0.lock().unwrap();
     let count = |label: &str| {
         events
@@ -279,12 +274,7 @@ where
         details.first_api_call_start_time,
         Some(json!(DateTime::UNIX_EPOCH.to_rfc3339()))
     );
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
+    shutdown(&state, &mut tasks).await;
     errors.first().unwrap().error.clone()
 }
 
@@ -321,12 +311,7 @@ async fn ordinary_function_failure() {
             .to_string()
             .contains("Error executing tool:")
     );
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
+    shutdown(&state, &mut tasks).await;
 }
 
 pub(super) fn chosen_name(body: &super::JsonValue) -> &'static str {
@@ -341,19 +326,11 @@ pub(super) fn chosen_name(body: &super::JsonValue) -> &'static str {
     }
 }
 
-async fn attributed_call(state: &Arc<super::ServerState>, data: &super::JsonValue) {
-    use crate::{auth_context::key_context, routes::tests::router};
-    use axum::{
-        Router,
-        body::{Body, to_bytes},
-        http::Request,
-    };
+fn delegated_key() -> UserAPIKeyAuth {
     use betterlite_auth::{
-        auth_key_lookup::KeyLookupOutcome,
         managed_admission::managed_token,
         request_quota_view::{RequestQuotaViewExt as _, ServerOnlyFields},
     };
-    use tower::ServiceExt as _;
     let fields = serde_json::from_str(
         r#"{
         "agent_id":"assistant","matched_model_access_groups":["research-models"],
@@ -375,8 +352,20 @@ async fn attributed_call(state: &Arc<super::ServerState>, data: &super::JsonValu
         invoked_agent_policy: None,
         source_team_rpm_limits: None,
     });
+    key
+}
+
+async fn attributed_call(state: &Arc<super::ServerState>, data: &super::JsonValue) {
+    use crate::{auth_context::key_context, routes::tests::router};
+    use axum::{
+        Router,
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use betterlite_auth::auth_key_lookup::KeyLookupOutcome;
+    use tower::ServiceExt as _;
     let auth = key_context(&KeyLookupOutcome {
-        auth: key,
+        auth: delegated_key(),
         hashed_token: safe_hash_api_key("sk-sensitive"),
     });
     let request = Request::post("/responses")

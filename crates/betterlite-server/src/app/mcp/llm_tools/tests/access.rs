@@ -4,13 +4,20 @@ use super::{
     ToolsetLookupRequest, UserAPIKeyAuth,
 };
 use super::{
-    Record, RecordingProxyHooks, Scenario, boot, caller, install_hooks_service, logging_wiring,
-    post_gateway, proxy_logging, shutdown,
+    Record, RecordingProxyHooks, Scenario, boot, caller, install_hooks_service, post_gateway,
+    proxy_logging, shutdown,
 };
 use crate::app::inference::router_completion::router_completion;
 use axum::http::StatusCode;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
-use betterlite_core::api::responses_mcp_selection::ports::McpServerRegistry as _;
+use betterlite_core::api::{
+    responses_mcp_discovery::AllowedServersRequest,
+    responses_mcp_execute::error::ExecuteError,
+    responses_mcp_selection::{
+        permissions::apply_toolset_permissions, ports::McpServerRegistry as _,
+        records::McpPermissionContext,
+    },
+};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_server_mcp::mcp::{
     ops_listing::error::OperationsError, ops_scoping::denial::Denial,
@@ -130,7 +137,6 @@ async fn catalog_blocks_description() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shared_call_limit() {
-    use crate::app::mcp::state::McpState;
     use futures_util::FutureExt as _;
     let record = Arc::default();
     let mut tasks = JoinSet::new();
@@ -158,13 +164,8 @@ async fn shared_call_limit() {
 
 #[test]
 fn typed_tool_failures() {
-    use super::super::hooks::{dispatch_error, rejected};
-    use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
-    use betterlite_server_guardrails::guardrails::callback_caps::errors::{
-        ProxyHookError, SensitiveRouteError,
-    };
+    use super::super::hooks::dispatch_error;
     use betterlite_server_mcp::mcp::tool_call::error::{CallError, DispatchError};
-    use std::collections::BTreeMap;
     let slot = Mutex::default();
     let challenge = CallError::UpstreamAuth {
         status: 401,
@@ -175,14 +176,40 @@ fn typed_tool_failures() {
         dispatch_error(DispatchError::Call(challenge), &slot),
         ExecuteError::Http { status: 401 }
     ));
+    assert_hook_failures();
+    let timeout = CallError::Timeout { seconds: 1.0 };
+    assert!(matches!(
+        dispatch_error(DispatchError::Call(timeout), &slot),
+        ExecuteError::Http { status: 504 }
+    ));
+    let genuine = dispatch_error(
+        DispatchError::Call(CallError::NotFound("echo".to_owned())),
+        &slot,
+    );
+    let ExecuteError::Transport { source } = genuine else {
+        panic!("expected a transport failure")
+    };
+    assert!(
+        matches!(source.get_ref().unwrap().downcast_ref::<CallError>(),Some(CallError::NotFound(name)) if name=="echo")
+    );
+}
+
+fn assert_hook_failures() {
+    use super::super::hooks::{dispatch_error, rejected};
+    use betterlite_server_guardrails::guardrails::callback_caps::errors::{
+        ProxyHookError, SensitiveRouteError,
+    };
+    use betterlite_server_mcp::mcp::tool_call::error::{CallError, DispatchError};
+    use std::collections::BTreeMap;
     let guard = ProxyHookError::GuardrailRaised {
         message: "blocked".to_owned(),
         guardrail_name: Some("filter".to_owned()),
         status: 400,
         blocked_content: true,
     };
+    let blocked = DispatchError::Call(CallError::Hook(guard));
     assert!(
-        matches!(dispatch_error(DispatchError::Call(CallError::Hook(guard)), &slot),ExecuteError::Guardrail{guardrail} if guardrail=="filter")
+        matches!(dispatch_error(blocked, &Mutex::default()), ExecuteError::Guardrail { guardrail } if guardrail == "filter")
     );
     let pii = SensitiveRouteError {
         session_id: "session".to_owned(),
@@ -201,21 +228,6 @@ fn typed_tool_failures() {
         }),
         ExecuteError::Http { status: 429 }
     ));
-    let timeout = CallError::Timeout { seconds: 1.0 };
-    assert!(matches!(
-        dispatch_error(DispatchError::Call(timeout), &slot),
-        ExecuteError::Http { status: 504 }
-    ));
-    let genuine = dispatch_error(
-        DispatchError::Call(CallError::NotFound("echo".to_owned())),
-        &slot,
-    );
-    let ExecuteError::Transport { source } = genuine else {
-        panic!("expected a transport failure")
-    };
-    assert!(
-        matches!(source.get_ref().unwrap().downcast_ref::<CallError>(),Some(CallError::NotFound(name)) if name=="echo")
-    );
 }
 
 #[rstest]
@@ -266,20 +278,9 @@ async fn restricted_key_discovers_nothing() {
         r#"{"user_id":"viewer","object_permission":{"object_permission_id":"test-row","mcp_servers":["other"]}}"#,
     )));
     ports.snapshot(&McpState::shared(&state)).await;
-    assert_eq!(ports.registered_servers().len(), 1);
-    assert!(!ToolsetCatalog::has_database(&ports));
-    assert!(!McpToolListing::has_database(&ports));
-    let auth = ports.key.as_deref();
-    let lookup = ToolsetLookupRequest {
-        auth,
-        name: "alpha",
-    };
-    assert_eq!(
-        ports.lookup_toolset(&lookup).await.unwrap(),
-        ToolsetLookup::Missing
-    );
+    assert_no_toolsets(&ports).await;
     let request = ToolListingRequest {
-        auth,
+        auth: ports.key.as_deref(),
         permissions: None,
         servers: None,
         mcp_auth_header: None,
@@ -303,30 +304,28 @@ async fn restricted_key_discovers_nothing() {
         ))) if detail.error.contains("alpha")
     ));
     assert!(record.actions.lock().unwrap().is_empty());
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
+    shutdown(&state, &mut tasks).await;
+}
+
+async fn assert_no_toolsets(ports: &McpLlmTools) {
+    assert_eq!(ports.registered_servers().len(), 1);
+    assert!(!ToolsetCatalog::has_database(ports));
+    assert!(!McpToolListing::has_database(ports));
+    let lookup = ToolsetLookupRequest {
+        auth: ports.key.as_deref(),
+        name: "alpha",
+    };
+    assert_eq!(
+        ports.lookup_toolset(&lookup).await.unwrap(),
+        ToolsetLookup::Missing
+    );
 }
 
 pub(super) async fn assert_direct(ports: &McpLlmTools, key: &UserAPIKeyAuth) {
-    use betterlite_core::api::{
-        responses_mcp_discovery::AllowedServersRequest,
-        responses_mcp_selection::{
-            permissions::apply_toolset_permissions, records::McpPermissionContext,
-        },
-    };
     let mut scoped = ports.clone();
     scoped.key = Some(Arc::new(key.clone()));
-    let selected = apply_toolset_permissions(
-        &scoped,
-        &["kit-id".to_owned()],
-        &[],
-        &McpPermissionContext::default(),
-    )
-    .await;
+    let base = McpPermissionContext::default();
+    let selected = apply_toolset_permissions(&scoped, &["kit-id".to_owned()], &[], &base).await;
     let input = AllowedServersRequest {
         auth: Some(key),
         permissions: selected.context.as_ref(),
@@ -362,9 +361,7 @@ pub(super) async fn assert_direct(ports: &McpLlmTools, key: &UserAPIKeyAuth) {
 
 #[test]
 fn listing_source_survives() {
-    use betterlite_core::api::{
-        chat_mcp_loop::error::ChatMcpError, responses_mcp_execute::error::ExecuteError,
-    };
+    use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
     use betterlite_mcp::rest_access::error::RestAccessError;
     use betterlite_sdk::completion_call::error::CompletionCallError;
     let failure = OperationsError::Service(RestAccessError::Port("catalog".to_owned()));
