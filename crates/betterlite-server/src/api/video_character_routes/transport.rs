@@ -1,4 +1,4 @@
-use std::{error::Error, io::Cursor, ptr};
+use std::{error::Error, io::Cursor, ptr::addr_eq};
 
 use super::{azure, sdk::Arguments};
 use crate::state::ServerState;
@@ -64,7 +64,7 @@ impl<'call> Provider<'call> {
             Ok(Some(Tag::Azure)) => {
                 let rows = &server.executor.deployments;
                 let index =
-                    deployment.and_then(|item| rows.iter().position(|row| ptr::eq(row, item)));
+                    deployment.and_then(|item| rows.iter().position(|row| addr_eq(row, item)));
                 // A model with an Azure prefix can inherit OpenAI defaults during chat resolution.
                 let params = index
                     .and_then(|slot| server.config.model_list.get(slot))
