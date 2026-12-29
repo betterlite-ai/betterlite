@@ -653,15 +653,26 @@ fn follow_preserves_both_azure_prefix_memberships() {
 }
 
 #[rstest]
-#[case::only_explicit(&[EXPLICIT])]
-#[case::with_prefix(&[EXPLICIT, PREFIXED])]
+#[case::only_explicit(&[EXPLICIT], false)]
+#[case::explicit_at_capacity(&[EXPLICIT], true)]
+#[case::with_prefix(&[EXPLICIT, PREFIXED], false)]
 fn follow_prices_the_explicit_cohere_provider_separately_from_group_resolution(
     #[case] deployments: &[&str],
+    #[case] at_capacity: bool,
 ) {
     let router = cohere_router(deployments);
+    if at_capacity {
+        fill_history(&router, 20_000);
+        assert_eq!(
+            (router.inferred)("previous-0").as_deref(),
+            Some("anthropic")
+        );
+    }
     let row = replace_cohere(&router, "declared-chat");
+    assert!((router.inferred)("previous-0").is_none());
     assert_eq!(price(&row), Decimal::from(5_u32));
     assert_eq!(row[CACHE], Json::Number(Number::from(7_u64)));
+    assert_eq!(group(&router, "bare").unwrap().providers, ["cohere"]);
     assert_eq!(
         group(&router, "declared").unwrap().providers,
         ["cohere_chat"]

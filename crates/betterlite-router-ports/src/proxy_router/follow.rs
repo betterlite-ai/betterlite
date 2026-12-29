@@ -34,7 +34,7 @@ use super::model_info::{
     MODEL_INFO_CAPACITY, PricingLookup, RouterMetadata, RouterModelInfo,
     live_snapshot::LiveCostSnapshot,
 };
-use super::parameters::{deployment_hint, remember_catalog};
+use super::parameters::{declared_memberships, deployment_hint, remember_catalog};
 use super::router::ProxyRouter;
 
 type UpdateError = CatalogError<NoFetchError>;
@@ -83,14 +83,15 @@ fn resolver_snapshot(
         .provider_unresolved
         .iter()
         .map(|input| &input.litellm_params);
-    for params in live.chain(pending) {
+    let parameters = live.chain(pending);
+    for params in parameters.clone() {
         if let Some(Json::Text(model)) = params.get("model") {
             deployment_hint(&mut catalog, model, sets);
         }
     }
     if let Err(error) = validate_history(sets) {
         tracing::warn!(%error, "retaining only current and deployed provider memberships");
-        *sets = ProviderModelSets::default();
+        *sets = declared_memberships(sets, parameters);
         // A bare deployment hint can mask the adopted provider used for prefix resolution.
         remember_catalog(sets, current);
         sets.add_known_models(&catalog);
