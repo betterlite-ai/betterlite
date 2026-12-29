@@ -17,25 +17,26 @@ use betterlite_redis::redis_connection_settings::model::settings::{
 };
 use betterlite_redis::redis_connection_settings::target::resolve_target;
 use betterlite_redis::redis_live_client::LiveAsyncClient;
-use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::future::BoxFuture;
 use redis::{InfoDict, cmd};
 use secrecy::ExposeSecret;
 
-use super::client_environment;
 use super::seeds::{configure_url, discover, recheck_cluster};
-use crate::coord_redis_boot::env_refs::References;
+use super::{LiveRequest, client_environment};
 use crate::coord_redis_boot::error::CoordRedisError;
 use crate::coord_redis_boot::init::{assemble, setup_health_pings};
-use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
+use crate::redis_cache_wiring::build::RedisCacheWiring;
 
 async fn pool(
-    request: &RedisCacheRequest,
-    secrets: &LiveSecrets,
-    references: &[(String, String)],
+    live: &LiveRequest,
 ) -> Result<Option<(RedisConnectionSettings, PoolConfig)>, CoordRedisError> {
-    let (mut settings, copy) =
-        client_environment(request, secrets, references, ClientKind::Async).await?;
+    let (mut settings, copy) = client_environment(
+        &live.request,
+        &live.secrets,
+        &live.references,
+        ClientKind::Async,
+    )
+    .await?;
     if settings.startup_nodes.is_some() {
         return Ok(None);
     }
@@ -48,9 +49,7 @@ async fn pool(
 }
 
 struct SavedArguments {
-    request: Arc<RedisCacheRequest>,
-    secrets: LiveSecrets,
-    references: References,
+    live: Arc<LiveRequest>,
     constructor_pool: Option<(RedisConnectionSettings, PoolConfig)>,
 }
 
@@ -68,14 +67,14 @@ impl ClientInitializer for SavedArguments {
 
 impl SavedArguments {
     async fn resolve_target(&self) -> Result<AsyncTarget, CoordRedisError> {
-        let request = &self.request;
-        let resolved = match request.family {
+        let live = self.live.as_ref();
+        let resolved = match live.request.family {
             RedisCacheFamily::Cluster => self.constructor_pool.clone(),
-            RedisCacheFamily::Standalone => pool(request, &self.secrets, &self.references).await?,
+            RedisCacheFamily::Standalone => pool(live).await?,
         };
         let kind = ClientKind::Async;
         let (mut settings, _) =
-            client_environment(request, &self.secrets, &self.references, kind).await?;
+            client_environment(&live.request, &live.secrets, &live.references, kind).await?;
         let mut pool = None;
         if let Some((pooled, config)) = resolved
             && settings.startup_nodes.is_none()
@@ -103,36 +102,36 @@ impl SavedArguments {
 }
 
 pub(super) async fn connect(
-    request: RedisCacheRequest,
-    references: References,
+    live: LiveRequest,
     wiring: &RedisCacheWiring,
-    secrets: &LiveSecrets,
 ) -> Result<RedisCache, CoordRedisError> {
-    let (mut sync, _) =
-        client_environment(&request, secrets, &references, ClientKind::Sync).await?;
+    let saved = Arc::new(live);
+    let LiveRequest {
+        request,
+        references,
+        secrets,
+    } = saved.as_ref();
+    let (mut sync, _) = client_environment(request, secrets, references, ClientKind::Sync).await?;
     recheck_cluster(&mut sync, secrets).await?;
     let mut record = build_client(&sync, ClientKind::Sync).map_err(RedisCacheError::from)?;
     let factory = Arc::clone(&wiring.factory);
     let discovery = Box::pin(discover(&factory, &mut record, &mut sync)).await?;
     // RedisClusterCache keeps the constructor pool. RedisCache creates a fresh one on a miss.
-    let constructor_pool = pool(&request, secrets, &references).await?;
+    let constructor_pool = pool(&saved).await?;
     let version = Box::pin(server_version(wiring, &record, discovery)).await;
     let store = Arc::clone(&wiring.store);
     let records = (record.clone(), record.clone());
     let mut transport = RedisTransport::from_records(sync, request.family, factory, store, records);
     let sync_key = transport.cache_key.clone();
-    let key = constructor_cache_key(&request.overrides, &references)
+    let key = constructor_cache_key(&request.overrides, references)
         .map_err(|source| CoordRedisError::Overrides { source })?;
-    let saved = Arc::new(request);
     let source = SavedArguments {
-        request: Arc::clone(&saved),
-        secrets: secrets.clone(),
-        references,
+        live: Arc::clone(&saved),
         constructor_pool,
     };
     let prepared = transport.prepare(key, Box::new(source)).await;
     let same_target = sync_key == async_client_cache_key(&transport.settings);
-    let cache = assemble(transport, &saved, wiring, version);
+    let cache = assemble(transport, request, wiring, version);
     Box::pin(setup_health_pings(
         &cache,
         wiring,

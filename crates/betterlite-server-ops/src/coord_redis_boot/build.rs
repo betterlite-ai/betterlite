@@ -177,13 +177,23 @@ impl EnvironmentLookup for ClientReads<'_> {
     }
 }
 
+struct LiveRequest {
+    request: RedisCacheRequest,
+    references: References,
+    secrets: LiveSecrets,
+}
+
 pub async fn build_usage_redis(
     params: &CoordinationRedisParams,
     wiring: &RedisCacheWiring,
     secrets: &LiveSecrets,
 ) -> Result<RedisCache, CoordRedisError> {
-    let request = usage_request(params, secrets).await?;
-    Box::pin(connect(request, Vec::new(), wiring, secrets)).await
+    let live = LiveRequest {
+        request: usage_request(params, secrets).await?,
+        references: Vec::new(),
+        secrets: secrets.clone(),
+    };
+    Box::pin(connect(live, wiring)).await
 }
 
 pub(crate) async fn live_target(secrets: &LiveSecrets) -> Result<bool, RedisSettingsError> {
@@ -201,7 +211,12 @@ pub async fn build_from_live_environment(
     }
     let (_copy, inferred) = read_through_manager(secrets, inferred_request).await?;
     let (request, references) = inferred?;
-    let cache = Box::pin(connect(request, references, wiring, secrets)).await?;
+    let live = LiveRequest {
+        request,
+        references,
+        secrets: secrets.clone(),
+    };
+    let cache = Box::pin(connect(live, wiring)).await?;
     Ok(Some(cache))
 }
 
