@@ -502,6 +502,7 @@ fn httpx_mount_priority() {
     assert_eq!(primary.partial_cmp(fallback), Some(Ordering::Greater));
 }
 
+#[derive(Clone, Copy)]
 enum Outcome {
     Use(&'static str, u16, Scheme),
     Reject,
@@ -802,6 +803,38 @@ enum Outcome {
     Outcome::Use("proxy.example", 80, Scheme::Http)
 )]
 #[case::port_counts("HTTP_PROXY", "http", "http://{L}ab@proxy.example:81", Outcome::Reject)]
+#[case::port_digits("HTTP_PROXY", "http", "http://{L}@proxy.example:81", Outcome::Reject)]
+#[case::root_preserved(
+    "HTTP_PROXY",
+    "http",
+    "u@proxy/../../{L}abcdefghijklmnop",
+    Outcome::Reject
+)]
+#[case::trim_port(
+    "HTTP_PROXY",
+    "http",
+    "{L}@proxy.example:+0_1",
+    Outcome::Use("proxy.example", 1, Scheme::Http)
+)]
+#[case::negative_sign("HTTP_PROXY", "http", "{L}@proxy.example:-1", Outcome::Reject)]
+#[case::empty_user_password(
+    "HTTP_PROXY",
+    "http",
+    "http://:@proxy",
+    Outcome::Use("proxy", 80, Scheme::Http)
+)]
+#[case::raw_escapes(
+    "HTTP_PROXY",
+    "http",
+    "http://x<^>y",
+    Outcome::Use("x%3C%5E%3Ey", 80, Scheme::Http)
+)]
+#[case::copy_escapes(
+    "HTTP_PROXY",
+    "http",
+    "http://u@x<^>y",
+    Outcome::Use("x%3c%5e%3ey", 80, Scheme::Http)
+)]
 #[case::encoded_user("HTTP_PROXY", "http", "http://{L}@ab@proxy.example", Outcome::Reject)]
 #[case::large_port(
     "HTTP_PROXY",
@@ -871,15 +904,20 @@ fn httpx_proxy_url(
 #[case::decode_once("%3A%40%25:p%252Fss", ":@%", "p%2Fss")]
 #[case::password_only(":pw", "", "pw")]
 #[case::user_only("user", "user", "")]
+#[case::empty(":", "", "")]
 fn httpx_credentials(#[case] raw: &str, #[case] user: &str, #[case] password: &str) {
     let value = format!("https://{raw}@proxy.example/a@host:bad");
     let policy = resolve_httpx(&BTreeMap::from([("ALL_PROXY".to_owned(), value)]));
     let Some(ProxyRoute::Forward(server)) = policy.primary.get("all") else {
         panic!("missing proxy");
     };
-    let credentials = server.credentials.as_ref().unwrap();
-    assert_eq!(credentials.username, user);
-    assert_eq!(credentials.password.expose_secret(), password);
+    if user.is_empty() && password.is_empty() {
+        assert!(server.credentials.is_none());
+    } else {
+        let credentials = server.credentials.as_ref().unwrap();
+        assert_eq!(credentials.username, user);
+        assert_eq!(credentials.password.expose_secret(), password);
+    }
 }
 
 #[rstest]
@@ -912,5 +950,17 @@ fn httpx_mount_construction(#[case] name: &str, #[case] exclude: &str, #[case] e
     assert_eq!(
         render(&resolve_httpx(&env), "https://auth.openai.com"),
         expected
+    );
+}
+
+#[rstest]
+#[case::socks5("socks5")]
+#[case::socks5h("socks5h")]
+fn httpx_socks_unsupported(#[case] scheme: &str) {
+    let proxy = format!("{scheme}://proxy:1080");
+    let policy = resolve_httpx(&BTreeMap::from([("ALL_PROXY".to_owned(), proxy)]));
+    assert_eq!(
+        render(&policy, "https://auth.openai.com"),
+        format!("unsupported {scheme}")
     );
 }
