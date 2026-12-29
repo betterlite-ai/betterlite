@@ -3,15 +3,16 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use cookie_store::Cookie;
+use cookie_store::{Cookie, CookieDomain, CookiePath, RawCookie};
 use http::Request as HttpRequest;
 use indexmap::IndexMap;
+use percent_encoding::percent_encode_byte;
 use reqwest::cookie::CookieStore;
 use reqwest::header::{
     AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHORIZATION,
 };
 use reqwest::{Body, Client, Method, Request, Url};
-use url::Origin;
+use url::{Host, Origin};
 
 use crate::interactions::base::transport::response::header_text;
 use crate::proxy::multipart::{MultipartPart, encode};
@@ -49,54 +50,115 @@ pub struct OutboundRequest {
     pub deadline: Duration,
 }
 
-type Jar = IndexMap<(String, String, String), Cookie<'static>>;
-
+type Stored = (Cookie<'static>, Option<String>);
+type Jar = IndexMap<CookieDomain, IndexMap<(String, String), Stored>>;
 #[derive(Default)]
 struct RedirectCookies(Mutex<HashMap<Origin, Jar>>);
+
+fn cookie_path(path: &str) -> String {
+    let mut escaped = String::with_capacity(path.len());
+    let mut bytes = path.as_bytes();
+    while let Some((&byte, rest)) = bytes.split_first() {
+        bytes = rest;
+        if let (b'%', Some((digits, tail))) = (byte, rest.split_first_chunk::<2>())
+            && digits.iter().all(u8::is_ascii_hexdigit)
+        {
+            escaped.push('%');
+            escaped.extend(digits.map(|digit| char::from(digit.to_ascii_uppercase())));
+            bytes = tail;
+        } else if byte.is_ascii_alphanumeric() || b"-._~%/;:@&=+$,!*'()".contains(&byte) {
+            escaped.push(char::from(byte));
+        } else {
+            escaped.push_str(percent_encode_byte(byte));
+        }
+    }
+    escaped
+}
+
+fn cookie_port(url: &Url) -> String {
+    url.port()
+        .filter(|_| !matches!(url.host(), Some(Host::Ipv6(_))))
+        .unwrap_or(80)
+        .to_string()
+}
+fn allows_port(ports: Option<&str>, port: &str) -> bool {
+    ports.is_none_or(|list| {
+        list.split(',')
+            .take_while(|item| item.parse::<i64>().is_ok())
+            .any(|item| item == port)
+    })
+}
+
+fn attribute<'line>(text: &'line str, name: &str, bare: &'line str) -> Option<&'line str> {
+    text.split(';').skip(1).find_map(|field| {
+        let (key, value) = field.split_once('=').unwrap_or((field, bare));
+        key.trim().eq_ignore_ascii_case(name).then(|| value.trim())
+    })
+}
+fn stored_cookie(header: &HeaderValue, url: &Url, port: &str) -> Option<Stored> {
+    let text = header_text(header);
+    let ports = attribute(&text, "port", port).map(|list| list.split_whitespace().collect());
+    let mut raw = RawCookie::parse(text.as_str()).ok()?;
+    raw.unset_path();
+    raw.unset_domain();
+    let mut cookie = Cookie::try_from_raw_cookie(&raw, url).ok()?;
+    let host = url.host_str()?;
+    let local = if host.contains('.') { "" } else { ".local" };
+    let effective = format!("{host}{local}");
+    // The jar is origin-bound, so a suffix that cannot replay here can never match.
+    cookie.domain = if let Some(name) = attribute(&text, "domain", "") {
+        let suffix = name.strip_prefix('.').unwrap_or(name).to_ascii_lowercase();
+        let matches = format!(".{effective}").ends_with(&format!(".{suffix}"));
+        if !matches || (!suffix.contains('.') && suffix != "local") {
+            return None;
+        }
+        CookieDomain::Suffix(suffix)
+    } else {
+        CookieDomain::HostOnly(effective)
+    };
+    let path = attribute(&text, "path", "").filter(|attr| !attr.is_empty());
+    cookie.path = CookiePath::parse(&cookie_path(path.unwrap_or(&cookie.path)))?;
+    allows_port(ports.as_deref(), port).then(|| (cookie.into_owned(), ports))
+}
 
 impl CookieStore for RedirectCookies {
     fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
         let mut jars = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let jar = jars.entry(url.origin()).or_default();
-        for parsed in
-            cookie_headers.filter_map(|header| Cookie::parse(header.to_str().ok()?, url).ok())
-        {
-            let key = (
-                String::from(&parsed.domain),
-                String::from(&parsed.path),
-                parsed.name().to_owned(),
-            );
+        let port = cookie_port(url);
+        for (parsed, ports) in cookie_headers.filter_map(|line| stored_cookie(line, url, &port)) {
+            let group = jar.entry(parsed.domain.clone()).or_default();
+            let key = (String::from(&parsed.path), parsed.name().to_owned());
             if parsed.is_expired() {
-                jar.shift_remove(&key);
+                group.shift_remove(&key);
             } else {
-                jar.insert(key, parsed.into_owned());
+                group.insert(key, (parsed, ports));
             }
         }
     }
 
     fn cookies(&self, url: &Url) -> Option<HeaderValue> {
         let jars = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut matched: Vec<_> = jars
-            .get(&url.origin())?
-            .values()
-            .filter(|cookie| {
-                !cookie.is_expired()
-                    && cookie.matches(url)
-                    && (cookie.secure() != Some(true) || url.scheme() == "https")
-            })
-            .collect();
-        // A stable sort retains cookie creation order for equal paths.
-        matched.sort_by_key(|cookie| Reverse(cookie.path.len()));
-        if matched.is_empty() {
-            return None;
+        let jar = jars.get(&url.origin())?;
+        let mut target = url.clone();
+        target.set_path(&cookie_path(url.path()));
+        let port = cookie_port(url);
+        let mut matched = Vec::new();
+        for (cookie, ports) in jar.values().flat_map(IndexMap::values) {
+            if allows_port(ports.as_deref(), &port)
+                && !cookie.is_expired()
+                && cookie.path.matches(&target)
+                && (cookie.secure() != Some(true) || url.scheme() == "https")
+            {
+                matched.push(cookie);
+            }
         }
-        let pairs: Vec<_> = matched
-            .iter()
-            .map(|cookie| format!("{}={}", cookie.name(), cookie.value()))
-            .collect();
-        let mut value = HeaderValue::from_str(&pairs.join("; ")).ok()?;
+        // A stable sort preserves domain order, then name order within equal paths.
+        matched.sort_by_key(|cookie| Reverse(cookie.path.len()));
+        let pairs = matched.iter().map(|cookie| cookie.stripped().to_string());
+        let mut value = HeaderValue::try_from(pairs.collect::<Vec<_>>().join("; ")).ok()?;
         value.set_sensitive(true);
-        Some(value)
+        (!value.is_empty()).then_some(value)
     }
 }
 

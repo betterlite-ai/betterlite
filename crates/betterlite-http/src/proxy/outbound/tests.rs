@@ -2,11 +2,12 @@
 
 use std::time::Duration;
 
-use reqwest::header::HeaderMap;
+use reqwest::cookie::CookieStore as _;
+use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Method, Url};
 use rstest::rstest;
 
-use super::{OutboundRequest, RequestBody, merge_query};
+use super::{OutboundRequest, RedirectCookies, RequestBody, cookie_path, merge_query};
 use crate::proxy::multipart::MultipartPart;
 use crate::proxy::tests::{default_client, kind, reply, serve};
 
@@ -104,4 +105,224 @@ fn merge_query_leaves_a_url_without_explicit_params_untouched() {
     let mut url = Url::parse("http://h/p?a=%20&a=2").unwrap();
     merge_query(&mut url, &[]);
     assert_eq!(url.as_str(), "http://h/p?a=%20&a=2");
+}
+
+fn redirects(url: &Url, fields: &[&str]) -> RedirectCookies {
+    let jar = RedirectCookies::default();
+    let values: Vec<_> = fields
+        .iter()
+        .map(|field| HeaderValue::from_str(field).unwrap())
+        .collect();
+    jar.set_cookies(&mut values.iter(), url);
+    jar
+}
+
+#[test]
+fn redirect_cookie_domains() {
+    let url = Url::parse("http://127.0.0.1/start").unwrap();
+    let jar = redirects(
+        &url,
+        &[
+            "route=host; Path=/",
+            "route=domain; Domain=127.0.0.1; Path=/",
+        ],
+    );
+    let next = url.join("/next").unwrap();
+    let header = jar.cookies(&next).unwrap();
+    assert_eq!(header, "route=host; route=domain");
+    assert!(header.is_sensitive());
+
+    let updates = [
+        "second=host; Path=/",
+        "route=new; Domain=.127.0.0.1; Path=/",
+        "invalid=yes; Domain=bad.example",
+        "suffix=yes; Domain=0.0.1",
+        "route=empty; Domain=; Path=/",
+        "route=missing; Domain; Path=/",
+    ]
+    .map(HeaderValue::from_static);
+    jar.set_cookies(&mut updates.iter(), &url);
+    assert_eq!(
+        jar.cookies(&next).unwrap(),
+        "route=host; second=host; route=new; suffix=yes"
+    );
+    let expired = HeaderValue::from_static("route=gone; Path=/; Max-Age=0");
+    jar.set_cookies(&mut [&expired].into_iter(), &url);
+    assert_eq!(
+        jar.cookies(&next).unwrap(),
+        "second=host; route=new; suffix=yes"
+    );
+}
+
+#[test]
+fn redirect_cookie_ports() {
+    let url = Url::parse("http://127.0.0.1:8000/start").unwrap();
+    let jar = redirects(
+        &url,
+        &[
+            "route=ok; Port=8000; Path=/",
+            "route=one; Port=9000; Path=/",
+        ],
+    );
+    assert_eq!(
+        jar.cookies(&url.join("/next").unwrap()).unwrap(),
+        "route=ok"
+    );
+    let other = Url::parse("http://127.0.0.1:9000/next").unwrap();
+    assert_eq!(jar.cookies(&other), None);
+}
+
+#[test]
+fn redirect_port_replay() {
+    let url = Url::parse("http://host:8000/start").unwrap();
+    let jar = redirects(
+        &url,
+        &[
+            "port=free",
+            "bare=yes; PoRt",
+            "bound=yes; Port=8000",
+            "both=yes; pOrT = 9000, 80 00; Port=1",
+            "bad=no; Port=xyz,8000",
+            "late=yes; Port=8000,xyz",
+            "empty=no; Port=",
+            "quoted=no; Port=\"8000\"",
+            "zero=no; Port=08000",
+        ],
+    );
+    assert_eq!(
+        jar.cookies(&url).unwrap(),
+        "port=free; bare=yes; bound=yes; both=yes; late=yes"
+    );
+    let other = Url::parse("http://host:9000/next").unwrap();
+    assert_eq!(jar.cookies(&other), None);
+    // Exercise replay independently of the outer per-origin lookup.
+    let stored = jar.0.lock().unwrap().remove(&url.origin()).unwrap();
+    jar.0.lock().unwrap().insert(other.origin(), stored);
+    assert_eq!(jar.cookies(&other).unwrap(), "port=free; both=yes");
+}
+
+#[test]
+fn redirect_ipv6_port() {
+    let url = Url::parse("http://[::1]:8000/start").unwrap();
+    let jar = redirects(
+        &url,
+        &[
+            "fallback=yes; Port=80",
+            "explicit=no; Port=8000",
+            "bare=yes; Port",
+        ],
+    );
+    assert_eq!(jar.cookies(&url).unwrap(), "fallback=yes; bare=yes");
+}
+
+#[test]
+fn redirect_cookie_paths() {
+    let url = Url::parse("http://host/start").unwrap();
+    let jar = redirects(
+        &url,
+        &["base=yes; Path=/v1", "route=one; Path=/v1/api%2fsub"],
+    );
+    let upper = url.join("/v1/api%2Fsub/next").unwrap();
+    let lower = url.join("/v1/api%2fsub/next").unwrap();
+    let slash = url.join("/v1/api/sub/next").unwrap();
+    assert_eq!(jar.cookies(&upper).unwrap(), "route=one; base=yes");
+    assert_eq!(jar.cookies(&lower).unwrap(), "route=one; base=yes");
+    assert_eq!(jar.cookies(&slash).unwrap(), "base=yes");
+    assert_eq!(jar.cookies(&url.join("/v10").unwrap()), None);
+    assert_eq!(lower.path(), "/v1/api%2fsub/next");
+}
+
+#[test]
+fn redirect_path_keys() {
+    let url = Url::parse("http://host/[x]/%ab/start").unwrap();
+    let jar = redirects(
+        &url,
+        &[
+            "route=first",
+            "child=yes; Path=/[x]/%ab/",
+            "invalid=no; Path=relative",
+            "route=last; Path=/%5Bx%5D/%AB",
+            "escaped=yes; Path=/[x]/%aB/a b",
+        ],
+    );
+    let exact = url.join("/%5bx%5d/%ab").unwrap();
+    let next = url.join("/[x]/%Ab/a%20b").unwrap();
+    assert_eq!(jar.cookies(&exact).unwrap(), "route=last");
+    assert_eq!(
+        jar.cookies(&next).unwrap(),
+        "escaped=yes; child=yes; route=last"
+    );
+}
+
+#[test]
+fn redirect_first_attributes() {
+    let url = Url::parse("http://api.example.org/v1/start").unwrap();
+    let jar = redirects(
+        &url,
+        &[
+            "first=yes; Domain=example.org; Domain=other.org; Path=/v1; Path=/other",
+            "default=yes; Path=; Path=/other",
+            "bad=no; Domain=other.org; Domain=example.org",
+            "unicode=yes; Path=/v1/caf\u{e9}",
+        ],
+    );
+    assert_eq!(
+        jar.cookies(&url.join("/v1/caf%c3%a9").unwrap()).unwrap(),
+        "unicode=yes; first=yes; default=yes"
+    );
+    assert_eq!(jar.cookies(&url.join("/other").unwrap()), None);
+}
+
+#[test]
+fn cookie_escape_syntax() {
+    let path = "/a%aB%g0/%1/%%ef/%20/?:@&=+$,!~*'()_-.%";
+    assert_eq!(
+        cookie_path(path),
+        "/a%AB%g0/%1/%%EF/%20/%3F:@&=+$,!~*'()_-.%"
+    );
+}
+
+#[test]
+fn redirect_cookie_localhost() {
+    let url = Url::parse("http://localhost/start").unwrap();
+    let jar = redirects(
+        &url,
+        &["plain=yes; Path=/", "scoped=yes; Domain=localhost; Path=/"],
+    );
+    let next = url.join("/next").unwrap();
+    assert_eq!(jar.cookies(&next).unwrap(), "plain=yes");
+    assert_eq!(next.host_str(), Some("localhost"));
+    let local = Url::parse("http://localhost.local/next").unwrap();
+    assert_eq!(jar.cookies(&local), None);
+}
+
+#[test]
+fn redirect_cookie_policy() {
+    let url = Url::parse("https://gateway/start").unwrap();
+    let jar = redirects(
+        &url,
+        &[
+            "route=host; Secure; Port=80",
+            "route=local; Domain=.GATEWAY.local",
+            "local=yes; Domain=local",
+            "wrong=no; Domain=gateway",
+            "port=no; Port=443",
+        ],
+    );
+    assert_eq!(
+        jar.cookies(&url).unwrap(),
+        "route=host; route=local; local=yes"
+    );
+    let plain = Url::parse("http://api.example.org/start").unwrap();
+    let scoped = redirects(
+        &plain,
+        &[
+            "part=yes; Domain=example.org",
+            "tld=no; Domain=org",
+            "wrong=no; Domain=pi.example.org",
+            "private=no; Secure",
+            "short=no; Domain=api.example.org.local",
+        ],
+    );
+    assert_eq!(scoped.cookies(&plain).unwrap(), "part=yes");
 }
