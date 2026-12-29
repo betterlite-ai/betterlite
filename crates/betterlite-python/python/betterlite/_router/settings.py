@@ -105,16 +105,16 @@ class Attributes(BaseModel):
     @classmethod
     def publish(cls, catalog: NativeRouterCatalog, send: Callable[[str], str],
                 name: str, value: InitValue | RoutingStrategy) -> "Attributes":
-        timeout = cls.model_validate({name: value}).timeout if name == "timeout" else None
-        if timeout is not None and timeout <= -1:
-            message = f"timeout is a negative number of seconds: {int(timeout)}"
-            raise ValueError(f"timeout failed: {message}")
+        candidate: dict[str, InitValue | RoutingStrategy] = {name: value}
+        timeout = cls.model_validate(candidate).timeout if name == "timeout" else None
+        if timeout is not None and (seconds := int(timeout)) < 0:
+            raise ValueError(f"timeout failed: timeout is a negative number of seconds: {seconds}")
         before = JSON_OBJECT.validate_json(catalog.get_settings())
         try:
             send(to_json(((name, value),)).decode())
             if name != "model_group_alias":
-                value = JSON_OBJECT.validate_json(catalog.get_settings()).get(name)
-            return cls.model_validate({name: value})
+                candidate[name] = JSON_OBJECT.validate_json(catalog.get_settings()).get(name)
+            return cls.model_validate(candidate)
         except (NativeError, ValueError):
             # Native validation can reject a setting after storing it in the shared map.
             if name in before and JSON_OBJECT.validate_json(catalog.get_settings()) != before:

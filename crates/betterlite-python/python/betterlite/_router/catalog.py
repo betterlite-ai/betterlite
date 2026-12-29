@@ -95,7 +95,8 @@ class RouterCatalog:
 
     @tag_routing_prefix.setter
     def tag_routing_prefix(self, value: str | None) -> None:
-        self.update_settings(tag_routing_prefix=value)
+        with native_errors():
+            self._write("tag_routing_prefix", value)
 
     def _init_catalog(self, live: NativeRouter) -> None:
         cfg = settings.Attributes.model_validate(self, from_attributes=True)
@@ -209,8 +210,7 @@ class RouterCatalog:
             return _ACCESS.validate_json(self._catalog.model_access_groups(*filters))
 
     def get_settings(self) -> _View:
-        cfg = settings.Attributes.model_validate(self, from_attributes=True)
-        values: _View = dict(cfg)
+        values: _View = dict(cfg := settings.Attributes.model_validate(self, from_attributes=True))
         answer = {name: values[name] for name in cfg.model_fields_set}
         if self._latency is not None and cfg.routing_strategy == "latency-based-routing":
             answer[_ARGS] = self._latency.copy()
