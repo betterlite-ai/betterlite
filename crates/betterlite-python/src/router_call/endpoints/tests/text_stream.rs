@@ -1,3 +1,5 @@
+use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
+
 const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 const TEXT_DELTA: &str = r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"h","index":0,"finish_reason":null}]}"#;
 const TEXT_USAGE: &str = concat!(
@@ -45,14 +47,16 @@ async fn run_async_text(
 #[case::hidden("", &[TEXT_USAGE], false, TextReply::Chunks(None), 12)]
 #[case::excluded(HIDE_USAGE, &[TEXT_USAGE], false, TextReply::Chunks(None), 12)]
 #[case::after_stop("", &[TEXT_USAGE], true, TextReply::Chunks(None), 12)]
-#[case::missing(SHOW_USAGE, &[], false, TextReply::Chunks(Some(0)), 9)]
+#[case::missing(SHOW_USAGE, &[], false, TextReply::Chunks(Some(9)), 9)]
 #[case::zero(SHOW_USAGE, &[TEXT_ZERO_USAGE], false, TextReply::Chunks(Some(0)), 0)]
 #[case::hidden_zero("", &[TEXT_ZERO_USAGE], true, TextReply::Chunks(None), 0)]
 #[case::last_report(HIDE_USAGE, &[TEXT_USAGE, TEXT_ZERO_USAGE], true, TextReply::Chunks(None), 12)]
+#[case::merged(SHOW_USAGE, &[TEXT_USAGE, TEXT_ZERO_USAGE], true, TextReply::Chunks(Some(12)), 12)]
 #[case::after_done("", &["data: [DONE]\n\n", TEXT_USAGE], true, TextReply::Chunks(None), 9)]
 #[case::estimated("", &[], false, TextReply::Chunks(None), 9)]
 #[case::complete("", &[TEXT_USAGE], true, TextReply::Complete, 12)]
 #[case::complete_missing(SHOW_USAGE, &[], false, TextReply::Complete, 9)]
+#[case::complete_zero(SHOW_USAGE, &[TEXT_ZERO_USAGE], false, TextReply::Complete, 0)]
 #[tokio::test]
 async fn endpoint_buffered_usage(
     #[case] options: &str,
@@ -110,15 +114,23 @@ fn assert_text_reply(fields: &RequestMap, output: TextReply, tokens: i64) {
     let Some(Json::List(items)) = fields.get("chunks") else {
         panic!("missing text chunks")
     };
-    let Some(Json::Text(last)) = items.last() else {
-        panic!("missing closing chunk")
-    };
-    let chunk = arguments(last);
-    let reported = chunk
-        .get("usage")
-        .and_then(|value| object_field(value, "total_tokens"));
-    let expected = visible.map(|total| Json::Number(Number::from(total)));
-    assert_eq!(reported, expected.as_ref());
+    let chunks = text_chunks(items);
+    let reports = chunks.iter().filter_map(|item| item.usage.as_ref());
+    assert_eq!(reports.count(), usize::from(visible.is_some()));
+    let last = chunks.last().unwrap();
+    assert_eq!(last.usage.as_ref().map(|usage| usage.total_tokens), visible);
+}
+
+fn text_chunks(items: &[Json]) -> Vec<StreamChunk> {
+    items
+        .iter()
+        .map(|item| {
+            let Json::Text(text) = item else {
+                panic!("expected serialized text chunk")
+            };
+            serde_json::from_str(text).unwrap()
+        })
+        .collect()
 }
 
 #[tokio::test]
@@ -150,31 +162,38 @@ async fn endpoint_direct_text_stream() {
     );
 }
 
-#[tokio::test]
-async fn endpoint_text_stream_limited() {
-    let server = serve(
-        reply(
-            "429 Too Many Requests",
-            &[("content-type", "application/json"), ("Retry-After", "7")],
-            r#"{"error":{"message":"rate limit reached","type":"rate_limit_error"}}"#,
-        ),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let (router, result) = routed_text_stream(server).await;
-    let payload = text_error_payload(&result.unwrap_err(), "rate limit reached");
-    assert_eq!(
-        payload.get("type"),
-        Some(&Json::Text("RateLimitError".to_owned()))
-    );
-    assert_endpoint_attempt(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
+async fn assert_no_text_attempt(router: &NativeRouter) {
+    let counters = &router.caches.counters;
+    assert_eq!(counters.successes_for_minute("first"), 0);
+    assert_eq!(counters.failures_for_minute("first"), 0);
+    assert_eq!(counters.read(&endpoint_keys(TEXT_MODEL).rpm), None);
+    assert_eq!(counters.read(&endpoint_keys(TEXT_MODEL).tpm), None);
     let reads = CooldownReads {
         service: Arc::clone(&router.caches.cooldowns),
     };
-    assert_eq!(
-        reads.min_cooldown(&["first".to_owned()]).to_bits(),
-        7.0_f64.to_bits()
+    assert!(reads.cooling(&["first".to_owned()]).await.is_empty());
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_limited() {
+    Python::initialize();
+    let limited = reply(
+        "429 Too Many Requests",
+        &[("content-type", "application/json"), ("Retry-After", "7")],
+        r#"{"error":{"message":"rate limit reached","type":"rate_limit_error"}}"#,
     );
+    let server = serve_each(vec![limited]).unwrap();
+    let settings = format!(
+        r#"{{"num_retries":1,"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","tpm":100,"api_base":"http://{}/v1","api_key":"sk-test"}},"model_info":{{"id":"first"}}}}]}}"#,
+        server.address
+    );
+    let args =
+        r#"{"model":"g","prompt":"cat","stream":true,"num_retries":1,"max_retries":0,"timeout":1}"#;
+    let (router, result) = run_async_text(assemble_endpoints(&settings), args).await;
+    let payload = text_error_payload(&result.unwrap_err(), "rate limit reached");
+    assert_text_error(&payload, "RateLimitError", 429, "");
+    assert_eq!(server.finish().unwrap().len(), 1);
+    assert_no_text_attempt(&router).await;
 }
 
 fn text_event(message: &str, ending: &str) -> Serving {
@@ -287,6 +306,7 @@ async fn endpoint_text_repetition(
 #[case::truncated(r#"data: {"error":{"message":"slow"#, 9)]
 #[case::usage(TEXT_USAGE.trim_end(), 9)]
 #[case::delivered(TEXT_USAGE, 12)]
+#[case::zero(TEXT_ZERO_USAGE, 0)]
 #[tokio::test]
 async fn endpoint_text_stream_eof(#[case] tail: &str, #[case] tokens: i64) {
     let prefix = text_stream_body("", false);
@@ -294,23 +314,125 @@ async fn endpoint_text_stream_eof(#[case] tail: &str, #[case] tokens: i64) {
     let headers = [("content-type", "text/event-stream")];
     let server = serve(reply("200 OK", &headers, &body), Duration::ZERO).unwrap();
     let (router, result) = routed_text_stream(server).await;
+    assert_completed_text(&router, result, "stop", tokens).await;
+}
+
+async fn assert_completed_text(
+    router: &NativeRouter,
+    result: PyResult<Py<PyAny>>,
+    reason: &str,
+    tokens: i64,
+) {
     let answer = result.unwrap();
     let encoded = Python::attach(|py| answer.extract::<String>(py)).unwrap();
     let fields = arguments(&encoded);
+    assert_text_reply(&fields, TextReply::Chunks(Some(tokens)), tokens);
     let Some(Json::List(chunks)) = fields.get("chunks") else {
         panic!("missing completed text stream");
     };
-    assert!(
-        matches!(chunks.first(), Some(Json::Text(first)) if first.contains(r#""content":"h""#))
-    );
-    assert!(
-        matches!(chunks.last(), Some(Json::Text(last)) if last.contains(r#""finish_reason":"stop""#))
-    );
-    assert_endpoint_attempt(&router, TEXT_MODEL, false, AttemptLeg::Async).await;
+    let parsed = text_chunks(chunks);
+    let choices: Vec<_> = parsed.iter().flat_map(|chunk| &chunk.choices).collect();
+    let text: String = choices
+        .iter()
+        .filter_map(|choice| choice.delta.content.as_deref())
+        .collect();
+    assert_eq!(text, "hi");
+    let reasons: Vec<_> = choices
+        .iter()
+        .filter_map(|choice| choice.finish_reason.as_deref())
+        .collect();
+    assert_eq!(reasons, [reason]);
+    assert_endpoint_attempt(router, TEXT_MODEL, false, AttemptLeg::Async).await;
     assert_eq!(
         router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
         Some(tokens)
     );
+}
+
+#[rstest]
+#[case::before_data(String::new())]
+#[case::before_stop(format!("{TEXT_DELTA}\n\n"))]
+#[case::first_error("data: {\"error\":{\"message\":\"slow down\"}}\n\n".to_owned())]
+#[case::error_after_stop(text_stream_body("", false).replace("data: [DONE]", r#"data: {"error":{"message":"the request failed"}}"#))]
+#[tokio::test]
+async fn endpoint_text_stream_failure(#[case] body: String) {
+    let (router, result) = routed_text_stream(disconnected(&body)).await;
+    let error = result.unwrap_err();
+    assert!(!error.to_string().is_empty());
+    let cooled = assert_attempt_counts(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
+    assert!(cooled.is_empty());
+    assert_eq!(
+        router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
+        None
+    );
+}
+
+fn disconnected(body: &str) -> Serving {
+    let mut response = reply(
+        "200 OK",
+        &[("content-type", "text/event-stream")],
+        &format!("{body}x"),
+    );
+    assert_eq!(response.pop(), Some(b'x'));
+    serve(response, Duration::ZERO).unwrap()
+}
+
+#[rstest]
+#[case::combined(false, "stop", "", 9)]
+#[case::separate(true, "stop", TEXT_USAGE, 12)]
+#[case::length(false, "length", "", 9)]
+#[tokio::test]
+async fn endpoint_text_stream_cut(
+    #[case] separate: bool,
+    #[case] reason: &str,
+    #[case] usage: &str,
+    #[case] tokens: i64,
+) {
+    let full = text_stream_body(usage, separate).replace(r#""stop""#, &format!(r#""{reason}""#));
+    let body = full.strip_suffix("data: [DONE]\n\n").unwrap();
+    let (router, result) = routed_text_stream(disconnected(body)).await;
+    assert_completed_text(&router, result, reason, tokens).await;
+}
+
+#[rstest]
+#[case::truncated(r#"data: {"error":{"message":"slow"#)]
+#[case::done("data: [DONE]\n\n")]
+#[tokio::test]
+async fn endpoint_text_stream_empty(#[case] body: &str) {
+    Python::initialize();
+    let server = serve(
+        reply("200 OK", &[("content-type", "text/event-stream")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", server.address));
+    let args = r#"{"model":"g","prompt":"cat","stream":true}"#;
+    let (router, result) = run_async_text(assembly, args).await;
+    let encoded = Python::attach(|py| result.unwrap().extract::<String>(py)).unwrap();
+    let fields = arguments(&encoded);
+    let Some(Json::List(items)) = fields.get("chunks") else {
+        panic!("expected closing chunk")
+    };
+    let parsed = text_chunks(items);
+    let [closing] = parsed.as_slice() else {
+        panic!("expected one closing chunk")
+    };
+    assert_eq!(
+        closing.choices.first().unwrap().finish_reason.as_deref(),
+        Some("stop")
+    );
+    assert!(closing.usage.is_none());
+    assert_no_text_attempt(&router).await;
+    server.finish().unwrap();
+}
+
+#[test]
+fn endpoint_text_stream_unread() {
+    let (server, mut stream) = text_source(TEXT_DELTA);
+    let runtime = get_runtime();
+    runtime.block_on(stream.close());
+    assert_eq!(runtime.block_on(stream.next_chunk()).unwrap(), None);
+    assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]
@@ -349,7 +471,7 @@ async fn routed_text_stream(server: Serving) -> (NativeRouter, PyResult<Py<PyAny
         endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", server.address));
     let router = from_assembled(assembled, caches).unwrap();
     let endpoints = NativeRouterEndpoints::new(&router).unwrap();
-    let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0}"#;
+    let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0,"stream_options":{"include_usage":true}}"#;
     let request = endpoints.0.parse("atext_completion", args).unwrap();
     let result = endpoints.0.run(request).await;
     let upstream = server.finish().unwrap();
@@ -361,7 +483,17 @@ fn text_open_error(name: &str, model: &str, address: SocketAddr) -> super::Nativ
     let args = arguments(&format!(
         r#"{{"model":"{model}","prompt":"cat","api_key":"sk-test","api_base":"http://{address}/v1","stream":true,"timeout":1}}"#
     ));
-    let error = failure(name, args);
+    let error = if name == "atext_completion" {
+        let GenericOutcome::Stream(mut stream) = dispatch(name, args).unwrap() else {
+            panic!("expected a deferred stream")
+        };
+        let runtime = get_runtime();
+        let failed = runtime.block_on(stream.next_chunk()).unwrap_err();
+        assert_eq!(runtime.block_on(stream.next_chunk()).unwrap(), None);
+        failed
+    } else {
+        failure(name, args)
+    };
     super::NativeErrorPayload::from_generic_error(&error)
 }
 
