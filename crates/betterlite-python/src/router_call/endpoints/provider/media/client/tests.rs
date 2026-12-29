@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::{Checked, Input, OutboundRequest, Session, body, headers, transport};
+use super::{Checked, Input, Invalid, OutboundRequest, Session, body, headers, transport};
 use crate::moderation::session::TextSession;
 use crate::responses::tool_calls::NativeToolCalls;
 use http::{Method, Request, header::CONTENT_TYPE};
@@ -9,20 +9,20 @@ use std::str::from_utf8;
 
 fn moderation(custom: &str) -> Checked<Request<Vec<u8>>> {
     let config = r#"{"environment":{"OPENAI_API_KEY":"sk-test"}}"#;
-    let tools = NativeToolCalls::new().unwrap();
-    let mut state = Session::build(config, tools.cache).unwrap();
+    let tools = NativeToolCalls::new().map_err(Invalid)?;
+    let mut state = Session::build(config, tools.cache).map_err(Invalid)?;
     state
         .environment
         .insert("OPENAI_CUSTOM_HEADERS".to_owned(), custom.to_owned());
     let deployment = TextSession::build(config)
-        .unwrap()
+        .map_err(Invalid)?
         .moderation_deployment("omni-moderation-latest", None, None)
-        .unwrap();
-    let input = Input::parse(br#"{"input":"hi"}"#).unwrap();
+        .map_err(|failure| *failure.0)?;
+    let input = Input::parse(br#"{"input":"hi"}"#).map_err(Invalid)?;
     let mut fields = headers(&state, &deployment, false)?;
     OutboundRequest {
         method: Method::POST,
-        url: deployment.endpoint_for("moderations").unwrap(),
+        url: deployment.endpoint_for("moderations").map_err(Invalid)?,
         query: Vec::new(),
         body: body(&input, &mut fields, &state)?,
         headers: fields,

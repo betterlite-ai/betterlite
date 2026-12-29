@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::fs;
+use std::iter::once;
 use std::path::PathBuf;
 use std::str;
 use std::time::Duration;
@@ -211,7 +212,7 @@ fn redirect_cookie_domains() {
         "route=host; second=host; route=new; suffix=yes"
     );
     let expired = HeaderValue::from_static("route=gone; Path=/; Max-Age=0");
-    jar.set_cookies(&mut [&expired].into_iter(), &url);
+    jar.set_cookies(&mut once(&expired), &url);
     assert_eq!(
         jar.cookies(&next).unwrap(),
         "second=host; route=new; suffix=yes"
@@ -243,7 +244,7 @@ fn expired_before_port_check() {
     let next = url.join("/next").unwrap();
     assert_eq!(jar.cookies(&next).unwrap(), "route=ok");
     let expired = HeaderValue::from_static("route=gone; Path=/; Max-Age=0; Port=9000");
-    jar.set_cookies(&mut [&expired].into_iter(), &url);
+    jar.set_cookies(&mut once(&expired), &url);
     assert_eq!(jar.cookies(&next), None);
 }
 
@@ -367,10 +368,10 @@ fn bare_and_empty_paths() {
     let jar = redirects(&url, &["route=first; Path=/v1"]);
     let parent = url.join("/v1").unwrap();
     let bad = HeaderValue::from_static("route=bad; Path");
-    jar.set_cookies(&mut [&bad].into_iter(), &url);
+    jar.set_cookies(&mut once(&bad), &url);
     assert_eq!(jar.cookies(&parent).unwrap(), "route=first");
     let empty = HeaderValue::from_static("route=empty; Path=");
-    jar.set_cookies(&mut [&empty].into_iter(), &url);
+    jar.set_cookies(&mut once(&empty), &url);
     assert_eq!(jar.cookies(&parent).unwrap(), "route=empty");
     assert_eq!(jar.cookies(&url.join("/other").unwrap()), None);
 }
@@ -387,7 +388,7 @@ fn versioned_default_path() {
     assert_eq!(jar.cookies(&url.join("/v1/").unwrap()).unwrap(), both);
     assert_eq!(jar.cookies(&url.join("/v1/next").unwrap()).unwrap(), both);
     let expired = HeaderValue::from_static("route=gone; Version=2; Max-Age=0");
-    jar.set_cookies(&mut [&expired].into_iter(), &url);
+    jar.set_cookies(&mut once(&expired), &url);
     assert_eq!(jar.cookies(&url).unwrap(), "route=normal");
 }
 
@@ -434,11 +435,12 @@ fn redirect_first_attributes() {
             "first=yes; Domain=example.org; Domain=other.org; Path=/v1; Path=/other",
             "default=yes; Path=; Path=/other",
             "bad=no; Domain=other.org; Domain=example.org",
-            "unicode=yes; Path=/v1/caf\u{e9}",
+            "unicode=yes; Path=/v1/ch\u{f6}s\u{e9}n",
         ],
     );
     assert_eq!(
-        jar.cookies(&url.join("/v1/caf%c3%a9").unwrap()).unwrap(),
+        jar.cookies(&url.join("/v1/ch%c3%b6s%c3%a9n").unwrap())
+            .unwrap(),
         "unicode=yes; first=yes; default=yes"
     );
     assert_eq!(jar.cookies(&url.join("/other").unwrap()), None);
