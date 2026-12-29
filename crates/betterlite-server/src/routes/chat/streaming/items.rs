@@ -5,6 +5,7 @@ use betterlite_provider::stream_frames::reported_usage::Accumulator;
 use betterlite_tokenizer::count::Counter;
 use std::fmt::Display;
 use std::sync::{Arc, PoisonError};
+use std::vec::IntoIter;
 
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
@@ -38,16 +39,10 @@ pub(crate) struct UpstreamItems {
     pub(crate) end: StreamEnd,
 }
 
-#[derive(Clone, Copy)]
-enum Ending {
-    Open,
-    Finished,
-    Failed,
-}
-
-struct Read {
-    items: Vec<Item>,
-    ending: Ending,
+enum Read {
+    Visible(StreamItem),
+    Finished(Vec<Item>),
+    Failed(StreamFailure),
 }
 
 enum Decoded {
@@ -86,25 +81,25 @@ where
         source,
         origin: Origin::from(deployment),
         parser: SseParser::default(),
+        buffered: IntoIter::default(),
         billing,
     };
     async_stream::stream! {
         loop {
-            let read = reader.read().await;
-            // only a failed read ends on an error, and the wrapper logs it before the generator sees it
-            if let Some(Err(failure)) = read.items.last() {
-                Box::pin(reader.fail(failure)).await;
-            }
-            for item in read.items {
-                yield item;
-            }
-            match read.ending {
-                Ending::Open => {}
-                Ending::Finished => {
+            match reader.read().await {
+                Read::Visible(item) => yield Ok(item),
+                Read::Finished(items) => {
+                    for item in items {
+                        yield item;
+                    }
                     finish_stream(&reader.source.end).await;
                     return;
                 }
-                Ending::Failed => return,
+                Read::Failed(failure) => {
+                    Box::pin(reader.fail(&failure)).await;
+                    yield Err(failure);
+                    return;
+                }
             }
         }
     }
@@ -115,6 +110,7 @@ struct Reader {
     source: UpstreamItems,
     origin: Origin,
     parser: SseParser,
+    buffered: IntoIter<Vec<u8>>,
     billing: Arc<Billing>,
     usage: Accumulator,
     report: Option<JsonObject>,
@@ -138,41 +134,40 @@ impl Reader {
     }
 
     async fn read(&mut self) -> Read {
-        let upstream = &mut self.source.upstream;
-        let events = match next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await {
-            Ok(events) => events,
-            Err(error) => return failed_read(Vec::new(), relay_failure(&error)),
-        };
-        let mut items = Vec::with_capacity(events.len());
-        for event in events {
+        loop {
+            let Some(event) = self.buffered.next() else {
+                let upstream = &mut self.source.upstream;
+                self.buffered =
+                    match next_batch(upstream, &mut self.parser, &self.origin, &self.usage).await {
+                        Ok(events) => events.into_iter(),
+                        Err(error) => return Read::Failed(relay_failure(&error)),
+                    };
+                continue;
+            };
             match self.decode(&event) {
-                Decoded::Chunk(body) => items.push(Ok(self.logged_chunk(body))),
+                Decoded::Chunk(body) => return Read::Visible(self.logged_chunk(body)),
                 Decoded::Skipped => {}
                 Decoded::Done => {
                     let source = &self.source;
                     let mut frames =
                         match close(&mut self.usage, &source.counter, &source.end.tracker).await {
                             Ok(frames) => frames,
-                            Err(error) => return failed_read(items, relay_failure(&error)),
+                            Err(error) => return Read::Failed(relay_failure(&error)),
                         };
                     let report = match &self.billing.pricing {
                         Some(_) => self.billing.finish().await.unzip().0,
                         None => frames.pop(),
                     };
-                    items.extend(frames.into_iter().map(|frame| Ok(self.logged_chunk(frame))));
+                    let mut items: Vec<_> = frames
+                        .into_iter()
+                        .map(|frame| Ok(self.logged_chunk(frame)))
+                        .collect();
                     let item = report.map(|body| self.logged_chunk(body));
                     items.extend(item.filter(|_| self.source.include_usage).map(Ok));
-                    return Read {
-                        items,
-                        ending: Ending::Finished,
-                    };
+                    return Read::Finished(items);
                 }
-                Decoded::Failed(failure) => return failed_read(items, failure),
+                Decoded::Failed(failure) => return Read::Failed(failure),
             }
-        }
-        Read {
-            items,
-            ending: Ending::Open,
         }
     }
 
@@ -229,14 +224,6 @@ impl Reader {
             kind: ChunkKind::ModelStream,
             hidden: self.source.hidden.clone(),
         })
-    }
-}
-
-fn failed_read(mut items: Vec<Item>, failure: StreamFailure) -> Read {
-    items.push(Err(failure));
-    Read {
-        items,
-        ending: Ending::Failed,
     }
 }
 

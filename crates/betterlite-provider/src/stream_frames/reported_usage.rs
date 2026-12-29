@@ -8,7 +8,11 @@ use betterlite_openai::{
 };
 use betterlite_redact::error::RedactionError;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
-use betterlite_streaming::stream_chunk_shaping::ChunkProgress;
+use betterlite_streaming::stream_chunk_shaping::{
+    ChunkProgress,
+    records::{JsonValue, StreamChunk},
+    usage_totals::{calculate_total_usage, resolve_provider_reported_cost},
+};
 use betterlite_streaming::stream_usage_assembly::{
     UsageTokenCounter,
     wire::{Usage, UsageRecord as StreamTokens},
@@ -103,6 +107,7 @@ impl Accumulator {
         };
         self.remaining = left;
         let incoming: Incoming<StreamTokens> = serde_json::from_slice(event)?;
+        let fingerprint = incoming.body.contains_key("system_fingerprint");
         let Some(mut projected) = parse_body(incoming.body, &self.assembly_model, true)? else {
             return Ok((None, None));
         };
@@ -116,8 +121,11 @@ impl Accumulator {
             let mut original: JsonObject = serde_json::from_slice(event)?;
             if let Some(fields) = private {
                 original.extend(fields);
-            } else if !self.assembly_model.is_empty() {
-                original.insert("model".to_owned(), Json::Text(self.assembly_model.clone()));
+            } else {
+                original.shift_remove("service_tier");
+                if !self.assembly_model.is_empty() {
+                    original.insert("model".to_owned(), Json::Text(self.assembly_model.clone()));
+                }
             }
             private = Some(original);
             if let Some(ReportedCost::Number(price)) = report.cost {
@@ -128,7 +136,18 @@ impl Accumulator {
         // Projection supplies the empty arguments string for a name-only function delta.
         let record = serde_json::to_vec(&Report { body: &body, usage })?;
         self.chunks.push(serde_json::from_slice(&record)?);
-        self.keep_identity(projected.chunk, alias, &mut body);
+        if !show {
+            projected.chunk.service_tier = None;
+        }
+        self.keep_identity(projected.chunk, alias, &mut body, fingerprint);
+        if let Some(record) = &mut private
+            && let Some(value) = self
+                .closing
+                .as_ref()
+                .and_then(|chunk| chunk.system_fingerprint.clone())
+        {
+            record.insert("system_fingerprint".to_owned(), Json::Text(value));
+        }
         Ok((show.then_some(body), private))
     }
 
@@ -165,20 +184,31 @@ impl Accumulator {
 
     #[must_use]
     pub fn is_terminal_reset(&self, provider: &str, error: &HttpError) -> bool {
-        matches!(provider, "openai" | "azure")
+        matches!(provider, "openai" | "azure" | "azure_ai")
             && self.finish_reason.is_some()
             && matches!(error, HttpError::Request(_))
     }
 
-    fn keep_identity(&mut self, mut chunk: Chunk, alias: &str, body: &mut JsonObject) {
+    fn keep_identity(
+        &mut self,
+        mut chunk: Chunk,
+        alias: &str,
+        body: &mut JsonObject,
+        fingerprint: bool,
+    ) {
         if !alias.is_empty() {
             alias.clone_into(&mut chunk.model);
             body.insert("model".to_owned(), Json::Text(chunk.model.clone()));
         }
-        if let Some(previous) = self.closing.take() {
-            chunk.service_tier = chunk.service_tier.or(previous.service_tier);
-            chunk.system_fingerprint = chunk.system_fingerprint.or(previous.system_fingerprint);
+        let previous = self.closing.take();
+        if !fingerprint {
+            chunk.system_fingerprint = previous
+                .as_ref()
+                .and_then(|last| last.system_fingerprint.clone());
         }
+        chunk.service_tier = chunk
+            .service_tier
+            .or_else(|| previous.and_then(|last| last.service_tier));
         self.closing = Some(chunk);
     }
 
@@ -209,11 +239,8 @@ impl Accumulator {
         let mut counted = match finished.assemble(counter, body.created).await {
             Ok(usage) => usage,
             Err(error) => {
-                tracing::warn!(%error, "retrying stream assembly with usage only");
-                for record in &mut finished.chunks {
-                    record.choices.clear();
-                }
-                finished.assemble(counter, body.created).await?
+                tracing::warn!(%error, "using reported totals after stream assembly failed");
+                reported_totals(&finished.chunks)?
             }
         };
         counted.cost = finished.cost;
@@ -246,6 +273,27 @@ impl Accumulator {
     }
 }
 
+pub fn reported_totals(chunks: &[StreamRecord]) -> serde_json::Result<Usage> {
+    let reports: Vec<_> = chunks
+        .iter()
+        .filter_map(|record| record.usage.clone())
+        .filter_map(|report| serde_json::from_value(report).ok())
+        .map(|report| StreamChunk {
+            usage: Some(report),
+            ..StreamChunk::default()
+        })
+        .collect();
+    let mut total = calculate_total_usage(&reports);
+    total.cost = None;
+    let mut usage: Usage = serde_json::from_value(serde_json::to_value(total)?)?;
+    usage.cost = reports
+        .iter()
+        .rev()
+        .filter_map(|record| record.usage.as_ref()?.cost.as_ref())
+        .filter(|cost| matches!(cost, JsonValue::Number(_)))
+        .find_map(resolve_provider_reported_cost);
+    Ok(usage)
+}
 pub(crate) struct Projected {
     pub(crate) chunk: Chunk,
     pub(crate) extensions: Vec<JsonObject>,
@@ -257,20 +305,27 @@ impl Projected {
         let Some(Json::List(choices)) = reply.get_mut("choices") else {
             return Ok(reply);
         };
-        let mut trace = None;
+        let mut metadata = JsonObject::new();
         let deltas = choices.iter_mut().filter_map(delta_fields);
         for (delta, mut extension) in deltas.zip(self.extensions.drain(..)) {
             let provider = "provider_specific_fields";
             if matches!(mode, UsageMode::Grafted)
                 && let Some(Json::Object(fields)) = extension.get_mut(provider)
             {
-                trace = fields.shift_remove("trace").or(trace);
+                if fields.contains_key("trace") {
+                    metadata.extend(fields.clone());
+                    fields.shift_remove("trace");
+                }
                 extension.retain(|key, value| key != provider || nonempty(value));
             }
             delta.extend(extension);
         }
-        if let Some(value) = trace {
-            reply.insert(String::from("trace"), value);
+        if let Some(trace) = metadata.get("trace") {
+            reply.insert(String::from("trace"), trace.clone());
+            reply.insert(
+                String::from("provider_specific_fields"),
+                Json::Object(metadata),
+            );
         }
         Ok(reply)
     }

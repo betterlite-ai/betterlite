@@ -19,6 +19,7 @@ use betterlite_streaming::stream_chunk_shaping::records::{GenericChunk, JsonValu
 use betterlite_streaming::stream_chunk_shaping::{
     ChunkShaper,
     decision::{is_chunk_non_empty, strip_role_from_delta},
+    extras::has_special_delta_content,
     records::{ChunkResponseObject, StreamChunk},
     usage_totals::{calculate_total_usage, record_usage_only_chunk},
 };
@@ -121,20 +122,16 @@ pub(super) fn visible(shaper: &mut ChunkShaper, reply: &mut StreamReply) -> Resu
         .choices
         .first()
         .map_or_else(Default::default, |choice| choice.delta.clone());
-    let finishes = reply
-        .choices
-        .iter()
-        .any(|choice| choice.finish_reason.is_some());
-    let emit =
-        finishes || is_chunk_non_empty(shaper, &delta, &chunk, &ChunkResponseObject::default());
+    let emit = has_special_delta_content(&chunk)
+        || reply
+            .choices
+            .iter()
+            .any(|choice| choice.finish_reason.is_some())
+        || is_chunk_non_empty(shaper, &delta, &chunk, &ChunkResponseObject::default());
     if emit {
         strip_role_from_delta(shaper, &mut chunk);
-        let role = chunk
-            .choices
-            .first()
-            .and_then(|choice| choice.delta.role.clone());
-        if let Some(choice) = reply.choices.first_mut() {
-            choice.delta.role = role;
+        if let Some((source, choice)) = chunk.choices.first().zip(reply.choices.first_mut()) {
+            choice.delta.role.clone_from(&source.delta.role);
         }
     } else {
         reply.choices.clear();
