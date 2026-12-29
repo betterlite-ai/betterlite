@@ -280,17 +280,50 @@ async fn hub_tls_policy_belongs_to_the_selected_row(
     let state = Arc::new(paired(rows.each_ref().map(String::as_str), ids));
     select_row(&state, index);
     let router = routes(Arc::clone(&state));
-    let upstream = async {
-        if index == 0 {
-            let (socket, _) = listener.accept().await.unwrap();
-            acceptor().accept(socket).await.unwrap_err();
-        } else {
-            let sent = sagemaker_request(listener, reply("200 OK", &[], VECTOR)).await;
-            assert!(sent.0.contains("authorization: Bearer own"));
-        }
-    };
+    let upstream = tls_embedding(listener, index == 0, VECTOR);
     let both = join(upstream, post(router, FEATURE, status));
     timeout(Duration::from_secs(10), both).await.unwrap();
+}
+
+async fn tls_embedding(listener: TcpListener, verify: bool, body: &str) {
+    if verify {
+        let (socket, _) = listener.accept().await.unwrap();
+        acceptor().accept(socket).await.unwrap_err();
+    } else {
+        let sent = sagemaker_request(listener, reply("200 OK", &[], body)).await;
+        assert!(sent.0.contains("authorization: Bearer own"));
+    }
+}
+
+#[rstest]
+#[case::strict(true, StatusCode::INTERNAL_SERVER_ERROR)]
+#[case::relaxed(false, StatusCode::OK)]
+#[tokio::test]
+async fn gigachat_uses_catalog_tls_without_an_explicit_id(
+    #[case] verify: bool,
+    #[case] status: StatusCode,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let rows = format!(
+        "- model_name: emb\n  litellm_params: {{model: gigachat/EmbeddingsGigaR, api_base: https://{address}, ssl_verify: {verify}}}"
+    );
+    let settings = format!("litellm_settings: {{ssl_verify: {}}}", !verify);
+    let config = super::config_for(&format!("{settings}\nmodel_list:\n{rows}"));
+    let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    let environment = &shared.live_secrets.environment;
+    environment
+        .lock()
+        .await
+        .insert("GIGACHAT_ACCESS_TOKEN".to_owned(), "own".to_owned());
+    let entries = serde_saphyr::from_str(&rows).unwrap();
+    assert!(shared.router.install(router_over(&config, entries)));
+    let state = Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)));
+    let upstream = tls_embedding(listener, verify, super::EMBEDDING_ANSWER);
+    let call = post(routes(state), TEXT, status);
+    timeout(Duration::from_secs(10), join(upstream, call))
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

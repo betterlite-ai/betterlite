@@ -36,9 +36,9 @@ use super::EmbeddingState;
 use super::embedding_port_failure;
 use super::provider_route::embed as provider_embed;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
-use crate::server::chat_setup::legacy_providers::LegacyProviders;
+use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
 use crate::server::chat_setup::provider_call::Runtimes;
-use crate::server::chat_setup::provider_call::embedding::provider_embedding_with;
+use crate::server::chat_setup::provider_call::embedding::{Source, provider_embedding_with};
 
 // the existing embedding implementation, reached through the dispatch pipeline's port
 struct EmbeddingCalls {
@@ -53,50 +53,61 @@ struct EmbeddingCalls {
 
 #[async_trait]
 impl EmbeddingCall for EmbeddingCalls {
-    async fn embed(
-        &self,
-        call: EmbeddingCallInput<'_>,
-    ) -> Result<EmbeddingResult, EmbeddingFailure> {
-        let mocked = embedding_mocks_resolve(&self.executor, &call.deployment, call.request)
-            .map_err(EmbeddingFailure::Route)?;
-        if let Some(installed) = self.vertex_call(&call, mocked) {
-            return installed.embed(call).await;
-        }
-        let answered = if mocked {
-            provider_embed(
-                &self.executor,
-                &call.deployment,
-                call.request,
-                &self.azure,
-                self.regional.as_ref(),
-            )
-            .await
-        } else {
-            provider_embedding_with(
-                &self.executor,
-                &call.deployment,
-                call.request,
-                Runtimes {
-                    anthropic: None,
-                    regional: self.regional.as_ref(),
-                    self_hosted: self.self_hosted.as_ref(),
-                    subscription: self.subscription.as_ref(),
-                    azure: &self.azure,
-                    logging: None,
-                    legacy: self.legacy.as_ref(),
-                    system_messages_first: false,
-                },
-            )
-            .await
+    async fn embed(&self, call: EmbeddingCallInput<'_>) -> Outcome {
+        let runtimes = Runtimes {
+            anthropic: None,
+            regional: self.regional.as_ref(),
+            self_hosted: self.self_hosted.as_ref(),
+            subscription: self.subscription.as_ref(),
+            azure: &self.azure,
+            logging: None,
+            legacy: self.legacy.as_ref(),
+            system_messages_first: false,
         };
-        let (response, upstream_headers, upstream_time) =
-            answered.map_err(embedding_port_failure)?;
-        Ok(EmbeddingResult {
-            response,
-            upstream_headers,
-            upstream_time,
-        })
+        legacy(
+            &self.executor,
+            self.vertex.as_ref(),
+            runtimes,
+            call,
+            Source::Startup,
+        )
+        .await
     }
+}
+
+async fn legacy(
+    executor: &ChatExecutor,
+    vertex: Option<&Arc<dyn EmbeddingCall>>,
+    runtimes: Runtimes<'_>,
+    call: EmbeddingCallInput<'_>,
+    source: Source<'_>,
+) -> Outcome {
+    let row = &call.deployment;
+    // A selected row has already resolved both request and deployment mocks.
+    let answered = if matches!(source, Source::Startup)
+        && embedding_mocks_resolve(executor, row, call.request)?
+    {
+        provider_embed(
+            executor,
+            row,
+            call.request,
+            runtimes.azure,
+            runtimes.regional,
+        )
+        .await
+    } else if let Some(installed) = vertex
+        && matches!(&row.provider, DeploymentProvider::Unsupported { model } if model.starts_with("vertex_ai/"))
+    {
+        return installed.embed(call).await;
+    } else {
+        provider_embedding_with(executor, row, call.request, runtimes, source).await
+    };
+    let (response, upstream_headers, upstream_time) = answered.map_err(embedding_port_failure)?;
+    Ok(EmbeddingResult {
+        response,
+        upstream_headers,
+        upstream_time,
+    })
 }
 
 pub(super) fn embedding_mocks_resolve(
@@ -114,24 +125,6 @@ pub(super) fn embedding_mocks_resolve(
         None,
     );
     Ok(resolved.and_then(|plan| plan.response).is_some())
-}
-
-impl EmbeddingCalls {
-    // a vertex_ai deployment reaches the installed Vertex call unless a configured mock answers first, as on every other provider
-    fn vertex_call<'source>(
-        &'source self,
-        call: &EmbeddingCallInput<'_>,
-        mocked: bool,
-    ) -> Option<&'source Arc<dyn EmbeddingCall>> {
-        let vertex_wire = matches!(
-            &call.deployment.provider,
-            DeploymentProvider::Unsupported { model } if model.starts_with("vertex_ai/")
-        );
-        if mocked || !vertex_wire {
-            return None;
-        }
-        self.vertex.as_ref()
-    }
 }
 
 pub(crate) fn calls(
@@ -182,6 +175,7 @@ pub(super) async fn pooled(
 }
 pub(super) struct Settings {
     pub verify: Option<bool>,
+    pub configured: Configured,
     pub mock: Option<MockResponse>,
     pub aws: AwsSettings,
     pub token: Option<SecretString>,
@@ -194,8 +188,10 @@ pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Op
     let (config, sections) = (&server.config, &server.config.sections);
     let azure = sections.azure_credentials.deployments.get(index)?;
     let defaults = sections.deployment_request_params.embeddings.get(index)?;
+    let params = &config.model_list.get(index)?.litellm_params;
     Some(Settings {
-        verify: config.model_list.get(index)?.litellm_params.ssl_verify,
+        verify: params.ssl_verify,
+        configured: Configured::from(params),
         mock: sections.mock_response.deployments.get(index)?.clone(),
         aws: sections.bedrock_settings.deployments.get(index)?.clone(),
         token: azure.azure_ad_token.clone(),
@@ -218,10 +214,16 @@ impl EmbeddingCall for Selected {
                 upstream_time: Duration::ZERO,
             });
         }
-        let Some((adapter, model)) = Adapter::select(&call.deployment, &chat.model_cost) else {
-            return state.calls.embed(call).await;
-        };
         let context = self.context().await?;
+        let Some((adapter, model)) = Adapter::select(&call.deployment, &chat.model_cost) else {
+            let selected = Source::Catalog {
+                client: context.client,
+                configured: settings.configured,
+            };
+            let runtimes = server.embedding_runtimes();
+            let vertex = state.vertex.as_ref();
+            return Box::pin(legacy(chat, vertex, runtimes, call, selected)).await;
+        };
         Ok(Box::pin(adapter.embed(model, &call, context)).await?)
     }
 }
@@ -265,6 +267,7 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
     let deployment = inputs.resolve(&entry, params)?;
     let mut settings = Settings {
         verify: entry.litellm_params.ssl_verify,
+        configured: Configured::from(&entry.litellm_params),
         mock: serde_json::from_slice(&serde_json::to_vec(&params.get("mock_response"))?)?,
         aws: AwsSettings::default(),
         token: None,

@@ -6,7 +6,8 @@ use betterlite_config::types::Config;
 use betterlite_router_ports::proxy_router::model_info::RouterMetadata;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_server_management::python_hooks::PythonHooks;
-use pyo3::types::{PyAnyMethods as _, PyModule};
+use pyo3::types::{PyAnyMethods as _, PyDict, PyDictMethods as _, PyModule};
+use pyo3::{Py, PyAny, Python};
 
 use super::{
     HANDLER_RESPONSE, MockEmbeddingReply, adapters, caller_through_key_stage, config_for, post,
@@ -16,8 +17,10 @@ use crate::routes::tests::executor_and_shared;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::state::ServerState;
 
+const RESPONSE_MODULE: &str = "betterlite.types.utils";
+
 fn configured_router() -> (Config, ProxyRouter) {
-    let rows = "- {model_name: emb, model_info: {id: registered}, litellm_params: {model: my-llm/my-model, weight: 1}}
+    let rows = "- {model_name: emb, litellm_params: {model: my-model, custom_llm_provider: my-llm, api_key: own, api_base: https://handler.invalid/v1, weight: 1}}
 - {model_name: other, model_info: {team_id: red, team_public_model_name: unrelated}, litellm_params: {model: huggingface/org/embed, mock_response: [9]}}
 - {model_name: emb, model_info: {id: rejected}, litellm_params: {model: my-llm/my-model, tag_regex: ['('], mock_response: [8], weight: 1}}";
     let source = format!(
@@ -43,6 +46,30 @@ fn configured_router() -> (Config, ProxyRouter) {
     (config, router)
 }
 
+fn record_embedding(legacy: &mut LegacyProviders) -> Py<PyAny> {
+    let (_, hook) = legacy.handlers.first_mut().unwrap();
+    hook.host.attach(|py| {
+        let object = &mut hook.object.loaded.object;
+        let options = PyDict::new(py);
+        options.set_item("wraps", object.bind(py)).unwrap();
+        let mock = py.import("unittest.mock").unwrap();
+        let wrapped = mock.call_method("Mock", (), Some(&options)).unwrap();
+        let method = wrapped.getattr("aembedding").unwrap();
+        *object = wrapped.unbind();
+        method.unbind()
+    })
+}
+
+fn install_response(py: Python<'_>) -> Option<Py<PyAny>> {
+    let modules = py.import("sys").unwrap().getattr("modules").unwrap();
+    if modules.contains(RESPONSE_MODULE).unwrap() {
+        return None;
+    }
+    let _utils =
+        PyModule::from_code(py, HANDLER_RESPONSE, c"utils.py", c"betterlite.types.utils").unwrap();
+    Some(modules.unbind())
+}
+
 #[tokio::test]
 async fn installed_router_keeps_the_custom_embedding_handler() {
     let (config, router) = configured_router();
@@ -51,30 +78,28 @@ async fn installed_router_keeps_the_custom_embedding_handler() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tools/oracle/fixtures/legacy-settings/config.yaml");
     let hooks = PythonHooks::new(Some(path));
-    let legacy = LegacyProviders::load(&config, &chat.deployments, &shared.environment, &hooks)
+    let mut legacy = LegacyProviders::load(&config, &chat.deployments, &shared.environment, &hooks)
         .await
         .unwrap();
+    let method = record_embedding(&mut legacy);
     let host = legacy.handler("my-llm").unwrap().host.clone();
-    let name = "betterlite.types.utils";
-    let installed = host.attach(|py| {
-        let modules = py.import("sys").unwrap().getattr("modules").unwrap();
-        if modules.contains(name).unwrap() {
-            return None;
-        }
-        let source = HANDLER_RESPONSE;
-        let _utils =
-            PyModule::from_code(py, source, c"utils.py", c"betterlite.types.utils").unwrap();
-        Some(modules.unbind())
-    });
+    let installed = host.attach(install_response);
     shared.legacy_providers = Arc::new(legacy);
     shared.python_hooks = Arc::new(hooks);
     let state = Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)));
     let key = caller_through_key_stage(r#"{"team_id":"red"}"#);
     let app = adapters::routes(Arc::clone(&state)).layer(Extension(key));
     let body = post(app, adapters::TEXT, StatusCode::OK).await;
-    if let Some(loaded) = installed {
-        host.attach(|py| loaded.bind(py).del_item(name).unwrap());
-    }
+    host.attach(|py| {
+        if let Some(loaded) = installed {
+            loaded.bind(py).del_item(RESPONSE_MODULE).unwrap();
+        }
+        let call = method.bind(py).getattr("call_args").unwrap();
+        let args = call.getattr("kwargs").unwrap();
+        assert!(args.get_item("api_key").unwrap().eq("own").unwrap());
+        let base = args.get_item("api_base").unwrap();
+        assert!(base.eq("https://handler.invalid/v1").unwrap());
+    });
     state.shared.python_hooks.shutdown().await;
     let result: MockEmbeddingReply = serde_json::from_slice(&body).unwrap();
     assert_eq!(result.model, "emb");

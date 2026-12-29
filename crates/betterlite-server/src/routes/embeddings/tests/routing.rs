@@ -6,8 +6,8 @@ use rstest::rstest;
 use std::time::Duration;
 
 use super::{
-    ErrorEnvelope, adapters, assert_mock, caller_through_key_stage, config_for, installed,
-    litellm_text, post,
+    EMBEDDING_ANSWER, ErrorEnvelope, MockEmbeddingReply, adapters, assert_mock,
+    caller_through_key_stage, config_for, installed, litellm_text, post,
 };
 use crate::proxy_router::tests::router_over;
 use crate::routes::tests::executor_and_shared;
@@ -46,6 +46,26 @@ async fn routing_group_excludes_other_teams(#[case] auth: &str) {
         &[1.0],
     )
     .await;
+}
+
+#[tokio::test]
+async fn promoted_openai_standby_drops_its_startup_mock() {
+    let upstream = serve(reply("200 OK", &[], EMBEDDING_ANSWER), Duration::ZERO).unwrap();
+    let startup = format!(
+        "- model_name: emb
+  model_info: {{id: standby}}
+  litellm_params: {{model: openai/embed, api_base: http://{}/v1, api_key: own, weight: 0, mock_response: [9]}}",
+        upstream.address
+    );
+    let live = startup.replace("weight: 0, mock_response: [9]", "weight: 1");
+    let app = adapters::routes(installed(&startup, &live));
+    let body = post(app, adapters::TEXT, StatusCode::OK).await;
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /v1/embeddings HTTP/1.1"
+    );
+    let result: MockEmbeddingReply = serde_json::from_slice(&body).unwrap();
+    assert_eq!(result.data[0].embedding, [0.1_f64]);
 }
 
 #[tokio::test]
