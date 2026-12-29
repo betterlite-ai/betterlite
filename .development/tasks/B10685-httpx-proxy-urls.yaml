@@ -193,6 +193,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "The Python Router caller deferring the proxied exchange client construction (router_call/endpoints/provider.rs ProxiedClient::outbound, the API-key-only Router fixture in router_call/executors/tests.rs): B10701. This task keeps main's Python Router caller."
   - B10679 owns NO_PROXY validation and matching. Leave exclusion patterns and their tests unchanged.
   - Keep aiohttp, WebSockets, SOCKS support, workload identity logic and TLS trust settings unchanged.
   - Add no dependencies.
