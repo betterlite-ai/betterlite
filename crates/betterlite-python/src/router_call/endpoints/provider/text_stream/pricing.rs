@@ -6,6 +6,9 @@ use super::super::{
     text_options::names,
 };
 use super::{TextSession, chat};
+use betterlite_core::cost::context::{
+    CostResponse, IdentityRequest, ProviderInference, billing_model_name,
+};
 use betterlite_core::cost::recording::identity::metadata::{base_model, uses_custom_pricing};
 use betterlite_logging::datadog_llm_obs::values::{as_text, mapping_field};
 use betterlite_logging::logging_state::pricing::takes_custom_pricing;
@@ -13,19 +16,19 @@ use betterlite_models::{
     cost_usage::CostUsage,
     duration_cost::wall_clock::per_second_pricing_cost,
     price_lookup::{PriceLookup, PriceRecord, PricedModel},
+    resolution::ProviderIdentity,
     source::CatalogSnapshot,
     token_cost::{GenericCostRequest, generic_cost_per_token, prompt_overlap::PromptExtras},
 };
 use betterlite_router::routing_baselines::pricing::priced_model;
 use betterlite_router_ports::completion_ports::clients::TEXT_PRICING;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_streaming::stream_chunk_shaping::records::JsonValue;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::cost::{CostError, CostInput, StreamLogging};
 use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
-use std::{sync::Arc, time::Duration};
+use std::{convert::Infallible, sync::Arc, time::Duration};
 
 pub(in crate::router_call::endpoints) struct Clock {
     pub(super) elapsed: Box<dyn Fn() -> Duration + Send + Sync>,
@@ -38,7 +41,8 @@ pub(in crate::router_call::endpoints) struct Pricing {
     requested: String,
     router_model_id: Option<String>,
     pub(in crate::router_call::endpoints) chat: Option<chat::Policy>,
-    override_model: Option<String>,
+    base: Option<String>,
+    custom: bool,
     prices: RequestMap,
     clock: Clock,
     provider: String,
@@ -64,38 +68,43 @@ impl Pricing {
         let is_chat = provider == "openai" && session.capabilities.chat_models.contains(name);
         let info = mapping_field(args, "model_info");
         let id = info.and_then(|data| data.get("id")).and_then(as_text);
-        let base = base_model(args).map_err(EndpointError::Invalid)?;
-        let custom = uses_custom_pricing(args).map_err(EndpointError::Invalid)?;
-        let override_model = if custom {
-            let registered = id.filter(|_| takes_custom_pricing(&prices));
-            Some(registered.unwrap_or(name).to_owned())
-        } else {
-            base
-        };
         let router_model_id = id.map(str::to_owned);
         let requested = name.to_owned();
-        let chat = is_chat
-            .then(|| chat::policy(session, args, &requested))
-            .transpose()?;
         Ok(Some(Self {
             catalog: session.model_cost.load(),
-            requested,
             provider,
-            service_tier: text_at(args, "service_tier")?,
-            override_model,
+            service_tier: text_at(args, "service_tier")?
+                .filter(|_| !drops.iter().any(|key| key == "service_tier")),
+            base: base_model(args).map_err(EndpointError::Invalid)?,
+            custom: uses_custom_pricing(args).map_err(EndpointError::Invalid)?,
             router_model_id,
             prices,
-            chat,
+            chat: is_chat
+                .then(|| chat::policy(session, args, &requested))
+                .transpose()?,
+            requested,
             clock,
         }))
     }
 
     fn cost(&self, input: &CostInput<'_>, elapsed: Duration) -> Option<Decimal> {
-        let wire = input.hidden_params.get("provider_response_model");
-        let reported = wire.and_then(JsonValue::as_str);
-        let target = self.override_model.as_deref().or(reported);
-        let selected = target.unwrap_or(input.model);
-        let model = [selected, input.model, self.requested.as_str()]
+        let hidden = convert(input.hidden_params).ok()?;
+        let response = CostResponse::Object {
+            model: Some(input.model),
+            hidden_params: Some(&hidden),
+            response_ms: None,
+        };
+        let identity = IdentityRequest {
+            model: Some(&self.requested),
+            response: Some(&response),
+            base_model: self.base.as_deref(),
+            custom_pricing: Some(self.custom),
+            custom_llm_provider: self.provider(),
+            router_model_id: self.router_model_id.as_deref(),
+            region_name: None,
+        };
+        let selected = billing_model_name(&identity, self, self)?;
+        let model = [selected.as_str(), input.model, self.requested.as_str()]
             .into_iter()
             .find(|name| self.effective_model_info(name, self.provider()).is_some())?;
         let micros = i128::try_from(elapsed.as_micros()).ok()?;
@@ -132,9 +141,16 @@ impl Pricing {
     }
 }
 
+impl ProviderInference for Pricing {
+    type Failure = Infallible;
+    fn inferred_provider(&self, _: &str) -> Result<ProviderIdentity, Self::Failure> {
+        Ok(ProviderIdentity::Custom(self.provider.clone()))
+    }
+}
+
 impl PriceLookup for Pricing {
-    fn effective_model_info(&self, model: &str, provider: Option<&str>) -> Option<PriceRecord> {
-        self.effective_priced_model(model, provider)
+    fn effective_model_info(&self, model: &str, _: Option<&str>) -> Option<PriceRecord> {
+        self.effective_priced_model(model, self.provider())
             .map(|price| price.record)
     }
 
@@ -142,9 +158,9 @@ impl PriceLookup for Pricing {
         self.entry(key).map(|price| price.record)
     }
 
-    fn effective_priced_model(&self, model: &str, provider: Option<&str>) -> Option<PricedModel> {
+    fn effective_priced_model(&self, model: &str, _: Option<&str>) -> Option<PricedModel> {
         self.entry(model).or_else(|| {
-            let bare = model.strip_prefix(provider?)?.strip_prefix('/')?;
+            let bare = model.strip_prefix(&self.provider)?.strip_prefix('/')?;
             self.entry(bare)
         })
     }
