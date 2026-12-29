@@ -101,16 +101,20 @@ impl Owner {
 async fn owners(
     tasks: &mut JoinSet<()>,
     command_reply: &'static str,
-    upper_first: bool,
+    first_start: u16,
+    lower_address_first: bool,
     kind: ClientKind,
 ) -> (String, Arc<Owner>, Arc<Owner>) {
     let left = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let right = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut listeners = [left, right];
     listeners.sort_by_key(|listener| listener.local_addr().unwrap().to_string());
-    let [low, high] = listeners;
-    let first = high.local_addr().unwrap().port();
-    let second = low.local_addr().unwrap().port();
+    if lower_address_first {
+        listeners.reverse();
+    }
+    let [secondary, primary] = listeners;
+    let first = primary.local_addr().unwrap().port();
+    let second = secondary.local_addr().unwrap().port();
     let default = Arc::new(Owner {
         commands: AtomicUsize::new(0),
         health: AtomicUsize::new(0),
@@ -127,12 +131,10 @@ async fn owners(
         version: 6,
         synchronous: kind == ClientKind::Sync,
     });
-    default.listen(high, tasks);
-    other.listen(low, tasks);
-    let lower = ":0\r\n:8191";
-    let upper = ":8192\r\n:16383";
-    let mut ranges = [lower, upper];
-    if upper_first {
+    default.listen(primary, tasks);
+    other.listen(secondary, tasks);
+    let mut ranges = [":0\r\n:8191", ":8192\r\n:16383"];
+    if first_start == 0x2000 {
         ranges.reverse();
     }
     let [first_range, second_range] = ranges;
@@ -173,7 +175,7 @@ async fn live_discovery_checks_command_on_the_first_primary(
 ) {
     let (mut tasks, port) = working_cluster().await;
     let (slots, first, other) =
-        owners(&mut tasks, reply, first_start == 0x2000, ClientKind::Sync).await;
+        owners(&mut tasks, reply, first_start, false, ClientKind::Sync).await;
     let seed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let bootstrap = seeds(seed.local_addr().unwrap().port());
     let rotated = seeds(port);
@@ -263,14 +265,17 @@ async fn live_partial_slot_map_can_discover_a_primary_without_slot_zero() {
 }
 
 #[rstest]
-#[case::first_primary(COMMANDS, 0x2000, None, 1)]
-#[case::retry("-NOPERM COMMAND denied\r\n", 0, None, 2)]
-#[case::dynamic("-NOPERM COMMAND denied\r\n", 0, Some(true), 2)]
-#[case::fixed_seeds("-NOPERM COMMAND denied\r\n", 0, Some(false), 2)]
+#[case::first_primary(COMMANDS, 0x2000, false, None, 1)]
+#[case::lower_first(COMMANDS, 0, true, None, 1)]
+#[case::upper_retry("-NOPERM COMMAND denied\r\n", 0x2000, true, None, 2)]
+#[case::retry("-NOPERM COMMAND denied\r\n", 0, false, None, 2)]
+#[case::dynamic("-NOPERM COMMAND denied\r\n", 0, false, Some(true), 2)]
+#[case::fixed_seeds("-NOPERM COMMAND denied\r\n", 0, false, Some(false), 2)]
 #[tokio::test]
 async fn live_rotated_async_cluster_requires_command(
     #[case] initial: &'static str,
     #[case] first_start: u16,
+    #[case] lower_address_first: bool,
     #[case] dynamic: Option<bool>,
     #[case] attempts: usize,
 ) {
@@ -278,7 +283,8 @@ async fn live_rotated_async_cluster_requires_command(
     let (slots, first, other) = owners(
         &mut tasks,
         initial,
-        first_start == 0x2000,
+        first_start,
+        lower_address_first,
         ClientKind::Async,
     )
     .await;
