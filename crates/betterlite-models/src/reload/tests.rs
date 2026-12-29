@@ -17,7 +17,9 @@ use tracing::Level;
 use tracing::subscriber::with_default;
 use tracing_subscriber::fmt;
 
-use crate::reload::{CatalogInput as _, FetchLimits, ReloadOutcome, RetryOutcome, StartupOutcome};
+use crate::reload::{
+    BackgroundRetry, CatalogInput as _, FetchLimits, ReloadOutcome, RetryOutcome, Startup,
+};
 use crate::source::{CatalogSnapshot, CatalogSource};
 
 use plans::Plan;
@@ -49,10 +51,9 @@ fn catalog_prefix<'revision>(
     }
 }
 
-pub(super) async fn start(
-    service: &TestService,
-    client: Arc<ScriptedClient>,
-) -> StartupOutcome<ScriptedClient, RecordingSleeper, ScriptedJitter> {
+type TestStartup = Startup<BackgroundRetry<ScriptedClient, RecordingSleeper, ScriptedJitter>>;
+
+pub(super) async fn start(service: &TestService, client: Arc<ScriptedClient>) -> TestStartup {
     service
         .startup(
             limits(3),
@@ -493,6 +494,39 @@ fn registrations_keep_fixed_and_live_catalog_inputs() {
     store.store(Arc::clone(&next));
     assert!(Arc::ptr_eq(&live.current_catalog(), &next.catalog));
     assert!(Arc::ptr_eq(&Arc::clone(&fixed).current_catalog(), &fixed));
+}
+
+#[test]
+fn registrations_retry_waits_for_reconciliation_after_a_successful_fetch() {
+    let registrations = Arc::new(RecordingRegistrations::default());
+    let shared = Arc::clone(&registrations);
+    let service = registrations_service(shared);
+    let client = Arc::new(ScriptedClient::new(vec![
+        Reply::status(503),
+        Reply::ok(&catalog_body("retried", 60)),
+    ]));
+    let runtime = runtime();
+    let startup = runtime.block_on(start(&service, Arc::clone(&client)));
+    assert_live(&registrations, &["bundled-00"], &["retried-00"]);
+    let sync = registrations.reconcile.try_lock().unwrap();
+    let retry = startup.retry.unwrap().run(Arc::clone(&service));
+    let mut pending = Box::pin(retry);
+    assert!(pending.as_mut().now_or_never().is_none());
+    assert_eq!(client.requests(), 2);
+    assert!(Arc::ptr_eq(&startup.snapshot, &service.current.load()));
+    assert_eq!(registrations.applied.load(Ordering::SeqCst), 1);
+    drop(sync);
+    let RetryOutcome::Adopted(snapshot) = runtime.block_on(pending) else {
+        panic!("the validated retry was discarded");
+    };
+    assert!(Arc::ptr_eq(&snapshot, &service.current.load()));
+    assert_live(
+        &registrations,
+        &["retried-00", "runtime-override"],
+        &["bundled-00"],
+    );
+    assert_eq!(registrations.applied.load(Ordering::SeqCst), 2);
+    assert_eq!(client.requests(), 2);
 }
 
 #[test]

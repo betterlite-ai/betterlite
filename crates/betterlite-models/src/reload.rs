@@ -160,7 +160,7 @@ impl<F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync> CatalogService<F> {
         })
     }
 
-    // Startup and its background retry have synchronous adoption ports. Keep the prior map on contention.
+    // Synchronous startup seeds cannot wait on a running reconciliation.
     fn try_publish(
         &self,
         snapshot: Arc<CatalogSnapshot>,
@@ -234,14 +234,14 @@ impl<F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync> CatalogService<F> {
         client: Arc<C>,
         sleeper: Arc<S>,
         jitter: J,
-    ) -> StartupOutcome<C, S, J>
+    ) -> Startup<BackgroundRetry<C, S, J>>
     where
         C: CatalogClient + Send + Sync + 'static,
         S: CatalogSleeper + 'static,
         J: JitterSource + Send + 'static,
     {
         match &self.source {
-            CatalogSource::Local => StartupOutcome {
+            CatalogSource::Local => Startup {
                 snapshot: self.adopt_bundled(BundledSource::Local, (self.clock)()),
                 retry: None,
             },
@@ -251,18 +251,26 @@ impl<F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync> CatalogService<F> {
                     sleeper,
                     jitter,
                 };
-                startup::remote(self, url, limits, deps).await
+                let initial = startup::remote(self, url, limits, deps).await;
+                Startup {
+                    snapshot: initial.snapshot,
+                    retry: initial.retry.map(BackgroundRetry),
+                }
             }
         }
     }
 }
 
-pub struct StartupOutcome<C, S, J> {
+pub struct Startup<T> {
     pub snapshot: Arc<CatalogSnapshot>,
-    pub retry: Option<RetryTask<C, S, J>>,
+    pub retry: Option<T>,
 }
 
-pub struct RetryTask<C, S, J> {
+pub(crate) type StartupOutcome<C, S, J> = Startup<RetryTask<C, S, J>>;
+
+pub struct BackgroundRetry<C, S, J>(RetryTask<C, S, J>);
+
+pub(crate) struct RetryTask<C, S, J> {
     request: CatalogRequest,
     first_outcome: Retryable,
     limits: FetchLimits,

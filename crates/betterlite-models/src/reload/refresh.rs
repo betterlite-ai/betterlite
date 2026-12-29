@@ -1,15 +1,18 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Utc};
 
-use crate::catalog::{CatalogError, ModelCatalog, UnknownFields};
+use crate::catalog::{BundledCatalog, CatalogError, ModelCatalog, UnknownFields};
 use crate::fetch_policy::client::{CatalogClient, CatalogRequest};
 use crate::fetch_policy::encoding::{DecodeError, decode_json_bytes};
 use crate::fetch_policy::integrity::{IntegrityError, IntegrityPolicy, validate_model_cost_map};
 use crate::fetch_policy::outcome::{FetchResult, FetchedCatalog, Unavailable};
 use crate::fetch_policy::retry::{CatalogSleeper, JitterSource, fetch_with_retry};
 use crate::model_metadata_resolution::names::{ModelCostMap, ModelCostMapError};
-use crate::reload::{AdoptionFailure, CatalogService, FetchLimits, ReloadOutcome};
+use crate::reload::{
+    AdoptionFailure, BackgroundRetry, CatalogService, FetchLimits, NoRuntimeRegistrations,
+    ReloadOutcome, RetryOutcome,
+};
 use crate::source::{CatalogProvenance, CatalogSnapshot, SourceKind};
 
 #[derive(Debug, thiserror::Error)]
@@ -45,6 +48,41 @@ pub(crate) struct ReloadFetch<'fetch, C, S, J> {
     pub(crate) client: &'fetch C,
     pub(crate) sleeper: &'fetch S,
     pub(crate) jitter: &'fetch mut J,
+}
+
+impl<C, S, J> BackgroundRetry<C, S, J>
+where
+    C: CatalogClient,
+    S: CatalogSleeper,
+    J: JitterSource,
+{
+    pub async fn run<F>(self, service: Arc<CatalogService<F>>) -> RetryOutcome
+    where
+        F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync + 'static,
+    {
+        // The retry policy finishes with a synchronous adoption. Stage that result privately
+        // so backoff, fetching and validation all finish before we wait for deployment sync.
+        let staging = CatalogService {
+            source: service.source.clone(),
+            current: Arc::default(),
+            clock: Arc::clone(&service.clock),
+            bundled: Mutex::new(BundledCatalog {
+                cached: Some(service.bundled_catalog()),
+                ..BundledCatalog::default()
+            }),
+            registrations: Arc::new(NoRuntimeRegistrations),
+        };
+        let RetryOutcome::Adopted(snapshot) = self.0.run(Arc::new(staging)).await else {
+            return RetryOutcome::Kept;
+        };
+        match service.reload_snapshot(snapshot).await {
+            ReloadOutcome::Reloaded(snapshot) => RetryOutcome::Adopted(snapshot),
+            ReloadOutcome::Unavailable(failure) => {
+                tracing::warn!(reason = %failure.reason, "could not publish the retried catalog");
+                RetryOutcome::Kept
+            }
+        }
+    }
 }
 
 pub(crate) async fn reload_remote<F, C, S, J>(
