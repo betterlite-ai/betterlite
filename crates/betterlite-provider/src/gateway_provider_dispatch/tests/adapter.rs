@@ -129,18 +129,34 @@ fn gateway_refuses_eden_chat_without_a_key() {
 }
 
 #[test]
-fn gateway_sends_and_decodes_eden_embeddings() {
-    let provider = adapter();
+fn eden_chat_rejects_an_invalid_base() {
+    let mut row = deployment();
+    "http://[".clone_into(&mut row.api_base);
+    let error = adapter()
+        .prepare(&chat(false), &row, &catalog())
+        .unwrap_err();
+    let OperationError::Encode { source } = error else {
+        panic!("expected a URL encoding error")
+    };
+    assert!(source.to_string().contains("invalid IPv6 address"));
+}
+
+fn eden_embedding() -> OperationRequest {
     let request = EmbeddingRequest::parse(
         br#"{"model":"public","input":"hello","dimensions":2,"headers":{"x-test":"caller"}}"#,
     )
     .unwrap();
-    let operation = OperationRequest::Embedding(Box::new(EmbeddingOperation {
+    OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: "openai/seller".to_owned(),
         request,
-    }));
+    }))
+}
+
+#[test]
+fn gateway_sends_and_decodes_eden_embeddings() {
+    let provider = adapter();
     let prepared = provider
-        .prepare(&operation, &deployment(), &catalog())
+        .prepare(&eden_embedding(), &deployment(), &catalog())
         .unwrap();
     let PreparedRequest::Embedding(call) = &prepared else {
         panic!("expected embedding")
@@ -173,6 +189,26 @@ fn gateway_sends_and_decodes_eden_embeddings() {
     assert_eq!(answer.model, "public");
     assert_eq!(answer.usage.total_tokens, 2);
     assert_eq!(answer.data.len(), 1);
+}
+
+#[test]
+fn eden_embedding_keeps_provider_error_status_and_text() {
+    let provider = adapter();
+    let prepared = provider
+        .prepare(&eden_embedding(), &deployment(), &catalog())
+        .unwrap();
+    let response = UpstreamResponse {
+        status: 200,
+        headers: HeaderMap::new(),
+        body: br#"{"error":{"code":429,"message":"slow down"}}"#.to_vec(),
+    };
+    let Err(OperationError::Provider { response }) =
+        provider.decode(&prepared, Upstream::Buffered(response))
+    else {
+        panic!("expected an Eden embedding error")
+    };
+    assert_eq!(response.status, 429_u16);
+    assert!(String::from_utf8_lossy(&response.body).contains("slow down"));
 }
 
 #[rstest]
