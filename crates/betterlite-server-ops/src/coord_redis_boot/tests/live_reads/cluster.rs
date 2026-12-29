@@ -12,9 +12,7 @@ use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use betterlite_redis::redis_connection_settings::model::nodes::ClusterNodeConfig;
 use betterlite_redis::redis_connection_settings::model::scalars::PassthroughValue;
 use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
-use betterlite_redis::redis_connection_settings::resolve::{
-    resolve_coordination_kwargs, resolve_redis_kwargs,
-};
+use betterlite_redis::redis_connection_settings::resolve::{read_settings, resolve_redis_kwargs};
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
@@ -820,7 +818,8 @@ async fn live_async_cluster_validation_does_not_abort_sync_construction() {
 #[test]
 fn live_coordination_without_any_target_still_fails() {
     let env = environment(&[]);
-    let result = resolve_coordination_kwargs(RedisOverrides::default(), ClientKind::Async, &env);
+    let pending = read_settings(RedisOverrides::default(), &env).unwrap();
+    let result = pending.for_coordination(ClientKind::Async);
     assert!(matches!(result, Err(RedisSettingsError::MissingTarget)));
 }
 
