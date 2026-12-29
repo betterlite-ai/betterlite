@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use rstest::rstest;
 use rust_decimal::Decimal;
 
-use super::{PtuDeclaration, RouterConstruction, Settings};
+use super::{ParameterFlags, PtuDeclaration, RouterConstruction, Settings};
 use crate::loader::{ConfigError, ConfigLoader};
 
 fn lookup_of(environment: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -52,7 +52,73 @@ fn reservation() -> PtuDeclaration {
         ptu_effective_from: Some(instant("2026-01-01T00:00:00Z")),
         ptu_effective_to: Some(instant("2026-02-01T00:00:00Z")),
         db_model: Some(true),
+        member_auto_router: None,
+        created_at: None,
+        updated_at: None,
+        created_by: None,
+        updated_by: None,
+        litellm_params: ParameterFlags::default(),
     }
+}
+
+#[test]
+fn stored_deployment_fields() {
+    let source = "model_list:
+  - model_name: plain
+    litellm_params: {model: openai/gpt-4o}
+  - model_name: stored
+    litellm_params:
+      model: openai/gpt-4o-mini
+      allow_client_keepalive_override: true
+      use_in_pass_through: false
+      merge_reasoning_content_in_choices: os.environ/MERGE
+    model_info:
+      id: db-row
+      db_model: true
+      member_auto_router: os.environ/MEMBER
+      created_at: '2026-01-01T00:00:00'
+      updated_at: '2026-01-02T03:04:05Z'
+      created_by: alex
+      updated_by: os.environ/EDITOR";
+    let lookup = lookup_of(&[("MERGE", "True"), ("MEMBER", "False"), ("EDITOR", "sam")]);
+    let loaded = ConfigLoader { lookup }.load(source).unwrap();
+    let rows = loaded.sections.deployment_construction.deployments;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0], PtuDeclaration::default());
+    let row = &rows[1];
+    assert_eq!(row.db_model, Some(true));
+    assert_eq!(row.member_auto_router, Some(false));
+    assert_eq!(row.created_at, Some(instant("2026-01-01T00:00:00Z")));
+    assert_eq!(row.updated_at, Some(instant("2026-01-02T03:04:05Z")));
+    assert_eq!(row.created_by.as_deref(), Some("alex"));
+    assert_eq!(row.updated_by.as_deref(), Some("sam"));
+    assert_eq!(row.litellm_params.allow_keepalive_override, Some(true));
+    assert_eq!(row.litellm_params.use_in_pass_through, Some(false));
+    assert_eq!(row.litellm_params.merge_reasoning_content, Some(true));
+}
+
+#[rstest]
+#[case::membership("model_info", "member_auto_router")]
+#[case::created("model_info", "created_at")]
+#[case::updated("model_info", "updated_at")]
+#[case::keepalive("litellm_params", "allow_client_keepalive_override")]
+#[case::pass_through("litellm_params", "use_in_pass_through")]
+#[case::reasoning("litellm_params", "merge_reasoning_content_in_choices")]
+fn invalid_stored_fields(#[case] group: &str, #[case] field: &str) {
+    let info = if group == "model_info" {
+        "    model_info:\n"
+    } else {
+        ""
+    };
+    let source = format!(
+        "model_list:\n  - model_name: stored\n    litellm_params:\n      model: openai/gpt-4o\n{info}      {field}: invalid\n"
+    );
+    let lookup = lookup_of(&[]);
+    let error = ConfigLoader { lookup }.load(&source).unwrap_err();
+    let ConfigError::InvalidScalar { path, .. } = error else {
+        panic!("expected an invalid stored field");
+    };
+    assert_eq!(path, format!("model_list.0.{group}.{field}"));
 }
 
 #[test]

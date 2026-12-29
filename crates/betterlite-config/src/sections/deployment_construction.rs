@@ -17,7 +17,7 @@ pub const LITELLM_ENVIRONMENT_ENV_VAR: &str = "LITELLM_ENVIRONMENT";
 
 mod tests;
 
-// The model_info keys ModelInfo declares for PTU terms; the router checks their bounds, so the load only checks their types.
+// The router also loads this view from catalog rows with database metadata and parameter defaults.
 #[derive(Debug, Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
@@ -28,6 +28,17 @@ pub struct Raw {
 struct RawDeployment {
     #[serde(default)]
     model_info: RawInfo,
+    #[serde(default)]
+    litellm_params: RawParams,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawParams {
+    #[serde(rename = "allow_client_keepalive_override")]
+    allow_keepalive_override: Option<RawFlag>,
+    use_in_pass_through: Option<RawFlag>,
+    #[serde(rename = "merge_reasoning_content_in_choices")]
+    merge_reasoning_content: Option<RawFlag>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -37,9 +48,14 @@ struct RawInfo {
     ptu_effective_from: Option<String>,
     ptu_effective_to: Option<String>,
     db_model: Option<RawFlag>,
+    member_auto_router: Option<RawFlag>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+    created_by: Option<String>,
+    updated_by: Option<String>,
 }
 
-// One deployment's PTU values in ModelInfo's declared types.
+// Keep absent flags distinct from the explicit false defaults supplied by database deployments.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PtuDeclaration {
     pub ptu_count: Option<i64>,
@@ -47,6 +63,19 @@ pub struct PtuDeclaration {
     pub ptu_effective_from: Option<DateTime<Utc>>,
     pub ptu_effective_to: Option<DateTime<Utc>>,
     pub db_model: Option<bool>,
+    pub member_auto_router: Option<bool>,
+    pub created_at: Option<DateTime<Utc>>,
+    pub updated_at: Option<DateTime<Utc>>,
+    pub created_by: Option<String>,
+    pub updated_by: Option<String>,
+    pub litellm_params: ParameterFlags,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParameterFlags {
+    pub allow_keepalive_override: Option<bool>,
+    pub use_in_pass_through: Option<bool>,
+    pub merge_reasoning_content: Option<bool>,
 }
 
 // The router reads the PTU flag when it is built, after the secret manager exists, so convert never reads it.
@@ -97,7 +126,7 @@ impl Section for Raw {
     {
         let mut deployments = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
-            deployments.push(declaration(index, deployment.model_info, lookup)?);
+            deployments.push(declaration(index, deployment, lookup)?);
         }
         Ok(Settings {
             environment: lookup.lookup(LITELLM_ENVIRONMENT_ENV_VAR),
@@ -106,45 +135,74 @@ impl Section for Raw {
     }
 }
 
+// A negative or oversized count still loads, since the router skips only that row.
+fn parse_count(text: &str, path: &str) -> Result<i64, ConfigError> {
+    text.parse::<i64>()
+        .map_err(|source| ConfigError::InvalidInteger {
+            path: path.to_owned(),
+            source,
+        })
+}
+
 fn declaration(
     index: usize,
-    info: RawInfo,
+    deployment: RawDeployment,
     lookup: &dyn EnvironmentLookup,
 ) -> Result<PtuDeclaration, ConfigError> {
-    let base = format!("model_list.{index}.model_info");
-    // a negative or oversized count still loads, since the router skips only that row as LiteLLM does
-    let ptu_count = resolve_number(
-        info.ptu_count,
-        &format!("{base}.ptu_count"),
-        lookup,
-        |text, path| {
-            text.parse::<i64>()
-                .map_err(|source| ConfigError::InvalidInteger {
-                    path: path.to_owned(),
-                    source,
-                })
-        },
-    )?;
-    let rate_path = format!("{base}.cost_per_ptu_per_hour");
+    let info = deployment.model_info;
+    let path = |key: &str| format!("model_list.{index}.model_info.{key}");
+    let time = |value, key| instant(value, &path(key), lookup);
+    let user = |value: Option<String>, key| {
+        value
+            .map(|name| resolve_string(name, &path(key), lookup))
+            .transpose()
+    };
     Ok(PtuDeclaration {
-        ptu_count,
+        ptu_count: resolve_number(info.ptu_count, &path("ptu_count"), lookup, parse_count)?,
         cost_per_ptu_per_hour: resolve_number(
             info.cost_per_ptu_per_hour,
-            &rate_path,
+            &path("cost_per_ptu_per_hour"),
             lookup,
             parse_money,
         )?,
-        ptu_effective_from: instant(
-            info.ptu_effective_from,
-            &format!("{base}.ptu_effective_from"),
+        ptu_effective_from: time(info.ptu_effective_from, "ptu_effective_from")?,
+        ptu_effective_to: time(info.ptu_effective_to, "ptu_effective_to")?,
+        db_model: resolve_flag(info.db_model, &path("db_model"), lookup)?,
+        member_auto_router: resolve_flag(
+            info.member_auto_router,
+            &path("member_auto_router"),
             lookup,
         )?,
-        ptu_effective_to: instant(
-            info.ptu_effective_to,
-            &format!("{base}.ptu_effective_to"),
+        created_at: time(info.created_at, "created_at")?,
+        updated_at: time(info.updated_at, "updated_at")?,
+        created_by: user(info.created_by, "created_by")?,
+        updated_by: user(info.updated_by, "updated_by")?,
+        litellm_params: parameter_flags(index, deployment.litellm_params, lookup)?,
+    })
+}
+
+fn parameter_flags(
+    index: usize,
+    params: RawParams,
+    lookup: &dyn EnvironmentLookup,
+) -> Result<ParameterFlags, ConfigError> {
+    let flag = |value, key: &str| {
+        resolve_flag(
+            value,
+            &format!("model_list.{index}.litellm_params.{key}"),
             lookup,
+        )
+    };
+    Ok(ParameterFlags {
+        allow_keepalive_override: flag(
+            params.allow_keepalive_override,
+            "allow_client_keepalive_override",
         )?,
-        db_model: resolve_flag(info.db_model, &format!("{base}.db_model"), lookup)?,
+        use_in_pass_through: flag(params.use_in_pass_through, "use_in_pass_through")?,
+        merge_reasoning_content: flag(
+            params.merge_reasoning_content,
+            "merge_reasoning_content_in_choices",
+        )?,
     })
 }
 
