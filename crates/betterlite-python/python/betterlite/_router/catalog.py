@@ -191,12 +191,12 @@ class RouterCatalog:
         with native_errors():
             order = self._sync_aliases()
             data = self._catalog.model_list(json.dumps(model_name), json.dumps(team_id))
-            rows = _ROWS.validate_json(data)
-            if model_name is None and order:
-                for row in rows[:(end := len(rows) - len(self.model_list))]:
-                    order.setdefault(str(row["model_name"]), _Rows()).append(row)
-                rows[:end] = [row for group in order.values() for row in group]
+        rows = _ROWS.validate_json(data)
+        if model_name is not None or not order:
             return rows
+        for row in rows[:(end := len(rows) - len(self.model_list))]:
+            order.setdefault(str(row["model_name"]), _Rows()).append(row)
+        return [row for group in order.values() for row in group] + rows[end:]
 
     def get_model_access_groups(
         self, model_name: str | None = None, model_access_group: str | None = None,
