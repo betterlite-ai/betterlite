@@ -8,10 +8,11 @@ use betterlite_http::proxy::self_hosted_metadata::SelfHostedCredentials;
 use betterlite_models::call_helpers::generic_params::normalize_generic_params;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_router::adaptive_classification::config::AdaptiveRouterPreferences;
 use betterlite_router::adaptive_classification::request_type::RequestType;
 use betterlite_router::adaptive_selection::StateSnapshot;
 use betterlite_router::adaptive_selection::snapshot::snapshot_cells;
-use betterlite_router::bandit_math::BanditCell;
+use betterlite_router::bandit_math::{BanditCell, initial_cell};
 use betterlite_router::catalog_updates::updater::CatalogEffects as _;
 use betterlite_router::strategy_registration::declarations::{Marker, declarations};
 use betterlite_router::strategy_registration::error::RegistrationError;
@@ -243,13 +244,12 @@ async fn literal_database_model_name() {
 async fn literal_backend_reference() {
     let (state, port) = installed().await;
     let name = "os.environ/HOME";
-    let mut backend = deployment(name, "priced");
-    set_info(&mut backend, "db_model", Json::Bool(true));
-    set_info(
-        &mut backend,
-        "input_cost_per_token",
-        serde_json::from_str("3").unwrap(),
-    );
+    let backend = serde_json::from_str(
+        r#"{"model_name":"os.environ/HOME","litellm_params":{"model":"openai/gpt-4o"},
+        "model_info":{"id":"priced","db_model":true,"input_cost_per_token":3,
+        "adaptive_router_preferences":{"quality_tier":3}}}"#,
+    )
+    .unwrap();
     assert!(port.upsert_deployment(backend));
     let mut router = adaptive("choice", "router");
     params(&mut router).insert(
@@ -270,6 +270,17 @@ async fn literal_backend_reference() {
         snapshot.model_costs,
         [(name.to_owned(), Decimal::from(3_i32))]
     );
+    let preferences = AdaptiveRouterPreferences {
+        quality_tier: 3,
+        strengths: Vec::new(),
+    };
+    let expected = initial_cell(&preferences, RequestType::General).unwrap();
+    let general = snapshot
+        .cells
+        .iter()
+        .find(|cell| cell.model == name && cell.request_type == RequestType::General)
+        .unwrap();
+    assert_eq!(general.alpha.to_bits(), expected.alpha.to_bits());
 }
 
 #[tokio::test]
