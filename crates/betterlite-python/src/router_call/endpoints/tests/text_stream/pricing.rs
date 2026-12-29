@@ -381,6 +381,31 @@ async fn endpoint_text_stream_chat_cost(
     );
 }
 
+#[rstest]
+#[case::strict(false)]
+#[case::drop(true)]
+#[tokio::test]
+async fn endpoint_text_stream_chat_args(#[case] drop_params: bool) {
+    Python::initialize();
+    let server = complete_sse(RELAY_STREAM);
+    let assembly = endpoint_assembly(CHAT_MODEL, &format!("http://{}/v1", server.address));
+    let args = format!(
+        r#"{{"model":"g","prompt":"cat","stream":true,"max_completion_tokens":22,"service_tier":"priority","drop_params":{drop_params},"extra_body":{{"extension":"test"}}}}"#
+    );
+    let (_, answer) = run_async_text(assembly, &args).await;
+    answer.unwrap();
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/chat/completions "));
+    let request = arguments(&sent.body);
+    let expected =
+        arguments(r#"{"max_completion_tokens":22,"service_tier":"priority","extension":"test"}"#);
+    for (name, value) in expected {
+        assert_eq!(request.get(&name), Some(&value), "{name}");
+    }
+    assert!(!request.contains_key("extra_body"));
+    assert!(!request.contains_key("allowed_openai_params"));
+}
+
 #[tokio::test]
 async fn endpoint_text_stream_chat_error() {
     Python::initialize();
