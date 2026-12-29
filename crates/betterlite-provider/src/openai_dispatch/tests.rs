@@ -21,6 +21,7 @@ mod text_chat_projection;
 mod text_defaults;
 mod unsupported_operation;
 
+use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{fs, io, iter};
 
@@ -865,7 +866,8 @@ async fn wrapper_relays_usage_before_ending(#[case] fails: bool) {
     );
     let chunk = ProviderChunk::Json(Box::new(serde_json::from_str(&report).unwrap()));
     let failure = fails.then(|| Err(io::Error::other("read failed")));
-    let upstream = stream::iter(iter::once(Ok(chunk)).chain(failure));
+    let upstream = stream::iter(iter::once(Ok(chunk)).chain(failure))
+        .map(|item| item.map_err(|error| -> Box<dyn Error> { Box::new(error) }));
     let mut encoded = provider_frames(upstream, "chatgpt", &request, "up");
     let bytes = encoded.next().await.unwrap().unwrap();
     let data = bytes.strip_prefix(b"data: ").unwrap();
@@ -881,9 +883,9 @@ async fn wrapper_relays_usage_before_ending(#[case] fails: bool) {
         assert!(matches!(next, Err(HttpError::Timeout)));
     } else {
         let stop = next.unwrap();
-        let data = stop.strip_prefix(b"data: ").unwrap();
-        let frame: JsonObject = serde_json::from_slice(data).unwrap();
-        let body = serde_json::to_value(frame).unwrap();
+        let stop_data = stop.strip_prefix(b"data: ").unwrap();
+        let stop_frame: JsonObject = serde_json::from_slice(stop_data).unwrap();
+        let body = serde_json::to_value(stop_frame).unwrap();
         assert_eq!(body.pointer("/choices/0/finish_reason").unwrap(), "stop");
     }
     assert!(encoded.next().await.is_none());

@@ -179,9 +179,8 @@ impl Accumulator {
 
     #[must_use]
     pub fn closing_fingerprint(&self) -> Option<&str> {
-        self.closing
-            .as_ref()
-            .and_then(|closing| closing.system_fingerprint.as_deref())
+        let closing = self.closing.as_ref()?;
+        closing.system_fingerprint.as_deref()
     }
 
     pub async fn finish(

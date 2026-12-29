@@ -17,8 +17,8 @@ use betterlite_streaming::stream_chunk_shaping::records::{
     JsonObject as ShapingJsonObject, JsonValue, StreamChunk, StreamOptions,
 };
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
-use futures_util::stream::{BoxStream, Stream};
-use futures_util::{StreamExt as _, TryStreamExt as _};
+use futures_util::StreamExt as _;
+use futures_util::stream::{self, BoxStream, Stream};
 use uuid::Uuid;
 
 use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields, typed_frame};
@@ -100,43 +100,42 @@ impl WrapperSource<'_> {
     }
 }
 
-fn encode_frames<S, E>(
-    chunks: S,
-    mut frames: Frames,
-) -> BoxStream<'static, Result<Vec<u8>, HttpError>>
+fn encode_frames<S, E>(chunks: S, initial: Frames) -> BoxStream<'static, Result<Vec<u8>, HttpError>>
 where
     S: Stream<Item = Result<ProviderChunk, E>> + Send + Unpin + 'static,
     E: Display + 'static,
 {
-    async_stream::try_stream! {
-        let mut source = chunks.map_err(|error| failed(&frames.provider, &error, "source"));
-        while let Some(chunk) = source.try_next().await? {
+    let state = (Some(chunks), initial);
+    stream::try_unfold(state, |(mut source, mut frames)| async move {
+        while let Some(upstream) = &mut source {
+            let chunk = match upstream.next().await {
+                Some(Ok(chunk)) => chunk,
+                Some(Err(error)) => return Err(failed(&frames.provider, &error, "source")),
+                None => break,
+            };
             let written = match frames.wrapper.push(&chunk) {
                 Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => break,
                 Ok(Some(written)) => written,
                 Ok(None) => continue,
-                Err(error) => Err(failed(&frames.provider, &error, "shaped"))?,
+                Err(error) => return Err(failed(&frames.provider, &error, "shaped")),
             };
             if let Some(bytes) = frame(&frames, &written, "written")? {
-                yield bytes;
+                return Ok(Some((bytes, (source, frames))));
             }
         }
         drop(source);
         while let Some(result) = frames.wrapper.finish() {
             let ended = result.map_err(|error| failed(&frames.provider, &error, "ended"))?;
             if let Some(bytes) = frame(&frames, &ended, "ended")? {
-                yield bytes;
+                return Ok(Some((bytes, (None, frames))));
             }
         }
-    }
+        Ok(None)
+    })
     .boxed()
 }
 
-fn frame(
-    frames: &Frames,
-    chunk: &StreamChunk,
-    stage: &'static str,
-) -> Result<Option<Vec<u8>>, HttpError> {
+fn frame(frames: &Frames, chunk: &StreamChunk, stage: &str) -> Result<Option<Vec<u8>>, HttpError> {
     let counted = matches!(frames.wrapper.usage_delivery, UsageDelivery::ClosingTotal)
         .then(|| reasoning::with_reasoning_details(chunk, &frames.wrapper.shaper.chunks))
         .flatten();
@@ -163,7 +162,7 @@ fn frame(
     }
 }
 
-fn failed(provider: &str, error: &dyn Display, stage: &'static str) -> HttpError {
+fn failed(provider: &str, error: &dyn Display, stage: &str) -> HttpError {
     tracing::warn!(message = %error, stage, "the {provider} provider stream failed");
     HttpError::Timeout
 }
@@ -268,16 +267,18 @@ impl Projected {
         let mut metadata = JsonObject::new();
         let deltas = choices.iter_mut().filter_map(delta_fields);
         for (delta, mut extension) in deltas.zip(self.extensions.drain(..)) {
-            if matches!(mode, UsageMode::Grafted)
+            let grafted = matches!(mode, UsageMode::Grafted);
+            if grafted
                 && let Some(Json::Object(fields)) = extension.get_mut(provider)
+                && fields.contains_key("trace")
             {
-                if fields.contains_key("trace") {
-                    metadata.extend(fields.clone());
-                    fields.shift_remove("trace");
-                }
-                if fields.is_empty() {
-                    extension.shift_remove(provider);
-                }
+                metadata.extend(fields.clone());
+                fields.shift_remove("trace");
+            }
+            if grafted
+                && matches!(extension.get(provider), Some(Json::Object(fields)) if fields.is_empty())
+            {
+                extension.shift_remove(provider);
             }
             delta.extend(extension);
         }
