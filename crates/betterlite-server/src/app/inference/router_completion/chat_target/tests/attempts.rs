@@ -9,15 +9,18 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::completion_chat_bridge::ChatEndpoint;
 use betterlite_provider::bedrock_dispatch::runtime::identity;
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use futures_util::TryStreamExt as _;
 use rstest::rstest;
+use uuid::Uuid;
 
 use super::{
     ANSWER, FAILURE, answering, assert_bearer, attempt, delivery, failed_payload, installed,
     provider_error, target,
 };
 use crate::app::inference::attempt_metadata::tests::logging;
+use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
 use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
@@ -87,6 +90,36 @@ async fn file_mapping_and_dispatch_use_the_same_generated_id() {
     let sent = upstream.finish().unwrap();
     assert!(sent.body.contains(r#""file_id":"provider-file""#));
     assert!(!sent.body.contains("file-1"));
+}
+
+#[tokio::test]
+async fn direct_call_keeps_the_file_id_without_model_info() {
+    let upstream = answering();
+    let mut state = state_from("model_list: []\n", &BTreeMap::new());
+    let server = Arc::get_mut(&mut state).unwrap();
+    Arc::get_mut(&mut server.executor).unwrap().next_id = Uuid::nil;
+    let chat = target(&state);
+    let mut request: RequestMap = serde_json::from_str(&format!(
+        r#"{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"direct-key",
+        "messages":[{{"role":"user","content":[{{"type":"file","file":{{"file_id":"file-1"}}}}]}}]}}"#,
+        upstream.address
+    ))
+    .unwrap();
+    let id = chat.picker.pick(&request).unwrap().model_id;
+    let deployments = RequestMap::from([
+        (id, Json::Text("provider-file".to_owned())),
+        (
+            Uuid::nil().to_string(),
+            Json::Text("dispatch-file".to_owned()),
+        ),
+    ]);
+    let files = RequestMap::from([("file-1".to_owned(), Json::Object(deployments))]);
+    request.insert("model_file_id_mapping".to_owned(), Json::Object(files));
+    chat.call(request, None).await.unwrap();
+    let sent = upstream.finish().unwrap();
+    assert!(sent.body.contains(r#""file_id":"file-1""#));
+    assert!(!sent.body.contains("provider-file"));
+    assert!(!sent.body.contains("dispatch-file"));
 }
 
 #[rstest]

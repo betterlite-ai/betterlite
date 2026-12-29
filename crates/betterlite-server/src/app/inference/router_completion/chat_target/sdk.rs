@@ -178,8 +178,9 @@ impl ChatTarget {
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
-        let deployment = self.pick(&request)?;
+        let mut deployment = self.pick(&request)?;
         if model_info_id(&request).is_none() {
+            deployment.model_id = (self.client.calls.executor.next_id)().to_string();
             set_direct_id(&mut request, &deployment.model_id);
         }
         let calls = Arc::clone(&self.client.calls);
@@ -211,8 +212,9 @@ impl ChatTarget {
     }
 }
 
-// Without a router pick, the SDK would dispatch by model name instead of the resolved deployment ID.
+// The SDK also uses model_info.id for file lookups, so detach the mapping before assigning a dispatch-only ID.
 fn set_direct_id(request: &mut RequestMap, id: &str) {
+    request.shift_remove("model_file_id_mapping");
     let mut info = match request.shift_remove("model_info") {
         Some(Json::Object(fields)) => fields,
         Some(Json::Null | Json::Text(_) | Json::Bool(_) | Json::List(_) | Json::Number(_))
