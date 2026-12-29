@@ -255,9 +255,8 @@ fn stream_answer(transport: ChatMcpCall, first: Reply<'static>) -> ChatStreamAns
                     }
                 }
                 let mut frame: JsonMap = serde_json::from_value(serde_json::to_value(&chunk).map_err(stream_error)?).map_err(stream_error)?;
-                frame.retain(|name, _| !matches!(name.as_str(), "hidden_params" | "provider_specific_fields"));
-                let json = serde_json::to_string(&frame).map_err(stream_error)?;
-                yield format!("data: {json}\n\n").into_bytes();
+                frame.retain(|name, value| name != "hidden_params" && (name != "provider_specific_fields" || !value.is_null()));
+                yield format!("data: {}\n\n", serde_json::to_string(&frame).map_err(stream_error)?).into_bytes();
             }
         }
         yield b"data: [DONE]\n\n".to_vec();

@@ -179,6 +179,9 @@ fn chat_events(mut data: JsonValue) -> Response {
     data["object"] = json!("chat.completion.chunk");
     data["choices"] = json!([{"index":0,"delta":delta,"finish_reason":null}]);
     let mut end = data.clone();
+    if reason == "tool_calls" {
+        end["provider_specific_fields"] = json!({"citations":["source"]});
+    }
     end["choices"] = json!([{"index":0,"delta":{},"finish_reason":reason}]);
     sse(&[data, end])
 }
@@ -461,34 +464,31 @@ fn check_exchange(record: &Record, hooks: &RecordingProxyHooks, body: &str) {
     assert!(follow.contains(expected), "{follow}");
 }
 
+const CHAT_ACTIONS: [&str; 5] = ["list", "model", "call", "list", "model"];
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_auto_executes() {
     let record = Arc::default();
     let body = exchange("/v1/chat/completions", false, &record).await;
     assert!(body.contains("finished") && body.contains("mcp_call_results"));
-    assert_eq!(
-        *record.actions.lock().unwrap(),
-        ["list", "model", "call", "list", "model"]
-    );
+    assert_eq!(*record.actions.lock().unwrap(), CHAT_ACTIONS);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chat_auto_streams() {
     let record = Arc::default();
     let body = exchange("/v1/chat/completions", true, &record).await;
-    let first = body
-        .lines()
-        .find_map(|line| line.strip_prefix("data:"))
-        .unwrap();
-    let frame: JsonValue = serde_json::from_str(first).unwrap();
+    let mut events = body.lines().filter_map(|line| line.strip_prefix("data:"));
+    let frame: JsonValue = serde_json::from_str(events.next().unwrap()).unwrap();
     assert!(frame.get("hidden_params").is_none());
     assert!(frame.get("provider_specific_fields").is_none());
-    assert!(body.contains("mcp_tool_calls") && body.contains("mcp_list_tools"));
+    let end: JsonValue = serde_json::from_str(events.next().unwrap()).unwrap();
+    assert_eq!(end["provider_specific_fields"]["citations"][0], "source");
+    let fields = &end["choices"][0]["delta"]["provider_specific_fields"];
+    assert_eq!(fields["mcp_tool_calls"][0]["id"], "call_1");
+    assert!(body.contains("mcp_list_tools"));
     assert!(body.contains("finished") && body.contains("[DONE]"));
-    assert_eq!(
-        *record.actions.lock().unwrap(),
-        ["list", "model", "call", "list", "model"]
-    );
+    assert_eq!(*record.actions.lock().unwrap(), CHAT_ACTIONS);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
