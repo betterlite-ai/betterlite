@@ -202,6 +202,20 @@ async fn yaml_uses_database_credentials() {
     let variables = [("VANTAGE_BASE_URL", targets.environment.as_str())];
     let app = Gateway::with_database(fixture, &yaml, &variables).await;
     targets.export(&app, "environment").await;
+    // Both export entry points use the credentials the engine found on first use.
+    let token = app
+        .started
+        .environment
+        .lock()
+        .await
+        .remove("VANTAGE_INTEGRATION_TOKEN");
+    assert_eq!(token.as_deref(), Some("local"));
+    let window =
+        r#"{"start_time_utc":"2020-01-01T00:00:00Z","end_time_utc":"2100-01-01T00:00:00Z"}"#;
+    app.request(FIRST, EXPORT_PATH, window, StatusCode::OK)
+        .await;
+    assert_eq!(targets.uploads.try_recv().unwrap(), "environment");
+    assert!(targets.uploads.is_empty());
     app.stop().await;
     targets.server.shutdown().await;
 }
