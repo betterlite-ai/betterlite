@@ -30,21 +30,18 @@ struct RawDeployment {
     #[serde(default)]
     litellm_params: RawParams,
 }
-
 #[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
 enum Truncate {
     Tokens(i64),
     Mode(String),
 }
-
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 enum TitanType {
     Float,
     Binary,
 }
-
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 enum NovaPurpose {
@@ -58,7 +55,6 @@ enum NovaPurpose {
     Classification,
     Clustering,
 }
-
 #[derive(Clone, PartialEq, Eq, Deserialize_repr, Serialize_repr)]
 #[repr(i64)]
 enum NovaDimension {
@@ -67,7 +63,6 @@ enum NovaDimension {
     D1024 = 1024,
     D3072 = 3072,
 }
-
 fn native<'de, V, T>(raw: Option<V>, path: &str) -> Result<Option<T>, ConfigError>
 where
     V: IntoDeserializer<'de, value::Error>,
@@ -107,18 +102,10 @@ macro_rules! options {
             L: EnvironmentLookup,
         {
             let path = |key| format!("{root}.{key}");
-            let mut defaults = EmbeddingDefaults {
+            Ok(EmbeddingDefaults {
                 $($($field: options!(@parse $parse, raw.$field.take(), &path(options!(@key $field $(= $name)?)), env)?,)+)+
                 $($direct: raw.$direct.take(),)+
-            };
-            // Explicit Bedrock options take precedence over their OpenAI mappings.
-            if defaults.titan_types.is_some() {
-                defaults.encoding_format = None;
-            }
-            if defaults.embedding_dimension.is_some() {
-                defaults.dimensions = None;
-            }
-            Ok(defaults)
+            })
         }
     };
     (@key $field:ident = $name:literal) => { $name };
@@ -178,7 +165,16 @@ number: RawParam => Number, [max_time, repetition_penalty];
 }
 headers: HeaderDefaults, extra_headers: HeaderDefaults, embedding_types: Vec<String>,
 }
-
+impl EmbeddingDefaults {
+    // Resolve the native keys across both sources before the Bedrock mapper consumes the aliases.
+    pub fn bedrock_overrides(&mut self, has: impl Fn(&str) -> bool) -> (bool, bool) {
+        let titan = self.titan_types.is_some() || has("embeddingTypes");
+        let nova = self.embedding_dimension.is_some() || has("embedding_dimension");
+        self.encoding_format = self.encoding_format.take().filter(|_| !titan);
+        self.dimensions = self.dimensions.filter(|_| !nova);
+        (titan && has("encoding_format"), nova && has("dimensions"))
+    }
+}
 // one entry per model_list item, in file order, so a deployment's params pair with its catalog row
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
@@ -195,11 +191,14 @@ impl Section for Raw {
     {
         let mut deployments = Vec::with_capacity(self.model_list.len());
         let mut embeddings = Vec::with_capacity(self.model_list.len());
-        for (index, deployment) in self.model_list.into_iter().enumerate() {
+        for (index, mut deployment) in self.model_list.into_iter().enumerate() {
             let prefix = format!("model_list.{index}.litellm_params");
-            let mut params = deployment.litellm_params;
-            embeddings.push(embedding(&mut params, &prefix, lookup)?);
-            deployments.push(deployment_params(params, &prefix, lookup)?);
+            embeddings.push(embedding(&mut deployment.litellm_params, &prefix, lookup)?);
+            deployments.push(deployment_params(
+                deployment.litellm_params,
+                &prefix,
+                lookup,
+            )?);
         }
         Ok(Settings {
             deployments,
