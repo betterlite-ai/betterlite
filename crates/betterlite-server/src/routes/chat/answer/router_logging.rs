@@ -25,10 +25,11 @@ impl Hooked {
             .settings
             .router
             .and_then(|views| views.current());
+        let indexes = router.as_ref().map(|view| view.router.indexes_snapshot());
         let empty_aliases = AliasMap::new();
-        let aliases = router
-            .as_ref()
-            .map_or(&empty_aliases, |view| &view.router.aliases);
+        let aliases = indexes
+            .as_deref()
+            .map_or(&empty_aliases, |current| &current.aliases);
         let mut state = self.logging.lock().unwrap_or_else(PoisonError::into_inner);
         let metadata_key = router_metadata_key(Some(&state.call_type));
         let trace_id = Json::Text(state.litellm_trace_id.clone());

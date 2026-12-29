@@ -53,3 +53,107 @@ fn applied_values_refuse_a_fallback_chain_that_does_not_parse() {
     assert_eq!(name, "fallbacks");
     assert_eq!(handle.get().unwrap().applied_settings().fallbacks, None);
 }
+
+const GROUP: &str =
+    r#"[{"group_name":"team","models":["chat"],"routing_strategy":"simple-shuffle"}]"#;
+const PRIORITY: &str = r#"[{"group_name":"first","models":["chat"],"routing_strategy":"priority","model_priorities":{"chat":1}}]"#;
+
+#[test]
+fn indexes_database_row_replaces_aliases_and_groups() {
+    let (handle, port) = router();
+    port.build(build(vec![deployment("chat", "dep-a")]));
+    let live = handle.get().unwrap();
+    let mut runtime = RouterRuntimeSettings::default();
+    update(
+        &port,
+        &mut runtime,
+        &[
+            ("routing_groups", GROUP),
+            ("model_group_alias", r#"{"fast":"chat"}"#),
+        ],
+    )
+    .unwrap();
+    let old = live.indexes_snapshot();
+    assert_eq!(old.aliases.get("fast").unwrap().resolved(), Some("chat"));
+    assert!(old.routing_groups.callable_group("team").is_some());
+    update(
+        &port,
+        &mut runtime,
+        &[("model_group_alias", r#"{"urgent":"first"}"#)],
+    )
+    .unwrap();
+    update(&port, &mut runtime, &[("routing_groups", PRIORITY)]).unwrap();
+    let current = live.indexes_snapshot();
+    assert!(current.routing_groups.is_priority_group("urgent"));
+    assert!(current.routing_groups.callable_group("team").is_none());
+    assert!(!current.aliases.contains_key("fast"));
+    update(&port, &mut runtime, &[("routing_groups", "null")]).unwrap();
+    let cleared = live.indexes_snapshot();
+    assert!(cleared.routing_groups.callable_group("first").is_none());
+    assert_eq!(cleared.aliases, current.aliases);
+}
+
+#[test]
+fn indexes_invalid_priority_keeps_groups_and_publishes_other_keys() {
+    let (handle, port) = router();
+    port.build(build(vec![deployment("chat", "dep-a")]));
+    let mut runtime = RouterRuntimeSettings::default();
+    update(&port, &mut runtime, &[("routing_groups", GROUP)]).unwrap();
+    let (name, message) = target_error(update(
+        &port,
+        &mut runtime,
+        &[
+            ("routing_groups", PRIORITY),
+            ("model_group_alias", r#"{"first":"chat"}"#),
+            ("enable_tag_filtering", "true"),
+        ],
+    ));
+    assert_eq!(name, "init_routing_groups");
+    assert!(message.contains("must not shadow"));
+    let live = handle.get().unwrap();
+    let indexes = live.indexes_snapshot();
+    assert!(indexes.routing_groups.callable_group("team").is_some());
+    assert_eq!(
+        indexes.aliases.get("first").unwrap().resolved(),
+        Some("chat")
+    );
+    assert_eq!(live.applied_settings().enable_tag_filtering, Some(true));
+    assert_eq!(runtime.routing_groups_input, Some(json(GROUP)));
+}
+
+#[test]
+fn indexes_alias_updates_change_shadowing_and_priority_lookups() {
+    let (handle, port) = router();
+    port.build(build(vec![deployment("chat", "dep-a")]));
+    let live = handle.get().unwrap();
+    let mut runtime = RouterRuntimeSettings::default();
+    update(&port, &mut runtime, &[("routing_groups", PRIORITY)]).unwrap();
+    update(
+        &port,
+        &mut runtime,
+        &[("model_group_alias", r#"{"urgent":"first"}"#)],
+    )
+    .unwrap();
+    assert!(
+        live.indexes_snapshot()
+            .routing_groups
+            .is_priority_group("urgent")
+    );
+    update(
+        &port,
+        &mut runtime,
+        &[("model_group_alias", r#"{"first":"chat"}"#)],
+    )
+    .unwrap();
+    assert!(
+        live.indexes_snapshot()
+            .routing_groups
+            .callable_group("first")
+            .is_none()
+    );
+    update(&port, &mut runtime, &[("model_group_alias", "{}")]).unwrap();
+    let after = live.indexes_snapshot();
+    assert!(after.routing_groups.is_priority_group("first"));
+    assert!(!after.routing_groups.is_priority_group("urgent"));
+    assert!(after.aliases.is_empty());
+}

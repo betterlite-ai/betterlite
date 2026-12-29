@@ -52,7 +52,8 @@ impl DeploymentModels for ConfigCatalog {
         team_id: Option<&str>,
     ) -> Result<Vec<JsonObject>, ProxyException> {
         let snapshot = self.router.catalog_snapshot();
-        let queries = self.router.catalog_queries(&snapshot);
+        let indexes = self.router.indexes_snapshot();
+        let queries = self.router.catalog_queries(&snapshot, &indexes);
         let rows = queries
             .lookup
             .get_model_list(Some(model_name), team_id)
