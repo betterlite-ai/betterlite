@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
 use redis::FromRedisValue;
@@ -19,7 +20,7 @@ use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::dispatch::build_client;
 use crate::redis_client_factories::pool::PoolConfig;
 use crate::redis_connection_settings::model::settings::{ClientKind, RedisConnectionSettings};
-use crate::redis_live_client::{LiveAsyncClient, LiveClientFactory};
+use crate::redis_live_client::{LiveAsyncClient, LiveClientError, LiveClientFactory};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedisCacheFamily {
@@ -141,16 +142,22 @@ impl RedisTransport {
         entry: &Arc<ClientEntry>,
         hooks: &dyn ServiceHooks,
     ) -> Result<(), RedisAdminError> {
-        let cell = &entry.connection;
-        if let Some(client) = cell.get() {
-            if ping_commands(client, hooks, None).await.is_err() {
-                self.store.discard_socket(&self.cache_key, entry);
+        let client = match entry.connection.get() {
+            Some(held) => Cow::Borrowed(held),
+            None => Cow::Owned(startup_client(self).await?),
+        };
+        let reply = ping_commands(client.as_ref(), hooks, None).await;
+        // A server error completes the command. An I/O timeout can leave the reply outstanding.
+        let broken = matches!(
+            reply,
+            Err(RedisAdminError::LiveClient(LiveClientError::Redis(error))) if error.is_io_error()
+        );
+        match client {
+            Cow::Borrowed(_) if broken => self.store.discard_socket(&self.cache_key, entry),
+            Cow::Owned(opened) if !broken => {
+                let _stored = entry.connection.set(opened);
             }
-            return Ok(());
-        }
-        let opened = startup_client(self).await?;
-        if matches!(ping_commands(&opened, hooks, None).await, Ok(true)) {
-            let _stored = cell.set(opened);
+            Cow::Borrowed(_) | Cow::Owned(_) => {}
         }
         Ok(())
     }
@@ -160,10 +167,9 @@ impl RedisTransport {
         let client = if same_target && self.sync_client.cluster.is_none() {
             startup_client(self).await?
         } else {
-            self.factory
-                .open_async(&self.sync_client.blocking.client, None)
-                .await
-                .map_err(failure)?
+            let record = &self.sync_client.blocking.client;
+            let opening = self.factory.open_async(record, None);
+            opening.await.map_err(failure)?
         };
         client.ping().await.map_err(failure)
     }
@@ -174,14 +180,13 @@ impl RedisTransport {
         entry: &'entry Arc<ClientEntry>,
     ) -> Result<(LiveAsyncClient, &'entry RedisClient), ClientReuseError> {
         let target = self.store.resolve(&self.cache_key, entry, source).await?;
-        let cell = &entry.connection;
-        let client = cell
-            .get_or_try_init(|| {
-                self.factory
-                    .open_async(&target.record, target.pool.as_ref())
-            })
+        let record = &target.record;
+        let pool = target.pool.as_ref();
+        let client = entry
+            .connection
+            .get_or_try_init(|| self.factory.open_async(record, pool))
             .await?;
-        Ok((client.clone(), &target.record))
+        Ok((client.clone(), record))
     }
 
     pub async fn async_client(&self) -> Result<LiveAsyncClient, ClientReuseError> {

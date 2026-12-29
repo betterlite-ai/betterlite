@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use betterlite_env::number;
 use betterlite_redis::redis_cache::error::RedisCacheError;
 use betterlite_redis::redis_client_factories::RedisClient;
+use betterlite_redis::redis_client_reuse::error::ClientReuseError;
 use betterlite_redis::redis_client_reuse::pubsub::cluster_node_connection;
 use betterlite_redis::redis_connection_settings::coercion::coerce_number;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
@@ -11,11 +12,10 @@ use betterlite_redis::redis_connection_settings::model::scalars::PassthroughValu
 use betterlite_redis::redis_connection_settings::model::settings::RedisConnectionSettings;
 use betterlite_redis::redis_live_client::{LiveAsyncClient, LiveClientError, LiveClientFactory};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
-use redis::cluster::NodeAddress;
 use redis::cluster_routing::{MultipleNodeRoutingInfo, RoutingInfo};
 use redis::{
-    ConnectionAddr, ConnectionInfo, IntoConnectionInfo as _, RedisError, cmd, from_redis_value,
-    parse_redis_url,
+    ConnectionAddr, ConnectionInfo, IntoConnectionInfo as _, RedisError, cluster::NodeAddress, cmd,
+    from_redis_value, parse_redis_url,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -188,25 +188,19 @@ pub(super) async fn discover(
     let RedisClient::Cluster(group) = &record else {
         return Ok((record, None));
     };
-    let mut opened = factory
-        .open_async(&record, None)
-        .await
-        .map_err(RedisCacheError::from)?;
+    let connection = factory.open_async(&record, None).await;
+    let mut opened =
+        connection.map_err(|source| RedisCacheError::from(ClientReuseError::Live(source)))?;
     let LiveAsyncClient::Cluster(conn) = &mut opened else {
         return Err(CoordRedisError::MissingTarget);
     };
     let routes = RoutingInfo::MultiNode((MultipleNodeRoutingInfo::AllMasters, None));
     let failure = |source| RedisCacheError::from(LiveClientError::Redis(source));
-    let replies = conn
-        .route_command(cmd("PING"), routes)
-        .await
-        .map_err(failure)?;
-    let primaries = from_redis_value::<BTreeMap<String, String>>(replies)
+    let ping = conn.route_command(cmd("PING"), routes);
+    let replies = ping.await.map_err(failure)?;
+    let owners = from_redis_value::<BTreeMap<String, String>>(replies)
         .map_err(|source| failure(RedisError::from(source)))?;
-    let address = primaries
-        .keys()
-        .next()
-        .ok_or(CoordRedisError::MissingTarget)?;
+    let address = owners.keys().next().ok_or(CoordRedisError::MissingTarget)?;
     let node = NodeAddress::try_from(address.as_str()).map_err(failure)?;
     let mut probe = cluster_node_connection(group).map_err(RedisCacheError::from)?;
     probe.host = Some(node.host().to_owned());
