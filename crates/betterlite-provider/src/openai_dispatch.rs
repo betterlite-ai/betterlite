@@ -1,7 +1,6 @@
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::{
-    controls::json_value::JsonValue, cost_breakdown::CostBreakdown, model_registration::JsonObject,
-};
+use betterlite_models::model_registration::JsonObject;
+use betterlite_models::{controls::json_value::JsonValue, cost_breakdown::CostBreakdown};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::credentials::stream_options::apply_stream_options;

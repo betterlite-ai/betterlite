@@ -1,6 +1,4 @@
-use std::collections::VecDeque;
-use std::time::Duration;
-use std::{io, sync::Arc};
+use std::{collections::VecDeque, io, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use axum::body::Bytes;
@@ -12,9 +10,8 @@ use betterlite_core::operation::chat::{
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
+use betterlite_openai::chat::{ChatRequest, deployment::ChatDeployment};
 use betterlite_openai::completion_chat_bridge::answer;
 use betterlite_openai::stream::SseParser;
 use betterlite_openai::text_completion_execution::{

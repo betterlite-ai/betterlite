@@ -14,7 +14,8 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::chat::ChatStreamAnswer;
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
+use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::Provider;
 use futures_util::StreamExt as _;
 
 use super::relay::relay_bytes;

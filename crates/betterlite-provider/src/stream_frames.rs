@@ -2,7 +2,8 @@ use std::fmt::Display;
 use std::sync::{Mutex, PoisonError};
 
 use betterlite_http::error::HttpError;
-use betterlite_models::{decisions::Json, model_registration::JsonObject};
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::stream::chunk::{Chunk, ChunkError};
