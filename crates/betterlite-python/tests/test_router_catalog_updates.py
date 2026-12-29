@@ -614,6 +614,11 @@ def test_settings_alias_order(routers: tuple[Router, Peer]) -> None:
     assert router.get_model_names() == reference.get_model_names()
     assert router.get_model_list() == reference.get_model_list()
     assert router.get_model_names()[:3] == ["zeta", "alpha", "red"]
+    for target in routers:
+        target.update_settings(routing_groups=cases.SHUFFLE)
+    assert router.get_model_list() == reference.get_model_list()
+    assert router.get_model_names() == reference.get_model_names()
+    assert router.get_model_names()[:4] == ["zeta", "alpha", "pool", "red"]
 
 
 def test_settings_alias_collision(routers: tuple[Router, Peer]) -> None:
