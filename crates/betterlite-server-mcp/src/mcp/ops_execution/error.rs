@@ -92,45 +92,43 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
     }
 
     pub(super) fn from_dispatch(error: DispatchError<RestAccessError>) -> Self {
-        let exception = match error {
+        let converted = match error {
             DispatchError::Precheck(PreCheckError::Check(check))
             | DispatchError::Call(CallError::Check(check)) => {
                 return Self::from_precheck(PreCheckError::Check(check));
             }
             DispatchError::Precheck(PreCheckError::Access(access)) => match access {
                 RestAccessError::Http { status, detail } => {
-                    let body = serde_json::to_value(detail).unwrap_or(JsonValue::Null);
-                    return Self::http(status, body);
+                    serde_json::to_value(detail).map(|body| Self::http(status, body))
                 }
                 RestAccessError::Port(message) => {
                     return Self::internal("RestAccessError", message);
                 }
             },
             DispatchError::Call(CallError::Hook(hook)) => return Self::Guardrail(hook),
-            DispatchError::Call(CallError::Client(client)) => client.response(),
+            DispatchError::Call(CallError::Client(client)) => {
+                return Self::from_http(McpHttpError::from(client.response()));
+            }
             DispatchError::Call(
                 CallError::Spec(source) | CallError::Auth(AuthError::Spec(source)),
-            ) => raise_public(&source),
-            DispatchError::Call(failure) => return Self::call_response(failure),
+            ) => return Self::from_http(McpHttpError::from(raise_public(&source))),
+            DispatchError::Call(missing @ CallError::NotFound(_)) => {
+                return Self::http(404, JsonValue::String(missing.to_string()));
+            }
+            DispatchError::Call(call) => call.http_response().map(|response| {
+                response.map_or_else(
+                    || Self::Internal {
+                        error_type: "MCPError".to_owned(),
+                        source: InternalError::Call(Box::new(call)),
+                    },
+                    Self::from_http,
+                )
+            }),
         };
-        Self::from_http(McpHttpError::from(exception))
-    }
-
-    fn call_response(error: CallError) -> Self {
-        if let CallError::NotFound(_) = error {
-            return Self::http(404, JsonValue::String(error.to_string()));
-        }
-        match error.http_response() {
-            Ok(Some(response)) => Self::from_http(response),
-            Ok(None) => Self::Internal {
-                error_type: "MCPError".to_owned(),
-                source: InternalError::Call(Box::new(error)),
-            },
-            Err(source) => Self::Internal {
-                error_type: "SerializationError".to_owned(),
-                source: InternalError::Serialization(Arc::new(source)),
-            },
-        }
+        converted.unwrap_or_else(|source| Self::Internal {
+            error_type: "SerializationError".to_owned(),
+            source: InternalError::Serialization(Arc::new(source)),
+        })
     }
 
     // The subject-token challenge keeps its HTTP exception and headers, as the hook raised it
