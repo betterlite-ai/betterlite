@@ -48,6 +48,7 @@ use crate::call_ports::fallbacks::GenericFallbacksAdapter;
 use crate::call_ports::messages_attempt::{MessagesAttemptAdapter, MessagesConfig};
 use crate::call_ports::{MessagesDispatchResult, MessagesDispatcher};
 use crate::completion_ports::fallbacks::FallbacksConfig;
+use crate::completion_ports::tests::support::seeded_calls;
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::{NoRouter, RouterSource};
@@ -223,6 +224,7 @@ pub(super) fn fallbacks_config() -> Arc<FallbacksConfig> {
 
 pub(super) fn fallbacks_with_retries(num_retries: i64) -> Arc<FallbacksConfig> {
     Arc::new(FallbacksConfig {
+        calls: seeded_calls(),
         policies: RetryPolicies::default(),
         num_retries,
         backoff: BackoffSettings {

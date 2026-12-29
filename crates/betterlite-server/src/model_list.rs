@@ -1,5 +1,7 @@
+pub(crate) mod access;
 mod caller;
-pub(crate) mod live;
+pub(crate) mod discovery;
+mod live;
 mod tests;
 
 use std::collections::BTreeSet;
@@ -22,7 +24,7 @@ use betterlite_server_management::model_listing::listing_view::{
 use betterlite_server_management::model_visibility::healthy::hidden_unhealthy_model_names;
 
 use self::caller::Caller;
-use self::live::{Live, Sources};
+use self::live::Sources;
 use crate::error_body::{ModelError, denial_response};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::post_call_hooks::listing::hidden_by_listing_callbacks;
@@ -30,6 +32,7 @@ use crate::model_query::read_query;
 use crate::proxy_logging::state::callbacks::callbacks;
 use crate::saml_entrypoints::error::internal_error;
 use crate::state::ServerState;
+use crate::state::auth_model_lists::deployments::RouterListing;
 
 // The Google GenAI routes share the unversioned template because axum merges only identical paths.
 pub(crate) const MODEL_INFO_PATH: &str = "/models/{model_id}";
@@ -124,7 +127,7 @@ async fn answer(
     parts: Parts,
 ) -> Result<Response, ModelError> {
     let caller = Caller::read(state, &parts, query).await.map_err(failure)?;
-    let live = Live::current(state);
+    let live = RouterListing::current(&state.shared.router);
     let visibility = state.config.sections.model_visibility;
     let sources = Sources {
         state,

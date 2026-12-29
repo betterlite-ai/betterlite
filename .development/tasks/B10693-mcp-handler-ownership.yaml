@@ -1,0 +1,149 @@
+id: B10693
+title: Keep MCP OpenAPI handlers with their servers and preserve route precedence across reloads
+description: |-
+  B10660 shares the MCP tool owner map across listing and execution.
+  Startup and periodic reloads use ToolRoutingCleanup::reload_and_cleanup,
+  but McpRegistryAdmin::reload in server_registries/mcp/admin.rs:35-38
+  still calls RegistryReload::reload. Its register_staged skips begin_server.
+  Registrations::register_tool in mcp/ports.rs:156-158 then installs a
+  callable handler without recording who owns it. Route admin reloads
+  through reload_and_cleanup too. Record each row's server_id before
+  installing any of its handlers in the staged registry.
+
+  On removal, retire the deleted registration's handlers and its bare and
+  prefixed routes. A new server can reuse the alias without inheriting the
+  old server's operations or upstream destination. Two live servers with
+  different IDs can share an alias and expose different operations.
+  Preserve the surviving handlers even on an unchanged database reload.
+
+  A configured server can pin server_id before a database row with that
+  ID appears. LiteLLM overlays the database registry on the configured
+  registry. Keep the two registrations distinct so the row takes precedence
+  while present and its retirement reveals the original configured tools
+  without another config load. The ID comparison in mcp/ports.rs:217
+  currently retires both.
+
+  Cleanup matches every known prefix, including a secondary server_name.
+  Preserve the previous owner of each route when its registration survives,
+  including live discovery results. Restore missing routes across all
+  affected prefixes in registration order. LiteLLM writes both spellings
+  on each registration, so the last surviving writer wins. Taking the
+  first BTreeMap entry in mcp/ports.rs:218-221 can make an authorized
+  virtual mcp_tool_call fail with 403.
+
+  With LITELLM_USE_SHORT_MCP_TOOL_PREFIX enabled (off by default), assign
+  prefixes against the full staged set throughout register_specs. At
+  registry_reload/cleanup.rs:102 a failed spec loses its reserved prefix
+  before the next row checks for collisions. Collect successful rows
+  separately and publish only those rows and their tools.
+scope:
+  paths:
+    - crates/betterlite-mcp/src/registry_reload/cleanup.rs
+    - crates/betterlite-mcp/src/registry_reload/owners.rs
+    - crates/betterlite-mcp/src/registry_reload/ports.rs
+    - crates/betterlite-mcp/src/registry_reload/tests/**
+    - crates/betterlite-server-ops/src/server_registries/mcp/ports.rs
+    - crates/betterlite-server-ops/src/server_registries/mcp/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/management_endpoints/mcp_management_endpoints.py#L2395-L2406
+    why: Admin deletion removes the returned server from memory and then runs the database reload.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L3265-L3275
+    why: Registration receives the selected server and binds its spec to its own upstream URL.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2930-L2942
+    why: Removal looks up the evicted server by ID first and cleans up that server.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2886-L2906
+    why: Cleanup unregisters local OpenAPI tools and clears mappings under all known names of the departing server.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2377-L2381
+    why: Database entries override configured entries with the same ID in the combined view.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2682-L2697
+    why: Config keeps its own server record and registers its OpenAPI tools during config load.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L4534-L4544
+    why: OpenAPI listing reads the handlers stored under the server's published prefix.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2852-L2864
+    why: Each prefixed handler writes the server prefix for both the bare and prefixed name, replacing earlier claims.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5555-L5566
+    why: Live discovery records every known spelling of a tool in the same map.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6726-L6747
+    why: Dispatch consults the mapped owner before trying to infer a server from the tool prefix.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/tool_search.py#L626-L649
+    why: Virtual calls pass the caller's allowed servers and requested server ID to execution.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L1977-L1986
+    why: Execution rejects a resolved owner outside the caller's allowed servers with 403.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L2032-L2054
+    why: A local handler without a resolvable server fails with 503 before dispatch.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/utils.py#L90-L97
+    why: The short prefix setting defaults to disabled.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L5448-L5467
+    why: A different server's cached prefix forces a retry with the next attempt number.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6831-L6860
+    why: Reload assigns prefixes and registers tools against the full candidate set, then replaces only the database registry with successful rows.
+dod:
+  - text: >-
+      admin_reload_records_owner inserts an active OpenAPI row directly
+      into TestDatabase and loads it through McpRegistryAdmin::reload
+      without calling add first. Verify the installed handler belongs to
+      that server_id and both tool spellings resolve to it. Remove the row
+      via another admin reload and verify the handler and both routes disappear.
+    proof: [admin-reload]
+  - text: >-
+      deleted_alias_is_reusable loads configured shared-read and database
+      shared-write under different IDs through config and admin reload.
+      Reload unchanged, delete the writer, call remove and reload, then
+      give a third ID the shared alias and a different operation. Assert
+      shared-read keeps its original handler, the new operation works,
+      the shared-write handler and both write routes are gone and the
+      deleted upstream receives no calls after alias reuse.
+    proof: [deleted-alias]
+  - text: >-
+      config_survives_db_shadow loads a configured OpenAPI server with a
+      pinned server_id, then inserts a row with that ID and a different
+      alias and spec. Check the row wins lookup. Drop it and reload.
+      Verify the configured server is visible again, its original handler
+      is listed and callable, both routes resolve and the row's tool is gone.
+    proof: [config-shadow]
+  - text: >-
+      surviving_route_precedence registers archive's foo-read operation
+      before foo's read, then drops a database server with alias bar and
+      server_name foo on reload. Check read and foo-read still map to foo,
+      archive-foo-read stays with archive and a virtual mcp_tool_call
+      allowed only on foo succeeds for foo-read without a 403 or 503.
+      Repeat retirement with the foo-read mapping missing and verify the
+      last registration restores it. Preserve an unrelated discovery mapping.
+    proof: [route-precedence]
+  - text: >-
+      failed_spec_reserves_prefix uses colliding_ids with short prefixes
+      enabled and calls reload_and_cleanup. Make the first row build but
+      fail OpenAPI registration. Only the second row publishes, with
+      compute_short_server_prefix(second, 1) and its tool under that
+      rehashed prefix. Assert the natural prefix has no published handler.
+    proof: [failed-spec-prefix]
+checks:
+  optional: []
+  commands:
+    - id: admin-reload
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::mcp::tests::admin_reload_records_owner$/)'
+      why: A prior add can hide the missing owner on the admin reload path.
+    - id: deleted-alias
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::mcp::tests::deleted_alias_is_reusable$/)'
+      why: Removing the row alone can leave a callable handler under a reused alias.
+    - id: config-shadow
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::mcp::tests::config_survives_db_shadow$/)'
+      why: Server lookup can recover while the configured handler is still missing.
+    - id: route-precedence
+      run: cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::mcp::tests::surviving_route_precedence$/)'
+      why: A listed tool can resolve to archive and fail authorization for foo.
+    - id: failed-spec-prefix
+      run: cargo nextest run --locked -p betterlite-mcp --no-tests=fail -E 'test(/^registry_reload::tests::failed_spec_reserves_prefix$/)'
+      why: A successful pair of registrations cannot expose early removal of a failed candidate.
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10660 owns REST dispatch, discovery, logging and authorization. Keep their contracts and the shared owner store intact.
+  - Leave OpenAPI parsing, short prefix hashing and database schemas unchanged.
+pitfalls:
+  - A display label can be shared, and a bare operation name can equal another handler's full name.
+  - Capture surviving ownership before cleanup removes mappings matching a secondary name.
+  - Reuse operation_spec and the database fixture in mcp/tests.rs. The registry_reload test files are included directly into registry_reload::tests.
+budget: {max_changed_lines: 700, max_new_expects: 0}
+review_level: security
