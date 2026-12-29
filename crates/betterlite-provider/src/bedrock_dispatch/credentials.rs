@@ -35,7 +35,7 @@ pub(super) async fn stage(
         let Some(aws) = runtime.settings.deployments.get(index) else {
             return Ok(());
         };
-        let region = setting(chat, "aws_region_name", aws.region_name.as_ref())?;
+        let region = setting(chat, "aws_region_name", aws.region_name.clone())?;
         let reads = if provider == BedrockChat::Mantle {
             mantle_reads(region.as_deref(), deployment)
         } else {
@@ -50,47 +50,33 @@ pub(super) async fn stage(
     Ok(())
 }
 
-pub(super) fn setting<T: Clone + DeserializeOwned>(
+pub(super) fn setting<T: DeserializeOwned>(
     chat: &ChatOperation,
     field: &'static str,
-    configured: Option<&T>,
+    configured: Option<T>,
 ) -> Result<Option<T>, OperationError> {
     let value = chat.request.passthrough.get(field).map(Option::deserialize);
     let supplied = value
         .transpose()
         .map_err(|source| rejected(AuthError::Field { field, source }))?;
-    Ok(supplied.flatten().or_else(|| configured.cloned()))
+    Ok(supplied.flatten().or(configured))
 }
 
 pub(super) fn settings(input: &Inputs<'_>) -> Result<AwsSettings, OperationError> {
-    let deployments = &input.runtime.settings.deployments;
-    let base = deployments.get(input.index).ok_or_else(unavailable)?;
+    let rows = &input.runtime.settings.deployments;
+    let mut aws = rows.get(input.index).cloned().ok_or_else(unavailable)?;
     let chat = input.chat;
-    Ok(AwsSettings {
-        access_key_id: setting(chat, "aws_access_key_id", base.access_key_id.as_ref())?,
-        secret_access_key: setting(
-            chat,
-            "aws_secret_access_key",
-            base.secret_access_key.as_ref(),
-        )?,
-        session_token: setting(chat, "aws_session_token", base.session_token.as_ref())?,
-        region_name: setting(chat, "aws_region_name", base.region_name.as_ref())?,
-        session_name: setting(chat, "aws_session_name", base.session_name.as_ref())?,
-        profile_name: setting(chat, "aws_profile_name", base.profile_name.as_ref())?,
-        role_name: setting(chat, "aws_role_name", base.role_name.as_ref())?,
-        web_identity_token: setting(
-            chat,
-            "aws_web_identity_token",
-            base.web_identity_token.as_ref(),
-        )?,
-        external_id: setting(chat, "aws_external_id", base.external_id.as_ref())?,
-        session_tags: setting(chat, "aws_session_tags", base.session_tags.as_ref())?,
-        // The STS destination comes from trusted configuration.
-        sts_endpoint: base.sts_endpoint.clone(),
-        role_arn: base.role_arn.clone(),
-        web_identity_token_file: base.web_identity_token_file.clone(),
-        bearer_token: base.bearer_token.clone(),
-    })
+    aws.access_key_id = setting(chat, "aws_access_key_id", aws.access_key_id)?;
+    aws.secret_access_key = setting(chat, "aws_secret_access_key", aws.secret_access_key)?;
+    aws.session_token = setting(chat, "aws_session_token", aws.session_token)?;
+    aws.region_name = setting(chat, "aws_region_name", aws.region_name)?;
+    aws.session_name = setting(chat, "aws_session_name", aws.session_name)?;
+    aws.profile_name = setting(chat, "aws_profile_name", aws.profile_name)?;
+    aws.role_name = setting(chat, "aws_role_name", aws.role_name)?;
+    aws.web_identity_token = setting(chat, "aws_web_identity_token", aws.web_identity_token)?;
+    aws.external_id = setting(chat, "aws_external_id", aws.external_id)?;
+    aws.session_tags = setting(chat, "aws_session_tags", aws.session_tags)?;
+    Ok(aws)
 }
 
 // converse_handler's order: the region the deployment does not name, the bearer when the call has no api_key, then the endpoint

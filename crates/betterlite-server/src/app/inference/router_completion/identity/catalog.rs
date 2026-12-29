@@ -5,6 +5,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::model_catalog_lookup::fields::text;
+use betterlite_router::routing_groups::priority::prioritized;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::router_completion::types::Deployment;
 use sha2::{Digest as _, Sha256};
@@ -56,14 +57,25 @@ pub(in crate::app::inference::router_completion) fn selection(
     let info = &deployment.model_info;
     let group = &deployment.model_name;
     let params = &deployment.litellm_params;
+    let model = text(request, "model");
     if !group.contains('*') {
-        return startup_row(startup, info, group, params).map(|(_, row)| row.index);
+        if let Some((_, row)) = startup_row(startup, info, group, params) {
+            return Some(row.index);
+        }
+        let indexes = router.indexes_snapshot();
+        let priority = indexes.routing_groups.callable_group(model?)?;
+        let catalog = router.catalog_snapshot();
+        let source = catalog.models.iter().find(|row| {
+            row.model_name == *group
+                && row.model_info == *info
+                && prioritized(priority, row).litellm_params == *params
+        })?;
+        return startup_row(startup, info, group, &source.litellm_params).map(|(_, row)| row.index);
     }
-    let model = text(request, "model")?;
     let supplied = text(request, "custom_llm_provider");
-    let provider = (router.inferred)(model);
+    let provider = (router.inferred)(model?);
     let patterns = &router.catalog_snapshot().pattern_router;
-    let rows = patterns.get_pattern_rows(model, supplied.or(provider.as_deref()))?;
+    let rows = patterns.get_pattern_rows(model?, supplied.or(provider.as_deref()))?;
     rows.into_iter().find_map(|(candidate, spec)| {
         if candidate.model != text(params, "model")? {
             return None;

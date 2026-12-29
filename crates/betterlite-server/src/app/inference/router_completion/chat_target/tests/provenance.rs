@@ -76,6 +76,44 @@ async fn bare_model_keeps_the_provider_wildcard_row() {
     assert!(sent.body.contains(r#""model":"gpt-4o""#));
 }
 
+#[tokio::test]
+async fn priority_group_keeps_the_bedrock_startup_row() {
+    let upstream = answering();
+    let source = format!("model_list:
+  - model_name: chat
+    model_info: {{id: configured}}
+    litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{}', api_key: trusted, aws_region_name: us-east-1, aws_sts_endpoint: 'https://sts.example.test', order: 9}}
+router_settings:
+  num_retries: 0
+  routing_groups:
+    - group_name: priority
+      models: [chat]
+      routing_strategy: priority
+      model_priorities: {{chat: 2}}", upstream.address);
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = named_request("priority");
+    let selection = Selection("priority", &request["messages"], None, &request, None, None);
+    let selected = router.parts.routing.select(&selection).await.unwrap();
+    assert_eq!(
+        selected.litellm_params["order"],
+        Json::Number(Number::from(2_u32))
+    );
+    router
+        .parts
+        .clients
+        .update(&selected, &mut request)
+        .unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
+    let answer = router
+        .acompletion(named_request("priority"), None, None)
+        .await
+        .unwrap();
+    assert_provider_reply(answer, "configured");
+    upstream.finish().unwrap();
+}
+
 fn named_request(model: &str) -> RequestMap {
     let mut request = chat_request();
     request.insert("model".to_owned(), Json::Text(model.to_owned()));

@@ -20,6 +20,8 @@ pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream:
     let fields = chat_request_fields(&chat.request)?.params;
     let (policy, _global) = parameter_policy(&fields, deployment)?;
     let mut optional: ParamMap = convert(fields)?;
+    let headers = merged_headers(&mut optional, &deployment.model)?;
+    optional.retain(|name, _| !AUTHENTICATION_PARAMS.contains(&name.as_str()));
     let plan = BedrockPlanRequest {
         model: deployment.model.clone(),
         api_base: Some(deployment.api_base.clone()).filter(|value| !value.is_empty()),
@@ -33,7 +35,6 @@ pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream:
         converse_models: IndexSet::new(),
         request_metadata_owned: false,
     };
-    let headers = merged_headers(&mut optional, &plan.model)?;
     let prompts = optional
         .shift_remove("custom_prompt_dict")
         .map(convert)
@@ -69,7 +70,6 @@ fn filter(optional: &mut ParamMap, plan: &BedrockPlanRequest, provider: BedrockC
                     | "drop_params"
                     | "aws_bedrock_client"
             )
-            && !AUTHENTICATION_PARAMS.contains(&name.as_str())
             && !plan.additional_drop_params.contains(name)
     });
     if stream && !direct_mantle {
