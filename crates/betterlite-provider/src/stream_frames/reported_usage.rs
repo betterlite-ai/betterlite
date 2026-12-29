@@ -7,7 +7,6 @@ use betterlite_openai::{
 };
 use betterlite_redact::error::RedactionError;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
-use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use betterlite_streaming::stream_chunk_shaping::usage_totals::{
     calculate_total_usage, resolve_provider_reported_cost,
 };
@@ -257,11 +256,11 @@ pub fn reported_totals(chunks: &[StreamRecord]) -> serde_json::Result<Usage> {
     let reports: Vec<_> = chunks
         .iter()
         .filter_map(|record| {
-            let report = serde_json::from_value(record.usage.clone()?).ok()?;
-            Some(StreamChunk {
-                usage: Some(report),
-                ..StreamChunk::default()
-            })
+            let report = Report {
+                body: (),
+                usage: record.usage.as_ref()?,
+            };
+            serde_json::from_slice(&serde_json::to_vec(&report).ok()?).ok()
         })
         .collect();
     let mut total = calculate_total_usage(&reports);
