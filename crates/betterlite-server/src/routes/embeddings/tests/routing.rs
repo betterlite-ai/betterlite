@@ -456,6 +456,9 @@ fn cooldown_tier_capacity(#[case] max_entries: usize, #[case] kept: [Option<u32>
     assert_eq!(tier.apply(&keys[1..], &[None], &fetched), [Some(11)]);
     tier.clock = Arc::new(|| 604.0_f64);
     assert_eq!(tier.batch_get(&keys), [None, kept[1]]);
+    tier.settings.max_entries = 0;
+    tier.backfill(&keys, &BTreeMap::new());
+    assert_eq!(tier.batch_get(&keys), [None, None]);
 }
 
 #[test]
@@ -576,18 +579,25 @@ async fn expires_during_shared_read() {
     assert!(message.contains(r#"cooldown_list=["a"]"#));
 }
 
+#[rstest]
+#[case::shared_hit(199, true, 37.0_f64)]
+#[case::shared_miss(200, false, 20.0_f64)]
 #[tokio::test]
-async fn write_during_promotion() {
-    let ids = large_ids(199);
+async fn write_during_promotion(#[case] count: u16, #[case] shared: bool, #[case] expected: f64) {
+    let ids = large_ids(count);
+    let (promoted, pending) = ids.split_at(usize::from(count));
     let (_redis, mut reader, writer) = large_pool(&ids, Some("z0")).await;
     let clock = Arc::new(AtomicU32::new(3));
     let delayed = delay_last_read(&mut reader, &clock);
-    fill(&writer, &ids, Some("z0")).await;
+    fill(&writer, promoted, Some("z0")).await;
+    if shared {
+        cool(&writer, "a", 37.0_f64).await;
+    }
     let runtime = reader.token_limits.as_ref().unwrap();
     let reads = CooldownReads {
         service: Arc::clone(&runtime.cooldowns),
     };
-    assert_eq!(reads.cooling(&ids[..199]).await, ids[..199]);
+    assert_eq!(reads.cooling(promoted).await, promoted);
     let write = async {
         delayed.pending.notified().await;
         cool(runtime, "a", 20.0_f64).await;
@@ -598,12 +608,14 @@ async fn write_during_promotion() {
         .await
         .unwrap();
     assert!(!message.contains(r#""z0""#));
+    assert!(message.contains(r#""a""#));
+    assert_eq!(runtime.cooldowns.local_cooling_ids(&ids).unwrap(), ids[1..]);
     let cache = &runtime.cooldowns.cooldowns;
-    let expiry = cache.local_expiries(&ids[199..]).unwrap();
+    let expiry = cache.local_expiries(pending).unwrap();
     assert_eq!(expiry[0].unwrap().to_bits(), 23.0_f64.to_bits());
-    let records = cache.local_records(&ids[199..]).unwrap();
+    let records = cache.local_records(pending).unwrap();
     let seconds = records[0].as_ref().unwrap().cooldown_time;
-    assert_eq!(seconds.to_bits(), 37.0_f64.to_bits());
+    assert_eq!(seconds.to_bits(), expected.to_bits());
 }
 
 #[rstest]
