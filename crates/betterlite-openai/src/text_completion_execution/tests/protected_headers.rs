@@ -57,6 +57,7 @@ fn request_debug_redacts_headers() {
     assert!(!debug.contains("marker"), "{debug}");
     let bridge = serde_json::to_value(request.extra_headers.as_ref().unwrap()).unwrap();
     assert_eq!(bridge["api-key"], "extra-marker");
+    assert!(!format!("{:?}", request.extra_headers).contains("marker"));
     assert!(bridge.get("Authorization").is_none());
     let wire = serde_json::to_value(&request).unwrap();
     assert!(wire.get("headers").is_none());

@@ -744,7 +744,7 @@ def test_text_provider_options() -> None:
     assert sent["body"]["safe_tokenization"] is False
 
 
-def test_fireworks_reasoning_text_options() -> None:
+def test_fireworks_text_reasoning() -> None:
     with closing(TextServer()) as server:
         text_completion(
             prompt="hi", model="fireworks_ai/accounts/fireworks/models/deepseek-v3p1",

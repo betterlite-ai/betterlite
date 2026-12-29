@@ -1,5 +1,3 @@
-use std::iter::repeat;
-
 use super::super::failure::CompletionFailure;
 use super::super::request::{check_size, convert};
 use super::{HttpCompletionConstructor, HttpCompletionSdk};
@@ -9,8 +7,8 @@ use betterlite_http::client_kind::ClientKind;
 use betterlite_models::headers::affinity::add_provider_affinity_header;
 use http::HeaderValue;
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret as _, SecretString};
-use serde::{Deserialize, Serialize, Serializer};
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize};
 use serde_with::{OneOrMany, serde_as};
 use subtle::ConstantTimeEq as _;
 
@@ -26,16 +24,18 @@ impl PartialEq for HeaderSecret {
 
 pub type Headers = IndexMap<String, HeaderSecret>;
 
-// Only the text-to-chat bridge serializes this field. Prepared headers stay secret.
-#[derive(Debug, Clone, Deserialize, PartialEq)]
-pub struct ExtraHeaders(pub(crate) Headers);
+// Only caller extras cross the text-to-chat bridge. Prepared secrets cannot be serialized.
+#[derive(Serialize)]
+#[serde(remote = "SecretString")]
+struct HeaderText(#[serde(getter = "ExposeSecret::expose_secret")] str);
 
-impl Serialize for ExtraHeaders {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let fields = self.0.iter();
-        serializer.collect_map(fields.map(|(name, value)| (name, value.0.expose_secret())))
-    }
-}
+#[derive(Serialize)]
+#[serde(remote = "HeaderSecret")]
+struct HeaderWire(#[serde(serialize_with = "HeaderText::serialize")] SecretString);
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Serialize)]
+pub struct ExtraHeader(#[serde(serialize_with = "HeaderWire::serialize")] HeaderSecret);
+pub type ExtraHeaders = IndexMap<String, ExtraHeader>;
 
 #[serde_as]
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
@@ -60,7 +60,8 @@ impl ScopedHeaders {
         provider: &str,
     ) -> Result<Headers, CompletionFailure> {
         let mut headers = self.headers.clone().unwrap_or_default();
-        headers.extend(extra.into_iter().flat_map(|fields| fields.0.clone()));
+        let extras = extra.into_iter().flatten();
+        headers.extend(extras.map(|(key, value)| (key.clone(), value.0.clone())));
         for entry in self.provider_specific_header.iter().flatten() {
             let mut scopes = entry.custom_llm_provider.split(',');
             if scopes.any(|scope| scope.trim() == provider) {
@@ -69,8 +70,8 @@ impl ScopedHeaders {
         }
         if params.contains_key("provider_affinity_header") {
             // Affinity needs the existing names to detect a collision, and only returns one new value.
-            let names = headers.keys().cloned().zip(repeat(String::new())).collect();
-            let mut merged = add_provider_affinity_header(&names, &convert(params)?)
+            let names = headers.keys().map(|name| (name.clone(), String::new()));
+            let mut merged = add_provider_affinity_header(&names.collect(), &convert(params)?)
                 .map_err(|error| CompletionFailure::new(400, None, error.to_string()))?;
             if merged.len() > headers.len()
                 && let Some((name, value)) = merged.pop()
@@ -110,8 +111,7 @@ impl ClientConstructor for ProtectedConstructor {
         arguments: &SdkArguments,
         kind: ClientKind,
     ) -> Result<Option<Self::Client>, SdkError> {
-        let client = self.base.construct(arguments, kind)?;
-        Ok(client.map(|mut sdk| {
+        Ok(self.base.construct(arguments, kind)?.map(|mut sdk| {
             sdk.extra.clone_from(&self.headers);
             sdk
         }))

@@ -13,7 +13,6 @@ use tokio::net::TcpListener;
 
 use super::super::catalog::{CompletionRoute, route_for};
 use super::super::failure::{CompletionFailure, PreparationError};
-use super::super::http::headers::{ExtraHeaders, HeaderSecret};
 use super::super::log::TracingCompletionLog;
 use super::super::request::prepared::PreparedText;
 use super::super::{CompletionCallAnswer, CompletionExecutor, CompletionSend, TRANSFORMS};
@@ -628,17 +627,12 @@ async fn headers_and_body_options(#[case] model: &str) {
 #[case::too_many_bytes(1, 0xFFFE, false)]
 #[tokio::test]
 async fn merged_header_limits(#[case] count: usize, #[case] length: usize, #[case] accepted: bool) {
-    let mut request = completion(r#""hello""#);
-    request.extra_headers = Some(ExtraHeaders(
-        (0..count)
-            .map(|id| {
-                (
-                    format!("x-{id}"),
-                    HeaderSecret(SecretString::from("x".repeat(length))),
-                )
-            })
-            .collect(),
-    ));
+    let headers: BTreeMap<_, _> = (0..count)
+        .map(|id| (format!("x-{id}"), "x".repeat(length)))
+        .collect();
+    let extra = serde_json::to_string(&headers).unwrap();
+    let body = format!(r#"{{"prompt":"hello","extra_headers":{extra}}}"#);
+    let request = CompletionRequest::parse(body.as_bytes()).unwrap();
     let result = executor()
         .text_transport(
             &unsupported(TOGETHER_MODEL),
