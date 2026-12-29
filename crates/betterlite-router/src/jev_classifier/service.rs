@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
-use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::reload::CatalogInput;
+use betterlite_models::source::CatalogStore;
 use tokio::time::timeout;
 
 use crate::classifier_context::payload::{ContextRequest, build_context};
@@ -19,10 +20,10 @@ use super::transport::{JevCall, JevDispatch, JevHttpCall, JevTransport};
 use super::verdict::{JevClassification, criteria, evaluate};
 use super::wire::build_jev_request;
 
-pub struct JevServiceDeps {
+pub struct JevServiceDeps<Source = CatalogStore> {
     pub transport: Arc<dyn JevTransport>,
     pub scorer: Scorer,
-    pub catalog: Arc<ModelCatalog>,
+    pub catalog: Arc<Source>,
     pub observer: Option<Arc<dyn super::logging::JevResponseObserver>>,
     pub clock: Arc<dyn Fn() -> f64 + Send + Sync>,
 }
@@ -32,14 +33,14 @@ pub struct JevClassifierService {
     pub(super) settings: Settings,
     pub(super) transport: Arc<dyn JevTransport>,
     pub(super) scorer: Scorer,
-    pub(super) catalog: Arc<ModelCatalog>,
+    pub(super) model_cost: Arc<CatalogStore>,
     pub(super) observer: Option<Arc<dyn super::logging::JevResponseObserver>>,
     pub(super) circuit: Option<ClassifierCircuit>,
 }
 
 impl JevClassifierService {
     #[must_use]
-    pub fn new(settings: Settings, deps: JevServiceDeps) -> Self {
+    pub fn new<Source: CatalogInput>(settings: Settings, deps: JevServiceDeps<Source>) -> Self {
         let circuit = settings
             .circuit_cooldown_seconds
             .map(|cooldown| ClassifierCircuit::new(cooldown, deps.clock));
@@ -47,7 +48,7 @@ impl JevClassifierService {
             settings,
             transport: deps.transport,
             scorer: deps.scorer,
-            catalog: deps.catalog,
+            model_cost: deps.catalog.into_store(),
             observer: deps.observer,
             circuit,
         }

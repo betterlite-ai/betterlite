@@ -14,6 +14,33 @@ use crate::source::{
 pub const DEFAULT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const DEFAULT_MAX_ATTEMPTS: u32 = 3;
 
+// SDK probes supply a fixed catalog, while the proxy shares its reloadable store.
+pub trait CatalogInput: Send + Sync {
+    fn into_store(self: Arc<Self>) -> Arc<CatalogStore>;
+    fn current_catalog(self: Arc<Self>) -> Arc<ModelCatalog>;
+}
+
+impl CatalogInput for CatalogStore {
+    fn into_store(self: Arc<Self>) -> Arc<CatalogStore> {
+        self
+    }
+
+    fn current_catalog(self: Arc<Self>) -> Arc<ModelCatalog> {
+        Arc::clone(&self.load().catalog)
+    }
+}
+
+impl CatalogInput for ModelCatalog {
+    fn into_store(self: Arc<Self>) -> Arc<CatalogStore> {
+        let snapshot = CatalogSnapshot::from(self);
+        Arc::new(CatalogStore::from(Arc::new(snapshot)))
+    }
+
+    fn current_catalog(self: Arc<Self>) -> Arc<ModelCatalog> {
+        self
+    }
+}
+
 pub trait RuntimeRegistrations: Send + Sync {
     fn reapply(&self, snapshot: &CatalogSnapshot);
 }
