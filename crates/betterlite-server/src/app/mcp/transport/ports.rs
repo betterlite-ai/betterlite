@@ -37,7 +37,7 @@ use crate::shared_ports::settings::ProxySettingsStore;
 use crate::state::{ServerState, auth_request_policy::RunningSettings};
 
 pub struct ProdPorts {
-    backend: BackendSlot,
+    backend: Arc<BackendSlot>,
     pub(super) network: Arc<TrustedNetworkSettings>,
     pub(super) root: String,
     pub(super) http: ProxiedClient,
@@ -47,7 +47,7 @@ pub struct ProdPorts {
 }
 
 impl ProdPorts {
-    pub(super) fn new(state: &ServerState, backend: BackendSlot) -> Self {
+    pub(super) fn new(state: &ServerState, backend: Arc<BackendSlot>) -> Self {
         let shared = &state.shared;
         let env = &shared.environment;
         let roots = &state.config.sections.request_root_paths;
@@ -175,6 +175,7 @@ impl TransportPorts for ProdPorts {
         Operations {
             backend: self
                 .backend
+                .0
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .as_ref()

@@ -16,16 +16,20 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 // Erase the weak reference's type to break the ServerState and MCP transport auto-trait recursion.
 pub(super) type BackendLookup = dyn Fn() -> Option<Arc<Ports>> + Send + Sync;
-pub(super) type BackendSlot = Arc<Mutex<Option<Arc<BackendLookup>>>>;
+#[derive(Default)]
+pub struct BackendSlot(pub(super) Mutex<Option<Arc<BackendLookup>>>);
 
-pub(super) fn build_transport(state: &ServerState) -> (Arc<McpTransport<ProdPorts>>, BackendSlot) {
-    let backend = BackendSlot::default();
+pub(super) fn build_transport(
+    state: &ServerState,
+) -> (Arc<McpTransport<ProdPorts>>, Arc<BackendSlot>) {
+    let backend = Arc::default();
     let ports = ProdPorts::new(state, Arc::clone(&backend));
     (Arc::new(McpTransport::new(ports)), backend)
 }
 
 fn mounted_backend(slot: &BackendSlot) -> Option<Arc<Ports>> {
-    slot.lock()
+    slot.0
+        .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
         .and_then(|lookup| lookup())

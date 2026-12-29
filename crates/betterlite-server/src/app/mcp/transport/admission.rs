@@ -86,7 +86,7 @@ pub(super) fn facts(parts: &Parts, settings: &TrustedNetworkSettings, root: &str
 }
 
 pub(super) async fn admit(
-    ports: &ProdPorts,
+    runtime: &ProdPorts,
     tools: &Ports,
     request: AdmitRequest<'_>,
 ) -> Result<Admitted, Failure> {
@@ -97,8 +97,8 @@ pub(super) async fn admit(
         .as_ref()
         .map_err(|error| Failure::Other(error.to_string()))?;
     let parts = request.parts;
-    let input = facts(parts, &ports.network, &ports.root);
-    let address = client_ip(parts, &ports.network);
+    let input = facts(parts, &runtime.network, &runtime.root);
+    let address = client_ip(parts, &runtime.network);
     let headers: Vec<_> = parts
         .headers
         .iter()

@@ -121,7 +121,7 @@ impl Ports {
     }
     pub(in crate::app::mcp) fn share(self) -> Arc<Self> {
         let slot = Arc::clone(&self.mcp.backend);
-        let mut current = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut current = slot.0.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(ports) = current.as_ref().and_then(|lookup| lookup()) {
             return ports;
         }

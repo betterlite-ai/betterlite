@@ -227,22 +227,22 @@ impl AppStream {
             }
             (number, _) => number,
         };
-        if let Some(incoming) = number {
-            let sequence = if self.last_sequence > 0 && incoming <= self.last_sequence {
-                self.last_sequence.checked_add(1).ok_or_else(|| {
-                    SourceFailure::Decode("Responses event sequence number overflow".to_owned())
-                })?
-            } else {
-                incoming
-            };
-            self.last_sequence = self.last_sequence.max(sequence);
-            if event.sequence_number != Some(sequence) {
-                event.sequence_number = Some(sequence);
-                return serde_json::to_vec(&event)
-                    .map_err(|error| SourceFailure::Decode(error.to_string()));
-            }
+        let Some(incoming) = number else {
+            return Ok(payload);
+        };
+        let sequence = if self.last_sequence > 0 && incoming <= self.last_sequence {
+            self.last_sequence.checked_add(1).ok_or_else(|| {
+                SourceFailure::Decode("Responses event sequence number overflow".to_owned())
+            })?
+        } else {
+            incoming
+        };
+        self.last_sequence = self.last_sequence.max(sequence);
+        if event.sequence_number == Some(sequence) {
+            return Ok(payload);
         }
-        Ok(payload)
+        event.sequence_number = Some(sequence);
+        serde_json::to_vec(&event).map_err(|error| SourceFailure::Decode(error.to_string()))
     }
 }
 

@@ -92,13 +92,13 @@ async fn origins_and_request_facts() {
     );
     let ports = ProdPorts::new(&state, Arc::default());
     assert_eq!(ports.cors_origins(), ["https://ui.example"]);
-    let (parts, ()) = Request::get("/mcp/test?query=1")
+    let (http_parts, ()) = Request::get("/mcp/test?query=1")
         .header("host", "real.example")
         .header("x-forwarded-host", "forged.example")
         .body(())
         .unwrap()
         .into_parts();
-    let facts = ports.request_facts(&parts);
+    let facts = ports.request_facts(&http_parts);
     assert_eq!(facts.base_url, "http://real.example");
     assert_eq!(facts.route_path, "/mcp/test");
 }
@@ -108,13 +108,13 @@ async fn facts_strip_the_prefix_once() {
     let state = state_for(&empty_config());
     let ports = ProdPorts::new(&state, Arc::default());
     let original = OriginalUri("/mcp/mcp/test".parse().unwrap());
-    let (parts, ()) = Request::get("/mcp/test")
+    let (http_parts, ()) = Request::get("/mcp/test")
         .extension(original)
         .extension(RequestRootPath("/mcp".to_owned()))
         .body(())
         .unwrap()
         .into_parts();
-    let facts = ports.request_facts(&parts);
+    let facts = ports.request_facts(&http_parts);
     assert_eq!(facts.route_path, "/mcp/test");
     assert_eq!(facts.root_path, "");
     assert_eq!(facts.effective_root_path, "/mcp");
@@ -162,14 +162,14 @@ async fn path_lookup_policy() {
     tools.store_access_group(key, false, lifetime).await;
     assert_eq!(tools.cached_access_group(key).await, Some(false));
     let address = SocketAddr::from(([192, 0, 2, 71], 443));
-    let (parts, ()) = Request::get("/team/mcp")
+    let (http_parts, ()) = Request::get("/team/mcp")
         .extension(ConnectInfo(address))
         .header("x-forwarded-for", "203.0.113.8")
         .body(())
         .unwrap()
         .into_parts();
-    assert_eq!(tools.client_ip(&parts).as_deref(), Some("192.0.2.71"));
-    assert_eq!(ports.client_ip(&parts).as_deref(), Some("192.0.2.71"));
+    assert_eq!(tools.client_ip(&http_parts).as_deref(), Some("192.0.2.71"));
+    assert_eq!(ports.client_ip(&http_parts).as_deref(), Some("192.0.2.71"));
     drop(app);
 }
 

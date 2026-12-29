@@ -16,7 +16,7 @@ use betterlite_server_mcp::mcp::transport_handler::McpTransport;
 // LiteLLM's MCP module globals: one value per process that the keyed routes, the public routes and start all read
 pub struct McpState {
     pub transport: Arc<McpTransport<ProdPorts>>,
-    pub(super) backend: BackendSlot,
+    pub backend: Arc<BackendSlot>,
     pub core: McpCore,
     pub identity: McpIdentity,
     pub tokens: McpTokens,
