@@ -372,3 +372,44 @@ async fn mcp_display_names_exclude_database_only_servers() {
     );
     assert!(!names.contains_key("github-id"));
 }
+
+#[tokio::test]
+async fn discovery_drains_after_removal() {
+    use tokio::{sync::Notify, time::timeout};
+    struct Pending(Notify, Notify);
+    impl BoxedToolLister for Pending {
+        fn list_tools<'call>(&'call self, _server: &'call MCPServer) -> ListedTools<'call> {
+            Box::pin(async {
+                self.0.notify_one();
+                self.1.notified().await;
+                Ok(serde_json::from_str(r#"[{"name":"github-late"}]"#).unwrap())
+            })
+        }
+    }
+    let registry = registry(&config());
+    registry
+        .add(&server_row("https://one.example.com/mcp"))
+        .await
+        .unwrap();
+    let pending = Arc::new(Pending(Notify::new(), Notify::new()));
+    registry.install_lister(Arc::<Pending>::clone(&pending));
+    timeout(Duration::from_secs(5), pending.0.notified())
+        .await
+        .unwrap();
+    registry.install_lister(Arc::new(EmptyLister));
+    let tracker = &registry.parts.tasks;
+    assert_eq!(tracker.len(), 1);
+    let mut owners = BTreeMap::from([
+        ("github-old".to_owned(), "github".to_owned()),
+        ("keep".to_owned(), "elsewhere".to_owned()),
+    ]);
+    registry.owners.write().unwrap().mapping.clone_from(&owners);
+    registry.reload_servers_from_database().await.unwrap();
+    owners.remove("github-old");
+    pending.1.notify_one();
+    tracker.close();
+    timeout(Duration::from_secs(5), tracker.wait())
+        .await
+        .unwrap();
+    assert_eq!(registry.owners.read().unwrap().mapping, owners);
+}

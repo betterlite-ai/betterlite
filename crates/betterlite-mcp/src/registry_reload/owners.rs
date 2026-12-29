@@ -10,6 +10,7 @@ use crate::config_loader::ports::{DcrHydrator, InstructionsCache};
 use crate::discovery_slots::DiscoverySlots;
 use crate::discovery_slots::clock::Clock;
 use crate::oauth_discovery::fetch::MetadataFetcher;
+use crate::registry::lookup::ServerLookups as _;
 use crate::registry::servers::SharedRegistry;
 use crate::server_build::{Decryptor, DeferredSlots, StdioPolicy};
 use crate::server_record::MCPServer;
@@ -82,12 +83,21 @@ where
                 continue;
             }
             match self.lister.list_tools(&server).await {
-                Ok(tools) => record_tool_names(&self.owners, &server, &tools, &self.policy),
+                Ok(tools) => {
+                    let live = self.registry.read().await;
+                    if live.server_by_id(&server.fields.server_id, None) == Some(&server) {
+                        record_tool_names(&self.owners, &server, &tools, &self.policy);
+                    }
+                }
                 Err(ToolListError::UpstreamAuth(error)) => tracing::debug!(
                     "Skipping tool name mapping for server {} due to upstream auth error: {error}",
                     server.fields.name
                 ),
-                Err(ToolListError::Failed(error)) => tracing::warn!(
+                Err(
+                    error @ (ToolListError::Failed(_)
+                    | ToolListError::Listing(_)
+                    | ToolListError::Decode(_)),
+                ) => tracing::warn!(
                     "Failed to get tools from server {} during tool name mapping initialization: {error}",
                     server.fields.name
                 ),

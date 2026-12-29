@@ -444,3 +444,43 @@ async fn startup_owners(registry: &McpRegistry) -> BTreeMap<String, String> {
         yield_now().await;
     }
 }
+
+use betterlite_mcp::registry_reload::ports::ToolListError;
+
+#[test]
+fn startup_preserves_causes() {
+    let source = || {
+        Box::new(Failure::Connection(Error::from(
+            ErrorKind::ConnectionRefused,
+        )))
+    };
+    let carrier = ListCarrier::ServerList {
+        fault: ServerListFault {
+            tag: ListFaultCategory::Unreachable,
+            status_code: None,
+        },
+        server_name: "toolsrv".to_owned(),
+    };
+    let failed = startup::failure(ListingError::Failed {
+        carrier,
+        source: source(),
+    });
+    let ToolListError::Listing(ListingError::Failed { source: cause, .. }) = failed else {
+        panic!("missing cause")
+    };
+    assert!(
+        matches!(*cause,Failure::Connection(error) if error.kind()==ErrorKind::ConnectionRefused)
+    );
+    let challenge = ListCarrier::UpstreamAuth {
+        status_code: 401,
+        www_authenticate: Some("Bearer".to_owned()),
+        server_name: "toolsrv".to_owned(),
+    };
+    let denied = startup::failure(ListingError::Failed {
+        carrier: challenge,
+        source: source(),
+    });
+    assert!(
+        matches!(denied, ToolListError::UpstreamAuth(error) if error.status_code==401 && error.www_authenticate.as_deref()==Some("Bearer") && error.server_name=="toolsrv")
+    );
+}

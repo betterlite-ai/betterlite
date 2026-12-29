@@ -28,6 +28,7 @@ use betterlite_mcp::discovery_slots::settings::DiscoverySettings;
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::RegistryMutator;
+use betterlite_mcp::registry_reload::cleanup::ToolRoutingCleanup as _;
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
 use betterlite_mcp::registry_reload::ports::SharedToolOwners;
 use betterlite_mcp::registry_reload::reload::RegistryReload as _;
@@ -42,8 +43,8 @@ use tokio_util::task::TaskTracker;
 use self::error::McpRegistryError;
 use self::parts::{Collaborators, collaborators, prefix_policy, readers};
 use self::ports::{
-    DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell,
-    McpSlots, RegistryToolSink, ToolListerCell,
+    BoxedToolLister, DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher,
+    InstructionsCacheCell, McpSlots, RegistryToolSink, ToolListerCell,
 };
 
 type McpBuilder<'registry> =
@@ -133,7 +134,23 @@ impl McpRegistry {
     // reload_servers_from_database, the startup sync and the periodic job's one entry point
     pub async fn reload_servers_from_database(&self) -> Result<(), McpRegistryError> {
         let builder = self.builder();
-        self.mutator(&builder).reload().await?;
+        let previous: Vec<_> = self
+            .servers
+            .read()
+            .await
+            .get_registry()
+            .into_iter()
+            .cloned()
+            .collect();
+        let mutator = self.mutator(&builder);
+        mutator.reload().await?;
+        let live = self.servers.read().await;
+        let ids = live.get_all_mcp_server_ids();
+        for server in previous {
+            if !ids.contains(&server.fields.server_id) {
+                mutator.cleanup_tool_routing_artifacts(&server);
+            }
+        }
         Ok(())
     }
 
@@ -165,8 +182,17 @@ impl McpRegistry {
         loader.load(&config, mcp_aliases.as_ref()).await?;
         self.snapshot_config_servers().await;
         // load_servers_from_config ends with initialize_tool_name_to_mcp_server_name_mapping
-        self.mutator(&builder).initialize_tool_owners();
+        if self.lister.lister.initialized() {
+            self.mutator(&builder).initialize_tool_owners();
+        }
         Ok(())
+    }
+
+    pub fn install_lister(&self, lister: Arc<dyn BoxedToolLister>) {
+        if self.lister.lister.set(lister).is_ok() {
+            let builder = self.builder();
+            self.mutator(&builder).initialize_tool_owners();
+        }
     }
 
     async fn snapshot_config_servers(&self) {

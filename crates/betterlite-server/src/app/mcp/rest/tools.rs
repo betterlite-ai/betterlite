@@ -46,7 +46,6 @@ use betterlite_server_mcp::{
     mcp::upstream_discovery::{Discovery, Lists, client::LiveClients},
 };
 use std::sync::Arc;
-use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 use tokio_util::task::LocalPoolHandle;
 
@@ -146,9 +145,7 @@ pub(super) fn router(services: Ports) -> Router {
     let ports = Arc::new(services);
     let state = &ports.state;
     let registry = &state.shared.mcp_registry;
-    if Handle::try_current().is_ok() {
-        startup::install(registry, &ports.upstream.listing);
-    }
+    startup::install(registry, &ports.upstream.listing);
     let network = state.trusted_network.settings.as_ref().clone();
     let calls = ToolCallState {
         ports: Arc::clone(&ports),
