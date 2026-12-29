@@ -145,7 +145,7 @@ fn challenge<'req>(input: &'req RequestFacts, route: &'req str) -> ChallengeCont
     }
 }
 
-fn http_error(status: u16, detail: JsonValue) -> Failure {
+const fn http_error(status: u16, detail: JsonValue) -> Failure {
     Failure::Http(McpHttpError {
         status,
         detail,

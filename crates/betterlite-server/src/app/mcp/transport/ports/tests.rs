@@ -1,10 +1,15 @@
 #![cfg(test)]
 
-use axum::{Router, body::Bytes, routing::post};
+use axum::{Router, body::Bytes, extract::ConnectInfo, routing::post};
+use betterlite_auth::auth_key_validation::constructed_identity;
+use betterlite_mcp::wire_compat::capabilities::versions::{HANDSHAKE_VERSIONS, SpecVersion};
+use betterlite_server_mcp::mcp::auth_challenge::RequestScope;
 use betterlite_server_mcp::mcp::auth_challenge::{ChallengePorts as _, probe::ProbeAnswer};
 use betterlite_server_mcp::mcp::transport_handler::TransportPorts as _;
+use betterlite_server_mcp::mcp_path_routes::lookups::McpPathLookups as _;
 use http::{HeaderMap, Request, StatusCode, header};
 use secrecy::SecretString;
+use std::net::SocketAddr;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{net::TcpListener, task::JoinSet};
 
@@ -15,14 +20,7 @@ use crate::app::mcp::{
     transport::{challenge::probe_post, tests::install},
 };
 use crate::app::tests::master_key_config;
-use crate::routes::tests::state_for;
-use crate::routes::tests::{empty_config, state_in};
-use axum::extract::ConnectInfo;
-use betterlite_auth::auth_key_validation::constructed_identity;
-use betterlite_mcp::wire_compat::capabilities::versions::{HANDSHAKE_VERSIONS, SpecVersion};
-use betterlite_server_mcp::mcp::auth_challenge::RequestScope;
-use betterlite_server_mcp::mcp_path_routes::lookups::McpPathLookups as _;
-use std::net::SocketAddr;
+use crate::routes::tests::{empty_config, state_for, state_in};
 
 #[tokio::test]
 async fn probe_preserves_challenge() {
@@ -39,7 +37,10 @@ async fn probe_preserves_challenge() {
             assert!(str::from_utf8(&body).unwrap().contains("initialize"));
             (
                 StatusCode::UNAUTHORIZED,
-                [(header::WWW_AUTHENTICATE, "Bearer realm=test")],
+                [
+                    (header::WWW_AUTHENTICATE, "Bearer realm=test"),
+                    (header::CONNECTION, "close"),
+                ],
             )
         }),
     );
