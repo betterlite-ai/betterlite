@@ -151,7 +151,7 @@ class TestCatalog:
             assert options == original
             assert bucket[SPAN] is span
 
-    def test_select_parent_span_preserves_user_agent(self) -> None:
+    def test_select_parent_span_agent(self) -> None:
         self.router.update_settings(enable_tag_filtering=True)
         client: dict[str, JsonValue] = {
             "model_name": "pool", "model_info": {"id": "client"},

@@ -105,6 +105,7 @@ def _selection(model: str, messages: Messages | None, inputs: str | list[JsonVal
 
 class RouterCatalog:
     _native_router: NativeRouter
+    _prefix: str | None = None
     _ready = False
 
     @property
