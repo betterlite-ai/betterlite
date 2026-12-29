@@ -1,6 +1,6 @@
 use super::rig::{args, chat_usage, chat_view, dec, map};
 use crate::cost::call_price::model_names::{PrefetchTarget, select_prefetch_target};
-use crate::cost::completion::lookup::{CatalogLookup, LookupSettings, NoHfConfig};
+use crate::cost::completion::lookup::{CatalogLookup, LookupError, LookupSettings, NoHfConfig};
 use crate::cost::completion::resolver::{
     MetadataCacheKind, prefetch_target, together_category, uses_full_cache,
 };
@@ -31,6 +31,7 @@ use betterlite_tokenizer::count::error::CountError;
 use rstest::rstest;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, pending, ready};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 mod json_registry;
@@ -118,6 +119,13 @@ fn settings() -> LookupSettings {
         },
     }
 }
+#[test]
+fn private_lookup_rejects_an_invalid_cost_map_even_with_a_catalog() {
+    let catalog = Arc::clone(&lookup().model_cost.load().catalog);
+    let result = CatalogLookup::new(b"not json", catalog, settings());
+    assert!(matches!(result, Err(LookupError::Map(_))));
+}
+
 #[test]
 fn an_effective_lookup_resolves_the_provider_prefixed_name() {
     let found = lookup()
@@ -261,13 +269,16 @@ fn mapped() -> (CatalogLookup<MapHf>, Arc<Mutex<Vec<String>>>) {
     };
     (configured(client), urls)
 }
-struct Counter;
+#[derive(Default)]
+struct Counter(AtomicBool);
 #[async_trait]
 impl BillingTokenCounter for Counter {
     async fn count_messages(&self, _model: &str, _messages: &[Json]) -> Result<usize, CountError> {
+        self.0.store(true, Ordering::Relaxed);
         Ok(3)
     }
     async fn count_text(&self, _model: &str, text: &str) -> Result<usize, CountError> {
+        self.0.store(true, Ordering::Relaxed);
         Ok(text.chars().count())
     }
 }
@@ -793,6 +804,22 @@ async fn priced_catalog_reads_populate_the_full_cache() {
     );
 }
 #[tokio::test]
+async fn bare_prompt_prefetch_resolves_without_counting_tokens() {
+    let source = lookup();
+    let counter = Counter::default();
+    let mut call = args(None);
+    call.billing.prompt = "hello";
+    call.billing.model = Some("openai/gpt-4o");
+    call.billing.custom_llm_provider = None;
+    let target = prefetch_target(&source.load(), &call.billing, &counter)
+        .await
+        .unwrap();
+    assert_eq!(target.model, "gpt-4o");
+    assert_eq!(target.provider.as_deref(), Some("openai"));
+    assert!(!counter.0.load(Ordering::Relaxed));
+}
+
+#[tokio::test]
 async fn unresolved_base_model_prefetches_the_hugging_face_fallback() {
     let usage = chat_usage(10, 5);
     let response = chat_view(&usage, None, None);
@@ -801,7 +828,7 @@ async fn unresolved_base_model_prefetches_the_hugging_face_fallback() {
     call.billing.custom_llm_provider = None;
     call.billing.base_model = Some("openai");
     let source = lookup();
-    let resolved = prefetch_target(&source.load(), &call.billing, &Counter)
+    let resolved = prefetch_target(&source.load(), &call.billing, &Counter::default())
         .await
         .expect("the billing model fallback resolves");
     assert_eq!(resolved.model, MODEL);

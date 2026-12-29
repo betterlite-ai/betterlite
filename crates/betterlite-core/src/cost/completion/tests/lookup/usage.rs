@@ -1,4 +1,5 @@
-use super::{args, chat_usage, chat_view};
+use super::super::billable_event;
+use super::{Counter, args, chat_usage, chat_view, lookup, prefetch_target};
 use crate::cost::call_price::model_names::{ends_before_breakdown, normalized_usage};
 use crate::cost::image_dispatch::policy::ImageResponseView;
 use crate::cost::prepare::{DictionaryResponse, ResponseView, TypedResponse};
@@ -12,6 +13,34 @@ use betterlite_models::decisions::openai::DecisionUsage;
 use betterlite_models::decisions::systemone::DecisionsUsage;
 use betterlite_models::image_cost::ImageBilling;
 use betterlite_models::usage_sum::Usage as SumUsage;
+
+#[tokio::test]
+async fn websocket_partitions_prefetch_the_request_model() {
+    let record = RealtimeBilling {
+        results: vec![
+            billable_event("priority", "8", "2"),
+            billable_event("flex", "3", "1"),
+        ],
+        usage: SumUsage::default(),
+        service_tier: None,
+    };
+    let usage = chat_usage(11, 3);
+    let response = ResponseView::Realtime {
+        record: &record,
+        usage: &usage,
+    };
+    let mut call = args(Some(&response));
+    call.billing.call_type = Some(CallType::PrivateAresponsesWebsocket);
+    call.billing.model = Some("openai/gpt-4o");
+    call.billing.custom_llm_provider = None;
+    let source = lookup();
+    let target = prefetch_target(&source.load(), &call.billing, &Counter::default())
+        .await
+        .unwrap();
+    assert_eq!(target.model, "gpt-4o");
+    assert_eq!(target.provider.as_deref(), Some("openai"));
+    assert_eq!(target.selected_model.as_deref(), Some("openai/gpt-4o"));
+}
 
 #[test]
 fn response_usage_present_reads_each_response_shape() {

@@ -131,10 +131,34 @@ impl<Client: ModelInfoClient> ProviderInference for LoadedLookup<'_, Client> {
         inferred_provider(model, &self.lookup.resolution(&self.snapshot)).ok_or(NoProvider)
     }
 }
-fn request_target(
+
+// Preparing a bare prompt here would invoke the endpoint's token counter twice.
+pub async fn prefetch_target(
     lookup: &LoadedLookup<'_>,
     billing: &CompletionBillingInput<'_>,
+    counter: &dyn BillingTokenCounter,
 ) -> Option<PrefetchTarget> {
+    // A response can name a model even when the call has no billing target.
+    billing.model?;
+    if !matches!(billing.response, None | Some(ResponseView::Other))
+        && let PreparedCompletion::Attempts(attempts) =
+            prepare(billing, lookup, lookup, counter).await.ok()?
+    {
+        let selected = attempts.selected_model;
+        return attempts.attempts.into_iter().find_map(|attempt| {
+            let AttemptOutcome::Ready(_) = attempt.outcome else {
+                return None;
+            };
+            let target = PrefetchTarget {
+                model: attempt.model?,
+                provider: attempt.custom_llm_provider,
+                region: attempt.region_name,
+                selected_model: selected.clone(),
+            };
+            resolved_target(lookup, billing, target)
+        });
+    }
+    // Bare prompts and partitioned WebSocket responses share the request's billing identity.
     let identity = IdentityRequest {
         model: billing.model,
         response: None,
@@ -145,47 +169,13 @@ fn request_target(
         region_name: billing.region_name,
     };
     let model = billing_model_name(&identity, lookup, lookup)?;
-    Some(PrefetchTarget {
+    let target = PrefetchTarget {
         selected_model: Some(model.clone()),
         model,
         provider: billing.custom_llm_provider.map(str::to_owned),
         region: billing.region_name.map(str::to_owned),
-    })
-}
-// Preparing a bare prompt here would invoke the endpoint's token counter twice.
-pub async fn prefetch_target(
-    lookup: &LoadedLookup<'_>,
-    billing: &CompletionBillingInput<'_>,
-    counter: &dyn BillingTokenCounter,
-) -> Option<PrefetchTarget> {
-    // A response can name a model even when the call has no billing target.
-    billing.model?;
-    if matches!(billing.response, None | Some(ResponseView::Other)) {
-        return resolved_target(lookup, billing, request_target(lookup, billing)?);
-    }
-    match prepare(billing, lookup, lookup, counter).await.ok()? {
-        PreparedCompletion::WebsocketPartitions(_) => {
-            resolved_target(lookup, billing, request_target(lookup, billing)?)
-        }
-        PreparedCompletion::Attempts(attempts) => {
-            let selected = attempts.selected_model.clone();
-            attempts
-                .attempts
-                .into_iter()
-                .filter_map(|attempt| {
-                    if !matches!(attempt.outcome, AttemptOutcome::Ready(_)) {
-                        return None;
-                    }
-                    Some(PrefetchTarget {
-                        model: attempt.model?,
-                        provider: attempt.custom_llm_provider,
-                        region: attempt.region_name,
-                        selected_model: selected.clone(),
-                    })
-                })
-                .find_map(|target| resolved_target(lookup, billing, target))
-        }
-    }
+    };
+    resolved_target(lookup, billing, target)
 }
 fn resolved_target(
     lookup: &LoadedLookup<'_>,

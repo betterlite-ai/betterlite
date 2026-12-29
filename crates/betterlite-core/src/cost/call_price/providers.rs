@@ -18,7 +18,20 @@ use tokens::policy_tokens;
 pub fn by_provider(call: &Call<'_>) -> Result<GenericCostResult, CallPriceError> {
     let model = call.names.model.as_str();
     match call.names.provider.as_str() {
-        "vertex_ai" => vertex(call),
+        "vertex_ai" => {
+            let bare = call.names.without_prefix.as_str();
+            let input = call.input;
+            let route =
+                call.env
+                    .policy
+                    .vertex_route(bare, input.call_type, call.env.resolution.catalog)?;
+            match route {
+                VertexRoute::Character => characters::vertex_characters(call, bare),
+                VertexRoute::Token => {
+                    policy_tokens(call, bare, input.service_tier, input.vertex_location)
+                }
+            }
+        }
         "anthropic" | "bedrock" => anthropic::anthropic_family(call),
         "azure_ai" => azure::azure_ai(call),
         "openai" => generic(call, model, call.input.data_residency),
@@ -27,19 +40,6 @@ pub fn by_provider(call: &Call<'_>) -> Result<GenericCostResult, CallPriceError>
         "fireworks_ai" | "deepseek" | "tencent" | "perplexity" | "xai" | "lemonade"
         | "dashscope" | "qwencloud" | "qwen_ai_platform" => policy_tokens(call, model, None, None),
         _ => other(call),
-    }
-}
-
-fn vertex(call: &Call<'_>) -> Result<GenericCostResult, CallPriceError> {
-    let model = call.names.without_prefix.as_str();
-    let input = call.input;
-    match call
-        .env
-        .policy
-        .vertex_route(model, input.call_type, call.env.resolution.catalog)?
-    {
-        VertexRoute::Character => characters::vertex_characters(call, model),
-        VertexRoute::Token => policy_tokens(call, model, input.service_tier, input.vertex_location),
     }
 }
 
