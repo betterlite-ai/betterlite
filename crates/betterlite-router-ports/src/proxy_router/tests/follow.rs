@@ -299,18 +299,19 @@ fn follow_keeps_prefixed_provider_metadata_without_old_prices() {
     assert!(!costs.entries.contains_key("command-r-08-2024"));
 }
 
+fn fill_history(router: &ProxyRouter, target: usize) {
+    let mut initial = router.registry.lock().unwrap();
+    let sets = &mut initial.provider_sets.sets;
+    let count = sets.values().map(BTreeSet::len).sum::<usize>();
+    let names = sets.entry(ProviderModelSet::Anthropic).or_default();
+    names.extend((0..target.saturating_sub(count)).map(|id| format!("previous-{id}")));
+}
+
 #[test]
 fn follow_bounds_provider_history_across_disjoint_catalogs() {
     let router =
         ProxyRouter::build_over(parts("[]"), Arc::default(), RouterMetadata::CostMapOnly).unwrap();
-    let mut initial = router.registry.lock().unwrap();
-    let names = initial
-        .provider_sets
-        .sets
-        .entry(ProviderModelSet::Anthropic)
-        .or_default();
-    names.extend((0..19_998).map(|id| format!("previous-{id}")));
-    drop(initial);
+    fill_history(&router, 19_998);
     swap(&router, r#"{"one":{"litellm_provider":"anthropic"}}"#);
     swap(&router, r#"{"two":{"litellm_provider":"openai"}}"#);
     let at_limit = router.costs();
@@ -328,6 +329,35 @@ fn follow_bounds_provider_history_across_disjoint_catalogs() {
     assert!((router.inferred)("one").is_none());
     assert_eq!((router.inferred)("three").as_deref(), Some("openai"));
     assert!(router.cost_map_snapshot().entries.contains_key("three"));
+}
+
+#[test]
+fn follow_keeps_current_chat_membership_when_evicting_history() {
+    let configured = parts(
+        r#"[
+        {"model_name":"bare","litellm_params":{"model":"x"}},
+        {"model_name":"chat","litellm_params":{"model":"cohere/x"}}
+    ]"#,
+    );
+    let router =
+        ProxyRouter::build_over(configured, Arc::default(), RouterMetadata::CostMapOnly).unwrap();
+    swap(
+        &router,
+        r#"{"x":{"litellm_provider":"cohere","mode":"chat"}}"#,
+    );
+    assert_eq!(group(&router, "bare").unwrap().providers, ["cohere"]);
+    fill_history(&router, 20_000);
+    swap(
+        &router,
+        r#"{"x":{"litellm_provider":"cohere_chat","mode":"chat"}}"#,
+    );
+    assert!((router.inferred)("previous-0").is_none());
+    assert_eq!(group(&router, "bare").unwrap().providers, ["cohere"]);
+    assert_eq!(group(&router, "chat").unwrap().providers, ["cohere_chat"]);
+    assert_eq!(
+        (router.inferred)("cohere/x").as_deref(),
+        Some("cohere_chat")
+    );
 }
 
 #[rstest]

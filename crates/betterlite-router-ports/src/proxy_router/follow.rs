@@ -90,7 +90,9 @@ fn resolver_snapshot(
     if let Err(error) = validate_history(sets) {
         tracing::warn!(%error, "retaining only current and deployed provider memberships");
         *sets = ProviderModelSets::default();
-        remember_catalog(sets, &catalog);
+        // A bare deployment hint can mask the adopted provider used for prefix resolution.
+        remember_catalog(sets, current);
+        sets.add_known_models(&catalog);
     }
     Arc::new(CatalogSnapshot {
         catalog: Arc::new(catalog),
