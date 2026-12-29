@@ -4,7 +4,11 @@ use betterlite_config::sections::deployment_request_params::EmbeddingDefaults;
 use betterlite_config::sections::{bedrock_settings::AwsSettings, mock_response::MockResponse};
 use betterlite_config::tls::TlsPolicy;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_models::source::CatalogStore;
 use betterlite_provider::provider::embedding::{Adapter, Context, internal};
+use betterlite_router::deployment_catalog::scope::litellm_model;
+use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
+use betterlite_router::model_catalog_lookup::fields::text as parameter;
 use secrecy::SecretString;
 use std::sync::Arc;
 use std::{ptr, time::Duration};
@@ -249,4 +253,12 @@ impl Selected {
             upstream_time,
         })
     }
+}
+pub(super) fn spec_adapter(row: &Spec, costs: &Arc<CatalogStore>) -> Option<Adapter> {
+    let name = litellm_model(row);
+    let declared = parameter(&row.litellm_params, "custom_llm_provider");
+    let explicit = declared
+        .filter(|provider| !provider.is_empty() && name.split('/').next() != Some(*provider));
+    let full = explicit.map(|provider| format!("{provider}/{name}"));
+    Adapter::named(full.as_deref().unwrap_or(name), costs).map(|(adapter, _)| adapter)
 }

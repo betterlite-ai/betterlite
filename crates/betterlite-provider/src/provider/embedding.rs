@@ -149,12 +149,9 @@ fn options(input: &Input<'_>, saved: &EmbeddingDefaults) -> Result<(Object, Head
         convert(merged_request(&input.deployment, &defaults)).map_err(internal)?;
     let body = |source| Error::Body { source };
     fields.extend(convert::<_, Object>(saved).map_err(internal)?);
-    let supplied: Object = convert(input.request).map_err(internal)?;
-    fields.extend(
-        supplied
-            .into_iter()
-            .filter(|(_, value)| *value != Json::Null),
-    );
+    let mut supplied: Object = convert(input.request).map_err(internal)?;
+    supplied.retain(|_, value| *value != Json::Null);
+    fields.extend(supplied);
     for key in ["headers", EXTRA] {
         if let Some(value) = fields.shift_remove(key) {
             let header = convert(value).map_err(internal)?;

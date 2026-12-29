@@ -17,7 +17,7 @@ use super::{
 };
 use crate::proxy_router::tests::router_over;
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
-use crate::routes::embeddings::read_through::spec_adapter;
+use crate::routes::embeddings::vertex::spec_adapter;
 use crate::routes::tests::executor_and_shared;
 use crate::state::ServerState;
 
@@ -281,4 +281,25 @@ async fn routing_group_excludes_other_teams() {
         &[1.0],
     )
     .await;
+}
+
+#[rstest]
+#[case::wildcard("")]
+#[case::blocked_wildcard(", blocked: true")]
+#[tokio::test]
+async fn explicit_embedding_id_precedes_a_wildcard(#[case] info: &str) {
+    let wildcard = GLOBAL.replace("id: global", &format!("id: global{info}"));
+    let pinned = "- {model_name: regular, model_info: {id: emb-pinned}, litellm_params: {model: huggingface/org/pinned, mock_response: [2]}}";
+    let rows = format!("{wildcard}\n{pinned}");
+    let app = catalog_app(&rows, "", RED);
+    let request = r#"{"model":"emb-pinned","input":"hello"}"#;
+    assert_mock(app, request, "emb-pinned", &[2.0]).await;
+}
+
+#[tokio::test]
+async fn registered_embedding_name_precedes_a_matching_id() {
+    let rows = "- {model_name: emb, model_info: {id: named}, litellm_params: {model: huggingface/org/named, mock_response: [1]}}
+- {model_name: other, model_info: {id: emb}, litellm_params: {model: huggingface/org/pinned, mock_response: [2]}}";
+    let app = catalog_app(rows, "", RED);
+    assert_mock(app, adapters::TEXT, "named", &[1.0]).await;
 }

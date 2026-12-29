@@ -83,11 +83,8 @@ impl ProxyRouter {
         parts: RouterParts,
         lookups: SelfHostedLookups,
     ) -> Result<Self, ProxyRouterError> {
-        Self::build_with_providers(
-            parts,
-            RouterMetadata::SelfHosted(Box::new(lookups)),
-            BTreeSet::new(),
-        )
+        let metadata = RouterMetadata::SelfHosted(Box::new(lookups));
+        Self::build_with_providers(parts, metadata, BTreeSet::new())
     }
 
     pub fn build_with_providers(

@@ -12,14 +12,13 @@ use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_core::dispatch::llm_passthrough::error::ModelBlockedError as Blocked;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels as _;
 use betterlite_models::deployment_filters::get_order_filtered_deployments;
-use betterlite_models::source::CatalogStore;
 use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
+use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use betterlite_router::model_catalog_lookup::listing::should_include_deployment as visible;
-use betterlite_router::model_catalog_lookup::{alias::AliasTarget, fields::text as parameter};
 use betterlite_router::model_group_usage::access_filter as access;
 use betterlite_router::router_core::candidates::{weights, without_blocked};
 use betterlite_router::simple_shuffle::scoped::select;
@@ -36,7 +35,7 @@ use betterlite_openai::chat::provider_error::ProviderFailure;
 use crate::route_read_through::route_with_read_through;
 use crate::routing::router_weights;
 
-use super::vertex::{Selected, Settings, startup_settings};
+use super::vertex::{Selected, Settings, spec_adapter, startup_settings};
 use super::{Dispatch, Hooked, NoRules, TracingCallLog, internal_message};
 use super::{EmbeddingState, render};
 
@@ -104,8 +103,13 @@ pub(super) async fn selected(
     step @ (server, hook): Step<'_>,
     id: &str,
 ) -> Result<ChatDeployment, Response> {
+    let key = GrantToken::of(&hook.hooks.key);
+    let grants = access::KeyGrants {
+        models: key.models,
+        team_models: key.team_models,
+    };
     let saved = hook.data.get("_router_weights").cloned();
-    let target = (Arc::clone(server), GrantToken::of(&hook.hooks.key), saved);
+    let target = (Arc::clone(server), (key.team_id, grants), saved);
     match route(state, model, caller, Some(target)).await {
         Ok(Ok((row, options))) => {
             if let Some(mut settings) = options {
@@ -150,40 +154,40 @@ async fn refusal(state: &EmbeddingState, step: Step<'_>, cause: Raised, id: &str
     reply.response(sections.error_body_call_id.include_call_id_in_error_body)
 }
 type Pick = Result<(ChatDeployment, Option<Settings>), Raised>;
-type Selection = (Arc<ServerState>, GrantToken, Option<JsonValue>);
-fn admitted((server, key, saved): Selection, requested: &str, scope: &Scope) -> Option<Pick> {
+type Principal = (Option<String>, access::KeyGrants);
+type Selection = (Arc<ServerState>, Principal, Option<JsonValue>);
+fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
+    let (server, (owner, grants), saved) = target;
     let legacy = || scope.pick(&server.executor).ok();
     let Some(router) = server.shared.router.get() else {
-        let row = legacy()?;
-        return Some(Ok((row.clone(), startup_settings(&server, row))));
+        return legacy().map(|row| Ok((row.clone(), startup_settings(&server, row))));
     };
-    let team = key.team_id.as_deref();
-    if !requested.is_empty() && server.shared.router_views.all_blocked(requested, team) {
+    let team = owner.as_deref();
+    let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
+    let query = router.catalog_queries(&view, &indexes);
+    let exact = query.lookup.get_deployment(requested).ok()?;
+    let pinned = exact.filter(|_| !view.model_names.contains(requested));
+    let check_blocked = pinned.is_none() && !requested.is_empty();
+    if check_blocked && server.shared.router_views.all_blocked(requested, team) {
         let (model, status) = (requested.to_owned(), Some(Blocked::STATUS.as_u16()));
         let message = Blocked { model }.to_string();
         return Some(Err(Raised { status, message }));
     }
-    let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
     let target = indexes.aliases.get(requested);
-    let group = target.and_then(AliasTarget::resolved).unwrap_or(requested);
-    let query = router.catalog_queries(&view, &indexes);
-    let mut rows = query.lookup.get_model_list(Some(group), team).ok()?;
+    let alias = target.and_then(AliasTarget::resolved);
+    let group = alias.filter(|_| pinned.is_none()).unwrap_or(requested);
+    let mut rows = pinned.map_or_else(
+        || query.lookup.get_model_list(Some(group), team).ok(),
+        |row| Some(vec![row.clone()]),
+    )?;
     if rows.is_empty() {
-        if let Some(row) = query.lookup.get_deployment(group).ok()? {
-            rows.push(row.clone());
-        } else {
-            let named = view.models.iter().filter(|row| litellm_model(row) == group);
-            rows.extend(named.cloned());
-        }
+        let named = view.models.iter().filter(|row| litellm_model(row) == group);
+        rows.extend(named.cloned());
     }
     if !has_adapter(&server, group, team, &rows) {
         return Some(Ok((legacy()?.clone(), None)));
     }
     rows.retain(|row| visible(&row.model_name, row, team));
-    let grants = access::KeyGrants {
-        models: key.models,
-        team_models: key.team_models,
-    };
     let request = access::AccessFilterRequest {
         model: group,
         deployments: &rows,
@@ -202,18 +206,10 @@ fn has_adapter(server: &ServerState, group: &str, team: Option<&str>, rows: &[Sp
         let public = team.is_some() && team == meta.team_id.as_deref() && alias == Some(group);
         (public || row.model_group == group) && Adapter::select(row, &chat.model_cost).is_some()
     });
-    let admitted = rows
-        .iter()
-        .any(|row| spec_adapter(row, &chat.model_cost).is_some());
-    startup || admitted
-}
-pub(super) fn spec_adapter(row: &Spec, costs: &Arc<CatalogStore>) -> Option<Adapter> {
-    let name = litellm_model(row);
-    let declared = parameter(&row.litellm_params, "custom_llm_provider");
-    let explicit = declared
-        .filter(|provider| !provider.is_empty() && name.split('/').next() != Some(*provider));
-    let full = explicit.map(|provider| format!("{provider}/{name}"));
-    Adapter::named(full.as_deref().unwrap_or(name), costs).map(|(adapter, _)| adapter)
+    startup
+        || rows
+            .iter()
+            .any(|row| spec_adapter(row, &chat.model_cost).is_some())
 }
 type Pool<'row> = (&'row access::AccessFilterRequest<'row>, &'row Queries<'row>);
 fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {
