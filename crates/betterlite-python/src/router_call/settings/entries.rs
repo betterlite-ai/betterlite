@@ -14,7 +14,7 @@ pub(super) fn model_entries(fields: &JsonObject) -> Result<Vec<ModelEntry>, Conv
     for item in items {
         let mut entry = entry_of(item)?;
         // An explicit null gets a fresh Python UUID per organization, unlike a missing ID.
-        if let Some(Json::Null) = entry.model_info.get("id")
+        if matches!(entry.model_info.get("id"), Some(Json::Null))
             && let Some(Json::List(names)) = entry.litellm_params.get_mut("organization")
             && !names.is_empty()
         {

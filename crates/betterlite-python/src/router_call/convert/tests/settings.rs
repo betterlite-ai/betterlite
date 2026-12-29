@@ -558,33 +558,30 @@ fn settings_ptu_ids() {
     use betterlite_router::catalog_updates::entries::deployment_inputs;
 
     let settings = r#"{"generated_ids":["one","two","python-hash",null],"model_list":[
-            {"model_name":"db","litellm_params":{"model":"gpt-4o","organization":[null,"west"]},
-             "model_info":{"id":null,"db_model":true}},
-            {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o"},
-             "model_info":{"supported_environments":["development"]}},
-            {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o"},
-             "model_info":{"id":"python-hash","supported_environments":["production"],
-                           "ptu_count":1,"cost_per_ptu_per_hour":4,
-                           "team_id":"tenant","ptu_effective_from":"2025-01-01T00:00:00Z"}}
-    ]}"#;
+        {"model_name":"db","litellm_params":{"model":"gpt-4o","organization":[null,"west"]},
+         "model_info":{"id":null,"db_model":true}},
+        {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o"},
+         "model_info":{"supported_environments":["development"]}},
+        {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o"},
+         "model_info":{"id":"python-hash","supported_environments":["production"],
+                       "ptu_count":1,"cost_per_ptu_per_hour":4,"team_id":"tenant",
+                       "ptu_effective_from":"2025-01-01T00:00:00Z"}}]}"#;
     let env = BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned())]);
-    let config = settings::parse_with_environment(settings, env).unwrap();
-    let parts = config.parts;
-    let inputs = deployment_inputs(&parts.entries, &parts.generated_ids);
-    let [first, second, development, production] = inputs.as_slice() else {
+    let sdk = settings::parse_with_environment(settings, env).unwrap();
+    let inputs = deployment_inputs(&sdk.parts.entries, &sdk.parts.generated_ids);
+    let [first, second, dev, prod] = inputs.as_slice() else {
         panic!("expected both organizations and both environments");
     };
     assert_eq!(first.model_info.get("id"), Some(&json(r#""one""#)));
     assert_eq!(second.model_info.get("id"), Some(&json(r#""two""#)));
     let effective = Json::Text("python-hash".to_owned());
-    assert_eq!(development.model_info.get("id"), Some(&effective));
-    assert_eq!(production.model_info.get("id"), Some(&effective));
-    assert_eq!(development.declared_id, None);
-    assert_eq!(production.declared_id.as_deref(), Some("python-hash"));
+    assert_eq!(dev.model_info.get("id"), Some(&effective));
+    assert_eq!(prod.model_info.get("id"), Some(&effective));
+    assert_eq!(dev.declared_id, None);
+    assert_eq!(prod.declared_id.as_deref(), Some("python-hash"));
     assert!(inputs.iter().all(|input| input.duplicate_ids.is_empty()));
-    let selector = "supported_environments";
-    assert!(development.model_info.contains_key(selector));
-    assert!(!production.model_info.contains_key(selector));
+    assert!(dev.model_info.contains_key("supported_environments"));
+    assert!(!prod.model_info.contains_key("supported_environments"));
 }
 
 #[test]

@@ -17,7 +17,8 @@ use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 
 use super::convert::{
-    BooleanValue, ConvertError, FieldValue, NumberValue, OBJECT, ObjectValue, field, object_text,
+    BooleanValue, ConvertError, FieldValue, ListValue, NumberValue, OBJECT, ObjectValue, field,
+    object_text,
 };
 
 pub(super) mod entries;
@@ -106,7 +107,7 @@ fn resolve_entries(parts: &mut RouterParts, fields: &JsonObject) -> Result<(), C
     let current = parts.construction.environment.as_deref();
     // SDK requests have no environment. Only consume selectors already matched on the native copy.
     for entry in &mut parts.entries {
-        if let Ok(true) = active_in_environment(&entry.model_info, current) {
+        if matches!(active_in_environment(&entry.model_info, current), Ok(true)) {
             entry.model_info.shift_remove("supported_environments");
         }
     }
