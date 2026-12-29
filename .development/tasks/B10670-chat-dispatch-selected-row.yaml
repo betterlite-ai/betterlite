@@ -22,6 +22,12 @@ description: >-
   all use that same ID.
 scope:
   paths:
+    - "crates/betterlite-server/src/server/chat_setup/entry.rs"
+    - "crates/betterlite-server/src/proxy_router/handle.rs"
+    - "crates/betterlite-server/src/app/inference/user_router/admission.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/identity/catalog.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/deadlines.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/chat_target/sdk.rs"
     - "crates/betterlite-server/src/server/chat_setup/provider_call.rs"
     - crates/betterlite-server/src/app/inference/router_completion/identity.rs
     - crates/betterlite-server/src/app/inference/router_completion/identity/tests.rs
