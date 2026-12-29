@@ -568,8 +568,14 @@ async fn authenticated_call_during_discovery() {
     let registry = &ports.mcp.core.registry;
     *registry.servers.write().await = registry_with(slow, vec![server.clone()]);
     let blocked = Arc::new(Pending(Notify::new(), Notify::new()));
-    startup::start_discovery(registry, Arc::<Pending>::clone(&blocked));
+    let lister: Arc<dyn BoxedToolLister> = Arc::<Pending>::clone(&blocked);
+    let Ok(()) = registry.lister.lister.set(lister) else {
+        panic!("lister already installed");
+    };
+    startup::start_discovery(registry);
+    let active = registry.parts.tasks.len();
     startup::install(registry, &ports.upstream.listing);
+    assert_eq!(registry.parts.tasks.len(), active);
     timeout(Duration::from_secs(5), blocked.0.notified())
         .await
         .unwrap();

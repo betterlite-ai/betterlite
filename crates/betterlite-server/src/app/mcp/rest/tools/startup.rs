@@ -52,13 +52,13 @@ pub(super) fn failure(error: ListingError) -> ToolListError<ListingError> {
 // Config loading precedes SDK setup, so initial discovery shares the reload lister.
 pub(super) fn install(registry: &McpRegistry, listing: &Arc<Listing>) {
     let lister = Arc::new(Lister(Arc::downgrade(listing)));
-    start_discovery(registry, lister);
-}
-
-pub(super) fn start_discovery(registry: &McpRegistry, lister: Arc<dyn BoxedToolLister>) {
     if registry.lister.lister.set(lister).is_err() {
         return;
     }
+    start_discovery(registry);
+}
+
+pub(super) fn start_discovery(registry: &McpRegistry) {
     let parts = &registry.parts;
     RegistryMutator {
         builder: &ServerBuilder {
