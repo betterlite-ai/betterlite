@@ -70,9 +70,8 @@ impl Download {
     ) -> Result<ContentReply, DownloadError> {
         let entry = file_deployment(&self.config, &self.environment, content.trusted, None)?;
         let storage = &entry.storage;
-        let client = self.client.clone();
+        let (client, environment) = (self.client.clone(), Arc::clone(&self.environment));
         let http = PooledGcsClient { client };
-        let environment = Arc::clone(&self.environment);
         let base = initialize(environment, None, self.buffered_auth.clone(), http)?;
         let mut conversion = ConversionContext {
             now: i64::try_from((self.clock)()).unwrap_or(i64::MAX),
@@ -89,17 +88,15 @@ impl Download {
                 return Ok(buffered(&base, request, storage, disabled, &mut conversion).await?);
             }
         };
-        let id = &request.file_id;
+        let (id, timeout) = (&request.file_id, sdk_timeout(&content.mode.timeout));
         let url = read_url(id, &storage.buckets, &storage.trusted, ReadTarget::Content)?;
         let mock = base.is_mock_mode.then_some(&base.client);
         let headers = if base.is_mock_mode {
             HeaderMap::new()
         } else {
-            let api_key = content.params.api_key.as_ref();
-            let tokens = self.credentials.as_ref();
+            let (api_key, tokens) = (content.params.api_key.as_ref(), self.credentials.as_ref());
             file_headers(&entry, &content.headers, api_key, tokens).await?
         };
-        let timeout = sdk_timeout(&content.mode.timeout);
         let stream = open(&self.client, &url, headers, timeout, mock).await?;
         Ok(streamed(stream, &url, disabled, conversion, chunk_size)
             .await

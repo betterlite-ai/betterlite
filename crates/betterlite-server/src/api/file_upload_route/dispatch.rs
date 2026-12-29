@@ -42,7 +42,7 @@ use betterlite_models::resolution::CatalogTables;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 use betterlite_openai::files::records::{ExpiresAfter, FileObject};
 use chrono::Utc;
-use futures_util::future::BoxFuture;
+use futures_util::future::{BoxFuture, FutureExt as _};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -208,6 +208,7 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
         apply_kwargs(&mut upload.params, &credentials);
         self.1
             .create_file(ClientKind::Asynchronous, &upload)
+            .boxed()
             .await
             .map_err(internal)
     }
