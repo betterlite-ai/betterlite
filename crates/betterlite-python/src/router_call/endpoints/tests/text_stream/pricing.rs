@@ -452,23 +452,32 @@ async fn endpoint_text_stream_chat_cost(
 }
 
 #[rstest]
-#[case::strict(false)]
-#[case::drop(true)]
+#[case::strict(
+    false,
+    true,
+    r#"[{"role":"system","content":"be nice"},{"role":"user","content":"cat"}]"#
+)]
+#[case::drop(true, false, r#"[{"role":"user","content":"be nice cat"}]"#)]
 #[tokio::test]
-async fn endpoint_text_stream_chat_params(#[case] drop_params: bool) {
+async fn endpoint_text_stream_chat_params(
+    #[case] drop_params: bool,
+    #[case] supports: bool,
+    #[case] messages: &str,
+) {
     Python::initialize();
     let server = complete_sse(RELAY_STREAM);
     let assembly = endpoint_assembly(CHAT_MODEL, &format!("http://{}/v1", server.address));
     let args = format!(
-        r#"{{"model":"g","prompt":"cat","stream":true,"max_completion_tokens":22,"service_tier":"priority","drop_params":{drop_params},"extra_body":{{"extension":"test"}}}}"#
+        r#"{{"model":"g","prompt":"cat","stream":true,"max_completion_tokens":22,"service_tier":"priority","drop_params":{drop_params},"extra_body":{{"extension":"test"}},"litellm_system_prompt":"be nice","supports_system_message":{supports},"prompt_cache_retention":"24h","stream_options":{{"include_usage":true,"include_obfuscation":false}}}}"#
     );
     let (_, answer) = run_async_text(assembly, &args).await;
     answer.unwrap();
     let sent = server.finish().unwrap();
     assert!(sent.line.starts_with("POST /v1/chat/completions "));
     let request = arguments(&sent.body);
-    let expected =
-        arguments(r#"{"max_completion_tokens":22,"service_tier":"priority","extension":"test"}"#);
+    let expected = arguments(&format!(
+        r#"{{"messages":{messages},"max_completion_tokens":22,"service_tier":"priority","extension":"test","prompt_cache_retention":"24h","stream_options":{{"include_usage":true,"include_obfuscation":false}}}}"#
+    ));
     for (name, value) in expected {
         assert_eq!(request.get(&name), Some(&value), "{name}");
     }
