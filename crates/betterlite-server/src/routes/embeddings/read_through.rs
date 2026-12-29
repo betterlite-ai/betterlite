@@ -8,7 +8,6 @@ use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::llm_passthrough::error::ModelBlockedError as Blocked;
 use betterlite_models::deployment_filters::get_order_filtered_deployments;
-use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::access_windows::team::filter_team_based_models;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
@@ -32,7 +31,7 @@ use betterlite_openai::chat::provider_error::ProviderFailure;
 use crate::route_read_through::route_with_read_through;
 use crate::routing::router_weights;
 
-use super::vertex::{Selected, Settings, resolve, spec_adapter, startup_settings};
+use super::vertex::{Selected, Settings, resolve, startup_settings};
 use super::{Dispatch, Hooked, NoRules, TracingCallLog, internal_message};
 use super::{EmbeddingState, render};
 
@@ -156,9 +155,9 @@ type Principal = (Option<String>, bool, access::KeyGrants);
 type Selection = (Arc<ServerState>, Principal, Option<JsonValue>);
 fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
     let (server, (owner, proxy_admin, grants), saved) = target;
-    let legacy = || scope.pick(&server.executor).ok();
     let Some(router) = server.shared.router.get() else {
-        return legacy().map(|row| Ok((row.clone(), startup_settings(&server, row))));
+        let row = scope.pick(&server.executor).ok()?;
+        return Some(Ok((row.clone(), startup_settings(&server, row))));
     };
     let team_id = owner.as_deref();
     let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
@@ -178,13 +177,6 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
         Ok(pair) => pair,
         Err(error) => return Some(Err(error)),
     };
-    let costs = &server.executor.model_cost;
-    if rows.iter().all(|row| spec_adapter(row, costs).is_none())
-        && let Some(row) = legacy()
-        && Adapter::select(row, costs).is_none()
-    {
-        return Some(Ok((row.clone(), None)));
-    }
     let request = access::AccessFilterRequest {
         model: &group,
         deployments: &rows,

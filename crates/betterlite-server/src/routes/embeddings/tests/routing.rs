@@ -61,6 +61,15 @@ async fn screened_pool_cannot_reuse_startup_mock() {
 }
 
 #[tokio::test]
+async fn teamless_caller_only_reaches_public_embeddings_in_a_mixed_pool() {
+    let rows = "- {model_name: emb, model_info: {id: public}, litellm_params: {model: openai/embed, weight: 0, mock_response: [1]}}
+- {model_name: emb, model_info: {id: private, team_id: blue}, litellm_params: {model: openai/embed, weight: 1, mock_response: [2]}}
+- {model_name: emb, model_info: {id: hub, team_id: blue}, litellm_params: {model: huggingface/org/embed, weight: 0, mock_response: [3]}}";
+    let app = catalog_app(rows, "", "{}");
+    assert_mock(app, adapters::TEXT, "public", &[1.0]).await;
+}
+
+#[tokio::test]
 async fn routing_group_resolves_a_members_team_public_name() {
     let global = GLOBAL
         .replace("emb-*", "served")
@@ -83,10 +92,13 @@ async fn routing_group_resolves_a_members_team_public_name() {
 
 #[tokio::test]
 async fn priority_uses_the_team_public_member_name() {
-    let local = PRIVATE.replace("blue", "red");
+    let local = PRIVATE
+        .replace("blue", "red")
+        .replace("weight: 1", "weight: 0");
     let spare = GLOBAL
         .replace("emb-*", "spare")
-        .replace("org/*", "org/spare");
+        .replace("org/*", "org/spare")
+        .replace("weight: 0", "weight: 1");
     let rows = format!("{local}\n{spare}");
     let settings = "router_settings:\n  routing_groups:\n  - {group_name: group, models: [served, spare], routing_strategy: priority, model_priorities: {served: 1, spare: 2}}";
     let app = catalog_app(&rows, settings, RED);

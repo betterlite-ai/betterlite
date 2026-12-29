@@ -269,17 +269,23 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
     let lookup = &inputs.environment;
     let entry = parse_deployment(&encoded, lookup)?;
     let deployment = inputs.resolve(&entry, params)?;
+    let mut settings = Settings {
+        verify: entry.litellm_params.ssl_verify,
+        mock: serde_json::from_slice(&serde_json::to_vec(&params.get("mock_response"))?)?,
+        aws: AwsSettings::default(),
+        token: None,
+        defaults: EmbeddingDefaults::default(),
+    };
+    if spec_adapter(spec, &inputs.model_cost).is_none() {
+        return Ok((deployment, settings));
+    }
     let document = format!(r#"{{"model_list":[{encoded}]}}"#);
     let mut aws = serde_json::from_str::<bedrock_settings::Raw>(&document)?.convert(lookup)?;
     let mut azure = serde_json::from_str::<azure_credentials::Raw>(&document)?.convert(lookup)?;
     let (raw, _) = RawDefaults::parse(&document)?;
     let mut defaults = raw.convert(lookup)?.embeddings;
-    let settings = Settings {
-        verify: entry.litellm_params.ssl_verify,
-        mock: serde_json::from_slice(&serde_json::to_vec(&params.get("mock_response"))?)?,
-        aws: aws.deployments.pop().unwrap_or_default(),
-        token: azure.deployments.pop().and_then(|auth| auth.azure_ad_token),
-        defaults: defaults.pop().unwrap_or_default(),
-    };
+    settings.aws = aws.deployments.pop().unwrap_or_default();
+    settings.token = azure.deployments.pop().and_then(|auth| auth.azure_ad_token);
+    settings.defaults = defaults.pop().unwrap_or_default();
     Ok((deployment, settings))
 }
