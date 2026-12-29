@@ -30,9 +30,10 @@ use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
 
+use super::active_memberships;
 use super::error::ProxyRouterError;
-use super::follow::validate_history;
 use super::model_info::RouterModelInfo;
+use super::parameters::PrefixMemberships;
 use super::parts::RouterParts;
 
 // Registration must settle without downloading while the registry is locked.
@@ -191,7 +192,6 @@ pub(super) const INFERENCE: &[(Set, &str)] = &[
     (Set::Anthropic, "anthropic"),
     (Set::Cohere, "cohere"),
     (Set::CohereChat, "cohere_chat"),
-    (Set::MistralChat, "mistral"),
     (Set::Openrouter, "openrouter"),
     (Set::VertexChat, "vertex_ai-chat-models"),
     (Set::VertexCodeChat, "vertex_ai-code-chat-models"),
@@ -213,37 +213,21 @@ pub(super) const INFERENCE: &[(Set, &str)] = &[
     (Set::GradientAi, "gradient_ai"),
 ];
 
-// Prefix normalization reads metadata through the alias index. Bare inference reads entries directly.
-pub(super) fn add_provider_hints<F>(catalog: &mut ModelCatalog, model: &str, provider: F)
-where
-    F: Fn(&str) -> Option<&'static str>,
-{
-    let mut add = |name: &str| {
-        let Some(slug) = provider(name) else {
-            return;
-        };
-        let entry = catalog
-            .entries
-            .entry(name.to_owned())
-            .or_insert_with(|| CatalogEntry {
-                name: name.to_owned(),
-                fields: ModelFields::default(),
-                prices: PriceFields::default(),
-            });
-        slug.clone_into(&mut entry.fields.metadata.litellm_provider);
-        catalog.lookup.insert(name.to_owned(), Arc::from(name));
-    };
-    if let Some(bare) = model.strip_prefix("cohere/") {
-        add(bare);
-    } else if let Some(azure) = model.strip_prefix("azure/") {
-        add(azure);
-        add(&format!("mistral/{azure}"));
-    } else {
-        add(model);
-    }
+pub(super) fn add_provider_hint(catalog: &mut ModelCatalog, name: &str, slug: &str) {
+    let entry = catalog
+        .entries
+        .entry(name.to_owned())
+        .or_insert_with(|| CatalogEntry {
+            name: name.to_owned(),
+            fields: ModelFields::default(),
+            prices: PriceFields::default(),
+        });
+    slug.clone_into(&mut entry.fields.metadata.litellm_provider);
+    catalog.lookup.insert(name.to_owned(), Arc::from(name));
 }
 
 pub struct RouterCosts {
+    pub prefixes: PrefixMemberships,
     pub providers: BTreeMap<String, &'static str>,
     pub snapshot: Arc<CatalogSnapshot>,
     pub map: Arc<ModelCostMap>,
@@ -255,7 +239,8 @@ pub(super) fn registered_cost_map(
     registry: &ModelRegistry,
     snapshot: Arc<CatalogSnapshot>,
 ) -> Result<Arc<RouterCosts>, ProxyRouterError> {
-    validate_history(&registry.provider_sets)?;
+    let retained = active_memberships(registry);
+    let memberships = retained.as_ref().unwrap_or(&registry.provider_sets);
     let bytes = serde_json::to_vec(&registry.model_cost)?;
     let entries = serde_json::from_slice(&bytes)?;
     let vertex = VertexModelSets::build(&entries);
@@ -263,7 +248,7 @@ pub(super) fn registered_cost_map(
     let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
     let mut providers = BTreeMap::new();
     for &(set, provider) in INFERENCE.iter().rev() {
-        for name in registry.provider_sets.sets.get(&set).into_iter().flatten() {
+        for name in memberships.sets.get(&set).into_iter().flatten() {
             providers.insert(name.clone(), provider);
         }
     }
@@ -277,6 +262,7 @@ pub(super) fn registered_cost_map(
     });
     Ok(Arc::new(RouterCosts {
         providers,
+        prefixes: PrefixMemberships::from(memberships),
         snapshot,
         map: Arc::new(cost_map),
         fast_mode: Arc::new(fast_mode),

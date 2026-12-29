@@ -13,12 +13,12 @@ use betterlite_router::deployment_model_info::discovery::{
 use betterlite_router::deployment_model_info::metadata::{ModelMetadataSource, RouterMetadata};
 use betterlite_router::model_group_info::error::GroupInfoError;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
-use betterlite_router::model_group_info::provider::ContextProviderResolver;
 use betterlite_router::model_group_info::sources::GroupSources;
 use betterlite_router_ports::proxy_router::construction::RouterCosts;
 use betterlite_router_ports::proxy_router::model_info::{
     InstalledRouter, RouterModelInfoLookup as _,
 };
+use betterlite_router_ports::proxy_router::parameters::GroupProviders;
 use futures_util::FutureExt as _;
 
 use crate::model_info_search::enrich::{ModelInfoCatalog, RouterSource};
@@ -76,7 +76,7 @@ where
     Source: ModelMetadataSource,
 {
     let resolution = metadata.resolution;
-    let providers = ContextProviderResolver { resolution };
+    let providers = GroupProviders { resolution, costs };
     let parameters = ChatParams {
         resolution,
         cost_map: &costs.map,

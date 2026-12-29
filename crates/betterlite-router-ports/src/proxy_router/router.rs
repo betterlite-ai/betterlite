@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::types::RouterSettings;
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
@@ -28,11 +28,11 @@ use serde_json::value::RawValue;
 use super::build::{CatalogIndexes, Tables, hf_client, inferred_names, log_initialized_models};
 use super::construction::{RouterCosts, registered_cost_map};
 use super::error::ProxyRouterError;
-use super::follow;
 use super::indexes::RouterIndexes;
 use super::model_info::live_snapshot::LiveCostSnapshot;
 use super::model_info::{MODEL_INFO_CAPACITY, RouterMetadata, SelfHostedLookups};
 use super::parts::RouterParts;
+use super::{RouterRegistry, follow};
 
 // inferred_provider behind the wildcard lookup, boxed so the router outlives the lookup that answers it
 pub type InferredProvider = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
@@ -47,7 +47,7 @@ pub struct ProxyRouter {
     pub group_info: GroupInfoCache,
     pub access_groups: AccessGroups,
     pub discovery: DiscoveryCache,
-    pub registry: Mutex<ModelRegistry>,
+    pub registry: RouterRegistry,
     pub cost_map: Arc<RwLock<Arc<RouterCosts>>>,
     // The SDK's fixed router borrows this initial view directly. Live group reads take costs().
     pub fast_mode: Arc<RawCatalog>,
@@ -117,7 +117,7 @@ impl ProxyRouter {
             group_info: GroupInfoCache::new(GROUP_INFO_CAPACITY),
             access_groups: AccessGroups::default(),
             discovery: indexes.discovery,
-            registry: Mutex::new(tables.registry),
+            registry: RouterRegistry::from(tables.registry),
             fast_mode: Arc::clone(&costs.fast_mode),
             timezones: parts.timezones,
             environment: parts.construction.environment,

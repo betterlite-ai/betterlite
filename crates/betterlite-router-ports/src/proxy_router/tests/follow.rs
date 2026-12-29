@@ -13,7 +13,6 @@ use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot as Deployments;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
-use betterlite_router::model_group_info::provider::ContextProviderResolver;
 use betterlite_router::model_group_info::sources::GroupSources;
 use betterlite_router::static_eligibility::tokens::TokenLimits as _;
 use futures_util::FutureExt as _;
@@ -26,6 +25,7 @@ use crate::proxy_router::follow;
 use crate::proxy_router::model_info::{
     InstalledRouter, RouterMetadata, RouterModelInfoLookup as _,
 };
+use crate::proxy_router::parameters::GroupProviders;
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::pre_call_inputs::RouterTokenLimits;
 use crate::proxy_router::router::ProxyRouter;
@@ -75,7 +75,7 @@ fn group(router: &ProxyRouter, name: &str) -> Option<ModelGroupInfo> {
     let costs = &installed.costs;
     let sources = GroupSources {
         deployment_info: &metadata,
-        providers: &ContextProviderResolver { resolution },
+        providers: &GroupProviders { resolution, costs },
         parameters: &ChatParams {
             resolution,
             cost_map: &costs.map,
@@ -288,6 +288,12 @@ fn follow_keeps_prefixed_provider_metadata_without_old_prices() {
         ["cohere_chat"]
     );
     assert_eq!(group(&router, "azure-chat").unwrap().providers, ["openai"]);
+    let view = router.costs();
+    let resolver = &view.snapshot.catalog;
+    let chat = resolver.metadata("command-r-08-2024").unwrap();
+    let azure = resolver.metadata("mistral/retained-mistral").unwrap();
+    assert_eq!(chat.provider, "cohere_chat");
+    assert_eq!(azure.provider, "mistral");
     let costs = router.cost_map_snapshot();
     assert!(!costs.entries.contains_key("mistral/retained-mistral"));
     assert!(!costs.entries.contains_key("command-r-08-2024"));
@@ -388,7 +394,7 @@ fn follow_does_not_restore_a_concurrently_deleted_deployment() {
     let mut published = router.catalog.write().unwrap();
     thread::scope(|scope| {
         let reload = scope.spawn(|| swap(&router, UPDATED));
-        while router.registry.try_lock().is_ok() {
+        while router.registry.held.try_lock().is_ok() {
             assert!(!reload.is_finished());
             thread::yield_now();
         }
@@ -443,4 +449,92 @@ fn follow_replays_only_current_deployments_then_persisted_overrides() {
     };
     assert_eq!(price(row), Decimal::from(9_u32));
     assert_eq!(row["max_tokens"], Json::Number(Number::from(88_u64)));
+}
+
+#[test]
+fn follow_preserves_chat_prefixes_independently_of_bare_cohere() {
+    let configured = parts(
+        r#"[
+        {"model_name":"chat","litellm_params":{"model":"cohere/x"}},
+        {"model_name":"alias","litellm_params":{"model":"cohere/old-x"}},
+        {"model_name":"custom","litellm_params":{"custom_llm_provider":"cohere","model":"x"}},
+        {"model_name":"bare","litellm_params":{"model":"x"}}
+    ]"#,
+    );
+    let router =
+        ProxyRouter::build_over(configured, Arc::default(), RouterMetadata::CostMapOnly).unwrap();
+    swap(
+        &router,
+        r#"{"x":{"litellm_provider":"cohere_chat","mode":"chat","aliases":["old-x"]}}"#,
+    );
+    swap(
+        &router,
+        r#"{"x":{"litellm_provider":"cohere","mode":"chat"}}"#,
+    );
+    assert_eq!(group(&router, "chat").unwrap().providers, ["cohere_chat"]);
+    assert_eq!(group(&router, "alias").unwrap().providers, ["cohere_chat"]);
+    assert_eq!(group(&router, "bare").unwrap().providers, ["cohere"]);
+    assert_eq!(group(&router, "custom").unwrap().providers, ["cohere_chat"]);
+    assert_eq!(
+        (router.inferred)("cohere/x").as_deref(),
+        Some("cohere_chat")
+    );
+    assert_eq!((router.inferred)("x").as_deref(), Some("cohere"));
+}
+
+#[test]
+fn follow_resolves_expanded_wildcards_from_prefix_history() {
+    let configured = parts(
+        r#"[
+        {"model_name":"cohere/*","litellm_params":{"model":"cohere/*"},"model_info":{"id":"wild"}},
+        {"model_name":"azure/*","litellm_params":{"model":"azure/*"},"model_info":{"id":"cloud"}}
+    ]"#,
+    );
+    let router =
+        ProxyRouter::build_over(configured, Arc::default(), RouterMetadata::CostMapOnly).unwrap();
+    swap(
+        &router,
+        r#"{
+        "x":{"litellm_provider":"cohere_chat","mode":"chat","aliases":["old-x"]},
+        "mistral/y":{"litellm_provider":"mistral","aliases":["mistral/old-y"]}
+    }"#,
+    );
+    swap(&router, "{}");
+    assert_eq!(
+        group(&router, "cohere/x").unwrap().providers,
+        ["cohere_chat"]
+    );
+    assert_eq!(
+        group(&router, "cohere/old-x").unwrap().providers,
+        ["cohere_chat"]
+    );
+    assert_eq!(group(&router, "azure/old-y").unwrap().providers, ["openai"]);
+    assert_eq!((router.inferred)("azure/x").as_deref(), Some("openai"));
+    assert_eq!((router.inferred)("azure/y").as_deref(), Some("openai"));
+    assert_eq!((router.inferred)("azure/other").as_deref(), Some("azure"));
+    assert_eq!((router.inferred)("cohere/other").as_deref(), Some("cohere"));
+}
+
+#[test]
+fn follow_combines_current_azure_metadata_with_historical_bare_names() {
+    let router =
+        ProxyRouter::build_over(parts("[]"), Arc::default(), RouterMetadata::CostMapOnly).unwrap();
+    swap(&router, r#"{"x":{"litellm_provider":"openai"}}"#);
+    swap(&router, r#"{"mistral/x":{"litellm_provider":"mistral"}}"#);
+    assert_eq!((router.inferred)("azure/x").as_deref(), Some("openai"));
+    assert_eq!((router.inferred)("x").as_deref(), Some("openai"));
+}
+
+#[test]
+fn follow_uses_mistral_only_for_prefix_normalization() {
+    let configured = parts(r#"[{"model_name":"waiting","litellm_params":{"model":"x"}}]"#);
+    let router =
+        ProxyRouter::build_over(configured, Arc::default(), RouterMetadata::CostMapOnly).unwrap();
+    swap(&router, r#"{"x":{"litellm_provider":"mistral"}}"#);
+    assert!((router.inferred)("x").is_none());
+    assert_eq!(router.catalog_snapshot().provider_unresolved.len(), 1);
+    swap(&router, r#"{"x":{"litellm_provider":"openrouter"}}"#);
+    assert_eq!(group(&router, "waiting").unwrap().providers, ["openrouter"]);
+    swap(&router, "{}");
+    assert_eq!((router.inferred)("x").as_deref(), Some("openrouter"));
 }

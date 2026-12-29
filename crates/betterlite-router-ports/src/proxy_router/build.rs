@@ -26,9 +26,10 @@ use serde_json::Number;
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 
-use super::construction::{RouterCosts, add_provider_hints, build_catalog};
+use super::construction::{RouterCosts, add_provider_hint, build_catalog};
 use super::error::ProxyRouterError;
 use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
+use super::parameters::remember_catalog;
 use super::parts::RouterParts;
 use super::router::InferredProvider;
 
@@ -117,7 +118,7 @@ pub(super) fn seeded_registry(
         .iter()
         .map(|(key, entry)| Ok((key.clone(), serde_json::from_str(entry.get())?)))
         .collect::<Result<JsonObject, serde_json::Error>>()?;
-    provider_sets.add_known_models(&snapshot.catalog);
+    remember_catalog(&mut provider_sets, &snapshot.catalog);
     Ok(ModelRegistry {
         model_cost,
         runtime_registered,
@@ -150,13 +151,20 @@ pub(super) fn inferred_names(
 ) -> InferredProvider {
     Box::new(move |model: &str| {
         let costs = cost_map.read().unwrap_or_else(PoisonError::into_inner);
-        let mut hints = ModelCatalog::default();
-        let mut resolution = lookup.resolution(&costs.snapshot);
-        add_provider_hints(&mut hints, model, |key| costs.providers.get(key).copied());
-        if !hints.entries.is_empty() {
-            resolution.catalog = &hints;
+        if let Some(answer) = costs.prefixes.resolve(model, None) {
+            return Some(answer.provider);
         }
-        inferred_provider(model, &resolution).map(|provider| provider.slug().to_owned())
+        let mut resolution = lookup.resolution(&costs.snapshot);
+        let current = inferred_provider(model, &resolution);
+        if let Some(&slug) = costs.providers.get(model) {
+            let mut hints = ModelCatalog::default();
+            add_provider_hint(&mut hints, model, slug);
+            resolution.catalog = &hints;
+            if let Some(provider) = inferred_provider(model, &resolution) {
+                return Some(provider.slug().to_owned());
+            }
+        }
+        current.map(|provider| provider.slug().to_owned())
     })
 }
 

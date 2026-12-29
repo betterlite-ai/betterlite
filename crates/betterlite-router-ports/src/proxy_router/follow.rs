@@ -27,13 +27,13 @@ use uuid::Uuid;
 
 use super::build::seeded_registry;
 use super::construction::{
-    ConfigPolicy, INFERENCE, NO_FETCH, NoFetch, NoFetchError, RouterCosts, add_provider_hints,
-    registered_cost_map,
+    ConfigPolicy, NO_FETCH, NoFetch, NoFetchError, RouterCosts, registered_cost_map,
 };
 use super::error::ProxyRouterError;
 use super::model_info::{
     MODEL_INFO_CAPACITY, RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot,
 };
+use super::parameters::{deployment_hint, remember_catalog};
 use super::router::ProxyRouter;
 
 type UpdateError = CatalogError<NoFetchError>;
@@ -84,17 +84,13 @@ fn resolver_snapshot(
         .map(|input| &input.litellm_params);
     for params in live.chain(pending) {
         if let Some(Json::Text(model)) = params.get("model") {
-            add_provider_hints(&mut catalog, model, |name| {
-                INFERENCE.iter().find_map(|&(set, provider)| {
-                    sets.sets.get(&set)?.contains(name).then_some(provider)
-                })
-            });
+            deployment_hint(&mut catalog, model, sets);
         }
     }
     if let Err(error) = validate_history(sets) {
         tracing::warn!(%error, "retaining only current and deployed provider memberships");
         *sets = ProviderModelSets::default();
-        sets.add_known_models(&catalog);
+        remember_catalog(sets, &catalog);
     }
     Arc::new(CatalogSnapshot {
         catalog: Arc::new(catalog),

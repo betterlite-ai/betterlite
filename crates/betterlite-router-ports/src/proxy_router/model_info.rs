@@ -132,6 +132,7 @@ impl<'router, 'view> InstalledRouter<'router, 'view> {
     pub fn new(router: &'router ProxyRouter) -> Self {
         let registry = router
             .registry
+            .held
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         Self {
