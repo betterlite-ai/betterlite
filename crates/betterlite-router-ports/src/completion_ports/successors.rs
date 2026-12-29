@@ -14,8 +14,8 @@ use betterlite_router::fallback_attempts::engine::{FailedHop, Walk};
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::metadata::request_metadata;
 use betterlite_router::fallback_categories::contracts::{
-    FallbackFailure, FallbackSuccessor, FallbackTarget as PolicyTarget, MetadataBucket,
-    OrderExternal, OrderFallbacks, OrdinaryFallbacks, SuccessorRequest, TargetSource,
+    FallbackFailure, FallbackSuccessor, MetadataBucket, OrderExternal, OrderFallbacks,
+    OrdinaryFallbacks, SuccessorRequest, TargetSource,
 };
 use betterlite_router::fallback_categories::decide::decide;
 use betterlite_router::fallback_plans::groups::{
@@ -24,14 +24,14 @@ use betterlite_router::fallback_plans::groups::{
 use betterlite_router::router_predicates::JsonMap;
 use betterlite_sdk::router_completion::types::RouterError;
 
-use super::chains::{ChainState, ParsedChains, resolve};
+use super::chains::{
+    ChainState, NestedChains, OrderCache, Ordered, ParsedChains, Targets, resolve,
+};
 use super::errors::{EXCLUDED_IDS, integer, text};
 use super::fallback_helpers::Source;
 use super::fallback_support::{fallback_error, provider_failure};
 use crate::call_ports::fallbacks::WalkErrors;
 use crate::proxy_router::indexes::RouterIndexes;
-
-type Targets = Arc<[FallbackTarget]>;
 
 pub(super) struct Successors {
     pub(super) source: Arc<Source>,
@@ -40,12 +40,14 @@ pub(super) struct Successors {
     weighted: bool,
     client_targets: Targets,
     groups: BTreeMap<usize, Targets>,
+    orders: OrderCache,
+    nested: NestedChains,
 }
 
 enum Next {
     Stop,
     Run(Targets),
-    Ordered(Vec<FallbackTarget>, Targets),
+    Ordered(Ordered, Targets),
     Weighted(Vec<FallbackTarget>, weighted::Exclusions),
 }
 
@@ -92,17 +94,19 @@ impl<'chain> Resolved<'chain> {
 impl Successors {
     pub(super) fn new(source: Arc<Source>, errors: Arc<Mutex<WalkErrors>>, weighted: bool) -> Self {
         let client_targets = if source.chains.client_format {
-            source.chains.client_targets()
+            ParsedChains::client_targets(source.chains.fallbacks.as_deref())
         } else {
-            Vec::new()
+            Arc::default()
         };
         Self {
             source,
             errors,
             returned: None,
             weighted,
-            client_targets: Arc::from(client_targets),
+            client_targets,
+            nested: NestedChains::default(),
             groups: BTreeMap::new(),
+            orders: OrderCache::default(),
         }
     }
 
@@ -166,14 +170,12 @@ impl Successors {
         failed: &mut FailedHop<'_>,
         walk: &Walk<'_, '_>,
     ) -> Result<Next, FallbackError> {
-        if failed.depth >= failed.max_fallbacks {
-            return Ok(Next::Stop);
-        }
         let state = request_metadata(failed.request);
         let group = failed.group.as_deref();
-        let lookup = fallback_lookup_groups(&state, group);
-        let chains = Arc::clone(&self.source.chains);
-        let resolved = Self::resolved(&chains, &lookup, walk);
+        let (chains, client) =
+            self.nested
+                .for_hop(&self.source, &self.client_targets, failed, walk)?;
+        let resolved = Self::resolved(&chains, &fallback_lookup_groups(&state, group), walk);
         let selected = get_pre_routing_selection(&state);
         let order_group = selected.or(group).unwrap_or_default();
         let indexes = self.source.router.indexes_snapshot();
@@ -181,73 +183,76 @@ impl Successors {
         let levels: Vec<_> = deployments.iter().map(OrderedDeployment::order).collect();
         let pool = weighted::Pool::load(self, failed, &indexes, &deployments).await;
         let class = failed.error.class();
-        let request = SuccessorRequest {
+        let order = OrderFallbacks {
+            model_group: order_group,
+            deployment_orders: &levels,
+            current_target: failed.request.get("_target_order").and_then(integer),
+            external: resolved.external(),
+        };
+        let decision = decide(&SuccessorRequest {
             failure: failure_of(&class),
             original_model_group: group,
             disable_fallbacks: fallbacks_disabled_for_request(&state, chains.disabled),
             guardrail_intervention: matches!(class, ErrorClass::GuardrailRaised(_)),
-            order: OrderFallbacks {
-                model_group: order_group,
-                deployment_orders: &levels,
-                current_target: failed.request.get("_target_order").and_then(integer),
-                external: resolved.external(),
-            },
+            order,
             weighted_failover: pool.plan(failed, self.weighted),
             context_window: resolved.window.chain(),
             content_policy: resolved.policy.chain(),
             ordinary: resolved.ordinary(),
-        };
-        let decision = decide(&request);
+        });
         failed.request.shift_remove(EXCLUDED_IDS);
-        self.targets_for(decision, &resolved, failed.request, pool.bucket)
+        Ok(self.targets_for(
+            (decision, pool.bucket),
+            &resolved,
+            failed.request,
+            (order, client),
+        ))
     }
 
     fn targets_for(
         &mut self,
-        decision: FallbackSuccessor,
+        (decision, bucket): (FallbackSuccessor, MetadataBucket),
         resolved: &Resolved<'_>,
         request: &mut JsonMap,
-        bucket: MetadataBucket,
-    ) -> Result<Next, FallbackError> {
+        (order, client): (OrderFallbacks<'_>, Targets),
+    ) -> Next {
         match decision {
-            FallbackSuccessor::Stop(_) => Ok(Next::Stop),
+            FallbackSuccessor::Stop(_) => Next::Stop,
             FallbackSuccessor::RunWeightedFailover {
                 targets,
                 excluded_deployment_ids,
-            } => Ok(weighted::targets(
-                request,
-                bucket,
-                targets,
-                excluded_deployment_ids,
-            )),
-            FallbackSuccessor::RunClientFallbacks => {
-                Ok(Next::Run(Arc::clone(&self.client_targets)))
-            }
+            } => weighted::targets(request, bucket, targets, excluded_deployment_ids),
+            FallbackSuccessor::RunClientFallbacks => Next::Run(client),
             FallbackSuccessor::RunTargets { source, .. } => {
-                Ok(Next::Run(self.shared(resolved.source(source))))
+                Next::Run(self.shared(resolved.source(source)))
             }
             FallbackSuccessor::RunOrder {
-                targets,
                 client_fallbacks_after,
+                ..
             } => {
                 let tail = if client_fallbacks_after {
-                    Arc::clone(&self.client_targets)
+                    client
                 } else {
                     self.shared(&resolved.ordinary)
                 };
-                Ok(Next::Ordered(order_targets(&targets)?, tail))
+                let orders = self.orders.remaining(
+                    order.model_group,
+                    order.deployment_orders,
+                    order.current_target,
+                );
+                Next::Ordered(orders, tail)
             }
         }
     }
 
-    fn shared(&mut self, state: &ChainState<'_>) -> Targets {
+    pub(super) fn shared(&mut self, state: &ChainState<'_>) -> Targets {
         let ChainState::Resolved(found) = state else {
             return Arc::default();
         };
         let Some(first) = state.targets().first() else {
             return Arc::default();
         };
-        // A resolved group supplies its entire list. The source keeps the plan addresses stable.
+        // A resolved group supplies its entire list. The source and nested cache keep addresses stable.
         let key = from_ref(*first).addr();
         let cached = self
             .groups
@@ -265,25 +270,4 @@ const fn failure_of(class: &ErrorClass) -> FallbackFailure {
     } else {
         FallbackFailure::Ordinary
     }
-}
-
-// {"model": order_model_group, "_target_order": o} for each order level above the one already tried
-fn order_targets(targets: &[PolicyTarget]) -> Result<Vec<FallbackTarget>, FallbackError> {
-    let mut run = Vec::new();
-    for target in targets {
-        let Some(level) = target.target_order else {
-            continue;
-        };
-        let mut fields = JsonMap::new();
-        fields.insert(String::from("model"), Json::Text(target.model.clone()));
-        let order = Json::Number(serde_json::Number::from(level));
-        fields.insert(String::from("_target_order"), order);
-        let entry = serde_json::to_string(&Json::Object(fields))
-            .and_then(|encoded| serde_json::from_str::<FallbackTarget>(&encoded))
-            .map_err(|error| {
-                FallbackError::Provider(Box::new(provider_failure(RouterError::from(error))))
-            })?;
-        run.push(entry);
-    }
-    Ok(run)
 }
