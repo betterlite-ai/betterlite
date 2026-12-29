@@ -218,10 +218,9 @@ where
         let published: Vec<MCPServer> = registered.values().cloned().collect();
         let discover = !openapi_tools.is_empty();
         held.db_servers = registered;
-        self.tools.publish_tools(
-            ToolChange::Reload(openapi_tools, server_names(&held, &self.builder.prefixes)),
-            &self.owners,
-        );
+        let names = server_names(&held, &self.builder.prefixes);
+        let change = ToolChange::Reload(openapi_tools, names);
+        self.tools.publish_tools(change, &self.owners);
         drop(held);
         // ast-grep-ignore: no-long-names
         warn_on_shared_identifier_prefixes(&published);
