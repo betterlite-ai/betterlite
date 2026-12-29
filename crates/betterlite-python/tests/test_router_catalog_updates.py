@@ -45,6 +45,13 @@ REFERENCE_LATENCY: Final = STRATEGIES.RoutingStrategy["LATENCY_BASED"]
 BAD_ARGS: Final[dict[str, JsonValue]] = {"confidence_threshold_low": 0.8}
 LISTS: Final = ("fallbacks", "context_window_fallbacks")
 CHAIN: Final[list[JsonValue]] = [{"red": ["blue"]}]
+DEVELOPMENT_ROWS: Final[list[dict[str, JsonValue]]] = [
+    {
+        "model_name": "red", "litellm_params": PARAMS.copy(),
+        "model_info": {"id": "dev", "supported_environments": ["development"]},
+    },
+    {"model_name": "blue", "litellm_params": PARAMS.copy(), "model_info": {"id": "other"}},
+]
 
 
 @pytest.fixture(autouse=False)
@@ -819,11 +826,7 @@ def test_settings_pre_checks(routers: tuple[Router, Peer]) -> None:
 @pytest.fixture(autouse=False)
 def development_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, JsonValue]]:
     monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
-    return [
-        {"model_name": "red", "litellm_params": PARAMS.copy(),
-         "model_info": {"id": "dev", "supported_environments": ["development"]}},
-        {"model_name": "blue", "litellm_params": PARAMS.copy(), "model_info": {"id": "other"}},
-    ]
+    return deepcopy(DEVELOPMENT_ROWS)
 
 
 @pytest.mark.parametrize("include_inactive", [False, True])
