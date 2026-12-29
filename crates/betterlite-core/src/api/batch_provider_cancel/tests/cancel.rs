@@ -1,12 +1,17 @@
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+use betterlite_config::sections::Section as _;
+use betterlite_config::sections::batch_provider_cancel::Raw;
 use betterlite_openai::batches::records::BatchStatus;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::SecretString;
 
 use crate::api::api_boundaries::ApiLimits;
-use crate::api::resource_sdk_settings::live_chains::fixtures::environment_only;
+use crate::api::resource_sdk_settings::live_chains::fixtures::{
+    environment_only, live_environment,
+};
 use crate::api::resource_sdk_settings::timeout::{
     FineTuningTimeout, StructuredTimeout, TimeoutValue,
 };
@@ -290,15 +295,16 @@ async fn batch_cancel_reads_the_azure_api_key() {
 }
 
 #[tokio::test]
-async fn batch_cancel_resolves_the_azure_ad_token() {
-    let mut settings = base_settings();
-    settings.azure_ad_token = Some(SecretString::from("env-token".to_owned()));
+async fn batch_cancel_sends_only_the_call_azure_ad_token() {
+    let environment = BTreeMap::from([("AZURE_AD_TOKEN".to_owned(), "env-token".to_owned())]);
+    let settings = Raw::default().convert(&environment).unwrap();
+    let secrets = live_environment(environment);
     let mut params = base_params();
-    params.azure_ad_token = Some(SecretString::from("param-token".to_owned()));
+    params.azure_ad_token = Some(SecretString::from("param-token"));
     let Recorded::Azure {
         azure_ad_token: param_token,
         ..
-    } = first_call(settings.clone(), "azure", params).await
+    } = first_call_with(settings.clone(), "azure", params, secrets.clone()).await
     else {
         panic!("azure takes its branch");
     };
@@ -306,13 +312,19 @@ async fn batch_cancel_resolves_the_azure_ad_token() {
     let mut empty = base_params();
     empty.azure_ad_token = Some(SecretString::from(String::new()));
     let Recorded::Azure {
-        azure_ad_token: env_token,
+        azure_ad_token: empty_token,
         ..
-    } = first_call(settings, "azure", empty).await
+    } = first_call_with(settings.clone(), "azure", empty, secrets.clone()).await
     else {
         panic!("azure takes its branch");
     };
-    assert_eq!(env_token.as_deref(), Some("env-token"));
+    assert_eq!(empty_token, None);
+    let Recorded::Azure { azure_ad_token, .. } =
+        first_call_with(settings, "azure", base_params(), secrets).await
+    else {
+        panic!("azure takes its branch");
+    };
+    assert_eq!(azure_ad_token, None);
 }
 
 #[tokio::test]
