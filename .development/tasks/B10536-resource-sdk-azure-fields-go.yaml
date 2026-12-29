@@ -45,6 +45,7 @@ description: >-
   value a test still needs goes into the LiveSecrets map the way the predecessor tasks' tests do.
 scope:
   paths:
+    - "crates/betterlite-config/src/sections/azure_credentials.rs"
     - "crates/betterlite-server/src/server/inputs/memory.rs"
     - "crates/betterlite-server/src/api/video_character_routes/tests/upstream.rs"
     - "crates/betterlite-server/src/api/video_character_routes/sdk.rs"
