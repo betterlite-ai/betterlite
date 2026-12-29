@@ -810,11 +810,7 @@ def test_settings_pre_checks(routers: tuple[Router, Peer]) -> None:
 @pytest.fixture(autouse=False)
 def development_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, JsonValue]]:
     monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
-    info: dict[str, JsonValue] = {"id": "dev", "supported_environments": ["development"]}
-    return [
-        {"model_name": "red", "litellm_params": PARAMS.copy(), "model_info": info},
-        {"model_name": "blue", "litellm_params": PARAMS.copy(), "model_info": {"id": "other"}},
-    ]
+    return deepcopy(cases.DEVELOPMENT_ROWS)
 
 
 @pytest.mark.parametrize("include_inactive", [False, True])
@@ -873,15 +869,19 @@ def test_settings_delete_metadata(restricted: tuple[Router, Peer]) -> None:
         assert router.get_model_list("red") == router.get_model_list() == expected
 
 
-def test_settings_wildcard_id(development_rows: list[dict[str, JsonValue]]) -> None:
+def test_settings_wildcard_id(
+    development_rows: list[dict[str, JsonValue]], routers: tuple[Router, Peer],
+) -> None:
     development_rows[0]["model_name"] = "red-*"
-    router = Router(development_rows)
+    router, reference = Router(deepcopy(development_rows)), routers[1]
+    reference.set_model_list(development_rows)
     stored = router.model_list[0]
-    before = deepcopy(stored)
     assert router.delete_deployment("other") is not None
-    assert router.model_list == [before]
+    assert reference.delete_deployment("other") is not None
+    assert router.model_list == reference.model_list == [stored]
     same = cases.deployment("red-*", "dev", {"supported_environments": ["development"]}, **PARAMS)
-    assert router.upsert_deployment(same) is None
+    peer = MODELS.Deployment(**same.model_dump(exclude_none=True))
+    assert router.upsert_deployment(same) is reference.upsert_deployment(peer) is None
     assert router.model_list[0] is stored
 
 

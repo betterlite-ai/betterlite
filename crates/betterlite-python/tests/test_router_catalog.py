@@ -55,6 +55,13 @@ RANKED_ROWS: Final[list[dict[str, JsonValue]]] = [
 MINI: Final = "openai/gpt-4o-mini"
 GPT: Final = "openai/gpt-4o"
 PARAMS: Final[dict[str, JsonValue]] = {"model": GPT, "api_key": GOOD_KEY}
+DEVELOPMENT_ROWS: Final[list[dict[str, JsonValue]]] = [
+    {
+        "model_name": "red", "litellm_params": PARAMS.copy(),
+        "model_info": {"id": "dev", "supported_environments": ["development"]},
+    },
+    {"model_name": "blue", "litellm_params": PARAMS.copy(), "model_info": {"id": "other"}},
+]
 POOL: Final = RoutingGroup(group_name="pool", models=["red"], routing_strategy="simple-shuffle")
 PRIORITY: Final = RoutingGroup(
     group_name="pool", models=["red"], routing_strategy="priority", model_priorities={"red": 1},
