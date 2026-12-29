@@ -184,3 +184,17 @@ async fn routing_reads_live_owners() {
     assert!(route.exposes_tool(&server, "serialize"));
     assert_eq!(route.server_for_tool_name(name).as_ref(), Some(&server));
 }
+
+#[test]
+fn serialization_keeps_source() {
+    use super::{Arc, InternalError};
+    let json = Arc::new(serde_json::from_str::<String>("{").unwrap_err());
+    let cause = ExecutionError::<RestAccessError>::Internal {
+        error_type: "SerializationError".to_owned(),
+        source: InternalError::Serialization(Arc::clone(&json)),
+    };
+    let ToolCallFailure::Serialization(source) = ToolCallFailure::from(&cause) else {
+        panic!("serialization cause lost")
+    };
+    assert!(Arc::ptr_eq(&source, &json));
+}

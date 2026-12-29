@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::{collections::BTreeMap, convert::Infallible, slice};
+use std::{collections::BTreeMap, convert::Infallible};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -253,10 +253,7 @@ async fn scoped_denial_and_missing_grant() {
     assert!(error.detail.contains("not allowed"));
 }
 
-fn auth() -> UserAPIKeyAuth {
-    let data=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"],"mcp_tool_search_enabled":true}}"#).unwrap();
-    UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap()
-}
+use super::super::tests::authorized_user as auth;
 
 fn local_scope(server: Option<&str>) -> McpRequestScope {
     McpRequestScope {
@@ -824,21 +821,35 @@ async fn configured_search_limit(#[case] limit: u16, #[case] invalid: bool) {
     );
 }
 
-use crate::api::mcp_rest_tool_execution::ports::ExecuteToolCall;
+use super::super::tests::{ManagedProbe, install_managed};
 use crate::api::mcp_rest_tools::{error::ToolFetchError, ports::ServerToolsRequest};
 use crate::routes::tests::state_for;
 use betterlite_config::loader::ConfigLoader;
 
 #[rstest]
-#[case::scalar(None, None, "/gateway")]
-#[case::override_root(Some("/tenant"), None, "/tenant")]
-#[case::proxy(
+#[case::scalar_direct(None, None, "/gateway", false)]
+#[case::scalar_virtual(None, None, "/gateway", true)]
+#[case::override_direct(Some("/tenant"), None, "/tenant", false)]
+#[case::override_virtual(Some("/tenant"), None, "/tenant", true)]
+#[case::proxy_direct(
     Some("/tenant"),
     Some("https://proxy.example/edge"),
-    "https://proxy.example/edge"
+    "https://proxy.example/edge",
+    false
+)]
+#[case::proxy_virtual(
+    Some("/tenant"),
+    Some("https://proxy.example/edge"),
+    "https://proxy.example/edge",
+    true
 )]
 #[tokio::test]
-async fn byok_roots(#[case] root: Option<&str>, #[case] proxy: Option<&str>, #[case] base: &str) {
+async fn byok_roots(
+    #[case] root: Option<&str>,
+    #[case] proxy: Option<&str>,
+    #[case] base: &str,
+    #[case] nested: bool,
+) {
     use crate::api::mcp_rest_tools::ports::ToolListPorts as _;
     let mut lookup = BTreeMap::from([("SERVER_ROOT_PATH".to_owned(), "/gateway".to_owned())]);
     lookup.extend(proxy.map(|url| ("PROXY_BASE_URL".to_owned(), url.to_owned())));
@@ -848,14 +859,7 @@ async fn byok_roots(#[case] root: Option<&str>, #[case] proxy: Option<&str>, #[c
     let ports = ports_for(&state_for(&config));
     let mut server = tool_server();
     server.fields.is_byok = true;
-    let registry = &ports.mcp.core.registry;
-    *registry.servers.write().await = registry_with(server.clone(), Vec::new());
-    registry
-        .owners
-        .write()
-        .unwrap()
-        .mapping
-        .insert("serialize".to_owned(), "toolsrv".to_owned());
+    install_managed(&ports, &server).await;
     let expected = format!("Bearer resource_metadata=\"{base}/v1/mcp/oauth/protected-resource\"");
     let caller = auth();
     let listing = ServerToolsRequest {
@@ -872,57 +876,19 @@ async fn byok_roots(#[case] root: Option<&str>, #[case] proxy: Option<&str>, #[c
     assert!(
         matches!(failed,ToolFetchError::UpstreamAuth(challenge) if challenge.status_code==401 && challenge.www_authenticate.as_ref()==Some(&expected))
     );
-    byok_calls(&ports, &server, &caller, root, &expected).await;
+    let probe = ManagedProbe {
+        ports: &ports,
+        server: &server,
+        caller: &caller,
+        root,
+        arguments: &RequestData::new(),
+    };
+    let failure = probe
+        .reject(nested, ports.failure_log(&RequestData::new()).as_ref())
+        .await;
+    check_byok_challenge(&failure, &expected);
 }
 
-async fn byok_calls(
-    ports: &Ports,
-    server: &MCPServer,
-    caller: &UserAPIKeyAuth,
-    root: Option<&str>,
-    expected: &str,
-) {
-    let data = RequestData::new();
-    let log = ports.failure_log(&data);
-    let guardrail_context = &GuardrailContext::default();
-    let direct = ExecuteToolCall {
-        name: "serialize",
-        arguments: &data,
-        root,
-        log: log.logging(),
-        client_ip: None,
-        allowed_servers: slice::from_ref(server),
-        requested_server_id: "toolsrv",
-        auth: Some(caller),
-        mcp_auth_header: None,
-        server_auth_headers: &BTreeMap::new(),
-        oauth2_headers: None,
-        raw_headers: &[],
-        guardrail_context,
-        request_data: &data,
-        start_time: Utc::now().fixed_offset(),
-    };
-    let first = Box::pin(ports.execute_mcp_tool(direct)).await.unwrap_err();
-    check_byok_challenge(&first, expected);
-    let nested = VirtualToolCallRequest {
-        tool_name: "toolsrv-serialize",
-        arguments: &data,
-        root,
-        log: log.as_ref(),
-        client_ip: None,
-        auth: caller,
-        mcp: &McpRequestHeaders {
-            raw_headers: BTreeMap::new(),
-            mcp_auth_header: None,
-            server_auth_headers: BTreeMap::new(),
-        },
-        oauth2_headers: &BTreeMap::new(),
-        guardrail_context,
-        request_data: &data,
-    };
-    let second = Box::pin(ports.virtual_tool_call(nested)).await.unwrap_err();
-    check_byok_challenge(&second, expected);
-}
 fn check_byok_challenge(failure: &ToolCallFailure, expected: &str) {
     let ToolCallFailure::Http {
         status, headers, ..
@@ -932,4 +898,66 @@ fn check_byok_challenge(failure: &ToolCallFailure, expected: &str) {
     };
     assert_eq!(*status, 401);
     assert_eq!(headers["WWW-Authenticate"], expected);
+}
+
+#[rstest]
+#[case::direct(false)]
+#[case::virtual_call(true)]
+#[tokio::test]
+async fn missing_user_environment(#[case] nested: bool) {
+    let services = ports();
+    let server = serde_json::from_str::<MCPServer>(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http","url":"http://127.0.0.1:1","static_headers":{"x-token":"${TOKEN}"},"env_vars":[{"name":"TOKEN","scope":"user"}]}"#).unwrap();
+    let fields = serde_json::from_str(r#"{"object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"],"mcp_tool_search_enabled":true}}"#).unwrap();
+    let caller = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    install_managed(&services, &server).await;
+    let data = RequestData::new();
+    let probe = ManagedProbe {
+        ports: &services,
+        server: &server,
+        caller: &caller,
+        root: None,
+        arguments: &data,
+    };
+    let failure = probe
+        .reject(nested, services.failure_log(&data).as_ref())
+        .await;
+    assert_eq!(failure.reply(None).status, 412);
+    let ToolCallFailure::MissingUserEnvVars(detail) = failure else {
+        panic!("expected missing env vars");
+    };
+    assert_eq!(detail.error, "missing_user_env_vars");
+    assert_eq!(detail.server_id, "toolsrv");
+    assert_eq!(detail.server_name.as_deref(), Some("toolsrv"));
+    assert_eq!(detail.missing, ["TOKEN"]);
+    assert_eq!(detail.setup_url, "/ui/mcp-servers?fill_env_vars=toolsrv");
+}
+
+#[rstest]
+#[case::direct(false)]
+#[case::virtual_call(true)]
+#[tokio::test]
+async fn deep_arguments_keep_object(#[case] virtual_call: bool) {
+    use super::super::tests::filtered_ports;
+    let services = filtered_ports("pre_mcp_call").await;
+    let server = tool_server();
+    install_managed(&services, &server).await;
+    let nested = (0..101_usize).fold(Json::Text("safe".to_owned()), |child, _level| {
+        Json::List(vec![child])
+    });
+    let args = RequestData::from([("nested".to_owned(), nested)]);
+    let probe = ManagedProbe {
+        ports: &services,
+        server: &server,
+        caller: &auth(),
+        root: None,
+        arguments: &args,
+    };
+    let failure = probe
+        .reject(virtual_call, services.failure_log(&args).as_ref())
+        .await;
+    let ToolCallFailure::Http { status, detail, .. } = failure else {
+        panic!("expected guardrail rejection");
+    };
+    assert_eq!(status, 400);
+    assert!(detail["error"].as_str().unwrap().contains("nests deeper"));
 }

@@ -3,7 +3,7 @@ use super::{
     Ports, call,
     catalog::WarmUp,
     execution::{Local, Managed, byok},
-    guard::CallHooks,
+    guard::Post,
     logs::callback_data,
     tokens::{Database, rows},
 };
@@ -15,18 +15,21 @@ use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::registry::tool_owner::{ToolOwnerLookups as _, server_exposes_tool};
 use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::server_utils::env_vars::MCPMissingUserEnvVarsError;
 use betterlite_mcp::server_utils::prefixes::{PrefixPolicy, iter_known_server_prefixes};
 use betterlite_models::decisions::Json;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::catalog_guard::headers::HeaderSanitizeContext;
 use betterlite_server_mcp::mcp::ops_execution::call::CallToolRequest;
-use betterlite_server_mcp::mcp::ops_execution::error::ExecutionError;
+use betterlite_server_mcp::mcp::ops_execution::error::{ExecutionError, InternalError};
 use betterlite_server_mcp::mcp::ops_execution::execute::Operations;
 use betterlite_server_mcp::mcp::ops_execution::logging::{LogError, ToolCallLog};
 use betterlite_server_mcp::mcp::ops_execution::route::Routing;
 use betterlite_server_mcp::mcp::ops_execution::types::{
     Call, RequestData, StandardLoggingMcpToolCall,
 };
+use betterlite_server_mcp::mcp::tool_call::error::CallError;
+use betterlite_server_mcp::mcp::upstream_client::environment::EnvError;
 use std::{
     mem::take,
     sync::{Arc, Mutex, PoisonError},
@@ -41,13 +44,25 @@ impl From<&ExecutionError<RestAccessError>> for ToolCallFailure {
             ExecutionError::Cancelled => Self::from_log(LogError::Cancelled),
             ExecutionError::Log(log) => Self::from_log(log.clone()),
             ExecutionError::Access(access) => Self::from_access(access.clone()),
-            ExecutionError::Internal {
-                error_type,
-                message,
-            } => Self::Internal {
-                error_type: error_type.clone(),
-                message: message.clone(),
-            },
+            ExecutionError::Internal { error_type, source } => {
+                if let InternalError::Call(call) = source
+                    && let CallError::Environment(EnvError::Missing(missing)) = call.as_ref()
+                {
+                    return Self::missing_user_env_vars(MCPMissingUserEnvVarsError {
+                        server_id: missing.server_id.clone(),
+                        server_name: missing.server_name.clone(),
+                        missing: missing.missing.clone(),
+                        setup_url: missing.setup_url.clone(),
+                    });
+                }
+                if let InternalError::Serialization(json) = source {
+                    return Self::Serialization(Arc::clone(json));
+                }
+                Self::Internal {
+                    error_type: error_type.clone(),
+                    message: source.to_string(),
+                }
+            }
             failure @ (ExecutionError::Http { .. } | ExecutionError::PreCheck(_)) => {
                 match failure.http_response() {
                     Some(response) => Self::Http {
@@ -133,11 +148,11 @@ pub(super) async fn execute(
             failure: OnceCell::new(),
         },
         warm_up,
-        post: ports,
+        post: Post(ports, logger.as_deref()),
         log: details,
         byok: byok(ports, db.as_ref(), root_path),
         access: ports,
-        hooks: Some(&CallHooks(Arc::clone(&ports.hooks))),
+        hooks: Some(ports.hooks.as_ref()),
         request_logger: logger.as_deref(),
         header_context: &HeaderSanitizeContext::from(&scan),
     };

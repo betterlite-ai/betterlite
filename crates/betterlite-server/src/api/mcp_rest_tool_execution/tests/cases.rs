@@ -506,6 +506,7 @@ fn log_http_error_keeps_its_status() {
     };
     let failure = ToolCallFailure::from_log(LogError::Guardrail(hook));
     assert_eq!(failure.reply(None).status, 502);
+    assert!(matches!(&failure, ToolCallFailure::Http {detail,..} if detail == "upstream"));
     assert_eq!(failure.call_failure().error_type, "HTTPException");
 }
 

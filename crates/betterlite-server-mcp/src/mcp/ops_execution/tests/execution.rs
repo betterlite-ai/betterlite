@@ -16,7 +16,7 @@ use super::support::{
     tool_call_request, upstream_auth_fixture,
 };
 use crate::mcp::hook_payloads::ToolArguments;
-use crate::mcp::ops_execution::error::{ExecutionError, USER_NOT_ALLOWED};
+use crate::mcp::ops_execution::error::{ExecutionError, InternalError, USER_NOT_ALLOWED};
 use crate::mcp::ops_execution::local::LocalToolError;
 use crate::mcp::ops_execution::managed::ManagedError;
 use crate::mcp::ops_execution::route::tool_allowed;
@@ -870,17 +870,11 @@ async fn managed_failure_maps_to_an_internal_error() {
     let error = execute(&harness, "srv-read", &call_arguments, &allowed)
         .await
         .expect_err("the manager failure propagates");
-    let ExecutionError::Internal {
-        error_type,
-        message,
-    } = &error
-    else {
+    let ExecutionError::Internal { error_type, .. } = &error else {
         panic!("a manager failure is an internal error");
     };
-    assert_eq!(
-        (error_type.as_str(), message.as_str()),
-        ("MCPError", "upstream broke")
-    );
+    assert_eq!(error_type, "MCPError");
+    assert_eq!(error.to_string(), "upstream broke");
     let response = error.http_response().expect("a 500 response");
     assert_eq!(response.status, 500_u16);
 }
@@ -969,7 +963,7 @@ fn managed_access_errors() {
     let missing = DispatchError::Precheck(PreCheckError::Access(store));
     let unavailable = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(missing)));
     assert!(
-        matches!(unavailable,ExecutionError::Internal{error_type,message} if error_type=="RestAccessError" && message=="offline")
+        matches!(unavailable,ExecutionError::Internal{error_type,source} if error_type=="RestAccessError" && source.to_string()=="offline")
     );
 }
 
@@ -989,11 +983,12 @@ fn managed_non_http_failure_keeps_its_message() {
     let failure = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(dispatch)));
     let ExecutionError::Internal {
         error_type,
-        message,
+        source: InternalError::Call(source),
     } = failure
     else {
         panic!("invalid configuration should be an internal error")
     };
     assert_eq!(error_type, "MCPError");
-    assert_eq!(message, "invalid max_concurrent_requests: -1");
+    assert_eq!(source.to_string(), "invalid max_concurrent_requests: -1");
+    assert!(matches!(*source, CallError::InvalidLimit(-1)));
 }

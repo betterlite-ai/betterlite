@@ -1,4 +1,5 @@
 use std::error::Error as StdError;
+use std::sync::Arc;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::client::tools::result::ToolCallResult;
@@ -44,8 +45,21 @@ where
     Cancelled,
     #[error("the key and team tool permission could not be read: {0}")]
     Access(#[source] Access),
-    #[error("{message}")]
-    Internal { error_type: String, message: String },
+    #[error("{source}")]
+    Internal {
+        error_type: String,
+        source: InternalError,
+    },
+}
+
+#[derive(Debug, Error)]
+pub enum InternalError {
+    #[error("{0}")]
+    Call(#[source] Box<CallError>),
+    #[error("{0}")]
+    Serialization(#[source] Arc<serde_json::Error>),
+    #[error("{0}")]
+    Message(String),
 }
 
 impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
@@ -115,18 +129,24 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
             DispatchError::Call(
                 CallError::Spec(source) | CallError::Auth(AuthError::Spec(source)),
             ) => Self::from_http(McpHttpError::from(raise_public(&source))),
-            DispatchError::Call(failure) => Self::call_response(&failure),
+            DispatchError::Call(failure) => Self::call_response(failure),
         }
     }
 
-    fn call_response(error: &CallError) -> Self {
+    fn call_response(error: CallError) -> Self {
         if let CallError::NotFound(_) = error {
             return Self::http(404, JsonValue::String(error.to_string()));
         }
         match error.http_response() {
             Ok(Some(response)) => Self::from_http(response),
-            Ok(None) => Self::internal("MCPError", error.to_string()),
-            Err(source) => Self::internal("SerializationError", source.to_string()),
+            Ok(None) => Self::Internal {
+                error_type: "MCPError".to_owned(),
+                source: InternalError::Call(Box::new(error)),
+            },
+            Err(source) => Self::Internal {
+                error_type: "SerializationError".to_owned(),
+                source: InternalError::Serialization(Arc::new(source)),
+            },
         }
     }
 
@@ -182,7 +202,7 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
     pub fn internal(error_type: &str, message: String) -> Self {
         Self::Internal {
             error_type: error_type.to_owned(),
-            message,
+            source: InternalError::Message(message),
         }
     }
 
@@ -207,9 +227,9 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
                     .collect(),
             }),
             Self::PreCheck(error) => precheck_response(error),
-            Self::Internal { message, .. } => Some(McpHttpError {
+            Self::Internal { source, .. } => Some(McpHttpError {
                 status: INTERNAL_STATUS,
-                detail: JsonValue::String(message.clone()),
+                detail: JsonValue::String(source.to_string()),
                 headers: Vec::new(),
             }),
             Self::Access(error) => Some(McpHttpError {

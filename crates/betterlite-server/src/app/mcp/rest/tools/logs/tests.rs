@@ -115,54 +115,69 @@ async fn forwards_failure_to_proxy() {
     assert!(hooks.failure_logging().is_empty());
 }
 
+use rstest::rstest;
+
+#[rstest]
+#[case::direct(false)]
+#[case::virtual_call(true)]
 #[tokio::test]
-async fn callback_state_keeps_tool_and_block() {
-    use super::super::tests::tool_server;
-    use betterlite_server_mcp::mcp::ops_execution::types::StandardLoggingMcpToolCall;
-    let ports = ports();
+async fn callback_state_keeps_tool_and_block(#[case] nested: bool) {
+    use super::super::tests::{
+        ManagedProbe, authorized_user, filtered_ports, install_managed, tool_server,
+    };
+    let services = filtered_ports("pre_mcp_call").await;
+    let mut server = tool_server();
+    server.fields.mcp_info = Some(
+        serde_json::from_str(
+            r#"{"server_name":"toolsrv","mcp_server_cost_info":{"input_cost_per_token":0.5}}"#,
+        )
+        .unwrap(),
+    );
+    install_managed(&services, &server).await;
     let log = Log {
-        server: Arc::clone(&ports.state),
+        server: Arc::clone(&services.state),
         pending: Arc::new(Mutex::new(Some(log_state()))),
         data: RequestData::new(),
         failed: OnceCell::new(),
     };
-    let mut metadata = StandardLoggingMcpToolCall::with_server(
-        "echo",
-        "toolsrv",
-        &RequestData::new(),
-        Some("session".to_owned()),
-        &tool_server(),
-    );
-    metadata.mcp_server_cost_info = Some(serde_json::from_str(r#"{"cost":4}"#).unwrap());
-    log.set_tool_metadata(&metadata, "MCP: toolsrv-echo");
-    let writer = log.request_logger().unwrap();
-    let data=serde_json::from_str(r#"{"metadata":{"standard_logging_guardrail_information":[{"guardrail_name":"test","guardrail_status":"blocked"}]}}"#).unwrap();
-    writer.sync_records(&data).unwrap();
-    writer.sync_records(&data).unwrap();
-    let snapshot = writer.data().unwrap();
-    let records = &snapshot["litellm_params"]["metadata"]["standard_logging_guardrail_information"];
-    assert_eq!(records[0]["guardrail_status"], "blocked");
-    assert_eq!(
-        snapshot["litellm_params"]["metadata"]["standard_logging_guardrail_information"],
-        snapshot["model_call_details"]["litellm_params"]["metadata"]["standard_logging_guardrail_information"]
-    );
-    let failure = CallFailure::new("GuardrailRaisedException", "blocked", "");
+    let probe = ManagedProbe {
+        ports: &services,
+        server: &server,
+        caller: &authorized_user(),
+        root: None,
+        arguments: &RequestData::from([("query".to_owned(), Json::Text("forbidden".to_owned()))]),
+    };
+    let rejection = probe.reject(nested, &log).await;
+    let response = rejection.reply(None);
+    assert_eq!(response.status, 400);
+    assert!(response.body.contains("forbidden"));
+    let failure = rejection.call_failure();
     let now = Utc::now().fixed_offset();
     log.record(CallRecord::Failure(&failure), now, now)
         .await
         .unwrap();
     check_callback_state(&log);
 }
+
 fn check_callback_state(log: &Log) {
     let state = log.failed.get().unwrap().lock().unwrap();
     let details = serde_json::to_value(&state.model_call_details).unwrap();
-    assert_eq!(state.model, "MCP: toolsrv-echo");
+    assert_eq!(state.model, "MCP: toolsrv-serialize");
     assert_eq!(details["model"], state.model);
     let tool = &details["mcp_tool_call_metadata"];
     assert_eq!(tool["mcp_session_id"], "session");
-    assert_eq!(tool["namespaced_tool_name"], "toolsrv/echo");
-    assert_eq!(tool["mcp_server_cost_info"]["cost"], 4);
+    assert_eq!(tool["namespaced_tool_name"], "toolsrv/serialize");
+    assert_eq!(
+        tool["mcp_server_cost_info"]["input_cost_per_token"],
+        0.5_f64
+    );
     let records = &details["litellm_params"]["metadata"]["standard_logging_guardrail_information"];
     assert_eq!(records.as_array().unwrap().len(), 1);
-    assert_eq!(records[0]["guardrail_status"], "blocked");
+    assert_eq!(records[0]["guardrail_status"], "guardrail_intervened");
+    assert_eq!(records[0]["guardrail_name"], "filter");
+    let params = serde_json::to_value(&state.litellm_params).unwrap();
+    assert_eq!(
+        &params["metadata"]["standard_logging_guardrail_information"],
+        records
+    );
 }

@@ -557,10 +557,7 @@ async fn oauth_catalog() -> (MCPServer, JoinSet<()>) {
     (server, tasks)
 }
 
-fn authorized_user() -> UserAPIKeyAuth {
-    let data=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"],"mcp_tool_search_enabled":true}}"#).unwrap();
-    UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap()
-}
+use super::super::tests::authorized_user;
 
 #[tokio::test]
 async fn authenticated_call_during_discovery() {
@@ -597,7 +594,7 @@ async fn authenticated_call_during_discovery() {
 }
 
 #[tokio::test]
-async fn first_call_overwrites_colliding_bare_name() {
+async fn first_call_owner_collision() {
     let ports = live_ports();
     let (server, mut tasks) = oauth_catalog().await;
     let other =
@@ -816,7 +813,7 @@ async fn list_as_user(ports: &Ports, server: &MCPServer, key: &UserAPIKeyAuth) {
 }
 
 #[tokio::test]
-async fn byok_listing_uses_supplied_header() {
+async fn byok_forwards_supplied_header() {
     let (mut server, mut tasks) = catalog_server().await;
     server.fields.is_byok = true;
     let ports = live_ports();
