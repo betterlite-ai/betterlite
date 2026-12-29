@@ -5,6 +5,7 @@ use std::sync::{Arc, MutexGuard, PoisonError};
 use betterlite_core::cost::completion::lookup::NoHfConfig;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::self_hosted_metadata::{SelfHostedCredentials, SelfHostedMetadata};
+use betterlite_models::decisions::Json;
 use betterlite_models::full_model_metadata::cache::{MetadataCaches, ModelInfoCache};
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::MetadataRequest;
@@ -76,22 +77,54 @@ pub(super) struct RouterModelInfo<'call, 'resolution> {
     pub(super) metadata: &'call RouterMetadata,
 }
 
-impl ModelInfoLookup for RouterModelInfo<'_, '_> {
+pub(super) struct PricingLookup<'call, 'resolution> {
+    pub(super) lookup: &'call RouterModelInfo<'call, 'resolution>,
+    pub(super) params: &'call JsonObject,
+}
+
+impl ModelInfoLookup for PricingLookup<'_, '_> {
     async fn get_model_info(
         &self,
         model: &str,
         model_cost: &JsonObject,
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
+        let (backend, declared) = match (
+            model.split_once('/'),
+            self.params.get("custom_llm_provider"),
+        ) {
+            (Some((prefix, name)), Some(Json::Text(provider))) if prefix == provider => {
+                (name, Some(prefix))
+            }
+            _ => (model, None),
+        };
+        self.lookup
+            .registration_info(backend, declared, model_cost, keys)
+            .await
+    }
+
+    fn clear_caches(&self) {
+        self.lookup.clear_caches();
+    }
+}
+
+impl RouterModelInfo<'_, '_> {
+    async fn registration_info(
+        &self,
+        model: &str,
+        provider: Option<&str>,
+        model_cost: &JsonObject,
+        keys: &mut ModelCostKeys,
+    ) -> Option<JsonObject> {
         keys.lowercase_index = None;
         let request = MetadataRequest {
             model,
-            custom_llm_provider: None,
+            custom_llm_provider: provider,
             api_base: None,
             api_key: None,
         };
         let static_cost =
-            static_cost_entries(model, None, self.resolution, self.cost_map, model_cost);
+            static_cost_entries(model, provider, self.resolution, self.cost_map, model_cost);
         let tables = ModelInfoTables {
             record: RecordTables {
                 cost_map: self.cost_map,
@@ -108,8 +141,18 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
         keys.lowercase_index = None;
         result
     }
+}
 
-    // registration calls this after every deployment so no record looked up before it is served after
+impl ModelInfoLookup for RouterModelInfo<'_, '_> {
+    async fn get_model_info(
+        &self,
+        model: &str,
+        model_cost: &JsonObject,
+        keys: &mut ModelCostKeys,
+    ) -> Option<JsonObject> {
+        self.registration_info(model, None, model_cost, keys).await
+    }
+
     fn clear_caches(&self) {
         self.snapshot.clear_caches();
     }
@@ -132,7 +175,7 @@ impl<'router, 'view> InstalledRouter<'router, 'view> {
     pub fn new(router: &'router ProxyRouter) -> Self {
         let registry = router
             .registry
-            .held
+            .0
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         Self {

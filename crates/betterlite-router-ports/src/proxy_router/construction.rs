@@ -32,7 +32,6 @@ use uuid::Uuid;
 
 use super::error::ProxyRouterError;
 use super::model_info::RouterModelInfo;
-use super::parameters::PrefixMemberships;
 use super::parts::RouterParts;
 
 // Registration must settle without downloading while the registry is locked.
@@ -234,8 +233,7 @@ pub(super) fn add_provider_hint<'a>(
 }
 
 pub struct RouterCosts {
-    pub prefixes: PrefixMemberships,
-    pub providers: BTreeMap<String, &'static str>,
+    pub memberships: ProviderModelSets,
     pub snapshot: Arc<CatalogSnapshot>,
     pub map: Arc<ModelCostMap>,
     pub fast_mode: Arc<RawCatalog>,
@@ -245,31 +243,15 @@ pub struct RouterCosts {
 pub(super) fn registered_cost_map(
     registry: &ModelRegistry,
     snapshot: Arc<CatalogSnapshot>,
-    retained: Option<&ProviderModelSets>,
+    memberships: ProviderModelSets,
 ) -> Result<Arc<RouterCosts>, ProxyRouterError> {
-    let memberships = retained.unwrap_or(&registry.provider_sets);
     let bytes = serde_json::to_vec(&registry.model_cost)?;
     let entries = serde_json::from_slice(&bytes)?;
     let vertex = VertexModelSets::build(&entries);
     let cost_map = ModelCostMap { entries, vertex };
     let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
-    let mut providers = BTreeMap::new();
-    for &(set, provider) in INFERENCE.iter().rev() {
-        for name in memberships.sets.get(&set).into_iter().flatten() {
-            providers.insert(name.clone(), provider);
-        }
-    }
-    // The current catalog already resolves matching rows without a historical hint.
-    providers.retain(|name, provider| {
-        snapshot
-            .catalog
-            .entries
-            .get(name)
-            .is_none_or(|entry| entry.fields.metadata.litellm_provider != *provider)
-    });
     Ok(Arc::new(RouterCosts {
-        providers,
-        prefixes: PrefixMemberships::from(memberships),
+        memberships,
         snapshot,
         map: Arc::new(cost_map),
         fast_mode: Arc::new(fast_mode),

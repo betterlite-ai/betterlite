@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
+use std::mem;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use betterlite_config::types::RouterSettings;
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
@@ -57,7 +58,6 @@ pub struct ProxyRouter {
     pub ptu_cost_attribution: bool,
     pub inferred: InferredProvider,
     pub lookup: Arc<ModelCostLookup>,
-    // The fixed SDK and fallback-chain contexts borrow their initial catalog for the router lifetime.
     pub lookup_snapshot: Arc<CatalogSnapshot>,
     pub hf: HfConfigClient<NoHfConfig>,
     pub metadata: RouterMetadata,
@@ -113,8 +113,9 @@ impl ProxyRouter {
     where
         RouterSources: From<Sources>,
     {
-        let tables = Tables::load(&parts, RouterSources::from(sources), &metadata)?;
-        let costs = registered_cost_map(&tables.registry, Arc::clone(&tables.snapshot), None)?;
+        let mut tables = Tables::load(&parts, RouterSources::from(sources), &metadata)?;
+        let sets = mem::take(&mut tables.registry.provider_sets);
+        let costs = registered_cost_map(&tables.registry, Arc::clone(&tables.snapshot), sets)?;
         let cost_map = Arc::new(RwLock::new(Arc::clone(&costs)));
         Ok(Self {
             catalog: RwLock::new(tables.catalog),
@@ -122,7 +123,7 @@ impl ProxyRouter {
             group_info: GroupInfoCache::new(GROUP_INFO_CAPACITY),
             access_groups: AccessGroups::default(),
             discovery: tables.discovery,
-            registry: RouterRegistry::from(tables.registry),
+            registry: RouterRegistry(Mutex::new(tables.registry)),
             fast_mode: Arc::clone(&costs.fast_mode),
             timezones: parts.timezones,
             environment: parts.construction.environment,
@@ -252,11 +253,10 @@ impl ProxyRouter {
         snapshot
     }
 
-    // Swaps in the map rebuilt from the registry; the caller swaps the live snapshot after it, so its caches never hold a record of the old map.
     pub fn refresh_cost_map(&self, registry: &ModelRegistry) -> Result<(), ProxyRouterError> {
         let snapshot = Arc::clone(&self.costs().snapshot);
         let retained = active_memberships(self, registry);
-        let rebuilt = registered_cost_map(registry, snapshot, retained.as_ref())?;
+        let rebuilt = registered_cost_map(registry, snapshot, retained)?;
         *self
             .cost_map
             .write()

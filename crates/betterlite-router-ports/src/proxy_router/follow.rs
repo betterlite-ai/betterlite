@@ -31,7 +31,8 @@ use super::construction::{
 };
 use super::error::ProxyRouterError;
 use super::model_info::{
-    MODEL_INFO_CAPACITY, RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot,
+    MODEL_INFO_CAPACITY, PricingLookup, RouterMetadata, RouterModelInfo,
+    live_snapshot::LiveCostSnapshot,
 };
 use super::parameters::{deployment_hint, remember_catalog};
 use super::router::ProxyRouter;
@@ -85,10 +86,6 @@ fn resolver_snapshot(
     for params in live.chain(pending) {
         if let Some(Json::Text(model)) = params.get("model") {
             deployment_hint(&mut catalog, model, sets);
-            if matches!(params.get("custom_llm_provider"), Some(Json::Text(name)) if name == "cohere")
-            {
-                deployment_hint(&mut catalog, &format!("cohere/{model}"), sets);
-            }
         }
     }
     if let Err(error) = validate_history(sets) {
@@ -111,11 +108,13 @@ pub(super) fn follow_snapshot(
     registry: &ModelRegistry,
     snapshot: &CatalogSnapshot,
 ) -> Result<ModelRegistry, ProxyRouterError> {
-    let mut next = seeded_registry(
-        snapshot,
-        registry.provider_sets.clone(),
-        registry.runtime_registered.clone(),
-    )?;
+    let previous = router.costs();
+    let history = if validate_history(&previous.memberships).is_ok() {
+        previous.memberships.clone()
+    } else {
+        ProviderModelSets::default()
+    };
+    let mut next = seeded_registry(snapshot, history, registry.runtime_registered.clone())?;
     let mut published = router
         .catalog
         .write()
@@ -135,7 +134,8 @@ pub(super) fn follow_snapshot(
     replay
         .now_or_never()
         .ok_or(ProxyRouterError::ConstructionPending)??;
-    let costs = registered_cost_map(&next, resolver, None)?;
+    let memberships = mem::take(&mut next.provider_sets);
+    let costs = registered_cost_map(&next, resolver, memberships)?;
     publish_costs(router, costs, live);
     if !Arc::ptr_eq(&catalog, &published) {
         update_indexes(router, &catalog);
@@ -217,11 +217,21 @@ async fn reapply(
 ) -> Result<(), UpdateError> {
     // An ID can itself be another deployment's backend key. Keep each pair in catalog order.
     for spec in &catalog.models {
+        let lookup = PricingLookup {
+            lookup: environment.lookup,
+            params: &spec.litellm_params,
+        };
+        let registration = RegistrationEnvironment {
+            lookup: &lookup,
+            fetcher: environment.fetcher,
+            generalizations: environment.generalizations,
+            bedrock_base_model: environment.bedrock_base_model,
+        };
         match register_deployment_pricing(
             registry,
             &spec.litellm_params,
             &spec.model_info,
-            environment,
+            &registration,
             pricing,
         )
         .await

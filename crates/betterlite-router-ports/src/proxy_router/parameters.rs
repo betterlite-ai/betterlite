@@ -1,8 +1,8 @@
-use std::collections::BTreeSet;
 use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_core::cost::completion::lookup::CatalogLookup as ModelCostLookup;
 use betterlite_models::catalog::ModelCatalog;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::provider_model_sets::{ProviderModelSet as Set, ProviderModelSets};
 use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_models::resolution::{ResolutionContext, ResolutionError};
@@ -36,17 +36,26 @@ pub(super) fn alias_catalog(catalog: &ModelCatalog) -> ModelCatalog {
     aliases
 }
 
+fn member(sets: &ProviderModelSets, set: Set, model: &str) -> bool {
+    sets.sets
+        .get(&set)
+        .is_some_and(|members| members.contains(model))
+}
+
+fn provider(sets: &ProviderModelSets, model: &str) -> Option<&'static str> {
+    INFERENCE
+        .iter()
+        .find_map(|&(set, slug)| member(sets, set, model).then_some(slug))
+}
+
 pub(super) fn deployment_hint(catalog: &mut ModelCatalog, model: &str, sets: &ProviderModelSets) {
-    let mut prefix = |set, name: &str, provider: &str| {
-        if sets
-            .sets
-            .get(&set)
-            .is_some_and(|members| members.contains(name))
-        {
-            // Bare inference reads entries directly. Prefix checks follow the metadata index.
-            let prefix_entry = add_provider_hint(catalog, model, provider);
-            name.clone_into(&mut prefix_entry.name);
-            catalog.lookup.insert(name.to_owned(), Arc::from(model));
+    let mut prefix = |set, name: &str, slug: &str| {
+        if member(sets, set, name) {
+            // Bare inference uses entries. Each prefix check needs independent metadata in the lookup index.
+            let key = format!("{slug}/{name}");
+            let entry = add_provider_hint(catalog, &key, slug);
+            name.clone_into(&mut entry.name);
+            catalog.lookup.insert(name.to_owned(), Arc::from(key));
         }
     };
     if let Some(name) = model.strip_prefix("cohere/") {
@@ -54,55 +63,34 @@ pub(super) fn deployment_hint(catalog: &mut ModelCatalog, model: &str, sets: &Pr
     } else if let Some(name) = model.strip_prefix("azure/") {
         prefix(Set::CohereChat, name, "cohere_chat");
         prefix(Set::MistralChat, &format!("mistral/{name}"), "mistral");
-    } else if let Some(provider) = INFERENCE
-        .iter()
-        .find_map(|&(set, slug)| sets.sets.get(&set)?.contains(model).then_some(slug))
+    } else if let Some(slug) = provider(sets, model) {
+        add_provider_hint(catalog, model, slug);
+    }
+}
+
+fn prefix_provider(
+    sets: &ProviderModelSets,
+    model: &str,
+    custom: Option<&str>,
+) -> Option<ProviderAnswer> {
+    let chat = |name| member(sets, Set::CohereChat, name);
+    if let Some(name) = model.strip_prefix("azure/")
+        && (chat(name) || member(sets, Set::MistralChat, &format!("mistral/{name}")))
     {
-        add_provider_hint(catalog, model, provider);
+        return Some(ProviderAnswer {
+            litellm_model: model.to_owned(),
+            provider: "openai".to_owned(),
+        });
     }
-}
-
-pub struct PrefixMemberships {
-    pub cohere_chat: BTreeSet<String>,
-    pub mistral_chat: BTreeSet<String>,
-}
-
-impl From<&ProviderModelSets> for PrefixMemberships {
-    fn from(sets: &ProviderModelSets) -> Self {
-        Self {
-            cohere_chat: sets.sets.get(&Set::CohereChat).cloned().unwrap_or_default(),
-            mistral_chat: sets
-                .sets
-                .get(&Set::MistralChat)
-                .cloned()
-                .unwrap_or_default(),
-        }
-    }
-}
-
-impl PrefixMemberships {
-    pub(super) fn resolve(&self, model: &str, custom: Option<&str>) -> Option<ProviderAnswer> {
-        if let Some(name) = model.strip_prefix("azure/")
-            && (self.cohere_chat.contains(name)
-                || self.mistral_chat.contains(&format!("mistral/{name}")))
-        {
-            return Some(ProviderAnswer {
-                litellm_model: model.to_owned(),
-                provider: "openai".to_owned(),
-            });
-        }
-        let candidate = if custom == Some("cohere") && self.cohere_chat.contains(model) {
-            model
-        } else {
-            model.strip_prefix("cohere/")?
-        };
-        self.cohere_chat
-            .contains(candidate)
-            .then(|| ProviderAnswer {
-                litellm_model: candidate.to_owned(),
-                provider: "cohere_chat".to_owned(),
-            })
-    }
+    let candidate = if custom == Some("cohere") && chat(model) {
+        model
+    } else {
+        model.strip_prefix("cohere/")?
+    };
+    chat(candidate).then(|| ProviderAnswer {
+        litellm_model: candidate.to_owned(),
+        provider: "cohere_chat".to_owned(),
+    })
 }
 
 pub struct GroupProviders<'view> {
@@ -118,21 +106,22 @@ impl ProviderResolver for GroupProviders<'_> {
         &self,
         request: &ProviderRequest<'_>,
     ) -> Result<ProviderAnswer, ProviderFailure<ResolutionError>> {
-        if let Some(answer) = self
-            .costs
-            .prefixes
-            .resolve(request.model, request.custom_llm_provider)
-        {
+        let sets = &self.costs.memberships;
+        if let Some(answer) = prefix_provider(sets, request.model, request.custom_llm_provider) {
             return Ok(answer);
         }
+        let declared = request.model.split_once('/').is_some_and(|(prefix, _)| {
+            self.resolution.custom_providers.contains(prefix)
+                || prefix.parse::<ProviderId>().is_ok()
+        });
         if request.custom_llm_provider.is_none()
-            && !request.model.contains('/')
-            && self.costs.providers.contains_key(request.model)
-            && let Some(provider) = (self.inferred)(request.model)
+            && !declared
+            && provider(sets, request.model).is_some()
+            && let Some(inferred) = (self.inferred)(request.model)
         {
             return Ok(ProviderAnswer {
                 litellm_model: request.model.to_owned(),
-                provider,
+                provider: inferred,
             });
         }
         let resolver = ContextProviderResolver {
@@ -149,17 +138,19 @@ pub(super) fn inferred_names(
 ) -> InferredProvider {
     Box::new(move |model: &str| {
         let costs = cost_map.read().unwrap_or_else(PoisonError::into_inner);
-        if let Some(answer) = costs.prefixes.resolve(model, None) {
+        if let Some(answer) = prefix_provider(&costs.memberships, model, None) {
             return Some(answer.provider);
         }
         let mut resolution = lookup.resolution(&costs.snapshot);
         let current = inferred_provider(model, &resolution);
-        if let Some(&slug) = costs.providers.get(model) {
+        if let Some(slug) = provider(&costs.memberships, model)
+            && current.as_ref().is_none_or(|found| found.slug() != slug)
+        {
             let mut hints = ModelCatalog::default();
             add_provider_hint(&mut hints, model, slug);
             resolution.catalog = &hints;
-            if let Some(provider) = inferred_provider(model, &resolution) {
-                return Some(provider.slug().to_owned());
+            if let Some(found) = inferred_provider(model, &resolution) {
+                return Some(found.slug().to_owned());
             }
         }
         current.map(|provider| provider.slug().to_owned())

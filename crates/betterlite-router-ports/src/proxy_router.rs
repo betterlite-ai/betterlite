@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::mem;
 use std::sync::{LockResult, Mutex, MutexGuard, PoisonError};
 
 use betterlite_models::decisions::Json;
@@ -26,41 +25,19 @@ pub mod router;
 mod build;
 mod follow;
 
-pub struct RouterRegistry {
-    held: Mutex<ModelRegistry>,
-    history: Mutex<ProviderModelSets>,
-}
+pub struct RouterRegistry(Mutex<ModelRegistry>);
 
 type Held<'a> = MutexGuard<'a, ModelRegistry>;
-pub type RegistrationGuard<'a> = ScopeGuard<Held<'a>, Box<dyn FnOnce(Held<'a>) + 'a>>;
-
-impl From<ModelRegistry> for RouterRegistry {
-    fn from(mut registry: ModelRegistry) -> Self {
-        if validate_history(&registry.provider_sets).is_err() {
-            registry.provider_sets = ProviderModelSets::default();
-        }
-        Self {
-            history: Mutex::new(registry.provider_sets.clone()),
-            held: Mutex::new(registry),
-        }
-    }
-}
+pub type RegistrationGuard<'a> = ScopeGuard<Held<'a>, fn(Held<'_>)>;
 
 impl RouterRegistry {
+    // The edit collects all registrations, including names already in the published membership index.
     pub fn lock(&self) -> LockResult<RegistrationGuard<'_>> {
-        let finish = |mut registry: Held<'_>| {
-            let mut history = self.history.lock().unwrap_or_else(PoisonError::into_inner);
-            if validate_history(&registry.provider_sets).is_err() {
-                registry.provider_sets = mem::take(&mut *history);
-            }
-            history.sets.clone_from(&registry.provider_sets.sets);
-        };
-        match self.held.lock() {
-            Ok(held) => Ok(guard(held, Box::new(finish))),
-            Err(error) => Err(PoisonError::new(guard(
-                error.into_inner(),
-                Box::new(finish),
-            ))),
+        let finish: fn(Held<'_>) =
+            |mut registry| registry.provider_sets = ProviderModelSets::default();
+        match self.0.lock() {
+            Ok(held) => Ok(guard(held, finish)),
+            Err(error) => Err(PoisonError::new(guard(error.into_inner(), finish))),
         }
     }
 }
@@ -93,38 +70,27 @@ fn live_keys(router: &ProxyRouter, registry: &ModelRegistry) -> BTreeSet<String>
     keys
 }
 
-fn active_memberships(router: &ProxyRouter, registry: &ModelRegistry) -> Option<ProviderModelSets> {
-    let Err(error) = validate_history(&registry.provider_sets) else {
-        return None;
-    };
-    tracing::warn!(%error, "pruning inactive provider memberships after registration");
-    let keys = live_keys(router, registry);
-    let mut history = router
-        .registry
-        .history
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let mut retained = ProviderModelSets::default();
-    // Sync publishes after refreshing prices. The edit's new memberships already have register_model normalization.
+fn active_memberships(router: &ProxyRouter, registry: &ModelRegistry) -> ProviderModelSets {
+    let mut retained = router.costs().memberships.clone();
     for (provider, names) in &registry.provider_sets.sets {
-        let old = history.sets.get(provider);
-        let active = names
-            .iter()
-            .filter(|name| keys.contains(*name) || old.is_none_or(|prior| !prior.contains(*name)));
         retained
             .sets
             .entry(*provider)
             .or_default()
-            .extend(active.cloned());
+            .extend(names.iter().cloned());
     }
-    remember_catalog(&mut retained, &router.lookup.model_cost.load().catalog);
-    // Current rows can stand alone even when no historical window fits beside them.
-    *history = if validate_history(&retained).is_ok() {
-        retained.clone()
-    } else {
-        ProviderModelSets::default()
-    };
-    Some(retained)
+    if let Err(error) = validate_history(&retained) {
+        tracing::warn!(%error, "pruning inactive provider memberships after registration");
+        let keys = live_keys(router, registry);
+        for (provider, names) in &mut retained.sets {
+            let pending = registry.provider_sets.sets.get(provider);
+            names.retain(|name| {
+                keys.contains(name) || pending.is_some_and(|new| new.contains(name))
+            });
+        }
+        remember_catalog(&mut retained, &router.lookup.model_cost.load().catalog);
+    }
+    retained
 }
 
 mod tests;
