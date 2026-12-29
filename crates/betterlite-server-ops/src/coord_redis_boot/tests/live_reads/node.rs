@@ -31,12 +31,15 @@ pub(super) async fn await_command(
     }
 }
 
-pub(super) async fn stall_startup_pings(listener: &TcpListener) {
+pub(super) async fn stall_sync_startup_ping(
+    listener: &TcpListener,
+) -> Framed<TcpStream, ValueCodec> {
     let mut info = await_command(listener, "INFO").await;
     info.send(INFO.to_vec()).await.unwrap();
-    let _stalled = await_command(listener, "PING").await;
+    let stalled = await_command(listener, "PING").await;
     let mut fallback = await_command(listener, "PING").await;
     fallback.send(b"+PONG\r\n".to_vec()).await.unwrap();
+    stalled
 }
 
 struct Session {
@@ -121,6 +124,10 @@ impl Session {
                     let port = self.frames.get_ref().local_addr().unwrap().port();
                     published = format!(":{port}\r\n");
                     published.as_bytes()
+                }
+                "SUBSCRIBE" => {
+                    assert_eq!(args, ["SUBSCRIBE", "channel"]);
+                    b"*3\r\n$9\r\nsubscribe\r\n$7\r\nchannel\r\n:1\r\n".as_slice()
                 }
                 "PING" => {
                     self.pings.fetch_add(1, Ordering::SeqCst);

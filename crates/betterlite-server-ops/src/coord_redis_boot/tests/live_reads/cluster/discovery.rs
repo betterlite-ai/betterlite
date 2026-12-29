@@ -319,8 +319,9 @@ async fn live_cluster_url_negotiates_resp3_before_discovery(
 #[case::resp2(r#","protocol":2"#, None, None, None)]
 #[case::resp3(r#","protocol":3"#, None, Some(3), None)]
 #[case::omitted("", None, None, None)]
-#[case::padded_environment("", Some("03"), None, None)]
+#[case::padded_environment("", Some("03"), Some(3), None)]
 #[case::whitespace_environment("", Some(" 3 "), Some(3), None)]
+#[case::invalid_environment("", Some("invalid"), None, None)]
 #[case::unsupported(r#","protocol":4"#, None, None, None)]
 #[case::authenticated_mismatch(
     r#","protocol":3,"password":"test-only""#,
@@ -437,6 +438,7 @@ async fn live_rotated_pubsub_reaches_the_advertised_owner() {
             client.publish("channel", "message").await.unwrap(),
             i64::from(port)
         );
+        let _subscription = client.subscribe(&["channel".to_owned()]).await.unwrap();
     };
     timeout(Duration::from_secs(3), join(serve, publish))
         .await

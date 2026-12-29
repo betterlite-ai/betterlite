@@ -1,3 +1,4 @@
+use betterlite_env::number;
 use redis::ProtocolVersion::{self, RESP3};
 use redis::aio::ConnectionManagerConfig;
 use redis::cluster::ClusterClient;
@@ -154,10 +155,15 @@ impl ConnectionPlan for ClusterPlan {
 }
 
 fn protocol(value: Option<&PassthroughValue>) -> ProtocolVersion {
-    match value {
-        Some(PassthroughValue::Text(text)) if text.trim() == "3" => RESP3,
-        Some(PassthroughValue::Number(number)) if number.as_u64() == Some(3) => RESP3,
-        _ => ProtocolVersion::default(),
+    let version = match value {
+        Some(PassthroughValue::Text(text)) => number::<u64>("protocol", text).ok().flatten(),
+        Some(PassthroughValue::Number(value)) => value.as_u64(),
+        _ => None,
+    };
+    if version == Some(3) {
+        RESP3
+    } else {
+        ProtocolVersion::default()
     }
 }
 

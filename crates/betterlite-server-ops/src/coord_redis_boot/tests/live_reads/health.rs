@@ -15,7 +15,7 @@ use tokio::time::timeout;
 use tracing::Level;
 
 use super::manager;
-use super::node::{redis_node, stall_startup_pings};
+use super::node::{redis_node, stall_sync_startup_ping};
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::build_usage_redis;
 use crate::coord_redis_boot::init::{AdminPing, init_env_fallback};
@@ -138,6 +138,7 @@ async fn attached_fallback_failures(port: u16) -> Arc<PingFailures> {
         ("REDIS_HOST", "127.0.0.1"),
         ("REDIS_PORT", &port.to_string()),
         ("REDIS_SOCKET_TIMEOUT", "0.3"),
+        ("REDIS_MAX_CONNECTIONS", "2"),
     ]);
     let secrets = live_with_reader(reader, None, Arc::default());
     let (wire, failures) = recording_wiring();
@@ -173,9 +174,9 @@ async fn live_fallback_attaches_after_sync_ping_timeout() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let startup = attached_fallback_failures(port);
-    let (failures, ()) = timeout(
+    let (failures, _unanswered) = timeout(
         Duration::from_secs(3),
-        join(startup, stall_startup_pings(&listener)),
+        join(startup, stall_sync_startup_ping(&listener)),
     )
     .await
     .expect("the fallback PING gets its own reply");
