@@ -1,10 +1,10 @@
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
-use betterlite_logging::{
-    datadog_llm_obs::values::as_text, logging_state::pricing::takes_custom_pricing,
-};
+use betterlite_context::non_default_params::names::DEFAULT_CHAT_COMPLETION_PARAMS;
+use betterlite_core::cost::recording::identity::metadata::{base_model, uses_custom_pricing};
+use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::{
-    decisions::Json, metadata::identity::Mode, model_registration::JsonObject,
+    decisions::Json, model_registration::JsonObject,
     request_pricing::entry::build_custom_pricing_entry,
 };
 use betterlite_router::deployment_clients::clients::{
@@ -26,22 +26,19 @@ use crate::router_source::RouterSource;
 pub const ASYNC_TEXT_ATTEMPT: &str = "_routed_async_text";
 pub const TEXT_PRICING: &str = "_router_text_pricing";
 
-fn text_pricing(deployment: &Deployment, request: &RequestMap, model: &str) -> Option<JsonObject> {
-    let defaults = &deployment.litellm_params;
-    let drop_key = "additional_drop_params";
-    let drops = request.get(drop_key).or_else(|| defaults.get(drop_key));
-    if matches!(drops, Some(Json::List(paths)) if paths.iter().filter_map(as_text).any(|path| path == "stream"))
-    {
-        return None;
-    }
-    let info = &deployment.model_info;
+fn text_pricing(
+    deployment: &Deployment,
+    request: &mut RequestMap,
+    effective: &RequestMap,
+    registered: &JsonObject,
+) -> Result<(), RouterError> {
+    let model = text(&deployment.litellm_params, "model").unwrap_or_default();
+    let id = text(&deployment.model_info, "id").unwrap_or_default();
     let provider = model.split_once('/').map_or("openai", |(name, _)| name);
-    let rates = |fields| build_custom_pricing_entry(provider, fields, None);
-    let mut prices = rates(info);
-    let mut merged = rates(defaults);
-    prices.extend(merged.clone());
-    merged.extend(rates(request));
-    let custom = takes_custom_pricing(&prices) || takes_custom_pricing(&merged);
+    let mut prices = build_custom_pricing_entry(provider, &object(registered, id), None);
+    let merged = build_custom_pricing_entry(provider, effective, None);
+    let custom = uses_custom_pricing(effective).map_err(|error| error.to_string())?;
+    let base = base_model(effective).map_err(|error| error.to_string())?;
     let seconds = ["input_cost_per_second", "output_cost_per_second"];
     if merged.contains_key("input_cost_per_token") && merged.contains_key("output_cost_per_token")
         || merged.contains_key("cost_per_second")
@@ -49,20 +46,31 @@ fn text_pricing(deployment: &Deployment, request: &RequestMap, model: &str) -> O
     {
         prices.extend(merged);
     }
-    let id = info.get("id").cloned().unwrap_or(Json::Null);
     let mut plan = JsonObject::from([
-        ("router_model_id".to_owned(), id),
+        ("router_model_id".to_owned(), Json::Text(id.to_owned())),
         ("custom_pricing".to_owned(), Json::Bool(custom)),
+        ("base_model".to_owned(), base.map_or(Json::Null, Json::Text)),
         ("prices".to_owned(), Json::Object(prices)),
     ]);
-    let nested = object(&object(request, "litellm_metadata"), "model_info");
-    if let Some(base) = [request, defaults, info, &nested]
-        .iter()
-        .find_map(|source| text(source, "base_model"))
+    let bare = model.strip_prefix("openai/").unwrap_or(model);
+    let backend = object(registered, bare);
+    let key = "custom_llm_provider";
+    if matches!(text(effective, key), None | Some("openai"))
+        && text(&backend, "mode") == Some("chat")
+        && text(&backend, "litellm_provider") == Some("openai")
     {
-        plan.insert("base_model".to_owned(), Json::Text(base.to_owned()));
+        // Defer validation of chat parameters to the selected chat executor.
+        let names = DEFAULT_CHAT_COMPLETION_PARAMS.split_whitespace();
+        let mut allowed = list(effective, "allowed_openai_params");
+        allowed.extend(names.map(|name| Json::Text(name.to_owned())));
+        request.insert("allowed_openai_params".to_owned(), Json::List(allowed));
+        plan.insert("chat".to_owned(), Json::Bool(true));
+        request.insert("model".to_owned(), Json::Text(bare.to_owned()));
+        let transport = Json::Text("text-completion-openai".to_owned());
+        request.insert(key.to_owned(), transport);
     }
-    Some(plan)
+    request.insert(TEXT_PRICING.to_owned(), Json::Object(plan));
+    Ok(())
 }
 
 // B303's cached clients and deployment slot plus the kwargs update with the chosen deployment.
@@ -169,18 +177,20 @@ fn client_object(client: &CachedClient, deployment: &Deployment, kind: ClientKin
         ClientKind::Async => "async",
     };
     let params = &deployment.litellm_params;
-    let key = params.get("api_key").cloned().unwrap_or(Json::Null);
+    let api_key = params.get("api_key").cloned().unwrap_or(Json::Null);
     let entries = [
         ("model_id", Json::Text(client.model_id.clone())),
         ("model_group", Json::Text(client.model_group.clone())),
         ("api_base", Json::Text(client.api_base.clone())),
         ("stream", Json::Bool(client.stream)),
         ("client_type", Json::Text(String::from(kind_name))),
-        ("api_key", key),
+        ("api_key", api_key),
     ];
-    Json::Object(JsonObject::from(
-        entries.map(|(name, value)| (name.to_owned(), value)),
-    ))
+    let mut fields = JsonObject::new();
+    for (key, value) in entries {
+        fields.insert(String::from(key), value);
+    }
+    Json::Object(fields)
 }
 
 impl ClientsAdapter {
@@ -259,27 +269,17 @@ impl DeploymentClients for ClientsAdapter {
         if !streaming {
             return Ok(());
         }
-        let params = &active.litellm_params;
-        let model = text(params, "model").unwrap_or_default();
-        let Some(mut plan) = text_pricing(active, request, model) else {
+        let mut effective = deployment.litellm_params.clone();
+        effective.extend(request.clone());
+        let drops = list(&effective, "additional_drop_params");
+        if drops.iter().filter_map(as_text).any(|key| key == "stream") {
             return Ok(());
-        };
-        // Keep chat streams on the selected text attempt so the provider and wrapper share its options.
-        let bare = model.strip_prefix("openai/").unwrap_or(model);
-        let catalog = router.lookup.resolution().catalog;
-        let custom = "custom_llm_provider";
-        let provider = text(request, custom).or_else(|| text(params, custom));
-        if let Some(meta) = catalog.metadata(bare)
-            && matches!(provider, None | Some("openai"))
-            && (meta.provider, meta.mode) == ("openai", Some(Mode::Chat))
-        {
-            plan.insert("chat".to_owned(), Json::Bool(true));
-            request.insert("model".to_owned(), Json::Text(bare.to_owned()));
-            let transport = Json::Text("text-completion-openai".to_owned());
-            request.insert(custom.to_owned(), transport);
         }
-        request.insert(TEXT_PRICING.to_owned(), Json::Object(plan));
-        Ok(())
+        let registry = router
+            .registry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        text_pricing(deployment, request, &effective, &registry.model_cost)
     }
 
     fn sync_client(&self, deployment: &Deployment, request: &RequestMap) -> Json {
