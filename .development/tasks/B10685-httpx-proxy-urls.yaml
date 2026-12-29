@@ -88,6 +88,7 @@ description: |-
   lossy conversion.
 scope:
   paths:
+    - "crates/betterlite-http/src/proxy.rs"
     - crates/betterlite-config/src/proxy/bypass.rs
     - crates/betterlite-config/src/proxy/bypass/**
     - crates/betterlite-config/src/proxy/tests.rs
@@ -192,6 +193,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "The Python Router caller deferring the proxied exchange client construction (router_call/endpoints/provider.rs ProxiedClient::outbound, the API-key-only Router fixture in router_call/executors/tests.rs): B10701. This task keeps main's Python Router caller."
   - B10679 owns NO_PROXY validation and matching. Leave exclusion patterns and their tests unchanged.
   - Keep aiohttp, WebSockets, SOCKS support, workload identity logic and TLS trust settings unchanged.
   - Add no dependencies.
@@ -201,5 +203,5 @@ pitfalls:
   - Removing the scope from a TLS proxy changes the verification identity, so retain B10668's failure before CONNECT when rustls cannot verify it.
 review_level: standard
 budget:
-  max_changed_lines: 400
+  max_changed_lines: 480
   max_new_expects: 0
