@@ -1,6 +1,6 @@
 import inspect
 import json
-from collections.abc import Collection, Generator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Final, Protocol, TypeAlias
 
@@ -113,8 +113,6 @@ def _selection(model: str, messages: Messages | None, inputs: str | list[JsonVal
 
 class RouterCatalog:
     _native_router: NativeRouter
-    _default_fallbacks: list[JsonValue] | None = None
-    _default_context: list[JsonValue] | None = None
     routing_strategy_args: dict[str, JsonValue] | None
     _ready = False
 
@@ -167,14 +165,14 @@ class RouterCatalog:
                 catalog.update_settings(to_json(pairs).decode())
             except NativeError:
                 self.model_list, self.model_names, cfg = _STATE.validate_json(catalog.attributes())
-                self._apply_settings(cfg, cfg.model_fields_set)
+                self._apply_settings(cfg)
                 raise
             _, _, stored = _STATE.validate_json(catalog.attributes())
         changes: dict[str, JsonValue] = stored.model_dump(mode="json", include=set(kwargs))
         values = {**self.get_settings(), _ARGS: current, **changes}
-        self._apply_settings(_Attributes.model_validate(values), kwargs)
+        self._apply_settings(_Attributes.model_validate(values))
 
-    def _apply_settings(self, cfg: _Attributes, keys: Collection[str]) -> None:
+    def _apply_settings(self, cfg: _Attributes) -> None:
         self.num_retries, self.allowed_fails = cfg.num_retries, cfg.allowed_fails
         self.timeout, self.cooldown_time = cfg.timeout, cfg.cooldown_time
         if "max_retries" in cfg.model_fields_set:
@@ -186,11 +184,9 @@ class RouterCatalog:
         self.enable_weighted_failover = cfg.enable_weighted_failover
         self._prefix, self.retry_after = cfg.tag_routing_prefix, cfg.retry_after
         self.routing_strategy, self._retry_policy = cfg.routing_strategy, cfg.retry_policy
-        if "fallbacks" in keys:
-            self.fallbacks = [] if cfg.fallbacks is None else cfg.fallbacks
-        if "context_window_fallbacks" in keys:
-            context = cfg.context_window_fallbacks
-            self.context_window_fallbacks = [] if context is None else context
+        regular, context = cfg.fallbacks, cfg.context_window_fallbacks
+        self.fallbacks = [] if regular is None else regular
+        self.context_window_fallbacks = [] if context is None else context
 
     def set_model_list(self, model_list: Sequence[Mapping[str, CallValue]]) -> None:
         text = settings.settings_text(inspect.Signature(), model_list=model_list)
@@ -256,12 +252,8 @@ class RouterCatalog:
         cfg = _Attributes.model_validate(self, from_attributes=True)
         answer: dict[str, JsonValue | RetryPolicy] = cfg.model_dump(include=cfg.model_fields_set)
         answer.update(retry_policy=self.retry_policy, routing_groups=raw["routing_groups"])
-        for name, current, default in (
-            ("fallbacks", self.fallbacks, self._default_fallbacks),
-            ("context_window_fallbacks", self.context_window_fallbacks, self._default_context),
-        ):
-            if not current and (current is default or raw[name] is None):
-                answer[name] = None
+        answer["fallbacks"] = raw["fallbacks"]
+        answer["context_window_fallbacks"] = raw["context_window_fallbacks"]
         match raw[_ARGS]:
             case str() as encoded if self.routing_strategy == "latency-based-routing":
                 answer[_ARGS] = JSON_OBJECT.validate_json(encoded)

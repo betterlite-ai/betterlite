@@ -101,13 +101,6 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
             settings.CONTEXT_FALLBACKS, context_window_fallbacks,
             betterlite.context_window_fallbacks,
         )
-        if fallbacks is settings.FALLBACKS and betterlite.fallbacks is None:
-            self._default_fallbacks = self.fallbacks
-        if (
-            context_window_fallbacks is settings.CONTEXT_FALLBACKS
-            and betterlite.context_window_fallbacks is None
-        ):
-            self._default_context = self.context_window_fallbacks
         self.content_policy_fallbacks = settings.fallback_list(
             settings.CONTENT_FALLBACKS, content_policy_fallbacks,
             betterlite.content_policy_fallbacks,
