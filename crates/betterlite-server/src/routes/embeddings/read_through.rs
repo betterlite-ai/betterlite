@@ -45,12 +45,14 @@ pub(super) async fn route(
 ) -> Result<Pick, NotFound> {
     let scope = router_weights::scope(caller, model).await;
     let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
-    let name = model.unwrap_or("None");
-    let executor = &state.executor;
-    let redactor = &executor.redactor;
-    route_with_read_through(model, state.read_through.as_deref(), || {
+    let model_text = model.map(str::to_owned);
+    let shared_executor = Arc::clone(&state.executor);
+    let redactor = &state.executor.redactor;
+    route_with_read_through(model, state.read_through.as_deref(), move || {
+        let executor = shared_executor.as_ref();
+        let name = model_text.as_deref().unwrap_or("None");
         let picked = match target.clone() {
-            Some(input) => admitted(input, model.unwrap_or_default(), &scope),
+            Some(input) => admitted(input, model_text.as_deref().unwrap_or_default(), &scope),
             None => scope.pick(executor).ok().map(|row| Ok((row.clone(), None))),
         };
         ready(picked.ok_or_else(|| ProxyModelNotFoundError::new(endpoint, name, true)))

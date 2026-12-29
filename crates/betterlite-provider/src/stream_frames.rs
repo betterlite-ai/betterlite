@@ -3,7 +3,8 @@ use std::sync::{Mutex, PoisonError};
 
 use betterlite_http::error::HttpError;
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
-use betterlite_openai::chat::{ChatRequest, response::ChatUsage};
+use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::chat::response::ChatUsage;
 use betterlite_openai::stream::chunk::{Chunk, ChunkError};
 use betterlite_openai::text_completion_stream::chat_chunk;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
