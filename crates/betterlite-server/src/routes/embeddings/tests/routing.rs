@@ -11,6 +11,7 @@ use betterlite_router::cooldown_state::cooldown::CooldownCache;
 use betterlite_router::cooldown_state::record::CooldownRecord;
 use betterlite_router::cooldown_state::shared::{CooldownWriteFuture, SharedCooldowns};
 use betterlite_router::cooldown_state::store::StoreCooldowns;
+use betterlite_router::routing_read_batch::local::DEFAULT_LOCAL_TTL_SECONDS;
 use betterlite_router::routing_read_batch::store::BatchReadFuture;
 use betterlite_router::routing_state_store::test_support::FakeRedis;
 use betterlite_router::routing_value_store::RouteKey;
@@ -542,6 +543,32 @@ async fn named_batch_keeps_local_hit() {
         .await
         .unwrap();
     assert!(message.contains("cooldown_list=[]"));
+}
+
+#[tokio::test]
+async fn catalog_corrects_named_hit() {
+    let rows = [private("emb", "one"), private("other", "missing")].join("\n");
+    let (_redis, mut reader, writer) = replicas(&rows, Some(0.0_f64)).await;
+    let delayed = delay_read(&mut reader, 0, "deployment:missing:cooldown");
+    let cache = &reader.token_limits.as_ref().unwrap().cooldowns.cooldowns;
+    let ids = ["one".to_owned()];
+    let promote = async {
+        // Publish after the first catalog miss so only the named lookup can promote this record.
+        delayed.pending.notified().await;
+        cool(&writer, "one", 37.0_f64).await;
+        delayed.resume.notify_one();
+        delayed.pending.notified().await;
+        assert_eq!(
+            cache.local_expiries(&ids).unwrap(),
+            [Some(DEFAULT_LOCAL_TTL_SECONDS)]
+        );
+        delayed.resume.notify_one();
+    };
+    let response = exhausted(&reader, "emb", "37", COOLING);
+    timeout(Duration::from_secs(10), join(response, promote))
+        .await
+        .unwrap();
+    assert_eq!(cache.local_expiries(&ids).unwrap(), [Some(37.0_f64)]);
 }
 
 #[rstest]
