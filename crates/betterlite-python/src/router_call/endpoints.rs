@@ -125,14 +125,13 @@ impl Endpoints {
     }
     async fn run(&self, request: Request) -> PyResult<Py<PyAny>> {
         let Request { call, args } = request;
-        let single = &self.single;
         let sync = async |model: &str, operation: Sync<'_>, fields| {
             let result = self.blocking.blocking_call(model, operation, fields).await;
             Python::attach(|py| sync_answer(py, result.map_err(Error::Call)?))
         };
-        let send = async |model: &str, operation: AsyncCall<'_>, fields| {
+        let send = async |model: &str, kind: AsyncCall<'_>, fields| {
             let scope = AttemptScope::default();
-            let result = single.async_call(model, operation, fields, &scope).await;
+            let result = self.single.async_call(model, kind, fields, &scope).await;
             Python::attach(|py| async_answer(py, result.map_err(Error::Call)?))
         };
         match call {
@@ -175,8 +174,9 @@ impl Endpoints {
             {
                 handoff
             } else {
-                let body = JsonStream::collect_text(answer).await.map_err(failed)?;
-                return Python::attach(|py| async_answer(py, AsyncAnswer::Response(body)));
+                let full = matches!(args.get("complete_response"), Some(Json::Bool(true)));
+                let reply = JsonStream::text_answer(answer, &model, full, None).await;
+                return Python::attach(|py| sync_answer(py, reply.map_err(failed)?));
             }
         } else {
             let answer = self

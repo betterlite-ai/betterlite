@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use serde_json::Number;
@@ -59,14 +60,34 @@ pub(super) async fn text_completion(
     };
     let outcome = executor.call(call).await?;
     let answer = carry_json(TEXT_COMPLETION, outcome)?;
-    match JsonStream::collect(answer).await {
-        Err((error, true)) if !complete => Ok(SyncAnswer::Stream(Box::new(FailedText {
-            model: model.to_owned(),
-            hidden: initial_hidden_params(&deployment, calls.completion.parts.api_base.as_ref()),
-            error: Some(error),
-        }))),
-        Err((error, _)) => Err(generic_from_router(error, None)),
-        Ok(body) => Ok(SyncAnswer::Response(body)),
+    let hidden = initial_hidden_params(&deployment, calls.completion.parts.api_base.as_ref());
+    JsonStream::text_answer(answer, model, complete, Some(hidden)).await
+}
+
+impl JsonStream {
+    pub async fn text_answer(
+        answer: AsyncAnswer,
+        model: &str,
+        complete: bool,
+        blocking: Option<JsonObject>,
+    ) -> BlockingResult {
+        match Self::collect(answer).await {
+            Err((mut error, true)) if !complete => {
+                if blocking.is_none() {
+                    let ErrorClass::Unclassified(raw) = error.class else {
+                        return Err(generic_from_router(error, None));
+                    };
+                    error.class = ErrorClass::ApiConnection(raw);
+                }
+                Ok(SyncAnswer::Stream(Box::new(FailedText {
+                    model: model.to_owned(),
+                    hidden: blocking.unwrap_or_default(),
+                    error: Some(error),
+                })))
+            }
+            Err((error, _)) => Err(generic_from_router(error, None)),
+            Ok(body) => Ok(SyncAnswer::Response(body)),
+        }
     }
 }
 

@@ -310,11 +310,12 @@ def test_calls_async_unknown() -> None:
         asyncio.run(router.atranscription(b"audio", "public"))
 
 
-class TextMocks(TypedDict, total=False):
+class TextOptions(TypedDict, total=False):
     mock_response: str
     mock_tool_calls: JsonValue
     max_completion_tokens: int
     drop_params: bool
+    stream: bool
 
 
 class TestText:
@@ -335,7 +336,7 @@ class TestText:
         (text.TEXT_MODEL, {"drop_params": False, "max_completion_tokens": 2,
                            "mock_response": "local"}, "local", True),
     ])
-    def test_calls_text(self, model: str, options: TextMocks, want: str, *, drop: bool) -> None:
+    def test_calls_text(self, model: str, options: TextOptions, want: str, *, drop: bool) -> None:
         betterlite.drop_params = drop
         target = model if options else "text-completion-openai/foo"
         router = router_for(self.server.url, target, group=model)
@@ -354,22 +355,21 @@ class TestText:
         assert sent["body"]["model"] == "accounts/fireworks/models/llama-v3p1-8b-instruct"
         assert sent["body"]["logit_bias"] == {"12": -3}
 
-    def keyword_stream(self, **flags: bool) -> Answer:
-        router = router_for(self.server.url, TOGETHER, group=TOGETHER)
-        return router.text_completion(TOGETHER, "hi", stream=True, max_completion_tokens=2, **flags)
-
     def test_calls_text_keyword_stream(self) -> None:
-        stream = TEXT_STREAM.validate_python(self.keyword_stream())
+        router = router_for(self.server.url, TOGETHER, group=TOGETHER)
+        opts: TextOptions = {"max_completion_tokens": 2, "stream": True}
+        stream = TEXT_STREAM.validate_python(router.text_completion(TOGETHER, "hi", **opts))
         with pytest.raises(errors.InternalServerError, match="max_completion_tokens") as raised:
             next(stream)
-        assert raised.value.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
-        assert list(stream) == []
-        assert not self.server.calls
-
-    def test_calls_text_keyword_full(self) -> None:
+        assert (raised.value.status_code, list(stream)) == (HTTPStatus.INTERNAL_SERVER_ERROR, [])
         with pytest.raises(errors.InternalServerError, match="max_completion_tokens"):
-            self.keyword_stream(complete_response=True)
-        assert not self.server.calls
+            router.text_completion(TOGETHER, "hi", complete_response=True, **opts)
+        with asyncio.Runner() as runner:
+            reply = runner.run(router.atext_completion(TOGETHER, "hi", **opts))
+            with pytest.raises(errors.APIConnectionError, match="max_completion_tokens") as failed:
+                runner.run(text.async_texts_of(TEXT_STREAM.validate_python(reply)))
+            assert failed.value.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+        assert self.server.calls == []
 
     def test_calls_text_timeout(self) -> None:
         router = router_for(self.server.url, text.TEXT_MODEL, group=text.TEXT_MODEL)

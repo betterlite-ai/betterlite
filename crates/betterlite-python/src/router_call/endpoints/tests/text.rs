@@ -272,6 +272,11 @@ fn endpoint_text_global_drop() {
     "InternalServerError",
     500
 )]
+#[case::no_hint(
+    r#"{"model":"together_ai/other","reasoning_effort":"low"}"#,
+    "UnsupportedParamsError",
+    400
+)]
 #[case::context(r#"{"model":"gpt-3.5-turbo-instruct","context_management":{"edits":[]},"mock_response":"local"}"#, "UnsupportedParamsError", 400)]
 fn endpoint_text_option_error(#[case] options: &str, #[case] kind: &str, #[case] status: u16) {
     let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
@@ -400,6 +405,8 @@ fn endpoint_text_fireworks_extra_body(
 #[rstest]
 #[case::scopes_count("provider_specific_header", false)]
 #[case::scopes_bytes("provider_specific_header", true)]
+#[case::allowed_count("allowed_openai_params", false)]
+#[case::allowed_bytes("allowed_openai_params", true)]
 #[case::drops_count("additional_drop_params", false)]
 #[case::drops_bytes("additional_drop_params", true)]
 fn endpoint_text_parse_limits(
@@ -441,12 +448,8 @@ fn endpoint_text_parse_nodes(#[case] count: usize, #[case] accepted: bool) {
     if accepted {
         parsed.unwrap();
     } else {
-        assert!(
-            parsed
-                .unwrap_err()
-                .to_string()
-                .contains("provider_specific_header")
-        );
+        let error = parsed.unwrap_err().to_string();
+        assert!(error.contains("provider_specific_header"), "{error}");
     }
 }
 
@@ -476,6 +479,8 @@ fn endpoint_text_raw_limit() {
 #[case::affinity_count("headers", false)]
 #[case::scopes_count("provider_specific_header", false)]
 #[case::scopes_bytes("provider_specific_header", true)]
+#[case::allowed_count("allowed_openai_params", false)]
+#[case::allowed_bytes("allowed_openai_params", true)]
 #[case::drops_count("additional_drop_params", false)]
 #[case::drops_bytes("additional_drop_params", true)]
 fn endpoint_text_option_limits(#[case] field: &str, #[case] bytes: bool) {
@@ -515,8 +520,8 @@ fn text_limit_value(field: &str, bytes: bool) -> Json {
             ));
             257
         ]),
-        ("additional_drop_params", true) => Json::List(vec![oversized()]),
-        ("additional_drop_params", false) => {
+        ("additional_drop_params" | "allowed_openai_params", true) => Json::List(vec![oversized()]),
+        ("additional_drop_params" | "allowed_openai_params", false) => {
             Json::List(vec![Json::Text("temperature".to_owned()); 257])
         }
         _ => panic!("unexpected field"),
@@ -803,12 +808,14 @@ fn endpoint_text_timeout(#[case] options: &str, #[case] seconds: u64) {
 }
 
 mod text {
-    use super::super::{Sync, SyncAnswer};
+    use super::super::{AsyncAnswer, Json, JsonStream, Sync, SyncAnswer};
     use super::{
         Duration, FixtureError, GenericOutcome, NativeRouterEndpoints, Python, SocketAddr,
         TEXT_REPLY, TextSession, arguments, assemble_endpoints, call_server, dispatch, failure,
         from_assembled, get_runtime, reply, rstest, serve, text_options,
     };
+    use crate::moderation::convert::{NativeTextErrorPayload, TextCallWire, body as text_body};
+    use crate::moderation::text::call;
     use crate::router_call::convert::NativeErrorPayload;
 
     #[rstest]
@@ -829,10 +836,8 @@ mod text {
         args.extend(options.clone());
         let (result, _line, _head, body) = call_server(name, args, TEXT_REPLY);
         result.unwrap();
-        assert_eq!(
-            arguments(&body).get("stream_options"),
-            options.get("stream_options")
-        );
+        let sent = arguments(&body);
+        assert_eq!(sent.get("stream_options"), options.get("stream_options"));
     }
 
     #[rstest]
@@ -853,19 +858,30 @@ mod text {
         assert!(payload.message.contains("max_completion_tokens"));
     }
 
-    #[test]
-    fn blocking_keyword_on_first_read() {
+    #[rstest]
+    fn async_keyword_timing(#[values(true, false)] streamed: bool) {
         let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
         let args = arguments(&format!(
-            r#"{{"model":"together_ai/model","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":true,"max_completion_tokens":2}}"#,
+            r#"{{"model":"together_ai/model","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":{streamed},"max_completion_tokens":2}}"#,
             server.address
         ));
-        let GenericOutcome::Stream(mut stream) = dispatch("text_completion", args).unwrap() else {
+        if !streamed {
+            let error = failure("atext_completion", args);
+            assert!(error.to_string().contains("max_completion_tokens"));
+            assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+            return;
+        }
+        let GenericOutcome::Stream(source) = dispatch("atext_completion", args).unwrap() else {
             panic!("expected an unopened text stream")
         };
-        let error = get_runtime().block_on(stream.next_chunk()).unwrap_err();
-        let payload = NativeErrorPayload::from_generic_error(&error);
-        assert_eq!(payload.kind, "InternalServerError");
+        let answer = AsyncAnswer::Stream(Box::new(JsonStream(source)));
+        let reply = JsonStream::text_answer(answer, "together_ai/model", false, None);
+        let SyncAnswer::Stream(mut stream) = get_runtime().block_on(reply).unwrap() else {
+            panic!("expected an iterator")
+        };
+        let error = stream.next_chunk().unwrap().unwrap_err();
+        let payload = NativeErrorPayload::from_router_error(&error);
+        assert_eq!(payload.kind, "APIConnectionError");
         assert_eq!(payload.status_code, Some(500));
         assert!(payload.message.contains("max_completion_tokens"));
         assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
@@ -882,11 +898,8 @@ mod text {
     }
 
     #[rstest]
-    #[case::read("read")]
-    #[case::close("close")]
-    #[case::assemble("assemble")]
     #[tokio::test]
-    async fn blocking_router_keyword(#[case] action: &str) {
+    async fn blocking_router_keyword(#[values("read", "close", "assemble")] action: &str) {
         let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
         let model = "together_ai/model";
         let endpoints = text_endpoints(model, server.address);
@@ -894,9 +907,8 @@ mod text {
         if action == "assemble" {
             args.extend(arguments(r#"{"complete_response":true}"#));
         }
-        let result = endpoints
-            .0
-            .blocking
+        let router = &endpoints.0.blocking;
+        let result = router
             .blocking_call(model, Sync::TextCompletion("cat"), args)
             .await;
         assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
@@ -927,17 +939,20 @@ mod text {
         assert!(stream.next_chunk().is_none());
     }
 
-    #[test]
-    fn async_buffered_keyword_is_immediate() {
-        let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
-        let args = arguments(&format!(
-            r#"{{"model":"together_ai/model","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":false,"max_completion_tokens":2}}"#,
-            server.address
-        ));
-        let error = failure("atext_completion", args);
-        let payload = NativeErrorPayload::from_generic_error(&error);
-        assert!(payload.message.contains("max_completion_tokens"));
-        assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+    #[tokio::test]
+    async fn standalone_affinity_metadata() {
+        let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+        let wire: TextCallWire = serde_json::from_str(
+            r#"{"arguments":{"model":"text-completion-openai/gpt-3.5-turbo-instruct","prompt":"cat","api_base":"http://127.0.0.1:1/v1","api_key":"sk-test","max_completion_tokens":2,"headers":{"Authorization":"private-marker"},"provider_affinity_header":"x-session","metadata":{"session_id":"abc"},"caching":false}}"#
+        ).unwrap();
+        assert_eq!(format!("{:?}", wire.arguments), "TextArguments { .. }");
+        let fields = text_body(&wire.arguments).unwrap();
+        assert!(fields.contains_key("metadata"));
+        assert!(!fields.contains_key("caching"));
+        let error = call(&session, wire).await.err().unwrap();
+        let payload = NativeTextErrorPayload::from_class(&error.0);
+        assert_eq!(payload.kind, "UnsupportedParamsError");
+        assert_eq!(payload.status_code, Some(400));
     }
 
     #[rstest]
@@ -965,5 +980,20 @@ mod text {
             .unwrap();
         assert_eq!(wire.arguments.stream, None);
         assert!(wire.arguments.provider_options.is_empty());
+    }
+
+    #[rstest]
+    #[case::direct(r#"{"base_model":"Qwen/Qwen3.6-Plus"}"#)]
+    #[case::info(r#"{"model_info":{"base_model":"openai/gpt-oss-20b"}}"#)]
+    fn endpoint_text_base_model(#[case] hint: &str) {
+        let mut args =
+            arguments(r#"{"model":"together_ai/other","prompt":"hi","reasoning_effort":"low"}"#);
+        args.extend(arguments(hint));
+        let (result, _line, _head, body) = call_server("atext_completion", args, TEXT_REPLY);
+        result.unwrap();
+        let sent = arguments(&body);
+        assert_eq!(sent.get("model"), Some(&Json::Text("other".to_owned())));
+        assert!(!sent.contains_key("reasoning_effort"));
+        assert!(!sent.contains_key("base_model"));
     }
 }

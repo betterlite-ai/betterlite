@@ -26,8 +26,7 @@ use crate::text_completion_transport::sdk::{
 use betterlite_http::client_kind::ClientKind;
 use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH};
 
-pub(super) mod headers;
-use headers::header_value;
+pub mod headers;
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
 const KEYWORDS: &str = "model prompt best_of echo frequency_penalty logit_bias logprobs max_tokens n presence_penalty seed stop stream stream_options suffix temperature top_p user extra_headers extra_query extra_body timeout";
@@ -144,13 +143,13 @@ impl HttpCompletionSdk {
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         headers.insert(
             AUTHORIZATION,
-            header_value("authorization", self.authorization.expose_secret())?,
+            headers::header_value("authorization", self.authorization.expose_secret())?,
         );
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         if let Some(organization) = &self.organization {
             headers.insert(
                 HeaderName::from_static("openai-organization"),
-                header_value("openai-organization", organization)?,
+                headers::header_value("openai-organization", organization)?,
             );
         }
         let fields = match extra {
@@ -173,7 +172,7 @@ impl HttpCompletionSdk {
                 headers.remove(&header_name);
             }
             headers
-                .try_append(header_name, header_value(&name, text)?)
+                .try_append(header_name, headers::header_value(&name, text)?)
                 .map_err(sdk_other)?;
         }
         Ok(headers)
@@ -191,14 +190,16 @@ impl TextCompletionSdk for HttpCompletionSdk {
     ) -> impl Future<Output = Result<RawCompletion, SdkError>> + Send {
         let prepared = self.prepare(data);
         let streamed = matches!(data.get("stream"), Some(Value::Bool(true)));
-        let deferred = streamed && self.kind == ClientKind::Sync;
+        let kind = self.kind;
         let client = self.client.clone();
         let facts = Arc::clone(&self.facts);
         let deadline = self.timeout;
         async move {
-            // The blocking SDK call runs inside the generator, on the first read.
-            if deferred && let Err(SdkError::Other { message }) = &prepared {
-                let error = status_error(500, HeaderMap::new(), message.as_bytes());
+            if streamed && let Err(SdkError::Other { message }) = prepared {
+                let error = match kind {
+                    ClientKind::Sync => status_error(500, HeaderMap::new(), message.as_bytes()),
+                    ClientKind::Asynchronous => SdkError::Other { message },
+                };
                 return Ok(RawCompletion::Stream {
                     status: 200,
                     headers: HeaderMap::new(),
