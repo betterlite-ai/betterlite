@@ -25,16 +25,7 @@ pub(super) fn install(config: &Config, shared: &Shared, executor: &ChatExecutor)
         && let Some(chat) = Arc::get_mut(runtime)
     {
         let mut bedrock = bedrock_runtime(config, shared, executor);
-        // Give colliding public IDs unique runtime keys while keeping the settings in file order.
-        let mut positions = BTreeMap::<_, Vec<_>>::new();
-        for id in &mut bedrock.ids {
-            positions.entry(id.clone()).or_default().push(id);
-        }
-        for group in positions.into_values().filter(|group| group.len() > 1) {
-            for id in group {
-                *id = (executor.next_id)().to_string();
-            }
-        }
+        assign_runtime_ids(&mut bedrock.ids, executor);
         // The last slot has no file credentials or workspace for a live or user deployment.
         bedrock.ids.push((executor.next_id)().to_string());
         bedrock.settings.deployments.push(AwsSettings::default());
@@ -42,6 +33,18 @@ pub(super) fn install(config: &Config, shared: &Shared, executor: &ChatExecutor)
         chat.bedrock = Some(bedrock);
     }
     slot
+}
+
+// Give colliding public IDs unique runtime keys while keeping the settings in file order.
+fn assign_runtime_ids(ids: &mut [String], executor: &ChatExecutor) {
+    let mut positions = BTreeMap::<_, Vec<_>>::new();
+    for id in ids {
+        positions.entry(id.clone()).or_default().push(id);
+    }
+    let collisions = positions.into_values().filter(|group| group.len() > 1);
+    for id in collisions.flatten() {
+        *id = (executor.next_id)().to_string();
+    }
 }
 
 fn bedrock_runtime(config: &Config, shared: &Shared, executor: &ChatExecutor) -> BedrockRuntime {

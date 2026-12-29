@@ -1,6 +1,6 @@
 use super::BedrockChat;
 use super::gateway::{provider_error, rejected, unavailable};
-use super::runtime::BedrockRuntime;
+use super::transform::Inputs;
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::deployment::Deployment;
 use crate::provider::credentials::{Passed, Resolved};
@@ -62,13 +62,10 @@ pub(super) fn setting<T: Clone + DeserializeOwned>(
     Ok(supplied.flatten().or_else(|| configured.cloned()))
 }
 
-pub(super) fn settings(
-    runtime: &BedrockRuntime,
-    index: usize,
-    chat: &ChatOperation,
-) -> Result<AwsSettings, OperationError> {
-    let deployments = &runtime.settings.deployments;
-    let base = deployments.get(index).ok_or_else(unavailable)?;
+pub(super) fn settings(input: &Inputs<'_>) -> Result<AwsSettings, OperationError> {
+    let deployments = &input.runtime.settings.deployments;
+    let base = deployments.get(input.index).ok_or_else(unavailable)?;
+    let chat = input.chat;
     Ok(AwsSettings {
         access_key_id: setting(chat, "aws_access_key_id", base.access_key_id.as_ref())?,
         secret_access_key: setting(

@@ -130,7 +130,7 @@ impl RerankTransport for Buffered {
 #[rustfmt::skip]
 pub(super) async fn prepare<'env>( input: &Inputs<'_>, shared: &AnthropicRuntime, environment: &mut Environment<'env>, catalogs: &CatalogSources<'env>, settings: ConverseSettings<'_>, ) -> Result<Signed, OperationError> {
     let runtime = input.runtime;
-    let aws = credentials::settings(runtime, input.index, input.chat)?;
+    let aws = credentials::settings(input)?;
     let sources=runtime.sources; let now=(sources.now)();
     let gateway = Gateway { client: &runtime.remote.client, signed: Mutex::new(None) }; let betas = shared.beta.matrix().await;
     let deps = ConverseDeps {
@@ -216,7 +216,7 @@ impl ReasoningTokenCounter for Estimate {
 
 #[rustfmt::skip]
 pub(super) fn response(input:&Inputs<'_>,shared:&AnthropicRuntime,plan:&CallPlan,reply:RerankHttpReply,log:LogContext<'_, '_>)->Result<ModelResponse,OperationError>{
-    let aws=credentials::settings(input.runtime,input.index,input.chat)?;
+    let aws=credentials::settings(input)?;
     let call=call_input(input,&aws,call_settings(input,shared),&[],&[])?;
     let counter=Estimate(CollectedCounter{engine:shared.engine.clone()});
     let tail=BufferedTail{now:call.now,ids:&input.runtime.sources,counter:&counter,log};
