@@ -1,0 +1,13 @@
+id: B10666
+milestone: R2 bug fixes
+title: "Coordination Redis cluster seeds and target rotation follow LiteLLM"
+status: todo
+depends_on: [B10514]
+file: tasks/B10666-coordination-redis-cluster-seeds.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

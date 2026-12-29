@@ -142,7 +142,19 @@ base:
         if [[ ${GITHUB_ACTIONS} == true && ${GITHUB_EVENT_NAME:-} != pull_request ]]; then packages=$(cargo gate affected) || exit 1; else packages=$(cargo gate affected --edited) || exit 1; fi
         if [[ -z ${packages} ]]; then echo "the change affects no package"; exit 0; fi
         read -r -a flags <<< "${packages}"
+        if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
+          oracle=$(git diff --name-only "${GATE_BASE:?}" -- tools/oracle) || exit 1
+          moved=$(git diff --name-only --diff-filter=DR "${GATE_BASE}" -- tools/oracle) || exit 1
+          # added or edited case YAML changes no Rust the oracle crate lints, and the queue and main push still lint it (Max 12-27, server PR lint 78 against 59 minutes with cases)
+          if [[ -n ${oracle} && -z ${moved} ]] && ! grep -v -q -E '^tools/oracle/cases/.+\.yaml$' <<< "${oracle}"; then
+            kept=()
+            for ((i = 0; i < ${#flags[@]}; i += 2)); do [[ ${flags[i + 1]} == betterlite-oracle ]] || kept+=("${flags[i]}" "${flags[i + 1]}"); done
+            flags=("${kept[@]}")
+            if ((${#flags[@]} == 0)); then echo "the change edits only oracle cases"; exit 0; fi
+          fi
+        fi
         if [[ -n ${GATE_LINT_ROOT:-} ]]; then exec bash .development/flow/lint-lane.sh "${flags[@]}"; fi
+        if [[ -d target/lint-cache && ${GITHUB_ACTIONS} == true ]]; then bash .github/scripts/lint-cache.sh restore "${flags[@]}" || exit 1; fi
         cargo clippy --keep-going --all-targets --locked "${flags[@]}" -- -D warnings
     - id: deny
       why: licenses, advisories, bans, crate layering and sources follow deny.toml

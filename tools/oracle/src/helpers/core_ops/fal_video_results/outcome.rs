@@ -122,7 +122,7 @@ fn error_fields(error: &VideoResultsError) -> Value {
             "status": exception.status_code,
             "message": exception.message,
         }),
-        VideoResultsError::ArtifactStatus { status } => json!({
+        VideoResultsError::ArtifactStatus { status, .. } => json!({
             "kind": "artifact",
             "status": status,
             "message": null,
@@ -143,6 +143,7 @@ fn error_fields(error: &VideoResultsError) -> Value {
         | VideoResultsError::ProbeUrl(_)
         | VideoResultsError::ProbeTransport { .. }
         | VideoResultsError::ArtifactUrl(_)
+        | VideoResultsError::ArtifactDecode(_)
         | VideoResultsError::HeaderName { .. }
         | VideoResultsError::HeaderValue { .. }
         | VideoResultsError::Unsupported(_) => json!({

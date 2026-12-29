@@ -1,0 +1,35 @@
+kind: websocket
+name: realtime-query-projection-cache
+path: /v1/realtime?model=a&model=b&guardrails=%20,%20&ignored=x
+headers:
+  Authorization: Bearer sk-test
+requested_subprotocols: []
+expected_http_status: 101
+negotiated_subprotocol: null
+execution_seconds: 10
+env:
+  LITELLM_MASTER_KEY: sk-test
+config: |
+  general_settings:
+    disable_model_info_refresh: true
+  model_list:
+    - model_name: a
+      litellm_params:
+        model: openai/a
+        api_base: __WEBSOCKET_PROVIDER__
+        api_key: sk-a
+    - model_name: b
+      litellm_params:
+        model: openai/b
+        api_base: __WEBSOCKET_PROVIDER__
+        api_key: sk-provider
+expected_upstream_query: model=b
+expected_upstream_auth: Bearer sk-provider
+frames:
+- direction: provider_to_client
+  action: expect
+  text: '{"type": "session.created"}'
+close:
+  initiator: provider
+  code: 1000
+  reason: finished

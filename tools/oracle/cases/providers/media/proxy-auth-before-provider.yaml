@@ -1,0 +1,93 @@
+kind: http_scenario
+name: proxy-auth-before-provider
+config: |-
+  model_list:
+    - model_name: vision
+      litellm_params:
+        model: fal_ai/fal-ai/vision
+        api_base: "{{upstream}}"
+        api_key: sk-provider
+      model_info: {id: media-0}
+    - model_name: flux
+      litellm_params:
+        model: fal_ai/flux/dev
+        api_base: "{{upstream}}"
+        api_key: sk-provider
+      model_info: {id: media-1}
+    - model_name: cinema
+      litellm_params:
+        model: runwayml/gen4_turbo
+        api_base: "{{upstream}}"
+        api_key: sk-provider
+      model_info: {id: media-2}
+  general_settings:
+    master_key: sk-test
+  router_settings: {num_retries: 0}
+env: {}
+steps:
+  - name: missing-chat
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {content-type: application/json}
+      body: {model: vision, messages: [{role: user, content: [{type: text, text: describe}, {type: image_url, image_url: {url: "https://example.org/view.png"}}]}], temperature: 0.4, headers: {x-example: keep}}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: missing-image
+    request:
+      method: POST
+      path: /images/generations
+      headers: {content-type: application/json}
+      body: {model: flux, prompt: ocean}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: missing-video
+    request:
+      method: POST
+      path: /videos
+      headers: {content-type: application/json}
+      body: {model: cinema, prompt: ocean}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: wrong-chat
+    request:
+      method: POST
+      path: /chat/completions
+      headers: {authorization: Bearer sk-invalid, content-type: application/json}
+      body: {model: vision, messages: [{role: user, content: [{type: text, text: describe}, {type: image_url, image_url: {url: "https://example.org/view.png"}}]}], temperature: 0.4, headers: {x-example: keep}}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: wrong-image
+    request:
+      method: POST
+      path: /images/generations
+      headers: {authorization: Bearer sk-invalid, content-type: application/json}
+      body: {model: flux, prompt: ocean}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}
+  - name: wrong-video
+    request:
+      method: POST
+      path: /videos
+      headers: {authorization: Bearer sk-invalid, content-type: application/json}
+      body: {model: cinema, prompt: ocean}
+    upstream: []
+    compare:
+      headers: [content-type]
+      ignore:
+        - {pointer: /error/message, why: each proxy formats the diagnostic text independently}

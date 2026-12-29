@@ -20,23 +20,20 @@ description: >-
   a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/completions/tests/xai_failure_logging.rs"
+    - "crates/betterlite-server/src/server/chat_setup/provider_call.rs"
+    - "crates/betterlite-server/src/routes/completions/tests/self_hosted.rs"
+    - "crates/betterlite-server/src/routes/chat/tests/regional.rs"
+    - "crates/betterlite-server/src/routes/chat/tests/call_hooks.rs"
+    - "crates/betterlite-server/src/auth/auth_route_patterns/tests/cache_route_auth.rs"
+    - "crates/betterlite-server/src/api/rerank_routes/operations/hosted_family/tests.rs"
+    - "crates/betterlite-server/src/api/image_routes/edit_providers/tests.rs"
     - crates/betterlite-server/src/api/batch_read_routes/**
     - crates/betterlite-server/src/api/batch_read_routes.rs
-    - crates/betterlite-server/src/api/image_routes/edit_providers/**
     - crates/betterlite-server/src/api/image_routes/edit_providers.rs
-    - crates/betterlite-server/src/api/rerank_routes/**
-    - crates/betterlite-server/src/api/rerank_routes.rs
     - crates/betterlite-server/src/api/responses_routes/**
     - crates/betterlite-server/src/api/responses_routes.rs
-    - crates/betterlite-server/src/auth/auth_route_patterns/**
     - crates/betterlite-server/src/auth/auth_route_patterns.rs
-    - crates/betterlite-server/src/routes/anthropic_messages/**
-    - crates/betterlite-server/src/routes/anthropic_messages.rs
-    - crates/betterlite-server/src/routes/chat/call_hooks.rs
-    - crates/betterlite-server/src/routes/chat/tests/call_hooks.rs
-    - crates/betterlite-server/src/routes/chat/tests/regional.rs
-    - crates/betterlite-server/src/routes/completions/**
-    - crates/betterlite-server/src/routes/completions.rs
     - crates/betterlite-server/src/routes/embeddings/**
     - crates/betterlite-server/src/routes/embeddings.rs
     - docs/deviations/B10641.yaml
@@ -59,6 +56,7 @@ deviations: []
 out_of_scope:
   - "The other red tests of run 51966913627: B10637 (chat error key leak) and the other R2 tasks B10638 to B10641."
 pitfalls:
+  - Scope leaves out the files that other in-progress tasks held when this task was planned (2026-12-26 22:2x), so the feeder can start it; when a cause sits in one of them, ask for that file and the rules add it once the holder lands.
   - Several causes may sit in one task; fix each where it was introduced, one commit per cause, and keep the window's other behavior.
 review_level: standard
 budget:

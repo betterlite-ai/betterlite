@@ -4,24 +4,29 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
 
+use axum::body::to_bytes;
+use axum::http::StatusCode;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_openai::chat::ChatRequest;
-use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::ChatError;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest, EmbeddingVector};
+use betterlite_openai::stream::SseParser;
+use betterlite_openai::stream::chunk::Chunk;
 use betterlite_provider::operation::{ChatCompletion, OperationError, OperationResult};
 use betterlite_provider::regional_host_dispatch::gateway::RegionalResult;
 use betterlite_server_management::python_hooks::PythonHooks;
 use futures_util::StreamExt as _;
-use rand::SeedableRng as _;
-use rand::rngs::StdRng;
 use rstest::rstest;
 use tempfile::TempDir;
+use tower::ServiceExt as _;
 
 use super::{chat, embed};
-use crate::server::chat_setup::chat_executor;
+use crate::routes::chat::call_hooks::tests::posted;
+use crate::routes::chat::chat_routes_with_call_id;
+use crate::routes::tests::executor_and_shared;
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::chat_setup::provider_call::CallError;
+use crate::state::ServerState;
 
 // replicate has its own LiteLLM arm, so the entry that names it never serves a call
 const CONFIG: &str = "model_list:\n  - {model_name: serving, litellm_params: {model: my-llm/my-model, api_base: 'http://handler.invalid/v1', api_key: handler-key, timeout: 7}}\n  - {model_name: built-in, litellm_params: {model: replicate/up}}\nlitellm_settings:\n  custom_provider_map:\n    - {provider: my-llm, custom_handler: b10006_serving.INSTANCE}\n    - {provider: replicate, custom_handler: b10006_serving.plain}\n";
@@ -114,15 +119,11 @@ const EMBEDDING_KEYWORDS: &str = "my-model|handler-key|http://handler.invalid/v1
 
 const CHAT_BODY: &[u8] = br#"{"model":"serving","messages":[{"role":"user","content":"hi"}]}"#;
 
-struct Served {
-    directory: TempDir,
-    hooks: PythonHooks,
-    providers: Arc<LegacyProviders>,
-    deployments: Vec<ChatDeployment>,
-}
+const STREAM_BODY: &str =
+    r#"{"model":"serving","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
 
 // the handler module and the betterlite shapes sit beside config.yaml, whose folder the hooks put on sys.path
-async fn workspace(instance: &str) -> Served {
+async fn workspace(instance: &str) -> (TempDir, Arc<ServerState>) {
     let source = CONFIG.replace("INSTANCE", instance);
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -143,16 +144,15 @@ async fn workspace(instance: &str) -> Served {
     }
     .load(&source)
     .unwrap();
-    let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(9)).unwrap();
-    let providers = LegacyProviders::load(&config, &executor.deployments, &environment, &hooks)
-        .await
-        .unwrap();
-    Served {
-        directory,
-        hooks,
-        providers: Arc::new(providers),
-        deployments: executor.deployments,
-    }
+    let (executor, mut shared) = executor_and_shared(&config, environment, None);
+    let providers =
+        LegacyProviders::load(&config, &executor.deployments, &shared.environment, &hooks)
+            .await
+            .unwrap();
+    shared.python_hooks = Arc::new(hooks);
+    shared.legacy_providers = Arc::new(providers);
+    let state = ServerState::new(&config, Arc::new(executor), Arc::new(shared));
+    (directory, Arc::new(state))
 }
 
 fn missing(provider: &str) -> OperationError {
@@ -161,14 +161,63 @@ fn missing(provider: &str) -> OperationError {
     }
 }
 
+fn assert_handler_chunks(bytes: &[u8]) {
+    let mut parser = SseParser::default();
+    let events = parser.push(bytes).unwrap();
+    assert!(parser.finish().is_empty());
+    let chunks: Vec<Chunk> = events
+        .iter()
+        .map(|event| serde_json::from_slice(event).unwrap())
+        .collect();
+    let [first, second, last] = chunks.as_slice() else {
+        panic!("expected two content chunks and a finish chunk, got {chunks:?}");
+    };
+    assert_eq!(first.choices[0].delta.content.as_deref(), Some("my-model"));
+    assert_eq!(
+        second.choices[0].delta.content.as_deref(),
+        Some(CHAT_KEYWORDS)
+    );
+    assert_eq!(last.choices[0].finish_reason.as_deref(), Some("stop"));
+}
+
+// The proxy adds [DONE] after the custom handler's iterator ends.
+async fn assert_stream(state: &ServerState) {
+    let request = ChatRequest::parse(STREAM_BODY.as_bytes()).unwrap();
+    let (result, _, _) = chat(
+        Some(&state.shared.legacy_providers),
+        missing("my-llm"),
+        &state.executor.deployments[0],
+        &request,
+    )
+    .await
+    .unwrap();
+    let OperationResult::Regional(RegionalResult::Stream(frames)) = result else {
+        panic!("astreaming's iterator is the frame stream");
+    };
+    let bytes = frames.map(Result::unwrap).concat().await;
+    assert_handler_chunks(&bytes);
+
+    let app = chat_routes_with_call_id(state.chat_calls().unwrap(), false).unwrap();
+    let response = app
+        .oneshot(posted("/v1/chat/completions", STREAM_BODY))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let chunks = body
+        .strip_suffix(b"data: [DONE]\n\n")
+        .expect("the route ends the stream");
+    assert_handler_chunks(chunks);
+}
+
 #[rstest]
 #[case::plain_class("plain")]
 #[case::custom_llm_subclass("subclassed")]
 #[tokio::test]
 async fn a_handler_serves_chat_a_stream_and_an_embedding(#[case] instance: &str) {
-    let served = workspace(instance).await;
-    let providers = Some(&served.providers);
-    let deployment = &served.deployments[0];
+    let (directory, state) = workspace(instance).await;
+    let providers = Some(&state.shared.legacy_providers);
+    let deployment = &state.executor.deployments[0];
     let chat_request = ChatRequest::parse(CHAT_BODY).unwrap();
     let (chat_result, _, _) = chat(providers, missing("my-llm"), deployment, &chat_request)
         .await
@@ -181,23 +230,11 @@ async fn a_handler_serves_chat_a_stream_and_an_embedding(#[case] instance: &str)
         completion.choices[0].message.content.as_deref(),
         Some(CHAT_KEYWORDS)
     );
-    let streamed =
-        br#"{"model":"serving","messages":[{"role":"user","content":"hi"}],"stream":true}"#;
-    let stream_request = ChatRequest::parse(streamed).unwrap();
-    let (stream_result, _, _) = chat(providers, missing("my-llm"), deployment, &stream_request)
-        .await
-        .unwrap();
-    let OperationResult::Regional(RegionalResult::Stream(frames)) = stream_result else {
-        panic!("astreaming's iterator is the frame stream");
-    };
-    let bytes = frames.map(Result::unwrap).concat().await;
-    let text = String::from_utf8(bytes).unwrap();
-    assert!(text.contains(r#""content":"my-model""#), "{text}");
-    assert!(text.contains(CHAT_KEYWORDS), "{text}");
-    assert!(text.contains("[DONE]"), "{text}");
+    assert_stream(&state).await;
     let embedding_request =
         EmbeddingRequest::parse(br#"{"model":"serving","input":"hi"}"#).unwrap();
-    let (answer, _, _) = embed(providers, missing("my-llm"), deployment, &embedding_request)
+    let inputs = state.embedding_runtimes().inputs(deployment);
+    let (answer, _, _) = embed(providers, missing("my-llm"), inputs, &embedding_request)
         .await
         .unwrap();
     assert_eq!(answer.model, "serving");
@@ -205,15 +242,15 @@ async fn a_handler_serves_chat_a_stream_and_an_embedding(#[case] instance: &str)
         answer.data[0].embedding,
         EmbeddingVector::Base64(EMBEDDING_KEYWORDS.to_owned())
     );
-    served.hooks.shutdown().await;
-    drop(served.directory);
+    state.shared.python_hooks.shutdown().await;
+    drop(directory);
 }
 
 #[tokio::test]
 async fn a_provider_without_a_handler_answers_the_unknown_provider_400() {
-    let served = workspace("plain").await;
-    let providers = Some(&served.providers);
-    let deployment = &served.deployments[0];
+    let (directory, state) = workspace("plain").await;
+    let providers = Some(&state.shared.legacy_providers);
+    let deployment = &state.executor.deployments[0];
     let request = ChatRequest::parse(CHAT_BODY).unwrap();
     let unknown_chat = chat(providers, missing("ghost-llm"), deployment, &request).await;
     assert!(matches!(
@@ -221,7 +258,8 @@ async fn a_provider_without_a_handler_answers_the_unknown_provider_400() {
         Err(CallError::Route(ChatError::UnknownProvider { provider })) if provider == "ghost-llm"
     ));
     let embedding = EmbeddingRequest::parse(br#"{"model":"serving","input":"hi"}"#).unwrap();
-    let unknown_embedding = embed(providers, missing("ghost-llm"), deployment, &embedding).await;
+    let inputs = state.embedding_runtimes().inputs(deployment);
+    let unknown_embedding = embed(providers, missing("ghost-llm"), inputs, &embedding).await;
     assert!(matches!(
         unknown_embedding,
         Err(CallError::Route(EmbeddingError::UnknownProvider { provider })) if provider == "ghost-llm"
@@ -229,7 +267,7 @@ async fn a_provider_without_a_handler_answers_the_unknown_provider_400() {
     let built_in = chat(
         providers,
         missing("replicate"),
-        &served.deployments[1],
+        &state.executor.deployments[1],
         &request,
     )
     .await;
@@ -243,18 +281,18 @@ async fn a_provider_without_a_handler_answers_the_unknown_provider_400() {
         unshared,
         Err(CallError::Route(ChatError::UnsupportedProvider { .. }))
     ));
-    served.hooks.shutdown().await;
-    drop(served.directory);
+    state.shared.python_hooks.shutdown().await;
+    drop(directory);
 }
 
 #[tokio::test]
 async fn a_raised_exception_keeps_its_status_code() {
-    let served = workspace("failing").await;
+    let (directory, state) = workspace("failing").await;
     let request = ChatRequest::parse(CHAT_BODY).unwrap();
     let failed = chat(
-        Some(&served.providers),
+        Some(&state.shared.legacy_providers),
         missing("my-llm"),
-        &served.deployments[0],
+        &state.executor.deployments[0],
         &request,
     )
     .await;
@@ -263,6 +301,6 @@ async fn a_raised_exception_keeps_its_status_code() {
     };
     assert_eq!(response.status, 429);
     assert_eq!(response.body, b"slow down");
-    served.hooks.shutdown().await;
-    drop(served.directory);
+    state.shared.python_hooks.shutdown().await;
+    drop(directory);
 }

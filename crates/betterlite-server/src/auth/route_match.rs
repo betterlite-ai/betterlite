@@ -1,8 +1,11 @@
 use crate::api::cursor_responses_compat::{CHAT_PATH, before_auth};
+use crate::api::realtime_websocket_route::{Handshake, PATHS};
+use crate::api::responses_ws_auth::live::retain_headers;
 use crate::api::vector_search_routes::{INDEX_PATH, search_id};
 use crate::api::vector_store_routes::{Operation, search_method_error};
 use crate::api::video_content_remix_routes as video;
 use crate::app::admin::debugging;
+use crate::app::mcp::server_admin;
 use crate::auth::auth_errors::raised_exception;
 use crate::auth::failures::{StageFailure, stage_failure_response};
 use crate::error_body::json_error;
@@ -15,11 +18,13 @@ pub(crate) use betterlite_auth::route_match::canonical::decoded_route_path;
 use betterlite_auth::route_match::templates::{RouteValue, route_matches_pattern};
 use betterlite_error::envelope::DetailBody;
 use betterlite_server_management::access_group_read::http::{GET_PATH, LIST_PATH};
+use betterlite_server_mcp::agent_daily_activity::request::PATH as AGENT_ACTIVITY;
 use std::sync::Arc;
 
 mod agents;
 #[path = "../routes/credentials/admission.rs"]
 mod credential_routes;
+pub(crate) mod file_paths;
 mod inference;
 mod management;
 mod models;
@@ -61,6 +66,7 @@ pub fn admit(route: &str, method: &str) -> Result<(), RouteMatchError> {
     let recognized = management::admits(route)
         || models::admits(route)
         || spend::admits(route)
+        || route == AGENT_ACTIVITY
         || agents::admits(route, method)
         || inference::admits(route, method)
         || operations::admits(route);
@@ -100,8 +106,22 @@ pub(crate) async fn stage(request: Request, next: Next) -> Response {
     if admit(&route, &method).is_err() && !debugging::is_mounted(&request) {
         return RouteMatchError::Unrecognized.into_response();
     }
-    let admitted = mark_admitted(request);
-    match (route.as_str(), method.as_str()) {
+    let mcp_write =
+        matched.is_some_and(|path| server_admin::is_admin_write(path.as_str(), &method));
+    dispatch_admitted(request, next, &route, &method, mcp_write).await
+}
+
+async fn dispatch_admitted(
+    request: Request,
+    next: Next,
+    route: &str,
+    method: &str,
+    mcp_write: bool,
+) -> Response {
+    let mut admitted = mark_admitted(request);
+    retain_headers(&mut admitted, route);
+    match (route, method) {
+        _ if mcp_write => server_admin::with_auth_deadline(admitted, next).await,
         (CHAT_PATH, "POST") => cursor_auth(admitted, next).await,
         (path, verb) if vector_route(path, verb) => vector_auth(admitted, next, path, verb).await,
         _ => next.run(admitted).await,
@@ -127,6 +147,14 @@ fn vector_route(path: &str, method: &str) -> bool {
 struct RouteMatchAdmitted;
 
 fn mark_admitted(mut request: Request) -> Request {
+    if PATHS.contains(&request.uri().path()) {
+        // Key auth strips credential protocols, so preserve the original offers with their values hidden from Debug.
+        let mut offers = Handshake(request.headers().clone());
+        for value in offers.0.values_mut() {
+            value.set_sensitive(true);
+        }
+        request.extensions_mut().insert(offers);
+    }
     request.extensions_mut().insert(RouteMatchAdmitted);
     request
 }

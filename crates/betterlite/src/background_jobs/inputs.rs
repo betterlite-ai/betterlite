@@ -7,6 +7,7 @@ use betterlite_config::sections::settings::SettingsStore;
 use betterlite_db::gateway_request_tracking::gateway_request_accumulator::GatewayRequestAccumulator;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use jiff::tz::TimeZoneDatabase;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::ports::{
     AuthInvalidation, CaptureRateJobs, DbObjectReloads, DeploymentSyncSteps, GatewayFlush,
@@ -20,6 +21,7 @@ use crate::job_scheduler::{BoxFuture, Clock, JobFn, ProxyScheduler};
 
 // _current_general_settings: the general_settings the last database sync bound, read again on every run
 pub type CurrentGeneralSettings = Arc<dyn Fn() -> BoxFuture<'static, SettingsStore> + Send + Sync>;
+pub type CurrentAlerting = Arc<dyn Fn() -> Option<SlackAlerting> + Send + Sync>;
 pub type LockedJobFactory = Arc<dyn Fn(Arc<dyn SpendLockManager>) -> JobFn + Send + Sync>;
 
 // One job body that locks through the spend writer's shared manager; the factory receives that one manager.
@@ -44,6 +46,8 @@ pub struct BackgroundJobInputs {
     pub cleanup_timezone: Option<String>,
     pub clock: Arc<dyn Clock>,
     pub config_params: Arc<dyn ConfigParams>,
+    pub current_alerting: CurrentAlerting,
+    pub current_environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     pub current_general_settings: CurrentGeneralSettings,
     pub database: DatabaseHandle,
     pub db_object_sync: Arc<dyn DbObjectReloads>,

@@ -8,6 +8,7 @@ use betterlite_config::types::Config;
 use betterlite_db::db_lifecycle::health::HealthFailure;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_live_client::LiveClientFactory;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_server::app::admin::roi::RoiSlot;
 use betterlite_server::proxy_logging::state::ProxyLogging;
 use betterlite_server::proxy_router::handle::RouterHandle;
@@ -28,8 +29,8 @@ use crate::lifespan::auth_cache::GatewayAuthCache;
 use crate::lifespan::config_load::audit::AuditInputs;
 use crate::lifespan::initialize::CliModelConfig;
 use crate::lifespan::ports::{
-    AgentGrantMigration, DatabaseSetupInputs, Env, ModelInfoRefreshRequest, StartupSteps,
-    StepFuture, StepResult, StepUnit, TracingSession, UsageRedisInputs,
+    AgentGrantMigration, DatabaseSetupInputs, ModelInfoRefreshRequest, StartupSteps, StepFuture,
+    StepResult, StepUnit, TracingSession, UsageRedisInputs,
 };
 use crate::lifespan::run_proxy;
 use crate::startup_checks::database_steps::OpenDatabase;
@@ -124,11 +125,11 @@ impl StartupSteps for ReportingStartup {
         &'run self,
         usage_redis: Option<&'run Arc<RedisCache>>,
         cfg: &'run Config,
-        env: &'run Env,
+        secrets: &'run LiveSecrets,
         factory: &'run Arc<LiveClientFactory>,
     ) -> StepFuture<'run, Option<Arc<RedisCache>>> {
         self.inner
-            .build_buffer_redis(usage_redis, cfg, env, factory)
+            .build_buffer_redis(usage_redis, cfg, secrets, factory)
     }
 
     fn jwt_auth<'run>(
@@ -170,10 +171,6 @@ impl StartupSteps for ReportingStartup {
 
     fn register_jobs(&self, inputs: BackgroundJobInputs) -> StepFuture<'_, RegisteredJobs> {
         self.inner.register_jobs(inputs)
-    }
-
-    fn background_jobs(&self) -> StepFuture<'_, Option<RegisteredJobs>> {
-        self.inner.background_jobs()
     }
 
     fn default_team_budgets<'run>(

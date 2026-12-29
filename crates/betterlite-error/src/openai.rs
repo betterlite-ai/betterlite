@@ -39,6 +39,65 @@ pub fn map_openai_exception(input: &OpenaiExceptionInput) -> ErrorClass {
     )
 }
 
+// A direct SDK status already has a class. Its body remains available even when that class's normal metadata omits or rewrites fields.
+#[must_use]
+pub fn map_openai_sdk_status(input: &OpenaiExceptionInput) -> ErrorClass {
+    status_class(
+        input.status_code,
+        openai_context(input, resolve_message(input), flat_body(input)),
+        StatusSource::Sdk,
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct OpenaiSdkBody {
+    #[serde(rename = "type")]
+    pub kind: Option<String>,
+    pub param: Option<String>,
+    pub code: Option<String>,
+}
+
+#[must_use]
+pub fn sdk_body(class: &ErrorClass) -> Option<OpenaiSdkBody> {
+    macro_rules! fields {
+        ($details:expr) => {
+            (
+                &$details.body_type,
+                &$details.body_param,
+                &$details.body_code,
+            )
+        };
+    }
+    let (kind, param, code) = match class {
+        ErrorClass::BadRequest(details) => fields!(details),
+        ErrorClass::Authentication(details) => fields!(details),
+        ErrorClass::PermissionDenied(details) => fields!(details),
+        ErrorClass::NotFound(details) => fields!(details),
+        ErrorClass::UnprocessableEntity(details) => fields!(details),
+        ErrorClass::RateLimit(details) => fields!(details.context),
+        ErrorClass::Timeout(details) => fields!(details.context),
+        ErrorClass::Api(details) => fields!(details.context),
+        ErrorClass::BadGateway(details)
+        | ErrorClass::InternalServer(details)
+        | ErrorClass::ServiceUnavailable(details) => fields!(details),
+        ErrorClass::ApiConnection(_)
+        | ErrorClass::ApiResponseValidation(_)
+        | ErrorClass::BudgetExceeded(_)
+        | ErrorClass::ContentPolicyViolation(_)
+        | ErrorClass::ContextWindowExceeded(_)
+        | ErrorClass::GuardrailRaised(_)
+        | ErrorClass::JsonSchemaValidation(_)
+        | ErrorClass::MidStreamFallback(_)
+        | ErrorClass::Unclassified(_)
+        | ErrorClass::UnsupportedParams(_) => return None,
+    };
+    Some(OpenaiSdkBody {
+        kind: kind.clone(),
+        param: param.clone(),
+        code: code.clone(),
+    })
+}
+
 // custom_llm_provider == "openai" becomes "OpenAIException"; every other provider is Title-cased plus "Exception"
 fn exception_provider(custom_llm_provider: &str) -> String {
     if custom_llm_provider == "openai" {
@@ -136,40 +195,47 @@ fn status_branch(input: &OpenaiExceptionInput, provider: &str, message: &str) ->
         NO_BODY
     };
     let context = openai_context(input, text, body);
-    status_class(status, context)
+    status_class(status, context, StatusSource::LiteLlm)
 }
 
-fn status_class(status: Option<u16>, context: ErrorContext) -> ErrorClass {
-    match status {
-        None => ErrorClass::ApiConnection(Box::new(context)),
-        Some(code @ (400 | 422)) => {
+#[derive(Clone, Copy)]
+enum StatusSource {
+    LiteLlm,
+    Sdk,
+}
+
+fn status_class(status: Option<u16>, context: ErrorContext, source: StatusSource) -> ErrorClass {
+    match (status, source) {
+        (Some(code @ 403), StatusSource::Sdk) => ErrorClass::PermissionDenied(Box::new(
+            ResponseDetails::with_status(context, Some(code)),
+        )),
+        (Some(code @ 422), StatusSource::Sdk) => ErrorClass::UnprocessableEntity(Box::new(
+            ResponseDetails::with_status(context, Some(code)),
+        )),
+        (None, _) => ErrorClass::ApiConnection(Box::new(context)),
+        (Some(code @ (400 | 422)), _) => {
             ErrorClass::BadRequest(Box::new(ResponseDetails::with_status(context, Some(code))))
         }
-        Some(code @ 401) => {
+        (Some(code @ 401), _) => {
             ErrorClass::Authentication(Box::new(ResponseDetails::with_status(context, Some(code))))
         }
-        Some(code @ 404) => {
+        (Some(code @ 404), _) => {
             ErrorClass::NotFound(Box::new(ResponseDetails::with_status(context, Some(code))))
         }
-        Some(408) => ErrorClass::Timeout(Box::new(TimeoutDetails {
+        (Some(code @ (408 | 504)), _) => ErrorClass::Timeout(Box::new(TimeoutDetails {
             context,
-            original_status: TimeoutStatus(408),
+            original_status: TimeoutStatus(code),
         })),
-        Some(429) => ErrorClass::RateLimit(Box::new(RateLimitDetails {
+        (Some(429), _) => ErrorClass::RateLimit(Box::new(RateLimitDetails {
             context,
             category: RateLimitCategory::VendorRateLimit,
             dimension: None,
             headers: BTreeMap::new(),
         })),
-        Some(500) => ErrorClass::InternalServer(Box::new(context)),
-        Some(502) => ErrorClass::BadGateway(Box::new(context)),
-        Some(503) => ErrorClass::ServiceUnavailable(Box::new(context)),
-        // the only Timeout raise that forwards the real upstream status rather than defaulting to 408
-        Some(504) => ErrorClass::Timeout(Box::new(TimeoutDetails {
-            context,
-            original_status: TimeoutStatus(504),
-        })),
-        Some(other) => ErrorClass::Api(Box::new(ApiDetails {
+        (Some(500), _) => ErrorClass::InternalServer(Box::new(context)),
+        (Some(502), _) => ErrorClass::BadGateway(Box::new(context)),
+        (Some(503), _) => ErrorClass::ServiceUnavailable(Box::new(context)),
+        (Some(other), _) => ErrorClass::Api(Box::new(ApiDetails {
             context,
             status: other,
         })),

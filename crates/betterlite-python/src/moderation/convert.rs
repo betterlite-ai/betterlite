@@ -1,6 +1,7 @@
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_openai::moderation_request::ModerationInput;
+use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_policy::SUPPORTED_PARAMS;
 use betterlite_openai::text_completion_request::{CompletionPrompt, CompletionRequest};
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
@@ -50,6 +51,8 @@ pub(crate) struct TextArguments {
     pub(crate) api_version: Option<String>,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) custom_llm_provider: Option<String>,
+    #[serde(skip)]
+    pub(crate) provider_options: Object,
     #[serde(flatten)]
     pub(crate) extra: IndexMap<String, Json>,
 }

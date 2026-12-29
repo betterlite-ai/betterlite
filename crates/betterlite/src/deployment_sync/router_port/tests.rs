@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod applied;
+mod budgets;
 mod settings;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,6 +38,7 @@ use betterlite_server::proxy_router::handle::RouterHandle;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
+use rust_decimal::Decimal;
 use serde_json::value::RawValue;
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
@@ -216,7 +218,8 @@ fn assert_groups_error(port: &HandleRouter, groups: &str, expected: &str) {
 
 fn access_groups(router: &ProxyRouter) -> AccessGroupMap {
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     queries
         .access_groups
         .get_model_access_groups(&queries.lookup, None, None, None)
@@ -277,7 +280,8 @@ fn group_info_present(router: &ProxyRouter, info: &CountingInfo) -> bool {
     let providers = StubProviders;
     let parameters = NoParameters;
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     let sources = GroupSources {
         deployment_info: info,
         providers: &providers,
@@ -654,8 +658,10 @@ fn construction_policy_checks_windows_and_environment_before_admission() {
     let (handle, port) = router();
     port.build(build(Vec::new()));
     let installed = handle.get().unwrap();
-    let resolution = installed.lookup.resolution();
+    let cost_snapshot = installed.lookup.model_cost.load();
+    let resolution = installed.lookup.resolution(&cost_snapshot);
     let policy = LiveRuntime {
+        router_handle: &handle,
         router: &installed,
         environment: Some("production"),
         timezones: &port.timezones,
@@ -942,4 +948,44 @@ fn cost_map_follows_an_upserted_deployment() {
     );
     assert!(!port.upsert_deployment(acme_deployment()));
     assert!(Arc::ptr_eq(&refreshed, &installed.cost_map_snapshot()));
+}
+
+#[tokio::test]
+async fn budget_upsert_refreshes_only_changes_and_delete_releases() {
+    let (state, port, tasks) = budgets::installed().await;
+    port.build(build(Vec::new()));
+    let installed = state.shared.router.budgets.current().unwrap();
+    let windows = &installed.runtime.windows;
+    assert!(port.upsert_deployment(budgets::entry("1")));
+    let added = windows.load_full();
+    assert_eq!(
+        added
+            .deployment
+            .as_ref()
+            .unwrap()
+            .get("live")
+            .unwrap()
+            .max_budget,
+        Decimal::ONE
+    );
+    assert!(!port.upsert_deployment(budgets::entry("1")));
+    assert!(Arc::ptr_eq(&added, &windows.load_full()));
+    assert!(port.upsert_deployment(budgets::entry("2")));
+    let updated = windows.load_full();
+    assert_eq!(
+        updated
+            .deployment
+            .as_ref()
+            .unwrap()
+            .get("live")
+            .unwrap()
+            .max_budget,
+        Decimal::TWO
+    );
+    port.delete_deployment("unknown");
+    assert!(Arc::ptr_eq(&updated, &windows.load_full()));
+    port.delete_deployment("live");
+    assert!(windows.load().deployment.is_none());
+    tasks.close();
+    timeout(Duration::from_secs(2), tasks.wait()).await.unwrap();
 }

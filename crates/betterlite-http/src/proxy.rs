@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
-use std::mem;
-use std::sync::Arc;
 use std::time::Duration;
+use std::{mem, sync::Arc};
 
 use betterlite_config::proxy::{ProxyPolicy, ProxyRoute};
 use betterlite_config::tls::TlsPolicy;
@@ -17,6 +16,7 @@ use tokio_util::task::TaskTracker;
 use crate::error::HttpError;
 use crate::proxy::limits::{ReadError, TransportLimits, check_headers, read_bounded};
 use crate::proxy::outbound::OutboundRequest;
+use crate::proxy::redirect::RedirectCookies;
 use crate::proxy::transport_error::TransportError;
 use crate::tls::{TlsError, apply_policy};
 
@@ -207,11 +207,12 @@ impl ProxiedClient {
         built: Request,
         lease: stream::Lease,
         follow: Follow,
+        cookies: Option<RedirectCookies>,
     ) -> Result<StreamResponse, TransportError> {
         let response = match (self.network_mock, follow) {
             (true, _) => mock::respond(&built).map_err(TransportError::Mock)?,
             // boxed so the hop state machine does not ride inside every caller's future
-            (false, Follow::Redirects) => Box::pin(redirect::send(self, built)).await?,
+            (false, Follow::Redirects) => Box::pin(redirect::follow(self, built, cookies)).await?,
             (false, Follow::Never) => self
                 .client
                 .execute(built)
@@ -224,7 +225,7 @@ impl ProxiedClient {
 
     pub async fn send(&self, request: OutboundRequest) -> Result<StreamResponse, TransportError> {
         let (built, lease) = self.lease(request)?;
-        self.exchange(built, lease, Follow::Never).await
+        self.exchange(built, lease, Follow::Never, None).await
     }
 
     // provider calls follow redirects the way LiteLLM's httpx clients do, with each hop re-checked
@@ -233,7 +234,7 @@ impl ProxiedClient {
         request: OutboundRequest,
     ) -> Result<StreamResponse, TransportError> {
         let (built, lease) = self.lease(request)?;
-        self.exchange(built, lease, Follow::Redirects).await
+        self.exchange(built, lease, Follow::Redirects, None).await
     }
 
     pub async fn send_buffered(

@@ -1,22 +1,33 @@
 use std::sync::Arc;
 
+use super::answer::{AnswerRequest, CalledRequest, answer};
 use super::handler::{CreateCaller, CreateState, execute};
 use crate::api::anthropic_messages_routes::errors::answer::sse_wrap_failure;
-use crate::api::response_tail::logging_view;
+use crate::api::response_tail::{header_cost, header_input, logging_view};
+use crate::api::responses_read_routes::error::internal;
+use crate::cost_service::deployment::{CUSTOM_LLM_PROVIDER, CostInputs, calculate, cost_request};
 use crate::custom_headers::input::{CustomHeadersError, CustomHeadersInput, KeyHeaderView};
 use crate::first_byte_sse::{ProducedResponse, open_sse_before_first_byte};
-use crate::keepalive_interval::{PingSetting, ttft_interval_for};
+use crate::keepalive_interval::{DeploymentLookup, PingSetting, ttft_interval_for};
 use crate::management_effects::wrapper::default_management_auth;
-use crate::sse_error_frames::SseFailure;
-use axum::http::HeaderValue;
-use axum::response::Response;
+use crate::state::ServerState;
+use crate::{pre_call::step_port::PreCallOutput, sse_error_frames::SseFailure};
+use axum::{http::HeaderValue, response::Response};
 use betterlite_auth::resolved_key::auth::{AuthError, UserAPIKeyAuth};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_openai::openai_base_config::Object;
-
-use betterlite_core::api::response_id_traversal::response_id::ResponseRewriteError;
-
-use crate::pre_call::step_port::PreCallOutput;
+use betterlite_core::api::media_relay_logging::spend::decimal_json;
+use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
+use betterlite_core::api::responses_input_content::is_truthy;
+use betterlite_core::cost::prepare::{ResponseView, TypedResponse};
+use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
+use betterlite_core::cost::usage::{BillingUsage, ResponseKind};
+use betterlite_core::operation::responses::ResponsesResult;
+use betterlite_core::routes::CallType;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::api::responses_objects::ResponsesApiResponse;
+use betterlite_openai::edenai_common::set_response_cost;
+use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
 
 pub(super) async fn respond(
     state: Arc<CreateState>,
@@ -29,12 +40,9 @@ pub(super) async fn respond(
         Ok::<ProducedResponse, SseFailure>(Box::pin(execute(&state, prepared, caller)).await)
     };
     let mut response =
-        match open_sse_before_first_byte(Box::pin(produced), interval, "text/event-stream", None)
+        open_sse_before_first_byte(Box::pin(produced), interval, "text/event-stream", None)
             .await
-        {
-            Ok(response) => response,
-            Err(error) => sse_wrap_failure(&error),
-        };
+            .unwrap_or_else(|error| sse_wrap_failure(&error));
     if let Ok(value) = HeaderValue::from_str(&call_id) {
         response.headers_mut().insert("x-litellm-call-id", value);
     }
@@ -42,17 +50,16 @@ pub(super) async fn respond(
 }
 
 fn keepalive(state: &CreateState, prepared: &PreCallOutput) -> Option<PingSetting> {
+    let view = state.server.shared.router_views.current();
+    let settings = &state.server.config.sections.assistant_keepalive;
+    let lookup = view
+        .as_ref()
+        .map(|router| -> &dyn DeploymentLookup { router });
     ttft_interval_for(
-        None,
+        lookup,
         &JsonValue::Object(prepared.data.clone()),
-        state
-            .server
-            .config
-            .sections
-            .assistant_keepalive
-            // ast-grep-ignore: no-long-names - the shared config field retains its wire name
-            .sse_keepalive_ping_interval_seconds
-            .as_ref(),
+        // ast-grep-ignore: no-long-names - the shared config field retains its wire name
+        settings.sse_keepalive_ping_interval_seconds.as_ref(),
     )
     .map(|duration| PingSetting::Seconds(duration.as_secs_f64()))
 }
@@ -75,22 +82,107 @@ pub(super) fn headers(
     let auth = default_management_auth(source_key)?;
     let (logging, request_data) = logging_view(prepared)?;
     let key = KeyHeaderView::from_key(&auth)?;
-    let model_region = key.allowed_model_region.clone();
-    Ok(CustomHeadersInput {
-        key,
-        call_id: Some(prepared.logging.litellm_call_id.clone()),
-        version: Some(version.to_owned()),
-        model_region,
-        request_data,
-        logging: Some(logging),
-        read_timing_from_logging: true,
-        model_id: None,
-        cache_key: None,
-        api_base: None,
-        response_cost: None,
-        hidden_params: Object::default(),
-        fastest_batch: None,
-        timeout: None,
-        extra: Vec::new(),
-    })
+    let call_id = &prepared.logging.litellm_call_id;
+    let empty = Object::new();
+    let mut input = header_input(key, Some(call_id), &empty, &empty, None);
+    input.request_data = request_data;
+    input.version = Some(version.to_owned());
+    input.logging = Some(logging);
+    Ok(input)
+}
+
+// Price the native response before the route replaces its model with the client's alias.
+pub(crate) async fn priced(
+    server: &ServerState,
+    mut created: ResponsesResult,
+    index: Option<usize>,
+    data: &Object,
+) -> ResponsesResult {
+    let ResponsesResult::Responses(stamped) = &mut created else {
+        return created;
+    };
+    let hidden = &mut stamped.hidden;
+    // Native creation stamps a fresh provider map. Eden AI's reported cost survives on usage.
+    if text(hidden.get(CUSTOM_LLM_PROVIDER)) == Some("edenai") {
+        let reported = stamped.response.usage.as_ref().and_then(|usage| usage.cost);
+        set_response_cost(hidden, reported);
+    }
+    if !matches!(hidden.get("response_cost"), None | Some(Json::Null)) {
+        return created;
+    }
+    if let Ok(Some(cost)) = hidden_response_cost(Some(hidden)) {
+        hidden.insert("response_cost".to_owned(), decimal_json(cost));
+        return created;
+    }
+    if let Some(slot) = index
+        && let Some(deployment) = server.executor.deployments.get(slot)
+        && let Ok(inputs) = cost_inputs(data, &stamped.response, hidden, deployment)
+    {
+        let empty = JsonObject::new();
+        let request = cost_request(deployment, hidden, &inputs, &empty, CallType::Aresponses);
+        if let Some(cost) = calculate(server, slot, request).await {
+            hidden.insert("response_cost".to_owned(), decimal_json(cost.amount));
+        }
+    }
+    created
+}
+
+fn cost_inputs<'reply>(
+    data: &Object,
+    response: &'reply ResponsesApiResponse,
+    hidden: &'reply JsonObject,
+    deployment: &ChatDeployment,
+) -> Result<CostInputs<'reply>, ResponseRewriteError> {
+    let mut params: JsonObject = transcode(data)?;
+    let configured = &deployment.request_params;
+    let service_tier = configured.service_tier.clone().map(Json::Text);
+    for (name, value) in [
+        ("service_tier", service_tier),
+        ("tools", configured.tools.clone()),
+        ("web_search_options", configured.web_search_options.clone()),
+    ] {
+        if let Some(default) = value
+            && matches!(params.get(name), None | Some(Json::Null))
+        {
+            params.insert(name.to_owned(), default);
+        }
+    }
+    let usage = response.usage.as_ref();
+    let view = ResponseView::Typed(TypedResponse {
+        kind: ResponseKind::Responses,
+        model: response.model.as_deref(),
+        usage: usage.map_or(BillingUsage::Absent, BillingUsage::Response),
+        service_tier: text(response.extra.get("service_tier")),
+        hidden_params: Some(hidden),
+    });
+    Ok(CostInputs::new(params, transcode(response)?, view))
+}
+
+pub(super) const fn text(value: Option<&Json>) -> Option<&str> {
+    match value {
+        Some(Json::Text(name)) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
+pub(super) async fn answered(
+    state: &CreateState,
+    created: ResponsesResult,
+    headers: &mut CustomHeadersInput,
+    request: &AnswerRequest<'_>,
+    called: &mut CalledRequest,
+) -> ProducedResponse {
+    if let ResponsesResult::Responses(stamped) = &created {
+        let hidden: Object = match transcode(&stamped.hidden) {
+            Ok(fields) => fields,
+            Err(error) => return ProducedResponse::Plain(internal(&error.to_string())),
+        };
+        if let Some(JsonValue::Object(extra)) = hidden.get("additional_headers") {
+            headers.extra.extend(extra.clone());
+        }
+        headers.response_cost =
+            header_cost(&hidden, &called.hooked.data).filter(|cost| is_truthy(Some(cost)));
+        headers.hidden_params = hidden;
+    }
+    answer(state, created, request, &headers.hidden_params, called).await
 }

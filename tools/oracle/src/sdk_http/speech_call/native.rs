@@ -129,8 +129,7 @@ pub(super) async fn execute(
     env: &BTreeMap<String, String>,
 ) -> Result<SdkResult, SdkHttpError> {
     let environment = case_environment(env, api_base);
-    let settings = support::settings(&call.globals, &environment, api_base)?;
-    let fixture = Fixture::new(&environment, support::credentials(&call.globals, api_base))?;
+    let fixture = Fixture::new(&environment, &call.globals, api_base)?;
     let context = fixture.context();
     let transport = outbound_client(&environment)?;
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).map_err(SdkHttpError::Redactor)?;
@@ -151,7 +150,8 @@ pub(super) async fn execute(
             body: step.operation_body.clone(),
         };
         let dispatch = Dispatch {
-            settings: &settings,
+            settings: &fixture.settings,
+            secrets: &fixture.secrets,
             resolution: &context,
             transport: &transport,
             completions: &completions,

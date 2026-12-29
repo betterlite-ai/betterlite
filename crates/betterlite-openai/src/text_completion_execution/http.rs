@@ -1,31 +1,41 @@
+use std::collections::HashSet;
 use std::fmt::Display;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use super::{CompletionExecutor, CompletionSend, log::TracingCompletionLog};
+use crate::text_completion_transport::{
+    error::{TextCompletionError, TextCompletionFailure},
+    stream::{StreamState, tracked_stream},
+};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
-use futures_util::{StreamExt as _, TryStreamExt as _};
+use betterlite_http::proxy::transport_error::TransportError;
+use futures_util::future::BoxFuture;
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::{Map, Value};
+use tokio::time::timeout as with_timeout;
 use url::Url;
 
-use crate::speech::result::read_error_body;
-use crate::text_completion_request::extra_body::EXTRA_BODY_PARAMS;
 use crate::text_completion_transport::sdk::{
     ClientConstructor, RawCompletion, SdkArguments, SdkError, TextCompletionSdk, status_error,
 };
 use betterlite_http::client_kind::ClientKind;
+use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH};
 
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
+
+const KEYWORDS: &str = "model prompt best_of echo frequency_penalty logit_bias logprobs max_tokens n presence_penalty seed stop stream stream_options suffix temperature top_p user extra_headers extra_query extra_body timeout";
 
 // The provider answer the route needs besides the body it already got from the transport
 #[derive(Debug, Clone, Default)]
 pub struct UpstreamFacts {
     pub headers: HeaderMap,
     pub elapsed: Duration,
+    pub per_read_timeout: bool,
 }
 
 // The OpenAI SDK over betterlite's pooled outbound client; max_retries is not applied because the pool never retries
@@ -94,11 +104,8 @@ fn header_value(name: &str, value: &str) -> Result<HeaderValue, SdkError> {
 
 impl HttpCompletionSdk {
     fn prepare(&self, data: &Map<String, Value>) -> Result<Prepared, SdkError> {
-        // create(**data) has no keyword for a guided param, so one outside extra_body is the TypeError Python raises
-        if let Some(name) = data
-            .keys()
-            .find(|key| EXTRA_BODY_PARAMS.contains(&key.as_str()))
-        {
+        let accepted = |key: &str| KEYWORDS.split_whitespace().any(|name| name == key);
+        if let Some(name) = data.keys().find(|key| !accepted(key)) {
             let class = match self.kind {
                 ClientKind::Asynchronous => "AsyncCompletions",
                 ClientKind::Sync => "Completions",
@@ -110,17 +117,25 @@ impl HttpCompletionSdk {
         let mut payload = data.clone();
         // the SDK reads extra_headers as request options, so they never become part of the JSON body
         let extra = payload.remove("extra_headers");
+        let query = payload.remove("extra_query");
         // the SDK merges extra_body over the JSON body it builds, so its fields reach the provider at the top level
         if let Some(Value::Object(fields)) = payload.remove("extra_body") {
             payload.extend(fields);
         }
-        let url = Url::parse(&format!(
+        let mut url = Url::parse(&format!(
             "{}/completions",
             self.base_url.trim_end_matches('/')
         ))
         .map_err(|source| SdkError::Other {
             message: format!("the completion base URL is not a URL: {source}"),
         })?;
+        if let Some(value) = query {
+            let fields = serde_json::from_value(value).map_err(sdk_other)?;
+            let pairs = multipart::serialize_multipart_fields(&fields, DEFAULT_MAX_RECURSE_DEPTH);
+            for field in pairs.map_err(sdk_other)? {
+                url.query_pairs_mut().append_pair(&field.name, &field.value);
+            }
+        }
         let headers = self.request_headers(extra)?;
         let body =
             serde_json::to_vec(&Value::Object(payload)).map_err(|source| SdkError::Other {
@@ -143,9 +158,14 @@ impl HttpCompletionSdk {
                 header_value("openai-organization", organization)?,
             );
         }
-        let Some(Value::Object(fields)) = extra else {
-            return Ok(headers);
+        let fields = match extra {
+            Some(Value::Object(fields)) => fields.into_iter().collect::<Vec<_>>(),
+            Some(pairs @ Value::Array(_)) => serde_json::from_value(pairs).map_err(sdk_other)?,
+            None | Some(Value::Bool(_) | Value::Null | Value::Number(_) | Value::String(_)) => {
+                return Ok(headers);
+            }
         };
+        let mut overridden = HashSet::new();
         for (name, value) in fields {
             let text = value.as_str().ok_or_else(|| SdkError::Other {
                 message: format!("the extra header {name} is not a string"),
@@ -154,7 +174,12 @@ impl HttpCompletionSdk {
                 HeaderName::try_from(name.as_str()).map_err(|source| SdkError::Other {
                     message: format!("the extra header name {name} is not valid: {source}"),
                 })?;
-            headers.insert(header_name, header_value(&name, text)?);
+            if overridden.insert(header_name.clone()) {
+                headers.remove(&header_name);
+            }
+            headers
+                .try_append(header_name, header_value(&name, text)?)
+                .map_err(sdk_other)?;
         }
         Ok(headers)
     }
@@ -197,26 +222,28 @@ impl TextCompletionSdk for HttpCompletionSdk {
 // The SDK's chunk iterator: the response headers are recorded before the bytes stream in.
 async fn streamed_completion(
     client: &ProxiedClient,
-    request: OutboundRequest,
+    mut request: OutboundRequest,
     facts: &Mutex<Option<UpstreamFacts>>,
 ) -> Result<RawCompletion, SdkError> {
+    let limit = request.deadline;
+    let settings = facts.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let routed_async = settings.is_some_and(|options| options.per_read_timeout);
+    if routed_async {
+        request.deadline = Duration::MAX;
+    }
     let started = Instant::now();
-    let response = client.send(request).await.map_err(sdk_other)?;
+    let response = match with_timeout(limit, client.send(request)).await {
+        Ok(Ok(response)) => response,
+        Err(_) | Ok(Err(TransportError::Deadline(_) | TransportError::ConnectTimeout(_))) => {
+            return Err(status_error(408, HeaderMap::new(), b"Request timed out."));
+        }
+        Ok(Err(error)) => return Err(sdk_other(error)),
+    };
     let elapsed = started.elapsed();
     let status = response.response.status().as_u16();
     let headers = response.response.headers().clone();
     record_facts(facts, &headers, elapsed);
-    if status >= 400 {
-        // the SDK reads a failed response before it raises, so its exception keeps the provider's error object
-        let body = read_error_body(response.body_stream()).await;
-        return Err(status_error(status, headers, &body));
-    }
-    let body = response.body_stream().map_err(sdk_other).boxed();
-    Ok(RawCompletion::Stream {
-        status,
-        headers,
-        body,
-    })
+    RawCompletion::streamed(status, headers, response.body_stream(), limit, routed_async).await
 }
 
 async fn buffered_completion(
@@ -238,6 +265,7 @@ fn record_facts(facts: &Mutex<Option<UpstreamFacts>>, headers: &HeaderMap, elaps
     *facts.lock().unwrap_or_else(PoisonError::into_inner) = Some(UpstreamFacts {
         headers: headers.clone(),
         elapsed,
+        per_read_timeout: false,
     });
 }
 
@@ -248,4 +276,25 @@ where
     SdkError::Other {
         message: source.to_string(),
     }
+}
+pub type PendingStream =
+    BoxFuture<'static, Result<StreamState<TextCompletionError>, TextCompletionFailure>>;
+pub fn prepare_stream(
+    executor: &CompletionExecutor,
+    call: CompletionSend<'_>,
+) -> Result<PendingStream, TextCompletionFailure> {
+    let mut keyed = call.deployment.clone();
+    keyed.api_key.clone_from(&call.request.api_key);
+    let facts = UpstreamFacts {
+        headers: HeaderMap::new(),
+        elapsed: Duration::ZERO,
+        per_read_timeout: call.request.acompletion,
+    };
+    let transport = executor.transport(&keyed, &Arc::new(Mutex::new(Some(facts))));
+    let provider = executor.route(call.deployment).text_provider();
+    let begun = transport.begin(call.request, provider, &mut *call.logger)?;
+    Ok(Box::pin(async move {
+        let sent = transport.send(&begun, None).await?;
+        tracked_stream(&begun, sent, &TracingCompletionLog)
+    }))
 }

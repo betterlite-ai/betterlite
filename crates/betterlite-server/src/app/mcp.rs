@@ -27,8 +27,11 @@ use crate::state::ServerState;
 
 pub fn mount(router: Router, state: &Arc<ServerState>) -> Router {
     // the keyed MCP mounts merge here, over the one state this builds first
-    drop(McpState::shared(state));
+    let mcp = McpState::shared(state);
     router
+        .merge(server_admin::routes(&state.shared, &mcp))
+        .merge(rest::router(&mcp, state))
+        .merge(toolsets::routes(state))
 }
 
 pub fn mount_public(router: Router, state: &Arc<ServerState>) -> Router {

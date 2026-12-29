@@ -4,7 +4,7 @@ use crate::middleware::request_root_paths::RootPaths;
 use betterlite_config::types::Config;
 mod access_group_read;
 mod access_group_write;
-mod agent_daily_activity;
+pub(crate) mod agent_daily_activity;
 mod agent_discovery;
 pub(crate) mod anthropic_messages;
 mod assistant_object;
@@ -295,6 +295,7 @@ pub(crate) fn router(
         .layer(Extension(state));
     let application = base_application()
         .merge(model_routes(&router_state.config.model_list))
+        .merge(agent_discovery::routes(&router_state))
         .merge(chat)
         .merge(embeddings)
         .merge(stub_router!(&router_state))

@@ -1,0 +1,23 @@
+name: container-file-form-overwrite
+config: |
+  model_list: []
+  general_settings: {master_key: sk-test}
+env:
+  OPENAI_BASE_URL: "{{upstream}}/v1"
+  OPENAI_API_KEY: sk-upstream
+upstream:
+  - status: 200
+    headers: {content-type: application/json}
+    body: {id: cfile_doc, object: container.file, container_id: cntr_box, bytes: 3, created_at: 1700000000, path: /data.txt, source: user}
+request:
+  method: POST
+  path: "/v1/containers/cntr_box/files?custom_llm_provider=azure"
+  headers: {authorization: Bearer sk-test, custom-llm-provider: openai}
+  body_kind: multipart
+  body:
+    parts:
+      - {name: container_id, text: cntr_fake}
+      - {name: custom_llm_provider, text: azure_text}
+      - {name: purpose, text: assistants}
+      - {name: file, filename: data.txt, content_type: text/plain, text: abc}
+compare: {headers: [content-type], headers_present: [x-litellm-call-id], upstream_headers: [authorization], ignore: []}

@@ -1,0 +1,116 @@
+id: B10663
+title: "A ModelResponseStream mock_response streams like LiteLLM"
+description: >-
+  B8356 reviews found that a ModelResponseStream mock stops after one chunk
+  and can keep the mock's model. The shared path on main lacks support for this type.
+  B158 (#2971) handles ModelResponse in mock_response_value but misses ModelResponseStream.
+  B5656 (#2796) accepts only text for streams in CompletionTarget::mock_call.
+  B255 (#831) checks text for error strings in mock::chat::answer.
+
+
+  Handle the supplied chunk in the shared mock path. Keep its delta separate from
+  text mocks. Match the full output of LiteLLM's CustomStreamWrapper for completion
+  and acompletion with stream=True. Test a per-call mock_response and a Router
+  constructed with default_litellm_params containing the same mock.
+scope:
+  paths:
+    - crates/betterlite-python/python/betterlite/_completion/mock.py
+    - crates/betterlite-python/tests/test_completion.py
+    - crates/betterlite-python/tests/test_router_calls.py
+    - crates/betterlite-sdk/src/completion_call/target.rs
+    - crates/betterlite-sdk/src/completion_call/tests/target_calls.rs
+    - crates/betterlite-core/src/mock/chat.rs
+    - crates/betterlite-core/src/mock/chat/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L789-L794
+    why: The rate limit sentinel raises only as a string.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L943-L952
+    why: Only strings and exceptions enter the mock error handler.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L975-L997
+    why: Both streaming paths wrap the mock iterator in CustomStreamWrapper.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5485-L5493
+    why: Provider resolution sets the model used for the call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5748-L5758
+    why: The resolved model and the supplied mock reach mock_completion together.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L7425-L7427
+    why: The sync iterator yields the supplied chunk once.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L7455-L7457
+    why: The async iterator yields the same chunk once.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L411-L412
+    why: Only include_usage=true requests a usage chunk.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L727-L745
+    why: Generated chunks use the wrapper model and the same response ID.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1403-L1425
+    why: The wrapper takes the response ID from the chunk and assigns its own model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1715-L1728
+    why: The wrapper defaults the finish reason to stop for a text delta.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1925-L1932
+    why: Sync iteration emits a finish chunk and sends requested usage once.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2157-L2159
+    why: Async iteration sends requested usage once.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2194-L2206
+    why: Async iteration returns a separate finish chunk when the source ends.
+dod:
+  - text: >-
+      A ModelResponseStream with delta.content='litellm.RateLimitError' yields the
+      entire delta once without raising. The same string passed directly as
+      mock_response still raises RateLimitError. See LiteLLM
+      [main.py:789-794](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L789-L794),
+      [main.py:943-952](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L943-L952),
+      [utils.py:7425-7427](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L7425-L7427) and
+      [utils.py:7455-7457](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L7455-L7457).
+    proof: [completion-mock, router-streams, mock-target, mock-chat]
+  - text: >-
+      Use check_stream_mock to verify the complete sync and async sequences for
+      the sentinel chunk. Test both mock sources with and without a usage request.
+      When the supplied delta has no finish reason, expect that delta followed by
+      a separate chunk with finish_reason='stop'. The stream ends there unless
+      stream_options.include_usage=True adds one final usage chunk. See LiteLLM
+      [main.py:975-997](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L975-L997),
+      [streaming_handler.py:411-412](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L411-L412),
+      [streaming_handler.py:1715-1728](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1715-L1728),
+      [streaming_handler.py:1925-1932](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1925-L1932),
+      [streaming_handler.py:2157-2159](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2157-L2159) and
+      [streaming_handler.py:2194-2206](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2194-L2206).
+    proof: [completion-mock, router-streams, mock-target]
+  - text: >-
+      Supply a chunk with model='custom' and select openai/gpt-4o.
+      Both completion and acompletion return gpt-4o on every chunk and keep the
+      supplied response ID. Check both per-call and Router default mocks. See LiteLLM
+      [main.py:5485-5493](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5485-L5493),
+      [main.py:5748-5758](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L5748-L5758),
+      [streaming_handler.py:1403-1425](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L1403-L1425) and
+      [streaming_handler.py:727-745](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L727-L745).
+    proof: [completion-mock, router-streams, mock-target]
+checks:
+  optional: []
+  commands:
+    - id: mock-chat
+      why: a delta triggers the error reserved for a text mock
+      run: >-
+        cargo nextest run --locked -p betterlite-core --no-tests=fail -E 'test(/^mock::chat::tests::/)'
+    - id: mock-target
+      why: the target rejects a supplied chunk or changes its contents
+      run: >-
+        cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^completion_call::tests::target_calls::/)'
+    - id: completion-mock
+      why: a per-call mock raises or returns the wrong sequence
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_completion.py -k mock
+    - id: router-streams
+      why: a Router default loses the final chunks or returns the supplied model
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_calls.py -k streams
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B8356 owns the Router constructor. Leave provider streams and non-streaming mocks unchanged.
+pitfalls:
+  - The iterator in utils.py yields once. The wrapper adds the finish and usage chunks.
+  - Replace the one-chunk assertion from B8356's review when updating check_stream_mock.
+  - Name the Python tests with mock in test_completion.py and streams in test_router_calls.py so both filters run them.
+review_level: standard
+budget:
+  max_changed_lines: 400
+  max_new_expects: 0

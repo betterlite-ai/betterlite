@@ -143,6 +143,6 @@ fn pre_db_checks(
         },
         body_safety: Some(safety),
     };
-    pre_db_read_auth_checks(&pre_db, &slot.settings)
+    pre_db_read_auth_checks(&pre_db, &slot.settings.current())
         .map_err(|error| map_proxy_failure(error.into_proxy_exception()))
 }

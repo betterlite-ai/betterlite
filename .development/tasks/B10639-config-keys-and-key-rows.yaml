@@ -21,14 +21,16 @@ scope:
   paths:
     - crates/betterlite-server-management/src/key_reassignment/**
     - crates/betterlite-server-management/src/key_reassignment.rs
-    - crates/betterlite-server-ops/src/server_registries/mcp/**
-    - crates/betterlite-server-ops/src/server_registries/mcp.rs
-    - crates/betterlite-server/src/app/inference/route_ports/**
-    - crates/betterlite-server/src/app/inference/route_ports.rs
     - crates/betterlite-server/src/app/mcp/core/**
     - crates/betterlite-server/src/app/mcp/core.rs
-    - crates/betterlite/src/boot_registries/**
-    - crates/betterlite/src/boot_registries.rs
+    - crates/betterlite-config/src/sections/mcp_gateway_env.rs
+    - crates/betterlite-config/src/sections/mcp_gateway_env/tests.rs
+    - crates/betterlite-config/src/sections/assistant_keepalive.rs
+    - crates/betterlite-config/src/sections/assistant_keepalive/tests.rs
+    - crates/betterlite-server/src/api/responses_routes/processing.rs
+    - crates/betterlite-router-ports/src/proxy_router/parts.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests.rs
+    - crates/betterlite-server-ops/src/pass_through_lifecycle/handler/tests/support.rs
     - docs/deviations/B10639.yaml
   lint_tables: false
 references:
@@ -36,9 +38,10 @@ references:
     why: The red scheduled run at 88d53afcce3 with these failures.
 dod:
   - text: Every test the checks name passes on the branch, at its cause, with no assertion weakened.
-    proof: [red-betterlite, red-betterlite-server, red-betterlite-server-management, red-betterlite-server-ops]
+    proof: [red-betterlite, red-betterlite-server, red-betterlite-server-management]
 checks:
-  optional: []
+  optional: [mutants]
+  mutants_tests: 'test(/^sections::assistant_keepalive::/) | test(/^sections::mcp_gateway_env::/) | test(/^proxy_router::/) | test(/^key_reassignment::/) | test(/^api::responses_routes::/) | test(/^boot_registries::/) | test(/^app::inference::route_ports::/) | test(/^app::mcp::core::/)'
   commands:
     - id: red-betterlite
       why: a test of betterlite that main's scheduled run 51966913627 reported red still fails
@@ -52,15 +55,13 @@ checks:
       why: a test of betterlite-server-management that main's scheduled run 51966913627 reported red still fails
       run: >-
         cargo nextest run --locked -p betterlite-server-management --no-tests=fail -E 'test(/^key_reassignment::/)'
-    - id: red-betterlite-server-ops
-      why: a test of betterlite-server-ops that main's scheduled run 51966913627 reported red still fails
-      run: >-
-        cargo nextest run --locked -p betterlite-server-ops --no-tests=fail -E 'test(/^server_registries::mcp::/)'
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "server_registries::mcp::tests (betterlite-server-ops), whose fixture at tests.rs:231 lacks the name betterlite-mcp server_record.rs:78 requires: B9997 owns that module and its tests."
   - "The other red tests of run 51966913627: B10637 (chat error key leak) and the other R2 tasks B10638 to B10641."
 pitfalls:
+  - Scope leaves out the files that other in-progress tasks held when this task was planned (2026-12-26 22:2x), so the feeder can start it; when a cause sits in one of them, ask for that file and the rules add it once the holder lands.
   - Several causes may sit in one task; fix each where it was introduced, one commit per cause, and keep the window's other behavior.
 review_level: standard
 budget:

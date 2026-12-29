@@ -3,13 +3,14 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
+use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::filter::ServerFilter;
 use betterlite_db::mcp::table_access::store::McpTableStore;
 use betterlite_db::mcp::table_access::types::McpTableError;
 use betterlite_db::mcp::table_access::user_tables::db_find_dcr_client_blob;
-use betterlite_db::mcp::table_access::{db_find_mcp_server_rows, readable_mcp_servers};
+use betterlite_db::mcp::table_access::{McpRows, db_find_mcp_server_rows, readable_mcp_servers};
 use betterlite_db::mcp_stored_contracts::JsonValue;
 use betterlite_db::stored_cipher::DbCipher;
 use betterlite_http::proxy::ProxiedClient;
@@ -56,8 +57,16 @@ impl ServerRows for DbServerRows {
             return Ok(Vec::new());
         };
         let table = McpTableStore::new(Some(stores.client()), redis_config_change_publisher(None))?;
-        let rows = db_find_mcp_server_rows(&table, Some(ServerFilter::Loadable)).await?;
-        readable_mcp_servers(rows, &self.cipher)
+        let mut rows = db_find_mcp_server_rows(&table, Some(ServerFilter::Loadable)).await?;
+        // The MCP migration left mcp_access_groups nullable. Prisma reads a null scalar list as empty.
+        for row in &mut rows {
+            if let JsonData::Object(fields) = row
+                && let Some(groups @ JsonData::Null) = fields.get_mut("mcp_access_groups")
+            {
+                *groups = JsonData::Array(Vec::new());
+            }
+        }
+        readable_mcp_servers(McpRows::Registry(rows), &self.cipher)
     }
 }
 

@@ -119,7 +119,8 @@ impl Helper for Op {
                     .prefetch_model_info(&input.model, provider, None)
                     .await;
             }
-            let resolution = lookup.resolution();
+            let cost_snapshot = lookup.model_cost.load();
+            let resolution = lookup.resolution(&cost_snapshot);
             let record = names_for(&input.model, provider, None, &lookup, &resolution)
                 .ok()
                 .and_then(|names| {

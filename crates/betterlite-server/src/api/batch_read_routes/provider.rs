@@ -9,6 +9,7 @@ use betterlite_core::api::batch_read_routes::input::read_input;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use secrecy::SecretString;
 
 use crate::api::batch_create_route::provider::{ProviderBatchCall, batch_transport};
 use crate::state::ServerState;
@@ -55,9 +56,13 @@ impl ProviderRead {
         &self,
         data: &JsonObject,
         provider: &str,
+        team_key: Option<SecretString>,
     ) -> Result<BatchObject, ReadError> {
-        let input =
+        let mut input =
             read_input(data, provider).map_err(|error| ReadError::Input(Box::new(error)))?;
+        if let Some(key) = team_key {
+            input.optional_params.api_key = Some(key);
+        }
         let service = BatchProviderRead {
             dispatch: self.transport.clone(),
             limits: self.limits,
@@ -80,7 +85,7 @@ impl ProviderBatchCall for ProviderRead {
         data: &JsonObject,
         provider: &str,
     ) -> Result<BatchObject, ReadError> {
-        Box::pin(self.read(data, provider)).await
+        Box::pin(self.read(data, provider, None)).await
     }
 
     // a lost connection reaches the router as LiteLLM's APIConnectionError, a 500

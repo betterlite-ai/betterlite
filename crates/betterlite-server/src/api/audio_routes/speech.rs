@@ -1,6 +1,7 @@
 use super::AudioState;
 use super::calls::{
     AudioCallType, AudioFailure, ServedSpeech, SpeechCallInput, generic_failure, text_field,
+    validate_speech_headers,
 };
 use super::headers::{ServedTarget, ensure_content_type, key_view, success_headers};
 use super::steps::{AudioCall, Failed};
@@ -20,10 +21,12 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::speech_chat_bridge::media_type::resolve_speech_media_type;
 use betterlite_openai::speech::request::{SpeechFormat, SpeechOptions};
+use betterlite_router::routing_timeouts::plan::RequestTimeouts;
+use betterlite_router::routing_timeouts::seconds::Seconds;
 use futures_util::StreamExt as _;
 use futures_util::stream::BoxStream;
-use indexmap::IndexMap;
 use rust_decimal::Decimal;
+use serde::de::DeserializeOwned;
 use std::{io, mem, str::from_utf8};
 pub(super) async fn speech(
     State(state): State<AudioState>,
@@ -107,17 +110,29 @@ async fn provider_call(
     let Some(input) = text_field(data, "input") else {
         return Err(missing_argument("input"));
     };
-    let Some(voice) = text_field(data, "voice") else {
-        return Err(missing_argument("voice"));
+    let voice = optional_field(data, "voice")?;
+    let api_key = optional_field(data, "api_key")?;
+    let (options, headers_supplied) = speech_options(data)?;
+    let timeouts = RequestTimeouts {
+        timeout: optional_field(data, "timeout")?.map(Seconds),
+        request_timeout: optional_field(data, "request_timeout")?.map(Seconds),
+        stream_timeout: optional_field(data, "stream_timeout")?.map(Seconds),
+        stream: optional_field(data, "stream")?.unwrap_or(false),
     };
-    let options = speech_options(data)?;
     state
         .calls
         .speech(SpeechCallInput {
             model,
             input,
             voice,
-            options: &options,
+            api_key,
+            organization: optional_field(data, "organization")?,
+            project: optional_field(data, "project")?,
+            custom_llm_provider: optional_field(data, "custom_llm_provider")?,
+            headers_supplied,
+            response_format: text_field(data, "response_format").map(str::to_owned),
+            options,
+            timeouts,
         })
         .await
 }
@@ -154,14 +169,18 @@ async fn success_response(
     )
         .into_response()
 }
-fn speech_options(data: &JsonObject) -> Result<SpeechOptions, AudioFailure> {
+fn speech_options(data: &JsonObject) -> Result<(SpeechOptions, bool), AudioFailure> {
     match data.get("ref_audio") {
         None | Some(Json::Null) => {}
         Some(Json::Text(_) | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_)) => {
             return Err(unsupported_ref_audio());
         }
     }
-    Ok(SpeechOptions {
+    let supplied = optional_field(data, "extra_headers")?;
+    let headers_supplied = supplied.is_some();
+    let extra_headers = supplied.unwrap_or_default();
+    validate_speech_headers(&extra_headers)?;
+    let options = SpeechOptions {
         response_format: text_field(data, "response_format").and_then(speech_format),
         speed: match data.get("speed") {
             Some(Json::Number(number)) => number.to_string().parse::<Decimal>().ok(),
@@ -169,9 +188,27 @@ fn speech_options(data: &JsonObject) -> Result<SpeechOptions, AudioFailure> {
             | None => None,
         },
         instructions: text_field(data, "instructions").map(str::to_owned),
-        extra_headers: IndexMap::new(),
-    })
+        extra_headers,
+    };
+    Ok((options, headers_supplied))
 }
+fn optional_field<T>(data: &JsonObject, name: &str) -> Result<Option<T>, AudioFailure>
+where
+    T: DeserializeOwned,
+{
+    serde_json::to_vec(&data.get(name))
+        .and_then(|encoded| serde_json::from_slice(&encoded))
+        .map_err(|_invalid| {
+            AudioFailure::Other(generic_failure(
+                format!("the speech request has an invalid {name}"),
+                Some(String::from("invalid_request_error")),
+                Some(name.to_owned()),
+                Some(400),
+                None,
+            ))
+        })
+}
+
 fn unsupported_ref_audio() -> AudioFailure {
     AudioFailure::Other(generic_failure(
         String::from("the speech endpoint does not support the parameter ref_audio"),

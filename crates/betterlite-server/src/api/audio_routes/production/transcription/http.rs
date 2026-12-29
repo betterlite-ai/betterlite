@@ -1,4 +1,8 @@
+use std::collections::BTreeMap;
+
 use betterlite_context::media_config_selection::audio_transcription::AudioTranscriptionConfigTag;
+use betterlite_core::api::speech_providers::live_reads::AudioProvider;
+use betterlite_core::api::speech_providers::settings::SpeechProviderSettings;
 use betterlite_core::api::transcription_call::dispatch::{
     TranscriptionAnswer, TranscriptionProviderReply,
 };
@@ -7,7 +11,11 @@ use betterlite_core::api::transcription_call::target::{
 };
 use betterlite_logging::logging_pre_post::context::LogContext;
 use betterlite_models::decisions::Json;
+use betterlite_openai::hosted_vllm_media::resolved_api_key;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_openai::transcription::call::{TranscriptionCall, TranscriptionRequest};
+use betterlite_openai::transcription::client::TranscriptionConnection;
+use betterlite_openai::transcription::reply::TranscriptionReply;
 use betterlite_provider::api::transcription_contract::AudioFile as ProviderAudioFile;
 use betterlite_provider::api::transcription_http::config::{
     Headers as HttpHeaders, TranscriptionHttpConfig,
@@ -25,6 +33,7 @@ use secrecy::ExposeSecret;
 use super::super::support::pre_post_env;
 use super::ServerTranscription;
 use super::error::{DispatchFailure, dispatch_encode};
+use crate::api::audio_routes::calls::AudioFailure;
 
 pub(super) async fn openai(
     server: &ServerTranscription<'_>,
@@ -34,28 +43,95 @@ pub(super) async fn openai(
         return Err(DispatchFailure::Unsupported);
     }
     let config = HostedVllmTranscription {
-        api_key: server.providers.hosted_vllm_api_key.clone(),
+        api_key: resolved_api_key(None, &BTreeMap::new()),
     };
     post(server, &config, &operation.input, "hosted_vllm").await
+}
+
+pub(super) fn sdk_request(
+    operation: OpenAiTranscription<'_>,
+) -> (TranscriptionCall<'_>, TranscriptionRequest<'_>) {
+    let input = operation.input;
+    let request = TranscriptionRequest {
+        model: input.model,
+        family: operation.family,
+        optional_params: input.optional_params_map(),
+        atranscription: input.atranscription,
+    };
+    let exchange = TranscriptionCall {
+        input: input.input.to_owned(),
+        file: input.file,
+        connection: TranscriptionConnection {
+            api_key: input.api_key.cloned(),
+            environment_api_key: None,
+            api_base: input.api_base.map(str::to_owned),
+            timeout: input.timeout,
+            max_retries: input.max_retries,
+            shared_session: input.shared_session.cloned(),
+        },
+        boundary: input.boundary,
+    };
+    (exchange, request)
+}
+
+pub(super) fn sdk_answer(mut reply: TranscriptionReply) -> TranscriptionAnswer {
+    // LiteLLM declares usage on every reply and copies nullable metadata from the SDK dump.
+    let extra = &mut reply.response.extra;
+    extra
+        .entry(String::from("usage"))
+        .or_insert_with(Default::default);
+    if let Json::Object(dump) = &reply.original_response {
+        for field in ["language", "task", "duration", "words", "segments"] {
+            if matches!(dump.get(field), Some(Json::Null)) {
+                extra
+                    .entry(field.to_owned())
+                    .or_insert_with(Default::default);
+            }
+        }
+    }
+    TranscriptionAnswer::Reply(Box::new(TranscriptionProviderReply {
+        response: reply.response,
+        provider_headers: reply.provider_headers,
+    }))
+}
+
+pub(super) fn sdk_failure(error: AudioFailure) -> DispatchFailure {
+    match error {
+        AudioFailure::Proxy(exception) | AudioFailure::Other(exception) => {
+            DispatchFailure::Provider {
+                status: exception.code.parse().ok(),
+                message: exception.message,
+            }
+        }
+        AudioFailure::Http(http) => DispatchFailure::Provider {
+            status: Some(http.status),
+            message: http.detail,
+        },
+    }
 }
 
 pub(super) async fn native(
     server: &ServerTranscription<'_>,
     operation: InjectedTranscription<'_>,
 ) -> Result<TranscriptionAnswer, DispatchFailure> {
+    let input = &operation.input;
     match operation.config {
         Some(AudioTranscriptionConfigTag::ElevenLabs) => {
+            let provider = AudioProvider::ElevenLabsTranscription;
+            let answers = server.answers(provider, input).await?;
+            let settings = SpeechProviderSettings::load(&answers);
             let config = ElevenLabsTranscription {
-                api_key: server.providers.elevenlabs_api_key.clone(),
-                api_base: server.providers.elevenlabs_api_base.clone(),
+                api_key: settings.elevenlabs_api_key,
+                api_base: settings.elevenlabs_api_base,
             };
-            post(server, &config, &operation.input, "elevenlabs").await
+            post(server, &config, input, "elevenlabs").await
         }
         Some(AudioTranscriptionConfigTag::Deepgram) => {
+            let answers = server.answers(AudioProvider::Deepgram, input).await?;
             let config = DeepgramTranscription {
-                settings: server.providers.deepgram.clone(),
+                settings: SpeechProviderSettings::load(&answers).deepgram,
             };
-            post(server, &config, &operation.input, "deepgram").await
+            post(server, &config, input, "deepgram").await
         }
         Some(
             AudioTranscriptionConfigTag::AzureSpeech

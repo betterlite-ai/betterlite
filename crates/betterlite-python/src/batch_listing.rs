@@ -1,7 +1,7 @@
-mod convert;
-mod error;
+pub(crate) mod convert;
+pub(crate) mod error;
 mod payload;
-mod session;
+pub(crate) mod session;
 mod tests;
 mod transport;
 
