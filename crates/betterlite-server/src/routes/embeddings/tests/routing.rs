@@ -357,6 +357,7 @@ async fn shortest_after_eviction() {
 
 struct DelayedRead {
     store: StoreCooldowns,
+    key: &'static str,
     pending: Notify,
     resume: Notify,
 }
@@ -368,10 +369,7 @@ impl SharedCooldowns for DelayedRead {
     ) -> BatchReadFuture<'store, CooldownRecord> {
         Box::pin(async move {
             let result = self.store.batch_read(keys).await;
-            if keys
-                .iter()
-                .any(|key| key.as_ref() == "deployment:a:cooldown")
-            {
+            if keys.iter().any(|key| key.as_ref() == self.key) {
                 self.pending.notify_one();
                 self.resume.notified().await;
             }
@@ -389,13 +387,18 @@ impl SharedCooldowns for DelayedRead {
     }
 }
 
-fn delay_last_read(reader: &mut Arc<ServerState>, clock: &Arc<AtomicU32>) -> Arc<DelayedRead> {
+fn delay_read(
+    reader: &mut Arc<ServerState>,
+    clock: &Arc<AtomicU32>,
+    key: &'static str,
+) -> Arc<DelayedRead> {
     let state = Arc::get_mut(reader).unwrap();
     let runtime = state.token_limits.as_mut().unwrap();
     let delayed = Arc::new(DelayedRead {
         store: StoreCooldowns {
             store: runtime.io.remote.clone(),
         },
+        key,
         pending: Notify::new(),
         resume: Notify::new(),
     });
@@ -418,11 +421,29 @@ fn delay_last_read(reader: &mut Arc<ServerState>, clock: &Arc<AtomicU32>) -> Arc
 }
 
 #[tokio::test]
+async fn concurrent_catalog_reservation() {
+    let ids = large_ids(200);
+    let (_redis, mut reader, writer) = large_pool(&ids, Some("a")).await;
+    let clock = Arc::new(AtomicU32::new(0));
+    let delayed = delay_read(&mut reader, &clock, "deployment:z0:cooldown");
+    cool(&writer, "a", 37.0_f64).await;
+    let concurrent = async {
+        delayed.pending.notified().await;
+        exhausted(&reader, "emb", "5", LIMITED).await;
+        delayed.resume.notify_one();
+    };
+    let first = exhausted(&reader, "emb", "37", COOLING);
+    timeout(Duration::from_secs(10), join(first, concurrent))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn expires_during_shared_read() {
     let ids = large_ids(200);
     let (_redis, mut reader, writer) = large_pool(&ids, Some("z0")).await;
     let clock = Arc::new(AtomicU32::new(0));
-    let delayed = delay_last_read(&mut reader, &clock);
+    let delayed = delay_read(&mut reader, &clock, "deployment:a:cooldown");
     cool(&writer, "z0", 3.0_f64).await;
     cool(&writer, "a", 37.0_f64).await;
     let reads = CooldownReads {
