@@ -101,10 +101,11 @@ impl Parameters<'_> {
     }
 
     fn fireworks(&self) -> Catalog {
+        let exact = |name: &str| name == self.model || self.base_model == Some(name);
         self.capabilities
             .entries
             .iter()
-            .filter(|(key, _)| key.starts_with(MODEL_COST_KEY_PREFIX) || key.as_str() == self.model)
+            .filter(|(key, _)| key.starts_with(MODEL_COST_KEY_PREFIX) || exact(key))
             .map(|(key, entry)| (key.clone(), entry.fields.clone()))
             .collect()
     }

@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_models::source::CatalogStore;
+use rstest::rstest;
 use serde_json::Value;
 
 use super::super::prepare;
@@ -11,14 +12,16 @@ use super::{Parameters, ProviderId};
 use crate::openai_base_config::CatalogCapabilities;
 use crate::text_completion_execution::http::headers::ScopedHeaders;
 
-#[test]
-fn fireworks_resource_and_aliases() {
+#[rstest]
+#[case::unrelated(None)]
+#[case::base_model(Some("gpt-4o-mini"))]
+fn fireworks_resource_and_aliases(#[case] base_model: Option<&str>) {
     let store = CatalogStore::bundled();
     let snapshot = store.load();
     let parameters = Parameters {
         provider: ProviderId::FireworksAi,
         model: "gpt-4o",
-        base_model: None,
+        base_model,
         supported: Vec::new(),
         capabilities: &snapshot.catalog,
         catalog: &CatalogCapabilities {
@@ -31,7 +34,7 @@ fn fireworks_resource_and_aliases() {
     let catalog = parameters.fireworks();
     assert!(catalog.contains_key("gpt-4o"));
     assert!(catalog.contains_key("fireworks_ai/accounts/fireworks/routers/firerouter"));
-    assert!(!catalog.contains_key("gpt-4o-mini"));
+    assert_eq!(catalog.contains_key("gpt-4o-mini"), base_model.is_some());
 }
 
 #[tokio::test]
