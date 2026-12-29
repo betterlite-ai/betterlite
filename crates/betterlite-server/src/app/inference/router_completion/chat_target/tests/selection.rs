@@ -898,7 +898,7 @@ router_settings: {{num_retries: 0}}", upstream.address);
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let mut request = chat_request();
-    let settings: RequestMap = serde_json::from_str(r#"{"aws_access_key_id":"chosen-access","aws_secret_access_key":"chosen-secret","aws_session_token":"chosen-token","aws_region_name":"eu-west-1","aws_sts_endpoint":"://untrusted"}"#).unwrap();
+    let settings: RequestMap = serde_json::from_str(r#"{"aws_access_key_id":"chosen-access","aws_secret_access_key":"chosen-secret","aws_session_token":"chosen-token","aws_region_name":"eu-west-1"}"#).unwrap();
     if live {
         let handle = state.shared.router.get().unwrap();
         let mut catalog = (*handle.catalog_snapshot()).clone();
@@ -906,6 +906,10 @@ router_settings: {{num_retries: 0}}", upstream.address);
         *handle.catalog.write().unwrap() = Arc::new(catalog);
     } else {
         request.extend(settings);
+        request.insert(
+            "aws_sts_endpoint".to_owned(),
+            Json::Text("://untrusted".to_owned()),
+        );
     }
     let answer = router.acompletion(request, None, None).await.unwrap();
     assert_provider_reply(answer, "shared");
