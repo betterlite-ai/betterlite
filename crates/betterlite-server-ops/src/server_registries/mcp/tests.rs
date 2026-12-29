@@ -392,11 +392,11 @@ async fn discovery_drains_after_removal() {
         .await
         .unwrap();
     let pending = Arc::new(Pending(Notify::new(), Notify::new()));
-    registry.install_lister(Arc::<Pending>::clone(&pending));
+    start_discovery(&registry, Arc::<Pending>::clone(&pending));
     timeout(Duration::from_secs(5), pending.0.notified())
         .await
         .unwrap();
-    registry.install_lister(Arc::new(EmptyLister));
+    start_discovery(&registry, Arc::new(EmptyLister));
     let tracker = &registry.parts.tasks;
     assert_eq!(tracker.len(), 1);
     let mut owners = BTreeMap::from([
@@ -425,7 +425,7 @@ async fn config_refresh_uses_installed_lister() {
     }
     let registry = registry(&config());
     let count = Arc::new(Count(AtomicUsize::new(0)));
-    registry.install_lister(Arc::<Count>::clone(&count));
+    start_discovery(&registry, Arc::<Count>::clone(&count));
     let tracker = &registry.parts.tasks;
     tracker.close();
     tracker.wait().await;
@@ -448,14 +448,14 @@ async fn staged_handlers_replace_only_their_owners() {
     use betterlite_mcp::config_loader::ports::OpenApiToolSink as _;
     use betterlite_mcp::registry_reload::ports::ToolRegistrySink as _;
     let registry = config_with_petstore().await;
-    let sink = &registry.parts.sink;
+    let sink = &registry.registrations;
     let config_tool = registry.tools.get_tool("foo-bar-listpets").unwrap();
     let staged = sink.stage();
-    staged.tools.register_tool(
+    staged.register_tool(
         "foo-bar",
         "old",
         config_tool.input_schema.clone(),
-        Arc::clone(&config_tool.handler),
+        old_config(),
     );
     staged.set_tool_owner("foo-bar", "foo");
     assert!(registry.tools.get_tool("foo-bar").is_none());
@@ -468,7 +468,6 @@ async fn staged_handlers_replace_only_their_owners() {
             .contains_key("foo-bar")
     );
     sink.apply(staged);
-    sink.publish(&registry.owners);
     assert_eq!(
         registry.tools.get_tool("foo-bar").unwrap().description,
         "old"
@@ -483,6 +482,23 @@ async fn staged_handlers_replace_only_their_owners() {
     assert!(Arc::ptr_eq(&surviving.handler, &config_tool.handler));
 }
 
+use betterlite_mcp::openapi_tools::document::Operation;
+use betterlite_mcp::openapi_tools::tool::OpenApiToolConfig;
+
+fn old_config() -> OpenApiToolConfig {
+    OpenApiToolConfig {
+        path: "/old".to_owned(),
+        method: "get".to_owned(),
+        operation: Operation::default(),
+        base_url: "https://foo.test".to_owned(),
+        headers: BTreeMap::new(),
+        server_label: Some("foo".to_owned()),
+        relays_upstream_auth: false,
+        auth_type: None,
+        upstream_token_header: None,
+    }
+}
+
 fn petstore_path() -> String {
     format!(
         "{}/../betterlite-mcp/fuzz/corpus/openapi_spec/petstore.json",
@@ -493,8 +509,7 @@ fn petstore_path() -> String {
 async fn config_with_petstore() -> McpRegistry {
     let registry = registry(&config());
     let path = petstore_path();
-    let servers =
-        json!({"foo-bar":{"transport":"http","url":"https://pets.test","spec_path":path}});
+    let servers = json!({"pets":{"alias":"foo-bar","transport":"http","url":"https://pets.test","spec_path":path}});
     registry
         .load_servers_from_config(&servers, None)
         .await
@@ -528,7 +543,7 @@ async fn discovery_cannot_retire_a_longer_alias() {
     tracker.close();
     tracker.wait().await;
     tracker.reopen();
-    registry.install_lister(Arc::new(Catalog(Arc::clone(&registry.tools))));
+    start_discovery(&registry, Arc::new(Catalog(Arc::clone(&registry.tools))));
     tracker.close();
     tracker.wait().await;
     let owner = || registry.owners.read().unwrap().mapping["foo-bar-listpets"].clone();
@@ -538,4 +553,42 @@ async fn discovery_cannot_retire_a_longer_alias() {
     assert!(registry.tools.get_tool("foo-listpets").is_none());
     let current = registry.tools.get_tool("foo-bar-listpets").unwrap();
     assert!(Arc::ptr_eq(&original.handler, &current.handler));
+}
+
+#[tokio::test]
+async fn bare_operation_cannot_claim_a_handler() {
+    use std::fs;
+    use tempfile::NamedTempFile;
+
+    let registry = registry(&config());
+    let row = serde_json::from_value(json!({
+        "server_id":"old","server_name":"foo","url":"https://foo.test",
+        "transport":"http","spec_path":petstore_path()
+    }))
+    .unwrap();
+    registry.add(&row).await.unwrap();
+    let spec = NamedTempFile::new().unwrap();
+    let document = fs::read_to_string(petstore_path()).unwrap();
+    fs::write(spec.path(), document.replace("listPets", "foo-listpets")).unwrap();
+    let servers =
+        json!({"bar":{"transport":"http","url":"https://bar.test","spec_path":spec.path()}});
+    registry
+        .load_servers_from_config(&servers, None)
+        .await
+        .unwrap();
+    let owner = || registry.owners.read().unwrap().mapping["foo-listpets"].clone();
+    assert_eq!(owner(), "bar");
+    assert!(registry.tools.get_tool("foo-listpets").is_some());
+    registry.reload_servers_from_database().await.unwrap();
+    assert!(registry.tools.get_tool("foo-listpets").is_none());
+    assert!(registry.tools.get_tool("bar-foo-listpets").is_some());
+    assert_eq!(owner(), "bar");
+}
+
+fn start_discovery(registry: &McpRegistry, lister: Arc<dyn BoxedToolLister>) {
+    use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
+    if registry.lister.lister.set(lister).is_ok() {
+        let builder = registry.builder();
+        registry.mutator(&builder).initialize_tool_owners();
+    }
 }

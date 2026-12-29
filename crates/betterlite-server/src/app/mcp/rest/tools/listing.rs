@@ -45,7 +45,8 @@ impl<'call> From<ServerToolsRequest<'call>> for ServerListing<'call> {
 }
 impl ServerListing<'_> {
     pub(super) async fn resolve_byok(&mut self, ports: &Ports) -> Result<(), ToolFetchError> {
-        let server = self.input.server;
+        let input = &self.input;
+        let server = input.server;
         if !server.fields.is_byok
             || self.auth.is_some()
             || server.fields.auth_type == Some(MCPAuth::Oauth2)
@@ -64,15 +65,10 @@ impl ServerListing<'_> {
         let store = rows(ports).map_err(|_error| fail())?;
         let cipher = &ports.mcp.core.registry.parts.cipher;
         let db = store.as_ref().map(|rows| Database { rows, cipher });
-        let root = self
-            .input
-            .root
-            .unwrap_or(&ports.upstream.clients.settings.scalar_root_path);
+        let settings = &ports.upstream.clients.settings;
+        let root = input.root.unwrap_or(&settings.scalar_root_path);
         let checks = byok(ports, db.as_ref(), root);
-        let user = self
-            .input
-            .user_auth
-            .and_then(|key| key_identity(key).user_id);
+        let user = input.user_auth.and_then(|key| key_identity(key).user_id);
         if let Lookup::Credential(Some(token)) =
             checks.lookup(server, user).await.map_err(|_error| fail())?
         {

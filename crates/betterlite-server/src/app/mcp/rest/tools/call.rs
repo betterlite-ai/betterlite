@@ -17,7 +17,7 @@ use betterlite_core::api::responses_mcp_discovery::records::{
 use betterlite_core::api::responses_mcp_selection::records::SelectionSettings;
 use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
 use betterlite_mcp::request_headers::raw_headers::RawHeaders;
-use betterlite_mcp::rest_access::error::RestAccessError;
+use betterlite_mcp::rest_access::error::RestAccessError as Error;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
@@ -51,11 +51,7 @@ type DispatchReply = Result<Option<CallToolResult>, Failure>;
 
 #[async_trait]
 impl ToolCallPorts for Ports {
-    async fn reject_client(
-        &self,
-        headers: &RawHeaders,
-        auth: &Auth,
-    ) -> Result<(), RestAccessError> {
+    async fn reject_client(&self, headers: &RawHeaders, auth: &Auth) -> Result<(), Error> {
         ToolListPorts::reject_client(self, headers, auth).await
     }
     fn resolve_guardrail_context(&self, data: &Object) -> GuardrailContext {

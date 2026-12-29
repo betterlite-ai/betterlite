@@ -42,7 +42,6 @@ where
 {
     // fire and forget, never awaited
     fn initialize_tool_owners(&self) {
-        self.tools.publish(&self.owners);
         self.tasks.spawn(
             ToolOwnerInitializer {
                 registry: Arc::clone(&self.registry),

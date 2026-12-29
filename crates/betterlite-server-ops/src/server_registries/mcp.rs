@@ -30,7 +30,7 @@ use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::RegistryMutator;
 use betterlite_mcp::registry_reload::cleanup::ToolRoutingCleanup as _;
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
-use betterlite_mcp::registry_reload::ports::{SharedToolOwners, ToolRegistrySink as _};
+use betterlite_mcp::registry_reload::ports::SharedToolOwners;
 use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
@@ -42,8 +42,8 @@ use tokio_util::task::TaskTracker;
 use self::error::McpRegistryError;
 use self::parts::{Collaborators, collaborators, prefix_policy, readers};
 use self::ports::{
-    BoxedToolLister, DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher,
-    InstructionsCacheCell, McpSlots, RegistryToolSink, ToolListerCell,
+    DbClientStore, DbServerRows, DiscoveryInvalidator, HttpMetadataFetcher, InstructionsCacheCell,
+    McpSlots, Registrations, ToolListerCell,
 };
 
 type McpBuilder<'registry> =
@@ -58,7 +58,7 @@ type McpMutator<'registry> = RegistryMutator<
     DbServerRows,
     DcrHydration<DbClientStore>,
     ToolListerCell,
-    RegistryToolSink,
+    Registrations,
     InstructionsCacheCell,
     DiscoveryInvalidator,
     SystemResolver,
@@ -87,6 +87,7 @@ pub struct McpRegistry {
     pub slots: Arc<McpSlots>,
     pub prefixes: PrefixPolicy,
     pub parts: Collaborators,
+    pub registrations: Registrations,
 }
 
 impl McpRegistry {
@@ -105,7 +106,13 @@ impl McpRegistry {
             servers: held.servers,
             config_servers: RwLock::default(),
             tools: held.tools,
-            owners: Arc::default(),
+            owners: held.owners,
+            registrations: Registrations {
+                tools: Arc::clone(&parts.sink.tools),
+                owners: Arc::clone(&parts.sink.owners),
+                transport: Arc::clone(&parts.sink.transport),
+                handlers: Mutex::default(),
+            },
             oauth_metadata: held.oauth_metadata,
             byok_credentials: Arc::new(ByokCredentialCache {
                 max_size: BYOK_CREDENTIAL_CACHE_MAX_SIZE,
@@ -155,7 +162,7 @@ impl McpRegistry {
             slots: &self.slots,
             registry: Arc::clone(&self.servers),
             dcr: &parts.dcr,
-            tools: &parts.sink,
+            tools: &self.registrations,
             instructions: self.instructions.as_ref(),
             caches: &parts.invalidator,
             spec_fetcher: &parts.spec_fetcher,
@@ -163,20 +170,12 @@ impl McpRegistry {
             id_jag_gap: parts.id_jag_gap.as_deref(),
         };
         loader.load(&config, mcp_aliases.as_ref()).await?;
-        parts.sink.publish(&self.owners);
         self.snapshot_config_servers().await;
         // load_servers_from_config ends with initialize_tool_name_to_mcp_server_name_mapping
         if self.lister.lister.initialized() {
             self.mutator(&builder).initialize_tool_owners();
         }
         Ok(())
-    }
-
-    pub fn install_lister(&self, lister: Arc<dyn BoxedToolLister>) {
-        if self.lister.lister.set(lister).is_ok() {
-            let builder = self.builder();
-            self.mutator(&builder).initialize_tool_owners();
-        }
     }
 
     async fn snapshot_config_servers(&self) {
@@ -217,7 +216,7 @@ impl McpRegistry {
             registry: Arc::clone(&self.servers),
             slots: Arc::clone(&self.slots),
             rows: &parts.rows,
-            tools: &parts.sink,
+            tools: &self.registrations,
             owners: Arc::clone(&self.owners),
             instructions: self.instructions.as_ref(),
             caches: &parts.invalidator,

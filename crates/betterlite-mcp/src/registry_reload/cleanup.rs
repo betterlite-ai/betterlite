@@ -69,7 +69,6 @@ where
         let mut live = self.registry.write().await;
         self.retire_stale(&live.db_servers, &registered);
         self.tools.apply(sink);
-        self.tools.publish(&self.owners);
         live.db_servers = registered;
         drop(live);
         warn_prefixes(&published);
@@ -116,7 +115,7 @@ where
             let separator = &self.builder.prefixes.separator;
             let prefix = format!("{prefix_root}{separator}");
             self.tools
-                .unregister_prefix(&prefix, &prefix_root, &mut owners);
+                .unregister_prefix(&prefix, &server.fields.name, &mut owners);
         }
     }
 

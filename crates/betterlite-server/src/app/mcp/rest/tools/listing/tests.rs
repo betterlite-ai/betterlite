@@ -568,7 +568,8 @@ async fn authenticated_call_during_discovery() {
     let registry = &ports.mcp.core.registry;
     *registry.servers.write().await = registry_with(slow, vec![server.clone()]);
     let blocked = Arc::new(Pending(Notify::new(), Notify::new()));
-    registry.install_lister(Arc::<Pending>::clone(&blocked));
+    startup::start_discovery(registry, Arc::<Pending>::clone(&blocked));
+    startup::install(registry, &ports.upstream.listing);
     timeout(Duration::from_secs(5), blocked.0.notified())
         .await
         .unwrap();
@@ -936,4 +937,36 @@ async fn listing_challenge_keeps_effective_root() {
             "Bearer resource_metadata=\"/tenant/.well-known/oauth-protected-resource/mcp/toolsrv\""
         )
     );
+}
+
+#[tokio::test]
+async fn reload_keeps_authenticated_owner() {
+    use serde_json::json;
+    use std::fs;
+    use tempfile::NamedTempFile;
+
+    let ports = live_ports();
+    let registry = &ports.mcp.core.registry;
+    let (server, mut tasks) = oauth_catalog().await;
+    *registry.servers.write().await = registry_with(server.clone(), Vec::new());
+    let spec = NamedTempFile::new().unwrap();
+    let document = json!({
+        "openapi":"3.0.3","info":{"title":"Archive","version":"1"},
+        "paths":{"/items":{"get":{"operationId":"toolsrv-serialize","responses":{"200":{"description":"ok"}}}}}
+    });
+    fs::write(spec.path(), document.to_string()).unwrap();
+    let servers = json!({"archive":{"transport":"http","url":"https://archive.test","spec_path":spec.path()}});
+    registry
+        .load_servers_from_config(&servers, None)
+        .await
+        .unwrap();
+    let name = "toolsrv-serialize";
+    let owner = || registry.owners.read().unwrap().mapping[name].clone();
+    assert_eq!(owner(), "archive");
+    let key = authorized_user();
+    list_as_user(&ports, &server, &key).await;
+    registry.reload_servers_from_database().await.unwrap();
+    assert_eq!(owner(), "toolsrv");
+    Box::pin(ready_and_warm(&ports, &server, &key, name)).await;
+    tasks.shutdown().await;
 }

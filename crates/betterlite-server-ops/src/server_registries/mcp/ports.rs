@@ -1,6 +1,7 @@
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_db::budget_permission_rows::JsonData;
@@ -134,14 +135,21 @@ impl MetadataFetcher for HttpMetadataFetcher {
     }
 }
 
-// Keep registration ownership separate from the routing names learned during discovery.
 pub struct RegistryToolSink {
     pub tools: Arc<ToolRegistry>,
     pub owners: SharedToolOwners,
     pub transport: Arc<ProxiedTransport>,
 }
 
-impl OpenApiToolSink for RegistryToolSink {
+// A registration batch owns only names it installs. Discovery updates the live routes separately.
+pub struct Registrations {
+    pub(super) tools: Arc<ToolRegistry>,
+    pub(super) owners: SharedToolOwners,
+    pub(super) transport: Arc<ProxiedTransport>,
+    pub(super) handlers: Mutex<BTreeMap<String, String>>,
+}
+
+impl OpenApiToolSink for Registrations {
     fn register_tool(
         &self,
         name: &str,
@@ -149,6 +157,10 @@ impl OpenApiToolSink for RegistryToolSink {
         input_schema: Object,
         config: OpenApiToolConfig,
     ) {
+        let mut handlers = self.handlers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(label) = &config.server_label {
+            handlers.insert(name.to_owned(), label.clone());
+        }
         let transport: Arc<dyn OpenApiTransport> = Arc::<ProxiedTransport>::clone(&self.transport);
         let handler = OpenApiToolHandler {
             tool: OpenApiTool::new(config),
@@ -169,47 +181,48 @@ impl OpenApiToolSink for RegistryToolSink {
     fn rebuild_tool_name_mapping(&self) {}
 }
 
-impl ToolPrefixSink for RegistryToolSink {
+impl ToolPrefixSink for Registrations {
     fn stage(&self) -> Self {
         Self {
             tools: Arc::default(),
             owners: Arc::default(),
             transport: Arc::clone(&self.transport),
+            handlers: Mutex::default(),
         }
     }
 
     fn apply(&self, staged: Self) {
+        let mut owners = self.owners.write().unwrap_or_else(PoisonError::into_inner);
+        let mut handlers = self.handlers.lock().unwrap_or_else(PoisonError::into_inner);
         for tool in staged.tools.list_tools(None) {
             install(&self.tools, tool);
         }
-        let mut owners = self.owners.write().unwrap_or_else(PoisonError::into_inner);
+        let origins = staged.handlers;
+        handlers.extend(origins.into_inner().unwrap_or_else(PoisonError::into_inner));
         let batch = staged.owners.read().unwrap_or_else(PoisonError::into_inner);
         owners.mapping.extend(batch.mapping.clone());
     }
 
-    fn publish(&self, live: &SharedToolOwners) {
-        let mut routes = live.write().unwrap_or_else(PoisonError::into_inner);
-        let registered = self.owners.read().unwrap_or_else(PoisonError::into_inner);
-        routes.mapping.extend(registered.mapping.clone());
-    }
-
     fn unregister_prefix(&self, prefix: &str, owner: &str, keep: &mut ToolOwners) {
-        let mut registered = self.owners.write().unwrap_or_else(PoisonError::into_inner);
-        let tools = self.tools.list_tools(Some(prefix));
-        let names = &mut registered.mapping;
-        let matches_owner = |id: &String| id.replace(' ', "_") == owner;
-        let (retired, remaining): (Vec<_>, Vec<_>) = tools
+        let mut handlers = self.handlers.lock().unwrap_or_else(PoisonError::into_inner);
+        let registry = &self.tools;
+        let (retired, remaining): (Vec<_>, Vec<_>) = registry
+            .list_tools(Some(prefix))
             .into_iter()
-            .partition(|tool| names.get(&tool.name).is_some_and(matches_owner));
-        names.retain(|_name, id| !matches_owner(id));
-        keep.mapping.extend(names.clone());
+            .partition(|tool| handlers.get(&tool.name).is_some_and(|id| id == owner));
         for tool in retired {
-            let _removed = self.tools.unregister_tools_with_prefix(&tool.name);
+            handlers.remove(&tool.name);
+            let _removed = registry.unregister_tools_with_prefix(&tool.name);
         }
         // A retired tool's entire name may itself prefix a live handler.
         for tool in remaining {
-            if self.tools.get_tool(&tool.name).is_none() {
-                install(&self.tools, tool);
+            if let Some(label) = handlers.get(&tool.name) {
+                keep.mapping
+                    .entry(tool.name.clone())
+                    .or_insert_with(|| label.clone());
+            }
+            if registry.get_tool(&tool.name).is_none() {
+                install(registry, tool);
             }
         }
     }
