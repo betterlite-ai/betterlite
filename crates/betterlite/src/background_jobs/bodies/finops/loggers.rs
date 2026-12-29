@@ -172,9 +172,15 @@ where
         }));
     }
 
-    pub(super) fn ensure_vantage_logger(&self, params: VantageLoggerParams) {
-        let list = VantageCallbackList::Callbacks;
-        if self.vantage_loggers.has_registered_in(list) {
+    pub(super) fn ensure_vantage_logger(
+        &self,
+        params: VantageLoggerParams,
+        lists: &[VantageCallbackList],
+    ) {
+        if lists
+            .iter()
+            .all(|list| self.vantage_loggers.has_registered_in(*list))
+        {
             return;
         }
         let created = VantageLogger::new(&self.environment, params, self.focus_logger_deps());
@@ -185,7 +191,9 @@ where
                 return;
             }
         };
-        self.vantage_loggers.register(logger, list);
+        for &list in lists {
+            self.vantage_loggers.register(Arc::clone(&logger), list);
+        }
     }
 }
 

@@ -78,7 +78,7 @@ where
             cron_offset_minute: None,
         };
         if (self.general_has_room)() {
-            self.ensure_vantage_logger(params);
+            self.ensure_vantage_logger(params, &[VantageCallbackList::Callbacks]);
         }
     }
 }
@@ -112,7 +112,9 @@ pub fn bind(
         events,
         cached: Mutex::default(),
     });
-    lists.publish(lists.events.yaml.vantage_lists());
+    if lists.events.yaml.requested {
+        lists.publish(|| lists.events.yaml.vantage_lists());
+    }
     let state = CallbackState::new(Arc::<DeploymentLists>::clone(&lists));
     (
         state,
@@ -131,16 +133,16 @@ impl DeploymentLists {
         current
     }
 
-    fn publish(&self, lists: Vec<VantageCallbackList>) {
-        if lists.is_empty() {
-            return;
-        }
+    fn publish<F>(&self, lists: F)
+    where
+        F: FnOnce() -> Vec<VantageCallbackList>,
+    {
         let mut cache = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
         if cache.is_none() {
             *cache = (self.events.build)();
         }
         if let Some(logger) = cache.as_ref() {
-            for list in lists {
+            for list in lists() {
                 self.events.loggers.register(Arc::clone(logger), list);
             }
         }
@@ -181,11 +183,13 @@ impl CallbackLists for DeploymentLists {
                 .iter()
                 .any(|list| self.events.loggers.has_registered_in(*list))
             {
-                let mut current = self.current();
-                current.event(name, event);
-                let mut lists = current.vantage_lists();
-                lists.retain(|list| pair.contains(list));
-                self.publish(lists);
+                self.publish(|| {
+                    let mut current = self.current();
+                    current.event(name, event);
+                    let mut lists = current.vantage_lists();
+                    lists.retain(|list| pair.contains(list));
+                    lists
+                });
             }
         }
         self.original.add_custom_logger(name, event);

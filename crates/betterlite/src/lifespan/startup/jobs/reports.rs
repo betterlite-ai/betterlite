@@ -221,7 +221,12 @@ where
     let process = &jobs.assembled.process_environment;
     let raw = process.get("LITELLM_MAX_CALLBACKS").map(String::as_str);
     let limit = usize::try_from(get_env_int(raw, 100)).unwrap_or_default();
-    let yaml = Memberships::from_yaml(limit, &jobs.assembled.loaded.proxy_config.litellm_settings);
+    let settings = &jobs.assembled.loaded.proxy_config.litellm_settings;
+    let yaml = Memberships::from_yaml(
+        limit,
+        settings,
+        jobs.assembled.shared.router.get().is_some(),
+    );
     let environment = Arc::clone(&jobs.assembled.shared.environment);
     let tasks = jobs.first.tasks.clone();
     let lock = Arc::clone(&jobs.model.spend_leases.manager);

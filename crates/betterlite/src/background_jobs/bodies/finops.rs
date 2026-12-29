@@ -7,6 +7,10 @@ use betterlite_db::stored_cipher::DbCipher;
 use betterlite_logging::finops::cloudzero::delivery::transport::{BillingTransport, Clock};
 use betterlite_logging::finops::metering::clock::UtcClock;
 use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_server::proxy_logging::startup::PROXY_HOOKS;
+use betterlite_server::routing::router_observations::SUCCESS_CALLBACK_NAME;
+use betterlite_server::spend::callbacks::logger::CALLBACK_NAME as COST_TRACKER;
+use betterlite_server_inference::shadow_eval_logger::logger::SHADOW_EVAL_CALLBACK_NAME;
 use betterlite_server_spend::finops::cloudzero::schedule::CloudZeroLogger;
 use betterlite_server_spend::finops::cloudzero::schedule::lease::UsageExportLease;
 use betterlite_server_spend::finops::focus::export::FocusEngineFactory;
@@ -25,6 +29,9 @@ use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 
+use crate::deployment_sync::callbacks::CallbackList::{
+    AsyncFailureCallback, AsyncSuccessCallback, FailureCallback, SuccessCallback,
+};
 use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackEvent, CallbackList, CallbackSetting,
 };
@@ -120,16 +127,23 @@ impl ExportCallbacks {
 pub struct Memberships {
     limit: usize,
     entries: Vec<(CallbackList, CallbackEntry)>,
+    requested: bool,
 }
 
 impl Memberships {
     #[must_use]
-    pub fn from_yaml(limit: usize, settings: &SettingsStore) -> Self {
+    pub fn from_yaml(limit: usize, settings: &SettingsStore, router: bool) -> Self {
         let mut lists = Self {
             limit,
             entries: Vec::new(),
+            requested: false,
         };
         let mut accepted = Vec::new();
+        let limiter = "_PROXY_VirtualKeyModelMaxBudgetLimiter";
+        if lists.has_room(CallbackList::Callbacks) {
+            lists.add(CallbackList::Callbacks, logger_entry(limiter));
+            accepted.push((CallbackSetting::Callbacks, limiter));
+        }
         for setting in CallbackSetting::ALL {
             let Some(JsonValue::Array(names)) = settings.get(setting.name()) else {
                 continue;
@@ -143,14 +157,35 @@ impl Memberships {
                 };
                 if lists.add(setting.existing_list(), entry) && known {
                     accepted.push((setting, name));
+                    lists.requested |= name == VANTAGE_CALLBACK;
                 }
             }
         }
-        lists.expand(accepted);
+        lists.expand(accepted, router);
         lists
     }
 
-    fn expand(&mut self, accepted: Vec<(CallbackSetting, &str)>) {
+    fn expand(&mut self, mut accepted: Vec<(CallbackSetting, &str)>, router: bool) {
+        // Router construction follows load_config, before cost_tracking and ProxyLogging.startup_event.
+        if router {
+            for list in event_lists(CallbackEvent::Success) {
+                self.add(list, logger_entry(SUCCESS_CALLBACK_NAME));
+            }
+            for list in event_lists(CallbackEvent::Failure) {
+                self.add(list, logger_entry("deployment_callback_on_failure"));
+            }
+        }
+        self.add(AsyncSuccessCallback, logger_entry(COST_TRACKER));
+        let builtins = [COST_TRACKER, SHADOW_EVAL_CALLBACK_NAME]
+            .into_iter()
+            .chain(PROXY_HOOKS.map(|(hook, _)| hook))
+            .chain(["ServiceLogging"]);
+        for name in builtins {
+            if self.has_room(CallbackList::Callbacks) {
+                self.add(CallbackList::Callbacks, logger_entry(name));
+                accepted.push((CallbackSetting::Callbacks, name));
+            }
+        }
         // General loggers fan out before the event names are expanded, regardless of YAML order.
         for (setting, name) in &accepted {
             if *setting == CallbackSetting::Callbacks {
@@ -233,23 +268,17 @@ fn logger_entry(name: &str) -> CallbackEntry {
 
 const fn event_lists(event: CallbackEvent) -> [CallbackList; 2] {
     match event {
-        CallbackEvent::Success => [
-            CallbackList::SuccessCallback,
-            CallbackList::AsyncSuccessCallback,
-        ],
-        CallbackEvent::Failure => [
-            CallbackList::FailureCallback,
-            CallbackList::AsyncFailureCallback,
-        ],
+        CallbackEvent::Success => [SuccessCallback, AsyncSuccessCallback],
+        CallbackEvent::Failure => [FailureCallback, AsyncFailureCallback],
     }
 }
 
 const fn vantage_list(list: CallbackList) -> VantageCallbackList {
     match list {
         CallbackList::Callbacks => VantageCallbackList::Callbacks,
-        CallbackList::SuccessCallback => VantageCallbackList::Success,
-        CallbackList::FailureCallback => VantageCallbackList::Failure,
-        CallbackList::AsyncSuccessCallback => VantageCallbackList::AsyncSuccess,
-        CallbackList::AsyncFailureCallback => VantageCallbackList::AsyncFailure,
+        SuccessCallback => VantageCallbackList::Success,
+        FailureCallback => VantageCallbackList::Failure,
+        AsyncSuccessCallback => VantageCallbackList::AsyncSuccess,
+        AsyncFailureCallback => VantageCallbackList::AsyncFailure,
     }
 }
