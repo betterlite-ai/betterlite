@@ -75,8 +75,8 @@ pub fn get_fallback_model_group<'plan>(
     names: &ProviderNames<'_>,
 ) -> Option<ChainMatch<'plan>> {
     let prefixed = prefixed_model_group(model_group, &chain_keys(chain), names);
-    let mut generic: Option<(usize, &'plan [FallbackTarget])> = None;
-    let mut stripped: Option<(usize, &'plan [FallbackTarget])> = None;
+    let mut generic = None;
+    let mut stripped = None;
     let mut resolved = None;
     for (index, entry) in chain.iter().enumerate() {
         match entry {
@@ -148,7 +148,7 @@ pub fn resolve_for_lookup_groups<'plan>(
         let Some(found) = get_fallback_model_group(chain, group, names) else {
             continue;
         };
-        if matches!(chain.get(found.index), Some(FallbackChainEntry::Group(m)) if m.is_empty()) {
+        if matches!(chain.get(found.index)?, FallbackChainEntry::Group(map) if map.is_empty()) {
             return None;
         }
         if !found.generic {

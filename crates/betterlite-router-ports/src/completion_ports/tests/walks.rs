@@ -5,17 +5,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
+use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
 use betterlite_error::error::details::{RateLimitDetails, ResponseDetails};
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
-use betterlite_router::fallback_attempts::engine::FailedHop;
 use betterlite_router::fallback_attempts::hops::HopSource as _;
 use betterlite_router::fallback_attempts::targets::{apply_target, target_model_group};
-use betterlite_router::fallback_plans::attempts::AttemptedTargets;
+use betterlite_router::fallback_plans::attempts::{AttemptedTargets, attempt_key};
 use betterlite_router::fallback_plans::chains::{
     Candidate, SearchChains, View, bind_target, resolve_for_lookup_groups,
 };
@@ -45,7 +44,7 @@ use crate::completion_ports::chains::{
 };
 use crate::completion_ports::error_classes;
 use crate::completion_ports::errors::{EXCLUDED_IDS, integer, object};
-use crate::completion_ports::fallback_helpers::{AttemptKind, Resumed, Source};
+use crate::completion_ports::fallback_helpers::{AttemptKind, Source};
 use crate::completion_ports::fallback_support::NameTables;
 use crate::completion_ports::successors::Successors;
 use crate::proxy_router::router::ProxyRouter;
@@ -399,6 +398,23 @@ async fn successors_follow_the_failure(
 }
 
 const RETRY: &str = r#"[{"*":[{"timeout":2}]}]"#;
+
+#[tokio::test]
+async fn user_config_search_keeps_nested_messages_in_attempt_identity() {
+    let request = r#"{"model":"primary","search_tool_name":"primary","query":"q","num_retries":0}"#;
+    let list = r#"[{"model":"web","fallbacks":[{"other":[],"messages":[{"role":"user","content":"q"}]}],"context_window_fallbacks":[{}],"content_policy_fallbacks":[{}]}]"#;
+    let args = serde_json::from_str(request).unwrap();
+    let run = run_of(args, [list, "null", "null"]);
+    let failure: Failure = |hop| (hop.get("model") != Some(&text("web"))).then(server_error);
+    let targets: Vec<FallbackTarget> = serde_json::from_str(list).unwrap();
+    let key = text(&attempt_key(targets.first().unwrap()));
+    let walked = ordinary(run, failure).await;
+    assert_eq!(walked.models, models(&["primary", "web"]));
+    walked.answer.unwrap();
+    let web = walked.seen.last().unwrap();
+    assert_eq!(web.get("query"), Some(&text("q")));
+    assert!(matches!(web.get(ATTEMPTED_TARGETS), Some(Json::List(keys)) if keys.contains(&key)));
+}
 
 const UNTIL_TIMEOUT: Failure = |request| (!request.contains_key("timeout")).then(server_error);
 const OVERFLOW_CHAT: Failure = |request| TOO_LONG(request).or_else(|| UNTIL_TIMEOUT(request));
@@ -782,20 +798,18 @@ enum Mode {
 
 fn bound<'list, I: Iterator<Item = &'list Candidate>>(targets: I, model: &str) -> Json {
     let mut current = model.to_owned();
-    let items = targets
-        .map(|item| {
-            let candidate = item.as_ref().unwrap();
-            let target = bind_target(candidate, &current);
-            target_model_group(&target).clone_into(&mut current);
-            if matches!(candidate.1, Json::Text(_)) {
-                return text(&current);
-            }
-            let mut fields = RequestMap::new();
-            apply_target(&mut fields, &target).unwrap();
-            Json::Object(fields)
-        })
-        .collect();
-    Json::List(items)
+    let items = targets.map(|item| {
+        let candidate = item.as_ref().unwrap();
+        let target = bind_target(candidate, &current);
+        target_model_group(&target).clone_into(&mut current);
+        if matches!(candidate.1, Json::Text(_)) {
+            return text(&current);
+        }
+        let mut fields = RequestMap::new();
+        apply_target(&mut fields, &target).unwrap();
+        Json::Object(fields)
+    });
+    Json::List(items.collect())
 }
 
 fn selected(
@@ -845,6 +859,9 @@ const NAMES: &str = r#"["a","b"]"#;
 const REGULAR: &str = "fallbacks";
 const WINDOW: &str = "context_window_fallbacks";
 const POLICY: &str = "content_policy_fallbacks";
+const GROUP_MAP: &str =
+    r#"[{"primary":["a",{"model":"b","messages":[{"role":"user","content":"q"}]}]}]"#;
+const GROUP_TARGETS: &str = r#"["a",{"model":"b","messages":[{"role":"user","content":"q"}]}]"#;
 
 #[rstest]
 #[case::absent("primary", REGULAR, "null", (Mode::Absent, "null"))]
@@ -854,11 +871,7 @@ const POLICY: &str = "content_policy_fallbacks";
 #[case::timeout_only("primary", REGULAR, r#"[{"timeout":2}]"#, (Mode::Direct, r#"[{"model":"primary","timeout":2}]"#))]
 #[case::one_override("primary", REGULAR, r#"[{"model":"a"},{"tags":["web"]}]"#, (Mode::Direct, r#"[{"model":"a"},{"model":"a","tags":["web"]}]"#))]
 #[case::list_param("model", REGULAR, r#"[{"model":["web"]}]"#, WEB)]
-#[case::group_map(
-    "primary", REGULAR,
-    r#"[{"primary":["a",{"model":"b","messages":[{"role":"user","content":"q"}]}]}]"#,
-    (Mode::Specific, r#"["a",{"model":"b","messages":[{"role":"user","content":"q"}]}]"#)
-)]
+#[case::group_map("primary", REGULAR, GROUP_MAP, (Mode::Specific, GROUP_TARGETS))]
 #[case::no_match("primary", REGULAR, r#"[{"other":["a"]}]"#, UNRESOLVED)]
 #[case::first_key("tags", REGULAR, FIRST, WEB)]
 #[case::later_key("tags", REGULAR, LATER, (Mode::Specific, r#"["missing"]"#))]
@@ -978,16 +991,7 @@ fn assert_cursor_storage(targets: &[Candidate], model: &str) {
         let target = bind_target(item.as_ref().unwrap(), &lock(parent).0);
         let mut request = RequestMap::new();
         apply_target(&mut request, &target).unwrap();
-        let hop = Resumed::new(&request, server_error(), 65).unwrap();
-        let mut failed = FailedHop {
-            request: &mut request,
-            group: hop.group,
-            error: hop.error,
-            depth: hop.depth,
-            max_fallbacks: hop.max_fallbacks,
-            include_fallback_errors: hop.include_fallback_errors,
-        };
-        let next = Cursor::advance(parent, &mut failed);
+        let next = Cursor::advance(parent, &mut request);
         held.push(next);
     }
     let root = Arc::clone(&lock(held.first().unwrap()).0);

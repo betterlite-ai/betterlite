@@ -189,23 +189,22 @@ fn decode_chain(field: &'static str, value: &Json) -> Result<Entries, InvalidLis
     let direct = field == "fallbacks" && has_client_fallback_format(Some(items));
     let (mut keys, mut rows) = (Vec::new(), Vec::new());
     for item in items {
-        if direct || matches!(item, Json::Text(_)) {
-            let decoded = decode_target(item, field)?;
-            keys.push(FallbackChainEntry::Target(decoded.0.clone()));
-            rows.push((None, OnceCell::from(vec![Ok(decoded)])));
-        } else if let Json::Object(fields) = item {
+        if let (false, Json::Object(fields)) = (direct, item) {
             let (name, raw) = fields.first().unzip();
             let group = name.into_iter().map(|key| (key.clone(), Vec::new()));
             keys.push(FallbackChainEntry::Group(group.collect()));
             rows.push((raw.cloned(), OnceCell::new()));
         } else {
-            return Err(InvalidList(field));
+            let decoded = decode_target(item, field)?;
+            keys.push(FallbackChainEntry::Target(decoded.0.clone()));
+            rows.push((None, OnceCell::from(vec![Ok(decoded)])));
         }
     }
     let pending = Arc::from(rows);
     Ok(Entries::Present(Arc::from(keys), pending, field, direct))
 }
 
+// a fallback list is typed list | None, so any other value is the caller's error, named by its field
 pub(super) fn parse_chain(field: &'static str, value: &Json) -> Result<Entries, RouterError> {
     let parse = |raw| decode_chain(field, raw);
     Context::current()
@@ -268,6 +267,7 @@ impl ChainState<'_> {
     }
 }
 
+// _get_fallback_model_group_for_lookup_groups plus has_unattempted_fallback_target over one chain
 pub(super) fn resolve<'chain>(
     entries: View<'chain>,
     lookup_groups: &[&str],

@@ -21,7 +21,7 @@ use betterlite_sdk::router_completion::types::RouterError;
 use indexmap::IndexMap;
 use rand::Rng;
 
-use super::{Next, Ordered, Successors, weighted};
+use super::{JsonMap, Next, Ordered, Successors, text, weighted};
 use crate::call_ports::fallbacks::WalkErrors;
 use crate::completion_ports::chains::{Cursor, Found};
 use crate::completion_ports::fallback_helpers::retain_failure;
@@ -129,8 +129,7 @@ impl Ordered {
 }
 
 impl<'list> Found<'list> {
-    pub(crate) fn selected(row: &'list Pending, field: &'static str) -> &'list [Candidate] {
-        let (raw, cell) = row;
+    pub(crate) fn selected((raw, cell): &'list Pending, field: &'static str) -> &'list [Candidate] {
         if cell.get().is_none() {
             let items = if let Some(Json::List(list)) = raw {
                 list.iter().map(|item| decode_target(item, field)).collect()
@@ -145,14 +144,14 @@ impl<'list> Found<'list> {
 
 impl Cursor {
     // Only attempted siblings update the model. Inherited names share storage with the parent.
-    pub(crate) fn advance(active: &Mutex<Self>, failed: &mut FailedHop<'_>) -> Arc<Mutex<Self>> {
+    pub(crate) fn advance(active: &Mutex<Self>, request: &mut JsonMap) -> Arc<Mutex<Self>> {
         let mut cursor = active.lock().unwrap_or_else(PoisonError::into_inner);
-        let model = failed.group.as_deref().unwrap_or_default();
+        let model = text(request, "model").unwrap_or_default();
         if cursor.0.as_ref() != model {
             cursor.0 = Arc::from(model);
         }
         if let Some(Json::Object(mut original)) = cursor.1.take() {
-            restore_chains(&mut original, failed.request);
+            restore_chains(&mut original, request);
         }
         Arc::new(Mutex::new(Self(Arc::clone(&cursor.0), None)))
     }
@@ -193,7 +192,7 @@ impl FallbackSuccessors for Successors {
         S: HopSource + Send,
         R: Rng + Send,
     {
-        let active = Cursor::advance(&self.nested.active, &mut failed);
+        let active = Cursor::advance(&self.nested.active, failed.request);
         let decision = if failed.depth >= failed.max_fallbacks {
             Ok(Next::Stop)
         } else {
