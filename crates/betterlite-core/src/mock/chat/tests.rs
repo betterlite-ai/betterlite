@@ -43,6 +43,20 @@ fn catalog_cost(
 }
 
 #[test]
+fn supplied_reasoning_uses_default_encoding() {
+    let chunks: Vec<StreamChunk> = serde_json::from_str(
+        r#"[{"model":"gpt-4o","choices":[{"delta":{"reasoning_content":"你好世界","content":"你好世界"}}]}]"#,
+    ).unwrap();
+    let catalog = CatalogStore::bundled();
+    let usage = assembled_usage(&chunks, &[], Some(8), &catalog.load()).unwrap();
+    let details = usage.completion_tokens_details.unwrap();
+    assert_eq!(details.reasoning_tokens, Some(5));
+    assert_eq!(details.text_tokens, Some(2));
+    assert_eq!(usage.completion_tokens, 7);
+    assert_eq!(usage.total_tokens, 15);
+}
+
+#[test]
 fn supplied_usage_counts_the_delta_with_reserved_input() {
     let chunks: Vec<StreamChunk> = serde_json::from_str(
         r#"[{"id":"sample","model":"gpt-4o","choices":[{"index":0,

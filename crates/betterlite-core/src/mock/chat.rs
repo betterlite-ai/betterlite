@@ -109,6 +109,13 @@ pub fn assembled_usage(
     };
     let mut usage = chat.usage;
     if first.usage.is_none() {
+        if let Some(text) = &chat.choices.first()?.message.reasoning_content {
+            let tokens = CollectedCounter::bundled()?.engine.encode(text).ok()?;
+            let reasoning = i64::try_from(tokens.len()).ok()?;
+            let details = usage.completion_tokens_details.as_mut()?;
+            details.reasoning_tokens = Some(reasoning);
+            usage.completion_tokens = details.text_tokens?.checked_add(reasoning)?;
+        }
         usage.prompt_tokens = reserved
             .or_else(|| count_messages(&counter, &first.model, Some(messages)).ok())
             .unwrap_or_default();
