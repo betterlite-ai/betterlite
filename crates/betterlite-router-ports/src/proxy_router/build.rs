@@ -120,6 +120,7 @@ fn seeded_registry(bytes: &[u8]) -> Result<ModelRegistry, ProxyRouterError> {
 fn model_cost_lookup(
     bytes: &[u8],
     parts: &RouterParts,
+    custom_providers: BTreeSet<String>,
 ) -> Result<ModelCostLookup, ProxyRouterError> {
     let model_catalog = BundledCatalog::default().get();
     let settings = LookupSettings {
@@ -128,7 +129,7 @@ fn model_cost_lookup(
             .iter()
             .map(|entry| entry.model_name.clone())
             .collect(),
-        custom_providers: BTreeSet::new(),
+        custom_providers,
         environment: parts.environment.clone(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
@@ -161,11 +162,14 @@ pub(super) struct BundledTables {
 }
 
 impl BundledTables {
-    pub(super) fn load(parts: &RouterParts) -> Result<Self, ProxyRouterError> {
+    pub(super) fn load(
+        parts: &RouterParts,
+        custom_providers: BTreeSet<String>,
+    ) -> Result<Self, ProxyRouterError> {
         let bytes = (BundledCatalog::default().asset)()?;
         let cost_map = ModelCostMap::parse(&bytes)?;
         // the lookup resolves against every config entry's name, before the update names any deployment
-        let lookup = Arc::new(model_cost_lookup(&bytes, parts)?);
+        let lookup = Arc::new(model_cost_lookup(&bytes, parts, custom_providers)?);
         let registry = seeded_registry(&bytes)?;
         Ok(Self {
             bytes,

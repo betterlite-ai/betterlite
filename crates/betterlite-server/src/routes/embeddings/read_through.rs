@@ -163,9 +163,10 @@ fn admitted((server, key, saved): Selection, requested: &str, scope: &Scope) -> 
         let message = Blocked { model }.to_string();
         return Some(Err(Raised { status, message }));
     }
-    let (target, view) = (router.aliases.get(requested), router.catalog_snapshot());
+    let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
+    let target = indexes.aliases.get(requested);
     let group = target.and_then(AliasTarget::resolved).unwrap_or(requested);
-    let query = router.catalog_queries(&view);
+    let query = router.catalog_queries(&view, &indexes);
     let mut rows = query.lookup.get_model_list(Some(group), team).ok()?;
     if rows.is_empty() {
         if let Some(row) = query.lookup.get_deployment(group).ok()? {
@@ -201,10 +202,10 @@ fn has_adapter(server: &ServerState, group: &str, team: Option<&str>, rows: &[Sp
         let public = team.is_some() && team == meta.team_id.as_deref() && alias == Some(group);
         (public || row.model_group == group) && Adapter::select(row, &chat.model_cost).is_some()
     });
-    startup
-        || rows
-            .iter()
-            .any(|row| spec_adapter(row, &chat.model_cost).is_some())
+    let admitted = rows
+        .iter()
+        .any(|row| spec_adapter(row, &chat.model_cost).is_some());
+    startup || admitted
 }
 pub(super) fn spec_adapter(row: &Spec, costs: &Arc<CatalogStore>) -> Option<Adapter> {
     let name = litellm_model(row);

@@ -10,11 +10,27 @@ use betterlite_openai::chat::deployment::Provider;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use rstest::rstest;
 
-use super::{EMBEDDING_ANSWER, adapters, config_for, installed, post, resolve, state_for};
+use super::{
+    EMBEDDING_ANSWER, adapters, assert_mock, config_for, installed, post, resolve, state_for,
+};
 use crate::proxy_router::tests::router_over;
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
 use crate::routes::tests::executor_and_shared;
 use crate::state::ServerState;
+
+#[tokio::test]
+async fn embedding_reads_a_reloaded_model_alias() {
+    let rows = "- {model_name: emb, model_info: {id: first}, litellm_params: {model: huggingface/a/b, mock_response: [1]}}
+- {model_name: other, model_info: {id: second}, litellm_params: {model: huggingface/c/d, mock_response: [2]}}";
+    let state = installed(rows, rows);
+    let updated = config_for("router_settings: {model_group_alias: {public: other}}");
+    let entries = serde_saphyr::from_str(rows).unwrap();
+    let replacement = router_over(&updated, entries);
+    let router = state.shared.router.get().unwrap();
+    *router.indexes.write().unwrap() = replacement.indexes_snapshot();
+    let request = r#"{"model":"public","input":"hello"}"#;
+    assert_mock(adapters::routes(state), request, "second", &[2.0]).await;
+}
 
 #[rstest]
 #[case::prefix("{model: my-llm/my-model}")]

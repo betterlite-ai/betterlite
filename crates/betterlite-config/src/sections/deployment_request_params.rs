@@ -1,8 +1,7 @@
 use std::fmt;
 
 use betterlite_models::decisions::Json;
-use betterlite_models::model_registration::JsonObject;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Number;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
@@ -135,12 +134,10 @@ impl Section for Raw {
         for (index, deployment) in self.model_list.into_iter().enumerate() {
             let prefix = format!("model_list.{index}.litellm_params");
             let mut raw = deployment.litellm_params;
-            settings
-                .embeddings
-                .push(embedding_options(&mut raw, &prefix, lookup)?);
-            settings
-                .deployments
-                .push(deployment_params(raw, &prefix, lookup)?);
+            let embeddings = embedding_options(&mut raw, &prefix, lookup)?;
+            let params = deployment_params(raw, &prefix, lookup)?;
+            settings.embeddings.push(embeddings);
+            settings.deployments.push(params);
         }
         Ok(settings)
     }
@@ -155,47 +152,34 @@ where
     L: EnvironmentLookup,
 {
     let mut params = DeploymentRequestParams::default();
-    fill_numbers(&mut params, &mut raw, prefix, lookup)?;
-    fill_texts(&mut params, &mut raw, prefix, lookup)?;
-    fill_flags_and_shapes(&mut params, raw, prefix, lookup)?;
-    Ok(params)
-}
-
-fn fill_numbers<L>(
-    params: &mut DeploymentRequestParams,
-    raw: &mut RawParams,
-    prefix: &str,
-    lookup: &L,
-) -> Result<(), ConfigError>
-where
-    L: EnvironmentLookup,
-{
     let path = |key: &str| format!("{prefix}.{key}");
+    params.temperature =
+        resolved_scalar(raw.temperature.take(), &path("temperature"), lookup, number)?;
+    params.top_p = resolved_scalar(raw.top_p.take(), &path("top_p"), lookup, number)?;
+    params.choice_count =
+        resolved_scalar(raw.choice_count.take(), &path("n"), lookup, parse_integer)?;
+    params.max_tokens = resolved_scalar(
+        raw.max_tokens.take(),
+        &path("max_tokens"),
+        lookup,
+        parse_integer,
+    )?;
+    params.max_completion_tokens = resolved_scalar(
+        raw.max_completion_tokens.take(),
+        &path("max_completion_tokens"),
+        lookup,
+        parse_integer,
+    )?;
     let decimal = |value, key| resolved_scalar(value, &path(key), lookup, number);
-    let count = |value, key| resolved_scalar(value, &path(key), lookup, parse_integer);
-    params.temperature = decimal(raw.temperature.take(), "temperature")?;
-    params.top_p = decimal(raw.top_p.take(), "top_p")?;
-    params.choice_count = count(raw.choice_count.take(), "n")?;
-    params.max_tokens = count(raw.max_tokens.take(), "max_tokens")?;
-    params.max_completion_tokens =
-        count(raw.max_completion_tokens.take(), "max_completion_tokens")?;
     params.presence_penalty = decimal(raw.presence_penalty.take(), "presence_penalty")?;
     params.frequency_penalty = decimal(raw.frequency_penalty.take(), "frequency_penalty")?;
     params.seed = resolved_scalar(raw.seed.take(), &path("seed"), lookup, parse_seed)?;
-    params.top_logprobs = count(raw.top_logprobs.take(), "top_logprobs")?;
-    Ok(())
-}
-
-fn fill_texts<L>(
-    params: &mut DeploymentRequestParams,
-    raw: &mut RawParams,
-    prefix: &str,
-    lookup: &L,
-) -> Result<(), ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    let path = |key: &str| format!("{prefix}.{key}");
+    params.top_logprobs = resolved_scalar(
+        raw.top_logprobs.take(),
+        &path("top_logprobs"),
+        lookup,
+        parse_integer,
+    )?;
     let text = |value, key| text_param(value, &path(key), lookup);
     params.reasoning_effort = text(raw.reasoning_effort.take(), "reasoning_effort")?;
     params.user = text(raw.user.take(), "user")?;
@@ -205,12 +189,14 @@ where
         text(raw.prompt_cache_retention.take(), "prompt_cache_retention")?;
     params.safety_identifier = text(raw.safety_identifier.take(), "safety_identifier")?;
     params.verbosity = text(raw.verbosity.take(), "verbosity")?;
-    Ok(())
+    fill_flags_and_shapes(&mut params, raw, prefix, lookup)?;
+    Ok(params)
 }
 
+// the flag params read the same way across their fields, so one table names each field once
 fn fill_flags_and_shapes<L>(
     params: &mut DeploymentRequestParams,
-    raw: RawParams,
+    mut raw: RawParams,
     prefix: &str,
     lookup: &L,
 ) -> Result<(), ConfigError>
@@ -218,11 +204,17 @@ where
     L: EnvironmentLookup,
 {
     let path = |key: &str| format!("{prefix}.{key}");
-    let flag = |value, key| flag_param(value, &path(key), lookup);
-    let shape = |value, key, kind| check_shape(value, &path(key), kind);
-    params.parallel_tool_calls = flag(raw.parallel_tool_calls, "parallel_tool_calls")?;
-    params.logprobs = flag(raw.logprobs, "logprobs")?;
-    params.store = flag(raw.store, "store")?;
+    for (value, key, slot) in [
+        (
+            raw.parallel_tool_calls.take(),
+            "parallel_tool_calls",
+            &mut params.parallel_tool_calls,
+        ),
+        (raw.logprobs.take(), "logprobs", &mut params.logprobs),
+        (raw.store.take(), "store", &mut params.store),
+    ] {
+        *slot = flag_param(value, &path(key), lookup)?;
+    }
     params.stop = check_shape(raw.stop, &path("stop"), Shape::Stop)?;
     params.logit_bias = check_shape(raw.logit_bias, &path("logit_bias"), Shape::Object)?;
     // Text formats belong to the speech view. Chat formats still require an object.
@@ -236,9 +228,17 @@ where
     params.prediction = check_shape(raw.prediction, &path("prediction"), Shape::Object)?;
     params.audio = check_shape(raw.audio, &path("audio"), Shape::Object)?;
     params.functions = check_shape(raw.functions, &path("functions"), Shape::List)?;
-    params.function_call = shape(raw.function_call, "function_call", Shape::TextOrObject)?;
+    params.function_call = check_shape(
+        raw.function_call,
+        &path("function_call"),
+        Shape::TextOrObject,
+    )?;
     params.thinking = check_shape(raw.thinking, &path("thinking"), Shape::Object)?;
-    params.web_search_options = shape(raw.web_search_options, "web_search_options", Shape::Object)?;
+    params.web_search_options = check_shape(
+        raw.web_search_options,
+        &path("web_search_options"),
+        Shape::Object,
+    )?;
     params.metadata = check_shape(raw.metadata, &path("metadata"), Shape::Object)?;
     params.reasoning = check_shape(raw.reasoning, &path("reasoning"), Shape::Object)?;
     params.output_config = check_shape(raw.output_config, &path("output_config"), Shape::Object)?;
@@ -248,8 +248,16 @@ where
 
 type HeaderDefaults = std::collections::BTreeMap<String, String>;
 
-#[derive(Clone, Default, PartialEq, Eq)]
-pub struct EmbeddingDefaults(pub JsonObject);
+#[serde_with::skip_serializing_none]
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
+pub struct EmbeddingDefaults {
+    input_type: Option<String>,
+    use_cache: Option<bool>,
+    wait_for_model: Option<bool>,
+    top_k: Option<u32>,
+    headers: Option<HeaderDefaults>,
+    extra_headers: Option<HeaderDefaults>,
+}
 
 impl fmt::Debug for EmbeddingDefaults {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -257,45 +265,27 @@ impl fmt::Debug for EmbeddingDefaults {
     }
 }
 
-fn embedding_options<L>(
+fn embedding_options<L: EnvironmentLookup>(
     raw: &mut RawParams,
     prefix: &str,
     lookup: &L,
-) -> Result<EmbeddingDefaults, ConfigError>
-where
-    L: EnvironmentLookup,
-{
+) -> Result<EmbeddingDefaults, ConfigError> {
     let path = |key| format!("{prefix}.{key}");
-    let mut options = JsonObject::new();
-    if let Some(text) = text_param(raw.input_type.take(), &path("input_type"), lookup)? {
-        options.insert("input_type".to_owned(), Json::Text(text));
-    }
-    let top_k = resolved_scalar(raw.top_k.take(), &path("top_k"), lookup, parse_integer)?;
-    options.extend(top_k.map(|count| ("top_k".to_owned(), Json::Number(Number::from(count)))));
-    for (name, value) in [
-        ("use_cache", raw.use_cache.take()),
-        ("wait_for_model", raw.wait_for_model.take()),
-    ] {
+    let flag = |value, key| {
         // The router's resolved rows carry values read from the environment as text.
-        let flag = if let Some(RawParam::Scalar(RawNumber::Text(text))) = &value
+        if let Some(RawParam::Scalar(RawNumber::Text(text))) = &value
             && !text.starts_with("os.environ/")
         {
-            betterlite_env::flag(&path(name), text)?
-        } else {
-            flag_param(value, &path(name), lookup)?
-        };
-        options.extend(flag.map(|flag| (name.to_owned(), Json::Bool(flag))));
-    }
-    for (name, headers) in [
-        ("headers", raw.headers.take()),
-        ("extra_headers", raw.extra_headers.take()),
-    ] {
-        if let Some(fields) = headers {
-            let values = fields
-                .into_iter()
-                .map(|(key, value)| (key, Json::Text(value)));
-            options.insert(name.to_owned(), Json::Object(values.collect()));
+            return betterlite_env::flag(&path(key), text).map_err(ConfigError::from);
         }
-    }
-    Ok(EmbeddingDefaults(options))
+        flag_param(value, &path(key), lookup)
+    };
+    Ok(EmbeddingDefaults {
+        input_type: text_param(raw.input_type.take(), &path("input_type"), lookup)?,
+        use_cache: flag(raw.use_cache.take(), "use_cache")?,
+        wait_for_model: flag(raw.wait_for_model.take(), "wait_for_model")?,
+        top_k: resolved_scalar(raw.top_k.take(), &path("top_k"), lookup, parse_integer)?,
+        headers: raw.headers.take(),
+        extra_headers: raw.extra_headers.take(),
+    })
 }

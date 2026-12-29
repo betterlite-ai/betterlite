@@ -84,18 +84,18 @@ fn decoded_input(server: &ServerState, data: &JsonMap) -> Option<JsonValue> {
     let input = data.get("input")?;
     input.as_array()?.first()?.as_array()?;
     let model = data.get("model")?.as_str()?;
-    let costs = &server.executor.model_cost;
+    let executor = &server.executor;
+    let costs = &executor.model_cost;
     let adapter = if let Some(router) = server.shared.router.get() {
-        let view = router.catalog_snapshot();
+        let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
         let row = router
-            .catalog_queries(&view)
+            .catalog_queries(&view, &indexes)
             .lookup
             .deployment_by_group_name(model)
             .ok()??;
         read_through::spec_adapter(row, costs)?
     } else {
-        let row = server
-            .executor
+        let row = executor
             .deployments
             .iter()
             .find(|row| row.model_group == model)?;

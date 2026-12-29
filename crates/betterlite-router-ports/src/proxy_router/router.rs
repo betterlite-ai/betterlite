@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -76,7 +76,7 @@ impl ProxyRouter {
     // Router.__init__ over the proxy's values: the catalog and its indexes, the aliases, the routing groups and the shared services behind them.
     pub fn build(parts: RouterParts) -> Result<Self, ProxyRouterError> {
         log_initialized_models(&parts.entries);
-        Self::build_with(parts, RouterMetadata::CostMapOnly)
+        Self::build_configured(parts, RouterMetadata::CostMapOnly, BTreeSet::new())
     }
 
     // The live router asks the self-hosted servers for metadata through the proxy's outbound client.
@@ -84,12 +84,28 @@ impl ProxyRouter {
         parts: RouterParts,
         lookups: SelfHostedLookups,
     ) -> Result<Self, ProxyRouterError> {
-        log_initialized_models(&parts.entries);
-        Self::build_with(parts, RouterMetadata::SelfHosted(Box::new(lookups)))
+        Self::build_with_providers(
+            parts,
+            RouterMetadata::SelfHosted(Box::new(lookups)),
+            BTreeSet::new(),
+        )
     }
 
-    fn build_with(parts: RouterParts, metadata: RouterMetadata) -> Result<Self, ProxyRouterError> {
-        let mut bundled = BundledTables::load(&parts)?;
+    pub fn build_with_providers(
+        parts: RouterParts,
+        metadata: RouterMetadata,
+        custom_providers: BTreeSet<String>,
+    ) -> Result<Self, ProxyRouterError> {
+        log_initialized_models(&parts.entries);
+        Self::build_configured(parts, metadata, custom_providers)
+    }
+
+    fn build_configured(
+        parts: RouterParts,
+        metadata: RouterMetadata,
+        custom_providers: BTreeSet<String>,
+    ) -> Result<Self, ProxyRouterError> {
+        let mut bundled = BundledTables::load(&parts, custom_providers)?;
         let hf = hf_client();
         let snapshot = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
         let model_info = RouterModelInfo {

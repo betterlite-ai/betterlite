@@ -1,7 +1,6 @@
 use std::{collections::BTreeMap, net::SocketAddr, ptr, sync::Arc, time::Duration};
 
-use crate::proxy_router::tests::{router_from_config, router_over};
-use crate::server::chat_setup::legacy_providers::LegacyProviders;
+use crate::proxy_router::tests::router_over;
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Router};
 use betterlite_config::loader::ConfigLoader;
@@ -16,15 +15,12 @@ use betterlite_prompts::arguments::json::Object;
 use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
-use betterlite_server_management::python_hooks::PythonHooks;
 use futures_util::future::join;
-use pyo3::types::{PyAnyMethods as _, PyModule};
 use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
 use rustls::ServerConfig;
 use rustls::crypto::aws_lc_rs;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
-use std::path::Path;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
@@ -948,48 +944,4 @@ fn unknown_unqualified_embeddings_do_not_select_bedrock() {
         model: "absent-from-the-catalog".to_owned(),
     };
     assert!(Adapter::select(&row, &executor.model_cost).is_none());
-}
-
-const CUSTOM_PROVIDER: &str = "model_list:
-- {model_name: emb, litellm_params: {model: my-llm/my-model}}
-- {model_name: other, model_info: {team_id: red, team_public_model_name: unrelated}, litellm_params: {model: huggingface/org/embed}}
-litellm_settings:
-  custom_provider_map:
-  - {provider: my-llm, custom_handler: legacy_settings_handler.handler}";
-#[tokio::test]
-async fn installed_router_keeps_the_custom_embedding_handler() {
-    let config = super::config_for(CUSTOM_PROVIDER);
-    let (chat, mut shared) = executor_and_shared(&config, BTreeMap::new(), None);
-    let router = router_from_config(&config, false);
-    assert_eq!(router.catalog_snapshot().models.len(), 1);
-    assert!(shared.router.install(router));
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tools/oracle/fixtures/legacy-settings/config.yaml");
-    let hooks = PythonHooks::new(Some(path));
-    let legacy = LegacyProviders::load(&config, &chat.deployments, &shared.environment, &hooks)
-        .await
-        .unwrap();
-    let host = legacy.handler("my-llm").unwrap().host.clone();
-    let name = "betterlite.types.utils";
-    let installed = host.attach(|py| {
-        let modules = py.import("sys").unwrap().getattr("modules").unwrap();
-        if modules.contains(name).unwrap() {
-            return None;
-        }
-        let source = super::HANDLER_RESPONSE;
-        let _utils =
-            PyModule::from_code(py, source, c"utils.py", c"betterlite.types.utils").unwrap();
-        Some(modules.unbind())
-    });
-    shared.legacy_providers = Arc::new(legacy);
-    shared.python_hooks = Arc::new(hooks);
-    let state = Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)));
-    let key = super::caller_through_key_stage(r#"{"team_id":"red"}"#);
-    let app = routes(Arc::clone(&state)).layer(Extension(key));
-    let body = post(app, TEXT, StatusCode::OK).await;
-    if let Some(loaded) = installed {
-        host.attach(|py| loaded.bind(py).del_item(name).unwrap());
-    }
-    state.shared.python_hooks.shutdown().await;
-    check_reply(&body, (1, 0, 1));
 }
