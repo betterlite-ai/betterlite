@@ -5,7 +5,9 @@ use betterlite_config::sections::router_weights::{Group, Weights};
 use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_catalog::error::CatalogLookupError;
+use betterlite_router::deployment_catalog::lookup::CatalogResolver;
 use betterlite_router::deployment_catalog::types::CandidateView;
+use betterlite_router::deployment_catalog::types::{Authority, CatalogMatch, LookupRequest};
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::targets::target_model_group;
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
@@ -36,6 +38,33 @@ pub(super) struct RoutingView<'router> {
     pub(super) indexes: &'router RouterIndexes,
     pub(super) router: &'router ProxyRouter,
     pub(super) snapshot: &'router DeploymentCatalog,
+}
+
+impl ProxyRouter {
+    pub fn resolve_candidates(
+        &self,
+        snapshot: &DeploymentCatalog,
+        indexes: &RouterIndexes,
+        model: &str,
+        authority: Authority<'_>,
+    ) -> Result<CatalogMatch, CatalogLookupError> {
+        CatalogResolver {
+            catalog: snapshot,
+            model_group_alias: &indexes.alias_targets(),
+            model_alias_map: &BTreeMap::new(),
+            view: &RoutingView {
+                tag_group: None,
+                indexes,
+                router: self,
+                snapshot,
+            },
+        }
+        .resolve(&LookupRequest {
+            model,
+            authority,
+            specific_deployment: false,
+        })
+    }
 }
 
 impl CandidateView for RoutingView<'_> {

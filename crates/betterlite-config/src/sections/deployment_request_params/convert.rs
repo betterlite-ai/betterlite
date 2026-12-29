@@ -1,13 +1,15 @@
+use super::{HeaderDefaults, RawParams};
+use std::fmt;
 use std::str::FromStr;
 
 use betterlite_models::decisions::Json;
-use serde::Deserialize;
 use serde::de::IgnoredAny;
+use serde::{Deserialize, Serialize};
 use serde_json::Number;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
-use crate::resolve::{parse_float, resolve_number, resolve_string};
+use crate::resolve::{parse_float, parse_integer, resolve_number, resolve_string};
 
 // one YAML scalar of any kind, or another shape that convert refuses where the value enters
 #[derive(Debug, Deserialize)]
@@ -162,4 +164,67 @@ fn shape_accepts(value: &Json, shape: Shape) -> bool {
         (Json::List(items), Shape::Stop) => items.iter().all(|item| matches!(item, Json::Text(_))),
         _ => false,
     }
+}
+
+#[serde_with::skip_serializing_none]
+#[derive(Clone, Default, PartialEq, Eq, Serialize)]
+pub struct EmbeddingDefaults {
+    input_type: Option<String>,
+    use_cache: Option<bool>,
+    wait_for_model: Option<bool>,
+    encoding_format: Option<String>,
+    normalize: Option<bool>,
+    dimensions: Option<i64>,
+    top_k: Option<u32>,
+    min_length: Option<u32>,
+    max_length: Option<u32>,
+    max_time: Option<Number>,
+    repetition_penalty: Option<Number>,
+    headers: Option<HeaderDefaults>,
+    extra_headers: Option<HeaderDefaults>,
+}
+
+impl fmt::Debug for EmbeddingDefaults {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EmbeddingDefaults")
+    }
+}
+
+pub(super) fn embedding_options<L>(
+    raw: &mut RawParams,
+    prefix: &str,
+    lookup: &L,
+) -> Result<EmbeddingDefaults, ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let path = |key| format!("{prefix}.{key}");
+    let flag = |value, key| {
+        // The router's resolved rows carry values read from the environment as text.
+        if let Some(RawParam::Scalar(RawNumber::Text(text))) = &value
+            && !text.starts_with("os.environ/")
+        {
+            return betterlite_env::flag(&path(key), text).map_err(ConfigError::from);
+        }
+        flag_param(value, &path(key), lookup)
+    };
+    let integer = |value, key| resolved_scalar(value, &path(key), lookup, parse_integer);
+    let decimal = |value, key| resolved_scalar(value, &path(key), lookup, number);
+    let text = |value, key| text_param(value, &path(key), lookup);
+    let signed = |value, key| resolved_scalar(value, &path(key), lookup, parse_seed);
+    Ok(EmbeddingDefaults {
+        input_type: text(raw.input_type.take(), "input_type")?,
+        use_cache: flag(raw.use_cache.take(), "use_cache")?,
+        wait_for_model: flag(raw.wait_for_model.take(), "wait_for_model")?,
+        encoding_format: text(raw.encoding_format.take(), "encoding_format")?,
+        normalize: flag(raw.normalize.take(), "normalize")?,
+        dimensions: signed(raw.dimensions.take(), "dimensions")?,
+        top_k: integer(raw.top_k.take(), "top_k")?,
+        min_length: integer(raw.min_length.take(), "min_length")?,
+        max_length: integer(raw.max_length.take(), "max_length")?,
+        max_time: decimal(raw.max_time.take(), "max_time")?,
+        repetition_penalty: decimal(raw.repetition_penalty.take(), "repetition_penalty")?,
+        headers: raw.headers.take(),
+        extra_headers: raw.extra_headers.take(),
+    })
 }

@@ -1,6 +1,6 @@
 use super::{
     Call, Error, Identity, Json, LogContext as Log, ManagedRegionWorker, Object, ProxiedClient,
-    Reply, Tokenizer, Workers, convert, header_map, internal, invalid, refused,
+    Reply, Tokenizer, UpstreamResponse, Workers, convert, header_map, internal, invalid, refused,
 };
 use crate::bedrock_dispatch::{gateway::stream_failure::stream_error, runtime::Sources};
 use crate::bedrock_other_dispatch::call::{EmbeddingInput as Input, EmbeddingOperation};
@@ -41,6 +41,11 @@ impl ClientFactory for Client<'_> {
         self.sync_client(timeout)
     }
 }
+impl LegacyEmbeddingTransport for Client<'_> {
+    async fn send(&self, request: OutboundRequest) -> Result<UpstreamResponse, TransportError> {
+        LegacyEmbeddingTransport::send(self.0, request).await
+    }
+}
 impl EmbeddingTransport for Client<'_> {
     async fn post(&self, request: EmbeddingRequest) -> Result<EmbeddingReply, TransferError> {
         let (http, elapsed) = (&self.0.client, self.0.limits.read_timeout);
@@ -53,7 +58,7 @@ impl EmbeddingTransport for Client<'_> {
             body: RequestBody::Json(request.body),
             deadline: elapsed,
         };
-        let sent = LegacyEmbeddingTransport::send(self.0, outbound).await;
+        let sent = self.send(outbound).await;
         let reply = sent.map_err(|error| {
             if let TransportError::Deadline(_) | TransportError::ConnectTimeout(_) = error {
                 TransferError::Timeout { elapsed }

@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use axum::{Extension, Router, http::StatusCode};
+use axum::http::StatusCode;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
@@ -12,8 +12,7 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use rstest::rstest;
 
 use super::{
-    EMBEDDING_ANSWER, adapters, assert_mock, caller_through_key_stage, config_for, installed, post,
-    resolve, state_for,
+    EMBEDDING_ANSWER, adapters, assert_mock, config_for, installed, post, resolve, state_for,
 };
 use crate::proxy_router::tests::router_over;
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
@@ -138,7 +137,7 @@ async fn hub_merges_selected_defaults_and_headers(
     let (wait, top_k) = expected_options;
     let upstream = serve(reply("200 OK", &[], "[[0.25,0.5]]"), Duration::ZERO).unwrap();
     let list = format!(
-        "- model_name: emb\n  litellm_params: {{model: huggingface/org/embed, api_base: http://{}/hub, api_key: own, input_type: feature-extraction, wait_for_model: true, top_k: 7, repetition_penalty: 1.1, headers: {{x-configured: 'yes', x-priority: base}}, extra_headers: {{x-priority: configured}}}}",
+        "- model_name: emb\n  litellm_params: {{model: huggingface/org/embed, api_base: http://{}/hub, api_key: own, input_type: feature-extraction, wait_for_model: true, top_k: 7, min_length: 2, max_length: 10, max_time: 1.5, repetition_penalty: 1.1, headers: {{x-configured: 'yes', x-priority: base}}, extra_headers: {{x-priority: configured}}}}",
         upstream.address
     );
     let state = if catalog {
@@ -161,6 +160,9 @@ async fn hub_merges_selected_defaults_and_headers(
     assert_eq!(options["inputs"], inputs);
     assert_eq!(options["options"]["wait_for_model"], wait);
     assert_eq!(options["parameters"]["top_k"], top_k);
+    assert_eq!(options["parameters"]["min_length"], 2);
+    assert_eq!(options["parameters"]["max_length"], 10);
+    assert_eq!(options["parameters"]["max_time"], 1.5_f64);
     assert_eq!(options["parameters"]["repetition_penalty"], penalty);
     assert!(options.get("input_type").is_none());
 }
@@ -178,7 +180,7 @@ async fn titan_uses_the_selected_dimensions(
     let reply_body = r#"{"embedding":[0.25,0.5],"inputTextTokenCount":1}"#;
     let upstream = serve(reply("200 OK", &[], reply_body), Duration::ZERO).unwrap();
     let list = format!(
-        "- model_name: emb\n  litellm_params: {{model: 'bedrock/amazon.titan-embed-text-v2:0', dimensions: 256, api_base: http://{}, aws_region_name: eu-west-1, aws_access_key_id: route-access, aws_secret_access_key: route-secret}}",
+        "- model_name: emb\n  litellm_params: {{model: 'bedrock/amazon.titan-embed-text-v2:0', dimensions: 256, normalize: false, encoding_format: float, api_base: http://{}, aws_region_name: eu-west-1, aws_access_key_id: route-access, aws_secret_access_key: route-secret}}",
         upstream.address
     );
     let state = if catalog {
@@ -191,6 +193,8 @@ async fn titan_uses_the_selected_dimensions(
     let sent = upstream.finish().unwrap();
     let options: JsonValue = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(options["dimensions"], dimensions);
+    assert_eq!(options["normalize"], false);
+    assert_eq!(options["embeddingTypes"], json!(["float"]));
 }
 
 #[rstest]
@@ -251,55 +255,4 @@ async fn pre_call_hook_sees_the_provider_input(
         let sent: JsonValue = serde_json::from_str(&result.sent).unwrap();
         assert_eq!(sent["input"], input);
     }
-}
-
-const GLOBAL: &str = "- {model_name: 'emb-*', model_info: {id: global}, litellm_params: {model: 'huggingface/org/*', weight: 0, mock_response: [1]}}";
-const PRIVATE: &str = "- {model_name: internal, model_info: {id: private, team_id: blue, team_public_model_name: served}, litellm_params: {model: huggingface/org/team, weight: 1, mock_response: [2]}}";
-const RED: &str = r#"{"team_id":"red"}"#;
-
-fn catalog_app(rows: &str, settings: &str, auth: &str) -> Router {
-    let config = config_for(&format!("model_list:\n{rows}\n{settings}"));
-    let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
-    let entries = serde_saphyr::from_str(rows).unwrap();
-    assert!(shared.router.install(router_over(&config, entries)));
-    let state = Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)));
-    adapters::routes(state).layer(Extension(caller_through_key_stage(auth)))
-}
-
-#[tokio::test]
-async fn routing_group_excludes_other_teams() {
-    let global = GLOBAL
-        .replace("emb-*", "regular")
-        .replace("org/*", "org/global");
-    let rows = format!("{global}\n{PRIVATE}");
-    let settings = "router_settings:\n  routing_groups:\n  - {group_name: group, models: [regular, internal], routing_strategy: simple-shuffle}";
-    let app = catalog_app(&rows, settings, RED);
-    assert_mock(
-        app,
-        r#"{"model":"group","input":"hello"}"#,
-        "global",
-        &[1.0],
-    )
-    .await;
-}
-
-#[rstest]
-#[case::wildcard("")]
-#[case::blocked_wildcard(", blocked: true")]
-#[tokio::test]
-async fn explicit_embedding_id_precedes_a_wildcard(#[case] info: &str) {
-    let wildcard = GLOBAL.replace("id: global", &format!("id: global{info}"));
-    let pinned = "- {model_name: regular, model_info: {id: emb-pinned}, litellm_params: {model: huggingface/org/pinned, mock_response: [2]}}";
-    let rows = format!("{wildcard}\n{pinned}");
-    let app = catalog_app(&rows, "", RED);
-    let request = r#"{"model":"emb-pinned","input":"hello"}"#;
-    assert_mock(app, request, "emb-pinned", &[2.0]).await;
-}
-
-#[tokio::test]
-async fn registered_embedding_name_precedes_a_matching_id() {
-    let rows = "- {model_name: emb, model_info: {id: named}, litellm_params: {model: huggingface/org/named, mock_response: [1]}}
-- {model_name: other, model_info: {id: emb}, litellm_params: {model: huggingface/org/pinned, mock_response: [2]}}";
-    let app = catalog_app(rows, "", RED);
-    assert_mock(app, adapters::TEXT, "named", &[1.0]).await;
 }

@@ -1,0 +1,146 @@
+use std::{collections::BTreeMap, sync::Arc};
+
+use axum::{Extension, Router, http::StatusCode};
+use rstest::rstest;
+
+use super::{ErrorEnvelope, adapters, assert_mock, caller_through_key_stage, config_for, post};
+use crate::proxy_router::tests::router_over;
+use crate::routes::tests::executor_and_shared;
+use crate::state::ServerState;
+
+const GLOBAL: &str = "- {model_name: 'emb-*', model_info: {id: global}, litellm_params: {model: 'huggingface/org/*', weight: 0, mock_response: [1]}}";
+const PRIVATE: &str = "- {model_name: internal, model_info: {id: private, team_id: blue, team_public_model_name: served}, litellm_params: {model: huggingface/org/team, weight: 1, mock_response: [2]}}";
+const RED: &str = r#"{"team_id":"red"}"#;
+const ADMIN: &str = r#"{"user_role":"proxy_admin"}"#;
+const SERVED: &str = r#"{"model":"served","input":"hello"}"#;
+
+fn catalog_app(rows: &str, settings: &str, auth: &str) -> Router {
+    let config = config_for(&format!("model_list:\n{rows}\n{settings}"));
+    let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    let entries = serde_saphyr::from_str(rows).unwrap();
+    assert!(shared.router.install(router_over(&config, entries)));
+    let state = Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)));
+    adapters::routes(state).layer(Extension(caller_through_key_stage(auth)))
+}
+
+#[tokio::test]
+async fn routing_group_excludes_other_teams() {
+    let global = GLOBAL
+        .replace("emb-*", "regular")
+        .replace("org/*", "org/global");
+    let rows = format!("{global}\n{PRIVATE}");
+    let settings = "router_settings:\n  routing_groups:\n  - {group_name: group, models: [regular, internal], routing_strategy: simple-shuffle}";
+    let app = catalog_app(&rows, settings, RED);
+    assert_mock(
+        app,
+        r#"{"model":"group","input":"hello"}"#,
+        "global",
+        &[1.0],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn routing_group_resolves_a_members_team_public_name() {
+    let global = GLOBAL
+        .replace("emb-*", "served")
+        .replace("org/*", "org/global")
+        .replace("weight: 0", "weight: 1");
+    let local = PRIVATE
+        .replace("blue", "red")
+        .replace("weight: 1", "weight: 0");
+    let rows = format!("{global}\n{local}");
+    let settings = "router_settings:\n  routing_groups:\n  - {group_name: group, models: [served], routing_strategy: simple-shuffle}";
+    let app = catalog_app(&rows, settings, RED);
+    assert_mock(
+        app,
+        r#"{"model":"group","input":"hello"}"#,
+        "private",
+        &[2.0],
+    )
+    .await;
+}
+
+#[rstest]
+#[case::wildcard("")]
+#[case::blocked_wildcard(", blocked: true")]
+#[tokio::test]
+async fn explicit_embedding_id_precedes_a_wildcard(#[case] info: &str) {
+    let wildcard = GLOBAL.replace("id: global", &format!("id: global{info}"));
+    let pinned = "- {model_name: regular, model_info: {id: emb-pinned}, litellm_params: {model: huggingface/org/pinned, mock_response: [2]}}";
+    let rows = format!("{wildcard}\n{pinned}");
+    let app = catalog_app(&rows, "", RED);
+    let request = r#"{"model":"emb-pinned","input":"hello"}"#;
+    assert_mock(app, request, "emb-pinned", &[2.0]).await;
+}
+
+#[tokio::test]
+async fn registered_embedding_name_precedes_a_matching_id() {
+    let rows = "- {model_name: emb, model_info: {id: named}, litellm_params: {model: huggingface/org/named, mock_response: [1]}}
+- {model_name: other, model_info: {id: emb}, litellm_params: {model: huggingface/org/pinned, mock_response: [2]}}";
+    let app = catalog_app(rows, "", RED);
+    assert_mock(app, adapters::TEXT, "named", &[1.0]).await;
+}
+
+#[rstest]
+#[case::overlap(true, "global", &[1.0])]
+#[case::team_only(false, "private", &[2.0])]
+#[tokio::test]
+async fn global_pattern_precedes_the_team_pattern(
+    #[case] overlap: bool,
+    #[case] selected: &str,
+    #[case] vector: &[f64],
+) {
+    let team = PRIVATE.replace("blue", "red").replace("served", "emb-*");
+    let rows = if overlap {
+        format!("{GLOBAL}\n{team}")
+    } else {
+        team
+    };
+    let app = catalog_app(&rows, "", RED);
+    assert_mock(
+        app,
+        r#"{"model":"emb-query","input":"hello"}"#,
+        selected,
+        vector,
+    )
+    .await;
+}
+
+#[rstest]
+#[case::ordinary("{}")]
+#[case::viewer(r#"{"user_role":"proxy_admin_viewer"}"#)]
+#[case::other_team(RED)]
+#[tokio::test]
+async fn team_public_names_are_scoped(#[case] auth: &str) {
+    let app = catalog_app(PRIVATE, "", auth);
+    let _answer = post(app, SERVED, StatusCode::BAD_REQUEST).await;
+}
+
+#[tokio::test]
+async fn proxy_admin_resolves_only_unambiguous_team_public_names() {
+    let unique = catalog_app(PRIVATE, "", ADMIN);
+    assert_mock(unique, SERVED, "private", &[2.0]).await;
+    let other = PRIVATE
+        .replace("blue", "red")
+        .replace("internal", "other")
+        .replace("id: private", "id: other");
+    let rows = format!("{PRIVATE}\n{other}");
+    let ambiguous = catalog_app(&rows, "", ADMIN);
+    let answer = post(ambiguous, SERVED, StatusCode::BAD_REQUEST).await;
+    let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
+    assert!(
+        reply
+            .error
+            .message
+            .contains("matches deployments from multiple teams")
+    );
+}
+
+#[tokio::test]
+async fn blocked_id_cannot_fall_back_to_an_open_wildcard() {
+    let pinned = "- {model_name: regular, model_info: {id: emb-pinned, blocked: true}, litellm_params: {model: huggingface/org/pinned, mock_response: [2]}}";
+    let app = catalog_app(&format!("{GLOBAL}\n{pinned}"), "", RED);
+    let request = r#"{"model":"emb-pinned","input":"hello"}"#;
+    let _answer = post(app, request, StatusCode::FORBIDDEN).await;
+}

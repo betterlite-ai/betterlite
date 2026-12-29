@@ -1,14 +1,14 @@
-use std::fmt;
-
 use betterlite_models::decisions::Json;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::Number;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
-use crate::raw::RawNumber;
 use crate::resolve::parse_integer;
 use crate::sections::Section;
 
+use crate::sections::embedding_provider_settings::Headers as HeaderDefaults;
+pub use convert::EmbeddingDefaults;
+use convert::embedding_options;
 use convert::{
     RawModalities, RawParam, Shape, check_shape, flag_param, modalities, number, parse_seed,
     resolved_scalar, text_param,
@@ -73,7 +73,12 @@ struct RawParams {
     wait_for_model: Option<RawParam>,
     top_k: Option<RawParam>,
     dimensions: Option<RawParam>,
+    min_length: Option<RawParam>,
+    max_length: Option<RawParam>,
+    max_time: Option<RawParam>,
     repetition_penalty: Option<RawParam>,
+    encoding_format: Option<RawParam>,
+    normalize: Option<RawParam>,
     headers: Option<HeaderDefaults>,
     extra_headers: Option<HeaderDefaults>,
 }
@@ -154,45 +159,91 @@ where
     L: EnvironmentLookup,
 {
     let mut params = DeploymentRequestParams::default();
+    fill_numbers(&mut params, &mut raw, prefix, lookup)?;
+    fill_texts(&mut params, &mut raw, prefix, lookup)?;
+    fill_flags_and_shapes(&mut params, raw, prefix, lookup)?;
+    Ok(params)
+}
+
+fn fill_numbers<L>(
+    params: &mut DeploymentRequestParams,
+    raw: &mut RawParams,
+    prefix: &str,
+    lookup: &L,
+) -> Result<(), ConfigError>
+where
+    L: EnvironmentLookup,
+{
     let path = |key: &str| format!("{prefix}.{key}");
     params.temperature =
         resolved_scalar(raw.temperature.take(), &path("temperature"), lookup, number)?;
     params.top_p = resolved_scalar(raw.top_p.take(), &path("top_p"), lookup, number)?;
     params.choice_count =
         resolved_scalar(raw.choice_count.take(), &path("n"), lookup, parse_integer)?;
-    params.max_tokens = resolved_scalar(
-        raw.max_tokens.take(),
-        &path("max_tokens"),
+    let integer = |value, key| resolved_scalar(value, &path(key), lookup, parse_integer);
+    params.max_tokens = integer(raw.max_tokens.take(), "max_tokens")?;
+    params.max_completion_tokens =
+        integer(raw.max_completion_tokens.take(), "max_completion_tokens")?;
+    params.presence_penalty = resolved_scalar(
+        raw.presence_penalty.take(),
+        &path("presence_penalty"),
         lookup,
-        parse_integer,
+        number,
     )?;
-    params.max_completion_tokens = resolved_scalar(
-        raw.max_completion_tokens.take(),
-        &path("max_completion_tokens"),
+    params.frequency_penalty = resolved_scalar(
+        raw.frequency_penalty.take(),
+        &path("frequency_penalty"),
         lookup,
-        parse_integer,
+        number,
     )?;
-    let decimal = |value, key| resolved_scalar(value, &path(key), lookup, number);
-    params.presence_penalty = decimal(raw.presence_penalty.take(), "presence_penalty")?;
-    params.frequency_penalty = decimal(raw.frequency_penalty.take(), "frequency_penalty")?;
     params.seed = resolved_scalar(raw.seed.take(), &path("seed"), lookup, parse_seed)?;
-    params.top_logprobs = resolved_scalar(
-        raw.top_logprobs.take(),
-        &path("top_logprobs"),
-        lookup,
-        parse_integer,
-    )?;
-    let text = |value, key| text_param(value, &path(key), lookup);
-    params.reasoning_effort = text(raw.reasoning_effort.take(), "reasoning_effort")?;
-    params.user = text(raw.user.take(), "user")?;
-    params.service_tier = text(raw.service_tier.take(), "service_tier")?;
-    params.prompt_cache_key = text(raw.prompt_cache_key.take(), "prompt_cache_key")?;
-    params.prompt_cache_retention =
-        text(raw.prompt_cache_retention.take(), "prompt_cache_retention")?;
-    params.safety_identifier = text(raw.safety_identifier.take(), "safety_identifier")?;
-    params.verbosity = text(raw.verbosity.take(), "verbosity")?;
-    fill_flags_and_shapes(&mut params, raw, prefix, lookup)?;
-    Ok(params)
+    params.top_logprobs = integer(raw.top_logprobs.take(), "top_logprobs")?;
+    Ok(())
+}
+
+// the text params read the same way across their fields, so one table names each field once
+fn fill_texts<L>(
+    params: &mut DeploymentRequestParams,
+    raw: &mut RawParams,
+    prefix: &str,
+    lookup: &L,
+) -> Result<(), ConfigError>
+where
+    L: EnvironmentLookup,
+{
+    let path = |key: &str| format!("{prefix}.{key}");
+    for (value, key, slot) in [
+        (
+            raw.reasoning_effort.take(),
+            "reasoning_effort",
+            &mut params.reasoning_effort,
+        ),
+        (raw.user.take(), "user", &mut params.user),
+        (
+            raw.service_tier.take(),
+            "service_tier",
+            &mut params.service_tier,
+        ),
+        (
+            raw.prompt_cache_key.take(),
+            "prompt_cache_key",
+            &mut params.prompt_cache_key,
+        ),
+        (
+            raw.prompt_cache_retention.take(),
+            "prompt_cache_retention",
+            &mut params.prompt_cache_retention,
+        ),
+        (
+            raw.safety_identifier.take(),
+            "safety_identifier",
+            &mut params.safety_identifier,
+        ),
+        (raw.verbosity.take(), "verbosity", &mut params.verbosity),
+    ] {
+        *slot = text_param(value, &path(key), lookup)?;
+    }
+    Ok(())
 }
 
 // the flag params read the same way across their fields, so one table names each field once
@@ -246,54 +297,4 @@ where
     params.output_config = check_shape(raw.output_config, &path("output_config"), Shape::Object)?;
     params.extra_body = check_shape(raw.extra_body, &path("extra_body"), Shape::Object)?;
     Ok(())
-}
-
-type HeaderDefaults = std::collections::BTreeMap<String, String>;
-
-#[serde_with::skip_serializing_none]
-#[derive(Clone, Default, PartialEq, Eq, Serialize)]
-pub struct EmbeddingDefaults {
-    input_type: Option<String>,
-    use_cache: Option<bool>,
-    wait_for_model: Option<bool>,
-    top_k: Option<u32>,
-    dimensions: Option<i64>,
-    repetition_penalty: Option<Number>,
-    headers: Option<HeaderDefaults>,
-    extra_headers: Option<HeaderDefaults>,
-}
-
-impl fmt::Debug for EmbeddingDefaults {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("EmbeddingDefaults")
-    }
-}
-
-fn embedding_options<L: EnvironmentLookup>(
-    raw: &mut RawParams,
-    prefix: &str,
-    lookup: &L,
-) -> Result<EmbeddingDefaults, ConfigError> {
-    let path = |key| format!("{prefix}.{key}");
-    let flag = |value, key| {
-        // The router's resolved rows carry values read from the environment as text.
-        if let Some(RawParam::Scalar(RawNumber::Text(text))) = &value
-            && !text.starts_with("os.environ/")
-        {
-            return betterlite_env::flag(&path(key), text).map_err(ConfigError::from);
-        }
-        flag_param(value, &path(key), lookup)
-    };
-    let signed = |value, key| resolved_scalar(value, &path(key), lookup, parse_seed);
-    let decimal = |value, key| resolved_scalar(value, &path(key), lookup, number);
-    Ok(EmbeddingDefaults {
-        input_type: text_param(raw.input_type.take(), &path("input_type"), lookup)?,
-        use_cache: flag(raw.use_cache.take(), "use_cache")?,
-        wait_for_model: flag(raw.wait_for_model.take(), "wait_for_model")?,
-        top_k: resolved_scalar(raw.top_k.take(), &path("top_k"), lookup, parse_integer)?,
-        dimensions: signed(raw.dimensions.take(), "dimensions")?,
-        repetition_penalty: decimal(raw.repetition_penalty.take(), "repetition_penalty")?,
-        headers: raw.headers.take(),
-        extra_headers: raw.extra_headers.take(),
-    })
 }

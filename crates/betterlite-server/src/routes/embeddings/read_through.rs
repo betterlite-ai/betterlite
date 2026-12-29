@@ -5,19 +5,20 @@ use crate::routing::{router_weights::Scope, routing_budgets::period_inputs};
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::state::ServerState;
 use betterlite_auth::model_grant_intersection::token::GrantToken;
+use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::deployment_request_params::Raw as RawDefaults;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::sections::{Section as _, azure_credentials, bedrock_settings};
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_core::dispatch::llm_passthrough::error::ModelBlockedError as Blocked;
-use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels as _;
 use betterlite_models::deployment_filters::get_order_filtered_deployments;
 use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
-use betterlite_router::deployment_catalog::scope::litellm_model;
+use betterlite_router::cooldown_state::filter::all_blocked;
+use betterlite_router::deployment_catalog::error::CatalogLookupError;
+use betterlite_router::deployment_catalog::types::{Authority, Candidates};
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
-use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use betterlite_router::model_catalog_lookup::listing::should_include_deployment as visible;
 use betterlite_router::model_group_usage::access_filter as access;
 use betterlite_router::router_core::candidates::{weights, without_blocked};
@@ -103,13 +104,15 @@ pub(super) async fn selected(
     step @ (server, hook): Step<'_>,
     id: &str,
 ) -> Result<ChatDeployment, Response> {
-    let key = GrantToken::of(&hook.hooks.key);
+    let auth = &hook.hooks.key;
+    let key = GrantToken::of(auth);
     let grants = access::KeyGrants {
         models: key.models,
         team_models: key.team_models,
     };
     let saved = hook.data.get("_router_weights").cloned();
-    let target = (Arc::clone(server), (key.team_id, grants), saved);
+    let principal = (key.team_id, auth_is_proxy_admin(auth), grants);
+    let target = (Arc::clone(server), principal, saved);
     match route(state, model, caller, Some(target)).await {
         Ok(Ok((row, options))) => {
             if let Some(mut settings) = options {
@@ -154,48 +157,46 @@ async fn refusal(state: &EmbeddingState, step: Step<'_>, cause: Raised, id: &str
     reply.response(sections.error_body_call_id.include_call_id_in_error_body)
 }
 type Pick = Result<(ChatDeployment, Option<Settings>), Raised>;
-type Principal = (Option<String>, access::KeyGrants);
+type Principal = (Option<String>, bool, access::KeyGrants);
 type Selection = (Arc<ServerState>, Principal, Option<JsonValue>);
 fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
-    let (server, (owner, grants), saved) = target;
+    let (server, (owner, proxy_admin, grants), saved) = target;
     let legacy = || scope.pick(&server.executor).ok();
     let Some(router) = server.shared.router.get() else {
         return legacy().map(|row| Ok((row.clone(), startup_settings(&server, row))));
     };
-    let team = owner.as_deref();
+    let team_id = owner.as_deref();
     let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
-    let query = router.catalog_queries(&view, &indexes);
-    let exact = query.lookup.get_deployment(requested).ok()?;
-    let pinned = exact.filter(|_| !view.model_names.contains(requested));
-    let check_blocked = pinned.is_none() && !requested.is_empty();
-    if check_blocked && server.shared.router_views.all_blocked(requested, team) {
+    let authority = Authority {
+        team_id,
+        proxy_admin,
+    };
+    let refused = |status, message| Some(Err(Raised { status, message }));
+    let (group, mut rows) = match router.resolve_candidates(&view, &indexes, requested, authority) {
+        Ok(found) => match found.candidates {
+            Candidates::Single(row) => (requested.to_owned(), vec![*row]),
+            Candidates::Pool(rows) => (found.group, rows),
+        },
+        Err(CatalogLookupError::NoHealthyDeployments { model }) => (model, Vec::new()),
+        Err(error) => return refused(Some(400), error.to_string()),
+    };
+    if all_blocked(&rows) {
         let (model, status) = (requested.to_owned(), Some(Blocked::STATUS.as_u16()));
-        let message = Blocked { model }.to_string();
-        return Some(Err(Raised { status, message }));
+        return refused(status, Blocked { model }.to_string());
     }
-    let target = indexes.aliases.get(requested);
-    let alias = target.and_then(AliasTarget::resolved);
-    let group = alias.filter(|_| pinned.is_none()).unwrap_or(requested);
-    let mut rows = pinned.map_or_else(
-        || query.lookup.get_model_list(Some(group), team).ok(),
-        |row| Some(vec![row.clone()]),
-    )?;
-    if rows.is_empty() {
-        let named = view.models.iter().filter(|row| litellm_model(row) == group);
-        rows.extend(named.cloned());
-    }
-    if !has_adapter(&server, group, team, &rows) {
+    if !has_adapter(&server, &group, team_id, &rows) {
         return Some(Ok((legacy()?.clone(), None)));
     }
-    rows.retain(|row| visible(&row.model_name, row, team));
+    rows.retain(|row| visible(&row.model_name, row, team_id));
     let request = access::AccessFilterRequest {
-        model: group,
+        model: &group,
         deployments: &rows,
         metadata: Some(&grants),
         litellm_metadata: None,
-        team_id: team,
+        team_id,
     };
-    let scoped = saved.as_ref().and_then(|all| all.get(group));
+    let scoped = saved.as_ref().and_then(|all| all.get(&group));
+    let query = router.catalog_queries(&view, &indexes);
     installed(&server, scoped, (&request, &query))
 }
 fn has_adapter(server: &ServerState, group: &str, team: Option<&str>, rows: &[Spec]) -> bool {
