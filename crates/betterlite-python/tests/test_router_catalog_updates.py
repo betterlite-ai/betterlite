@@ -736,8 +736,9 @@ def test_settings_direct_alias(routers: tuple[Router, Peer]) -> None:
 @pytest.mark.parametrize("initial", [5, 13.5])
 def test_settings_rejected_timeout(initial: float) -> None:
     router = cases.EarlyReader(timeout=initial, retry_policy=RetryPolicy(DefaultRetries=1))
-    with pytest.raises(ValueError, match="timeout"):
+    with pytest.raises(ValueError, match="timeout is a negative number of seconds: -1"):
         router.update_settings(timeout=-1)
+    assert router.writes == []
     assert JSON_OBJECT.validate_json(router.reader.get_settings()) == router.early
     router.update_settings(num_retries=5)
     router.reset()
@@ -745,6 +746,17 @@ def test_settings_rejected_timeout(initial: float) -> None:
     assert JSON_OBJECT.validate_json(router.reader.get_settings()) == {
         **router.early, "num_retries": 5, "retry_policy": None,
     }
+
+
+def test_settings_prefix_write() -> None:
+    router = cases.EarlyReader(timeout=5)
+    router.timeout = 13.5
+    router.tag_routing_prefix = "route:"
+    assert router.writes == [[["tag_routing_prefix", "route:"]]]
+    assert JSON_OBJECT.validate_json(router.reader.get_settings()) == {
+        **router.early, "tag_routing_prefix": "route:",
+    }
+    assert (router.timeout, router.get_settings()["tag_routing_prefix"]) == (13.5, "route:")
 
 
 def test_settings_invalid_alias(routers: tuple[Router, Peer]) -> None:
