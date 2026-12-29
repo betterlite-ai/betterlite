@@ -21,13 +21,15 @@ use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::routing_timeouts::plan::{
     DeploymentTimeouts, RequestTimeouts, RouterTimeouts, TimeoutPlan,
 };
+use betterlite_router::routing_timeouts::seconds::Seconds;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
-use betterlite_sdk::router_completion::ports::FallbackRuns;
+use betterlite_sdk::router_completion::ports::{CompletionTimeouts, FallbackRuns};
 use betterlite_sdk::router_completion::types::{
     AsyncAnswer, AsyncAttempt, FallbackRun, RouterChains, RouterError, SyncAnswer, SyncAttempt,
 };
 use rand::rngs::StdRng;
+use serde_json::Number;
 
 use super::chains::{Entries, ParsedChains};
 use super::errors::text;
@@ -95,10 +97,7 @@ impl FallbacksAdapter {
         }
     }
 
-    pub(crate) fn timeout_plan(
-        &self,
-        applied: &AppliedSettings,
-    ) -> Result<TimeoutPlan, RouterError> {
+    pub(crate) fn timeout_plan(&self, applied: &AppliedSettings) -> WalkResult<TimeoutPlan> {
         TimeoutPlan::new(
             (self.config.calls.clock)().into_std(),
             &applied.router_timeouts(self.config.timeouts),
@@ -222,16 +221,13 @@ async fn walk_hops(
     engine_run: &EngineRun<'_>,
     start: WalkStart,
 ) -> Result<Response, RouterError> {
-    let WalkStart {
-        mut random,
-        resumed,
-    } = start;
-    let mut state = attempt_state(request, resumed.is_some());
+    let mut random = start.random;
+    let mut state = attempt_state(request, start.resumed.is_some());
     let mut walk = Walk {
         state: &mut state,
         run: engine_run,
     };
-    let Some(known) = resumed else {
+    let Some(known) = start.resumed else {
         let outcome =
             async_function_with_fallbacks(dispatch, successors, request, &mut walk, &mut random);
         return outcome
@@ -274,6 +270,19 @@ impl FallbackRuns for FallbacksAdapter {
         self.execute(*run, AttemptKind::Sync(attempt), None, None)
             .await
             .and_then(into_sync)
+    }
+
+    fn router_timeouts(&self) -> CompletionTimeouts {
+        let startup = self.config.timeouts;
+        let live = self.source.current().map_or(startup, |router| {
+            router.applied_settings().router_timeouts(startup)
+        });
+        let number = |seconds: Seconds| Number::from_f64(seconds.0);
+        CompletionTimeouts {
+            timeout: number(live.timeout),
+            stream_timeout: live.stream_timeout.and_then(number),
+            request_timeout: live.request_timeout.and_then(number),
+        }
     }
 
     // Router.fallbacks and context_window_fallbacks as update_settings left them; the walk itself reports a missing router
