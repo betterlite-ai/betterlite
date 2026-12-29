@@ -12,6 +12,7 @@ use betterlite_auth::auth_model_lists::complete_list::{
     ListingFlags, ListingRequest, get_complete_model_list,
 };
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
+use betterlite_auth::auth_model_lists::parameters::ModelParameters;
 use betterlite_auth::auth_model_lists::providers::ProviderModels as _;
 use betterlite_auth::auth_model_lists::wildcard::{ExpansionContext, WildcardError};
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -46,7 +47,7 @@ async fn inferred_wildcards_share_list() {
     let mut server = JoinSet::new();
     server.spawn(async move { serve(listener, app).await.unwrap() });
     let listing = Listing::from(&state.auth_model_lists.providers);
-    let names = inferred_names(&listing).await;
+    let names = inferred_names(&listing).await.unwrap();
     server.shutdown().await;
     assert_eq!(
         names,
@@ -57,7 +58,15 @@ async fn inferred_wildcards_share_list() {
             "lemonade/two"
         ]
     );
+    let warm = Listing::from(&state.auth_model_lists.providers);
+    warm.batch.lock().unwrap().bytes = MAX_REPLAY_BYTES;
+    assert!(matches!(
+        inferred_names(&warm).await,
+        Err(WildcardError::Lookup)
+    ));
     let batch = listing.batch.lock().unwrap();
+    assert_eq!(batch.occurrences, 3);
+    assert_eq!(batch.shared.len(), 1);
     let answers = batch.answers.values().next().unwrap();
     assert_eq!(answers.len(), 3);
     assert!(
@@ -67,7 +76,7 @@ async fn inferred_wildcards_share_list() {
     );
 }
 
-async fn inferred_names(listing: &Listing<'_>) -> Vec<String> {
+async fn inferred_names(listing: &Listing<'_>) -> Result<Vec<String>, WildcardError> {
     let context = ExpansionContext {
         providers: listing,
         credentials: &CredentialSnapshot::default(),
@@ -90,20 +99,52 @@ async fn inferred_names(listing: &Listing<'_>) -> Vec<String> {
             ready(get_complete_model_list(&[], &request, &context))
         })
         .await
-        .unwrap()
 }
 
 #[test]
 fn replay_charges_distinct_lists() {
-    let mut batch = Batch::default();
     let models = vec!["one".to_owned(), "two".to_owned()];
     let bytes = size_of_val(models.as_slice()).saturating_add(6);
-    batch.bytes = MAX_REPLAY_BYTES.saturating_sub(bytes);
+    // Leave exactly one answer's worth of the 64 MiB budget.
+    let mut batch = Batch {
+        bytes: 0x0400_0000_usize.saturating_sub(bytes),
+        ..Batch::default()
+    };
     let first = batch.share(models.clone()).unwrap();
     assert_eq!(batch.bytes, MAX_REPLAY_BYTES);
     assert!(Arc::ptr_eq(&first, &batch.share(models).unwrap()));
     assert!(matches!(
         batch.share(vec!["two".to_owned(), "one".to_owned()]),
+        Err(WildcardError::Lookup)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_bounds_parameters() {
+    let state = inference_state("http://127.0.0.1");
+    let fields =
+        serde_json::from_str(r#"{"model":"m","api_base":"b","api_key":"k","api_version":"v"}"#)
+            .unwrap();
+    let params = ModelParameters::parse(&fields).unwrap();
+    let listing = Listing::from(&state.auth_model_lists.providers);
+    listing.batch.lock().unwrap().bytes = MAX_REPLAY_BYTES.saturating_sub(4);
+    assert_eq!(
+        listing.valid_models(Some("openai"), Some(&params)),
+        Some(Vec::new())
+    );
+    assert_eq!(listing.batch.lock().unwrap().bytes, MAX_REPLAY_BYTES);
+    assert_eq!(listing.batch.lock().unwrap().pending.len(), 1);
+
+    let over = Listing::from(&state.auth_model_lists.providers);
+    over.batch.lock().unwrap().bytes = MAX_REPLAY_BYTES.saturating_sub(3);
+    assert_eq!(
+        over.valid_models(Some("openai"), Some(&params)),
+        Some(Vec::new())
+    );
+    assert!(over.batch.lock().unwrap().pending.is_empty());
+    assert!(over.has_pending());
+    assert!(matches!(
+        over.resolve(Execution::Worker).await,
         Err(WildcardError::Lookup)
     ));
 }
