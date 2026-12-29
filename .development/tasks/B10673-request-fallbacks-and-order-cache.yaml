@@ -71,6 +71,9 @@ description: |-
   order cache. Include the keys as well as their values in that bound.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/embeddings/tests/deployment_defaults.rs"
+    - "crates/betterlite-server/src/routes/embeddings/read_through.rs"
+    - "crates/betterlite-server/src/proxy_router/tests.rs"
     - "crates/betterlite-server/src/app/inference/search_routes/dispatch/user.rs"
     - "crates/betterlite-server/src/app/inference/search_routes/tests/user_config.rs"
     - "crates/betterlite-server/src/app/inference/search_routes/pipeline.rs"
