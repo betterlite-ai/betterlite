@@ -47,6 +47,7 @@ pub trait ErrorStamps: Send + Sync {
 #[derive(Clone, Copy)]
 pub struct CompletionTimeouts {
     pub timeout: f64,
+    pub explicit_timeout: bool,
     pub stream_timeout: Option<f64>,
     pub request_timeout: Option<f64>,
 }
@@ -54,6 +55,7 @@ pub struct CompletionTimeouts {
 impl CompletionTimeouts {
     pub const PACKAGE_DEFAULT: Self = Self {
         timeout: RequestTimeout::DEFAULT_SECONDS,
+        explicit_timeout: false,
         stream_timeout: None,
         request_timeout: None,
     };

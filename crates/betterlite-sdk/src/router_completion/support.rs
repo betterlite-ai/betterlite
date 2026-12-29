@@ -6,7 +6,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use serde_json::Number;
 
-use super::ports::ApiBaseLookup;
+use super::ports::{ApiBaseLookup, CompletionTimeouts};
 use super::types::{AttemptScope, Deployment, DeploymentSlot, RouterError};
 use super::{ATTEMPTED_TARGETS, CONTENT_BLOCKED, RouterCompletion, SILENT_MODEL};
 use crate::call_setup::RequestMap;
@@ -83,12 +83,10 @@ fn resolve_timeout(
 ) -> Result<Option<Json>, RouterError> {
     let sources = [&context.request, &context.deployment.litellm_params];
     let streaming = matches!(context.request.get("stream"), Some(Json::Bool(true)));
-    let deadline = sources
-        .into_iter()
-        .filter(|_| streaming)
-        .filter_map(|source| source.get("stream_timeout"))
-        .find(|value| !matches!(value, Json::Null));
-    if let Some(value) = deadline {
+    let present = |value: &&Json| !matches!(value, Json::Null);
+    let streams = sources.map(|source| source.get("stream_timeout"));
+    let deadline = streams.into_iter().flatten().find(present);
+    if let Some(value) = deadline.filter(|_| streaming) {
         return Ok(Some(value.clone()));
     }
     let timeouts = router.parts.fallbacks.router_timeouts();
@@ -106,13 +104,15 @@ fn resolve_timeout(
         .flat_map(|source| [source.get("timeout"), source.get("request_timeout")]);
     let defaults = &router.settings.default_litellm_params;
     let stream_default = defaults.get("stream_timeout").filter(|_| streaming);
-    let selected = stream_default
-        .into_iter()
-        .chain(ordinary.flatten())
-        .find(|value| !matches!(value, Json::Null))
-        .cloned();
-    // Keep an implicit router timeout out of plain calls with no defaults.
-    if defaults.is_empty() && sources.iter().all(|source| !source.contains_key("timeout")) {
+    let mut candidates = stream_default.into_iter().chain(ordinary.flatten());
+    let selected = candidates.find(present).cloned();
+    // Only the implicit package timeout can be omitted from a plain call.
+    if defaults.is_empty()
+        && !timeouts.explicit_timeout
+        && timeouts.request_timeout.is_none()
+        && timeouts.timeout.to_bits() == CompletionTimeouts::PACKAGE_DEFAULT.timeout.to_bits()
+        && sources.iter().all(|source| !source.contains_key("timeout"))
+    {
         return Ok(selected);
     }
     let seconds = timeouts.request_timeout.unwrap_or(timeouts.timeout);

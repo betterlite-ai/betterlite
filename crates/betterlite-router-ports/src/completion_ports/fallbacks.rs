@@ -274,12 +274,13 @@ impl FallbackRuns for FallbacksAdapter {
     }
 
     fn router_timeouts(&self) -> CompletionTimeouts {
-        let startup = self.config.timeouts;
-        let live = self.source.current().map_or(startup, |router| {
-            router.applied_settings().router_timeouts(startup)
-        });
+        let current = self.source.current();
+        let startup = matches!(&current, Ok(router) if router.settings.timeout.is_some());
+        let applied = current.map_or_else(|_| Arc::default(), |router| router.applied_settings());
+        let live = applied.router_timeouts(self.config.timeouts);
         CompletionTimeouts {
             timeout: live.timeout.0,
+            explicit_timeout: startup || applied.timeout.is_some(),
             stream_timeout: live.stream_timeout.map(|stream| stream.0),
             request_timeout: live.request_timeout.map(|request| request.0),
         }
