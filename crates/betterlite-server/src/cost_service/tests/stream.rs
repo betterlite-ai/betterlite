@@ -35,7 +35,6 @@ use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::price_fields::decimal_lexeme::DecimalLexemeError;
 use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
@@ -79,8 +78,8 @@ use uuid::Uuid;
 mod parity;
 
 use super::{
-    CATALOG, Stored, bill_call, billing_args, chat_usage, clock, hf_response, hf_service,
-    hidden_fields, response_cost,
+    Stored, bill_call, billing_args, chat_usage, clock, hf_response, hf_service, hidden_fields,
+    response_cost,
 };
 use crate::app::inference::chat_stream::assembly::priced_items;
 use crate::app::inference::chat_stream::snapshot::ChunkLog;
@@ -119,8 +118,7 @@ async fn deployment_tool_settings() {
 #[test]
 fn prefixed_registration_key() {
     let (service, _log) = hf_service(1);
-    let map = ModelCostMap::parse(CATALOG.as_bytes()).unwrap();
-    let key = registration_key(&service.lookup, &map, "openai/gpt-4o");
+    let key = registration_key(&service.lookup.load(), "openai/gpt-4o");
     assert_eq!(key, "gpt-4o");
 }
 
@@ -129,7 +127,8 @@ async fn deployment_overlay_is_local() {
     let (_app, state) = booted(&config("127.0.0.1:1", RATES)).await;
     let shared = state.cost_service.service.as_ref().unwrap();
     let rates = hidden_fields(r#"{"input_cost_per_token":7}"#);
-    let overlay = deployment_service(&state, shared, "openai/gpt-4o", &rates).unwrap();
+    let lookup = shared.lookup.load();
+    let overlay = deployment_service(&state, shared, &lookup, "openai/gpt-4o", &rates).unwrap();
     let entry = overlay.lookup.raw_cost_map_entry("gpt-4o").unwrap();
     let original = shared.lookup.raw_cost_map_entry("gpt-4o").unwrap();
     let rate = |row: &PriceRecord, field: &str| coerce_cost_per_token(row.get(field)).unwrap();

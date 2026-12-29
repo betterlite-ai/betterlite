@@ -78,7 +78,34 @@ where
     Target: CostBreakdownTarget + Send,
     Clock: FnMut() -> SystemTime + Send,
 {
-    let view = Arc::new(service.charge_view());
+    response_cost_with_view(
+        (service, service.charge_view()),
+        call,
+        cache_hit,
+        clock,
+        target,
+    )
+    .await
+}
+
+pub(super) async fn response_cost_with_view<'service, Formulas, Target, Clock, Client>(
+    pricing: (
+        &'service CostService<Formulas, Client>,
+        ChargeView<'service>,
+    ),
+    call: &Call<'_, '_>,
+    cache_hit: Option<bool>,
+    clock: &mut Clock,
+    target: Option<&mut Target>,
+) -> Result<Decimal, CompletionCostError<ImagePolicyError>>
+where
+    Formulas: GroundingFormulas + Copy + Send + Sync + 'static,
+    Client: ModelInfoClient + 'static,
+    Target: CostBreakdownTarget + Send,
+    Clock: FnMut() -> SystemTime + Send,
+{
+    let (service, loaded) = pricing;
+    let view = Arc::new(loaded);
     let bound = service.bound_at(call.args.billing.model, reading(clock)?, &view);
     let tools = if cache_hit != Some(true) && !provider_stated_cost(call.args.billing.response) {
         prefetch_for_charge(

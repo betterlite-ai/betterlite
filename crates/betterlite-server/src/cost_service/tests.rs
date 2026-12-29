@@ -57,6 +57,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{future::IntoFuture as _, str::FromStr as _};
 use tokio::sync::Notify;
+mod deployment;
 mod json_endpoint_lookup;
 mod slot_build;
 mod stream;
