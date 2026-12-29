@@ -7,7 +7,8 @@ use betterlite_redis::breaker_metrics::BreakerMetrics;
 use betterlite_redis::cache_primitives::version::{RedisVersionValue, parse_major_version};
 use betterlite_redis::list_operations::{RedisListOperations, RedisListOperationsSettings};
 use betterlite_redis::redis_cache::RedisCache;
-use betterlite_redis::redis_cache_admin::{RedisAdminError, RedisCacheAdmin};
+use betterlite_redis::redis_cache_admin::RedisAdminError;
+use betterlite_redis::redis_cache_admin::RedisCacheAdmin;
 use betterlite_redis::redis_cache_values::{RedisCacheValues, RedisCacheValuesSettings};
 use betterlite_redis::redis_client_reuse::{
     breaker_gate::BreakerGate, error::InitializationError, service_event::ServiceEvent,
@@ -27,7 +28,8 @@ use super::settings::{
     CoordinationGeneralSettings, CoordinationLitellmSettings, CoordinationRedisBlock,
     CoordinationRedisSettings,
 };
-use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
+use crate::redis_cache_wiring::build::RedisCacheRequest;
+use crate::redis_cache_wiring::build::RedisCacheWiring;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::{
     BoolOrText, CoordinationRedisParams,
 };

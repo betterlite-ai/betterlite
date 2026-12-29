@@ -86,15 +86,15 @@ pub enum LiveClientError {
 }
 
 // Reserve a driver-local route outside Redis's key space so sorting the ranges preserves the first advertised primary.
-pub(crate) const DEFAULT_ROUTE: u16 = 16_384;
+pub(crate) const DEFAULT_ROUTE: u16 = 0x4000;
 
 #[derive(Clone)]
 pub struct Discovery(Connection);
 
 impl Connect for Discovery {
-    fn connect_with_config<'a, T>(info: T, config: AsyncConnectionConfig) -> RedisFuture<'a, Self>
+    fn connect_with_config<'io, T>(info: T, config: AsyncConnectionConfig) -> RedisFuture<'io, Self>
     where
-        T: IntoConnectionInfo + Send + 'a,
+        T: IntoConnectionInfo + Send + 'io,
     {
         let opening = Connection::connect_with_config(info, config);
         Box::pin(async move { opening.await.map(Self) })
@@ -102,7 +102,7 @@ impl Connect for Discovery {
 }
 
 impl ConnectionLike for Discovery {
-    fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, Value> {
+    fn req_packed_command<'io>(&'io mut self, cmd: &'io Cmd) -> RedisFuture<'io, Value> {
         let response = self.0.req_packed_command(cmd);
         let args = [b"CLUSTER".as_slice(), b"SLOTS"].map(Arg::Simple);
         if !cmd.args_iter().eq(args) {
@@ -121,12 +121,12 @@ impl ConnectionLike for Discovery {
         })
     }
 
-    fn req_packed_commands<'a>(
-        &'a mut self,
-        pipeline: &'a Pipeline,
+    fn req_packed_commands<'io>(
+        &'io mut self,
+        pipeline: &'io Pipeline,
         offset: usize,
         count: usize,
-    ) -> RedisFuture<'a, Vec<Value>> {
+    ) -> RedisFuture<'io, Vec<Value>> {
         self.0.req_packed_commands(pipeline, offset, count)
     }
 

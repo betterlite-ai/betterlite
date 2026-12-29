@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_redis::redis_live_client::Discovery;
 use betterlite_redis_fixture::server::RedisFixture;
 use futures_util::future::join;
@@ -163,7 +164,7 @@ async fn owners(
     0
 )]
 #[case::permitted(COMMANDS, false, 0)]
-#[case::upper_range_first(COMMANDS, false, 8192)]
+#[case::upper_range_first(COMMANDS, false, 0x2000)]
 #[tokio::test]
 async fn live_discovery_checks_command_on_the_first_primary(
     #[case] reply: &'static str,
@@ -172,7 +173,7 @@ async fn live_discovery_checks_command_on_the_first_primary(
 ) {
     let (mut tasks, port) = working_cluster().await;
     let (slots, first, other) =
-        owners(&mut tasks, reply, first_start == 8192, ClientKind::Sync).await;
+        owners(&mut tasks, reply, first_start == 0x2000, ClientKind::Sync).await;
     let seed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let bootstrap = seeds(seed.local_addr().unwrap().port());
     let rotated = seeds(port);
@@ -262,18 +263,25 @@ async fn live_partial_slot_map_can_discover_a_primary_without_slot_zero() {
 }
 
 #[rstest]
-#[case::first_primary(COMMANDS, true, true, 1)]
-#[case::retry("-NOPERM COMMAND denied\r\n", false, true, 2)]
-#[case::fixed_seeds("-NOPERM COMMAND denied\r\n", false, false, 2)]
+#[case::first_primary(COMMANDS, 0x2000, None, 1)]
+#[case::retry("-NOPERM COMMAND denied\r\n", 0, None, 2)]
+#[case::dynamic("-NOPERM COMMAND denied\r\n", 0, Some(true), 2)]
+#[case::fixed_seeds("-NOPERM COMMAND denied\r\n", 0, Some(false), 2)]
 #[tokio::test]
 async fn live_rotated_async_cluster_requires_command(
     #[case] initial: &'static str,
-    #[case] upper_first: bool,
-    #[case] dynamic: bool,
+    #[case] first_start: u16,
+    #[case] dynamic: Option<bool>,
     #[case] attempts: usize,
 ) {
     let (mut tasks, port) = working_cluster().await;
-    let (slots, first, other) = owners(&mut tasks, initial, upper_first, ClientKind::Async).await;
+    let (slots, first, other) = owners(
+        &mut tasks,
+        initial,
+        first_start == 0x2000,
+        ClientKind::Async,
+    )
+    .await;
     let seed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let bootstrap = seeds(seed.local_addr().unwrap().port());
     let active = seeds(port);
@@ -282,9 +290,12 @@ async fn live_rotated_async_cluster_requires_command(
         REDIS_CLUSTER_NODES,
         &[None, Some(&active), None, next, next, next],
     );
-    let config = params(&format!(
-        r#"{{"host":"127.0.0.1","socket_timeout":0.5,"dynamic_startup_nodes":{dynamic}}}"#
-    ));
+    let mut config = params(r#"{"host":"127.0.0.1","socket_timeout":0.5}"#);
+    if let Some(value) = dynamic {
+        config
+            .extra
+            .insert("dynamic_startup_nodes".to_owned(), JsonValue::Bool(value));
+    }
     let wire = wiring();
     let probe = async {
         let cache = warmed_usage_redis(&config, &wire, &secrets).await.unwrap();
@@ -301,7 +312,7 @@ async fn live_rotated_async_cluster_requires_command(
     };
     let serve = async {
         answer_slots(&seed, &slots).await;
-        if !dynamic {
+        if dynamic == Some(false) {
             answer_slots(&seed, &slots).await;
         }
     };

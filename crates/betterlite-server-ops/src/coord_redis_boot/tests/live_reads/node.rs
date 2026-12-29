@@ -117,6 +117,10 @@ impl Session {
             let args = from_redis_value::<Vec<String>>(frame).unwrap();
             let published;
             let reply = match args[0].as_str() {
+                "HELLO" => {
+                    assert_eq!(args, ["HELLO", "3"]);
+                    b"%1\r\n+proto\r\n:3\r\n".as_slice()
+                }
                 "COMMAND" => COMMANDS.as_bytes(),
                 "PUBLISH" => {
                     let port = self.frames.get_ref().local_addr().unwrap().port();
