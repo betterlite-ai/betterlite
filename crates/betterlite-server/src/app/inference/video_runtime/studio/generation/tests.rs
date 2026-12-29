@@ -27,7 +27,7 @@ async fn content_requires_lookup() {
     let state = state_for(&empty_config());
     let config = Studio {
         state: &state,
-        upload: None,
+        image: None,
         headers: Headers::new(),
         overrides: Params::new(),
     };
@@ -59,9 +59,10 @@ fn studio_call(
     let caller = VideoGenerationCaller {
         providers: Studio {
             state,
-            upload: None,
+            image: Some(serde_json::from_str(r#"{"bytesBase64Encoded":"Y2xvdWR5"}"#).unwrap()),
             headers: Headers::new(),
-            overrides: Params::new(),
+            overrides: serde_json::from_str(r#"{"image":{"bytesBase64Encoded":"c3Vubnk="}}"#)
+                .unwrap(),
         },
         handler: TransportGenerationHandler,
         redactor: Redactor::clone(&state.redactor),
@@ -110,6 +111,8 @@ async fn studio_logging() {
 }
 
 fn check_studio_log(params: &Params) {
+    let image: Field = serde_json::from_str(r#"{"bytesBase64Encoded":"c3Vubnk="}"#).unwrap();
+    assert_eq!(params["image"], image);
     assert_eq!(
         params["durationSeconds"],
         Field::Number(Number::from(8_i64))

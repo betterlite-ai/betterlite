@@ -83,18 +83,19 @@ impl Providers {
     fn headers(
         &self,
         key: Option<&SecretString>,
-        extra: Option<BTreeMap<String, String>>,
+        extra: &BTreeMap<String, String>,
+        top_level: Option<BTreeMap<String, String>>,
     ) -> Result<HeaderMap, VideoRouterError> {
         let keys = KeySources {
             api_key: key,
             litellm_params_api_key: None,
         };
-        let values = validate_environment(
-            &extra.unwrap_or_default(),
-            keys,
-            &self.state.config.sections.studio_identity,
-        )
-        .map_err(|error| self.failure(error, "ValueError", Some(400)))?;
+        let mut values =
+            validate_environment(extra, keys, &self.state.config.sections.studio_identity)
+                .map_err(|error| self.failure(error, "ValueError", Some(400)))?;
+        for (name, value) in top_level.unwrap_or_default() {
+            values.insert(name, SecretString::from(value));
+        }
         self.checked_headers(values)
     }
 
@@ -136,7 +137,11 @@ impl Providers {
             input.api_base.as_deref(),
             &self.state.config.sections.studio_identity,
         );
-        let headers = self.headers(input.api_key.as_ref(), input.extra_headers)?;
+        let headers = self.headers(
+            input.api_key.as_ref(),
+            &input.extra_headers.unwrap_or_default(),
+            None,
+        )?;
         Ok((input.video_id, base, headers))
     }
 

@@ -22,6 +22,7 @@ use betterlite_core::api::video_selection::VideoConfigTag;
 use betterlite_core::api::videos_http_transport::client::{
     ClientError, ClientRequest, ClientSource,
 };
+use betterlite_core::api::videos_http_transport::params::optional_headers;
 use betterlite_core::api::videos_http_transport::video_config::{
     Headers, Params, RequestFiles, VideoEnvironment, VideoHttpConfig, VideoLogging, VideoReply,
     VideoRequestContext,
@@ -37,6 +38,7 @@ use betterlite_vertex::studio_veo_operation::error::StudioVeoOperationError;
 use betterlite_vertex::studio_veo_operation::records::{VideoContext, create_response};
 use betterlite_vertex::studio_veo_request::create::{CreateInput, create_request};
 use betterlite_vertex::studio_veo_request::error::StudioVeoError;
+use betterlite_vertex::studio_veo_request::image::gemini_image;
 use betterlite_vertex::studio_veo_request::params::{
     MapInput, MappedParams, Reference, map_openai_params,
 };
@@ -83,7 +85,7 @@ enum Failure {
 
 struct Studio<'call> {
     state: &'call ServerState,
-    upload: Option<VideoUpload>,
+    image: Option<Field>,
     headers: Headers,
     overrides: Params,
 }
@@ -94,7 +96,6 @@ impl Providers {
         input: Creation,
         upload: Option<VideoUpload>,
     ) -> Result<(Studio<'_>, VideoGenerationRequest), VideoRouterError> {
-        let headers = self.headers(input.api_key.as_ref(), input.extra_headers)?;
         let mut request = VideoGenerationRequest::new(input.prompt);
         request.model = Some(input.model);
         request.custom_llm_provider = Some("gemini".to_owned());
@@ -105,15 +106,26 @@ impl Providers {
         let mut overrides = input.extra_body.unwrap_or_default();
         overrides
             .retain(|name, value| !matches!(value, Field::Null) && !is_litellm_owned_kwarg(name));
+        // Validate the final header set before the SDK's infallible environment callback.
+        let mapped = optional_headers(&overrides)
+            .map_err(|error| self.failure(error, "ValueError", Some(400)))?;
+        let extra = mapped.into_iter().collect();
+        let headers = self.headers(input.api_key.as_ref(), &extra, input.extra_headers)?;
         request.kwargs.extend(overrides.clone());
 
-        if upload.is_some() {
+        let image = if let Some(file) = upload {
             request.kwargs.shift_remove("input_reference");
-        }
+            let mut reader = Cursor::new(file.bytes);
+            let fields = gemini_image(ImageInput::File(&mut reader), &B1120Mime)
+                .map_err(|error| self.failure(error, "ValueError", Some(400)))?;
+            Some(Field::from(&Json::Object(fields)))
+        } else {
+            None
+        };
         let providers = Studio {
             state: &self.state,
             headers: text_headers(&headers),
-            upload,
+            image,
             overrides,
         };
         Ok((providers, request))
@@ -173,7 +185,9 @@ impl VideoGenerationConfig for Studio<'_> {
         let mut params = openai_video_params(options);
         params.shift_remove("size");
         params.shift_remove("seconds");
-        if let Some(SuppliedMedia::Text(text)) = &options.input_reference {
+        if let Some(image) = &self.image {
+            params.insert("image".to_owned(), image.clone());
+        } else if let Some(SuppliedMedia::Text(text)) = &options.input_reference {
             params.insert("image".to_owned(), Field::Text(text.clone()));
         }
         let mapped = map_openai_params(MapInput {
@@ -220,16 +234,8 @@ impl VideoHttpConfig for Studio<'_> {
         context: VideoRequestContext<'_>,
     ) -> Result<(Params, RequestFiles, String), Failure> {
         let options: Parameters = transcode(params)?;
-        let mut file = self
-            .upload
-            .as_ref()
-            .map(|upload| Cursor::new(upload.bytes.as_slice()));
-        let image = match file.as_mut() {
-            Some(reader) => Some(ImageInput::File(reader)),
-            None => options.image.map(ImageInput::Json),
-        };
         let mapped = MappedParams {
-            image,
+            image: options.image.map(ImageInput::Json),
             options: options.options,
         };
         let input = CreateInput {

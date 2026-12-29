@@ -70,10 +70,15 @@ pub(crate) fn video_router(config: &Config) -> ProxyRouter {
     let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
     // Like lifespan::router_boot, install full model entries including their provider declarations.
     let providers = &config.sections.provider_resolution.deployments;
-    for (row, provider) in parts.entries.iter_mut().zip(providers) {
+    let defaults = &config.sections.deployment_request_params.deployments;
+    for (row, (provider, params)) in parts.entries.iter_mut().zip(providers.iter().zip(defaults)) {
         if let Some(name) = provider {
             row.litellm_params
                 .insert("custom_llm_provider".to_owned(), Json::Text(name.clone()));
+        }
+        if let Some(body) = &params.extra_body {
+            row.litellm_params
+                .insert("extra_body".to_owned(), body.clone());
         }
     }
     ProxyRouter::build(parts).unwrap()
@@ -348,7 +353,7 @@ mod all_video_entries {
     use std::time::Duration;
     use tower::ServiceExt as _;
 
-    use super::{CHARACTER, Deployment, JOB, boot, check_counts, config, request};
+    use super::{CHARACTER, Deployment, JOB, boot, check_counts, config, request, upload};
     use crate::api::video_content_remix_routes::tests::captured;
 
     #[rstest]
@@ -798,6 +803,57 @@ mod all_video_entries {
         assert_eq!(data.pointer("/parameters/durationSeconds").unwrap(), 8_i32);
     }
 
+    #[rstest]
+    #[case::configured(
+        r#"{"image":{"bytesBase64Encoded":"c3Vubnk=","mimeType":"image/png"}}"#,
+        "c3Vubnk="
+    )]
+    #[case::null(r#"{"image":null}"#, "Y2xvdWR5")]
+    #[tokio::test]
+    async fn studio_upload(#[case] extra: &str, #[case] expected: &str) {
+        let answer = reply(
+            "200 OK",
+            &[("content-type", "application/json")],
+            r#"{"name":"operations/scene1"}"#,
+        );
+        let server = serve(answer, Duration::ZERO).unwrap();
+        let base = format!("http://{}", server.address);
+        let mut source = config(&base, Deployment::Studio, "");
+        let defaults = &mut source.sections.deployment_request_params.deployments;
+        defaults.first_mut().unwrap().extra_body = Some(serde_json::from_str(extra).unwrap());
+        let (app, _state) = boot(&source).await;
+        let (builder, body) = upload(
+            "/v1/videos",
+            [("model", "studio"), ("prompt", "sunny")],
+            ("input_reference", "sky.png", "image/png"),
+        );
+        let call = builder
+            .header("authorization", "Bearer oracle-master")
+            .body(body)
+            .unwrap();
+        let response = app.oneshot(call).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let sent = captured(server).await.unwrap();
+        let data: JsonValue = serde_json::from_str(&sent.body).unwrap();
+        assert_eq!(
+            data.pointer("/instances/0/image/bytesBase64Encoded")
+                .unwrap(),
+            expected
+        );
+    }
+
+    #[tokio::test]
+    async fn studio_mapped_headers() {
+        let body = r#"{"model":"studio","prompt":"sky","extra_body":{"extra_headers":{"x-custom":"nested","x-priority":"nested","x-goog-api-key":"ignored"}},"extra_headers":{"x-priority":"top"}}"#;
+        let (response, server) = studio_post(body.to_owned(), Duration::ZERO).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let sent = captured(server).await.unwrap();
+        let head = sent.head.to_ascii_lowercase();
+        assert!(head.contains("x-custom: nested"));
+        assert!(head.contains("x-priority: top"));
+        assert!(head.contains("x-goog-api-key: studio-key"));
+    }
+
     #[tokio::test]
     async fn studio_mock() {
         let body = r#"{"model":"studio","prompt":"dusk","mock_response":{"id":"offline","object":"video","status":"queued"}}"#;
@@ -859,15 +915,17 @@ mod all_video_entries {
     }
 
     #[rstest]
-    #[case::maximum(98, 1, StatusCode::OK)]
-    #[case::count(99, 1, StatusCode::BAD_REQUEST)]
+    #[case::maximum(98, 1, "{}", StatusCode::OK)]
+    #[case::count(99, 1, "{}", StatusCode::BAD_REQUEST)]
+    #[case::combined(98, 1, r#"{"x-custom":"nested"}"#, StatusCode::BAD_REQUEST)]
     // x-0, the API key and the JSON content type account for 55 bytes of the 64 KiB limit.
-    #[case::byte_limit(1, 65_481, StatusCode::OK)]
-    #[case::bytes(1, 65_482, StatusCode::BAD_REQUEST)]
+    #[case::byte_limit(1, 65_481, "{}", StatusCode::OK)]
+    #[case::bytes(1, 65_482, "{}", StatusCode::BAD_REQUEST)]
     #[tokio::test]
     async fn studio_headers(
         #[case] count: usize,
         #[case] length: usize,
+        #[case] nested: &str,
         #[case] status: StatusCode,
     ) {
         let value = "v".repeat(length);
@@ -875,7 +933,9 @@ mod all_video_entries {
             .map(|index| format!(r#""x-{index}":"{value}""#))
             .collect::<Vec<_>>()
             .join(",");
-        let body = format!(r#"{{"model":"studio","prompt":"sky","extra_headers":{{{headers}}}}}"#);
+        let body = format!(
+            r#"{{"model":"studio","prompt":"sky","extra_headers":{{{headers}}},"extra_body":{{"extra_headers":{nested}}}}}"#
+        );
         let (response, server) = studio_post(body, Duration::ZERO).await;
         assert_eq!(response.status(), status);
         if status.is_success() {

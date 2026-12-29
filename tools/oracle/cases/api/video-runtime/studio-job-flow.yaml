@@ -7,6 +7,14 @@ config: |-
     - model_name: studio
       litellm_params: {model: gemini/veo-3.1-generate-preview, api_key: studio-key, api_base: "{{upstream}}"}
       model_info: {id: studio-1}
+    - model_name: studio-image
+      litellm_params:
+        model: gemini/veo-3.1-fast-generate-preview
+        api_key: studio-key
+        api_base: "{{upstream}}"
+        extra_body:
+          image: {bytesBase64Encoded: c3Vubnk=, mimeType: image/png}
+      model_info: {id: studio-image-1}
   environment_variables: {GEMINI_API_BASE: "{{upstream}}/direct", GEMINI_API_KEY: direct-key}
 env: {}
 steps:
@@ -33,7 +41,23 @@ steps:
       body: whole
       headers: [content-type, x-litellm-call-id, x-litellm-model-id, x-litellm-model-group, x-litellm-attempted-retries, x-litellm-attempted-fallbacks]
       headers_present: [x-litellm-version]
-      upstream_headers: [x-goog-api-key, authorization, content-type]
+      upstream_headers: [x-goog-api-key, authorization, content-type, x-custom, x-priority]
+  - name: configured-image-over-upload
+    request:
+      method: POST
+      path: /v1/videos
+      headers: {authorization: Bearer oracle-master, x-litellm-call-id: veo-override}
+      body_kind: multipart
+      body:
+        parts:
+          - {name: model, text: studio-image}
+          - {name: prompt, text: sunny}
+          - {name: input_reference, filename: sky.gif, content_type: image/gif, text: GIF89a-frame}
+    upstream:
+      - status: 200
+        headers: {content-type: application/json}
+        body: {name: operations/scene3, done: false}
+    compare: *operation
   - name: image-and-options
     request:
       method: POST
@@ -45,7 +69,10 @@ steps:
         size: 1280x720
         negativePrompt: haze
         image: {bytesBase64Encoded: Y2xvdWR5, mimeType: image/png}
-        extra_body: {resolution: 1080p}
+        extra_body:
+          resolution: 1080p
+          extra_headers: {x-custom: nested, x-priority: nested}
+        extra_headers: {x-priority: top}
     upstream:
       - status: 200
         headers: {content-type: application/json}
