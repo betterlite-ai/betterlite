@@ -7,6 +7,7 @@ use betterlite_core::cost::recording::breakdown::{CalculatedCost, Capture};
 use betterlite_core::cost::recording::identity::resolve_vertex_location;
 use betterlite_core::cost::recording::{CostCalculation, CostRequest, PortFailure};
 use betterlite_core::cost::special::policy::ModelResolver as _;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_vertex::endpoint_target::cost_region::CatalogRegions;
 
@@ -31,26 +32,7 @@ impl CostCalculation for ServiceCost<'_> {
         let Some(params) = request.logging.params else {
             return bound.calculate(request).await;
         };
-        // Router metadata carries the original parameters. Select the endpoint only after pinning prices.
-        let lookup = &bound.view.lookup;
-        let inferred = request
-            .custom_llm_provider
-            .is_none()
-            .then(|| lookup.resolve_model(request.model).ok())
-            .flatten();
-        let provider = request
-            .custom_llm_provider
-            .or_else(|| inferred.as_ref().map(|model| model.provider.slug()));
-        let regions = CatalogRegions {
-            catalog: &lookup.snapshot.catalog,
-        };
-        let location = resolve_vertex_location(
-            provider,
-            [request.optional_params, params],
-            request.model,
-            &self.service.vertex,
-            &regions,
-        );
+        let location = bound.router_location(request, params);
         bound.calculate_at(request, location.as_deref()).await
     }
 }
@@ -68,6 +50,28 @@ impl CostCalculation for RecordedCost<'_> {
 }
 
 impl RecordedCost<'_> {
+    // Router metadata carries the original parameters. Select the endpoint on the pinned catalog.
+    fn router_location(&self, request: &CostRequest<'_>, params: &JsonObject) -> Option<String> {
+        let lookup = &self.view.lookup;
+        let inferred = request
+            .custom_llm_provider
+            .is_none()
+            .then(|| lookup.resolve_model(request.model).ok())
+            .flatten();
+        let provider = request
+            .custom_llm_provider
+            .or_else(|| inferred.as_ref().map(|model| model.provider.slug()));
+        resolve_vertex_location(
+            provider,
+            [request.optional_params, params],
+            request.model,
+            &self.ports.service.vertex,
+            &CatalogRegions {
+                catalog: &lookup.snapshot.catalog,
+            },
+        )
+    }
+
     async fn calculate_at(
         &self,
         request: &CostRequest<'_>,

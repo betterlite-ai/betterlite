@@ -164,11 +164,14 @@ async fn stream_recorder_keeps_the_view_that_selected_its_vertex_region() {
     let deployment = state.executor.deployments.first().unwrap();
     let mut bill = cost_request(deployment, &hidden, &inputs, &empty, CallType::Acompletion);
     bill.vertex_location = Some(&region);
+    assert_eq!(ports.calculate(&bill).await.unwrap().amount, dec("10"));
     let regional = GLOBAL
         .replace("global", "us-east5")
         .replace("token\":1", "token\":2");
     store.store(snapshot(&regional));
     assert_eq!(stream.calculate(&bill).await.unwrap().amount, dec("10"));
     // The router supplies a preferred location. Its own charge selects the new region and rate together.
+    assert_eq!(ports.calculate(&bill).await.unwrap().amount, dec("22"));
+    bill.custom_llm_provider = None;
     assert_eq!(ports.calculate(&bill).await.unwrap().amount, dec("22"));
 }
