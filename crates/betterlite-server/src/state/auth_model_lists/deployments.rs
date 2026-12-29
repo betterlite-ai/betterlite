@@ -68,7 +68,13 @@ impl DeploymentLookup for RouterListing {
             // Router storage omits nulls. Reconstruct LiteLLM_Params so missing flags regain their defaults.
             let mut fields =
                 litellm_params(&spec.litellm_params).map_err(|_error| WildcardError::Lookup)?;
-            let fingerprint = canonical_sha256(&Json::Object(fields.clone()));
+            // The hydrated API key contributes its own digest at the provider boundary.
+            let identity = fields
+                .iter()
+                .filter(|(name, _)| name.as_str() != "api_key")
+                .map(|(name, value)| (name.clone(), value.clone()))
+                .collect();
+            let fingerprint = canonical_sha256(&Json::Object(identity));
             fields.insert(ROW_FINGERPRINT.to_owned(), Json::Text(fingerprint));
             rows.push(ModelParameters::parse(&fields)?);
         }

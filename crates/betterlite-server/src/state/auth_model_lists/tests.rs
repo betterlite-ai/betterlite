@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use betterlite_auth::auth_model_lists::complete_list::{ListingFlags, ListingRequest};
@@ -14,10 +15,11 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::ProxyTrust;
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::available_models::cache::CACHE_CAPACITY;
+use betterlite_models::available_models::cache::{AvailableModelsCache, CACHE_CAPACITY};
 use betterlite_models::available_models::parameters::LiteLlmParams;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
+use betterlite_models::key_digest::hashing::hash_token;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::source::CatalogStore;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
@@ -28,6 +30,7 @@ use futures_util::future::try_join_all;
 use futures_util::poll;
 use indexmap::IndexMap;
 use rstest::rstest;
+use secrecy::SecretString;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::runtime::Builder;
@@ -36,8 +39,9 @@ use tokio::task::{JoinSet, yield_now};
 use tokio::time::{advance, timeout};
 
 use super::Slot;
-use super::deployments::RouterListing;
+use super::deployments::{RouterListing, available_parameters};
 use crate::app::inference::router_completion::tests::install_router;
+use crate::health_readiness::tests::support::capture_logs;
 use crate::model_list::Grants;
 use crate::model_list::discovery::{Execution, Listing};
 use crate::routes::tests::{snapshot_over, state_for};
@@ -49,6 +53,18 @@ const TAGS: &str =
     r#"{"models":[{"name":"qwen"},{"name":"llama3"},{"name":"llama3"},{"name":"ollama/qwen"}]}"#;
 const ONE_TAG: &str = r#"{"models":[{"name":"llama3"}]}"#;
 const LEMONADE_MODELS: &str = r#"{"data":[{"id":"test-model"}]}"#;
+const LEMONADE_OK: Reply = Reply {
+    status: 200,
+    body: LEMONADE_MODELS,
+};
+const ALL_TAGS: Reply = Reply {
+    status: 200,
+    body: TAGS,
+};
+const SINGLE_TAG: Reply = Reply {
+    status: 200,
+    body: ONE_TAG,
+};
 const CHECKED: &str = "litellm_settings:\n  check_provider_endpoint: true\n";
 const OPENAI_KEY_SOURCE: &str = "litellm_settings:\n  check_provider_endpoint: true\n  openai_key: sk-openai\nmodel_list:\n  - model_name: 'ollama/*'\n    litellm_params: {model: ollama/llama3}\n";
 
@@ -226,15 +242,11 @@ async fn deployment_rows_cache_tags(#[case] private_path: &str) {
     let environment = env_map(&[("OLLAMA_API_KEY", "sk-ambient"), ("OLLAMA_API_BASE", &base)]);
     let state = installed(&ollama_rows(&base, private_path), environment);
     let mut server = JoinSet::new();
-    let first = Reply {
-        status: 200,
-        body: TAGS,
-    };
     let second = Reply {
         status: 200,
         body: r#"{"models":[{"name":"llama3"},{"name":"falcon"}]}"#,
     };
-    server.spawn(serve_pair(listener, first, second));
+    server.spawn(serve_pair(listener, ALL_TAGS, second));
     let groups = IndexMap::new();
     let listing = request(&groups);
     let slot = &state.auth_model_lists;
@@ -258,6 +270,25 @@ async fn deployment_rows_cache_tags(#[case] private_path: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_key_digest() {
+    let (listener, base) = loopback().await;
+    let slot = slot(CHECKED, &BTreeMap::new(), CATALOG);
+    let params = litellm_parameters(&base, Some("sk-deployment"));
+    let call = Call::Valid(Some("ollama"), &params);
+    let (names, wire) = listed(listener, SINGLE_TAG, &slot, call).await;
+    assert_eq!(names, ["ollama/llama3"]);
+    assert_eq!(authorization(&wire), ["Bearer sk-deployment"]);
+    let mut identity = available_parameters(&params);
+    identity.api_key = Some(SecretString::from(hash_token("sk-deployment")));
+    assert_eq!(
+        slot.providers
+            .lookup(ProviderId::Ollama, &identity)
+            .unwrap(),
+        Some(names)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn deployment_rows_cache_rpm() {
     let (listener, base) = loopback().await;
     let source = format!(
@@ -271,24 +302,16 @@ async fn deployment_rows_cache_rpm() {
 "
     );
     let state = installed(&source, BTreeMap::new());
-    let first = Reply {
-        status: 200,
-        body: ONE_TAG,
-    };
-    let second = Reply {
-        status: 200,
-        body: TAGS,
-    };
     let mut server = JoinSet::new();
-    server.spawn(serve_pair(listener, first, second));
-    let names = granted(&state, "ollama/*").await;
+    server.spawn(serve_pair(listener, SINGLE_TAG, ALL_TAGS));
+    let names = granted(&state, &["ollama/*"]).await;
     assert_eq!(names, ["ollama/llama3", "ollama/llama3", "ollama/qwen"]);
     let (low, high, pending) = server.join_next().await.unwrap().unwrap();
     assert!(low.starts_with("GET /api/tags "));
     assert!(high.starts_with("GET /api/tags "));
     assert_eq!(authorization(&low), ["Bearer sk-same"]);
     assert_eq!(authorization(&high), ["Bearer sk-same"]);
-    assert_eq!(granted(&state, "ollama/*").await, names);
+    assert_eq!(granted(&state, &["ollama/*"]).await, names);
     timeout(Duration::from_millis(100), pending.accept())
         .await
         .unwrap_err();
@@ -309,12 +332,8 @@ async fn deployment_rows_equal_params() {
     );
     let state = installed(&source, BTreeMap::new());
     let groups = IndexMap::new();
-    let reply = Reply {
-        status: 200,
-        body: TAGS,
-    };
     let call = Call::Authorized(&groups);
-    let (names, wire) = listed(listener, reply, &state.auth_model_lists, call).await;
+    let (names, wire) = listed(listener, ALL_TAGS, &state.auth_model_lists, call).await;
     assert!(wire.starts_with("GET /api/tags "));
     assert_eq!(
         names,
@@ -327,8 +346,8 @@ async fn deployment_rows_equal_params() {
     );
 }
 
-async fn granted(state: &Arc<ServerState>, model: &str) -> Vec<String> {
-    let fields = format!(r#"{{"models":["{model}"]}}"#);
+async fn granted(state: &Arc<ServerState>, models: &[&str]) -> Vec<String> {
+    let fields = format!(r#"{{"models":{}}}"#, serde_json::to_string(models).unwrap());
     let auth =
         UserAPIKeyAuth::construct(AuthInput::Dict(serde_json::from_str(&fields).unwrap())).unwrap();
     let router = RouterListing::current(&state.shared.router).unwrap();
@@ -390,17 +409,10 @@ async fn deployment_rows_false_default() {
     );
     let mut server = JoinSet::new();
     server.spawn(async move {
-        let wire = serve_once(
-            &listener,
-            Reply {
-                status: 200,
-                body: TAGS,
-            },
-        )
-        .await;
+        let wire = serve_once(&listener, ALL_TAGS).await;
         (wire, listener)
     });
-    let names = granted(&state, "ollama/*").await;
+    let names = granted(&state, &["ollama/*"]).await;
     assert_eq!(
         names,
         [
@@ -412,7 +424,7 @@ async fn deployment_rows_false_default() {
     );
     let (wire, pending) = server.join_next().await.unwrap().unwrap();
     assert!(wire.starts_with("GET /api/tags "));
-    assert_eq!(granted(&state, "ollama/*").await, names);
+    assert_eq!(granted(&state, &["ollama/*"]).await, names);
     timeout(Duration::from_millis(100), pending.accept())
         .await
         .unwrap_err();
@@ -420,7 +432,7 @@ async fn deployment_rows_false_default() {
 
 fn start_listing(tasks: &mut JoinSet<Vec<String>>, state: &Arc<ServerState>, model: &'static str) {
     let shared = Arc::clone(state);
-    tasks.spawn(async move { granted(&shared, model).await });
+    tasks.spawn(async move { granted(&shared, &[model]).await });
 }
 
 async fn add_waiters(tasks: &mut JoinSet<Vec<String>>, state: &Arc<ServerState>, count: usize) {
@@ -428,7 +440,7 @@ async fn add_waiters(tasks: &mut JoinSet<Vec<String>>, state: &Arc<ServerState>,
         let shared = Arc::clone(state);
         let (started, ready) = oneshot::channel();
         tasks.spawn(async move {
-            let mut call = Box::pin(granted(&shared, "lemonade/*"));
+            let mut call = Box::pin(granted(&shared, &["lemonade/*"]));
             assert!(poll!(&mut call).is_pending());
             started.send(()).unwrap();
             call.await
@@ -462,18 +474,9 @@ async fn warm_and_hold(
     tasks: &mut JoinSet<Vec<String>>,
 ) -> TcpStream {
     let mut server = JoinSet::new();
-    server.spawn(async move {
-        serve_once(
-            &fast,
-            Reply {
-                status: 200,
-                body: TAGS,
-            },
-        )
-        .await
-    });
+    server.spawn(async move { serve_once(&fast, ALL_TAGS).await });
     assert_eq!(
-        granted(state, "ollama/*").await,
+        granted(state, &["ollama/*"]).await,
         ["ollama/llama3", "ollama/qwen"]
     );
     assert!(
@@ -499,11 +502,11 @@ async fn release_listing(
 ) {
     let duplicate = timeout(Duration::from_millis(100), listener.accept()).await;
     drop(listener);
-    let success = Reply {
-        status: 200,
-        body: LEMONADE_MODELS,
-    };
-    assert!(respond(socket, success).await.starts_with("GET /models "));
+    assert!(
+        respond(socket, LEMONADE_OK)
+            .await
+            .starts_with("GET /models ")
+    );
     duplicate.unwrap_err();
     while let Some(answer) = tasks.join_next().await {
         assert_eq!(answer.unwrap(), ["lemonade/test-model"]);
@@ -541,6 +544,100 @@ fn deployment_rows_concurrent() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_cancelled() {
+    let (fast, base) = loopback().await;
+    let (slow, url) = loopback().await;
+    let state = paired_state(&base, &url);
+    let tracker = state.shared.audit.tasks.lock().unwrap().clone();
+    let mut calls = JoinSet::new();
+    let socket = warm_and_hold(&state, fast, &slow, &mut calls).await;
+    calls.shutdown().await;
+    tracker.close();
+    assert!(tracker.wait().now_or_never().is_none());
+    assert!(
+        respond(socket, LEMONADE_OK)
+            .await
+            .starts_with("GET /models ")
+    );
+    timeout(Duration::from_secs(2), tracker.wait())
+        .await
+        .unwrap();
+    drop(slow);
+    assert_eq!(
+        granted(&state, &["lemonade/*"]).await,
+        ["lemonade/test-model"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_late_expiry() {
+    let (fast, base) = loopback().await;
+    let (slow, url) = loopback().await;
+    let state = paired_state(&base, &url);
+    let seconds = Arc::new(AtomicU32::new(0));
+    let clock = Arc::clone(&seconds);
+    *state.auth_model_lists.providers.cache.lock().unwrap() =
+        AvailableModelsCache::with_clock(Arc::new(move || {
+            f64::from(clock.load(Ordering::Relaxed))
+        }));
+    let mut server = JoinSet::new();
+    server.spawn(serve_pair(fast, SINGLE_TAG, ALL_TAGS));
+    assert_eq!(granted(&state, &["ollama/*"]).await, ["ollama/llama3"]);
+    let mut calls = JoinSet::new();
+    let shared = Arc::clone(&state);
+    calls.spawn(async move { granted(&shared, &["lemonade/*", "ollama/*"]).await });
+    let (socket, _) = timeout(Duration::from_secs(2), slow.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    seconds.store(1_001, Ordering::Relaxed);
+    assert!(
+        respond(socket, LEMONADE_OK)
+            .await
+            .starts_with("GET /models ")
+    );
+    let names = calls.join_next().await.unwrap().unwrap();
+    assert_eq!(
+        names,
+        ["lemonade/test-model", "ollama/llama3", "ollama/qwen"]
+    );
+    let (_, refreshed, _) = server.join_next().await.unwrap().unwrap();
+    assert!(refreshed.starts_with("GET /api/tags "));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_retry_equal() {
+    let (listener, base) = loopback().await;
+    let source = format!(
+        "{CHECKED}model_list:
+  - model_name: lemonade/*
+    litellm_params: {{model: lemonade/*, api_base: '{base}'}}
+    model_info: {{id: first}}
+  - model_name: lemonade/*
+    litellm_params: {{model: lemonade/*, api_base: '{base}'}}
+    model_info: {{id: second}}
+"
+    );
+    let state = installed(&source, BTreeMap::new());
+    let mut server = JoinSet::new();
+    let failure = Reply {
+        status: 500,
+        body: "{}",
+    };
+    server.spawn(serve_pair(listener, failure, LEMONADE_OK));
+    let names = granted(&state, &["lemonade/*"]).await;
+    assert_eq!(names, ["lemonade/test-model"]);
+    let (first, second, pending) = server.join_next().await.unwrap().unwrap();
+    assert!(first.starts_with("GET /models "));
+    assert!(second.starts_with("GET /models "));
+    drop(pending);
+    assert_eq!(
+        granted(&state, &["lemonade/*"]).await,
+        ["lemonade/test-model", "lemonade/test-model"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn deployment_rows_wait_failure() {
     let (fast, base) = loopback().await;
     let (slow, url) = loopback().await;
@@ -560,14 +657,11 @@ async fn deployment_rows_wait_failure() {
         assert!(answer.unwrap().is_empty());
     }
     let mut server = JoinSet::new();
-    server.spawn(async move {
-        let success = Reply {
-            status: 200,
-            body: LEMONADE_MODELS,
-        };
-        serve_once(&slow, success).await
-    });
-    assert_eq!(granted(&state, "lemonade/*").await, ["lemonade/test-model"]);
+    server.spawn(async move { serve_once(&slow, LEMONADE_OK).await });
+    assert_eq!(
+        granted(&state, &["lemonade/*"]).await,
+        ["lemonade/test-model"]
+    );
     assert!(
         server
             .join_next()
@@ -648,11 +742,7 @@ async fn deployment_rows_inferred_hit() {
     let source = format!("{CHECKED}environment_variables: {{OLLAMA_API_KEY: sk-test}}\n");
     let slot = slot(&source, &BTreeMap::new(), CATALOG);
     let parameters = litellm_parameters(&base, None);
-    let reply = Reply {
-        status: 200,
-        body: TAGS,
-    };
-    let (names, wire) = listed(listener, reply, &slot, Call::Valid(None, &parameters)).await;
+    let (names, wire) = listed(listener, ALL_TAGS, &slot, Call::Valid(None, &parameters)).await;
     assert!(wire.starts_with("GET /api/tags "));
     assert_eq!(names, ["ollama/llama3", "ollama/qwen"]);
     let cached = Listing::from(&slot.providers);
@@ -673,11 +763,7 @@ async fn deployment_rows_without_router() {
     ]);
     let slot = slot(&ollama_rows(&base, "/private"), &environment, CATALOG);
     let groups = IndexMap::new();
-    let reply = Reply {
-        status: 200,
-        body: TAGS,
-    };
-    let (names, wire) = listed(listener, reply, &slot, Call::Authorized(&groups)).await;
+    let (names, wire) = listed(listener, ALL_TAGS, &slot, Call::Authorized(&groups)).await;
     assert_eq!(names, ["ollama/llama3", "ollama/qwen"]);
     assert!(wire.starts_with("GET /ambient/api/tags "));
     assert_eq!(authorization(&wire), ["Bearer sk-ambient"]);
@@ -689,30 +775,34 @@ async fn deployment_rows_retry_error() {
     let source = format!(
         "{CHECKED}model_list:
   - model_name: local/*
-    litellm_params: {{model: lemonade/*, api_base: '{base}/lemonade'}}
+    litellm_params: {{model: lemonade/*, api_base: '{base}/lemonade', api_key: sk-rejected}}
 "
     );
     let state = installed(&source, BTreeMap::new());
     let mut server = JoinSet::new();
     let failure = Reply {
         status: 500,
-        body: "{}",
+        body: r#"{"error":"rejected Bearer sk-rejected"}"#,
     };
-    let success = Reply {
-        status: 200,
-        body: LEMONADE_MODELS,
-    };
-    server.spawn(serve_pair(listener, failure, success));
+    server.spawn(serve_pair(listener, failure, LEMONADE_OK));
     let groups = IndexMap::new();
     let listing = request(&groups);
     let slot = &state.auth_model_lists;
+    let (logs, guard) = capture_logs(tracing::Level::WARN);
     assert!(slot.authorized_models(&listing).unwrap().is_empty());
+    drop(guard);
+    let warning = logs.contents();
+    assert!(warning.contains("provider=lemonade"));
+    assert!(warning.contains("http_status"));
+    assert!(warning.contains("status=500"));
+    assert!(!warning.contains("sk-rejected"));
     assert_eq!(
         slot.authorized_models(&listing).unwrap(),
         ["local/test-model"]
     );
     let (failed, retried, _listener) = server.join_next().await.unwrap().unwrap();
     assert!(failed.starts_with("GET /lemonade/models "));
+    assert_eq!(authorization(&failed), ["Bearer sk-rejected"]);
     assert!(retried.starts_with("GET /lemonade/models "));
 }
 

@@ -1,23 +1,18 @@
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::mem;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
 use betterlite_auth::auth_model_lists::providers::ProviderModels;
 use betterlite_auth::auth_model_lists::wildcard::WildcardError;
-use betterlite_models::available_models::cache::CacheError;
-use betterlite_models::available_models::parameters::LiteLlmParams;
-use betterlite_models::identity::provider_id::ProviderId;
-use indexmap::IndexMap;
-use secrecy::ExposeSecret;
-use sha2::{Digest as _, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
-use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::state::auth_model_lists::{CatalogModels, ListingError, ProviderListings};
+use self::fetch::{Fetch, ListingError};
+use crate::state::auth_model_lists::CatalogModels;
+
+pub(crate) mod fetch;
 
 // Leave blocking threads available to the rest of the server even when providers are slow.
 const PROVIDER_WORKERS: usize = 16;
@@ -45,27 +40,6 @@ impl Default for Flights {
     }
 }
 
-pub(crate) struct Fetch {
-    pub(crate) provider: ProviderId,
-    pub(crate) parameters: LiteLlmParams,
-    pub(crate) listings: Arc<ProviderListings>,
-}
-
-impl Fetch {
-    pub(crate) fn key(&self) -> Result<String, serde_json::Error> {
-        let params = &self.parameters;
-        let identity = serde_json::to_vec(&(
-            self.provider,
-            &params.model,
-            &params.api_base,
-            params.api_key.as_ref().map(ExposeSecret::expose_secret),
-            &params.api_version,
-            params.custom_llm_provider,
-        ))?;
-        Ok(hex::encode(Sha256::digest(identity)))
-    }
-}
-
 pub(crate) struct Owner {
     active: Arc<Mutex<Active>>,
     key: String,
@@ -87,7 +61,7 @@ impl Owner {
         let models = match catalog.fetch(fetch) {
             Ok(models) => models,
             Err(error) => {
-                tracing::warn!(%error, "Error getting valid models");
+                error.warn(fetch.provider);
                 return Vec::new();
             }
         };
@@ -140,17 +114,16 @@ impl Flights {
             Claim::Pending(waiter) => return wait(waiter).await,
         };
         let shared = Arc::clone(catalog);
-        let mut tasks = JoinSet::new();
-        // The worker retains the key and permit through completion even if the requesting HTTP future is dropped.
-        tasks.spawn_blocking(move || owner.run(&shared, &fetch));
-        match tasks.join_next().await {
-            Some(Ok(models)) => models,
-            Some(Err(error)) => {
-                tracing::warn!(%error, "provider listing worker failed");
+        let provider = fetch.provider;
+        // A running blocking call survives HTTP cancellation. Shutdown must still wait for it.
+        catalog
+            .tasks
+            .spawn_blocking(move || owner.run(&shared, &fetch))
+            .await
+            .unwrap_or_else(|_error| {
+                tracing::warn!(%provider, "provider listing worker failed");
                 Vec::new()
-            }
-            None => Vec::new(),
-        }
+            })
     }
 }
 
@@ -177,17 +150,18 @@ impl Execution {
         match self {
             Self::Inline => {
                 let owner = catalog.flights.try_start(key).map_err(|error| {
-                    tracing::warn!(%error, "synchronous listing cannot wait for a provider worker");
+                    error.warn(fetch.provider);
                     WildcardError::Lookup
                 })?;
                 Ok(owner.run(catalog, &fetch))
             }
             Self::Worker => {
+                let provider = fetch.provider;
                 let load = catalog.flights.load(catalog, key, fetch);
                 Ok(timeout(LISTING_TIMEOUT, load)
                     .await
                     .unwrap_or_else(|error| {
-                        tracing::warn!(%error, "provider listing timed out");
+                        tracing::warn!(%provider, %error, "provider listing timed out");
                         Vec::new()
                     }))
             }
@@ -198,16 +172,23 @@ impl Execution {
 // The authorization API is synchronous at the provider boundary. Collect only the endpoints the caller can list.
 pub(crate) struct Listing<'request> {
     catalog: &'request Arc<CatalogModels>,
-    pending: Mutex<IndexMap<String, Fetch>>,
-    answers: Mutex<BTreeMap<String, Vec<String>>>,
+    batch: Mutex<Batch>,
+}
+
+struct Batch {
+    // None marks the replay pass, where each occurrence consumes its own answer.
+    pending: Option<Vec<(String, Fetch)>>,
+    answers: BTreeMap<String, VecDeque<Vec<String>>>,
 }
 
 impl<'request> From<&'request Arc<CatalogModels>> for Listing<'request> {
     fn from(catalog: &'request Arc<CatalogModels>) -> Self {
         Self {
             catalog,
-            pending: Mutex::default(),
-            answers: Mutex::default(),
+            batch: Mutex::new(Batch {
+                pending: Some(Vec::new()),
+                answers: BTreeMap::new(),
+            }),
         }
     }
 }
@@ -223,39 +204,55 @@ impl ProviderModels for Listing<'_> {
 }
 
 impl Listing<'_> {
-    pub(crate) fn record(&self, key: String, fetch: Fetch) -> Result<Vec<String>, CacheError> {
-        // Retain hits too, since a long listing can evict its earliest rows before authorization consumes the answers.
-        let mut answers = self.answers.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(models) = answers.get(&key) {
-            return Ok(models.clone());
-        }
-        if let Some(models) = self.catalog.lookup(fetch.provider, &fetch.parameters)? {
-            answers.insert(key, models.clone());
+    fn record(&self, key: String, fetch: Fetch) -> Result<Vec<String>, ListingError> {
+        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        let Batch { pending, answers } = &mut *batch;
+        let Some(rows) = pending else {
+            return answers
+                .get_mut(&key)
+                .and_then(VecDeque::pop_front)
+                .ok_or(ListingError::MissingAnswer);
+        };
+        // Once a row must wait, later cache entries may expire before their turn.
+        if rows.is_empty()
+            && let Some(models) = self.catalog.lookup(fetch.provider, &fetch.cache_params)?
+        {
+            answers.entry(key).or_default().push_back(models.clone());
             return Ok(models);
         }
-        drop(answers);
-        self.pending
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(key)
-            .or_insert(fetch);
+        rows.push((key, fetch));
         Ok(Vec::new())
     }
 
     pub(crate) async fn resolve(&self, execution: Execution) -> Result<bool, WildcardError> {
-        let pending = mem::take(&mut *self.pending.lock().unwrap_or_else(PoisonError::into_inner));
+        let pending = self
+            .batch
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pending
+            .take()
+            .unwrap_or_default();
         if pending.is_empty() {
             return Ok(false);
         }
-        let mut answers = Vec::with_capacity(pending.len());
         for (key, fetch) in pending {
-            let models = execution.run(self.catalog, &key, fetch).await?;
-            answers.push((key, models));
+            // Only successful responses populate the cache, so a failed row leaves its successor free to retry.
+            let models = match self.catalog.lookup(fetch.provider, &fetch.cache_params) {
+                Ok(Some(cached)) => cached,
+                Ok(None) => execution.run(self.catalog, &key, fetch).await?,
+                Err(error) => {
+                    ListingError::Cache(error).warn(fetch.provider);
+                    Vec::new()
+                }
+            };
+            self.batch
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .answers
+                .entry(key)
+                .or_default()
+                .push_back(models);
         }
-        self.answers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend(answers);
         Ok(true)
     }
 }
