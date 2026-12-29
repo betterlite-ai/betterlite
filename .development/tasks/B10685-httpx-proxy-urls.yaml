@@ -201,5 +201,5 @@ pitfalls:
   - Removing the scope from a TLS proxy changes the verification identity, so retain B10668's failure before CONNECT when rustls cannot verify it.
 review_level: standard
 budget:
-  max_changed_lines: 400
+  max_changed_lines: 480
   max_new_expects: 0
