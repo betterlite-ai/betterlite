@@ -8,7 +8,7 @@ config: |-
         model: openai/whisper-1
         api_key: sk-upstream
         api_base: "{{upstream}}/v1"
-        guardrails: [transcript-output]
+        guardrails: [transcript-output, transcript-final]
   guardrails:
     - guardrail_name: transcript-output
       litellm_params:
@@ -16,6 +16,12 @@ config: |-
         mode: post_call
         api_base: "{{upstream}}"
         api_key: oracle-guard-key
+    - guardrail_name: transcript-final
+      litellm_params:
+        guardrail: generic_guardrail_api
+        mode: post_call
+        api_base: "{{upstream}}"
+        api_key: oracle-final-key
   general_settings:
     master_key: sk-test
   router_settings:
@@ -39,9 +45,10 @@ steps:
           - {name: prompt, text: "Use British spelling."}
           - {name: file, filename: clip.mp3, content_type: audio/mpeg, fixture: guardrail-media/clip.mp3}
     upstream: &blocked_answers
-      - status: 200
+      - &transcript
+        status: 200
         headers: {content-type: application/json}
-        body: {text: "The vault code is 7731."}
+        body: {text: "The vault code is 7731.", usage: {type: duration, seconds: 1}}
       - status: 200
         headers: {content-type: application/json}
         body: {action: BLOCKED, blocked_reason: transcript reads out a vault code}
@@ -67,4 +74,26 @@ steps:
     upstream: *blocked_answers
     capture:
       - {name: bare_refusal, pointer: /body/error/message}
+    compare: *transcript_then_block
+  - name: second-guardrail-blocks-rewritten-transcript
+    request:
+      method: POST
+      path: /v1/audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+        host: localhost
+        x-litellm-call-id: oracle-call-transcription-block-final
+        x-litellm-trace-id: oracle-trace-transcription-block-final
+      body_kind: multipart
+      body: *transcription_form
+    upstream:
+      - *transcript
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["The vault code is [redacted]."]}
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: BLOCKED, blocked_reason: transcript mentions a vault}
+    capture:
+      - {name: final_refusal, pointer: /body/error/message}
     compare: *transcript_then_block
