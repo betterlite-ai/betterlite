@@ -173,6 +173,11 @@ impl ChatMcpCall {
             request: chat.request.clone(),
         }))
     }
+    async fn initial(&self) -> Answer<Reply<'static>> {
+        CompletionTransport::complete(self, &self.plan.initial)
+            .await
+            .map_err(loop_failure)
+    }
 }
 #[async_trait]
 impl CompletionTransport for ChatMcpCall {
@@ -236,8 +241,7 @@ impl ChatCall for ChatMcpCall {
         _: ChatCallInput<'_>,
         _: ControlOptions,
     ) -> Answer<ChatCompletionAnswer> {
-        let first = CompletionTransport::complete(self, &self.plan.initial);
-        let reply = first.await.map_err(loop_failure)?;
+        let reply = self.initial().await?;
         let pending = self.runner.run_loop(&self.plan, reply, self, &self.context);
         match pending.await {
             Ok(Reply::Completion(mut response)) => {
@@ -254,37 +258,38 @@ impl ChatCall for ChatMcpCall {
         }
     }
     async fn stream(&self, _: ChatCallInput<'_>, _: ControlOptions) -> Answer<ChatStreamAnswer> {
-        let first = CompletionTransport::complete(self, &self.plan.initial)
-            .await
-            .map_err(loop_failure)?;
-        let upstream_headers = self.headers.load().as_ref().clone();
-        let transport = self.clone();
-        let upstream_time = self.start.elapsed();
-        let body = async_stream::try_stream! {
-            let result = transport.runner.run_loop(&transport.plan, first, &transport, &transport.context).await.map_err(stream_error)?;
-            if let Reply::Stream(mut chunks) = result {
-                while let Some(item) = chunks.next().await {
-                    let mut chunk = item.map_err(stream_error)?;
-                    if transport.plan.follow_up.is_none() && !transport.plan.openai_tools.is_empty() {
-                        for choice in chunk.choices.iter_mut().filter(|c| c.finish_reason.is_some()) {
-                            let tools = serde_json::to_value(&transport.plan.openai_tools).and_then(serde_json::from_value).map_err(stream_error)?;
-                            choice.delta.provider_specific_fields.get_or_insert_default().insert("mcp_list_tools".to_owned(), tools);
-                        }
+        let first = self.initial().await?;
+        Ok(stream_answer(self.clone(), first))
+    }
+}
+
+fn stream_answer(transport: ChatMcpCall, first: Reply<'static>) -> ChatStreamAnswer {
+    let upstream_headers = transport.headers.load().as_ref().clone();
+    let upstream_time = transport.start.elapsed();
+    let body = async_stream::try_stream! {
+        let result = transport.runner.run_loop(&transport.plan, first, &transport, &transport.context).await.map_err(stream_error)?;
+        if let Reply::Stream(mut chunks) = result {
+            while let Some(item) = chunks.next().await {
+                let mut chunk = item.map_err(stream_error)?;
+                if transport.plan.follow_up.is_none() && !transport.plan.openai_tools.is_empty() {
+                    for choice in chunk.choices.iter_mut().filter(|c| c.finish_reason.is_some()) {
+                        let tools = serde_json::to_value(&transport.plan.openai_tools).and_then(serde_json::from_value).map_err(stream_error)?;
+                        choice.delta.provider_specific_fields.get_or_insert_default().insert("mcp_list_tools".to_owned(), tools);
                     }
-                    let mut frame: JsonMap = serde_json::from_value(serde_json::to_value(&chunk).map_err(stream_error)?).map_err(stream_error)?;
-                    frame.shift_remove("hidden_params");
-                    frame.shift_remove("provider_specific_fields");
-                    let json = serde_json::to_string(&frame).map_err(stream_error)?;
-                    yield format!("data: {json}\n\n").into_bytes();
                 }
+                let mut frame: JsonMap = serde_json::from_value(serde_json::to_value(&chunk).map_err(stream_error)?).map_err(stream_error)?;
+                frame.shift_remove("hidden_params");
+                frame.shift_remove("provider_specific_fields");
+                let json = serde_json::to_string(&frame).map_err(stream_error)?;
+                yield format!("data: {json}\n\n").into_bytes();
             }
-            yield b"data: [DONE]\n\n".to_vec();
-        };
-        Ok(ChatStreamAnswer {
-            body: body.boxed(),
-            upstream_headers,
-            upstream_time,
-        })
+        }
+        yield b"data: [DONE]\n\n".to_vec();
+    };
+    ChatStreamAnswer {
+        body: body.boxed(),
+        upstream_headers,
+        upstream_time,
     }
 }
 
