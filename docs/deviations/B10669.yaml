@@ -8,6 +8,15 @@ deviations:
       value to an integer and raises TypeError. Isolating the malformed field
       prevents the loss of unrelated routing cookies on the next redirect.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L324-L330
+  - what: >-
+      When a valid positive Max-Age would overflow CPython's floating-point
+      expiry conversion, betterlite clamps the expiry to the latest supported
+      timestamp and retains valid sibling cookies from the same response.
+    why: >-
+      CPython raises OverflowError when converting an expiry such as 309
+      nines to a float. HTTPX then loses the entire cookie batch. Clamping
+      keeps the long-lived cookie and prevents unrelated routing cookie loss.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L324-L330
 kept_bugs:
   - what: >-
       The OpenAI client's cookie jar compares explicit Port lists with 80

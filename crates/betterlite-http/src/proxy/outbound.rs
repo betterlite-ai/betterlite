@@ -73,11 +73,12 @@ fn cookie_integer(text: &str) -> Option<i64> {
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
     let sign = if text.starts_with('-') { -1 } else { 1 };
     let mut total = 0_i64;
-    for symbol in digits.chars().filter(|ch| *ch != '_') {
+    let mut symbols = digits.chars().filter(|ch| *ch != '_');
+    for symbol in symbols.by_ref().take(4_300) {
         let digit = i64::from(symbol.to_digit(10)?).saturating_mul(sign);
         total = total.saturating_mul(10).saturating_add(digit);
     }
-    (!digits.split('_').any(str::is_empty)).then_some(total)
+    (symbols.next().is_none() && !digits.split('_').any(str::is_empty)).then_some(total)
 }
 
 fn allows_port(ports: Option<&str>, port: &str) -> bool {
@@ -87,7 +88,7 @@ fn allows_port(ports: Option<&str>, port: &str) -> bool {
         .any(|item| item == port)
 }
 
-fn attributes<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = Option<&'a str>> {
+fn attributes<'raw>(text: &'raw str, name: &'raw str) -> impl Iterator<Item = Option<&'raw str>> {
     text.split(';').skip(1).filter_map(move |field| {
         let mut pair = field.splitn(2, '=').map(str::trim);
         pair.next()?.eq_ignore_ascii_case(name).then(|| pair.next())
@@ -138,13 +139,13 @@ pub fn parse_redirect_cookie(text: &str, url: &Url) -> Option<Stored> {
 }
 
 impl CookieStore for RedirectCookies {
-    fn set_cookies(&self, headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
+    fn set_cookies(&self, cookie_headers: &mut dyn Iterator<Item = &HeaderValue>, url: &Url) {
         let mut jars = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let jar = jars.entry(url.origin()).or_default();
         let port = cookie_port(url);
         let mut live = Vec::new();
-        let incoming = headers.filter_map(|line| parse_redirect_cookie(&header_text(line), url));
-        for (parsed, ports) in incoming {
+        let batch = cookie_headers.filter_map(|raw| parse_redirect_cookie(&header_text(raw), url));
+        for (parsed, ports) in batch {
             let key = (String::from(&parsed.path), parsed.name().to_owned());
             if parsed.is_expired() {
                 jar.get_mut(&parsed.domain)

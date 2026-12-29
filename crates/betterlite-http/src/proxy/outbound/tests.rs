@@ -194,7 +194,7 @@ fn redirects(url: &Url, fields: &[&str]) -> RedirectCookies {
 fn replays_the_set_cookie_corpus(#[files("fuzz/corpus/set_cookie/*")] path: PathBuf) {
     let url = Url::parse("http://api.example.org:8000/v1/a%2fb/start").unwrap();
     let bytes = fs::read(&path).unwrap();
-    let Ok(text) = str::from_utf8(bytes.get(..4096).unwrap_or(&bytes)) else {
+    let Ok(text) = str::from_utf8(bytes.get(..16_384).unwrap_or(&bytes)) else {
         return;
     };
     let parsed = parse_redirect_cookie(text, &url);
@@ -326,6 +326,50 @@ fn max_age_overflow() {
     let negative = HeaderValue::from_static("route=gone; Path=/; Max-Age=-9223372036854775809");
     jar.set_cookies(&mut once(&negative), &url);
     assert_eq!(jar.cookies(&next), None);
+}
+
+#[test]
+fn max_age_digit_limit() {
+    let url = Url::parse("http://host:8000/start").unwrap();
+    let jar = redirects(&url, &["route=ok; Path=/"]);
+    let next = url.join("/next").unwrap();
+    let padding = "0".repeat(4_296);
+    let excess = format!("route=new; Path=/; Max-Age=0{padding}3600");
+    let rejected = HeaderValue::from_str(&excess).unwrap();
+    jar.set_cookies(&mut once(&rejected), &url);
+    assert_eq!(jar.cookies(&next).unwrap(), "route=ok");
+    let limit = format!("route=new; Path=/; Max-Age={padding}3600");
+    let accepted = HeaderValue::from_str(&limit).unwrap();
+    jar.set_cookies(&mut once(&accepted), &url);
+    assert_eq!(jar.cookies(&next).unwrap(), "route=new");
+}
+
+#[rstest]
+#[case::at_limit(4_299, "port=yes; version=yes")]
+#[case::above_limit(4_300, "route=ok")]
+fn signed_cookie_digit_limit(#[case] zeros: usize, #[case] expected: &str) {
+    let url = Url::parse("http://host:8000/start").unwrap();
+    let jar = redirects(&url, &["route=ok; Path=/"]);
+    let padding = "0_".repeat(zeros);
+    let updates = [
+        format!("route=gone; Max-Age=-{padding}1"),
+        format!("port=yes; Port=+{padding}9,8000"),
+        format!("version=yes; Version=+{padding}0"),
+    ]
+    .map(|field| HeaderValue::try_from(field).unwrap());
+    jar.set_cookies(&mut updates.iter(), &url);
+    assert_eq!(jar.cookies(&url.join("/next").unwrap()).unwrap(), expected);
+}
+
+#[test]
+fn extreme_age_siblings() {
+    let url = Url::parse("http://host:8000/start").unwrap();
+    let field = format!("route=ok; Path=/; Max-Age={}", "9".repeat(309));
+    let (cookie, _) = parse_redirect_cookie(&field, &url).unwrap();
+    assert_eq!(cookie.expires, CookieExpiration::from(u64::MAX));
+    let jar = redirects(&url, &[&field, "region=west; Path=/"]);
+    let next = url.join("/next").unwrap();
+    assert_eq!(jar.cookies(&next).unwrap(), "route=ok; region=west");
 }
 
 #[rstest]

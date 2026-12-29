@@ -7,7 +7,7 @@ use libfuzzer_sys::fuzz_target;
 use url::Url;
 
 fuzz_target!(|bytes: &[u8]| {
-    let Ok(text) = str::from_utf8(bytes.get(..4096).unwrap_or(bytes)) else {
+    let Ok(text) = str::from_utf8(bytes.get(..16_384).unwrap_or(bytes)) else {
         return;
     };
     if let Ok(url) = Url::parse("http://api.example.org:8000/v1/a%2fb/start") {
