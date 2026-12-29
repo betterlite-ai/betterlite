@@ -19,7 +19,7 @@ use secrecy::ExposeSecret as _;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::regional_host_dispatch::gigachat::{
-    GigachatTokenBearer, chat_config, completion_key, image_downloader,
+    ChatUploads, GigachatTokenBearer, chat_config, completion_key, image_downloader,
 };
 use crate::self_hosted_dispatch::runtime::MediaSource as _;
 
@@ -144,6 +144,8 @@ async fn fixed_media_clients_keep_the_configured_policy(#[case] shared: bool) {
 }
 
 struct RecordingUploader;
+
+impl ChatUploads for RecordingUploader {}
 
 #[async_trait]
 impl GigachatImageUploader for RecordingUploader {
