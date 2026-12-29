@@ -9,14 +9,8 @@ from typing_extensions import override
 
 import betterlite
 from betterlite import _native
-from betterlite._completion.arguments import (
-    JSON,
-    JSON_OBJECT,
-    CallValue,
-    TimeoutValues,
-    is_response_format_class,
-    timeout_value,
-)
+from betterlite._completion import arguments as completion_args
+from betterlite._completion.arguments import JSON, JSON_OBJECT, CallValue
 from betterlite._completion.completion import MODEL
 from betterlite._endpoints.payload import FILE_KEY, plain_value
 from betterlite._responses import stream as responses
@@ -108,7 +102,7 @@ def encode_upload(value: JsonValue, blobs: list[bytes], key: str) -> JsonValue:
         case bool() | float() | str() | int() | None:
             raise TypeError("expected a file or a list of files")
 
-def logit_bias_value(value: CallValue) -> dict[str, JsonValue]:
+def logit_bias_value(value: TextValue) -> dict[str, JsonValue]:
     fields = BIAS.validate_python(value, strict=True)
     return {str(key): bias for key, bias in fields.items()}
 
@@ -139,22 +133,25 @@ def chat_arguments(
 def text_arguments(kwargs: dict[str, TextValue]) -> dict[str, CallValue]:
     arguments: dict[str, CallValue] = {}
     for key, value in kwargs.items():
-        match value:
-            case dict() if key == "logit_bias":
-                arguments[key] = logit_bias_value(value)
-            case dict():
-                arguments[key] = JSON_OBJECT.validate_python(value, strict=True)
-            case object():
-                arguments[key] = value
+        if key == "logit_bias" and value is not None:
+            arguments[key] = logit_bias_value(value)
+        elif completion_args.is_response_format_class(value):
+            arguments[key] = value
+        else:
+            match value:
+                case dict():
+                    arguments[key] = JSON_OBJECT.validate_python(value, strict=True)
+                case object():
+                    arguments[key] = value
     arguments["_litellm_drop_params"] = betterlite.drop_params
     return arguments
 
 def endpoint_request(kwargs: dict[str, CallValue]) -> str:
     request_timeout = kwargs.get("request_timeout")
-    if not is_response_format_class(request_timeout):
+    if not completion_args.is_response_format_class(request_timeout):
         match request_timeout:
-            case TimeoutValues():
-                kwargs["request_timeout"] = timeout_value(request_timeout)
+            case completion_args.TimeoutValues():
+                kwargs["request_timeout"] = completion_args.timeout_value(request_timeout)
             case object():
                 pass
     for key in ("file", "image", "mask", "input_reference", "video"):
@@ -252,13 +249,14 @@ class BoundCall:
             if direct and "response_headers" not in (data := calls.FAILURE.validate_json(str(exc))):
                 if (kind := data["type"]) == "AuthenticationError":
                     raise OpenAIError("Missing credentials for moderation") from exc
-                match data.get("body"):
-                    case {"type": "TypeError"}:
-                        raise TypeError(data["message"]) from exc
-                    case list() | dict() | bool() | float() | str() | int() | None:
-                        if kind in {"Timeout", "APIConnectionError"}:
-                            exception = APITimeoutError if kind == "Timeout" else APIConnectionError
-                            raise exception(request=Request("POST", data["message"])) from exc
+                match data:
+                    case {"body": {"type": "TypeError"}, "message": message}:
+                        raise TypeError(message) from exc
+                    case {"type": "Timeout" | "APIConnectionError", "message": url}:
+                        exception = APITimeoutError if kind == "Timeout" else APIConnectionError
+                        raise exception(request=Request("POST", url)) from exc
+                    case object():
+                        pass
             raise calls.router_error(exc) from exc
         return answer_from(self.call_type, raw, kwargs)
 

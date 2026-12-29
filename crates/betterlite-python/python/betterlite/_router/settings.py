@@ -61,7 +61,7 @@ _Setting: TypeAlias = (
 )
 
 
-class RouterOptions(TypedDict):
+class RouterOptions(TypedDict, closed=True):
     set_verbose: bool
     debug_level: Literal["DEBUG", "INFO"]
     ignore_invalid_deployments: bool
@@ -149,11 +149,12 @@ def deployment_id(group: str, params: Mapping[str, CallValue]) -> str:
     digest = hashlib.sha256(group.encode())
     for key, value in params.items():
         digest.update(key.encode())
-        match value:
+        field = str(value) if arguments.is_response_format_class(value) else value
+        match field:
             case dict():
-                digest.update(json.dumps(value, default=_stable_name).encode())
+                digest.update(json.dumps(field, default=_stable_name).encode())
             case object():
-                digest.update(str(value).encode())
+                digest.update(str(field).encode())
     return digest.hexdigest()
 
 
@@ -177,13 +178,13 @@ def _deployment_param(key: str, value: CallValue) -> JsonValue:
 
 def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> str | None:
     params = row["litellm_params"]
-    for key, value in params.items():
-        match value:
-            case str():
+    for item in params.items():
+        match item:
+            case str() as key, str() as text:
                 if key == "model" and latencies is not None:
-                    latencies[value] = 0
-                if value.startswith("os.environ/"):
-                    name = value.removeprefix("os.environ/")
+                    latencies[text] = 0
+                if text.startswith("os.environ/"):
+                    name = text.removeprefix("os.environ/")
                     raw = os.environ.get(name)
                     flag = raw is not None and raw.strip().lower() in ("true", "false")
                     params[key] = env_bool(name) if flag else raw
@@ -235,7 +236,7 @@ def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
                     continue
                 case "mock_response", ModelResponse() as mock:
                     fields[key] = _model_value(mock)
-                case str(), object():
+                case object():
                     convert = None if value is None else converters.get(key)
                     fields[key] = JSON.validate_python(value) if convert is None else convert(value)
     except (TypeError, ValueError, UnsupportedCallArgumentError) as error:
@@ -251,7 +252,7 @@ def normalize_strategy(strategy: RoutingStrategy | str | None) -> str | None:
             return strategy
 
 
-def _model_value(value: CallValue) -> JsonValue:
+def _model_value(value: _Setting | ModelResponse) -> JsonValue:
     match value:
         case RoutingStrategy():
             return normalize_strategy(value)
@@ -292,8 +293,7 @@ def settings_text(
     except TypeError as error:
         key = "settings"
         try:
-            for name, item in fields.items():
-                key = name
+            for key, item in fields.items():
                 json.dumps(item, default=_model_value)
         except TypeError as cause:
             raise ValueError(f"Unsupported router setting {key}") from cause
