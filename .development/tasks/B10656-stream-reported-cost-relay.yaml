@@ -111,6 +111,7 @@ oracle_cases:
 deviations: []
 out_of_scope:
   - B9694 owns the playground requests. B10651 owns deployment pricing. B2227 owns cost stamping.
+  - "Role and finish-reason bookkeeping around the first and last chunk (a bare stop as the first frame, the role on the first visible delta and on choices other than 0, several choices finishing in one frame), as streaming_handler.py:624-628, 868-880, 970-1028 and 2013-2015 do it: B10672."
 pitfalls:
   - A provider can send usage after finish_reason. Flushing at the stop misses it.
   - A case with cost only on the last frame passes even when the relay forgets every earlier price.
