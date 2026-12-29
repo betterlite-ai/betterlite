@@ -772,12 +772,8 @@ fn follow_preserves_unrelated_id_prefixes_and_clears_pricing_caches() {
     let initial = snapshot(
         r#"{"x":{"litellm_provider":"cohere_chat","mode":"chat","input_cost_per_token":1,"cache_read_input_token_cost":2}}"#,
     );
-    let router = ProxyRouter::build_over(
-        parts("[]"),
-        Arc::new(CatalogStore::from(initial)),
-        RouterMetadata::CostMapOnly,
-    )
-    .unwrap();
+    let store = Arc::new(CatalogStore::from(initial));
+    let router = ProxyRouter::build_over(parts("[]"), store, RouterMetadata::CostMapOnly).unwrap();
     let costs = router.costs();
     let live = router.live_snapshot();
     let lookup = RouterModelInfo {
@@ -787,7 +783,7 @@ fn follow_preserves_unrelated_id_prefixes_and_clears_pricing_caches() {
         snapshot: &live,
         metadata: &RouterMetadata::CostMapOnly,
     };
-    let pricing = PricingLookup {
+    let mut pricing = PricingLookup {
         lookup: &lookup,
         provider: Some("openai"),
     };
@@ -801,6 +797,9 @@ fn follow_preserves_unrelated_id_prefixes_and_clears_pricing_caches() {
         .unwrap()
         .unwrap();
     assert_eq!(row[CACHE], Json::Number(Number::from(2_u64)));
+    pricing.provider = None;
+    let inherited = pricing.get_model_info("cohere/x", &registry.model_cost, &mut keys);
+    assert_eq!(inherited.now_or_never().unwrap(), Some(row));
     let probe = RawValue::from_string(r#"{"key":"probe"}"#.to_owned()).unwrap();
     live.model_info_cache.remember("probe", None, &probe);
     assert_eq!(live.model_info_cache.cache_info().currsize, 1);

@@ -88,31 +88,12 @@ impl ModelInfoLookup for PricingLookup<'_, '_> {
         model_cost: &JsonObject,
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
-        self.lookup
-            .registration_info(model, self.provider, model_cost, keys)
-            .await
-    }
-
-    fn clear_caches(&self) {
-        self.lookup.clear_caches();
-    }
-}
-
-impl RouterModelInfo<'_, '_> {
-    async fn registration_info(
-        &self,
-        model: &str,
-        declared: Option<&str>,
-        model_cost: &JsonObject,
-        keys: &mut ModelCostKeys,
-    ) -> Option<JsonObject> {
         keys.lowercase_index = None;
-        let provider = match self.metadata {
-            RouterMetadata::Replay(azure) => {
-                declared.or_else(|| azure.contains(model).then_some("openai"))
-            }
-            RouterMetadata::SelfHosted(_) | RouterMetadata::CostMapOnly => declared,
-        };
+        let view = self.lookup;
+        let provider = self.provider.or_else(|| match view.metadata {
+            RouterMetadata::Replay(azure) => azure.contains(model).then_some("openai"),
+            RouterMetadata::SelfHosted(_) | RouterMetadata::CostMapOnly => None,
+        });
         let request = MetadataRequest {
             model,
             custom_llm_provider: provider,
@@ -120,15 +101,15 @@ impl RouterModelInfo<'_, '_> {
             api_key: None,
         };
         let static_cost =
-            static_cost_entries(model, provider, self.resolution, self.cost_map, model_cost);
+            static_cost_entries(model, provider, view.resolution, view.cost_map, model_cost);
         let tables = ModelInfoTables {
             record: RecordTables {
-                cost_map: self.cost_map,
+                cost_map: view.cost_map,
                 model_cost: &static_cost,
-                resolution: self.resolution,
-                hf: self.hf,
+                resolution: view.resolution,
+                hf: view.hf,
             },
-            metadata: self.metadata,
+            metadata: view.metadata,
             known: model_cost,
         };
         // registration reads keep their own empty caches; each registration clears the router's read caches
@@ -136,6 +117,10 @@ impl RouterModelInfo<'_, '_> {
         let result = model_info_from_tables(&tables, &request, keys, &cache).await;
         keys.lowercase_index = None;
         result
+    }
+
+    fn clear_caches(&self) {
+        self.lookup.clear_caches();
     }
 }
 
@@ -146,7 +131,11 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
         model_cost: &JsonObject,
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
-        self.registration_info(model, None, model_cost, keys).await
+        let pricing = PricingLookup {
+            lookup: self,
+            provider: None,
+        };
+        pricing.get_model_info(model, model_cost, keys).await
     }
 
     fn clear_caches(&self) {
