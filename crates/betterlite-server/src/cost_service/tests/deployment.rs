@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::http::HeaderMap;
 use betterlite_core::cost::recording::{CostCalculation as _, VertexRegionNormalizer as _};
 use betterlite_core::routes::CallType;
+use betterlite_logging::fields::usage::{Usage, parse::usage_from_mapping};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_vertex::endpoint_target::cost_region::CatalogRegions;
@@ -13,7 +14,7 @@ use super::slot_build::snapshot;
 use super::{chat_usage, dec, hf_response, hidden_fields};
 use crate::app::inference::chat_stream::tests::{WITH_USAGE, billed_stream, booted, config};
 use crate::cost_service::calculation::{RecordedCost, ServiceCost};
-use crate::cost_service::deployment::{CostInputs, cost_request, regional_charge};
+use crate::cost_service::deployment::{CostInputs, calculate, cost_request, regional_charge};
 use crate::cost_service::{NeverCounts, view::ChargeView};
 use crate::state::ServerState;
 
@@ -33,6 +34,16 @@ async fn cost_after_swap(state: &Arc<ServerState>, map: &str) -> Decimal {
     state.shared.model_cost.store(snapshot(map));
     let usage = billed_stream(state, 0, &HeaderMap::new(), WITH_USAGE).await;
     usage.cost.expect("the stream reports its charge")
+}
+
+async fn vertex_charge(state: &ServerState, usage: &Usage) -> Decimal {
+    let hidden = hidden_fields(r#"{"custom_llm_provider":"vertex_ai"}"#);
+    let response = hf_response(usage, Some(&hidden), "gemini-3.5-flash");
+    let inputs = CostInputs::new(JsonObject::new(), Json::Null, response);
+    let empty = JsonObject::new();
+    let deployment = state.executor.deployments.first().unwrap();
+    let bill = cost_request(deployment, &hidden, &inputs, &empty, CallType::Acompletion);
+    calculate(state, 0, bill).await.unwrap().amount
 }
 
 #[tokio::test]
@@ -74,6 +85,48 @@ async fn vertex_deployment_rate_survives_public_price_changes() {
     assert_eq!(cost_after_swap(&state, GLOBAL).await, dec("14"));
     let updated = GLOBAL.replace("token\":1", "token\":2");
     assert_eq!(cost_after_swap(&state, &updated).await, dec("14"));
+}
+
+#[tokio::test]
+async fn deployment_alias_cannot_redirect_a_canonical_vertex_region() {
+    let extra =
+        "      input_cost_per_token: 7\n    model_info:\n      id: vertex_ai/gemini-3.5-pro\n";
+    let (_app, state) = booted(&vertex_config(extra)).await;
+    let catalog = r#"{
+        "vertex_ai/gemini-3.5-flash": {
+            "litellm_provider":"vertex_ai","mode":"chat","supported_regions":["global"],
+            "input_cost_per_token":1,"output_cost_per_token":0
+        },
+        "vertex_ai/gemini-3.5-pro": {
+            "litellm_provider":"vertex_ai","mode":"chat","supported_regions":["us-east5"],
+            "aliases":["vertex_ai/gemini-3.5-flash"],"regional_endpoint_uplift_multiplier":1.5,
+            "input_cost_per_token":2,"output_cost_per_token":0
+        }
+    }"#;
+    state.shared.model_cost.store(snapshot(catalog));
+    // The deployment charges the pro rate but the request still targets the global flash endpoint.
+    assert_eq!(vertex_charge(&state, &chat_usage()).await, dec("70"));
+}
+
+#[rstest]
+#[case::null_falls_back("null", "0.000004")]
+#[case::explicit_zero("0", "0.0000032")]
+#[tokio::test]
+async fn deployment_tier_cache_rate_distinguishes_null_from_zero(
+    #[case] cache_rate: &str,
+    #[case] expected: &str,
+) {
+    let extra = format!(
+        "      tiered_pricing:\n        - range: [0, 10]\n          input_cost_per_token: '4e-07'\n          cache_read_input_token_cost: {cache_rate}\n    model_info:\n      id: {MODEL}\n"
+    );
+    let (_app, state) = booted(&vertex_config(&extra)).await;
+    state.shared.model_cost.store(snapshot(GLOBAL));
+    let fields = hidden_fields(
+        r#"{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,
+        "prompt_tokens_details":{"cached_tokens":2}}"#,
+    );
+    let usage = usage_from_mapping(&fields).unwrap();
+    assert_eq!(vertex_charge(&state, &usage).await, dec(expected));
 }
 
 #[tokio::test]
