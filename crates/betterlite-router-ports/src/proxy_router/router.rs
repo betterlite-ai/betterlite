@@ -12,6 +12,8 @@ use betterlite_models::model_registration::{JsonObject, ModelRegistry};
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::catalog_queries::CatalogQueries;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::deployment_catalog::error::CatalogLookupError;
+use betterlite_router::deployment_catalog::types::{CatalogMatch, LookupRequest};
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
 use betterlite_router::model_catalog_lookup::alias;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
@@ -25,6 +27,7 @@ use serde_json::value::RawValue;
 
 use super::build::{
     BundledTables, CatalogIndexes, hf_client, inferred_names, log_initialized_models,
+    resolve_embedding_candidates,
 };
 use super::construction::{build_catalog, registered_cost_map};
 use super::error::ProxyRouterError;
@@ -212,6 +215,16 @@ impl ProxyRouter {
             access_groups: &self.access_groups,
             group_info: &self.group_info,
         }
+    }
+
+    pub fn resolve_candidates(
+        &self,
+        snapshot: &DeploymentCatalog,
+        indexes: &RouterIndexes,
+        request: &LookupRequest<'_>,
+    ) -> Result<CatalogMatch, CatalogLookupError> {
+        let queries = self.catalog_queries(snapshot, indexes);
+        resolve_embedding_candidates(self, &queries, indexes, request)
     }
 
     // Router.model_group_alias as the policy engine reads it: each alias with the group it resolves to.

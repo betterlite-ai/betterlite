@@ -15,6 +15,7 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::inferred::inferred_provider;
+use betterlite_router::catalog_queries::CatalogQueries;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
@@ -208,10 +209,10 @@ impl CatalogIndexes {
     }
 }
 
-struct EmbeddingView<'a>(
-    &'a RouterIndexes,
-    &'a ProxyRouter,
-    &'a DeploymentCatalog,
+struct EmbeddingView<'router>(
+    &'router RouterIndexes,
+    &'router ProxyRouter,
+    &'router DeploymentCatalog,
     bool,
 );
 impl CandidateView for EmbeddingView<'_> {
@@ -219,22 +220,27 @@ impl CandidateView for EmbeddingView<'_> {
         let group = self.0.routing_groups.callable_group(model)?;
         let priorities = group.model_priorities.as_ref();
         let rows = group.models.iter().flat_map(|name| {
-            let mut rows = all_deployments(self.2, name, team_id);
-            if let Some(order) = priorities.and_then(|levels| levels.get(name)) {
-                for row in &mut rows {
-                    row.litellm_params
-                        .insert("order".to_owned(), Json::Number(Number::from(*order)));
-                }
+            let mut deployments = all_deployments(self.2, name, team_id);
+            let Some(order) = priorities.and_then(|levels| levels.get(name)) else {
+                return deployments;
+            };
+            for row in &mut deployments {
+                row.litellm_params
+                    .insert("order".to_owned(), Json::Number(Number::from(*order)));
             }
-            rows
+            deployments
         });
         Some(rows.collect())
     }
-    fn filter_access_groups(&self, _: &str, rows: Vec<Spec>, _: Option<&str>) -> Vec<Spec> {
-        rows
+    fn filter_access_groups(&self, _: &str, deployments: Vec<Spec>, _: Option<&str>) -> Vec<Spec> {
+        deployments
     }
-    fn filter_reserved(&self, rows: Vec<Spec>, _: Option<&str>) -> Result<Vec<Spec>, LookupError> {
-        Ok(rows)
+    fn filter_reserved(
+        &self,
+        deployments: Vec<Spec>,
+        _: Option<&str>,
+    ) -> Result<Vec<Spec>, LookupError> {
+        Ok(deployments)
     }
     fn default_fallback(&self) -> Option<String> {
         let configured = || first_default_fallback(&self.1.settings.fallbacks);
@@ -245,23 +251,20 @@ impl CandidateView for EmbeddingView<'_> {
         (self.1.inferred)(model)
     }
 }
-impl ProxyRouter {
-    pub fn resolve_candidates(
-        &self,
-        snapshot: &DeploymentCatalog,
-        indexes: &RouterIndexes,
-        request: &LookupRequest<'_>,
-    ) -> Result<CatalogMatch, LookupError> {
-        let model = request.model;
-        let query = self.catalog_queries(snapshot, indexes);
-        let admitted = query.is_recognized_model(model)
-            || snapshot.model_names.iter().any(|name| name.contains('*'));
-        CatalogResolver {
-            catalog: snapshot,
-            model_group_alias: &indexes.alias_targets(),
-            model_alias_map: &BTreeMap::new(),
-            view: &EmbeddingView(indexes, self, snapshot, admitted),
-        }
-        .resolve(request)
+pub(super) fn resolve_embedding_candidates(
+    router: &ProxyRouter,
+    queries: &CatalogQueries<'_>,
+    indexes: &RouterIndexes,
+    request: &LookupRequest<'_>,
+) -> Result<CatalogMatch, LookupError> {
+    let catalog = queries.lookup.catalog;
+    let admitted = queries.is_recognized_model(request.model)
+        || catalog.model_names.iter().any(|name| name.contains('*'));
+    CatalogResolver {
+        catalog,
+        model_group_alias: &indexes.alias_targets(),
+        model_alias_map: &BTreeMap::new(),
+        view: &EmbeddingView(indexes, router, catalog, admitted),
     }
+    .resolve(request)
 }
