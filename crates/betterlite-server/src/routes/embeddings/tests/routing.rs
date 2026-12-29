@@ -338,6 +338,36 @@ async fn evicted_named_cooldown() {
     exhausted(&reader, "emb", "5", LIMITED).await;
 }
 
+#[tokio::test]
+async fn backfill_follows_catalog_order() {
+    let mut ids = large_ids();
+    ids.rotate_left(1);
+    let rows = ids.iter().map(|id| private("emb", id)).collect::<Vec<_>>();
+    let (_redis, reader, writer) = replicas(&rows.join("\n"), None).await;
+    fill(&writer, Some("a")).await;
+    exhausted(&reader, "emb", "11", LIMITED).await;
+    let service = &reader.token_limits.as_ref().unwrap().cooldowns;
+    let local = service.local_cooling_ids(&ids).unwrap();
+    assert_eq!(local, ids.into_iter().skip(1).collect::<Vec<_>>());
+}
+
+async fn fill_long_cooldowns(runtime: &Runtime) {
+    for index in 0..200_u16 {
+        cool(runtime, &format!("z{index}"), 900.0_f64).await;
+    }
+}
+
+#[tokio::test]
+async fn evict_before_promotion() {
+    let (_redis, reader, writer) = large_pool(Some("a")).await;
+    fill_long_cooldowns(reader.token_limits.as_ref().unwrap()).await;
+    cool(&writer, "a", 37.0_f64).await;
+    // The catalog reread restores the displaced local hit and still returns its snapshot of a.
+    let message = exhausted(&reader, "emb", "37", COOLING).await;
+    assert!(message.contains(r#""z0""#));
+    assert!(message.contains(r#""a""#));
+}
+
 struct DelayedRead {
     store: StoreCooldowns,
     now: Arc<AtomicU32>,
