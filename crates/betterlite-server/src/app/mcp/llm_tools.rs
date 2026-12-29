@@ -5,7 +5,7 @@ mod listing;
 mod ports;
 mod tests;
 
-use super::state::McpState;
+use super::{rest::tools::Ports, state::McpState};
 use crate::{
     guardrails::post_call_hooks::PostCallServices,
     mcp_proxy_hooks::ProxyLoggingHooks,
@@ -18,7 +18,9 @@ use betterlite_core::api::{
     responses_mcp_selection::records::SelectionSettings,
 };
 use betterlite_mcp::{allowed_union::UnionError, server_record::MCPServer};
+use betterlite_server_mcp::mcp::ops_scoping::denial::ErrorDetail;
 use std::marker::PhantomData;
+use std::sync::OnceLock;
 use std::sync::{Arc, Weak};
 
 // The SDK uses opaque JSON for discovery. Only the key captured at admission grants access.
@@ -27,6 +29,7 @@ pub(crate) struct McpLlmTools<A = UserAPIKeyAuth> {
     shared: Weak<Shared>,
     pub(crate) timeout: std::time::Duration,
     servers: Arc<[MCPServer]>,
+    pub(crate) denied: Arc<OnceLock<ErrorDetail>>,
     pub(crate) execution: Settings,
     hooks: Arc<ProxyLoggingHooks>,
     post: Option<Arc<PostCallServices>>,
@@ -58,6 +61,7 @@ impl<A> McpLlmTools<A> {
             timeout: std::time::Duration::from_secs(300),
             shared: Arc::downgrade(&state.shared),
             servers: Arc::default(),
+            denied: Arc::default(),
             execution: sections.responses_mcp_execute,
             post: hooks::services(state, &hooks).map(Arc::new),
             hooks,
@@ -77,6 +81,14 @@ impl<A> McpLlmTools<A> {
             .upgrade()
             .and_then(|state| state.mcp_area.get().cloned())
             .ok_or_else(|| UnionError::Failed("MCP is unavailable".to_owned()))
+    }
+    fn services(&self) -> Result<Ports, UnionError> {
+        let area = self.area()?;
+        let upstream = area.upstream.as_ref().map_err(ports::failed)?;
+        area.server
+            .upgrade()
+            .and_then(|state| Ports::build(&area, &state, upstream))
+            .ok_or_else(|| UnionError::Failed("MCP services unavailable".to_owned()))
     }
     pub(crate) async fn snapshot(&mut self, area: &McpState) {
         let live = area.core.registry.servers.read().await;

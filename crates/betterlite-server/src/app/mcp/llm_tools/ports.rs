@@ -79,8 +79,7 @@ impl<A: Clone + Send + Sync> McpToolListing for McpLlmTools<A> {
         &self,
         input: &ToolListingRequest<'_, A>,
     ) -> Result<Vec<McpTool>, UnionError> {
-        let area = self.area()?;
-        listing::list(&area, self.key.as_deref(), input).await
+        listing::list(self, input).await
     }
     async fn allowed_servers(
         &self,

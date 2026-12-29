@@ -1,46 +1,42 @@
-use super::ports::{failed, permissions};
-use crate::app::mcp::{
-    identity::access::registry::union, state::McpState, upstream::listing::Listing,
+use super::{
+    McpLlmTools,
+    ports::{failed, permissions},
 };
-use betterlite_auth::{admitted_key::key_identity, resolved_key::auth::UserAPIKeyAuth as Auth};
+use crate::app::mcp::{identity::access::registry::union, state::McpState};
+use betterlite_auth::{
+    resolved_key::auth::UserAPIKeyAuth as Auth, source_auth::with_explicit_grants_only,
+};
 use betterlite_core::api::{
     responses_mcp_discovery::ToolListingRequest,
     responses_mcp_selection::records::McpPermissionContext,
 };
 use betterlite_db::mcp::table_access::store::McpTableStore;
-use betterlite_mcp::registry::permissions::PermissionExpansion as _;
 use betterlite_mcp::{
-    access_group_servers::servers_from_access_groups, allowed_union::UnionError,
-    credentials::AuthValue, outbound_credentials::collaborators::OAuthTokenStore as _,
-    registry::tool_owner::server_exposes_tool, request_context::McpContext,
-    server_record::MCPServer, tools::schemas::McpTool,
+    access::{AccessScope, ServerAccess},
+    access_group_servers::servers_from_access_groups,
+    allowed_union::UnionError,
+    registry::permissions::PermissionExpansion as _,
+    server_record::MCPServer,
+    tools::schemas::McpTool,
 };
+use betterlite_models::decisions::Json;
 use betterlite_redis::config_sync::publish::redis_config_change_publisher;
 use betterlite_server_mcp::mcp::{
-    catalog_guard::types::MCPTool,
-    ops_auth::{
-        HeaderInput, ServerAuth,
-        byok::{ByokChecks, DatabaseRead},
-    },
+    catalog_guard::headers::HeaderSanitizeContext,
+    ops_auth::{HeaderInput, byok::ByokChecks},
     ops_listing::{
-        Operations, Request,
-        backend::{Backend, DiscoveryItems, DiscoveryKind, ServerCall},
-        credentials::StoredCredentials,
-        logging::Disabled,
+        Request,
+        error::OperationsError,
+        logging::{Disabled, SpendLog},
         scope::Scope,
     },
     ops_scoping::{
-        denial::Denial,
-        resolution::{ScopeError, ScopeRequest, allowed_servers},
+        denial::{Denial, denied_access},
+        resolution::{ScopeError, ScopeRequest, allowed_servers, reachable_servers},
     },
-    tool_listing::{
-        ListingRequest,
-        error::{Failure, ListingError, map_failure},
-    },
-    upstream_client::Caller,
 };
 use secrecy::SecretString;
-use std::{collections::BTreeMap, sync::PoisonError};
+use std::collections::BTreeMap;
 
 pub(super) fn raw(headers: Option<&BTreeMap<String, String>>) -> Vec<(String, SecretString)> {
     headers
@@ -93,15 +89,23 @@ pub(super) async fn servers(
         policy: &registry.prefixes,
     };
     let union_view = union(&view);
-    let mut allowed = Box::pin(allowed_servers(&union_view, key, &request, groups)).await?;
     if let Some(ids) = scope
+        .filter(|scope| scope.explicit_grants_only)
         .and_then(|s| s.object_permission.as_ref())
         .and_then(|row| row.mcp_servers.0.as_ref())
     {
         let expanded = union_view.registry.expand_permission_list(ids);
-        allowed.retain(|server| expanded.contains(&server.fields.server_id));
+        let mut granted = Box::pin(union_view.allowed_servers(key, None)).await?;
+        granted.retain(|id| expanded.contains(id));
+        let access = ServerAccess {
+            server_ids: granted,
+            scope: AccessScope::Scoped,
+        };
+        let scoped = key.cloned().map(with_explicit_grants_only);
+        let allowed = Box::pin(union_view.allowed_servers(scoped.as_ref(), Some(access))).await?;
+        return Ok(reachable_servers(union_view.registry, &allowed, None));
     }
-    Ok(allowed)
+    Box::pin(allowed_servers(&union_view, key, &request, groups)).await
 }
 pub(super) struct Access<'a>(
     pub(super) &'a McpState,
@@ -110,7 +114,15 @@ pub(super) struct Access<'a>(
 impl Scope for Access<'_> {
     type Error = UnionError;
     async fn servers(&self, r: &Request<'_>) -> Result<Vec<MCPServer>, Denial> {
-        Ok(servers(self.0, r.headers.auth, r.names, self.1).await?)
+        let selected = servers(self.0, r.headers.auth, r.names, self.1).await?;
+        if let Some(names) = r.names
+            && !names.is_empty()
+            && selected.is_empty()
+        {
+            let probe = servers(self.0, r.headers.auth, r.names, self.1);
+            return Err(denied_access(names, None, probe, &self.0.core.registry.prefixes).await);
+        }
+        Ok(selected)
     }
     async fn tools(
         &self,
@@ -118,7 +130,14 @@ impl Scope for Access<'_> {
         auth: Option<&Auth>,
     ) -> Result<Option<Vec<String>>, UnionError> {
         let id = &server.fields.server_id;
-        let allowed = permissions(self.0, id, auth).await?;
+        let effective = auth.cloned().map(|key| {
+            if self.1.is_some_and(|scope| scope.explicit_grants_only) {
+                with_explicit_grants_only(key)
+            } else {
+                key
+            }
+        });
+        let allowed = permissions(self.0, id, effective.as_ref()).await?;
         let grants = self
             .1
             .and_then(|scope| scope.object_permission.as_ref())
@@ -133,58 +152,21 @@ impl Scope for Access<'_> {
         Ok(Some(tools))
     }
 }
-pub(super) struct Catalog<'a>(pub(super) &'a Listing);
-impl Backend for Catalog<'_> {
-    async fn tools(
-        &self,
-        call: ServerCall<'_, '_>,
-        context: &mut McpContext,
-    ) -> Result<Vec<MCPTool>, ListingError> {
-        let auth = call.headers.auth.map(|header| match header {
-            ServerAuth::Token(t) => AuthValue::Text(t),
-            ServerAuth::Headers(h) => AuthValue::Headers(h),
-        });
-        let req = call.request;
-        let input = ListingRequest {
-            mcp_auth_header: auth.as_ref(),
-            extra_headers: call.headers.extra.unwrap_or_default(),
-            add_prefix: true,
-            caller: Caller {
-                auth: req.headers.auth,
-                raw_headers: req.headers.raw,
-                client_ip: req.client_ip,
-                root_path: req.root_path,
-            },
-            oauth2_headers: req.headers.oauth,
-            logging: None,
-        };
-        let tools = Box::pin(self.0.server_tools(call.server, &input, context)).await?;
-        serde_json::to_value(tools)
-            .and_then(serde_json::from_value)
-            .map_err(|error| map_failure(Failure::Json(error), &call.server.fields.name, false))
-    }
-    async fn discover(&self, _kind: DiscoveryKind, _call: ServerCall<'_, '_>) -> DiscoveryItems {
-        DiscoveryItems::default()
-    }
-    fn exposes(&self, server: &MCPServer, name: &str) -> bool {
-        let owners = self.0.owners.lock().unwrap_or_else(PoisonError::into_inner);
-        server_exposes_tool(server, name, &owners, &self.0.prefix_policy)
-    }
-}
+
 pub(super) async fn list<A: Sync>(
-    area: &McpState,
-    key: Option<&Auth>,
+    adapter: &McpLlmTools<A>,
     input: &ToolListingRequest<'_, A>,
 ) -> Result<Vec<McpTool>, UnionError> {
+    let area = adapter.area()?;
+    let services = adapter.services()?;
     let upstream = area.upstream.as_ref().map_err(failed)?;
-    let headers = raw(input.raw_headers);
     let request = Request {
         headers: HeaderInput {
             per_server: input.mcp_server_auth_headers,
             fallback: input.mcp_auth_header,
             oauth: None,
-            raw: &headers,
-            auth: key,
+            raw: &raw(input.raw_headers),
+            auth: adapter.key.as_deref(),
             scope: None,
         },
         names: input.servers,
@@ -192,43 +174,42 @@ pub(super) async fn list<A: Sync>(
         root_path: &upstream.clients.settings.scalar_root_path,
         proxy_mode: false,
     };
-    if input.log_list_tools_to_spendlogs {
-        tracing::debug!(source=input.list_tools_log_source,trace_id=input.litellm_trace_id,tags=?input.request_tags,"listing MCP tools");
-    }
-    collect(area, &request, input.permissions).await
-}
-async fn collect(
-    area: &McpState,
-    request: &Request<'_>,
-    scope: Option<&McpPermissionContext>,
-) -> Result<Vec<McpTool>, UnionError> {
-    let upstream = area.upstream.as_ref().map_err(failed)?;
-    let registry = &area.core.registry;
-    let cipher = &registry.parts.cipher;
-    let store = rows(area)?;
-    let database = store.as_ref().map(|rows| DatabaseRead { rows, cipher });
-    let resolve = |server: MCPServer, auth: Option<Auth>, _tokens| async move {
-        let user = key_identity(auth.as_ref()?).user_id?;
-        let tokens = &area.tokens.caches.oauth;
-        let stored = tokens.fetch(user, &server.fields.server_id).await;
-        stored.ok().flatten().map(|token| token.access_token)
+    let scope = Access(&area, input.permissions);
+    let result = if input.log_list_tools_to_spendlogs {
+        let tags: Vec<_> = input
+            .request_tags
+            .iter()
+            .filter_map(|tag| {
+                if let Json::Text(text) = tag {
+                    Some(text.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let log = SpendLog {
+            sink: &services,
+            source: Some(input.list_tools_log_source),
+            trace_id: input.litellm_trace_id,
+            tags: Some(&tags),
+            header_policy: HeaderSanitizeContext {
+                upstream_credential_names: &adapter.credential_names(),
+                identity_header_names: &adapter.identity_headers,
+                custom_key_header_name: adapter.key_header.as_deref(),
+                client_side_auth_header_name: &adapter.settings.header_name,
+            },
+        };
+        Box::pin(services.model_tools(&request, scope, log)).await
+    } else {
+        Box::pin(services.model_tools(&request, scope, Disabled)).await
     };
-    let operations = Operations {
-        credentials: StoredCredentials {
-            rows: store.as_ref(),
-            cipher,
-            byok: byok(area, database.as_ref(), request.root_path),
-            resolve,
-        },
-        source: Catalog(&upstream.listing),
-        access: Access(area, scope),
-        log: Disabled,
-        prefixes: registry.prefixes.clone(),
-        timeout: upstream.listing.timeout,
-    };
-    let pending = Box::pin(operations.get_tools(request));
-    let catalog = pending.await.map_err(failed)?;
-    serde_json::to_value(catalog.tools)
+    let tools = result.map_err(|error| {
+        if let OperationsError::Scope(Denial::Forbidden { detail }) = &error {
+            let _first = adapter.denied.set(detail.clone());
+        }
+        failed(error)
+    })?;
+    serde_json::to_value(tools)
         .and_then(serde_json::from_value)
         .map_err(failed)
 }

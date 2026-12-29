@@ -34,7 +34,7 @@ use betterlite_server_mcp::mcp::{
     catalog_guard::headers::HeaderSanitizeContext,
     ops_auth::byok::DatabaseRead,
     ops_scoping::tools::resolve_display_name,
-    tool_call::{ToolCall, ToolCalls, credentials::OAuthRead, limits::CallLimits, resolve::Lookup},
+    tool_call::{ToolCall, ToolCalls, credentials::OAuthRead, resolve::Lookup},
 };
 use chrono::{DateTime, Utc};
 use std::sync::{Arc, PoisonError};
@@ -208,7 +208,7 @@ async fn dispatch<A: Send + Sync>(
         clients: &upstream.clients,
         byok: byok(area, db.as_ref(), request.root_path),
         oauth: oauth.as_ref(),
-        limits: &CallLimits::default(),
+        limits: &area.limits,
         registry: &registry.tools,
         runtime: Arc::clone(&upstream.runtime),
         instructions: &upstream.listing.instructions,

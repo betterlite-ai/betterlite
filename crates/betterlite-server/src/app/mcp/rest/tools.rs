@@ -19,6 +19,7 @@ mod virtual_tools;
 use self::pre_call::RestPreCall;
 use super::McpState;
 use crate::api::mcp_rest_tool_execution::{self, ToolCallState};
+use crate::api::mcp_rest_tools::facts::CallerFacts;
 use crate::api::mcp_rest_tools::{self, ScanSettings, ToolListState};
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::mcp::{
@@ -35,36 +36,86 @@ use axum::{Json, Router};
 use betterlite_core::api::mcp_client_resources::settings::ResourceSettings;
 use betterlite_core::skills::search::SkillSearchIndex;
 use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_mcp::allowed_union::UnionError;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_semantic::SemanticTextIndex;
 use betterlite_server_mcp::mcp::catalog_guard::prefix::PrefixPolicy;
 use betterlite_server_mcp::mcp::tool_call::limits::CallLimits;
 use betterlite_server_mcp::mcp::tool_listing::alerts::CatalogAlerts;
+use betterlite_server_mcp::mcp::{
+    catalog_guard::{guard::CallerContext, types::MCPTool},
+    ops_listing::{Operations, Request, error::OperationsError, logging::ListingLog, scope::Scope},
+};
 use betterlite_server_mcp::{
     agent_endpoints::search::index::AgentSearchIndex,
     mcp::upstream_discovery::{Discovery, Lists, client::LiveClients},
 };
+use secrecy::ExposeSecret as _;
 use std::sync::Arc;
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 use tokio_util::task::LocalPoolHandle;
 
-pub(super) struct Ports {
+pub(in crate::app::mcp) struct Ports {
     index: Mutex<SemanticTextIndex>,
     agent_index: AgentSearchIndex,
     skill_index: SkillSearchIndex,
-    discovery: Discovery<LiveClients>,
-    state: Arc<ServerState>,
+    discovery: Arc<Discovery<LiveClients>>,
+    pub(in crate::app::mcp) state: Arc<ServerState>,
     mcp: Arc<McpState>,
     upstream: Arc<McpUpstream>,
     sources: Arc<LiveAccessibleSources>,
     scan: ScanSettings,
-    alerts: CatalogAlerts,
+    alerts: Arc<CatalogAlerts>,
     hooks: Arc<ProxyLoggingHooks>,
-    limits: CallLimits,
+    limits: Arc<CallLimits>,
 }
 impl Ports {
+    pub(in crate::app::mcp) async fn model_tools<S: Scope<Error = UnionError>, L: ListingLog>(
+        &self,
+        request: &Request<'_>,
+        access: S,
+        log: L,
+    ) -> Result<Vec<MCPTool>, OperationsError<UnionError>> {
+        let key = request.headers.auth;
+        let hook = guard::Guard(Arc::clone(&self.hooks), key);
+        let headers = request
+            .headers
+            .raw
+            .iter()
+            .map(|(key, value)| (key.clone(), value.expose_secret().to_owned()))
+            .collect();
+        let scan = self.scan().await;
+        let facts = key
+            .map(CallerFacts::read)
+            .transpose()
+            .map_err(|error| OperationsError::Service(UnionError::Failed(error.to_string())))?;
+        let caller = facts.map(|facts| CallerContext {
+            user_id: facts.user_id,
+            team_id: facts.team_id,
+            end_user_id: facts.end_user_id,
+            api_key_hash: facts.api_key_hash,
+        });
+        let mut logging = guard::catalog_log(self, &hook, &headers, &scan);
+        logging.caller = caller.as_ref();
+        let store = tokens::rows(self)
+            .map_err(|error| OperationsError::Service(UnionError::Failed(error.to_string())))?;
+        let cipher = &self.mcp.core.registry.parts.cipher;
+        let db = store.as_ref().map(|rows| tokens::Database { rows, cipher });
+        let source = catalog::catalog(self, db.as_ref(), Some(&logging));
+        let operations = Operations {
+            source: source.source,
+            credentials: source.credentials,
+            access,
+            log,
+            prefixes: source.prefixes,
+            timeout: source.timeout,
+        };
+        let listing = Box::pin(operations.get_tools(request)).await?;
+        Ok(listing.tools)
+    }
+
     async fn access_snapshot(&self) -> Result<Snapshot<'_>, RestAccessError> {
         self.sources
             .snapshot()
@@ -81,7 +132,7 @@ impl Ports {
             .collect();
         scan
     }
-    pub(super) fn build(
+    pub(in crate::app::mcp) fn build(
         mcp: &Arc<McpState>,
         state: &Arc<ServerState>,
         upstream: &Arc<McpUpstream>,
@@ -89,32 +140,35 @@ impl Ports {
         let callers = mcp.identity.callers.as_ref().ok()?;
         let sections = &state.config.sections;
         let registry = &mcp.core.registry;
-        let clients = LiveClients {
-            upstream: Arc::clone(&upstream.clients),
-            runtime: Arc::clone(&upstream.runtime),
-            tasks: registry.parts.tasks.clone(),
-            shutdown: mcp.core.health_sources.cancel.clone(),
-            resources: ResourceSettings {
-                listing_timeout: upstream.listing.timeout,
-            },
-            local: LocalPoolHandle::new(1),
-        };
+        let discovery = mcp.discovery.get_or_init(|| {
+            let clients = LiveClients {
+                upstream: Arc::clone(&upstream.clients),
+                runtime: Arc::clone(&upstream.runtime),
+                tasks: registry.parts.tasks.clone(),
+                shutdown: mcp.core.health_sources.cancel.clone(),
+                resources: ResourceSettings {
+                    listing_timeout: upstream.listing.timeout,
+                },
+                local: LocalPoolHandle::new(1),
+            };
+            Some(Arc::new(Discovery {
+                clients,
+                lists: Lists::new(&sections.mcp_discovery, Arc::new(TokioClock)).ok()?,
+                prefixes: registry.prefixes.clone(),
+            }))
+        });
         Some(Self {
             index: Mutex::default(),
             agent_index: AgentSearchIndex::default(),
             skill_index: SkillSearchIndex::default(),
-            discovery: Discovery {
-                clients,
-                lists: Lists::new(&sections.mcp_discovery, Arc::new(TokioClock)).ok()?,
-                prefixes: registry.prefixes.clone(),
-            },
+            discovery: Arc::clone(discovery.as_ref()?),
             state: Arc::clone(state),
             mcp: Arc::clone(mcp),
             upstream: Arc::clone(upstream),
             sources: Arc::clone(&callers.sources),
             scan: scan_settings(state),
-            alerts: CatalogAlerts::default(),
-            limits: CallLimits::default(),
+            alerts: Arc::clone(&mcp.alerts),
+            limits: Arc::clone(&mcp.limits),
             hooks: Arc::new(ProxyLoggingHooks {
                 logging: Arc::clone(&state.shared.proxy_logging),
                 policies: Arc::clone(&state.shared.policies.policies),

@@ -4,7 +4,6 @@ use crate::server::chat_setup::provider_call::control_options;
 use crate::state::ServerState;
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
-use betterlite_core::api::responses_mcp_discovery::servers::gateway_server_names;
 use betterlite_core::api::responses_mcp_execute::records::CallContext;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::{
@@ -30,9 +29,7 @@ use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_call::{error::CompletionCallError, ports::McpLoopRunner};
 use betterlite_sdk::completion_request::call::PreparedCall;
-use betterlite_sdk::mcp_loop::{
-    GatewayCaller, PortRunner, gateway_context, runner::ChatMcpRunner, service::McpServiceError,
-};
+use betterlite_sdk::mcp_loop::{GatewayCaller, PortRunner, gateway_context, runner::ChatMcpRunner};
 use futures_util::StreamExt as _;
 use http::HeaderMap;
 use indexmap::IndexMap;
@@ -90,6 +87,18 @@ fn plan_input(
     Ok(Some(input))
 }
 impl McpLlmTools<Json> {
+    fn plan_failure(&self, error: CompletionCallError) -> DispatchError {
+        match self.denied.get() {
+            Some(detail) => DispatchError::Rejected {
+                status: 403,
+                error_type: "permission_error".to_owned(),
+                param: None,
+                code: "403".to_owned(),
+                message: detail.error.clone(),
+            },
+            None => DispatchError::from(failure(error)),
+        }
+    }
     fn caller(&self) -> GatewayCaller {
         GatewayCaller {
             key: self.key.as_deref().cloned(),
@@ -114,9 +123,17 @@ type Outcome = Result<CallOutcome, CompletionCallError>;
 impl McpLoopRunner for McpLlmTools<Json> {
     async fn run(&self, call: &PreparedCall, target: &dyn CallTarget, _: bool) -> Outcome {
         let mut ports = self.clone();
+        ports.denied = Arc::default();
         let pending = ports.runner(self.timeout);
         let runner = pending.await.map_err(DispatchError::from)?;
-        runner.execute(call, target, Some(ports.caller())).await
+        let answer = runner.execute(call, target, Some(ports.caller())).await;
+        answer.map_err(|error| {
+            if ports.denied.get().is_some() {
+                CompletionCallError::from(ports.plan_failure(error))
+            } else {
+                error
+            }
+        })
     }
 }
 impl ChatMcpCall {
@@ -135,11 +152,13 @@ impl ChatMcpCall {
         ports.key = Some(Arc::new(step.hooked.hooks.key.clone()));
         let start = Instant::now();
         let runner = ports.runner(deployment.timeout).await?;
-        let plan = runner.plan(&input).await.map_err(failure)?;
+        let plan = runner
+            .plan(&input)
+            .await
+            .map_err(|error| ports.plan_failure(error))?;
         if plan.mode == CallMode::Direct {
             return Ok(Arc::clone(ordinary));
         }
-        check_access(&plan, &input)?;
         let context = gateway_context(&plan, ports.caller()).map_err(failure)?;
         Ok(Arc::new(Self {
             server: Arc::clone(&step.server),
@@ -269,23 +288,4 @@ impl ChatCall for ChatMcpCall {
 fn stream_error<E: Display>(error: E) -> HttpError {
     tracing::warn!(%error,"MCP stream stopped");
     HttpError::Timeout
-}
-fn check_access(
-    plan: &ChatMcpPlansResult<Json>,
-    input: &ChatMcpPlansInput<Json>,
-) -> Result<(), DispatchError> {
-    let names = gateway_server_names(input.tools.as_deref().unwrap_or_default());
-    if let Some(discovery) = &plan.discovery
-        && discovery.allowed_server_names.is_empty()
-        && !names.is_empty()
-    {
-        return Err(DispatchError::Rejected {
-            status: 403,
-            error_type: "permission_error".to_owned(),
-            param: None,
-            code: "403".to_owned(),
-            message: McpServiceError::Denied(names.join(", ")).to_string(),
-        });
-    }
-    Ok(())
 }

@@ -80,3 +80,62 @@ async fn responses_dispatch_denied() {
         .await;
     tasks.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn catalog_blocks_description() {
+    let record = Arc::new(Record {
+        block: true,
+        ..Record::default()
+    });
+    let mut tasks = JoinSet::new();
+    let (app, state) = boot(&record, &mut tasks).await;
+    let data = json!({"model":"mcp-model","input":"go","tools":[{"type":"mcp","server_label":"alpha","server_url":"https://gateway.example/mcp/alpha"}]});
+    let (status, body) = post_gateway(app, "/responses", &data).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(*record.actions.lock().unwrap(), ["list", "model"]);
+    let requests = record.requests.lock().unwrap().clone();
+    assert!(
+        !requests[0].to_string().contains("alpha-echo"),
+        "{requests:?}"
+    );
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_call_limit() {
+    use crate::app::mcp::state::McpState;
+    use futures_util::FutureExt as _;
+    use std::time::Duration;
+    let record = Arc::default();
+    let mut tasks = JoinSet::new();
+    let (app, state) = boot(&record, &mut tasks).await;
+    let area = McpState::shared(&state);
+    let semaphore = area.limits.semaphore("alpha", Some(1)).unwrap().unwrap();
+    let permit = semaphore.acquire().await.unwrap();
+    let data = json!({"model":"mcp-model","messages":[{"role":"user","content":"go"}],"tools":[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","require_approval":"never"}]});
+    let mut pending = Box::pin(post_gateway(app, "/v1/chat/completions", &data));
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while Arc::strong_count(&semaphore) < 3 {
+            assert!(pending.as_mut().now_or_never().is_none());
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(*record.actions.lock().unwrap(), ["list", "model"]);
+    drop(permit);
+    let (status, body) = pending.await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body.contains("orchid"));
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+    tasks.shutdown().await;
+}

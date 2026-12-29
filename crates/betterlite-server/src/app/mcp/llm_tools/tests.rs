@@ -2,7 +2,7 @@
 mod access;
 use super::{
     execution::Progress,
-    listing::{Access, Catalog, raw, rows},
+    listing::{Access, raw, rows},
 };
 use crate::{
     app::mcp::state::McpState,
@@ -18,8 +18,7 @@ use betterlite_core::api::{
 };
 use betterlite_mcp::client::tools::progress::ProgressHost as _;
 use betterlite_server_mcp::mcp::{
-    ops_listing::{backend::Backend as _, scope::Scope as _},
-    tool_precheck::checks::KeyTeamToolAccess as _,
+    ops_listing::scope::Scope as _, tool_precheck::checks::KeyTeamToolAccess as _,
 };
 use indexmap::IndexMap;
 use secrecy::ExposeSecret as _;
@@ -83,6 +82,7 @@ use tower::ServiceExt as _;
 struct Record {
     actions: Mutex<Vec<&'static str>>,
     requests: Mutex<Vec<JsonValue>>,
+    block: bool,
     fail: bool,
     rate_limit: bool,
 }
@@ -225,7 +225,7 @@ async fn boot(record: &Arc<Record>, tasks: &mut JoinSet<()>) -> (Router, Arc<Ser
     tasks.spawn(async move {
         axum::serve(listener, upstream).await.unwrap();
     });
-    let source = format!(
+    let mut source = format!(
         "model_list:
   - model_name: mcp-model
     litellm_params: {{model: openai/gpt-4o, api_base: 'http://{addr}', api_key: sk-provider}}
@@ -243,6 +243,18 @@ mcp_servers:
     allow_all_keys: false
 "
     );
+    if record.block {
+        source.push_str(
+            "guardrails:
+  - guardrail_name: filter
+    litellm_params:
+      guardrail: litellm_content_filter
+      mode: pre_call
+      default_on: true
+      blocked_words: [{keyword: hello, action: BLOCK}]
+",
+        );
+    }
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -256,6 +268,7 @@ mcp_servers:
     )
     .unwrap();
     let mut servers = json!({"alpha":{"server_id":"alpha","transport":"http","url":format!("http://{addr}/mcp"),"available_on_public_internet":true,"allow_all_keys":false}});
+    servers["alpha"]["max_concurrent_requests"] = json!(1);
     if record.fail {
         servers["alpha"]["timeout"] = json!(1.0_f64);
     }
@@ -275,6 +288,15 @@ mcp_servers:
     let (app, state) = application(&config, chat, Arc::new(values), &TaskTracker::new())
         .await
         .unwrap();
+    if record.block {
+        use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
+        start_from_config(
+            &state.shared.guardrails.runtime,
+            &config.sections.guardrail_params,
+        )
+        .await
+        .unwrap();
+    }
     start(&state).await.unwrap();
     // The REST mount indexes tool owners at startup. Count only request-time discovery.
     let registry = &state.shared.mcp_registry;
@@ -450,6 +472,7 @@ async fn chat_tool_failure() {
     let record = Arc::new(Record {
         actions: Mutex::default(),
         requests: Mutex::default(),
+        block: false,
         fail: true,
         rate_limit: false,
     });
@@ -774,16 +797,6 @@ async fn registry_and_headers() {
         .unwrap()
         .unwrap();
     assert_eq!(owner.fields.server_id, "alpha");
-    let listing = &area.upstream.as_ref().unwrap().listing;
-    listing
-        .owners
-        .lock()
-        .unwrap()
-        .mapping
-        .insert(String::from("echo"), String::from("alpha"));
-    let catalog = Catalog(listing);
-    assert!(catalog.exposes(&server, "echo"));
-    assert!(!catalog.exposes(&server, "other"));
     let auth = caller(
         r#"{"user_id":"member","object_permission":{"object_permission_id":"permissions","mcp_servers":["alpha"],"mcp_tool_permissions":{"alpha":["echo"]}}}"#,
     );
@@ -863,6 +876,7 @@ async fn responses_dispatch_failure() {
     let record = Arc::new(Record {
         actions: Mutex::default(),
         requests: Mutex::default(),
+        block: false,
         fail: true,
         rate_limit: false,
     });

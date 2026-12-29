@@ -29,10 +29,14 @@ use betterlite_logging::logging_state::{
     correlation::{CorrelationContext, CorrelationSettings, CorrelationSetup},
 };
 use betterlite_models::controls::json_value::JsonValue;
+use betterlite_server_mcp::mcp::ops_scoping::denial::ErrorDetail;
 use chrono::Utc;
 use rust_decimal::Decimal;
+use std::sync::OnceLock;
 use std::{sync::Arc, time::Duration};
 use uuid::Uuid;
+
+pub(super) type Denied = Arc<OnceLock<ErrorDetail>>;
 
 #[derive(Debug, thiserror::Error)]
 pub(super) enum RoundError {
@@ -116,9 +120,10 @@ impl Provider {
         }
         Some(copy)
     }
-    pub(super) async fn interception(&self) -> impl CreateInterception<()> {
+    pub(super) async fn interception(&self, denied: Denied) -> impl CreateInterception<()> {
         let area = McpState::shared(&self.server);
         let mut ports: McpLlmTools = McpLlmTools::from_state(&self.server);
+        ports.denied = denied;
         ports.snapshot(&area).await;
         ports.key = Some(Arc::new(self.auth.clone()));
         let timeout = self.deployment.timeout;

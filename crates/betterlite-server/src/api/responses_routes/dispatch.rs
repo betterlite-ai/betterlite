@@ -1,4 +1,5 @@
 use super::answer::RequestLog;
+use super::mcp_calls::Denied;
 use super::provider::Provider;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::SuccessExit;
@@ -115,10 +116,24 @@ impl ResponsesCall for Pipeline {
             state: &mut logging,
             env: &env,
         };
-        let answered = self.provider.invoke(call, &mut log).await;
+        let denied = Denied::default();
+        let answered = self
+            .provider
+            .invoke(call, &mut log, Arc::clone(&denied))
+            .await;
         // the route's exits log on this state after the call, a failed call's included
         *self.logging.lock().unwrap_or_else(PoisonError::into_inner) = Some(logging);
-        answered.map_err(|error| self.error(&error))
+        answered.map_err(|error| match denied.get() {
+            Some(detail) => ResponsesFailure {
+                status: 403,
+                error_type: Some("permission_error".to_owned()),
+                param: None,
+                code: Some("403".to_owned()),
+                message: detail.error.clone(),
+                not_built: None,
+            },
+            None => self.error(&error),
+        })
     }
 }
 
