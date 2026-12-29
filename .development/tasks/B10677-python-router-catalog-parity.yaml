@@ -189,7 +189,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "Router.update_settings state after a failed update (which settings stay applied, timeout and max_retries after a cooldown or strategy error, the strategy baseline after a direct routing_strategy assignment) and get_settings returning None for fallback lists cleared with None: B10694. This task keeps main's behavior there."
+  - "All Router runtime settings changes after construction (update_settings, reset, get_settings, _init_catalog and the native settings snapshot, fallback lists omitted, empty or cleared, model_list metadata such as supported_environments kept across updates, the state after a failed update): B10694. This task keeps main's settings code and covers catalog selection only."
   - B10671 owns selection error model names. Preserve its sync, async and delegated cases.
   - B162 owns the rest of the catalog bridge. Leave the shared lookup, selection and runtime settings implementations to B302, B016 and B9711.
 pitfalls:
