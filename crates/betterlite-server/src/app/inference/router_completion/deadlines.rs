@@ -117,7 +117,12 @@ impl DeploymentClients for TimedClients {
     fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
         self.inner.update(deployment, request)?;
         // B303 keeps credentials on the selected upstream even when a caller supplies another URL.
-        request.retain(|name, _| !matches!(name.as_str(), "api_base" | "base_url"));
+        request.retain(|name, _| {
+            !matches!(
+                name.as_str(),
+                "api_base" | "base_url" | "aws_bedrock_runtime_endpoint" | "aws_sts_endpoint"
+            )
+        });
         let stream = matches!(request.get("stream"), Some(Json::Bool(true)));
         let current = self.inner.source.current()?;
         let index = selection(&self.startup, &current, deployment, request);

@@ -386,6 +386,49 @@ fn install_team_pattern(state: &ServerState, team_rows: &[usize]) {
 }
 
 #[tokio::test]
+async fn selected_bedrock_row_keeps_the_trusted_runtime_endpoint() {
+    let upstream = answering();
+    let other = answering();
+    let source = "model_list:
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: bedrock/chat_completions/test, aws_region_name: us-east-1, aws_access_key_id: file-access, aws_secret_access_key: file-secret}
+  - model_name: sibling
+    model_info: {id: shared}
+    litellm_params: {model: bedrock/chat_completions/test, mock_response: sibling}
+router_settings: {num_retries: 0}";
+    let environment = BTreeMap::from([(
+        "AWS_BEDROCK_RUNTIME_ENDPOINT".to_owned(),
+        format!("http://{}", upstream.address),
+    )]);
+    let state = state_from(source, &environment);
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = chat_request();
+    for field in [
+        "api_base",
+        "base_url",
+        "aws_bedrock_runtime_endpoint",
+        "aws_sts_endpoint",
+    ] {
+        request.insert(
+            field.to_owned(),
+            Json::Text(format!("http://{}", other.address)),
+        );
+    }
+    let answer = router.acompletion(request, None, None).await.unwrap();
+    assert_provider_reply(answer, "shared");
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /openai/v1/chat/completions HTTP/1.1");
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("credential=file-access/")
+    );
+    assert!(matches!(other.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
 async fn wildcard_source_must_belong_to_the_selected_group() {
     let source = "model_list:
   - model_name: openai/gpt-*
