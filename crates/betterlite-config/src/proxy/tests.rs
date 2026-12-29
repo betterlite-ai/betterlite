@@ -12,7 +12,7 @@ use secrecy::ExposeSecret as _;
 use url::Url;
 
 use crate::loader::ConfigLoader;
-use crate::proxy::bypass::resolve_httpx;
+use crate::proxy::bypass::{httpx_settings, resolve_httpx};
 use crate::proxy::{ProxyPolicy, ProxyRoute, ProxyWarning};
 use crate::sections::provider_url_destination::pattern::Scheme;
 use crate::types::ProxyTrust;
@@ -228,6 +228,8 @@ fn httpx_exchange_route(#[case] value: &str, #[case] scheme: Scheme, #[case] por
 #[case::bad_escape("https://user:%FF@proxy.example", "user:\u{fffd}@proxy.example:443")]
 #[case::bad_user("http://%FF:pass@proxy.example", "\u{fffd}:pass@proxy.example:80")]
 #[case::credentials("https://user:p%40ss@proxy.example", "user:p@ss@proxy.example:443")]
+#[case::tab("https://127.0.\t0.1", "invalid all")]
+#[case::newline("http://proxy.\nexample", "invalid all")]
 fn httpx_all_proxy(#[case] value: &str, #[case] expected: &str) {
     let env = BTreeMap::from([("ALL_PROXY".to_owned(), value.to_owned())]);
     let policy = resolve_httpx(&env);
@@ -244,13 +246,13 @@ fn exchange_trust_bundle(#[case] path: Option<&str>, #[case] expected: Option<&s
         env.insert("SSL_CERT_FILE".to_owned(), value.to_owned());
     }
     let policy = resolve_httpx(&env);
-    let (mount, _) = policy.primary.get_key_value("https").unwrap();
-    assert_eq!(mount.ca_file.as_deref(), expected);
+    assert_eq!(httpx_settings(&policy).unwrap().ca_file, expected);
 }
 
 #[rstest]
 #[case::wildcard("api.openai.com, *")]
 #[case::mount("https://")]
+#[case::discarded("invalid:bad, *")]
 fn httpx_removed_proxy(#[case] no_proxy: &str) {
     let policy = resolve_httpx(&BTreeMap::from([
         (

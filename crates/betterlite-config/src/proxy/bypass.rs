@@ -1,23 +1,25 @@
-use std::borrow::{Borrow, Cow};
+use std::borrow::Borrow;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::Arc;
 
-use netrc_rs::Netrc;
 use percent_encoding::percent_decode_str;
 use secrecy::SecretString;
 use url::Url;
 
-use super::{ProxyCredentials, ProxyPolicy, ProxyRoute, bypasses, environment_proxies, forward};
+use super::{
+    ProxyCredentials, ProxyPolicy, ProxyRoute, ProxyServer, bypasses, environment_proxies,
+};
 use crate::sections::provider_url_destination::pattern::Scheme;
+
+pub type Routes = BTreeMap<Mount, ProxyRoute>;
 
 // Mount priority and lookup depend on the target scheme alone, regardless of the connection to the proxy.
 #[derive(Clone, Debug, Eq)]
 pub struct Mount {
-    target: String,
+    pub target: String,
     pub scheme: Scheme,
-    pub httpx: bool,
-    pub ca_file: Option<String>,
 }
 
 impl Borrow<str> for Mount {
@@ -44,62 +46,82 @@ impl PartialOrd for Mount {
     }
 }
 
-pub(super) fn credentials_from_url(url: &Url, httpx: bool) -> Option<ProxyCredentials> {
-    let decode = |value: &str| {
-        let bytes = percent_decode_str(value);
-        if httpx {
-            Some(bytes.decode_utf8_lossy().into_owned())
-        } else {
-            bytes.decode_utf8().ok().map(Cow::into_owned)
+impl From<String> for Mount {
+    fn from(target: String) -> Self {
+        Self {
+            target,
+            scheme: Scheme::Http,
+        }
+    }
+}
+
+fn httpx_route(mount: &mut Mount, value: &str) -> ProxyRoute {
+    let invalid = || ProxyRoute::Invalid {
+        name: mount.target.clone(),
+    };
+    if value.bytes().any(|byte| byte.is_ascii_control()) {
+        return invalid();
+    }
+    let Ok(url) = Url::parse(value) else {
+        return invalid();
+    };
+    mount.scheme = match url.scheme() {
+        "http" => Scheme::Http,
+        "https" => Scheme::Https,
+        scheme => {
+            return ProxyRoute::Unsupported {
+                scheme: scheme.to_owned(),
+            };
         }
     };
-    Some(ProxyCredentials {
-        username: decode(url.username())?,
-        password: SecretString::from(decode(url.password().unwrap_or_default())?),
+    let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
+        return invalid();
+    };
+    let decode = |value: &str| percent_decode_str(value).decode_utf8_lossy().into_owned();
+    let credentials =
+        (!url.username().is_empty() || url.password().is_some()).then(|| ProxyCredentials {
+            username: decode(url.username()),
+            password: SecretString::from(decode(url.password().unwrap_or_default())),
+        });
+    ProxyRoute::Forward(Arc::new(ProxyServer {
+        host: host.to_owned(),
+        port,
+        credentials,
+    }))
+}
+
+pub struct HttpxSettings<'policy> {
+    pub ca_file: Option<&'policy str>,
+    pub exclusions: &'policy str,
+}
+
+// NUL cannot occur in an environment variable. Keep the HTTPX policy tag and trust path separate from the exclusions.
+#[must_use]
+pub fn httpx_settings(policy: &ProxyPolicy) -> Option<HttpxSettings<'_>> {
+    let (path, exclusions) = policy.no_proxy.strip_prefix('\0')?.split_once('\0')?;
+    Some(HttpxSettings {
+        ca_file: (!path.is_empty()).then_some(path),
+        exclusions,
     })
 }
-
-pub(super) fn parse_route(
-    name: &str,
-    value: &str,
-    netrc: Option<&Netrc>,
-    httpx: bool,
-) -> (Mount, ProxyRoute) {
-    let mut mount = Mount {
-        target: name.to_owned(),
-        scheme: Scheme::Http,
-        httpx,
-        ca_file: None,
-    };
-    let route = match Url::parse(value) {
-        Ok(url) if url.scheme() == "http" => forward(name, &url, netrc, httpx),
-        Ok(url) if httpx && url.scheme() == "https" => {
-            mount.scheme = Scheme::Https;
-            forward(name, &url, netrc, httpx)
-        }
-        Ok(url) => ProxyRoute::Unsupported {
-            scheme: url.scheme().to_owned(),
-        },
-        Err(_) => ProxyRoute::Invalid {
-            name: name.to_owned(),
-        },
-    };
-    (mount, route)
-}
-
-// Keep the policy's public NO_PROXY field slot while distinguishing URL matching from host matching.
-const HTTPX_NO_PROXY_PREFIX: &str = "\0";
 
 #[must_use]
 pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
     let mut proxies = environment_proxies(environment);
     let exclusions = proxies.remove("no").unwrap_or_default();
-    // HTTPX drops replaced mounts before it constructs and validates the proxy URLs.
+    let mut invalid = None;
     for entry in exclusions.split(',').map(str::trim) {
         if entry == "*" {
             proxies.clear();
-        } else if let Some(scheme) = entry.strip_suffix("://") {
+            invalid = None;
+            break;
+        }
+        if let Some(scheme) = entry.strip_suffix("://") {
             proxies.remove(scheme);
+        }
+        if !entry.is_empty() && pattern(entry).is_none() {
+            let name = "no".to_owned();
+            invalid = Some((Mount::from(name.clone()), ProxyRoute::Invalid { name }));
         }
     }
     let primary = proxies
@@ -107,16 +129,15 @@ pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
         .filter(|(name, _)| matches!(name.as_str(), "http" | "https" | "all"))
         .map(|(name, value)| {
             let prefix = if value.contains("://") { "" } else { "http://" };
-            let (mut mount, route) = parse_route(&name, &format!("{prefix}{value}"), None, true);
-            mount.ca_file = environment
-                .get("SSL_CERT_FILE")
-                .filter(|path| !path.is_empty())
-                .cloned();
+            let mut mount = Mount::from(name);
+            let route = httpx_route(&mut mount, &format!("{prefix}{value}"));
             (mount, route)
         })
+        .chain(invalid)
         .collect();
+    let ca = environment.get("SSL_CERT_FILE").map_or("", String::as_str);
     ProxyPolicy {
-        no_proxy: format!("{HTTPX_NO_PROXY_PREFIX}{exclusions}"),
+        no_proxy: format!("\0{ca}\0{exclusions}"),
         primary,
         fallback: BTreeMap::new(),
         warnings: Vec::new(),
@@ -142,7 +163,7 @@ fn bypasses_url(exclusions: &str, target: &Url, scheme_proxy: bool) -> bool {
 }
 
 fn pattern(entry: &str) -> Option<Url> {
-    if entry.is_empty() {
+    if entry.is_empty() || entry.bytes().any(|byte| byte.is_ascii_control()) {
         return None;
     }
     if let Some((scheme, suffix)) = entry.split_once("://") {
@@ -186,9 +207,8 @@ fn matches_url(pattern: &Url, target: &Url) -> bool {
 }
 
 pub(super) fn bypasses_http(policy: &ProxyPolicy, url: &Url) -> bool {
-    policy
-        .no_proxy
-        .strip_prefix(HTTPX_NO_PROXY_PREFIX)
+    httpx_settings(policy)
+        .map(|settings| settings.exclusions)
         .map_or_else(
             || {
                 let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);

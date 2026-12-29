@@ -16,7 +16,7 @@ use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::proxy::bypass::resolve_httpx;
 use betterlite_config::types::ProxyTrust;
 use betterlite_test_ports::full_listener::FullListener;
-use futures_util::{StreamExt as _, stream};
+use futures_util::{FutureExt as _, StreamExt as _, stream};
 use rcgen::generate_simple_self_signed;
 use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
 use reqwest::{Certificate, ClientBuilder, Method, Request, Url};
@@ -119,27 +119,32 @@ fn exchange_post() -> OutboundRequest {
     }
 }
 
+enum Dispatch {
+    Shared,
+    Exchange,
+}
+
 #[rstest]
 #[case::trusted(
     "127.0.0.1",
     true,
     Some("CONNECT auth.openai.com:443 HTTP/1.1"),
-    "exchange"
+    Dispatch::Exchange
 )]
-#[case::untrusted("127.0.0.1", false, None, "exchange")]
-#[case::wrong_host("localhost", true, None, "exchange")]
+#[case::untrusted("127.0.0.1", false, None, Dispatch::Exchange)]
+#[case::wrong_host("localhost", true, None, Dispatch::Exchange)]
 #[case::shared(
     "127.0.0.1",
     true,
     Some("CONNECT auth.openai.com:443 HTTP/1.1"),
-    "shared"
+    Dispatch::Shared
 )]
 #[tokio::test]
 async fn exchange_proxy_tls(
     #[case] host: &str,
     #[case] trusted: bool,
     #[case] expected: Option<&str>,
-    #[case] transport: &str,
+    #[case] transport: Dispatch,
 ) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (tls, certificate) = proxy_certificate(host);
@@ -151,10 +156,9 @@ async fn exchange_proxy_tls(
     let (client, _roots) = exchange_client(listener.local_addr().unwrap(), &[root]);
     let request = exchange_post();
     let send = async {
-        if transport == "shared" {
-            client.send_buffered(request).await
-        } else {
-            client.send_exchange(request).await
+        match transport {
+            Dispatch::Shared => client.send_buffered(request).await,
+            Dispatch::Exchange => client.send_exchange(request).await,
         }
     };
     let (result, observed) = timeout(Duration::from_secs(5), async {
@@ -267,6 +271,113 @@ async fn exchange_proxy_deadline(#[case] status: u16, #[case] seconds: u64, #[ca
         assert_eq!(response.status, 200);
         assert_eq!(response.body, br#"{"token":"accepted"}"#);
     }
+}
+
+fn direct_exchange(
+    address: SocketAddr,
+    roots: &NamedTempFile,
+    bypass: bool,
+) -> (ProxiedClient, OutboundRequest) {
+    let path = roots.path().to_str().unwrap().to_owned();
+    let mut env = BTreeMap::from([("SSL_CERT_FILE".to_owned(), path)]);
+    if bypass {
+        env.insert("HTTPS_PROXY".to_owned(), "https://127.0.0.1:1".to_owned());
+        env.insert("NO_PROXY".to_owned(), "127.0.0.1".to_owned());
+    }
+    let client = ProxiedClient::outbound(&Arc::new(resolve_httpx(&env))).unwrap();
+    let mut request = exchange_post();
+    request.url = Url::parse(&format!("https://{address}/oauth/token")).unwrap();
+    (client, request)
+}
+
+#[rstest]
+#[case::bypass(true)]
+#[case::direct(false)]
+#[tokio::test]
+async fn missing_exchange_roots(#[case] bypass: bool) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let file = NamedTempFile::new().unwrap();
+    let (client, request) = direct_exchange(listener.local_addr().unwrap(), &file, bypass);
+    file.close().unwrap();
+    let error = timeout(Duration::from_secs(3), client.send_exchange(request))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(error, TransportError::Connect(_)));
+    assert!(format!("{error:?}").contains("ReadCa"));
+    assert!(listener.accept().now_or_never().is_none());
+}
+
+const GZIP_OAUTH: &str = "1f8b08000000000002ffab564a2d2aca2f52b252cacc2b4bccc94c894fcec94ccd2b51d2514ace4f49058a17a596e567a7a628d50200ed1cb6b02b000000";
+const ZLIB_OAUTH: &str = "789cab564a2d2aca2f52b252cacc2b4bccc94c894fcec94ccd2b51d2514ace4f49058a17a596e567a7a628d5020050030f23";
+const RAW_OAUTH: &str =
+    "ab564a2d2aca2f52b252cacc2b4bccc94c894fcec94ccd2b51d2514ace4f49058a17a596e567a7a628d50200";
+const STACKED_OAUTH: &str = "789c93efe6600001a6ffabc3bc74b54ee9076d0a3a7546dbfbcc499f4eff73277dce6a075e0af43ae7efc9da25be74dad3f4e5cb34ae3231bc95d9b6411ba80b00df58187c";
+
+enum Decoding {
+    Json,
+    Encoded,
+    Failed,
+}
+
+async fn oauth_reply(listener: TcpListener, tls: TlsAcceptor, encoding: &str, bytes: &[u8]) {
+    let (socket, _) = listener.accept().await.unwrap();
+    let mut stream = tls.accept(socket).await.unwrap();
+    let head = connect_head(&mut stream).await;
+    assert!(head.starts_with("POST /oauth/token HTTP/1.1"));
+    let mut body = [0_u8; 2];
+    stream.read_exact(&mut body).await.unwrap();
+    assert_eq!(&body, b"{}");
+    let response = reply(
+        &[
+            "401 Unauthorized",
+            &format!("content-encoding: {encoding}"),
+            &format!("content-length: {}", bytes.len()),
+        ],
+        bytes,
+    );
+    stream.write_all(&response).await.unwrap();
+}
+
+#[rstest]
+#[case::bypass(true, "gzip", GZIP_OAUTH, Decoding::Json)]
+#[case::direct(false, "deflate", ZLIB_OAUTH, Decoding::Json)]
+#[case::mixed(true, "GZip", GZIP_OAUTH, Decoding::Encoded)]
+#[case::stacked(false, "gzip, deflate", STACKED_OAUTH, Decoding::Encoded)]
+#[case::raw(false, "deflate", RAW_OAUTH, Decoding::Failed)]
+#[tokio::test]
+async fn compressed_oauth(
+    #[case] bypass: bool,
+    #[case] encoding: &str,
+    #[case] data: &str,
+    #[case] expected: Decoding,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (tls, certificate) = proxy_certificate("127.0.0.1");
+    let file = NamedTempFile::new().unwrap();
+    fs::write(file.path(), certificate).unwrap();
+    let (client, request) = direct_exchange(listener.local_addr().unwrap(), &file, bypass);
+    let bytes = hex::decode(data).unwrap();
+    let serve = oauth_reply(listener, tls, encoding, &bytes);
+    let (response, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(client.send_exchange(request), serve)
+    })
+    .await
+    .unwrap();
+    let body = match expected {
+        Decoding::Json => br#"{"error":"invalid_client","code":"revoked"}"#.as_slice(),
+        Decoding::Encoded => bytes.as_slice(),
+        Decoding::Failed => {
+            assert!(
+                matches!(response, Err(TransportError::Body(_))),
+                "{response:?}"
+            );
+            return;
+        }
+    };
+    let actual = response.unwrap();
+    assert_eq!(actual.status, 401);
+    assert_eq!(actual.body, body);
 }
 
 #[tokio::test]
@@ -765,6 +876,9 @@ fn replays_the_proxy_policy_corpus(#[files("fuzz/corpus/proxy_policy/*")] path: 
     ]);
     let trust = ProxyTrust::default();
     let policy = Arc::new(ProxyPolicy::resolve(&trust, &environment).unwrap());
-    let _route = policy.route(&Url::parse("https://api.example.com/v1").unwrap());
+    let target = Url::parse("https://api.example.com/v1").unwrap();
+    let _route = policy.route(&target);
+    let httpx = resolve_httpx(&environment);
+    let _exchange = httpx.route(&target);
     ProxiedClient::build(ClientBuilder::new(), &policy, TransportLimits::DEFAULT).unwrap();
 }

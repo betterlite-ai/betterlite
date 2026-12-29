@@ -6,15 +6,14 @@ use std::sync::Arc;
 
 use betterlite_env::EnvError;
 use netrc_rs::Netrc;
+use percent_encoding::percent_decode_str;
 use secrecy::SecretString;
 use url::Url;
 
 use crate::types::ProxyTrust;
 
 pub mod bypass;
-use bypass::{Mount, bypasses_http, credentials_from_url, parse_route};
-
-type Routes = BTreeMap<Mount, ProxyRoute>;
+use bypass::{Mount, Routes, bypasses_http};
 
 #[derive(Debug, Clone)]
 pub struct ProxyPolicy {
@@ -68,8 +67,7 @@ impl ProxyPolicy {
         let mut primary = BTreeMap::new();
         for (name, value) in &proxies {
             let prefix = if value.contains("://") { "" } else { "http://" };
-            let (mount, parsed) = parse_route(name, &format!("{prefix}{value}"), None, false);
-            let route = match parsed {
+            let route = match parse_route(name, &format!("{prefix}{value}"), None) {
                 // websockets rewrites an http:// SOCKS_PROXY value to socks5h://, which it cannot dial without python-socks
                 ProxyRoute::Forward(_) if name == "socks" => ProxyRoute::Unsupported {
                     scheme: "socks5h".to_owned(),
@@ -78,7 +76,7 @@ impl ProxyPolicy {
                 | ProxyRoute::Unsupported { .. }
                 | ProxyRoute::Invalid { .. }) => other,
             };
-            primary.insert(mount, route);
+            primary.insert(Mount::from(name.clone()), route);
         }
         if trust.disable_aiohttp_trust_env || disable {
             primary.clear();
@@ -193,8 +191,7 @@ fn fallback_routes(
         if !matches!(name.as_str(), "http" | "https" | "ws" | "wss") {
             continue;
         }
-        let (mount, parsed) = parse_route(name, value, netrc.as_ref(), false);
-        match parsed {
+        match parse_route(name, value, netrc.as_ref()) {
             ProxyRoute::Unsupported { scheme } if scheme == "https" || scheme == "wss" => {
                 let ignored = name.clone();
                 warnings.push(ProxyWarning::SecureProxyIgnored {
@@ -204,7 +201,7 @@ fn fallback_routes(
             }
             route @ (ProxyRoute::Forward(_)
             | ProxyRoute::Unsupported { .. }
-            | ProxyRoute::Invalid { .. }) => drop(routes.insert(mount, route)),
+            | ProxyRoute::Invalid { .. }) => drop(routes.insert(Mount::from(name.clone()), route)),
         }
     }
     routes
@@ -231,20 +228,33 @@ fn bypasses(no_proxy: &str, host: &str) -> bool {
         })
 }
 
-fn forward(name: &str, url: &Url, netrc: Option<&Netrc>, httpx: bool) -> ProxyRoute {
+fn parse_route(name: &str, value: &str, netrc: Option<&Netrc>) -> ProxyRoute {
     let invalid = || ProxyRoute::Invalid {
         name: name.to_owned(),
     };
+    let Ok(url) = Url::parse(value) else {
+        return invalid();
+    };
+    if url.scheme() != "http" {
+        return ProxyRoute::Unsupported {
+            scheme: url.scheme().to_owned(),
+        };
+    }
     let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else {
         return invalid();
     };
     let credentials = if url.username().is_empty() && url.password().is_none() {
         netrc.and_then(|found| netrc_credentials(found, host))
     } else {
-        let Some(decoded) = credentials_from_url(url, httpx) else {
+        let decoded_username = percent_decode_str(url.username()).decode_utf8();
+        let decoded_password = percent_decode_str(url.password().unwrap_or_default()).decode_utf8();
+        let (Ok(username), Ok(password)) = (decoded_username, decoded_password) else {
             return invalid();
         };
-        Some(decoded)
+        Some(ProxyCredentials {
+            username: username.into_owned(),
+            password: SecretString::from(password.into_owned()),
+        })
     };
     ProxyRoute::Forward(Arc::new(ProxyServer {
         host: host.to_owned(),
