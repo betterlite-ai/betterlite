@@ -40,7 +40,7 @@ struct Scan {
     texts: Vec<String>,
 }
 
-async fn guarded_router(address: SocketAddr) -> Router {
+async fn guarded_router(address: SocketAddr, input_enabled: bool) -> Router {
     let source = format!(
         "general_settings: {{master_key: sk-master}}
 model_list:
@@ -52,7 +52,7 @@ model_list:
       guardrails: [first, second]
 guardrails:
   - guardrail_name: input
-    litellm_params: {{guardrail: generic_guardrail_api, mode: pre_call, default_on: true, api_base: 'http://{address}', api_key: sk-input}}
+    litellm_params: {{guardrail: generic_guardrail_api, mode: pre_call, default_on: {input_enabled}, api_base: 'http://{address}', api_key: sk-input}}
   - guardrail_name: first
     litellm_params: {{guardrail: generic_guardrail_api, mode: post_call, api_base: 'http://{address}', api_key: sk-first}}
   - guardrail_name: second
@@ -74,13 +74,17 @@ guardrails:
     router(state, Router::new(), Router::new())
 }
 
-async fn transcribe(answers: &[&str], status: StatusCode) -> (HeaderMap, JsonValue, Vec<Captured>) {
+async fn transcribe(
+    answers: &[&str],
+    status: StatusCode,
+    input_enabled: bool,
+) -> (HeaderMap, JsonValue, Vec<Captured>) {
     let responses = answers
         .iter()
         .map(|body| reply("200 OK", &[("content-type", "application/json")], body))
         .collect();
     let upstream = serve_each(responses).unwrap();
-    let app = guarded_router(upstream.address).await;
+    let app = guarded_router(upstream.address, input_enabled).await;
     let request = Request::post("/v1/audio/transcriptions")
         .header("authorization", "Bearer sk-master")
         .header("content-type", "multipart/form-data; boundary=voice")
@@ -103,7 +107,7 @@ async fn scans_share_generated_trace() {
         r#"{"action":"GUARDRAIL_INTERVENED","texts":["masked"]}"#,
         r#"{"action":"NONE"}"#,
     ];
-    let (headers, body, sent) = transcribe(&answers, StatusCode::OK).await;
+    let (headers, body, sent) = transcribe(&answers, StatusCode::OK, true).await;
     let first: Scan = serde_json::from_str(&sent[1].body).unwrap();
     let second: Scan = serde_json::from_str(&sent[2].body).unwrap();
     let trace = Uuid::parse_str(&first.litellm_trace_id).unwrap();
@@ -119,13 +123,27 @@ async fn scans_share_generated_trace() {
 }
 
 #[tokio::test]
+async fn post_only_keeps_names_local() {
+    let answers = [
+        TRANSCRIPT,
+        r#"{"action":"GUARDRAIL_INTERVENED","texts":["masked"]}"#,
+        r#"{"action":"GUARDRAIL_INTERVENED","texts":["filtered"]}"#,
+    ];
+    let (headers, body, sent) = transcribe(&answers, StatusCode::OK, false).await;
+    let second: Scan = serde_json::from_str(&sent[2].body).unwrap();
+    assert_eq!(second.texts, ["masked"]);
+    assert_eq!(body["text"], "filtered");
+    assert!(!headers.contains_key("x-litellm-applied-guardrails"));
+}
+
+#[tokio::test]
 async fn second_scan_blocks_rewrite() {
     let answers = [
         TRANSCRIPT,
         r#"{"action":"GUARDRAIL_INTERVENED","texts":["masked"]}"#,
         r#"{"action":"BLOCKED","blocked_reason":"restricted transcript"}"#,
     ];
-    let (headers, body, sent) = transcribe(&answers, StatusCode::BAD_REQUEST).await;
+    let (headers, body, sent) = transcribe(&answers, StatusCode::BAD_REQUEST, true).await;
     let second: Scan = serde_json::from_str(&sent[2].body).unwrap();
     assert_eq!(second.texts, ["masked"]);
     assert_eq!(body["error"]["message"], "restricted transcript");
@@ -135,19 +153,27 @@ async fn second_scan_blocks_rewrite() {
 
 #[rstest]
 #[case::ordinary(
+    "metadata",
     r#"{"metadata":{"user":"alice"}}"#,
     r#"{"metadata":{"user":"alice","applied_guardrails":["a,b","c"]}}"#
 )]
 #[case::internal(
+    "litellm_metadata",
     r#"{"metadata":{"user":"alice"},"litellm_metadata":{"team":"blue"}}"#,
     r#"{"metadata":{"user":"alice"},"litellm_metadata":{"team":"blue","applied_guardrails":["a,b","c"]}}"#
 )]
-#[case::absent("{}", r#"{"metadata":{"applied_guardrails":["a,b","c"]}}"#)]
-#[case::null(
-    r#"{"litellm_metadata":null}"#,
-    r#"{"litellm_metadata":{"applied_guardrails":["a,b","c"]}}"#
+#[case::local(
+    "litellm_metadata",
+    r#"{"metadata":{"user":"alice"}}"#,
+    r#"{"metadata":{"user":"alice"}}"#
 )]
-fn merges_only_scanned_names(#[case] before: &str, #[case] after: &str) {
+#[case::absent("metadata", "{}", "{}")]
+#[case::null(
+    "litellm_metadata",
+    r#"{"litellm_metadata":null}"#,
+    r#"{"litellm_metadata":null}"#
+)]
+fn merges_only_scanned_names(#[case] source: &str, #[case] before: &str, #[case] after: &str) {
     let mut served = ServedTranscription {
         response: serde_json::from_str(TRANSCRIPT).unwrap(),
         additional_headers: serde_json::from_str(r#"{"x-provider":"kept"}"#).unwrap(),
@@ -158,10 +184,11 @@ fn merges_only_scanned_names(#[case] before: &str, #[case] after: &str) {
     let mut data: JsonObject = serde_json::from_str(before).unwrap();
     served.merge_applied_guardrails(&mut data);
     assert_eq!(data, serde_json::from_str::<JsonObject>(before).unwrap());
-    let scanned: Object = serde_json::from_str(
-        r#"{"metadata":{"guardrail_scan_ids":["scan-1"],"applied_guardrails":["a,b","c"]}}"#,
+    let fields = serde_json::from_str(
+        r#"{"guardrail_scan_ids":["scan-1"],"applied_guardrails":["a,b","c"]}"#,
     )
     .unwrap();
+    let scanned = Object::from([(source.to_owned(), fields)]);
     served.add_guardrail_headers(&scanned).unwrap();
     served.merge_applied_guardrails(&mut data);
     assert_eq!(data, serde_json::from_str::<JsonObject>(after).unwrap());

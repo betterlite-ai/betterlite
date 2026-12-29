@@ -1,4 +1,4 @@
-# a BLOCKED verdict from the deployment's post_call guardrail on the transcript replaces the transcription answer with the guardrail error
+# With only deployment post-call guardrails, a block replaces the transcript and successful scans keep their names local.
 kind: http_scenario
 name: guardrails-media-http-transcription-output-block
 config: |-
@@ -88,7 +88,8 @@ steps:
       body: *transcription_form
     upstream:
       - *transcript
-      - status: 200
+      - &masked
+        status: 200
         headers: {content-type: application/json}
         body: {action: GUARDRAIL_INTERVENED, texts: ["The vault code is [redacted]."]}
       - status: 200
@@ -97,3 +98,26 @@ steps:
     capture:
       - {name: final_refusal, pointer: /body/error/message}
     compare: *transcript_then_block
+  - name: post-call-only-scans-omit-applied-header
+    request:
+      method: POST
+      path: /audio/transcriptions
+      headers:
+        authorization: Bearer sk-test
+        host: localhost
+        x-litellm-call-id: oracle-call-transcription-post-only
+        x-litellm-trace-id: oracle-trace-transcription-post-only
+      body_kind: multipart
+      body: *transcription_form
+    upstream:
+      - *transcript
+      - *masked
+      - status: 200
+        headers: {content-type: application/json}
+        body: {action: GUARDRAIL_INTERVENED, texts: ["The code is [redacted]."]}
+    compare:
+      headers: [content-type, x-litellm-call-id, x-litellm-applied-guardrails]
+      headers_present: []
+      upstream_headers: [authorization, content-type, x-api-key]
+      ignore: []
+      body: whole
