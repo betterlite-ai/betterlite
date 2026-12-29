@@ -136,6 +136,8 @@ async fn callback_state_keeps_tool_and_block() {
     writer.sync_records(&data).unwrap();
     writer.sync_records(&data).unwrap();
     let snapshot = writer.data().unwrap();
+    let records = &snapshot["litellm_params"]["metadata"]["standard_logging_guardrail_information"];
+    assert_eq!(records[0]["guardrail_status"], "blocked");
     assert_eq!(
         snapshot["litellm_params"]["metadata"]["standard_logging_guardrail_information"],
         snapshot["model_call_details"]["litellm_params"]["metadata"]["standard_logging_guardrail_information"]

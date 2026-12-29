@@ -950,3 +950,25 @@ fn managed_challenge_and_hook() {
     )));
     assert!(matches!(failure, ExecutionError::Guardrail(_)));
 }
+
+#[test]
+fn managed_access_errors() {
+    use betterlite_mcp::rest_access::error::{RestAccessError, RestDetail};
+    let access = RestAccessError::Http {
+        status: 403,
+        detail: RestDetail::Error {
+            error: "blocked".to_owned(),
+        },
+    };
+    let denied = DispatchError::Precheck(PreCheckError::Access(access));
+    let failure = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(denied)));
+    let response = failure.http_response().unwrap();
+    assert_eq!(response.status, 403);
+    assert_eq!(response.detail["error"], "blocked");
+    let store = RestAccessError::Port("offline".to_owned());
+    let missing = DispatchError::Precheck(PreCheckError::Access(store));
+    let unavailable = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(missing)));
+    assert!(
+        matches!(unavailable,ExecutionError::Internal{error_type,message} if error_type=="RestAccessError" && message=="offline")
+    );
+}

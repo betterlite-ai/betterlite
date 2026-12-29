@@ -95,6 +95,7 @@ fn stamps_execution_details() {
     let data: RequestData = serde_json::from_str(r#"{"trace":"abc","raw_headers":{"Authorization":"Bearer secret"},"mcp_auth_header":"MCP secret","mcp_server_auth_headers":{"srv":"secret"},"oauth2_headers":{"Authorization":"oauth"},"user_api_key_auth":{"token":"secret"}}"#).unwrap();
     let meta = StandardLoggingMcpToolCall::without_server("serialize", &RequestData::new(), None);
     let details = Details::from(&data);
+    assert!(details.request_logger().is_none());
     details.set_tool_metadata(&meta, "MCP: serialize");
     let values = details.call_details().unwrap();
     assert_eq!(values.len(), 3);
@@ -148,4 +149,38 @@ async fn post_call_omits_intake_secrets() {
             .contains("fixture-key")
     );
     assert_eq!(contents.get("name"), request.get("name"));
+}
+
+#[tokio::test]
+async fn routing_reads_live_owners() {
+    use super::super::tests::{ports as live_ports, registry_with, tool_server};
+    use super::{LiveRoute, Routing as _};
+    let ports = live_ports();
+    let server = tool_server();
+    let route = LiveRoute {
+        ports: &ports,
+        servers: registry_with(server.clone(), Vec::new()),
+    };
+    let registry = &ports.mcp.core.registry;
+    assert!(addr_eq(route.policy(), &raw const registry.prefixes));
+    assert_eq!(route.registry_servers(), [&server]);
+    assert!(
+        route
+            .prefixes_of(&server)
+            .iter()
+            .any(|prefix| prefix == "toolsrv")
+    );
+    let name = "toolsrv-serialize";
+    assert_eq!(route.server_owning_prefix(name).as_ref(), Some(&server));
+    assert!(route.server_owning_prefix("unknown-serialize").is_none());
+    assert!(route.server_for_tool_name(name).is_none());
+    assert!(!route.exposes_tool(&server, "serialize"));
+    registry
+        .owners
+        .write()
+        .unwrap()
+        .mapping
+        .insert("serialize".to_owned(), "toolsrv".to_owned());
+    assert!(route.exposes_tool(&server, "serialize"));
+    assert_eq!(route.server_for_tool_name(name).as_ref(), Some(&server));
 }

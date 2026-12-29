@@ -217,3 +217,25 @@ fn check_execution_headers(
     .unwrap();
     assert_eq!(&request.headers, expected);
 }
+
+#[tokio::test]
+async fn execution_hooks_use_the_proxy() {
+    use super::{CallHooks, Object, ProxyLoggingHooks};
+    use crate::proxy_logging::testing;
+    use betterlite_core::routes::CallType;
+    use betterlite_server_mcp::mcp::tool_precheck::hooks::McpGuardrailHooks as _;
+    let harness = testing::proxy_logging().unwrap();
+    let services = ports_for(&state_for(&empty_config()));
+    let hooks = CallHooks(Arc::new(ProxyLoggingHooks {
+        policies: Arc::clone(&services.hooks.policies),
+        logging: Arc::clone(&harness.logging),
+        premium_user: true,
+    }));
+    assert!(hooks.auth_guardrails().settings.premium_user);
+    let mut data = Object::new();
+    hooks.pre_call(None, &mut data).await.unwrap();
+    hooks.during_call(None, &mut data).await.unwrap();
+    let recorded = harness.hooks.calls();
+    assert_eq!(recorded.pre_calls, 1);
+    assert_eq!(recorded.during, vec![CallType::CallMcpTool]);
+}
