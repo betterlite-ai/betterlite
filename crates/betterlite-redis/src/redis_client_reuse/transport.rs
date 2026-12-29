@@ -1,10 +1,10 @@
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use redis::FromRedisValue;
-use redis::cluster_async::ClusterConnection as Cluster;
-use tokio::runtime::Handle;
-use tokio::sync::{Mutex as AsyncMutex, OnceCell};
-use tokio::task::{JoinSet, yield_now};
+use redis::{FromRedisValue, cluster_async::ClusterConnection as Cluster};
+use tokio::sync::OnceCell;
+use tokio::task::yield_now;
+use tokio::{runtime::Handle, sync::Mutex as AsyncMutex, task::JoinSet};
 
 use super::cache_key::async_client_cache_key;
 use super::error::{ClientReuseError, needs_reconnect};
@@ -162,7 +162,11 @@ impl RedisTransport {
         Ok(())
     }
 
-    pub async fn sync_health(&self) -> Result<bool, RedisAdminError> {
+    pub async fn start_probes<F>(&self, background: F) -> Result<bool, RedisAdminError>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        self.startup.lock().await.spawn(background);
         let client = startup_client(self).await?;
         client.ping().await.map_err(|_source| StartupConnection)
     }
@@ -173,18 +177,15 @@ impl RedisTransport {
     ) -> Result<(LiveAsyncClient, Arc<AsyncTarget>), ClientReuseError> {
         let entry = self.entry()?;
         let target = self.store.resolve(&self.cache_key, &entry, source).await?;
-        let record = &target.record;
-        let client = entry
-            .connection
-            .get_or_try_init(|| async {
-                let pool = target.pool.as_ref();
-                let mut opened = self.factory.open_async(record, pool).await?;
-                if let LiveAsyncClient::Cluster(conn) = &mut opened {
-                    initialize_commands(conn, 0).await?;
-                }
-                Ok::<_, ClientReuseError>(opened)
-            })
-            .await?;
+        let open = || async {
+            let pool = target.pool.as_ref();
+            let mut opened = self.factory.open_async(&target.record, pool).await?;
+            if let LiveAsyncClient::Cluster(conn) = &mut opened {
+                initialize_commands(conn, 0).await?;
+            }
+            Ok::<_, ClientReuseError>(opened)
+        };
+        let client = entry.connection.get_or_try_init(open).await?;
         Ok((client.clone(), target))
     }
 
