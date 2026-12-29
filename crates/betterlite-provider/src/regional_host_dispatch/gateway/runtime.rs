@@ -269,14 +269,17 @@ impl RegionalRuntime {
         token: Option<&SecretString>,
     ) -> GigachatFileUploader<ProxiedGigachatTransport, SystemResolver> {
         // A standalone upload authenticates after download, too late to safely reuse an ID.
-        let (bearer, capacity): (Arc<dyn GigachatBearer>, usize) = token.map_or_else(
+        let (bearer, capacity) = token.map_or_else(
             || {
-                let live = GigachatTokenBearer {
+                let live: Arc<dyn GigachatBearer> = Arc::new(GigachatTokenBearer {
                     tokens: Arc::clone(&self.tokens),
-                };
-                (Arc::new(live), 0)
+                });
+                (live, 0)
             },
-            |value| (Arc::new(FixedBearer(value.clone())), UPLOADER_CAPACITY),
+            |value| {
+                let fixed: Arc<dyn GigachatBearer> = Arc::new(FixedBearer(value.clone()));
+                (fixed, UPLOADER_CAPACITY)
+            },
         );
         let deps = GigachatUploadDeps {
             client: &self.client,
