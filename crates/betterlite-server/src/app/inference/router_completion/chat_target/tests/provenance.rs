@@ -144,6 +144,7 @@ router_settings:
         assert!(matches!(alternate.finish(), Err(FixtureError::NoRequest)));
     }
     let logged = handle.state.lock().unwrap();
+    assert!(!logged.optional_params.contains_key(STARTUP_INDEX));
     assert_eq!(
         logged.custom_llm_provider.as_deref(),
         Some(provider_override.unwrap_or("openai"))
