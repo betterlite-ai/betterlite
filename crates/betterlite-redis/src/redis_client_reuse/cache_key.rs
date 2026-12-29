@@ -141,6 +141,22 @@ pub fn constructor_cache_key(
     args: &RedisOverrides,
     references: &[(String, String)],
 ) -> Result<String, serde_json::Error> {
+    let secrets = [
+        &args.sentinel_password,
+        &args.ssl_password,
+        &args.azure_redis_ad_token,
+        &args.azure_client_secret,
+    ]
+    .map(|secret| secret.as_ref().map(ExposeSecret::expose_secret));
+    let credentials = (
+        args.credential_provider,
+        secrets,
+        &args.service_name,
+        &args.gcp_service_account,
+        &args.gcp_ssl_ca_certs,
+        &args.azure_client_id,
+        &args.azure_tenant_id,
+    );
     let iam = (
         &args.aws_iam_auth,
         &args.aws_iam_user_name,
@@ -151,7 +167,7 @@ pub fn constructor_cache_key(
     let inputs = (
         (args.password.is_some(), args.url.is_some()),
         endpoints(args),
-        credentials(args),
+        credentials,
         iam,
         node_inputs(args.startup_nodes.as_ref()),
         node_inputs(args.sentinel_nodes.as_ref()),
@@ -184,27 +200,6 @@ fn endpoints(args: &RedisOverrides) -> impl Serialize + '_ {
         &args.socket_keepalive,
         &args.max_connections,
         &args.health_check_interval,
-    )
-}
-
-fn credentials(args: &RedisOverrides) -> impl Serialize + '_ {
-    (
-        args.credential_provider,
-        args.sentinel_password
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        &args.service_name,
-        args.ssl_password.as_ref().map(ExposeSecret::expose_secret),
-        &args.gcp_service_account,
-        &args.gcp_ssl_ca_certs,
-        args.azure_redis_ad_token
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
-        &args.azure_client_id,
-        &args.azure_tenant_id,
-        args.azure_client_secret
-            .as_ref()
-            .map(ExposeSecret::expose_secret),
     )
 }
 
