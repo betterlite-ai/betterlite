@@ -173,7 +173,6 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
     let query = router.catalog_queries(&view, &indexes);
     let resolve = || router.resolve_candidates(&view, &indexes, &lookup);
     let (group, rows) = match candidate_pool(&query, lookup, resolve) {
-        Ok(pair) if pair.1.is_empty() => return None,
         Ok(pair) => pair,
         Err(error) => return Some(Err(error)),
     };
