@@ -12,6 +12,10 @@ description: >-
   Check the arguments recorded by the sync and async targets.
 scope:
   paths:
+    - "crates/betterlite-router/src/routing_timeouts/plan.rs"
+    - "crates/betterlite-router/src/router_runtime_settings/applied.rs"
+    - "crates/betterlite-router/src/routing_timeouts/tests.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/tests.rs"
     - "crates/betterlite-router-ports/src/completion_ports/tests/support.rs"
     - "crates/betterlite-router-ports/src/call_ports/tests/support.rs"
     - "crates/betterlite-router-ports/src/completion_ports/fallbacks.rs"
