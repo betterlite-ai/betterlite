@@ -396,6 +396,15 @@ const SEPARATOR_STAR: &str = "\u{1c}*\u{1d}\u{1e}\u{1f}";
 #[case::middle_dot_right("https://l\u{b7}a.example", "host", "invalid no")]
 #[case::musical_mark("https://a\u{1d167}.example", "host", "invalid no")]
 #[case::symbol_mark("https://a\u{20d0}.example", "host", "invalid no")]
+#[case::unknown_before_lowercase("https://\u{a7cb}.example", "host", "invalid no")]
+#[case::unknown_later_label("https://www.\u{a7dc}.example", "host", "invalid no")]
+#[case::known_lowercase("https://\u{264}.example", "xn--3na.example", "direct")]
+#[case::cherokee_alabel("https://xn--58d.example", "xn--58d.example", "direct")]
+#[case::cherokee_last_alabel("https://xn--lce.example", "xn--lce.example", "direct")]
+#[case::cherokee_unicode("https://\u{13a0}.example", "host", "invalid no")]
+#[case::cherokee_last_unicode("https://\u{13f5}.example", "host", "invalid no")]
+#[case::cherokee_lowercase("https://\u{ab70}.example", "host", "invalid no")]
+#[case::cherokee_lowercase_alabel("https://xn--kz9a.example", "host", "invalid no")]
 fn httpx_exclusion_route(#[case] exclusions: &str, #[case] url: &str, #[case] expected: &str) {
     let policy = resolve_httpx(&BTreeMap::from([
         ("ALL_PROXY".to_owned(), PROXY.to_owned()),
