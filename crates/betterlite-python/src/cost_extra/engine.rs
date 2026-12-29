@@ -91,7 +91,8 @@ impl Engine {
         request: &VectorStoreRequest,
     ) -> Result<Pair, RerankFailure> {
         let lookup = &self.settings.lookup;
-        let resolution = lookup.resolution();
+        let view = lookup.load();
+        let resolution = lookup.resolution(&view.snapshot);
         let resolved = request
             .model
             .as_ref()
@@ -120,7 +121,7 @@ impl Engine {
         if known != ProviderId::VertexAi || api_type != Some(VERTEX_SEARCH_API) {
             return Ok((Amount(Decimal::ZERO), Amount(Decimal::ZERO)));
         }
-        let record = lookup.effective_model_info(VERTEX_SEARCH_MODEL, None);
+        let record = view.effective_model_info(VERTEX_SEARCH_MODEL, None);
         let price = numeric(record.as_ref(), QUERY_RATE)?.unwrap_or_default();
         Ok((Amount(price), Amount(Decimal::ZERO)))
     }
@@ -174,7 +175,8 @@ impl Engine {
         let usage = Usage::from(&request.usage);
         let cost_usage = CostUsage::from(&usage);
         let extras = prompt_extras(usage.prompt_tokens_details.as_ref());
-        let resolution = self.settings.lookup.resolution();
+        let view = self.settings.lookup.load();
+        let resolution = self.settings.lookup.resolution(&view.snapshot);
         let priced = batch_cost_per_token(
             &BatchCostRequest {
                 model: &request.model,
@@ -184,7 +186,7 @@ impl Engine {
                 supplied_model_info: request.model_info.as_ref(),
                 data_residency: request.data_residency.as_deref(),
             },
-            &self.settings.lookup,
+            &view,
             &resolution,
         )?;
         Ok((Amount(priced.prompt_cost), Amount(priced.completion_cost)))

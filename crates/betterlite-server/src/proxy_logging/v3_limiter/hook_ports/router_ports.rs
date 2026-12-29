@@ -71,7 +71,8 @@ impl ProviderResolution for HandleProviderResolution {
                 model: model.to_owned(),
             });
         };
-        let router_resolution = router.lookup.resolution();
+        let cost_snapshot = router.lookup.model_cost.load();
+        let router_resolution = router.lookup.resolution(&cost_snapshot);
         let request = ResolutionRequest {
             model,
             custom_llm_provider: None,

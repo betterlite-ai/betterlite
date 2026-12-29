@@ -256,7 +256,8 @@ fn cache_sizes(router: &ProxyRouter) -> (usize, usize, usize) {
 }
 
 fn clear_as_registration(router: &ProxyRouter) {
-    let resolution = router.lookup.resolution();
+    let cost_snapshot = router.lookup.model_cost.load();
+    let resolution = router.lookup.resolution(&cost_snapshot);
     let snapshot = router.live_snapshot();
     let lookup = RouterModelInfo {
         cost_map: &router.cost_map_snapshot(),

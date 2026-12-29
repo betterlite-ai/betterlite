@@ -85,29 +85,35 @@ fn installed(source: &str, lookup: BTreeMap<String, String>) -> Arc<ServerState>
     state
 }
 
-// These are config loader gaps, separate from the live catalog behavior below (B8636 deviations).
 #[rstest]
 #[case::blocked(
     "openai/text-embedding-3-small",
     "    model_info: {blocked: true}",
-    "model_info.blocked"
+    None
 )]
 #[case::project(
     "watsonx/cross-encoder/ms-marco-minilm-l-12-v2",
     "      project_id: project-fixture",
-    "litellm_params.project_id"
+    Some("model_list.0.litellm_params.project_id")
 )]
-fn unsupported_deployment_keys(#[case] model: &str, #[case] field: &str, #[case] key: &str) {
+fn unsupported_deployment_keys(
+    #[case] model: &str,
+    #[case] field: &str,
+    #[case] unsupported_path: Option<&str>,
+) {
     let source = format!(
         "model_list:\n  - model_name: group\n    litellm_params:\n      model: {model}\n{field}\n"
     );
-    let loader = ConfigLoader {
+    let loaded = ConfigLoader {
         lookup: BTreeMap::new(),
-    };
-    let path = format!("model_list.0.{key}");
-    assert!(
-        matches!(loader.load(&source), Err(ConfigError::Unsupported { paths }) if paths == [path])
-    );
+    }
+    .load(&source);
+    if let Some(path) = unsupported_path {
+        assert!(matches!(loaded, Err(ConfigError::Unsupported { paths }) if paths == [path]));
+    } else {
+        let deployments = loaded.unwrap().sections.model_info_v1.deployments;
+        assert!(matches!(deployments.as_slice(), [deployment] if deployment.blocked));
+    }
 }
 
 // A complete live catalog row, independent of the file-backed deployment used by the server.

@@ -44,7 +44,7 @@ use crate::routes::tests::state_for;
 use crate::state::ServerState;
 
 // a recognized route, so the auth chain runs before the marking handler
-const MODEL_ROUTE: &str = "/v1/files";
+const MODEL_ROUTE: &str = "/v1/chat/completions";
 const AGENT_KEY: &str = r#"{"token":"sk-agent","agent_id":"agent-1"}"#;
 
 fn config_with_master_key() -> Config {
