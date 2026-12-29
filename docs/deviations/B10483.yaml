@@ -1,0 +1,32 @@
+task: B10483
+deviations:
+  - what: >-
+      Rerank, search, decisions and SystemOne reject destination overrides in user_config
+      deployments, search tools and fallback targets before looking up provider credentials.
+    why: >-
+      This security fix prevents requests to caller-chosen hosts and keeps proxy credentials
+      from reaching those hosts, even when client-side credentials are enabled.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/auth/auth_utils.py#L505-L509
+  - what: >-
+      The user router checks the authenticated caller's model access and budget before
+      cross-group fallbacks on rerank, decisions and SystemOne.
+    why: >-
+      This security fix prevents a caller from reaching a restricted or over-budget model
+      through a fallback when the primary deployment fails.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/route_llm_request.py#L47-L48
+  - what: >-
+      Search returns HTTP 400 when the primary user tool is missing or lacks
+      search_provider and the fallback chain fails. A denied fallback still reports
+      the access error when no provider ran.
+    why: >-
+      The caller can correct either configuration error. LiteLLM re-raises the selection
+      exception and returns HTTP 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/search_api_router.py#L168-L179
+  - what: >-
+      POST /search with user_config returns HTTP 400 when neither a search tool
+      name nor a model is available.
+    why: >-
+      The caller can supply search_tool_name or model. LiteLLM leaves the
+      ValueError unhandled and returns HTTP 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/search_api_router.py#L135-L138
+kept_bugs: []

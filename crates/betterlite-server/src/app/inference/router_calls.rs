@@ -17,13 +17,16 @@ mod tests;
 mod vector;
 
 use self::assistants::AssistantAdapter;
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_router_ports::call_ports::call_types::vector::VectorAdapter;
 use betterlite_router_ports::call_ports::call_types::{Owners, call_types};
 use betterlite_router_ports::call_ports::fallbacks::BlockingFallbacksAdapter;
 use betterlite_router_ports::call_ports::pre_call::{PreCallChecksAdapter, PreCallConfig};
+use betterlite_router_ports::router_source::{CallSource, draw_random};
 use betterlite_sdk::router_call_types::RouterCallTypes;
 use betterlite_server_ops::semantic_cache::routed::RoutedEmbeddings;
 use std::sync::Arc;
+use tokio::time::Instant;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::resolution::CatalogTables;
@@ -261,4 +264,12 @@ fn video_client(state: &ServerState) -> Result<VideoClient, RouterCallsError> {
         drop_params: sections.drop_params.policy.global_drop_params,
         settings: sections.resource_sdk_settings.clone(),
     })
+}
+
+pub(super) fn call_source(executor: &Arc<ChatExecutor>) -> CallSource {
+    let shared = Arc::clone(executor);
+    CallSource {
+        clock: Box::new(Instant::now),
+        random: Box::new(move || draw_random(&shared)),
+    }
 }

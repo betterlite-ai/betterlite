@@ -3,14 +3,18 @@ pub(super) mod provider;
 pub(super) mod request;
 mod tests;
 mod wiring;
-use self::provider::{relay::Relay, text_options, text_reply, text_stream::caller_error};
+use self::provider::text_stream::{Live, caller_error, prepare_chat};
+use self::provider::{relay::Relay, text_options, text_reply};
 use self::request::{Call, Request, Routed};
 use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
 use super::error::native;
+use super::native::video_usage::COMPLETE_TEXT_STREAM;
 use super::native::{NativeRouter, async_answer, generic_answer, sync_answer};
 use betterlite_core::api::passthrough_call::PassthroughBody;
+use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;
+use betterlite_router_ports::completion_ports::clients::ASYNC_TEXT_ATTEMPT;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
 use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_setup::RequestMap;
@@ -28,9 +32,8 @@ use betterlite_sdk::router_generic::RouterGenericParts;
 use betterlite_sdk::router_single_calls::AsyncCall::{
     AdapterCompletion, Embedding, ImageGeneration, Rerank, Speech, TextCompletion, Transcription,
 };
-use betterlite_sdk::router_single_calls::support::JsonStream;
 use betterlite_sdk::router_single_calls::{
-    AsyncCall, BatchAnswers, BlockingCall as Sync, RouterSingleCalls,
+    AsyncCall, BatchAnswers, BlockingCall as Sync, RouterSingleCalls, support::JsonStream,
 };
 use pyo3::prelude::*;
 use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
@@ -165,48 +168,42 @@ impl Endpoints {
         let defaults = &self.completion.settings.default_litellm_params;
         text_options::complete_default(&mut args, defaults);
         let failed = |error| Error::Call(caller_error(error, &self.redactor));
-        let (messages, complete_response) = if asynchronous {
+        let answer = if asynchronous {
             let scope = AttemptScope::default();
-            let answer = self
-                .single
-                .async_call(&model, TextCompletion(prompt), args.clone(), &scope)
-                .await
-                .map_err(Error::Call)?;
-            if let AsyncAnswer::Response(body) = &answer
-                && let Some(handoff) = chat_handoff(body)
+            let call = TextCompletion(prompt);
+            let mut routed = args.clone();
+            routed.insert(ASYNC_TEXT_ATTEMPT.to_owned(), Json::Bool(true));
+            let send = self.single.async_call(&model, call, routed, &scope);
+            let reply = send.await.map_err(Error::Call)?;
+            if !matches!(&reply, AsyncAnswer::Stream(source)
+                if source.hidden_params().get(COMPLETE_TEXT_STREAM) == Some(&Json::Bool(true)))
+                && let AsyncAnswer::Stream(source) = reply
             {
-                handoff
-            } else {
-                let full = matches!(args.get("complete_response"), Some(Json::Bool(true)));
-                let reply = JsonStream::text_answer(answer, &model, full, None).await;
-                return Python::attach(|py| sync_answer(py, reply.map_err(failed)?));
+                let live = Live(source, self.redactor.clone());
+                return Python::attach(|py| async_answer(py, AsyncAnswer::Stream(Box::new(live))));
             }
+            SyncAnswer::Response(JsonStream::collect_text(reply).await.map_err(failed)?)
         } else {
-            let answer = self
-                .blocking
+            self.blocking
                 .blocking_call(&model, Sync::TextCompletion(prompt), args.clone())
                 .await
-                .map_err(failed)?;
-            if let SyncAnswer::Response(body) = &answer
-                && let Some(handoff) = chat_handoff(body)
-            {
-                handoff
-            } else {
-                return Python::attach(|py| sync_answer(py, answer));
-            }
+                .map_err(failed)?
         };
-        args.insert("messages".to_owned(), messages);
-        args.insert("model".to_owned(), Json::Text(model));
-        self.chat_text(args, complete_response).await
+        if let SyncAnswer::Response(body) = &answer
+            && let Some((messages, complete)) = chat_handoff(body)
+        {
+            prepare_chat(&mut args, model, messages);
+            return self.chat_text(args, complete).await;
+        }
+        Python::attach(|py| sync_answer(py, answer))
     }
-    async fn chat_text(&self, mut args: RequestMap, assemble: bool) -> PyResult<Py<PyAny>> {
-        args.shift_remove("complete_response");
+    async fn chat_text(&self, args: RequestMap, complete: bool) -> PyResult<Py<PyAny>> {
         let answer = self
             .completion
             .acompletion(args, None, None)
             .await
             .map_err(|error| native(NativeErrorPayload::from_router_error(&error)))?;
-        let finished = text_reply::finish_chat(answer, assemble).await?;
+        let finished = text_reply::finish_chat(answer, complete).await?;
         Python::attach(|py| async_answer(py, finished))
     }
     async fn routed_answer(&self, call: Routed, args: RequestMap) -> PyResult<Py<PyAny>> {
@@ -259,13 +256,11 @@ impl Endpoints {
     }
 }
 fn chat_handoff(body: &Json) -> Option<(Json, bool)> {
-    let Json::Object(fields) = body else {
-        return None;
-    };
-    let messages = fields.get("router_chat_messages")?.clone();
-    let complete_response = matches!(fields.get("complete_response"), Some(Json::Bool(true)));
-    Some((messages, complete_response))
+    let messages = object_field(body, "router_chat_messages")?.clone();
+    let complete = object_field(body, "complete_response") == Some(&Json::Bool(true));
+    Some((messages, complete))
 }
+
 fn batch_json(answers: BatchAnswers) -> Result<Json, ConvertError> {
     match answers {
         BatchAnswers::Single(items) => item_list(items),

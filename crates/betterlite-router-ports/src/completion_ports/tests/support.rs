@@ -47,7 +47,10 @@ use betterlite_tokenizer::count::request::Message;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use tokio::runtime::Handle;
+use tokio::time::Instant;
 
 use crate::completion_ports::api_base::RuntimeApiBase;
 use crate::completion_ports::clients::{ClientsAdapter, ClientsConfig};
@@ -65,7 +68,7 @@ use crate::completion_ports::streams::{StreamHelpersAdapter, StreamsAdapter};
 use crate::completion_ports::sync_bridge::ThreadBridge;
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::router::ProxyRouter;
-use crate::router_source::{NoRouter, RouterSource};
+use crate::router_source::{CallSource, NoRouter, RouterSource};
 
 pub(crate) const COOLDOWN: Seconds = Seconds(7.0_f64);
 
@@ -424,6 +427,13 @@ pub(crate) fn fallbacks_adapter(router: Arc<ProxyRouter>) -> FallbacksAdapter {
     cooled_walk(router, Arc::new(Services))
 }
 
+pub(crate) fn seeded_calls() -> CallSource {
+    CallSource {
+        clock: Box::new(Instant::now),
+        random: Box::new(|| StdRng::seed_from_u64(42)),
+    }
+}
+
 pub(crate) fn cooled_walk(
     router: Arc<ProxyRouter>,
     services: Arc<dyn RouteServices>,
@@ -431,6 +441,7 @@ pub(crate) fn cooled_walk(
     FallbacksAdapter {
         source: Arc::new(router),
         config: Arc::new(FallbacksConfig {
+            calls: seeded_calls(),
             policies: RetryPolicies::default(),
             num_retries: 1,
             backoff: BackoffSettings {
