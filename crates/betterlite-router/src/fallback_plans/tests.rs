@@ -154,6 +154,36 @@ fn the_prefixed_name_uses_the_inferred_provider(#[case] key: &str, #[case] match
     assert_eq!(found.is_some(), matches);
 }
 
+#[rstest]
+#[case::early_name(r#"["a",{"*":["wild"]},{"primary":["b"]}]"#, "tier", "a", false)]
+#[case::later_group(r#"[{"*":["wild"]},{"primary":["b"]}]"#, "tier", "b", false)]
+#[case::stripped(
+    r#"[{"*":["wild"]},{"gpt-4":["a"]},{"primary":["b"]}]"#,
+    "openai/gpt-4",
+    "a",
+    false
+)]
+#[case::prefixed(
+    r#"[{"openai/gpt-4":["a"]},{"*":["wild"]},{"primary":["b"]}]"#,
+    "gpt-4",
+    "a",
+    false
+)]
+#[case::wildcard(r#"[{"*":["first"]},{"*":["last"]}]"#, "tier", "last", true)]
+fn first_specific_group_wins(
+    #[case] wire: &str,
+    #[case] first: &str,
+    #[case] expected: &str,
+    #[case] generic: bool,
+) {
+    let entries: Vec<FallbackChainEntry> = serde_json::from_str(wire).unwrap();
+    let tables = Tables::load();
+    let groups = [first, "primary"];
+    let found = resolve_for_lookup_groups(&entries, &groups, &tables.provider_names()).unwrap();
+    assert_eq!(target_models(&found.targets), [expected]);
+    assert_eq!(found.generic, generic);
+}
+
 fn lookup_names_resolve(names: &ProviderNames<'_>) {
     let stripped = vec![group("gpt-4", vec![name("claude")])];
     assert_eq!(
