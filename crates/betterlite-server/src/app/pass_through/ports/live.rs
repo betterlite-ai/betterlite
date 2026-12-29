@@ -28,7 +28,8 @@ impl LiveModelPort for LiveModelAdapter {
             return Vec::new();
         };
         let snapshot = view.router.catalog_snapshot();
-        let queries = view.router.catalog_queries(&snapshot);
+        let indexes = view.router.indexes_snapshot();
+        let queries = view.router.catalog_queries(&snapshot, &indexes);
         queries
             .lookup
             .get_model_list(None, None)

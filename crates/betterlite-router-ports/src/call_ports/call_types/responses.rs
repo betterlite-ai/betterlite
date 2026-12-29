@@ -72,7 +72,7 @@ impl MessagesAttempt for ResponsesAdapter {
         let arguments = Arguments {
             model_group,
             kwargs: request,
-            aliases: router.aliases.clone(),
+            aliases: router.indexes_snapshot().aliases.clone(),
             fallbacks,
             context_window_fallbacks,
             content_policy_fallbacks: self.settings.content_policy_fallbacks.clone(),

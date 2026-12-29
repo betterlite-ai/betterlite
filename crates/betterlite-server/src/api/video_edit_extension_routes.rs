@@ -106,7 +106,7 @@ impl Call<'_> {
     fn resolve(&self, id: &str) -> Option<String> {
         let router = self.catalog.as_ref()?;
         router
-            .catalog_queries(&router.catalog_snapshot())
+            .catalog_queries(&router.catalog_snapshot(), &router.indexes_snapshot())
             .lookup
             .resolve_model_name(Some(id))
             .inspect_err(|error| tracing::warn!(%error, "video model lookup failed"))
