@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use super::chat::BridgedReply;
 use super::continuation::Continuation;
-use super::mcp_calls::Denied;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
@@ -124,7 +123,6 @@ impl Provider {
         &self,
         call: &ResponsesCreateCall,
         log: &mut LogContext<'_, '_>,
-        denied: Denied,
     ) -> Result<Created<()>, AsyncCreateError> {
         // LiteLLM consults the gate only for a github_copilot provider; every other provider stays false
         let copilot_native = self.deployment.litellm_model.starts_with("github_copilot/")
@@ -139,7 +137,7 @@ impl Provider {
             call_id: log.state.litellm_call_id.clone(),
         };
         let policy = policy_callbacks(&self.sdk);
-        let gateway = self.interception(denied).await;
+        let gateway = self.interception().await;
         let admitted = self
             .admitted(call, &gateway)
             .map_err(|error| AsyncCreateError {

@@ -1,7 +1,7 @@
 pub(crate) mod chat;
 mod execution;
 mod hooks;
-mod listing;
+pub(crate) mod listing;
 pub(crate) mod logging;
 mod ports;
 mod tests;
@@ -20,11 +20,10 @@ use betterlite_core::api::{
 };
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_mcp::{allowed_union::UnionError, server_record::MCPServer};
-use betterlite_server_mcp::mcp::ops_scoping::denial::ErrorDetail;
 use betterlite_server_mcp::mcp::tool_precheck::records::GuardrailLogWriter;
 use chrono::{DateTime, Utc};
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -34,7 +33,6 @@ pub(crate) struct McpLlmTools<A = UserAPIKeyAuth> {
     shared: Weak<Shared>,
     pub(crate) timeout: Duration,
     servers: Arc<[MCPServer]>,
-    pub(crate) denied: Option<Arc<OnceLock<ErrorDetail>>>,
     pub(crate) execution: Settings,
     writer: Arc<GuardrailLogWriter>,
     pending: Arc<Mutex<Option<LoggingState>>>,
@@ -57,7 +55,6 @@ impl<A> McpLlmTools<A> {
             timeout: Duration::from_secs(300),
             shared: Arc::downgrade(&state.shared),
             servers: Arc::default(),
-            denied: None,
             execution: sections.responses_mcp_execute,
             writer: Arc::new(GuardrailLogWriter {
                 target: Mutex::default(),

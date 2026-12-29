@@ -1,8 +1,8 @@
 use super::answer::RequestLog;
-use super::mcp_calls::Denied;
 use super::provider::Provider;
 use crate::app::inference::failure_logging::FailureExit;
 use crate::app::inference::success_logging::SuccessExit;
+use crate::app::mcp::llm_tools::listing::ListingError;
 use async_trait::async_trait;
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::responses_create::{call::ResponsesCreateCall, error::CreateError};
@@ -19,6 +19,9 @@ use betterlite_logging::logging_pre_post::{
     env::{DebugSettings, GlobalFlags, PrePostEnv, TracingSink},
 };
 use betterlite_logging::{logging_privacy::request::Decision, logging_state::LoggingState};
+use betterlite_server_mcp::mcp::{
+    ops_listing::error::OperationsError, ops_scoping::denial::Denial,
+};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 use uuid::Uuid;
@@ -116,37 +119,36 @@ impl ResponsesCall for Pipeline {
             state: &mut logging,
             env: &env,
         };
-        let denied = Denied::default();
-        let answered = self
-            .provider
-            .invoke(call, &mut log, Arc::clone(&denied))
-            .await;
+        let answered = self.provider.invoke(call, &mut log).await;
         // the route's exits log on this state after the call, a failed call's included
         *self.logging.lock().unwrap_or_else(PoisonError::into_inner) = Some(logging);
-        answered.map_err(|error| match denied.get() {
-            Some(detail) => ResponsesFailure {
-                status: 403,
-                error_type: Some("permission_error".to_owned()),
-                param: None,
-                code: Some("403".to_owned()),
-                message: detail.error.clone(),
-                not_built: None,
-            },
-            None => self.error(&error),
-        })
+        answered.map_err(|error| self.error(&error))
     }
 }
 
 impl Pipeline {
     fn error(&self, error: &AsyncCreateError) -> ResponsesFailure {
-        let projected = error.sdk_failure(&self.provider.server.executor.redactor);
         let not_built = if let AsyncCreateCause::Create(CreateError::Interception(cause)) =
             error.cause.as_ref()
         {
+            if let Some(ListingError::Operations(OperationsError::Scope(Denial::Forbidden {
+                detail,
+            }))) = cause.discovery_failure()
+            {
+                return ResponsesFailure {
+                    status: 403,
+                    error_type: Some("permission_error".to_owned()),
+                    param: None,
+                    code: Some("403".to_owned()),
+                    message: detail.error.clone(),
+                    not_built: None,
+                };
+            }
             refusal_entry(cause)
         } else {
             None
         };
+        let projected = error.sdk_failure(&self.provider.server.executor.redactor);
         ResponsesFailure {
             status: projected.status,
             message: projected.message,

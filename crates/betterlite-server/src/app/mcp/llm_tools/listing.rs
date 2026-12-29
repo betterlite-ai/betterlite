@@ -138,14 +138,7 @@ where
         Box::pin(services.model_tools(&request, log)).await
     } else {
         Box::pin(services.model_tools(&request, Disabled)).await
-    }
-    .inspect_err(|error| {
-        if let Some(denied) = &adapter.denied
-            && let OperationsError::Scope(Denial::Forbidden { detail }) = error
-        {
-            let _first = denied.set(detail.clone());
-        }
-    })?;
+    }?;
     Ok(serde_json::from_value(serde_json::to_value(result)?)?)
 }
 
