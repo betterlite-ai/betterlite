@@ -9,6 +9,7 @@ use reqwest::header::{
     SET_COOKIE, TRANSFER_ENCODING, WWW_AUTHENTICATE,
 };
 use reqwest::{Method, Request, Response, Url};
+use time::OffsetDateTime;
 use url::{Host, Origin as CookieOrigin};
 
 use crate::proxy::ProxiedClient;
@@ -37,9 +38,9 @@ const SECRET_HEADERS: [HeaderName; 8] = [
 
 type Jar = IndexMap<CookieDomain, IndexMap<(String, String), Stored>>;
 
-#[derive(Default)]
 pub(super) struct RedirectCookies {
     pub(super) origins: HashMap<CookieOrigin, Jar>,
+    pub(super) now: fn() -> OffsetDateTime,
 }
 
 pub(super) fn cookie_path(path: &str) -> String {
@@ -80,14 +81,15 @@ impl RedirectCookies {
         let jar = self.origins.entry(url.origin()).or_default();
         let port = cookie_port(url);
         let mut live = Vec::new();
+        let now = (self.now)().truncate_to_second();
         // HTTPX selects one encoding across every response field, including non-cookie headers.
         let codec = header_encoding(headers);
         let fields = headers.get_all(SET_COOKIE);
         let batch = fields.iter().map(|raw| decode(raw.as_bytes(), codec));
-        let parsed = batch.filter_map(|text| parse_redirect_cookie(&text, url));
+        let parsed = batch.filter_map(|text| parse_redirect_cookie(&text, url, now));
         for (cookie, ports, visible) in parsed {
             let key = (String::from(&cookie.path), cookie.name().to_owned());
-            if cookie.is_expired() {
+            if cookie.expires_by(&now) {
                 jar.get_mut(&cookie.domain)
                     .and_then(|group| group.shift_remove(&key));
                 continue;
@@ -109,9 +111,10 @@ impl RedirectCookies {
         target.set_path(&cookie_path(url.path()));
         let port = cookie_port(url);
         let mut matched = Vec::new();
+        let now = (self.now)();
         for (cookie, ports, visible) in jar.values().flat_map(IndexMap::values) {
             let secure = cookie.secure() != Some(true) || url.scheme() == "https";
-            let active = *visible && !cookie.is_expired() && cookie.path.matches(&target);
+            let active = *visible && !cookie.expires_by(&now) && cookie.path.matches(&target);
             if active && secure && allows_port(ports.as_deref(), &port) {
                 matched.push(cookie);
             }

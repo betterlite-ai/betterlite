@@ -1,13 +1,14 @@
-use std::borrow::Cow;
+use std::collections::HashMap;
 use std::time::Duration;
 
-use cookie_store::{Cookie, CookieDomain, CookiePath, RawCookie};
+use cookie_store::{Cookie, CookieDomain, CookieExpiration, CookiePath, RawCookie};
 use dec_from_char::DecimalExtended as _;
 use http::Request as HttpRequest;
 use reqwest::header::{
     AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHORIZATION,
 };
 use reqwest::{Body, Client, Method, Request, Url};
+use time::{OffsetDateTime, SignedDuration};
 
 use crate::interactions::base::transport::response::header_text;
 use crate::proxy::multipart::{MultipartPart, encode};
@@ -79,22 +80,20 @@ fn unquote(value: &str) -> &str {
 }
 
 #[must_use]
-pub fn parse_redirect_cookie(text: &str, url: &Url) -> Option<Stored> {
-    let mut pair = Cow::Borrowed(text.split(';').next()?);
-    for age in attributes(text, "max-age").flatten() {
-        let field = pair.to_mut();
-        field.push_str("; Max-Age=");
-        field.push_str(age);
-    }
-    let mut raw = RawCookie::parse(pair).ok()?;
+pub fn parse_redirect_cookie(text: &str, url: &Url, now: OffsetDateTime) -> Option<Stored> {
+    let mut raw = RawCookie::parse(text.split(';').next()?).ok()?;
     let first = |name| attributes(text, name).next();
     raw.set_secure(first("secure").is_some());
     let mut cookie = Cookie::try_from_raw_cookie(&raw, url).ok()?;
+    for age in attributes(text, "max-age") {
+        let duration = SignedDuration::seconds(cookie_integer(age?)?.max(0));
+        cookie.expires = CookieExpiration::from(now.saturating_add(duration));
+    }
     let number = cookie_integer(unquote(first("version").unwrap_or(Some("0"))?))?;
     let path = first("path").unwrap_or(Some(""))?;
     let scope = match (path, number) {
         ("", 0) => cookie_path(&cookie.path),
-        (_, 2..) if !cookie.is_expired() => return None,
+        (_, 2..) if !cookie.expires_by(&now) => return None,
         ("", _) => cookie_path(&format!("{}/", url.path().rsplit_once('/')?.0)),
         _ => cookie_path(path),
     };
@@ -156,7 +155,10 @@ impl OutboundRequest {
         scoped.client = policy_builder(builder, &client.policy, client.limits)
             .build()
             .map_err(TransportError::Build)?;
-        let jar = RedirectCookies::default();
+        let jar = RedirectCookies {
+            origins: HashMap::new(),
+            now: OffsetDateTime::now_utc,
+        };
         let (built, lease) = scoped.lease(self)?;
         let response = scoped
             .exchange(built, lease, Follow::Redirects, Some(jar))
