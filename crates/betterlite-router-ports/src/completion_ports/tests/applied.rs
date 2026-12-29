@@ -3,9 +3,11 @@ use std::future::ready;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_config::sections::Section as _;
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
+use betterlite_config::sections::routing_timeouts::Raw as RawTimeouts;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RoutingStrategy;
 use betterlite_error::error::ErrorClass;
@@ -15,6 +17,9 @@ use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
+use betterlite_router::routing_timeouts::global::GlobalRequestTimeout;
+use betterlite_router::routing_timeouts::plan::{RouterTimeoutSources, resolve_router_timeouts};
+use betterlite_router::routing_timeouts::seconds::Seconds as TimeoutSeconds;
 use betterlite_router::static_eligibility::error::EligibilityError;
 use betterlite_router::static_eligibility::rpm::RateLimited;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as DispatchStrategy;
@@ -138,6 +143,124 @@ fn applied_router_chains_are_empty_without_a_router() {
         config: cooled_walk(two_deployments(), Arc::new(Services)).config,
     };
     assert_eq!(walk.router_chains(), RouterChains::default());
+}
+
+#[rstest]
+#[case::ordinary(false, &[], "12.0")]
+#[case::streaming(true, &[], "20.0")]
+#[case::updated(false, &[("timeout", "17")], "17.0")]
+#[case::updated_streaming(true, &[("timeout", "17")], "20.0")]
+#[tokio::test]
+async fn applied_completion_timeouts_reach_both_targets(
+    #[case] stream: bool,
+    #[case] applied: &[(&str, &str)],
+    #[case] expected: &str,
+) {
+    let mut router = two_deployments();
+    let walk = configured_walk(
+        &mut router,
+        r#"{"router_settings":{"timeout":12,"stream_timeout":20}}"#,
+    );
+    let target = Arc::new(Target::default());
+    let mut gateway = completion(
+        Arc::clone(&router),
+        Arc::clone(&target),
+        Arc::new(walk),
+        Arc::new(UnmanagedPrompts),
+    );
+    Arc::get_mut(&mut gateway.settings)
+        .unwrap()
+        .default_litellm_params =
+        serde_json::from_str(r#"{"timeout":30,"stream_timeout":10}"#).unwrap();
+    install_applied(&router, applied);
+    let mut request = chat_request("chat");
+    request.insert(String::from("stream"), Json::Bool(stream));
+    gateway
+        .completion(request.clone(), None, None)
+        .await
+        .unwrap();
+    gateway.acompletion(request, None, None).await.unwrap();
+    let value: Json = serde_json::from_str(expected).unwrap();
+    let calls = lock(&target.seen);
+    let [sync, asynchronous] = calls.as_slice() else {
+        panic!("expected both completion targets");
+    };
+    assert_eq!(sync.get("timeout"), Some(&value));
+    assert_eq!(asynchronous.get("timeout"), Some(&value));
+}
+
+#[test]
+fn completion_timeouts_keep_startup_values_without_a_router() {
+    let mut router = two_deployments();
+    let mut walk = configured_walk(
+        &mut router,
+        r#"{"router_settings":{"timeout":600},"litellm_settings":{"request_timeout":4}}"#,
+    );
+    walk.source = Arc::new(Absent);
+    let effective = walk.router_timeouts();
+    assert_eq!(effective.timeout.to_bits(), 600.0_f64.to_bits());
+    assert!(effective.explicit_timeout);
+    assert_eq!(
+        effective.request_timeout.unwrap().to_bits(),
+        4.0_f64.to_bits()
+    );
+    assert!(effective.stream_timeout.is_none());
+}
+
+fn configured_walk(router: &mut Arc<ProxyRouter>, config: &str) -> FallbacksAdapter {
+    let raw: RawTimeouts = serde_json::from_str(config).unwrap();
+    let settings = raw.convert(&BTreeMap::<String, String>::new()).unwrap();
+    let sources = RouterTimeoutSources {
+        timeout: settings.router.timeout.map(TimeoutSeconds),
+        stream_timeout: settings.router.stream_timeout.map(TimeoutSeconds),
+        default_stream_timeout: settings.router.default_stream_timeout.map(TimeoutSeconds),
+    };
+    let global = GlobalRequestTimeout {
+        seconds: TimeoutSeconds(settings.global.seconds),
+        explicitly_set: settings.global.explicitly_set,
+    };
+    Arc::get_mut(router).unwrap().settings.timeout = settings.router.timeout;
+    let mut walk = cooled_walk(Arc::clone(router), Arc::new(Services));
+    Arc::get_mut(&mut walk.config).unwrap().timeouts = resolve_router_timeouts(&sources, global);
+    walk
+}
+
+#[rstest]
+#[case::implicit("{}", &[], false)]
+#[case::startup(r#"{"router_settings":{"timeout":6000}}"#, &[], true)]
+#[case::runtime("{}", &[("timeout", "6000")], true)]
+#[case::global(r#"{"litellm_settings":{"request_timeout":6000}}"#, &[], true)]
+#[tokio::test]
+async fn only_implicit_package_timeout_is_omitted(
+    #[case] config: &str,
+    #[case] applied: &[(&str, &str)],
+    #[case] expected: bool,
+) {
+    let mut router = two_deployments();
+    let walk = configured_walk(&mut router, config);
+    install_applied(&router, applied);
+    let effective = walk.router_timeouts();
+    let target = Arc::new(Target::default());
+    let gateway = completion(
+        router,
+        Arc::clone(&target),
+        Arc::new(walk),
+        Arc::new(UnmanagedPrompts),
+    );
+    assert!(gateway.settings.default_litellm_params.is_empty());
+    let request = chat_request("chat");
+    gateway
+        .completion(request.clone(), None, None)
+        .await
+        .unwrap();
+    gateway.acompletion(request, None, None).await.unwrap();
+    let value = expected.then(|| Json::Number(Number::from_f64(6000.0_f64).unwrap()));
+    let calls = lock(&target.seen);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].get("timeout"), value.as_ref());
+    assert_eq!(calls[1].get("timeout"), value.as_ref());
+    assert_eq!(effective.explicit_timeout, expected);
+    assert!(effective.request_timeout.is_none());
 }
 
 #[tokio::test]

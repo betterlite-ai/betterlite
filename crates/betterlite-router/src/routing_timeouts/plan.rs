@@ -16,6 +16,7 @@ pub struct RouterTimeoutSources {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RouterTimeouts {
     pub timeout: Seconds,
+    pub explicitly_set: bool,
     pub stream_timeout: Option<Seconds>,
     pub request_timeout: Option<Seconds>,
     pub default_stream_timeout: Option<Seconds>,
@@ -45,6 +46,7 @@ pub fn resolve_router_timeouts(
     let request_timeout = sources.timeout.and_then(|_configured| global.configured());
     RouterTimeouts {
         timeout: sources.timeout.unwrap_or(global.seconds),
+        explicitly_set: sources.timeout.is_some() || global.explicitly_set,
         stream_timeout: sources.stream_timeout,
         request_timeout,
         default_stream_timeout: sources.default_stream_timeout,

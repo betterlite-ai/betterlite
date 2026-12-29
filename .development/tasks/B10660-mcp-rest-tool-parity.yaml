@@ -52,6 +52,17 @@ description: >-
   for other listing failures through registry_reload/ports.rs:35.
 scope:
   paths:
+    - "crates/betterlite-server-ops/src/pre_call_step/step.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/other_adapters/mcp.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/pre_call_hook.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/hooks.rs"
+    - "crates/betterlite-server/src/proxy_logging/unified_hooks/unified.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/other_adapters/tests.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/tests/caller_view.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/tests/support.rs"
+    - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/tests.rs"
+    - "crates/betterlite-server/src/proxy_logging/unified_hooks/tests/providerless_records.rs"
+    - "crates/betterlite-server/src/proxy_logging/unified_hooks/tests.rs"
     - crates/betterlite-mcp/src/registry_reload/cleanup.rs
     - crates/betterlite-mcp/src/registry_reload/owners.rs
     - crates/betterlite-mcp/src/registry_reload/ports.rs
@@ -247,6 +258,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "MCP handler ownership across admin reload, server deletion, database rows that shadow configured servers, route restoration precedence and short-prefix candidate sets when a registration fails: B10693. This task keeps main's reload, retirement and prefix behavior."
   - B8626 owns route mounting and the aggregate no-server expectation in rest/tools/tests.rs:74.
   - B8626 owns filtering configured credential headers and removing credentials from post-call guardrail data.
 pitfalls:
@@ -255,5 +267,5 @@ pitfalls:
   - Limit changes to other gateway consumers and oracle fixtures to adapting the shared contracts.
 review_level: security
 budget:
-  max_changed_lines: 1150
+  max_changed_lines: 1350
   max_new_expects: 0

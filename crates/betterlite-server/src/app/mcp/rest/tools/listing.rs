@@ -1,13 +1,21 @@
 mod tests;
+use super::{
+    Ports,
+    execution::byok,
+    tokens::{Database, rows},
+};
 use crate::api::mcp_rest_tools::error::ToolFetchError;
 use crate::api::mcp_rest_tools::ports::{FaultTag, ListFault, ServerToolsRequest};
 use crate::app::mcp::upstream::listing::Listing;
+use betterlite_auth::admitted_key::key_identity;
+use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::faults::list_outcomes::{ListCarrier, ListFaultCategory as Category};
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::rest_access::headers::ServerAuthHeader;
 use betterlite_mcp::wire_compat::errors::{ServerListError, UpstreamAuthError};
 use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
+use betterlite_server_mcp::mcp::ops_auth::byok::Lookup;
 use betterlite_server_mcp::mcp::tool_listing::error::{Failure, ListingError, map_failure};
 use betterlite_server_mcp::mcp::tool_listing::{
     ListingRequest as Request, catalog::CatalogLogging as Log,
@@ -36,6 +44,39 @@ impl<'call> From<ServerToolsRequest<'call>> for ServerListing<'call> {
     }
 }
 impl ServerListing<'_> {
+    pub(super) async fn resolve_byok(&mut self, ports: &Ports) -> Result<(), ToolFetchError> {
+        let input = &self.input;
+        let server = input.server;
+        if !server.fields.is_byok
+            || self.auth.is_some()
+            || server.fields.auth_type == Some(MCPAuth::Oauth2)
+        {
+            return Ok(());
+        }
+        let fail = || {
+            ToolFetchError::Listed(ServerListError {
+                server_name: server.fields.name.clone(),
+                fault: ListFault {
+                    tag: FaultTag::Internal,
+                    status_code: None,
+                },
+            })
+        };
+        let store = rows(ports).map_err(|_error| fail())?;
+        let cipher = &ports.mcp.core.registry.parts.cipher;
+        let db = store.as_ref().map(|rows| Database { rows, cipher });
+        let settings = &ports.upstream.clients.settings;
+        let root = input.root.unwrap_or(&settings.scalar_root_path);
+        let checks = byok(ports, db.as_ref(), root);
+        let user = input.user_auth.and_then(|key| key_identity(key).user_id);
+        if let Lookup::Credential(Some(token)) =
+            checks.lookup(server, user).await.map_err(|_error| fail())?
+        {
+            self.auth = Some(AuthValue::Text(token));
+        }
+        Ok(())
+    }
+
     fn request<'call>(&'call self, log: &'call dyn Log, path: &'call str) -> Request<'call> {
         let input = &self.input;
         let extra = input.extra_headers.iter().flatten();
@@ -49,7 +90,7 @@ impl ServerListing<'_> {
                 auth: input.user_auth,
                 raw_headers: &self.raw,
                 client_ip: input.client_ip,
-                root_path: path,
+                root_path: input.root.unwrap_or(path),
             },
             logging: input.guardrails.then_some(log),
             oauth2_headers: None,

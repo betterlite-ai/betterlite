@@ -232,6 +232,7 @@ impl RowInputs {
 fn prefix_provider(resolved: &mut ChatDeployment, custom_llm_provider: Option<&str>) {
     if let (Some(slug), DeploymentProvider::Unsupported { model }) =
         (custom_llm_provider, &mut resolved.provider)
+        && !slug.is_empty()
         && !model.starts_with(&format!("{slug}/"))
     {
         *model = format!("{slug}/{model}");
