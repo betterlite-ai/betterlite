@@ -1,16 +1,18 @@
-use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::error::Error as _;
+use std::iter;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
 use betterlite_error::error::details::{RateLimitDetails, ResponseDetails};
 use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::fallback_attempts::engine::FailedHop;
 use betterlite_router::fallback_attempts::hops::HopSource as _;
 use betterlite_router::fallback_attempts::targets::{apply_target, target_model_group};
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
@@ -39,11 +41,11 @@ use super::support::{
     two_deployments, with_backup,
 };
 use crate::completion_ports::chains::{
-    ChainState, NestedChains, OrderCache, Ordered, ParsedChains, resolve,
+    ChainState, Cursor, NestedChains, OrderCache, Ordered, ParsedChains, resolve,
 };
 use crate::completion_ports::error_classes;
 use crate::completion_ports::errors::{EXCLUDED_IDS, integer, object};
-use crate::completion_ports::fallback_helpers::{AttemptKind, Source};
+use crate::completion_ports::fallback_helpers::{AttemptKind, Resumed, Source};
 use crate::completion_ports::fallback_support::NameTables;
 use crate::completion_ports::successors::Successors;
 use crate::proxy_router::router::ProxyRouter;
@@ -82,7 +84,6 @@ enum Script {
     Weighted { recover_at: Option<i64> },
 }
 
-// One deployment call per hop: the failure the case scripts for the hop's request, recorded with that request.
 struct Scripted {
     seen: Mutex<Vec<RequestMap>>,
     script: Script,
@@ -119,8 +120,7 @@ struct Walked {
     answer: Result<AsyncAnswer, RouterError>,
 }
 
-fn run_of(request: RequestMap, chains: [&str; 3]) -> FallbackRun {
-    let [fallbacks, window, policy] = chains;
+fn run_of(request: RequestMap, [fallbacks, window, policy]: [&str; 3]) -> FallbackRun {
     FallbackRun {
         request,
         fallbacks: json(fallbacks),
@@ -142,9 +142,8 @@ async fn walk(
         script,
     });
     let handed: Arc<dyn AsyncAttempt> = Arc::<Scripted>::clone(&attempt);
-    let answer = cooled_walk(router, services)
-        .run(Box::new(run), handed)
-        .await;
+    let adapter = cooled_walk(router, services);
+    let answer = adapter.run(Box::new(run), handed).await;
     let seen = lock(&attempt.seen).clone();
     let models = seen
         .iter()
@@ -166,26 +165,9 @@ fn models(names: &[&str]) -> Vec<Json> {
     names.iter().map(|name| text(name)).collect()
 }
 
-fn chat_fails_rate_limited(request: &RequestMap) -> Option<ErrorClass> {
-    (request.get("model") == Some(&text("chat"))).then(rate_limited)
-}
-
-fn chat_fails_too_long(request: &RequestMap) -> Option<ErrorClass> {
-    (request.get("model") == Some(&text("chat"))).then(too_long)
-}
-
-fn chat_fails_filtered(request: &RequestMap) -> Option<ErrorClass> {
-    (request.get("model") == Some(&text("chat"))).then(filtered)
-}
-
-fn chat_fails_down(request: &RequestMap) -> Option<ErrorClass> {
-    (request.get("model") == Some(&text("chat"))).then(server_error)
-}
-
-fn first_order_fails(request: &RequestMap) -> Option<ErrorClass> {
-    (!request.contains_key("_target_order")).then(server_error)
-}
-
+const TOO_LONG: Failure = |request| (request.get("model") == Some(&text("chat"))).then(too_long);
+const FILTERED: Failure = |request| (request.get("model") == Some(&text("chat"))).then(filtered);
+const DOWN: Failure = |request| (request.get("model") == Some(&text("chat"))).then(server_error);
 const OTHER: &str = r#"[{"other":["backup"]}]"#;
 const CHAT_TO_BACKUP: &str = r#"[{"chat":["backup"]}]"#;
 
@@ -206,10 +188,8 @@ fn weighted_reply(
     } else if excluded == Some(&json(r#"["dep-a","dep-b"]"#)) {
         (server_error(), "dep-c")
     } else if excluded.is_some() {
-        (
-            ErrorClass::BadGateway(Box::new(context("retry failed"))),
-            "dep-b",
-        )
+        let error = ErrorClass::BadGateway(Box::new(context("retry failed")));
+        (error, "dep-b")
     } else {
         (rate_limited(), "dep-a")
     };
@@ -223,10 +203,8 @@ async fn weighted_failure_walk(
     request: RequestMap,
     recover_at: Option<i64>,
 ) -> Walked {
-    install_applied(
-        &router,
-        &[("num_retries", "0"), ("enable_weighted_failover", "true")],
-    );
+    let flags = [("num_retries", "0"), ("enable_weighted_failover", "true")];
+    install_applied(&router, &flags);
     let run = run_of(request, [CHAT_TO_BACKUP, "null", "null"]);
     let script = Script::Weighted { recover_at };
     walk(router, Arc::new(Services), run, script).await
@@ -238,9 +216,7 @@ async fn applied_flags_failed_backup_returns_the_primary_rate_limit() {
     request.insert(String::from("max_fallbacks"), json("1"));
     let walked = weighted_failure_walk(with_backup(), request, None).await;
     assert_eq!(walked.models, models(&["chat", "chat", "backup"]));
-    let Err(error) = walked.answer else {
-        panic!("all three deployments failed");
-    };
+    let error = walked.answer.err().unwrap();
     assert_eq!(error.failed_deployment_id.as_deref(), Some("dep-a"));
     assert_eq!(error.class.metadata().status_code, 429);
     assert!(matches!(error.class, ErrorClass::RateLimit(_)));
@@ -293,10 +269,8 @@ async fn applied_flags_alias_retries_b(
     assert_eq!(third.get(EXCLUDED_IDS), Some(&json(r#"["dep-a","dep-b"]"#)));
     assert_eq!(alias.get("fallback_depth"), Some(&json("1")));
     let metadata = object(alias, bucket);
-    assert_eq!(
-        metadata.get("_failover_excluded_ids"),
-        Some(&json(r#"["dep-a"]"#))
-    );
+    let excluded = metadata.get("_failover_excluded_ids");
+    assert_eq!(excluded, Some(&json(r#"["dep-a"]"#)));
     assert_eq!(retry.get("model"), Some(&text("backup")));
     assert_eq!(retry.get(EXCLUDED_IDS), Some(&json(r#"["dep-a","dep-c"]"#)));
     let AsyncAnswer::Response(body) = walked.answer.unwrap() else {
@@ -319,9 +293,7 @@ async fn applied_flags_nested_walk_shares_the_carried_targets() {
         panic!("the nested backup must retain its parent's attempts");
     };
     assert!(attempted.contains(&text("earlier")));
-    let Err(error) = walked.answer else {
-        panic!("a carried attempt must prevent another backup call");
-    };
+    let error = walked.answer.err().unwrap();
     assert_eq!(error.failed_deployment_id.as_deref(), Some("dep-a"));
 }
 
@@ -332,7 +304,7 @@ async fn policy_receives_backup_target() {
     let mut request = chat_request("chat");
     request.insert(String::from("_target_order"), json("2"));
     let run = run_of(request, [CHAT_TO_BACKUP, "null", "null"]);
-    let script = Script::Ordinary(chat_fails_down);
+    let script = Script::Ordinary(DOWN);
     let walked = walk(router, Arc::new(Services), run, script).await;
     walked.answer.unwrap();
     let target = walked.seen.last().unwrap();
@@ -346,7 +318,7 @@ fn walk_source(run: &FallbackRun) -> Source {
     Source {
         kind: AttemptKind::Async(Arc::new(Scripted {
             seen: Mutex::new(Vec::new()),
-            script: Script::Ordinary(chat_fails_down),
+            script: Script::Ordinary(DOWN),
         })),
         snapshot: router.catalog_snapshot(),
         stash: Mutex::new(None),
@@ -397,22 +369,22 @@ async fn availability_counts_cooling_deployments(
     ];
     let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
     let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
-    let script = Script::Ordinary(chat_fails_rate_limited);
+    let script =
+        Script::Ordinary(|hop| (hop.get("model") == Some(&text("chat"))).then(rate_limited));
     let walked = walk(router, services, run, script).await;
     assert_eq!(walked.models, models(expected));
     walked.answer.unwrap();
 }
 
-// common_utils: a category chain answers its own failure, an absent one falls through, an unresolved one raises.
 #[rstest]
-#[case::window_chain(chat_fails_too_long, ["null", CHAT_TO_BACKUP, "null"], &["chat", "backup"], true)]
-#[case::window_falls_through(chat_fails_too_long, [CHAT_TO_BACKUP, "null", "null"], &["chat", "backup"], true)]
-#[case::window_unresolved(chat_fails_too_long, [CHAT_TO_BACKUP, OTHER, "null"], &["chat"], false)]
-#[case::policy_chain(chat_fails_filtered, ["null", "null", CHAT_TO_BACKUP], &["chat", "backup"], true)]
-#[case::policy_unresolved(chat_fails_filtered, [CHAT_TO_BACKUP, "null", OTHER], &["chat"], false)]
-#[case::client_fallbacks(chat_fails_down, [r#"["backup"]"#, "null", "null"], &["chat", "chat", "backup"], true)]
-#[case::window_empty(chat_fails_too_long, [CHAT_TO_BACKUP, "[]", "null"], &["chat"], false)]
-#[case::no_chain(chat_fails_down, ["null", "null", "null"], &["chat", "chat"], false)]
+#[case::window_chain(TOO_LONG, ["null", CHAT_TO_BACKUP, "null"], &["chat", "backup"], true)]
+#[case::window_falls_through(TOO_LONG, [CHAT_TO_BACKUP, "null", "null"], &["chat", "backup"], true)]
+#[case::window_unresolved(TOO_LONG, [CHAT_TO_BACKUP, OTHER, "null"], &["chat"], false)]
+#[case::policy_chain(FILTERED, ["null", "null", CHAT_TO_BACKUP], &["chat", "backup"], true)]
+#[case::policy_unresolved(FILTERED, [CHAT_TO_BACKUP, "null", OTHER], &["chat"], false)]
+#[case::client_fallbacks(DOWN, [r#"["backup"]"#, "null", "null"], &["chat", "chat", "backup"], true)]
+#[case::window_empty(TOO_LONG, [CHAT_TO_BACKUP, "[]", "null"], &["chat"], false)]
+#[case::no_chain(DOWN, ["null", "null", "null"], &["chat", "chat"], false)]
 #[tokio::test]
 async fn successors_follow_the_failure(
     #[case] failure: Failure,
@@ -427,30 +399,18 @@ async fn successors_follow_the_failure(
 }
 
 const RETRY: &str = r#"[{"*":[{"timeout":2}]}]"#;
-const NESTED: &str = r#"[{"model":"backup","fallbacks":[{"backup":[{"timeout":2}],"a":[]}]}]"#;
-const SIBLINGS: &str = r#"[{"model":"backup","fallbacks":[]},{"model":"chat"},{"timeout":2}]"#;
-const SKIPPED: &str = r#"[{"model":"backup"},{"model":"chat"},{"timeout":2}]"#;
 
-fn fail_until_timeout(request: &RequestMap) -> Option<ErrorClass> {
-    (!request.contains_key("timeout")).then(server_error)
-}
-
-fn overflow_on_backup(request: &RequestMap) -> Option<ErrorClass> {
-    chat_fails_down(request).or_else(|| (!request.contains_key("timeout")).then(too_long))
-}
-
-fn overflow_on_chat(request: &RequestMap) -> Option<ErrorClass> {
-    chat_fails_too_long(request).or_else(|| fail_until_timeout(request))
-}
-
+const UNTIL_TIMEOUT: Failure = |request| (!request.contains_key("timeout")).then(server_error);
+const OVERFLOW_CHAT: Failure = |request| TOO_LONG(request).or_else(|| UNTIL_TIMEOUT(request));
 #[rstest]
-#[case::skipped([SKIPPED, "null", "null"], fail_until_timeout)]
-#[case::nested([NESTED, "null", "null"], fail_until_timeout)]
-#[case::siblings([SIBLINGS, "null", "null"], fail_until_timeout)]
-#[case::window_wildcard([CHAT_TO_BACKUP, RETRY, "null"], overflow_on_backup)]
-#[case::ordinary_wildcard([RETRY, CHAT_TO_BACKUP, "null"], overflow_on_chat)]
+#[case::skipped([r#"[{"model":"backup"},{"model":"chat"},{"timeout":2}]"#, "null", "null"], UNTIL_TIMEOUT)]
+#[case::nested([r#"[{"model":"backup","fallbacks":[{"backup":[{"timeout":2}],"a":[]}]}]"#, "null", "null"], UNTIL_TIMEOUT)]
+#[case::siblings([r#"[{"model":"backup","fallbacks":[]},{"model":"chat"},{"timeout":2}]"#, "null", "null"], UNTIL_TIMEOUT)]
+#[case::window_wildcard([CHAT_TO_BACKUP, RETRY, "null"], |hop: &RequestMap| DOWN(hop).or_else(|| (!hop.contains_key("timeout")).then(too_long)))]
+#[case::ordinary_wildcard([RETRY, CHAT_TO_BACKUP, "null"], OVERFLOW_CHAT)]
 #[case::distinct_identity([r#"[{"model":"backup","timeout":2},{"timeout":2}]"#, "null", "null"], |request: &RequestMap| (request.get("fallback_depth") != Some(&json("2"))).then(server_error))]
-#[case::nested_search([r#"[{"a":[],"backup":[{"timeout":2}]}]"#, r#"[{"chat":[{"model":"backup","fallbacks":[{"backup":[{"timeout":2}],"a":[]}]}]}]"#, "null"], overflow_on_chat)]
+#[case::nested_search([r#"[{"a":[],"backup":[{"timeout":2}]}]"#, r#"[{"chat":[{"model":"backup","fallbacks":[{"backup":[{"timeout":2}],"a":[]}]}]}]"#, "null"], OVERFLOW_CHAT)]
+#[case::empty_then_sibling([r#"[{"model":"backup","fallbacks":[{},{"backup":["other"]}]},{"model":"backup","timeout":2}]"#, "null", "null"], UNTIL_TIMEOUT)]
 #[tokio::test]
 async fn inherits_attempted_model(#[case] lists: [&str; 3], #[case] failure: Failure) {
     let mut request = chat_request("chat");
@@ -467,7 +427,6 @@ async fn inherits_attempted_model(#[case] lists: [&str; 3], #[case] failure: Fai
 #[rstest]
 #[case::bad_target(r#"[{"chat":["backup",42]}]"#, &["chat"])]
 #[case::bad_list(r#"[{"chat":"backup"}]"#, &["chat"])]
-#[case::empty_before_match(r#"[{},{"chat":["backup"]}]"#, &["chat"])]
 #[case::bad_nested(r#"[{"model":"backup","fallbacks":[{"backup":[42]}]}]"#, &["chat","backup"])]
 #[case::successful_sibling(r#"[{"model":"backup","fallbacks":[{"backup":[42]}]},{"model":"b","timeout":2}]"#, &["chat","backup"])]
 #[tokio::test]
@@ -475,13 +434,26 @@ async fn selected_invalid_list(#[case] list: &str, #[case] expected: &[&str]) {
     let mut request = chat_request("chat");
     request.insert(String::from("num_retries"), json("0"));
     let run = run_of(request, [list, "null", "null"]);
-    let walked = ordinary(run, fail_until_timeout).await;
+    let walked = ordinary(run, UNTIL_TIMEOUT).await;
     assert_eq!(walked.models, models(expected));
-    let Err(error) = walked.answer else {
-        panic!("invalid fallback");
-    };
+    let error = walked.answer.err().unwrap();
     assert_eq!(error.class.metadata().status_code, 400);
     assert!(error.to_string().contains("fallbacks"));
+}
+
+#[rstest]
+#[case::empty_before_match(r#"[{},{"primary":["web"]}]"#, "{}")]
+#[case::later_group_reaches_empty(r#"[{"tier":["web"]},{}]"#, r#"{"model_group":"tier"}"#)]
+#[tokio::test]
+async fn empty_lookup_preserves_failure(#[case] list: &str, #[case] metadata: &str) {
+    let mut request = chat_request("primary");
+    request.insert("num_retries".to_owned(), json("0"));
+    request.insert("metadata".to_owned(), json(metadata));
+    let run = run_of(request, [list, "null", "null"]);
+    let walked = ordinary(run, |_| Some(rate_limited())).await;
+    assert_eq!(walked.models, models(&["primary"]));
+    let error = walked.answer.err().unwrap();
+    assert_eq!(error.class.metadata().status_code, 429);
 }
 
 fn assert_attempt_metadata(attempt: &RequestMap, bucket: Option<&str>) {
@@ -509,13 +481,11 @@ async fn disabled_fallbacks_raise_the_failure(#[case] bucket: Option<&str>) {
     }
     request.insert(String::from("disable_fallbacks"), Json::Bool(true));
     let run = run_of(request, [CHAT_TO_BACKUP, "null", "null"]);
-    let walked = ordinary(run, chat_fails_down).await;
+    let walked = ordinary(run, DOWN).await;
     assert_eq!(walked.models, models(&["chat", "chat"]));
     assert_attempt_metadata(walked.seen.first().unwrap(), bucket);
     assert_attempt_metadata(walked.seen.last().unwrap(), bucket);
-    let Err(error) = walked.answer else {
-        panic!("a request that turns fallbacks off gets the deployment's failure");
-    };
+    let error = walked.answer.err().unwrap();
     assert_eq!(error.to_string(), "the deployment is down");
     assert!(matches!(error.class, ErrorClass::InternalServer(_)));
 }
@@ -532,7 +502,7 @@ async fn stale_flags_allow_fallbacks(#[case] control: Json) {
         json(r#"{"_disable_fallbacks":true}"#),
     );
     let run = run_of(request, [CHAT_TO_BACKUP, "null", "null"]);
-    let walked = ordinary(run, chat_fails_down).await;
+    let walked = ordinary(run, DOWN).await;
     assert_eq!(walked.models, models(&["chat", "chat", "backup"]));
     walked.answer.unwrap();
 }
@@ -541,7 +511,7 @@ async fn stale_flags_allow_fallbacks(#[case] control: Json) {
 #[tokio::test]
 async fn fallback_hops_carry_attempted_targets() {
     let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
-    let walked = ordinary(run, chat_fails_down).await;
+    let walked = ordinary(run, DOWN).await;
     assert_eq!(walked.models, models(&["chat", "chat", "backup"]));
     let first = walked.seen.first().unwrap();
     assert!(!first.contains_key(ATTEMPTED_TARGETS));
@@ -549,10 +519,8 @@ async fn fallback_hops_carry_attempted_targets() {
     assert_eq!(hop.get(ATTEMPTED_TARGETS), Some(&json(r#"["chat"]"#)));
 }
 
-fn backup_fails_down(request: &RequestMap) -> Option<ErrorClass> {
-    (request.get("model") == Some(&text("backup"))).then(server_error)
-}
-
+const BACKUP_DOWN: Failure =
+    |request| (request.get("model") == Some(&text("backup"))).then(server_error);
 // a mid-stream fallback re-enters the walk with its hop's request: the tried groups stay tried and chat's chain still resolves
 #[tokio::test]
 async fn reentered_hops_keep_the_walk() {
@@ -567,18 +535,16 @@ async fn reentered_hops_keep_the_walk() {
     let chains = [r#"[{"chat":["backup","third"]}]"#, "null", "null"];
     let services: Arc<dyn RouteServices> = Arc::new(Services);
     let first_run = run_of(chat_request("chat"), chains);
-    let down = Script::Ordinary(chat_fails_down);
+    let down = Script::Ordinary(DOWN);
     let first = walk(Arc::clone(&router), Arc::clone(&services), first_run, down).await;
     assert_eq!(first.models, models(&["chat", "chat", "backup"]));
     let hop = first.seen.last().unwrap().clone();
-    let fail = Script::Ordinary(backup_fails_down);
+    let fail = Script::Ordinary(BACKUP_DOWN);
     let walked = walk(router, services, run_of(hop, chains), fail).await;
     assert_eq!(walked.models, models(&["backup", "backup", "third"]));
     let third = walked.seen.last().unwrap();
-    assert_eq!(
-        third.get(ATTEMPTED_TARGETS),
-        Some(&json(r#"["backup","chat"]"#))
-    );
+    let attempts = json(r#"["backup","chat"]"#);
+    assert_eq!(third.get(ATTEMPTED_TARGETS), Some(&attempts));
     walked.answer.unwrap();
 }
 
@@ -594,7 +560,6 @@ fn ordered(id: &str, order: u8, in_model_info: bool) -> ModelEntry {
     deployment
 }
 
-// ORDER-BASED FALLBACKS: the next order level of the same group runs before any chain, read from litellm_params or else model_info.
 #[rstest]
 #[tokio::test]
 async fn order_levels_run_before_the_chain(#[values(false, true)] in_model_info: bool) {
@@ -605,7 +570,7 @@ async fn order_levels_run_before_the_chain(#[values(false, true)] in_model_info:
     ];
     let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
     let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
-    let script = Script::Ordinary(first_order_fails);
+    let script = Script::Ordinary(|hop| (!hop.contains_key("_target_order")).then(server_error));
     let walked = walk(router, Arc::new(Services), run, script).await;
     assert_eq!(walked.models, models(&["chat", "chat", "chat"]));
     let level = walked.seen.last().unwrap().get("_target_order");
@@ -613,7 +578,6 @@ async fn order_levels_run_before_the_chain(#[values(false, true)] in_model_info:
     walked.answer.unwrap();
 }
 
-// a fallback list is list | None, so any other value is the caller's 400 that names the field
 #[rstest]
 #[case::fallbacks([r#"{"chat":"backup"}"#, "null", "null"], "fallbacks")]
 #[case::window(["null", r#""backup""#, "null"], "context_window_fallbacks")]
@@ -622,11 +586,9 @@ async fn order_levels_run_before_the_chain(#[values(false, true)] in_model_info:
 #[tokio::test]
 async fn malformed_chains_are_bad_requests(#[case] chains: [&str; 3], #[case] field: &str) {
     let run = run_of(chat_request("chat"), chains);
-    let walked = ordinary(run, backup_fails_down).await;
+    let walked = ordinary(run, BACKUP_DOWN).await;
     assert!(walked.models.is_empty());
-    let Err(error) = walked.answer else {
-        panic!("a malformed chain never starts the walk");
-    };
+    let error = walked.answer.err().unwrap();
     assert_eq!(error.class.metadata().status_code, 400);
     let message = format!("{field} is not a valid fallback list");
     assert!(error.to_string().starts_with(&message));
@@ -656,14 +618,11 @@ async fn fallback_deadline_uses_the_retry_clock() {
 fn fallback_deadline_preserves_the_typed_timeout_cause() {
     let mut adapter = cooled_walk(two_deployments(), Arc::new(Services));
     Arc::get_mut(&mut adapter.config).unwrap().timeouts.timeout = Seconds(f64::MAX);
-    let error = adapter
-        .timeout_plan(&AppliedSettings::default())
-        .unwrap_err();
+    let settings = AppliedSettings::default();
+    let error = adapter.timeout_plan(&settings).unwrap_err();
     assert!(error.source().is_some());
-    assert!(matches!(
-        error.routing_timeout.as_deref(),
-        Some(TimeoutError::OutOfRange { .. })
-    ));
+    let cause = error.routing_timeout.as_deref();
+    assert!(matches!(cause, Some(TimeoutError::OutOfRange { .. })));
 }
 
 #[test]
@@ -680,10 +639,7 @@ fn descending_overrides_reuse_all_orders() {
     assert!(Arc::ptr_eq(&middle.levels, &first.levels));
     assert_eq!(last.levels.len(), 3);
     assert_eq!([last.offset, middle.offset, first.offset], [3, 2, 1]);
-    assert_eq!(
-        serde_json::to_string(&first.targets().next().unwrap()).unwrap(),
-        r#"{"model":"chat","_target_order":2}"#
-    );
+    assert!(matches_suffix(&first, "chat", [2, 3]));
 }
 
 #[test]
@@ -696,11 +652,7 @@ fn ordered_hops_share_storage() {
     assert_eq!(first.levels.len(), 3);
     assert_eq!(first.offset, 0);
     assert_eq!(second.offset, 1);
-    let next = second.targets().next().unwrap();
-    assert_eq!(
-        serde_json::to_string(&next).unwrap(),
-        r#"{"model":"web","_target_order":4}"#
-    );
+    assert!(matches_suffix(&second, "web", [4, 7]));
     let third = cache.remaining("web", &levels, Some(4));
     assert!(Arc::ptr_eq(&first.levels, &third.levels));
     assert_eq!(third.offset, 2);
@@ -712,14 +664,8 @@ fn changed_order_levels_keep_the_previous_hops_intact() {
     let original = cache.remaining("web", &[Some(2), Some(5)], Some(1));
     let updated = cache.remaining("web", &[Some(2), Some(6)], Some(1));
     assert_eq!(updated.offset, 0);
-    assert_eq!(
-        serde_json::to_string(&original.targets().last().unwrap()).unwrap(),
-        r#"{"model":"web","_target_order":5}"#
-    );
-    assert_eq!(
-        serde_json::to_string(&updated.targets().last().unwrap()).unwrap(),
-        r#"{"model":"web","_target_order":6}"#
-    );
+    assert!(matches_suffix(&original, "web", [2, 5]));
+    assert!(matches_suffix(&updated, "web", [2, 6]));
 }
 
 #[test]
@@ -743,14 +689,14 @@ fn wildcard_groups_share_the_same_target_storage() {
 
 const LEVELS: i64 = 64;
 
-fn matches_suffix(hop: &Ordered, model: &str, current: i64) -> bool {
-    let actual = hop.targets().map(|target| {
-        let wire = serde_json::to_string(&target).unwrap();
-        let mut fields: RequestMap = serde_json::from_str(&wire).unwrap();
-        let order = fields.get("_target_order").and_then(integer).unwrap();
-        (fields.shift_remove("model").unwrap(), order)
-    });
-    actual.eq((current.saturating_add(1)..=LEVELS).map(|level| (text(model), level)))
+fn matches_suffix<I: IntoIterator<Item = i64>>(hop: &Ordered, model: &str, orders: I) -> bool {
+    let actual = hop
+        .targets()
+        .map(|target| serde_json::to_string(&target).unwrap());
+    let expected = orders
+        .into_iter()
+        .map(|level| format!(r#"{{"model":"{model}","_target_order":{level}}}"#));
+    actual.eq(expected)
 }
 
 fn assert_storage(cache: &OrderCache, held: &[Ordered]) {
@@ -806,7 +752,10 @@ fn order_cache_bound() {
     assert_eq!(held.len(), aliases.len().saturating_mul(3));
     assert_storage(&cache, &held);
     let mut results = held.iter().skip(start).zip(retries);
-    assert!(results.all(|(hop, (name, current))| matches_suffix(hop, name, current)));
+    assert!(results.all(|(hop, (name, current))| {
+        let start_order = current.saturating_add(1);
+        matches_suffix(hop, name, start_order..=LEVELS)
+    }));
 }
 
 #[rstest]
@@ -820,7 +769,6 @@ fn single_level_has_no_retry(#[case] deployments: &[Option<i64>]) {
 
 const FIRST: &str = r#"["missing",{"tags":["web"],"model":"web"}]"#;
 const LATER: &str = r#"["missing",{"model":"web","tags":["web"]}]"#;
-const MESSAGES: &str = r#"["web",{"messages":[{"role":"user","content":"q"}],"model":"other"}]"#;
 const OVERRIDES: &str = r#"[{"tags":["web"],"model":"other"},{"model":"b","messages":[{"role":"user","content":"q"}]}]"#;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -832,20 +780,15 @@ enum Mode {
     Generic,
 }
 
-fn bound<T>(targets: &[T], model: &str) -> Json
-where
-    T: Borrow<Candidate>,
-{
+fn bound<'list, I: Iterator<Item = &'list Candidate>>(targets: I, model: &str) -> Json {
     let mut current = model.to_owned();
     let items = targets
-        .iter()
-        .map(|entry| {
-            let item: &Candidate = entry.borrow();
+        .map(|item| {
             let candidate = item.as_ref().unwrap();
             let target = bind_target(candidate, &current);
             target_model_group(&target).clone_into(&mut current);
             if matches!(candidate.1, Json::Text(_)) {
-                return candidate.1.clone();
+                return text(&current);
             }
             let mut fields = RequestMap::new();
             apply_target(&mut fields, &target).unwrap();
@@ -866,7 +809,7 @@ fn selected(
         let view = chains.fallbacks.as_deref();
         assert!(matches!(view, View::Present(_, raw, ..) if raw.iter().all(|row| row.0.is_none())));
         let direct = ParsedChains::client_targets(view);
-        return (Mode::Direct, bound(&direct, model));
+        return (Mode::Direct, bound(direct.iter(), model));
     }
     let list = match field {
         WINDOW => &chains.context_window,
@@ -883,16 +826,15 @@ fn selected(
     };
     let keys = list.as_deref().unwrap_or_default();
     let matched = resolve_for_lookup_groups(keys, groups, &names).unwrap();
-    let targets = bound(&found.targets, model);
-    if matched.generic {
-        (Mode::Generic, targets)
+    let mode = if matched.generic {
+        Mode::Generic
     } else {
-        (Mode::Specific, targets)
-    }
+        Mode::Specific
+    };
+    (mode, bound(found.targets.into_iter(), model))
 }
 
-const TIMEOUT: &str = r#"[{"timeout":2}]"#;
-const TAGS: &str = r#"[{"model":"a"},{"tags":["web"]}]"#;
+const MESSAGES: &str = r#"["web",{"messages":[{"role":"user","content":"q"}],"model":"other"}]"#;
 const FIRST_EXACT: &str = r#"["a",{"primary":["b"]},{"primary":["c"]},"d"]"#;
 const LAST_NAME: &str = r#"["a","b",{"gpt-4":["c"]},{"*":["d"]}]"#;
 const STRIPPED: &str = r#"[{"gpt-4":["a"]},{"gpt-4":["b"]},{"*":["c"]}]"#;
@@ -909,8 +851,8 @@ const POLICY: &str = "content_policy_fallbacks";
 #[case::empty_list("primary", REGULAR, "[]", UNRESOLVED)]
 #[case::names("primary", REGULAR, NAMES, (Mode::Direct, NAMES))]
 #[case::overrides("tags", REGULAR, OVERRIDES, (Mode::Direct, OVERRIDES))]
-#[case::timeout_only("primary", REGULAR, TIMEOUT, (Mode::Direct, r#"[{"model":"primary","timeout":2}]"#))]
-#[case::one_override("primary", REGULAR, TAGS, (Mode::Direct, r#"[{"model":"a"},{"model":"a","tags":["web"]}]"#))]
+#[case::timeout_only("primary", REGULAR, r#"[{"timeout":2}]"#, (Mode::Direct, r#"[{"model":"primary","timeout":2}]"#))]
+#[case::one_override("primary", REGULAR, r#"[{"model":"a"},{"tags":["web"]}]"#, (Mode::Direct, r#"[{"model":"a"},{"model":"a","tags":["web"]}]"#))]
 #[case::list_param("model", REGULAR, r#"[{"model":["web"]}]"#, WEB)]
 #[case::group_map(
     "primary", REGULAR,
@@ -935,6 +877,11 @@ const POLICY: &str = "content_policy_fallbacks";
 #[case::window("tags", WINDOW, r#"[{"tags":["web"],"model":"other"}]"#, WEB)]
 #[case::policy("primary", POLICY, NAMES, BACKUP)]
 #[case::late_parameter("a", REGULAR, r#"[{"tags":["a"]},{"timeout":0}]"#, (Mode::Direct, r#"[{"model":"a","tags":["a"]},{"model":"a","timeout":0}]"#))]
+#[case::empty_other_group("tier primary", REGULAR, r#"[{"tier":["web"]},{}]"#, UNRESOLVED)]
+#[case::window_first("tags", WINDOW, FIRST, WEB)]
+#[case::window_later("tags", WINDOW, LATER, (Mode::Specific, r#"["missing"]"#))]
+#[case::policy_first("tags", POLICY, FIRST, WEB)]
+#[case::policy_later("tags", POLICY, LATER, (Mode::Specific, r#"["missing"]"#))]
 fn request_fallbacks(
     #[case] lookup: &str,
     #[case] field: &str,
@@ -943,12 +890,12 @@ fn request_fallbacks(
 ) {
     let groups: Vec<_> = lookup.split_whitespace().collect();
     let model = *groups.last().unwrap();
-    let fields = match field {
-        WINDOW => ["null", wire, "null"],
-        POLICY => ["null", "null", wire],
-        _ => [wire, "null", "null"],
-    };
+    let merged = if wire == FIRST { LATER } else { wire };
+    let fields = [REGULAR, WINDOW, POLICY].map(|key| if key == field { merged } else { "null" });
     let run = run_of(chat_request(model), fields);
+    let original = format!(r#"{{"router_settings_override":{{"{field}":{wire}}}}}"#);
+    let scope = SearchChains(serde_json::from_str(&original).unwrap());
+    let _guard = Context::current_with_value(scope).attach();
     let source = walk_source(&run);
     let tables = NameTables::new(&source.snapshot);
     let expected = (result.0, json(result.1));
@@ -965,16 +912,14 @@ fn request_fallbacks(
     if let Some((other, answer)) = reverse {
         request.insert(field.to_owned(), json(other));
         nested.apply(&mut chains, &mut targets, &request).unwrap();
-        assert_eq!(
-            selected(&chains, field, &groups, &tables),
-            (Mode::Specific, Json::List(models(&[answer])))
-        );
+        let prior = (Mode::Specific, Json::List(models(&[answer])));
+        assert_eq!(selected(&chains, field, &groups, &tables), prior);
     }
     request.insert(field.to_owned(), json(wire));
     nested.apply(&mut chains, &mut targets, &request).unwrap();
     assert_eq!(selected(&chains, field, &groups, &tables), expected);
     if chains.client_format {
-        assert_eq!(bound(&targets, model), expected.1);
+        assert_eq!(bound(targets.iter(), model), expected.1);
     }
 }
 
@@ -996,4 +941,56 @@ fn nested_list_shared_by_models() {
     let first = held.first().unwrap();
     assert_eq!(first.len(), 64);
     assert!(held.iter().all(|list| Arc::ptr_eq(first, list)));
+}
+
+#[test]
+fn inherited_models_share_storage() {
+    let long = "m".repeat(8192);
+    let mut run = run_of(chat_request("chat"), ["null"; 3]);
+    let first = json(&format!(r#"{{"model":"{long}"}}"#));
+    let rest = (1..=64_u8).map(|id| json(&format!(r#"{{"timeout":{id}}}"#)));
+    run.fallbacks = Json::List(iter::once(first).chain(rest).collect());
+    let parsed = ParsedChains::new(&run).unwrap();
+    assert!(parsed.client_format);
+    let view = parsed.fallbacks.as_deref();
+    let View::Present(keys, entries, ..) = view else {
+        panic!("missing list");
+    };
+    let targets = ParsedChains::client_targets(view);
+    assert_eq!(targets.len(), 65);
+    let names = keys.iter().map(|key| match key {
+        FallbackChainEntry::Target(target) => target_model_group(target).len(),
+        FallbackChainEntry::Group(_) => panic!("expected direct target"),
+    });
+    assert_eq!(names.sum::<usize>(), long.len());
+    let stored = entries.iter().flat_map(|(_, cell)| cell.get().unwrap());
+    let models = stored
+        .chain(targets.iter())
+        .map(|item| target_model_group(&item.as_ref().unwrap().0).len());
+    assert_eq!(models.sum::<usize>(), long.len().saturating_mul(2));
+    assert_cursor_storage(&targets, &long);
+}
+
+fn assert_cursor_storage(targets: &[Candidate], model: &str) {
+    let mut held = vec![Arc::<Mutex<Cursor>>::default()];
+    for item in targets {
+        let parent = held.last().unwrap();
+        let target = bind_target(item.as_ref().unwrap(), &lock(parent).0);
+        let mut request = RequestMap::new();
+        apply_target(&mut request, &target).unwrap();
+        let hop = Resumed::new(&request, server_error(), 65).unwrap();
+        let mut failed = FailedHop {
+            request: &mut request,
+            group: hop.group,
+            error: hop.error,
+            depth: hop.depth,
+            max_fallbacks: hop.max_fallbacks,
+            include_fallback_errors: hop.include_fallback_errors,
+        };
+        let next = Cursor::advance(parent, &mut failed);
+        held.push(next);
+    }
+    let root = Arc::clone(&lock(held.first().unwrap()).0);
+    assert_eq!(root.as_ref(), model);
+    assert!(held.iter().all(|hop| Arc::ptr_eq(&lock(hop).0, &root)));
 }

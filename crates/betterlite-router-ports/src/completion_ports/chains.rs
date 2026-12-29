@@ -60,12 +60,9 @@ impl OrderCache {
             .or_else(|| orders.first().copied())
             .map_or(0, |order| orders.partition_point(|level| *level <= order));
         // The full set stays shared when a request fallback moves the current order backwards.
-        let targets = self
-            .groups
-            .entry(Arc::from(orders))
-            .or_insert_with_key(Arc::clone);
+        let targets = self.groups.entry(Arc::from(orders));
         Ordered {
-            levels: Arc::clone(targets),
+            levels: Arc::clone(targets.or_insert_with_key(Arc::clone)),
             model: group.to_owned(),
             offset,
         }
@@ -104,9 +101,12 @@ impl ParsedChains {
 }
 
 #[derive(Default)]
+pub(super) struct Cursor(pub(super) Arc<str>, pub(super) Option<Json>);
+
+#[derive(Default)]
 pub(super) struct NestedChains {
     pub(super) invalid: Arc<AtomicBool>,
-    pub(super) active: Arc<Mutex<(String, Option<Json>)>>,
+    pub(super) active: Arc<Mutex<Cursor>>,
     by_value: BTreeMap<String, (Entries, Option<Targets>)>,
 }
 
@@ -187,35 +187,36 @@ fn decode_chain(field: &'static str, value: &Json) -> Result<Entries, InvalidLis
         return Err(InvalidList(field));
     };
     let direct = field == "fallbacks" && has_client_fallback_format(Some(items));
-    let (mut keys, mut values) = (Vec::new(), Vec::new());
+    let (mut keys, mut rows) = (Vec::new(), Vec::new());
     for item in items {
         if direct || matches!(item, Json::Text(_)) {
             let decoded = decode_target(item, field)?;
             keys.push(FallbackChainEntry::Target(decoded.0.clone()));
-            values.push((None, OnceCell::from(vec![Ok(decoded)])));
+            rows.push((None, OnceCell::from(vec![Ok(decoded)])));
         } else if let Json::Object(fields) = item {
             let (name, raw) = fields.first().unzip();
             let group = name.into_iter().map(|key| (key.clone(), Vec::new()));
             keys.push(FallbackChainEntry::Group(group.collect()));
-            values.push((raw.cloned(), OnceCell::new()));
+            rows.push((raw.cloned(), OnceCell::new()));
         } else {
             return Err(InvalidList(field));
         }
     }
-    let pending = Arc::from(values);
+    let pending = Arc::from(rows);
     Ok(Entries::Present(Arc::from(keys), pending, field, direct))
 }
 
-// a fallback list is typed list | None, so any other value is the caller's error, named by its field
 pub(super) fn parse_chain(field: &'static str, value: &Json) -> Result<Entries, RouterError> {
-    let scope = Context::current();
-    let search = scope.get::<SearchChains>();
-    let input = search.map_or(value, |chains| chains.ordered(field, value));
-    decode_chain(field, input).map_err(|error| {
-        let message = format!("{field} is not a valid fallback list: {error}");
-        let details = ResponseDetails::<400>::from(context(message, None, Some("")));
-        RouterError::from(ErrorClass::BadRequest(Box::new(details)))
-    })
+    let parse = |raw| decode_chain(field, raw);
+    Context::current()
+        .get::<SearchChains>()
+        .map_or_else(|| parse(value), |ctx| parse(ctx.ordered(field, value)))
+        .map_err(|error| {
+            let message = format!("{field} is not a valid fallback list: {error}");
+            RouterError::from(ErrorClass::BadRequest(Box::new(
+                ResponseDetails::<400>::from(context(message, None, Some(""))),
+            )))
+        })
 }
 
 pub(super) struct Found<'chain> {
@@ -267,7 +268,6 @@ impl ChainState<'_> {
     }
 }
 
-// _get_fallback_model_group_for_lookup_groups plus has_unattempted_fallback_target over one chain
 pub(super) fn resolve<'chain>(
     entries: View<'chain>,
     lookup_groups: &[&str],

@@ -218,9 +218,9 @@ fn prepared_fallbacks_keep_order() {
 }
 
 #[rstest]
-#[case::first_key(r#"{"tags":["web"],"model":"web"}"#, r#"{"tags":["web"]}"#)]
-#[case::later_key(r#"{"model":"web","tags":["web"]}"#, r#"{"model":"web"}"#)]
-fn prepared_router_overrides_keep_order(#[case] input: &str, #[case] selected: &str) {
+#[case::first_key(r#"{"tags":["web"],"model":"web"}"#)]
+#[case::later_key(r#"{"model":"web","tags":["web"]}"#)]
+fn prepared_router_overrides_keep_order(#[case] input: &str) {
     let request_with = |entry: &str| {
         let wire = format!(
             r#"{{"router_settings_override":{{
@@ -238,28 +238,9 @@ fn prepared_router_overrides_keep_order(#[case] input: &str, #[case] selected: &
     settings.insert(String::from("num_retries"), Json::Null);
     let mut prepared = request_with(r#"{"model":"web","tags":["web"]}"#);
     restore_chains(&mut request, &mut prepared);
-    let context = SearchChains(prepared);
-    let merged: Json =
-        serde_json::from_str(r#"["missing",{"model":"web","tags":["web"]}]"#).unwrap();
-    let result = context.ordered("fallbacks", &merged);
     assert_eq!(
-        serde_json::to_string(result).unwrap(),
-        format!(r#"["missing",{input}]"#)
-    );
-    let Json::List(entries) = result else {
-        panic!("missing list");
-    };
-    let Some(Json::Object(fields)) = entries.last() else {
-        panic!("missing group");
-    };
-    let first = fields
-        .iter()
-        .take(1)
-        .map(|(key, value)| (key.clone(), value.clone()))
-        .collect();
-    assert_eq!(
-        Json::Object(first),
-        serde_json::from_str::<Json>(selected).unwrap()
+        serde_json::to_string(&prepared).unwrap(),
+        serde_json::to_string(&request_with(input)).unwrap()
     );
 }
 
@@ -648,8 +629,9 @@ fn nested_parameters_keep_distinct_attempt_keys() {
 fn decoded_overrides_do_not_expand_inherited_names() {
     let long = "m".repeat(8192);
     let named = Json::Text(long.clone());
+    let initial = Json::Object(JsonObject::from([("model".to_owned(), named.clone())]));
     let timeout = serde_json::from_str(r#"{"timeout":2}"#).unwrap();
-    let targets: Vec<_> = iter::once(&named)
+    let targets: Vec<_> = iter::once(&initial)
         .chain(iter::repeat_n(&timeout, 1024))
         .map(|item| decode_target(item, "fallbacks").unwrap())
         .collect();

@@ -23,7 +23,7 @@ use rand::Rng;
 
 use super::{Next, Ordered, Successors, weighted};
 use crate::call_ports::fallbacks::WalkErrors;
-use crate::completion_ports::chains::Found;
+use crate::completion_ports::chains::{Cursor, Found};
 use crate::completion_ports::fallback_helpers::retain_failure;
 
 // A weighted retry may return its own error or resume the original failure and its provider details.
@@ -128,11 +128,9 @@ impl Ordered {
     }
 }
 
-impl Found<'_> {
-    pub(crate) fn selected<'list>(
-        (raw, cell): &'list Pending,
-        field: &'static str,
-    ) -> &'list [Candidate] {
+impl<'list> Found<'list> {
+    pub(crate) fn selected(row: &'list Pending, field: &'static str) -> &'list [Candidate] {
+        let (raw, cell) = row;
         if cell.get().is_none() {
             let items = if let Some(Json::List(list)) = raw {
                 list.iter().map(|item| decode_target(item, field)).collect()
@@ -145,22 +143,25 @@ impl Found<'_> {
     }
 }
 
-type Cursor = Mutex<(String, Option<Json>)>;
-
-// A skipped target never calls back into the walk, so only attempted siblings update the model.
-fn record_hop(active: &Cursor, failed: &mut FailedHop<'_>) -> Arc<Cursor> {
-    let mut cursor = active.lock().unwrap_or_else(PoisonError::into_inner);
-    cursor.0 = failed.group.clone().unwrap_or_default();
-    if let Some(Json::Object(mut original)) = cursor.1.take() {
-        restore_chains(&mut original, failed.request);
+impl Cursor {
+    // Only attempted siblings update the model. Inherited names share storage with the parent.
+    pub(crate) fn advance(active: &Mutex<Self>, failed: &mut FailedHop<'_>) -> Arc<Mutex<Self>> {
+        let mut cursor = active.lock().unwrap_or_else(PoisonError::into_inner);
+        let model = failed.group.as_deref().unwrap_or_default();
+        if cursor.0.as_ref() != model {
+            cursor.0 = Arc::from(model);
+        }
+        if let Some(Json::Object(mut original)) = cursor.1.take() {
+            restore_chains(&mut original, failed.request);
+        }
+        Arc::new(Mutex::new(Self(Arc::clone(&cursor.0), None)))
     }
-    Arc::new(Mutex::new((cursor.0.clone(), None)))
 }
 
 fn walk_targets<'hop>(
     ordered: &'hop Ordered,
     shared: &'hop [Candidate],
-    active: Arc<Cursor>,
+    active: Arc<Mutex<Cursor>>,
     invalid: Arc<AtomicBool>,
 ) -> Result<impl Iterator<Item = FallbackTarget> + 'hop, FallbackError> {
     if let Some(field) = shared.iter().find_map(|item| item.as_ref().err()) {
@@ -192,7 +193,7 @@ impl FallbackSuccessors for Successors {
         S: HopSource + Send,
         R: Rng + Send,
     {
-        let active = record_hop(&self.nested.active, &mut failed);
+        let active = Cursor::advance(&self.nested.active, &mut failed);
         let decision = if failed.depth >= failed.max_fallbacks {
             Ok(Next::Stop)
         } else {

@@ -142,17 +142,22 @@ pub fn resolve_for_lookup_groups<'plan>(
     lookup_groups: &[&str],
     names: &ProviderNames<'_>,
 ) -> Option<ChainMatch<'plan>> {
+    let mut specific = None;
     let mut generic: Option<ChainMatch<'plan>> = None;
     for group in lookup_groups {
         let Some(found) = get_fallback_model_group(chain, group, names) else {
             continue;
         };
+        if matches!(chain.get(found.index), Some(FallbackChainEntry::Group(m)) if m.is_empty()) {
+            return None;
+        }
         if !found.generic {
-            return Some(found);
+            specific.get_or_insert(found);
+            continue;
         }
         generic.get_or_insert(found);
     }
-    generic
+    specific.or(generic)
 }
 
 // LiteLLM strips every occurrence with str.replace, so a group naming its provider twice loses both
@@ -212,16 +217,13 @@ pub type Candidate = Result<RequestTarget, InvalidList>;
 
 pub fn decode_target(item: &Json, field: &'static str) -> Candidate {
     let mut value = item.clone();
-    if let Json::Object(fields) = &mut value {
-        let model = fields.entry(String::from("model"));
-        model.or_insert_with(|| Json::Text(String::new()));
+    let omitted = matches!(item, Json::Object(fields) if !fields.contains_key("model"));
+    if let (true, Json::Object(fields)) = (omitted, &mut value) {
+        fields.insert("model".to_owned(), Json::Text(String::new()));
     }
     let decoded = serde_json::to_string(&value).and_then(|wire| serde_json::from_str(&wire));
     let mut target = decoded.map_err(|_error| InvalidList(field))?;
-    if let FallbackTarget::Parameters(params) = &mut target
-        && let Json::Object(fields) = item
-        && !fields.contains_key("model")
-    {
+    if let (true, FallbackTarget::Parameters(params)) = (omitted, &mut target) {
         // attempt_key sees an absent model as null. apply_target writes the execution model last.
         params.parameters.entry("model".to_owned()).or_default();
     }
