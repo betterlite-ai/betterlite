@@ -1,9 +1,9 @@
 use async_trait::async_trait;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_mcp::registry::table::EMPTY_ROW;
+use betterlite_mcp::registry_reload::cleanup::ToolRoutingCleanup as _;
 use betterlite_mcp::registry_reload::error::MutationError;
 use betterlite_mcp::registry_reload::mutation::RegistryMutations as _;
-use betterlite_mcp::registry_reload::reload::RegistryReload as _;
 use betterlite_server_mcp::mcp::server_admin::ports::McpRegistryAdmin;
 use betterlite_server_mcp::mcp::server_writes::DeletedServer;
 
@@ -34,6 +34,6 @@ impl McpRegistryAdmin for McpRegistry {
 
     async fn reload(&self) -> Result<(), MutationError> {
         let builder = self.builder();
-        self.mutator(&builder).reload().await
+        self.mutator(&builder).reload_and_cleanup().await
     }
 }

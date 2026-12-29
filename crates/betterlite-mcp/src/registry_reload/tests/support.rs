@@ -117,7 +117,8 @@ impl ServerRows for FakeRows {
 
 #[derive(Default)]
 struct SinkState {
-    tools: BTreeSet<String>,
+    registrations: Registrations,
+    seeded: BTreeSet<String>,
     owners: BTreeMap<String, String>,
     rebuilds: usize,
     unregistered: Vec<String>,
@@ -125,6 +126,7 @@ struct SinkState {
 
 #[derive(Default)]
 struct FakeSink {
+    registry: ToolRegistry,
     state: Mutex<SinkState>,
 }
 
@@ -132,12 +134,19 @@ impl FakeSink {
     fn seed_tools(&self, names: &[&str]) {
         let mut state = self.state.lock().unwrap();
         for name in names {
-            state.tools.insert((*name).to_owned());
+            state.seeded.insert((*name).to_owned());
         }
     }
 
     fn tools(&self) -> BTreeSet<String> {
-        self.state.lock().unwrap().tools.clone()
+        let mut names = self.state.lock().unwrap().seeded.clone();
+        names.extend(
+            self.registry
+                .list_tools(None)
+                .into_iter()
+                .map(|tool| tool.name),
+        );
+        names
     }
 
     fn owners(&self) -> BTreeMap<String, String> {
@@ -157,11 +166,12 @@ impl OpenApiToolSink for FakeSink {
     fn register_tool(
         &self,
         name: &str,
-        _description: &str,
-        _input_schema: Object,
+        description: &str,
+        input_schema: Object,
         _config: OpenApiToolConfig,
     ) {
-        self.state.lock().unwrap().tools.insert(name.to_owned());
+        self.registry
+            .register_tool(name, description, input_schema, Arc::new(Uncalled));
     }
 
     fn set_tool_owner(&self, tool_name: &str, server_prefix: &str) {
@@ -178,22 +188,57 @@ impl OpenApiToolSink for FakeSink {
     }
 }
 
+use std::pin::Pin;
+
+use super::ports::{Registrations, ServerTools, ToolChange};
+use crate::openapi_tools::output::OpenApiToolOutput;
+use crate::openapi_tools::request_headers::OpenApiCallContext;
+use crate::tool_registry::handler::{LocalTool, ToolHandler, ToolHandlerError};
+use crate::tool_registry::registry::ToolRegistry;
+
+struct Uncalled;
+
+impl ToolHandler for Uncalled {
+    fn call<'call>(
+        &'call self,
+        _: &'call Object,
+        _: &'call OpenApiCallContext,
+    ) -> Pin<Box<dyn Future<Output = Result<OpenApiToolOutput, ToolHandlerError>> + Send + 'call>>
+    {
+        panic!("fake registry never executes handlers")
+    }
+}
+
 impl ToolRegistrySink for FakeSink {
-    fn unregister_prefix(&self, prefix: &str) -> usize {
+    fn prepare(
+        &self,
+        name: &str,
+        description: &str,
+        input_schema: Object,
+        _: OpenApiToolConfig,
+    ) -> Arc<LocalTool> {
+        Arc::new(LocalTool {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            input_schema,
+            handler: Arc::new(Uncalled),
+        })
+    }
+
+    fn publish_tools(&self, change: ToolChange, owners: &SharedToolOwners) {
         let mut state = self.state.lock().unwrap();
-        state.unregistered.push(prefix.to_owned());
-        let doomed: Vec<String> = state
-            .tools
-            .iter()
-            .filter(|name| name.starts_with(prefix))
-            .cloned()
-            .collect();
-        for name in &doomed {
-            state.tools.remove(name);
+        if let ToolChange::Remove {
+            prefix: Some(root), ..
+        } = &change
+        {
+            state.seeded.retain(|name| !name.starts_with(root));
+            state.unregistered.push(root.clone());
         }
-        // significant_drop_tightening cannot see that the loop needs the guard
-        drop(state);
-        doomed.len()
+        let mut held = owners.write().unwrap();
+        state
+            .registrations
+            .publish(change, &self.registry, &mut held);
+        state.owners.clone_from(&held.mapping);
     }
 }
 

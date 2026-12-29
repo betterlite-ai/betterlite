@@ -110,8 +110,7 @@ async fn cleanup_owned_mapping_values_lists_prefixes_and_name() {
 }
 
 use super::cleanup::server_names;
-use super::ports::{Registrations, ServerNames, StagedTools};
-use crate::tool_registry::registry::ToolRegistry;
+use super::ports::{ServerNames, StagedTools};
 
 #[test]
 fn discovery_precedes_route_replay() {
@@ -143,12 +142,8 @@ async fn retired_operation_loses_routes() {
     let mut owners = ToolOwners::default();
     owners.mapping.insert("read".to_owned(), "old".to_owned());
     let mut row_tools = ServerTools::default();
-    row_tools
-        .routes
-        .insert("read".to_owned(), "docs".to_owned());
-    row_tools
-        .routes
-        .insert("docs-read".to_owned(), "docs".to_owned());
+    row_tools.routes.insert("read".to_owned());
+    row_tools.routes.insert("docs-read".to_owned());
     let install = |spec| {
         ToolChange::Install(
             "row".to_owned(),

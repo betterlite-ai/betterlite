@@ -6,10 +6,13 @@ use betterlite_http::user_url::validate::Resolve;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use indexmap::IndexMap;
 
+use super::cleanup::server_names;
 use super::error::MutationError;
 use super::hydrate::hydrate_config_servers;
 use super::owners::ToolOwnerInitialization as _;
-use super::ports::{CacheInvalidator, ServerRows, ToolLister, ToolRegistrySink};
+use super::ports::{
+    CacheInvalidator, ServerRows, StagedTools, ToolChange, ToolLister, ToolRegistrySink,
+};
 use super::prefix_owners::prefix_owners;
 use super::registration::OpenApiRegistration as _;
 use super::{ENCRYPTED_DB_ENV_VARS, RegistryMutator};
@@ -48,13 +51,13 @@ pub trait RegistryReload {
     fn register_staged(
         &self,
         staged: &mut IndexMap<String, MCPServer>,
-    ) -> impl Future<Output = (IndexMap<String, MCPServer>, bool)> + Send;
+    ) -> impl Future<Output = (IndexMap<String, MCPServer>, StagedTools)> + Send;
 
     fn publish(
         &self,
         previous: IndexMap<String, MCPServer>,
         registered: IndexMap<String, MCPServer>,
-        openapi_tools: bool,
+        openapi_tools: StagedTools,
     ) -> impl Future<Output = ()> + Send;
 
     fn warn_reload_sets(&self, servers: &[MCPServer]) -> impl Future<Output = ()> + Send;
@@ -153,9 +156,9 @@ where
     async fn register_staged(
         &self,
         staged: &mut IndexMap<String, MCPServer>,
-    ) -> (IndexMap<String, MCPServer>, bool) {
+    ) -> (IndexMap<String, MCPServer>, StagedTools) {
         let mut registered = IndexMap::with_capacity(staged.len());
-        let mut openapi_tools = false;
+        let mut openapi_tools = StagedTools::new();
         let server_ids: Vec<String> = staged.keys().cloned().collect();
         for server_id in server_ids {
             let used = prefix_owners(staged.values(), &server_id);
@@ -166,9 +169,11 @@ where
                 log_skip(server, &MutationError::from(error));
                 continue;
             }
-            match self.register_openapi_tools(server).await {
-                Ok(has_spec) => {
-                    openapi_tools = openapi_tools || has_spec;
+            match self.stage_spec(server).await {
+                Ok(spec) => {
+                    if let Some(tools) = spec {
+                        openapi_tools.insert(server_id.clone(), tools);
+                    }
                     registered.insert(server_id, server.clone());
                 }
                 Err(error) => log_skip(server, &error),
@@ -181,7 +186,7 @@ where
         &self,
         previous: IndexMap<String, MCPServer>,
         registered: IndexMap<String, MCPServer>,
-        openapi_tools: bool,
+        openapi_tools: StagedTools,
     ) {
         for (server_id, server) in &previous {
             if !registered.contains_key(server_id) {
@@ -196,12 +201,20 @@ where
             }
         }
         let published: Vec<MCPServer> = registered.values().cloned().collect();
-        self.registry.write().await.db_servers = registered;
+        let discover = !openapi_tools.is_empty();
+        let policy = &self.builder.prefixes;
+        let mut held = self.registry.write().await;
+        held.db_servers = registered;
+        self.tools.publish_tools(
+            ToolChange::Reload(openapi_tools, server_names(&held, policy)),
+            &self.owners,
+        );
+        drop(held);
         // ast-grep-ignore: no-long-names
         warn_on_shared_identifier_prefixes(&published);
         self.slots.reconcile(&published);
         self.slots.prime(&published);
-        if openapi_tools {
+        if discover {
             self.initialize_tool_owners();
         }
         tracing::debug!(

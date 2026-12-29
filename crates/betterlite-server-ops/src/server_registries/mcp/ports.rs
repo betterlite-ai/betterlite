@@ -1,6 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_db::budget_permission_rows::JsonData;
@@ -25,10 +25,11 @@ use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::openapi_tools::tool::{OpenApiTool, OpenApiToolConfig};
 use betterlite_mcp::openapi_tools::transport::{OpenApiTransport, ProxiedTransport};
 use betterlite_mcp::registry_reload::ports::{
-    CacheInvalidator, ServerRows, SharedToolOwners, ToolListError, ToolLister,
-    ToolRegistrySink as ToolPrefixSink,
+    CacheInvalidator, Registrations, ServerRows, SharedToolOwners, ToolChange, ToolListError,
+    ToolLister, ToolRegistrySink,
 };
 use betterlite_mcp::server_record::MCPServer;
+use betterlite_mcp::tool_registry::handler::LocalTool;
 use betterlite_mcp::tool_registry::openapi_handler::OpenApiToolHandler;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_mcp::tools::schemas::McpTool;
@@ -134,6 +135,7 @@ impl MetadataFetcher for HttpMetadataFetcher {
 
 // the registry's OpenAPI tools call out through the shared proxied client, and their owners land in the one tool name map
 pub struct RegistryToolSink {
+    pub(super) registrations: Mutex<Registrations>,
     pub tools: Arc<ToolRegistry>,
     pub owners: SharedToolOwners,
     pub transport: Arc<ProxiedTransport>,
@@ -147,29 +149,59 @@ impl OpenApiToolSink for RegistryToolSink {
         input_schema: Object,
         config: OpenApiToolConfig,
     ) {
-        let transport: Arc<dyn OpenApiTransport> = Arc::<ProxiedTransport>::clone(&self.transport);
-        let handler = OpenApiToolHandler {
-            tool: OpenApiTool::new(config),
-            transport,
-        };
-        self.tools
-            .register_tool(name, description, input_schema, Arc::new(handler));
+        let tool = self.prepare(name, description, input_schema, config);
+        self.registrations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .configure(&self.tools, tool);
     }
 
     fn set_tool_owner(&self, tool_name: &str, server_prefix: &str) {
+        let mut registrations = self
+            .registrations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        registrations.claim(tool_name, server_prefix);
         let mut owners = self.owners.write().unwrap_or_else(PoisonError::into_inner);
         owners
             .mapping
             .insert(tool_name.to_owned(), server_prefix.to_owned());
+        drop(owners);
+        drop(registrations);
     }
 
     // McpRegistry runs initialize_tool_owners once the config load returns, since that pass needs the mutator
     fn rebuild_tool_name_mapping(&self) {}
 }
 
-impl ToolPrefixSink for RegistryToolSink {
-    fn unregister_prefix(&self, prefix: &str) -> usize {
-        self.tools.unregister_tools_with_prefix(prefix)
+impl ToolRegistrySink for RegistryToolSink {
+    fn prepare(
+        &self,
+        name: &str,
+        description: &str,
+        input_schema: Object,
+        config: OpenApiToolConfig,
+    ) -> Arc<LocalTool> {
+        let transport: Arc<dyn OpenApiTransport> = Arc::<ProxiedTransport>::clone(&self.transport);
+        let handler = OpenApiToolHandler {
+            tool: OpenApiTool::new(config),
+            transport,
+        };
+        Arc::new(LocalTool {
+            name: name.to_owned(),
+            description: description.to_owned(),
+            input_schema,
+            handler: Arc::new(handler),
+        })
+    }
+
+    fn publish_tools(&self, change: ToolChange, owners: &SharedToolOwners) {
+        let mut registrations = self
+            .registrations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut held = owners.write().unwrap_or_else(PoisonError::into_inner);
+        registrations.publish(change, &self.tools, &mut held);
     }
 }
 

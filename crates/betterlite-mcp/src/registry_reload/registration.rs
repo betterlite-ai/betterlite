@@ -1,12 +1,15 @@
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_http::user_url::validate::Resolve;
 use betterlite_prompts::arguments::json::Object;
 
 use super::RegistryMutator;
+use super::cleanup::server_names;
 use super::error::MutationError;
-use super::ports::{CacheInvalidator, ServerRows, ToolLister, ToolRegistrySink};
+use super::ports::{
+    CacheInvalidator, ServerRows, ServerTools, ToolChange, ToolLister, ToolRegistrySink,
+};
 use crate::config_loader::loader::ConfigLoader;
 use crate::config_loader::ports::{
     DcrHydrator, InstructionsCache, OpenApiToolSink, ServerDefinitionCaches,
@@ -20,11 +23,12 @@ use crate::server_record::MCPServer;
 // LiteLLM registers with initialize_mapping=False, so the caller runs the mapping rebuild itself
 struct RegistrationSink<'sink, T> {
     inner: &'sink T,
+    staged: Mutex<ServerTools>,
 }
 
 impl<T> OpenApiToolSink for RegistrationSink<'_, T>
 where
-    T: OpenApiToolSink,
+    T: ToolRegistrySink,
 {
     fn register_tool(
         &self,
@@ -33,12 +37,20 @@ where
         input_schema: Object,
         config: OpenApiToolConfig,
     ) {
-        self.inner
-            .register_tool(name, description, input_schema, config);
+        let tool = self.inner.prepare(name, description, input_schema, config);
+        self.staged
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .tools
+            .insert(name.to_owned(), tool);
     }
 
-    fn set_tool_owner(&self, tool_name: &str, server_prefix: &str) {
-        self.inner.set_tool_owner(tool_name, server_prefix);
+    fn set_tool_owner(&self, tool_name: &str, _server_prefix: &str) {
+        self.staged
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .routes
+            .insert(tool_name.to_owned());
     }
 
     fn rebuild_tool_name_mapping(&self) {}
@@ -61,6 +73,11 @@ where
 
 // LiteLLM's _maybe_register_openapi_tools, on a trait because the workspace denies multiple_inherent_impl
 pub(super) trait OpenApiRegistration {
+    fn stage_spec(
+        &self,
+        server: &MCPServer,
+    ) -> impl Future<Output = Result<Option<ServerTools>, MutationError>> + Send;
+
     fn register_openapi_tools(
         &self,
         server: &MCPServer,
@@ -85,10 +102,34 @@ where
 {
     // true when a spec was registered
     async fn register_openapi_tools(&self, server: &MCPServer) -> Result<bool, MutationError> {
-        if server.fields.spec_path.as_deref().is_none_or(str::is_empty) {
+        let staged = self.stage_spec(server).await?;
+        let has_spec = staged.is_some();
+        let held = self.registry.read().await;
+        // An admin update or removal can win while the old spec is being fetched.
+        if held.db_servers.get(&server.fields.server_id) != Some(server) {
             return Ok(false);
         }
-        let sink = RegistrationSink { inner: self.tools };
+        let policy = &self.builder.prefixes;
+        self.tools.publish_tools(
+            ToolChange::Install(
+                server.fields.server_id.clone(),
+                staged.unwrap_or_default(),
+                server_names(&held, policy),
+            ),
+            &self.owners,
+        );
+        drop(held);
+        Ok(has_spec)
+    }
+
+    async fn stage_spec(&self, server: &MCPServer) -> Result<Option<ServerTools>, MutationError> {
+        if server.fields.spec_path.as_deref().is_none_or(str::is_empty) {
+            return Ok(None);
+        }
+        let sink = RegistrationSink {
+            inner: self.tools,
+            staged: Mutex::default(),
+        };
         let cache_sink = CacheSink { inner: self.caches };
         // reborrow the builder at this call's lifetime, the one ConfigLoader ties its fields to
         let builder = ServerBuilder {
@@ -113,6 +154,10 @@ where
             id_jag_gap: None,
         };
         loader.maybe_register_openapi_tools(server).await?;
-        Ok(true)
+        Ok(Some(
+            sink.staged
+                .into_inner()
+                .unwrap_or_else(PoisonError::into_inner),
+        ))
     }
 }

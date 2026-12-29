@@ -1,4 +1,4 @@
-use std::sync::{Arc, RwLock as StdRwLock};
+use std::sync::{Arc, Mutex, RwLock as StdRwLock};
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::mcp_env_values::StdioPolicy as ConfigStdioPolicy;
@@ -119,6 +119,7 @@ where
             cipher,
         },
         sink: RegistryToolSink {
+            registrations: Mutex::default(),
             tools: Arc::clone(&readers.tools),
             owners: Arc::clone(&readers.owners),
             transport: Arc::new(ProxiedTransport(Arc::clone(&inputs.http))),

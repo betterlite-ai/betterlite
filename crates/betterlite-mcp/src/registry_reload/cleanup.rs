@@ -6,14 +6,19 @@ use betterlite_http::user_url::validate::Resolve;
 
 use super::RegistryMutator;
 use super::error::MutationError;
-use super::ports::{CacheInvalidator, ServerRows, SharedToolOwners, ToolLister, ToolRegistrySink};
+use super::ports::{
+    CacheInvalidator, Names, ServerNames, ServerRows, SharedToolOwners, ToolChange, ToolLister,
+    ToolRegistrySink,
+};
 use super::reload::RegistryReload as _;
 use crate::config_loader::ports::{DcrHydrator, InstructionsCache};
 use crate::discovery_slots::clock::Clock;
 use crate::oauth_discovery::fetch::MetadataFetcher;
+use crate::registry::servers::ServerRegistry;
+use crate::registry::tool_owner::ToolOwnerLookups as _;
 use crate::server_build::{Decryptor, DeferredSlots, StdioPolicy};
 use crate::server_record::MCPServer;
-use crate::server_utils::prefixes::{get_server_prefix, iter_known_server_prefixes};
+use crate::server_utils::prefixes::{PrefixPolicy, get_server_prefix, iter_known_server_prefixes};
 
 // LiteLLM's _cleanup_server_tool_routing_artifacts and _owned_mapping_values, on a trait because the workspace denies multiple_inherent_impl
 pub trait ToolRoutingCleanup {
@@ -81,28 +86,65 @@ where
             .spec_path
             .as_deref()
             .is_some_and(|path| !path.is_empty());
-        if has_spec && !prefix_root.is_empty() {
-            let separator = &self.builder.prefixes.separator;
-            self.tools
-                .unregister_prefix(&format!("{prefix_root}{separator}"));
-        }
-        remove_tool_owners(&self.owners, &self.owned_mapping_values(server));
+        let prefix = (has_spec && !prefix_root.is_empty())
+            .then(|| format!("{prefix_root}{}", self.builder.prefixes.separator));
+        self.tools.publish_tools(
+            ToolChange::Remove {
+                id: server.fields.server_id.clone(),
+                prefix,
+                names: self.owned_mapping_values(server),
+            },
+            &self.owners,
+        );
     }
 
     // LiteLLM's _owned_mapping_values: every mapping value a tool of this server may carry
     fn owned_mapping_values(&self, server: &MCPServer) -> BTreeSet<String> {
-        // iter_known_server_prefixes already drops empty prefixes, so no filter is needed here
-        let mut owned: BTreeSet<String> =
-            iter_known_server_prefixes(server, &self.builder.prefixes)
-                .into_iter()
-                .map(|prefix| prefix.replace(' ', "_"))
-                .collect();
-        let name = server.fields.name.replace(' ', "_");
-        if !name.is_empty() {
-            owned.insert(name);
-        }
-        owned
+        known_names(server, &self.builder.prefixes)
     }
+}
+
+pub(super) fn server_names(servers: &ServerRegistry, policy: &PrefixPolicy) -> ServerNames {
+    let resolved = servers.known_prefix_to_server(policy);
+    let mut names = ServerNames::default();
+    for (id, server) in &servers.config_servers {
+        names.config.insert(
+            id.clone(),
+            Names {
+                prefix: get_server_prefix(server, policy),
+                known: known_names(server, policy),
+            },
+        );
+    }
+    for (id, server) in &servers.db_servers {
+        let mut prefix = get_server_prefix(server, policy);
+        // Dispatch resolves a shared alias to its first server. The ID still selects this row.
+        if let Some(first) = resolved.get(&prefix.replace(' ', "_"))
+            && first.fields.server_id != *id
+        {
+            prefix.clone_from(id);
+        }
+        names.database.insert(
+            id.clone(),
+            Names {
+                prefix,
+                known: known_names(server, policy),
+            },
+        );
+    }
+    names
+}
+
+fn known_names(server: &MCPServer, policy: &PrefixPolicy) -> BTreeSet<String> {
+    let mut owned: BTreeSet<String> = iter_known_server_prefixes(server, policy)
+        .into_iter()
+        .map(|prefix| prefix.replace(' ', "_"))
+        .collect();
+    let name = server.fields.name.replace(' ', "_");
+    if !name.is_empty() {
+        owned.insert(name);
+    }
+    owned
 }
 
 fn remove_tool_owners(store: &SharedToolOwners, owned: &BTreeSet<String>) {

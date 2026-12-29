@@ -595,6 +595,7 @@ async fn admin_reload_records_owner() {
     let spec = operation_spec(&dir, "write").await;
     insert_server(&database, "writer", "docs", "https://api.test", &spec).await;
     live.reload().await.unwrap();
+    assert!(!live.prefixes.short_prefix_enabled);
     let installed = live.tools.get_tool("docs-write").unwrap();
     {
         let entries = live.parts.sink.registrations.lock().unwrap();
@@ -658,9 +659,11 @@ async fn deleted_alias_is_reusable() {
     database.close().await.unwrap();
 }
 
-async fn lookup_alias(live: &McpRegistry, id: &str) -> String {
+async fn assert_server_name(live: &McpRegistry, id: &str, expected: &str) {
     let held = live.servers.read().await;
-    held.server_by_id(id, None).unwrap().fields.name.clone()
+    let server = held.server_by_id(id, None).unwrap();
+    assert_eq!(server.fields.name, expected);
+    assert_eq!(server.fields.server_id, id);
 }
 
 #[tokio::test]
@@ -677,13 +680,13 @@ async fn config_survives_db_shadow() {
     let write = operation_spec(&dir, "write").await;
     insert_server(&database, "pinned", "override", "https://api.test", &write).await;
     live.reload().await.unwrap();
-    assert_eq!(lookup_alias(&live, "pinned").await, "override");
+    assert_server_name(&live, "pinned", "override").await;
     assert_retired(&live, "docs", "read");
     assert_routes(&live, "pinned", "override", "write").await;
     assert!(live.tools.get_tool("override-write").is_some());
     delete_server(&database, "pinned").await;
     live.reload().await.unwrap();
-    assert_eq!(lookup_alias(&live, "pinned").await, "docs");
+    assert_server_name(&live, "pinned", "docs").await;
     let listed = live.tools.list_tools(Some("docs-"));
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "docs-read");
