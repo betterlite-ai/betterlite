@@ -13,6 +13,7 @@ use axum::{
 };
 use betterlite_config::sections::catalog_source::LOCAL_MODEL_COST_MAP_ENV;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::settings::settings_store::Resolution;
 use betterlite_config::ui_settings::PTU_COST_ATTRIBUTION_SETTING;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_server::proxy_logging::state::callbacks::callbacks;
@@ -790,5 +791,153 @@ async fn reload_keeps_storage_disabled() {
     let general = &loaded.values["general_settings"];
     assert!(general.get("max_parallel_requests").is_none());
     assert!(!shared.live_config.lock().await.store_model_in_db);
+    app.stop().await;
+}
+
+#[rstest]
+#[case::process_only(true, "")]
+#[case::yaml_export(true, "environment_variables:\n  ADMIN_KEY: sk-later\n")]
+#[case::storage_disabled(false, "")]
+#[tokio::test]
+async fn oneshot_field_info_keeps_the_declared_master_key(
+    #[case] storage: bool,
+    #[case] exports: &str,
+) {
+    let app = start_with_key_reference(storage, exports).await;
+    assert_declared_master_key(&app).await;
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn oneshot_field_info_keeps_the_reference_when_startup_reload_fails() {
+    // The file loads from disk before its bucket export makes every reconciliation read fail.
+    let exports = "environment_variables:\n  LITELLM_CONFIG_BUCKET_NAME: later\n";
+    let app = start_with_key_reference(true, exports).await;
+    assert_declared_master_key(&app).await;
+    let overlay = &app.started.config_sync.shared.config_overlay;
+    overlay.reload_config().await.unwrap_err();
+    app.stop().await;
+}
+
+async fn start_with_key_reference(storage: bool, exports: &str) -> Gateway {
+    let base = CONFIG
+        .replace("sk-config-master", "os.environ/ADMIN_KEY")
+        .replace(
+            "store_model_in_db: true",
+            &format!("store_model_in_db: {storage}"),
+        );
+    let yaml = format!("{base}{exports}");
+    let app = Gateway::start(&yaml, &[("ADMIN_KEY", "sk-config-master")]).await;
+    assert!(app.started.database.is_some());
+    let live = app.started.config_sync.shared.live_config.lock().await;
+    assert_eq!(live.store_model_in_db, storage);
+    assert_eq!(
+        live.general_settings
+            .get("master_key")
+            .and_then(JsonValue::as_str),
+        Some("sk-config-master")
+    );
+    drop(live);
+    app
+}
+
+async fn assert_declared_master_key(app: &Gateway) {
+    let reference = "os.environ/ADMIN_KEY";
+    let settings = &app.started.proxy_config.general_settings;
+    assert!(
+        matches!(settings.resolution("master_key"), Resolution::Config(raw) if raw == reference)
+    );
+    assert_eq!(
+        settings.get("master_key").and_then(JsonValue::as_str),
+        Some("sk-config-master")
+    );
+    let request = Request::get("/config/field/info?field_name=master_key")
+        .header(header::AUTHORIZATION, "Bearer sk-config-master")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.router.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
+    let info: JsonValue = serde_json::from_slice(&body).unwrap();
+    assert_eq!(info["field_value"], reference);
+    assert_eq!(info["source"], "config");
+    assert_eq!(info["editable"], JsonValue::Bool(false));
+    assert!(!from_utf8(&body).unwrap().contains("sk-config-master"));
+}
+
+#[rstest]
+#[case::database_only("")]
+#[case::overrides_yaml("environment_variables:\n  TRUST_PROXY: \"False\"\n")]
+#[tokio::test]
+async fn oneshot_database_environment_resolves_forwarded_ips(#[case] exports: &str) {
+    let fixture = provision().await;
+    let opened = open_seeded_database(&startup_database_environment(&fixture)).await;
+    let insert = r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES ('environment_variables', '{"TRUST_PROXY":"True"}')"#;
+    execute_sql(&opened.handle.store, insert, &[]).await;
+    close_database(opened).await;
+    let base = CONFIG.replace(
+        "use_x_forwarded_for: true",
+        "use_x_forwarded_for: os.environ/TRUST_PROXY\n  allowed_ips: [10.0.0.1]",
+    );
+    let yaml = format!("{base}{exports}");
+    let app = Gateway::with_database(fixture, &yaml, &[]).await;
+    app.request(FIRST, PLUGINS, "", StatusCode::OK).await;
+    app.request(SECOND, PLUGINS, "", StatusCode::FORBIDDEN)
+        .await;
+    app.stop().await;
+}
+
+#[rstest]
+#[case::enabled("", true)]
+#[case::disabled("environment_variables:\n  ENABLE_STORAGE: \"off\"\n", false)]
+#[case::empty("environment_variables:\n  ENABLE_STORAGE: \"\"\n", false)]
+#[tokio::test]
+async fn oneshot_storage_reference_is_boolean_after_deployment_sync(
+    #[case] exports: &str,
+    #[case] enabled: bool,
+) {
+    let fixture = provision().await;
+    let opened = open_seeded_database(&startup_database_environment(&fixture)).await;
+    set_general_settings(&opened.handle.store, r#"{"store_model_in_db":true}"#).await;
+    close_database(opened).await;
+    let base = CONFIG.replace(
+        "store_model_in_db: true",
+        "store_model_in_db: os.environ/ENABLE_STORAGE",
+    );
+    let yaml = format!("{base}{exports}");
+    let app = Gateway::with_database(fixture, &yaml, &[("ENABLE_STORAGE", "1")]).await;
+    app.request(FIRST, FLAGS, FLAG, StatusCode::OK).await;
+    app.started.model_sync.sync_port.add_deployment().await;
+    let live = app.started.config_sync.shared.live_config.lock().await;
+    assert_eq!(
+        live.general_settings.get("store_model_in_db"),
+        Some(&JsonValue::Bool(enabled))
+    );
+    drop(live);
+    if enabled {
+        app.request(FIRST, FLAGS, FLAG, StatusCode::OK).await;
+    } else {
+        app.disabled().await;
+    }
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn oneshot_invalid_storage_reference_does_not_replace_the_live_flag() {
+    let base = CONFIG.replace(
+        "store_model_in_db: true",
+        "store_model_in_db: os.environ/ENABLE_STORAGE",
+    );
+    let yaml = format!("{base}environment_variables:\n  ENABLE_STORAGE: invalid\n");
+    let app = Gateway::start(&yaml, &[("ENABLE_STORAGE", "1")]).await;
+    let shared = &app.started.config_sync.shared;
+    shared.config_overlay.reload_config().await.unwrap_err();
+    let live = shared.live_config.lock().await;
+    assert_eq!(
+        live.general_settings.get("store_model_in_db"),
+        Some(&JsonValue::Bool(true))
+    );
+    drop(live);
+    app.request(FIRST, FLAGS, FLAG, StatusCode::OK).await;
     app.stop().await;
 }

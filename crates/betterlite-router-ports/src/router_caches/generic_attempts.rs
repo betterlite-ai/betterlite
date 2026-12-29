@@ -33,7 +33,6 @@ use betterlite_sdk::router_generic::{
 pub type MessagesCallbacks = Callbacks<dyn MessagesCall>;
 pub type ExecutorCallbacks = Callbacks<dyn GenericCallExecutor>;
 type MessagesAnswer = Result<MessagesCallAnswer, GenericError>;
-
 #[async_trait]
 impl<T: MessagesCall + ?Sized> MessagesCall for Callbacks<T> {
     async fn call(&self, input: MessagesNativeCallInput) -> MessagesAnswer {
@@ -115,7 +114,6 @@ fn classify(error: &MessagesExecuteError) -> ErrorClass {
     };
     provider_class(status, &error.to_string())
 }
-
 enum FailedChunk<'error> {
     Messages(&'error MessagesExecuteError),
     Executor(&'error GenericError),
@@ -176,7 +174,12 @@ impl Monitor {
         let bytes = match step {
             Ok(part) => part.as_deref(),
             Err(FailedChunk::Messages(err)) => return attempt.failure(&classify(err), None).await,
-            Err(FailedChunk::Executor(error)) => return generic_failure(&attempt, error).await,
+            Err(FailedChunk::Executor(error)) => {
+                if attempt.call_type != "atext_completion" || chunks().is_some() {
+                    generic_failure(&attempt, error).await;
+                }
+                return;
+            }
         };
         let responses = matches!(attempt.call_type.as_str(), "responses" | "aresponses");
         for value in self.events(bytes, responses, &chunks) {
@@ -200,11 +203,17 @@ impl Monitor {
             let class = ErrorClass::ApiConnection(Box::new(context(message, None, None)));
             attempt.failure(&class, None).await;
         } else {
-            self.finish(&attempt, self.usage.is_empty().then(chunks).flatten());
+            self.finish(&attempt, &chunks);
         }
     }
-
-    fn finish(&mut self, attempt: &Attempt, chunks: Option<Vec<Json>>) {
+    fn finish(&mut self, attempt: &Attempt, read_chunks: &dyn Fn() -> Option<Vec<Json>>) {
+        if attempt.call_type == "atext_completion" {
+            if let Some(assembled) = read_chunks().and_then(|rows| rows.into_iter().next()) {
+                attempt.success(total_tokens(&assembled));
+            }
+            return;
+        }
+        let chunks = self.usage.is_empty().then(read_chunks).flatten();
         for chunk in chunks.into_iter().flatten() {
             self.record(&chunk, attempt);
         }
@@ -214,7 +223,6 @@ impl Monitor {
             attempt.success(usage_tokens(Some(&self.usage)));
         }
     }
-
     fn record(&mut self, event: &Json, attempt: &Attempt) {
         let message = object_field(event, "message").unwrap_or(event);
         let Some(usage) = usage_fields(message) else {
