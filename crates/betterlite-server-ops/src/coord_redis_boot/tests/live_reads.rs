@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod cluster;
 mod health;
 mod node;
 
@@ -54,6 +55,12 @@ use crate::coord_redis_boot::init::{
 use crate::coord_redis_boot::settings::CoordinationLitellmSettings;
 use crate::coordination_redis_routes::probe::{DisposableRedisFactory as _, UsageRedisProbe};
 use crate::redis_cache_wiring::build::RedisCacheWiringError;
+
+pub(super) async fn working_cluster() -> (JoinSet<()>, u16) {
+    let mut tasks = JoinSet::new();
+    let port = redis_node(&mut tasks, Duration::ZERO, Duration::ZERO).await;
+    (tasks, port)
+}
 
 fn manager(pairs: &[(&str, &str)]) -> Arc<RecordingReader> {
     let reader = Arc::new(RecordingReader::default());
@@ -282,7 +289,7 @@ async fn live_sentinel_password_survives_an_overridden_invalid_timeout() {
     );
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
-        ["REDIS_SENTINEL_PASSWORD"]
+        ["REDIS_SENTINEL_PASSWORD"; 4]
     );
 }
 
@@ -396,7 +403,8 @@ async fn live_buffer_propagates_the_manager_connect_timeout() {
         [
             "REDIS_CLUSTER_NODES",
             "REDIS_CLUSTER_NODES",
-            "CONNECT_SECONDS"
+            "CONNECT_SECONDS",
+            "REDIS_CLUSTER_NODES"
         ]
     );
 }
@@ -581,7 +589,7 @@ async fn live_cluster_only_fallback_builds_from_the_manager_nodes() {
     assert_eq!(cache.transport.family, RedisCacheFamily::Cluster);
     assert_eq!(cache.redis_major_version, 8);
     assert!(cache.admin.ping(None).await.unwrap());
-    assert_eq!(reader.reads.lock().unwrap().as_slice(), [name; 2]);
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), [name; 3]);
     tasks.shutdown().await;
 }
 
@@ -609,7 +617,7 @@ async fn live_cluster_selection_uses_the_manager_and_keeps_an_explicit_timeout()
     tasks.shutdown().await;
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
-        ["REDIS_CLUSTER_NODES"]
+        ["REDIS_CLUSTER_NODES"; 2]
     );
 }
 
@@ -717,7 +725,7 @@ async fn live_fallback_resolves_inferred_kwargs_through_the_manager() {
     );
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
-        ["COORD_HOST", "COORD_PORT", "COORD_PASSWORD"]
+        ["COORD_HOST", "COORD_PORT", "COORD_PASSWORD"].repeat(4)
     );
 }
 
@@ -770,7 +778,7 @@ async fn live_fallback_missing_username_uses_password_only_auth() {
     };
     bridge.shutdown().await;
     assert!(checked);
-    assert_eq!(reader.reads.lock().unwrap().as_slice(), ["MISSING"]);
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), ["MISSING"; 4]);
 }
 
 #[tokio::test]

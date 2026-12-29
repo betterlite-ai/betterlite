@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::error::Error as StdError;
 use std::fmt;
 use std::future::{Future, pending};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -40,8 +41,19 @@ use tracing_subscriber::layer::{Context, Layer, SubscriberExt as _};
 use crate::coord_redis_boot::attach::{ConfigCacheTarget, UsageCacheTarget, UsageCaches};
 use crate::coord_redis_boot::init::UsageRedisProbe;
 use crate::coord_redis_boot::settings::{CoordinationRedisBlock, CoordinationRedisSettings};
+use crate::coordination_redis_routes::audit::{
+    AuditAdmission, CoordinationRedisAudit, CoordinationRedisAuditEntry,
+};
+use crate::coordination_redis_routes::invalidation::GeneralSettingsInvalidation;
+use crate::coordination_redis_routes::reply::TestResponse;
+use crate::coordination_redis_routes::settings::{
+    CoordinationSettings, SettingsDecodeError, SettingsFailure, ValidationFailure,
+};
+use crate::coordination_redis_routes::state::RedisRoutePorts;
+use crate::coordination_redis_routes::test_connection::checked_connection;
 use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
+use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 
 const RECOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 const TIMEOUT_MIN_DURATION: Duration = Duration::from_secs(60);
@@ -389,4 +401,73 @@ pub(crate) fn messages(lines: &[LogLine], level: Level) -> Vec<String> {
         .filter(|line| line.level == level)
         .map(|line| line.message.clone())
         .collect()
+}
+
+struct ProbeSettings;
+
+#[async_trait]
+impl CoordinationSettings for ProbeSettings {
+    fn decode(&self, _bytes: &[u8]) -> Result<JsonValue, SettingsDecodeError> {
+        panic!("the connection check receives decoded settings")
+    }
+
+    async fn current(&self) -> Result<Option<JsonValue>, SettingsFailure> {
+        Ok(None)
+    }
+
+    fn merge_over_saved(&self, incoming: &JsonValue, _saved: Option<&JsonValue>) -> JsonValue {
+        incoming.clone()
+    }
+
+    async fn validated_params(
+        &self,
+        incoming: &JsonValue,
+    ) -> Result<CoordinationRedisParams, ValidationFailure> {
+        Ok(CoordinationRedisParams::from_value(incoming).unwrap())
+    }
+
+    fn values(&self, _settings: Option<&JsonValue>) -> JsonValue {
+        panic!("no settings are returned")
+    }
+
+    fn fields(&self, _settings: Option<&JsonValue>) -> Vec<JsonValue> {
+        panic!("no fields are returned")
+    }
+
+    fn mask(&self, _settings: Option<&JsonValue>) -> JsonValue {
+        panic!("no settings are saved")
+    }
+
+    fn scrub(&self, message: &str, _settings: &JsonValue) -> String {
+        message.to_owned()
+    }
+}
+
+#[async_trait]
+impl GeneralSettingsInvalidation for ProbeSettings {
+    async fn invalidate(&self) -> Result<(), SettingsFailure> {
+        panic!("a probe cannot invalidate settings")
+    }
+}
+
+impl CoordinationRedisAudit for ProbeSettings {
+    fn enabled(&self) -> bool {
+        false
+    }
+
+    fn submit(&self, _entry: CoordinationRedisAuditEntry) -> AuditAdmission {
+        panic!("a probe cannot save settings")
+    }
+}
+
+pub(super) async fn connection_verdict(secrets: &LiveSecrets, config: &str) -> TestResponse {
+    let ports = RedisRoutePorts {
+        settings: Arc::new(ProbeSettings),
+        database: None,
+        invalidation: Arc::new(ProbeSettings),
+        audit: Arc::new(ProbeSettings),
+        config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
+    };
+    let routes = ports.mount(Arc::new(wiring()), secrets);
+    checked_connection(&routes, &json(config)).await.unwrap()
 }
