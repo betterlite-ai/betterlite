@@ -2,6 +2,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_openai::openai_base_config::Object as JsonMap;
+use opentelemetry::Context;
 
 use self::metadata::process_guardrail_metadata;
 use self::pipelines::PreCallPipelines;
@@ -22,6 +23,15 @@ pub mod prompt;
 pub mod walk;
 
 pub(crate) mod tests;
+
+// A request-scoped observer also sees decisions on requests a blocking hook discards.
+pub struct EvaluationSink(pub Arc<dyn Fn(&JsonMap) + Send + Sync>);
+
+pub fn record_evaluations(data: &JsonMap) {
+    if let Some(sink) = Context::current().get::<EvaluationSink>() {
+        (sink.0)(data);
+    }
+}
 
 // LiteLLM's ProxyLogging, limited to the pre-call hook and what that hook calls.
 pub struct PreCallHook {
@@ -93,23 +103,10 @@ impl PreCallHook {
     pub async fn run(
         &self,
         user_api_key_dict: Option<&UserAPIKeyAuth>,
-        mut data: Option<JsonMap>,
+        data: Option<JsonMap>,
         callbacks: &[Arc<dyn ProxyCallback>],
         request: PreCallRequest<'_>,
     ) -> Result<Option<JsonMap>, ProxyHookError> {
-        self.run_mut(user_api_key_dict, data.as_mut(), callbacks, request)
-            .await?;
-        Ok(data)
-    }
-
-    // MCP copies evaluation records into the request logger even when a guardrail blocks.
-    pub async fn run_mut(
-        &self,
-        user_api_key_dict: Option<&UserAPIKeyAuth>,
-        data: Option<&mut JsonMap>,
-        callbacks: &[Arc<dyn ProxyCallback>],
-        request: PreCallRequest<'_>,
-    ) -> Result<(), ProxyHookError> {
         let PreCallRequest {
             call_type,
             mode,
@@ -117,11 +114,10 @@ impl PreCallHook {
             logging,
         } = request;
         if !matches!(mode, PreCallMode::GuardrailsOnly) {
-            self.alerts
-                .start_hanging_request_check(data.as_deref().cloned());
+            self.alerts.start_hanging_request_check(data.clone());
         }
-        let Some(request_data) = data else {
-            return Ok(());
+        let Some(mut request_data) = data else {
+            return Ok(None);
         };
         let walk = PreCallWalk {
             hook: self,
@@ -130,26 +126,32 @@ impl PreCallHook {
             mode,
             endpoint_type,
         };
-        let outcome = walk.walk(callbacks, request_data, logging).await;
+        let outcome = walk.walk(callbacks, &mut request_data, logging).await;
+        record_evaluations(&request_data);
         self.finish(outcome, request_data, user_api_key_dict).await
     }
 
     async fn finish(
         &self,
         outcome: Result<(), ProxyHookError>,
-        data: &mut JsonMap,
+        mut data: JsonMap,
         user_api_key_dict: Option<&UserAPIKeyAuth>,
-    ) -> Result<(), ProxyHookError> {
+    ) -> Result<Option<JsonMap>, ProxyHookError> {
         match outcome {
-            Ok(()) => Ok(()),
+            Ok(()) => Ok(Some(data)),
             Err(ProxyHookError::SensitiveDataRoute(route)) => {
-                handle_sensitive_data_route(self.hooks.as_ref(), &route, data, user_api_key_dict)
-                    .await;
-                process_guardrail_metadata(self.hooks.as_ref(), data);
-                Ok(())
+                handle_sensitive_data_route(
+                    self.hooks.as_ref(),
+                    &route,
+                    &mut data,
+                    user_api_key_dict,
+                )
+                .await;
+                process_guardrail_metadata(self.hooks.as_ref(), &mut data);
+                Ok(Some(data))
             }
             Err(error) => {
-                process_guardrail_metadata(self.hooks.as_ref(), data);
+                process_guardrail_metadata(self.hooks.as_ref(), &mut data);
                 Err(error)
             }
         }

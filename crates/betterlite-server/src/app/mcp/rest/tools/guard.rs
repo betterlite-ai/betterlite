@@ -1,6 +1,7 @@
 mod tests;
 use super::{Ports, ProxyLoggingHooks, ScanSettings};
 use crate::alerting::runtime::error::AlertRuntimeError;
+use crate::api::mcp_rest_tool_execution::flow::hook_context;
 use crate::api::mcp_rest_tools::facts::CallerFacts;
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::post_call_hooks::PostCallServices;
@@ -35,7 +36,7 @@ use betterlite_server_mcp::mcp::{
     },
 };
 use indexmap::IndexMap;
-use opentelemetry::{Context, context::FutureExt as _};
+use opentelemetry::context::FutureExt as _;
 use std::sync::{Arc, PoisonError};
 use std::{collections::BTreeMap, fmt::Display};
 impl AlertSender for Ports {
@@ -221,24 +222,8 @@ impl McpGuardrailHooks for CallHooks {
         key: Option<&UserAPIKeyAuth>,
         data: &mut Object,
     ) -> Result<(), ProxyHookError> {
-        let logging = &self.proxy.logging;
-        let installed = logging.pre_call.read();
-        let runner = installed.unwrap_or_else(PoisonError::into_inner).clone();
-        let Some(hook) = runner else {
-            return self.proxy.pre_call(key, data).await;
-        };
-        // Keep the mutable request on errors so precheck can copy a blocking evaluation.
-        let request = PreCallRequest {
-            call_type: HookCallType::Known(CallType::CallMcpTool),
-            mode: PreCallMode::Full,
-            endpoint_type: EndpointType::Generic,
-            logging: None,
-        };
-        let listed = callbacks(logging).await;
-        let context = Context::current_with_value(self.logger.as_ref().map(Arc::clone));
-        Box::pin(hook.run_mut(key, Some(data), &listed, request))
-            .with_context(context)
-            .await
+        let context = hook_context(self.logger.as_ref().map(Arc::clone));
+        self.proxy.pre_call(key, data).with_context(context).await
     }
 
     async fn during_call(

@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::mem::take;
 use std::sync::Arc;
 
+use crate::guardrails::pre_call_hook::record_evaluations;
 use async_trait::async_trait;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_identity::roles::AuthMethod;
@@ -20,8 +21,6 @@ use betterlite_server_guardrails::guardrail_dispatch::hook_errors::{convert, pro
 use betterlite_server_guardrails::guardrail_dispatch::ports::CallerToolCalls as _;
 use betterlite_server_guardrails::guardrails::pipeline_executor::step::unified::logging_call_type;
 use betterlite_server_guardrails::guardrails::unified_stream::round::request_log_target;
-use betterlite_server_mcp::mcp::tool_precheck::records::{RequestLogger, record_guardrail_evals};
-use opentelemetry::Context;
 
 use super::hooks::{InnerHooks, ProductionUnifiedHooks};
 use super::kind::response_kind;
@@ -220,8 +219,6 @@ fn write_request(
     let value = GuardrailValue::Object(take(request));
     *data = convert(&value)?;
     // Raw scans discard this snapshot, so copy decisions while the request logger is in scope.
-    if let Some(logger) = Context::current().get::<Option<Arc<dyn RequestLogger>>>() {
-        record_guardrail_evals(data, logger.as_deref());
-    }
+    record_evaluations(data);
     Ok(())
 }

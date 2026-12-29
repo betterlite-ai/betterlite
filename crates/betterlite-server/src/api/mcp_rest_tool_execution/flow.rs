@@ -1,4 +1,5 @@
-use crate::mcp::tool_precheck::records::RequestLogger;
+use crate::guardrails::pre_call_hook::EvaluationSink;
+use crate::mcp::tool_precheck::records::{RequestLogger, record_guardrail_evals};
 use crate::pre_call_step::step::HookLog;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
@@ -46,12 +47,19 @@ pub(super) struct CallBody<'call> {
 
 pub(crate) struct Evaluations(pub Arc<Mutex<Option<LoggingState>>>);
 
+pub(crate) fn hook_context(logger: Option<Arc<dyn RequestLogger>>) -> Context {
+    let sink = EvaluationSink(Arc::new(move |data| {
+        record_guardrail_evals(data, logger.as_deref())
+    }));
+    Context::current_with_value(sink)
+}
+
 fn logged_request(parts: &Parts) -> (Parts, HookLog, Context) {
     let mut request = parts.clone();
     let slot = HookLog::default();
     request.extensions.insert(slot.clone());
     let logger: Arc<dyn RequestLogger> = Arc::new(Evaluations(Arc::clone(&slot.0)));
-    (request, slot, Context::current_with_value(Some(logger)))
+    (request, slot, hook_context(Some(logger)))
 }
 
 // The direct path skips guardrails, the virtual one runs them; both time a pre-call failure from the call's start

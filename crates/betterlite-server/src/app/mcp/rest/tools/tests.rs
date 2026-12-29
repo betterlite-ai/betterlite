@@ -858,12 +858,7 @@ async fn virtual_openapi_challenge() {
 }
 
 pub(super) async fn filtered_ports(mode: &str, raw: bool) -> Ports {
-    use crate::app::{callbacks::start, tests::started_state};
-    use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(&format!(
+    guardrail_ports(&format!(
         "guardrails:
   - guardrail_name: filter
     litellm_params:
@@ -873,6 +868,16 @@ pub(super) async fn filtered_ports(mode: &str, raw: bool) -> Ports {
       default_on: true
       blocked_words: [{{keyword: forbidden, action: BLOCK}}]"
     ))
+    .await
+}
+
+pub(super) async fn guardrail_ports(yaml: &str) -> Ports {
+    use crate::app::{callbacks::start, tests::started_state};
+    use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load(yaml)
     .unwrap();
     let state = started_state(&config).await;
     start_from_config(

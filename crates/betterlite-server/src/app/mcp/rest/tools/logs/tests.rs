@@ -227,7 +227,7 @@ fn blocked_state(services: &Arc<Ports>) -> ToolCallState<Ports, Ports> {
     }
 }
 
-fn register_failure(services: &Ports) -> (Arc<BlockEvents>, Arc<RecordingProxyHooks>) {
+fn register_failure(services: &Ports) -> Arc<BlockEvents> {
     let events = Arc::new(BlockEvents::default());
     let shared = &services.state.shared;
     let registered = shared.callbacks.write().unwrap().register(
@@ -239,15 +239,10 @@ fn register_failure(services: &Ports) -> (Arc<BlockEvents>, Arc<RecordingProxyHo
         CallbackList::Failure,
     );
     assert_eq!(registered, Registration::Registered);
-    let hooks = Arc::new(RecordingProxyHooks::default());
-    install_hooks_service(
-        &shared.proxy_logging,
-        Arc::<RecordingProxyHooks>::clone(&hooks),
-    );
-    (events, hooks)
+    events
 }
 
-fn assert_failure(events: &BlockEvents) {
+fn failure_event(events: &BlockEvents) -> Arc<LoggerEvent> {
     let failures = events.0.lock().unwrap();
     let [event] = failures.as_slice() else {
         panic!("expected one MCP failure event")
@@ -256,10 +251,14 @@ fn assert_failure(events: &BlockEvents) {
         event.payload.litellm_call_id.as_deref(),
         Some("blocked-mcp")
     );
+    Arc::clone(event)
+}
+
+fn assert_failure(event: &LoggerEvent, name: &str) {
     let Some([decision]) = event.payload.guardrail_information.as_deref() else {
         panic!("expected one guardrail decision")
     };
-    assert_eq!(decision.guardrail_name, Some(Some("filter".to_owned())));
+    assert_eq!(decision.guardrail_name, Some(Some(name.to_owned())));
     assert_eq!(
         decision.guardrail_status,
         Some(Some("guardrail_intervened".to_owned()))
@@ -273,8 +272,7 @@ fn assert_failure(events: &BlockEvents) {
 #[case::raw_virtual((true, true))]
 #[tokio::test]
 async fn rest_block_logs_once(#[case] mode: (bool, bool)) {
-    use super::super::tests::{authorized_user, filtered_ports, install_managed, tool_server};
-    use http::Request;
+    use super::super::tests::{filtered_ports, install_managed, tool_server};
     let (nested, raw) = mode;
     let services = Arc::new(filtered_ports("pre_mcp_call", raw).await);
     // A virtual call must block on the outer request, before any server can be resolved.
@@ -284,8 +282,47 @@ async fn rest_block_logs_once(#[case] mode: (bool, bool)) {
         install_managed(&services, &tool_server()).await;
         br#"{"server_id":"toolsrv","name":"toolsrv-serialize","arguments":{"query":"forbidden"}}"#
     };
-    let (events, hooks) = register_failure(&services);
-    let state = blocked_state(&services);
+    let event = rest_failure(&blocked_state(&services), body, 400, "forbidden").await;
+    assert_failure(&event, "filter");
+}
+
+#[tokio::test]
+async fn signer_rejection_keeps_the_decision() {
+    use super::super::tests::guardrail_ports;
+    let services = Arc::new(
+        guardrail_ports(
+            "guardrails:
+  - guardrail_name: signer
+    litellm_params:
+      guardrail: mcp_jwt_signer
+      mode: pre_mcp_call
+      default_on: true
+      required_claims: [email]",
+        )
+        .await,
+    );
+    let event = rest_failure(
+        &blocked_state(&services),
+        VIRTUAL_CALL,
+        403,
+        "required claims",
+    )
+    .await;
+    assert_failure(&event, "signer");
+}
+
+const VIRTUAL_CALL: &[u8] =
+    br#"{"name":"mcp_tool_call","arguments":{"tool_name":"toolsrv-serialize","arguments":{}}}"#;
+
+async fn rest_failure(
+    state: &ToolCallState<Ports, Ports>,
+    body: &[u8],
+    status: u16,
+    message: &str,
+) -> Arc<LoggerEvent> {
+    use super::super::tests::authorized_user;
+    use http::Request;
+    let events = register_failure(&state.ports);
     let path = "/mcp-rest/tools/call";
     let parts = Request::post(path)
         .header("x-litellm-call-id", "blocked-mcp")
@@ -302,10 +339,98 @@ async fn rest_block_logs_once(#[case] mode: (bool, bool)) {
         request_path: path,
         original_path: None,
     };
-    let reply = Box::pin(call_tool_rest_api(&state, &authorized_user(), request)).await;
-    assert_eq!(reply.status, 400, "{}", reply.body);
-    assert!(reply.body.contains("forbidden"));
-    assert_eq!(hooks.calls().failures, 1);
-    assert_eq!(hooks.failure_logging().len(), 1);
-    assert_failure(&events);
+    let reply = Box::pin(call_tool_rest_api(state, &authorized_user(), request)).await;
+    assert_eq!(reply.status, status, "{}", reply.body);
+    assert!(reply.body.contains(message), "{}", reply.body);
+    failure_event(&events)
+}
+
+use crate::pre_call::{
+    failure::{PreCallError, PreCallFailure},
+    key::PreCallKey,
+    ports::{PreCallHooks, TagBudgets},
+    rewrites::RequestModel,
+    route_type::RouteType,
+    step_port::{PreCall, PreCallInput, PreCallOutput},
+};
+use crate::pre_call_step::{PreCallSettings, PreCallStep};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_openai::openai_base_config::Object as JsonMap;
+use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+
+struct Exhausted;
+
+impl PreCallKey for Exhausted {
+    fn team_id(&self) -> Option<&str> {
+        None
+    }
+    fn key_aliases(&self) -> Option<&JsonMap> {
+        None
+    }
+    fn key_router_settings(&self) -> Option<&JsonValue> {
+        None
+    }
+}
+
+#[async_trait]
+impl PreCallHooks<Self> for Exhausted {
+    async fn pre_call_hook(
+        &self,
+        _key: &Self,
+        mut data: JsonMap,
+        _route: RouteType,
+        _skip: bool,
+    ) -> Result<JsonMap, PreCallFailure> {
+        data.insert("metadata".to_owned(), serde_json::json!({"tags":["spent"]}));
+        Ok(data)
+    }
+}
+
+#[async_trait]
+impl TagBudgets<Self> for Exhausted {
+    async fn skips_budget(&self, _route: &str, _model: &RequestModel) -> bool {
+        false
+    }
+    async fn check_tags(&self, tags: &[String], _key: &Self) -> Result<(), PreCallFailure> {
+        assert_eq!(tags, ["spent"]);
+        Err(PreCallFailure::Http {
+            status: 429,
+            detail: JsonValue::String("tag budget".to_owned()),
+        })
+    }
+}
+
+#[async_trait]
+impl PreCall<UserAPIKeyAuth> for Exhausted {
+    async fn pre_call(
+        &self,
+        input: PreCallInput<'_, UserAPIKeyAuth>,
+    ) -> Result<PreCallOutput, PreCallError> {
+        let redactor = Arc::new(Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).unwrap());
+        let mut step = PreCallStep::standalone(PreCallSettings::default(), redactor);
+        step.ports.hooks = Arc::new(Self);
+        step.ports.tag_budgets = Arc::new(Self);
+        let request = PreCallInput {
+            key: self,
+            data: input.data,
+            request: input.request,
+            route_type: input.route_type,
+            version: input.version,
+            model: input.model,
+            skip_guardrails: input.skip_guardrails,
+        };
+        Box::pin(step.run(request.data.clone(), &request, None)).await
+    }
+}
+
+#[tokio::test]
+async fn hook_added_tag_keeps_failure_logging() {
+    let mut state = blocked_state(&Arc::new(ports()));
+    state.pre_call = Arc::new(Exhausted);
+    let event = rest_failure(&state, VIRTUAL_CALL, 429, "tag budget").await;
+    assert_eq!(
+        event.payload.litellm_call_id.as_deref(),
+        Some("blocked-mcp")
+    );
 }
