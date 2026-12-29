@@ -398,3 +398,5 @@ fn follow_preserves_registered_provider_configuration() {
     let resolution = router.lookup.resolution(&costs.snapshot);
     assert!(resolution.custom_providers.contains(custom));
 }
+
+mod membership;
