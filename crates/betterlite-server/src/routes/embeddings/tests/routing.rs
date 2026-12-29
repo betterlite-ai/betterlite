@@ -6,7 +6,8 @@ use rstest::rstest;
 use std::time::Duration;
 
 use super::{
-    ErrorEnvelope, adapters, assert_mock, caller_through_key_stage, config_for, litellm_text, post,
+    ErrorEnvelope, adapters, assert_mock, caller_through_key_stage, config_for, installed,
+    litellm_text, post,
 };
 use crate::proxy_router::tests::router_over;
 use crate::routes::tests::executor_and_shared;
@@ -45,6 +46,18 @@ async fn routing_group_excludes_other_teams(#[case] auth: &str) {
         &[1.0],
     )
     .await;
+}
+
+#[tokio::test]
+async fn screened_pool_cannot_reuse_startup_mock() {
+    let startup =
+        "- {model_name: emb, litellm_params: {model: openai/embedding, mock_response: [1]}}";
+    let live = PRIVATE.replace("model_name: internal", "model_name: emb");
+    let app = adapters::routes(installed(startup, &live))
+        .layer(Extension(caller_through_key_stage("{}")));
+    let answer = post(app, adapters::TEXT, StatusCode::BAD_REQUEST).await;
+    let envelope: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(envelope.error.message, litellm_text("emb"));
 }
 
 #[tokio::test]
