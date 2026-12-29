@@ -929,7 +929,8 @@ def test_settings_env_upsert(
         assert target.get_model_names() == ["pool", "red"]
     router.model_group_alias = {"pool": "red", "nick": "red"}
     reference.model_group_alias = {"pool": "red", "nick": "red"}
-    entry = cases.deployment("red", "r", {} if remove else info, **PARAMS)
+    incoming: dict[str, JsonValue] = {} if remove else info
+    entry = cases.deployment("red", "r", incoming, **PARAMS)
     peer = MODELS.Deployment(**entry.model_dump(exclude_none=True))
     assert (reference.upsert_deployment(peer) is not None) == remove
     assert (router.upsert_deployment(entry) is not None) == remove

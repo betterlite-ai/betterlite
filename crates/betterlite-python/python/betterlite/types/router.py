@@ -1,7 +1,6 @@
 import os
 import re
-from collections import defaultdict, deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator
 from copy import deepcopy
 from typing import Final
 
@@ -27,9 +26,11 @@ class CatalogRow(TypedDict):
     litellm_params: dict[str, JsonValue]
     model_info: dict[str, JsonValue]
 
+
 class _CatalogInput(TypedDict, total=False):
     model_list: list[dict[str, JsonValue]]
     generated_ids: list[str | None] | None
+
 
 _INPUT: Final[TypeAdapter[_CatalogInput]] = TypeAdapter(_CatalogInput)
 _ROW: Final[TypeAdapter[CatalogRow]] = TypeAdapter(CatalogRow)
@@ -74,15 +75,18 @@ _PROVIDERS: Final = {
     "aleph_alpha": sets.aleph_alpha_models, "novita": sets.novita_models,
 }
 
+
 def _lookup(model: str, provider: str | None = None) -> dict[str, JsonValue]:
     try:
         return betterlite.get_model_info(model, provider)
     except ModelNotMappedError:
         return {}
 
+
 def _raw_entry(key: JsonValue) -> dict[str, JsonValue]:
     stored = None if key is None else betterlite.model_cost.get(_TEXT.validate_python(key))
     return {} if stored is None else _FIELDS.validate_python(stored)
+
 
 def _register(key: str, fields: dict[str, JsonValue], view: dict[str, JsonValue]) -> None:
     provider = fields.get("litellm_provider")
@@ -108,6 +112,7 @@ def _register(key: str, fields: dict[str, JsonValue], view: dict[str, JsonValue]
             case object():
                 merged[name] = value
     betterlite.model_cost[key] = merged
+
 
 def _inherit_rates(
     payload: dict[str, JsonValue], view: dict[str, JsonValue],
@@ -135,6 +140,7 @@ def _inherit_rates(
         case str() | int() | float() | list() | dict() | None:
             pass
 
+
 def _zero_pricing(params: dict[str, JsonValue]) -> None:
     rates = set(_router_types.SPECIAL_MODEL_INFO_PARAMS).union({
         "cache_creation_input_token_cost_above_1hr",
@@ -148,6 +154,7 @@ def _zero_pricing(params: dict[str, JsonValue]) -> None:
     params["search_context_cost_per_query"] = {
         f"search_context_size_{size}": 0.0 for size in ("low", "medium", "high")
     }
+
 
 def _price_model(info: dict[str, JsonValue], params: dict[str, JsonValue],
                  model_id: str) -> dict[str, JsonValue]:
@@ -176,6 +183,7 @@ def _price_model(info: dict[str, JsonValue], params: dict[str, JsonValue],
         _register(alias, shared, _lookup(alias))
     return payload
 
+
 def _resolve_source(source: JsonValue) -> None:
     match source:
         case {"parameters": dict() as fields}:
@@ -190,6 +198,7 @@ def _resolve_source(source: JsonValue) -> None:
         case str() | int() | float() | list() | dict() | None:
             pass
 
+
 def _active(info: dict[str, JsonValue]) -> bool:
     if (supported := info.get("supported_environments")) is None:
         return True
@@ -201,9 +210,11 @@ def _active(info: dict[str, JsonValue]) -> bool:
         raise ValueError("Invalid supported_environments entry")
     return environment in environments
 
+
 def _specificity(pattern: str) -> tuple[int, int]:
     complexity = sum(pattern.count(char) for char in "*+?\\^$|()")
     return len(pattern), complexity
+
 
 class PatternIndex:
     def __init__(self) -> None:
@@ -213,17 +224,6 @@ class PatternIndex:
         pattern = re.escape(name).replace(r"\*", "(.*)")
         self.patterns.setdefault(pattern, []).append(deepcopy(row))
 
-def restore_env(rows: Sequence[CatalogRow | dict[str, JsonValue]], saved: list[CatalogRow]) -> None:
-    env = "supported_environments"
-    retained: defaultdict[tuple[str, str], deque[JsonValue]] = defaultdict(deque[JsonValue])
-    for info in (deployment["model_info"] for deployment in saved):
-        retained[str(info["id"]), str(info.get("team_id"))].append(info.get(env))
-    for row in rows:
-        info = _FIELDS.validate_python(row["model_info"])
-        if values := retained[str(info["id"]), str(info.get("team_id"))]:
-            if values[0] is not None:
-                row["model_info"] = {**info, env: values[0]}
-            values.rotate(-1)
 
 class DeploymentCatalog:
     def __init__(self, settings: str) -> None:

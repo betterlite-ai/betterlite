@@ -5,19 +5,18 @@ import os
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
-from typing import Annotated, Final, TypeAlias
+from typing import Annotated, Final, Literal, TypeAlias
 
 import pydantic
 from pydantic import BaseModel, ConfigDict, InstanceOf, JsonValue, TypeAdapter
-from pydantic_core import to_json
 from typing_extensions import NotRequired, TypedDict
 
 import betterlite
 from betterlite import _router_types as models
 from betterlite._completion import arguments
-from betterlite._completion.arguments import JSON, JSON_OBJECT, CallValue, response_format_value
+from betterlite._completion.arguments import JSON, CallValue, response_format_value
 from betterlite._completion.errors import UnsupportedCallArgumentError
-from betterlite._native import NativeError, NativeRouter, NativeRouterCatalog, NativeToolCalls
+from betterlite._native import NativeRouter, NativeToolCalls
 from betterlite._router import endpoint_table as table
 from betterlite._router_types import RouterGeneralSettings, RoutingStrategy
 from betterlite._settings.callbacks import Callback
@@ -84,42 +83,31 @@ def selector(kind: RoutingStrategy | None, args: _Setting) -> RoutingStrategy | 
                 raise TypeError("routing_strategy_args must be a mapping")
             return kind
 
-class Attributes(BaseModel):
-    num_retries: int | None = None
-    max_retries: int | None = None
-    timeout: int | float | None = None
-    retry_policy: models.RetryPolicy | None = None
-    fallbacks: Fallbacks = None
-    context_window_fallbacks: Fallbacks = None
-    routing_strategy: InstanceOf[RoutingStrategy] | str | None = None
-    allowed_fails: int | None = None
-    cooldown_time: int | float | None = None
-    retry_after: int | None = None
-    model_group_alias: dict[str, str | models.RouterModelGroupAliasItem] | None = None
-    model_group_retry_policy: dict[str, models.RetryPolicy] | None = None
-    routing_strategy_args: dict[str, JsonValue] | None = None
-    enable_tag_filtering: bool | None = None
-    enable_weighted_failover: bool = False
-    tag_routing_prefix: str | None = None
+class RouterOptions(TypedDict, closed=True):
+    set_verbose: bool
+    debug_level: Literal["DEBUG", "INFO"]
+    ignore_invalid_deployments: bool
+    auto_router_capability_limit: models.AutoRouterCapabilityLimit | None
+    fallback_access_check: models.FallbackAccessCheck | None
+    fallback_budget_check: models.FallbackBudgetCheck | None
+    enable_pre_call_checks: bool
+    enable_tag_filtering: bool
+    tag_filtering_match_any: bool
+    tag_routing_prefix: str
+    assistants_config: models.AssistantsTypedDict | None
+    search_tools: list[models.SearchToolTypedDict] | None
+    guardrail_list: list[models.GuardrailTypedDict] | None
+    default_max_parallel_requests: int | None
+    plugins: list[models.RoutingPlugin] | None
+    deployment_affinity_ttl_seconds: int  # ast-grep-ignore: no-long-names
+    model_group_affinity_config: dict[str, list[str]] | None
+    enable_health_check_routing: bool
+    # ast-grep-ignore: no-long-names
+    health_check_ignore_transient_errors: bool
+    background_health_check_model_groups: Sequence[str] | None  # ast-grep-ignore: no-long-names
+    provider_budget_config: dict[str, JsonValue] | None
+    alerting_config: models.AlertingConfig | None
 
-    @classmethod
-    def publish(cls, catalog: NativeRouterCatalog, send: Callable[[str], str],
-                name: str, value: InitValue | RoutingStrategy) -> "Attributes":
-        candidate: dict[str, InitValue | RoutingStrategy] = {name: value}
-        timeout = cls.model_validate(candidate).timeout if name == "timeout" else None
-        if timeout is not None and (seconds := int(timeout)) < 0:
-            raise ValueError(f"timeout failed: timeout is a negative number of seconds: {seconds}")
-        before = JSON_OBJECT.validate_json(catalog.get_settings())
-        try:
-            send(to_json(((name, value),)).decode())
-            if name != "model_group_alias":
-                candidate[name] = JSON_OBJECT.validate_json(catalog.get_settings()).get(name)
-            return cls.model_validate(candidate)
-        except (NativeError, ValueError):
-            # Native validation can reject a setting after storing it in the shared map.
-            if name in before and JSON_OBJECT.validate_json(catalog.get_settings()) != before:
-                send(to_json(((name, before[name]),)).decode())
-            raise
 
 def fallback_list(
     default: list[JsonValue], supplied: list[JsonValue], configured: list[JsonValue] | None
@@ -127,6 +115,7 @@ def fallback_list(
     # Only the omitted argument inherits the global list. A caller can explicitly pass [].
     rows = configured if supplied is default else supplied
     return Omitted() if rows is None else deepcopy(rows)
+
 
 def timeouts(timeout: float | None) -> tuple[float, float | None, float | None, float | None]:
     configured: float | None = betterlite.request_timeout
@@ -141,6 +130,7 @@ def timeouts(timeout: float | None) -> tuple[float, float | None, float | None, 
         return DEFAULT_TIMEOUT if configured is None else configured, None, native, None
     return timeout, configured, native, configured
 
+
 def ptu_pricing(info: dict[str, JsonValue], group: str | None = None) -> bool:
     enabled = env_str("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "").lower() == "true"
     terms = ("ptu_count", "cost_per_ptu_per_hour", "ptu_effective_from", "team_id")
@@ -149,9 +139,11 @@ def ptu_pricing(info: dict[str, JsonValue], group: str | None = None) -> bool:
         raise ValueError(f"PTU model {group!r} requires {missing}")
     return enabled and missing is None
 
+
 def _stable_name(value: CallValue) -> str:
     kind = type(value)
     return f"{kind.__module__}.{kind.__qualname__}"
+
 
 def deployment_id(group: str, params: Mapping[str, CallValue]) -> str:
     digest = hashlib.sha256(group.encode())
@@ -163,6 +155,7 @@ def deployment_id(group: str, params: Mapping[str, CallValue]) -> str:
             case object():
                 digest.update(str(value).encode())
     return digest.hexdigest()
+
 
 def _deployment_param(key: str, value: CallValue) -> JsonValue:
     if key in ("metadata", "litellm_metadata") and value is not None:
@@ -180,6 +173,7 @@ def _deployment_param(key: str, value: CallValue) -> JsonValue:
         case object():
             bias = key == "logit_bias" and value is not None
             return table.logit_bias_value(value) if bias else JSON.validate_python(value)
+
 
 def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> str | None:
     params = row["litellm_params"]
@@ -202,6 +196,7 @@ def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> str
         params[key] = _deployment_param(key, value)
     return hashed
 
+
 def _row_ids(row: _InputRow, ids: Counter[str], times: dict[str, int] | None) -> list[str | None]:
     uid, source, group = _prepare_deployment(row, times), row.get("model_info"), row["model_name"]
     if source is None or row["litellm_params"].get("organization") == []:
@@ -223,10 +218,12 @@ def _row_ids(row: _InputRow, ids: Counter[str], times: dict[str, int] | None) ->
         case object():
             return [uid]
 
+
 def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
     converters: dict[str, Callable[[CallValue], JsonValue]] = {
-        "logit_bias": table.logit_bias_value, "response_format": response_format_value,
+        "logit_bias": table.logit_bias_value,
         "metadata": table.metadata_value, "litellm_metadata": table.metadata_value,
+        "response_format": response_format_value,
         "request_timeout": arguments.timeout_value, "timeout": arguments.timeout_value,
     }
     fields: dict[str, JsonValue] = {}
@@ -245,12 +242,14 @@ def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
         raise ValueError(f"Unsupported default_litellm_params.{key}") from error
     return fields
 
+
 def normalize_strategy(strategy: RoutingStrategy | str | None) -> str | None:
     match strategy:
         case RoutingStrategy():
             return strategy.value
         case str() | None:
             return strategy
+
 
 def _model_value(value: _Setting | ModelResponse) -> JsonValue:
     match value:
@@ -261,6 +260,7 @@ def _model_value(value: _Setting | ModelResponse) -> JsonValue:
             return value.model_dump(exclude_none=True)
         case object():
             raise TypeError("Unsupported router setting")
+
 
 def settings_text(
     signature: inspect.Signature, *, model_list: Sequence[Mapping[str, CallValue]] | None = None,
