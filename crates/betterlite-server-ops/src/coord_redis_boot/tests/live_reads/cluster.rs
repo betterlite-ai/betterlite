@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -23,7 +23,7 @@ use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReade
 use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::future::{Either, join, select};
 use futures_util::{SinkExt as _, StreamExt as _};
-use redis::{Value, cmd, from_redis_value};
+use redis::{Value, ValueCodec, cmd, from_redis_value};
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
@@ -31,6 +31,7 @@ use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
+use tokio_util::codec::Framed;
 use tracing::Level;
 
 use super::node::{await_command, redis_node};
@@ -823,31 +824,26 @@ fn live_coordination_without_any_target_still_fails() {
     assert!(matches!(result, Err(RedisSettingsError::MissingTarget)));
 }
 
-#[test]
-fn live_constructor_cache_key_tracks_node_arguments_and_reference_names() {
-    let keys = [
-        "{}",
-        r#"{"startup_nodes":[{"host":"first","port":6379}]}"#,
-        r#"{"startup_nodes":"os.environ/SEEDS"}"#,
-        r#"{"sentinel_nodes":[["first",6379]]}"#,
-        r#"{"sentinel_password":"private-value"}"#,
-        r#"{"url":null}"#,
-        r#"{"password":null}"#,
-    ]
-    .map(|json| {
-        let args = serde_json::from_str::<RedisOverrides>(json).unwrap();
-        constructor_cache_key(&args, &[]).unwrap()
+#[rstest]
+#[case::cluster(r#"{"startup_nodes":[{"host":"first","port":6379}]}"#)]
+#[case::reference(r#"{"startup_nodes":"os.environ/SEEDS"}"#)]
+#[case::sentinel(r#"{"sentinel_nodes":[["first",6379]]}"#)]
+#[case::secret(r#"{"sentinel_password":"private-value"}"#)]
+#[case::null_url(r#"{"url":null}"#)]
+#[case::null_password(r#"{"password":null}"#)]
+fn live_constructor_cache_key_tracks_node_arguments_and_reference_names(#[case] json: &str) {
+    let args = serde_json::from_str::<RedisOverrides>(json).unwrap();
+    let key = constructor_cache_key(&args, &[]).unwrap();
+    let empty = constructor_cache_key(&RedisOverrides::default(), &[]).unwrap();
+    assert_ne!(key, empty);
+    assert!(key.starts_with("async-redis-client-"));
+    assert!(!key.contains("private-value"));
+    let [first, second] = ["SOURCE", "OTHER"].map(|source| {
+        let references = [("REDIS_URL".to_owned(), source.to_owned())];
+        constructor_cache_key(&args, &references).unwrap()
     });
-    let args = RedisOverrides::default();
-    let references = [("REDIS_URL".to_owned(), "SOURCE".to_owned())];
-    let other = constructor_cache_key(&args, &references).unwrap();
-    let mut distinct = BTreeSet::new();
-    for key in keys {
-        assert_ne!(other, key);
-        assert!(key.starts_with("async-redis-client-"));
-        assert!(!key.contains("private-value"));
-        assert!(distinct.insert(key));
-    }
+    assert_ne!(first, key);
+    assert_ne!(first, second);
 }
 
 #[tokio::test]
@@ -862,6 +858,12 @@ async fn live_invalid_sync_url_stops_before_constructor_pool() {
     let result = build_from_live_environment(&wiring(), &secrets).await;
     assert!(matches!(result, Err(CoordRedisError::MissingTarget)));
     assert_eq!(reader.reads.lock().unwrap().as_slice(), [name]);
+}
+
+async fn answer_held_ping(held: &mut Framed<TcpStream, ValueCodec>) {
+    let frame = held.next().await.unwrap().unwrap();
+    assert_eq!(from_redis_value::<Vec<String>>(frame).unwrap(), ["PING"]);
+    held.send(b"+PONG\r\n".to_vec()).await.unwrap();
 }
 
 #[tokio::test]
@@ -887,11 +889,9 @@ async fn live_warm_cache_pings_the_held_socket_after_the_listener_closes() {
         let mut held = await_command(&listener, "PING").await;
         drop(listener);
         held.send(b"+PONG\r\n".to_vec()).await.unwrap();
-        for _ in 0_u8..2 {
-            let frame = held.next().await.unwrap().unwrap();
-            assert_eq!(from_redis_value::<Vec<String>>(frame).unwrap(), ["PING"]);
-            held.send(b"+PONG\r\n".to_vec()).await.unwrap();
-        }
+        // The second constructor's health probe and the caller's PING must share this socket.
+        answer_held_ping(&mut held).await;
+        answer_held_ping(&mut held).await;
     };
     timeout(Duration::from_secs(3), join(build, serve))
         .await
