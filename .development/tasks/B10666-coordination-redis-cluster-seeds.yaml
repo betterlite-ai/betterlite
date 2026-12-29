@@ -17,6 +17,7 @@ description: >-
   best-effort INFO and health checks.
 scope:
   paths:
+    - "crates/betterlite-redis/src/redis_client_reuse/pubsub.rs"
     - "crates/betterlite-redis/src/redis_counters/scan.rs"
     - "crates/betterlite-redis/src/redis_live_client/pipeline.rs"
     - "crates/betterlite-redis/src/redis_live_client/plans.rs"
