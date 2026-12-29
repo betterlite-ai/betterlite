@@ -20,15 +20,13 @@ use betterlite_streaming::streamed_response_assembly::cost::{CostError, CostInpu
 use betterlite_streaming::streamed_response_assembly::response::Response;
 use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
 use betterlite_tokenizer::count::request::Message;
-use betterlite_tokenizer::engine::tiktoken::TiktokenEngine;
-use betterlite_tokenizer::engine::{Engine, assets};
+use betterlite_tokenizer::engine::{Engine, assets, tiktoken::TiktokenEngine};
 use betterlite_tokenizer::selection::openai_tokenizer_encoding_name;
 use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde_json::{from_value, to_value};
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
@@ -113,8 +111,7 @@ fn assembled_usage(
     let model = first.model.as_str();
     let catalog = BundledCatalog::default().get();
     let encoding = openai_tokenizer_encoding_name(model, &catalog);
-    let data = assets::bundled(encoding)?;
-    let engine = TiktokenEngine::from_bpe_file(encoding, &data).ok()?;
+    let engine = TiktokenEngine::from_bpe_file(encoding, &assets::bundled(encoding)?).ok()?;
     let counter = CollectedCounter {
         engine: Engine::Tiktoken(Arc::new(engine)),
     };
@@ -246,11 +243,14 @@ fn wire_tool_call(call: &MockToolCall) -> ToolCall {
 }
 fn object_response(object: &MockChatObject, model: &str, id: &str, created: u64) -> ChatResponse {
     // an object field wins over the id, timestamp and model LiteLLM generates for a mock
+    let identifier = object.id.clone().unwrap_or_else(|| id.to_owned());
+    let timestamp = object.created.unwrap_or(created);
+    let name = object.model.clone().unwrap_or_else(|| model.to_owned());
     ChatResponse {
-        id: object.id.clone().unwrap_or_else(|| id.to_owned()),
+        id: identifier,
         object: String::from("chat.completion"),
-        created: object.created.unwrap_or(created),
-        model: object.model.clone().unwrap_or_else(|| model.to_owned()),
+        created: timestamp,
+        model: name,
         choices: object_choices(object),
         usage: object
             .usage
