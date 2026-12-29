@@ -133,6 +133,25 @@ async fn exhausted_pool_reports_the_cached_cooldown_and_type() {
     assert_eq!(envelope["error"]["type"], "all_deployments_in_cooldown");
 }
 
+#[rstest]
+#[case::reservation(ADMIN, RESERVED)]
+#[case::grant(
+    r#"{"user_role":"proxy_admin","models":["allowed"]}"#,
+    "access_groups: [other]"
+)]
+#[tokio::test]
+async fn admin_checks_ambiguity_after_pool_restrictions(
+    #[case] auth: &str,
+    #[case] condition: &str,
+) {
+    let rows = format!(
+        "- {{model_name: emb, model_info: {{id: first, team_id: red, {condition}}}, litellm_params: {{{HUB}}}}}
+- {{model_name: emb, model_info: {{id: second, team_id: blue, access_groups: [allowed]}}, litellm_params: {{model: huggingface/org/team, mock_response: [2]}}}}"
+    );
+    let app = catalog_app(&rows, "", auth);
+    assert_mock(app, adapters::TEXT, "second", &[2.0_f64]).await;
+}
+
 #[tokio::test]
 async fn teamless_caller_only_reaches_public_embeddings_in_a_mixed_pool() {
     let rows = "- {model_name: emb, model_info: {id: public}, litellm_params: {model: openai/embed, weight: 0, mock_response: [1]}}
