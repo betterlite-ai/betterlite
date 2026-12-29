@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use super::{
     EMBEDDING_ANSWER, ErrorEnvelope, HUB, MockEmbeddingReply, RESERVED, adapters, assert_mock,
-    caller_through_key_stage, config_for, installed, litellm_text, post, recorder, with_refresh,
+    caller_through_key_stage, config_for, exchange, installed, litellm_text, post, recorder,
+    with_refresh,
 };
 use crate::proxy_router::tests::router_over;
 use crate::routes::tests::executor_and_shared;
@@ -21,12 +22,16 @@ const ADMIN: &str = r#"{"user_role":"proxy_admin"}"#;
 const SERVED: &str = r#"{"model":"served","input":"hello"}"#;
 const DEFAULT_SPARE: &str = "router_settings: {fallbacks: [{'*': [spare]}]}";
 
-fn catalog_app(rows: &str, settings: &str, auth: &str) -> Router {
-    let config = config_for(&format!("model_list:\n{rows}\n{settings}"));
+fn catalog_state(startup: &str, rows: &str, settings: &str) -> Arc<ServerState> {
+    let config = config_for(&format!("model_list:\n{startup}\n{settings}"));
     let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
     let entries = serde_saphyr::from_str(rows).unwrap();
     assert!(shared.router.install(router_over(&config, entries)));
-    let state = Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)));
+    Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)))
+}
+
+fn catalog_app(rows: &str, settings: &str, auth: &str) -> Router {
+    let state = catalog_state(rows, rows, settings);
     adapters::routes(state).layer(Extension(caller_through_key_stage(auth)))
 }
 
@@ -70,20 +75,44 @@ async fn promoted_openai_standby_drops_its_startup_mock() {
     assert_eq!(result.data[0].embedding, [0.1_f64]);
 }
 
-#[tokio::test]
-async fn screened_pool_cannot_reuse_startup_mock() {
+async fn assert_exhausted(live: &str, settings: &str, retry_after: Option<&str>) {
     let startup =
         "- {model_name: emb, litellm_params: {model: openai/embedding, mock_response: [1]}}";
-    let live = PRIVATE.replace("model_name: internal", "model_name: emb");
+    let state = catalog_state(startup, live, settings);
     let (port, asked) = recorder(true);
-    let app = with_refresh(installed(startup, &live), port)
-        .layer(Extension(caller_through_key_stage("{}")));
-    let answer = post(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
+    let app = with_refresh(state, port).layer(Extension(caller_through_key_stage("{}")));
+    let (headers, answer) = exchange(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
     assert!(asked().is_empty());
+    assert_eq!(
+        headers
+            .get("retry-after")
+            .map(|value| value.to_str().unwrap()),
+        retry_after
+    );
     let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
     assert_eq!(envelope["error"]["type"], "rate_limit_error");
     assert_eq!(envelope["error"].get("param"), Some(&JsonValue::Null));
     assert_eq!(envelope["error"]["code"], "429");
+}
+
+#[tokio::test]
+async fn screened_pool_cannot_reuse_startup_mock() {
+    let live = PRIVATE.replace("model_name: internal", "model_name: emb");
+    assert_exhausted(&live, "", Some("5")).await;
+    assert_exhausted(&live, "router_settings: {cooldown_time: 7.25}", Some("8")).await;
+    assert_exhausted(&live, "router_settings: {cooldown_time: 0}", None).await;
+}
+
+#[rstest]
+#[case::reserved(RESERVED)]
+#[case::paused("blocked: true")]
+#[tokio::test]
+async fn unavailable_public_and_active_private_exhaust_the_pool(#[case] condition: &str) {
+    let private = PRIVATE.replace("model_name: internal", "model_name: emb");
+    let public = format!(
+        "- {{model_name: emb, model_info: {{id: public, {condition}}}, litellm_params: {{{HUB}}}}}"
+    );
+    assert_exhausted(&format!("{public}\n{private}"), "", Some("5")).await;
 }
 
 #[tokio::test]

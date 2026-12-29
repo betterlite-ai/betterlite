@@ -198,6 +198,10 @@ const TITAN: NativeOptions = NativeOptions {
     response: r#"{"embedding":[0.25,0.5],"inputTextTokenCount":1}"#,
     path: "/embeddingTypes",
 };
+const TITAN_BOTH: NativeOptions = NativeOptions {
+    selected: "encoding_format: float, embeddingTypes: [binary]",
+    ..TITAN
+};
 const NOVA: NativeOptions = NativeOptions {
     params: "model: bedrock/amazon.nova-2-multimodal-embed-v1, aws_region_name: eu-west-1",
     selected: "embeddingPurpose: TEXT_RETRIEVAL, embeddingDimension: 384",
@@ -214,6 +218,9 @@ const CLASSIFY: &str = r#","embeddingPurpose":"CLASSIFICATION""#;
 #[case::titan_startup_override(&TITAN, false, FLOAT, json!(["float"]))]
 #[case::titan_catalog_override(&TITAN, true, FLOAT, json!(["float"]))]
 #[case::titan_null(&TITAN, true, r#","embeddingTypes":null"#, json!(["binary"]))]
+#[case::titan_both_startup(&TITAN_BOTH, false, "", json!(["binary"]))]
+#[case::titan_both_catalog(&TITAN_BOTH, true, "", json!(["binary"]))]
+#[case::titan_both_override(&TITAN_BOTH, true, r#","embeddingTypes":["binary","float"]"#, json!(["binary","float"]))]
 #[case::nova_startup(&NOVA, false, "", json!("TEXT_RETRIEVAL"))]
 #[case::nova_catalog(&NOVA, true, "", json!("TEXT_RETRIEVAL"))]
 #[case::nova_startup_override(&NOVA, false, CLASSIFY, json!("CLASSIFICATION"))]
@@ -238,6 +245,7 @@ async fn bedrock_native_options(
     assert_eq!(body.pointer(options.path), Some(&expected));
     if options.path == TITAN.path {
         assert_eq!(body["inputText"], "hello");
+        assert!(body.get("encoding_format").is_none());
         assert!(body.get("embedding_types").is_none());
     } else {
         let params = &body["singleEmbeddingParams"];
@@ -255,6 +263,12 @@ async fn bedrock_native_options(
     3072
 )]
 #[case::alias("embedding_dimension: 256", "", 256)]
+#[case::both("dimensions: 1024, embedding_dimension: 256", "", 256)]
+#[case::both_override(
+    "dimensions: 1024, embedding_dimension: 256",
+    r#","embedding_dimension":384"#,
+    384
+)]
 #[case::dimensions("embeddingDimension: 384", r#","dimensions":1024"#, 1024)]
 #[case::native("embeddingDimension: 384", r#","embeddingDimension":256"#, 256)]
 #[tokio::test]
@@ -274,6 +288,7 @@ async fn nova_plain_text_defaults(
     let params = &body["singleEmbeddingParams"];
     assert_eq!(params["embeddingPurpose"], "GENERIC_INDEX");
     assert_eq!(params["embeddingDimension"], dimension);
+    assert!(params.get("dimensions").is_none());
     assert!(params.get("embedding_dimension").is_none());
     assert!(params.get("output_s3_uri").is_none());
 }

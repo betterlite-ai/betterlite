@@ -214,13 +214,36 @@ fn an_openai_deployment_with_every_request_param_loads() {
 #[case::empty("truncate: ''", json!({"truncate":""}))]
 #[case::types("embedding_types: [float], embeddingTypes: [binary]", json!({"embedding_types":["float"],"embeddingTypes":["binary"]}))]
 #[case::empty_types("embeddingTypes: []", json!({"embeddingTypes":[]}))]
+#[case::titan_native_wins("encoding_format: float, embeddingTypes: [binary, float]", json!({"embeddingTypes":["binary","float"]}))]
+#[case::encoding_only("encoding_format: base64", json!({"encoding_format":"base64"}))]
+#[case::nova_native_wins("dimensions: 1024, embedding_dimension: 256", json!({"embedding_dimension":256}))]
+#[case::nova_camel("embeddingDimension: 384", json!({"embeddingDimension":384}))]
+#[case::nova_large("embeddingDimension: 3072", json!({"embeddingDimension":3072}))]
+#[case::nova_environment("embedding_dimension: os.environ/DIM", json!({"embedding_dimension":1024}))]
+#[case::dimensions_only("dimensions: 512", json!({"dimensions":512}))]
 #[case::purpose("embeddingPurpose: os.environ/PURPOSE", json!({"embeddingPurpose":"TEXT_RETRIEVAL"}))]
+#[case::index("embeddingPurpose: GENERIC_INDEX", json!({"embeddingPurpose":"GENERIC_INDEX"}))]
+#[case::retrieval("embeddingPurpose: GENERIC_RETRIEVAL", json!({"embeddingPurpose":"GENERIC_RETRIEVAL"}))]
+#[case::image("embeddingPurpose: IMAGE_RETRIEVAL", json!({"embeddingPurpose":"IMAGE_RETRIEVAL"}))]
+#[case::video("embeddingPurpose: VIDEO_RETRIEVAL", json!({"embeddingPurpose":"VIDEO_RETRIEVAL"}))]
+#[case::document("embeddingPurpose: DOCUMENT_RETRIEVAL", json!({"embeddingPurpose":"DOCUMENT_RETRIEVAL"}))]
+#[case::audio("embeddingPurpose: AUDIO_RETRIEVAL", json!({"embeddingPurpose":"AUDIO_RETRIEVAL"}))]
+#[case::classification("embeddingPurpose: CLASSIFICATION", json!({"embeddingPurpose":"CLASSIFICATION"}))]
+#[case::clustering("embeddingPurpose: CLUSTERING", json!({"embeddingPurpose":"CLUSTERING"}))]
 #[case::unset("truncate: null, embeddingTypes: null, embeddingPurpose: null, embeddingDimension: null", json!({}))]
 fn embedding_default_wire_types(#[case] options: &str, #[case] expected: JsonValue) {
     let source = format!(
         "model_list:\n- model_name: emb\n  litellm_params: {{model: huggingface/org/embed, {options}}}"
     );
-    let loaded = settings(&source, &[("MODE", "START"), ("PURPOSE", "TEXT_RETRIEVAL")]).unwrap();
+    let loaded = settings(
+        &source,
+        &[
+            ("MODE", "START"),
+            ("PURPOSE", "TEXT_RETRIEVAL"),
+            ("DIM", "1024"),
+        ],
+    )
+    .unwrap();
     assert_eq!(
         serde_json::to_value(&loaded.embeddings[0]).unwrap(),
         expected
@@ -554,8 +577,14 @@ fn error_path(error: &ConfigError) -> &str {
 #[case::truncate_fraction("truncate", "1.5")]
 #[case::truncate_list("truncate", "[128]")]
 #[case::titan_types("embeddingTypes", "binary")]
+#[case::titan_unknown("embeddingTypes", "[float, int8]")]
+#[case::titan_case("embeddingTypes", "[BINARY]")]
 #[case::nova_purpose("embeddingPurpose", "4")]
+#[case::nova_unknown("embeddingPurpose", "SEMANTIC_SEARCH")]
+#[case::nova_case("embeddingPurpose", "text_retrieval")]
 #[case::nova_dimension("embeddingDimension", "true")]
+#[case::nova_unsupported("embeddingDimension", "512")]
+#[case::nova_alias("embedding_dimension", "255")]
 fn a_wrong_type_names_its_path(#[case] key: &str, #[case] value: &str) {
     let source = format!(
         "model_list:\n  - model_name: probe\n    litellm_params:\n      model: openai/probe\n      {key}: {value}\n"
