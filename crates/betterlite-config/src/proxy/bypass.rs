@@ -3,19 +3,21 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
+use netrc_rs::Netrc;
 use percent_encoding::percent_decode_str;
 use secrecy::SecretString;
 use url::Url;
 
-use super::{ProxyCredentials, ProxyPolicy, environment_proxies, parse_route};
+use super::{ProxyCredentials, ProxyPolicy, ProxyRoute, bypasses, environment_proxies, forward};
 use crate::sections::provider_url_destination::pattern::Scheme;
 
 // Mount priority and lookup depend on the target scheme alone, regardless of the connection to the proxy.
 #[derive(Clone, Debug, Eq)]
 pub struct Mount {
-    pub(super) target: String,
+    target: String,
     pub scheme: Scheme,
     pub httpx: bool,
+    pub ca_file: Option<String>,
 }
 
 impl Borrow<str> for Mount {
@@ -57,25 +59,32 @@ pub(super) fn credentials_from_url(url: &Url, httpx: bool) -> Option<ProxyCreden
     })
 }
 
-pub(super) fn bypasses(no_proxy: &str, host: &str) -> bool {
-    if no_proxy == "*" {
-        return true;
-    }
-    let lowered = host.to_lowercase();
-    let host_only = lowered
-        .rsplit_once(':')
-        .filter(|(_, port)| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
-        .map_or(lowered.as_str(), |(prefix, _)| prefix);
-    no_proxy
-        .split(',')
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
-        .any(|entry| {
-            let name = entry.trim_start_matches('.').to_lowercase();
-            let suffix = format!(".{name}");
-            // only an IPv6 host loses a tail to the port split, and it has no dots for a suffix
-            host_only == name || lowered == name || lowered.ends_with(&suffix)
-        })
+pub(super) fn parse_route(
+    name: &str,
+    value: &str,
+    netrc: Option<&Netrc>,
+    httpx: bool,
+) -> (Mount, ProxyRoute) {
+    let mut mount = Mount {
+        target: name.to_owned(),
+        scheme: Scheme::Http,
+        httpx,
+        ca_file: None,
+    };
+    let route = match Url::parse(value) {
+        Ok(url) if url.scheme() == "http" => forward(name, &url, netrc, httpx),
+        Ok(url) if httpx && url.scheme() == "https" => {
+            mount.scheme = Scheme::Https;
+            forward(name, &url, netrc, httpx)
+        }
+        Ok(url) => ProxyRoute::Unsupported {
+            scheme: url.scheme().to_owned(),
+        },
+        Err(_) => ProxyRoute::Invalid {
+            name: name.to_owned(),
+        },
+    };
+    (mount, route)
 }
 
 // Keep the policy's public NO_PROXY field slot while distinguishing URL matching from host matching.
@@ -98,7 +107,12 @@ pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
         .filter(|(name, _)| matches!(name.as_str(), "http" | "https" | "all"))
         .map(|(name, value)| {
             let prefix = if value.contains("://") { "" } else { "http://" };
-            parse_route(&name, &format!("{prefix}{value}"), None, true)
+            let (mut mount, route) = parse_route(&name, &format!("{prefix}{value}"), None, true);
+            mount.ca_file = environment
+                .get("SSL_CERT_FILE")
+                .filter(|path| !path.is_empty())
+                .cloned();
+            (mount, route)
         })
         .collect();
     ProxyPolicy {

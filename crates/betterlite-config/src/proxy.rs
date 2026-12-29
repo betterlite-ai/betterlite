@@ -12,8 +12,7 @@ use url::Url;
 use crate::types::ProxyTrust;
 
 pub mod bypass;
-use crate::sections::provider_url_destination::pattern::Scheme;
-use bypass::{Mount, bypasses, bypasses_http, credentials_from_url};
+use bypass::{Mount, bypasses_http, credentials_from_url, parse_route};
 
 type Routes = BTreeMap<Mount, ProxyRoute>;
 
@@ -211,26 +210,25 @@ fn fallback_routes(
     routes
 }
 
-fn parse_route(name: &str, value: &str, netrc: Option<&Netrc>, httpx: bool) -> (Mount, ProxyRoute) {
-    let mut mount = Mount {
-        target: name.to_owned(),
-        scheme: Scheme::Http,
-        httpx,
-    };
-    let route = match Url::parse(value) {
-        Ok(url) if url.scheme() == "http" => forward(name, &url, netrc, httpx),
-        Ok(url) if httpx && url.scheme() == "https" => {
-            mount.scheme = Scheme::Https;
-            forward(name, &url, netrc, httpx)
-        }
-        Ok(url) => ProxyRoute::Unsupported {
-            scheme: url.scheme().to_owned(),
-        },
-        Err(_) => ProxyRoute::Invalid {
-            name: name.to_owned(),
-        },
-    };
-    (mount, route)
+fn bypasses(no_proxy: &str, host: &str) -> bool {
+    if no_proxy == "*" {
+        return true;
+    }
+    let lowered = host.to_lowercase();
+    let host_only = lowered
+        .rsplit_once(':')
+        .filter(|(_, port)| !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit()))
+        .map_or(lowered.as_str(), |(prefix, _)| prefix);
+    no_proxy
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .any(|entry| {
+            let name = entry.trim_start_matches('.').to_lowercase();
+            let suffix = format!(".{name}");
+            // only an IPv6 host loses a tail to the port split, and it has no dots for a suffix
+            host_only == name || lowered == name || lowered.ends_with(&suffix)
+        })
 }
 
 fn forward(name: &str, url: &Url, netrc: Option<&Netrc>, httpx: bool) -> ProxyRoute {

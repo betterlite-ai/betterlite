@@ -235,6 +235,20 @@ fn httpx_all_proxy(#[case] value: &str, #[case] expected: &str) {
 }
 
 #[rstest]
+#[case::absent(None, None)]
+#[case::empty(Some(""), None)]
+#[case::custom(Some("/test/bundle.pem"), Some("/test/bundle.pem"))]
+fn exchange_trust_bundle(#[case] path: Option<&str>, #[case] expected: Option<&str>) {
+    let mut env = BTreeMap::from([("HTTPS_PROXY".to_owned(), "https://proxy.example".to_owned())]);
+    if let Some(value) = path {
+        env.insert("SSL_CERT_FILE".to_owned(), value.to_owned());
+    }
+    let policy = resolve_httpx(&env);
+    let (mount, _) = policy.primary.get_key_value("https").unwrap();
+    assert_eq!(mount.ca_file.as_deref(), expected);
+}
+
+#[rstest]
 #[case::wildcard("api.openai.com, *")]
 #[case::mount("https://")]
 fn httpx_removed_proxy(#[case] no_proxy: &str) {
