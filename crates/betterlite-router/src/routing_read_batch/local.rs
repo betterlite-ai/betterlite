@@ -21,7 +21,7 @@ pub struct ReadTierSettings {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reservation {
     pub(crate) due: Vec<RouteKey>,
-    pub(crate) previous: BTreeMap<RouteKey, Option<f64>>,
+    pub(crate) previous: LinkedHashMap<RouteKey, Option<f64>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -38,14 +38,14 @@ pub struct LocalEntry<V> {
 pub struct TierState<V> {
     // A batch shares one expiry, so the first minimum must be the earliest promotion.
     pub entries: LinkedHashMap<RouteKey, LocalEntry<V>>,
-    pub last_reads: BTreeMap<RouteKey, f64>,
+    pub last_reads: LinkedHashMap<RouteKey, f64>,
 }
 
 impl<V> Default for TierState<V> {
     fn default() -> Self {
         Self {
             entries: LinkedHashMap::new(),
-            last_reads: BTreeMap::new(),
+            last_reads: LinkedHashMap::new(),
         }
     }
 }
@@ -62,7 +62,12 @@ impl<V> LocalTier<V> {
         for (key, previous) in &reservation.previous {
             match previous {
                 Some(time) => {
-                    state.last_reads.insert(key.clone(), *time);
+                    reserve(
+                        &mut state.last_reads,
+                        key,
+                        *time,
+                        self.settings.max_last_reads,
+                    );
                 }
                 None => {
                     state.last_reads.remove(key);
@@ -89,7 +94,7 @@ where
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut local = Vec::with_capacity(keys.len());
         let mut due = Vec::new();
-        let mut previous = BTreeMap::new();
+        let mut previous = LinkedHashMap::new();
         for key in keys {
             let value = read(&mut state, key, now);
             local.push(value.clone());
@@ -101,12 +106,16 @@ where
                 earlier.mul_add(-1.0_f64, now) >= self.settings.read_expiry_seconds
             });
             if due_now {
-                previous.insert(key.clone(), last);
-                state.last_reads.insert(key.clone(), now);
+                previous.replace(key.clone(), last);
+                reserve(
+                    &mut state.last_reads,
+                    key,
+                    now,
+                    self.settings.max_last_reads,
+                );
                 due.push(key.clone());
             }
         }
-        enforce_read_capacity(&mut state, self.settings.max_last_reads);
         drop(state);
         PreparedRead {
             local,
@@ -132,7 +141,6 @@ where
                 None => merged.push(stored.clone()),
             }
         }
-        enforce_entry_capacity(&mut state, now, self.settings.max_entries);
         merged
     }
 
@@ -147,7 +155,6 @@ where
                 insert(&mut state, key, value, now, self.settings);
             }
         }
-        enforce_entry_capacity(&mut state, now, self.settings.max_entries);
     }
 }
 
@@ -178,9 +185,12 @@ fn insert<V>(
     let Some(prior_limit) = settings.max_entries.checked_sub(1) else {
         return;
     };
-    // A replacement already has a slot, and a new entry cannot evict itself.
-    state.entries.remove(key);
+    // A local write can fill the tier while the shared read is pending.
     enforce_entry_capacity(state, now, prior_limit);
+    if let Some(resident) = state.entries.get_mut(key) {
+        resident.value.clone_from(value);
+        return;
+    }
     state.entries.insert(
         key.clone(),
         LocalEntry {
@@ -197,10 +207,7 @@ pub(super) fn push_unique(keys: &mut Vec<RouteKey>, key: &RouteKey) {
 }
 
 fn enforce_entry_capacity<V>(state: &mut TierState<V>, now: f64, max_entries: usize) {
-    if state.entries.len() <= max_entries {
-        return;
-    }
-    state.entries.retain(|_, entry| now <= entry.expires_at);
+    state.entries.retain(|_, entry| now < entry.expires_at);
     while state.entries.len() > max_entries {
         let Some(oldest) = state
             .entries
@@ -214,16 +221,13 @@ fn enforce_entry_capacity<V>(state: &mut TierState<V>, now: f64, max_entries: us
     }
 }
 
-fn enforce_read_capacity<V>(state: &mut TierState<V>, max_last_reads: usize) {
-    while state.last_reads.len() > max_last_reads {
-        let Some(oldest) = state
-            .last_reads
-            .iter()
-            .min_by(|left, right| left.1.total_cmp(right.1))
-            .map(|(key, _)| key.clone())
-        else {
-            return;
-        };
-        state.last_reads.remove(&oldest);
+fn reserve(reads: &mut LinkedHashMap<RouteKey, f64>, key: &RouteKey, now: f64, capacity: usize) {
+    let Some(prior_limit) = capacity.checked_sub(1) else {
+        return;
+    };
+    // Each reservation can make the very next key in this batch eligible again.
+    if reads.len() > prior_limit {
+        reads.pop_front();
     }
+    reads.replace(key.clone(), now);
 }
