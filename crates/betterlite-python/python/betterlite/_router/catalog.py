@@ -114,7 +114,9 @@ def _selection(model: str, messages: Messages | None, inputs: str | list[JsonVal
 
 class RouterCatalog:
     _native_router: NativeRouter
-    _defaults: set[str]
+    _default_fallbacks: list[JsonValue] | None = None
+    _default_context: list[JsonValue] | None = None
+    routing_strategy_args: dict[str, JsonValue] | None
     _ready = False
 
     @property
@@ -139,15 +141,7 @@ class RouterCatalog:
         else:
             self._prefix = value
 
-    @property
-    def routing_strategy_args(self) -> dict[str, JsonValue] | None:
-        return self._strategy_args
-
-    @routing_strategy_args.setter
-    def routing_strategy_args(self, value: dict[str, JsonValue] | None) -> None:
-        self._strategy_args = value
-        if self._ready:
-            return
+    def _init_catalog(self) -> None:
         cfg = _Attributes.model_validate(self, from_attributes=True)
         data = cfg.model_dump_json(include=cfg.model_fields_set)  # Keep nested policy defaults.
         self._catalog = NativeRouterCatalog(self._native_router, data)
@@ -164,12 +158,13 @@ class RouterCatalog:
         rows = update.model_group_alias
         pairs = [(k, list(rows.items()) if k == "model_group_alias" and rows is not None else v)
                  for k, v in kwargs.items()]
-        values = {**self.get_settings(), _ARGS: self._strategy_args}
+        values = {**self.get_settings(), _ARGS: self.routing_strategy_args}
         strategy = settings.normalize_strategy(update.routing_strategy)
         with native_errors():
             if _ARGS in kwargs:
                 args = _INFO.validate_python(kwargs[_ARGS])
-                seed = args if args == self._strategy_args else self._strategy_args
+                current = self.routing_strategy_args
+                seed = args if args == current else current
                 self._catalog.update_settings(to_json(((_ARGS, seed),) * 2).decode())  # No rebuild.
             try:
                 self._catalog.update_settings(to_json(pairs).decode())
@@ -178,7 +173,6 @@ class RouterCatalog:
                 keys = list(kwargs)
                 if "routing_strategy" in kwargs and stored.routing_strategy != strategy:
                     keys = keys[:keys.index("routing_strategy")]
-                self._defaults.difference_update(keys)
                 raw: dict[str, JsonValue] = stored.model_dump(mode="json", include=set(keys))
                 cfg = _Attributes.model_validate(values | raw)
                 self.num_retries, self.allowed_fails = cfg.num_retries, cfg.allowed_fails
@@ -187,15 +181,17 @@ class RouterCatalog:
                     self.max_retries = cfg.max_retries
                 names = cfg.model_group_alias
                 self.model_group_alias = None if names is None else dict(names)
-                self._strategy_args = cfg.routing_strategy_args
+                self.routing_strategy_args = cfg.routing_strategy_args
                 self.model_group_retry_policy = cfg.model_group_retry_policy
                 self.enable_tag_filtering = cfg.enable_tag_filtering
                 self.enable_weighted_failover = cfg.enable_weighted_failover
                 self._prefix, self.retry_after = cfg.tag_routing_prefix, cfg.retry_after
                 self.routing_strategy, self._retry_policy = cfg.routing_strategy, cfg.retry_policy
-                regular, context = cfg.fallbacks, cfg.context_window_fallbacks
-                self.fallbacks = [] if regular is None else regular
-                self.context_window_fallbacks = [] if context is None else context
+                if "fallbacks" in keys:
+                    self.fallbacks = [] if cfg.fallbacks is None else cfg.fallbacks
+                if "context_window_fallbacks" in keys:
+                    context = cfg.context_window_fallbacks
+                    self.context_window_fallbacks = [] if context is None else context
 
     def set_model_list(self, model_list: Sequence[Mapping[str, CallValue]]) -> None:
         text = settings.settings_text(inspect.Signature(), model_list=model_list)
@@ -261,7 +257,11 @@ class RouterCatalog:
         cfg = _Attributes.model_validate(self, from_attributes=True)
         answer: dict[str, JsonValue | RetryPolicy] = cfg.model_dump(include=cfg.model_fields_set)
         answer.update(retry_policy=self.retry_policy, routing_groups=raw["routing_groups"])
-        answer.update((key, None) for key in self._defaults if answer[key] == [])
+        if self.fallbacks is self._default_fallbacks and not self.fallbacks:
+            answer["fallbacks"] = None
+        context = self.context_window_fallbacks
+        if context is self._default_context and not context:
+            answer["context_window_fallbacks"] = None
         match raw["routing_strategy_args"]:
             case str() as encoded if self.routing_strategy == "latency-based-routing":
                 answer["routing_strategy_args"] = JSON_OBJECT.validate_json(encoded)

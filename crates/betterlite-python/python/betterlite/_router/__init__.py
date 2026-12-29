@@ -94,14 +94,6 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         betterlite.suppress_debug_info = True
         retries = betterlite.num_retries if num_retries is None else num_retries
         self.routing_strategy = self._normalize_strategy(routing_strategy)
-        self._defaults = set()
-        if fallbacks is settings.FALLBACKS and betterlite.fallbacks is None:
-            self._defaults.add("fallbacks")
-        if (
-            context_window_fallbacks is settings.CONTEXT_FALLBACKS
-            and betterlite.context_window_fallbacks is None
-        ):
-            self._defaults.add("context_window_fallbacks")
         self.fallbacks = settings.fallback_list(settings.FALLBACKS, fallbacks, betterlite.fallbacks)
         if betterlite.default_fallbacks is not None and default_fallbacks is None:
             self.fallbacks.append({"*": deepcopy(betterlite.default_fallbacks)})
@@ -109,6 +101,13 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
             settings.CONTEXT_FALLBACKS, context_window_fallbacks,
             betterlite.context_window_fallbacks,
         )
+        if fallbacks is settings.FALLBACKS and betterlite.fallbacks is None:
+            self._default_fallbacks = self.fallbacks
+        if (
+            context_window_fallbacks is settings.CONTEXT_FALLBACKS
+            and betterlite.context_window_fallbacks is None
+        ):
+            self._default_context = self.context_window_fallbacks
         self.content_policy_fallbacks = settings.fallback_list(
             settings.CONTENT_FALLBACKS, content_policy_fallbacks,
             betterlite.content_policy_fallbacks,
@@ -198,6 +197,7 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         self.model_group_alias = deepcopy(model_group_alias)
         self.model_group_retry_policy = deepcopy(model_group_retry_policy)
         self.routing_strategy_args = deepcopy(routing_strategy_args)
+        self._init_catalog()
         self.router_general_settings = (
             RouterGeneralSettings() if router_general_settings is None
             else router_general_settings.model_copy(deep=True)
