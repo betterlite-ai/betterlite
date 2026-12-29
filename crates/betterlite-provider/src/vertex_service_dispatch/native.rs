@@ -169,9 +169,7 @@ impl Deployment {
             credentials: self.credentials.as_deref(),
             project: self.project.as_deref(),
             location: self.location.as_deref(),
-            ai_credentials: None,
-            ai_project: None,
-            ai_location: None,
+            ..VertexParams::default()
         }
     }
     pub fn resolved(
@@ -180,15 +178,12 @@ impl Deployment {
         location: Option<String>,
         account: Option<String>,
     ) -> Result<Self, NativeError> {
-        let credentials = account
-            .map(ConfiguredCredentials::from_text)
-            .transpose()?
-            .map(Arc::new);
+        let credentials = account.map(ConfiguredCredentials::from_text).transpose()?;
         Ok(Self {
             api_base,
             project,
             location,
-            credentials,
+            credentials: credentials.map(Arc::new),
             custom_endpoint: false,
             storage: Storage::default(),
         })
@@ -198,11 +193,12 @@ impl Deployment {
         base: Option<String>,
         field: Field,
     ) -> Result<Self, NativeError> {
+        let pick = |key, alias| field(key).or_else(|| field(alias));
         let mut deployment = Self::resolved(
             base,
-            field("vertex_project").or_else(|| settings.project.clone()),
-            field("vertex_location").or_else(|| settings.location.clone()),
-            field("vertex_credentials"),
+            pick("vertex_project", "vertex_ai_project").or_else(|| settings.project.clone()),
+            pick("vertex_location", "vertex_ai_location").or_else(|| settings.location.clone()),
+            pick("vertex_credentials", "vertex_ai_credentials"),
         )?;
         deployment.credentials = deployment
             .credentials

@@ -70,21 +70,26 @@ impl Retrieval {
         headers
     }
     pub fn corpus(&self, params: &Params) -> Result<CreateCall, UrlFailure> {
-        self.validate_create().map_err(|error| UrlFailure {
-            source: Box::new(error),
-        })?;
-        let url = SearchConfig::complete_url(self, params).map_err(|error| UrlFailure {
-            source: Box::new(error),
-        })?;
-        transform_create_request(params, &url).map_err(|error| UrlFailure {
-            source: Box::new(error),
-        })
+        let failed = |source| UrlFailure { source };
+        self.validate_create()
+            .map_err(|error| failed(Box::new(error)))?;
+        let url =
+            SearchConfig::complete_url(self, params).map_err(|error| failed(Box::new(error)))?;
+        transform_create_request(params, &url).map_err(|error| failed(Box::new(error)))
     }
 }
 
 fn direct(error: VertexDiscoverySearchError) -> SearchError {
     if let VertexDiscoverySearchError::ParamType(field, expected) = error {
         return SearchError::Field { field, expected };
+    }
+    if let Some(status_code) = error.status_code() {
+        return SearchError::Provider(BaseLlmException {
+            message: error.to_string(),
+            headers: HeaderMap::new(),
+            status_code,
+            status_code_is_synthesized: false,
+        });
     }
     SearchError::Direct(DirectFailure(Box::new(error)))
 }

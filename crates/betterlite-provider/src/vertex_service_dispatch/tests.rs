@@ -321,6 +321,33 @@ fn gateway_preserves_upstream_status_and_loads_one_account() {
 }
 
 #[test]
+fn registered_vertex_aliases_override_global_settings() {
+    use betterlite_config::sections::vertex_credential_sources::VertexSettings;
+    use std::collections::BTreeMap;
+
+    let fields = BTreeMap::from([
+        ("vertex_ai_project", "docs-project"),
+        ("vertex_ai_location", "us-east1"),
+        ("vertex_ai_credentials", "docs-account.json"),
+    ]);
+    let settings = VertexSettings {
+        project: Some("common".to_owned()),
+        location: Some("us-central1".to_owned()),
+        ..VertexSettings::default()
+    };
+    let entry = VertexServicePrepared::configured(&settings, None, |key| {
+        fields.get(key).map(|value| (*value).to_owned())
+    })
+    .unwrap();
+    assert_eq!(entry.project.as_deref(), Some("docs-project"));
+    assert_eq!(entry.location.as_deref(), Some("us-east1"));
+    assert_eq!(
+        entry.credentials.unwrap().as_text(),
+        Some("docs-account.json")
+    );
+}
+
+#[test]
 fn gateway_storage_uses_only_the_selected_snapshot_and_environment() {
     use betterlite_config::loader::ConfigLoader;
     use betterlite_models::controls::call_params::TrustedCredentials;

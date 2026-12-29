@@ -4,6 +4,7 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
 use betterlite_config::loader::{ConfigLoader, parse_view};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_core::api::model_credentials::CredentialSource as _;
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
@@ -11,6 +12,8 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
+use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router_ports::proxy_router::{parts::RouterParts, router::ProxyRouter};
 use rstest::rstest;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -21,7 +24,7 @@ use tower::ServiceExt as _;
 use super::RouteCatalog;
 use crate::api::batch_create_route::tests::routed_state;
 use crate::api::file_content_route::catalog::ConfigCatalog;
-use crate::routes::tests::{router, state_for};
+use crate::routes::tests::{router, state_in};
 
 const FILES: &str = include_str!(
     "../../../../../tools/oracle/cases/api/vertex-services/native-file-lifecycle.yaml"
@@ -40,16 +43,33 @@ struct Scenario {
     env: BTreeMap<String, String>,
 }
 
+#[derive(Deserialize)]
+struct Deployments {
+    model_list: Vec<ModelEntry>,
+}
+
 fn app(source: &str, address: &str) -> Router {
     let (case, _) = parse_view::<Scenario>(&source.replace("{{upstream}}", address)).unwrap();
-    let config = ConfigLoader { lookup: case.env }
-        .load(&case.config)
-        .unwrap();
-    let state = if config.model_list.is_empty() {
-        state_for(&config)
-    } else {
-        routed_state(&config)
-    };
+    let config = ConfigLoader {
+        lookup: case.env.clone(),
+    }
+    .load(&case.config)
+    .unwrap();
+    let state = state_in(&config, case.env);
+    if !config.model_list.is_empty() {
+        let shared = &state.shared;
+        let construction =
+            RouterConstruction::read(&shared.live_secrets.lookup, &shared.environment);
+        let mut parts = RouterParts::from_config(&config, false, construction);
+        let (deployments, _) = parse_view::<Deployments>(&case.config).unwrap();
+        parts.entries = deployments.model_list;
+        assert!(
+            state
+                .shared
+                .router
+                .install(ProxyRouter::build(parts).unwrap())
+        );
+    }
     router(state, Router::new(), Router::new())
 }
 
@@ -108,17 +128,40 @@ model_list:
     );
 }
 
+fn explicit_vertex() -> String {
+    FILES.replace(
+        "model: vertex_ai/gemini-2.5-flash",
+        "model: gemini-2.5-flash\n        custom_llm_provider: vertex_ai",
+    )
+}
+
+fn inactive_first() -> String {
+    FILES
+        .replace("env: {}", "env: {LITELLM_ENVIRONMENT: production}")
+        .replace("    - model_name: north", "    - model_name: dev
+      model_info: {id: inactive, supported_environments: [development]}
+      litellm_params: {model: vertex_ai/gemini-2.5-flash, vertex_credentials: dev.json, gcs_bucket_name: dev}
+    - model_name: north")
+}
+
 #[rstest]
-#[case::read(Method::GET, "")]
-#[case::delete(Method::DELETE, "")]
-#[case::contents(Method::GET, "/content")]
+#[case::read(FILES, Method::GET, "other", "")]
+#[case::delete(FILES, Method::DELETE, "other", "")]
+#[case::contents(FILES, Method::GET, "other", "/content")]
+#[case::explicit_provider(&explicit_vertex(), Method::GET, "other", "")]
+#[case::inactive_first_deployment(&inactive_first(), Method::DELETE, "dev", "")]
 #[tokio::test]
-async fn rejects_another_bucket_before_opening_gcs(#[case] method: Method, #[case] suffix: &str) {
-    let gateway = app(FILES, "http://127.0.0.1:1");
+async fn rejects_another_bucket_before_opening_gcs(
+    #[case] source: &str,
+    #[case] method: Method,
+    #[case] bucket: &str,
+    #[case] suffix: &str,
+) {
+    let gateway = app(source, "http://127.0.0.1:1");
     let request = Request::builder()
         .method(method)
         .uri(format!(
-            "/v1/files/gs://other/litellm-vertex-files/f{suffix}?model=north"
+            "/v1/files/gs://{bucket}/litellm-vertex-files/f{suffix}?model=north"
         ))
         .header("authorization", "Bearer oracle-master")
         .body(Body::empty())
@@ -226,8 +269,12 @@ async fn gateway_posts_the_rag_corpus_body() {
         Duration::ZERO,
     )
     .unwrap();
-    let gateway = app(RAG, &format!("http://{}", server.address));
-    let input = r#"{"name":"notes","custom_llm_provider":"vertex_ai","litellm_credential_name":"corpus","metadata":{"team":"readers"}}"#;
+    let guarded = RAG.replace(
+        "vector_store_id: docs",
+        "vector_store_id: docs\n        vertex_credentials: {type: gdch_service_account}",
+    );
+    let gateway = app(&guarded, &format!("http://{}", server.address));
+    let input = r#"{"name":"notes","vector_store_id":"docs","custom_llm_provider":"vertex_ai","litellm_credential_name":"corpus","metadata":{"team":"readers"}}"#;
     let request = Request::post("/vector_stores")
         .header("authorization", "Bearer oracle-master")
         .header("content-type", "application/json")
@@ -239,4 +286,56 @@ async fn gateway_posts_the_rag_corpus_body() {
     assert!(captured.line.contains("/ragCorpora"));
     assert!(captured.body.contains("display_name"));
     assert!(captured.body.contains("readers"));
+}
+
+#[tokio::test]
+async fn registered_mock_returns_without_vertex_authentication() {
+    let source = "
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list: []
+  vector_store_registry:
+    - vector_store_name: notes
+      litellm_params: {vector_store_id: docs, custom_llm_provider: vertex_ai/search_api, litellm_credential_name: sample}
+  credential_list:
+    - credential_name: sample
+      credential_info: {}
+      credential_values: {mock_response: sample}
+env: {}
+";
+    let request = Request::post("/vector_stores/docs/search")
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"query":"notes"}"#))
+        .unwrap();
+    let body = call(app(source, ""), request, StatusCode::OK).await;
+    assert!(body.contains("sample query"), "{body}");
+}
+
+#[rstest]
+#[case::filter(r#"{"filter":"visible","pageSize":8}"#, StatusCode::OK)]
+#[case::target(r#"{"servingConfig":"other"}"#, StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn discovery_checks_the_native_search_body(#[case] extra: &str, #[case] status: StatusCode) {
+    let output = r#"{"results":[]}"#;
+    let server = serve(
+        reply("200 OK", &[("content-type", "application/json")], output),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let gateway = app(DISCOVERY, &format!("http://{}", server.address));
+    let input = format!(r#"{{"query":"notes","extra_body":{extra}}}"#);
+    let request = Request::post("/v1/vector_stores/docs/search")
+        .header("authorization", "Bearer oracle-master")
+        .header("content-type", "application/json")
+        .body(Body::from(input))
+        .unwrap();
+    let body = call(gateway, request, status).await;
+    if status == StatusCode::OK {
+        let captured = upstream(server).await;
+        assert!(captured.body.contains(r#""pageSize":8"#));
+        assert!(captured.body.contains(r#""filter":"visible""#));
+    } else {
+        assert!(body.contains("servingConfig"), "{body}");
+    }
 }

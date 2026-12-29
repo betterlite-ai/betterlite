@@ -38,10 +38,8 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::embedding::EmbeddingResponse;
 use betterlite_provider::studio_dispatch::file_search::FileSearch;
-use betterlite_provider::vertex_service_dispatch::{
-    VertexServicePrepared,
-    retrieval::{Backend, Retrieval},
-};
+use betterlite_provider::vertex_service_dispatch::VertexServicePrepared as Deployment;
+use betterlite_provider::vertex_service_dispatch::retrieval::{Backend, Retrieval};
 use betterlite_transcribe::vector_store_contracts::filters::requested_create_params;
 use betterlite_vertex::studio_file_search::create::create_request;
 use secrecy::SecretString;
@@ -61,6 +59,7 @@ use crate::state::ServerState;
 #[derive(Deserialize)]
 pub(super) struct Arguments {
     query: Option<SearchQuery>,
+    extra_body: Option<Params>,
     vector_store_id: Option<String>,
     custom_llm_provider: Option<String>,
     timeout: Option<f64>,
@@ -203,7 +202,7 @@ pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteT
     let tag = resolve_provider(operation, data.custom_llm_provider.as_deref())?.tag;
     let vertex = if matches!(tag, Tag::Vertex | Tag::VertexSearchAPI) {
         let backend = if tag == Tag::Vertex { Backend::Rag } else { Backend::Discovery };
-        Some(data.vertex(server, stores, backend).await?)
+        data.vertex(server, stores, backend, route).await?
     } else { None };
     let payload = data.create_payload(route, tag, vertex.as_ref())?;
     let runtime = Runtime {
@@ -232,29 +231,36 @@ impl Arguments {
         server: &ServerState,
         stores: &Stores,
         backend: Backend,
-    ) -> Result<Retrieval, SdkError> {
+        route: RouteType,
+    ) -> Result<Option<Retrieval>, SdkError> {
         let settings = &server.config.sections.vertex_credential_sources;
-        let registered = self.vector_store_id.as_ref().and_then(|id| {
+        let search = route == RouteType::VectorStoreSearch;
+        let store = self.vector_store_id.as_ref().filter(|_| search);
+        let registered = store.and_then(|id| {
             self.params
                 .insert("vector_store_id".to_owned(), Json::Text(id.clone()));
             stores.registry.store_by_id(id)?.litellm_params.as_ref()
         });
-        let base = match self.params.get("api_base") {
-            Some(Json::Text(url)) => Some(url.clone()),
-            _ => None,
+        match (search, self.params.get("mock_response")) {
+            (true, Some(Json::List(items))) if !items.is_empty() => return Ok(None),
+            (true, Some(Json::Text(text))) if !text.is_empty() => return Ok(None),
+            (false, Some(Json::Object(fields))) if !fields.is_empty() => return Ok(None),
+            _ => {}
+        }
+        let base = if let Some(Json::Text(url)) = self.params.get("api_base") {
+            Some(url.clone())
+        } else {
+            None
         };
-        let deployment = VertexServicePrepared::configured(settings, base, |key| {
+        let deployment = Deployment::configured(settings, base, |key| {
             let value = registered?.get(key)?;
-            if value.is_object() {
-                return Some(value.to_string());
-            }
-            value.as_str().map(str::to_owned)
+            let raw = value.as_str().map(str::to_owned);
+            raw.or_else(|| value.is_object().then(|| value.to_string()))
         })
         .map_err(vertex_failure)?;
         let cache = vertex_credential_cache(server);
-        Retrieval::authorize(backend, deployment, &cache, &stores.studio.local)
-            .await
-            .map_err(vertex_failure)
+        let auth = Retrieval::authorize(backend, deployment, &cache, &stores.studio.local);
+        Ok(Some(auth.await.map_err(vertex_failure)?))
     }
 
     #[rustfmt::skip]
@@ -286,7 +292,7 @@ impl Arguments {
         let call = SearchCall {
             vector_store_id: self.vector_store_id.as_deref().ok_or(SdkError::Field { field: "vector_store_id", expected: "a string" })?,
             query: self.query.as_ref().ok_or(SdkError::Field { field: "query", expected: "a string or list of strings" })?,
-            optional: &optional, kwargs: &self.params, extra_headers: self.extra_headers.as_ref(), extra_body: None,
+            optional: &optional, kwargs: &self.params, extra_headers: self.extra_headers.as_ref(), extra_body: self.extra_body.as_ref(),
             timeout: self.timeout.or(self.request_timeout), custom_llm_provider: provider, executor: None, entry: Entry::Asynchronous,
         };
         search(deps, &call, log).await
