@@ -7,21 +7,20 @@ use betterlite_auth::model_grant_intersection::token::GrantToken;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::llm_passthrough::error::ModelBlockedError as Blocked;
-use betterlite_models::deployment_filters::get_order_filtered_deployments;
+use betterlite_models::{decisions::Json, deployment_filters::get_order_filtered_deployments};
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::access_windows::team::filter_team_based_models;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
-use betterlite_router::cooldown_state::filter::all_blocked;
+use betterlite_router::cooldown_state::{filter::all_blocked, record as ttl};
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
 use betterlite_router::deployment_catalog::types::{self, Candidates, CatalogMatch, LookupRequest};
 use betterlite_router::deployment_credentials::selection as credentials;
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::model_group_usage::access_filter as access;
-use betterlite_router::router_core::candidates::{weights, without_blocked};
-use betterlite_router::router_core::no_deployment::NoDeployment;
+use betterlite_router::router_core::{candidates, no_deployment::NoDeployment};
 use betterlite_router::router_predicates::source_text::source_text;
-use betterlite_router::routing_read_batch::{RequestReads, RoutingReadBatch};
+use betterlite_router::routing_value_store::RouteKey;
 use betterlite_router::simple_shuffle::scoped::select;
 use std::sync::{Arc, PoisonError};
 
@@ -44,7 +43,6 @@ pub(super) async fn route(
     let model_text = model.map(str::to_owned);
     let scope = router_weights::scope(caller, model).await;
     let executor = Arc::clone(&state.executor);
-    // the AsyncFn bound cannot prove Send for a captured reference, so the attempt owns its reads
     let attempt = async move || {
         let name = model_text.as_deref();
         let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
@@ -153,7 +151,7 @@ async fn refusal(state: &EmbeddingState, step: Step<'_>, cause: Rejection, id: &
 type Pick = Result<(ChatDeployment, Option<Settings>), Rejection>;
 type Principal = (Option<String>, bool, access::KeyGrants);
 type Selection = (Arc<ServerState>, Principal, Option<JsonValue>);
-async fn admitted(target: Selection, name: &str, scope: &Scope) -> Option<Pick> {
+async fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
     let (server, (owner, proxy_admin, grants), saved) = target;
     let Some(router) = server.shared.router.get() else {
         let row = scope.pick(&server.executor).ok()?;
@@ -165,50 +163,32 @@ async fn admitted(target: Selection, name: &str, scope: &Scope) -> Option<Pick> 
     };
     let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
     let lookup = LookupRequest {
-        model: name,
+        model: requested,
         specific_deployment: false,
         authority,
     };
-    let query = || router.catalog_queries(&view, &indexes);
+    let (query, name) = (|| router.catalog_queries(&view, &indexes), Some(requested));
     let mut resolved = router.resolve_candidates(&view, &indexes, &lookup);
-    if let Ok(found) = &mut resolved
-        && !retain_eligible(found, authority)
-    {
-        return None;
-    }
-    let listed = query().lookup.get_model_list(Some(name), authority.team_id);
+    let check = |found| grant(found, (lookup, grants), &query());
+    let allowed = resolved.as_mut().map_or(Some(Vec::new()), check)?;
+    let listed = query().lookup.get_model_list(name, authority.team_id);
     if listed.is_ok_and(|rows| all_blocked(&rows)) {
-        let model = name.to_owned();
-        let blocked = Blocked { model };
-        return Some(Err(rejected(Blocked::STATUS.as_u16(), blocked.to_string())));
+        let (model, status) = (requested.to_owned(), Blocked::STATUS.as_u16());
+        return Some(Err(rejected(status, Blocked { model }.to_string())));
     }
     let found = match resolved {
         Ok(found) => found,
         Err(LookupError::NoHealthyDeployments { .. }) => return None,
         Err(error) => return Some(Err(rejected(400, error.to_string()))),
     };
-    let allowed = granted(&found, (lookup, grants), &query())?;
     installed(&server, saved.as_ref(), (&found, &allowed, lookup, &query)).await
 }
 type Grants<'key> = (LookupRequest<'key>, access::KeyGrants);
-fn granted(set: &CatalogMatch, (req, grants): Grants<'_>, view: &Queries<'_>) -> Option<Vec<Spec>> {
-    let request = access::AccessFilterRequest {
-        model: match &set.candidates {
-            Candidates::Single(_) => req.model,
-            Candidates::Pool(_) => &set.group,
-        },
-        deployments: set.candidates.deployments(),
-        metadata: Some(&grants),
-        litellm_metadata: None,
-        team_id: req.authority.team_id,
-    };
-    access::filter_by_access_groups(&request, view.access_groups, &view.lookup).ok()
-}
-fn retain_eligible(found: &mut CatalogMatch, authority: types::Authority<'_>) -> bool {
-    match &mut found.candidates {
-        Candidates::Single(row) => {
-            authority.proxy_admin || credentials::deployment_usable_by_team(row, authority.team_id)
-        }
+fn grant(found: &mut CatalogMatch, (req, key): Grants<'_>, db: &Queries<'_>) -> Option<Vec<Spec>> {
+    let model = match &mut found.candidates {
+        Candidates::Single(row) => (req.authority.proxy_admin
+            || credentials::deployment_usable_by_team(row, req.authority.team_id))
+        .then_some(req.model)?,
         // Pattern lookup substitutes request text into the provider model before dispatch.
         Candidates::Pool(rows) => {
             let group = found.group.as_str();
@@ -218,27 +198,47 @@ fn retain_eligible(found: &mut CatalogMatch, authority: types::Authority<'_>) ->
                     || (!row.model_name.contains('*')
                         && public.is_none_or(|name| name == group || !name.contains('*')))
             });
-            !rows.is_empty()
+            group
         }
-    }
+    };
+    let request = access::AccessFilterRequest {
+        model,
+        deployments: found.candidates.deployments(),
+        metadata: Some(&key),
+        litellm_metadata: None,
+        team_id: req.authority.team_id,
+    };
+    access::filter_by_access_groups(&request, db.access_groups, &db.lookup).ok()
 }
 type Query<'row> = &'row (dyn Fn() -> Queries<'row> + Sync);
 async fn exhausted(server: &ServerState, group: &str, query: Query<'_>) -> Rejection {
-    let sections = &server.config.sections;
     let ids = |name| {
         let values = query().lookup.get_model_ids(name, false);
-        values.iter().map(source_text).collect::<Vec<_>>()
+        let text_id = |item| match item {
+            Json::Text(id) => id,
+            other => source_text(&other),
+        };
+        values.into_iter().map(text_id).collect::<Vec<_>>()
     };
-    let named = ids(Some(group));
-    let mut active = Vec::new();
+    let (named, mut active, sections) = (ids(Some(group)), Vec::new(), &server.config.sections);
     if let Some(runtime) = &server.token_limits {
-        let (mut batch, mut reads) = (RoutingReadBatch::default(), RequestReads::default());
-        active = runtime
-            .cooldowns
-            .cooldown_debug_info(&mut batch, &mut reads, &ids(None))
-            .await
-            .inspect_err(|error| tracing::warn!(%error))
-            .unwrap_or_default();
+        let (all, cache) = (ids(None), &runtime.cooldowns.cooldowns);
+        let mut records = cache.local_records(&all).unwrap_or_default();
+        // A Redis read reservation can outlive the local entry. Read misses in one batch.
+        let slots = all.iter().zip(&mut records);
+        let gaps = slots.filter(|(_, row)| row.is_none());
+        let parse = |id| RouteKey::parse(&format!("{}{id}{}", ttl::KEY_PREFIX, ttl::KEY_SUFFIX));
+        let pending = gaps.filter_map(|(id, slot)| Some((parse(id).ok()?, slot)));
+        let (keys, missing): (Vec<_>, Vec<_>) = pending.unzip();
+        if let Some(store) = runtime.io.remote.as_ref().filter(|_| !keys.is_empty())
+            && let Ok(shared) = store.batch_get_json(&keys).await
+        {
+            for (slot, record) in missing.into_iter().zip(shared.value) {
+                *slot = record;
+            }
+        }
+        let answered = cache.active_from_results(&all, &records);
+        active = answered.unwrap_or_default();
     }
     let members = active.iter().filter(|item| named.contains(&item.model_id));
     let times = members.map(|item| item.record.cooldown_time);
@@ -262,7 +262,7 @@ async fn installed(server: &ServerState, raw: Option<&JsonValue>, pool: Pool<'_>
         Candidates::Single(_) => unreserved,
         Candidates::Pool(_) => unreserved
             .and_then(|rows| filter_team_based_models(rows, authority, lookup.model))
-            .map(without_blocked),
+            .map(candidates::without_blocked),
     };
     let open = match available {
         Err(error) => {
@@ -293,7 +293,7 @@ async fn installed(server: &ServerState, raw: Option<&JsonValue>, pool: Pool<'_>
 }
 fn pick_pool(chat: &ChatExecutor, saved: Option<&JsonValue>, open: &[Spec]) -> Option<usize> {
     let ids = open.iter().map(|row| row.id().unwrap_or_default());
-    let weighted: Vec<_> = ids.zip(weights(open).ok()?).collect();
+    let weighted: Vec<_> = ids.zip(candidates::weights(open).ok()?).collect();
     let scoped = saved.and_then(|value| serde_json::from_value(value.clone()).ok());
     let mut random = chat.random.lock().unwrap_or_else(PoisonError::into_inner);
     select(&weighted, &scoped.unwrap_or_default(), &mut *random).ok()
