@@ -145,6 +145,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Parsing and validating HTTP_PROXY, HTTPS_PROXY and ALL_PROXY values as HTTPX 0.28.1 does beyond main's current behavior (authority and length limits, IDNA and Unicode tables, IPv4 shorthand such as 127.1, scoped IPv6 literals, credentials in the authority): B10685. This task keeps main's proxy parsing in crates/betterlite-config/src/proxy and crates/betterlite-http/src/proxy and only routes the exchange URL through it."
   - "Any difference between main's NO_PROXY parser and matcher in proxy/bypass.rs and HTTPX 0.28.1 (entry shapes, IDNA and Unicode hosts, IPv6 case and canonical forms, scheme-less entries): B10679. This task applies main's matcher unchanged to the exchange URL."
   - B10646 owns the moderation adapter, ordinary retry loop and video list behavior. Exercise its existing endpoint tests unchanged.
 pitfalls:
