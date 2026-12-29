@@ -1,11 +1,10 @@
 use std::str;
 
-use redis::cluster_async::ClusterConnection;
 use redis::cluster_routing::{RoutingInfo, SingleNodeRoutingInfo};
 use redis::{Value, cmd};
 
 use crate::cache_primitives::namespace::check_and_fix_namespace;
-use crate::redis_live_client::{LiveAsyncClient, LiveClientError};
+use crate::redis_live_client::{ClusterConnection, LiveAsyncClient, LiveClientError};
 
 use super::reply::{RedisReply, classify};
 use super::{RedisCounters, RedisCountersError};

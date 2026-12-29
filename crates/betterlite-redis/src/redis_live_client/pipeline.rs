@@ -1,8 +1,7 @@
 use futures_util::future::join_all;
-use redis::cluster_async::ClusterConnection;
 use redis::{Pipeline, RedisResult, Value};
 
-use super::{LiveAsyncClient, LiveClientError};
+use super::{ClusterConnection, LiveAsyncClient, LiveClientError};
 
 pub struct LivePipeline {
     pub commands: Pipeline,

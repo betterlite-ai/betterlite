@@ -1,8 +1,6 @@
 use std::sync::Arc;
 
 use redis::Value::{Array, BulkString, Int};
-use redis::aio::ConnectionLike;
-use redis::cluster_async::{ClusterConnection, Connect};
 use redis::cluster_routing::{MultiSlotArgPattern, MultipleNodeRoutingInfo, Route, RoutingInfo};
 use redis::{cluster::NodeAddress, cluster_routing::SlotAddr, cmd};
 use tokio::runtime::Handle;
@@ -11,6 +9,7 @@ use super::connection_info;
 use super::credentials::{self, CredentialNeeds as _, RedisCredentialSource, SourceProvider};
 use super::plans::{ConnectionPlan, StandalonePlan, plan_cluster, plan_standalone, plan_url};
 use super::sentinel::{self, SentinelConnection};
+use super::{ClusterConnection, DEFAULT_ROUTE};
 use super::{LiveAsyncClient, LiveClientError, LiveClientFactory, LiveEndpoint};
 use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::fields::ConnectionFields;
@@ -49,7 +48,7 @@ impl LiveClientFactory {
                 let plan = Handle::current()
                     .spawn_blocking(move || plan_cluster(&owned, source, limit))
                     .await??;
-                let connection = plan.client(None)?.get_async_connection().await?;
+                let connection = plan.client(None)?.get_async_generic_connection().await?;
                 Ok(LiveAsyncClient::Cluster(connection))
             }
             RedisClient::Sentinel(record) => {
@@ -124,16 +123,12 @@ where
     Ok(LiveAsyncClient::Standalone(manager))
 }
 
-pub(crate) async fn initialize_commands<C>(
-    conn: &mut ClusterConnection<C>,
-    slot: u16,
+pub(crate) async fn initialize_commands(
+    conn: &mut ClusterConnection,
     mut probe: ConnectionFields,
-) -> Result<RedisClient, LiveClientError>
-where
-    C: ConnectionLike + Connect + Clone + Send + Sync + Unpin + 'static,
-{
+) -> Result<RedisClient, LiveClientError> {
     let invalid = LiveClientError::InvalidSetting { field: "COMMAND" };
-    let first = vec![(Route::new(slot, SlotAddr::Master), Vec::new())];
+    let first = vec![(Route::new(DEFAULT_ROUTE, SlotAddr::Master), Vec::new())];
     let route = MultipleNodeRoutingInfo::MultiSlot((first, MultiSlotArgPattern::KeysOnly));
     let query = RoutingInfo::MultiNode((route, None));
     let response = conn.route_command(cmd("COMMAND"), query).await?;

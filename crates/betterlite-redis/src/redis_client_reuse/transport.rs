@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
-use redis::{FromRedisValue, cluster_async::ClusterConnection as Cluster};
+use redis::FromRedisValue;
 use tokio::sync::OnceCell;
 use tokio::task::yield_now;
 use tokio::{runtime::Handle, sync::Mutex as AsyncMutex, task::JoinSet};
@@ -22,9 +22,8 @@ use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::dispatch::build_client;
 use crate::redis_client_factories::pool::PoolConfig;
 use crate::redis_connection_settings::model::settings::{ClientKind, RedisConnectionSettings};
-use crate::redis_live_client::LiveClientError::{Join, Redis};
+use crate::redis_live_client::LiveClientError::Redis;
 use crate::redis_live_client::open::initialize_commands;
-use crate::redis_live_client::{DEFAULT_ROUTE, Discovery, LiveTarget};
 use crate::redis_live_client::{LiveAsyncClient, LiveClientFactory};
 use crate::request_batch::lock;
 
@@ -35,7 +34,7 @@ pub enum RedisCacheFamily {
 }
 
 #[derive(Clone)]
-pub struct SyncClient(Arc<LiveSyncClient>, Option<(Handle, Cluster<Discovery>)>);
+pub struct SyncClient(Arc<LiveSyncClient>, Option<(Handle, LiveAsyncClient)>);
 
 impl SyncClient {
     // Like LiveSyncClient, this runs on a blocking thread. Use the same slot map and sockets as discovery.
@@ -44,8 +43,7 @@ impl SyncClient {
         T: FromRedisValue,
     {
         if let Some((runtime, opened)) = &self.1 {
-            let reply = runtime.block_on(command.query_async(&mut opened.clone()));
-            return Ok(reply.map_err(Redis)?);
+            return Ok(runtime.block_on(opened.query(command))?);
         }
         self.0.query(command)
     }
@@ -114,17 +112,13 @@ impl RedisTransport {
     ) -> Result<Self, ClientReuseError> {
         let record = &self.sync_client.0.client;
         if let RedisClient::Cluster(group) = record {
-            let blocking = Arc::clone(&self.sync_client.0);
-            let runtime = Handle::current();
-            let open = runtime
-                .spawn_blocking(move || blocking.factory.blocking_endpoint(&blocking.client));
-            let LiveTarget::Cluster(client) = open.await.map_err(Join)??.target else {
+            let mut opened = self.factory.open_async(record, None).await?;
+            let LiveAsyncClient::Cluster(conn) = &mut opened else {
                 return Err(ClientReuseError::NoPubSubNode);
             };
-            let mut opened = client.get_async_generic_connection().await.map_err(Redis)?;
             let probe = cluster_node_connection(group)?;
-            self.async_record = initialize_commands(&mut opened, DEFAULT_ROUTE, probe).await?;
-            self.sync_client.1 = Some((runtime, opened));
+            self.async_record = initialize_commands(conn, probe).await?;
+            self.sync_client.1 = Some((Handle::current(), opened));
         } else {
             self.async_record.clone_from(record);
         }

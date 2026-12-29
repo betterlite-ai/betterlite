@@ -15,14 +15,15 @@ use redis::Value::{Array, Int};
 use redis::aio::ConnectionManager;
 use redis::aio::{ConnectionLike, MultiplexedConnection as Connection};
 use redis::cluster::ClusterClient;
-use redis::cluster_async::ClusterConnection;
-use redis::cluster_async::Connect;
+use redis::cluster_async::{ClusterConnection as Driver, Connect};
 use redis::{Arg, AsyncConnectionConfig, IntoConnectionInfo, Pipeline, RedisFuture, Value};
 use redis::{Client, Cmd, FromRedisValue};
 use tokio::task::JoinError;
 
 use self::credentials::{RedisCredentialError, SourceProvider};
 use self::sentinel::SentinelConnection;
+
+pub type ClusterConnection = Driver<Discovery>;
 
 pub struct LiveClientFactory {
     credentials: Option<SourceProvider>,

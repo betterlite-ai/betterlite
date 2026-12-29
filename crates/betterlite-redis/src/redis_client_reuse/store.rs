@@ -61,7 +61,7 @@ impl ClientEntry {
         if let LiveAsyncClient::Cluster(conn) = &mut client {
             let probe = cluster_node_connection(group)?;
             self.primary
-                .get_or_try_init(|| initialize_commands(conn, 0, probe))
+                .get_or_try_init(|| initialize_commands(conn, probe))
                 .await?;
         }
         let held = self.connection.get_or_init(|| async { client }).await;
