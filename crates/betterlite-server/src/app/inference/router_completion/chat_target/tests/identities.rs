@@ -633,6 +633,52 @@ router_settings: {{num_retries: 0}}"
 }
 
 #[tokio::test]
+async fn declared_twins_keep_timeouts() {
+    let source = "model_list:
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, request_timeout: 2}
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, request_timeout: 7}";
+    let state = state_from(source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let [first, second] = catalog.models.as_slice() else {
+        panic!("both declarations belong in the catalog");
+    };
+    timed_attempt(&router, first, "2.0");
+    timed_attempt(&router, second, "7.0");
+}
+
+#[tokio::test]
+async fn shared_id_keeps_the_selected_endpoint_and_key_override() {
+    let first = answering();
+    let second = answering();
+    let source = format!(
+        "model_list:
+  - model_name: chat
+    model_info: {{id: shared}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: unused, weight: 0}}
+  - model_name: chat
+    model_info: {{id: shared}}
+    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: selected, weight: 1}}
+router_settings: {{num_retries: 0}}",
+        first.address, second.address
+    );
+    let state = state_from(&source, &BTreeMap::new());
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = chat_request();
+    request.insert("api_key".to_owned(), Json::Text("caller-key".to_owned()));
+    let answer = router.acompletion(request, None, None).await.unwrap();
+    assert_provider_reply(answer, "shared");
+    assert_bearer(second, "caller-key");
+    assert!(matches!(first.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
 async fn wildcard_keeps_upstream() {
     let wildcard = answering();
     let other = answering();

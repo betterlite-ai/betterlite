@@ -23,6 +23,7 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
 
+use super::identity::selected_startup;
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
@@ -158,11 +159,10 @@ impl DeploymentPick for ChatTarget {
         &self.client
     }
 
-    // a config row keeps its startup deployment and client by model_info.id; a row the router gained later resolves here
     fn pick(&self, request: &RequestMap) -> Result<ChatDeployment, CallError> {
         let wanted = model_info_id(request);
         let startup = &self.client.calls.executor.deployments;
-        let matching = wanted.and_then(|id| startup.iter().find(|row| row.model_id == id));
+        let matching = wanted.and_then(|id| selected_startup(startup, id, request));
         let mut picked = if let Some(found) = matching {
             for_attempt(found, request)
         } else {
