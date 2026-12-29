@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
@@ -25,10 +26,13 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::files::records::BinaryContent;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 use serde::Serialize;
+use tokio::sync::Mutex;
 
 use super::super::error::SdkHttpError;
 use super::super::result::{Failure, Nullable};
@@ -43,75 +47,58 @@ pub(super) fn harness(value: &str, api_base: &str) -> String {
     }
 }
 
-pub(super) fn settings(
-    globals: &Globals,
-    environment: &BTreeMap<String, String>,
-    api_base: &str,
-) -> Result<Settings, SdkHttpError> {
-    let base = globals
-        .api_base
-        .as_deref()
-        .map(|value| harness(value, api_base));
-    load(&source(globals, base.as_deref())?, environment)
-}
-
 #[derive(Serialize)]
 struct SettingsSource<'globals> {
     litellm_settings: &'globals Globals,
 }
 
-// litellm_settings as the case sets it, with the base already resolved to the mock origin
-fn source(globals: &Globals, base: Option<&str>) -> Result<String, SdkHttpError> {
-    let mut resolved = globals.clone();
-    resolved.api_base = base.map(str::to_owned);
-    serde_json::to_string(&SettingsSource {
-        litellm_settings: &resolved,
-    })
-    .map_err(SdkHttpError::Serialize)
-}
-
-fn load(source: &str, environment: &BTreeMap<String, String>) -> Result<Settings, SdkHttpError> {
-    ConfigLoader {
-        lookup: environment.clone(),
-    }
-    .load(source)
-    .map(|config| config.sections.speech_call)
-    .map_err(|error| SdkHttpError::ConfigLoad(Box::new(error)))
-}
-
-// the resolve context's globals: the case's key and base, with every other credential unset
-pub(super) fn credentials(globals: &Globals, api_base: &str) -> GlobalCredentials {
-    GlobalCredentials {
-        api_key: globals.api_key.as_deref().map(SecretString::from),
-        api_base: globals
-            .api_base
-            .as_deref()
-            .map(|value| harness(value, api_base)),
-        xai_key: None,
-        inception_key: None,
-        lemonade_key: None,
-    }
-}
-
 // the resolution context a case runs with: no catalog entries and no custom providers
-pub(super) struct Fixture {
+pub(super) struct Fixture<'case> {
+    pub(super) settings: Settings,
+    pub(super) secrets: LiveSecrets,
     catalog: ModelCatalog,
     names: BTreeSet<String>,
-    environment: BTreeMap<String, String>,
+    environment: &'case BTreeMap<String, String>,
     globals: GlobalCredentials,
 }
 
-impl Fixture {
+impl<'case> Fixture<'case> {
     pub(super) fn new(
-        environment: &BTreeMap<String, String>,
-        globals: GlobalCredentials,
+        environment: &'case BTreeMap<String, String>,
+        globals: &Globals,
+        api_base: &str,
     ) -> Result<Self, SdkHttpError> {
+        // Settings and provider resolution must use the same mock origin.
+        let mut resolved = globals.clone();
+        if resolved.api_base.as_deref() == Some(API_BASE_SENTINEL) {
+            resolved.api_base = Some(api_base.to_owned());
+        }
+        let source = serde_json::to_string(&SettingsSource {
+            litellm_settings: &resolved,
+        })
+        .map_err(SdkHttpError::Serialize)?;
+        let config = ConfigLoader {
+            lookup: environment.clone(),
+        }
+        .load(&source)
+        .map_err(|error| SdkHttpError::ConfigLoad(Box::new(error)))?;
         Ok(Self {
+            settings: config.sections.speech_call,
+            secrets: LiveSecrets {
+                lookup: Arc::new(SecretLookup::environment_only()),
+                environment: Arc::new(Mutex::new(environment.clone())),
+            },
             catalog: ModelCatalog::parse(b"{}", UnknownFields::Reject)
                 .map_err(|error| SdkHttpError::Invalid(error.to_string()))?,
             names: BTreeSet::new(),
-            environment: environment.clone(),
-            globals,
+            environment,
+            globals: GlobalCredentials {
+                api_key: resolved.api_key.map(SecretString::from),
+                api_base: resolved.api_base,
+                xai_key: None,
+                inception_key: None,
+                lemonade_key: None,
+            },
         })
     }
 
@@ -120,7 +107,7 @@ impl Fixture {
             catalog: &self.catalog,
             known_model_names: &self.names,
             custom_providers: &self.names,
-            environment: &self.environment,
+            environment: self.environment,
             registry: JSONProviderRegistry::default(),
             policies: ProviderPolicies::default(),
             globals: self.globals.clone(),
