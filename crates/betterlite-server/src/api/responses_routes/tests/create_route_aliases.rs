@@ -277,7 +277,9 @@ async fn mcp_execution_identity() {
     use serde_json::json;
 
     let mut provider = continuation_for("127.0.0.1:8000".parse().unwrap()).provider;
+    use betterlite_auth::resolved_key::credential::safe_hash_api_key;
     let fields = serde_json::from_value(json!({
+        "project_id":"science","project_alias":"research","key_alias":"lab",
         "user_id":"member","team_id":"ops","end_user_id":"customer",
         "api_key":"sk-sensitive","object_permission":{"object_permission_id":"private"}
     }))
@@ -288,12 +290,12 @@ async fn mcp_execution_identity() {
         "kwargs":{"user_api_key_auth":{"team_id":"untrusted"},"litellm_metadata":{"user_api_key_auth":{"user_id":"fake"}}}
     })).unwrap();
     let gateway = provider.interception(Arc::default()).await;
-    let admitted = provider.admitted(&call, &gateway).unwrap();
+    let admitted = provider.admitted(&call, &gateway).unwrap().unwrap();
     assert!(!admitted.kwargs.contains_key("user_api_key_auth"));
     let metadata = serde_json::to_value(admitted.kwargs.get("litellm_metadata").unwrap()).unwrap();
     assert_eq!(
         metadata["user_api_key_auth"],
-        json!({"user_id":"member","team_id":"ops","end_user_id":"customer"})
+        json!({"user_id":"member","team_id":"ops","end_user_id":"customer","key_alias":"lab","api_key":safe_hash_api_key("sk-sensitive"),"project_id":"science","project_alias":"research"})
     );
 }
 

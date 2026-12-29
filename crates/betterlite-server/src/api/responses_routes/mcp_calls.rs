@@ -1,7 +1,7 @@
 use super::{chat::BridgedReply, dispatch::Dispatched, handler::placed, provider::Provider};
 use crate::app::mcp::{llm_tools::McpLlmTools, state::McpState};
 use async_trait::async_trait;
-use betterlite_auth::source_auth::source_identity;
+use betterlite_core::api::request_principal_metadata::{PrincipalFacts, principal::logged_api_key};
 use betterlite_core::api::{
     api_boundaries::ApiLimits,
     responses_create::{
@@ -90,23 +90,27 @@ impl Provider {
         &self,
         call: &ResponsesCreateCall,
         gateway: &dyn CreateInterception<()>,
-    ) -> Option<ResponsesCreateCall> {
-        let tools = call.tools.as_ref()?;
+    ) -> Result<Option<ResponsesCreateCall>, serde_json::Error> {
+        let tools = call.tools.as_deref().unwrap_or_default();
         if !tools
             .iter()
             .any(|tool| gateway.mcp_requested(Some(&[value_from_prompt(&tool.0)])))
         {
-            return None;
+            return Ok(None);
         }
         let mut copy = call.clone();
         copy.kwargs.shift_remove("user_api_key_auth");
-        let key = source_identity(&self.auth);
+        let key: PrincipalFacts = serde_json::from_value(serde_json::to_value(&self.auth)?)?;
         let identity = [
-            ("user_id", key.user_id),
-            ("team_id", key.team_id),
-            ("end_user_id", key.end_user_id),
-            ("org_id", key.org_id),
-            ("agent_id", key.agent_id),
+            ("project_id", key.project_id.as_deref()),
+            ("project_alias", key.project_alias.as_deref()),
+            ("key_alias", key.key_alias.as_deref()),
+            ("api_key", logged_api_key(&key)),
+            ("user_id", key.user_id.as_deref()),
+            ("team_id", key.team_id.as_deref()),
+            ("end_user_id", key.end_user_id.as_deref()),
+            ("org_id", key.org_id.as_deref()),
+            ("agent_id", key.agent_id.as_deref()),
         ]
         .into_iter()
         .filter_map(|(name, id)| Some((name.to_owned(), JsonValue::Text(id?.to_owned()))))
@@ -118,7 +122,7 @@ impl Provider {
         if let JsonValue::Object(fields) = bucket {
             fields.insert("user_api_key_auth".to_owned(), JsonValue::Object(identity));
         }
-        Some(copy)
+        Ok(Some(copy))
     }
     pub(super) async fn interception(&self, denied: Denied) -> impl CreateInterception<()> {
         let area = McpState::shared(&self.server);
