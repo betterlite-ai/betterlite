@@ -13,18 +13,22 @@ use betterlite_guardrails::guardrail_deployment::hooks::{
     DeploymentHookError, DeploymentHooks as _,
 };
 use betterlite_guardrails::guardrail_message_scope::Object;
+use betterlite_guardrails::guardrail_metadata::logging_caching_headers;
 use betterlite_guardrails::streaming_rewrite::callback::StepCallback as _;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::api::transcription_contract::TranscriptionResponse;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use thiserror::Error;
+use uuid::Uuid;
 
-use super::super::calls::{AudioFailure, generic_failure};
+use super::super::calls::{AudioFailure, ServedTranscription, generic_failure};
 use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::guardrails::pipeline_executor::hooks::StepGuardrail;
 use crate::guardrails::transcription_translation::{
     TranscriptionTranslationError, process_output_response,
+};
+use crate::guardrails::unified_guardrail::recorder::{
+    AppliedGuardrailRecorder as _, MetadataGuardrailRecorder,
 };
 use crate::state::ServerState;
 
@@ -40,11 +44,13 @@ pub(super) async fn scan(
     state: &ServerState,
     list: &Json,
     request: &JsonObject,
-    response: &TranscriptionResponse,
-) -> Result<TranscriptionResponse, ScanError> {
+    mut served: ServedTranscription,
+) -> Result<ServedTranscription, ScanError> {
     let mut data: Object = convert(request)?;
     data.insert("guardrails".to_owned(), convert(list)?);
-    let mut body: GuardrailValue = convert(response)?;
+    data.entry("litellm_trace_id".to_owned())
+        .or_insert_with(|| GuardrailValue::Text(Uuid::new_v4().to_string()));
+    let mut body: GuardrailValue = convert(&served.response)?;
     let classes = state.shared.guardrails.classes.as_ref();
     let suppressed = BTreeSet::new();
     for entry in classes.pipeline().await.0 {
@@ -62,7 +68,16 @@ pub(super) async fn scan(
             body = replacement;
         }
     }
-    Ok(convert(&body)?)
+    served.response = convert(&body)?;
+    match logging_caching_headers(&data) {
+        Ok(headers) => {
+            for (name, value) in headers {
+                served.additional_headers.insert(name, Json::Text(value));
+            }
+        }
+        Err(error) => tracing::warn!(%error, "the transcription guardrail headers cannot be built"),
+    }
+    Ok(served)
 }
 
 struct Transcript<'hook>(StepGuardrail<'hook>);
@@ -80,7 +95,7 @@ impl DeploymentHookTarget for Transcript<'_> {
 
     fn post_call_success(
         &self,
-        target: HookTarget,
+        _target: HookTarget,
         key: &StampedKeyFields,
         data: &mut Object,
         response: GuardrailValue,
@@ -97,20 +112,19 @@ impl DeploymentHookTarget for Transcript<'_> {
         .filter_map(|(name, value)| Some((name.to_owned(), GuardrailValue::Text(value.clone()?))))
         .collect();
         async move {
-            match target {
-                HookTarget::Own => {
-                    let mut stored = Some(response);
-                    let replacement = step
-                        .async_post_call_success_hook(PostCallHook {
-                            data,
-                            user_api_key_dict: &fields,
-                            response: &mut stored,
-                        })
-                        .await?;
-                    Ok(replacement.or(stored))
-                }
-                HookTarget::Unified => translate(&step, data, &fields, response).await.map(Some),
+            // Only the live callback knows which lifecycle methods the vendor overrides.
+            if step.supports_unified_execution() {
+                return translate(&step, data, &fields, response).await.map(Some);
             }
+            let mut stored = Some(response);
+            let replacement = step
+                .async_post_call_success_hook(PostCallHook {
+                    data,
+                    user_api_key_dict: &fields,
+                    response: &mut stored,
+                })
+                .await?;
+            Ok(replacement.or(stored))
         }
     }
 }
@@ -135,10 +149,13 @@ async fn translate(
         step,
         Some(&mut log),
         Some(fields),
-        Some(data),
+        Some(&mut *data),
     )
     .await
     .map_err(|TranscriptionTranslationError::Guardrail(failure)| failure)?;
+    if !step.records_own_information() {
+        MetadataGuardrailRecorder.record(data, step.handle.guardrail_name());
+    }
     Ok(response)
 }
 

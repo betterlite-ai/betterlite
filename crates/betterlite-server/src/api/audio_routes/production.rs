@@ -132,7 +132,7 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
             .await?;
         if let Some(list) = &deployment.request_params.guardrails {
             let server = state.ok_or_else(|| unsupported(deployment))?;
-            served.response = guardrails::scan(server, list, data, &served.response).await?;
+            served = guardrails::scan(server, list, data, served).await?;
         }
         cached::store(attempt.as_deref(), &served);
         Ok(served)
