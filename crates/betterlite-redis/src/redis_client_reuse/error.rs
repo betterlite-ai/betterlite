@@ -5,6 +5,8 @@ use crate::redis_live_client::LiveClientError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientReuseError {
+    #[error("Redis async client settings could not be resolved")]
+    Initialization,
     #[error(transparent)]
     Live(#[from] LiveClientError),
     #[error(transparent)]

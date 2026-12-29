@@ -4,10 +4,10 @@ use secrecy::ExposeSecret;
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
-use crate::redis_connection_settings::model::nodes::ClusterNodeConfig;
-use crate::redis_connection_settings::model::scalars::PassthroughValue;
+use crate::redis_connection_settings::model::nodes::{ClusterNodeConfig, NodeInput, NodesInput};
+use crate::redis_connection_settings::model::scalars::{PassthroughValue, Scalar};
 use crate::redis_connection_settings::model::settings::{
-    CredentialProviderSettings, RedisConnectionSettings,
+    CredentialProviderSettings, RedisConnectionSettings, RedisOverrides,
 };
 
 const CACHE_KEY_PREFIX: &str = "async-redis-client-";
@@ -134,4 +134,91 @@ pub fn async_client_cache_key(settings: &RedisConnectionSettings) -> String {
     let hash = hex::encode(digest);
     let short = hash.get(..HASH_CHARACTERS).unwrap_or(&hash);
     format!("{CACHE_KEY_PREFIX}{short}")
+}
+
+// The cache compares saved constructor arguments before any manager lookup. References name sources, never their rotating answers.
+pub fn constructor_cache_key(
+    args: &RedisOverrides,
+    references: &[(String, String)],
+) -> Result<String, serde_json::Error> {
+    let iam = (
+        &args.aws_iam_auth,
+        &args.aws_iam_user_name,
+        &args.aws_iam_cache_name,
+        &args.aws_iam_region,
+        &args.aws_iam_serverless,
+    );
+    let inputs = (
+        (args.password.is_some(), args.url.is_some()),
+        endpoints(args),
+        credentials(args),
+        iam,
+        node_inputs(args.startup_nodes.as_ref()),
+        node_inputs(args.sentinel_nodes.as_ref()),
+        &args.passthrough,
+        references,
+    );
+    let bytes = serde_json::to_vec(&inputs)?;
+    let hash = hex::encode(Sha256::digest(&bytes));
+    let short = hash.get(..HASH_CHARACTERS).unwrap_or(&hash);
+    Ok(format!("{CACHE_KEY_PREFIX}{short}"))
+}
+
+fn endpoints(args: &RedisOverrides) -> impl Serialize + '_ {
+    (
+        &args.host,
+        &args.port,
+        &args.db,
+        &args.username,
+        args.password
+            .as_ref()
+            .and_then(Option::as_ref)
+            .map(ExposeSecret::expose_secret),
+        args.url
+            .as_ref()
+            .and_then(Option::as_ref)
+            .map(ExposeSecret::expose_secret),
+        &args.ssl,
+        &args.socket_timeout,
+        &args.socket_connect_timeout,
+        &args.socket_keepalive,
+        &args.max_connections,
+        &args.health_check_interval,
+    )
+}
+
+fn credentials(args: &RedisOverrides) -> impl Serialize + '_ {
+    (
+        args.credential_provider,
+        args.sentinel_password
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        &args.service_name,
+        args.ssl_password.as_ref().map(ExposeSecret::expose_secret),
+        &args.gcp_service_account,
+        &args.gcp_ssl_ca_certs,
+        args.azure_redis_ad_token
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        &args.azure_client_id,
+        &args.azure_tenant_id,
+        args.azure_client_secret
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+    )
+}
+
+fn node_inputs<T>(nodes: Option<&NodesInput<T>>) -> impl Serialize
+where
+    T: NodeInput + Clone,
+{
+    nodes.cloned().map(|list| match list {
+        Scalar::Text(text) => Scalar::Text(text),
+        Scalar::Value(items) => Scalar::Value(
+            items
+                .into_iter()
+                .map(NodeInput::into_parts)
+                .collect::<Vec<_>>(),
+        ),
+    })
 }
