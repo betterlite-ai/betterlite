@@ -2,6 +2,7 @@ use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
 use async_trait::async_trait;
+use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_models::decisions::Json;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -129,7 +130,10 @@ impl JudgeSdk for SdkJudge {
 }
 
 // main.py marks the logging object asynchronous only when the provider environment is ready.
-struct JudgeEnvironment<'call>(&'call LoggingHandle);
+struct JudgeEnvironment<'call> {
+    handle: &'call LoggingHandle,
+    api_base: String,
+}
 
 impl CompletionLogging for JudgeEnvironment<'_> {
     fn update_environment(&self, update: &EnvironmentUpdate<'_>) {
@@ -138,7 +142,15 @@ impl CompletionLogging for JudgeEnvironment<'_> {
             .map_or(Json::Null, |name| Json::Text(name.to_owned()));
         let params = RequestMap::from([
             (ASYNC_CALL.to_owned(), Json::Bool(true)),
+            ("api_base".to_owned(), Json::Text(self.api_base.clone())),
             ("custom_llm_provider".to_owned(), provider.clone()),
+            (
+                "drop_params".to_owned(),
+                update
+                    .litellm_params
+                    .drop_params
+                    .map_or(Json::Null, Json::Bool),
+            ),
         ]);
         let details = CallUpdate {
             model: Some(update.model.to_owned()),
@@ -146,7 +158,11 @@ impl CompletionLogging for JudgeEnvironment<'_> {
             optional_params: update.optional_params.clone(),
             additional_params: RequestMap::from([("custom_llm_provider".to_owned(), provider)]),
         };
-        let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self
+            .handle
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if let Err(error) = update_environment_variables(&mut state, &params, details) {
             tracing::error!(%error, "could not record the judge environment");
         }
@@ -166,7 +182,11 @@ impl SdkJudge {
         let client = &self.target.client;
         let bridge = client.bridge();
         let deadline = Deadline(deployment.timeout);
-        let environment = JudgeEnvironment(handle);
+        // The deployment has resolved environment defaults that the SDK arguments can omit.
+        let environment = JudgeEnvironment {
+            handle,
+            api_base: mask_api_base(&deployment.api_base),
+        };
         let calls = Arc::clone(&client.calls);
         let mut inner = client.target(deployment, &bridge, &deadline, calls)?;
         inner.ports.logging = &environment;
