@@ -308,7 +308,7 @@ async fn bedrock_invocation_uses_selected_deployment_options(
     assert_eq!(sent.line, format!("POST /model/{target}/invoke HTTP/1.1"));
     let body: JsonValue = serde_json::from_slice(&sent.body).unwrap();
     assert_eq!(body["truncate"], truncate);
-    assert_eq!(body["output_dimension"], 2);
+    assert_eq!(body["output_dimension"], json!(2));
     assert_eq!(body["embedding_types"], json!(["float"]));
     assert_eq!(body["texts"], json!(["hello"]));
 }
