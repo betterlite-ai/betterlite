@@ -278,12 +278,12 @@ struct RotatingReader {
 }
 
 impl SyncSecretReader for RotatingReader {
-    fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
-        let mut counts = self.counts.lock().unwrap();
-        let count = counts.entry(name.to_owned()).or_default();
+    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
+        let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
+        let count = counts.entry(secret_name.to_owned()).or_default();
         let index = *count;
-        *count = count.checked_add(1).unwrap();
-        let values = self.values.get(name)?;
+        *count = count.checked_add(1)?;
+        let values = self.values.get(secret_name)?;
         values.get(index).or_else(|| values.last()).cloned()
     }
 }
@@ -674,7 +674,7 @@ async fn exercise_uploaders(entry: &mut Deployment, access: Access) {
 
 fn check_deployments(sent: &[Request], limit: usize) {
     let (initial, repeated) = sent.split_at(limit.checked_mul(2).unwrap());
-    for pair in initial.chunks_exact(2) {
+    for pair in initial.as_chunks::<2>().0 {
         check_pair(pair, "Bearer fixed", "file-a");
     }
     check_chat(&repeated[0], "Bearer fixed", "file-a");
