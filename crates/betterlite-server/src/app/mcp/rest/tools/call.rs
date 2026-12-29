@@ -17,7 +17,7 @@ use betterlite_core::api::responses_mcp_discovery::records::{
 use betterlite_core::api::responses_mcp_selection::records::SelectionSettings;
 use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
 use betterlite_mcp::request_headers::raw_headers::RawHeaders;
-use betterlite_mcp::rest_access::error::RestAccessError;
+use betterlite_mcp::rest_access::error::RestAccessError as Error;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
@@ -27,7 +27,8 @@ use betterlite_server_mcp::mcp::ops_execution::types::Call;
 use betterlite_server_mcp::mcp::ops_execution::virtual_dispatch::{
     VirtualCall, VirtualError, VirtualToolCall, VirtualTools as _, dispatch_virtual_mcp_tool,
 };
-use betterlite_server_mcp::mcp::ops_gateway::context::OperationContext;
+use betterlite_server_mcp::mcp::ops_gateway::{context::OperationContext, error::GatewayError};
+use betterlite_server_mcp::mcp::search_handlers::error::SearchHandlerError;
 use betterlite_server_mcp::mcp::search_handlers::types::{
     CallerScope, HandlerContext, McpRequestScope,
 };
@@ -50,8 +51,8 @@ type DispatchReply = Result<Option<CallToolResult>, Failure>;
 
 #[async_trait]
 impl ToolCallPorts for Ports {
-    fn reject_client(&self, headers: &RawHeaders, auth: &Auth) -> Result<(), RestAccessError> {
-        ToolListPorts::reject_client(self, headers, auth)
+    async fn reject_client(&self, headers: &RawHeaders, auth: &Auth) -> Result<(), Error> {
+        ToolListPorts::reject_client(self, headers, auth).await
     }
     fn resolve_guardrail_context(&self, data: &Object) -> GuardrailContext {
         let settings = DiscoverySettings {
@@ -71,7 +72,10 @@ impl ToolCallPorts for Ports {
     }
     async fn execute_mcp_tool(&self, call: ExecuteToolCall<'_>) -> Result<ToolCallResult, Failure> {
         let root = &self.upstream.clients.settings.scalar_root_path;
-        execute(self, Invocation::Direct(direct(&call, root))).await
+        let input = Invocation::Direct(direct(&call, root));
+        execute(self, input, Some(call.log))
+            .await
+            .map_err(|error| Failure::from(&error))
     }
     async fn virtual_search(&self, call: VirtualSearchCall<'_>) -> VirtualReply {
         let context = gateway_context(call.auth, call.mcp, call.oauth2_headers, call.client_ip);
@@ -98,7 +102,7 @@ pub(super) fn direct<'call>(input: &ExecuteToolCall<'call>, root_path: &'call st
         oauth2_headers: input.oauth2_headers,
         raw_headers: input.raw_headers,
         client_ip: input.client_ip,
-        root_path,
+        root_path: input.root.unwrap_or(root_path),
         scalar_root_path: root_path,
         guardrail_context: Some(input.guardrail_context),
         request_data: input.request_data,
@@ -116,15 +120,20 @@ pub(super) async fn dispatch(
     context: OperationContext,
     action: Action<'_>,
 ) -> DispatchReply {
-    let (data, guardrails) = match &action {
-        Action::Tool(call) => (call.request_data.clone(), Some(call.guardrail_context)),
-        Action::Forward(_) | Action::Search(_) => (ToolArguments::new(), None),
+    let (root, tool) = match &action {
+        Action::Tool(call) => (call.root, Some(call)),
+        Action::Search(call) => (call.root, None),
+        Action::Forward(_) => (None, None),
     };
     let ops = Gateway {
+        root: root.unwrap_or(&ports.upstream.clients.settings.scalar_root_path),
+        log: tool.map(|call| call.log.logging()),
         backend: ports,
         context,
         servers: OnceCell::new(),
-        data,
+        data: tool
+            .map(|call| call.request_data.clone())
+            .unwrap_or_default(),
     };
     let Some(key) = &ops.context.user_api_key_auth else {
         return Err(failure("missing caller"));
@@ -138,19 +147,19 @@ pub(super) async fn dispatch(
         agents: OnceCell::new(),
         skills: OnceCell::new(),
     };
-    let caller = caller_scope(key);
     let tools = Virtual {
         context: HandlerContext {
-            caller: &caller,
+            caller: &caller_scope(key),
             ports: &subjects,
             scope: &McpRequestScope::default(),
             settings: &subjects.settings,
             operations: &ops,
         },
-        guardrails,
+        guardrails: tool.map(|call| call.guardrail_context),
     };
     invoke(&tools, &ops, action).await
 }
+
 fn caller_scope(key: &Auth) -> CallerScope {
     let identity = key_identity(key);
     CallerScope {
@@ -190,13 +199,38 @@ async fn invoke(tools: &Virtual<'_>, ops: &Gateway<'_>, action: Action<'_>) -> D
         }
     };
     response.map_err(|error| match error {
-        VirtualError::Handler(handler) => Failure::Http {
-            status: handler.status_code().as_u16(),
-            detail: JsonValue::String(handler.to_string()),
-            headers: BTreeMap::new(),
-        },
+        VirtualError::Handler(handler) => Failure::from(handler),
         other @ (VirtualError::Build(_) | VirtualError::Log(_) | VirtualError::MissingAuth) => {
             failure(other)
         }
     })
+}
+
+impl From<SearchHandlerError> for Failure {
+    fn from(handler: SearchHandlerError) -> Self {
+        if let SearchHandlerError::Port(port) = &handler
+            && let Some(error) = port.gateway.as_deref()
+        {
+            match error {
+                GatewayError::Execution(source) => return Self::from(source.as_ref()),
+                GatewayError::Http { status, detail } => {
+                    return Self::Http {
+                        status: *status,
+                        detail: detail.clone(),
+                        headers: BTreeMap::new(),
+                    };
+                }
+                GatewayError::Guardrail(hook) => return Self::from(hook.clone()),
+                GatewayError::UpstreamAuth(challenge) => {
+                    return Self::UpstreamAuth(challenge.clone());
+                }
+                GatewayError::Mcp { .. } | GatewayError::Other { .. } => {}
+            }
+        }
+        Self::Http {
+            status: handler.status_code().as_u16(),
+            detail: JsonValue::String(handler.detail()),
+            headers: BTreeMap::new(),
+        }
+    }
 }

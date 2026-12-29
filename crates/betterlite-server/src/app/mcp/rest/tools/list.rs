@@ -29,7 +29,8 @@ impl ToolListPorts for Ports {
         let guard = Guard(Arc::clone(&self.hooks), request.user_auth);
         let scan = self.scan().await;
         let logging = catalog_log(self, &guard, request.raw_headers, &scan);
-        let server = ServerListing::from(request);
+        let mut server = ServerListing::from(request);
+        server.resolve_byok(self).await?;
         Box::pin(server.list_server_tools(&self.upstream.listing, &logging)).await
     }
     fn filter_allowed_tools(&self, mut tools: Vec<MCPTool>, server: &MCPServer) -> Vec<MCPTool> {
@@ -89,8 +90,9 @@ impl ToolListPorts for Ports {
     fn aggregate_server_key(&self, server: &MCPServer) -> String {
         merge::aggregate_server_key(server, &self.mcp.core.registry.prefixes)
     }
-    fn reject_client(&self, headers: &RawHeaders, auth: &Auth) -> Result<(), Error> {
-        let allowlist = allowlist_from_settings(&self.state.shared.proxy_config.general_settings);
+    async fn reject_client(&self, headers: &RawHeaders, auth: &Auth) -> Result<(), Error> {
+        let settings = &self.state.shared.general_settings.state;
+        let allowlist = allowlist_from_settings(&settings.config.lock().await.general_settings);
         let mut raw = HeaderMap::new();
         for (key, value) in headers.items() {
             let name = HeaderName::try_from(key).map_err(|error| Error::Port(error.to_string()))?;
@@ -99,9 +101,12 @@ impl ToolListPorts for Ports {
             raw.append(name, entry);
         }
         let check = reject_disallowed_client(allowlist.as_ref(), &raw, Some(auth));
-        check.map_err(|error| Error::Http {
+        let Err(error) = check else { return Ok(()) };
+        let body = serde_json::from_value(error.detail)
+            .map_err(|source| Error::Port(source.to_string()))?;
+        Err(Error::Http {
             status: error.status,
-            detail: RestDetail::Text(error.detail.to_string()),
+            detail: RestDetail::Client(body),
         })
     }
     fn virtual_tool_definitions(&self) -> Vec<VirtualToolDefinition> {

@@ -25,6 +25,7 @@ use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
 use betterlite_server_mcp::mcp::ops_auth::ServerAuth;
 use betterlite_server_mcp::mcp::ops_execution::call::CallToolRequest;
+use betterlite_server_mcp::mcp::ops_execution::logging::ToolCallLog;
 use betterlite_server_mcp::mcp::ops_execution::types::{Call, RequestData};
 use betterlite_server_mcp::mcp::ops_execution::virtual_dispatch::VirtualCall;
 use betterlite_server_mcp::mcp::ops_gateway::backend::{
@@ -89,7 +90,7 @@ macro_rules! discover {
 }
 // Both gateway entry points forward the same credentials, but only a logged call can omit arguments.
 macro_rules! invoke {
-    ($ports:ident, $variant:ident, $kind:ident, $call:ident, $server:expr, $guardrails:expr) => {{
+    ($ports:ident, $variant:ident, $kind:ident, $call:ident, $server:expr, $guardrails:expr, $root:expr, $log:expr) => {{
         let input = Invocation::$variant($kind {
             name: $call.name,
             arguments: $call.arguments,
@@ -101,23 +102,29 @@ macro_rules! invoke {
             oauth2_headers: $call.credentials.oauth2_headers,
             raw_headers: $call.credentials.raw_headers,
             client_ip: $call.credentials.client_ip,
-            root_path: &$ports.upstream.clients.settings.scalar_root_path,
+            root_path: $root,
             scalar_root_path: &$ports.upstream.clients.settings.scalar_root_path,
             guardrail_context: $guardrails,
             request_data: $call.request_data,
             wire_compat: $call.wire_compat,
             start_time: $call.start_time,
         });
-        execute($ports, input).await.map_err(failure)
+        execute($ports, input, $log).await.map_err(Error::from)
     }};
 }
 type CatalogReply = Result<AggregateToolListing<MCPTool>, Error>;
+type ToolReply = Result<ToolCallResult, Error>;
+type Progress<'call> = Option<&'call dyn ProgressSink>;
 type VirtualReply = Result<Option<CallToolResult>, Error>;
 type ResourceReply = Result<ReadResourceResult, Error>;
 
 #[async_trait]
 impl GatewayBackend for Ports {
     async fn list_tools(&self, call: ListingCall<'_>, _log: bool) -> CatalogReply {
+        let root = &self.upstream.clients.settings.scalar_root_path;
+        self.list_at_root(call, root).await
+    }
+    async fn list_at_root(&self, call: ListingCall<'_>, root: &str) -> CatalogReply {
         let store = rows(self).map_err(failure)?;
         let cipher = &self.mcp.core.registry.parts.cipher;
         let db = store.as_ref().map(|rows| Database { rows, cipher });
@@ -130,13 +137,14 @@ impl GatewayBackend for Ports {
             .map(|(key, value)| (key.clone(), value.expose_secret().to_owned()));
         let headers = expanded.collect();
         let logging = catalog_log(self, &guard, &headers, &scan);
-        let ops = catalog(self, db.as_ref(), Some(&logging));
-        let input = request(self, call);
+        let ops = catalog(self, db.as_ref(), Some(&logging), root);
+        let input = request(root, call);
         Box::pin(ops.tools(&input)).await.map_err(failure)
     }
     async fn discover(&self, kind: DiscoveryKind, call: ListingCall<'_>) -> DiscoveryItems {
-        let ops = catalog(self, None, None);
-        Box::pin(ops.discover(kind, &request(self, call))).await
+        let root = &self.upstream.clients.settings.scalar_root_path;
+        let ops = catalog(self, None, None, root);
+        Box::pin(ops.discover(kind, &request(root, call))).await
     }
     async fn call_scope(&self, mut call: ScopedCall<'_>) -> Result<Vec<MCPServer>, Error> {
         call.client_ip = None;
@@ -166,20 +174,23 @@ impl GatewayBackend for Ports {
     async fn read_resource(&self, mut call: DetailCall<'_>, url: Url) -> ResourceReply {
         discover!(self, read_resource, call, url)
     }
-    async fn call_tool(
-        &self,
-        call: ToolCall<'_>,
-        _progress: Option<&dyn ProgressSink>,
-    ) -> Result<ToolCallResult, Error> {
-        invoke!(self, Logged, CallToolRequest, call, None, None)
+    async fn call_tool(&self, call: ToolCall<'_>, _progress: Progress<'_>) -> ToolReply {
+        let root = &self.upstream.clients.settings.scalar_root_path;
+        invoke!(self, Logged, CallToolRequest, call, None, None, root, None)
     }
-    async fn execute_tool(
+    async fn execute_tool(&self, call: ExecuteCall<'_>, _progress: Progress<'_>) -> ToolReply {
+        let root = &self.upstream.clients.settings.scalar_root_path;
+        self.execute_with_log(call, root, None).await
+    }
+    async fn execute_with_log(
         &self,
         call: ExecuteCall<'_>,
-        _progress: Option<&dyn ProgressSink>,
-    ) -> Result<ToolCallResult, Error> {
+        root: &str,
+        log: Option<&dyn ToolCallLog>,
+    ) -> ToolReply {
         let server = call.requested_server_id.as_deref();
-        invoke!(self, Direct, Call, call, server, call.guardrail_context)
+        let guardrails = call.guardrail_context;
+        invoke!(self, Direct, Call, call, server, guardrails, root, log)
     }
     async fn dispatch_virtual(&self, call: VirtualCall<'_>) -> VirtualReply {
         let context = OperationContext {

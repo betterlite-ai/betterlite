@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_auth::auth_route_patterns::canonical::{RequestRouteSource, get_request_route};
@@ -31,6 +31,10 @@ use betterlite_server_management::pre_call::failure::PreCallFailure;
 use betterlite_server_management::pre_call::key::PreCallKey;
 use betterlite_server_management::pre_call::ports::PreCallPorts;
 use betterlite_server_management::pre_call::rewrites::write_queue_time;
+
+// Routes that log rejected requests keep the initialized state while callbacks run.
+#[derive(Clone, Default)]
+pub struct HookLog(pub Arc<Mutex<Option<LoggingState>>>);
 
 impl<K: PreCallKey> PreCallStep<K> {
     // the stand-in every B1100 route module builds until B8804 hands it the production ports
@@ -77,18 +81,32 @@ impl<K: PreCallKey> PreCallStep<K> {
         tags_before: &mut Option<BTreeSet<String>>,
     ) -> Result<PreCallOutput, PreCallError> {
         let started = SystemTime::now();
-        let (mut final_data, mut logging) = self.front_half(data, input, started).await?;
+        let (mut final_data, logging) = self.front_half(data, input, started).await?;
         final_data = merge_guardrails(self, final_data, rate_limited_model).await;
         self.ports.compression.arm(&mut final_data).await;
         record_tags(&final_data, tags_before);
         prefetch(self, &final_data);
+        let mut local = Some(logging);
+        let slot = input.request.extensions.get::<HookLog>();
+        if let Some(log) = slot {
+            *log.0.lock().unwrap_or_else(PoisonError::into_inner) = local.take();
+        }
         final_data = hook(self, final_data, input).await?;
         check_added_tags(self, &final_data, input, tags_before).await?;
         attach(self, &mut final_data, input).await;
-        finish(self, &mut final_data, &mut logging)?;
+        let mut guard = slot.map(|log| log.0.lock().unwrap_or_else(PoisonError::into_inner));
+        let pending = guard.as_deref_mut().unwrap_or(&mut local);
+        let mut state = pending.take().ok_or_else(|| PreCallError {
+            failure: internal(String::from("Missing pre-call logging state")),
+            data: final_data.clone(),
+        })?;
+        if let Err(error) = finish(self, &mut final_data, &mut state) {
+            *pending = Some(state);
+            return Err(error);
+        }
         Ok(PreCallOutput {
             data: final_data,
-            logging,
+            logging: state,
         })
     }
 

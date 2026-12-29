@@ -69,12 +69,12 @@ impl Scope for &Ports {
         access::permissions(self, &server.fields.server_id, key).await
     }
 }
-pub(super) fn request<'call>(ports: &'call Ports, call: ListingCall<'call>) -> Request<'call> {
+pub(super) const fn request<'call>(root: &'call str, call: ListingCall<'call>) -> Request<'call> {
     Request {
         headers: call.headers,
         names: call.names,
         client_ip: call.client_ip,
-        root_path: &ports.upstream.clients.settings.scalar_root_path,
+        root_path: root,
         proxy_mode: call.proxy_mode,
     }
 }
@@ -82,12 +82,13 @@ pub(super) fn catalog<'request>(
     ports: &'request Ports,
     db: Option<&'request Database<'request>>,
     logging: Option<&'request dyn CatalogLogging>,
+    root: &'request str,
 ) -> Operations<impl Backend + 'request, impl Credentials + 'request, &'request Ports, Disabled> {
     let registry = &ports.mcp.core.registry;
     let credentials = StoredCredentials {
         rows: db.map(|source| source.rows),
         cipher: &registry.parts.cipher,
-        byok: byok(ports, db, &ports.upstream.clients.settings.scalar_root_path),
+        byok: byok(ports, db, root),
         resolve: move |server: MCPServer, auth: Option<Auth>, mut tokens: PrefetchedCredentials| async move {
             let user = key_identity(auth.as_ref()?).user_id?;
             let token = tokens.remove(&server.fields.server_id);
@@ -109,8 +110,13 @@ pub(super) fn catalog<'request>(
         timeout: ports.upstream.listing.timeout,
     }
 }
+use super::guard::{Guard, catalog_log};
+use secrecy::ExposeSecret as _;
+use std::sync::Arc;
+
+pub(super) struct WarmUp<'call>(pub &'call Ports, pub &'call str, pub Option<&'call str>);
 #[async_trait]
-impl ToolWarmUp for &Ports {
+impl ToolWarmUp for WarmUp<'_> {
     async fn list_before_call(
         &self,
         server: &MCPServer,
@@ -121,17 +127,26 @@ impl ToolWarmUp for &Ports {
         let request = Request {
             headers: HeaderInput { ..*headers },
             names: None,
-            client_ip: None,
-            root_path: &self.upstream.clients.settings.scalar_root_path,
+            client_ip: self.2,
+            root_path: self.1,
             proxy_mode: false,
         };
-        let store = rows(self)
+        let ports = self.0;
+        let store = rows(ports)
             .inspect_err(|error| tracing::warn!(%error))
             .ok()
             .flatten();
-        let cipher = &self.mcp.core.registry.parts.cipher;
+        let cipher = &ports.mcp.core.registry.parts.cipher;
         let db = store.as_ref().map(|rows| Database { rows, cipher });
-        let ops = catalog(self, db.as_ref(), None);
+        let guard = Guard(Arc::clone(&ports.hooks), headers.auth);
+        let scan = ports.scan().await;
+        let raw = headers
+            .raw
+            .iter()
+            .map(|(key, value)| (key.clone(), value.expose_secret().to_owned()))
+            .collect();
+        let logging = catalog_log(ports, &guard, &raw, &scan);
+        let ops = catalog(ports, db.as_ref(), Some(&logging), self.1);
         Box::pin(ops.warm_up(Some(server), tool_name, allowed, &request)).await;
     }
 }
