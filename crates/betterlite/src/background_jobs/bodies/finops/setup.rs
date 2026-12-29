@@ -20,9 +20,11 @@ use super::super::super::ports::{
 };
 use super::FinopsExports;
 use super::engines::{FocusEngines, ProductionEngine, ProductionError};
-use super::{GeneralCapacity, Memberships, VantageLoggers, event_lists, vantage_list};
+use super::{
+    GeneralCapacity, Memberships, VantageLoggers, event_lists, logger_entry, vantage_list,
+};
 use crate::deployment_sync::callbacks::{
-    CallbackEntry, CallbackEvent, CallbackList, CallbackLists, CallbackState,
+    CallbackEntry, CallbackEvent, CallbackList, CallbackLists, CallbackState, PendingLoggers,
 };
 use crate::job_scheduler::BoxFuture;
 use crate::lifespan::ports::Env;
@@ -105,6 +107,7 @@ struct DeploymentLists {
     original: Registry,
     events: VantageEvents,
     cached: Mutex<Option<Instance>>,
+    pending: PendingLoggers,
 }
 
 #[must_use]
@@ -117,6 +120,7 @@ pub fn bind(
         original,
         events,
         cached: Mutex::default(),
+        pending: PendingLoggers::default(),
     });
     if lists.events.yaml.requested {
         lists.publish(None, environment);
@@ -129,7 +133,7 @@ pub fn bind(
 impl DeploymentLists {
     fn current(&self) -> Memberships {
         let mut current = self.events.yaml.clone();
-        for (list, entry) in self.original.entries() {
+        for (list, entry) in self.pending.merged(self.original.entries()) {
             current.add(list, entry);
         }
         current
@@ -168,7 +172,7 @@ impl DeploymentLists {
 
 impl CallbackLists for DeploymentLists {
     fn entries(&self) -> Vec<(CallbackList, CallbackEntry)> {
-        let mut entries = self.original.entries();
+        let mut entries = self.pending.merged(self.original.entries());
         let Some(logger) = self.concrete() else {
             return entries;
         };
@@ -192,14 +196,26 @@ impl CallbackLists for DeploymentLists {
     fn add_from_environment(&self, name: &str, event: CallbackEvent, environment: &Env) {
         if name == VANTAGE_CALLBACK {
             self.publish(Some(event), environment);
+            self.add_custom_logger(name, event);
+            return;
         }
         self.add_custom_logger(name, event);
+        let mut current = self.current();
+        for list in event_lists(event) {
+            if self.events.loggers.has_registered_in(vantage_list(list)) {
+                current.add(list, logger_entry(VANTAGE_CALLBACK));
+            }
+        }
+        let before = current.entries.clone();
+        current.event(name, event, false);
+        self.pending.record(&current.entries, &before);
     }
 
     fn remove_entry(&self, list: CallbackList, entry: &CallbackEntry) {
         if self.concrete().as_ref() == Some(entry) {
             let _removed = self.events.loggers.remove_from_list(vantage_list(list));
         } else {
+            self.pending.remove(list, entry);
             self.original.remove_entry(list, entry);
         }
     }

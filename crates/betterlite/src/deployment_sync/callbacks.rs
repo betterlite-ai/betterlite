@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::sections::settings::JsonValue;
@@ -183,6 +183,43 @@ impl CallbackState {
         let mut displaced = previous.displaced;
         displaced.extend(missing_from(&before, &after));
         Registration { added, displaced }
+    }
+}
+
+// The first deployment sync precedes server logger resolution. Keep its slots until removal.
+#[derive(Default)]
+pub(crate) struct PendingLoggers {
+    slots: Mutex<Vec<(CallbackList, CallbackEntry)>>,
+}
+
+impl PendingLoggers {
+    pub(crate) fn merged(
+        &self,
+        mut entries: Vec<(CallbackList, CallbackEntry)>,
+    ) -> Vec<(CallbackList, CallbackEntry)> {
+        let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        let pending = missing_from(&slots, &entries);
+        entries.extend(pending);
+        entries
+    }
+
+    pub(crate) fn record(
+        &self,
+        after: &[(CallbackList, CallbackEntry)],
+        before: &[(CallbackList, CallbackEntry)],
+    ) {
+        let added = missing_from(after, before);
+        self.slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(added);
+    }
+
+    pub(crate) fn remove(&self, list: CallbackList, entry: &CallbackEntry) {
+        self.slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(key, item)| *key != list || item != entry);
     }
 }
 
