@@ -144,6 +144,7 @@ oracle_cases:
   - tools/oracle/cases/ui/chat-app/responses-chat-with-mcp-app.yaml
 deviations: []
 out_of_scope:
+  - "MCP result hooks and logging callbacks on /mcp/proxy tool calls (VirtualLogging::build Details without a logger, LiteLLM operations.py result hook): B10704. This task keeps main's logging there."
   - "The route handlers: B8592. The transport behavior: B8720 to B8727. The /v1/mcp/sessions routes over the SessionRegistry this task stores: B9950."
 pitfalls:
   - "Mounting inside the auth layers would answer 401 before the MCP handler can send its own challenge with a WWW-Authenticate header, which breaks every OAuth MCP client."
