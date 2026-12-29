@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::{Extension, Router, http::StatusCode};
 use betterlite_config::sections::settings::JsonValue;
@@ -9,6 +11,7 @@ use betterlite_router::cooldown_state::record::CooldownRecord;
 use betterlite_router::cooldown_state::settings::Settings;
 use betterlite_router::cooldown_state::shared::{CooldownWriteFuture, SharedCooldowns};
 use betterlite_router::cooldown_state::store::StoreCooldowns;
+use betterlite_router::routing_read_batch::local::{LocalTier, ReadTierSettings, TierState};
 use betterlite_router::routing_read_batch::store::BatchReadFuture;
 use betterlite_router::routing_state_store::test_support::FakeRedis;
 use betterlite_router::routing_value_store::RouteKey;
@@ -366,6 +369,32 @@ async fn evict_before_promotion() {
     let message = exhausted(&reader, "emb", "37", COOLING).await;
     assert!(message.contains(r#""z0""#));
     assert!(message.contains(r#""a""#));
+}
+
+#[rstest]
+#[case::disabled(0, [None, None])]
+#[case::only_last(1, [None, Some(11)])]
+#[case::both(2, [Some(37), Some(11)])]
+fn cooldown_tier_capacity(#[case] max_entries: usize, #[case] kept: [Option<u32>; 2]) {
+    let tier = LocalTier {
+        settings: ReadTierSettings {
+            backfill_ttl_seconds: 600.0_f64,
+            read_expiry_seconds: 1.0_f64,
+            max_entries,
+            max_last_reads: 2,
+        },
+        clock: Arc::new(|| 3.0_f64),
+        state: Mutex::new(TierState::default()),
+    };
+    let keys = ["z", "a"].map(|id| RouteKey::parse(&format!("deployment:{id}:cooldown")).unwrap());
+    let fetched = BTreeMap::from([(keys[0].clone(), 37_u32), (keys[1].clone(), 11_u32)]);
+    tier.backfill(&keys, &fetched);
+    assert_eq!(tier.batch_get(&keys), kept);
+    assert_eq!(tier.apply(&keys[1..], &[None], &fetched), [Some(11)]);
+    assert_eq!(tier.batch_get(&keys), kept);
+    let merged = tier.apply(&keys, &[None, None], &fetched);
+    assert_eq!(merged, [Some(37), Some(11)]);
+    assert_eq!(tier.batch_get(&keys), kept);
 }
 
 struct DelayedRead {
