@@ -25,6 +25,7 @@ betterlite-secret-managers = { path = "../betterlite-secret-managers" }
 betterlite-sigv4 = { path = "../betterlite-sigv4" }
 bytes = "1.12.1"
 cookie_store = { version = "0.22.1", default-features = false }
+dec_from_char = "=0.2.1"
 encoding_rs = "0.8.42"
 futures-util = { version = "0.3.34", default-features = false, features = ["async-await", "sink"] }
 hex.workspace = true
@@ -48,12 +49,10 @@ serde-saphyr.workspace = true
 serde_json = { version = "1.0.154", features = ["raw_value"] }
 sha2.workspace = true
 thiserror.workspace = true
+time = "0.3.55"
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time"] }
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake", "rustls-tls-native-roots"] }
 tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
-tower = { workspace = true, features = ["util"] }
-tower-http = { version = "0.6.11", features = ["decompression-deflate", "decompression-gzip"] }
 tower-service = "0.3.3"
 tracing.workspace = true
 unicode-normalization = "0.1.26"
@@ -78,6 +77,7 @@ rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs"
 rstest = "=0.27.0"
 tempfile = "3.27.0"
 tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
 tracing-subscriber.workspace = true
 
 [lints]

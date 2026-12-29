@@ -1,8 +1,5 @@
 task: B10668
 deviations:
-  - what: An HTTPS proxy with a scoped IPv6 address fails before CONNECT.
-    why: Rustls cannot verify a scoped IP identity. Removing the scope would change the TLS server name that HTTPX passes to its backend.
-    link: https://github.com/encode/httpcore/blob/1.0.9/httpcore/_sync/connection.py#L149-L156
   - what: A late provider 401 leaves a newer cached bearer intact when the rejected bearer has already been replaced.
     why: The SDK clears the current token unconditionally. Checking the rejected bearer prevents a delayed response from discarding a successful concurrent refresh and starting a redundant exchange.
     link: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L225-L229
@@ -12,10 +9,4 @@ deviations:
   - what: Exchange requests advertise gzip and deflate. HTTPX can also advertise optional Brotli and Zstandard decoders.
     why: The shared transport enables gzip and deflate. Advertising an unavailable decoder could cause an otherwise valid token response to reach the JSON parser still compressed.
     link: https://github.com/encode/httpx/blob/0.28.1/httpx/_client.py#L305-L313
-  - what: The HTTPS exchange decoder handles a single lowercase gzip or zlib-wrapped deflate encoding. Mixed-case and stacked encodings can leave a body compressed, and raw deflate can cause a body read error.
-    why: The shared streaming decoder enforces bounded decompression and lacks HTTPX's case folding, multi-decoder chain and raw deflate retry.
-    link: https://github.com/encode/httpx/blob/0.28.1/httpx/_models.py#L699-L719
-  - what: Direct and tunneled exchanges verify the origin and any TLS proxy with the configured SSL_CERT_FILE or the workspace WebPKI roots. They do not read SSL_CERT_DIR or inherit a custom reqwest builder's trust store.
-    why: The HTTPX exchange has its own verified TLS context. The shared Rust TLS loader accepts a bounded PEM bundle and does not implement OpenSSL certificate directory lookup.
-    link: https://github.com/encode/httpx/blob/0.28.1/httpx/_config.py#L32-L40
 kept_bugs: []

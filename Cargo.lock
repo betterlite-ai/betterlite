@@ -977,12 +977,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
-name = "berkit"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f7056dfee90262eb8022462ddd5116c8df3d080a66a09d3970cb8b5cc77e6d4"
-
-[[package]]
 name = "betterlite"
 version = "0.1.0"
 dependencies = [
@@ -1645,10 +1639,8 @@ dependencies = [
  "betterlite-secret-managers",
  "betterlite-secrets",
  "betterlite-sigv4",
- "certpath",
  "chrono",
  "deadpool-postgres",
- "dec_from_char",
  "derive_more",
  "fancy-regex 0.19.2",
  "indexmap 2.14.2",
@@ -2285,6 +2277,7 @@ dependencies = [
  "bytes",
  "cookie_store",
  "crc32fast",
+ "dec_from_char",
  "encoding_rs",
  "futures-util",
  "h2",
@@ -2313,12 +2306,11 @@ dependencies = [
  "sha2 0.11.1",
  "tempfile",
  "thiserror",
+ "time",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite 0.30.0",
  "tokio-util",
- "tower",
- "tower-http",
  "tower-service",
  "tracing",
  "tracing-subscriber",
@@ -2345,6 +2337,7 @@ dependencies = [
  "betterlite-config",
  "betterlite-http",
  "libfuzzer-sys",
+ "time",
  "url",
 ]
 
@@ -6451,16 +6444,6 @@ dependencies = [
  "jobserver",
  "libc",
  "shlex 2.0.1",
-]
-
-[[package]]
-name = "certpath"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e6ee1bf2435e433b18d895ebb15009b20104414b77fd53b269f46f1aa100cff7"
-dependencies = [
- "berkit",
- "x509kit",
 ]
 
 [[package]]
@@ -13667,15 +13650,6 @@ dependencies = [
  "rusticata-macros",
  "thiserror",
  "time",
-]
-
-[[package]]
-name = "x509kit"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3512012031455a5f5e01bfe872cff459dd05a0325dd32db8b1654e32e12eb49e"
-dependencies = [
- "berkit",
 ]
 
 [[package]]

@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::str;
 
 use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::proxy::bypass::resolve_httpx;
 use betterlite_config::types::ProxyTrust;
 use libfuzzer_sys::fuzz_target;
 use url::Url;
@@ -22,7 +21,5 @@ fuzz_target!(|bytes: &[u8]| {
     };
     if let Ok(url) = Url::parse("https://api.example.com/v1") {
         let _route = policy.route(&url);
-        let httpx = resolve_httpx(&environment);
-        let _exchange = httpx.route(&url);
     }
 });

@@ -9,13 +9,6 @@ pub trait WorkloadIdentityTransport: Send + Sync {
         &self,
         request: OutboundRequest,
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send;
-
-    fn send_exchange(
-        &self,
-        request: OutboundRequest,
-    ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
-        self.send_buffered(request)
-    }
 }
 
 impl WorkloadIdentityTransport for ProxiedClient {
@@ -24,12 +17,5 @@ impl WorkloadIdentityTransport for ProxiedClient {
         request: OutboundRequest,
     ) -> Result<UpstreamResponse, TransportError> {
         Self::send_buffered(self, request).await
-    }
-
-    async fn send_exchange(
-        &self,
-        request: OutboundRequest,
-    ) -> Result<UpstreamResponse, TransportError> {
-        UpstreamResponse::from_exchange(self, request).await
     }
 }
