@@ -10,6 +10,9 @@ use betterlite_config::types::Config;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::source::CatalogStore;
+use betterlite_router::adaptive_classification::config::AdaptiveRouterPreferences;
+use betterlite_router::adaptive_classification::request_type::RequestType;
+use betterlite_router::bandit_math::initial_cell;
 use betterlite_router::capability_classifier::service::CapabilityRequest;
 use betterlite_router::complexity_scoring::decision::RoutingDecisionCause;
 use betterlite_router::llm_classifier::outcome::ClassifierOutcome;
@@ -21,6 +24,7 @@ use betterlite_router::tier_definitions::checks::ClassifierKind;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use rstest::rstest;
+use rust_decimal::Decimal;
 use tracing::Level;
 use tracing::instrument::WithSubscriber as _;
 
@@ -46,7 +50,8 @@ async fn catalog_start_includes_db() {
     assert!(Arc::ptr_eq(&slot, &state.shared.strategies));
     let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
     parts.entries = serde_json::from_str(
-        r#"[{"model_name":"small","litellm_params":{"model":"openai/gpt-4o-mini","output_cost_per_token":0.001}},
+        r#"[{"model_name":"small","litellm_params":{"model":"openai/gpt-4o-mini","output_cost_per_token":0.001,
+                "tiered_pricing":[{"range":[0,100],"cache_creation_input_token_cost_above_1hr":0.002}]}},
             {"model_name":"from-db","model_info":{"id":"db-id","db_model":true},
              "litellm_params":{"model":"auto_router/adaptive_router","tags":["tenant"],
                 "adaptive_router_config":{"available_models":["small"]}}}]"#,
@@ -70,11 +75,89 @@ async fn catalog_start_includes_db() {
     assert_eq!(held[0][0].available_models, ["small"]);
 }
 
-#[tokio::test]
-async fn catalog_start_drops_duplicate() {
+fn with_catalog(entries: &str) -> Arc<ServerState> {
     let state = state_for(&config("model_list: []"));
     let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
-    parts.entries = serde_json::from_str(
+    parts.entries = serde_json::from_str(entries).unwrap();
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    state
+}
+
+#[tokio::test]
+async fn catalog_start_bad_adaptive() {
+    let state = with_catalog(
+        r#"[{"model_name":"good","model_info":{"id":"a","db_model":true},
+        "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}},
+        {"model_name":"broken","model_info":{"id":"b","db_model":true},
+        "litellm_params":{"model":"auto_router/adaptive_router"}},
+        {"model_name":"good","model_info":{"id":"c","db_model":true},
+        "litellm_params":{"model":"auto_router/adaptive_router"}}]"#,
+    );
+    start(&state).await.unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 2);
+    assert_eq!(catalog.id_index.get("a"), Some(&0));
+    assert!(!catalog.id_index.contains_key("b"));
+    assert_eq!(catalog.id_index.get("c"), Some(&1));
+    let live = state.shared.strategies.get().unwrap();
+    let snapshots = live.registration.published.load().adaptive_snapshots();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(snapshots[0][0].router_name, "good");
+}
+
+#[tokio::test]
+async fn catalog_start_strict_adaptive() {
+    let state = with_catalog(
+        r#"[{"model_name":"configured","model_info":{"id":"a"},
+        "litellm_params":{"model":"auto_router/adaptive_router"}}]"#,
+    );
+    let error = start(&state).await.unwrap_err();
+    assert!(matches!(error, ServerError::StrategyRegistration(_)));
+    assert!(state.shared.strategies.get().is_none());
+}
+
+#[tokio::test]
+async fn catalog_start_surviving_facts() {
+    let state = with_catalog(
+        r#"[{"model_name":"choice","model_info":{"id":"auto","db_model":true},
+        "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}},
+        {"model_name":"small","model_info":{"id":"bad","db_model":true,"input_cost_per_token":9,
+         "adaptive_router_preferences":{"quality_tier":1}},"litellm_params":{"model":"auto_router/quality_router"}},
+        {"model_name":"small","model_info":{"id":"ok","db_model":true,"input_cost_per_token":2,
+         "adaptive_router_preferences":{"quality_tier":3}},"litellm_params":{"model":"openai/gpt-4o"}}]"#,
+    );
+    start(&state).await.unwrap();
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models.len(), 2);
+    assert!(!catalog.id_index.contains_key("bad"));
+    let live = state.shared.strategies.get().unwrap();
+    let snapshots = live.registration.published.load().adaptive_snapshots();
+    let choice = &snapshots[0][0];
+    assert_eq!(
+        choice.model_costs,
+        [("small".to_owned(), Decimal::from(2_i32))]
+    );
+    let preferences = AdaptiveRouterPreferences {
+        quality_tier: 3,
+        strengths: Vec::new(),
+    };
+    let expected = initial_cell(&preferences, RequestType::General).unwrap();
+    let general = choice
+        .cells
+        .iter()
+        .find(|cell| cell.request_type == RequestType::General)
+        .unwrap();
+    assert_eq!(general.alpha.to_bits(), expected.alpha.to_bits());
+}
+
+#[tokio::test]
+async fn catalog_start_drops_duplicate() {
+    let state = with_catalog(
         r#"[{"model_name":"judge","model_info":{"id":"first","db_model":true},
           "litellm_params":{"model":"auto_router/quality_router","tags":["blue"],
             "quality_router_config":{"available_models":[],"default_model":"small"}}},
@@ -82,25 +165,27 @@ async fn catalog_start_drops_duplicate() {
           "litellm_params":{"model":"auto_router/quality_router","tags":["blue"],
             "quality_router_config":{"available_models":[],"default_model":"large"}}},
             {"model_name":"ordinary","model_info":{"id":"third","db_model":true},
-          "litellm_params":{"model":"openai/gpt-4o"}}]"#,
-    )
-    .unwrap();
-    assert!(
-        state
-            .shared
-            .router
-            .install(ProxyRouter::build(parts).unwrap())
+          "litellm_params":{"model":"openai/gpt-4o"}},
+            {"model_name":"broken","model_info":{"id":"fourth","db_model":true},
+          "litellm_params":{"model":"auto_router/adaptive_router"}},
+            {"model_name":"routes","model_info":{"id":"sem","db_model":true},
+          "litellm_params":{"model":"auto_router/semantic",
+              "auto_router_config":"{\"routes\":[{\"name\":\"ordinary\",\"utterances\":[\"hello\"]}]}",
+              "auto_router_default_model":"ordinary","auto_router_embedding_model":"embed"}}]"#,
     );
     start(&state).await.unwrap();
     let snapshot = state.shared.router.get().unwrap().catalog_snapshot();
-    assert_eq!(snapshot.models.len(), 2);
+    assert_eq!(snapshot.models.len(), 3);
     assert_eq!(snapshot.id_index.get("first"), Some(&0));
     assert!(!snapshot.id_index.contains_key("second"));
     assert_eq!(snapshot.id_index.get("third"), Some(&1));
+    assert!(!snapshot.id_index.contains_key("fourth"));
+    assert_eq!(snapshot.id_index.get("sem"), Some(&2));
     let live = state.shared.strategies.get().unwrap();
     let registered = live.registration.published.load_full();
     assert_eq!(registered.quality.entries["judge"].len(), 1);
     assert_eq!(registered.quality.entries["judge"][0].tags, ["blue"]);
+    assert_eq!(registered.semantic.entries["routes"].len(), 1);
 }
 
 fn config(yaml: &str) -> Config {
@@ -113,19 +198,10 @@ fn config(yaml: &str) -> Config {
 
 #[tokio::test]
 async fn catalog_start_keeps_key_errors() {
-    let state = state_for(&config("model_list: []"));
-    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
-    parts.entries = serde_json::from_str(
+    let state = with_catalog(
         r#"[{"model_name":"from-db","model_info":{"unknown_catalog_key":"private"},
              "litellm_params":{"model":"auto_router/adaptive_router",
              "adaptive_router_config":{"available_models":["small"]}}}]"#,
-    )
-    .unwrap();
-    assert!(
-        state
-            .shared
-            .router
-            .install(ProxyRouter::build(parts).unwrap())
     );
     let error = start(&state).await.unwrap_err();
     assert!(!error.to_string().contains("private"));

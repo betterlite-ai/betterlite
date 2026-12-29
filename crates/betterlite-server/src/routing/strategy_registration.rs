@@ -4,18 +4,20 @@ mod persistence;
 mod tests;
 
 use std::collections::BTreeMap;
+use std::slice;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use arc_swap::ArcSwap;
 use betterlite_models::decisions::Json;
 use betterlite_router::bandit_math::sampler::QualitySampler;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
 use betterlite_router::router_predicates::kinds::deployment_tags;
 use betterlite_router::routing_plugins::TierPlugins;
 use betterlite_router::semantic_router::service::RouteEmbedder;
-use betterlite_router::strategy_registration::declarations::{Declarations, Marker};
+use betterlite_router::strategy_registration::declarations::{
+    Declarations, Marker, MarkerDeployment,
+};
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::strategy_registration::registry::{Registries, StrategyKey};
 use betterlite_router::strategy_registration::{Ports, StrategyRegistration};
@@ -108,15 +110,25 @@ fn install(
             .unwrap_or_else(PoisonError::into_inner)
     });
     let live = Arc::new(live_strategies(state, tasks));
-    if let Some(declared) = startup_declarations(state)? {
+    let mut retry = false;
+    while let Some(declared) = startup_declarations(state)? {
         let snapshot = router
             .as_ref()
             .map(|installed| installed.catalog_snapshot());
-        let rejected = register_configured(&live.registration, &declared, snapshot.as_deref())
-            .map_err(|source| ServerError::StrategyRegistration(Box::new(source)))?;
-        if !rejected.is_empty() {
-            remove_rejected(state, &rejected);
+        let rejected =
+            register_configured(&live.registration, &declared, snapshot.as_deref(), retry)
+                .map_err(|source| ServerError::StrategyRegistration(Box::new(source)))?;
+        if rejected.is_empty() {
+            break;
         }
+        remove_rejected(state, &rejected);
+        // Only semantic routers are independent of catalog prices and preferences. Keep their running indexes.
+        let mut clean = Registries::default();
+        clean
+            .semantic
+            .clone_from(&live.registration.published.load().semantic);
+        live.registration.published.store(Arc::new(clean));
+        retry = true;
     }
     if state.shared.strategies.set(Arc::clone(&live)).is_err() {
         tracing::warn!(
@@ -126,17 +138,15 @@ fn install(
     Ok(live)
 }
 
-fn remove_rejected(state: &ServerState, rejected: &[String]) {
+fn remove_rejected(state: &ServerState, rejected: &BTreeMap<usize, String>) {
     let Some(router) = state.shared.router.get() else {
         return;
     };
     let mut catalog = (*router.catalog_snapshot()).clone();
-    for id in rejected {
-        if let Some(index) = catalog.id_index.get(id).copied() {
-            catalog.remove(id, index);
-            state.shared.router.budgets.released(id);
-            router.discovery.delete(id);
-        }
+    for (index, id) in rejected.iter().rev() {
+        catalog.remove(id, *index);
+        state.shared.router.budgets.released(id);
+        router.discovery.delete(id);
     }
     *router
         .catalog
@@ -170,43 +180,65 @@ fn tier_plugins(state: &ServerState) -> BTreeMap<StrategyKey, TierPlugins> {
     plugins
 }
 
-// the startup strategy pass; a router whose classifier cannot call its model stays unregistered and answers as before
+fn pending(deployment: &MarkerDeployment) -> bool {
+    if let Marker::Complexity(complexity) = &deployment.marker
+        && let Some(kind) = pending_classifier(complexity)
+    {
+        tracing::warn!(
+            model_name = %deployment.key.model_name,
+            classifier_type = %kind.name(),
+            "complexity router not registered: its classifier has no production completion yet"
+        );
+        return true;
+    }
+    false
+}
+
 fn register_configured<E>(
     registration: &StrategyRegistration<E>,
     declared: &Declarations,
     catalog: Option<&DeploymentCatalog>,
-) -> Result<Vec<String>, RegistrationError>
+    retry: bool,
+) -> Result<BTreeMap<usize, String>, RegistrationError>
 where
     E: RouteEmbedder + 'static,
 {
     let mut rows = catalog
         .into_iter()
         .flat_map(|value| &value.models)
-        .filter(|spec| strategy_model(spec).is_some());
-    let mut rejected = Vec::new();
-    for deployment in &declared.markers {
-        let row = rows.next();
-        if let Marker::Complexity(complexity) = &deployment.marker
-            && let Some(kind) = pending_classifier(complexity)
-        {
-            tracing::warn!(
-                model_name = %deployment.key.model_name,
-                classifier_type = %kind.name(),
-                "complexity router not registered: its classifier has no production completion yet"
-            );
+        .enumerate()
+        .filter(|(_, spec)| strategy_model(spec).is_some());
+    // Dedicated entries take precedence over complexity companions. Isolate each deferred failure by row.
+    let (dedicated, others): (Vec<_>, Vec<_>) = declared
+        .markers
+        .iter()
+        .map(|deployment| (deployment, rows.next()))
+        .partition(|(deployment, _)| matches!(deployment.marker, Marker::Adaptive(_)));
+    let mut rejected = BTreeMap::new();
+    for (deployment, row) in dedicated.into_iter().chain(others) {
+        if (retry && matches!(deployment.marker, Marker::Semantic(_))) || pending(deployment) {
             continue;
         }
-        if let Err(error) = registration.upsert(None, deployment, &declared.facts) {
-            let Some(id) = row
-                .filter(|spec| spec.model_info.get("db_model") == Some(&Json::Bool(true)))
-                .and_then(DeploymentSpec::id)
+        let result = if matches!(deployment.marker, Marker::Adaptive(_)) {
+            registration.finalize_adaptive(slice::from_ref(deployment), &declared.facts)
+        } else {
+            registration
+                .upsert(None, deployment, &declared.facts)
+                .map(drop)
+        };
+        if let Err(error) = result {
+            let Some((index, id)) = row
+                .filter(|(_, spec)| spec.model_info.get("db_model") == Some(&Json::Bool(true)))
+                .and_then(|(index, spec)| spec.id().map(|id| (index, id)))
             else {
                 return Err(error);
             };
             tracing::warn!(%error, id, "dropping invalid database router");
-            rejected.push(id.to_owned());
+            rejected.insert(index, id.to_owned());
         }
     }
-    registration.finalize_adaptive(&declared.markers, &declared.facts)?;
+    if rejected.is_empty() {
+        registration.finalize_adaptive(&declared.markers, &declared.facts)?;
+    }
     Ok(rejected)
 }
