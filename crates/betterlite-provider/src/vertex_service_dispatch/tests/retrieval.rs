@@ -59,6 +59,13 @@ fn retrieval_validates_aliases_even_with_a_primary_credential() {
     assert!(error.to_string().contains("vertex_ai_credentials"));
 }
 
+#[test]
+fn retrieval_loads_boolean_custom_endpoint() {
+    let params: Params = serde_json::from_str(r#"{"custom_endpoint":true}"#).unwrap();
+    let prepared = Retrieval::deployment(&VertexSettings::default(), &params, true).unwrap();
+    assert!(prepared.custom_endpoint);
+}
+
 #[rstest]
 #[case::rag(
     Backend::Rag,
