@@ -264,6 +264,18 @@ def test_settings_empty_fallbacks() -> None:
     assert context.get_settings()["context_window_fallbacks"] == []
     context.update_settings(fallbacks=[])
     assert context.get_settings()["fallbacks"] == []
+    regular.context_window_fallbacks = []
+    regular.reset()
+    assert regular.get_settings()["context_window_fallbacks"] == []
+
+
+def test_settings_direct_fallback(routers: tuple[Router, Peer]) -> None:
+    router, reference = routers
+    router.fallbacks = []
+    reference.fallbacks = []
+    router.set_model_list([])
+    reference.set_model_list([])
+    assert router.get_settings()["fallbacks"] == reference.get_settings()["fallbacks"] == []
 
 
 @pytest.mark.usefixtures("provider")
