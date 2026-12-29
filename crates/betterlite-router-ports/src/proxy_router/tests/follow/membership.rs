@@ -668,6 +668,12 @@ fn follow_overlap_token_limits() {
         source: Arc::new(Arc::clone(&router)),
     };
     assert_eq!(limits.max_input_tokens(spec, "service"), Some(22));
+    let mut supplied = spec.clone();
+    supplied.model_info.insert(
+        "base_model".to_owned(),
+        Json::Text("azure/other".to_owned()),
+    );
+    assert_eq!(limits.max_input_tokens(&supplied, "service"), Some(22));
     assert_eq!(group(&router, "service").unwrap().providers, ["openai"]);
     assert_eq!(
         router.model_info("azure/x", None).unwrap()["max_input_tokens"],
