@@ -90,12 +90,7 @@ where
         let follow_up = NoFileSearch;
         let searches = NoFileSearch;
         let service = self.service((&follow_up, &searches));
-        let result = service
-            .run(&prepared)
-            .await
-            .map_err(|error| InterceptionError {
-                message: error.to_string(),
-            })?;
+        let result = service.run(&prepared).await?;
         match result {
             ResponsesMcpDispatchResult::Direct => Ok(Interception::Continue(())),
             ResponsesMcpDispatchResult::Handled(handled) => match handled.answer {
@@ -118,22 +113,19 @@ where
     async fn file_search(&self, args: &FileSearchArgs<'_>, _context: ()) -> InterceptionResult<()> {
         let Some((follow_up, searches)) = &self.search else {
             return Err(InterceptionError {
+                source: None,
                 message: String::from(FILE_SEARCH_ENTRY),
             });
         };
         let prepared = self.search_input(args).await?;
         let service = self.service((follow_up, searches));
-        match service
-            .run(&prepared)
-            .await
-            .map_err(|error| InterceptionError {
-                message: error.to_string(),
-            })? {
+        match service.run(&prepared).await? {
             ResponsesMcpDispatchResult::FileSearch(found) => {
                 Ok(Interception::Handled(Box::new(file_search_answer(*found))))
             }
             ResponsesMcpDispatchResult::Direct | ResponsesMcpDispatchResult::Handled(_) => {
                 Err(InterceptionError {
+                    source: None,
                     message: String::from("the emulated file search dispatch did not run its loop"),
                 })
             }
@@ -180,9 +172,7 @@ where
                 permission_context: None,
             })
             .await
-            .map_err(|error| InterceptionError {
-                message: error.to_string(),
-            })?;
+            .map_err(InterceptionError::caused_by)?;
         Ok(discovered.tools)
     }
 }
@@ -199,6 +189,7 @@ impl ResponsesFollowUp for NoFileSearch {
         _request: FollowUpRequest<'_>,
     ) -> Result<ResponsesApiResponse, InterceptionError> {
         Err(InterceptionError {
+            source: None,
             message: String::from(FILE_SEARCH_ENTRY),
         })
     }
@@ -213,6 +204,7 @@ impl VectorStoreSearches for NoFileSearch {
         _request: SearchRequest<'_>,
     ) -> Result<VectorStoreSearchResponse, InterceptionError> {
         Err(InterceptionError {
+            source: None,
             message: String::from(FILE_SEARCH_ENTRY),
         })
     }

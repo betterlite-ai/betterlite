@@ -105,9 +105,7 @@ where
                 permission_context: None,
             })
             .await
-            .map_err(|error| InterceptionError {
-                message: error.to_string(),
-            })?;
+            .map_err(InterceptionError::caused_by)?;
         let tags = input::tag_texts(&discovered.context.request_tags);
         let execution = input::execution(args.kwargs, tags, guardrails, self.logging())?;
         Ok(ResponsesMcpDispatchInput {
@@ -177,6 +175,7 @@ where
         dispatch: &ResponsesMcpDispatchInput,
     ) -> Result<CreateLive, InterceptionError> {
         let context = call_context(dispatch).ok_or_else(|| InterceptionError {
+            source: None,
             message: String::from("litellm_metadata must be a mapping to stream a gateway round"),
         })?;
         live::answer(

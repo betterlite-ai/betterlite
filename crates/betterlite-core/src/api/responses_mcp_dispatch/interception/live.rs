@@ -58,9 +58,7 @@ pub(super) fn answer(
         timeout: deps.timeout,
         cancellation: CancellationToken::new(),
     })
-    .map_err(|error| InterceptionError {
-        message: error.to_string(),
-    })?;
+    .map_err(InterceptionError::caused_by)?;
     Ok(CreateLive {
         setup: deps.setup,
         source: Box::new(LiveLoop { inner }),

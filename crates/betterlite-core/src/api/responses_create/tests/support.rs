@@ -769,9 +769,7 @@ impl Gateway {
         }
         handled(label)
             .map(|created| Interception::Handled(Box::new(created)))
-            .map_err(|error| InterceptionError {
-                message: error.to_string(),
-            })
+            .map_err(InterceptionError::caused_by)
     }
 
     fn record_mcp(&self, args: &DispatchArgs<'_>) {

@@ -1,4 +1,5 @@
 use std::error::Error as StdError;
+use std::sync::Arc;
 
 use crate::api::assistant_records::error::class_name;
 use crate::api::response_id_traversal::response_id::ResponseRewriteError;
@@ -6,6 +7,8 @@ use crate::api::responses_chat_call::error::AsyncCallError;
 use crate::api::responses_compact_call::error::CompactFailure;
 use crate::api::responses_create_http::error::CreateError as HttpCreateError;
 use crate::api::responses_create_http::error::ParamError as HttpParamError;
+use crate::api::responses_mcp_discovery::error::ResponsesMcpDiscoveryError as DiscoveryError;
+use crate::api::responses_mcp_dispatch::error::ResponsesMcpDispatchError as DispatchError;
 use crate::api::responses_parameters::error::{
     ResponsesParametersError, UNSUPPORTED_PARAMS_STATUS,
 };
@@ -27,6 +30,51 @@ use thiserror::Error;
 #[error("{message}")]
 pub struct InterceptionError {
     pub message: String,
+    // CreateInterception has one error type, but each deployment supplies its own port failures.
+    #[source]
+    pub(crate) source: Option<Arc<dyn StdError + Send + Sync>>,
+}
+
+impl InterceptionError {
+    pub(crate) fn caused_by<E>(source: E) -> Self
+    where
+        E: StdError + Send + Sync + 'static,
+    {
+        Self {
+            message: source.to_string(),
+            source: Some(Arc::new(source)),
+        }
+    }
+
+    #[must_use]
+    pub fn discovery_failure<Port>(&self) -> Option<&Port>
+    where
+        Port: StdError + Send + Sync + 'static,
+    {
+        let cause = self.source.as_deref()?;
+        match cause.downcast_ref::<DiscoveryError<Port>>()? {
+            DiscoveryError::Listing(error) | DiscoveryError::AllowedServers(error) => Some(error),
+            DiscoveryError::Preparation(_) => None,
+        }
+    }
+}
+
+impl<Create, Follow> From<DispatchError<Create, Follow, InterceptionError>> for InterceptionError
+where
+    Create: StdError + Send + Sync + 'static,
+    Follow: StdError + Send + Sync + 'static,
+{
+    fn from(error: DispatchError<Create, Follow, Self>) -> Self {
+        // A second listing already crossed the interception boundary. Keep its discovery source.
+        let message = error.to_string();
+        if let DispatchError::Refetch(cause) = error {
+            return Self { message, ..cause };
+        }
+        Self {
+            message,
+            source: Some(Arc::new(error)),
+        }
+    }
 }
 #[derive(Debug, Error)]
 #[error("{message}")]

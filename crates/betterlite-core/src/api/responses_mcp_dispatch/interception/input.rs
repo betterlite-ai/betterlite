@@ -46,9 +46,7 @@ pub(super) fn request_tools(
     };
     let mut converted: Vec<ResponsesTool> = Vec::with_capacity(found.len());
     for tool in found {
-        converted.push(transcode(tool).map_err(|error| InterceptionError {
-            message: error.to_string(),
-        })?);
+        converted.push(transcode(tool).map_err(InterceptionError::caused_by)?);
     }
     Ok(Some(converted))
 }
@@ -154,9 +152,7 @@ pub(super) fn execution(
     logging: DispatchLogging,
 ) -> Result<DispatchExecution, InterceptionError> {
     let principal = match execution_auth(kwargs)? {
-        Some(found) => transcode(&found).map_err(|error| InterceptionError {
-            message: error.to_string(),
-        })?,
+        Some(found) => transcode(&found).map_err(InterceptionError::caused_by)?,
         None => PrincipalFacts::default(),
     };
     let search = SearchAuthorization {
@@ -203,9 +199,7 @@ pub(super) fn context(
 ) -> Result<McpRequestContext<UserAPIKeyAuth>, InterceptionError> {
     let auth = discovery_auth(kwargs)?;
     let request = discovery_request(kwargs, auth, model)?;
-    McpRequestContext::resolve(&request, tools, settings).map_err(|error| InterceptionError {
-        message: error.to_string(),
-    })
+    McpRequestContext::resolve(&request, tools, settings).map_err(InterceptionError::caused_by)
 }
 
 // {**kwargs, "metadata": metadata, "model": model} as the tool round's guardrail lookup reads it (L351-L353)
@@ -218,11 +212,8 @@ pub(super) fn guardrail_context(
 ) -> Result<BTreeMap<String, Json>, InterceptionError> {
     let mut request = discovery_request(kwargs, None, model)?;
     request.metadata = named_metadata(metadata);
-    let resolved = McpRequestContext::resolve(&request, tools, settings).map_err(|error| {
-        InterceptionError {
-            message: error.to_string(),
-        }
-    })?;
+    let resolved = McpRequestContext::resolve(&request, tools, settings)
+        .map_err(InterceptionError::caused_by)?;
     Ok(guardrail_fields(&resolved.guardrail_context))
 }
 

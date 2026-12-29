@@ -36,12 +36,8 @@ pub(super) fn prompt_object(body: &Object) -> Json {
 
 pub(super) fn auth(value: &JsonValue) -> Result<UserAPIKeyAuth, InterceptionError> {
     let fields: BTreeMap<String, JsonData> =
-        transcode(&decision_json(value)).map_err(|error| InterceptionError {
-            message: error.to_string(),
-        })?;
-    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).map_err(|error| InterceptionError {
-        message: error.to_string(),
-    })
+        transcode(&decision_json(value)).map_err(InterceptionError::caused_by)?;
+    UserAPIKeyAuth::construct(AuthInput::Dict(fields)).map_err(InterceptionError::caused_by)
 }
 
 fn metadata_fields<Value>(
@@ -88,9 +84,7 @@ pub(super) fn secret_fields(
         None | Some(JsonValue::Null) => Ok(None),
         Some(value) => transcode(value)
             .map(Some)
-            .map_err(|error| InterceptionError {
-                message: error.to_string(),
-            }),
+            .map_err(InterceptionError::caused_by),
     }
 }
 
@@ -109,9 +103,7 @@ where
         None | Some(JsonValue::Null) => Ok(None),
         Some(found) => transcode(found)
             .map(Some)
-            .map_err(|error| InterceptionError {
-                message: error.to_string(),
-            }),
+            .map_err(InterceptionError::caused_by),
     }
 }
 
