@@ -1,7 +1,7 @@
 import json
 from base64 import b64encode
-from collections.abc import Coroutine, Generator, MutableMapping
-from contextlib import contextmanager
+from collections.abc import Coroutine, Mapping, MutableMapping
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Final, Generic, Literal, Protocol, TypeAlias, TypeVar, overload
 
@@ -16,7 +16,6 @@ from betterlite._completion.completion import MODEL
 from betterlite._endpoints.payload import FILE_KEY, plain_value
 from betterlite._responses import stream as responses
 from betterlite._router import calls
-from betterlite._router_types import RouterRateLimitError
 from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._text.text import sync_answer, text_from_chat, text_stream
 from betterlite.batches._create_retrieve import LiteLLMBatch
@@ -58,20 +57,6 @@ MODELS: Final[dict[str, type[BaseModel]]] = {
     **dict.fromkeys(("aretrieve_container_file", "aupload_container_file"), ct.ContainerFileObject),
     "adelete_container_file": ct.DeleteContainerFileResponse,
 }
-_Limit: TypeAlias = tuple[str, float, bool, list[str], list[str]]
-_LIMIT: Final[TypeAdapter[_Limit]] = TypeAdapter(_Limit)
-
-@contextmanager
-def selection_errors() -> Generator[None, None, None]:
-    try:
-        yield
-    except _native.NativeError as error:
-        failure = calls.FAILURE.validate_json(str(error))
-        if failure["type"] != "RouterRateLimitError" or "message" not in failure:
-            raise calls.router_error(error) from error
-        model, delay, checks, cooling, ids = _LIMIT.validate_json(failure["message"])
-        raise RouterRateLimitError(model, cooldown_time=delay, enable_pre_call_checks=checks,
-                                   cooldown_list=cooling, model_ids=ids) from error
 
 class ResponseEvents(responses.BaseResponsesAPIStreamingIterator):
     def __init__(self, source: _native.NativeRouterChatStream) -> None:
@@ -121,6 +106,20 @@ def metadata_value(value: CallValue) -> dict[str, JsonValue]:
     fields = dict(METADATA.validate_python(value))
     encoded = METADATA.dump_json(fields, serialize_as_any=True, fallback=dict[str, object])
     return JSON_OBJECT.validate_json(encoded)
+
+def call_defaults(supplied: Mapping[str, CallValue] | None, timeout: float | None,
+                  caching_groups: list[tuple[str, ...]] | None) -> dict[str, CallValue]:
+    options: dict[str, CallValue] = {} if supplied is None else dict(supplied)
+    raw = options.pop("metadata", None)
+    memo: dict[int, CallValue] = {}  # SDK exceptions cannot be reconstructed by deepcopy.
+    match options.get("mock_response"):
+        case u.ModelResponseStream() | Exception() as mock:
+            memo[id(mock)] = mock
+        case object():
+            pass
+    fields: Metadata = {} if raw is None else deepcopy(METADATA.validate_python(raw))
+    fields["caching_groups"] = deepcopy(caching_groups)
+    return {"timeout": timeout, "max_retries": 0, **deepcopy(options, memo), "metadata": fields}
 
 def chat_arguments(model: str | None, stream: CallValue, kwargs: dict[str, CallValue],
                    defaults: dict[str, CallValue]) -> str:

@@ -10,10 +10,10 @@ from pydantic_core import to_json
 import betterlite
 from betterlite._completion.arguments import JSON_OBJECT, CallValue, messages_value
 from betterlite._native import NativeError, NativeRouter, NativeRouterCatalog
-from betterlite._router import endpoint_table, settings
-from betterlite._router.calls import Messages, native_errors
+from betterlite._router import settings
+from betterlite._router.calls import FAILURE, Messages, native_errors, router_error
 from betterlite.types import router as models
-from betterlite.types.router import CatalogRow, Deployment, RetryPolicy
+from betterlite.types.router import CatalogRow, Deployment, RetryPolicy, RoutingStrategy
 from betterlite.types.utils.base import Dumpable, InitValue
 
 
@@ -21,12 +21,13 @@ class _Span(Protocol):
     def is_recording(self) -> bool: ...
 
 _ARGS, _GROUPS, _ALIAS = "routing_strategy_args", "routing_groups", "model_group_alias"
-_Value: TypeAlias = InitValue | models.RoutingStrategy
-_View: TypeAlias = dict[str, JsonValue | RetryPolicy | dict[str, RetryPolicy]]
+_Value: TypeAlias = InitValue | RoutingStrategy
+_View: TypeAlias = dict[str, JsonValue | RoutingStrategy | RetryPolicy | dict[str, RetryPolicy]]
 _Field: TypeAlias = BaseModel | JsonValue | _Span
 _Bucket: TypeAlias = Mapping[str, _Field | Mapping[str, _Field]]
-_Request: TypeAlias = Mapping[str, JsonValue | _Bucket | models.RoutingStrategy | set[str] | _Span]
+_Request: TypeAlias = Mapping[str, JsonValue | _Bucket | RoutingStrategy | set[str] | _Span]
 _PARENT: Final = "litellm_parent_otel_span"
+_Limit: TypeAlias = tuple[str, float, bool, list[str], list[str]]
 _Rows: TypeAlias = list[dict[str, JsonValue]]
 _Catalog: TypeAlias = tuple[list[CatalogRow], set[str], settings.Attributes]
 _ROWS: Final[TypeAdapter[_Rows]] = TypeAdapter(_Rows)
@@ -34,11 +35,25 @@ _ACCESS: Final[TypeAdapter[dict[str, list[str]]]] = TypeAdapter(dict[str, list[s
 _CATALOG: Final[TypeAdapter[_Catalog]] = TypeAdapter(_Catalog)
 _ROW: Final[TypeAdapter[CatalogRow]] = TypeAdapter(CatalogRow)
 _INFO: Final[TypeAdapter[dict[str, JsonValue] | None]] = TypeAdapter(dict[str, JsonValue] | None)
-_TEXT: Final[TypeAdapter[str | None]] = TypeAdapter(str | None)
 _NAMES: Final[TypeAdapter[list[str]]] = TypeAdapter(list[str])
 _FOUND: Final[TypeAdapter[bool]] = TypeAdapter(bool)
 _DEPLOYMENT: Final[TypeAdapter[Deployment | None]] = TypeAdapter(Deployment | None)
 _GROUP: Final[TypeAdapter[models.ModelGroupInfo | None]] = TypeAdapter(models.ModelGroupInfo | None)
+_LIMIT: Final[TypeAdapter[_Limit]] = TypeAdapter(_Limit)
+
+@contextmanager
+def _selection_errors() -> Generator[None, None, None]:
+    try:
+        yield
+    except NativeError as error:
+        failure = FAILURE.validate_json(str(error))
+        if failure["type"] != "RouterRateLimitError" or "message" not in failure:
+            raise router_error(error) from error
+        model, delay, checks, cooling, ids = _LIMIT.validate_json(failure["message"])
+        raise models.RouterRateLimitError(
+            model, cooldown_time=delay, enable_pre_call_checks=checks,
+            cooldown_list=cooling, model_ids=ids,
+        ) from error
 
 def _selection(model: str, messages: Messages | None, inputs: str | list[JsonValue] | None,
                request: _Request, *, specific: bool | None) -> str:
@@ -70,17 +85,8 @@ def _selection(model: str, messages: Messages | None, inputs: str | list[JsonVal
 
 class RouterCatalog:
     _native_router: NativeRouter
-    _prefix: str | None = None
+    routing_strategy: RoutingStrategy | str | None
     routing_strategy_args: dict[str, JsonValue] | None
-
-    @property
-    def tag_routing_prefix(self) -> str | None:
-        return self._prefix
-
-    @tag_routing_prefix.setter
-    def tag_routing_prefix(self, value: str | None) -> None:
-        if self._prefix != value:
-            self.update_settings(tag_routing_prefix=value)
 
     def _init_catalog(self) -> None:
         cfg = settings.Attributes.model_validate(self, from_attributes=True)
@@ -95,20 +101,7 @@ class RouterCatalog:
             self.model_list, self.model_names, _ = _CATALOG.validate_json(live.attributes())
 
     def _write(self, name: str, value: _Value) -> None:
-        candidate = {name: value}
-        if name == "timeout" and (t := settings.Attributes.model_validate(candidate).timeout) <= -1:
-            raise ValueError(f"timeout failed: timeout is a negative number of seconds: {int(t)}")
-        before = JSON_OBJECT.validate_json(self._catalog.get_settings())
-        try:
-            self._publish(to_json(((name, value),)).decode())
-            raw = JSON_OBJECT.validate_json(self._catalog.get_settings())
-            candidate[name] = value if name == _ALIAS else raw.get(name)
-            cfg = settings.Attributes.model_validate(candidate)
-        except (NativeError, ValueError):
-            # Native validation can reject a setting after storing it in the shared map.
-            if name in before and JSON_OBJECT.validate_json(self._catalog.get_settings()) != before:
-                self._publish(to_json(((name, before[name]),)).decode())
-            raise
+        cfg = settings.Attributes.publish(self._catalog, self._publish, name, value)
         if name == "timeout":
             self.timeout = cfg.timeout
         elif name == "num_retries":
@@ -188,10 +181,9 @@ class RouterCatalog:
     def get_model_names(self, team_id: str | None = None) -> list[str]:
         names: list[str] = []
         for item in self.get_model_list():
-            row = _ROW.validate_python(item)
-            info = row["model_info"]
+            info = _ROW.validate_python(item)["model_info"]
             if not (team := info.get("team_id")):
-                names.append(row["model_name"])
+                names.append(str(item["model_name"]))
             elif team == team_id and (public := info.get("team_public_model_name")):
                 names.append(str(public))
         return names
@@ -232,8 +224,18 @@ class RouterCatalog:
             self._publish(to_json(((_ALIAS, aliases),)).decode())
         return settings.AliasOrder(aliases)
 
-    def _strategy(self, name: str | None, args: _Value, saved: dict[str, JsonValue] | None) -> None:
+    def _strategy(self, name: str | None, saved: dict[str, JsonValue] | None,
+                  update: Mapping[str, _Value] | None = None) -> None:
         active = JSON_OBJECT.validate_json(self._catalog.get_settings())["routing_strategy"]
+        installed = name == active and name in settings.SELECTORS
+        if update is None and name != "lar1" and (not installed or saved is None):
+            return
+        args = saved if update is None else update.get(_ARGS)
+        if update is not None and _ARGS in update:
+            if args is None and name in settings.ARG_SELECTORS:
+                raise TypeError("routing_strategy_args must be a mapping")
+            if name == "latency-based-routing":
+                settings.LatencyArgs.model_validate(args)
         # The first argument initializes the selector. The last two control reactivation.
         baseline = saved if active != name else (dict[str, JsonValue]() if saved is None else None)
         pairs = (("routing_strategy", name), (_ARGS, args), (_ARGS, baseline), (_ARGS, saved))
@@ -255,19 +257,18 @@ class RouterCatalog:
                     self._publish(to_json(((name, args),) * 2).decode())
                     self.routing_strategy_args = args
                 elif name == "routing_strategy":
-                    requested = _TEXT.validate_json(to_json(value))
+                    requested = settings.STRATEGY.validate_json(to_json(value))
                     if strategy != requested:
-                        self._strategy(requested, kwargs.get(_ARGS), args)
+                        self._strategy(requested, args, kwargs)
                     self.routing_strategy = strategy = requested
                 elif name in settings.Attributes.model_fields or name == "optional_pre_call_checks":
                     self._write(name, value)
-            if args != cfg.routing_strategy_args and (args is not None or strategy == "lar1"):
-                self._strategy(strategy, args, args)
+            if args != cfg.routing_strategy_args:
+                self._strategy(settings.normalize_strategy(strategy), args)
             if strategy != cfg.routing_strategy or _GROUPS in kwargs:
                 self._sync_aliases()
                 source: Mapping[str, _Value] = kwargs if _GROUPS in kwargs else self.get_settings()
-                groups = source[_GROUPS]
-                self._publish(to_json(((_GROUPS, groups),)).decode())
+                self._publish(to_json(((_GROUPS, source[_GROUPS]),)).decode())
 
     def get_available_deployment(
         self, model: str, messages: Messages | None = None,
@@ -277,7 +278,7 @@ class RouterCatalog:
     ) -> CatalogRow:
         options: _Request = {} if request_kwargs is None else request_kwargs
         text = _selection(model, messages, input, options, specific=specific_deployment)
-        with endpoint_table.selection_errors():
+        with _selection_errors():
             return _ROW.validate_json(self._catalog.available_deployment(text))
 
     async def async_get_available_deployment(
@@ -285,10 +286,9 @@ class RouterCatalog:
         input: str | list[JsonValue] | None = None,  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13287
         specific_deployment: bool | None = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13288
     ) -> CatalogRow:
-        with endpoint_table.selection_errors():
+        with _selection_errors():
             text = _selection(model, messages, input, request_kwargs, specific=specific_deployment)
-            result = await self._catalog.aavailable_deployment(text)
-        return _ROW.validate_json(result)
+            return _ROW.validate_json(await self._catalog.aavailable_deployment(text))
 
     def set_custom_routing_strategy(
         self, CustomRoutingStrategy: models.CustomRoutingStrategyBase,  # noqa: N803  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14719

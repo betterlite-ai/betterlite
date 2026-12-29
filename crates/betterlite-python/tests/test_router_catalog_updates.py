@@ -295,12 +295,12 @@ class TestCatalog:
             _ = router.max_retries
         assert "max_retries" not in after
 
-    def assert_latency(self, ttl: int) -> None:
+    def assert_latency(self, ttl: int, percentile: float | None = None) -> None:
         view = self.router.get_settings()
         assert self.router.routing_strategy == view["routing_strategy"] == LATENCY
         assert view["routing_strategy_args"] == {
             "ttl": ttl, "lowest_latency_buffer": 0, "max_latency_list_size": 10,
-            "ttft_percentile": None,
+            "ttft_percentile": percentile,
         }
 
     @pytest.fixture(autouse=False)
@@ -347,17 +347,22 @@ class TestCatalog:
         assert view["routing_strategy"] == LATENCY
         assert view["routing_strategy_args"] == router.routing_strategy_args == {"ttl": 10}
 
-    def test_settings_reinit_latency(self, latency: Router | Peer) -> None:
+    @pytest.mark.parametrize("percentile", [0.0, 1.5])
+    def test_settings_reinit_latency(self, latency: Router | Peer, percentile: float) -> None:
         latency.update_settings(timeout=5)
         latency.routing_strategy = "simple-shuffle"
         before = latency.get_settings()
         with pytest.raises(ValueError, match="ttft_percentile"):
             latency.update_settings(routing_strategy=LATENCY,
-                                    routing_strategy_args={"ttft_percentile": 1.5}, timeout=20)
+                                    routing_strategy_args={"ttft_percentile": percentile},
+                                    timeout=20)
         assert latency.get_settings() == before
         assert latency.routing_strategy == "simple-shuffle"
         assert latency.routing_strategy_args == {"ttl": 10}
         assert (latency.timeout, before["timeout"]) == (5, 5)
+        latency.update_settings(routing_strategy=LATENCY,
+                                routing_strategy_args={"ttft_percentile": 1})
+        self.assert_latency(3600, 1)
 
     @pytest.mark.parametrize("strategy", [LATENCY, cases.USAGE, "usage-based-routing-v2"])
     def test_settings_null_init(self, strategy: str) -> None:

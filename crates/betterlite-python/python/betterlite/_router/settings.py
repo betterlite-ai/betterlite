@@ -9,14 +9,15 @@ from typing import Annotated, Final, TypeAlias
 
 import pydantic
 from pydantic import BaseModel, ConfigDict, InstanceOf, JsonValue, TypeAdapter
+from pydantic_core import to_json
 from typing_extensions import NotRequired, TypedDict
 
 import betterlite
 from betterlite import _router_types as models
 from betterlite._completion import arguments
-from betterlite._completion.arguments import JSON, CallValue, response_format_value
+from betterlite._completion.arguments import JSON, JSON_OBJECT, CallValue, response_format_value
 from betterlite._completion.errors import UnsupportedCallArgumentError
-from betterlite._native import NativeRouter, NativeToolCalls
+from betterlite._native import NativeError, NativeRouter, NativeRouterCatalog, NativeToolCalls
 from betterlite._router import endpoint_table as table
 from betterlite._router_types import RouterGeneralSettings, RoutingStrategy
 from betterlite._settings.callbacks import Callback
@@ -24,13 +25,9 @@ from betterlite._settings.env import env_bool, env_str
 from betterlite.types.utils import ModelResponse, ModelResponseStream
 from betterlite.types.utils.base import InitValue
 
-__all__ = [
-    "CONTENT_FALLBACKS", "CONTEXT_FALLBACKS", "DEFAULT_GENERAL", "DEFAULT_TIMEOUT", "FALLBACKS",
-    "AliasOrder", "Attributes", "CallbackLists", "Fallbacks", "Omitted",
-    "Strategies", "call_defaults", "call_values", "deployment_id", "fallback_list",
-    "native_router", "normalize_strategy", "ptu_pricing", "settings_text", "timeouts",
-]
-
+ARG_SELECTORS: Final = ("latency-based-routing", "usage-based-routing", "usage-based-routing-v2")
+SELECTORS: Final = (*ARG_SELECTORS, "least-busy", "cost-based-routing")
+STRATEGY: Final[TypeAdapter[str | None]] = TypeAdapter(str | None)
 DEFAULT_GENERAL: Final[RouterGeneralSettings] = RouterGeneralSettings()
 DEFAULT_TIMEOUT: Final = 6000.0
 FALLBACKS: Final[list[JsonValue]] = []
@@ -73,24 +70,48 @@ class CallbackLists(BaseModel):
     success: InstanceOf[list[Callback]] = pydantic.Field(alias="_async_success_callback")
     failure: InstanceOf[list[Callback]] = pydantic.Field(alias="_async_failure_callback")
 
+class LatencyArgs(BaseModel):
+    ttft_percentile: float | None = pydantic.Field(default=None, gt=0, le=1)
+
 class Attributes(BaseModel):
     # Only model_fields_set participates in reads and writes, including explicit nulls.
-    num_retries: int = 0
+    num_retries: int | None = None
     max_retries: int | None = None
-    timeout: int | float = 0
+    timeout: int | float | None = None
     retry_policy: models.RetryPolicy | None = None
     fallbacks: Fallbacks = None
     context_window_fallbacks: Fallbacks = None
-    routing_strategy: str | None = None
-    allowed_fails: int = 0
-    cooldown_time: int | float = 0
-    retry_after: int = 0
+    routing_strategy: InstanceOf[RoutingStrategy] | str | None = None
+    allowed_fails: int | None = None
+    cooldown_time: int | float | None = None
+    retry_after: int | None = None
     model_group_alias: dict[str, str | models.RouterModelGroupAliasItem] | None = None
     model_group_retry_policy: dict[str, models.RetryPolicy] | None = None
     routing_strategy_args: dict[str, JsonValue] | None = None
     enable_tag_filtering: bool | None = None
     enable_weighted_failover: bool = False
     tag_routing_prefix: str | None = None
+
+    @classmethod
+    def publish(cls, catalog: NativeRouterCatalog, send: Callable[[str], str],
+                name: str, value: InitValue | RoutingStrategy) -> "Attributes":
+        candidate = {name: value}
+        if name == "timeout":
+            timeout = cls.model_validate(candidate).timeout
+            if timeout is not None and timeout <= -1:
+                message = f"timeout is a negative number of seconds: {int(timeout)}"
+                raise ValueError(f"timeout failed: {message}")
+        before = JSON_OBJECT.validate_json(catalog.get_settings())
+        try:
+            send(to_json(((name, value),)).decode())
+            if name != "model_group_alias":
+                candidate[name] = JSON_OBJECT.validate_json(catalog.get_settings()).get(name)
+            return cls.model_validate(candidate)
+        except (NativeError, ValueError):
+            # Native validation can reject a setting after storing it in the shared map.
+            if name in before and JSON_OBJECT.validate_json(catalog.get_settings()) != before:
+                send(to_json(((name, before[name]),)).decode())
+            raise
 
 class AliasOrder(Counter[str]):
     def __init__(self, aliases: dict[str, str | models.RouterModelGroupAliasItem] | None) -> None:
@@ -106,26 +127,6 @@ def fallback_list(
     # Only the omitted argument inherits the global list. A caller can explicitly pass [].
     rows = configured if supplied is default else supplied
     return Omitted() if rows is None else deepcopy(rows)
-
-def call_defaults(
-    supplied: Mapping[str, CallValue] | None, timeout: float | None,
-    caching_groups: list[tuple[str, ...]] | None,
-) -> dict[str, CallValue]:
-    memo: dict[int, CallValue] = {}  # SDK exceptions cannot be reconstructed by deepcopy.
-    match supplied:
-        case {"mock_response": ModelResponseStream() | Exception() as mock}:
-            memo[id(mock)] = mock
-        case object():
-            pass
-    params: dict[str, CallValue] = {} if supplied is None else dict(supplied)
-    raw = params.pop("metadata", None)
-    copied = deepcopy(params, memo)
-    copied.setdefault("timeout", timeout)
-    copied.setdefault("max_retries", 0)
-    fields: table.Metadata = {} if raw is None else deepcopy(table.METADATA.validate_python(raw))
-    fields["caching_groups"] = deepcopy(caching_groups)
-    copied["metadata"] = fields
-    return copied
 
 def timeouts(timeout: float | None) -> tuple[float, float | None, float | None, float | None]:
     configured: float | None = betterlite.request_timeout

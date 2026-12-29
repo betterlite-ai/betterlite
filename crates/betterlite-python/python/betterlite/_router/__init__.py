@@ -15,7 +15,7 @@ from betterlite._router import settings
 from betterlite._router.calls import Messages, RouterCalls, RouterStream, native_errors
 from betterlite._router.catalog import RouterCatalog
 from betterlite._router.chat import router_chat
-from betterlite._router.endpoint_table import chat_arguments
+from betterlite._router.endpoint_table import call_defaults, chat_arguments
 from betterlite._router.endpoints import RouterEndpoints
 from betterlite._router_types import RetryPolicy, RouterGeneralSettings, RouterModelGroupAliasItem
 from betterlite._settings.env import env_number
@@ -31,6 +31,7 @@ _KEY: Final[TypeAdapter[str]] = TypeAdapter(str)
 
 class Router(RouterCalls, RouterEndpoints, RouterCatalog):
     _normalize_strategy = staticmethod(settings.normalize_strategy)
+    timeout: float | None
 
     def __init__(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L772
         self,
@@ -107,6 +108,26 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         self.deployment_latency_map: dict[str, int] = {}
         text = settings.settings_text(
             _SIGNATURE, model_list=model_list, latencies=self.deployment_latency_map,
+            set_verbose=set_verbose, debug_level=debug_level,
+            ignore_invalid_deployments=ignore_invalid_deployments,
+            auto_router_capability_limit=auto_router_capability_limit,
+            fallback_access_check=fallback_access_check,
+            fallback_budget_check=fallback_budget_check,
+            enable_pre_call_checks=enable_pre_call_checks,
+            enable_tag_filtering=enable_tag_filtering,
+            tag_filtering_match_any=tag_filtering_match_any, tag_routing_prefix=tag_routing_prefix,
+            assistants_config=assistants_config, search_tools=search_tools,
+            guardrail_list=guardrail_list, plugins=plugins,
+            default_max_parallel_requests=default_max_parallel_requests,
+            # ast-grep-ignore: no-long-names
+            deployment_affinity_ttl_seconds=deployment_affinity_ttl_seconds,
+            model_group_affinity_config=model_group_affinity_config,
+            enable_health_check_routing=enable_health_check_routing,
+            # ast-grep-ignore: no-long-names
+            health_check_ignore_transient_errors=health_check_ignore_transient_errors,
+            # ast-grep-ignore: no-long-names
+            background_health_check_model_groups=background_health_check_model_groups,
+            provider_budget_config=provider_budget_config, alerting_config=alerting_config,
             redis_url=redis_url, redis_host=redis_host, redis_port=redis_port,
             redis_password=redis_password, redis_db=redis_db,
             cache_responses=cache_responses, cache_kwargs=cache_kwargs,
@@ -128,52 +149,10 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
             # ast-grep-ignore: no-long-names
             health_check_staleness_threshold=health_check_staleness_threshold,
             enable_weighted_failover=enable_weighted_failover,
-            set_verbose=set_verbose, debug_level=debug_level,
-            ignore_invalid_deployments=ignore_invalid_deployments,
-            auto_router_capability_limit=auto_router_capability_limit,
-            fallback_access_check=fallback_access_check,
-            fallback_budget_check=fallback_budget_check,
-            enable_pre_call_checks=enable_pre_call_checks,
-            enable_tag_filtering=enable_tag_filtering,
-            tag_filtering_match_any=tag_filtering_match_any, tag_routing_prefix=tag_routing_prefix,
-            assistants_config=assistants_config, search_tools=search_tools,
-            guardrail_list=guardrail_list, plugins=plugins,
-            default_max_parallel_requests=default_max_parallel_requests,
-            # ast-grep-ignore: no-long-names
-            deployment_affinity_ttl_seconds=deployment_affinity_ttl_seconds,
-            model_group_affinity_config=model_group_affinity_config,
-            enable_health_check_routing=enable_health_check_routing,
-            # ast-grep-ignore: no-long-names
-            health_check_ignore_transient_errors=health_check_ignore_transient_errors,
-            # ast-grep-ignore: no-long-names
-            background_health_check_model_groups=background_health_check_model_groups,
-            provider_budget_config=provider_budget_config, alerting_config=alerting_config,
         )
-        self._init_state(text, cache_kwargs, cache_responses=cache_responses)
-        self.set_verbose, self.debug_level = set_verbose, debug_level
-        self.ignore_invalid_deployments = ignore_invalid_deployments
-        self.auto_router_capability_limit = auto_router_capability_limit
-        self.fallback_access_check = fallback_access_check
-        self.fallback_budget_check = fallback_budget_check
-        self.enable_pre_call_checks = enable_pre_call_checks
-        self.enable_tag_filtering = enable_tag_filtering
-        self.tag_filtering_match_any, self._prefix = tag_filtering_match_any, tag_routing_prefix
-        self.default_max_parallel_requests = default_max_parallel_requests
-        self._init_tools(assistants_config, search_tools, guardrail_list, plugins)
-        # ast-grep-ignore: no-long-names
-        self.deployment_affinity_ttl_seconds = deployment_affinity_ttl_seconds
-        self.model_group_affinity_config = deepcopy(model_group_affinity_config)
-        self.enable_health_check_routing = enable_health_check_routing
-        # ast-grep-ignore: no-long-names
-        self.health_check_ignore_transient_errors = health_check_ignore_transient_errors
-        groups = background_health_check_model_groups  # ast-grep-ignore: no-long-names
-        self.background_health_check_model_groups = None if groups is None else frozenset(groups)
-        self.provider_budget_config = deepcopy(provider_budget_config)
-        self.alerting_config = alerting_config
-        self.default_litellm_params = settings.call_defaults(
+        self.default_litellm_params = call_defaults(
             default_litellm_params, timeout, caching_groups,
         )
-        self.chat = router_chat(self.default_litellm_params, self)
         self.num_retries = _DEFAULT_RETRIES if retries is None else retries
         self._retry_policy = (
             None if retry_policy is None else RetryPolicy.model_validate(retry_policy)
@@ -194,18 +173,31 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         self.routing_strategy_args = deepcopy(routing_strategy_args)
         self.router_general_settings = (RouterGeneralSettings() if router_general_settings is None
                                         else router_general_settings.model_copy(deep=True))
-        self._init_catalog()
-        self.apply_default_settings()
-
-    def _init_tools(self, assistants: models.AssistantsTypedDict | None,
-                    tools: list[models.SearchToolTypedDict] | None,
-                    guards: list[models.GuardrailTypedDict] | None,
-                    plugins: list[models.RoutingPlugin] | None) -> None:
-        self.assistants_config = assistants
-        tools, guards = deepcopy(tools), deepcopy(guards)
+        self.set_verbose, self.debug_level = set_verbose, debug_level
+        self.ignore_invalid_deployments = ignore_invalid_deployments
+        self.auto_router_capability_limit = auto_router_capability_limit
+        self.fallback_access_check = fallback_access_check
+        self.fallback_budget_check = fallback_budget_check
+        self.enable_pre_call_checks = enable_pre_call_checks
+        self.enable_tag_filtering = enable_tag_filtering
+        self.tag_filtering_match_any, self._prefix = tag_filtering_match_any, tag_routing_prefix
+        self.default_max_parallel_requests = default_max_parallel_requests
+        self.assistants_config, self.alerting_config = assistants_config, alerting_config
+        tools, guards = deepcopy(search_tools), deepcopy(guardrail_list)
         self.search_tools: list[models.SearchToolTypedDict] = [] if tools is None else tools
         self.guardrail_list: list[models.GuardrailTypedDict] = [] if guards is None else guards
         self.routing_plugins: list[models.RoutingPlugin] = [] if plugins is None else list(plugins)
+        # ast-grep-ignore: no-long-names
+        self.deployment_affinity_ttl_seconds = deployment_affinity_ttl_seconds
+        self.model_group_affinity_config = deepcopy(model_group_affinity_config)
+        self.enable_health_check_routing = enable_health_check_routing
+        # ast-grep-ignore: no-long-names
+        self.health_check_ignore_transient_errors = health_check_ignore_transient_errors
+        groups = background_health_check_model_groups  # ast-grep-ignore: no-long-names
+        self.background_health_check_model_groups = None if groups is None else frozenset(groups)
+        self.provider_budget_config = deepcopy(provider_budget_config)
+        self._init_state(text, cache_kwargs, cache_responses=cache_responses)
+        self.apply_default_settings()
 
     def _init_state(self, text: str, cache_kwargs: dict[str, JsonValue],
                     *, cache_responses: bool | None) -> None:
@@ -240,6 +232,8 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         self.fail_calls: defaultdict[str, int] = defaultdict(int)
         self.success_calls: defaultdict[str, int] = defaultdict(int)
         self.deployment_stats: dict[str, dict[str, JsonValue]] = {}
+        self.chat = router_chat(self.default_litellm_params, self)
+        self._init_catalog()
 
     @override
     def completion(
@@ -266,12 +260,21 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         pass
 
     @property
+    def tag_routing_prefix(self) -> str | None:
+        return self._prefix
+
+    @tag_routing_prefix.setter
+    def tag_routing_prefix(self, value: str | None) -> None:
+        self.update_settings(tag_routing_prefix=value)
+
+    @property
     def retry_policy(self) -> RetryPolicy | None:
         return self._retry_policy
 
     @retry_policy.setter
     def retry_policy(self, value: RetryPolicy | None) -> None:
-        self.update_settings(retry_policy=value)
+        with native_errors():
+            self._write("retry_policy", value)
 
     def flush_cache(self) -> None:
         betterlite.cache = None
@@ -292,6 +295,5 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         if key is not None:
             params["api_key"] = f"{_KEY.validate_python(key)[:2]}**********"
         return result
-
 
 _SIGNATURE: Final = inspect.signature(Router.__init__)
