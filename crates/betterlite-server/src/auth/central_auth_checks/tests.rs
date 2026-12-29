@@ -76,7 +76,6 @@ use crate::state::ServerState;
 use crate::virtual_key_auth::authorize;
 
 // a recognized route, so the auth chain runs before the marking handler
-const MODEL_ROUTE: &str = "/v1/files";
 const CHAT_ROUTE: &str = "/v1/chat/completions";
 const MASTER_KEY: &str = "secret-master-key";
 const PLAIN_KEY: &str = r#"{"user_id":"user-1","api_key":"sk-plain"}"#;
@@ -365,7 +364,7 @@ async fn mark_called(Extension(reached): Extension<Arc<AtomicBool>>) -> &'static
 fn application(config: &Config, rule: Arc<CentralAuthChecksRule>) -> Router {
     routes::tests::router(
         state_for(config),
-        Router::new().route(MODEL_ROUTE, post(mark_called)),
+        Router::new().route(CHAT_ROUTE, post(mark_called)),
         Router::new(),
     )
     .layer(Extension(rule))
@@ -374,7 +373,7 @@ fn application(config: &Config, rule: Arc<CentralAuthChecksRule>) -> Router {
 fn request_to(reached: &Arc<AtomicBool>) -> Request<Body> {
     let mut request = Request::builder()
         .method("POST")
-        .uri(MODEL_ROUTE)
+        .uri(CHAT_ROUTE)
         .header(header::AUTHORIZATION, "Bearer secret-master-key")
         .body(Body::empty())
         .expect("the request builds");
@@ -425,7 +424,7 @@ async fn production_gate_runs_the_checks() {
     let query = JsonObject::new();
     let checks_run = CommonChecksRun {
         token: &mut auth,
-        route: MODEL_ROUTE,
+        route: CHAT_ROUTE,
         method: Some("POST"),
         headers: &headers,
         query: &query,
