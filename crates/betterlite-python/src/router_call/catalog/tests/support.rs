@@ -58,6 +58,29 @@ pub(super) fn read_settings(handle: &Bound<'_, PyAny>) -> JsonObject {
     values(&body)
 }
 
+pub(super) fn assert_catalog_defaults(settings: &JsonObject) {
+    let empty = Json::Object(JsonObject::new());
+    assert_eq!(settings.get("model_group_alias"), Some(&empty));
+    assert_eq!(settings.get("model_group_retry_policy"), Some(&empty));
+    assert_eq!(settings.get("routing_strategy_args"), Some(&empty));
+    assert_eq!(
+        settings.get("tag_routing_prefix"),
+        Some(&Json::Text(String::new()))
+    );
+    assert_eq!(
+        settings.get("enable_tag_filtering"),
+        Some(&Json::Bool(false))
+    );
+    assert_eq!(
+        settings.get("enable_weighted_failover"),
+        Some(&Json::Bool(false))
+    );
+    assert_eq!(settings.get("retry_after"), Some(&parse("0")));
+    assert_eq!(settings.get("retry_policy"), Some(&Json::Null));
+    assert_eq!(settings.get("fallbacks"), Some(&parse("[]")));
+    assert_eq!(settings.get("context_window_fallbacks"), Some(&parse("[]")));
+}
+
 pub(super) struct Cooling;
 impl RouteServices for Cooling {
     fn min_cooldown(&self, model_ids: &[String]) -> f64 {
