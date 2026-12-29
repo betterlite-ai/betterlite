@@ -1,5 +1,5 @@
 use super::error::provider_status;
-use super::text_stream::{duration::billing_clock, pricing::Pricing};
+use super::text_stream::pricing::{Pricing, billing_clock};
 use super::{
     Answer, Executor, GenericCallExecutor, GenericError, GenericOutcome, GenericRequest, Json,
     RequestMap, SessionState, async_trait,

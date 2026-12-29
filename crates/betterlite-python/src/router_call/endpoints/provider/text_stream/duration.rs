@@ -1,6 +1,4 @@
-use super::{Errors, GenericError, pricing::Clock};
-use chrono::Utc;
-use jiff::tz::db;
+use super::{Errors, GenericError};
 use std::time::Instant;
 
 pub(super) fn check(errors: &Errors, timer: Option<(Instant, f64)>) -> Result<(), GenericError> {
@@ -15,13 +13,4 @@ pub(super) fn check(errors: &Errors, timer: Option<(Instant, f64)>) -> Result<()
         )));
     }
     Ok(())
-}
-
-pub(in crate::router_call::endpoints) fn billing_clock() -> Clock {
-    let start = Instant::now();
-    Clock {
-        elapsed: Box::new(move || start.elapsed()),
-        moment: Utc::now,
-        zones: db(),
-    }
 }

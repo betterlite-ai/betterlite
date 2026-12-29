@@ -34,7 +34,7 @@ use std::{cell::Cell, mem, sync::Arc, time::Instant};
 
 mod assembly;
 pub(in super::super) mod chat;
-pub(in super::super) mod duration;
+mod duration;
 pub(in super::super) mod pricing;
 
 pub(super) struct Output {

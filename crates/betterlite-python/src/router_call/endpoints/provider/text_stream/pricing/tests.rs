@@ -75,6 +75,13 @@ fn off_peak_requested_model_fallback() {
         r#"{"input_cost_per_token":0.1,"model_info":{"id":"east"},"_router_text_pricing":{"input_cost_per_token":0.1,"output_cost_per_token":0.2,"off_peak_pricing":{"hours_utc":"00:00-01:00","input_cost_per_token":0.01,"output_cost_per_token":0.02}}}"#,
         Duration::ZERO,
     );
+    let provider = pricing.provider();
+    assert!(pricing.effective_priced_model("east", provider).is_some());
+    assert!(
+        pricing
+            .effective_priced_model("missing", provider)
+            .is_none()
+    );
     let usage: Usage =
         serde_json::from_str(r#"{"prompt_tokens":3,"completion_tokens":9,"total_tokens":12}"#)
             .unwrap();

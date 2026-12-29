@@ -1,8 +1,7 @@
 mod tests;
-
 use super::super::fields::{take_map, text_at};
 use super::super::{EndpointError, GenericError, convert, text_options::names};
-use super::{TEXT_COMPLETION_PROVIDER, TextSession, chat, object_field};
+use super::{Instant, RequestMap, TEXT_COMPLETION_PROVIDER, TextSession, chat, object_field};
 use betterlite_core::cost::context::ProviderInference;
 use betterlite_core::cost::context::{CostResponse, IdentityRequest, billing_model_name};
 use betterlite_core::cost::recording::identity::metadata::{base_model, uses_custom_pricing};
@@ -19,18 +18,25 @@ use betterlite_models::{
 };
 use betterlite_router::routing_baselines::pricing::priced_model;
 use betterlite_router_ports::completion_ports::clients::TEXT_PRICING;
-use betterlite_sdk::call_setup::RequestMap;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::cost::{CostError, CostInput, StreamLogging};
 use chrono::{DateTime, Utc};
-use jiff::tz::TimeZoneDatabase;
+use jiff::tz::{TimeZoneDatabase, db};
 use rust_decimal::Decimal;
 use std::{convert::Infallible, sync::Arc, time::Duration};
 
 pub(in crate::router_call::endpoints) struct Clock {
-    pub(super) elapsed: Box<dyn Fn() -> Duration + Send + Sync>,
-    pub(super) moment: fn() -> DateTime<Utc>,
-    pub(super) zones: &'static TimeZoneDatabase,
+    elapsed: Box<dyn Fn() -> Duration + Send + Sync>,
+    moment: fn() -> DateTime<Utc>,
+    zones: &'static TimeZoneDatabase,
+}
+pub(in crate::router_call::endpoints) fn billing_clock() -> Clock {
+    let start = Instant::now();
+    Clock {
+        elapsed: Box::new(move || start.elapsed()),
+        moment: Utc::now,
+        zones: db(),
+    }
 }
 
 pub(in crate::router_call::endpoints) struct Pricing {
@@ -45,7 +51,6 @@ pub(in crate::router_call::endpoints) struct Pricing {
     provider: String,
     pub(super) service_tier: Option<String>,
 }
-
 impl Pricing {
     pub(in crate::router_call::endpoints) fn take(
         args: &mut RequestMap,
@@ -86,7 +91,6 @@ impl Pricing {
             clock,
         }))
     }
-
     fn cost(&self, input: &CostInput<'_>, elapsed: Duration) -> Option<Decimal> {
         let hidden = convert(input.hidden_params).ok()?;
         let response = CostResponse::Object {
@@ -109,9 +113,8 @@ impl Pricing {
             .find(|name| self.effective_model_info(name, self.provider()).is_some())?;
         let micros = i128::try_from(elapsed.as_micros()).ok()?;
         let millis = Decimal::try_from_i128_with_scale(micros, 3).ok()?;
-        if let Some((prompt, output)) =
-            per_second_pricing_cost(model, self.provider(), Some(millis), self).ok()?
-        {
+        let timed = per_second_pricing_cost(model, self.provider(), Some(millis), self).ok()?;
+        if let Some((prompt, output)) = timed {
             return prompt.checked_add(output);
         }
         let (usage, extras) = counters(input.usage).ok()?;
@@ -129,16 +132,11 @@ impl Pricing {
         let rates = generic_cost_per_token(&request, self, self.clock.zones).ok()?;
         rates.prompt_cost.checked_add(rates.completion_cost)
     }
-
     fn entry(&self, key: &str, provider: Option<&str>) -> Option<PricedModel> {
         if self.router_model_id.as_deref() == Some(key) {
             return priced_model(&self.prices, None);
         }
-        let entries = &self.catalog.cost_map.entries;
-        let raw = match entries.get(key) {
-            None if provider.is_some() => entries.get(key.split_once('/')?.1)?,
-            found => found?,
-        };
+        let raw = self.catalog.cost_map.entries.get(key)?;
         let fields: RequestMap = serde_json::from_str(raw.get()).ok()?;
         let source = fields.get("litellm_provider").and_then(as_text);
         let declared = source.map_or(EntryProvider::Unconstrained, EntryProvider::Text);
@@ -154,27 +152,26 @@ impl ProviderInference for Pricing {
         Ok(ProviderIdentity::Custom(self.provider.clone()))
     }
 }
-
 impl PriceLookup for Pricing {
     fn effective_model_info(&self, model: &str, _: Option<&str>) -> Option<PriceRecord> {
         self.effective_priced_model(model, self.provider())
             .map(|price| price.record)
     }
-
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
         self.entry(key, None).map(|price| price.record)
     }
-
     fn effective_priced_model(&self, model: &str, _: Option<&str>) -> Option<PricedModel> {
-        self.entry(model, self.provider())
+        let deployed = self.router_model_id.as_deref() == Some(model);
+        if deployed || self.catalog.cost_map.entries.contains_key(model) {
+            return self.entry(model, self.provider());
+        }
+        self.entry(model.split_once('/')?.1, self.provider())
     }
 }
-
 impl StreamLogging for Pricing {
     fn provider(&self) -> Option<&str> {
         Some(&self.provider)
     }
-
     fn response_cost(&self, input: &CostInput<'_>) -> Result<Option<Decimal>, CostError> {
         Ok(self.cost(input, (self.clock.elapsed)()))
     }
@@ -182,21 +179,17 @@ impl StreamLogging for Pricing {
 
 fn counters(usage: &Usage) -> Result<(CostUsage, PromptExtras), GenericError> {
     let mut tokens: CostUsage = convert(usage)?;
-    let completion = usage.completion_tokens_details.as_ref();
-    tokens.completion_details = completion.map(convert).transpose()?;
+    tokens.completion_details = convert(&usage.completion_tokens_details)?;
     tokens.cache_read_tokens = usage.cache_read_input_tokens;
     let mut extras = PromptExtras::default();
     if let Some(prompt) = &usage.prompt_tokens_details {
         tokens.prompt_details = Some(convert(prompt)?);
         tokens.cache_read_tokens = prompt.cached_tokens.or(tokens.cache_read_tokens);
         extras.cache_write_tokens = prompt.cache_write_tokens;
-        extras.cache_creation_tokens = prompt
-            .cache_creation_tokens
-            .or(usage.cache_creation_input_tokens);
-        let creation = prompt.cache_creation_token_details.as_ref();
-        extras.cache_creation_token_details = creation.map(convert).transpose()?;
-        let cached = prompt.extra.get("cached_tokens_details");
-        extras.cached_tokens_details = cached.map(convert).transpose()?;
+        let created = usage.cache_creation_input_tokens;
+        extras.cache_creation_tokens = prompt.cache_creation_tokens.or(created);
+        extras.cache_creation_token_details = convert(&prompt.cache_creation_token_details)?;
+        extras.cached_tokens_details = convert(&prompt.extra.get("cached_tokens_details"))?;
     }
     Ok((tokens, extras))
 }
