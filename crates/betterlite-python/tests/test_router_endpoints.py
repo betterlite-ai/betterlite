@@ -39,7 +39,6 @@ from betterlite._responses.stream import BaseResponsesAPIStreamingIterator as Re
 from betterlite._router.calls import native_errors
 from betterlite._router.endpoint_table import Answer, BoundCall, answer_from, endpoint_request
 from betterlite._router.endpoints import RouterEndpoints
-from betterlite._text.stream import TextCompletionStreamWrapper as TextStream
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.batches._create_retrieve import LiteLLMBatch
 from betterlite.exceptions import APIError, BadRequestError, NotFoundError, RateLimitError, Timeout
