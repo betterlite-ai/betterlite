@@ -19,8 +19,7 @@ from betterlite.types.router import DeploymentCatalog
 FLAG: Final = "LITELLM_ENABLE_PTU_COST_ATTRIBUTION"
 UUID_VERSION: Final = 4
 INVERTED: Final[dict[str, JsonValue]] = {**PTU_TERMS, "ptu_effective_to": "2024-01-01T00:00:00Z"}
-provider = checks.provider
-recorded = checks.recorded
+provider, recorded = checks.provider, checks.recorded
 restore_router_globals = checks.restore_router_globals
 
 
@@ -42,8 +41,7 @@ def test_ptu_production_id(monkeypatch: pytest.MonkeyPatch, provider: Completion
                            recorded: list[dict[str, JsonValue]]) -> None:
     monkeypatch.setenv(FLAG, "True")
     monkeypatch.setenv("LITELLM_ENVIRONMENT", "production")
-    entry = reservation(None, provider.url)
-    pinned = reference_id(entry)
+    pinned = reference_id(entry := reservation(None, provider.url))
     prod: dict[str, JsonValue] = dict(PTU_TERMS, id=pinned, supported_environments=["production"])
     entry["model_info"] = {"supported_environments": ["development"]}
     entries: list[dict[str, JsonValue]] = [entry, {**entry, "model_info": prod}]

@@ -275,7 +275,7 @@ def settings_text(
         ids = Counter(str(uid) for row in rows if (info := row.get("model_info")) is not None
                       and (uid := info.get("id")) is not None)
         fields["generated_ids"] = [uid for row in rows for uid in _row_ids(row, ids, latencies)]
-        fields["model_list"] = rows
+        fields["model_list"] = JSON.validate_json(_ROWS.dump_json(rows, serialize_as_any=True))
     defaults = call_values({} if default_litellm_params is None else default_litellm_params)
     if attempt_timeout is not None:
         defaults["stream_timeout"] = attempt_timeout
