@@ -92,4 +92,9 @@ fn off_peak_requested_model_fallback() {
         pricing.response_cost(&input).unwrap(),
         Some("2.1".parse().unwrap())
     );
+    pricing.plan.router_model_id = None;
+    assert_eq!(
+        pricing.response_cost(&input).unwrap(),
+        Some("0.0000225".parse().unwrap())
+    );
 }

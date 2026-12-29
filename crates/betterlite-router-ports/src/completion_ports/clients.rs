@@ -3,7 +3,6 @@ use std::sync::{Arc, PoisonError};
 use betterlite_core::cost::recording::identity::PreparationError;
 use betterlite_core::cost::recording::identity::metadata::{base_model, uses_custom_pricing};
 use betterlite_error::error::{ErrorClass, details::ResponseDetails};
-use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::request_pricing::entry::build_custom_pricing_entry;
@@ -35,10 +34,10 @@ fn text_pricing(
     let model = text(&deployment.litellm_params, "model").unwrap_or_default();
     let id = text(&deployment.model_info, "id").unwrap_or_default();
     let provider = model.split_once('/').map_or("openai", |(name, _)| name);
-    let mut prices = build_custom_pricing_entry(provider, &object(registered, id), None);
+    let mut prices = object(registered, id);
     let merged = build_custom_pricing_entry(provider, effective, None);
     let custom = uses_custom_pricing(effective)?;
-    let base = base_model(effective)?;
+    let base = base_model(effective)?.map_or(Json::Null, Json::Text);
     let seconds = ["input_cost_per_second", "output_cost_per_second"];
     if merged.contains_key("input_cost_per_token") && merged.contains_key("output_cost_per_token")
         || merged.contains_key("cost_per_second")
@@ -49,15 +48,14 @@ fn text_pricing(
     let mut plan = JsonObject::from([
         ("router_model_id".to_owned(), Json::Text(id.to_owned())),
         ("custom_pricing".to_owned(), Json::Bool(custom)),
-        ("base_model".to_owned(), base.map_or(Json::Null, Json::Text)),
+        ("base_model".to_owned(), base),
         ("prices".to_owned(), Json::Object(prices)),
     ]);
     let bare = model.strip_prefix("openai/").unwrap_or(model);
     let backend = object(registered, bare);
-    if matches!(
-        text(effective, "custom_llm_provider"),
-        None | Some("openai")
-    ) && text(&backend, "mode") == Some("chat")
+    let selected = text(effective, "custom_llm_provider").unwrap_or("openai");
+    if selected == "openai"
+        && text(&backend, "mode") == Some("chat")
         && text(&backend, "litellm_provider") == Some("openai")
     {
         plan.insert("chat".to_owned(), Json::Bool(true));
@@ -95,7 +93,13 @@ pub(crate) fn tags_from(value: Option<&Json>) -> Vec<String> {
     if let Some(Json::List(items)) = value {
         items
             .iter()
-            .filter_map(|item| as_text(item).map(str::to_owned))
+            .filter_map(|item| {
+                if let Json::Text(tag) = item {
+                    Some(tag.clone())
+                } else {
+                    None
+                }
+            })
             .collect()
     } else {
         Vec::new()
@@ -266,7 +270,7 @@ impl DeploymentClients for ClientsAdapter {
         let mut effective = params.clone();
         effective.extend(request.clone());
         let drops = list(&effective, "additional_drop_params");
-        if drops.iter().filter_map(as_text).any(|key| key == "stream") {
+        if drops.contains(&Json::Text("stream".to_owned())) {
             return Ok(());
         }
         let guard = router.registry.lock();
