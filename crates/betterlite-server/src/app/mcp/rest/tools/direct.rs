@@ -181,11 +181,8 @@ impl Routing for LiveRoute<'_> {
     }
     fn server_for_tool_name(&self, name: &str) -> Option<MCPServer> {
         let core = &self.ports.mcp.core;
-        let owners = core
-            .registry
-            .owners
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        let shared = &core.registry.owners;
+        let owners = shared.read().unwrap_or_else(PoisonError::into_inner);
         self.servers
             .server_for_tool_name(name, &owners, self.policy(), &core.payload.stdio)
             .cloned()
@@ -196,14 +193,8 @@ impl Routing for LiveRoute<'_> {
             .cloned()
     }
     fn exposes_tool(&self, server: &MCPServer, name: &str) -> bool {
-        let owners = self
-            .ports
-            .mcp
-            .core
-            .registry
-            .owners
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
+        let shared = &self.ports.mcp.core.registry.owners;
+        let owners = shared.read().unwrap_or_else(PoisonError::into_inner);
         server_exposes_tool(server, name, &owners, self.policy())
     }
 }

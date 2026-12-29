@@ -222,12 +222,9 @@ impl McpGuardrailHooks for CallHooks {
         data: &mut Object,
     ) -> Result<(), ProxyHookError> {
         let logging = &self.proxy.logging;
-        let installed = logging
-            .pre_call
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let Some(hook) = installed else {
+        let installed = logging.pre_call.read();
+        let runner = installed.unwrap_or_else(PoisonError::into_inner).clone();
+        let Some(hook) = runner else {
             return self.proxy.pre_call(key, data).await;
         };
         // Keep the mutable request on errors so precheck can copy a blocking evaluation.

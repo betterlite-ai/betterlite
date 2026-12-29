@@ -1,6 +1,7 @@
 mod tests;
 use super::Ports;
 use super::pre_call::SECRET_FIELDS;
+use crate::api::mcp_rest_tool_execution::flow::Evaluations;
 use crate::api::mcp_rest_tool_execution::ports::{CallLog, ToolCallLogs, ToolCallMetadata};
 use crate::app::inference::failure_logging::{FailureExit, HookStep, hook_step};
 use crate::app::inference::success_logging::{FullReply, SuccessExit};
@@ -30,7 +31,7 @@ use betterlite_server_mcp::mcp::tool_precheck::records::{
     GuardrailLogWriter, RecordError, RequestLogger,
 };
 use chrono::{DateTime, FixedOffset};
-use serde::Serialize;
+use serde::{Serialize, de::DeserializeOwned};
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::OnceCell;
 
@@ -57,31 +58,12 @@ fn call_handle(ports: &Ports, state: Option<LoggingState>, data: &RequestData) -
     })
 }
 impl ToolCallLogs for Ports {
-    fn call_log(&self, logging: LoggingState, data: &RequestData) -> Box<dyn CallLog> {
+    fn call_log(&self, mut logging: LoggingState, data: &RequestData) -> Box<dyn CallLog> {
+        logging.model_call_details.shift_remove(SECRET_FIELDS);
         call_handle(self, Some(logging), data)
     }
     fn failure_log(&self, data: &RequestData) -> Box<dyn CallLog> {
         call_handle(self, None, data)
-    }
-}
-impl Log {
-    fn stamp<Metadata: Serialize>(&self, metadata: &Metadata, model: Option<&str>) {
-        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(state) = pending.as_mut() else {
-            return;
-        };
-        let Ok(value) = convert(metadata) else {
-            return;
-        };
-        if let Some(name) = model {
-            name.clone_into(&mut state.model);
-            state
-                .model_call_details
-                .insert("model".to_owned(), Json::Text(name.to_owned()));
-        }
-        state
-            .model_call_details
-            .insert("mcp_tool_call_metadata".to_owned(), value);
     }
 }
 impl CallLog for Log {
@@ -90,6 +72,24 @@ impl CallLog for Log {
     }
     fn stamp_tool_metadata(&self, metadata: &ToolCallMetadata) {
         self.stamp(metadata, None);
+    }
+}
+impl Log {
+    fn stamp<Metadata: Serialize>(&self, metadata: &Metadata, model: Option<&str>) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(state) = pending.as_mut()
+            && let Ok(value) = convert(metadata)
+        {
+            if let Some(name) = model {
+                name.clone_into(&mut state.model);
+                state
+                    .model_call_details
+                    .insert("model".to_owned(), Json::Text(name.to_owned()));
+            }
+            state
+                .model_call_details
+                .insert("mcp_tool_call_metadata".to_owned(), value);
+        }
     }
 }
 #[async_trait]
@@ -191,15 +191,13 @@ impl ToolCallLog for Log {
     }
 }
 
-struct Evaluations(Arc<Mutex<Option<LoggingState>>>);
+fn transfer<T: Serialize, D: DeserializeOwned>(source: &T) -> Result<D, RecordError> {
+    serde_json::to_value(source)
+        .and_then(serde_json::from_value)
+        .map_err(RecordError::Target)
+}
 
 fn writer(state: &LoggingState) -> Result<GuardrailLogWriter, RecordError> {
-    let params = |values: &RequestData| {
-        serde_json::to_value(values)
-            .and_then(serde_json::from_value::<OpaqueParams>)
-            .map(|params| Some(params.0))
-            .map_err(RecordError::Target)
-    };
     let model = if let Some(Json::Object(values)) = state.model_call_details.get("litellm_params") {
         values
     } else {
@@ -207,8 +205,8 @@ fn writer(state: &LoggingState) -> Result<GuardrailLogWriter, RecordError> {
     };
     Ok(GuardrailLogWriter {
         target: Mutex::new(GuardrailLogTarget {
-            litellm_params: params(&state.litellm_params)?,
-            model_call_params: params(model)?,
+            litellm_params: Some(transfer::<_, OpaqueParams>(&state.litellm_params)?.0),
+            model_call_params: Some(transfer::<_, OpaqueParams>(model)?.0),
         }),
     })
 }
@@ -229,13 +227,9 @@ impl RequestLogger for Evaluations {
         records.sync_records(data)?;
         let target = records.snapshot();
         if let Some(params) = target.litellm_params {
-            state.litellm_params = serde_json::to_value(params)
-                .and_then(serde_json::from_value)
-                .map_err(RecordError::Target)?;
+            state.litellm_params = transfer(&params)?;
         }
-        let model = serde_json::to_value(target.model_call_params)
-            .and_then(serde_json::from_value)
-            .map_err(RecordError::Target)?;
+        let model = transfer(&target.model_call_params)?;
         state
             .model_call_details
             .insert("litellm_params".to_owned(), model);

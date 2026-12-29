@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use betterlite_auth::auth_route_patterns::canonical::{RequestRouteSource, get_request_route};
@@ -31,6 +31,10 @@ use betterlite_server_management::pre_call::failure::PreCallFailure;
 use betterlite_server_management::pre_call::key::PreCallKey;
 use betterlite_server_management::pre_call::ports::PreCallPorts;
 use betterlite_server_management::pre_call::rewrites::write_queue_time;
+
+// Routes that log rejected requests keep the initialized state while callbacks run.
+#[derive(Clone, Default)]
+pub struct HookLog(pub Arc<Mutex<Option<LoggingState>>>);
 
 impl<K: PreCallKey> PreCallStep<K> {
     // the stand-in every B1100 route module builds until B8804 hands it the production ports
@@ -82,7 +86,18 @@ impl<K: PreCallKey> PreCallStep<K> {
         self.ports.compression.arm(&mut final_data).await;
         record_tags(&final_data, tags_before);
         prefetch(self, &final_data);
-        final_data = hook(self, final_data, input).await?;
+        let hooks = hook(self, final_data, input);
+        if let Some(slot) = input.request.extensions.get::<HookLog>() {
+            *slot.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(logging);
+            final_data = hooks.await?;
+            let mut pending = slot.0.lock().unwrap_or_else(PoisonError::into_inner);
+            logging = pending.take().ok_or_else(|| PreCallError {
+                failure: internal(String::from("Missing pre-call logging state")),
+                data: final_data.clone(),
+            })?;
+        } else {
+            final_data = hooks.await?;
+        }
         check_added_tags(self, &final_data, input, tags_before).await?;
         attach(self, &mut final_data, input).await;
         finish(self, &mut final_data, &mut logging)?;

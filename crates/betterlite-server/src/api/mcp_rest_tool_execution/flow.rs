@@ -1,9 +1,14 @@
+use crate::mcp::tool_precheck::records::RequestLogger;
+use crate::pre_call_step::step::HookLog;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_logging::logging_state::LoggingState;
 use betterlite_mcp::rest_access::acting::resolve_acting_auth;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use chrono::{DateTime, FixedOffset};
 use http::request::Parts;
+use opentelemetry::{Context, context::FutureExt as _};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::api::mcp_rest_tools::error::ToolListError;
 use crate::api::mcp_rest_tools::facts::RequestFacts;
@@ -39,6 +44,8 @@ pub(super) struct CallBody<'call> {
     pub arguments: ToolArguments,
 }
 
+pub(crate) struct Evaluations(pub Arc<Mutex<Option<LoggingState>>>);
+
 // The direct path skips guardrails, the virtual one runs them; both time a pre-call failure from the call's start
 pub(super) struct PreCallOptions(pub bool, pub DateTime<FixedOffset>);
 
@@ -54,20 +61,29 @@ where
     P: ToolCallDeps,
     L: ToolCallLogs,
 {
+    let slot = HookLog::default();
+    let mut request = parts.clone();
+    request.extensions.insert(slot.clone());
+    let logger: Arc<dyn RequestLogger> = Arc::new(Evaluations(Arc::clone(&slot.0)));
+    let context = Context::current_with_value(Some(logger));
     let input = PreCallInput {
         data,
-        request: parts,
+        request: &request,
         key: auth,
         route_type: RouteType::CallMcpTool,
         version: None,
         model: None,
         skip_guardrails: options.0,
     };
-    match state.pre_call.pre_call(input).await {
+    match state.pre_call.pre_call(input).with_context(context).await {
         Ok(output) => Ok(output),
         Err(error) => {
             let request_data = serde_json::from_value(JsonValue::Object(error.data.clone()))?;
-            let log = state.logs.failure_log(&request_data);
+            let pending = slot.0.lock().unwrap_or_else(PoisonError::into_inner).take();
+            let log = match pending {
+                Some(logging) => state.logs.call_log(logging, &request_data),
+                None => state.logs.failure_log(&request_data),
+            };
             logged(
                 log.as_ref(),
                 Err(ToolCallFailure::from_pre_call(error.failure)),

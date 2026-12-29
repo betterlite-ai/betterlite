@@ -131,21 +131,27 @@ impl PreCallHook {
             endpoint_type,
         };
         let outcome = walk.walk(callbacks, request_data, logging).await;
-        let result = match outcome {
-            Ok(()) => return Ok(()),
+        self.finish(outcome, request_data, user_api_key_dict).await
+    }
+
+    async fn finish(
+        &self,
+        outcome: Result<(), ProxyHookError>,
+        data: &mut JsonMap,
+        user_api_key_dict: Option<&UserAPIKeyAuth>,
+    ) -> Result<(), ProxyHookError> {
+        match outcome {
+            Ok(()) => Ok(()),
             Err(ProxyHookError::SensitiveDataRoute(route)) => {
-                handle_sensitive_data_route(
-                    self.hooks.as_ref(),
-                    &route,
-                    request_data,
-                    user_api_key_dict,
-                )
-                .await;
+                handle_sensitive_data_route(self.hooks.as_ref(), &route, data, user_api_key_dict)
+                    .await;
+                process_guardrail_metadata(self.hooks.as_ref(), data);
                 Ok(())
             }
-            Err(failure) => Err(failure),
-        };
-        process_guardrail_metadata(self.hooks.as_ref(), request_data);
-        result
+            Err(error) => {
+                process_guardrail_metadata(self.hooks.as_ref(), data);
+                Err(error)
+            }
+        }
     }
 }

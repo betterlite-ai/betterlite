@@ -206,32 +206,28 @@ impl CallbackLogger for BlockEvents {
     }
 }
 
-#[rstest]
-#[case::direct(false, false)]
-#[case::raw_direct(false, true)]
-#[case::virtual_call(true, false)]
-#[case::raw_virtual(true, true)]
-#[tokio::test]
-async fn rest_block_logs_once(#[case] nested: bool, #[case] raw: bool) {
-    use super::super::{
-        pre_call::RestPreCall,
-        tests::{authorized_user, filtered_ports, install_managed, tool_server},
-    };
-    use crate::api::mcp_rest_tool_execution::{
-        ToolCallState,
-        flow::{CallToolRequest, call_tool_rest_api},
-    };
-    use crate::app::inference::pre_call::pre_call_step;
-    use http::Request;
+use super::Ports;
+use crate::api::mcp_rest_tool_execution::{
+    ToolCallState,
+    flow::{CallToolRequest, call_tool_rest_api},
+};
 
-    let services = Arc::new(filtered_ports("pre_mcp_call", raw).await);
-    // A virtual call must block on the outer request, before any server can be resolved.
-    let body: &[u8] = if nested {
-        br#"{"name":"mcp_tool_call","arguments":{"tool_name":"toolsrv-serialize","arguments":{"query":"forbidden"}}}"#
-    } else {
-        install_managed(&services, &tool_server()).await;
-        br#"{"server_id":"toolsrv","name":"toolsrv-serialize","arguments":{"query":"forbidden"}}"#
-    };
+fn blocked_state(services: &Arc<Ports>) -> ToolCallState<Ports, Ports> {
+    use super::super::pre_call::RestPreCall;
+    use crate::app::inference::pre_call::pre_call_step;
+    ToolCallState {
+        ports: Arc::clone(services),
+        logs: Arc::clone(services),
+        pre_call: Arc::new(RestPreCall {
+            ports: Arc::clone(services),
+            step: pre_call_step(&services.state),
+        }),
+        registry: Arc::clone(&services.mcp.core.registry.servers),
+        network: services.state.trusted_network.settings.as_ref().clone(),
+    }
+}
+
+fn register_failure(services: &Ports) -> (Arc<BlockEvents>, Arc<RecordingProxyHooks>) {
     let events = Arc::new(BlockEvents::default());
     let shared = &services.state.shared;
     let registered = shared.callbacks.write().unwrap().register(
@@ -248,18 +244,55 @@ async fn rest_block_logs_once(#[case] nested: bool, #[case] raw: bool) {
         &shared.proxy_logging,
         Arc::<RecordingProxyHooks>::clone(&hooks),
     );
-    let state = ToolCallState {
-        ports: Arc::clone(&services),
-        logs: Arc::clone(&services),
-        pre_call: Arc::new(RestPreCall {
-            ports: Arc::clone(&services),
-            step: pre_call_step(&services.state),
-        }),
-        registry: Arc::clone(&services.mcp.core.registry.servers),
-        network: services.state.trusted_network.settings.as_ref().clone(),
+    (events, hooks)
+}
+
+fn assert_failure(events: &BlockEvents) {
+    let failures = events.0.lock().unwrap();
+    let [event] = failures.as_slice() else {
+        panic!("expected one MCP failure event")
     };
+    assert_eq!(
+        event.payload.litellm_call_id.as_deref(),
+        Some("blocked-mcp")
+    );
+    let Some([decision]) = event.payload.guardrail_information.as_deref() else {
+        panic!("expected one guardrail decision")
+    };
+    assert_eq!(decision.guardrail_name, Some(Some("filter".to_owned())));
+    assert_eq!(
+        decision.guardrail_status,
+        Some(Some("guardrail_intervened".to_owned()))
+    );
+}
+
+#[rstest]
+#[case::direct((false, false))]
+#[case::raw_direct((false, true))]
+#[case::virtual_call((true, false))]
+#[case::raw_virtual((true, true))]
+#[tokio::test]
+async fn rest_block_logs_once(#[case] mode: (bool, bool)) {
+    use super::super::tests::{authorized_user, filtered_ports, install_managed, tool_server};
+    use http::Request;
+    let (nested, raw) = mode;
+    let services = Arc::new(filtered_ports("pre_mcp_call", raw).await);
+    // A virtual call must block on the outer request, before any server can be resolved.
+    let body: &[u8] = if nested {
+        br#"{"name":"mcp_tool_call","arguments":{"tool_name":"toolsrv-serialize","arguments":{"query":"forbidden"}}}"#
+    } else {
+        install_managed(&services, &tool_server()).await;
+        br#"{"server_id":"toolsrv","name":"toolsrv-serialize","arguments":{"query":"forbidden"}}"#
+    };
+    let (events, hooks) = register_failure(&services);
+    let state = blocked_state(&services);
     let path = "/mcp-rest/tools/call";
-    let parts = Request::post(path).body(()).unwrap().into_parts().0;
+    let parts = Request::post(path)
+        .header("x-litellm-call-id", "blocked-mcp")
+        .body(())
+        .unwrap()
+        .into_parts()
+        .0;
     let request = CallToolRequest {
         body,
         header_pairs: &[],
@@ -274,16 +307,5 @@ async fn rest_block_logs_once(#[case] nested: bool, #[case] raw: bool) {
     assert!(reply.body.contains("forbidden"));
     assert_eq!(hooks.calls().failures, 1);
     assert_eq!(hooks.failure_logging().len(), 1);
-    let failures = events.0.lock().unwrap();
-    let [event] = failures.as_slice() else {
-        panic!("expected one MCP failure event")
-    };
-    let Some([decision]) = event.payload.guardrail_information.as_deref() else {
-        panic!("expected one guardrail decision")
-    };
-    assert_eq!(decision.guardrail_name, Some(Some("filter".to_owned())));
-    assert_eq!(
-        decision.guardrail_status,
-        Some(Some("guardrail_intervened".to_owned()))
-    );
+    assert_failure(&events);
 }
