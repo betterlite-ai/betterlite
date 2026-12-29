@@ -1,4 +1,22 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
+use std::{ptr, time::Duration};
+
+use crate::state::ServerState;
+use axum::http::HeaderMap;
+use betterlite_config::loader::parse_deployment;
+use betterlite_config::sections::deployment_request_params::{
+    EmbeddingDefaults, Raw as RawDefaults,
+};
+use betterlite_config::sections::{
+    Section as _, azure_credentials, bedrock_settings, bedrock_settings::AwsSettings,
+    mock_response::MockResponse,
+};
+use betterlite_config::tls::TlsPolicy;
+use betterlite_http::proxy::ProxiedClient;
+use betterlite_provider::provider::embedding::{Adapter, Context, internal};
+use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
+use secrecy::SecretString;
+use tokio::sync::OnceCell;
 
 use async_trait::async_trait;
 use betterlite_config::sections::mock_response::selection::resolve_mock;
@@ -11,14 +29,17 @@ use betterlite_openai::chat::deployment::{ChatDeployment, Provider as Deployment
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_provider::azure_dispatch::call::Composition;
+use betterlite_provider::provider::Provider;
 use betterlite_provider::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 use betterlite_provider::self_hosted_dispatch::runtime::SelfHostedRuntime;
 
+use super::EmbeddingState;
 use super::embedding_port_failure;
 use super::provider_route::embed as provider_embed;
-use crate::server::chat_setup::legacy_providers::LegacyProviders;
+use crate::server::chat_setup::entry::{RowError, RowInputs};
+use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
 use crate::server::chat_setup::provider_call::Runtimes;
-use crate::server::chat_setup::provider_call::embedding::provider_embedding_with;
+use crate::server::chat_setup::provider_call::embedding::{Source, provider_embedding_with};
 
 // the existing embedding implementation, reached through the dispatch pipeline's port
 struct EmbeddingCalls {
@@ -33,50 +54,61 @@ struct EmbeddingCalls {
 
 #[async_trait]
 impl EmbeddingCall for EmbeddingCalls {
-    async fn embed(
-        &self,
-        call: EmbeddingCallInput<'_>,
-    ) -> Result<EmbeddingResult, EmbeddingFailure> {
-        let mocked = embedding_mocks_resolve(&self.executor, &call.deployment, call.request)
-            .map_err(EmbeddingFailure::Route)?;
-        if let Some(installed) = self.vertex_call(&call, mocked) {
-            return installed.embed(call).await;
-        }
-        let answered = if mocked {
-            provider_embed(
-                &self.executor,
-                &call.deployment,
-                call.request,
-                &self.azure,
-                self.regional.as_ref(),
-            )
-            .await
-        } else {
-            provider_embedding_with(
-                &self.executor,
-                &call.deployment,
-                call.request,
-                Runtimes {
-                    anthropic: None,
-                    regional: self.regional.as_ref(),
-                    self_hosted: self.self_hosted.as_ref(),
-                    subscription: self.subscription.as_ref(),
-                    azure: &self.azure,
-                    logging: None,
-                    legacy: self.legacy.as_ref(),
-                    system_messages_first: false,
-                },
-            )
-            .await
+    async fn embed(&self, call: EmbeddingCallInput<'_>) -> Outcome {
+        let runtimes = Runtimes {
+            anthropic: None,
+            regional: self.regional.as_ref(),
+            self_hosted: self.self_hosted.as_ref(),
+            subscription: self.subscription.as_ref(),
+            azure: &self.azure,
+            logging: None,
+            legacy: self.legacy.as_ref(),
+            system_messages_first: false,
         };
-        let (response, upstream_headers, upstream_time) =
-            answered.map_err(embedding_port_failure)?;
-        Ok(EmbeddingResult {
-            response,
-            upstream_headers,
-            upstream_time,
-        })
+        legacy(
+            &self.executor,
+            self.vertex.as_ref(),
+            runtimes,
+            call,
+            Source::Startup,
+        )
+        .await
     }
+}
+
+async fn legacy(
+    executor: &ChatExecutor,
+    vertex: Option<&Arc<dyn EmbeddingCall>>,
+    runtimes: Runtimes<'_>,
+    call: EmbeddingCallInput<'_>,
+    source: Source<'_>,
+) -> Outcome {
+    let row = &call.deployment;
+    // A selected row has already resolved both request and deployment mocks.
+    let answered = if matches!(source, Source::Startup)
+        && embedding_mocks_resolve(executor, row, call.request)?
+    {
+        provider_embed(
+            executor,
+            row,
+            call.request,
+            runtimes.azure,
+            runtimes.regional,
+        )
+        .await
+    } else if let Some(installed) = vertex
+        && matches!(&row.provider, DeploymentProvider::Unsupported { model } if model.starts_with("vertex_ai/"))
+    {
+        return installed.embed(call).await;
+    } else {
+        provider_embedding_with(executor, row, call.request, runtimes, source).await
+    };
+    let (response, upstream_headers, upstream_time) = answered.map_err(embedding_port_failure)?;
+    Ok(EmbeddingResult {
+        response,
+        upstream_headers,
+        upstream_time,
+    })
 }
 
 pub(super) fn embedding_mocks_resolve(
@@ -96,24 +128,6 @@ pub(super) fn embedding_mocks_resolve(
     Ok(resolved.and_then(|plan| plan.response).is_some())
 }
 
-impl EmbeddingCalls {
-    // a vertex_ai deployment reaches the installed Vertex call unless a configured mock answers first, as on every other provider
-    fn vertex_call<'source>(
-        &'source self,
-        call: &EmbeddingCallInput<'_>,
-        mocked: bool,
-    ) -> Option<&'source Arc<dyn EmbeddingCall>> {
-        let vertex_wire = matches!(
-            &call.deployment.provider,
-            DeploymentProvider::Unsupported { model } if model.starts_with("vertex_ai/")
-        );
-        if mocked || !vertex_wire {
-            return None;
-        }
-        self.vertex.as_ref()
-    }
-}
-
 pub(crate) fn calls(
     executor: Arc<ChatExecutor>,
     vertex: Option<Arc<dyn EmbeddingCall>>,
@@ -128,4 +142,156 @@ pub(crate) fn calls(
         legacy: runtimes.legacy.cloned(),
         vertex,
     })
+}
+pub(super) type Policies = [OnceCell<ProxiedClient>; 2];
+pub(super) async fn pooled(
+    server: &ServerState,
+    verify: bool,
+) -> Result<ProxiedClient, EmbeddingError> {
+    let chat = &server.executor;
+    let base = &chat.client;
+    let mut ids = BTreeSet::new();
+    let rows = chat.deployments.iter().zip(&server.config.model_list);
+    // The startup pool stores the last row for duplicate IDs.
+    for (row, entry) in rows.rev() {
+        if ids.insert(&row.model_id)
+            && entry.litellm_params.ssl_verify == Some(verify)
+            && let Some(client) = base.deployments.get(&row.model_id)
+        {
+            return Ok(client.clone());
+        }
+    }
+    let resolve = |value| TlsPolicy::resolve(&server.config, &server.shared.environment, value);
+    let tls = resolve(Some(verify)).map_err(internal)?;
+    if tls == resolve(None).map_err(internal)? {
+        return Ok(base.clone());
+    }
+    let policy = Arc::clone(&base.policy);
+    let task = base
+        .tracker
+        .spawn_blocking(move || ProxiedClient::outbound_with_tls(&policy, &tls));
+    let mut client = task.await.map_err(internal)?.map_err(internal)?;
+    client.tracker = base.tracker.clone();
+    Ok(client)
+}
+pub(super) struct Settings {
+    pub verify: Option<bool>,
+    pub configured: Configured,
+    pub mock: Option<MockResponse>,
+    pub aws: AwsSettings,
+    pub token: Option<SecretString>,
+    pub defaults: EmbeddingDefaults,
+}
+pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settings> {
+    Adapter::select(row, &server.executor.model_cost)?;
+    let is_selected = |candidate: &ChatDeployment| ptr::addr_eq(candidate, row);
+    let index = server.executor.deployments.iter().position(is_selected)?;
+    let (config, sections) = (&server.config, &server.config.sections);
+    let azure = sections.azure_credentials.deployments.get(index)?;
+    let defaults = sections.deployment_request_params.embeddings.get(index)?;
+    let params = &config.model_list.get(index)?.litellm_params;
+    Some(Settings {
+        verify: params.ssl_verify,
+        configured: Configured::from(params),
+        mock: sections.mock_response.deployments.get(index)?.clone(),
+        aws: sections.bedrock_settings.deployments.get(index)?.clone(),
+        token: azure.azure_ad_token.clone(),
+        defaults: defaults.clone(),
+    })
+}
+pub(super) struct Selected(pub EmbeddingState, pub Arc<ServerState>, pub Settings);
+type Outcome = Result<EmbeddingResult, EmbeddingFailure>;
+#[async_trait]
+impl EmbeddingCall for Selected {
+    async fn embed(&self, call: EmbeddingCallInput<'_>) -> Outcome {
+        let Self(state, server, settings) = self;
+        let chat = &server.executor;
+        if let Some(mock) = &settings.mock {
+            let name = call.deployment.litellm_model.as_str();
+            let model = name.split_once('/').map_or(name, |(_, model)| model);
+            return Ok(EmbeddingResult {
+                response: (chat.mock_embedding)(Some(mock), model).map_err(EmbeddingError::from)?,
+                upstream_headers: HeaderMap::new(),
+                upstream_time: Duration::ZERO,
+            });
+        }
+        let Some((adapter, model)) = Adapter::select(&call.deployment, &chat.model_cost) else {
+            let runtimes = server.embedding_runtimes();
+            let providers = &server.shared.legacy_providers;
+            // A custom handler uses the selected credentials but never sends through the HTTP client.
+            let custom = Provider::from_deployment(&call.deployment, runtimes.azure)
+                .is_err_and(|missing| providers.custom_handler(missing).is_ok());
+            let client = if custom {
+                &chat.client
+            } else {
+                self.context().await?.client
+            };
+            let selected = Source::Catalog {
+                client,
+                configured: settings.configured,
+            };
+            let vertex = state.vertex.as_ref();
+            return Box::pin(legacy(chat, vertex, runtimes, call, selected)).await;
+        };
+        let context = self.context().await?;
+        Ok(Box::pin(adapter.embed(model, &call, context)).await?)
+    }
+}
+
+impl Selected {
+    async fn context(&self) -> Result<Context<'_>, EmbeddingError> {
+        let Self(state, server, settings) = self;
+        let chat = &server.executor;
+        let client = match settings.verify {
+            Some(verify) if !chat.client.network_mock => {
+                let [disabled, enabled] = state.policies.as_ref();
+                let policy = if verify { enabled } else { disabled };
+                policy.get_or_try_init(|| pooled(server, verify)).await?
+            }
+            Some(_) | None => &chat.client,
+        };
+        Ok(Context {
+            client,
+            shared: server.anthropic_runtime.runtime.as_deref().ok(),
+            azure: &server.azure_runtime.composition,
+            workers: &state.workers,
+            settings: &settings.aws,
+            token: settings.token.as_ref(),
+            hub: &server.config.sections.model_hub_credentials.inner,
+            defaults: &settings.defaults,
+        })
+    }
+}
+type Resolved = Result<(ChatDeployment, Settings), RowError>;
+pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
+    let params = &spec.litellm_params;
+    let encoded = serde_json::to_string(&spec.to_json())?;
+    let azure_api = Arc::clone(&server.azure_runtime.composition);
+    let costs = Arc::clone(&server.executor.model_cost);
+    let mut env = server.shared.environment.clone();
+    // RowInputs inherits ConfigLoader's normalized policy through OpenAiDefaults.
+    env.remove("LITELLM_DROP_PARAMS");
+    let inputs = RowInputs::new(&server.config, env, costs, azure_api);
+    let lookup = &inputs.environment;
+    let entry = parse_deployment(&encoded, lookup)?;
+    let deployment = inputs.resolve(&entry, params)?;
+    let mut settings = Settings {
+        verify: entry.litellm_params.ssl_verify,
+        configured: Configured::from(&entry.litellm_params),
+        mock: serde_json::from_slice(&serde_json::to_vec(&params.get("mock_response"))?)?,
+        aws: AwsSettings::default(),
+        token: None,
+        defaults: EmbeddingDefaults::default(),
+    };
+    if Adapter::select(&deployment, &inputs.model_cost).is_none() {
+        return Ok((deployment, settings));
+    }
+    let document = format!(r#"{{"model_list":[{encoded}]}}"#);
+    let mut aws = serde_json::from_str::<bedrock_settings::Raw>(&document)?.convert(lookup)?;
+    let mut azure = serde_json::from_str::<azure_credentials::Raw>(&document)?.convert(lookup)?;
+    let (raw, _) = RawDefaults::parse(&document)?;
+    settings.defaults = raw.convert(lookup)?.embeddings.pop().unwrap_or_default();
+    settings.aws = aws.deployments.pop().unwrap_or_default();
+    settings.token = azure.deployments.pop().and_then(|auth| auth.azure_ad_token);
+    Ok((deployment, settings))
 }

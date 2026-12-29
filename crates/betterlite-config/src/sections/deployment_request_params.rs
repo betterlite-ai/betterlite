@@ -1,10 +1,13 @@
+use betterlite_env::flag as env_flag;
 use betterlite_models::decisions::Json;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Number;
+use std::fmt;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
+use crate::raw::RawNumber;
 use crate::resolve::parse_integer;
-use crate::sections::Section;
+use crate::sections::{Section, embedding_provider_settings::Headers as HeaderDefaults};
 
 use convert::{
     RawModalities, RawParam, Shape, check_shape, flag_param, modalities, number, parse_seed,
@@ -14,20 +17,60 @@ use convert::{
 mod convert;
 mod tests;
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
     model_list: Vec<RawDeployment>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 struct RawDeployment {
     #[serde(default)]
     litellm_params: RawParams,
 }
 
-// every OpenAI chat request param a deployment may carry; a flattened group would hide an unknown key from serde_ignored
-#[derive(Debug, Default, Deserialize)]
+// Keep each option visible to serde_ignored without flattening discovery of unknown keys.
+macro_rules! options {
+    (struct RawParams { $($chat:tt)* }
+     groups { $($parse:ident : $ty:ty => [$($field:ident),+];)+ }
+     $($direct:ident : $shape:ty),+ $(,)?) => {
+        #[derive(Default, Deserialize)]
+        struct RawParams {
+            $($chat)*
+            $($($field: Option<RawParam>,)+)+
+            $($direct: Option<$shape>,)+
+        }
+        #[serde_with::skip_serializing_none]
+        #[derive(Clone, Default, PartialEq, Eq, Serialize)]
+        pub struct EmbeddingDefaults {
+            $($($field: Option<$ty>,)+)+
+            $($direct: Option<$shape>,)+
+        }
+        fn embedding<L>(raw: &mut RawParams, root: &str, env: &L) -> Result<EmbeddingDefaults, ConfigError>
+        where
+            L: EnvironmentLookup,
+        {
+            let path = |key| format!("{root}.{key}");
+            Ok(EmbeddingDefaults {
+                $($($field: options!(@parse $parse, raw.$field.take(), &path(stringify!($field)), env)?,)+)+
+                $($direct: raw.$direct.take(),)+
+            })
+        }
+    };
+    (@parse flag, $value:expr, $path:expr, $env:expr) => {
+        match $value {
+            // The catalog stores resolved environment flags as text.
+            Some(RawParam::Scalar(RawNumber::Text(text))) if !text.starts_with("os.environ/") =>
+                env_flag($path, &text).map_err(ConfigError::from),
+            other => flag_param(other, $path, $env),
+        }
+    };
+    (@parse text, $value:expr, $path:expr, $env:expr) => { text_param($value, $path, $env) };
+    (@parse $parse:ident, $value:expr, $path:expr, $env:expr) => {
+        resolved_scalar($value, $path, $env, $parse)
+    };
+}
+options! {
 struct RawParams {
     temperature: Option<RawParam>,
     top_p: Option<RawParam>,
@@ -65,6 +108,15 @@ struct RawParams {
     reasoning: Option<Json>,
     output_config: Option<Json>,
     extra_body: Option<Json>,
+}
+groups {
+text: String => [input_type, encoding_format, truncate, model_id];
+flag: bool => [use_cache, wait_for_model, normalize];
+parse_seed: i64 => [dimensions];
+parse_integer: u32 => [top_k, min_length, max_length, output_dimension];
+number: Number => [max_time, repetition_penalty];
+}
+headers: HeaderDefaults, extra_headers: HeaderDefaults, embedding_types: Vec<String>,
 }
 
 // the request params a deployment carries into every call, under the caller's own
@@ -111,6 +163,7 @@ pub struct DeploymentRequestParams {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     pub deployments: Vec<DeploymentRequestParams>,
+    pub embeddings: Vec<EmbeddingDefaults>,
 }
 
 impl Section for Raw {
@@ -121,15 +174,20 @@ impl Section for Raw {
         L: EnvironmentLookup,
     {
         let mut deployments = Vec::with_capacity(self.model_list.len());
-        for (index, deployment) in self.model_list.into_iter().enumerate() {
+        let mut embeddings = Vec::with_capacity(self.model_list.len());
+        for (index, mut deployment) in self.model_list.into_iter().enumerate() {
             let prefix = format!("model_list.{index}.litellm_params");
+            embeddings.push(embedding(&mut deployment.litellm_params, &prefix, lookup)?);
             deployments.push(deployment_params(
                 deployment.litellm_params,
                 &prefix,
                 lookup,
             )?);
         }
-        Ok(Settings { deployments })
+        Ok(Settings {
+            deployments,
+            embeddings,
+        })
     }
 }
 
@@ -142,33 +200,14 @@ where
     L: EnvironmentLookup,
 {
     let mut params = DeploymentRequestParams::default();
-    fill_numbers(&mut params, &mut raw, prefix, lookup)?;
-    fill_texts(&mut params, &mut raw, prefix, lookup)?;
-    fill_flags_and_shapes(&mut params, raw, prefix, lookup)?;
-    Ok(params)
-}
-
-fn fill_numbers<L>(
-    params: &mut DeploymentRequestParams,
-    raw: &mut RawParams,
-    prefix: &str,
-    lookup: &L,
-) -> Result<(), ConfigError>
-where
-    L: EnvironmentLookup,
-{
     let path = |key: &str| format!("{prefix}.{key}");
     params.temperature =
         resolved_scalar(raw.temperature.take(), &path("temperature"), lookup, number)?;
     params.top_p = resolved_scalar(raw.top_p.take(), &path("top_p"), lookup, number)?;
     params.choice_count =
         resolved_scalar(raw.choice_count.take(), &path("n"), lookup, parse_integer)?;
-    params.max_tokens = resolved_scalar(
-        raw.max_tokens.take(),
-        &path("max_tokens"),
-        lookup,
-        parse_integer,
-    )?;
+    let integer = |value, key| resolved_scalar(value, &path(key), lookup, parse_integer);
+    params.max_tokens = integer(raw.max_tokens.take(), "max_tokens")?;
     params.max_completion_tokens = resolved_scalar(
         raw.max_completion_tokens.take(),
         &path("max_completion_tokens"),
@@ -188,58 +227,18 @@ where
         number,
     )?;
     params.seed = resolved_scalar(raw.seed.take(), &path("seed"), lookup, parse_seed)?;
-    params.top_logprobs = resolved_scalar(
-        raw.top_logprobs.take(),
-        &path("top_logprobs"),
-        lookup,
-        parse_integer,
-    )?;
-    Ok(())
-}
-
-// the text params read the same way across their fields, so one table names each field once
-fn fill_texts<L>(
-    params: &mut DeploymentRequestParams,
-    raw: &mut RawParams,
-    prefix: &str,
-    lookup: &L,
-) -> Result<(), ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    let path = |key: &str| format!("{prefix}.{key}");
-    for (value, key, slot) in [
-        (
-            raw.reasoning_effort.take(),
-            "reasoning_effort",
-            &mut params.reasoning_effort,
-        ),
-        (raw.user.take(), "user", &mut params.user),
-        (
-            raw.service_tier.take(),
-            "service_tier",
-            &mut params.service_tier,
-        ),
-        (
-            raw.prompt_cache_key.take(),
-            "prompt_cache_key",
-            &mut params.prompt_cache_key,
-        ),
-        (
-            raw.prompt_cache_retention.take(),
-            "prompt_cache_retention",
-            &mut params.prompt_cache_retention,
-        ),
-        (
-            raw.safety_identifier.take(),
-            "safety_identifier",
-            &mut params.safety_identifier,
-        ),
-        (raw.verbosity.take(), "verbosity", &mut params.verbosity),
-    ] {
-        *slot = text_param(value, &path(key), lookup)?;
-    }
-    Ok(())
+    params.top_logprobs = integer(raw.top_logprobs.take(), "top_logprobs")?;
+    let text = |value, key| text_param(value, &path(key), lookup);
+    params.reasoning_effort = text(raw.reasoning_effort.take(), "reasoning_effort")?;
+    params.user = text(raw.user.take(), "user")?;
+    params.service_tier = text(raw.service_tier.take(), "service_tier")?;
+    params.prompt_cache_key = text(raw.prompt_cache_key.take(), "prompt_cache_key")?;
+    params.prompt_cache_retention =
+        text(raw.prompt_cache_retention.take(), "prompt_cache_retention")?;
+    params.safety_identifier = text(raw.safety_identifier.take(), "safety_identifier")?;
+    params.verbosity = text(raw.verbosity.take(), "verbosity")?;
+    fill_flags_and_shapes(&mut params, raw, prefix, lookup)?;
+    Ok(params)
 }
 
 // the flag params read the same way across their fields, so one table names each field once
@@ -293,4 +292,9 @@ where
     params.output_config = check_shape(raw.output_config, &path("output_config"), Shape::Object)?;
     params.extra_body = check_shape(raw.extra_body, &path("extra_body"), Shape::Object)?;
     Ok(())
+}
+impl fmt::Debug for EmbeddingDefaults {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EmbeddingDefaults")
+    }
 }
