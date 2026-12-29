@@ -524,3 +524,57 @@ async fn endpoint_text_stream_dropped(#[case] options: &str) {
     assert!(!sent.contains_key("_router_text_pricing"));
     assert_ne!(sent.get("stream"), Some(&Json::Bool(true)));
 }
+
+#[rstest]
+#[case::ordinary(r#"{"stream":true}"#, None)]
+#[case::disabled(r#"{"_routed_async_text":true,"stream":false}"#, None)]
+#[case::dropped(
+    r#"{"_routed_async_text":true,"stream":true,"additional_drop_params":["stream"]}"#,
+    None
+)]
+#[case::other_provider(
+    r#"{"_routed_async_text":true,"stream":true,"custom_llm_provider":"azure"}"#,
+    Some(false)
+)]
+#[case::openai(
+    r#"{"_routed_async_text":true,"stream":true,"custom_llm_provider":"openai"}"#,
+    Some(true)
+)]
+#[test]
+fn endpoint_text_stream_plan(#[case] args: &str, #[case] expected: Option<bool>) {
+    use betterlite_sdk::router_completion::types::Deployment;
+    let (assembled, _) = endpoint_assembly(CHAT_MODEL, "http://localhost/v1");
+    let deployment = Deployment {
+        model_name: "g".to_owned(),
+        litellm_params: arguments(r#"{"model":"openai/gpt-4o"}"#),
+        model_info: arguments(r#"{"id":"first"}"#),
+    };
+    let mut request = arguments(args);
+    let clients = &assembled.completion.parts.clients;
+    clients.update(&deployment, &mut request).unwrap();
+    assert!(!request.contains_key("_routed_async_text"));
+    let plan = request.get("_router_text_pricing");
+    let chat = plan.map(|value| object_field(value, "chat") == Some(&Json::Bool(true)));
+    assert_eq!(chat, expected);
+}
+
+#[test]
+fn endpoint_text_stream_first_error() {
+    use betterlite_error::error::ErrorClass;
+    let body = r#"data: {"error":{"message":"unavailable","code":503}}"#;
+    let server = complete_sse(&format!("{body}\n\n"));
+    let args = arguments(&format!(
+        r#"{{"model":"gpt-4o","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":true,"_router_text_pricing":{{"chat":true}}}}"#,
+        server.address
+    ));
+    let GenericOutcome::Stream(mut stream) = dispatch("atext_completion", args).unwrap() else {
+        panic!("expected a live chat stream")
+    };
+    let failure = get_runtime().block_on(stream.next_chunk()).unwrap_err();
+    let ErrorClass::MidStreamFallback(details) = failure.class() else {
+        panic!("expected a stream failure")
+    };
+    assert!(details.is_pre_first_chunk);
+    assert!(details.generated_content.is_empty());
+    server.finish().unwrap();
+}
