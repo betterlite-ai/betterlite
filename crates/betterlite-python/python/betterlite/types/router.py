@@ -157,7 +157,8 @@ def _zero_pricing(params: dict[str, JsonValue]) -> None:
     }
 
 
-def _price_model(info: dict[str, JsonValue], params: dict[str, JsonValue]) -> dict[str, JsonValue]:
+def _price_model(info: dict[str, JsonValue], params: dict[str, JsonValue],
+                 model_id: str) -> dict[str, JsonValue]:
     model = _TEXT.validate_python(params["model"])
     provider = params.get("custom_llm_provider")
     prefix = _TEXT.validate_python(provider) if provider is not None else None
@@ -171,7 +172,6 @@ def _price_model(info: dict[str, JsonValue], params: dict[str, JsonValue]) -> di
     _inherit_rates(payload, view, base, prefix)
     if model.startswith("auto_router/"):
         payload = CustomPricingLiteLLMParams.strip_custom_pricing_fields(payload)
-    model_id = _TEXT.validate_python(info["id"])
     _register(model_id, payload, _lookup(model_id) if model_id in betterlite.model_cost else {})
     shared = {key: value for key, value in payload.items() if key in _SHARED_FIELDS}
     mode = _raw_entry(backend).get("mode")
@@ -253,17 +253,17 @@ class DeploymentCatalog:
         info: dict[str, JsonValue] = {} if raw_info is None else _FIELDS.validate_python(raw_info)
         if "id" not in info:
             info["id"] = deployment_id(group, params) if first is None else first
-        shared, organizations = info["id"], [params.get("organization")]
-        match params.get("organization"):
-            case list() as names:
+        shared, info = info["id"], {key: val for key, val in info.items() if val is not None}
+        match organizations := [params.get("organization")]:
+            case [list() as names]:
                 organizations = names
-            case str() | int() | float() | dict() | None:
+            case object():
                 pass
         for organization_index, name in enumerate(organizations):
             uid = shared if shared is not None else next(ids, None) if organization_index else first
-            info["id"] = _router_types.ModelInfo().id if uid is None else uid
+            model_id = _TEXT.validate_python(_router_types.ModelInfo().id if uid is None else uid)
             expanded: dict[str, JsonValue] = {**params, "organization": name}
-            row_info, info = info, _price_model(info, expanded)
+            row_info, info = {**info, "id": model_id}, _price_model(info, expanded, model_id)
             if not _active(row_info):
                 continue
             for key in ("rpm", "tpm"):

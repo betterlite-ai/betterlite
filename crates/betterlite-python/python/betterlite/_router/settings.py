@@ -18,7 +18,7 @@ from betterlite._completion.arguments import JSON, CallValue, response_format_va
 from betterlite._completion.errors import UnsupportedCallArgumentError
 from betterlite._native import NativeRouter, NativeToolCalls
 from betterlite._router import endpoint_table as table
-from betterlite._router_types import ModelInfo, RouterGeneralSettings, RoutingStrategy
+from betterlite._router_types import RouterGeneralSettings, RoutingStrategy
 from betterlite._settings.env import env_bool, env_str
 from betterlite.types.utils import ModelResponse, ModelResponseStream
 from betterlite.types.utils.base import InitValue
@@ -47,7 +47,7 @@ _CALLBACKS: Final = frozenset({
 class _InputRow(TypedDict):
     model_name: str
     litellm_params: dict[str, _Param | type[BaseModel] | InstanceOf[Exception]]
-    model_info: NotRequired[InstanceOf[Mapping[str, CallValue]] | InstanceOf[ModelInfo] | None]
+    model_info: NotRequired[InstanceOf[Mapping[str, _Param]] | InstanceOf[models.ModelInfo] | None]
 
 
 _ROWS: Final[TypeAdapter[list[_InputRow]]] = TypeAdapter(
@@ -175,7 +175,7 @@ def _deployment_param(key: str, value: CallValue) -> JsonValue:
             return table.logit_bias_value(value) if bias else JSON.validate_python(value)
 
 
-def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> None:
+def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> str | None:
     params = row["litellm_params"]
     for key, value in params.items():
         match value:
@@ -189,34 +189,34 @@ def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> Non
                     params[key] = env_bool(name) if flag else raw
             case object():
                 pass
+    info = row.get("model_info")
+    # Classes and metadata can have distinct identities but identical JSON.
+    hashed = deployment_id(row["model_name"], params) if info is None or "id" not in info else None
+    for key, value in params.items():
+        params[key] = _deployment_param(key, value)
+    return hashed
 
 
 def _row_ids(row: _InputRow, ids: Counter[str], times: dict[str, int] | None) -> list[str | None]:
-    _prepare_deployment(row, times)
-    group, params, source = row["model_name"], row["litellm_params"], row.get("model_info")
-    generated = deployment_id(group, params) if source is None or "id" not in source else None
-    for key, value in params.items():
-        params[key] = _deployment_param(key, value)
-    if source is None or params.get("organization") == []:
-        if source is not None:
-            row["model_info"] = {"id": source.get("id")}
-        return [generated]
-    model = ModelInfo.model_validate(source)
+    uid, source, group = _prepare_deployment(row, times), row.get("model_info"), row["model_name"]
+    if source is None or row["litellm_params"].get("organization") == []:
+        return [uid]
+    model = models.ModelInfo.model_validate(source)
     info = row["model_info"] = model.model_dump(mode="json", exclude_none=True, exclude_unset=True)
-    if info.get("db_model") is not True and ptu_pricing(info, group):
+    if not model.db_model and ptu_pricing(info, group):
         if source.get("id") in (None, ""):
-            hint = "shown by GET /model/info" if generated is None else generated
-            raise ValueError(f"PTU model {group!r} requires model_info.id, currently {hint}")
+            raise ValueError(f"{group} needs model_info.id ({uid if uid else 'GET /model/info'})")
         if ids[str(info["id"])] > 1:
             raise ValueError(f"PTU model {group!r} has a duplicate model_info.id {info['id']!r}")
-    if source.get("id") is None:
+    if uid is not None:
         del info["id"]
-    match source, params.get("organization"):
+    elif source["id"] is None:
+        info["id"], uid = None, model.id
+    match source, row["litellm_params"].get("organization"):
         case {"id": None}, list() as names:
-            info["id"] = None
-            return [ModelInfo().id for _name in names]
+            return [models.ModelInfo().id for _name in names]
         case object():
-            return [model.id if "id" in source and source["id"] is None else generated]
+            return [uid]
 
 
 def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
