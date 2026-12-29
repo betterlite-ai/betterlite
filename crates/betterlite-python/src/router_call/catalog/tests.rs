@@ -283,19 +283,6 @@ fn catalog_aliases_and_groups() {
             .available_deployment(py, r#"{"model":"pool"}"#)
             .unwrap_err();
         assert!(error.is_instance_of::<NativeError>(py));
-        let ordered = r#"[["model_group_alias",[["zeta","red"],["alpha",{"model":"red","hidden":false}]]],["tag_routing_prefix","os.environ/BLUE:"]]"#;
-        catalog.update_settings(ordered).unwrap();
-        let names = catalog.model_names("null").unwrap();
-        assert_eq!(names, r#"["zeta","alpha","red"]"#);
-        let applied = catalog.target.data.live.router.applied_settings();
-        let prefix = applied.tag_routing_prefix.as_deref();
-        assert_eq!(prefix, Some("os.environ/BLUE:"));
-        let clear = r#"[["tag_routing_prefix",null],["model_group_alias",[["alpha","red"],["zeta","red"]]]]"#;
-        catalog.update_settings(clear).unwrap();
-        let reset = catalog.target.data.live.router.applied_settings();
-        assert_eq!(reset.tag_routing_prefix.as_deref(), Some(""));
-        let reordered = catalog.model_names("null").unwrap();
-        assert_eq!(reordered, r#"["alpha","zeta","red"]"#);
     });
 }
 
@@ -304,12 +291,8 @@ fn catalog_selectors() {
     Python::initialize();
     Python::attach(|py| {
         let mut catalog = fixture(py);
-        let initial = r#"[["routing_strategy_args",{"ttl":42}]]"#;
-        catalog.update_settings(initial).unwrap();
-        let enable = r#"[["routing_strategy","latency-based-routing"]]"#;
-        catalog.update_settings(enable).unwrap();
-        catalog.update_settings(initial).unwrap();
-        let bad = r#"[["timeout","bad"],["routing_strategy_args",{"ttl":92}]]"#;
+        catalog.update_settings(r#"[["routing_strategy","latency-based-routing"],["routing_strategy_args",{"ttl":42}]]"#).unwrap();
+        let bad = r#"[["routing_strategy_args",{"ttl":92}],["routing_strategy","bogus"]]"#;
         catalog.update_settings(bad).unwrap_err();
         let settings = values(&catalog.get_settings().unwrap());
         let Some(Json::Text(args)) = settings.get("routing_strategy_args") else {
@@ -428,6 +411,21 @@ fn catalog_alias_shadowing() {
     Python::initialize();
     Python::attach(|py| {
         let mut catalog = fixture(py);
+        let ordered = r#"[["model_group_alias",[["zeta","red"],["alpha",{"model":"red","hidden":false}]]],["tag_routing_prefix","os.environ/BLUE:"]]"#;
+        catalog.update_settings(ordered).unwrap();
+        let names = catalog.model_names("null").unwrap();
+        assert_eq!(names, r#"["zeta","alpha","red"]"#);
+        let invalid = r#"[["tag_routing_prefix",7]]"#;
+        catalog.update_settings(invalid).unwrap_err();
+        let applied = catalog.target.data.live.router.applied_settings();
+        let prefix = applied.tag_routing_prefix.as_deref();
+        assert_eq!(prefix, Some("os.environ/BLUE:"));
+        let clear = r#"[["tag_routing_prefix",null],["model_group_alias",[["alpha","red"],["zeta","red"]]]]"#;
+        catalog.update_settings(clear).unwrap();
+        let reset = catalog.target.data.live.router.applied_settings();
+        assert_eq!(reset.tag_routing_prefix.as_deref(), Some(""));
+        let reordered = catalog.model_names("null").unwrap();
+        assert_eq!(reordered, r#"["alpha","zeta","red"]"#);
         let pairs = r#"[["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"simple-shuffle"}]],["model_group_alias",{"pool":"red"}]]"#;
         catalog.update_settings(pairs).unwrap();
         assert_eq!(catalog.model_names("null").unwrap(), r#"["pool","red"]"#);

@@ -361,14 +361,8 @@ def test_settings_early_reader(monkeypatch: pytest.MonkeyPatch) -> None:
     assert router.fallbacks == settings["fallbacks"]
 
 
-def test_settings_order(routers: tuple[Router, Peer]) -> None:
+def test_settings_validation(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
-    assigned = 13.5
-    router.update_settings(timeout=5)
-    router.timeout = assigned
-    with pytest.raises(ValueError, match="routing_strategy"):
-        router.update_settings(routing_strategy="bogus", timeout=20)
-    assert router.timeout == router.get_settings()["timeout"] == assigned
     with pytest.raises(ValueError, match="timeout"):
         router.update_settings(num_retries=0, timeout="bad", retry_after=1)
     assert router.num_retries == 0

@@ -150,12 +150,28 @@ class TestCatalog:
             router.get_available_deployment("nick", request_kwargs=mapped)
         assert caught.value.model == "green"
 
+    def test_settings_order(self) -> None:
+        router = self.router
+        original, assigned = 5, 13.5
+        router.update_settings(timeout=original)
+        router.timeout = assigned
+        with pytest.raises(ValueError, match="routing_strategy"):
+            router.update_settings(routing_strategy="bogus", timeout=20)
+        assert router.timeout == router.get_settings()["timeout"] == assigned
+        with pytest.raises(ValueError, match="routing_strategy"):
+            router.update_settings(timeout=original, routing_strategy="bogus")
+        assert router.timeout == router.get_settings()["timeout"] == original
+
     def test_settings_restore_args(self) -> None:
         self.router.update_settings(routing_strategy_args={"ttl": 10})
         self.router.update_settings(routing_strategy=cases.LATENCY)
         self.router.routing_strategy_args = {"ttl": 42}
         assert_latency(self.router, 3600)
         self.router.update_settings(routing_strategy_args={"ttl": 10})
+        assert_latency(self.router, 10)
+        with pytest.raises(ValueError, match="routing_strategy"):
+            self.router.update_settings(routing_strategy_args={"ttl": 42}, routing_strategy="bogus")
+        assert self.router.routing_strategy_args == {"ttl": 42}
         assert_latency(self.router, 10)
 
     def test_settings_latency_args(self, routers: tuple[Router, Peer]) -> None:
