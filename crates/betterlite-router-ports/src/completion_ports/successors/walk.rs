@@ -1,16 +1,18 @@
 use std::mem;
+use std::sync::PoisonError;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use betterlite_config::sections::fallback_plans::chains::{FallbackTarget, ParameterizedTarget};
-use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::fallback_plans::chains::FallbackChainEntry;
+use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_models::decisions::Json;
 use betterlite_router::fallback_attempts::engine::{
     AttemptState, ChainHop, FailedHop, FallbackSuccessors, Walk, attempts::run_async_fallback,
 };
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::HopSource;
+use betterlite_router::fallback_attempts::targets::has_client_fallback_format;
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::fallback_plans::chains::{
     Candidate, InvalidList, Pending, bind_target, decode_target, restore_chains,
@@ -18,12 +20,13 @@ use betterlite_router::fallback_plans::chains::{
 use betterlite_router::router_core::headers::Response;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::RouterError;
-use indexmap::IndexMap;
 use rand::Rng;
+use tokio::sync::OnceCell;
 
-use super::{JsonMap, Next, Ordered, Successors, text, weighted};
+use super::{Next, Ordered, Successors, weighted};
 use crate::call_ports::fallbacks::WalkErrors;
-use crate::completion_ports::chains::{Cursor, Found};
+use crate::completion_ports::chains::{Cursor, Entries, Found};
+use crate::completion_ports::error_classes::context;
 use crate::completion_ports::fallback_helpers::retain_failure;
 
 // A weighted retry may return its own error or resume the original failure and its provider details.
@@ -117,25 +120,44 @@ where
     run_async_fallback(source, successors, hop, &mut branch, random).await
 }
 
-impl Ordered {
-    pub(crate) fn targets(&self) -> impl Iterator<Item = FallbackTarget> {
-        self.levels.iter().skip(self.offset).map(|level| {
-            let order = (String::from("_target_order"), JsonValue::from(*level));
-            let parameters = IndexMap::from([order]);
-            let model = self.model.clone();
-            FallbackTarget::Parameters(ParameterizedTarget { model, parameters })
-        })
-    }
-}
-
 impl<'list> Found<'list> {
+    fn lookup_error() -> FallbackError {
+        let mut details = context("generator raised StopIteration".to_owned(), None, None);
+        details.body_type = Some("RuntimeError".to_owned());
+        let failure = RouterError::from(super::ErrorClass::Unclassified(Box::new(details)));
+        FallbackError::Provider(Box::new(super::provider_failure(failure)))
+    }
+
+    pub(crate) fn parse(field: &'static str, value: &Json) -> Result<Entries, InvalidList> {
+        if matches!(value, Json::Null) {
+            return Ok(Entries::Absent);
+        }
+        let Json::List(items) = value else {
+            return Err(InvalidList(Some(field)));
+        };
+        let direct = field == "fallbacks" && has_client_fallback_format(Some(items));
+        let (mut keys, mut rows) = (Vec::new(), Vec::new());
+        for item in items {
+            if let (false, Json::Object(fields)) = (direct, item) {
+                let (name, raw) = fields.first().unzip();
+                let group = name.into_iter().map(|key| (key.clone(), Vec::new()));
+                keys.push(FallbackChainEntry::Group(group.collect()));
+                rows.push((raw.cloned(), OnceCell::new()));
+            } else {
+                let decoded = decode_target(item, field)?;
+                keys.push(FallbackChainEntry::Target(decoded.0.clone()));
+                rows.push((None, OnceCell::from(vec![Ok(decoded)])));
+            }
+        }
+        let pending = Arc::from(rows);
+        Ok(Entries::Present(Arc::from(keys), pending, field, direct))
+    }
+
     pub(crate) fn selected((raw, cell): &'list Pending, field: &'static str) -> &'list [Candidate] {
         if cell.get().is_none() {
-            let decode = |row| decode_target(row, field);
             let items = match raw {
-                Some(Json::List(list)) => list.iter().map(decode).collect(),
-                Some(_) => vec![Err(InvalidList::Targets(field))],
-                None => vec![Err(InvalidList::Empty)],
+                Some(Json::List(seq)) => seq.iter().map(|row| decode_target(row, field)).collect(),
+                Some(_) | None => vec![Err(InvalidList(raw.as_ref().map(|_| field)))],
             };
             drop(cell.set(items));
         }
@@ -145,9 +167,9 @@ impl<'list> Found<'list> {
 
 impl Cursor {
     // Only attempted siblings update the model. Inherited names share storage with the parent.
-    pub(crate) fn advance(active: &Mutex<Self>, request: &mut JsonMap) -> Arc<Mutex<Self>> {
+    pub(crate) fn advance(active: &Mutex<Self>, request: &mut super::JsonMap) -> Arc<Mutex<Self>> {
         let mut cursor = active.lock().unwrap_or_else(PoisonError::into_inner);
-        let model = text(request, "model").unwrap_or_default();
+        let model = super::text(request, "model").unwrap_or_default();
         if cursor.0.as_ref() != model {
             cursor.0 = Arc::from(model);
         }
@@ -164,8 +186,7 @@ fn walk_targets<'hop>(
     active: Arc<Mutex<Cursor>>,
     invalid: Arc<AtomicBool>,
 ) -> Result<impl Iterator<Item = FallbackTarget> + 'hop, FallbackError> {
-    let error = shared.iter().find_map(|item| item.as_ref().err());
-    if let Some(InvalidList::Targets(field)) = error {
+    if let Some(InvalidList(Some(field))) = shared.iter().find_map(|item| item.as_ref().err()) {
         invalid.store(true, Ordering::Relaxed);
         return Err(FallbackError::InvalidField {
             field: (*field).to_owned(),
@@ -178,7 +199,7 @@ fn walk_targets<'hop>(
         bind_target(&item.0, &cursor.0)
     });
     let chain = ordered.targets().chain(external);
-    Ok(chain.take_while(move |_| error.is_none() && !invalid.load(Ordering::Relaxed)))
+    Ok(chain.take_while(move |_| !invalid.load(Ordering::Relaxed)))
 }
 
 #[async_trait]
@@ -200,8 +221,6 @@ impl FallbackSuccessors for Successors {
         } else {
             self.next(&mut failed, walk).await
         };
-        let invalid = matches!(decision, Err(FallbackError::InvalidField { .. }));
-        self.nested.invalid.store(invalid, Ordering::Relaxed);
         let retain = matches!(&decision, Ok(Next::Run(_) | Next::Weighted(..)));
         let was_retaining = select_failure(self, &failed.error, retain);
         let (ordered, shared) = match decision? {
@@ -223,16 +242,18 @@ impl FallbackSuccessors for Successors {
                 }
             }
         };
-        let original = retain.then(|| retain_failure(&mut failed.error));
+        let prior = retain.then(|| retain_failure(&mut failed.error));
         let stop = Arc::clone(&self.nested.invalid);
+        if matches!(&*shared, [Err(InvalidList(None))]) {
+            let failure = Err(Found::lookup_error());
+            return WalkErrors::finish_chain(&self.errors, failure, prior, was_retaining);
+        }
         let chain = walk_targets(&ordered, &shared, Arc::clone(&active), stop)?;
         let outer = mem::replace(&mut self.nested.active, active);
         let hop = ChainHop { failed, chain };
         let result = run_async_fallback(source, self, hop, walk, random).await;
         self.nested.active = outer;
-        if matches!(result, Err(FallbackError::InvalidField { .. })) {
-            return result;
-        }
+        let original = prior.filter(|_| !self.nested.invalid.load(Ordering::Relaxed));
         WalkErrors::finish_chain(&self.errors, result, original, was_retaining)
     }
 }

@@ -16,8 +16,7 @@ use betterlite_server_ops::search_call_routes::ports::{
 };
 use futures_util::future::try_join;
 use http::Uri;
-use opentelemetry::Context;
-use opentelemetry::context::FutureExt as _;
+use opentelemetry::{Context, context::FutureExt as _};
 
 use super::provider::SearchClient;
 use crate::app::inference::google_sdk_call::converted;

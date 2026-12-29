@@ -1,38 +1,52 @@
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
+use betterlite_config::sections::fallback_plans::chains::{
+    FallbackChainEntry, FallbackTarget, ParameterizedTarget,
+};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 use betterlite_router::fallback_attempts::engine::{FailedHop, Walk};
 use betterlite_router::fallback_attempts::error::FallbackError;
-use betterlite_router::fallback_attempts::targets::{
-    has_client_fallback_format, target_model_group,
-};
+use betterlite_router::fallback_attempts::targets::target_model_group;
 use betterlite_router::fallback_categories::contracts::{
     FallbackChain, FallbackTarget as PolicyTarget,
 };
 use betterlite_router::fallback_plans::attempts::{AttemptedTargets, has_unattempted_targets};
-use betterlite_router::fallback_plans::chains::{self, Candidate, ProviderNames, View};
+use betterlite_router::fallback_plans::chains::ProviderNames;
+use betterlite_router::fallback_plans::chains::{self, Candidate, View};
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
+use indexmap::IndexMap;
 use opentelemetry::Context;
-use tokio::sync::OnceCell;
 
 use super::error_classes::context;
 use super::fallback_helpers::{AttemptKind, Source};
 
 pub(super) type Targets = Arc<[Candidate]>;
-pub(super) type Entries = chains::Entries;
+pub(super) type Entries = chains::RequestList<Arc<[FallbackChainEntry]>, Arc<[chains::Pending]>>;
 
 #[derive(Default)]
 pub(super) struct Ordered {
     pub(super) levels: Arc<[i64]>,
     pub(super) model: String,
     pub(super) offset: usize,
+}
+
+impl Ordered {
+    pub(crate) fn targets(&self) -> impl Iterator<Item = FallbackTarget> {
+        self.levels.iter().skip(self.offset).map(|level| {
+            let order = (String::from("_target_order"), JsonValue::from(*level));
+            let parameters = IndexMap::from([order]);
+            let model = self.model.clone();
+            FallbackTarget::Parameters(ParameterizedTarget { model, parameters })
+        })
+    }
 }
 
 #[derive(Default)]
@@ -66,6 +80,7 @@ impl OrderCache {
     }
 }
 
+// The three chains one request walks; None is a chain the request and the router both leave unset.
 #[derive(Clone)]
 pub(super) struct ParsedChains {
     pub(super) fallbacks: Entries,
@@ -122,7 +137,8 @@ impl NestedChains {
             && let AttemptKind::Async(attempt) = &source.kind
             && attempt.delegate_nested_fallbacks()
         {
-            self.apply(&mut chains, &mut targets, failed.request)?;
+            self.apply(&mut chains, &mut targets, failed.request)
+                .inspect_err(|_| self.invalid.store(true, Ordering::Relaxed))?;
         }
         Ok((chains, targets))
     }
@@ -168,7 +184,7 @@ impl NestedChains {
         match self.by_value.entry(wire) {
             Entry::Occupied(held) => Ok(held.into_mut()),
             Entry::Vacant(slot) => {
-                let parsed = decode_chain(field, value).map_err(|_error| invalid())?;
+                let parsed = Found::parse(field, value).map_err(|_error| invalid())?;
                 let direct = matches!(parsed, Entries::Present(.., true))
                     .then(|| ParsedChains::client_targets(parsed.as_deref()));
                 Ok(slot.insert((parsed, direct)))
@@ -177,34 +193,9 @@ impl NestedChains {
     }
 }
 
-fn decode_chain(field: &'static str, value: &Json) -> Result<Entries, chains::InvalidList> {
-    if matches!(value, Json::Null) {
-        return Ok(Entries::Absent);
-    }
-    let Json::List(items) = value else {
-        return Err(chains::InvalidList::Targets(field));
-    };
-    let direct = field == "fallbacks" && has_client_fallback_format(Some(items));
-    let (mut keys, mut rows) = (Vec::new(), Vec::new());
-    for item in items {
-        if let (false, Json::Object(fields)) = (direct, item) {
-            let (name, raw) = fields.first().unzip();
-            let group = name.into_iter().map(|key| (key.clone(), Vec::new()));
-            keys.push(FallbackChainEntry::Group(group.collect()));
-            rows.push((raw.cloned(), OnceCell::new()));
-        } else {
-            let decoded = chains::decode_target(item, field)?;
-            keys.push(FallbackChainEntry::Target(decoded.0.clone()));
-            rows.push((None, OnceCell::from(vec![Ok(decoded)])));
-        }
-    }
-    let pending = Arc::from(rows);
-    Ok(Entries::Present(Arc::from(keys), pending, field, direct))
-}
-
 // a fallback list is typed list | None, so any other value is the caller's error, named by its field
 pub(super) fn parse_chain(field: &'static str, value: &Json) -> Result<Entries, RouterError> {
-    let parse = |raw| decode_chain(field, raw);
+    let parse = |raw| Found::parse(field, raw);
     Context::current()
         .get::<chains::SearchChains>()
         .map_or_else(|| parse(value), |ctx| parse(ctx.ordered(field, value)))
@@ -281,10 +272,12 @@ pub(super) fn resolve<'chain>(
     };
     let targets = Found::selected(selected, field);
     let valid: Vec<_> = targets.iter().flatten().map(|(target, _)| target).collect();
-    let decided = valid
+    // Keep failed lookups in the order plan so exhausted levels cannot fall through to weighted retry.
+    let decided = targets
         .iter()
+        .map(|row| row.as_ref().map_or("", |ok| target_model_group(&ok.0)))
         .map(|target| PolicyTarget {
-            model: target_model_group(target).to_owned(),
+            model: target.to_owned(),
             target_order: None,
             excluded_deployment_ids: Vec::new(),
         })

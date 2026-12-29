@@ -141,7 +141,8 @@ pub fn resolve_for_lookup_groups<'plan>(
     lookup_groups: &[&str],
     names: &ProviderNames<'_>,
 ) -> Option<ChainMatch<'plan>> {
-    let mut selected = None;
+    // Keep a generic match only until the first specific result, but check every group for errors.
+    let mut generic: Option<ChainMatch<'plan>> = None;
     for group in lookup_groups {
         let Some(found) = get_fallback_model_group(chain, group, names) else {
             continue;
@@ -149,11 +150,11 @@ pub fn resolve_for_lookup_groups<'plan>(
         if matches!(chain.get(found.index)?, FallbackChainEntry::Group(map) if map.is_empty()) {
             return Some(found);
         }
-        if matches!(selected, None | Some(ChainMatch { generic: true, .. })) {
-            selected = Some(found);
+        if generic.as_ref().is_none_or(|prior| prior.generic) {
+            generic = Some(found);
         }
     }
-    selected
+    generic
 }
 
 // LiteLLM strips every occurrence with str.replace, so a group naming its provider twice loses both
@@ -204,14 +205,11 @@ pub fn bind_target(decoded: &FallbackTarget, current: &str) -> FallbackTarget {
 }
 
 #[derive(Clone, Debug, thiserror::Error)]
-pub enum InvalidList {
-    #[error("empty fallback lookup object")]
-    Empty,
-    #[error("invalid target in {0}")]
-    Targets(&'static str),
-}
+#[error("invalid fallback entry in {}", .0.unwrap_or("empty lookup object"))]
+pub struct InvalidList(pub Option<&'static str>);
 
 pub type Candidate = Result<(FallbackTarget, Json), InvalidList>;
+pub type Pending = (Option<Json>, OnceCell<Vec<Candidate>>);
 
 pub fn decode_target(item: &Json, field: &'static str) -> Candidate {
     let mut value = item.clone();
@@ -220,15 +218,13 @@ pub fn decode_target(item: &Json, field: &'static str) -> Candidate {
         fields.insert("model".to_owned(), Json::Text(String::new()));
     }
     let decoded = serde_json::to_string(&value).and_then(|wire| serde_json::from_str(&wire));
-    let mut target = decoded.map_err(|_error| InvalidList::Targets(field))?;
+    let mut target = decoded.map_err(|_error| InvalidList(Some(field)))?;
     if let (true, FallbackTarget::Parameters(params)) = (omitted, &mut target) {
         // attempt_key sees an absent model as null. apply_target writes the execution model last.
         params.parameters.entry("model".to_owned()).or_default();
     }
     Ok((target, item.clone()))
 }
-
-pub type Pending = (Option<Json>, OnceCell<Vec<Candidate>>);
 
 #[derive(Clone, Copy)]
 pub enum RequestList<Keys, Values> {
