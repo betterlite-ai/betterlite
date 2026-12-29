@@ -67,17 +67,15 @@ impl Options {
     }
     pub(super) fn grants(&self, bucket: &str) -> Option<KeyGrants> {
         let key = self.principal(bucket)?;
+        let grant = |item: &Json| {
+            let Json::Text(name) = item else { return None };
+            Some(name.clone())
+        };
         let names = |field: &str| {
             let Some(Json::List(items)) = key.get(field) else {
                 return Vec::new();
             };
-            items
-                .iter()
-                .filter_map(|item| {
-                    let Json::Text(name) = item else { return None };
-                    Some(name.clone())
-                })
-                .collect()
+            items.iter().filter_map(grant).collect()
         };
         Some(KeyGrants {
             models: names("models"),
@@ -92,18 +90,16 @@ impl Options {
         else {
             return;
         };
-        let requested = self.model.as_deref().or_else(|| {
-            ["metadata", "litellm_metadata"]
-                .into_iter()
-                .find_map(|bucket| {
-                    let Json::Object(fields) = self.prompt.get(bucket)? else {
-                        return None;
-                    };
-                    text(fields, "model_group")
-                })
-        });
+        let group = ["metadata", "litellm_metadata"]
+            .into_iter()
+            .find_map(|bucket| {
+                let Json::Object(fields) = self.prompt.get(bucket)? else {
+                    return None;
+                };
+                text(fields, "model_group")
+            });
         // The admin exception requires an explicit name, even after lookup found a team row.
-        if let Some(model) = requested {
+        if let Some(model) = self.model.as_deref().or(group) {
             request.model = model;
         } else {
             request.authority.proxy_admin = false;
