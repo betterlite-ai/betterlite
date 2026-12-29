@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 use tokio::time::timeout;
 
+use crate::speech::result::read_error_body;
 use crate::stream::SseError;
 
 // Which httpx client the handler hands the SDK constructor
@@ -124,7 +125,12 @@ impl RawCompletion {
         headers: HeaderMap,
         stream: BodyStream,
         read_timeout: Duration,
+        routed_async: bool,
     ) -> Result<Self, SdkError> {
+        if !routed_async && status >= 400 {
+            let error = read_error_body(stream).await;
+            return Err(status_error(status, headers, &error));
+        }
         let reads = try_unfold(stream, move |mut input| async move {
             let next = timeout(read_timeout, input.next()).await;
             let chunk = next.map_err(SseError::Timeout)?.transpose();

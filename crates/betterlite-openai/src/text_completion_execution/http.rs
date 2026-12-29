@@ -4,7 +4,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::{ChatDeployment, CompletionExecutor, TransportRequest, log::TracingCompletionLog};
+use super::{CompletionExecutor, CompletionSend, log::TracingCompletionLog};
 use crate::text_completion_transport::{
     error::{TextCompletionError, TextCompletionFailure},
     stream::{StreamState, tracked_stream},
@@ -227,7 +227,8 @@ async fn streamed_completion(
 ) -> Result<RawCompletion, SdkError> {
     let limit = request.deadline;
     let settings = facts.lock().unwrap_or_else(PoisonError::into_inner).take();
-    if settings.is_some_and(|options| options.per_read_timeout) {
+    let routed_async = settings.is_some_and(|options| options.per_read_timeout);
+    if routed_async {
         request.deadline = Duration::MAX;
     }
     let started = Instant::now();
@@ -242,7 +243,7 @@ async fn streamed_completion(
     let status = response.response.status().as_u16();
     let headers = response.response.headers().clone();
     record_facts(facts, &headers, elapsed);
-    RawCompletion::streamed(status, headers, response.body_stream(), limit).await
+    RawCompletion::streamed(status, headers, response.body_stream(), limit, routed_async).await
 }
 
 async fn buffered_completion(
@@ -280,19 +281,18 @@ pub type PendingStream =
     BoxFuture<'static, Result<StreamState<TextCompletionError>, TextCompletionFailure>>;
 pub fn prepare_stream(
     executor: &CompletionExecutor,
-    deployment: &ChatDeployment,
-    request: TransportRequest,
+    call: CompletionSend<'_>,
 ) -> Result<PendingStream, TextCompletionFailure> {
-    let mut keyed = deployment.clone();
-    keyed.api_key.clone_from(&request.api_key);
+    let mut keyed = call.deployment.clone();
+    keyed.api_key.clone_from(&call.request.api_key);
     let facts = UpstreamFacts {
         headers: HeaderMap::new(),
         elapsed: Duration::ZERO,
-        per_read_timeout: request.acompletion,
+        per_read_timeout: call.request.acompletion,
     };
     let transport = executor.transport(&keyed, &Arc::new(Mutex::new(Some(facts))));
-    let provider = executor.route(deployment).text_provider();
-    let begun = transport.begin(request, provider, &mut TracingCompletionLog)?;
+    let provider = executor.route(call.deployment).text_provider();
+    let begun = transport.begin(call.request, provider, &mut *call.logger)?;
     Ok(Box::pin(async move {
         let sent = transport.send(&begun, None).await?;
         tracked_stream(&begun, sent, &TracingCompletionLog)

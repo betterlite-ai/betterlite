@@ -1,7 +1,5 @@
-use super::{
-    Answer, GenericError, GenericOutcome, Json, convert, error::internal, relay::Relay,
-    response_usage::ResponseTokens, text_reply,
-};
+use super::{Answer, GenericError, GenericOutcome, Json, convert, error::internal, relay::Relay};
+use super::{response_usage::ResponseTokens, text_reply};
 use crate::images::error::context;
 use crate::moderation::{session::TextSession, text::StreamBudget};
 use async_trait::async_trait;
@@ -13,7 +11,7 @@ use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::HiddenParams;
 use betterlite_openai::{
     chat::deployment::ChatDeployment,
-    text_completion_execution::http::{PendingStream, prepare_stream},
+    text_completion_execution::{CompletionSend, http, log::TracingCompletionLog},
     text_completion_stream::shaped_chunk,
     text_completion_transport::{
         call::TextCompletionRequest,
@@ -158,8 +156,14 @@ pub(super) async fn open(
         redactor: session.redactor.clone(),
     };
     let lazy = request.acompletion;
-    let send = prepare_stream(&session.executor, deployment, request)
-        .map_err(|error| errors.send(error))?;
+    let call = CompletionSend {
+        deployment,
+        request,
+        streamed: true,
+        redactor: &session.redactor,
+        logger: &mut TracingCompletionLog,
+    };
+    let send = http::prepare_stream(&session.executor, call).map_err(|error| errors.send(error))?;
     let mut stream = Box::new(TextStream {
         pending: None,
         pump: None,
@@ -167,7 +171,6 @@ pub(super) async fn open(
         errors,
         budget: StreamBudget::default(),
         decoded: (!lazy).then(Vec::new),
-        first: true,
         hidden: None,
         terminal: Cell::default(),
     });
@@ -176,8 +179,7 @@ pub(super) async fn open(
         return Ok(GenericOutcome::Stream(stream));
     }
     stream.pump = Some(send.await.map_err(|error| stream.errors.send(error))?);
-    let relay = Relay::Text(stream);
-    Ok(GenericOutcome::Stream(Box::new(relay)))
+    Ok(GenericOutcome::Stream(Box::new(Relay::Text(stream))))
 }
 
 pub(crate) struct Live(pub(crate) Box<dyn RouterStream>, pub(crate) Redactor);
@@ -205,7 +207,6 @@ impl GenericStream for TextStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         if let Some(send) = self.pending.take() {
             self.pump = Some(send.await.map_err(|error| self.errors.send(error))?);
-            self.hidden = Some(HiddenParams::new());
         }
         self.relay_chunk().await
     }
@@ -233,13 +234,12 @@ impl GenericStream for TextStream {
 }
 
 pub(in crate::router_call::endpoints) struct TextStream {
-    pending: Option<PendingStream>,
+    pending: Option<http::PendingStream>,
     pump: Option<StreamState<TextCompletionError>>,
     output: Output,
     errors: Errors,
     budget: StreamBudget,
     decoded: Option<Vec<Chunk>>,
-    first: bool,
     hidden: Option<HiddenParams>,
     pub(super) terminal: Cell<Option<Json>>,
 }
@@ -264,12 +264,13 @@ impl TextStream {
         };
         let mut report = None;
         while let Some(item) = read_chunk(&mut pump).await {
-            let chunk = item.map_err(|error| self.errors.iteration(error, self.first))?;
+            let first = self.hidden.is_none();
+            self.hidden.get_or_insert_default();
+            let chunk = item.map_err(|error| self.errors.iteration(error, first))?;
             if self.decoded.is_none() && chunk.usage.is_some() {
                 report = Some(chunk);
                 break;
             }
-            self.first = false;
             let text = self.encode(chunk)?;
             if !self.output.complete {
                 self.pump = Some(pump);
