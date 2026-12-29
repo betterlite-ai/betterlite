@@ -19,7 +19,7 @@ use super::lock;
 use super::ports::RouterBuild;
 use super::router_settings;
 use crate::background_jobs::bodies::finops::GeneralCapacity;
-use crate::background_jobs::bodies::finops::setup::{InstallEvents, VantageEvents, bind};
+use crate::background_jobs::bodies::finops::setup::{VantageEvents, bind};
 use crate::db_object_sync::search_tools::config::ConfigSearchTool;
 use crate::db_object_sync::search_tools::parse::parse_search_tools;
 
@@ -28,11 +28,11 @@ const MODEL_NAME: &str = "model_name";
 const LITELLM_PARAMS: &str = "litellm_params";
 const MODEL_INFO: &str = "model_info";
 
-impl InstallEvents for DeploymentSync {
-    fn install_events(&self, events: VantageEvents) -> GeneralCapacity {
+impl VantageEvents {
+    pub(crate) fn install(self, sync: &DeploymentSync) -> GeneralCapacity {
         // Job inputs are assembled once, before the first add_deployment can own any entries.
-        let (callbacks, available) = bind(Arc::clone(&self.ports.callbacks), events);
-        *lock(&self.callbacks) = callbacks;
+        let (callbacks, available) = bind(Arc::clone(&sync.ports.callbacks), self);
+        *lock(&sync.callbacks) = callbacks;
         available
     }
 }

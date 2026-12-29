@@ -30,7 +30,7 @@ use crate::background_jobs::adapters::prometheus_jobs::PrometheusLoggers;
 use crate::background_jobs::adapters::ptu_rollup::{PtuRollup, RouterDeployments};
 use crate::background_jobs::bodies::error::JobBodyError;
 use crate::background_jobs::bodies::finops::engines::{EngineParts, FocusEngines, MavvrikEngines};
-use crate::background_jobs::bodies::finops::setup::{InstallEvents, VantageEvents};
+use crate::background_jobs::bodies::finops::setup::{EngineSetup, EventEngines, VantageEvents};
 use crate::background_jobs::bodies::finops::{
     CallbackNames, ExportCallbacks, FinopsExports, GeneralCapacity, Memberships,
 };
@@ -148,7 +148,8 @@ pub(super) fn exports(jobs: &Jobs<'_>, database: &DatabaseHandle) -> Arc<dyn Spe
     let names = callback_names(jobs);
     let tasks = jobs.first.tasks.clone();
     let timezone_database = jobs.model.job_settings.timezones.clone();
-    let (general_has_room, engine_setup) = prepare_exports(jobs, database, Arc::clone(&client));
+    let engine_setup = engines(jobs, database, Arc::clone(&client)).shared();
+    let general_has_room = install_callbacks(jobs, engine_setup.clone());
     let handle = database.clone();
     let build = async move {
         let (focus_factory, environment) = engine_setup.await;
@@ -177,23 +178,14 @@ pub(super) fn exports(jobs: &Jobs<'_>, database: &DatabaseHandle) -> Arc<dyn Spe
     Arc::new(LiveExports(build.boxed().shared()))
 }
 
-fn prepare_exports(
+fn engines(
     jobs: &Jobs<'_>,
     database: &DatabaseHandle,
     client: Arc<ProxiedClient>,
-) -> (GeneralCapacity, BoxFuture<'static, (FocusEngines, Env)>) {
+) -> BoxFuture<'static, (FocusEngines, Env)> {
     let shared = Arc::clone(&jobs.assembled.shared.environment);
     let aws = Arc::clone(&jobs.assembled.aws);
     let store = Arc::clone(&database.store);
-    let engines = move |environment| FocusEngines {
-        parts: EngineParts {
-            environment,
-            client: Arc::clone(&client),
-            aws: Arc::clone(&aws),
-            store: Arc::clone(&store),
-        },
-    };
-    let general_has_room = install_callbacks(jobs, engines.clone());
     let process = &jobs.assembled.process_environment;
     let limits = CLOUDZERO_LIMITS
         .into_iter()
@@ -203,59 +195,56 @@ fn prepare_exports(
                 .map(|text| (name.to_owned(), text.clone()))
         })
         .collect::<Env>();
-    let deferred = async move {
+    Box::pin(async move {
         let mut environment = shared.lock().await.clone();
         for name in CLOUDZERO_LIMITS {
             environment.remove(name);
         }
         environment.extend(limits);
-        (engines(Arc::new(environment.clone())), environment)
-    };
-    (general_has_room, deferred.boxed())
+        let parts = EngineParts {
+            environment: Arc::new(environment.clone()),
+            client,
+            aws,
+            store,
+        };
+        (FocusEngines { parts }, environment)
+    })
 }
 
-fn install_callbacks<F>(jobs: &Jobs<'_>, engines: F) -> GeneralCapacity
-where
-    F: Fn(Arc<Env>) -> FocusEngines + Send + Sync + 'static,
-{
+fn install_callbacks(jobs: &Jobs<'_>, engines: EngineSetup) -> GeneralCapacity {
+    let factory = EventEngines {
+        environment: Arc::clone(&jobs.assembled.shared.environment),
+        engines,
+    };
     let process = &jobs.assembled.process_environment;
     let raw = process.get("LITELLM_MAX_CALLBACKS").map(String::as_str);
     let limit = usize::try_from(get_env_int(raw, 100)).unwrap_or_default();
     let settings = &jobs.assembled.loaded.proxy_config.litellm_settings;
-    let yaml = Memberships::from_yaml(
-        limit,
-        settings,
-        jobs.assembled.shared.router.get().is_some(),
-    );
-    let environment = Arc::clone(&jobs.assembled.shared.environment);
+    let router = jobs.assembled.shared.router.get().is_some();
     let tasks = jobs.first.tasks.clone();
     let lock = Arc::clone(&jobs.model.spend_leases.manager);
-    jobs.model.deployment_sync.install_events(VantageEvents {
-        yaml,
+    VantageEvents {
+        yaml: Memberships::from_yaml(limit, settings, router),
         loggers: Arc::clone(&jobs.assembled.shared.vantage_loggers),
         build: Box::new(move || {
-            let Ok(guard) = environment.try_lock() else {
+            let Ok(guard) = factory.environment.try_lock() else {
                 tracing::error!("the environment is busy, skipping Vantage registration");
                 return None;
             };
-            let current = Arc::new(guard.clone());
-            drop(guard);
             let pod_lock = Arc::clone(&lock);
             let deps = FocusLoggerDeps {
-                factory: engines(Arc::clone(&current)),
+                factory: factory.clone(),
                 clock: Arc::new(SystemClock),
                 pod_lock: Some(pod_lock),
                 tasks: tasks.clone(),
             };
-            match VantageLogger::new(current.as_ref(), VantageLoggerParams::default(), deps) {
-                Ok(logger) => Some(Arc::new(logger)),
-                Err(error) => {
-                    tracing::error!(%error, "the Vantage logger could not be created");
-                    None
-                }
-            }
+            let logger = VantageLogger::new(&*guard, VantageLoggerParams::default(), deps)
+                .inspect_err(|error| tracing::error!(%error, "Vantage registration failed"))
+                .ok()?;
+            Some(Arc::new(logger))
         }),
-    })
+    }
+    .install(&jobs.model.deployment_sync)
 }
 
 fn callback_names(jobs: &Jobs<'_>) -> CallbackNames {

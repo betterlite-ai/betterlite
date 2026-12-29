@@ -30,7 +30,7 @@ use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 
 use crate::deployment_sync::callbacks::CallbackList::{
-    AsyncFailureCallback, AsyncSuccessCallback, FailureCallback, SuccessCallback,
+    AsyncFailureCallback, AsyncSuccessCallback, Callbacks, FailureCallback, SuccessCallback,
 };
 use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackEvent, CallbackList, CallbackSetting,
@@ -140,8 +140,8 @@ impl Memberships {
         };
         let mut accepted = Vec::new();
         let limiter = "_PROXY_VirtualKeyModelMaxBudgetLimiter";
-        if lists.has_room(CallbackList::Callbacks) {
-            lists.add(CallbackList::Callbacks, logger_entry(limiter));
+        if lists.has_room(Callbacks) {
+            lists.add(Callbacks, logger_entry(limiter));
             accepted.push((CallbackSetting::Callbacks, limiter));
         }
         for setting in CallbackSetting::ALL {
@@ -168,12 +168,9 @@ impl Memberships {
     fn expand(&mut self, mut accepted: Vec<(CallbackSetting, &str)>, router: bool) {
         // Router construction follows load_config, before cost_tracking and ProxyLogging.startup_event.
         if router {
-            for list in event_lists(CallbackEvent::Success) {
-                self.add(list, logger_entry(SUCCESS_CALLBACK_NAME));
-            }
-            for list in event_lists(CallbackEvent::Failure) {
-                self.add(list, logger_entry("deployment_callback_on_failure"));
-            }
+            self.event(SUCCESS_CALLBACK_NAME, CallbackEvent::Success, true);
+            let failure = "deployment_callback_on_failure";
+            self.event(failure, CallbackEvent::Failure, true);
         }
         self.add(AsyncSuccessCallback, logger_entry(COST_TRACKER));
         let builtins = [COST_TRACKER, SHADOW_EVAL_CALLBACK_NAME]
@@ -181,35 +178,24 @@ impl Memberships {
             .chain(PROXY_HOOKS.map(|(hook, _)| hook))
             .chain(["ServiceLogging"]);
         for name in builtins {
-            if self.has_room(CallbackList::Callbacks) {
-                self.add(CallbackList::Callbacks, logger_entry(name));
+            if self.has_room(Callbacks) {
+                self.add(Callbacks, logger_entry(name));
                 accepted.push((CallbackSetting::Callbacks, name));
             }
         }
         // General loggers fan out before the event names are expanded, regardless of YAML order.
-        for (setting, name) in &accepted {
-            if *setting == CallbackSetting::Callbacks {
-                for list in setting.events().iter().copied().flat_map(event_lists) {
-                    self.add(list, logger_entry(name));
-                }
-            }
-        }
+        accepted.sort_by_key(|(setting, _)| *setting != CallbackSetting::Callbacks);
         for (setting, name) in accepted {
-            if setting != CallbackSetting::Callbacks {
-                for event in setting.events() {
-                    self.event(name, *event);
-                }
+            for &event in setting.events() {
+                self.event(name, event, setting == CallbackSetting::Callbacks);
             }
         }
     }
 
     fn add(&mut self, list: CallbackList, entry: CallbackEntry) -> bool {
         // initialize_callbacks_on_proxy extends the general YAML list directly, before fan-out.
-        if list != CallbackList::Callbacks && !self.has_room(list) {
-            return false;
-        }
         let item = (list, entry);
-        if self.entries.contains(&item) {
+        if (list != Callbacks && !self.has_room(list)) || self.entries.contains(&item) {
             return false;
         }
         self.entries.push(item);
@@ -219,25 +205,20 @@ impl Memberships {
     fn has_room(&self, list: CallbackList) -> bool {
         let count = self.entries.iter().filter(|(key, _)| *key == list).count();
         if count >= self.limit {
-            tracing::warn!(
-                ?list,
-                count,
-                limit = self.limit,
-                "callback skipped: the list is at capacity"
-            );
+            tracing::warn!(?list, count, limit = self.limit, "callback list is full");
             return false;
         }
         true
     }
 
-    fn event(&mut self, name: &str, event: CallbackEvent) {
+    fn event(&mut self, name: &str, event: CallbackEvent, general: bool) {
         let pair = event_lists(event);
         let logger = logger_entry(name);
-        if self
+        let present = self
             .entries
             .iter()
-            .any(|(list, item)| pair.contains(list) && item == &logger)
-        {
+            .any(|(list, item)| pair.contains(list) && item == &logger);
+        if !general && present {
             return;
         }
         for list in pair {
@@ -245,16 +226,17 @@ impl Memberships {
         }
         // The name still occupies its slot while LiteLLM tries to insert the instance.
         let displaced = CallbackEntry::Name(name.to_owned());
-        self.entries
-            .retain(|(list, item)| !pair.contains(list) || item != &displaced);
+        if !general {
+            self.entries
+                .retain(|(list, item)| !pair.contains(list) || item != &displaced);
+        }
     }
 
     fn vantage_lists(&self) -> Vec<VantageCallbackList> {
         let logger = logger_entry(VANTAGE_CALLBACK);
         self.entries
             .iter()
-            .filter(|(_, item)| item == &logger)
-            .map(|(list, _)| vantage_list(*list))
+            .filter_map(|(list, item)| (item == &logger).then_some(vantage_list(*list)))
             .collect()
     }
 }
@@ -275,7 +257,7 @@ const fn event_lists(event: CallbackEvent) -> [CallbackList; 2] {
 
 const fn vantage_list(list: CallbackList) -> VantageCallbackList {
     match list {
-        CallbackList::Callbacks => VantageCallbackList::Callbacks,
+        Callbacks => VantageCallbackList::Callbacks,
         SuccessCallback => VantageCallbackList::Success,
         FailureCallback => VantageCallbackList::Failure,
         AsyncSuccessCallback => VantageCallbackList::AsyncSuccess,

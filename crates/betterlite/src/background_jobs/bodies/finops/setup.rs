@@ -3,21 +3,29 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use betterlite_db::finops::vantage_settings::get_vantage_settings;
 use betterlite_logging::finops::cloudzero::delivery::transport::{BillingTransport, Clock};
+use betterlite_logging::finops::focus::engine::ExportSettings;
+use betterlite_logging::focus_records::destinations::FocusTimeWindow;
 use betterlite_server_spend::finops::cloudzero_settings::is_cloudzero_setup;
-use betterlite_server_spend::finops::focus::export::FocusEngineFactory;
+use betterlite_server_spend::finops::focus::export::{FocusEngineFactory, FocusExporter};
 use betterlite_server_spend::finops::mavvrik::export::MavvrikEngineFactory;
 use betterlite_server_spend::finops::vantage::export::VantageExportLogger;
 use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
-use betterlite_server_spend::finops::vantage::store::{VantageCallbackList, VantageLoggers};
+use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
 use betterlite_server_spend::finops::vantage_settings::{VANTAGE_CALLBACK, is_vantage_setup_in_db};
+use futures_util::future::Shared;
+use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 
 use super::super::super::ports::{
     ExportJob, SpendExportKind, SpendExportSetup, SpendExports, VantageSetup,
 };
-use super::{FinopsExports, GeneralCapacity, Memberships, event_lists, vantage_list};
+use super::FinopsExports;
+use super::engines::{FocusEngines, ProductionEngine, ProductionError};
+use super::{GeneralCapacity, Memberships, VantageLoggers, event_lists, vantage_list};
 use crate::deployment_sync::callbacks::{
     CallbackEntry, CallbackEvent, CallbackList, CallbackLists, CallbackState,
 };
+use crate::job_scheduler::BoxFuture;
+use crate::lifespan::ports::Env;
 
 #[async_trait]
 impl<FocusF, MavvrikF, Sender, Time> SpendExports for FinopsExports<FocusF, MavvrikF, Sender, Time>
@@ -83,76 +91,73 @@ where
     }
 }
 
+type Registry = Arc<dyn CallbackLists>;
 type Instance = Arc<dyn VantageExportLogger>;
-pub type VantageFactory = Box<dyn Fn() -> Option<Instance> + Send + Sync>;
 
 pub struct VantageEvents {
     pub yaml: Memberships,
     pub loggers: Arc<VantageLoggers>,
-    pub build: VantageFactory,
-}
-
-pub trait InstallEvents {
-    fn install_events(&self, events: VantageEvents) -> GeneralCapacity;
+    pub build: Box<dyn Fn() -> Option<Instance> + Send + Sync>,
 }
 
 struct DeploymentLists {
-    original: Arc<dyn CallbackLists>,
+    original: Registry,
     events: VantageEvents,
     cached: Mutex<Option<Instance>>,
 }
 
 #[must_use]
-pub fn bind(
-    original: Arc<dyn CallbackLists>,
-    events: VantageEvents,
-) -> (CallbackState, GeneralCapacity) {
+pub fn bind(original: Registry, events: VantageEvents) -> (CallbackState, GeneralCapacity) {
     let lists = Arc::new(DeploymentLists {
         original,
         events,
         cached: Mutex::default(),
     });
     if lists.events.yaml.requested {
-        lists.publish(|| lists.events.yaml.vantage_lists());
+        lists.publish(None);
     }
     let state = CallbackState::new(Arc::<DeploymentLists>::clone(&lists));
-    (
-        state,
-        Arc::new(move || lists.current().has_room(CallbackList::Callbacks)),
-    )
+    let room = Arc::new(move || lists.current().has_room(CallbackList::Callbacks));
+    (state, room)
 }
 
 impl DeploymentLists {
     fn current(&self) -> Memberships {
         let mut current = self.events.yaml.clone();
-        for item in self.original.entries() {
-            if !current.entries.contains(&item) {
-                current.entries.push(item);
-            }
+        for (list, entry) in self.original.entries() {
+            current.add(list, entry);
         }
         current
     }
 
-    fn publish<F>(&self, lists: F)
-    where
-        F: FnOnce() -> Vec<VantageCallbackList>,
-    {
+    fn publish(&self, event: Option<CallbackEvent>) {
         let mut cache = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
         if cache.is_none() {
             *cache = (self.events.build)();
         }
-        if let Some(logger) = cache.as_ref() {
-            for list in lists() {
-                self.events.loggers.register(Arc::clone(logger), list);
+        let Some(logger) = cache.as_ref() else { return };
+        let loggers = &self.events.loggers;
+        let Some(kind) = event else {
+            for list in self.events.yaml.vantage_lists() {
+                loggers.register(Arc::clone(logger), list);
             }
+            return;
+        };
+        let pair = event_lists(kind);
+        let slots = pair.map(vantage_list);
+        if slots.iter().any(|&list| loggers.has_registered_in(list)) {
+            return;
+        }
+        let current = self.current();
+        for list in pair.into_iter().filter(|&list| current.has_room(list)) {
+            loggers.register(Arc::clone(logger), vantage_list(list));
         }
     }
 
     fn concrete(&self) -> Option<CallbackEntry> {
         let cache = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
-        Some(CallbackEntry::Logger(
-            cache.as_ref()?.registration_identity(),
-        ))
+        let identity = cache.as_ref()?.registration_identity();
+        Some(CallbackEntry::Logger(identity))
     }
 }
 
@@ -162,11 +167,10 @@ impl CallbackLists for DeploymentLists {
         let Some(logger) = self.concrete() else {
             return entries;
         };
-        for event in [CallbackEvent::Success, CallbackEvent::Failure] {
-            for list in event_lists(event) {
-                if self.events.loggers.has_registered_in(vantage_list(list)) {
-                    entries.push((list, logger.clone()));
-                }
+        let events = [CallbackEvent::Success, CallbackEvent::Failure];
+        for list in events.into_iter().flat_map(event_lists) {
+            if self.events.loggers.has_registered_in(vantage_list(list)) {
+                entries.push((list, logger.clone()));
             }
         }
         entries
@@ -178,19 +182,7 @@ impl CallbackLists for DeploymentLists {
 
     fn add_custom_logger(&self, name: &str, event: CallbackEvent) {
         if name == VANTAGE_CALLBACK {
-            let pair = event_lists(event).map(vantage_list);
-            if !pair
-                .iter()
-                .any(|list| self.events.loggers.has_registered_in(*list))
-            {
-                self.publish(|| {
-                    let mut current = self.current();
-                    current.event(name, event);
-                    let mut lists = current.vantage_lists();
-                    lists.retain(|list| pair.contains(list));
-                    lists
-                });
-            }
+            self.publish(Some(event));
         }
         self.original.add_custom_logger(name, event);
     }
@@ -205,5 +197,65 @@ impl CallbackLists for DeploymentLists {
 
     fn restore_entry(&self, list: CallbackList, entry: &CallbackEntry) {
         self.original.restore_entry(list, entry);
+    }
+}
+
+pub type EngineSetup = Shared<BoxFuture<'static, (FocusEngines, Env)>>;
+
+// Vantage fixes destination overrides at construction and fills missing credentials at first export.
+#[derive(Clone)]
+pub struct EventEngines {
+    pub environment: Arc<AsyncMutex<Env>>,
+    pub engines: EngineSetup,
+}
+
+pub struct EventExport {
+    factory: EventEngines,
+    settings: ExportSettings,
+    engine: OnceCell<ProductionEngine>,
+}
+
+impl FocusEngineFactory for EventEngines {
+    type Engine = EventExport;
+
+    fn create(&self, settings: ExportSettings) -> Result<EventExport, ProductionError> {
+        Ok(EventExport {
+            factory: self.clone(),
+            settings,
+            engine: OnceCell::new(),
+        })
+    }
+}
+
+impl EventExport {
+    async fn engine(&self) -> Result<&ProductionEngine, ProductionError> {
+        self.engine
+            .get_or_try_init(|| async {
+                let (mut factory, _) = self.factory.engines.clone().await;
+                factory.parts.environment = Arc::new(self.factory.environment.lock().await.clone());
+                factory.create(ExportSettings {
+                    provider: self.settings.provider.clone(),
+                    export_format: self.settings.export_format.clone(),
+                    prefix: self.settings.prefix.clone(),
+                    destination_config: self.settings.destination_config.clone(),
+                })
+            })
+            .await
+    }
+}
+
+impl FocusExporter for EventExport {
+    type Error = ProductionError;
+
+    async fn export_all(&self, limit: Option<i64>) -> Result<(), ProductionError> {
+        self.engine().await?.export_all(limit).await
+    }
+
+    async fn export_window(
+        &self,
+        window: &FocusTimeWindow,
+        limit: Option<i64>,
+    ) -> Result<(), ProductionError> {
+        self.engine().await?.export_window(window, limit).await
     }
 }
