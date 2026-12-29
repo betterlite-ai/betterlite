@@ -127,23 +127,35 @@ async fn proxy_success_cost_uses_hidden_cost_without_calculating() {
     );
 }
 
+#[rstest]
+#[case::full_reply(false, "other")]
+#[case::assembled_stream(true, "deployment-1")]
 #[tokio::test]
-async fn proxy_success_cost_diagnoses_hidden_zero_at_the_hidden_model_id() {
+async fn proxy_success_cost_diagnoses_hidden_zero_by_reply_path(
+    #[case] stream: bool,
+    #[case] pricing_model: &str,
+) {
     let server = state_for(&empty_config());
     let wiring = Slot::wiring(&server).unwrap();
     let params = r#"{"metadata":{"model_info":{"id":"other","input_cost_per_token":1,"output_cost_per_token":2}}}"#;
     let mut log = logging(&server, GPT, "openai", params);
+    log.stream = Some(stream);
     let call = reply(GPT, r#"{"response_cost":0,"model_id":"deployment-1"}"#);
     let payload = logged(&wiring, &mut log, &call).await;
     wiring.pipeline.stop().await;
     assert_eq!(payload.response_cost, Decimal::ZERO);
+    assert_eq!(
+        log.model_call_details
+            .contains_key("async_complete_streaming_response"),
+        stream
+    );
     assert!(log.cost.zero_cost_warned);
     let Some(Json::Object(finding)) = log.model_call_details.get("zero_cost_diagnostic") else {
         panic!("a priced deployment with nonzero usage should have a diagnostic");
     };
     assert_eq!(
         finding.get("pricing_model"),
-        Some(&Json::Text("deployment-1".to_owned()))
+        Some(&Json::Text(pricing_model.to_owned()))
     );
     assert_eq!(log.cost_breakdown, None);
 }
