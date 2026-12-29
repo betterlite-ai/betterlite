@@ -283,7 +283,7 @@ def test_streams_mock(live: Live, options: dict[str, JsonValue] | None) -> None:
 
 
 @pytest.mark.parametrize("options", STREAM_OPTIONS)
-def test_streams_mock_cost_at_exhaustion(options: dict[str, JsonValue] | None) -> None:
+def test_streams_mock_final_cost(options: dict[str, JsonValue] | None) -> None:
     for chunks in mock_sequences(stream_mock(), options):
         assert hidden(chunks[0], "response_cost") == pytest.approx(0.00009)
         assert hidden(chunks[1], "response_cost") is None
@@ -306,7 +306,7 @@ async def finished_mock(mock: ModelResponseStream) -> ModelResponseStream:
     return finish
 
 
-def test_streams_finished_hidden_usage() -> None:
+def test_streams_finish_usage() -> None:
     choices: list[JsonValue] = [{"delta": {}, "finish_reason": "length"}]
     mock = ModelResponseStream(
         choices=choices, usage={"prompt_tokens": 21, "completion_tokens": 13, "total_tokens": 34},
@@ -326,7 +326,7 @@ def test_streams_finished_hidden_usage() -> None:
         assert counts["cost"] == pytest.approx(0.0001825)
 
 
-def test_streams_finished_without_reported_usage() -> None:
+def test_streams_finish_no_usage() -> None:
     choices: list[JsonValue] = [{"delta": {}, "finish_reason": "length"}]
     for (finish,) in mock_sequences(ModelResponseStream(choices=choices)):
         counts = JSON_OBJECT.validate_python(hidden(finish, "usage"))

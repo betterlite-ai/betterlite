@@ -477,14 +477,20 @@ def test_mock_stream_string_error() -> None:
         asyncio.run(acompletion(STREAM_MODEL, MESSAGES, stream=True, mock_response=SENTINEL))
 
 
+def mock_dict_replies(
+    data: dict[str, JsonValue], *, stream: bool,
+) -> tuple[ModelResponse, ModelResponse]:
+    sync = completion(STREAM_MODEL, MESSAGES, stream=stream, mock_response=data)
+    call = acompletion(STREAM_MODEL, MESSAGES, stream=stream, mock_response=data)
+    return model_response(sync), model_response(asyncio.run(call))
+
+
 def test_mock_chunk_dictionary() -> None:
     mock = stream_mock()
     data = mock.model_dump(exclude_none=True)
     for chunks in mock_sequences(mock):
         check_stream_mock(chunks, None)
-    sync = completion(STREAM_MODEL, MESSAGES, stream=True, mock_response=data)
-    asynchronous = asyncio.run(acompletion(STREAM_MODEL, MESSAGES, stream=True, mock_response=data))
-    for reply in (model_response(sync), model_response(asynchronous)):
+    for reply in mock_dict_replies(data, stream=True):
         assert reply.object == "chat.completion"
         assert reply.model == "custom"
         assert reply.id == MOCK_ID
@@ -492,25 +498,21 @@ def test_mock_chunk_dictionary() -> None:
         assert reply.choices[0].get("delta") == {"content": SENTINEL}
 
 
-def test_mock_chunk_dictionary_without_model() -> None:
+def test_mock_dict_no_model() -> None:
     choices: list[JsonValue] = [{"delta": {"content": "hi"}}]
     data = ModelResponseStream(choices=choices).model_dump()
-    sync = completion(STREAM_MODEL, MESSAGES, stream=True, mock_response=data)
-    asynchronous = asyncio.run(acompletion(STREAM_MODEL, MESSAGES, stream=True, mock_response=data))
-    for reply in (model_response(sync), model_response(asynchronous)):
+    for reply in mock_dict_replies(data, stream=True):
         assert reply.model is None
         assert reply.choices[0].get("delta") == {
             "content": "hi", "role": None, "function_call": None, "tool_calls": None, "audio": None,
         }
 
 
-def test_mock_chunk_dictionary_without_streaming() -> None:
+def test_mock_dict_nonstream() -> None:
     data: dict[str, JsonValue] = {
         "object": "chat.completion.chunk", "model": "custom", "choices": [],
     }
-    sync = completion(STREAM_MODEL, MESSAGES, mock_response=data)
-    asynchronous = asyncio.run(acompletion(STREAM_MODEL, MESSAGES, mock_response=data))
-    for reply in (model_response(sync), model_response(asynchronous)):
+    for reply in mock_dict_replies(data, stream=False):
         assert reply.model == "custom"
         assert reply.choices == []
         assert reply.object == "chat.completion"
@@ -604,7 +606,7 @@ def test_mock_served_tier() -> None:
         assert counts["cost"] == pytest.approx(0.000051)
 
 
-def test_mock_priority_cached_tokens() -> None:
+def test_mock_priority_cache() -> None:
     choices: list[JsonValue] = [{"delta": {"content": "hi"}}]
     mock = ModelResponseStream(
         choices=choices, service_tier="priority", usage={
