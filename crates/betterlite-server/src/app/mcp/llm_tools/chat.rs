@@ -43,7 +43,10 @@ pub(crate) struct ChatMcpCall {
     request: ChatRequest,
     start: Instant,
 }
-pub(crate) fn failure<E: Display>(error: E) -> ChatFailure {
+pub(crate) fn failure<E>(error: E) -> ChatFailure
+where
+    E: Display,
+{
     tracing::warn!(%error, "MCP chat request failed");
     ChatFailure::Internal {
         message: error.to_string(),
@@ -241,7 +244,8 @@ fn stream_answer(transport: ChatMcpCall, first: Reply<'static>) -> ChatStreamAns
                 }
                 let mut frame: JsonMap = serde_json::from_value(serde_json::to_value(&chunk).map_err(stream_error)?).map_err(stream_error)?;
                 frame.retain(|name, value| name != "hidden_params" && (name != "provider_specific_fields" || !value.is_null()));
-                yield format!("data: {}\n\n", serde_json::to_string(&frame).map_err(stream_error)?).into_bytes();
+                let json = serde_json::to_string(&frame).map_err(stream_error)?;
+                yield format!("data: {json}\n\n").into_bytes();
             }
         }
         yield b"data: [DONE]\n\n".to_vec();
@@ -252,7 +256,10 @@ fn stream_answer(transport: ChatMcpCall, first: Reply<'static>) -> ChatStreamAns
         upstream_time,
     }
 }
-fn stream_error<E: Display>(error: E) -> HttpError {
+fn stream_error<E>(error: E) -> HttpError
+where
+    E: Display,
+{
     tracing::warn!(%error,"MCP stream stopped");
     HttpError::Timeout
 }

@@ -27,6 +27,7 @@ use crate::app::mcp::{
     llm_tools::listing::ListingError,
     upstream::McpUpstream,
 };
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::mcp_proxy_hooks::ProxyLoggingHooks;
 use crate::state::ServerState;
 use axum::body::to_bytes;
@@ -34,6 +35,7 @@ use axum::http::{StatusCode, header};
 use axum::middleware::map_response;
 use axum::response::{IntoResponse as _, Response};
 use axum::{Json, Router};
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::mcp_client_resources::settings::ResourceSettings;
 use betterlite_core::skills::search::SkillSearchIndex;
 use betterlite_http::proxy::limits::TransportLimits;
@@ -46,11 +48,12 @@ use betterlite_server_mcp::mcp::tool_call::limits::CallLimits;
 use betterlite_server_mcp::mcp::tool_listing::alerts::CatalogAlerts;
 use betterlite_server_mcp::mcp::{
     catalog_guard::{guard::CallerContext, types::MCPTool},
+    ops_execution::{guardrails::PostCallGuardrails as _, types::RequestData},
     ops_listing::{Operations, Request, error::OperationsError, logging::ListingLog},
     tool_call::{
         ToolCall, ToolCalls, credentials::OAuthRead, error::DispatchError, resolve::Lookup,
     },
-    tool_precheck::error::PreCheckError,
+    tool_precheck::{error::PreCheckError, records::RequestLogger},
 };
 use betterlite_server_mcp::{
     agent_endpoints::search::index::AgentSearchIndex,
@@ -61,7 +64,6 @@ use std::sync::{Arc, PoisonError};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 use tokio_util::task::LocalPoolHandle;
-
 pub(in crate::app::mcp) struct Ports {
     index: Mutex<SemanticTextIndex>,
     agent_index: AgentSearchIndex,
@@ -82,20 +84,18 @@ impl Ports {
         request: ToolCall<'_, Self>,
         oauth: &OAuthRead,
     ) -> Result<ToolCallResult, DispatchError<RestAccessError>> {
-        let core = &self.mcp.core;
-        let registry = &core.registry;
+        let registry = &self.mcp.core.registry;
         let (servers, owners) = direct::routing(self).await;
         let store = tokens::rows(self).map_err(PreCheckError::Access)?;
         let cipher = &registry.parts.cipher;
         let db = store.as_ref().map(|rows| tokens::Database { rows, cipher });
-        let lookup = Lookup {
-            registry: &servers,
-            owners: &owners,
-            policy: &registry.prefixes,
-            stdio: &core.payload.stdio,
-        };
         let manager = ToolCalls {
-            lookup,
+            lookup: Lookup {
+                registry: &servers,
+                owners: &owners,
+                policy: &registry.prefixes,
+                stdio: &self.mcp.core.payload.stdio,
+            },
             clients: &self.upstream.clients,
             byok: execution::byok(self, db.as_ref(), request.root_path),
             oauth,
@@ -107,7 +107,6 @@ impl Ports {
         };
         Box::pin(manager.call_tool(request, self, &mut McpContext::default())).await
     }
-
     pub(in crate::app::mcp) async fn model_tools<L>(
         &self,
         request: &Request<'_>,
@@ -137,7 +136,7 @@ impl Ports {
         let store = tokens::rows(self).map_err(OperationsError::Service)?;
         let cipher = &self.mcp.core.registry.parts.cipher;
         let db = store.as_ref().map(|rows| tokens::Database { rows, cipher });
-        let catalog = catalog::catalog(self, db.as_ref(), Some(&logging));
+        let catalog = catalog::catalog(self, db.as_ref(), Some(&logging), request.root_path);
         let operations = Operations {
             source: catalog.source,
             credentials: catalog.credentials,
@@ -148,7 +147,17 @@ impl Ports {
         };
         Ok(Box::pin(operations.get_tools(request)).await?.tools)
     }
-
+    pub(in crate::app::mcp) async fn model_post_call(
+        &self,
+        response: CallToolResult,
+        data: &RequestData,
+        key: Option<&UserAPIKeyAuth>,
+        logger: &dyn RequestLogger,
+    ) -> Result<CallToolResult, ProxyHookError> {
+        guard::Post(self, Some(logger))
+            .post_mcp_call(response, data, key)
+            .await
+    }
     async fn access_snapshot(&self) -> Result<Snapshot<'_>, RestAccessError> {
         self.sources
             .snapshot()
@@ -187,12 +196,11 @@ impl Ports {
             },
             local: LocalPoolHandle::new(1),
         };
-        let discovery = Arc::new(Discovery {
+        Some(Arc::clone(slot.insert(Arc::new(Discovery {
             clients,
             lists,
             prefixes: registry.prefixes.clone(),
-        });
-        Some(Arc::clone(slot.insert(discovery)))
+        }))))
     }
     pub(in crate::app::mcp) fn build(
         mcp: &Arc<McpState>,

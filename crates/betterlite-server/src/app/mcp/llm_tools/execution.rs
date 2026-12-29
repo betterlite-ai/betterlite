@@ -23,7 +23,6 @@ use betterlite_mcp::{
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::{
     catalog_guard::headers::HeaderSanitizeContext,
-    ops_execution::guardrails::PostCallGuardrails as _,
     ops_scoping::tools::resolve_display_name,
     tool_call::{ToolCall, credentials::OAuthRead},
     tool_precheck::records::{GuardrailLogWriter, RequestLogger},
@@ -124,8 +123,8 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
         response: CallToolResult,
     ) -> Result<CallToolResult, ExecuteError> {
         let services = self.services().map_err(transport)?;
-        (&services)
-            .post_mcp_call(response, data, self.key.as_deref())
+        services
+            .model_post_call(response, data, self.key.as_deref(), self.writer.as_ref())
             .await
             .map_err(|error| hooks::capture(error, &self.rejection))
     }
