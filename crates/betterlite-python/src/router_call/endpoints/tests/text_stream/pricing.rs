@@ -7,7 +7,7 @@ const DAVINCI_BASE: &str = r#","base_model":"davinci-002""#;
 const INSTRUCT_BASE: &str = r#","base_model":"gpt-3.5-turbo-instruct""#;
 const WIRE_INSTRUCT: &str = "gpt-3.5-turbo-instruct";
 const TEXT_REASONING: &str = r#","completion_tokens_details":{"reasoning_tokens":4}"#;
-const TEXT_INPUT: &str = r#","input_cost_per_token":0.1"#;
+const TEXT_INPUT_RATE: &str = r#","input_cost_per_token":0.1"#;
 const TEXT_PAIR: &str = r#","input_cost_per_token":0.1,"output_cost_per_token":0.1"#;
 const DROP_TEXT_EXTRAS: &str =
     r#","extra_body":{"extension":"discard"},"additional_drop_params":["extra_body"]"#;
@@ -66,7 +66,7 @@ async fn endpoint_text_stream_drop_body() {
 }
 
 #[rstest]
-#[case::missing(TEXT_INPUT)]
+#[case::missing(TEXT_INPUT_RATE)]
 #[case::override_default(TEXT_PAIR)]
 #[tokio::test]
 async fn endpoint_text_stream_rates(#[case] params: &str) {
@@ -76,7 +76,7 @@ async fn endpoint_text_stream_rates(#[case] params: &str) {
 }
 
 #[rstest]
-#[case::custom(TEXT_INPUT, INSTRUCT_COST)]
+#[case::custom(TEXT_INPUT_RATE, INSTRUCT_COST)]
 #[case::metadata(
     r#","litellm_metadata":{"model_info":{"input_cost_per_token":0.1}}"#,
     INSTRUCT_COST
@@ -401,7 +401,7 @@ async fn endpoint_text_stream_chat_cost(
 #[case::strict(false)]
 #[case::drop(true)]
 #[tokio::test]
-async fn endpoint_text_stream_chat_args(#[case] drop_params: bool) {
+async fn endpoint_text_stream_chat_params(#[case] drop_params: bool) {
     Python::initialize();
     let server = complete_sse(RELAY_STREAM);
     let assembly = endpoint_assembly(CHAT_MODEL, &format!("http://{}/v1", server.address));
