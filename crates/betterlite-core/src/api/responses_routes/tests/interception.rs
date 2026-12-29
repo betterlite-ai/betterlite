@@ -6,13 +6,12 @@ use crate::api::responses_mcp_discovery::error::{
     DiscoveryPrepError, ResponsesMcpDiscoveryError as Discovery,
 };
 use crate::api::responses_mcp_dispatch::error::ResponsesMcpDispatchError as Dispatch;
+use crate::api::responses_mcp_dispatch::interception::NoFileSearch;
 use std::io::{Error, ErrorKind};
 #[test]
 fn only_file_search_is_refused() {
-    let file_search = InterceptionError {
-        message: String::from(FILE_SEARCH_ENTRY),
-        source: None,
-    };
+    let file_search = InterceptionError::from(NoFileSearch);
+    assert!(file_search.source.is_none());
     assert_eq!(refusal_entry(&file_search), Some(FILE_SEARCH_ENTRY));
     assert!(file_search.discovery_failure::<Error>().is_none());
     let other = InterceptionError {

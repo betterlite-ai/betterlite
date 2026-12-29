@@ -111,12 +111,7 @@ where
     }
 
     async fn file_search(&self, args: &FileSearchArgs<'_>, _context: ()) -> InterceptionResult<()> {
-        let Some((follow_up, searches)) = &self.search else {
-            return Err(InterceptionError {
-                source: None,
-                message: String::from(FILE_SEARCH_ENTRY),
-            });
-        };
+        let (follow_up, searches) = self.search.as_ref().ok_or(NoFileSearch)?;
         let prepared = self.search_input(args).await?;
         let service = self.service((follow_up, searches));
         match service.run(&prepared).await? {
@@ -180,18 +175,21 @@ where
 // the pair a caller without an emulated loop names; the mcp arm passes has_file_search_tool false, so neither runs
 pub struct NoFileSearch;
 
+impl From<NoFileSearch> for InterceptionError {
+    fn from(_: NoFileSearch) -> Self {
+        Self {
+            source: None,
+            message: String::from(FILE_SEARCH_ENTRY),
+        }
+    }
+}
+
 #[async_trait]
 impl ResponsesFollowUp for NoFileSearch {
     type Error = InterceptionError;
 
-    async fn call(
-        &self,
-        _request: FollowUpRequest<'_>,
-    ) -> Result<ResponsesApiResponse, InterceptionError> {
-        Err(InterceptionError {
-            source: None,
-            message: String::from(FILE_SEARCH_ENTRY),
-        })
+    async fn call(&self, _: FollowUpRequest<'_>) -> Result<ResponsesApiResponse, Self::Error> {
+        Err(InterceptionError::from(Self))
     }
 }
 
@@ -201,11 +199,8 @@ impl VectorStoreSearches for NoFileSearch {
 
     async fn asearch(
         &self,
-        _request: SearchRequest<'_>,
-    ) -> Result<VectorStoreSearchResponse, InterceptionError> {
-        Err(InterceptionError {
-            source: None,
-            message: String::from(FILE_SEARCH_ENTRY),
-        })
+        _: SearchRequest<'_>,
+    ) -> Result<VectorStoreSearchResponse, Self::Error> {
+        Err(InterceptionError::from(Self))
     }
 }
