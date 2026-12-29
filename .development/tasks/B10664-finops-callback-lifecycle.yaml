@@ -130,6 +130,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Callback limit slot accounting for database success_callback names (which names LiteLLM treats as custom-logger compatible, loggers whose startup dependencies or runtime decide admission such as pointfive and OpenTelemetry V2): B10695. This task keeps main's classification and only adds the FinOps callback."
   - B073 owns the HTTP routes and stored settings fallback. Leave other exporters and job schedules unchanged.
 pitfalls:
   - B073's Destinations::seed inserts vantage_settings. Omit that row for the callback tests and keep the spend row so uploads are observable.
