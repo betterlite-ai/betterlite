@@ -937,8 +937,7 @@ async fn eden_chat_stream_cost() {
         "200 OK",
         &[("content-type", "text/event-stream")],
         concat!(
-            "data: {\"id\":\"usage-eden\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"openai/gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\n",
-            "data: {\"id\":\"usage-eden\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"openai/gpt-4o-mini\",\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2},\"cost\":0.125}\n\n",
+            "data: {\"id\":\"usage-eden\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"openai/gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2},\"cost\":0.125,\"x-edenai-cost\":\"0.25\"}\n\n",
             "data: [DONE]\n\n"
         ),
     );
@@ -955,11 +954,20 @@ async fn eden_chat_stream_cost() {
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 16_384).await.unwrap();
-    let usage = SseParser::default()
+    let frames: Vec<JsonValue> = SseParser::default()
         .push(&body)
         .unwrap()
         .into_iter()
-        .filter_map(|frame| serde_json::from_slice::<JsonValue>(&frame).ok())
+        .filter_map(|frame| serde_json::from_slice(&frame).ok())
+        .collect();
+    assert!(frames.iter().any(|frame| {
+        frame
+            .pointer("/choices/0/delta/content")
+            .and_then(JsonValue::as_str)
+            == Some("hello")
+    }));
+    let usage = frames
+        .iter()
         .find_map(|frame| frame.pointer("/usage/cost").cloned());
     assert_eq!(usage, Some(serde_json::from_str("0.125").unwrap()));
     tokio::task::spawn_blocking(move || upstream.finish())

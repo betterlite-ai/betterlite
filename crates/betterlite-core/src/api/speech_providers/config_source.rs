@@ -7,6 +7,7 @@ use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_openai::edenai_image::media::PlanInput;
 use betterlite_openai::edenai_speech::{self, SpeechPlan};
 use betterlite_openai::openai_base_config::{Headers, Object};
+use betterlite_openai::request::is_credential_header;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
 
@@ -101,6 +102,9 @@ fn encode_eden(
         message: error.to_string(),
     })?;
     headers.extend(extra_headers(operation.extra_headers.as_ref())?);
+    for (name, value) in &mut headers {
+        value.set_sensitive(value.is_sensitive() || is_credential_header(name.as_str()));
+    }
     let voice = match &operation.voice {
         Some(SpeechVoice::Name(name)) => Some(name.as_str()),
         Some(SpeechVoice::Options(_)) | None => None,
@@ -110,11 +114,8 @@ fn encode_eden(
         &operation.input,
         voice,
         &operation.optional_params,
-    );
-    json_request(
-        operation.timeout_seconds,
-        &plan.url,
-        headers,
-        &body.into_iter().collect(),
     )
+    .into_iter()
+    .collect();
+    json_request(operation.timeout_seconds, &plan.url, headers, &body)
 }

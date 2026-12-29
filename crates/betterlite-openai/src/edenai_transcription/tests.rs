@@ -9,6 +9,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::SecretString;
 use serde_json::Value;
+use uuid::Uuid;
 
 use super::{
     EdenAiTranscriptionError, FAMILY, PlanInput, SUPPORTED_PARAMS, TransformInput, form_fields,
@@ -18,6 +19,7 @@ use crate::api::audio_file_input::{AudioFile, AudioTuple, AuthorizedAudioFiles, 
 use crate::api::transcription_contract::{
     AudioTranscriptionFile, AudioTranscriptionFileValue, AudioTranscriptionFiles,
 };
+use crate::edenai_chat::chunk_parser;
 use crate::edenai_common::{EDENAI_API_BASE, EdenAiEnv, RESPONSE_COST_HEADER, get_error_class};
 use crate::edenai_videos::usage_with_reported_cost;
 use crate::openai_base_config::Headers;
@@ -523,4 +525,5 @@ fn replays_the_edenai_media_reply_corpus(
     let content_type = std::str::from_utf8(header).ok();
     let _transcription = transform_response(body, content_type);
     let _usage = usage_with_reported_cost(None, body);
+    let _stream = serde_json::from_slice(body).map(|chunk| chunk_parser(&chunk, Uuid::nil, || 0));
 }

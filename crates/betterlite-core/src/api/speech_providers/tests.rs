@@ -192,7 +192,7 @@ async fn eden_speech_uses_configured_wire_plan() {
         optional_params: object(r#"{"response_format":"mp3","speed":0,"unused":null}"#),
         litellm_params: Object::new(),
         extra_headers: Some(object(
-            r#"{"content-type":"application/vnd.eden+json","x-request-id":"speech-test"}"#,
+            r#"{"authorization":"Bearer caller-speech-test","content-type":"application/vnd.eden+json","x-request-id":"speech-test"}"#,
         )),
         ..eleven_operation(config)
     };
@@ -221,7 +221,12 @@ fn assert_eden_request(request: OutboundRequest) {
         request.url.as_str(),
         "https://eden.test/test/v3/audio/speech"
     );
-    assert_eq!(request.headers["authorization"], "Bearer test-eden-key");
+    assert_eq!(
+        request.headers["authorization"],
+        "Bearer caller-speech-test"
+    );
+    assert!(request.headers["authorization"].is_sensitive());
+    assert!(!format!("{request:?}").contains("caller-speech-test"));
     assert_eq!(request.headers["x-request-id"], "speech-test");
     assert_eq!(request.headers["content-type"], "application/vnd.eden+json");
     let RequestBody::Json(body) = request.body else {
