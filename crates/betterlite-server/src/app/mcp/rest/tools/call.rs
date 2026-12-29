@@ -1,4 +1,4 @@
-use super::direct::{Invocation, execute};
+use super::direct::{Invocation, execute, missing_env};
 use super::virtual_tools::{Gateway, Virtual, gateway_context};
 use super::{Ports, search::RequestSearch, subjects::Subjects};
 use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure as Failure;
@@ -18,11 +18,14 @@ use betterlite_core::api::responses_mcp_selection::records::SelectionSettings;
 use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
 use betterlite_mcp::request_headers::raw_headers::RawHeaders;
 use betterlite_mcp::rest_access::error::RestAccessError as Error;
+use betterlite_mcp::server_utils::env_vars::MCPMissingUserEnvVarsError;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::hook_payloads::{GuardrailContext, ToolArguments};
+use betterlite_server_mcp::mcp::ops_execution::error::{ExecutionError, InternalError};
+use betterlite_server_mcp::mcp::ops_execution::logging::LogError;
 use betterlite_server_mcp::mcp::ops_execution::types::Call;
 use betterlite_server_mcp::mcp::ops_execution::virtual_dispatch::{
     VirtualCall, VirtualError, VirtualToolCall, VirtualTools as _, dispatch_virtual_mcp_tool,
@@ -34,7 +37,7 @@ use betterlite_server_mcp::mcp::search_handlers::types::{
 };
 use chrono::Utc;
 use serde::de::IgnoredAny;
-use std::{collections::BTreeMap, fmt::Display};
+use std::{collections::BTreeMap, fmt::Display, sync::Arc};
 use tokio::sync::OnceCell;
 
 pub(super) fn failure<E>(error: E) -> Failure
@@ -44,6 +47,47 @@ where
     Failure::Internal {
         error_type: "MCPToolCallError".to_owned(),
         message: error.to_string(),
+    }
+}
+
+impl From<&ExecutionError<Error>> for Failure {
+    fn from(error: &ExecutionError<Error>) -> Self {
+        match error {
+            ExecutionError::UpstreamAuth(challenge) => Self::UpstreamAuth(challenge.clone()),
+            ExecutionError::Guardrail(hook) => Self::from(hook.clone()),
+            ExecutionError::Cancelled => Self::from_log(LogError::Cancelled),
+            ExecutionError::Log(log) => Self::from_log(log.clone()),
+            ExecutionError::Access(access) => Self::from_access(access.clone()),
+            ExecutionError::Internal { error_type, source } => rest_internal(error_type, source),
+            http @ (ExecutionError::Http { .. } | ExecutionError::PreCheck(_)) => {
+                match http.http_response() {
+                    Some(response) => Self::Http {
+                        status: response.status,
+                        detail: response.detail,
+                        headers: response.headers.into_iter().collect(),
+                    },
+                    None => failure(http),
+                }
+            }
+        }
+    }
+}
+
+fn rest_internal(error_type: &str, source: &InternalError) -> Failure {
+    if let Some(missing) = missing_env(source) {
+        return Failure::missing_user_env_vars(MCPMissingUserEnvVarsError {
+            server_id: missing.server_id.clone(),
+            server_name: missing.server_name.clone(),
+            missing: missing.missing.clone(),
+            setup_url: missing.setup_url.clone(),
+        });
+    }
+    if let InternalError::Serialization(json) = source {
+        return Failure::Serialization(Arc::clone(json));
+    }
+    Failure::Internal {
+        error_type: error_type.to_owned(),
+        message: source.to_string(),
     }
 }
 type VirtualReply = Result<CallToolResult, Failure>;
