@@ -86,6 +86,38 @@ fn loopback_tls() -> (TlsAcceptor, ClientBuilder) {
     (TlsAcceptor::from(Arc::new(server)), builder)
 }
 
+async fn tls_post(listener: &TcpListener, tls: TlsAcceptor) -> String {
+    let (socket, _) = listener.accept().await.unwrap();
+    let mut connection = tls.accept(socket).await.unwrap();
+    let mut post = Vec::new();
+    while !post.ends_with(b"\r\n\r\n{}") {
+        post.push(connection.read_u8().await.unwrap());
+    }
+    connection
+        .write_all(&reply(&["200 OK", "content-length: 0"], b""))
+        .await
+        .unwrap();
+    connection.shutdown().await.unwrap();
+    String::from_utf8(post).unwrap()
+}
+
+#[tokio::test]
+async fn exchange_uses_tls_proxy() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let value = format!("https://{}", listener.local_addr().unwrap());
+    let shared = client("ALL_PROXY", &value);
+    let request = grant("http://127.0.0.1:1");
+    let (tls, builder) = loopback_tls();
+    let exchange = UpstreamResponse::from_exchange(&shared, builder, request);
+    let (response, post) = timeout(DEADLINE, async {
+        tokio::join!(exchange, tls_post(&listener, tls))
+    })
+    .await
+    .unwrap();
+    assert_eq!(response.unwrap().status, 200);
+    assert!(post.starts_with("POST http://127.0.0.1:1/oauth/token HTTP/1.1\r\n"));
+}
+
 #[rstest]
 #[case::wide("http://proxy.example:99999")]
 #[case::empty("http://:8080")]
@@ -94,6 +126,8 @@ fn loopback_tls() -> (TlsAcceptor, ClientBuilder) {
 #[case::encoded("http://%31%32%37.1:8080")]
 #[case::backslash("http://proxy\\other:8080")]
 #[case::tls_scope("https://[::1%eth0]:3128")]
+#[case::tls_short("https://127.1:3128")]
+#[case::too_long(&format!("http://{}", "a".repeat(65_529)))]
 #[tokio::test]
 async fn fails_only_on_selection(#[case] proxy: &str) {
     let shared = client("HTTP_PROXY", proxy);
@@ -101,32 +135,24 @@ async fn fails_only_on_selection(#[case] proxy: &str) {
     let request = grant(&format!("https://{}", listener.local_addr().unwrap()));
     let (tls, builder) = loopback_tls();
     let exchange = UpstreamResponse::from_exchange(&shared, builder, request);
-    let direct = async {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut connection = tls.accept(socket).await.unwrap();
-        let mut post = Vec::new();
-        while !post.ends_with(b"\r\n\r\n{}") {
-            post.push(connection.read_u8().await.unwrap());
-        }
-        assert!(post.starts_with(b"POST /oauth/token HTTP/1.1\r\n"));
-        connection
-            .write_all(&reply(&["200 OK", "content-length: 0"], b""))
-            .await
-            .unwrap();
-        connection.shutdown().await.unwrap();
-    };
-    let (response, ()) = timeout(DEADLINE, async { tokio::join!(exchange, direct) })
-        .await
-        .unwrap();
+    let (response, post) = timeout(DEADLINE, async {
+        tokio::join!(exchange, tls_post(&listener, tls))
+    })
+    .await
+    .unwrap();
     assert_eq!(response.unwrap().status, 200);
+    assert!(post.starts_with("POST /oauth/token HTTP/1.1\r\n"));
     rejected(&shared, "http").await;
 }
 
 #[tokio::test]
 async fn scoped_tls_never_connects() {
-    let proxy = TcpListener::bind("[::1]:0").await.unwrap();
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = proxy.local_addr().unwrap().port();
-    let shared = client("HTTP_PROXY", &format!("https://[::1%1]:{port}"));
+    let shared = client(
+        "HTTP_PROXY",
+        &format!("https://[::ffff:127.0.0.1%1]:{port}"),
+    );
     rejected(&shared, "http").await;
     assert!(proxy.accept().now_or_never().is_none());
 }
@@ -179,6 +205,7 @@ impl Resolve for Loopback {
 #[rstest]
 #[case::rtl("3proxy.\u{645}\u{62b}\u{627}\u{644}", "3proxy.xn--mgbh0fb")]
 #[case::scope("[fe80::1%eth0]", "fe80::1%eth0")]
+#[case::short("127.1", "127.1")]
 #[tokio::test]
 async fn exchange_uses_raw_host(#[case] input: &str, #[case] host: &'static str) {
     let proxy = serve(reply(&["200 OK", "content-length: 0"], b""), Duration::ZERO).await;
@@ -199,4 +226,20 @@ async fn exchange_uses_raw_host(#[case] input: &str, #[case] host: &'static str)
     };
     assert!(post.starts_with(&format!("POST {target}/oauth/token HTTP/1.1\r\n")));
     assert!(post.contains("proxy-authorization: Basic dXNlcjrvv70=\r\n"));
+}
+
+#[tokio::test]
+async fn bypass_undialable_endpoint() {
+    let origin = serve(reply(&["200 OK", "content-length: 0"], b""), Duration::ZERO).await;
+    let policy = resolve_httpx(&BTreeMap::from([
+        ("ALL_PROXY".to_owned(), "http://proxy host".to_owned()),
+        ("NO_PROXY".to_owned(), "127.0.0.1".to_owned()),
+    ]));
+    let shared = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let request = grant(origin.base.as_str());
+    let response = UpstreamResponse::from_exchange(&shared, base_builder(), request)
+        .await
+        .unwrap();
+    assert_eq!(response.status, 200);
+    assert_eq!(origin.heads.lock().unwrap().len(), 1);
 }
