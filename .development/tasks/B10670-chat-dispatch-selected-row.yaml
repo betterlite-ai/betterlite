@@ -136,5 +136,5 @@ pitfalls:
   - Both startup and live rows can have db_model=true. Preserve direct calls and reuse the startup client for a selected config row.
 review_level: standard
 budget:
-  max_changed_lines: 500
+  max_changed_lines: 640
   max_new_expects: 0
