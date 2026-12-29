@@ -33,7 +33,7 @@ use crate::app::inference::completion_target::Client;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::route_ports::router_metadata;
 use crate::app::inference::router_completion::RouterPortError;
-use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg, record_attempt};
+use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
 use crate::server::chat_setup::entry::RowInputs;
 use crate::state::ServerState;
 
@@ -202,7 +202,7 @@ impl SdkJudge {
         handle: &LoggingHandle,
         arguments: &RequestMap,
     ) -> Result<CallOutcome, CallError> {
-        record_attempt(handle, arguments)?;
+        // Keep function_setup's empty base until preparation can supply the masked client URL.
         let mut deployment = self.target.pick(arguments)?;
         deployment.model_id = dispatch_model_id(arguments, &deployment.model_id);
         let client = &self.target.client;
