@@ -5,10 +5,9 @@ use percent_encoding::{AsciiSet, percent_decode_str, utf8_percent_encode};
 use regex::{Captures, Regex};
 use secrecy::SecretString;
 
-use super::bidi::proxy_label;
 use super::{
-    DECIMAL_ZEROS, HTTPX_NO_PROXY_PREFIX, MOUNT, Mount, Routes, decimal_port, entries, hostname,
-    ipv6,
+    DECIMAL_ZEROS, HTTPX_NO_PROXY_PREFIX, MOUNT, Mount, Routes, bidi::proxy_label, decimal_port,
+    entries, hostname, ipv6,
 };
 use crate::proxy::ProxyRoute::{Forward, Invalid, Unsupported};
 use crate::proxy::{ProxyCredentials, ProxyPolicy, ProxyRoute, ProxyServer};
@@ -106,7 +105,7 @@ fn port(text: &str, original: &str, default: u16) -> Option<(Option<u16>, usize)
     Some((value, prefix.saturating_add(digits)))
 }
 
-fn path_without_dots(path: &str) -> String {
+fn copy_fits(user: &str, suffix: usize, path: &str, query: &str, fragment: &str) -> bool {
     let mut segments = Vec::new();
     for part in path.split('/') {
         match part {
@@ -117,43 +116,31 @@ fn path_without_dots(path: &str) -> String {
             other => segments.push(other),
         }
     }
-    segments.join("/")
-}
-
-fn copy_fits(fields: &Captures<'_>, host: &str, port_width: usize) -> bool {
-    let field = |key| fields.name(key).map_or("", |found| found.as_str());
-    let path = path_without_dots(field("path"));
-    let suffix = host.len().saturating_add(port_width).saturating_add(1);
-    [
-        (field("user"), USER, suffix),
-        (path.as_str(), PATH, 0),
-        (field("query"), QUERY, 0),
-        (field("fragment"), FRAGMENT, 0),
-    ]
-    .iter()
-    .all(|&(value, set, extra)| {
-        let length = utf8_percent_encode(value, set).map(str::len).sum::<usize>();
-        length.saturating_add(extra) <= LIMIT
-    })
+    let length = |text: &str, set| utf8_percent_encode(text, set).map(str::len).sum::<usize>();
+    length(user, USER).saturating_add(suffix) <= LIMIT
+        && length(&segments.join("/"), PATH) <= LIMIT
+        && length(query, QUERY) <= LIMIT
+        && length(fragment, FRAGMENT) <= LIMIT
 }
 
 fn server(name: &str, fields: &Captures<'_>, scheme: String, default: u16) -> Option<ProxyRoute> {
-    let field = |key| fields.name(key).map_or("", |found| found.as_str());
+    let get = |key: &str| fields.name(key).map_or("", |found| found.as_str());
     let mut host = match fields.name("ip") {
         Some(ip) => raw_host(&format!("[{}]", ip.as_str()))?,
-        None => raw_host(field("name"))?,
+        None => raw_host(get("name"))?,
     };
-    let (number, width) = port(field("port"), field("scheme"), default)?;
+    let (number, width) = port(get("port"), get("scheme"), default)?;
     if !matches!(scheme.as_str(), "http" | "https") {
         return Some(Unsupported { scheme });
     }
     host.is_ascii().then_some(())?;
-    let user = field("user");
+    let user = get("user");
     let (login, secret) = user.split_once(':').unwrap_or((user, ""));
     let credentials = if login.is_empty() && secret.is_empty() {
         None
     } else {
-        copy_fits(fields, &host, width).then_some(())?;
+        let suffix = host.len().saturating_add(width).saturating_add(1);
+        copy_fits(user, suffix, get("path"), get("query"), get("fragment")).then_some(())?;
         host = raw_host(&host)?;
         let decode = |value: &str| percent_decode_str(value).decode_utf8_lossy().into_owned();
         Some(ProxyCredentials {
