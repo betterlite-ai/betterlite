@@ -42,7 +42,19 @@ pub fn mask_api_base(api_base: &str) -> String {
         .split_once('=')
         .is_some_and(|(name, _)| !name.contains([':', '/', '?']));
     if starts_with_fields {
-        append_bare_fields(&mut masked, base, &classifier);
+        let mut fields = base;
+        // A '?' inside a bare credential stays hidden unless it introduces another assignment.
+        while let Some((prefix, query)) = fields.match_indices('?').find_map(|(offset, _)| {
+            let (before, remainder) = fields.split_at(offset);
+            let after = remainder.strip_prefix('?')?;
+            let candidate = after.split(['&', '?']).next()?;
+            candidate.contains('=').then_some((before, after))
+        }) {
+            append_query(&mut masked, prefix, &classifier);
+            masked.push('?');
+            fields = query;
+        }
+        append_query(&mut masked, fields, &classifier);
     } else if let Some((location, query)) = base.split_once('?') {
         append_location(&mut masked, location);
         masked.push('?');
@@ -89,21 +101,6 @@ fn append_location(masked: &mut String, location: &str) {
     masked.push_str(location.strip_suffix(rest).unwrap_or_default());
     masked.push_str(host);
     masked.push_str(path);
-}
-
-fn append_bare_fields(masked: &mut String, mut fields: &str, classifier: &SensitiveDataMasker) {
-    // A '?' inside a bare credential stays hidden unless it introduces another assignment.
-    while let Some((prefix, query)) = fields.match_indices('?').find_map(|(offset, _)| {
-        let (before, remainder) = fields.split_at(offset);
-        let after = remainder.strip_prefix('?')?;
-        let candidate = after.split(['&', '?']).next()?;
-        candidate.contains('=').then_some((before, after))
-    }) {
-        append_query(masked, prefix, classifier);
-        masked.push('?');
-        fields = query;
-    }
-    append_query(masked, fields, classifier);
 }
 
 fn append_query(masked: &mut String, query: &str, classifier: &SensitiveDataMasker) {
