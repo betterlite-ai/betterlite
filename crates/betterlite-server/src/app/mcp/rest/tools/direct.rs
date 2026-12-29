@@ -51,25 +51,7 @@ impl From<&ExecutionError<RestAccessError>> for ToolCallFailure {
             ExecutionError::Cancelled => Self::from_log(LogError::Cancelled),
             ExecutionError::Log(log) => Self::from_log(log.clone()),
             ExecutionError::Access(access) => Self::from_access(access.clone()),
-            ExecutionError::Internal { error_type, source } => {
-                if let InternalError::Call(call) = source
-                    && let CallError::Environment(EnvError::Missing(missing)) = call.as_ref()
-                {
-                    return Self::missing_user_env_vars(MCPMissingUserEnvVarsError {
-                        server_id: missing.server_id.clone(),
-                        server_name: missing.server_name.clone(),
-                        missing: missing.missing.clone(),
-                        setup_url: missing.setup_url.clone(),
-                    });
-                }
-                if let InternalError::Serialization(json) = source {
-                    return Self::Serialization(Arc::clone(json));
-                }
-                Self::Internal {
-                    error_type: error_type.clone(),
-                    message: source.to_string(),
-                }
-            }
+            ExecutionError::Internal { error_type, source } => rest_internal(error_type, source),
             failure @ (ExecutionError::Http { .. } | ExecutionError::PreCheck(_)) => {
                 match failure.http_response() {
                     Some(response) => Self::Http {
@@ -86,42 +68,68 @@ impl From<&ExecutionError<RestAccessError>> for ToolCallFailure {
 
 // Only transport calls turn these failures into MCP tool results. REST needs the original headers.
 pub(super) fn tool_failure(error: ExecutionError<RestAccessError>) -> GatewayError {
-    match error {
+    let response = match error {
+        ExecutionError::Http { response, .. } => response,
+        ExecutionError::PreCheck(_) => {
+            let Some(response) = error.http_response() else {
+                return GatewayError::from(error);
+            };
+            response
+        }
         ExecutionError::Guardrail(hook) | ExecutionError::Log(LogError::Guardrail(hook)) => {
             let ProxyHookError::Http { status, .. } = hook else {
                 return GatewayError::Guardrail(hook);
             };
-            http_failure(status, ToolCallFailure::from(hook))
+            return http_failure(status, ToolCallFailure::from(hook));
         }
-        ExecutionError::Http { response, .. } => GatewayError::Http {
-            status: response.status,
-            detail: response.detail,
-        },
         ExecutionError::Access(access @ RestAccessError::Http { status, .. }) => {
-            http_failure(status, ToolCallFailure::from_access(access))
+            return http_failure(status, ToolCallFailure::from_access(access));
         }
-        ExecutionError::PreCheck(_) => error.http_response().map_or_else(
-            || GatewayError::from(error),
-            |response| GatewayError::Http {
-                status: response.status,
-                detail: response.detail,
-            },
-        ),
-        ExecutionError::Internal { error_type, source } => {
-            if let InternalError::Call(call) = &source
-                && let CallError::Environment(EnvError::Missing(details)) = call.as_ref()
-            {
-                return GatewayError::Other {
-                    error_type: "MCPMissingUserEnvVarsError".to_owned(),
-                    message: details.to_string(),
-                };
-            }
-            GatewayError::from(ExecutionError::Internal { error_type, source })
+        ExecutionError::Internal { ref source, .. } => {
+            let Some(details) = missing_env(source) else {
+                return GatewayError::from(error);
+            };
+            return GatewayError::Other {
+                error_type: "MCPMissingUserEnvVarsError".to_owned(),
+                message: details.to_string(),
+            };
         }
         ExecutionError::UpstreamAuth(_)
         | ExecutionError::Access(RestAccessError::Port(_))
         | ExecutionError::Cancelled
-        | ExecutionError::Log(_) => GatewayError::from(error),
+        | ExecutionError::Log(_) => return GatewayError::from(error),
+    };
+    GatewayError::Http {
+        status: response.status,
+        detail: response.detail,
+    }
+}
+
+fn missing_env(source: &InternalError) -> Option<&MCPMissingUserEnvVarsError> {
+    let InternalError::Call(call) = source else {
+        return None;
+    };
+    let CallError::Environment(EnvError::Missing(details)) = call.as_ref() else {
+        return None;
+    };
+    Some(details)
+}
+
+fn rest_internal(error_type: &str, source: &InternalError) -> ToolCallFailure {
+    if let Some(missing) = missing_env(source) {
+        return ToolCallFailure::missing_user_env_vars(MCPMissingUserEnvVarsError {
+            server_id: missing.server_id.clone(),
+            server_name: missing.server_name.clone(),
+            missing: missing.missing.clone(),
+            setup_url: missing.setup_url.clone(),
+        });
+    }
+    if let InternalError::Serialization(json) = source {
+        return ToolCallFailure::Serialization(Arc::clone(json));
+    }
+    ToolCallFailure::Internal {
+        error_type: error_type.to_owned(),
+        message: source.to_string(),
     }
 }
 
