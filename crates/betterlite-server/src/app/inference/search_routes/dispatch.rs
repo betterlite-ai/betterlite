@@ -79,7 +79,9 @@ impl SearchSteps {
             MessagesRoute::MissingModel
             | MessagesRoute::NotFound
             | MessagesRoute::A2aAgent
-            | MessagesRoute::UserConfig => return Err(rejected(400, "invalid search destination")),
+            | MessagesRoute::UserConfig => {
+                return Err(rejected(400, "invalid search destination"));
+            }
         }
         .map_err(|error| self.failure(&error.class))
     }

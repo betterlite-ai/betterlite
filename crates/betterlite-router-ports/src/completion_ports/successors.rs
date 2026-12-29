@@ -170,9 +170,6 @@ impl Successors {
         failed: &mut FailedHop<'_>,
         walk: &Walk<'_, '_>,
     ) -> Result<Next, FallbackError> {
-        if failed.depth >= failed.max_fallbacks {
-            return Ok(Next::Stop);
-        }
         let state = request_metadata(failed.request);
         let group = failed.group.as_deref();
         let (chains, client) =

@@ -133,7 +133,11 @@ impl FallbackSuccessors for Successors {
         S: HopSource + Send,
         R: Rng + Send,
     {
-        let decision = self.next(&mut failed, walk).await;
+        let decision = if failed.depth >= failed.max_fallbacks {
+            Ok(Next::Stop)
+        } else {
+            self.next(&mut failed, walk).await
+        };
         let retain = matches!(&decision, Ok(Next::Run(_) | Next::Weighted(..)));
         let was_retaining = select_failure(self, &failed.error, retain);
         let (ordered, shared) = match decision? {
