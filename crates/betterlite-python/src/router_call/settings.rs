@@ -89,7 +89,11 @@ fn router_parts(
     RouterParts {
         entries,
         generated_ids: Vec::new(),
-        settings: config.router_settings.as_ref().clone(),
+        settings: {
+            let mut effective = config.router_settings.as_ref().clone();
+            effective.allowed_fails = Some(config.sections.cooldown_decisions.allowed_fails);
+            effective
+        },
         model_group_alias: IndexMap::new(),
         routing_groups: None,
         search_tools: Vec::new(),

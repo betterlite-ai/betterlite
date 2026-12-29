@@ -32,7 +32,7 @@ pub(super) fn startup(router: &NativeRouter, allowed: Option<u32>) -> PyResult<V
         "model_group_alias": {}, "model_group_retry_policy": {}, "tag_routing_prefix": "",
         "enable_weighted_failover": false, "enable_tag_filtering": false,
         "num_retries": retries.num_retries, "retry_policy": retries.policies.global,
-        "timeout": retries.timeouts.timeout.0, "allowed_fails": allowed.unwrap_or(3),
+        "timeout": retries.timeouts.timeout.0, "allowed_fails": allowed,
         "cooldown_time": router.caches.cooldowns.applied.cooldown_time().0,
         "fallbacks": fallback(&config.fallbacks),
         "context_window_fallbacks": fallback(&config.context_window_fallbacks),
