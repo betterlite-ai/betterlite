@@ -54,7 +54,8 @@ pub(crate) async fn calculate(
     let base = text(params, "base_model").or_else(|| info?.base_model.as_deref());
     let provider = bill.custom_llm_provider;
     let residency = infer_openai_data_residency(provider, Some(&deployment.api_base));
-    let catalog = service.lookup.resolution().catalog;
+    let snapshot = service.lookup.model_cost.load();
+    let catalog = &snapshot.catalog;
     let regions = CatalogRegions { catalog };
     let vertex = &sections.vertex_credential_sources;
     let sources = [bill.optional_params, params];
@@ -178,7 +179,7 @@ pub(super) fn deployment_service(
         entries.entry(name.as_str()).or_insert(price.as_ref());
     }
     let bytes = serde_json::to_vec(&entries)?;
-    let defaults = shared.lookup.resolution();
+    let defaults = shared.lookup.resolution(&snapshot);
     let settings = LookupSettings {
         known_model_names: defaults.known_model_names.clone(),
         custom_providers: defaults.custom_providers.clone(),

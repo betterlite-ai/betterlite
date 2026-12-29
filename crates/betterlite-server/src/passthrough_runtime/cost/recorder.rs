@@ -30,21 +30,21 @@ pub struct ServiceRecorder {
 
 impl StreamCostRecorder for ServiceRecorder {
     fn response_cost(&self, log: &mut LoggingState, input: RecordInput<'_>) -> Option<Decimal> {
-        let lookup = &self.service.lookup;
+        let lookup = self.service.lookup.load();
         let calculator = ServiceCost {
             service: self.service.as_ref(),
             counter: self.counter.as_ref(),
         };
         let regions = CatalogRegions {
-            catalog: lookup.resolution().catalog,
+            catalog: &lookup.snapshot.catalog,
         };
         let mantle = MantleRegions {
             globals: &self.mantle,
         };
         let recorder = CostRecorder {
             calculator: &calculator,
-            lookup,
-            inference: lookup,
+            lookup: &lookup,
+            inference: &lookup,
             conversion: &ChatUsageConversion,
             regions: &regions,
             mantle: &mantle,

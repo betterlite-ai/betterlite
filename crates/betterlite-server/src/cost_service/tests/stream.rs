@@ -269,8 +269,9 @@ fn translated_usage_defaults() {
         chat_models: BTreeSet::from(["chat".to_owned()]),
         text_models: BTreeSet::new(),
     };
+    let snapshot = service.lookup.model_cost.load();
     let context = TranslationContext {
-        resolution: &service.lookup.resolution(),
+        resolution: &service.lookup.resolution(&snapshot),
         model_capabilities: &capabilities,
         limits: SchemaLimits::default(),
     };

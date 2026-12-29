@@ -26,9 +26,8 @@ use betterlite_core::api::media_relay_logging::deepgram::DeepgramListenRequest;
 use betterlite_core::cost::completion::args::{
     CostCalculator, SpecialBorrows, SyncImage, ToolBorrows,
 };
-use betterlite_core::cost::completion::lookup::CatalogLookup;
+use betterlite_core::cost::completion::lookup::LoadedLookup;
 use betterlite_core::cost::completion::reading;
-use betterlite_core::cost::completion::tool_source::ToolReads;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
@@ -139,30 +138,30 @@ fn calculator<'call>(
     bound: &'call Bound<'call, ProviderFormulas>,
 ) -> CostCalculator<
     'call,
-    CatalogLookup,
+    LoadedLookup<'call>,
     SyncImage<'call, ProviderImagePricing<'call>>,
-    CatalogLookup,
+    LoadedLookup<'call>,
 > {
     CostCalculator {
         special: SpecialBorrows {
-            lookup: &costs.service.lookup,
-            resolver: &costs.service.lookup,
+            lookup: &bound.view.lookup,
+            resolver: &bound.view.lookup,
             image_policy: &bound.image,
             special_policy: &*costs.service.policies.special,
             size_pattern: &costs.service.pattern,
             database: &costs.service.database,
-            replicate_models: &costs.service.models,
+            replicate_models: &bound.view.models,
             replicate_price: Decimal::from_parts(14, 0, 0, false, 4),
             discount: &bound.adjustments.discount,
             margin: &bound.adjustments.margin,
         },
-        catalog: &costs.service.lookup,
-        inference: &costs.service.lookup,
+        catalog: &bound.view.lookup,
+        inference: &bound.view.lookup,
         counter: costs.counter.as_ref(),
         price_policy: &*costs.service.policies.price,
         resolution: &bound.resolution,
         tools: ToolBorrows {
-            source: &costs.service.lookup,
+            source: &bound.view.lookup,
             policy: &bound.tools,
             prices: &ToolPrices::PINNED,
         },
@@ -178,9 +177,8 @@ impl DeepgramListenLogger for B068Costs {
         let mut clock = SystemTime::now;
         let moment = reading(&mut clock)
             .map_err(|error| ProviderLogError::handler(ProviderBranch::DeepgramListen, error))?;
-        let bound = self
-            .service
-            .bound_at(None, moment, Arc::new(ToolReads::default()));
+        let view = self.service.charge_view();
+        let bound = self.service.bound_at(None, moment, &view);
         let pricer = calculator(self, &bound);
         let outcome =
             // ast-grep-ignore: no-long-names - B3606's Deepgram handler name
