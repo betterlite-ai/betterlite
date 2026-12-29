@@ -1,4 +1,4 @@
-use super::tokens::{Database, database, rows};
+use super::tokens::{Database, rows};
 use super::{Ports, access, execution::byok};
 use crate::app::mcp::identity::access::registry::union;
 use async_trait::async_trait;
@@ -129,7 +129,8 @@ impl ToolWarmUp for &Ports {
             .inspect_err(|error| tracing::warn!(%error))
             .ok()
             .flatten();
-        let db = store.as_ref().map(|table| database(self, table));
+        let cipher = &self.mcp.core.registry.parts.cipher;
+        let db = store.as_ref().map(|rows| Database { rows, cipher });
         let ops = catalog(self, db.as_ref(), None);
         Box::pin(ops.warm_up(Some(server), tool_name, allowed, &request)).await;
     }

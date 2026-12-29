@@ -1,5 +1,5 @@
 use super::direct::routing;
-use super::tokens::{database, reveal, rows};
+use super::tokens::{Database, reveal, rows};
 use super::{Ports, ScanSettings};
 use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure;
 use async_trait::async_trait;
@@ -204,7 +204,8 @@ impl ManagedTools for &Ports {
         let registry = &core.registry;
         let (servers, owners) = routing(ports).await;
         let store = rows(ports).map_err(|error| ManagedError::Failed(error.to_string()))?;
-        let db = store.as_ref().map(|table| database(ports, table));
+        let cipher = &registry.parts.cipher;
+        let db = store.as_ref().map(|rows| Database { rows, cipher });
         let oauth = oauth_reader(ports);
         let manager = ToolCalls {
             lookup: Lookup {
