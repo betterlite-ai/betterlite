@@ -40,6 +40,7 @@ description: |-
   the reader across requests and check HTTP 429 on every exhaustion.
 scope:
   paths:
+    - "crates/betterlite-router/src/routing_read_batch/local.rs"
     - crates/betterlite-server/src/routes/embeddings/read_through.rs
     - crates/betterlite-server/src/routes/embeddings/tests/routing.rs
     - crates/betterlite-router-ports/src/router_caches/reads.rs
