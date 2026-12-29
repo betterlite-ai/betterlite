@@ -65,12 +65,15 @@ fn assert_group(entries: &mut Iter<'_, Entry>, registrations: &[(&str, &str, &st
         if path == "/memory-usage" {
             continue;
         }
-        let entry = entries.next().unwrap();
-        assert_eq!(entry.path, path);
-        assert_eq!(entry.methods, [method], "{path}");
-        assert_eq!(entry.name.as_deref(), Some(endpoint), "{path}");
-        assert_eq!(entry.endpoint, endpoint, "{path}");
+        assert_named_route(entries.next().unwrap(), path, &[method], endpoint);
     }
+}
+
+fn assert_named_route(entry: &Entry, path: &str, methods: &[&str], name: &str) {
+    assert_eq!(entry.path, path);
+    assert_eq!(entry.methods, methods, "{path}");
+    assert_eq!(entry.name.as_deref(), Some(name), "{path}");
+    assert_eq!(entry.endpoint, name, "{path}");
 }
 
 fn assert_mcp(entries: &mut Iter<'_, Entry>) {
@@ -81,12 +84,12 @@ fn assert_mcp(entries: &mut Iter<'_, Entry>) {
         ("/{mcp_server_name}/mcp", "dynamic_mcp_route"),
     ] {
         let entry = entries.next().unwrap();
-        assert_eq!(entry.path, path);
-        assert_eq!(
-            entry.methods,
-            ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"]
+        assert_named_route(
+            entry,
+            path,
+            &["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"],
+            name,
         );
-        assert_eq!(entry.endpoint, name);
         assert_eq!(entry.mounted_app, None);
     }
     assert_mcp_app(entries);
@@ -102,10 +105,7 @@ pub(super) fn assert_mcp_app(entries: &mut Iter<'_, Entry>) {
         ("/mcp/sse/messages/", &["POST"][..], legacy),
     ] {
         let entry = entries.next().unwrap();
-        assert_eq!(entry.path, path);
-        assert_eq!(entry.methods, methods, "{path}");
-        assert_eq!(entry.name.as_deref(), Some(name));
-        assert_eq!(entry.endpoint, name);
+        assert_named_route(entry, path, methods, name);
         assert_eq!(entry.mounted_app, Some(true));
     }
     for path in ["/mcp", "/mcp/mcp", "/mcp/{mcp_server_name}/mcp"] {

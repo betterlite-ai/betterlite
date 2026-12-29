@@ -254,13 +254,13 @@ impl ChallengePorts for TestPorts {
         ready(Ok(false))
     }
 
-    fn preflight_token_exchange(
+    async fn preflight_token_exchange(
         &self,
         _server: &MCPServer,
         _input: &PreemptiveInput<'_>,
-    ) -> impl Future<Output = Result<(), McpHttpError>> + Send {
+    ) -> Result<(), McpHttpError> {
         self.record("preflight_token_exchange".to_owned());
-        ready(Ok(()))
+        Ok(())
     }
 
     fn token_exchange_challenge(
