@@ -16,7 +16,8 @@ use crate::state::shared::routed_stores;
 use async_trait::async_trait;
 use axum::body::{Body, to_bytes};
 use axum::http::Request;
-use axum::{Extension, Router};
+use axum::routing::get;
+use axum::{Extension, Router, serve};
 use betterlite_auth::auth_context_sources::claude::RouterNames as _;
 use betterlite_auth::auth_model_lists::wildcard::DeploymentLookup as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
@@ -38,6 +39,11 @@ use rstest::rstest;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tower::ServiceExt as _;
 const CONFIG: &str = "model_list:
   - {model_name: oracle-shared, litellm_params: {model: openai/oracle-first}}
@@ -643,6 +649,82 @@ async fn full_listing_team_admin() {
     assert_eq!(status, 200);
     assert_eq!(ids(body.as_bytes()), ["seeded-model"]);
     fixture.close_async().await.unwrap();
+}
+
+fn team_listing_state(config: &mut Config, base: &str) -> Arc<ServerState> {
+    config.sections.available_models.check_provider_endpoint = true;
+    let state = state_for(config);
+    let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
+    for (name, info) in [
+        ("ollama/*", r#"{"id":"*"}"#),
+        ("lemonade/*", r#"{"id":"second"}"#),
+    ] {
+        let mut row = stored(name, name, info);
+        row.litellm_params
+            .insert("api_base".to_owned(), Json::Text(base.to_owned()));
+        parts.entries.push(row);
+    }
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    state
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn full_listing_team_snapshot() {
+    let fixture = database().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut config = database_config(Some(&fixture.options.url));
+    let state = team_listing_state(&mut config, &base);
+    let stores = routed_stores(&state).unwrap();
+    let client = stores.writer.session().await.unwrap();
+    client.batch_execute(r#"
+        INSERT INTO "LiteLLM_UserTable" (user_id,user_role,teams) VALUES ('member','internal_user',ARRAY['red']);
+        INSERT INTO "LiteLLM_TeamTable" (team_id,models,members_with_roles) VALUES ('red',ARRAY['ollama/*'],'[]');
+    "#).await.unwrap();
+    let (observed, release, mut server) = hold_tags(listener);
+    let mut calls = JoinSet::new();
+    let call = request("/models?team_id=red", r#"{"user_id":"member"}"#);
+    calls.spawn(answer(state, call));
+    timeout(Duration::from_secs(5), observed.notified())
+        .await
+        .unwrap();
+    client
+        .batch_execute(
+            r#"UPDATE "LiteLLM_TeamTable" SET models=ARRAY['lemonade/*'] WHERE team_id='red'"#,
+        )
+        .await
+        .unwrap();
+    release.notify_one();
+    let (status, body) = calls.join_next().await.unwrap().unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(ids(body.as_bytes()), ["ollama/llama3.1"]);
+    server.shutdown().await;
+    drop(client);
+    drop(stores);
+    fixture.close_async().await.unwrap();
+}
+
+fn hold_tags(listener: TcpListener) -> (Arc<Notify>, Arc<Notify>, JoinSet<()>) {
+    let arrived = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let observed = Arc::clone(&arrived);
+    let release = Arc::clone(&resume);
+    let app = Router::new().route(
+        "/api/tags",
+        get(move || async move {
+            arrived.notify_one();
+            resume.notified().await;
+            r#"{"models":[{"name":"llama3.1"}]}"#
+        }),
+    );
+    let mut server = JoinSet::new();
+    server.spawn(async move { serve(listener, app).await.unwrap() });
+    (observed, release, server)
 }
 
 #[tokio::test]

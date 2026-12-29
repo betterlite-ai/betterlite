@@ -28,6 +28,7 @@ use betterlite_server_management::model_visibility::discoverable::undiscoverable
 use super::access::RouteAccess;
 use super::state::RouteState;
 use crate::model_list::Grants;
+use crate::model_list::access::Snapshot;
 use crate::model_list::discovery::{Execution, Listing};
 use crate::proxy_router::source::model_group_info as router_model_group_info;
 use crate::state::auth_model_lists::deployments::RouterListing;
@@ -111,7 +112,7 @@ impl GroupInfoPorts for RoutePorts<'_> {
         request: &AvailableModelsRequest<'_>,
     ) -> Result<Vec<String>, DependencyError> {
         let listing = self.router.as_ref().map(RouterListing::groups);
-        let access = RouteAccess { state: self.state };
+        let access = Snapshot::from(RouteAccess { state: self.state });
         let providers = Listing::from(&self.state.providers);
         let sources = ListingSources {
             router: listing
@@ -200,7 +201,7 @@ impl DeprecationSource for RoutePorts<'_> {
 impl Grants<'_> {
     pub(crate) async fn names(&self) -> Result<Vec<String>, ModelListingError> {
         let state = RouteState::from_state(self.state);
-        let access = RouteAccess { state: &state };
+        let access = Snapshot::from(RouteAccess { state: &state });
         let providers = Listing::from(&state.providers);
         let sources = ListingSources {
             router: self.router,
