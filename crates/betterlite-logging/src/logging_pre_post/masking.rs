@@ -89,36 +89,34 @@ fn append_location(masked: &mut String, location: &str) {
     masked.push_str(path);
 }
 
-fn credential_name<'field>(
+fn credential_value<'field>(
     field: &'field str,
     classifier: &SensitiveDataMasker,
+    allow_nested: bool,
 ) -> Option<&'field str> {
-    let (name, _) = field.split_once('=')?;
+    let (name, value) = field.split_once('=')?;
     let clean = name.replace(URL_IGNORED, "");
     let decoded = percent_decode_str(&clean).decode_utf8_lossy();
-    classifier.is_sensitive_key(&decoded, &[]).then_some(name)
+    if classifier.is_sensitive_key(&decoded, &[]) {
+        return Some(value);
+    }
+    if !allow_nested {
+        return None;
+    }
+    let (_, query) = value.split_once('?')?;
+    credential_value(query, classifier, false)
 }
 
-fn append_credential(masked: &mut String, name: &str) {
-    masked.push_str(name);
-    masked.push('=');
+fn append_credential(masked: &mut String, field: &str, value: &str) {
+    masked.push_str(field.strip_suffix(value).unwrap_or_default());
     masked.push_str(API_BASE_MASK);
 }
 
-fn append_bare_credential(
-    masked: &mut String,
-    name: &str,
-    suffix: &str,
-    classifier: &SensitiveDataMasker,
-) {
+fn append_bare_credential(masked: &mut String, suffix: &str, classifier: &SensitiveDataMasker) {
     // A bare credential can precede a query, but its own suffix must stay hidden.
-    append_credential(masked, name);
-    let nested = suffix
-        .split('?')
-        .find_map(|part| credential_name(part, classifier));
-    if let Some(key) = nested {
+    if let Some(value) = credential_value(suffix, classifier, false) {
         masked.push('?');
-        append_credential(masked, key);
+        append_credential(masked, suffix, value);
     }
 }
 
@@ -132,28 +130,19 @@ fn append_query(masked: &mut String, query: &str, mut in_query: bool) {
         let mut assignment = field;
         if let Some((prefix, suffix)) = field.split_once('?').filter(|_| !in_query) {
             in_query = true;
-            if let Some(name) = credential_name(prefix, &classifier) {
-                append_bare_credential(masked, name, suffix, &classifier);
+            if let Some(value) = credential_value(prefix, &classifier, false) {
+                append_credential(masked, prefix, value);
+                append_bare_credential(masked, suffix, &classifier);
                 continue;
             }
             masked.push_str(prefix);
             masked.push('?');
             assignment = suffix;
         }
-        // Once a query credential starts, only '&' can end its value.
-        if let Some(name) = credential_name(assignment, &classifier) {
-            append_credential(masked, name);
-            continue;
-        }
-        let mut segments = assignment.split('?');
-        masked.push_str(segments.next().unwrap_or_default());
-        for part in segments {
-            masked.push('?');
-            if let Some(name) = credential_name(part, &classifier) {
-                append_credential(masked, name);
-                break;
-            }
-            masked.push_str(part);
+        if let Some(value) = credential_value(assignment, &classifier, true) {
+            append_credential(masked, assignment, value);
+        } else {
+            masked.push_str(assignment);
         }
     }
 }

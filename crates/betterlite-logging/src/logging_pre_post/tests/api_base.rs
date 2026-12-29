@@ -86,10 +86,7 @@ use crate::logging_pre_post::masking::mask_api_base;
     "key=abc?def&next=/v1?Signature=123456&region=eu",
     "key=*****&next=/v1?Signature=*****&region=eu"
 )]
-#[case::later_query_in_same_field(
-    "key=abc?def?%73ig=ghi&region=eu",
-    "key=*****?%73ig=*****&region=eu"
-)]
+#[case::later_query_in_same_field("key=abc?def?%73ig=ghi&region=eu", "key=*****&region=eu")]
 #[case::multiple_bare_queries(
     "key=a?b&next=/v1?token=c?d&last=/v2?sig=e#part",
     "key=*****&next=/v1?token=*****&last=/v2?sig=*****#part"
@@ -113,6 +110,11 @@ use crate::logging_pre_post::masking::mask_api_base;
 )]
 #[case::question_in_url_name("https://h/?token_?tag=abc", "https://h/?token_?tag=*****")]
 #[case::question_in_query_name("a=b?token_?tag=abc", "a=b?token_?tag=*****")]
+#[case::question_in_nested_name(
+    "key=abc?def&next=/v1?token_?tag=abcd&region=eu",
+    "key=*****&next=/v1?token_?tag=*****&region=eu"
+)]
+#[case::question_after_bare_key("key=abc?token_?tag=abcd", "key=*****?token_?tag=*****")]
 #[case::query_after_flag(
     "a=b&next?access_token=abc?def=ghi&flag",
     "a=b&next?access_token=*****&flag"
@@ -129,6 +131,10 @@ fn redacts_credentials(#[case] api_base: &str, #[case] expected: &str) {
 #[case::cost_override(
     "https://h/?input_cost_per_token=1",
     "https://h/?input_cost_per_token=1"
+)]
+#[case::cost_override_with_question(
+    "https://h/?input_cost_?per_token=1",
+    "https://h/?input_cost_?per_token=1"
 )]
 #[case::repeated_key("https://h/?key=a&key=bcdefg", "https://h/?key=*****&key=*****")]
 #[case::mixed_query(
