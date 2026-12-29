@@ -31,12 +31,12 @@ use betterlite_server_management::proxy_request_contracts::coordination_redis::C
 
 pub const REDIS_CLUSTER_NODES: &str = "REDIS_CLUSTER_NODES";
 const REDIS_SENTINEL_NODES: &str = "REDIS_SENTINEL_NODES";
-pub(super) const CACHE_TIMEOUT: FloatOrText = FloatOrText::Value(5.0);
+pub(super) const CACHE_TIMEOUT: FloatOrText = FloatOrText::Value(5.0_f64);
 
 // The proxy chooses a cache family once. Later client reads can choose a different target.
-pub fn usage_family<E: EnvironmentLookup + ?Sized>(
+pub fn usage_family(
     params: &CoordinationRedisParams,
-    env: &E,
+    env: &dyn EnvironmentLookup,
 ) -> Result<RedisCacheFamily, CoordRedisError> {
     match params.startup_nodes.as_ref() {
         Some(nodes) if nodes.is_empty() => Ok(RedisCacheFamily::Standalone),
@@ -45,9 +45,7 @@ pub fn usage_family<E: EnvironmentLookup + ?Sized>(
     }
 }
 
-pub fn env_family<E: EnvironmentLookup + ?Sized>(
-    env: &E,
-) -> Result<RedisCacheFamily, CoordRedisError> {
+pub fn env_family(env: &dyn EnvironmentLookup) -> Result<RedisCacheFamily, CoordRedisError> {
     let Some(text) = node_list(env, REDIS_CLUSTER_NODES) else {
         return Ok(RedisCacheFamily::Standalone);
     };
@@ -61,7 +59,7 @@ pub fn env_family<E: EnvironmentLookup + ?Sized>(
 }
 
 #[must_use]
-pub fn env_has_redis_target<E: EnvironmentLookup + ?Sized>(env: &E) -> bool {
+pub fn env_has_redis_target(env: &dyn EnvironmentLookup) -> bool {
     env.lookup("REDIS_HOST").is_some()
         || env.lookup("REDIS_URL").is_some()
         || node_list(env, REDIS_CLUSTER_NODES).is_some()
@@ -69,7 +67,7 @@ pub fn env_has_redis_target<E: EnvironmentLookup + ?Sized>(env: &E) -> bool {
 }
 
 // get_secret_str turns the exact "true"/"false" texts into bools and then answers None, so such a value names no node list.
-fn node_list<E: EnvironmentLookup + ?Sized>(env: &E, name: &str) -> Option<String> {
+fn node_list(env: &dyn EnvironmentLookup, name: &str) -> Option<String> {
     env.lookup(name)
         .filter(|text| text_to_bool(text.as_str()).is_none())
 }

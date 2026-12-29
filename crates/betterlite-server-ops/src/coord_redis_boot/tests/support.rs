@@ -408,7 +408,7 @@ struct ProbeSettings;
 #[async_trait]
 impl CoordinationSettings for ProbeSettings {
     fn decode(&self, _bytes: &[u8]) -> Result<JsonValue, SettingsDecodeError> {
-        panic!("the connection check receives decoded settings")
+        Err(SettingsDecodeError::InvalidJson)
     }
 
     async fn current(&self) -> Result<Option<JsonValue>, SettingsFailure> {
@@ -421,9 +421,10 @@ impl CoordinationSettings for ProbeSettings {
 
     async fn validated_params(
         &self,
-        incoming: &JsonValue,
+        settings: &JsonValue,
     ) -> Result<CoordinationRedisParams, ValidationFailure> {
-        Ok(CoordinationRedisParams::from_value(incoming).unwrap())
+        CoordinationRedisParams::from_value(settings)
+            .map_err(|source| ValidationFailure::InvalidFields(source.to_string()))
     }
 
     fn values(&self, _settings: Option<&JsonValue>) -> JsonValue {
@@ -446,7 +447,9 @@ impl CoordinationSettings for ProbeSettings {
 #[async_trait]
 impl GeneralSettingsInvalidation for ProbeSettings {
     async fn invalidate(&self) -> Result<(), SettingsFailure> {
-        panic!("a probe cannot invalidate settings")
+        Err(SettingsFailure::Database(
+            "unexpected invalidation".to_owned(),
+        ))
     }
 }
 

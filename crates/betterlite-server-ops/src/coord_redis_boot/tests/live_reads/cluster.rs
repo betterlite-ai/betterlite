@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::pin::pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_redis::redis_client_factories::RedisClient;
@@ -49,13 +49,15 @@ struct Rotation {
 }
 
 impl SyncSecretReader for Rotation {
-    fn sync_read_secret(&self, name: &str) -> Option<SecretString> {
-        self.reads.lock().unwrap().push(name.to_owned());
+    fn sync_read_secret(&self, secret_name: &str) -> Option<SecretString> {
+        self.reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(secret_name.to_owned());
         self.replies
             .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()?
             .map(SecretString::from)
     }
 }
@@ -74,8 +76,8 @@ fn rotation(name: &str, replies: &[Option<&str>]) -> (LiveSecrets, Arc<Rotation>
     {
         let mut state = secrets.lookup.manager.write().unwrap();
         let active = Arc::make_mut(state.as_mut().unwrap());
-        active.client = SecretManagerClient::Vault(Arc::<Rotation>::clone(&reader));
-    }
+        active.client = SecretManagerClient::Vault(Arc::<Rotation>::clone(&reader))
+    };
     (secrets, reader)
 }
 
@@ -176,8 +178,8 @@ async fn live_empty_async_seeds() {
         let Either::Left((response, _pending)) = select(pin!(probe), pin!(forwarding)).await else {
             panic!("the direct listener stopped");
         };
-        assert_eq!(response.status, "unhealthy");
-    }
+        assert_eq!(response.status, "unhealthy")
+    };
     assert!(bridge.is_empty());
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
