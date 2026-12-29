@@ -96,7 +96,9 @@ pub(super) fn failure(error: &TranscriptionError<DispatchFailure>) -> AudioFailu
     }
     let status = if matches!(
         error,
-        TranscriptionError::Resolution(_) | TranscriptionError::Audio(_)
+        TranscriptionError::Resolution(_)
+            | TranscriptionError::MissingApiBase { .. }
+            | TranscriptionError::Audio(_)
     ) {
         400
     } else {

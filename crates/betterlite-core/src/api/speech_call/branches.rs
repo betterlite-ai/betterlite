@@ -1,6 +1,5 @@
 use std::future::Future;
 
-use betterlite_config::sections::speech_call::Settings;
 use betterlite_context::media_config_selection::text_to_speech::TextToSpeechConfigTag;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::files::records::BinaryContent;
@@ -9,12 +8,12 @@ use betterlite_openai::speech::result::SpeechTransport;
 use secrecy::{ExposeSecret as _, SecretString};
 use serde_json::Value;
 
+use crate::api::resource_sdk_settings::live_chains::{LiveChainError, ReadAs, live_value};
 use crate::api::speech_chat_bridge::SpeechCompletions;
 
 use super::bridge::SpeechBridge as _;
 use super::error::SpeechCallError;
 use super::logging::SpeechCallLogging;
-use super::openai::{first_secret, first_text};
 use super::operations::{
     SpeechConfigSource, SpeechOperation, SpeechOperationKind, SpeechOperations,
 };
@@ -35,11 +34,11 @@ pub(crate) trait SpeechBranches<'service> {
         kind: SpeechOperationKind,
     ) -> SpeechOperation<'service>;
 
-    fn azure_credentials(
-        &self,
-        branch: &BranchCall<'service, '_>,
-        operation: &mut SpeechOperation<'service>,
-    );
+    fn azure_credentials<'call>(
+        &'call self,
+        branch: &'call BranchCall<'service, '_>,
+        operation: &'call mut SpeechOperation<'service>,
+    ) -> impl Future<Output = Result<(), LiveChainError>> + Send + 'call;
 
     fn generic<'call>(
         &'call self,
@@ -195,51 +194,42 @@ where
             });
         };
         let mut operation = self.operation(branch, SpeechOperationKind::AzureOpenAi);
-        self.azure_credentials(branch, &mut operation);
+        self.azure_credentials(branch, &mut operation).await?;
         self.operations.execute(operation).await
     }
 
-    // the credential tiers and the azure_ad_token handoff Azure the SDK's config supplies
-    fn azure_credentials(
+    async fn azure_credentials(
         &self,
         branch: &BranchCall<'service, '_>,
         operation: &mut SpeechOperation<'service>,
-    ) {
+    ) -> Result<(), LiveChainError> {
         let settings = self.settings;
-        operation.api_base = first_text([
-            branch.resolved.api_base.as_deref(),
-            settings.api_base.as_deref(),
-            settings.azure_api_base.as_deref(),
-            None,
-        ])
-        .map(str::to_owned);
-        operation.api_version = first_text([
-            branch.call.api_version.as_deref(),
-            settings.api_version.as_deref(),
-            settings.azure_api_version.as_deref(),
-            None,
-        ])
-        .map(str::to_owned);
-        operation.api_key = first_secret([
-            branch.call.api_key.as_ref(),
-            settings.api_key.as_ref(),
-            settings.azure_key.as_ref(),
-            settings.azure_openai_api_key.as_ref(),
-            settings.azure_api_key.as_ref(),
-        ])
-        .cloned();
-        operation.azure_ad_token = take_azure_ad_token(&mut operation.optional_params, settings);
-        if let Some(headers) = branch
-            .kwargs
-            .get("extra_headers")
-            .and_then(Value::as_object)
-            .cloned()
+        let read = ReadAs::Secret;
+        let base = [&branch.resolved.api_base, &settings.api_base].map(Option::as_deref);
+        let version = [&branch.call.api_version, &settings.api_version].map(Option::as_deref);
+        let keys = [&branch.call.api_key, &settings.api_key, &settings.azure_key];
+        let key = keys.map(|tier| tier.as_ref().map(SecretString::expose_secret));
+        operation.api_base = live_value(self.secrets, &base, &["AZURE_API_BASE"], read)
+            .await?
+            .map(|value| value.expose_secret().to_owned());
+        operation.api_version = live_value(self.secrets, &version, &["AZURE_API_VERSION"], read)
+            .await?
+            .map(|value| value.expose_secret().to_owned());
+        let names = ["AZURE_OPENAI_API_KEY", "AZURE_API_KEY"];
+        operation.api_key = live_value(self.secrets, &key, &names, read).await?;
+        operation.azure_ad_token = match take_azure_ad_token(&mut operation.optional_params) {
+            Some(token) => Some(token),
+            None => live_value(self.secrets, &[], &["AZURE_AD_TOKEN"], read).await?,
+        };
+        if let Some(headers) = &operation.extra_headers
             && !headers.is_empty()
         {
-            operation
-                .optional_params
-                .insert(String::from("extra_headers"), Value::Object(headers));
+            operation.optional_params.insert(
+                String::from("extra_headers"),
+                Value::Object(headers.clone()),
+            );
         }
+        Ok(())
     }
 
     async fn vertex(
@@ -273,20 +263,15 @@ where
 }
 
 // the options extra_body token wins over AZURE_AD_TOKEN, and an empty one falls back
-pub(super) fn take_azure_ad_token(
-    optional_params: &mut Object,
-    settings: &Settings,
-) -> Option<SecretString> {
-    let popped = optional_params
-        .get_mut("extra_body")
-        .and_then(Value::as_object_mut)
-        .and_then(|body| body.remove("azure_ad_token"))
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .filter(|value| !value.is_empty());
-    popped.map(SecretString::from).or_else(|| {
-        settings
-            .azure_ad_token
-            .clone()
-            .filter(|token| !token.expose_secret().is_empty())
-    })
+pub(super) fn take_azure_ad_token(optional_params: &mut Object) -> Option<SecretString> {
+    let body = optional_params.get_mut("extra_body")?.as_object_mut()?;
+    match body.remove("azure_ad_token")? {
+        Value::String(token) if !token.is_empty() => Some(SecretString::from(token)),
+        Value::Null
+        | Value::Bool(_)
+        | Value::Number(_)
+        | Value::String(_)
+        | Value::Array(_)
+        | Value::Object(_) => None,
+    }
 }

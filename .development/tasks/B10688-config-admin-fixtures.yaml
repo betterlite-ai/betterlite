@@ -1,0 +1,99 @@
+id: B10688
+title: "Fix the prompt prediction and UI settings fixtures from B8675"
+description: >-
+  Main's scheduled gate run 52439743957 at 7ebf5d72935 found four failures
+  in the config admin tests B8675 (db506085886, PR 4766) added. All four
+  fixture problems were already present at a4050ea7e40. None needs a
+  change to B10447's live router indexes.
+
+
+  Both prompt predictions panic at routes/tests.rs:101 with MissingProvider
+  for an empty model. B8675 passes proxy_router::tests::load_config() to
+  state_for. That router fixture includes a deliberate broken row without
+  litellm_params.model (proxy_router/tests.rs:48-50). The chat executor resolves
+  every row before the test can inspect the catalog. Use a local valid config
+  in settings/prompts/tests.rs with chat mapped to openai/gpt-4o. Build the
+  state and router from the same config. Keep the shared router fixture intact.
+
+
+  At app/admin/config/tests.rs:645 the flags case expects 200 from a server
+  built without a database. The public route reaches stored_settings in
+  betterlite-server-management/src/ui_settings_routes/get.rs, which returns
+  NoDatabase. Match LiteLLM's 500 and detail.error for flags. Reuse ErrorDetail
+  to distinguish this from another 500. Keep the theme case at 200 and
+  retain the keyed and public route checks.
+
+
+  At tests.rs:905 the UI_LOGO_URL write returns ThemeStorageError::Save.
+  outputs_with uses SharedConfigSync::offline (server/inputs/offline.rs:65-72).
+  with_overlay attaches a database and enables writes but leaves the signing
+  key unset. state/shared/general_settings.rs:83 takes the cipher from
+  startup.config_sync. Sealing the string then fails with SecretError::MissingKey.
+  Before state_from, give the fixture the loaded general_settings.cipher as
+  lifespan/sync_wiring/values.rs does. Reuse stored_cipher from
+  betterlite_server_ops::cache_settings_read::route.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/admin/config/settings/prompts/tests.rs
+    - crates/betterlite-server/src/app/admin/config/tests.rs
+    - crates/betterlite-server/src/app/admin/config/tests/overlay.rs
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/52439743957/job/162235330054
+    why: The deployment and access view test fails during executor setup.
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/52439743957/job/162235330115
+    why: The cache and pricing test fails at the same line, flags returns 500 and the theme write fails.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L528-L546
+    why: Provider resolution rejects a model when no provider matches.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/ui_crud_endpoints/proxy_setting_endpoints.py#L1745-L1761
+    why: GET /get/ui_settings raises HTTP 500 with a specific detail object when prisma_client is absent.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5724-L5746
+    why: A database-backed environment update encrypts the supplied values before merging them into the row.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_utils/encrypt_decrypt_utils.py#L26-L34
+    why: The configured master key supplies the encryption key when no salt key is set.
+dod:
+  - text: >-
+      Both prediction tests reach their original assertions. The deployment ID
+      resolves to chat, access groups and hook transforms are checked, and
+      shared usage cache, billing time, minimum tokens and prices remain covered.
+    proof: [prompt-prediction]
+  - text: >-
+      An unauthenticated GET /get/ui_settings without a database returns 500
+      with detail.error equal to "Database not connected. Please connect a database."
+      The shared pair, keyed authentication and both wrong-router 404 checks remain.
+    proof: [public-flags]
+  - text: >-
+      The database-backed overlay saves UI_LOGO_URL encrypted and reading it
+      with the configured cipher recovers logo. Keep the search override,
+      coordination host, theme row and SSO cache invalidation assertions.
+    proof: [shared-overlay]
+checks:
+  optional: []
+  commands:
+    - id: prompt-prediction
+      why: Both predictions must build the executor before checking their shared services.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E
+        'test(/^app::admin::config::settings::prompts::tests::oneshot_prediction_shares_usage_cache_and_catalog_prices$/) |
+        test(/^app::admin::config::settings::prompts::tests::oneshot_prediction_uses_the_deployment_and_access_view$/)'
+    - id: public-flags
+      why: The flags endpoint is public and still requires a database.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E
+        'test(/^app::admin::config::tests::oneshot_settings_share_one_pair_and_keep_the_public_boundary::case_2_flags$/)'
+    - id: shared-overlay
+      why: The theme writer needs the configured cipher to persist a string in the environment row.
+      run: >-
+        cargo nextest run --locked -p betterlite-server --no-tests=fail -E
+        'test(/^app::admin::config::tests::oneshot_settings_read_and_save_the_shared_overlay$/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - Keep production code, provider validation, UI error responses and encryption unchanged.
+pitfalls:
+  - config/tests.rs already has 997 lines. Move helpers to tests/overlay.rs if needed and keep the test names in place.
+  - Use the fixture's own config and database. Avoid process environment changes, sleeps, retries and comparisons to fixed ciphertext.
+review_level: standard
+budget:
+  max_changed_lines: 250
+  max_new_expects: 0

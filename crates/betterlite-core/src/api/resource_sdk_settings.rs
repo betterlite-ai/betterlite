@@ -25,7 +25,6 @@ pub struct ResourceSdkSettings {
     pub api_key: Option<SecretString>,
     pub openai_key: Option<SecretString>,
     pub azure_key: Option<SecretString>,
-    pub azure_ad_token: Option<SecretString>,
     pub organization: Option<String>,
     pub vertex_project: Option<String>,
     pub vertex_location: Option<String>,
@@ -33,10 +32,6 @@ pub struct ResourceSdkSettings {
     pub openai_api_base: Option<String>,
     pub openai_api_key: Option<SecretString>,
     pub openai_organization: Option<String>,
-    pub azure_api_base: Option<String>,
-    pub azure_api_version: Option<String>,
-    pub azure_openai_api_key: Option<SecretString>,
-    pub azure_api_key: Option<SecretString>,
     pub vertexai_project: Option<String>,
     pub vertexai_location: Option<String>,
     pub vertexai_credentials: Option<SecretString>,
@@ -71,8 +66,6 @@ macro_rules! fallback_accessors {
 impl ResourceSdkSettings {
     fallback_accessors! {
         str, as_deref, str::is_empty;
-        azure_base: api_base => [api_base, azure_api_base];
-        azure_version: api_version => [api_version, azure_api_version];
         openai_organization: organization => [organization, openai_organization];
         openai_api_version: api_version => [];
         azure_organization: organization => [];
@@ -83,7 +76,6 @@ impl ResourceSdkSettings {
     fallback_accessors! {
         SecretString, as_ref, |value: &SecretString| value.expose_secret().is_empty();
         openai_api_key: api_key => [api_key, openai_key, openai_api_key];
-        azure_api_key: api_key => [api_key, azure_key, azure_openai_api_key, azure_api_key];
         vertex_credentials: vertex_credentials => [vertexai_credentials];
     }
 

@@ -1,0 +1,27 @@
+task: B10533
+deviations:
+  - what: Speech requests with more than 1024 extra headers or more than 60 KiB of combined header names and values return HTTP 400 before dispatch.
+    why: The chat request limits also leave room for provider headers in speech requests and prevent caller input from exhausting HeaderMap capacity.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L11970-L11978
+  - what: MiniMax and Runway speech errors use a status-based message after classification, including in the failure hook.
+    why: A provider can echo a deployment or secret manager credential in its response. The original text stays inside error classification.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L6077-L6111
+  - what: Each HTTP hop of a Runway speech poll or artifact download has a 6000-second total deadline in addition to the configured per-read timeout and five-second connect timeout.
+    why: A peer sending occasional data could otherwise keep the request open indefinitely. The shared HTTP transport also starts its first read timer when the request starts, so a short read timeout can expire during connection setup.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L170-L175
+  - what: Speech submission retries retain the selected deployment's TLS verification policy when constructing a fresh client.
+    why: Falling back to disabled global verification would let an untrusted server receive the retried speech request and its credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L838
+  - what: Each MiniMax and Runway speech POST has a 6000-second safety deadline per HTTP hop in addition to deployment-specific connection and read timeouts.
+    why: A peer sending occasional data cannot keep the request open indefinitely. The shared HTTP client also starts its first read timer during connection setup.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/aiohttp_transport.py#L389-L393
+  - what: Speech returns a provider error after one POST when an HTTP/1.1 response exceeds Hyper's chunk extension or trailer metadata limits.
+    why: The decoder bounds metadata buffering. A fresh POST could duplicate an accepted synthesis.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/http_handler.py#L831-L851
+  - what: Speech provider overrides can reuse an explicit deployment key on an explicit shared api_base. Runway polls for a shared override use that base and the deployment's TLS verification.
+    why: Provider defaults and deployment-private headers can carry credentials, and authenticated polls must verify the shared origin according to the deployment policy.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4892-L4899
+  - what: Runway speech accepts extra_headers supplied by the caller or deployment.
+    why: LiteLLM passes the same keyword twice and raises before sending the request. Betterlite forwards the headers through the provider's existing validation and merge.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8606-L8620
+kept_bugs: []

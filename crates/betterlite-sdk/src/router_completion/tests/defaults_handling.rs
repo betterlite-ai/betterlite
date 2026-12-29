@@ -207,6 +207,49 @@ async fn empty_and_invalid_defaults(#[case] sync: bool) {
     assert!(lock(&harness.async_target.seen).is_empty());
 }
 
+#[rstest]
+#[case::request(true, "2", "10", Some("23.5"), "2")]
+#[case::deployment(true, "null", "10", Some("23.5"), "10")]
+#[case::configured(true, "null", "null", Some("23.5"), "23.5")]
+#[case::empty_defaults(true, "null", "10", None, "10")]
+#[case::plain_call(false, "2", "10", Some("23.5"), "7")]
+#[case::ordinary_stream_timeout(true, "null", "null", Some("null"), "7")]
+#[tokio::test]
+async fn completion_resolves_selected_stream_deadline(
+    #[case] stream: bool,
+    #[case] requested: &str,
+    #[case] deployed: &str,
+    #[case] configured: Option<&str>,
+    #[case] expected: &str,
+) {
+    let mut options = settings();
+    if let Some(value) = configured {
+        options.default_litellm_params = object(&[("stream_timeout", json(value))]);
+    }
+    let mut picked = deployment("group", "dep-model");
+    picked
+        .litellm_params
+        .insert(String::from("stream_timeout"), json(deployed));
+    let harness = Harness::new(options, picked);
+    let mut call = chat_request("group");
+    call.insert(String::from("stream"), Json::Bool(stream));
+    call.insert(String::from("stream_timeout"), json(requested));
+    call.insert(String::from("timeout"), json("7"));
+    harness.attempt(call.clone()).await.unwrap();
+    harness.router.completion(call, None, None).await.unwrap();
+    let effective = json(expected);
+    let asynchronous = lock(&harness.async_target.seen);
+    let synchronous = lock(&harness.sync_target.seen);
+    assert_eq!(
+        asynchronous.first().unwrap().get("timeout"),
+        Some(&effective)
+    );
+    assert_eq!(
+        synchronous.first().unwrap().get("timeout"),
+        Some(&effective)
+    );
+}
+
 #[tokio::test]
 async fn defaults_keep_request_values_and_skip_null_defaults() {
     let mut options = settings();

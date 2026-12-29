@@ -5,7 +5,7 @@ use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 
-use super::ports::{ApiBaseLookup, CompletionTimeouts};
+use super::ports::ApiBaseLookup;
 use super::types::{AttemptScope, Deployment, DeploymentSlot, RouterError};
 use super::{ATTEMPTED_TARGETS, CONTENT_BLOCKED, RouterCompletion, SILENT_MODEL};
 use crate::call_setup::RequestMap;
@@ -51,10 +51,12 @@ pub(crate) fn finish_arguments(
     let clients = router.parts.clients.as_ref();
     clients.update(&context.deployment, &mut context.request)?;
     let group = context.request.shift_remove_entry("model");
-    let defaults = &router.settings.default_litellm_params;
-    if !defaults.is_empty() {
-        let timeouts = router.parts.fallbacks.router_timeouts();
-        resolve_timeout(&mut context.request, params, timeouts, defaults);
+    // Without defaults only the provider arguments need the stream deadline.
+    let mut timeout = resolve_timeout(router, context);
+    if !router.settings.default_litellm_params.is_empty() {
+        if let Some(value) = timeout.take() {
+            context.request.insert(String::from("timeout"), value);
+        }
         router.update_kwargs_with_default_litellm_params(&mut context.request, "metadata")?;
     }
     context.request.shift_remove(SILENT_MODEL);
@@ -68,46 +70,50 @@ pub(crate) fn finish_arguments(
     params.insert(String::from("caching"), Json::Bool(cache_responses));
     params.insert(String::from("client"), client);
     params.extend(context.request.clone());
+    if let Some(deadline) = timeout {
+        params.insert(String::from("timeout"), deadline);
+    }
     params.shift_remove(ATTEMPTED_TARGETS);
     context.request.extend(group);
     Ok(take(params))
 }
 
-fn resolve_timeout(
-    request: &mut RequestMap,
-    deployment: &JsonObject,
-    router: CompletionTimeouts,
-    defaults: &JsonObject,
-) {
+fn resolve_timeout(router: &RouterCompletion, context: &AttemptContext) -> Option<Json> {
+    let request = &context.request;
+    let sources = [request, &context.deployment.litellm_params];
     let streaming = matches!(request.get("stream"), Some(Json::Bool(true)));
-    let stream_timeout = router.stream_timeout.map(Json::Number);
-    let per_attempt = router.request_timeout.map(Json::Number);
-    let timeout = router.timeout.map(Json::Number);
+    let deadline = sources
+        .into_iter()
+        .filter(|_| streaming)
+        .filter_map(|source| source.get("stream_timeout"))
+        .find(|value| !matches!(value, Json::Null));
+    let defaults = &router.settings.default_litellm_params;
+    if deadline.is_some() || defaults.is_empty() {
+        return deadline.cloned();
+    }
+    let timeouts = router.parts.fallbacks.router_timeouts();
+    let stream_timeout = timeouts.stream_timeout.map(Json::Number);
+    let per_attempt = timeouts.request_timeout.map(Json::Number);
+    let timeout = timeouts.timeout.map(Json::Number);
     let stream = [
-        request.get("stream_timeout"),
-        deployment.get("stream_timeout"),
         stream_timeout.as_ref(),
         per_attempt.as_ref(),
         defaults.get("stream_timeout"),
     ];
-    let ordinary = [
-        request.get("timeout"),
-        request.get("request_timeout"),
-        deployment.get("timeout"),
-        deployment.get("request_timeout"),
+    let ordinary = sources.map(|source| [source.get("timeout"), source.get("request_timeout")]);
+    let fallback = [
         per_attempt.as_ref(),
         timeout.as_ref(),
         defaults.get("timeout"),
     ];
-    let selected = stream
+    stream
         .into_iter()
         .filter(|_| streaming)
-        .chain(ordinary)
+        .chain(ordinary.into_iter().flatten())
+        .chain(fallback)
         .flatten()
-        .find(|value| !matches!(value, Json::Null));
-    if let Some(value) = selected {
-        request.insert(String::from("timeout"), value.clone());
-    }
+        .find(|value| !matches!(value, Json::Null))
+        .cloned()
 }
 
 pub(crate) fn text_field<'request>(

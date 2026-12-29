@@ -218,7 +218,8 @@ fn assert_groups_error(port: &HandleRouter, groups: &str, expected: &str) {
 
 fn access_groups(router: &ProxyRouter) -> AccessGroupMap {
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     queries
         .access_groups
         .get_model_access_groups(&queries.lookup, None, None, None)
@@ -279,7 +280,8 @@ fn group_info_present(router: &ProxyRouter, info: &CountingInfo) -> bool {
     let providers = StubProviders;
     let parameters = NoParameters;
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     let sources = GroupSources {
         deployment_info: info,
         providers: &providers,

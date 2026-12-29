@@ -43,7 +43,8 @@ use super::lifespan_cases::{
     startup_database_environment,
 };
 use super::support::{
-    detached_startup, environment_map, execute_sql, load_config, provision, set_general_settings,
+    detached_startup, environment_map, execute_sql, load_config, provision, refused_port,
+    set_general_settings,
 };
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::ports::{ServeAddress, ServeApp};
@@ -597,6 +598,10 @@ async fn vault_server() -> (String, JoinSet<()>) {
             enabled,
         )
         .route(
+            "/v1/secret/data/REDIS_HOST",
+            routing::get(|| async { r#"{"data":{"data":{"key":"127.0.0.1"}}}"# }),
+        )
+        .route(
             "/v1/secret/data/CACHE_HOST",
             routing::get(|| async { r#"{"data":{"data":{"key":"cache.internal"}}}"# }),
         );
@@ -624,6 +629,47 @@ async fn oneshot_ui_reads_uncached_ptu_flag_after_vault_override() {
     let after = app.ui_settings().await;
     assert_eq!(after["values"][key], JsonValue::Bool(true));
     assert_eq!(after["source"][key], "config");
+    app.stop().await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn oneshot_coordination_source_reads_the_boot_vault() {
+    let (address, mut tasks) = vault_server().await;
+    let yaml = CONFIG.replace(
+        "  store_model_in_db: true",
+        "  store_model_in_db: true
+  key_management_system: hashicorp_vault
+  key_management_settings:
+    hosted_keys: [REDIS_HOST]",
+    );
+    let refused = refused_port();
+    let port = refused.address.port().to_string();
+    let env = [
+        ("HCP_VAULT_ADDR", address.as_str()),
+        ("HCP_VAULT_TOKEN", "unused"),
+        ("REDIS_PORT", port.as_str()),
+    ];
+    let app = Gateway::start(&yaml, &env).await;
+    assert!(!app.launch.environment.contains_key("REDIS_HOST"));
+    let body = app.request(FIRST, REDIS, "", StatusCode::OK).await;
+    let settings: JsonValue = serde_json::from_slice(&body).unwrap();
+    assert_eq!(settings["source"], "environment");
+    app.stop().await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn oneshot_coordination_source_reads_an_uncached_vault_host_after_mount() {
+    let app = Gateway::start(CONFIG, &[]).await;
+    assert!(!app.launch.environment.contains_key("REDIS_HOST"));
+    let before = app.request(FIRST, REDIS, "", StatusCode::OK).await;
+    let original: JsonValue = serde_json::from_slice(&before).unwrap();
+    assert_eq!(original["source"], JsonValue::Null);
+    let mut tasks = vault_override(&app).await;
+    let after = app.request(FIRST, REDIS, "", StatusCode::OK).await;
+    let updated: JsonValue = serde_json::from_slice(&after).unwrap();
+    assert_eq!(updated["source"], "environment");
     app.stop().await;
     tasks.shutdown().await;
 }
@@ -721,5 +767,28 @@ async fn oneshot_storage_guard_changes_before_the_next_config_operation() {
     app.disabled().await;
     drop(held);
     pending_sync.await;
+    app.stop().await;
+}
+
+mod finops;
+
+// proxy_server.py:6053-6061,7951-7961 reads the flag last published by general settings.
+#[tokio::test]
+async fn reload_keeps_storage_disabled() {
+    let yaml = CONFIG.replace("  store_model_in_db: true\n", "");
+    let app = Gateway::start(&yaml, &[("STORE_MODEL_IN_DB", "true")]).await;
+    let shared = &app.started.config_sync.shared;
+    assert!(shared.live_config.lock().await.store_model_in_db);
+    app.set_general_row(r#"{"store_model_in_db":false,"max_parallel_requests":37}"#)
+        .await;
+    app.started.model_sync.sync_port.add_deployment().await;
+    let live = shared.live_config.lock().await;
+    assert!(live.general_settings.get("max_parallel_requests").is_some());
+    assert!(!live.store_model_in_db);
+    drop(live);
+    let loaded = shared.config_overlay.reload_config().await.unwrap();
+    let general = &loaded.values["general_settings"];
+    assert!(general.get("max_parallel_requests").is_none());
+    assert!(!shared.live_config.lock().await.store_model_in_db);
     app.stop().await;
 }
