@@ -268,6 +268,7 @@ fn parse_body(
     include_usage: bool,
 ) -> Result<Option<JsonObject>, ChunkError> {
     let mut extensions = Vec::new();
+    let provider_fields = body.shift_remove_entry("provider_specific_fields");
     if let Some(Json::List(choices)) = body.get_mut("choices") {
         for delta in choices.iter_mut().filter_map(delta_fields) {
             extensions.push(delta.shift_remove("provider_specific_fields"));
@@ -278,6 +279,7 @@ fn parse_body(
         return Ok(None);
     };
     let mut reply: JsonObject = serde_json::from_slice(&serde_json::to_vec(&chunk)?)?;
+    reply.extend(provider_fields.filter(|(_, value)| matches!(value, Json::Object(_))));
     if let Some(Json::List(choices)) = reply.get_mut("choices") {
         for (delta, extension) in choices.iter_mut().filter_map(delta_fields).zip(extensions) {
             if let Some(fields @ Json::Object(_)) = extension {
