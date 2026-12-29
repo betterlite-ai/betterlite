@@ -4,6 +4,7 @@ use indexmap::IndexMap;
 use percent_encoding::percent_decode_str;
 
 const API_BASE_MASK: &str = "*****";
+const URL_IGNORED: [char; 3] = ['\t', '\r', '\n'];
 const SHORT_VALUE_MASK: &str = "*****";
 const MIDDLE_MASK: &str = "****";
 const UNMASKED_CHARS: usize = 4;
@@ -31,16 +32,28 @@ fn last_chars(text: &str, count: usize) -> String {
 pub fn mask_api_base(api_base: &str) -> String {
     // Re-serializing a parsed URL would normalize the host, port and escapes and miss malformed bases.
     let (base, fragment) = api_base.split_at(api_base.find('#').unwrap_or(api_base.len()));
+    if !base.contains(['=', '@']) {
+        return api_base.to_owned();
+    }
+    let masker =
+        SensitiveDataMasker::with_patterns(["apikey", "sig", "signature"], Vec::<String>::new());
     let mut masked = String::with_capacity(api_base.len());
-    if let Some((location, query)) = base.split_once('?') {
-        append_location(&mut masked, location);
-        masked.push('?');
-        append_query(&mut masked, query);
-    } else if base
+    let parts = base.split_once('?');
+    let prefix = parts.map_or(base, |(start, _)| start);
+    // A bare credential can have a question mark in its value or a later field.
+    let bare = prefix
         .split_once('=')
         .is_some_and(|(name, _)| !name.contains([':', '/']))
-    {
-        append_query(&mut masked, base);
+        && prefix
+            .split('&')
+            .filter_map(|field| field.split_once('='))
+            .any(|(name, _)| sensitive_name(name, &masker));
+    if bare {
+        append_query(&mut masked, base, &masker);
+    } else if let Some((location, query)) = parts {
+        append_location(&mut masked, location);
+        masked.push('?');
+        append_query(&mut masked, query, &masker);
     } else {
         append_location(&mut masked, base);
     }
@@ -49,23 +62,34 @@ pub fn mask_api_base(api_base: &str) -> String {
 }
 
 fn append_location(masked: &mut String, location: &str) {
-    let (scheme, tail) = location
+    let trimmed = location.trim_start_matches(|character| character <= ' ');
+    let (scheme, tail) = trimmed
         .split_once(':')
         .filter(|(candidate, _)| !candidate.contains('/'))
-        .unwrap_or(("", location));
+        .unwrap_or(("", trimmed));
+    let clean_scheme = scheme.replace(URL_IGNORED, "");
     // URL parsers accept any number of slashes and backslashes before these schemes' hosts.
-    let rest = if ["http", "https", "ws", "wss", "ftp"]
+    let special = ["http", "https", "ws", "wss", "ftp"]
         .iter()
-        .any(|name| scheme.eq_ignore_ascii_case(name))
+        .any(|name| clean_scheme.eq_ignore_ascii_case(name));
+    let rest = if special {
+        tail.trim_start_matches(['/', '\\', '\t', '\r', '\n'])
+    } else if let Some(after_slashes) = tail
+        .trim_start_matches(URL_IGNORED)
+        .strip_prefix('/')
+        .and_then(|next| next.trim_start_matches(URL_IGNORED).strip_prefix('/'))
     {
-        tail.trim_start_matches(['/', '\\'])
-    } else if let Some(after_slashes) = tail.strip_prefix("//") {
         after_slashes
     } else {
         masked.push_str(location);
         return;
     };
-    let (authority, path) = rest.split_at(rest.find(['/', '\\']).unwrap_or(rest.len()));
+    let end = if special || clean_scheme.eq_ignore_ascii_case("file") {
+        rest.find(['/', '\\'])
+    } else {
+        rest.find('/')
+    };
+    let (authority, path) = rest.split_at(end.unwrap_or(rest.len()));
     let host = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
@@ -74,9 +98,13 @@ fn append_location(masked: &mut String, location: &str) {
     masked.push_str(path);
 }
 
-fn append_query(masked: &mut String, query: &str) {
-    let masker =
-        SensitiveDataMasker::with_patterns(["apikey", "sig", "signature"], Vec::<String>::new());
+fn sensitive_name(name: &str, masker: &SensitiveDataMasker) -> bool {
+    let clean = name.replace(URL_IGNORED, "");
+    let decoded = percent_decode_str(&clean).decode_utf8_lossy();
+    masker.is_sensitive_key(&decoded, &[])
+}
+
+fn append_query(masked: &mut String, query: &str, masker: &SensitiveDataMasker) {
     for (index, field) in query.split('&').enumerate() {
         if index != 0 {
             masked.push('&');
@@ -85,8 +113,7 @@ fn append_query(masked: &mut String, query: &str) {
             masked.push_str(field);
             continue;
         };
-        let decoded = percent_decode_str(name).decode_utf8_lossy();
-        let shown = if masker.is_sensitive_key(&decoded, &[]) {
+        let shown = if sensitive_name(name, masker) {
             API_BASE_MASK
         } else {
             value

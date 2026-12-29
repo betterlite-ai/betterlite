@@ -69,6 +69,9 @@ use crate::logging_pre_post::masking::mask_api_base;
 #[case::bare_with_query("key=abcdef&next=/v1?region=eu", "key=*****&next=/v1?region=eu")]
 #[case::bare_question_mark("token=abc?def", "token=*****")]
 #[case::relative_query("a=b?key=abcd", "a=b?key=*****")]
+#[case::bare_second_key("region=eu&key=abc?def", "region=eu&key=*****")]
+#[case::leading_space(" https:user@host/v1", " https:host/v1")]
+#[case::leading_control("\u{1f}https:user@host", "\u{1f}https:host")]
 fn redacts_credentials(#[case] api_base: &str, #[case] expected: &str) {
     assert_eq!(mask_api_base(api_base), expected);
 }
@@ -101,6 +104,7 @@ fn redacts_credentials(#[case] api_base: &str, #[case] expected: &str) {
 #[case::relative_path("models//name@version", "models//name@version")]
 #[case::encoded_newline("https://h/?%0Akey=abc", "https://h/?%0Akey=abc")]
 #[case::path_backslash(r"https://host\name@v1", r"https://host\name@v1")]
+#[case::file_path(r"file://host\name@v1", r"file://host\name@v1")]
 fn logging_pre_post_behavior_tests_behavior(#[case] api_base: &str, #[case] expected: &str) {
     assert_eq!(mask_api_base(api_base), expected);
 }
