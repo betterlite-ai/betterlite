@@ -111,6 +111,15 @@ fn record_tool_names(
     tools: &[McpTool],
     policy: &PrefixPolicy,
 ) {
+    // A local OpenAPI listing includes other servers' handlers under a shared prefix.
+    if server
+        .fields
+        .spec_path
+        .as_deref()
+        .is_some_and(|path| !path.is_empty())
+    {
+        return;
+    }
     if live.server_by_id(&server.fields.server_id, None) != Some(server) {
         return;
     }

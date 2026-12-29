@@ -35,6 +35,7 @@ pub trait ToolRegistrySink: OpenApiToolSink {
         input_schema: Object,
         config: OpenApiToolConfig,
     ) -> Arc<LocalTool>;
+    fn revision(&self) -> Arc<()>;
     fn publish_tools(&self, change: ToolChange, owners: &SharedToolOwners);
 }
 
@@ -69,6 +70,7 @@ pub enum ToolChange {
 
 #[derive(Default)]
 pub struct Registrations {
+    pub revision: Arc<()>,
     // ConfigLoader reports the exact prefix after registering the handler, including in short-ID mode.
     pending: IndexMap<String, Arc<LocalTool>>,
     configured: StagedTools,
@@ -96,6 +98,7 @@ impl Registrations {
         registry: &ToolRegistry,
         owners: &mut ToolOwners,
     ) {
+        self.revision = Arc::default();
         let mut previous = self.visible();
         match change {
             ToolChange::Reload(staged, names) => {

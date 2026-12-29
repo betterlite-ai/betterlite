@@ -225,6 +225,10 @@ impl ToolRegistrySink for FakeSink {
         })
     }
 
+    fn revision(&self) -> Arc<()> {
+        Arc::clone(&self.state.lock().unwrap().registrations.revision)
+    }
+
     fn publish_tools(&self, change: ToolChange, owners: &SharedToolOwners) {
         let mut state = self.state.lock().unwrap();
         if let ToolChange::Remove {

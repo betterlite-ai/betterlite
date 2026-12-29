@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::sync::Arc;
 
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_http::user_url::validate::Resolve;
@@ -55,6 +56,7 @@ pub trait RegistryReload {
 
     fn publish(
         &self,
+        revision: Arc<()>,
         previous: IndexMap<String, MCPServer>,
         registered: IndexMap<String, MCPServer>,
         openapi_tools: StagedTools,
@@ -82,12 +84,14 @@ where
     async fn reload(&self) -> Result<(), MutationError> {
         tracing::debug!("Loading MCP servers from database into registry...");
         self.instructions.clear();
+        let revision = self.tools.revision();
+        let previous = self.registry.read().await.db_servers.clone();
         let rows = self.rows.find_active().await?;
         tracing::info!("Found {} MCP servers in database", rows.len());
-        let previous: IndexMap<String, MCPServer> = self.registry.read().await.db_servers.clone();
         let mut staged = self.stage_rows(&rows, &previous).await;
         let (registered, openapi_tools) = self.register_staged(&mut staged).await;
-        self.publish(previous, registered, openapi_tools).await;
+        self.publish(revision, previous, registered, openapi_tools)
+            .await;
         Ok(())
     }
 
@@ -184,10 +188,16 @@ where
 
     async fn publish(
         &self,
+        revision: Arc<()>,
         previous: IndexMap<String, MCPServer>,
         registered: IndexMap<String, MCPServer>,
         openapi_tools: StagedTools,
     ) {
+        let mut held = self.registry.write().await;
+        // A newer publication can restore the same rows while this reload is fetching a spec.
+        if !Arc::ptr_eq(&revision, &self.tools.revision()) || held.db_servers != previous {
+            return;
+        }
         for (server_id, server) in &previous {
             if !registered.contains_key(server_id) {
                 self.slots.invalidate_state(&server.fields.server_id);
@@ -202,11 +212,9 @@ where
         }
         let published: Vec<MCPServer> = registered.values().cloned().collect();
         let discover = !openapi_tools.is_empty();
-        let policy = &self.builder.prefixes;
-        let mut held = self.registry.write().await;
         held.db_servers = registered;
         self.tools.publish_tools(
-            ToolChange::Reload(openapi_tools, server_names(&held, policy)),
+            ToolChange::Reload(openapi_tools, server_names(&held, &self.builder.prefixes)),
             &self.owners,
         );
         drop(held);

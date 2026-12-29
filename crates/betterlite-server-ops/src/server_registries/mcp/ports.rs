@@ -195,6 +195,14 @@ impl ToolRegistrySink for RegistryToolSink {
         })
     }
 
+    fn revision(&self) -> Arc<()> {
+        let held = self
+            .registrations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(&held.revision)
+    }
+
     fn publish_tools(&self, change: ToolChange, owners: &SharedToolOwners) {
         let mut registrations = self
             .registrations
