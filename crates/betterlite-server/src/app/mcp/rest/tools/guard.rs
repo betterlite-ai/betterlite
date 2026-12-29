@@ -30,7 +30,7 @@ use betterlite_server_mcp::mcp::{
     tool_listing::catalog::Logging,
     tool_precheck::{
         data::synthetic_data,
-        hooks::McpGuardrailHooks as _,
+        hooks::{AuthGuardrailsInputs, McpGuardrailHooks},
         records::{RequestLogger, record_guardrail_evals},
     },
 };
@@ -200,5 +200,48 @@ impl PostCallGuardrails for Post<'_> {
         .await;
         record_guardrail_evals(&request, self.1);
         convert(&guarded?)
+    }
+}
+
+use betterlite_openai::openai_base_config::Object;
+
+pub(super) struct CallHooks(pub Arc<ProxyLoggingHooks>);
+#[async_trait]
+impl McpGuardrailHooks for CallHooks {
+    fn auth_guardrails(&self) -> AuthGuardrailsInputs {
+        self.0.auth_guardrails()
+    }
+
+    async fn pre_call(
+        &self,
+        key: Option<&UserAPIKeyAuth>,
+        data: &mut Object,
+    ) -> Result<(), ProxyHookError> {
+        let logging = &self.0.logging;
+        let installed = logging
+            .pre_call
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(hook) = installed else {
+            return self.0.pre_call(key, data).await;
+        };
+        // Keep the mutable request on errors so precheck can copy a blocking evaluation.
+        let request = PreCallRequest {
+            call_type: HookCallType::Known(CallType::CallMcpTool),
+            mode: PreCallMode::Full,
+            endpoint_type: EndpointType::Generic,
+            logging: None,
+        };
+        let listed = callbacks(logging).await;
+        Box::pin(hook.run_mut(key, Some(data), &listed, request)).await
+    }
+
+    async fn during_call(
+        &self,
+        key: Option<&UserAPIKeyAuth>,
+        data: &mut Object,
+    ) -> Result<(), ProxyHookError> {
+        self.0.during_call(key, data).await
     }
 }

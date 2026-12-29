@@ -93,10 +93,23 @@ impl PreCallHook {
     pub async fn run(
         &self,
         user_api_key_dict: Option<&UserAPIKeyAuth>,
-        data: Option<JsonMap>,
+        mut data: Option<JsonMap>,
         callbacks: &[Arc<dyn ProxyCallback>],
         request: PreCallRequest<'_>,
     ) -> Result<Option<JsonMap>, ProxyHookError> {
+        self.run_mut(user_api_key_dict, data.as_mut(), callbacks, request)
+            .await?;
+        Ok(data)
+    }
+
+    // MCP copies evaluation records into the request logger even when a guardrail blocks.
+    pub async fn run_mut(
+        &self,
+        user_api_key_dict: Option<&UserAPIKeyAuth>,
+        data: Option<&mut JsonMap>,
+        callbacks: &[Arc<dyn ProxyCallback>],
+        request: PreCallRequest<'_>,
+    ) -> Result<(), ProxyHookError> {
         let PreCallRequest {
             call_type,
             mode,
@@ -104,10 +117,11 @@ impl PreCallHook {
             logging,
         } = request;
         if !matches!(mode, PreCallMode::GuardrailsOnly) {
-            self.alerts.start_hanging_request_check(data.clone());
+            self.alerts
+                .start_hanging_request_check(data.as_deref().cloned());
         }
-        let Some(mut request_data) = data else {
-            return Ok(None);
+        let Some(request_data) = data else {
+            return Ok(());
         };
         let walk = PreCallWalk {
             hook: self,
@@ -116,33 +130,22 @@ impl PreCallHook {
             mode,
             endpoint_type,
         };
-        let outcome = walk.walk(callbacks, &mut request_data, logging).await;
-        self.finish(outcome, request_data, user_api_key_dict).await
-    }
-
-    async fn finish(
-        &self,
-        outcome: Result<(), ProxyHookError>,
-        mut data: JsonMap,
-        user_api_key_dict: Option<&UserAPIKeyAuth>,
-    ) -> Result<Option<JsonMap>, ProxyHookError> {
-        match outcome {
-            Ok(()) => Ok(Some(data)),
+        let outcome = walk.walk(callbacks, request_data, logging).await;
+        let result = match outcome {
+            Ok(()) => return Ok(()),
             Err(ProxyHookError::SensitiveDataRoute(route)) => {
                 handle_sensitive_data_route(
                     self.hooks.as_ref(),
                     &route,
-                    &mut data,
+                    request_data,
                     user_api_key_dict,
                 )
                 .await;
-                process_guardrail_metadata(self.hooks.as_ref(), &mut data);
-                Ok(Some(data))
+                Ok(())
             }
-            Err(error) => {
-                process_guardrail_metadata(self.hooks.as_ref(), &mut data);
-                Err(error)
-            }
-        }
+            Err(failure) => Err(failure),
+        };
+        process_guardrail_metadata(self.hooks.as_ref(), request_data);
+        result
     }
 }

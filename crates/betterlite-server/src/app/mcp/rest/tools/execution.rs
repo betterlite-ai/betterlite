@@ -1,6 +1,6 @@
 use super::direct::routing;
 use super::tokens::{Database, reveal, rows};
-use super::{Ports, ScanSettings};
+use super::{Ports, ScanSettings, guard::CallHooks};
 use async_trait::async_trait;
 use betterlite_core::api::messages_compaction::convert::prompt_json;
 use betterlite_mcp::client::tools::progress::ProgressHost;
@@ -172,7 +172,7 @@ fn tool_request<'call>(
     headers: &'call HeaderSanitizeContext<'call>,
 ) -> ToolCall<'call, Ports> {
     let core = &managed.ports.mcp.core;
-    let hooks = Arc::clone(&managed.ports.hooks);
+    let hooks = Arc::new(CallHooks(Arc::clone(&managed.ports.hooks)));
     ToolCall {
         server_name: call.server_name,
         name: call.name,

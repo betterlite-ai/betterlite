@@ -214,18 +214,17 @@ fn check_execution_headers(
 
 #[tokio::test]
 async fn execution_hooks_use_the_proxy() {
-    use super::ProxyLoggingHooks;
+    use super::{CallHooks, Object, ProxyLoggingHooks};
     use crate::proxy_logging::testing;
     use betterlite_core::routes::CallType;
-    use betterlite_openai::openai_base_config::Object;
     use betterlite_server_mcp::mcp::tool_precheck::hooks::McpGuardrailHooks as _;
     let harness = testing::proxy_logging().unwrap();
     let services = ports_for(&state_for(&empty_config()));
-    let hooks = ProxyLoggingHooks {
+    let hooks = CallHooks(Arc::new(ProxyLoggingHooks {
         policies: Arc::clone(&services.hooks.policies),
         logging: Arc::clone(&harness.logging),
         premium_user: true,
-    };
+    }));
     assert!(hooks.auth_guardrails().settings.premium_user);
     let mut data = Object::new();
     hooks.pre_call(None, &mut data).await.unwrap();

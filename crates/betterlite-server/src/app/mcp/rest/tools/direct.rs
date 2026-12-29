@@ -3,7 +3,7 @@ use super::{
     Ports, call,
     catalog::WarmUp,
     execution::{Local, Managed, byok},
-    guard::Post,
+    guard::{CallHooks, Post},
     logs::callback_data,
     tokens::{Database, rows},
 };
@@ -152,7 +152,7 @@ pub(super) async fn execute(
         log: details,
         byok: byok(ports, db.as_ref(), root_path),
         access: ports,
-        hooks: Some(ports.hooks.as_ref()),
+        hooks: Some(&CallHooks(Arc::clone(&ports.hooks))),
         request_logger: logger.as_deref(),
         header_context: &HeaderSanitizeContext::from(&scan),
     };
