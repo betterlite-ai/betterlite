@@ -940,6 +940,7 @@ def test_settings_priority_alias(routers: tuple[Router, Peer]) -> None:
     assert router.get_available_deployment("pool")["model_info"]["id"] == "real"
     with pytest.raises(ValueError, match="Priority"):
         router.update_settings(routing_strategy="usage-based-routing")
+    assert router.routing_strategy == router.get_settings()["routing_strategy"] == USAGE
     router.delete_deployment("real")
     assert router.get_available_deployment("pool")["model_info"]["id"] == "red-1"
 

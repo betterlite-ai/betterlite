@@ -9,6 +9,7 @@ from litellm.types.router import RouterRateLimitError as ReferenceLimitError
 from litellm.types.router import RoutingStrategy as ReferenceStrategy
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import JsonValue
+from test_router_calls import PROMPT, hidden
 from test_router_catalog import AuthBucket, Peer
 
 import betterlite
@@ -18,6 +19,7 @@ from betterlite.types.router import RetryPolicy, RouterRateLimitError, RoutingSt
 
 routers = cases.routers
 red_pair = cases.red_pair
+provider = cases.provider
 SPAN: Final = "litellm_parent_otel_span"
 
 
@@ -162,6 +164,15 @@ class TestCatalog:
             router.update_settings(timeout=original, routing_strategy="bogus")
         assert router.timeout == router.get_settings()["timeout"] == original
 
+    def test_settings_replace_priority(self) -> None:
+        groups: list[JsonValue] = [cases.PRIORITY.model_dump()]
+        self.router.update_settings(routing_groups=groups)
+        self.router.update_settings(
+            model_group_alias={"pool": "red"}, routing_strategy=cases.LATENCY, routing_groups=[],
+        )
+        assert self.router.get_settings()["routing_groups"] == []
+        assert self.router.model_group_alias == {"pool": "red"}
+
     def test_settings_restore_args(self) -> None:
         self.router.update_settings(routing_strategy_args={"ttl": 10})
         self.router.update_settings(routing_strategy=cases.LATENCY)
@@ -209,6 +220,24 @@ def test_settings_direct_policy(routers: tuple[Router, Peer]) -> None:
     router.model_group_retry_policy = {"red": RetryPolicy(DefaultRetries=1)}
     reference.model_group_retry_policy = {"red": cases.MODELS.RetryPolicy(DefaultRetries=1)}
     cases.compare_settings(router, reference)
+
+
+@pytest.mark.usefixtures("provider")
+def test_select_completion_prefix() -> None:
+    router = Router(deepcopy(cases.RANKED_ROWS), enable_tag_filtering=True, num_retries=0)
+    router.tag_routing_prefix = "route:"
+    call = router.acompletion("pool", PROMPT, metadata={"tags": ["route:deep"]})
+    assert hidden(asyncio.run(call), "model_id") == "deep"
+
+
+def test_settings_invalid_prefix() -> None:
+    router = Router(tag_routing_prefix="route:")
+    with pytest.raises(ValueError, match="tag_routing_prefix"):
+        router.update_settings(tag_routing_prefix=7)
+    timeout = 5
+    router.update_settings(timeout=timeout)
+    assert router.get_settings()["tag_routing_prefix"] == "route:"
+    assert router.timeout == timeout
 
 
 def test_settings_alias_order(routers: tuple[Router, Peer]) -> None:
