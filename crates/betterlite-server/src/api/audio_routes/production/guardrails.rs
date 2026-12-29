@@ -32,6 +32,8 @@ use crate::guardrails::unified_guardrail::recorder::{
 };
 use crate::state::ServerState;
 
+mod tests;
+
 #[derive(Debug, Error)]
 pub(super) enum ScanError {
     #[error("invalid transcription guardrail data")]
