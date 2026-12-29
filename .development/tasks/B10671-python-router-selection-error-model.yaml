@@ -1,0 +1,175 @@
+id: B10671
+title: "Python Router selection errors name the same model as LiteLLM"
+description: |-
+  B162's reviews found three ways to lose the model on a failed selection.
+  A synthetic alias renamed an excluded fallback, then a latency rejection
+  named the fallback, then a sync LAR-1 group rejection named the request.
+  B162 commit e620ff51071 passes view.model from Picker::run in selection.rs
+  to select_healthy even when sync selection resolved a different group.
+
+  Port the following table line for line. Outer is the model passed to the
+  selector by async_get_available_deployment after any pre-routing rewrite.
+  In B162 it is the requested name, including an alias. Resolved is the first
+  value returned by _common_checks_available_deployment. Sync selection
+  keeps that value throughout. In the native async path only the health
+  helper rebinds model. It returns deployments alone.
+
+  | Selection path | router.py lines | Model in the error |
+  | --- | --- | --- |
+  | Sync filters empty the pool | 14179-14186, 14258-14270 | Resolved |
+  | Sync selector returns None or is absent | 14179-14186, 14281-14304 | Resolved |
+  | Async health filters empty the pool | 13014-13020, 13152-13158 | Resolved |
+  | Async selector returns None or is absent | 13324-13352, 13377-13392 | Outer |
+  | Async delegates to sync and filters empty the pool | 13295-13308, 14258-14270 | Resolved |
+  | Async delegates to sync and selection returns None | 13295-13308, 14291-14304 | Resolved |
+
+  Common checks never raise RouterRateLimitError directly. A specific
+  deployment list keeps the supplied provider model. A deployment ID returns
+  a single deployment with its provider model and bypasses pool selection.
+  Otherwise resolve model_group_alias first. Callable groups keep their
+  group name, team and pattern lists keep the lookup name, and a default
+  deployment returns a single dict. Ordinary name and provider lookups keep
+  the lookup name until a default fallback replaces it. The final global
+  model_alias_map applies only on the normal return at 12903-12908 and is
+  empty in B162. An unresolved ordinary lookup raises BadRequestError.
+
+  Keep the resolved group that router_core::route::no_deployment_error
+  already uses. In selection.rs and, if needed, request.rs pass the name
+  from the table to NoDeployment::new so its model and message agree.
+  routing_error serializes limit.model as the first element of
+  the native message tuple. That value supplies both RouterRateLimitError.model
+  and the model in the displayed message. Preserve strategy selection,
+  scoped weights, successful results and the remaining error fields.
+
+  Give each row its own named acceptance test through the public Router
+  methods in test_router_catalog.py. Run the same inputs against betterlite
+  and pinned LiteLLM. Assert each package's RouterRateLimitError, exact .model
+  and the matching "Passed model=<expected>." fragment in str(error).
+  Use distinct model and deployment names. Unless specified, request
+  missing with fallbacks=[{"*": ["red"]}] and a single red deployment
+  with ID red-1. Use fresh request_kwargs for each call. Parameterize both
+  delegated tests over usage-based-routing and provider-budget-routing.
+scope:
+  paths:
+    - crates/betterlite-python/src/router_call/catalog/selection.rs
+    - crates/betterlite-python/src/router_call/catalog/request.rs
+    - crates/betterlite-python/src/router_call/catalog/tests.rs
+    - crates/betterlite-python/tests/test_router_catalog.py
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12653-L12688
+    why: Team and pattern matches return the lookup name alongside a list. A default deployment returns a dict.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12758-L12819
+    why: Specific deployments and IDs precede aliases, routing groups and early returns.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12843-L12908
+    why: Provider lookup retains the name, fallback replaces it and the final alias map can remap it.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1780-L1799
+    why: A member can take its strategy from a routing group while keeping its own name.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1817-L1852
+    why: A missing async selector returns None just as a selector can reject the healthy pool.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1869-L1897
+    why: A missing selector and sync cost routing both return None for a healthy pool.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14179-L14186
+    why: get_available_deployment rebinds model before choosing the strategy.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14258-L14270
+    why: An empty sync pool uses the rebound model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14291-L14299
+    why: A sync selector failure uses the same model for ID lookup and the exception.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13014-L13020
+    why: async_get_healthy_deployments binds its own local model to the common result.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13152-L13160
+    why: Empty pools pass the local model to the error helper. Success returns only the pool.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13295-L13308
+    why: Strategies without native async selection delegate both failure paths to sync.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13324-L13352
+    why: The outer model can change at the pre-routing hook and survives the health lookup.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13377-L13392
+    why: A failed async selector gives the helper the outer model.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/handle_error.py#L71-L97
+    why: async_raise_no_deployment_exception forwards its model unchanged.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L964-L990
+    why: The same argument supplies the exception attribute and the model in its message.
+dod:
+  - text: >-
+      In test_select_sync_empty exclude red-1 with _excluded_deployment_ids.
+      Expect red. Also request nick aliased to red, a callable group pool
+      containing red and openai/gpt-4o with specific_deployment=True.
+      Exclude the only row and expect red, pool and openai/gpt-4o respectively. See
+      [router.py:14258-14270](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14258-L14270).
+    proof: [router-catalog-select]
+  - text: >-
+      In test_select_sync_rejection put red in a routing group named pool
+      with strategy lar1 and leave the router on simple-shuffle. A healthy
+      fallback reaches the group through red and the error must name red.
+      In separate cases without the group, expect red for cost-based-routing
+      and for latency-based-routing with tpm=1 and input="many words".
+      Extend catalog_group_without_selector with the sync fallback case
+      and assert the decoded native model is red and model_ids is ["a"]. See
+      [router.py:14179-14186](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14179-L14186)
+      and [router.py:14291-14304](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14291-L14304).
+    proof: [router-catalog-select, router-catalog-native]
+  - text: >-
+      Extend test_select_empty_fallback to exclude red-1 asynchronously
+      for missing and for nick with model_group_alias={"nick": "missing"}.
+      Both errors name red. Keep catalog_fallback_weights checking that
+      the alias still determines the async weight key on success. See
+      [router.py:13014-13020](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13014-L13020)
+      and [router.py:13152-13158](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13152-L13158).
+    proof: [router-catalog-select, router-catalog-native]
+  - text: >-
+      In test_select_async_rejection set latency-based-routing and tpm=1.
+      Verify input="hello" reaches red-1 before input="many words" fails
+      without exclusions. Expect missing, and nick for the alias to missing.
+      Also call nick aliased directly to red in a lar1 group with no selector.
+      Expect nick. Keep catalog_async_fallback_limit distinguishing the
+      healthy rejection from an empty pool. See
+      [router.py:13386-13392](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13386-L13392).
+    proof: [router-catalog-select, router-catalog-native]
+  - text: >-
+      In test_select_delegated_empty call async_get_available_deployment
+      with each legacy strategy and exclude red-1. The sync
+      empty-pool error names red. See
+      [router.py:13295-13308](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13295-L13308).
+    proof: [router-catalog-select]
+  - text: >-
+      In test_select_delegated_none combine each legacy strategy with
+      the lar1 group containing red. The async call for missing reaches
+      the sync selector with a healthy fallback and reports red. See
+      [router.py:13295-13308](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13295-L13308)
+      and [router.py:14291-14299](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14291-L14299).
+    proof: [router-catalog-select]
+  - text: The catalog parity tests and their LiteLLM fixture pass ruff and strict basedpyright.
+    proof: [python-lint]
+checks:
+  optional: []
+  commands:
+    - id: router-catalog-native
+      why: The native error tuple carries the wrong model or changes the fallback deployment IDs.
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::catalog::tests::catalog_/)'
+    - id: router-catalog-select
+      why: The public exception or its message loses the model chosen at the failing step.
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python &&
+        LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm
+        --with "$(ls target/python-wheel/betterlite-*.whl)" pytest
+        crates/betterlite-python/tests/test_router_catalog.py -k select
+    - id: python-lint
+      why: The comparison with LiteLLM must keep the catalog tests strictly typed.
+      run: >-
+        uv run --locked --project tools/oracle/litellm ruff check crates/betterlite-python/python crates/betterlite-python/tests &&
+        uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/pyrightconfig.json &&
+        uv run --locked --project tools/oracle/litellm basedpyright --project crates/betterlite-python/tests/pyrightconfig.json
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B162 owns the rest of the catalog bridge. B302 owns lookup and B016 owns the shared pipeline. Leave those semantics, pass-through methods and pre-routing hooks unchanged.
+  - B8584 owns the Python exception class. Preserve BadRequestError, blocked-deployment errors and the separate RouterRateLimitErrorBasic from pre-call checks.
+pitfalls:
+  - A top-level lar1 strategy replaces the sync method and raises NotImplementedError, so set lar1 on the group only.
+  - A synthetic alias from red back to missing also rewrites the model used by eligibility failures.
+  - Changing the model argument to routing_error alone has no effect on a NoDeployment payload because it reads limit.model.
+review_level: standard
+budget:
+  max_changed_lines: 400
+  max_new_expects: 0

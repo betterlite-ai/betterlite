@@ -1,0 +1,145 @@
+id: B10669
+title: "Redirect cookies and multipart boundaries match LiteLLM's OpenAI client"
+description: >-
+  B10646's RedirectCookies in proxy/outbound.rs stores cookies by name,
+  host string and path within each origin. The review found four cases
+  where the next hop receives a different Cookie header from LiteLLM's.
+  HTTPX 0.28.1 delegates storage and selection to CPython's CookieJar
+  with DefaultCookiePolicy.
+
+
+  None of the locked crates implements that policy's RFC 2965 rules in full.
+  cookie_store 0.22.1 follows RFC 6265 and reqwest 0.13.5 wraps that store in
+  its Jar. cookie 0.18.3 parses attributes but discards Port and supplies no
+  matching policy. B10646 already adds cookie_store to betterlite-http.
+  Reuse cookie_store::Cookie for parsing and expiry, keep the existing Secure
+  check and retain the CookieDomain variant in the key.
+
+
+  Extend the adapter to check Port on receipt and replay, normalize escapes
+  in both paths before matching and ordering cookies, and use the effective
+  request host for single-label names. In outbound/tests.rs pass Set-Cookie
+  headers to RedirectCookies::set_cookies and assert the Cookie header from
+  RedirectCookies::cookies for the redirect URL.
+
+
+  B10646's media/client.rs:51 checks only the first Content-Type value
+  from OPENAI_CUSTOM_HEADERS. HTTPX joins all values in order with ", "
+  for lookup. Apply the OpenAI SDK's literal multipart and boundary checks
+  and parse the boundary on that joined value. Keep the original headers
+  separate when sending the request with the caller's boundary.
+scope:
+  paths:
+    - crates/betterlite-http/src/proxy/outbound.rs
+    - crates/betterlite-http/src/proxy/outbound/tests.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/media/client.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/media/client/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L324-L330
+    why: LiteLLM enables redirects on the asynchronous OpenAI HTTPX client.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_client.py#L475-L492
+    why: HTTPX builds the redirect request with cookies from the client jar.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_models.py#L1084-L1115
+    why: HTTPX uses CookieJar to extract response cookies and set the request header.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1527-L1537
+    why: An explicit Domain gets a leading dot while an omitted Domain takes the effective host.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1669-L1678
+    why: The jar stores cookies by domain, path and name.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1539-L1551
+    why: A bare Port binds the cookie to the setting port while an absent Port leaves it unrestricted.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1077-L1096
+    why: The response port must occur in the explicit port list before storage.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1149-L1161
+    why: The destination port must also match on replay.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L649-L657
+    why: The request path goes through escape_path.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L679-L691
+    why: Escaping uppercases the hexadecimal digits of valid percent escapes.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1511-L1515
+    why: An explicit cookie Path goes through the same normalization.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1308-L1309
+    why: Longer matching paths come first.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L638-L647
+    why: A host without a dot gains the .local suffix for cookie decisions.
+  - url: https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1163-L1188
+    why: The return policy compares the cookie domain with the effective host.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L415-L422
+    why: LiteLLM uses AsyncOpenAI to build the request.
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/_base_client.py#L545-L557
+    why: The SDK retains the multipart Content-Type when it finds a literal boundary= parameter.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_models.py#L284-L300
+    why: HTTPX looks up header names case-insensitively and joins repeated values with a comma and space.
+dod:
+  - text: >-
+      In redirect_cookie_domains, set "route=host; Path=/" followed by
+      "route=domain; Domain=127.0.0.1; Path=/" on 127.0.0.1. Assert the
+      same-origin redirect sends "route=host; route=domain". See LiteLLM
+      [common_utils.py:324-330](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L324-L330)
+      and CPython [cookiejar.py:1527-1537](https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1527-L1537)
+      and [1669-1678](https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1669-L1678).
+    proof: [outbound-tests]
+  - text: >-
+      In redirect_cookie_ports, set "route=ok; Port=8000; Path=/" followed
+      by "route=one; Port=9000; Path=/" on port 8000. Assert the same-origin
+      redirect to port 8000 still sends only "route=ok". The mismatched
+      cookie must be rejected before it can replace the valid one. Also
+      verify the adapter returns no header for port 9000. See LiteLLM
+      [common_utils.py:324-330](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L324-L330)
+      and CPython [cookiejar.py:1077-1096](https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1077-L1096)
+      and [1149-1161](https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1149-L1161).
+    proof: [outbound-tests]
+  - text: >-
+      In redirect_cookie_paths, set "base=yes; Path=/v1" then
+      "route=one; Path=/v1/api%2fsub". Assert /v1/api%2Fsub/next and
+      /v1/api%2fsub/next both receive "route=one; base=yes" while
+      /v1/api/sub/next receives only "base=yes". See LiteLLM
+      [common_utils.py:324-330](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L324-L330)
+      and CPython [cookiejar.py:649-657](https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L649-L657),
+      [679-691](https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L679-L691)
+      and [1511-1515](https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1511-L1515).
+    proof: [outbound-tests]
+  - text: >-
+      In redirect_cookie_localhost, set "plain=yes; Path=/" and
+      "scoped=yes; Domain=localhost; Path=/" on localhost. Assert a redirect
+      back to localhost sends only "plain=yes" because the effective host
+      is localhost.local. See LiteLLM
+      [common_utils.py:324-330](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/common_utils.py#L324-L330)
+      and CPython [cookiejar.py:638-647](https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L638-L647)
+      and [1163-1188](https://github.com/python/cpython/blob/v3.13.16/Lib/http/cookiejar.py#L1163-L1188).
+    proof: [outbound-tests]
+  - text: >-
+      In multipart_content_types, set OPENAI_CUSTOM_HEADERS to two lines in order,
+      "Content-Type: multipart/form-data; Boundary=chosen; charset=UTF-8" and
+      "content-type: multipart/form-data; boundary=chosen". Assert the outgoing
+      request keeps both Content-Type values separately in that order and the
+      multipart body uses --chosen as its delimiter. See LiteLLM
+      [openai.py:415-422](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L415-L422),
+      the SDK [_base_client.py:545-557](https://github.com/openai/openai-python/blob/v2.54.0/src/openai/_base_client.py#L545-L557)
+      and HTTPX [_models.py:284-300](https://github.com/encode/httpx/blob/0.28.1/httpx/_models.py#L284-L300).
+    proof: [media-tests]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^proxy::outbound::tests::/) | test(/^router_call::endpoints::provider::media::client::tests::/)'
+  commands:
+    - id: outbound-tests
+      why: A redirect drops a matching cookie or sends one outside its domain, port or path.
+      run: >-
+        cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^proxy::outbound::tests::/)'
+    - id: media-tests
+      why: Checking only the first Content-Type replaces both headers and the caller's multipart boundary.
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::endpoints::provider::media::client::tests::multipart_content_types$/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10646 owns per-origin isolation, redirect handling, credential forwarding and moderation retries.
+pitfalls:
+  - Converting CookieDomain to a string loses the distinction between HostOnly and Suffix for the same host.
+  - Read Port from the original Set-Cookie attributes before the parser discards it.
+  - A port change selects a different origin, so a cross-port assertion alone misses an invalid replacement.
+  - Keep %2F encoded and apply the .local suffix only to cookie comparisons. Preserve the redirect URL.
+review_level: standard
+budget:
+  max_changed_lines: 460
+  max_new_expects: 0
