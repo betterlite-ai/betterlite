@@ -143,13 +143,7 @@ fn query_option(
                 .passthrough
                 .insert(key.to_owned(), PassthroughValue::Text(value.to_owned()));
         }
-        _ => validate_query(key, value)?,
-    }
-    Ok(())
-}
-
-fn validate_query(key: &str, value: &str) -> Result<(), CoordRedisError> {
-    match key {
+        // redis-py parses these options during pool construction even when the driver won't use them.
         "socket_read_size" | "ssl_min_version" | "protocol" => {
             number::<i64>(key, value)?.ok_or(CoordRedisError::MissingTarget)?;
         }
@@ -157,20 +151,26 @@ fn validate_query(key: &str, value: &str) -> Result<(), CoordRedisError> {
             number::<f64>(key, value)?.ok_or(CoordRedisError::MissingTarget)?;
         }
         "ssl_include_verify_flags" | "ssl_exclude_verify_flags" => {
-            for flag in value.replace(['[', ']'], "").split(',') {
-                match flag.trim() {
-                    "VERIFY_DEFAULT"
-                    | "VERIFY_CRL_CHECK_LEAF"
-                    | "VERIFY_CRL_CHECK_CHAIN"
-                    | "VERIFY_X509_STRICT"
-                    | "VERIFY_ALLOW_PROXY_CERTS"
-                    | "VERIFY_X509_TRUSTED_FIRST"
-                    | "VERIFY_X509_PARTIAL_CHAIN" => {}
-                    _ => return Err(CoordRedisError::MissingTarget),
-                }
-            }
+            validate_ssl_flags(value)?;
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn validate_ssl_flags(value: &str) -> Result<(), CoordRedisError> {
+    let flags = value.replace(['[', ']'], "");
+    for flag in flags.split(',') {
+        match flag.trim() {
+            "VERIFY_DEFAULT"
+            | "VERIFY_CRL_CHECK_LEAF"
+            | "VERIFY_CRL_CHECK_CHAIN"
+            | "VERIFY_X509_STRICT"
+            | "VERIFY_ALLOW_PROXY_CERTS"
+            | "VERIFY_X509_TRUSTED_FIRST"
+            | "VERIFY_X509_PARTIAL_CHAIN" => {}
+            _ => return Err(CoordRedisError::MissingTarget),
+        }
     }
     Ok(())
 }

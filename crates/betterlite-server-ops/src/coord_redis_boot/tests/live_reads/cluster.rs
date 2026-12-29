@@ -653,6 +653,7 @@ async fn live_cluster_url_query_overrides_path_and_socket_options() {
 #[case::protocol("redis://127.0.0.1?protocol=invalid")]
 #[case::flags("redis://127.0.0.1?ssl_include_verify_flags=invalid")]
 #[case::exclude_flags("redis://127.0.0.1?ssl_exclude_verify_flags=invalid")]
+#[case::mixed_flags("rediss://127.0.0.1?ssl_include_verify_flags=[VERIFY_X509_STRICT,%20invalid]")]
 #[tokio::test]
 async fn live_invalid_constructor_pool_url_stops_further_reads(#[case] invalid: &str) {
     let (mut tasks, port) = working_cluster().await;
