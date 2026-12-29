@@ -1,8 +1,6 @@
 import asyncio
-import ctypes
 import inspect
-import os
-import struct
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Final
 
@@ -10,7 +8,7 @@ import httpx
 import litellm.exceptions as their_errors
 import openai
 import pytest
-from pydantic import BaseModel, BeforeValidator, ConfigDict, JsonValue
+from pydantic import BaseModel, BeforeValidator, ConfigDict, JsonValue, TypeAdapter
 
 import betterlite.exceptions as our_errors
 from betterlite._native import NativeRouter, NativeRouterEndpoints
@@ -21,6 +19,7 @@ from betterlite.exceptions._http import Response as OurResponse
 from betterlite.exceptions._openai_base import APIConnectionError, AuthenticationError, OAuthError
 
 _MESSAGE: Final[str] = "invalid api key"
+_ADDRESS: Final[TypeAdapter[tuple[str, int]]] = TypeAdapter(tuple[str, int])
 _CONTEXT: Final[str] = "context window of 4096 tokens exceeded"
 _REJECTED: Final[str] = "rejected by the request guardrail"
 _POLICY: Final[str] = "the prompt violates the content policy"
@@ -506,6 +505,28 @@ def test_oauth_status(status: int, body: JsonValue | bytes | None) -> None:
     assert _signature_views(ours) == _signature_views(theirs)
 
 
+@dataclass
+class _ExchangeProxy:
+    tunnels: list[bytes]
+
+    async def reject(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5)
+            self.tunnels.append(head.partition(b"\r\n")[0])
+            writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def moderate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async with await asyncio.start_server(self.reject, "127.0.0.1", 0) as server:
+            host, port = _ADDRESS.validate_python(next(iter(server.sockets)).getsockname())
+            monkeypatch.setenv("HTTPS_PROXY", f"http://{host}:{port}")
+            router = RouterEndpoints(NativeRouterEndpoints(NativeRouter("{}", TOOL_CALLS)))
+            await router.amoderation(input="hi")
+
+
 @pytest.mark.parametrize(("retries", "attempts"), [("0", 1), ("1", 2)])
 def test_exchange_proxy_error(
     tmp_path: Path,
@@ -521,27 +542,13 @@ def test_exchange_proxy_error(
     monkeypatch.setenv("OPENAI_SERVICE_ACCOUNT_ID", "account")
     monkeypatch.setenv("OPENAI_IDENTITY_TOKEN_FILE", str(token))
     monkeypatch.setenv("DEFAULT_MAX_RETRIES", retries)
-    monkeypatch.delenv("REQUEST_METHOD", raising=False)
-    monkeypatch.delenv("http_proxy", raising=False)
-    monkeypatch.setenv("HTTP_PROXY", "https://proxy.example:bad")
-    monkeypatch.setenv("https_proxy", "")
-    monkeypatch.setenv("all_proxy", "")
-    router = RouterEndpoints(NativeRouterEndpoints(NativeRouter("{}", TOOL_CALLS)))
-    # Watch closes too so Linux cannot coalesce token opens across retries.
-    opened, closed = 0x20, 0x10
-    libc = ctypes.CDLL(None)
-    events: int = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
-    assert events >= 0
-    try:
-        watch: int = libc.inotify_add_watch(events, os.fsencode(token), opened | closed)
-        assert watch >= 0
-        with pytest.raises(APIConnectionError) as raised:
-            asyncio.run(router.amoderation(input="hi"))
-        record = struct.Struct("iIII")
-        read = record.pack(watch, opened, 0, 0) + record.pack(watch, closed, 0, 0)
-        assert os.read(events, 4096) == read * attempts
-    finally:
-        os.close(events)
+    monkeypatch.delenv("https_proxy", raising=False)
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.setenv("NO_PROXY", "api.openai.com")
+    proxy = _ExchangeProxy([])
+    with pytest.raises(APIConnectionError) as raised:
+        asyncio.run(proxy.moderate(monkeypatch))
+    assert proxy.tunnels == [b"CONNECT auth.openai.com:443 HTTP/1.1"] * attempts
     assert raised.value.__class__ is APIConnectionError
     assert raised.value.request is not None
     assert raised.value.request.url == "https://api.openai.com/v1/moderations"
