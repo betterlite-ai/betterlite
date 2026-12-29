@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
-use redis::FromRedisValue;
+use redis::{FromRedisValue, RedisError};
 use tokio::runtime::Handle;
 use tokio::sync::OnceCell;
 use tokio::task::yield_now;
@@ -14,13 +14,13 @@ use super::store::{ClientEntry, ClientInitializer, RedisClientStore};
 use super::sync_client::LiveSyncClient;
 use crate::cache_primitives::protocol::AsyncRedisCommands as _;
 use crate::redis_cache::connect::startup_client;
-use crate::redis_cache_admin::RedisAdminError;
+use crate::redis_cache_admin::RedisAdminError::{self, LiveClient};
 use crate::redis_cache_admin::health::ping_commands;
 use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::dispatch::build_client;
 use crate::redis_client_factories::pool::PoolConfig;
 use crate::redis_connection_settings::model::settings::{ClientKind, RedisConnectionSettings};
-use crate::redis_live_client::{LiveAsyncClient, LiveClientError, LiveClientFactory};
+use crate::redis_live_client::{LiveAsyncClient, LiveClientError::Redis, LiveClientFactory};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RedisCacheFamily {
@@ -48,7 +48,6 @@ impl SyncClient {
 
 pub struct RedisTransport {
     pub initializer: Option<Box<dyn ClientInitializer>>,
-    pub local: Arc<ClientEntry>,
     pub family: RedisCacheFamily,
     pub cache_key: String,
     pub sync_client: SyncClient,
@@ -57,6 +56,7 @@ pub struct RedisTransport {
     pub store: Arc<RedisClientStore>,
     pub pool: Option<PoolConfig>,
     pub cluster_client: Arc<OnceCell<LiveAsyncClient>>,
+    pub local: Arc<ClientEntry>,
     pub settings: RedisConnectionSettings,
 }
 
@@ -83,30 +83,28 @@ impl RedisTransport {
         family: RedisCacheFamily,
         factory: Arc<LiveClientFactory>,
         store: Arc<RedisClientStore>,
-        records: (RedisClient, RedisClient),
+        (sync_record, async_record): (RedisClient, RedisClient),
     ) -> Self {
-        let cache_key = async_client_cache_key(&settings);
-        let (sync_record, async_record) = records;
         let local = Arc::new(ClientEntry::default());
-        let cluster_client = Arc::clone(&local.connection);
+        let sync_client = SyncClient {
+            blocking: LiveSyncClient {
+                factory: Arc::clone(&factory),
+                client: sync_record,
+                connection: Mutex::new(None),
+            },
+            cluster: None,
+        };
         Self {
             initializer: None,
-            local,
             family,
-            cache_key,
-            sync_client: SyncClient {
-                cluster: None,
-                blocking: LiveSyncClient {
-                    factory: Arc::clone(&factory),
-                    client: sync_record,
-                    connection: Mutex::new(None),
-                },
-            },
+            cache_key: async_client_cache_key(&settings),
+            sync_client,
             async_record,
             factory,
             store,
             pool: None,
-            cluster_client,
+            cluster_client: Arc::clone(&local.connection),
+            local,
             settings,
         }
     }
@@ -127,10 +125,8 @@ impl RedisTransport {
         self.sync_client.cluster = discovery.map(|client| (Handle::current(), client));
         self.cache_key = key;
         let entry = self.entry();
-        let source = initializer.as_ref();
-        let resolved = self.store.resolve(&self.cache_key, &entry, source).await;
-        self.initializer = Some(initializer);
-        let target = resolved?;
+        let source = &**self.initializer.insert(initializer);
+        let target = self.store.resolve(&self.cache_key, &entry, source).await?;
         self.async_record.clone_from(&target.record);
         self.settings.clone_from(&target.settings);
         self.pool.clone_from(&target.pool);
@@ -147,11 +143,7 @@ impl RedisTransport {
             None => Cow::Owned(startup_client(self).await?),
         };
         let reply = ping_commands(client.as_ref(), hooks, None).await;
-        // A server error completes the command. An I/O timeout can leave the reply outstanding.
-        let broken = matches!(
-            reply,
-            Err(RedisAdminError::LiveClient(LiveClientError::Redis(error))) if error.is_io_error()
-        );
+        let broken = matches!(reply, Err(LiveClient(Redis(error))) if needs_reconnect(&error));
         match client {
             Cow::Borrowed(_) if broken => self.store.discard_socket(&self.cache_key, entry),
             Cow::Owned(opened) if !broken => {
@@ -181,11 +173,8 @@ impl RedisTransport {
     ) -> Result<(LiveAsyncClient, &'entry RedisClient), ClientReuseError> {
         let target = self.store.resolve(&self.cache_key, entry, source).await?;
         let record = &target.record;
-        let pool = target.pool.as_ref();
-        let client = entry
-            .connection
-            .get_or_try_init(|| self.factory.open_async(record, pool))
-            .await?;
+        let open = || self.factory.open_async(record, target.pool.as_ref());
+        let client = entry.connection.get_or_try_init(open).await?;
         Ok((client.clone(), record))
     }
 
@@ -280,6 +269,23 @@ impl RedisTransport {
         self.store.remove(&format!("{}-pubsub", self.cache_key));
         // the dropped client's driver task needs one poll to observe the close
         yield_now().await;
+    }
+}
+
+fn needs_reconnect(error: &RedisError) -> bool {
+    match error.code().unwrap_or_default() {
+        "NOAUTH" | "WRONGPASS" | "LOADING" => true,
+        "ERR" => matches!(
+            error.detail().unwrap_or_default(),
+            "max number of clients reached"
+                | "invalid password"
+                | "Client sent AUTH, but no password is set"
+                | "AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?"
+                | "problem with LDAP service"
+        ),
+        "NOPERM" | "OOM" | "EXECABORT" | "NOSCRIPT" | "READONLY" | "ASK" | "TRYAGAIN" | "MOVED"
+        | "CLUSTERDOWN" | "CROSSSLOT" | "MASTERDOWN" => false,
+        _ => error.is_io_error(),
     }
 }
 

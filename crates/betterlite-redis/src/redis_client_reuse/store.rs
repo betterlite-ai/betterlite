@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, Weak};
 
 use futures_util::future::BoxFuture;
 use tokio::sync::OnceCell;
@@ -9,6 +9,7 @@ use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::pool::PoolConfig;
 use crate::redis_connection_settings::model::settings::RedisConnectionSettings;
 use crate::redis_live_client::{LiveAsyncClient, LiveClientFactory};
+use crate::request_batch::lock;
 
 // litellm.caching.llm_caching_handler.LLMClientCache keeps at most 200 clients; the oldest one goes first.
 const MAX_ENTRIES: usize = 200;
@@ -62,15 +63,8 @@ impl RedisClientStore {
         }
     }
 
-    fn locked(&self) -> MutexGuard<'_, Entries> {
-        match self.entries.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
-    }
-
     pub(super) fn entry(&self, key: &str) -> Arc<ClientEntry> {
-        let mut entries = self.locked();
+        let mut entries = lock(&self.entries);
         if let Some(client) = entries.clients.get(key) {
             return Arc::clone(client);
         }
@@ -96,7 +90,7 @@ impl RedisClientStore {
             .target
             .get_or_try_init(|| async {
                 let client = source.resolve().await?;
-                let mut entries = self.locked();
+                let mut entries = lock(&self.entries);
                 let pending = entries.pending.get(key);
                 if pending.is_some_and(|weak| weak.ptr_eq(&Arc::downgrade(entry))) {
                     entries.pending.remove(key);
@@ -117,7 +111,7 @@ impl RedisClientStore {
         pool: Option<&PoolConfig>,
     ) -> Result<LiveAsyncClient, ClientReuseError> {
         let known = {
-            let mut entries = self.locked();
+            let mut entries = lock(&self.entries);
             let known = entries.clients.get(key).map(Arc::clone);
             let cell = known.unwrap_or_else(|| {
                 let cell = Arc::new(ClientEntry::default());
@@ -136,7 +130,7 @@ impl RedisClientStore {
 
     pub(super) fn discard_socket(&self, key: &str, entry: &Arc<ClientEntry>) {
         // A concurrent eviction may already have replaced this client.
-        if let Some(current) = self.locked().clients.get_mut(key)
+        if let Some(current) = lock(&self.entries).clients.get_mut(key)
             && Arc::ptr_eq(current, entry)
         {
             *current = Arc::new(ClientEntry {
@@ -147,7 +141,7 @@ impl RedisClientStore {
     }
 
     pub fn remove(&self, key: &str) {
-        let mut entries = self.locked();
+        let mut entries = lock(&self.entries);
         entries.pending.remove(key);
         entries.clients.remove(key);
         entries.order.retain(|entry| entry != key);
