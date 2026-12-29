@@ -215,12 +215,12 @@ class PatternIndex:
 
 def restore_env(rows: Sequence[CatalogRow | dict[str, JsonValue]], saved: list[CatalogRow]) -> None:
     env = "supported_environments"
-    retained: defaultdict[str, deque[JsonValue]] = defaultdict(deque[JsonValue])
+    retained: defaultdict[tuple[str, str], deque[JsonValue]] = defaultdict(deque[JsonValue])
     for info in (deployment["model_info"] for deployment in saved):
-        retained[str(info["id"])].append(info.get(env))
+        retained[str(info["id"]), str(info.get("team_id"))].append(info.get(env))
     for row in rows:
         info = _FIELDS.validate_python(row["model_info"])
-        if values := retained[str(info["id"])]:
+        if values := retained[str(info["id"]), str(info.get("team_id"))]:
             if values[0] is not None:
                 row["model_info"] = {**info, env: values[0]}
             values.rotate(-1)
