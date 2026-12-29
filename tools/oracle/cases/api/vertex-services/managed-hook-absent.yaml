@@ -1,7 +1,7 @@
 kind: http_scenario
 name: managed-hook-absent
 config: |-
-  general_settings: {master_key: sk-test}
+  general_settings: {master_key: oracle-master}
   model_list: []
 env: {}
 steps:
@@ -9,7 +9,7 @@ steps:
     request:
       method: DELETE
       path: /vertex_ai/v1/files/bGl0ZWxsbV9wcm94eTpm
-      headers: &auth {authorization: Bearer sk-test}
+      headers: &auth {authorization: Bearer oracle-master}
     upstream: []
     compare: &missing
       headers: [content-type]
@@ -29,6 +29,6 @@ steps:
     request:
       method: GET
       path: /files/bGl0ZWxsbV9wcm94eTpm/content
-      headers: {authorization: Bearer sk-test, custom-llm-provider: vertex_ai}
+      headers: {authorization: Bearer oracle-master, custom-llm-provider: vertex_ai}
     upstream: []
     compare: *missing
