@@ -18,19 +18,19 @@ const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 const TEXT_DELTA: &str = r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"h","index":0,"finish_reason":null}]}"#;
 const TEXT_USAGE: &str = "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"model\":\"gpt-3.5-turbo-instruct\",\"created\":1,\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":9,\"total_tokens\":12}}\n\n";
 const TEXT_ZERO_USAGE: &str = "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"model\":\"gpt-3.5-turbo-instruct\",\"created\":1,\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"total_tokens\":0}}\n\n";
+const MULTIPLE_PROMPTS: &str = "TogetherAI does not support multiple prompts.";
 const INTERNAL_KIND: &str = "internal_server_error";
 const SHOW_USAGE: &str = r#","stream_options":{"include_usage":true}"#;
 const HIDE_USAGE: &str = r#","stream_options":{"include_usage":false}"#;
 
 fn text_stream_body(usage: &str, separate_stop: bool) -> String {
+    let last = TEXT_DELTA.replace(r#""h""#, r#""i""#);
+    let stopped = last.replace("null", r#""stop""#);
     let end = if separate_stop {
-        concat!(
-            r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"i","index":0,"finish_reason":null}]}"#,
-            "\n\n",
-            r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"","index":0,"finish_reason":"stop"}]}"#
-        )
+        let stop = stopped.replace(r#""i""#, r#""""#);
+        format!("{last}\n\n{stop}")
     } else {
-        r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"i","index":0,"finish_reason":"stop"}]}"#
+        stopped
     };
     format!("{TEXT_DELTA}\n\n{end}\n\n{usage}data: [DONE]\n\n")
 }
@@ -172,22 +172,28 @@ async fn endpoint_text_stream_details(#[case] cost: &str, #[case] expected: &str
     assert_eq!(tokens, Some(12));
 }
 
+#[rstest]
+#[case::chunks(complete_sse(&text_stream_body(TEXT_USAGE, true)), false)]
+#[case::large_error(invalid_text(0x0010_0001), true)]
 #[tokio::test]
-async fn endpoint_direct_text_stream() {
-    let server = complete_sse(&text_stream_body(TEXT_USAGE, true));
+async fn endpoint_direct_text_stream(#[case] server: Serving, #[case] invalid: bool) {
     let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
     let args = format!(
         r#"{{"arguments":{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_base":"http://{}/v1","stream":true}},"settings":{{"openai_key":"sk-test"}}}}"#,
         server.address
     );
     let request = serde_json::from_str(&args).unwrap();
-    let answer = direct_text(&session, request).await.unwrap();
-    let TextAnswer::Chunks { chunks } = answer else {
+    let answer = direct_text(&session, request).await;
+    let upstream = server.finish().unwrap();
+    if invalid {
+        assert!(matches!(answer, Err(error) if error.0.metadata().status_code == 400));
+        return;
+    }
+    let TextAnswer::Chunks { chunks } = answer.unwrap() else {
         panic!("direct stream returned a buffered answer");
     };
     let last = arguments(chunks.last().unwrap());
     assert!(!last.contains_key("usage"));
-    let upstream = server.finish().unwrap();
     assert!(upstream.head.contains("Bearer sk-test"));
     let sent = arguments(&upstream.body);
     assert_eq!(sent.get("stream"), Some(&Json::Bool(true)));
@@ -240,9 +246,8 @@ async fn read_limited_text(address: SocketAddr, count: &AtomicUsize) {
     assert_eq!(count.load(Ordering::Relaxed), 0);
     let stream = open_routed_text(&native).await.unwrap();
     assert_eq!(count.load(Ordering::Relaxed), 0);
-    let read =
-        Python::attach(|py| into_future(stream.bind(py).call_method0("anext_chunk")?)).unwrap();
-    let payload = text_error_payload(&read.await.unwrap_err(), "rate limit reached");
+    let read = Python::attach(|py| into_future(stream.bind(py).call_method0("anext_chunk")?));
+    let payload = text_error_payload(&read.unwrap().await.unwrap_err(), "rate limit reached");
     assert_text_error(&payload, "RateLimitError", 429, "");
     assert_no_text_attempt(&router).await;
 }
@@ -436,24 +441,17 @@ async fn endpoint_text_stream_eof(#[case] tail: &str, #[case] tokens: i64) {
     let prefix = text_stream_body("", false);
     let body = format!("{}{tail}", prefix.trim_end_matches("data: [DONE]\n\n"));
     let (router, result) = routed_text_stream(complete_sse(&body)).await;
-    assert_completed_text(&router, result, "stop", tokens).await;
+    assert_text_done(&router, &result.unwrap(), "stop", tokens).await;
 }
 
-async fn assert_completed_text(
-    router: &NativeRouter,
-    result: PyResult<RequestMap>,
-    reason: &str,
-    tokens: i64,
-) {
-    let fields = result.unwrap();
-    assert_text_reply(&fields, TextReply::Chunks(Some(tokens)), tokens);
-    let parsed = text_chunks(&fields);
+async fn assert_text_done(router: &NativeRouter, fields: &RequestMap, reason: &str, tokens: i64) {
+    assert_text_reply(fields, TextReply::Chunks(Some(tokens)), tokens);
+    let parsed = text_chunks(fields);
     let choices = parsed.iter().flat_map(|chunk| &chunk.choices);
-    let text: String = choices
+    let deltas = choices
         .clone()
-        .filter_map(|choice| choice.delta.content.as_deref())
-        .collect();
-    assert_eq!(text, "hi");
+        .filter_map(|item| item.delta.content.as_deref());
+    assert_eq!(deltas.collect::<String>(), "hi");
     let reasons = choices.filter_map(|choice| choice.finish_reason.as_deref());
     assert!(reasons.eq([reason]));
     assert_endpoint_attempt(router, TEXT_MODEL, false, AttemptLeg::Async).await;
@@ -502,20 +500,15 @@ fn disconnected(body: &str) -> Serving {
 }
 
 #[rstest]
-#[case::combined(false, "stop", "", 9)]
-#[case::separate(true, "stop", TEXT_USAGE, 12)]
-#[case::length(false, "length", "", 9)]
+#[case::combined(text_stream_body("", false), "stop", 9)]
+#[case::separate(text_stream_body(TEXT_USAGE, true), "stop", 12)]
+#[case::length(text_stream_body("", false), "length", 9)]
 #[tokio::test]
-async fn endpoint_text_stream_cut(
-    #[case] separate: bool,
-    #[case] reason: &str,
-    #[case] usage: &str,
-    #[case] tokens: i64,
-) {
-    let full = text_stream_body(usage, separate).replace(r#""stop""#, &format!(r#""{reason}""#));
+async fn endpoint_text_stream_cut(#[case] data: String, #[case] reason: &str, #[case] total: i64) {
+    let full = data.replace(r#""stop""#, &format!(r#""{reason}""#));
     let body = full.strip_suffix("data: [DONE]\n\n").unwrap();
     let (router, result) = routed_text_stream(disconnected(body)).await;
-    assert_completed_text(&router, result, reason, tokens).await;
+    assert_text_done(&router, &result.unwrap(), reason, total).await;
 }
 
 #[rstest]
@@ -583,8 +576,7 @@ fn assert_text_fallback(hidden: &RequestMap) {
     let failures = fallback_errors_from_headers(headers);
     assert_eq!(failures.len(), 1);
     let detail = failures.first().unwrap().get("message");
-    let message = detail.and_then(as_text).unwrap();
-    assert!(message.contains("TogetherAI does not support multiple prompts."));
+    assert!(detail.and_then(as_text).unwrap().contains(MULTIPLE_PROMPTS));
 }
 
 #[test]
@@ -595,7 +587,7 @@ fn endpoint_text_stream_transform() {
         port.address
     ));
     let message = failure("atext_completion", args).to_string();
-    assert!(message.contains("TogetherAI does not support multiple prompts."));
+    assert!(message.contains(MULTIPLE_PROMPTS));
 }
 
 struct BufferedText;
@@ -748,7 +740,7 @@ async fn endpoint_text_stream_deadline(
         }
         assert_no_text_attempt(&router).await;
     } else if matches!(tail, TextTail::Progress) {
-        assert_completed_text(&router, result, "stop", 9).await;
+        assert_text_done(&router, &result.unwrap(), "stop", 9).await;
     } else {
         assert_iteration_failure(&router, &result.unwrap_err(), message).await;
     }
@@ -803,21 +795,26 @@ fn text_open_error(name: &str, model: &str, address: SocketAddr) -> super::Nativ
     super::NativeErrorPayload::from_generic_error(&error)
 }
 
+fn invalid_text(size: usize) -> Serving {
+    let body = r#"{"error":{"message":"invalid prompt","type":"invalid_request_error","param":"prompt","code":"invalid_value"}}"#;
+    let headers = [("content-type", "application/json")];
+    let padding = " ".repeat(size.saturating_sub(body.len()));
+    let response = reply("400 Bad Request", &headers, &format!("{padding}{body}"));
+    serve(response, Duration::ZERO).unwrap()
+}
+
 #[rstest]
 #[case::openai("atext_completion", TEXT_MODEL, 0)]
 #[case::inception("atext_completion", "text-completion-inception/mercury-coder", 0)]
 #[case::blocking("text_completion", TEXT_MODEL, 0)]
 #[case::at_limit("atext_completion", TEXT_MODEL, 0x0010_0000)]
 #[case::too_large("atext_completion", TEXT_MODEL, 0x0010_0001)]
+#[case::large_blocking("text_completion", TEXT_MODEL, 0x0010_0001)]
 fn endpoint_text_stream_invalid(#[case] name: &str, #[case] model: &str, #[case] size: usize) {
-    let body = r#"{"error":{"message":"invalid prompt","type":"invalid_request_error","param":"prompt","code":"invalid_value"}}"#;
-    let headers = [("content-type", "application/json")];
-    let padding = " ".repeat(size.saturating_sub(body.len()));
-    let response = reply("400 Bad Request", &headers, &format!("{padding}{body}"));
-    let server = serve(response, Duration::ZERO).unwrap();
+    let server = invalid_text(size);
     let payload = text_open_error(name, model, server.address);
     server.finish().unwrap();
-    if size > 0x0010_0000 {
+    if size > 0x0010_0000 && name == "atext_completion" {
         assert_eq!(payload.status_code, Some(500));
         assert_eq!(payload.kind, "APIConnectionError");
         assert!(payload.message.contains("larger than 1048576 bytes"));
