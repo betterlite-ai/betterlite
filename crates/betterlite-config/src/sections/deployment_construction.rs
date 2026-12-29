@@ -179,7 +179,31 @@ impl Section for Raw {
     {
         let mut deployments = Vec::with_capacity(self.model_list.len());
         for (index, deployment) in self.model_list.into_iter().enumerate() {
-            deployments.push(declaration(index, deployment, lookup)?);
+            let params = deployment.litellm_params;
+            let flag = |value, field: &str| {
+                resolve_flag(
+                    value,
+                    &format!("model_list.{index}.litellm_params.{field}"),
+                    lookup,
+                )
+            };
+            let litellm_params = ParameterFlags {
+                allow_keepalive_override: flag(
+                    params.allow_keepalive_override,
+                    "allow_client_keepalive_override",
+                )?,
+                use_in_pass_through: flag(params.use_in_pass_through, "use_in_pass_through")?,
+                merge_reasoning_content: flag(
+                    params.merge_reasoning_content,
+                    "merge_reasoning_content_in_choices",
+                )?,
+            };
+            deployments.push(declaration(
+                index,
+                deployment.model_info,
+                litellm_params,
+                lookup,
+            )?);
         }
         Ok(Settings {
             environment: lookup.lookup(LITELLM_ENVIRONMENT_ENV_VAR),
@@ -199,11 +223,12 @@ fn parse_count(text: &str, path: &str) -> Result<i64, ConfigError> {
 
 fn declaration(
     index: usize,
-    deployment: RawDeployment,
+    mut info: RawInfo,
+    litellm_params: ParameterFlags,
     lookup: &dyn EnvironmentLookup,
 ) -> Result<PtuDeclaration, ConfigError> {
-    let mut info = deployment.model_info;
     let path = |key: &str| format!("model_list.{index}.model_info.{key}");
+    let flag = |value, key| resolve_flag(value, &path(key), lookup);
     let time = |value, key| instant(value, &path(key), lookup);
     let user = |value: Option<String>, key| {
         value
@@ -221,42 +246,13 @@ fn declaration(
         )?,
         ptu_effective_from: time(info.ptu_effective_from, "ptu_effective_from")?,
         ptu_effective_to: time(info.ptu_effective_to, "ptu_effective_to")?,
-        db_model: resolve_flag(info.db_model, &path("db_model"), lookup)?,
-        member_auto_router: resolve_flag(
-            info.member_auto_router,
-            &path("member_auto_router"),
-            lookup,
-        )?,
+        db_model: flag(info.db_model, "db_model")?,
+        member_auto_router: flag(info.member_auto_router, "member_auto_router")?,
         created_at: time(info.created_at, "created_at")?,
         updated_at: time(info.updated_at, "updated_at")?,
         created_by: user(info.created_by, "created_by")?,
         updated_by: user(info.updated_by, "updated_by")?,
-        litellm_params: parameter_flags(index, deployment.litellm_params, lookup)?,
-    })
-}
-
-fn parameter_flags(
-    index: usize,
-    params: RawParams,
-    lookup: &dyn EnvironmentLookup,
-) -> Result<ParameterFlags, ConfigError> {
-    let prefix = format!("model_list.{index}.litellm_params");
-    Ok(ParameterFlags {
-        allow_keepalive_override: resolve_flag(
-            params.allow_keepalive_override,
-            &format!("{prefix}.allow_client_keepalive_override"),
-            lookup,
-        )?,
-        use_in_pass_through: resolve_flag(
-            params.use_in_pass_through,
-            &format!("{prefix}.use_in_pass_through"),
-            lookup,
-        )?,
-        merge_reasoning_content: resolve_flag(
-            params.merge_reasoning_content,
-            &format!("{prefix}.merge_reasoning_content_in_choices"),
-            lookup,
-        )?,
+        litellm_params,
     })
 }
 
