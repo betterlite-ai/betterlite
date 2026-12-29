@@ -881,6 +881,8 @@ mod text {
         let error = get_runtime().block_on(live.next_chunk()).unwrap_err();
         let payload = NativeErrorPayload::from_router_error(&error);
         assert_eq!(payload.kind, "APIConnectionError");
+        assert_eq!(payload.llm_provider.as_deref(), Some("openai"));
+        assert_eq!(payload.model.as_deref(), Some("together_ai/model"));
         assert_eq!(payload.status_code, Some(500));
         assert!(payload.message.contains("max_completion_tokens"));
         assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));

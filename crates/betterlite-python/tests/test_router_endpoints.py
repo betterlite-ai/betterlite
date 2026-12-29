@@ -347,7 +347,8 @@ class TestText:
         with pytest.raises(errors.InternalServerError, match="max_completion_tokens"):
             router.text_completion(TOGETHER, "hi", complete_response=True, **opts)
         with asyncio.Runner() as runner:
-            reply = runner.run(router.atext_completion(TOGETHER, "hi", **opts))
+            routed = router_for(self.server.url, TOGETHER)
+            reply = runner.run(routed.atext_completion("public", "hi", **opts))
             with pytest.raises(errors.APIConnectionError, match="max_completion_tokens") as exc:
                 runner.run(text.async_texts_of(STREAM.validate_python(reply)))
             assert (exc.value.llm_provider, exc.value.model) == ("openai", TOGETHER)
@@ -357,8 +358,7 @@ class TestText:
         router = router_for(self.server.url, text.TEXT_MODEL, group=text.TEXT_MODEL)
         with pytest.raises(Timeout) as raised:
             router.text_completion(text.TEXT_MODEL, "hello", mock_timeout=True, timeout=0.1)
-        assert raised.value.status_code == HTTPStatus.REQUEST_TIMEOUT
-        assert not self.server.calls
+        assert (raised.value.status_code, self.server.calls) == (HTTPStatus.REQUEST_TIMEOUT, [])
 
     @pytest.mark.parametrize("mode", ["buffered", "default", "override"])
     def test_calls_chat_text(self, mode: str) -> None:
