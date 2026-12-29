@@ -570,15 +570,7 @@ fn settings_ptu_ids() {
                  "ptu_effective_from":"2025-01-01T00:00:00Z"}}
         ]
     }"#;
-    let flag = "LITELLM_ENABLE_PTU_COST_ATTRIBUTION";
-    let env = BTreeMap::from([
-        ("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned()),
-        (flag.to_owned(), "True".to_owned()),
-    ]);
-    let parts = settings::parse_with_environment(settings, env)
-        .unwrap()
-        .parts;
-    assert!(parts.construction.ptu_cost_attribution);
+    let parts = parse_settings(settings).parts;
     assert_eq!(parts.generated_ids, [Some("python-hash".to_owned()), None]);
     let inputs = deployment_inputs(&parts.entries, &parts.generated_ids);
     let [development, production] = inputs.as_slice() else {

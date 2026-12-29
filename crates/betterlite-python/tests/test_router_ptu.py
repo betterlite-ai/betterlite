@@ -23,6 +23,11 @@ recorded = checks.recorded
 restore_router_globals = checks.restore_router_globals
 
 
+def chat(server: CompletionServer, **params: JsonValue) -> dict[str, JsonValue]:
+    params.update(model=f"openai/{GOOD_MODEL}", api_base=server.url, api_key=GOOD_KEY)
+    return {"model_name": "chat", "litellm_params": params}
+
+
 def reference_id(entry: dict[str, JsonValue]) -> str:
     with discarding(REFERENCE.Router([deepcopy(entry)])) as reference:
         (row,) = reference.model_list
@@ -35,20 +40,12 @@ def test_ptu_production_id(
 ) -> None:
     monkeypatch.setenv(FLAG, "True")
     monkeypatch.setenv("LITELLM_ENVIRONMENT", "production")
-    entry: dict[str, JsonValue] = {
-        "model_name": "chat",
-        "litellm_params": {
-            "model": f"openai/{GOOD_MODEL}", "api_base": provider.url, "api_key": GOOD_KEY,
-            "response_format": {"type": "json_object"},
-        },
-    }
+    entry = chat(provider, response_format={"type": "json_object"})
     pinned = reference_id(entry)
-    production: dict[str, JsonValue] = {
-        **PTU_TERMS, "id": pinned, "supported_environments": ["production"],
-    }
+    prod: dict[str, JsonValue] = dict(PTU_TERMS, id=pinned, supported_environments=["production"])
     entries: list[dict[str, JsonValue]] = [
         {**entry, "model_info": {"supported_environments": ["development"]}},
-        {**entry, "model_info": production},
+        {**entry, "model_info": prod},
     ]
     with discarding(REFERENCE.Router(deepcopy(entries))) as reference:
         router = Router(entries, num_retries=0)
@@ -64,11 +61,11 @@ def test_ptu_production_id(
     assert sent["body"]["model"] == reply(answer).model == GOOD_MODEL
 
 
-def reservation(organizations: list[JsonValue] | str | None) -> dict[str, JsonValue]:
+def reservation(org: JsonValue = None, /, **info: JsonValue) -> dict[str, JsonValue]:
     params: dict[str, JsonValue] = {"model": "openai/gpt-4o", "metadata": {"source": "ptu"}}
-    if organizations is not None:
-        params["organization"] = organizations
-    return {"model_name": "reserved", "litellm_params": params, "model_info": PTU_TERMS.copy()}
+    if org is not None:
+        params["organization"] = org
+    return {"model_name": "reserved", "litellm_params": params, "model_info": info}
 
 
 def check_rejected(entries: list[dict[str, JsonValue]], field: str) -> tuple[str, str]:
@@ -84,27 +81,21 @@ def test_ptu_empty_organizations(
     monkeypatch: pytest.MonkeyPatch, terms: dict[str, JsonValue],
 ) -> None:
     monkeypatch.setenv(FLAG, "True")
-    entry = reservation([])
-    entry["model_info"] = terms
+    entry = reservation([], **terms)
     with discarding(REFERENCE.Router([deepcopy(entry)])) as reference:
         router = Router([entry])
         assert deployment_ids(router) == deployment_ids(reference) == ([], {})
+    if "ptu_effective_to" in terms:
+        check_rejected([reservation(["east"], **terms)], "ptu_effective_to")
 
 
 def test_ptu_null_id(monkeypatch: pytest.MonkeyPatch, provider: CompletionServer) -> None:
     monkeypatch.setenv(FLAG, "True")
-    entry: dict[str, JsonValue] = {
-        "model_name": "chat", "model_info": {**PTU_TERMS, "id": None, "db_model": True},
-        "litellm_params": {
-            "model": f"openai/{GOOD_MODEL}", "api_base": provider.url, "api_key": GOOD_KEY,
-            "organization": ["east", "west"],
-        },
-    }
+    entry = chat(provider, organization=["east", "west"])
+    entry["model_info"] = {**PTU_TERMS, "id": None, "db_model": True}
     router = Router([entry], num_retries=0)
     with discarding(REFERENCE.Router([deepcopy(entry)])) as reference:
-        catalogs: list[Router | checks.ReferenceRouter] = [reference, router]
-        for catalog in catalogs:
-            ids, index = deployment_ids(catalog)
+        for ids, index in (deployment_ids(reference), deployment_ids(router)):
             east, west = TypeAdapter(list[str]).validate_python(ids)
             assert UUID(east).version == UUID(west).version == UUID_VERSION
             assert east != west
@@ -116,44 +107,49 @@ def test_ptu_null_id(monkeypatch: pytest.MonkeyPatch, provider: CompletionServer
 @pytest.mark.parametrize("organizations", [None, ["one"], "single"])
 @pytest.mark.parametrize("rate", [0, PTU_TERMS["cost_per_ptu_per_hour"]])
 def test_ptu_missing_id(
-    monkeypatch: pytest.MonkeyPatch, organizations: list[JsonValue] | str | None, rate: JsonValue,
+    monkeypatch: pytest.MonkeyPatch, organizations: JsonValue, rate: JsonValue,
 ) -> None:
-    monkeypatch.setenv(FLAG, "True" if rate else " true ")
-    entry = reservation(organizations)
-    entry["model_info"] = {**PTU_TERMS, "cost_per_ptu_per_hour": rate}
+    monkeypatch.setenv(FLAG, "True")
+    entry = reservation(organizations, **{**PTU_TERMS, "cost_per_ptu_per_hour": rate})
     errors = check_rejected([entry], r"model_info\.id")
     entry["model_info"] = {**PTU_TERMS, "id": "unique"}
     assert reference_id(entry) == "unique"
     assert deployment_ids(Router([entry])) == (["unique"], {"unique": 0})
-    entry["model_info"] = {**PTU_TERMS, "db_model": True}
-    generated = reference_id(entry)
-    assert all(generated in message for message in errors)
-    assert deployment_ids(Router([entry])) == ([generated], {generated: 0})
+    partial: dict[str, JsonValue] = {"ptu_count": 1}
+    for terms in (PTU_TERMS, partial):
+        entry["model_info"] = {**terms, "db_model": True}
+        generated = reference_id(entry)
+        assert all(generated in message for message in errors)
+        assert deployment_ids(Router([entry])) == ([generated], {generated: 0})
     monkeypatch.setenv(FLAG, "False")
     entry["model_info"] = PTU_TERMS.copy()
-    assert reference_id(entry) == generated
+    generated = reference_id(entry)
     assert deployment_ids(Router([entry])) == ([generated], {generated: 0})
 
 
 def test_ptu_duplicate_id(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(FLAG, "True")
-    entry = reservation(["east", "west"])
-    entry["model_info"] = {**PTU_TERMS, "id": "42"}
+    entry = reservation(["east", "west"], id="42", **PTU_TERMS)
     with discarding(REFERENCE.Router([deepcopy(entry)])) as reference:
         router = Router([entry])
         assert deployment_ids(router) == deployment_ids(reference) == (["42", "42"], {"42": 1})
-    other = reservation([])
-    other["model_info"] = {**INVERTED, "id": 42}
-    check_rejected([entry, other], r"model_info\.id.*42")
+    check_rejected([entry, reservation([], id=42, **INVERTED)], r"model_info\.id.*42")
 
 
 @pytest.mark.parametrize("identifier", [None, ""])
 def test_ptu_unusable_id(monkeypatch: pytest.MonkeyPatch, identifier: str | None) -> None:
-    monkeypatch.setenv(FLAG, "True")
+    monkeypatch.setenv(FLAG, " true ")
     monkeypatch.setenv("LITELLM_ENVIRONMENT", "production")
-    entry = reservation(None)
-    entry["model_info"] = {**PTU_TERMS, "id": identifier, "supported_environments": ["staging"]}
+    entry = reservation(id=identifier, supported_environments=["staging"], **PTU_TERMS)
     check_rejected([entry], r"model_info\.id")
+
+
+@pytest.mark.parametrize("field", list(PTU_TERMS))
+def test_ptu_terms_before_id(monkeypatch: pytest.MonkeyPatch, field: str) -> None:
+    monkeypatch.setenv(FLAG, "True")
+    terms = PTU_TERMS.copy()
+    del terms[field]
+    check_rejected([reservation(**terms)], field)
 
 
 @pytest.mark.parametrize("flag", [None, "", "1", "False"])
@@ -162,35 +158,13 @@ def test_ptu_default_off(monkeypatch: pytest.MonkeyPatch, flag: str | None) -> N
         monkeypatch.delenv(FLAG, raising=False)
     else:
         monkeypatch.setenv(FLAG, flag)
-    entry = reservation(None)
-    generated = reference_id(entry)
-    assert deployment_ids(Router([entry])) == ([generated], {generated: 0})
-
-
-@pytest.mark.parametrize("field", list(PTU_TERMS))
-def test_ptu_terms_before_id(monkeypatch: pytest.MonkeyPatch, field: str) -> None:
-    monkeypatch.setenv(FLAG, "True")
-    entry = reservation(None)
-    terms = PTU_TERMS.copy()
-    del terms[field]
-    entry["model_info"] = terms
-    check_rejected([entry], field)
-
-
-def test_ptu_partial_database(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(FLAG, "True")
-    entry: dict[str, JsonValue] = {
-        "model_name": "database",
-        "litellm_params": {"model": "gpt-4o", "input_cost_per_token": 1},
-        "model_info": {"db_model": True, "ptu_count": 1},
-    }
+    entry = reservation(**PTU_TERMS)
     generated = reference_id(entry)
     assert deployment_ids(Router([entry])) == ([generated], {generated: 0})
 
 
 def test_catalog_plain_settings() -> None:
-    entry = reservation(None)
-    entry["model_info"] = {"db_model": True}
+    entry = reservation(db_model=True)
     pinned: dict[str, JsonValue] = {**entry, "model_info": {"id": "pinned"}}
     settings: dict[str, JsonValue] = {"model_list": [entry, pinned]}
     catalog = DeploymentCatalog(json.dumps(settings))

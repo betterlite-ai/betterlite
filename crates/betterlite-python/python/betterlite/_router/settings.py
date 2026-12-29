@@ -3,12 +3,12 @@ import inspect
 import json
 import os
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from copy import deepcopy
-from typing import Annotated, Final, Literal, TypeAlias
+from typing import Final, Literal, TypeAlias
 
 import pydantic
-from pydantic import BaseModel, BeforeValidator, ConfigDict, InstanceOf, JsonValue, TypeAdapter
+from pydantic import BaseModel, ConfigDict, InstanceOf, JsonValue, TypeAdapter
 from typing_extensions import NotRequired, TypedDict
 
 import betterlite
@@ -18,7 +18,7 @@ from betterlite._completion.arguments import JSON, CallValue, response_format_va
 from betterlite._completion.errors import UnsupportedCallArgumentError
 from betterlite._native import NativeRouter, NativeToolCalls
 from betterlite._router import endpoint_table as table
-from betterlite._router_types import RouterGeneralSettings, RoutingStrategy
+from betterlite._router_types import ModelInfo, RouterGeneralSettings, RoutingStrategy
 from betterlite._settings.env import env_bool, env_str
 from betterlite.types.utils import ModelResponse, ModelResponseStream
 from betterlite.types.utils.base import InitValue
@@ -44,18 +44,11 @@ _CALLBACKS: Final = frozenset({
 })
 
 
-def _metadata(value: Mapping[str, CallValue] | models.ModelInfo) -> dict[str, JsonValue]:
-    return models.ModelInfo.model_validate(value).model_dump(
-        mode="json", exclude_none=True, exclude_unset=True,
-        exclude={"id"} if value.get("id") is None else None,  # The router generates stable IDs.
-    )
-
-
 @pydantic.with_config(_ROW_CONFIG)
 class _InputRow(TypedDict):
     model_name: str
     litellm_params: dict[str, _Param | type[BaseModel] | InstanceOf[Exception]]
-    model_info: NotRequired[Annotated[dict[str, JsonValue], BeforeValidator(_metadata)] | None]
+    model_info: NotRequired[InstanceOf[Mapping[str, CallValue]] | InstanceOf[ModelInfo] | None]
 
 
 _ROWS: Final[TypeAdapter[list[_InputRow]]] = TypeAdapter(list[_InputRow], config=_ROW_CONFIG)
@@ -141,12 +134,11 @@ def ptu_pricing(info: dict[str, JsonValue], config_group: str | None = None) -> 
     priced = "ptu_count" in info or "cost_per_ptu_per_hour" in info
     if not priced or env_str("LITELLM_ENABLE_PTU_COST_ATTRIBUTION", "").lower() != "true":
         return False
-    for key in ("ptu_count", "cost_per_ptu_per_hour", "ptu_effective_from", "team_id"):
-        if info.get(key) in (None, ""):
-            if config_group is None:
-                return False
-            raise ValueError(f"PTU model {config_group!r} requires {key}")
-    return True
+    terms = ("ptu_count", "cost_per_ptu_per_hour", "ptu_effective_from", "team_id")
+    missing = next((key for key in terms if info.get(key) in (None, "")), None)
+    if missing is not None and config_group is not None:
+        raise ValueError(f"PTU model {config_group!r} requires {missing}")
+    return missing is None
 
 
 def _stable_name(value: CallValue) -> str:
@@ -184,7 +176,7 @@ def _deployment_param(key: str, value: CallValue) -> JsonValue:
             return table.logit_bias_value(value) if bias else JSON.validate_python(value)
 
 
-def _prepare_row(row: _InputRow, latencies: dict[str, int] | None, ids: Counter[str]) -> str | None:
+def _deployments(row: _InputRow, latencies: dict[str, int] | None) -> Iterator[_InputRow]:
     params = row["litellm_params"]
     for key, value in params.items():
         match value:
@@ -192,32 +184,46 @@ def _prepare_row(row: _InputRow, latencies: dict[str, int] | None, ids: Counter[
                 if key == "model" and latencies is not None:
                     latencies[value] = 0
                 if value.startswith("os.environ/"):
-                    name = value.removeprefix("os.environ/")
-                    raw = os.environ.get(name)
+                    raw = os.environ.get(name := value.removeprefix("os.environ/"))
                     flag = raw is not None and raw.strip().lower() in ("true", "false")
                     params[key] = env_bool(name) if flag else raw
             case object():
                 pass
-    # Classes and metadata can have distinct identities but identical JSON.
-    group, info = row["model_name"], row.get("model_info")
-    generated = deployment_id(group, params) if info is None or "id" not in info else None
-    if (info is not None and info.get("db_model") is not True
-            and params.get("organization") != [] and ptu_pricing(info, group)):
-        if generated is not None or info["id"] == "":
+    match row.get("model_info"), params.get("organization"):
+        case {"id": None}, [str(), *_]:
+            for org in TypeAdapter(list[str]).validate_python(params["organization"]):
+                yield {**row, "litellm_params": {**params, "organization": org}}
+        case object():
+            yield row
+
+
+def _identity(row: _InputRow, ids: Counter[str]) -> str | None:
+    group, params, source = row["model_name"], row["litellm_params"], row.get("model_info")
+    generated = deployment_id(group, params) if source is None or "id" not in source else None
+    for key, value in params.items():
+        params[key] = _deployment_param(key, value)
+    if source is None or params.get("organization") == []:
+        if source is not None:
+            row["model_info"] = {"id": source.get("id")}
+        return generated
+    model = ModelInfo.model_validate(source)
+    info = model.model_dump(mode="json", exclude_none=True, exclude_unset=True)
+    row["model_info"] = info
+    if info.get("db_model") is not True and ptu_pricing(info, group):
+        if source.get("id") in (None, ""):
             hint = "shown by GET /model/info" if generated is None else generated
             raise ValueError(f"PTU model {group!r} requires model_info.id, currently {hint}")
         if ids[str(info["id"])] > 1:
             raise ValueError(f"PTU model {group!r} has a duplicate model_info.id {info['id']!r}")
-    for key, value in params.items():
-        params[key] = _deployment_param(key, value)
-    return generated
+    if source.get("id") is None:
+        del info["id"]
+    return model.id if "id" in source and source["id"] is None else generated
 
 
 def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
     converters: dict[str, Callable[[CallValue], JsonValue]] = {
-        "logit_bias": table.logit_bias_value,
+        "logit_bias": table.logit_bias_value, "response_format": response_format_value,
         "metadata": table.metadata_value, "litellm_metadata": table.metadata_value,
-        "response_format": response_format_value,
         "request_timeout": arguments.timeout_value, "timeout": arguments.timeout_value,
     }
     fields: dict[str, JsonValue] = {}
@@ -249,32 +255,27 @@ def _model_value(value: CallValue) -> JsonValue:
     match value:
         case RoutingStrategy():
             return normalize_strategy(value)
-        case (
-            models.RetryPolicy() | models.AllowedFailsPolicy() | models.AlertingConfig()
-            | RouterGeneralSettings() | models.RoutingGroup() | ModelResponse()
-        ):
+        case (models.RetryPolicy() | models.AllowedFailsPolicy() | models.AlertingConfig()
+              | RouterGeneralSettings() | models.RoutingGroup() | ModelResponse()):
             return value.model_dump(exclude_none=True)
         case object():
             raise TypeError("Unsupported router setting")
 
 
 def settings_text(
-    signature: inspect.Signature, *,
-    model_list: Sequence[Mapping[str, CallValue]] | None = None,
+    signature: inspect.Signature, *, model_list: Sequence[Mapping[str, CallValue]] | None = None,
     latencies: dict[str, int] | None = None,
     default_litellm_params: Mapping[str, CallValue] | None = None,
-    attempt_timeout: float | None = None,
-    **values: _Setting,
+    attempt_timeout: float | None = None, **values: _Setting,
 ) -> str:
     fields: dict[str, _Setting] = {}
     if model_list is not None:
         rows = _ROWS.validate_python(model_list)
-        declared = Counter(
-            str(info["id"]) for row in rows
-            if (info := row.get("model_info")) is not None and "id" in info
-        )
-        fields["generated_ids"] = [_prepare_row(row, latencies, declared) for row in rows]
-        fields["model_list"] = rows
+        declared = Counter(str(uid) for row in rows if (info := row.get("model_info")) is not None
+                           and (uid := info.get("id")) is not None)
+        entries = [entry for row in rows for entry in _deployments(row, latencies)]
+        fields["generated_ids"] = [_identity(row, declared) for row in entries]
+        fields["model_list"] = entries
     defaults = call_values({} if default_litellm_params is None else default_litellm_params)
     if attempt_timeout is not None:
         defaults["stream_timeout"] = attempt_timeout
@@ -283,7 +284,6 @@ def settings_text(
     for name, value in values.items():
         default: _Setting = signature.parameters[name].default
         if value is not None and value != default:
-            # Rust rejects callbacks by name. Python callbacks cannot cross the JSON boundary.
             fields[name] = True if name in _CALLBACKS else value
     if betterlite.allowed_fails != _DEFAULT_ALLOWED_FAILS:
         fields["litellm_allowed_fails"] = betterlite.allowed_fails
