@@ -19,7 +19,17 @@ use betterlite_guardrails::mcp_guardrail_translation::tool_request::McpToolReque
 use betterlite_guardrails::mcp_guardrail_translation::{process_input, process_output};
 use indexmap::IndexMap;
 
+use super::super::hooks::CallResponse;
 use super::converted;
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
+
+pub struct PostCall(pub CallResponse, pub GuardrailEventHooks);
+
+impl From<CallResponse> for PostCall {
+    fn from(response: CallResponse) -> Self {
+        Self(response, GuardrailEventHooks::PostCall)
+    }
+}
 
 pub const MCP_CALL_TYPES: [CallType; 2] = [CallType::CallMcpTool, CallType::ListMcpTools];
 
@@ -57,11 +67,11 @@ impl<G: GuardrailContract> ApplyGuardrail for McpBridge<'_, G> {
         let returned = self
             .guardrail
             .apply_guardrail(sent, &mut data, input_type, None)
-            .await?;
+            .await;
         if let Some(request) = request_data {
             *request = converted(&data)?;
         }
-        Ok(returned.texts)
+        Ok(returned?.texts)
     }
 }
 
@@ -93,11 +103,11 @@ impl BaseTranslation for McpTranslation {
         G: GuardrailContract + Send + Sync,
     {
         let mut request: McpToolRequest = converted(&*data)?;
-        process_input::process_input_messages(&mut request, &McpBridge { guardrail }, None)
-            .await
-            .map_err(mcp_failure)?;
+        let outcome =
+            process_input::process_input_messages(&mut request, &McpBridge { guardrail }, None)
+                .await;
         *data = converted(&request)?;
-        Ok(())
+        outcome.map_err(mcp_failure)
     }
 
     async fn process_output_response<G>(
@@ -115,12 +125,13 @@ impl BaseTranslation for McpTranslation {
             None => None,
         };
         let bridge = McpBridge { guardrail };
-        process_output::process_output_response(&mut result, &bridge, request.as_mut(), None)
-            .await
-            .map_err(mcp_failure)?;
+        let outcome =
+            process_output::process_output_response(&mut result, &bridge, request.as_mut(), None)
+                .await;
         if let (Some(data), Some(written)) = (call.request_data, request) {
             *data = converted(&written)?;
         }
+        outcome.map_err(mcp_failure)?;
         converted(&result)
     }
 }

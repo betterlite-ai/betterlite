@@ -117,9 +117,9 @@ use super::super::{
     error::Failure,
     fetch::{FetchedTools, ToolFetcher},
 };
+use crate::mcp::tool_listing::OwnerStore;
 use crate::mcp::upstream_client::PreparedClient;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
-use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::server_health::instructions::ServerInstructions;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
 use betterlite_mcp::tool_registry::registry::ToolRegistry;
@@ -200,7 +200,7 @@ pub(super) fn listing(
         instructions: Instructions::default(),
         registry: Arc::new(RwLock::new(registry)),
         local_tools: Arc::new(ToolRegistry::default()),
-        owners: Mutex::new(ToolOwners::default()),
+        owners: OwnerStore::default(),
         prefix_policy: PrefixPolicy::default(),
         timeout: Duration::from_secs(30),
         clock: Arc::new(FixedClock),

@@ -12,6 +12,17 @@ description: >-
   Check the arguments recorded by the sync and async targets.
 scope:
   paths:
+    - "crates/betterlite-router/src/routing_timeouts/plan.rs"
+    - "crates/betterlite-router/src/router_runtime_settings/applied.rs"
+    - "crates/betterlite-router/src/routing_timeouts/tests.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/tests.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/tests/support.rs"
+    - "crates/betterlite-router-ports/src/call_ports/tests/support.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/fallbacks.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/tests/applied.rs"
+    - "crates/betterlite-sdk/src/router_completion/tests/support.rs"
+    - "crates/betterlite-sdk/src/router_completion.rs"
+    - "crates/betterlite-sdk/src/router_completion/ports.rs"
     - crates/betterlite-sdk/src/router_completion/support.rs
     - crates/betterlite-sdk/src/router_completion/completion.rs
     - crates/betterlite-sdk/src/router_completion/acompletion.rs
@@ -42,5 +53,5 @@ pitfalls:
   - The merger creates an empty metadata map even with no defaults. Keep the existing argument keys when default_litellm_params is empty.
 review_level: standard
 budget:
-  max_changed_lines: 160
+  max_changed_lines: 220
   max_new_expects: 0

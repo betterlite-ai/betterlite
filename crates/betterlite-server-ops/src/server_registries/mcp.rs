@@ -28,9 +28,9 @@ use betterlite_mcp::discovery_slots::settings::DiscoverySettings;
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::RegistryMutator;
+use betterlite_mcp::registry_reload::cleanup::ToolRoutingCleanup as _;
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
 use betterlite_mcp::registry_reload::ports::SharedToolOwners;
-use betterlite_mcp::registry_reload::reload::RegistryReload as _;
 use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
@@ -133,7 +133,7 @@ impl McpRegistry {
     // reload_servers_from_database, the startup sync and the periodic job's one entry point
     pub async fn reload_servers_from_database(&self) -> Result<(), McpRegistryError> {
         let builder = self.builder();
-        self.mutator(&builder).reload().await?;
+        self.mutator(&builder).reload_and_prune_owners().await?;
         Ok(())
     }
 
@@ -165,7 +165,9 @@ impl McpRegistry {
         loader.load(&config, mcp_aliases.as_ref()).await?;
         self.snapshot_config_servers().await;
         // load_servers_from_config ends with initialize_tool_name_to_mcp_server_name_mapping
-        self.mutator(&builder).initialize_tool_owners();
+        if self.lister.lister.initialized() {
+            self.mutator(&builder).initialize_tool_owners();
+        }
         Ok(())
     }
 
