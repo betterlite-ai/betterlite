@@ -184,7 +184,10 @@ impl ToolListPorts for FakeDeps {
         _headers: &RawHeaders,
         _auth: &UserAPIKeyAuth,
     ) -> impl Future<Output = Result<(), RestAccessError>> + Send {
-        ready(self.reject.clone().map_or(Ok(()), Err))
+        match &self.reject {
+            None => ready(Ok(())),
+            Some(error) => ready(Err(error.clone())),
+        }
     }
 
     fn virtual_tool_definitions(&self) -> Vec<VirtualToolDefinition> {

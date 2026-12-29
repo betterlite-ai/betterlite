@@ -244,8 +244,9 @@ impl ServerHandler for Catalog {
     ) -> impl Future<Output = Result<CallToolResponse, ErrorData>> {
         assert_eq!(request.name, "serialize");
         let content = ContentBlock::text("serialized by toolsrv");
-        let result = CallToolResult::success(vec![content]);
-        ready(Ok(CallToolResponse::Complete(result)))
+        ready(Ok(CallToolResponse::Complete(CallToolResult::success(
+            vec![content],
+        ))))
     }
     fn list_prompts(
         &self,

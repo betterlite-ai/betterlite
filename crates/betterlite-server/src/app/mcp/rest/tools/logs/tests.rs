@@ -386,8 +386,12 @@ impl PreCallHooks<Self> for Exhausted {
         _route_type: RouteType,
         _skip_guardrails: bool,
     ) -> Result<JsonMap, PreCallFailure> {
-        let metadata = serde_json::from_str(r#"{"tags":["spent"]}"#).unwrap();
-        data.insert("metadata".to_owned(), metadata);
+        let mut metadata = JsonMap::new();
+        metadata.insert(
+            "tags".to_owned(),
+            JsonValue::Array(vec![JsonValue::String("spent".to_owned())]),
+        );
+        data.insert("metadata".to_owned(), JsonValue::Object(metadata));
         Ok(data)
     }
 }
