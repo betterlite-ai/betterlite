@@ -608,10 +608,7 @@ fn endpoint_text_complete(#[values("text_completion", "atext_completion")] name:
     let Some(Json::Object(message)) = choice.get("message") else {
         panic!("missing assembled message")
     };
-    assert_eq!(
-        message.get("content"),
-        Some(&Json::Text("bonjour".to_owned()))
-    );
+    assert!(matches!(message.get("content"), Some(Json::Text(text)) if text == "bonjour"));
     let request = server.finish().unwrap();
     let head = &request.head;
     assert!(head.contains("authorization: Bearer caller-credential"));
@@ -623,26 +620,29 @@ fn endpoint_text_complete(#[values("text_completion", "atext_completion")] name:
 }
 
 #[rstest]
-#[case::stream(false)]
-#[case::complete(true)]
-fn endpoint_text_chat_complete(#[case] complete_response: bool) {
+#[case::stream(r#"{"complete_response":false}"#, true, false)]
+#[case::complete(r#"{"complete_response":true}"#, false, true)]
+#[case::default_null(r#"{"complete_response":null}"#, true, true)]
+#[case::default_absent("{}", true, true)]
+fn endpoint_text_chat_complete(
+    #[case] input: &str,
+    #[case] default: bool,
+    #[case] assembled: bool,
+) {
+    let mut args = arguments(input);
+    let defaults = arguments(&format!(r#"{{"complete_response":{default}}}"#));
+    text_options::complete_default(&mut args, &defaults);
+    let complete = text_reply::take_complete_response(&mut args).unwrap();
     let chunk = br#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"hello"},"finish_reason":"stop"}]}"#;
     let source = PrefetchedSource::new(vec![Ok(chunk.to_vec())]);
     let relay = Relay::Events(Box::new(source));
     let pending = AsyncAnswer::Stream(Box::new(JsonStream(Box::new(relay))));
-    let answer = get_runtime()
-        .block_on(text_reply::finish_chat(pending, complete_response))
-        .unwrap();
-    match (complete_response, answer) {
-        (true, AsyncAnswer::Response(body)) => {
-            let Json::Object(fields) = *body else {
-                panic!("expected an assembled chat response")
-            };
-            assert_eq!(
-                fields.get("object"),
-                Some(&Json::Text("chat.completion".to_owned()))
-            );
-        }
+    let finished = text_reply::finish_chat(pending, complete);
+    match (assembled, get_runtime().block_on(finished).unwrap()) {
+        (true, AsyncAnswer::Response(body)) => assert!(matches!(
+            *body, Json::Object(fields)
+                if fields.get("object") == Some(&Json::Text("chat.completion".to_owned()))
+        )),
         (false, AsyncAnswer::Stream(mut stream)) => {
             let found = get_runtime().block_on(stream.next_chunk()).unwrap();
             let expected: Json = serde_json::from_slice(chunk).unwrap();

@@ -19,11 +19,8 @@ pub struct PreparedText {
 
 impl PreparedText {
     pub fn from_chat(mut request: TextCompletionRequest) -> Result<Self, CompletionFailure> {
-        let fields = request
-            .optional_params
-            .remove("extra_headers")
-            .unwrap_or(Value::Null);
-        let headers = serde_json::from_value::<Option<Headers>>(fields)
+        let fields = request.optional_params.remove("extra_headers");
+        let headers = serde_json::from_value::<Option<Headers>>(fields.unwrap_or_default())
             .map_err(|_source| {
                 CompletionFailure::new(400, INVALID_TYPE, "invalid extra_headers".to_owned())
             })?
@@ -47,13 +44,10 @@ pub(in crate::text_completion_execution) async fn provider_options(
 ) -> Result<PreparedOptions, PreparationError> {
     let params = parameters(request, deployment, streamed)?;
     let fields = &request.passthrough;
-    let info = fields
-        .get("model_info")
-        .and_then(|info| info.get("base_model"));
-    let hint = fields
-        .get("base_model")
-        .and_then(Value::as_str)
-        .or_else(|| info.and_then(Value::as_str));
+    let info = fields.get("model_info");
+    let nested = info.and_then(|data| data.get("base_model"));
+    let direct = fields.get("base_model").and_then(Value::as_str);
+    let hint = direct.or(nested.and_then(Value::as_str));
     let preparation = Parameters {
         model,
         provider,

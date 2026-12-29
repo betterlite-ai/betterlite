@@ -1,6 +1,9 @@
 use rstest::rstest;
 
 use super::*;
+use crate::server::chat_setup::entry::RowInputs;
+use crate::state::azure_runtime;
+use betterlite_models::{decisions::Json, model_registration::JsonObject};
 
 const HOSTED_CHAT_STREAM: &str = concat!(
     "data: {\"id\":\"chunk-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"upstream\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\n",
@@ -12,6 +15,57 @@ const HOSTED_CHAT_STREAM_WITH_USAGE: &str = concat!(
     "data: [DONE]\n\n",
 );
 const HOSTED_TEXT_REPLY: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"upstream","choices":[{"text":"answer","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
+
+#[rstest]
+#[case::literal("openai/gpt-oss-20b")]
+#[case::environment("os.environ/TEXT_BASE_MODEL")]
+#[tokio::test]
+async fn configured_base_model_supports_reasoning_on_a_hosted_model(#[case] hint: &str) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let source = format!(
+        "model_list:\n  - model_name: hosted-text\n    litellm_params: {{model: together_ai/custom, base_model: '{hint}', api_base: 'http://{address}/v1', api_key: oracle-key}}\n"
+    );
+    let loaded = ConfigLoader {
+        lookup: BTreeMap::from([(
+            "TEXT_BASE_MODEL".to_owned(),
+            "openai/gpt-oss-20b".to_owned(),
+        )]),
+    }
+    .load(&source)
+    .expect("hosted config");
+    let result = answered(
+        state_for(&loaded),
+        listener,
+        "/v1/completions",
+        r#"{"model":"hosted-text","prompt":"hello","reasoning_effort":"low"}"#,
+        (200, HOSTED_TEXT_REPLY),
+    )
+    .await;
+    assert_eq!(result.status, StatusCode::OK, "{}", result.raw);
+    assert!(result.sent.contains(r#""model":"custom""#));
+    assert!(!result.sent.contains("base_model"));
+}
+
+#[test]
+fn dynamic_deployment_preserves_configured_base_model() {
+    let loaded = config(
+        "model_list:\n  - model_name: hosted-text\n    litellm_params: {model: together_ai/custom, api_key: oracle-key}\n",
+    );
+    let state = state_for(&loaded);
+    let rows = RowInputs::new(
+        &loaded,
+        BTreeMap::new(),
+        Arc::clone(&state.executor.model_cost),
+        Arc::new(azure_runtime::build(&loaded)),
+    );
+    let params = JsonObject::from([(
+        "base_model".to_owned(),
+        Json::Text("openai/gpt-oss-20b".to_owned()),
+    )]);
+    let resolved = rows.resolve(&loaded.model_list[0], &params).unwrap();
+    assert_eq!(resolved.base_model, params.get("base_model").cloned());
+}
 
 #[rstest]
 #[case::direct(r#""base_model":"openai/gpt-oss-20b""#)]

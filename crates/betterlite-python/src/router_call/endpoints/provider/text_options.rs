@@ -28,6 +28,14 @@ use serde_json::Number;
 
 const MOCK_OPTIONS: [&str; 3] = ["mock_response", "mock_tool_calls", "mock_timeout"];
 
+pub(in super::super) fn complete_default(args: &mut RequestMap, defaults: &RequestMap) {
+    let name = "complete_response";
+    args.retain(|key, value| key != name || *value != Json::Null);
+    if let Some(value) = defaults.get(name) {
+        args.entry(name.to_owned()).or_insert_with(|| value.clone());
+    }
+}
+
 // The chat fallback needs the original user message to apply the system prompt once.
 pub(super) fn project_prompt(args: &mut RequestMap) -> Result<Option<Vec<Json>>, GenericError> {
     let instruction = opt_text(args, "litellm_system_prompt")?.filter(|prompt| !prompt.is_empty());

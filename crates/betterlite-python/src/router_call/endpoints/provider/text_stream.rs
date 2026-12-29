@@ -8,12 +8,10 @@ use betterlite_error::{
     dispatch::{DispatchInput, RawException, RawExceptionBody as ErrorBody, dispatch},
     error::{ErrorClass, class_message},
 };
+use betterlite_openai::text_completion_execution::request::prepared::PreparedText;
 use betterlite_openai::{
     chat::deployment::ChatDeployment,
-    text_completion_execution::{
-        CompletionSend, http::open_stream, log::TracingCompletionLog,
-        request::prepared::PreparedText,
-    },
+    text_completion_execution::{CompletionSend, http::open_stream, log::TracingCompletionLog},
     text_completion_stream::shaped_chunk,
     text_completion_transport::{
         error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},

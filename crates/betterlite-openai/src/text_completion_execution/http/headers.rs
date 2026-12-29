@@ -10,18 +10,13 @@ use betterlite_models::headers::affinity::add_provider_affinity_header;
 use http::HeaderValue;
 use indexmap::IndexMap;
 use secrecy::{ExposeSecret, SecretString};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_with::{OneOrMany, serde_as};
 use subtle::ConstantTimeEq as _;
 
-// Borrow the secret for the wire representation without making a plaintext copy.
-#[derive(Serialize)]
-#[serde(remote = "SecretString")]
-struct HeaderText(#[serde(getter = "ExposeSecret::expose_secret")] str);
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(transparent)]
-pub struct HeaderSecret(#[serde(serialize_with = "HeaderText::serialize")] pub SecretString);
+pub struct HeaderSecret(pub SecretString);
 
 impl PartialEq for HeaderSecret {
     fn eq(&self, other: &Self) -> bool {
@@ -56,14 +51,11 @@ impl ScopedHeaders {
     ) -> Result<Headers, CompletionFailure> {
         let mut headers = self.headers.clone().unwrap_or_default();
         headers.extend(extra.cloned().into_iter().flatten());
-        let entries = self.provider_specific_header.iter().flatten();
-        for entry in entries.filter(|entry| {
-            entry
-                .custom_llm_provider
-                .split(',')
-                .any(|scope| scope.trim() == provider)
-        }) {
-            headers.extend(entry.extra_headers.clone());
+        for entry in self.provider_specific_header.iter().flatten() {
+            let mut scopes = entry.custom_llm_provider.split(',');
+            if scopes.any(|scope| scope.trim() == provider) {
+                headers.extend(entry.extra_headers.clone());
+            }
         }
         if params.contains_key("provider_affinity_header") {
             // Affinity needs the existing names to detect a collision, and only returns one new value.
@@ -76,12 +68,11 @@ impl ScopedHeaders {
                 headers.insert(name, HeaderSecret(SecretString::from(value)));
             }
         }
-        check_size(
-            "extra_headers",
-            headers
-                .iter()
-                .map(|(key, value)| key.len().saturating_add(value.0.expose_secret().len())),
-        )?;
+        let lengths = headers.iter().map(|(key, value)| {
+            let bytes = value.0.expose_secret().len();
+            key.len().saturating_add(bytes)
+        });
+        check_size("extra_headers", lengths)?;
         if provider == "text-completion-inception" {
             headers.clear();
         }

@@ -8,6 +8,7 @@ use betterlite_config::sections::deployment_request_params::{self, DeploymentReq
 use betterlite_config::sections::drop_params::{self, DeploymentDropPolicy};
 use betterlite_config::sections::{provider_resolution, xai_oauth_settings};
 use betterlite_config::types::{Config, ModelDeployment};
+use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
@@ -45,6 +46,7 @@ pub(super) struct EntrySections {
     custom_llm_provider: Option<String>,
     drop_policy: DeploymentDropPolicy,
     request_params: DeploymentRequestParams,
+    base_model: Option<Json>,
     use_xai_oauth: bool,
 }
 
@@ -87,10 +89,12 @@ impl EntrySections {
         let identity = &sections.provider_resolution.deployments;
         let drop_policies = &sections.drop_params.policy.deployments;
         let request_parameters = &sections.deployment_request_params.deployments;
+        let pins = sections.vertex_embedding_dispatch.deployments.get(index);
         Self {
             custom_llm_provider: identity.get(index).cloned().flatten(),
             drop_policy: drop_policies.get(index).cloned().unwrap_or_default(),
             request_params: request_parameters.get(index).cloned().unwrap_or_default(),
+            base_model: pins.and_then(|row| row.0.get("base_model")).cloned(),
             use_xai_oauth: sections.xai_oauth_settings.deployments.get(index) == Some(&true),
         }
     }
@@ -122,6 +126,7 @@ impl EntrySections {
             custom_llm_provider: custom_llm_provider.flatten(),
             drop_policy: drop_policies.first().cloned().unwrap_or_default(),
             request_params: request_params.unwrap_or_default(),
+            base_model: litellm_params.get("base_model").cloned(),
             use_xai_oauth: oauth.convert(environment)?.deployments.first() == Some(&true),
         })
     }
@@ -142,6 +147,7 @@ pub(super) fn resolve_entry(
     )?;
     chat.drop_policy = sections.drop_policy;
     chat.request_params = sections.request_params;
+    chat.base_model = sections.base_model;
     prefix_provider(&mut chat, custom_llm_provider);
     let provider = Provider::from_deployment(&chat, inputs.azure);
     if let Ok(Provider::Anthropic(adapter)) = &provider {

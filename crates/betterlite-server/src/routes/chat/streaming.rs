@@ -24,8 +24,9 @@ use betterlite_openai::completion_chat_bridge::{
 };
 use betterlite_openai::text_completion_execution::failure::CompletionFailure;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
+use betterlite_openai::text_completion_execution::request::prepared::PreparedText;
 use betterlite_openai::text_completion_execution::{
-    CompletionCallAnswer, CompletionExecutor, CompletionSend, request::prepared::PreparedText,
+    CompletionCallAnswer, CompletionExecutor, CompletionSend,
 };
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
