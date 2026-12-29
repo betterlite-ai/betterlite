@@ -41,28 +41,7 @@ pub enum CancelTimeout {
 
 impl From<&Settings> for ResourceSdkSettings {
     fn from(settings: &Settings) -> Self {
-        Self {
-            api_base: settings.api_base.clone(),
-            api_version: settings.api_version.clone(),
-            api_key: settings.api_key.clone(),
-            openai_key: settings.openai_key.clone(),
-            azure_key: settings.azure_key.clone(),
-            azure_ad_token: settings.azure_ad_token.clone(),
-            organization: settings.organization.clone(),
-            vertex_project: settings.vertex_project.clone(),
-            vertex_location: settings.vertex_location.clone(),
-            openai_base_url: settings.openai_base_url.clone(),
-            openai_api_base: settings.openai_api_base.clone(),
-            openai_api_key: settings.openai_api_key.clone(),
-            openai_organization: settings.openai_organization.clone(),
-            azure_api_base: settings.azure_api_base.clone(),
-            azure_api_version: settings.azure_api_version.clone(),
-            azure_openai_api_key: settings.azure_openai_api_key.clone(),
-            azure_api_key: settings.azure_api_key.clone(),
-            vertexai_project: settings.vertexai_project.clone(),
-            vertexai_location: settings.vertexai_location.clone(),
-            vertexai_credentials: settings.vertexai_credentials.clone(),
-        }
+        Self::from(settings.clone())
     }
 }
 
