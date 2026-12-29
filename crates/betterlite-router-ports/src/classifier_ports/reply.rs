@@ -1,5 +1,5 @@
 use betterlite_models::decisions::Json;
-use betterlite_router::classifier_verdict::call::response_cost_or_none;
+use betterlite_models::price_fields::decimal_lexeme::parse_decimal_lexeme;
 use betterlite_router::llm_classifier::call::ClassifierReply;
 use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_completion::types::AsyncAnswer;
@@ -92,5 +92,8 @@ fn hidden_cost(fields: &IndexMap<String, Json>) -> Option<Decimal> {
     let Some(Json::Object(hidden)) = fields.get("_hidden_params") else {
         return None;
     };
-    response_cost_or_none(Some(hidden))
+    let Json::Number(cost) = hidden.get("response_cost")? else {
+        return None;
+    };
+    parse_decimal_lexeme(cost.as_str()).ok()
 }

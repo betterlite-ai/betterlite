@@ -116,6 +116,7 @@ fn expected_keys(payload: &[&'static str]) -> Vec<&'static str> {
     let mut expected = CONTROLS.to_vec();
     expected.extend_from_slice(payload);
     expected.push("litellm_session_id");
+    expected.push("litellm_trace_id");
     expected
 }
 
@@ -166,7 +167,10 @@ fn classifier_call(payload: Option<NativePayload>, effort: Option<&str>) -> Clas
             r#"{"originating_request_masked": null, "body": {"model": "gpt-4o"}}"#,
         ),
         turn_off_message_logging: None,
-        session: kwargs(r#"{"litellm_session_id": "session-1"}"#),
+        session: serde_json::from_str(
+            r#"{"litellm_session_id": "session-1", "litellm_trace_id": "trace-1"}"#,
+        )
+        .unwrap(),
     }
 }
 
@@ -249,6 +253,7 @@ async fn classifier_chat_call_sends_the_litellm_request() {
         serde_json::to_string(&call.response_format).unwrap()
     );
     assert_eq!(text(&request, "litellm_session_id"), r#""session-1""#);
+    assert_eq!(text(&request, "litellm_trace_id"), r#""trace-1""#);
 }
 
 #[tokio::test]
@@ -264,6 +269,25 @@ async fn classifier_chat_call_sends_the_reasoning_effort_when_set() {
         expected_keys(&["messages", "response_format", "reasoning_effort"])
     );
     assert_eq!(text(&request, "reasoning_effort"), r#""low""#);
+}
+
+#[tokio::test]
+async fn classifier_json_object() {
+    let router = Recording::new(Answer::Body(CHAT_BODY));
+    let mut call = capability_call(None);
+    call.response_format = ResponseFormat::JsonObject;
+    call.reasoning_effort = Some("medium".to_owned());
+    call.turn_off_message_logging = Some(false);
+    CapabilityCompletion::complete(&classifier(&router), &call)
+        .await
+        .unwrap();
+    let (_, request) = router.only_call();
+    assert_eq!(
+        text(&request, "response_format"),
+        r#"{"type":"json_object"}"#
+    );
+    assert_eq!(text(&request, "reasoning_effort"), r#""medium""#);
+    assert_eq!(text(&request, "turn_off_message_logging"), "false");
 }
 
 #[tokio::test]
@@ -309,10 +333,37 @@ async fn classifier_native_call_goes_to_aresponses() {
     assert_eq!(text(&request, "store"), "false");
     assert_eq!(text(&request, "_require_encrypted_task_support"), "true");
     assert_eq!(text(&request, "reasoning"), r#"{"effort":"low"}"#);
+    assert_eq!(request.get("text"), native().text.as_ref());
     assert_eq!(
         text(&request, "input"),
         serde_json::to_string(&native().input).unwrap()
     );
+}
+
+#[rstest]
+#[case::empty(r#"{"output": []}"#, "")]
+#[case::no_text(
+    r#"{"output":[{"type":"message","content":[{"type":"output_text","text":null},{"type":"refusal","text":"ignored"}]}]}"#,
+    ""
+)]
+#[case::parts_in_order(
+    r#"{"output":[{"type":"message","content":[{"type":"output_text","text":"one"},{"type":"output_text","text":"two"}]},{"type":"message","content":[{"type":"output_text","text":"three"}]}]}"#,
+    "onetwothree"
+)]
+#[tokio::test]
+async fn classifier_native_text(#[case] body: &'static str, #[case] expected: &str) {
+    let router = Recording::new(Answer::Body(body));
+    let mut task = native();
+    task.reasoning = None;
+    let call = classifier_call(Some(task), None);
+    let reply = ClassifierCompletion::complete(&classifier(&router), &call)
+        .await
+        .unwrap();
+    assert_eq!(reply.content, expected);
+    assert_eq!(reply.cost, None);
+    let (_, request) = router.only_call();
+    assert!(!request.contains_key("reasoning"));
+    assert!(!request.contains_key("reasoning_effort"));
 }
 
 #[tokio::test]
@@ -347,6 +398,23 @@ async fn classifier_native_capability_call_adds_max_output_tokens() {
     "x",
     Some(cost("0.0000152587890625"))
 )]
+#[case::precise_cost_and_first_choice(
+    r#"{"choices":[{"message":{"content":"first"}},{"message":{"content":"second"}}],"_hidden_params":{"response_cost":0.001234567890123456789}}"#,
+    "first",
+    Some(cost("0.001234567890123456789"))
+)]
+#[case::integer_cost(
+    r#"{"choices":[{"message":{"content":"x"}}],"_hidden_params":{"response_cost":9007199254740993}}"#,
+    "x",
+    Some(cost("9007199254740993"))
+)]
+#[case::zero_cost(
+    r#"{"choices":[{"message":{}}],"_hidden_params":{"response_cost":0}}"#,
+    "",
+    Some(Decimal::ZERO)
+)]
+#[case::missing_cost(r#"{"choices":[{"message":{}}],"_hidden_params":{}}"#, "", None)]
+#[case::invalid_hidden(r#"{"choices":[{"message":{}}],"_hidden_params":false}"#, "", None)]
 #[case::no_hidden_params(r#"{"choices": [{"message": {"content": "x"}}]}"#, "x", None)]
 #[tokio::test]
 async fn classifier_chat_reply_reads_content_and_cost(
