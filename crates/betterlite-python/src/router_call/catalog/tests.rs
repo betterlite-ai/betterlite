@@ -27,6 +27,7 @@ use super::{NativeRouterCatalog, build, checked, decode};
 use crate::completion::error::NativeError;
 mod catalog_admission;
 mod catalog_indexes;
+mod catalog_weights;
 mod support;
 use self::support::{
     Cooling, LimitDetails, admission_timeout, configured, fixture, initial_settings,
@@ -684,9 +685,7 @@ fn catalog_fallback_weights() {
         catalog.update_settings(chain).unwrap();
         assert_eq!(catalog.available_deployment(py, body).unwrap(), fallback);
         assert_eq!(select_async(&catalog, body).unwrap(), direct);
-        let mapped = r#"{"model":"nick","model_alias_map":{"red":"green"},"request_kwargs":{"_router_weights":{"red":{"a":1},"missing":{"b":1},"green":{"a":1}}}}"#;
-        assert_eq!(catalog.available_deployment(py, mapped).unwrap(), direct);
-        assert_eq!(select_async(&catalog, mapped).unwrap(), direct);
+        catalog_weights::assert_global(py, &mut catalog);
     });
 }
 
