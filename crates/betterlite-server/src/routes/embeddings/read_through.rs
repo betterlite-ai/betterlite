@@ -1,8 +1,7 @@
 use crate::api::llm_api_exception::{self as api, convert::Raised};
-use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::failure_logging::route_exit;
 use crate::routing::{router_weights::Scope, routing_budgets::period_inputs};
-use crate::state::ServerState;
+use crate::{api::request_intake::IntakeCaller, state::ServerState};
 use betterlite_auth::model_grant_intersection::token::GrantToken;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
@@ -29,8 +28,7 @@ use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_end
 use betterlite_openai::chat::{deployment::ChatDeployment, execution::ChatExecutor};
 use betterlite_provider::provider::embedding::Adapter;
 
-use crate::route_read_through::route_with_read_through;
-use crate::routing::router_weights;
+use crate::{route_read_through::route_with_read_through, routing::router_weights};
 
 use super::cached::selected_input_type;
 use super::vertex::{Selected, Settings, resolve, startup_settings};
