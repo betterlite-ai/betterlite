@@ -4,6 +4,7 @@ from typing import Protocol, TypeAlias
 from pydantic import JsonValue
 
 from betterlite._completion.wire import (
+    CHAT,
     CHUNK,
     WireChoice,
     WireChunk,
@@ -62,13 +63,14 @@ def choice_from_wire(choice: WireChoice) -> Choices:
     )
 
 
-def response_from_wire(wire: WireResponse) -> ModelResponse:
-    if wire["object"] == "chat.completion.chunk":
-        return ModelResponse.model_validate(wire)
+def response_from_wire(reply: WireResponse) -> ModelResponse:
+    if reply["object"] == "chat.completion.chunk":
+        return ModelResponse.model_validate(reply)
+    wire = CHAT.validate_python(reply)
     raw_usage = wire.get("usage")
     usage = None if raw_usage is None else usage_from_wire(raw_usage)
     return ModelResponse(
-        id=wire["id"], created=wire["created"], model=wire.get("model"),
+        id=wire["id"], created=wire["created"], model=wire["model"],
         system_fingerprint=wire.get("system_fingerprint"),
         usage=usage,
         choices=[choice_from_wire(choice) for choice in wire["choices"]],
@@ -136,14 +138,16 @@ class CustomStreamWrapper:
     def __iter__(self) -> Iterator[ModelResponseStream]:
         return self
 
-    def _chunk(self, text: str | None) -> ModelResponseStream | None:
-        wire = None if text is None else CHUNK.validate_json(text)
-        if self.pending is not None and (wire is None or "usage" in wire):
+    def _settle(self) -> None:
+        if self.pending is not None:
             params, name, value = self.pending
             params[name] = value
             self.pending = None
-        if wire is None:
-            return None
+
+    def _chunk(self, text: str) -> ModelResponseStream:
+        wire = CHUNK.validate_json(text)
+        if "usage" in wire:
+            self._settle()
         first = not self.sent_first
         self.sent_first = True
         hidden = wire.get("hidden_params")
@@ -156,10 +160,10 @@ class CustomStreamWrapper:
     def __next__(self) -> ModelResponseStream:
         if self.closed:
             raise StopIteration
-        chunk = self._chunk(self.source.next_chunk())
-        if chunk is None:
+        if (text := self.source.next_chunk()) is None:
+            self._settle()
             raise StopIteration
-        return chunk
+        return self._chunk(text)
 
     def __aiter__(self) -> AsyncIterator[ModelResponseStream]:
         return self
@@ -167,10 +171,10 @@ class CustomStreamWrapper:
     async def __anext__(self) -> ModelResponseStream:
         if self.closed:
             raise StopAsyncIteration
-        chunk = self._chunk(await self.source.anext_chunk())
-        if chunk is None:
+        if (text := await self.source.anext_chunk()) is None:
+            self._settle()
             raise StopAsyncIteration
-        return chunk
+        return self._chunk(text)
 
     def close(self) -> None:
         self.closed = True

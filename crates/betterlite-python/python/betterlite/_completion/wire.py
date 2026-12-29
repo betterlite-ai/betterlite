@@ -21,9 +21,8 @@ class WireMessage(TypedDict):
 
 
 class WireChoice(TypedDict):
-    index: NotRequired[int]
-    message: NotRequired[WireMessage]
-    delta: NotRequired[JsonValue]
+    index: int
+    message: WireMessage
     finish_reason: NotRequired[str | None]
     logprobs: NotRequired[JsonValue]
     provider_specific_fields: NotRequired[dict[str, JsonValue] | None]
@@ -43,10 +42,15 @@ class WireUsage(TypedDict):
     completion_tokens_details: NotRequired[dict[str, JsonValue] | None]
 
 
+@with_config(ConfigDict(extra="allow"))
 class WireResponse(TypedDict):
-    id: NotRequired[str]
-    created: NotRequired[int]
-    model: NotRequired[str | None]
+    object: str
+
+
+class WireChat(TypedDict):
+    id: str
+    created: int
+    model: str
     object: str
     choices: list[WireChoice]
     usage: NotRequired[WireUsage]
@@ -93,4 +97,5 @@ class WireChunk(TypedDict):
 
 
 RESPONSE: Final[TypeAdapter[WireResponse]] = TypeAdapter(WireResponse)
+CHAT: Final[TypeAdapter[WireChat]] = TypeAdapter(WireChat)
 CHUNK: Final[TypeAdapter[WireChunk]] = TypeAdapter(WireChunk)
