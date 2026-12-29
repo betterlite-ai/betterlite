@@ -35,7 +35,6 @@ pub(super) fn install(config: &Config, shared: &Shared, executor: &ChatExecutor)
     slot
 }
 
-// Give colliding public IDs unique runtime keys while keeping the settings in file order.
 fn assign_runtime_ids(ids: &mut [String], executor: &ChatExecutor) {
     let mut positions = BTreeMap::<_, Vec<_>>::new();
     for id in ids {

@@ -50,11 +50,14 @@ pub(super) async fn stage(
     Ok(())
 }
 
-pub(super) fn setting<T: DeserializeOwned>(
+pub(super) fn setting<T>(
     chat: &ChatOperation,
     field: &'static str,
     configured: Option<T>,
-) -> Result<Option<T>, OperationError> {
+) -> Result<Option<T>, OperationError>
+where
+    T: DeserializeOwned,
+{
     let value = chat.request.passthrough.get(field).map(Option::deserialize);
     let supplied = value
         .transpose()

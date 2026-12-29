@@ -90,7 +90,6 @@ impl RouterHandle {
     }
 }
 
-// Preserve provider settings and their loaded order, even when two rows have the same typed fields.
 pub(crate) fn restore_chat_params(parts: &mut RouterParts, config: &Config) {
     let declarations = &config.sections.deployment_construction.deployments;
     for (index, entry) in parts.entries.iter_mut().enumerate() {

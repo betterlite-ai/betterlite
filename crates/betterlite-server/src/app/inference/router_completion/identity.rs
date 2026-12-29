@@ -49,8 +49,8 @@ pub(super) fn startup_ids(config: &Config) -> BTreeMap<String, StartupRow> {
                 .get(index)
                 .is_some_and(|entry| entry.db_model == Some(true));
             let params = litellm_params(&chat_params(config, index)?).ok()?;
-            let key = catalog::row_key((id, db_model), &row.model_name, &params)?;
-            Some((key, StartupRow { index }))
+            catalog::row_key((id, db_model), &row.model_name, &params)
+                .map(|key| (key, StartupRow { index }))
         })
         .collect()
 }
@@ -82,12 +82,11 @@ pub(super) fn selected_startup<'rows>(
     id: &str,
     request: &JsonObject,
 ) -> Option<&'rows ChatDeployment> {
-    if request.contains_key(STARTUP_INDEX) {
-        let row = rows.get(position(request)?)?;
-        return (row.model_id == id).then_some(row);
+    if !request.contains_key(STARTUP_INDEX) {
+        return rows.iter().find(|row| row.model_id == id);
     }
-    // The cache picker and direct SDK calls have no router selection.
-    rows.iter().find(|row| row.model_id == id)
+    let selected = rows.get(position(request)?)?;
+    (selected.model_id == id).then_some(selected)
 }
 
 #[derive(Debug, Error)]
