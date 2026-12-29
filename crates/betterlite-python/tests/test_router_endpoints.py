@@ -39,7 +39,7 @@ from betterlite._responses.stream import BaseResponsesAPIStreamingIterator as Re
 from betterlite._router.calls import native_errors
 from betterlite._router.endpoint_table import Answer, BoundCall, answer_from, endpoint_request
 from betterlite._router.endpoints import RouterEndpoints
-from betterlite._text.stream import TextCompletionStreamWrapper
+from betterlite._text.stream import TextCompletionStreamWrapper as TextStream
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.batches._create_retrieve import LiteLLMBatch
 from betterlite.exceptions import APIError, BadRequestError, NotFoundError, RateLimitError, Timeout
@@ -386,9 +386,7 @@ def test_calls_response_stream() -> None:
 
 async def limited_text(server: CompletionServer) -> None:
     router = router_for(server.url, text.TEXT_MODEL, RATE_LIMITED_KEY)
-    adapter: TypeAdapter[TextCompletionStreamWrapper] = TypeAdapter(
-        InstanceOf[TextCompletionStreamWrapper],
-    )
+    adapter: TypeAdapter[TextStream] = TypeAdapter(InstanceOf[TextStream])
     unread = adapter.validate_python(await router.atext_completion("public", "hello", stream=True))
     assert not server.calls
     await unread.aclose()
@@ -409,7 +407,7 @@ def test_calls_text_limited() -> None:
 async def text_parts(router: RouterEndpoints, limits: dict[str, int]) -> list[str | None]:
     options: dict[str, JsonValue] = {"include_usage": True}
     match await router.atext_completion("public", "hello", stream=True, stream_options=options):
-        case TextCompletionStreamWrapper(_hidden_params=hidden) as stream:
+        case TextStream(_hidden_params=hidden) as stream:
             assert hidden["model_id"] == "east"
             headers = JSON_OBJECT.validate_python(hidden["additional_headers"])
             assert headers["x-litellm-model-group"] == "public"
@@ -425,8 +423,8 @@ async def text_parts(router: RouterEndpoints, limits: dict[str, int]) -> list[st
             assert usage.prompt_tokens_details.cached_tokens == 1
             assert usage.completion_tokens_details is not None
             assert usage.completion_tokens_details.reasoning_tokens == 1
-            assert usage.server_tool_use is not None
-            assert usage.server_tool_use.web_search_requests == 1
+            tools = models.ServerToolUse.model_validate(text.USAGE["server_tool_use"])
+            assert usage.server_tool_use == tools
             cache = ("cache_creation_input_tokens", "cache_read_input_tokens")
             for field in (*cache, "inference_geo", "speed"):
                 assert usage[field] == text.USAGE[field]
@@ -447,7 +445,7 @@ def test_calls_chat_text(mode: str) -> None:
             case models.TextCompletionResponse() as answer if mode != "override":
                 expected = text.CHAT_ANSWER if mode == "buffered" else "".join(text.STREAM_PARTS)
                 assert answer.choices[0].text == expected
-            case TextCompletionStreamWrapper() as stream if mode == "override":
+            case TextStream() as stream if mode == "override":
                 asyncio.run(stream.aclose())
             case object():
                 pytest.fail("expected the chat reply as text")
@@ -458,9 +456,11 @@ def test_calls_chat_text(mode: str) -> None:
 @pytest.mark.parametrize("complete", [False, True])
 def test_calls_text_stream(monkeypatch: pytest.MonkeyPatch, *, complete: bool) -> None:
     details: dict[str, JsonValue] = {
-        "prompt_tokens_details": {"cached_tokens": 1},
-        "completion_tokens_details": {"reasoning_tokens": 1},
-        "server_tool_use": {"web_search_requests": 1}, "inference_geo": "us", "speed": "fast",
+        "prompt_tokens_details": {"cached_tokens": 1}, "inference_geo": "us",
+        "completion_tokens_details": {"reasoning_tokens": 1}, "speed": "fast",
+        "server_tool_use": {
+            "web_search_requests": 1, "tool_search_requests": 2, "browser_open_requests": 3,
+        },
         "cache_creation_input_tokens": 1, "cache_read_input_tokens": 1,
     }
     for key, value in details.items():
@@ -470,7 +470,7 @@ def test_calls_text_stream(monkeypatch: pytest.MonkeyPatch, *, complete: bool) -
         router = router_for(server.url, text.TEXT_MODEL, limits=limits)
         expected = [f"hello {part}" for part in text.STREAM_PARTS]
         match router.text_completion("public", "hello", stream=True, complete_response=complete):
-            case TextCompletionStreamWrapper() as stream if not complete:
+            case TextStream() as stream if not complete:
                 assert [part.choices[0].text for part in stream][: len(expected)] == expected
             case models.TextCompletionResponse() as reply if complete:
                 assert reply.choices[0].text == "".join(expected)
