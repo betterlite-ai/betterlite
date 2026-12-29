@@ -16,6 +16,7 @@ import test_native_router_cooldown as cooldown
 from batch_server import parameter_rows
 from completion_server import GOOD_KEY, GOOD_MODEL, CompletionRequest, CompletionServer
 from fastapi.encoders import jsonable_encoder
+from litellm.types.router import RouterRateLimitError as ReferenceLimitError
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import BaseModel, JsonValue
 from test_model_info import REFERENCE_COST
@@ -27,17 +28,13 @@ from betterlite import Router
 from betterlite._completion.arguments import JSON_OBJECT
 from betterlite._native import NativeRouterCatalog
 from betterlite.exceptions import BadRequestError, ServiceUnavailableError
-from betterlite.types.router import (
-    CatalogRow,
-    CustomRoutingStrategyBase,
-    Deployment,
-    ModelGroupInfo,
-    RetryPolicy,
-    RouterRateLimitError,
-    RoutingGroup,
-    RoutingStrategy,
-)
+from betterlite.types import router as catalog
+from betterlite.types.router import Deployment, RetryPolicy, RouterRateLimitError, RoutingGroup
 
+AuthBucket: TypeAlias = Mapping[str, BaseModel | JsonValue | NonRecordingSpan]
+T_co = TypeVar("T_co", covariant=True)
+PREFIXED: Final = {"enable_tag_filtering": True, "tag_routing_prefix": "route:"}
+DEEP: Final[dict[str, JsonValue]] = {"metadata": {"tags": ["deep"]}, "enable_tag_filtering": True}
 provider = cooldown.provider
 METHODS: Final = (
     "set_model_list", "add_deployment", "upsert_deployment", "delete_deployment",
@@ -53,14 +50,27 @@ RANKED_ROWS: Final[list[dict[str, JsonValue]]] = [
     }
     for order, tier in enumerate(("cloud-smart", "deep"), 1)
 ]
-PRODUCTION: Final[CatalogRow] = {
-    "model_name": "prod", "litellm_params": {"model": "openai/gpt-4o"},
-    "model_info": {"id": "prod-1", "supported_environments": ["production"]},
-}
-OTHER_RED: Final[CatalogRow] = {
-    "model_name": "red", "litellm_params": {"model": "openai/gpt-4o-mini"},
-    "model_info": {"id": "two", "access_groups": ["other"]},
-}
+MINI: Final = "openai/gpt-4o-mini"
+GPT: Final = "openai/gpt-4o"
+PARAMS: Final[dict[str, JsonValue]] = {"model": GPT, "api_key": GOOD_KEY}
+POOL: Final = RoutingGroup(group_name="pool", models=["red"], routing_strategy="simple-shuffle")
+PRIORITY: Final = RoutingGroup(
+    group_name="pool", models=["red"], routing_strategy="priority", model_priorities={"red": 1},
+)
+SHUFFLE: Final[list[JsonValue]] = [POOL.model_dump(exclude_none=True)]
+LAR1: Final[list[JsonValue]] = [{**POOL.model_dump(exclude_none=True), "routing_strategy": "lar1"}]
+EXCLUDED: Final[dict[str, JsonValue]] = {"_excluded_deployment_ids": ["red-1"]}
+LATENCY: Final = "latency-based-routing"
+USAGE: Final = "usage-based-routing"
+LEGACY: Final = [USAGE, "provider-budget-routing"]
+REFERENCE_LIMIT: Final[type[ReferenceLimitError]] = ReferenceLimitError
+
+
+def deployment(name: str, key: str, info: dict[str, JsonValue], **params: JsonValue) -> Deployment:
+    return Deployment(
+        model_name=name, model_info={"id": key, **info},
+        litellm_params={"model": GPT, **params},
+    )
 
 
 class Dumpable(Protocol):
@@ -71,7 +81,7 @@ class Dumpable(Protocol):
 class Peer(Protocol):
     max_retries: int | None
     model_names: set[str]
-    model_list: list[CatalogRow]
+    model_list: list[catalog.CatalogRow]
     model_group_alias: dict[str, str]
     model_group_retry_policy: dict[str, Dumpable]
     routing_strategy_args: dict[str, JsonValue]
@@ -99,10 +109,10 @@ class Peer(Protocol):
     def update_settings(
         self, **settings: JsonValue | list[Dumpable] | Mapping[str, JsonValue | Dumpable],
     ) -> None: ...
-
-
-AuthBucket: TypeAlias = Mapping[str, BaseModel | JsonValue | NonRecordingSpan]
-T_co = TypeVar("T_co", covariant=True)
+    def get_available_deployment(self, model: str, **kwargs: JsonValue) -> catalog.CatalogRow: ...
+    async def async_get_available_deployment(
+        self, model: str, request_kwargs: dict[str, JsonValue], **options: JsonValue,
+    ) -> catalog.CatalogRow: ...
 
 
 class Module(Protocol[T_co]):
@@ -116,21 +126,13 @@ PROXY_TYPES: Final[Module[BaseModel]] = importlib.import_module("litellm.proxy._
 
 @pytest.fixture(autouse=False)
 def routers() -> Iterator[tuple[Router, Peer]]:
+    red: dict[str, JsonValue] = {"id": "red-1", "access_groups": ["staff", "free"]}
+    blue: dict[str, JsonValue] = {"id": "blue-1", "access_groups": ["staff"]}
+    team: JsonValue = {"id": "blue-2", "team_id": "team", "team_public_model_name": "public"}
     entries: list[dict[str, JsonValue]] = [
-        {
-            "model_name": "red", "litellm_params": {"model": "openai/gpt-4o", "api_key": GOOD_KEY},
-            "model_info": {"id": "red-1", "access_groups": ["staff", "free"]},
-        },
-        {
-            "model_name": "blue",
-            "litellm_params": {"model": "openai/gpt-4o-mini", "api_key": GOOD_KEY},
-            "model_info": {"id": "blue-1", "access_groups": ["staff"]},
-        },
-        {
-            "model_name": "blue",
-            "litellm_params": {"model": "openai/gpt-4o", "api_key": GOOD_KEY},
-            "model_info": {"id": "blue-2", "team_id": "team", "team_public_model_name": "public"},
-        },
+        {"model_name": "red", "litellm_params": PARAMS.copy(), "model_info": red},
+        {"model_name": "blue", "litellm_params": {**PARAMS, "model": MINI}, "model_info": blue},
+        {"model_name": "blue", "litellm_params": PARAMS.copy(), "model_info": team},
     ]
     prices = deepcopy(REFERENCE_COST.model_cost)
     reference = REFERENCE.Router(deepcopy(entries))
@@ -155,7 +157,6 @@ def test_signature(name: str) -> None:
 def test_read_lists(routers: tuple[Router, Peer]) -> None:
     router, reference = routers
     compare_catalog(router, reference)
-    assert router.get_model_names() == reference.get_model_names()
     assert router.get_model_names(team_id="team") == reference.get_model_names("team")
     assert router.get_model_ids("blue") == reference.get_model_ids("blue")
     ids = router.get_model_ids(exclude_team_models=True)
@@ -178,7 +179,7 @@ def test_read_lookup(routers: tuple[Router, Peer]) -> None:
     group, expected = router.get_model_group_info("red"), reference.get_model_group_info("red")
     assert group is not None
     assert expected is not None
-    assert group.__class__ is ModelGroupInfo
+    assert group.__class__ is catalog.ModelGroupInfo
     assert group.model_dump() == expected.model_dump()
     assert not router.has_model_id("red")
     assert router.get_deployment("missing") is None
@@ -227,6 +228,7 @@ def compare_catalog(router: Router, reference: Peer) -> None:
     assert router.model_list == reference.model_list
     assert router.model_names == reference.model_names
     assert router.get_model_list() == reference.get_model_list()
+    assert router.get_model_names() == reference.get_model_names()
     assert router.get_model_ids() == reference.get_model_ids()
     assert router.get_model_access_groups() == reference.get_model_access_groups()
 
@@ -234,10 +236,7 @@ def compare_catalog(router: Router, reference: Peer) -> None:
 def test_write_deployments(routers: tuple[Router, Peer], provider: CompletionServer) -> None:
     router, reference = routers
     params = {"model": f"openai/{GOOD_MODEL}", "api_base": provider.url, "api_key": GOOD_KEY}
-    new = Deployment(
-        model_name="green", litellm_params=params,
-        model_info={"id": "live", "access_groups": ["x"]},
-    )
+    new = deployment("green", "live", {"access_groups": ["x"]}, **params)
     peer = MODELS.Deployment(**new.model_dump(exclude_none=True))
     added, expected = router.add_deployment(new), reference.add_deployment(peer)
     assert added is not None
@@ -265,9 +264,7 @@ def test_write_deployments(routers: tuple[Router, Peer], provider: CompletionSer
 
 def test_write_replace(routers: tuple[Router, Peer]) -> None:
     router, reference = routers
-    rows: list[dict[str, JsonValue]] = [
-        {"model_name": "new", "litellm_params": {"model": "openai/gpt-4o", "api_key": GOOD_KEY}}
-    ]
+    rows: list[dict[str, JsonValue]] = [{"model_name": "new", "litellm_params": PARAMS.copy()}]
     router.set_model_list(rows)
     reference.set_model_list(rows)
     compare_catalog(router, reference)
@@ -378,17 +375,12 @@ def test_settings_order(routers: tuple[Router, Peer]) -> None:
 
 def test_settings_groups(routers: tuple[Router, Peer]) -> None:
     router, reference = routers
-    groups: list[JsonValue] = [
-        {"group_name": "pool", "models": ["red"], "routing_strategy": "simple-shuffle"}
-    ]
-    router.update_settings(routing_groups=groups, model_group_alias={"alias": "red"})
-    reference.update_settings(routing_groups=groups, model_group_alias={"alias": "red"})
-    assert router.get_model_list() == reference.get_model_list()
-    assert router.get_model_names() == reference.get_model_names()
-    assert router.model_list == reference.model_list
+    router.update_settings(routing_groups=SHUFFLE, model_group_alias={"alias": "red"})
+    reference.update_settings(routing_groups=SHUFFLE, model_group_alias={"alias": "red"})
+    compare_catalog(router, reference)
     assert router.get_available_deployment("pool")["model_info"]["id"] == "red-1"
     assert router.get_available_deployment("alias")["model_info"]["id"] == "red-1"
-    router.update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED)
+    router.update_settings(routing_strategy=catalog.RoutingStrategy.LATENCY_BASED)
     reference.update_settings(routing_strategy="latency-based-routing")
     assert router.routing_strategy == "latency-based-routing"
     compare_settings(router, reference)
@@ -397,29 +389,22 @@ def test_settings_groups(routers: tuple[Router, Peer]) -> None:
 def test_select(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
     direct = router.get_available_deployment("red", input="hello")
-    assert direct["model_name"] == "red"
-    assert direct["model_info"]["id"] == "red-1"
+    assert (direct["model_name"], direct["model_info"]["id"]) == ("red", "red-1")
     result = asyncio.run(router.async_get_available_deployment(
         "blue", {"_router_weights": {"blue": {"blue-2": 1}}},
         messages=[{"role": "user", "content": "hi"}],
     ))
-    assert result["model_name"] == "blue"
-    assert result["model_info"]["id"] == "blue-1"
-    name = "openai/gpt-4o-mini"
-    router.add_deployment(Deployment(
-        model_name=name, litellm_params={"model": "openai/gpt-4o"}, model_info={"id": "shadow"},
-    ))
-    assert router.get_available_deployment(name)["model_info"]["id"] == "shadow"
-    chosen = router.get_available_deployment(
-        "openai/gpt-4o-mini", specific_deployment=True, request_kwargs={},
-    )
+    assert (result["model_name"], result["model_info"]["id"]) == ("blue", "blue-1")
+    router.add_deployment(deployment(MINI, "shadow", {}))
+    assert router.get_available_deployment(MINI)["model_info"]["id"] == "shadow"
+    chosen = router.get_available_deployment(MINI, specific_deployment=True, request_kwargs={})
     assert chosen["model_info"]["id"] == "blue-1"
 
 
 def test_select_custom(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
     with pytest.raises(NotImplementedError) as error:
-        router.set_custom_routing_strategy(CustomRoutingStrategyBase())
+        router.set_custom_routing_strategy(catalog.CustomRoutingStrategyBase())
     assert str(error.value) == (
         "set_custom_routing_strategy is not supported by betterlite: "
         "custom routing strategies written in Python cannot run inside the native router"
@@ -440,12 +425,8 @@ def reserved() -> Deployment:
         {"start": "00:00", "end": "12:00", "timezone": "UTC", "team_ids": ["team"]},
         {"start": "12:00", "end": "00:00", "timezone": "UTC", "team_ids": ["team"]},
     ]
-    return Deployment(
-        model_name="private", litellm_params={"model": "openai/gpt-4o"},
-        model_info={
-            "id": "private-1", "created_at": "2026-01-02T03:04:05Z", "access_windows": windows,
-        },
-    )
+    info: dict[str, JsonValue] = {"created_at": "2026-01-02T03:04:05Z", "access_windows": windows}
+    return deployment("private", "private-1", info)
 
 
 def test_write_timestamps(routers: tuple[Router, Peer], reserved: Deployment) -> None:
@@ -463,11 +444,10 @@ def test_write_timestamps(routers: tuple[Router, Peer], reserved: Deployment) ->
 
 def test_settings_models(routers: tuple[Router, Peer]) -> None:
     router, reference = routers
-    group = RoutingGroup(group_name="pool", models=["red"], routing_strategy="simple-shuffle")
     policy = RetryPolicy(DefaultRetries=1)
-    router.update_settings(routing_groups=[group], model_group_retry_policy={"red": policy})
+    router.update_settings(routing_groups=[POOL], model_group_retry_policy={"red": policy})
     reference.update_settings(
-        routing_groups=[MODELS.RoutingGroup(**group.model_dump())],
+        routing_groups=[MODELS.RoutingGroup(**POOL.model_dump())],
         model_group_retry_policy={"red": MODELS.RetryPolicy(DefaultRetries=1)},
     )
     compare_settings(router, reference)
@@ -502,27 +482,22 @@ def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_settings_group_validation(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
-    router.update_settings(routing_groups=[
-        RoutingGroup(group_name="pool", models=["red"], routing_strategy="simple-shuffle"),
-    ])
+    router.update_settings(routing_groups=[POOL])
     before = router.get_settings()["routing_groups"]
+    invalid = RoutingGroup(
+        group_name="bad", models=["blue"], routing_strategy=LATENCY,
+        routing_strategy_args={"ttft_percentile": 1.5},
+    )
     with pytest.raises(ValueError, match="ttft_percentile"):
-        router.update_settings(routing_groups=[RoutingGroup(
-            group_name="bad", models=["blue"], routing_strategy="latency-based-routing",
-            routing_strategy_args={"ttft_percentile": 1.5},
-        )])
+        router.update_settings(routing_groups=[invalid])
     assert router.get_settings()["routing_groups"] == before
-    assert router.get_available_deployment("pool")["model_info"]["id"] == "red-1"
+    assert_selection(router, "pool", {}, "red-1")
 
 
 def test_write_shadowing(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
-    router.update_settings(routing_groups=[
-        RoutingGroup(group_name="pool", models=["red"], routing_strategy="simple-shuffle"),
-    ])
-    router.add_deployment(Deployment(
-        model_name="pool", litellm_params={"model": "openai/gpt-4o"}, model_info={"id": "real"},
-    ))
+    router.update_settings(routing_groups=[POOL])
+    router.add_deployment(deployment("pool", "real", {}))
     assert router.get_model_list("pool") == [router.get_model_info("real")]
     assert router.get_available_deployment("pool")["model_info"]["id"] == "real"
     router.delete_deployment("real")
@@ -566,21 +541,18 @@ def assert_selection(
 def test_select_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("LITELLM_ENVIRONMENT", "production")
     router = Router()
-    router.add_deployment(Deployment(**deepcopy(PRODUCTION)))
+    router.add_deployment(deployment("prod", "prod-1", {"supported_environments": ["production"]}))
     assert_selection(router, "prod", {}, "prod-1")
     router.set_model_list([{
         "model_name": "pool", "litellm_params": {"model": "openai/gpt-4o"},
         "model_info": {"id": "staging", "supported_environments": ["staging"]},
     }, {"model_name": "red", "litellm_params": {"model": "openai/gpt-4o"}}])
-    router.update_settings(routing_groups=[RoutingGroup(
-        group_name="pool", models=["red"], routing_strategy="priority", model_priorities={"red": 1},
-    )])
+    router.update_settings(routing_groups=[PRIORITY])
     assert router.get_available_deployment("pool")["model_name"] == "red"
 
 
 @pytest.mark.parametrize(("name", "target"), [
-    ("private", "private"), ("nick", "private"), ("missing", "private"),
-    ("private-1", "openai/gpt-4o"),
+    ("private", "private"), ("nick", "private"), ("missing", "private"), ("private-1", GPT),
 ])
 def test_select_reservation(
     routers: tuple[Router, Peer], reserved: Deployment, name: str, target: str,
@@ -603,7 +575,7 @@ def test_select_reservation(
 @pytest.fixture(autouse=False)
 def red_pair(routers: tuple[Router, Peer]) -> Router:
     router, _ = routers
-    router.add_deployment(Deployment(**deepcopy(OTHER_RED)))
+    router.add_deployment(deployment("red", "two", {"access_groups": ["other"]}, model=MINI))
     return router
 
 
@@ -643,24 +615,19 @@ def test_select_exclusions(
 
 
 def test_select_override(red_pair: Router) -> None:
-    red_pair.update_settings(routing_groups=[
-        RoutingGroup(group_name="pool", models=["red"], routing_strategy="usage-based-routing"),
-    ])
-    weights: dict[str, JsonValue] = {"_router_weights": {"pool": {"two": 1}}}
-    default = red_pair.get_available_deployment("pool", request_kwargs=weights)
-    assert default["model_info"]["id"] == "red-1"
-    assert red_pair.get_available_deployment(
-        "pool", request_kwargs={**weights, "routing_strategy": "simple-shuffle"},
-    )["model_info"]["id"] == "two"
-    red_pair.update_settings(routing_groups=[], routing_strategy="usage-based-routing")
-    scoped: dict[str, JsonValue] = {"_router_weights": {"red": {"two": 1}}}
-    assert red_pair.get_available_deployment(
-        "red", request_kwargs={**scoped, "routing_strategy": "simple-shuffle"},
-    )["model_info"]["id"] == "two"
+    group = RoutingGroup(group_name="pool", models=["red"], routing_strategy=USAGE)
+    red_pair.update_settings(routing_groups=[group])
+    pick = red_pair.get_available_deployment
+    args: dict[str, JsonValue | catalog.RoutingStrategy] = {"_router_weights": {"pool": {"two": 1}}}
+    assert pick("pool", request_kwargs=args.copy())["model_info"]["id"] == "red-1"
+    args["routing_strategy"] = "simple-shuffle"
+    assert pick("pool", request_kwargs=args.copy())["model_info"]["id"] == "two"
+    red_pair.update_settings(routing_groups=[], routing_strategy=USAGE)
+    args["_router_weights"] = {"red": {"two": 1}}
+    assert pick("red", request_kwargs=args.copy())["model_info"]["id"] == "two"
     red_pair.update_settings(routing_strategy="simple-shuffle")
-    result = asyncio.run(red_pair.async_get_available_deployment(
-        "red", {**scoped, "routing_strategy": RoutingStrategy.USAGE_BASED_ROUTING},
-    ))
+    args["routing_strategy"] = catalog.RoutingStrategy.USAGE_BASED_ROUTING
+    result = asyncio.run(red_pair.async_get_available_deployment("red", args))
     assert result["model_info"]["id"] == "red-1"
 
 
@@ -696,13 +663,85 @@ def test_write_provider_warning(router_log: pytest.LogCaptureFixture) -> None:
     assert "resolves to provider 'openai'" in router_log.text
 
 
-def test_select_empty_fallback(routers: tuple[Router, Peer]) -> None:
-    router, _ = routers
-    router.update_settings(fallbacks=[{"*": ["red"]}])
-    options: dict[str, JsonValue] = {"_excluded_deployment_ids": ["red-1"]}
-    with pytest.raises(RouterRateLimitError) as exhausted:
-        asyncio.run(router.async_get_available_deployment("missing", options))
-    assert exhausted.value.model == "red"
+@pytest.mark.parametrize("package", ["betterlite", "litellm"])
+class TestSelection:
+    router: Router | Peer
+    error: type[RouterRateLimitError | ReferenceLimitError]
+
+    @pytest.fixture(autouse=True)
+    def configure(self, routers: tuple[Router, Peer], package: str) -> None:
+        ours = package == "betterlite"
+        self.router = routers[0] if ours else routers[1]
+        self.error = RouterRateLimitError if ours else REFERENCE_LIMIT
+        row = deployment("red", "red-1", {}, api_key=GOOD_KEY, tpm=1)
+        self.router.set_model_list([row.model_dump(exclude_none=True)])
+        fallbacks: list[JsonValue] = [{"*": ["red"]}]
+        self.router.update_settings(fallbacks=fallbacks)
+
+    @contextmanager
+    def rejects(self, expected: str) -> Iterator[Router | Peer]:
+        with pytest.RaisesExc[RouterRateLimitError | ReferenceLimitError](self.error) as caught:
+            yield self.router
+        assert caught.value.model == expected
+        assert f"Passed model={expected}." in str(caught.value)
+
+    @pytest.mark.parametrize("name", ["missing", "nick", "pool", GPT])
+    def test_select_sync_empty(self, name: str) -> None:
+        aliases: dict[str, JsonValue] = {"nick": "red", GPT: "red"}
+        self.router.update_settings(model_group_alias=aliases, routing_groups=SHUFFLE)
+        if name == "nick":
+            self.router.update_settings(fallbacks=[])
+        pick = self.router.get_available_deployment
+        with self.rejects("red" if name in {"missing", "nick"} else name):
+            pick(name, specific_deployment=name == GPT, request_kwargs=EXCLUDED.copy())
+
+    @pytest.mark.parametrize(("name", "settings"), [
+        ("missing", {"routing_groups": LAR1}), ("missing", {"routing_strategy": LATENCY}),
+        ("missing", {"routing_strategy": LATENCY, "model_group_alias": {"red": "purple"}}),
+        ("missing", {"routing_strategy": "cost-based-routing"}),
+        (GPT, {"routing_strategy": "cost-based-routing", "model_group_alias": {GPT: "red"}}),
+    ], ids=["lar1", "latency", "aliased-fallback", "cost", "specific-cost"])
+    def test_select_sync_rejection(self, name: str, settings: dict[str, JsonValue]) -> None:
+        self.router.update_settings(**settings)
+        text = "hello" if name == GPT else "many words"
+        with self.rejects("red" if name == "missing" else name) as router:
+            router.get_available_deployment(
+                name, specific_deployment=name == GPT, input=text, request_kwargs={},
+            )
+
+    @pytest.mark.parametrize("name", ["missing", "nick"])
+    def test_select_empty_fallback(self, name: str) -> None:
+        self.router.update_settings(model_group_alias={"nick": "missing"})
+        with self.rejects("red") as router:
+            asyncio.run(router.async_get_available_deployment(name, EXCLUDED.copy()))
+
+    @pytest.mark.parametrize("target", [None, "missing", "red"])
+    def test_select_async_rejection(self, target: str | None) -> None:
+        router = self.router
+        name = "missing" if target is None else "nick"
+        router.update_settings(model_group_alias={} if target is None else {"nick": target})
+        if target == "red":
+            router.update_settings(routing_groups=LAR1)
+        else:
+            router.update_settings(routing_strategy=LATENCY)
+            healthy = asyncio.run(router.async_get_available_deployment(name, {}, input="hello"))
+            assert healthy["model_info"]["id"] == "red-1"
+        with self.rejects(name):
+            asyncio.run(router.async_get_available_deployment(name, {}, input="many words"))
+
+    @pytest.mark.parametrize("strategy", LEGACY)
+    def test_select_delegated_empty(self, strategy: str) -> None:
+        self.router.update_settings(routing_strategy=strategy, routing_groups=SHUFFLE)
+        healthy = asyncio.run(self.router.async_get_available_deployment("missing", {}))
+        assert healthy["model_info"]["id"] == "red-1"
+        with self.rejects("red") as router:
+            asyncio.run(router.async_get_available_deployment("missing", EXCLUDED.copy()))
+
+    @pytest.mark.parametrize("strategy", LEGACY)
+    def test_select_delegated_none(self, strategy: str) -> None:
+        self.router.update_settings(routing_strategy=strategy, routing_groups=LAR1)
+        with self.rejects("red") as router:
+            asyncio.run(router.async_get_available_deployment("missing", {}))
 
 
 @pytest.fixture(autouse=False)
@@ -749,20 +788,13 @@ def ranked_router() -> Router:
     return router
 
 
-DEEP: Final[dict[str, JsonValue]] = {"metadata": {"tags": ["deep"]}, "enable_tag_filtering": True}
-
-
 @pytest.mark.parametrize(("settings", "options", "expected"), [
     ({"enable_tag_filtering": False}, {"metadata": {"tags": ["deep"]}}, "cloud-smart"),
     ({"routing_strategy": "usage-based-routing"}, DEEP, "cloud-smart"),
     ({"enable_tag_filtering": False}, DEEP, "deep"),
     ({"enable_tag_filtering": True}, {"metadata": {"tags": ["deep"]}}, "deep"),
     ({"enable_tag_filtering": True}, {"metadata": {"tags": ["other", "deep"]}}, "deep"),
-    (
-        {"enable_tag_filtering": True, "tag_routing_prefix": "route:"},
-        {"metadata": {"tags": ["route:deep"]}},
-        "deep",
-    ),
+    (PREFIXED, {"metadata": {"tags": ["route:deep"]}}, "deep"),
 ])
 def test_select_tags(
     ranked_router: Router, settings: dict[str, JsonValue], options: dict[str, JsonValue],
@@ -776,10 +808,7 @@ def test_select_tags(
 def test_select_usage() -> None:
     router = Router()
     for name, limit in (("a", 1), ("b", 1000)):
-        router.add_deployment(Deployment(
-            model_name="pool", model_info={"id": name},
-            litellm_params={"model": "openai/gpt-4o", "tpm": limit},
-        ))
+        router.add_deployment(deployment("pool", name, {}, tpm=limit))
     router.update_settings(routing_strategy="usage-based-routing")
     assert router.get_available_deployment("pool", input="hello")["model_info"]["id"] == "a"
     kwargs_only = router.get_available_deployment("pool", request_kwargs={"input": "many words"})
@@ -796,7 +825,7 @@ def test_select_usage() -> None:
     finally:
         betterlite.disable_token_counter = saved
     router.delete_deployment("b")
-    router.update_settings(routing_strategy="latency-based-routing", fallbacks=[{"*": ["pool"]}])
+    router.update_settings(routing_strategy=LATENCY, fallbacks=[{"*": ["pool"]}])
     with pytest.raises(RouterRateLimitError):
         router.get_available_deployment("pool", input="many words")
     healthy = asyncio.run(router.async_get_available_deployment("missing", {}, input="hello"))
@@ -808,12 +837,8 @@ def test_select_usage() -> None:
         "pool", {"_encrypted_content_affinity_pinned": True}, input="many words",
     ))
     assert pinned == healthy
-    router.update_settings(
-        routing_strategy="simple-shuffle",
-        routing_groups=[RoutingGroup(
-            group_name="slow", models=["pool"], routing_strategy="latency-based-routing",
-        )],
-    )
+    slow = RoutingGroup(group_name="slow", models=["pool"], routing_strategy=LATENCY)
+    router.update_settings(routing_strategy="simple-shuffle", routing_groups=[slow])
     with pytest.raises(RouterRateLimitError):
         router.get_available_deployment("unknown", input="many words")
     fallback = asyncio.run(router.async_get_available_deployment("unknown", {}, input="many words"))
@@ -839,10 +864,7 @@ def test_select_sync_cost(routers: tuple[Router, Peer]) -> None:
 
 def test_select_search() -> None:
     router = Router()
-    router.add_deployment(Deployment(
-        model_name="plain", litellm_params={"model": "openai/gpt-4o"},
-        model_info={"id": "a", "supports_web_search": False},
-    ))
+    router.add_deployment(deployment("plain", "a", {"supports_web_search": False}))
     options: dict[str, JsonValue] = {"tools": [{"type": "web_search"}]}
     assert router.get_available_deployment("plain", request_kwargs=options)["model_name"] == "plain"
     with pytest.raises(RouterRateLimitError):
@@ -869,26 +891,21 @@ def test_select_missing_target(routers: tuple[Router, Peer], target: str) -> Non
 
 def test_select_errors(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
-    router.add_deployment(Deployment(
-        model_name="paused", litellm_params={"model": "openai/gpt-4o"},
-        model_info={"id": "paused-1", "blocked": True},
-    ))
+    router.add_deployment(deployment("paused", "paused-1", {"blocked": True}))
     with pytest.raises(ServiceUnavailableError) as blocked:
         router.get_available_deployment("paused-1")
-    assert blocked.value.status_code == HTTPStatus.SERVICE_UNAVAILABLE
-    with pytest.raises(ServiceUnavailableError) as unavailable:
+    with pytest.raises(ServiceUnavailableError) as awaited:
         asyncio.run(router.async_get_available_deployment("paused-1", {}))
-    assert unavailable.value.status_code == HTTPStatus.SERVICE_UNAVAILABLE
-    assert unavailable.value.model == blocked.value.model == "openai/gpt-4o"
+    assert awaited.value.status_code == blocked.value.status_code == HTTPStatus.SERVICE_UNAVAILABLE
+    assert awaited.value.model == blocked.value.model == "openai/gpt-4o"
     with pytest.raises(RouterRateLimitError) as exhausted:
         router.get_available_deployment("paused")
-    assert exhausted.value.type == "rate_limit_error"
     assert exhausted.value.cooldown_list == []
     assert exhausted.value.model == "paused"
     assert exhausted.value.enable_pre_call_checks is False
     with pytest.raises(RouterRateLimitError) as empty:
         asyncio.run(router.async_get_available_deployment("paused", {}))
-    assert empty.value.type == "rate_limit_error"
+    assert empty.value.type == exhausted.value.type == "rate_limit_error"
     assert empty.value.cooldown_time == exhausted.value.cooldown_time
     router.update_settings(routing_strategy="lar1")
     with pytest.raises(ServiceUnavailableError):
@@ -918,19 +935,14 @@ def test_settings_clear(routers: tuple[Router, Peer]) -> None:
 def test_settings_priority_alias(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
     old = RoutingGroup(group_name="old", models=["red"], routing_strategy="simple-shuffle")
-    new = RoutingGroup(
-        group_name="pool", models=["red"], routing_strategy="priority", model_priorities={"red": 1},
-    )
     router.update_settings(routing_groups=[old])
     with pytest.raises(ValueError, match="Priority"):
-        router.update_settings(routing_groups=[new], model_group_alias={"pool": "blue"})
+        router.update_settings(routing_groups=[PRIORITY], model_group_alias={"pool": "blue"})
     assert router.get_available_deployment("old")["model_info"]["id"] == "red-1"
     assert router.get_available_deployment("pool")["model_info"]["id"] == "blue-1"
-    router.update_settings(model_group_alias=None, routing_groups=[new])
+    router.update_settings(model_group_alias=None, routing_groups=[PRIORITY])
     assert router.get_available_deployment("pool")["model_info"]["id"] == "red-1"
-    router.add_deployment(Deployment(
-        model_name="pool", litellm_params={"model": "openai/gpt-4o"}, model_info={"id": "real"},
-    ))
+    router.add_deployment(deployment("pool", "real", {}))
     assert router.get_available_deployment("pool")["model_info"]["id"] == "real"
     with pytest.raises(ValueError, match="Priority"):
         router.update_settings(routing_strategy="usage-based-routing")
@@ -940,12 +952,8 @@ def test_settings_priority_alias(routers: tuple[Router, Peer]) -> None:
 
 def test_select_lar1_override(red_pair: Router) -> None:
     for key, tier in (("red-1", "cloud-smart"), ("two", "deep")):
-        red_pair.upsert_deployment(Deployment(
-            model_name="red", litellm_params={"model": "openai/gpt-4o"},
-            model_info={"id": key, "type": tier},
-        ))
-    group = RoutingGroup(group_name="pool", models=["red"], routing_strategy="simple-shuffle")
-    red_pair.update_settings(routing_strategy="lar1", routing_groups=[group])
+        red_pair.upsert_deployment(deployment("red", key, {"type": tier}))
+    red_pair.update_settings(routing_strategy="lar1", routing_groups=[POOL])
     options: dict[str, JsonValue] = {
         "metadata": {"lar1": {"confidence": 0.99}}, "routing_strategy": "simple-shuffle",
         "_router_weights": {"pool": {"red-1": 1}},
@@ -963,22 +971,17 @@ def test_select_lar1_override(red_pair: Router) -> None:
 def test_select_group_tags(
     ranked_router: Router, policy: dict[str, JsonValue], expected: str, *, default_enabled: bool,
 ) -> None:
-    ranked_router.add_deployment(Deployment(
-        model_name="pool", model_info={"id": "policy", **policy},
-        litellm_params={"model": "openai/gpt-4o", "order": 3},
-    ))
+    ranked_router.add_deployment(deployment("pool", "policy", policy, order=3))
     virtual = RoutingGroup(group_name="virtual", models=["pool"], routing_strategy="simple-shuffle")
     ranked_router.update_settings(enable_tag_filtering=default_enabled, routing_groups=[virtual])
     options: dict[str, JsonValue] = {"metadata": {"tags": ["deep"]}}
-    answer = asyncio.run(ranked_router.async_get_available_deployment("pool", options))
+    select = ranked_router.async_get_available_deployment
+    answer = asyncio.run(select("pool", options))
     assert answer["model_info"]["id"] == expected
-    expanded = asyncio.run(ranked_router.async_get_available_deployment("virtual", options))
+    expanded = asyncio.run(select("virtual", options))
     assert expanded["model_info"]["id"] == ("deep" if default_enabled else "cloud-smart")
-    provider = "openai/gpt-4o"
-    ranked_router.update_settings(model_group_alias={provider: "pool"})
-    specific = asyncio.run(ranked_router.async_get_available_deployment(
-        provider, options, specific_deployment=True,
-    ))
+    ranked_router.update_settings(model_group_alias={GPT: "pool"})
+    specific = asyncio.run(select(GPT, options, specific_deployment=True))
     assert specific["model_info"]["id"] == expanded["model_info"]["id"]
 
 
@@ -991,10 +994,7 @@ def test_select_tag_errors(
     tags: list[JsonValue], metadata: dict[str, JsonValue], *, allow: bool,
 ) -> None:
     router = Router()
-    router.add_deployment(Deployment(
-        model_name="pool", model_info={"id": "only", "allow_fail_open": allow},
-        litellm_params={"model": "openai/gpt-4o", "tags": tags},
-    ))
+    router.add_deployment(deployment("pool", "only", {"allow_fail_open": allow}, tags=tags))
     router.update_settings(enable_tag_filtering=True, tag_routing_prefix="route:")
     with pytest.raises(ValueError, match="tags configuration"):
         asyncio.run(router.async_get_available_deployment("pool", {"metadata": metadata}))

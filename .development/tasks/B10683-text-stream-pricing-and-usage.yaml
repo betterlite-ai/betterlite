@@ -1,0 +1,141 @@
+id: B10683
+title: "Routed atext_completion streams use deployment prices, forward chat options and project final usage"
+description: |-
+  B10618 (#4792) routed text streams through the shared executor. B10662
+  added deferred opening and response assembly. Its blocked report left
+  three gaps for Router.atext_completion with stream=true.
+
+  In provider/text_stream/assembly.rs, read_prices and Logging::response_cost
+  reduce deployment token prices to flat input, output and cache rates.
+  Keep tiered_pricing and output_cost_per_reasoning_token from the selected
+  deployment. Reuse betterlite-models token pricing with the assembled usage.
+  Select one tier by prompt_tokens for the whole call. Charge reasoning
+  tokens separately from ordinary output. Preserve reported cost, cache
+  rates, duration pricing and the catalog fallback for unpriced deployments.
+
+  For a chat model, chat_handoff currently returns only messages and
+  complete_response. Forward the effective stream, stream_options and
+  sampling options to chat completion. Give TextCompletionStreamWrapper
+  the same stream_options. Call arguments override deployment defaults,
+  including explicit false. Keep complete_response independent of usage.
+
+  In TextStream::finalize, project usage from the same assembled response
+  the deployment callback receives. A provider can report usage after the
+  finish reason. Keep the token details and cost through projection. With
+  no stream_options, the handler updates the returned finish chunk's hidden
+  usage at exhaustion. With include_usage=true it sends one separate usage
+  chunk. Explicit false requests neither form of projection.
+scope:
+  paths:
+    - crates/betterlite-python/src/router_call/endpoints/provider/text_stream.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/text_stream/**
+    - crates/betterlite-python/src/router_call/endpoints/provider/response_usage.rs
+    - crates/betterlite-python/src/router_call/endpoints/provider/response_usage/tests.rs
+    - crates/betterlite-python/src/router_call/endpoints/tests/text_stream.rs
+    - crates/betterlite-python/src/router_call/endpoints/tests/text_stream/**
+    - crates/betterlite-python/tests/test_router_text_stream.py
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10040-L10044
+    why: Non-null custom prices on litellm_params override the deployment's model_info fields.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L803-L812
+    why: A tier table or a reasoning token rate qualifies a cost map entry as priced.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L850-L858
+    why: Custom pricing selects the priced router_model_id before the shared model name.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/cost_calculator.py#L745-L754
+    why: The generic provider path passes the usage block to token pricing for tiered models.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/tiered_pricing.py#L44-L55
+    why: Positive prompt counts match start < count <= end in sorted order and fall back to the last tier.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/utils.py#L350-L398
+    why: One priced tier supplies the call's rates. Its output rate backs up a missing tier reasoning rate.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/utils.py#L1251-L1288
+    why: Without a tier override the ordinary reasoning rate falls back to the completion rate.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/llm_cost_calc/utils.py#L1417-L1461
+    why: The calculator uses reported text tokens or the remaining completion count and bills reasoning once.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L8961-L8968
+    why: A numeric reported cost survives assembly. Only a positive computed cost fills a missing cost.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L5054-L5074
+    why: The selected deployment supplies defaults and request kwargs win on the async text call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7546-L7555
+    why: text_completion keeps supplied stream, stream_options and sampling parameters.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7653-L7671
+    why: A known OpenAI chat model keeps its model name and completion receives messages, kwargs and optional parameters.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/main.py#L7418-L7433
+    why: atext_completion wraps the async stream with the effective stream_options.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L411-L412
+    why: Only an explicit include_usage=true enables a separate usage chunk.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2017-L2048
+    why: The handler keeps usage in history, strips it from outgoing deltas and remembers the finish chunk's hidden fields when options are absent.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2105-L2110
+    why: Exhaustion assembles the provider history with messages and the logging object.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2126-L2135
+    why: The final report takes the assembled usage object with its details and cost.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/streaming_handler.py#L2146-L2159
+    why: Final usage replaces provisional hidden usage when options are absent. A requested public report is returned once.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L7344-L7365
+    why: Text conversion copies the first choice and passes through usage only for include_usage=true.
+dod:
+  - text: >-
+      In endpoint_text_stream_pricing route to a deployment with different prices
+      from the catalog. Set tiers (0,3] and (3,10] with distinct rates. For
+      3 prompt and 9 completion tokens including 4 reasoning tokens, use first-tier
+      input, output and reasoning rates of 0.001, 0.002 and 0.005. Assert final
+      usage.cost=0.033 for 3 input, 5 text and 4 reasoning tokens and total_tokens=12.
+      In the same table expect 0.033 for the same flat deployment rates and
+      0.021 when the tier omits its reasoning rate and uses its output rate.
+      See cost_calculator.py:850-858 and llm_cost_calc/utils.py:350-398,1417-1461.
+    proof: [text-stream-tests, response-usage-tests]
+  - text: >-
+      In test_chat_stream_options route a string prompt to a chat deployment
+      with stream_options.include_usage=true. Pass temperature=0 and stream=true.
+      Parameterize an omitted usage override and an explicit false. Assert one
+      /v1/chat/completions request with the user message, temperature, stream
+      and effective stream_options. Check the same stream_options on the text
+      wrapper and a final usage report only in the inherited case.
+      See router.py:5054-5074 and main.py:7418-7433,7546-7549,7653-7671.
+    proof: [python-text-stream, text-stream-tests]
+  - text: >-
+      In endpoint_text_stream_final send text, a separate stop, then a usage-only
+      frame with 3 prompt tokens, 9 completion tokens, 4 reasoning tokens and
+      cost 0.25 before [DONE]. Drain the stream. With no options check the
+      finish chunk's hidden usage after assembly. With include_usage=true check
+      exactly one subsequent report with the same counts, details and cost.
+      With false check neither appears. Each case records 12 TPM once and keeps
+      usage off the wrapper's route metadata. See streaming_handler.py:2017-2048,
+      2126-2135,2146-2159 and utils.py:7361-7365.
+    proof: [text-stream-tests, response-usage-tests, generic-attempts-tests, text-transport-tests]
+checks:
+  optional: []
+  commands:
+    - id: text-stream-tests
+      why: routed text streams lose deployment prices or project incomplete usage after the finish reason
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::endpoints::tests::(endpoint_text_stream|endpoint_buffered_usage|endpoint_direct_text_stream|text_usage_)/)'
+    - id: response-usage-tests
+      why: changes to the shared counter alter existing response usage estimates
+      run: >-
+        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::endpoints::provider::response_usage::tests::/)'
+    - id: generic-attempts-tests
+      why: the deployment callback counts usage before the final report or counts a stream twice
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^router_caches::tests::generic_attempts::/)'
+    - id: text-transport-tests
+      why: the text transport drops late reports or exposes raw usage on intermediate chunks
+      run: >-
+        cargo nextest run --locked -p betterlite-openai --no-tests=fail -E 'test(/^text_completion_transport::tests::/)'
+    - id: python-text-stream
+      why: the chat request and Python text wrapper disagree about inherited or overridden stream options
+      run: >-
+        uv build --wheel --out-dir target/python-wheel crates/betterlite-python && LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm --with "$(ls target/python-wheel/betterlite-*.whl)" pytest crates/betterlite-python/tests/test_router_text_stream.py
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10662 owns stream opening, disconnect handling and empty histories.
+  - Leave blocking text_completion, direct calls and unrelated routed endpoints unchanged.
+pitfalls:
+  - A tier's explicit zero reasoning rate wins over the output rate.
+  - The text wrapper reads its own stream_options even when the chat provider received the right options.
+  - B10662 includes tests/text_stream/options.rs in the parent endpoint test module through tests/text_stream.rs.
+review_level: standard
+budget:
+  max_changed_lines: 450
+  max_new_expects: 0
