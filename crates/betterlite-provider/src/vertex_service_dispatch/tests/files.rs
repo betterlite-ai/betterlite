@@ -79,17 +79,20 @@ async fn metadata_and_delete_use_only_the_prepared_bucket() {
     assert!(receipt.deleted);
     assert_eq!(receipt.id, ID);
     let calls = fixture.transport.seen();
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].method, Method::GET);
-    assert_eq!(calls[1].method, Method::DELETE);
-    for call in calls {
-        assert_eq!(
-            call.url,
-            "https://storage.googleapis.com/storage/v1/b/docs/o/litellm-vertex-files%2Ff"
-        );
-        assert_eq!(call.authorization, "Bearer tok-reader");
-        assert!(call.sensitive);
-    }
+    let [get, removal] = calls.as_slice() else {
+        panic!("expected metadata followed by deletion");
+    };
+    assert_eq!(get.method, Method::GET);
+    assert_eq!(removal.method, Method::DELETE);
+    assert_eq!(
+        get.url,
+        "https://storage.googleapis.com/storage/v1/b/docs/o/litellm-vertex-files%2Ff"
+    );
+    assert_eq!(removal.url, get.url);
+    assert_eq!(get.authorization, "Bearer tok-reader");
+    assert_eq!(removal.authorization, get.authorization);
+    assert!(get.sensitive);
+    assert!(removal.sensitive);
 }
 
 struct TextModel;

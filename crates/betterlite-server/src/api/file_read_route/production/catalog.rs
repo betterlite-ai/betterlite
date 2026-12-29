@@ -93,7 +93,7 @@ impl CredentialSource for ConfigCatalog {
         Ok(self.deployment(model_id).map(|row| {
             let mut fields = credentials(row);
             if matches!(fields.get("custom_llm_provider"), Some(Json::Text(name)) if name == "vertex_ai")
-                && let Some(index) = rows.iter().position(|item| ptr::eq(item, row))
+                && let Some(index) = rows.iter().position(|item| ptr::addr_eq(item, row))
             {
                 fields.insert(SLOT.to_owned(), Json::Text(index.to_string()));
             }

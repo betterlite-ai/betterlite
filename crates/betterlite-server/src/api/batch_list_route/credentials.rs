@@ -43,7 +43,7 @@ impl CredentialSource for RouteCatalog<'_> {
         Ok(self.deployment(model_id).map(|row| {
             let mut fields = credentials_for_deployment(row);
             if provider_name(&row.provider) == "vertex_ai"
-                && let Some(index) = rows.iter().position(|item| ptr::eq(item, row))
+                && let Some(index) = rows.iter().position(|item| ptr::addr_eq(item, row))
                 && let Some(vertex) = deployment_fields(&self.server.config, index)
             {
                 fields.extend(vertex);
