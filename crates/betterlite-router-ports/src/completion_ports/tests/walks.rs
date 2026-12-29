@@ -12,6 +12,7 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::fallback_attempts::hops::HopSource as _;
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
+use betterlite_router::fallback_plans::chains::resolve_for_lookup_groups;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::routing_timeouts::error::TimeoutError;
@@ -31,7 +32,9 @@ use super::support::{
     Cooling, Services, chat_request, cooled_walk, entry, lock, parts, server_error, text,
     two_deployments, with_backup,
 };
-use crate::completion_ports::chains::{OrderCache, Ordered, ParsedChains, resolve};
+use crate::completion_ports::chains::{
+    ChainState, NestedChains, OrderCache, Ordered, ParsedChains, resolve,
+};
 use crate::completion_ports::errors::{EXCLUDED_IDS, integer, object};
 use crate::completion_ports::fallback_helpers::{AttemptKind, Source};
 use crate::completion_ports::fallback_support::NameTables;
@@ -784,18 +787,18 @@ fn assert_storage(cache: &OrderCache, held: &[Ordered]) {
     }
     for Ordered {
         levels: array,
-        model: _,
-        offset: _,
+        model,
+        offset,
     } in held
     {
+        assert!(!model.is_empty());
+        assert!(*offset <= array.len());
         allocations.insert(array.as_ptr(), array.len());
     }
     assert_eq!(allocations.len(), 1);
     let slots: usize = allocations.values().sum();
-    assert!(
-        slots.saturating_add(held.len())
-            <= 8_usize.saturating_mul(usize::try_from(LEVELS).unwrap())
-    );
+    let limit = 8_usize.saturating_mul(usize::try_from(LEVELS).unwrap());
+    assert!(slots.saturating_add(held.len()) <= limit);
 }
 
 #[test]
@@ -837,4 +840,160 @@ fn single_level_has_no_retry(#[case] deployments: &[Option<i64>]) {
     let mut cache = OrderCache::default();
     let hop = cache.remaining("web", deployments, Some(0));
     assert_eq!(hop.targets().count(), 0);
+}
+
+const FIRST: &str = r#"["missing",{"tags":["web"],"model":"web"}]"#;
+const LATER: &str = r#"["missing",{"model":"web","tags":["web"]}]"#;
+const MESSAGES: &str = r#"["web",{"messages":[{"role":"user","content":"q"}],"model":"other"}]"#;
+const OVERRIDES: &str = r#"[{"tags":["web"],"model":"other"},{"model":"b","messages":[{"role":"user","content":"q"}]}]"#;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Mode {
+    Absent,
+    Unresolved,
+    Direct,
+    Specific,
+    Generic,
+}
+
+fn selected(
+    chains: &ParsedChains,
+    field: &str,
+    groups: &[&str],
+    tables: &NameTables,
+) -> (Mode, Json) {
+    if chains.client_format {
+        let direct = ParsedChains::client_targets(chains.fallbacks.as_deref());
+        let wire = serde_json::to_string(direct.as_ref()).unwrap();
+        return (Mode::Direct, json(&wire));
+    }
+    let list = match field {
+        WINDOW => &chains.context_window,
+        POLICY => &chains.content_policy,
+        _ => &chains.fallbacks,
+    };
+    if list.as_deref().map(<[_]>::len).is_none() {
+        return (Mode::Absent, Json::Null);
+    }
+    let names = tables.names();
+    let attempts = AttemptedTargets::default();
+    let ChainState::Resolved(found) = resolve(list.as_deref(), groups, &names, &attempts) else {
+        return (Mode::Unresolved, Json::Null);
+    };
+    let keys = list.as_deref().unwrap_or_default();
+    let matched = resolve_for_lookup_groups(keys, groups, &names).unwrap();
+    let mode = if matched.generic {
+        Mode::Generic
+    } else {
+        Mode::Specific
+    };
+    (mode, json(&serde_json::to_string(&found.targets).unwrap()))
+}
+
+const WEB: (Mode, &str) = (Mode::Specific, r#"["web"]"#);
+const BACKUP: (Mode, &str) = (Mode::Specific, r#"["b"]"#);
+const UNRESOLVED: (Mode, &str) = (Mode::Unresolved, "null");
+const NAMES: &str = r#"["a","b"]"#;
+const REGULAR: &str = "fallbacks";
+const WINDOW: &str = "context_window_fallbacks";
+const POLICY: &str = "content_policy_fallbacks";
+
+#[rstest]
+#[case::absent("primary", REGULAR, "null", (Mode::Absent, "null"))]
+#[case::empty_list("primary", REGULAR, "[]", UNRESOLVED)]
+#[case::names("primary", REGULAR, NAMES, (Mode::Direct, NAMES))]
+#[case::overrides("tags", REGULAR, OVERRIDES, (Mode::Direct, OVERRIDES))]
+#[case::timeout_only(
+    "primary", REGULAR,
+    r#"[{"timeout":2}]"#,
+    (Mode::Direct, r#"[{"model":"primary","timeout":2}]"#)
+)]
+#[case::one_override(
+    "primary", REGULAR,
+    r#"[{"model":"a"},{"tags":["web"]}]"#,
+    (Mode::Direct, r#"[{"model":"a"},{"model":"a","tags":["web"]}]"#)
+)]
+#[case::list_param("model", REGULAR, r#"[{"model":["web"]}]"#, WEB)]
+#[case::group_map(
+    "primary", REGULAR,
+    r#"[{"primary":["a",{"model":"b","messages":[{"role":"user","content":"q"}]}]}]"#,
+    (Mode::Specific, r#"["a",{"model":"b","messages":[{"role":"user","content":"q"}]}]"#)
+)]
+#[case::no_match("primary", REGULAR, r#"[{"other":["a"]}]"#, UNRESOLVED)]
+#[case::first_key("tags", REGULAR, FIRST, WEB)]
+#[case::later_key("tags", REGULAR, LATER, (Mode::Specific, r#"["missing"]"#))]
+#[case::unmatched_object("primary", REGULAR, r#"["web",{"model":"missing"}]"#, WEB)]
+#[case::unmatched_messages("primary", REGULAR, MESSAGES, WEB)]
+#[case::two_groups("primary", REGULAR, r#"[{"z":["a"],"primary":["b"]}]"#, UNRESOLVED)]
+#[case::first_exact(
+    "primary",
+    REGULAR,
+    r#"["a",{"primary":["b"]},{"primary":["c"]},"d"]"#,
+    BACKUP
+)]
+#[case::exact_empty("primary", REGULAR, r#"["a",{"primary":[]},{"*":["b"]}]"#, (Mode::Specific, "[]"))]
+#[case::last_name(
+    "openai/gpt-4",
+    REGULAR,
+    r#"["a","b",{"gpt-4":["c"]},{"*":["d"]}]"#,
+    BACKUP
+)]
+#[case::stripped(
+    "openai/gpt-4",
+    REGULAR,
+    r#"[{"gpt-4":["a"]},{"gpt-4":["b"]},{"*":["c"]}]"#,
+    BACKUP
+)]
+#[case::prefixed("gpt-4", REGULAR, r#"[{"*":["a"]},{"openai/gpt-4":["b"]}]"#, BACKUP)]
+#[case::wildcard("primary", REGULAR, r#"[{"*":["a"]},{"*":["b"]}]"#, (Mode::Generic, r#"["b"]"#))]
+#[case::later_group("tier primary", REGULAR, r#"[{"*":["a"]},{"primary":["b"]}]"#, BACKUP)]
+#[case::early_name(
+    "tier primary", REGULAR,
+    r#"["a",{"primary":["b"]}]"#,
+    (Mode::Specific, r#"["a"]"#)
+)]
+#[case::window("tags", WINDOW, r#"[{"tags":["web"],"model":"other"}]"#, WEB)]
+#[case::policy("primary", POLICY, NAMES, BACKUP)]
+fn request_fallbacks(
+    #[case] lookup: &str,
+    #[case] field: &str,
+    #[case] wire: &str,
+    #[case] result: (Mode, &str),
+) {
+    let groups: Vec<_> = lookup.split_whitespace().collect();
+    let model = *groups.last().unwrap();
+    let fields = match field {
+        WINDOW => ["null", wire, "null"],
+        POLICY => ["null", "null", wire],
+        _ => [wire, "null", "null"],
+    };
+    let run = run_of(chat_request(model), fields);
+    let source = walk_source(&run);
+    let tables = NameTables::new(&source.snapshot);
+    let expected = (result.0, json(result.1));
+    assert_eq!(selected(&source.chains, field, &groups, &tables), expected);
+    let mut nested = NestedChains::default();
+    let mut chains = ParsedChains::new(&run_of(chat_request(model), ["null"; 3])).unwrap();
+    let mut targets = Arc::default();
+    let mut request = chat_request(model);
+    let reverse = match wire {
+        FIRST => Some((LATER, "missing")),
+        LATER => Some((FIRST, "web")),
+        _ => None,
+    };
+    if let Some((other, answer)) = reverse {
+        request.insert(field.to_owned(), json(other));
+        nested.apply(&mut chains, &mut targets, &request).unwrap();
+        assert_eq!(
+            selected(&chains, field, &groups, &tables),
+            (Mode::Specific, Json::List(models(&[answer])))
+        );
+    }
+    request.insert(field.to_owned(), json(wire));
+    nested.apply(&mut chains, &mut targets, &request).unwrap();
+    assert_eq!(selected(&chains, field, &groups, &tables), expected);
+    if chains.client_format {
+        let direct = serde_json::to_string(targets.as_ref()).unwrap();
+        assert_eq!(json(&direct), expected.1);
+    }
 }

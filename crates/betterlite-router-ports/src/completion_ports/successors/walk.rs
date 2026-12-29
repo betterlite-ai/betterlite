@@ -1,5 +1,6 @@
+use std::borrow::Cow;
 use std::mem;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::sections::fallback_plans::chains::{FallbackTarget, ParameterizedTarget};
@@ -20,6 +21,7 @@ use rand::Rng;
 
 use super::{Next, Ordered, Successors, weighted};
 use crate::call_ports::fallbacks::WalkErrors;
+use crate::completion_ports::chains::OrderCache;
 use crate::completion_ports::fallback_helpers::retain_failure;
 
 // A weighted retry may return its own error or resume the original failure and its provider details.
@@ -113,6 +115,36 @@ where
     run_async_fallback(source, successors, hop, &mut branch, random).await
 }
 
+impl OrderCache {
+    pub(crate) fn remaining(
+        &mut self,
+        group: &str,
+        levels: &[Option<i64>],
+        current: Option<i64>,
+    ) -> Ordered {
+        let mut orders: Vec<_> = levels.iter().flatten().copied().collect();
+        orders.sort_unstable();
+        orders.dedup();
+        let [lowest, _, ..] = orders.as_slice() else {
+            return Ordered::default();
+        };
+        let skip = current.unwrap_or(*lowest);
+        let offset = orders.partition_point(|level| *level <= skip);
+        let shared = if let Some(existing) = self.levels.get(orders.as_slice()) {
+            Arc::clone(existing)
+        } else {
+            let added = Arc::<[i64]>::from(orders);
+            self.levels.insert(Arc::clone(&added));
+            added
+        };
+        Ordered {
+            levels: shared,
+            model: group.to_owned(),
+            offset,
+        }
+    }
+}
+
 impl Ordered {
     pub(crate) fn targets(&self) -> impl Iterator<Item = FallbackTarget> {
         self.levels.iter().skip(self.offset).map(|level| {
@@ -125,17 +157,11 @@ impl Ordered {
     }
 }
 
-enum HopTarget<'hop> {
-    Order(FallbackTarget),
-    External(&'hop FallbackTarget),
-}
+struct HopTarget<'hop>(Cow<'hop, FallbackTarget>);
 
 impl TargetRef for HopTarget<'_> {
     fn target(&self) -> &FallbackTarget {
-        match self {
-            Self::Order(target) => target,
-            Self::External(target) => target,
-        }
+        &self.0
     }
 }
 
@@ -143,8 +169,9 @@ fn walk_targets<'hop>(
     ordered: &'hop Ordered,
     shared: &'hop [FallbackTarget],
 ) -> Box<dyn Iterator<Item = HopTarget<'hop>> + Send + 'hop> {
-    let levels = ordered.targets().map(HopTarget::Order);
-    Box::new(levels.chain(shared.iter().map(HopTarget::External)))
+    let levels = ordered.targets().map(Cow::Owned);
+    let external = shared.iter().map(Cow::Borrowed);
+    Box::new(levels.chain(external).map(HopTarget))
 }
 
 #[async_trait]
