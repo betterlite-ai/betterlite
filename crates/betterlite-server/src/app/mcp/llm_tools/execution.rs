@@ -92,12 +92,6 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
     }
     async fn call_tool(&self, call: &ToolRequest<'_>) -> Result<CallToolResult, ExecuteError> {
         let guard = convert(&call.context.guardrail_context).map_err(transport)?;
-        let scan = HeaderSanitizeContext {
-            upstream_credential_names: &self.credential_names(),
-            identity_header_names: &self.identity_headers,
-            custom_key_header_name: self.key_header.as_deref(),
-            client_side_auth_header_name: &self.settings.header_name,
-        };
         let services = self.services().map_err(transport)?;
         let request = ToolCall::<Ports> {
             server_name: call.server_name,
@@ -113,7 +107,7 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
                 Arc::<GuardrailLogWriter>::clone(&self.writer)
             }),
             guardrail_context: Some(&guard),
-            header_context: &scan,
+            header_context: &HeaderSanitizeContext::from(&self.scan),
             client_ip: None,
             root_path: &services.upstream.clients.settings.scalar_root_path,
             progress: None,

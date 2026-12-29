@@ -133,12 +133,7 @@ where
             source: Some(input.list_tools_log_source),
             trace_id: input.litellm_trace_id,
             tags: Some(&tags),
-            header_policy: HeaderSanitizeContext {
-                upstream_credential_names: &adapter.credential_names(),
-                identity_header_names: &adapter.identity_headers,
-                custom_key_header_name: adapter.key_header.as_deref(),
-                client_side_auth_header_name: &adapter.settings.header_name,
-            },
+            header_policy: HeaderSanitizeContext::from(&adapter.scan),
         };
         Box::pin(services.model_tools(&request, log)).await
     } else {

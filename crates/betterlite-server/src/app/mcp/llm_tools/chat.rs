@@ -62,7 +62,11 @@ pub(super) fn loop_failure(error: ChatMcpError) -> ChatFailure {
     match error {
         ChatMcpError::Completion(source) => ChatFailure::Route(source),
         ChatMcpError::Timeout(_) => ChatFailure::Route(ChatError::Timeout),
-        other => failure(other),
+        ChatMcpError::Execute(_)
+        | ChatMcpError::Followup(_)
+        | ChatMcpError::Assembly(_)
+        | ChatMcpError::Limit(_)
+        | ChatMcpError::Record(_) => failure(error),
     }
 }
 fn plan_input(
@@ -98,8 +102,8 @@ impl McpLlmTools<Json> {
         self.snapshot(&area).await;
         let caller = GatewayCaller {
             key: self.key.as_deref().cloned(),
-            key_header: self.key_header.clone(),
-            credentials: self.credential_names(),
+            key_header: self.scan.custom_key_header_name.clone(),
+            credentials: self.scan.upstream_credential_names.clone(),
         };
         let runner = area.chat.as_ref().map_err(failure)?.with_ports(
             self.clone(),
@@ -134,9 +138,11 @@ impl ChatMcpCall {
         ports.key = Some(Arc::new(step.hooked.hooks.key.clone()));
         let start = Instant::now();
         let (runner, caller) = ports.runner(deployment.timeout).await?;
-        let plan = runner.plan(&input).await.map_err(|error| match error {
-            CompletionCallError::Dispatch(source) => source,
-            other => DispatchError::from(failure(other)),
+        let plan = runner.plan(&input).await.map_err(|error| {
+            if let CompletionCallError::Dispatch(source) = error {
+                return source;
+            }
+            DispatchError::from(failure(error))
         })?;
         if plan.mode == CallMode::Direct {
             return Ok(Arc::clone(ordinary));

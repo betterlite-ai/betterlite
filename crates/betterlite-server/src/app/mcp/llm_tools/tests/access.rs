@@ -1,3 +1,8 @@
+use super::super::listing::ListingError;
+use super::{
+    McpLlmTools, McpState, McpToolListing, ToolListingRequest, ToolsetCatalog, ToolsetLookup,
+    ToolsetLookupRequest, UserAPIKeyAuth,
+};
 use super::{
     Record, RecordingProxyHooks, boot, caller, install_hooks_service, logging_wiring, post_gateway,
     proxy_logging,
@@ -5,7 +10,11 @@ use super::{
 use crate::app::inference::router_completion::router_completion;
 use axum::http::StatusCode;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_core::api::responses_mcp_selection::ports::McpServerRegistry as _;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_server_mcp::mcp::{
+    ops_listing::error::OperationsError, ops_scoping::denial::Denial,
+};
 use rstest::rstest;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
@@ -231,7 +240,6 @@ fn typed_tool_failures() {
 #[case::generated(None)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gateway_call_id(#[case] parent: Option<&str>) {
-    use super::{McpLlmTools, McpState};
     use betterlite_models::decisions::Json;
     use betterlite_sdk::mcp_loop::{GatewayCaller, gateway_context};
 
@@ -262,6 +270,61 @@ async fn gateway_call_id(#[case] parent: Option<&str>) {
     assert!(plan.discovery.is_some());
     let context = gateway_context(&plan, gateway).unwrap();
     assert_eq!(context.call_id.as_deref(), parent);
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restricted_key_discovers_nothing() {
+    let record = Arc::default();
+    let mut tasks = JoinSet::new();
+    let (_app, state) = boot(&record, &mut tasks).await;
+    let mut ports = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
+    ports.key = Some(Arc::new(caller(
+        r#"{"user_id":"viewer","object_permission":{"object_permission_id":"test-row","mcp_servers":["other"]}}"#,
+    )));
+    ports.snapshot(&McpState::shared(&state)).await;
+    assert_eq!(ports.registered_servers().len(), 1);
+    assert!(!ToolsetCatalog::has_database(&ports));
+    assert!(!McpToolListing::has_database(&ports));
+    let auth = ports.key.as_deref();
+    let lookup = ToolsetLookupRequest {
+        auth,
+        name: "alpha",
+    };
+    assert_eq!(
+        ports.lookup_toolset(&lookup).await.unwrap(),
+        ToolsetLookup::Missing
+    );
+    let request = ToolListingRequest {
+        auth,
+        permissions: None,
+        servers: None,
+        mcp_auth_header: None,
+        mcp_server_auth_headers: None,
+        raw_headers: None,
+        litellm_trace_id: None,
+        request_tags: &[],
+        log_list_tools_to_spendlogs: true,
+        list_tools_log_source: "responses",
+    };
+    assert!(ports.list_tools(&request).await.unwrap().is_empty());
+    let names = [String::from("alpha")];
+    let restricted = ToolListingRequest {
+        servers: Some(&names),
+        ..request
+    };
+    assert!(matches!(
+        ports.list_tools(&restricted).await,
+        Err(ListingError::Operations(OperationsError::Scope(
+            Denial::Forbidden { detail }
+        ))) if detail.error.contains("alpha")
+    ));
+    assert!(record.actions.lock().unwrap().is_empty());
     logging_wiring::Slot::wiring(&state)
         .unwrap()
         .pipeline

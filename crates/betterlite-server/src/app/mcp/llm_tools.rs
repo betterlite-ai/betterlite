@@ -6,7 +6,11 @@ pub(crate) mod logging;
 mod ports;
 mod tests;
 
-use super::{rest::tools::Ports, state::McpState};
+use super::{
+    rest::tools::{Ports, scan_settings},
+    state::McpState,
+};
+use crate::api::mcp_rest_tools::ScanSettings;
 use crate::state::{ServerState, shared::Shared};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::responses_mcp_execute::Settings;
@@ -38,16 +42,12 @@ pub(crate) struct McpLlmTools<A = UserAPIKeyAuth> {
     id: fn() -> Uuid,
     pub(crate) key: Option<Arc<UserAPIKeyAuth>>,
     pub(crate) settings: DiscoverySettings,
-    pub(crate) key_header: Option<String>,
-    identity_headers: Vec<String>,
+    pub(crate) scan: ScanSettings,
     marker: PhantomData<A>,
 }
 impl<A> McpLlmTools<A> {
     pub(crate) fn from_state(state: &ServerState) -> Self {
         let sections = &state.config.sections;
-        let headers = &sections.request_headers;
-        let names = headers.user_header_name.iter();
-        let mapped = headers.user_header_mappings.iter().map(|m| &m.header_name);
         let tags = SelectionSettings {
             separator: sections.mcp_env_values.prefix_separator.clone(),
             short_prefix_enabled: sections.mcp_gateway_env.short_tool_prefix,
@@ -71,8 +71,7 @@ impl<A> McpLlmTools<A> {
                 header_name: sections.mcp_client_side_auth.header_name.clone(),
                 tags,
             },
-            key_header: sections.auth_headers.custom_key_header_name.clone(),
-            identity_headers: names.chain(mapped).cloned().collect(),
+            scan: scan_settings(state),
         }
     }
     // Completion targets can be installed before the MCP area mounts. Avoid keeping Shared alive through its router.
@@ -99,12 +98,11 @@ impl<A> McpLlmTools<A> {
         });
         let live = area.core.registry.servers.read().await;
         self.servers = live.get_registry().into_iter().cloned().collect();
-    }
-    pub(crate) fn credential_names(&self) -> Vec<String> {
-        self.servers
+        self.scan.upstream_credential_names = self
+            .servers
             .iter()
             .flat_map(|server| server.fields.extra_headers.iter().flatten().cloned())
             .chain([self.settings.header_name.clone()])
-            .collect()
+            .collect();
     }
 }

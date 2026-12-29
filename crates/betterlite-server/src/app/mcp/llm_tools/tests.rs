@@ -264,6 +264,7 @@ mcp_servers:
     )
     .unwrap();
     let mut servers = json!({"alpha":{"server_id":"alpha","transport":"http","url":format!("http://{addr}/mcp"),"available_on_public_internet":true,"allow_all_keys":false}});
+    servers["alpha"]["extra_headers"] = json!(["x-extra"]);
     servers["alpha"]["max_concurrent_requests"] = json!(1);
     if record.fail {
         servers["alpha"]["timeout"] = json!(1.0_f64);
@@ -478,51 +479,6 @@ async fn chat_tool_failure() {
         *record.actions.lock().unwrap(),
         ["list", "model", "call", "model"]
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn restricted_key_discovers_nothing() {
-    let record = Arc::default();
-    let mut tasks = JoinSet::new();
-    let (_app, state) = boot(&record, &mut tasks).await;
-    let mut ports = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
-    let fields = serde_json::from_str(r#"{"user_id":"viewer","object_permission":{"object_permission_id":"test-row","mcp_servers":["other"]}}"#).unwrap();
-    ports.key = Some(Arc::new(
-        UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap(),
-    ));
-    ports.snapshot(&McpState::shared(&state)).await;
-    assert_eq!(ports.registered_servers().len(), 1);
-    assert!(!ToolsetCatalog::has_database(&ports));
-    assert!(!McpToolListing::has_database(&ports));
-    let auth = ports.key.as_deref();
-    let lookup = ToolsetLookupRequest {
-        auth,
-        name: "alpha",
-    };
-    assert_eq!(
-        ports.lookup_toolset(&lookup).await.unwrap(),
-        ToolsetLookup::Missing
-    );
-    let request = ToolListingRequest {
-        auth,
-        permissions: None,
-        servers: None,
-        mcp_auth_header: None,
-        mcp_server_auth_headers: None,
-        raw_headers: None,
-        litellm_trace_id: None,
-        request_tags: &[],
-        log_list_tools_to_spendlogs: true,
-        list_tools_log_source: "responses",
-    };
-    assert!(ports.list_tools(&request).await.unwrap().is_empty());
-    assert!(record.actions.lock().unwrap().is_empty());
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -783,10 +739,9 @@ async fn registry_and_headers() {
         .unwrap();
     assert_eq!(server.fields.server_id, "alpha");
     let headers = BTreeMap::from([(String::from("x-extra"), String::from("per-key"))]);
-    server.fields.extra_headers = Some(headers.keys().cloned().collect());
-    ports.servers = Arc::from([server.clone()]);
+    ports.snapshot(&area).await;
     assert_eq!(
-        ports.credential_names(),
+        ports.scan.upstream_credential_names,
         ["x-extra", "x-company-credential"]
     );
     let secrets = raw(Some(&headers));

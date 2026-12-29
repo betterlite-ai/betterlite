@@ -46,8 +46,6 @@ use betterlite_server_mcp::mcp::tool_listing::alerts::CatalogAlerts;
 use betterlite_server_mcp::mcp::{
     catalog_guard::{guard::CallerContext, types::MCPTool},
     ops_listing::{Operations, Request, error::OperationsError, logging::ListingLog},
-};
-use betterlite_server_mcp::mcp::{
     tool_call::{
         ToolCall, ToolCalls, credentials::OAuthRead, error::DispatchError, resolve::Lookup,
     },
@@ -123,18 +121,18 @@ impl Ports {
             .headers
             .raw
             .iter()
-            .map(|(key, value)| (key.clone(), value.expose_secret().to_owned()))
+            .map(|(name, value)| (name.clone(), value.expose_secret().to_owned()))
             .collect();
         let scan = self.scan().await;
         let facts = key
             .map(CallerFacts::read)
             .transpose()
             .map_err(|error| OperationsError::Service(RestAccessError::Port(error.to_string())))?;
-        let caller = facts.map(|facts| CallerContext {
-            user_id: facts.user_id,
-            team_id: facts.team_id,
-            end_user_id: facts.end_user_id,
-            api_key_hash: facts.api_key_hash,
+        let caller = facts.map(|identity| CallerContext {
+            user_id: identity.user_id,
+            team_id: identity.team_id,
+            end_user_id: identity.end_user_id,
+            api_key_hash: identity.api_key_hash,
         });
         let mut logging = guard::catalog_log(self, &hook, &headers, &scan);
         logging.caller = caller.as_ref();
@@ -222,7 +220,7 @@ impl Ports {
         })
     }
 }
-fn scan_settings(state: &ServerState) -> ScanSettings {
+pub(in crate::app::mcp) fn scan_settings(state: &ServerState) -> ScanSettings {
     let sections = &state.config.sections;
     let headers = &sections.request_headers;
     let mapped = headers
