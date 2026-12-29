@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use betterlite_config::loader::ConfigLoader;
+use betterlite_config::loader::{ConfigError, ConfigLoader};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_http_fixture::reply::reply;
@@ -30,7 +30,9 @@ use crate::app::inference::evals::tests::capture;
 use crate::app::inference::router_completion::tests::state_from;
 use crate::health_readiness::tests::support::LogBuffer;
 use crate::routes::tests::{self as routes, state_for};
+use crate::server::ServerError;
 use crate::server::inputs::StartupOutputs;
+use crate::server::shared_state::SharedStateError;
 use crate::state::ServerState;
 
 mod live_strategies;
@@ -73,6 +75,38 @@ fn config(yaml: &str) -> Config {
     }
     .load(yaml)
     .unwrap()
+}
+
+#[tokio::test]
+async fn catalog_start_keeps_key_errors() {
+    let state = state_for(&config("model_list: []"));
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    parts.entries = serde_json::from_str(
+        r#"[{"model_name":"from-db","model_info":{"unknown_catalog_key":"private"},
+             "litellm_params":{"model":"auto_router/adaptive_router",
+             "adaptive_router_config":{"available_models":["small"]}}}]"#,
+    )
+    .unwrap();
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    let error = start(&state).await.unwrap_err();
+    assert!(!error.to_string().contains("private"));
+    let ServerError::SharedState(SharedStateError::StrategyConfig(source)) = error else {
+        panic!("expected a catalog config error");
+    };
+    let ConfigError::Unsupported { paths } = *source else {
+        panic!("expected the original unsupported paths");
+    };
+    assert!(
+        paths
+            .iter()
+            .any(|path| path == "model_list.0.model_info.unknown_catalog_key")
+    );
+    assert!(state.shared.strategies.get().is_none());
 }
 
 fn classified_router(kind: &str) -> String {

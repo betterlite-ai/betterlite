@@ -21,6 +21,7 @@ use betterlite_server_management::python_hooks::PythonHooks;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use rstest::rstest;
+use rust_decimal::Decimal;
 use tokio::time::timeout;
 
 use super::{HandleRouter, LiveRuntime, backend_deployment, build, deployment, router, set_info};
@@ -166,13 +167,35 @@ async fn adaptive_add_delete_and_reuse() {
     assert_eq!(added[0].len(), 1);
     assert_eq!(added[0][0].router_name, "bandit");
     assert_eq!(added[0][0].available_models, ["small", "middle"]);
+    let live = state.shared.strategies.get().unwrap();
+    let published = live.registration.published.load_full();
     assert!(port.upsert_deployment(deployment("bandit", "regular")));
     port.delete_deployment("regular");
+    assert!(Arc::ptr_eq(
+        &published,
+        &live.registration.published.load_full()
+    ));
     assert_eq!(snapshots(&state), added);
     port.delete_deployment("db");
     assert!(snapshots(&state).is_empty());
     assert!(port.upsert_deployment(adaptive("bandit", "next")));
     assert_eq!(snapshots(&state), added);
+}
+
+#[tokio::test]
+async fn placement_uses_catalog_prices() {
+    let (state, port) = installed().await;
+    let mut priced = deployment("small", "base");
+    set_info(
+        &mut priced,
+        "input_cost_per_token",
+        Json::Number(serde_json::Number::from(1_i32)),
+    );
+    assert!(port.upsert_deployment(priced));
+    assert!(port.upsert_deployment(tiered(true)));
+    let placement = snapshots(&state);
+    let costs = &placement[0][0].model_costs;
+    assert!(costs.contains(&("small".to_owned(), Decimal::ONE)));
 }
 
 #[rstest]
@@ -218,6 +241,10 @@ async fn only_changed_routers_rebuild() {
         .strategy
         .adopt_cells(&learned);
     assert!(!port.upsert_deployment(first.clone()));
+    assert!(Arc::ptr_eq(
+        &registered,
+        &live.registration.published.load_full()
+    ));
     assert!(port.upsert_deployment(adaptive("second", "next")));
     let both = snapshots(&state);
     assert_eq!(both.len(), 2);
