@@ -284,10 +284,10 @@ async fn mcp_execution_identity() {
     .unwrap();
     provider.auth = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
     let call: ResponsesCreateCall = serde_json::from_value(json!({
-        "input":"go","model":"gpt-4o","tools":[{"type":"mcp","server_label":"alpha","server_url":"https://gateway.example/mcp/alpha"}],
+        "input":"go","model":"gpt-4o","tools":[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha"}],
         "kwargs":{"user_api_key_auth":{"team_id":"untrusted"},"litellm_metadata":{"user_api_key_auth":{"user_id":"fake"}}}
     })).unwrap();
-    let gateway = provider.interception().await;
+    let gateway = provider.interception(Arc::default()).await;
     let admitted = provider.admitted(&call, &gateway).unwrap();
     assert!(!admitted.kwargs.contains_key("user_api_key_auth"));
     let metadata = serde_json::to_value(admitted.kwargs.get("litellm_metadata").unwrap()).unwrap();
