@@ -17,6 +17,12 @@ description: >-
   best-effort INFO and health checks.
 scope:
   paths:
+    - "crates/betterlite-redis/src/redis_client_reuse/transport.rs"
+    - "crates/betterlite-redis/src/redis_client_reuse/store.rs"
+    - "crates/betterlite-redis/src/redis_client_reuse/cache_key.rs"
+    - "crates/betterlite-redis/src/redis_client_reuse/error.rs"
+    - "crates/betterlite-redis/src/redis_connection_settings/resolve.rs"
+    - "crates/betterlite-server-ops/src/coord_redis_boot/**"
     - crates/betterlite-server-ops/src/coord_redis_boot/build.rs
     - crates/betterlite-server-ops/src/coord_redis_boot/env_refs.rs
     - crates/betterlite-server-ops/src/coord_redis_boot/init.rs
