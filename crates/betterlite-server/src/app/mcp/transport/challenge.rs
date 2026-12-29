@@ -18,6 +18,7 @@ use betterlite_server_mcp::mcp::ops_gateway::backend::{GatewayBackend as _, Scop
 use betterlite_server_mcp::mcp::ops_scoping::denial::Denial;
 use betterlite_server_mcp::mcp::transport_checks::McpHttpError;
 use betterlite_server_mcp::mcp::upstream_client::{Caller, ClientError};
+use futures_util::FutureExt as _;
 use http::header;
 use secrecy::SecretString;
 use url::Url;
@@ -115,13 +116,13 @@ impl ChallengePorts for ProdPorts {
             client_ip: input.scope.client_ip,
             root_path: input.view.effective_root_path,
         };
-        Box::pin(tools.upstream.clients.preflight_token_exchange(
-            server,
-            input.oauth2_headers,
-            &caller,
-        ))
-        .await
-        .map_err(|error| exception(error.response()))
+        tools
+            .upstream
+            .clients
+            .preflight_token_exchange(server, input.oauth2_headers, &caller)
+            .boxed()
+            .await
+            .map_err(|error| exception(error.response()))
     }
 
     async fn token_exchange_challenge(&self, server: &MCPServer, root_path: &str) -> McpHttpError {

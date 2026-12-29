@@ -12,10 +12,11 @@ use crate::state::ServerState;
 use axum::Router;
 use betterlite_server_mcp::mcp::transport_handler::{McpTransport, routes::mcp_app_routes};
 use betterlite_server_mcp::mcp_path_routes::{self, McpPathRoutesState};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError};
 
-// Both routers own the backend. A session must not keep its own registry and ServerState alive.
-pub(super) type BackendSlot = Arc<Mutex<Weak<Ports>>>;
+// Erase the weak reference's type to break the ServerState and MCP transport auto-trait recursion.
+pub(super) type BackendLookup = dyn Fn() -> Option<Arc<Ports>> + Send + Sync;
+pub(super) type BackendSlot = Arc<Mutex<Option<Arc<BackendLookup>>>>;
 
 pub(super) fn build_transport(state: &ServerState) -> (Arc<McpTransport<ProdPorts>>, BackendSlot) {
     let backend = BackendSlot::default();
@@ -24,9 +25,8 @@ pub(super) fn build_transport(state: &ServerState) -> (Arc<McpTransport<ProdPort
 }
 
 fn mounted_backend(slot: &BackendSlot) -> Option<Arc<Ports>> {
-    slot.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .upgrade()
+    let current = slot.lock().unwrap_or_else(PoisonError::into_inner);
+    current.as_ref().and_then(|lookup| lookup())
 }
 
 pub(super) fn routes(state: &Arc<ServerState>) -> Router {

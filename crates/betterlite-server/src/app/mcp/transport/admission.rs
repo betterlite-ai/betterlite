@@ -25,6 +25,7 @@ use betterlite_server_mcp::mcp::transport_checks::McpHttpError;
 use betterlite_server_mcp::mcp::transport_handler::{
     AdmitRequest, errors::Failure, shared::RequestFacts,
 };
+use futures_util::FutureExt as _;
 use http::{request::Parts, uri::Authority};
 
 use super::{Ports, ports::ProdPorts};
@@ -118,7 +119,9 @@ pub(super) async fn admit(
         admission,
         registry: &tools.mcp.core.registry.servers,
     };
-    Box::pin(callers.admit_mcp_request(call))
+    callers
+        .admit_mcp_request(call)
+        .boxed()
         .await
         .map_err(failure)
 }

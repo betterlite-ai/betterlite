@@ -1,7 +1,7 @@
 mod tests;
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, PoisonError, Weak};
+use std::sync::{Arc, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -29,9 +29,10 @@ use betterlite_server_mcp::mcp::transport_handler::{
     AdmitRequest, TransportPorts, errors::Failure, shared::RequestFacts,
 };
 use betterlite_server_ops::app_setup::cors::cors_config;
+use futures_util::FutureExt as _;
 use http::request::Parts;
 
-use super::{BackendSlot, Ports, admission, mounted_backend};
+use super::{BackendLookup, BackendSlot, Ports, admission, mounted_backend};
 use crate::shared_ports::settings::ProxySettingsStore;
 use crate::state::{ServerState, auth_request_policy::RunningSettings};
 
@@ -122,7 +123,9 @@ impl TransportPorts for ProdPorts {
         let tools = self
             .tools()
             .map_err(|error| ToolsetScopeError::Port(error.detail.to_string()))?;
-        Box::pin(tools.apply_toolset_scope(auth, toolset_id))
+        tools
+            .apply_toolset_scope(auth, toolset_id)
+            .boxed()
             .await
             .map_err(|error| match error {
                 RestAccessError::Http {
@@ -154,7 +157,7 @@ impl TransportPorts for ProdPorts {
             granted: view,
             permissions: view,
         };
-        Box::pin(scope.toolset_server_ids(toolset_id)).await
+        scope.toolset_server_ids(toolset_id).boxed().await
     }
 
     fn client_allowlist(&self) -> Option<McpClientAllowlist> {
@@ -174,14 +177,15 @@ impl TransportPorts for ProdPorts {
                 .backend
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .clone(),
+                .as_ref()
+                .map(Arc::clone),
             versions: self.configured_versions(),
         }
     }
 }
 
 pub struct Operations {
-    backend: Weak<Ports>,
+    backend: Option<Arc<BackendLookup>>,
     versions: Vec<SpecVersion>,
 }
 
@@ -193,10 +197,14 @@ impl OperationsPort for Operations {
         context: &OperationContext,
         host_progress: Option<Arc<dyn ProgressSink>>,
     ) -> Result<GatewayResult, GatewayError> {
-        let tools = self.backend.upgrade().ok_or_else(|| GatewayError::Other {
-            error_type: "MCPError".to_owned(),
-            message: "MCP services unavailable".to_owned(),
-        })?;
+        let tools = self
+            .backend
+            .as_ref()
+            .and_then(|lookup| lookup())
+            .ok_or_else(|| GatewayError::Other {
+                error_type: "MCPError".to_owned(),
+                message: "MCP services unavailable".to_owned(),
+            })?;
         let mut operations = GatewayOperations::new(
             tools.as_ref(),
             self.versions.clone(),
@@ -205,6 +213,6 @@ impl OperationsPort for Operations {
         if let Some(callback) = host_progress {
             operations = operations.with_host_progress_callback(callback);
         }
-        Box::pin(operations.execute(operation, context)).await
+        operations.execute(operation, context).boxed().await
     }
 }

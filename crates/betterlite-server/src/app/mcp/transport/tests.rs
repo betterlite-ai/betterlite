@@ -25,8 +25,12 @@ use betterlite_mcp::toolset_cache::{CachedToolset, ToolsetCache as _};
 use betterlite_prompts::arguments::json::Object;
 use betterlite_server_base::middleware::request_root_paths::RootPaths;
 use betterlite_server_mcp::mcp::auth_challenge::ChallengePorts as _;
+use betterlite_server_mcp::mcp::gateway_server::OperationsPort as _;
 use betterlite_server_mcp::mcp::ops_auth::HeaderInput;
 use betterlite_server_mcp::mcp::ops_gateway::backend::{GatewayBackend as _, ListingCall};
+use betterlite_server_mcp::mcp::ops_gateway::{
+    context::OperationContext, error::GatewayError, operation::GatewayOperation,
+};
 use betterlite_server_mcp::mcp::session_registry::tracking::Tracking as _;
 use betterlite_server_mcp::mcp::transport_handler::TransportPorts as _;
 use futures_util::future::BoxFuture;
@@ -615,6 +619,7 @@ async fn shared_backend_lifetime() {
     let ports = ProdPorts::new(&state, Arc::clone(&mcp.backend));
     let keyed = mount(Router::new(), &state);
     let first = ports.tools().unwrap();
+    let operations = ports.operations();
     let public = mount_public(Router::new(), &state);
     drop(keyed);
     assert!(Arc::ptr_eq(&first, &ports.tools().unwrap()));
@@ -624,6 +629,19 @@ async fn shared_backend_lifetime() {
     assert!(text(response).await.contains("-32601"));
     drop(public);
     assert!(matches!(ports.tools(), Err(error) if error.status == 503));
+    let _remounted = mount_public(Router::new(), &state);
+    ports.tools().unwrap();
+    let error = operations
+        .execute(
+            GatewayOperation::ListTools,
+            &OperationContext::default(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, GatewayError::Other { message, .. } if message == "MCP services unavailable")
+    );
 }
 
 async fn seed_toolset(state: &ServerState) {

@@ -120,11 +120,12 @@ impl Ports {
     pub(in crate::app::mcp) fn share(self) -> Arc<Self> {
         let slot = Arc::clone(&self.mcp.backend);
         let mut current = slot.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(ports) = current.upgrade() {
+        if let Some(ports) = current.as_ref().and_then(|lookup| lookup()) {
             return ports;
         }
         let ports = Arc::new(self);
-        *current = Arc::downgrade(&ports);
+        let weak = Arc::downgrade(&ports);
+        *current = Some(Arc::new(move || weak.upgrade()));
         ports
     }
     pub(in crate::app::mcp) fn build(
