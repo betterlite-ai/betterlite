@@ -25,8 +25,10 @@ pub(super) fn build_transport(state: &ServerState) -> (Arc<McpTransport<ProdPort
 }
 
 fn mounted_backend(slot: &BackendSlot) -> Option<Arc<Ports>> {
-    let current = slot.lock().unwrap_or_else(PoisonError::into_inner);
-    current.as_ref().and_then(|lookup| lookup())
+    slot.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .and_then(|lookup| lookup())
 }
 
 pub(super) fn routes(state: &Arc<ServerState>) -> Router {
