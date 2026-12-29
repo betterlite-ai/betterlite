@@ -80,11 +80,8 @@ async fn live_cluster_health_shares_command_capacity(#[case] limit: u16) {
     let wire = wiring();
     let build = build_usage_redis(&config, &wire, &secrets);
     let serve = async {
-        let slots =
-            format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{destination}\r\n");
         let mut connection = negotiated(&seed, None).await;
-        await_discovery(&mut connection).await;
-        connection.send(slots.into_bytes()).await.unwrap();
+        advertise_primary(&mut connection, destination).await;
         answer_held_ping(&mut connection).await;
         let frame = connection.next().await.unwrap().unwrap();
         assert_eq!(from_redis_value::<Vec<String>>(frame).unwrap(), ["PING"]);
@@ -121,7 +118,10 @@ async fn live_fixed_seeds_share_in_flight_discovery() {
     let build = build_usage_redis(&config, &wire, &secrets);
     let discovery = async {
         let mut connection = negotiated(&seed, None).await;
-        await_discovery(&mut connection).await;
+        assert_eq!(
+            next_cluster_command(&mut connection).await.unwrap(),
+            ["CLUSTER", "SLOTS"]
+        );
         connection
     };
     let (result, mut held) = timeout(Duration::from_secs(2), join(build, discovery))
@@ -196,20 +196,6 @@ async fn negotiated(listener: &TcpListener, proto: Option<u16>) -> Framed<TcpStr
     frames
 }
 
-async fn answer_probe(listener: &TcpListener, proto: Option<u16>, expected: &str, reply: &[u8]) {
-    let mut frames = negotiated(listener, proto).await;
-    loop {
-        let frame = frames.next().await.unwrap().unwrap();
-        let args = from_redis_value::<Vec<String>>(frame).unwrap();
-        if args[0] != "CLIENT" {
-            assert_eq!(args[0], expected);
-            frames.send(reply.to_vec()).await.unwrap();
-            return;
-        }
-        frames.send(b"+OK\r\n".to_vec()).await.unwrap();
-    }
-}
-
 #[rstest]
 #[case::resp3("03", Some(3))]
 #[case::first_nonempty("&protocol=%203%20&protocol=2", Some(3))]
@@ -237,13 +223,17 @@ async fn live_cluster_url_negotiates_resp3_before_discovery(
         let owner = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let primary = owner.local_addr().unwrap().port();
         let mut frames = negotiated(&seed, proto).await;
-        let slots = format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{primary}\r\n");
-        await_discovery(&mut frames).await;
-        frames.send(slots.into_bytes()).await.unwrap();
-        let cluster = negotiated(&owner, proto).await;
-        tasks.spawn(serve_owner(cluster));
-        let info = b"$21\r\nredis_version:8.1.0\r\n\r\n";
-        answer_probe(&owner, proto, "INFO", info).await;
+        advertise_primary(&mut frames, primary).await;
+        let mut cluster = negotiated(&owner, proto).await;
+        tasks.spawn(async move {
+            assert!(next_cluster_command(&mut cluster).await.is_none());
+        });
+        let mut probe = negotiated(&owner, proto).await;
+        assert_eq!(next_cluster_command(&mut probe).await.unwrap(), ["INFO"]);
+        probe
+            .send(b"$21\r\nredis_version:8.1.0\r\n\r\n".to_vec())
+            .await
+            .unwrap();
     };
     let build = warmed_usage_redis(&config, &wire, &secrets);
     let (cache, ()) = timeout(Duration::from_secs(3), join(build, serve))
@@ -282,22 +272,12 @@ async fn live_cluster_driver_uses_protocol_and_retry_limit(
         );
     };
     let serve = async {
-        let slots = format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{port}\r\n");
         let mut connection = negotiated(&seed, proto).await;
-        await_discovery(&mut connection).await;
-        connection.send(slots.into_bytes()).await.unwrap();
+        advertise_primary(&mut connection, port).await;
         answer_held_ping(&mut connection).await;
-        for _attempt in 0..3_u8 {
-            let frame = connection.next().await.unwrap().unwrap();
-            assert_eq!(
-                from_redis_value::<Vec<String>>(frame).unwrap(),
-                ["GET", "entry"]
-            );
-            connection
-                .send(b"-TRYAGAIN later\r\n".to_vec())
-                .await
-                .unwrap();
-        }
+        reject_held_get(&mut connection).await;
+        reject_held_get(&mut connection).await;
+        reject_held_get(&mut connection).await;
     };
     timeout(Duration::from_secs(8), join(query, serve))
         .await
@@ -335,28 +315,31 @@ async fn live_rotated_pubsub_reaches_the_advertised_owner() {
     tasks.shutdown().await;
 }
 
-async fn await_discovery(frames: &mut Framed<TcpStream, ValueCodec>) {
-    loop {
-        let frame = frames.next().await.unwrap().unwrap();
+async fn advertise_primary(connection: &mut Framed<TcpStream, ValueCodec>, primary: u16) {
+    let args = next_cluster_command(connection).await.unwrap();
+    assert_eq!(args, ["CLUSTER", "SLOTS"]);
+    let slots = format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{primary}\r\n");
+    connection.send(slots.into_bytes()).await.unwrap();
+}
+
+async fn reject_held_get(connection: &mut Framed<TcpStream, ValueCodec>) {
+    let args = next_cluster_command(connection).await.unwrap();
+    assert_eq!(args, ["GET", "entry"]);
+    connection
+        .send(b"-TRYAGAIN later\r\n".to_vec())
+        .await
+        .unwrap();
+}
+
+async fn next_cluster_command(frames: &mut Framed<TcpStream, ValueCodec>) -> Option<Vec<String>> {
+    while let Some(Ok(frame)) = frames.next().await {
         let args = from_redis_value::<Vec<String>>(frame).unwrap();
         let reply = match args[0].as_str() {
-            "PING" => "+PONG\r\n",
             "CLIENT" => "+OK\r\n",
-            "CLUSTER" => return,
-            _ => panic!("unexpected command"),
+            "PING" => "+PONG\r\n",
+            _ => return Some(args),
         };
         frames.send(reply.as_bytes().to_vec()).await.unwrap();
     }
-}
-
-async fn serve_owner(mut cluster: Framed<TcpStream, ValueCodec>) {
-    while let Some(Ok(frame)) = cluster.next().await {
-        let args = from_redis_value::<Vec<String>>(frame).unwrap();
-        let reply = match args[0].as_str() {
-            "CLIENT" => "+OK\r\n",
-            "PING" => "+PONG\r\n",
-            _ => panic!("unexpected command"),
-        };
-        cluster.send(reply.as_bytes().to_vec()).await.unwrap();
-    }
+    None
 }
