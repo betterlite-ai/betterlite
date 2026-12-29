@@ -93,13 +93,15 @@ def video_errors(status: int) -> list[JsonValue]:
 
 def speech_request(step: Speech) -> JsonValue:
     speech = SPEECH()
+    mapping = None
     match step["voice"]:
         case dict() as fields:
-            mapped, params = speech.map_openai_params("m", {**step["params"]}, {**fields})
-        case voice:
-            mapped, params = speech.map_openai_params("m", {**step["params"]}, voice)
+            mapping = speech.map_openai_params("m", {**step["params"]}, {**fields})
+        case (str() | None) as voice:
+            mapping = speech.map_openai_params("m", {**step["params"]}, voice)
+    mapped, params = TypeAdapter(tuple[str | None, Object]).validate_python(mapping)
     request = TypeAdapter(SpeechBody).validate_python(
-        speech.transform_text_to_speech_request("m", "hello", mapped, params, {}, {})  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/base_llm/text_to_speech/transformation.py#L24-L32
+        speech.transform_text_to_speech_request("m", "hello", mapped, {**params}, {}, {})  # type: ignore[misc]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/base_llm/text_to_speech/transformation.py#L24-L32
     )
     return {
         "supported": [*speech.get_supported_openai_params("m")],
