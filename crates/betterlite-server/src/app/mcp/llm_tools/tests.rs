@@ -1,7 +1,7 @@
 #![cfg(test)]
 mod access;
 mod logging;
-use super::listing::{Access, raw};
+use super::listing::{effective, raw};
 use crate::{
     app::mcp::state::McpState,
     routes::tests::{ReplicaPair, empty_config, state_over},
@@ -311,28 +311,28 @@ mcp_servers:
 
 struct CheckedHooks(Arc<RecordingProxyHooks>);
 impl ProxyHooks for CheckedHooks {
-    fn pre_call_hook<'a>(
-        &'a self,
-        call: PreCall<'a>,
-    ) -> BoxFuture<'a, Result<Option<JsonMap>, ProxyHookError>> {
+    fn pre_call_hook<'call>(
+        &'call self,
+        call: PreCall<'call>,
+    ) -> BoxFuture<'call, Result<Option<JsonMap>, ProxyHookError>> {
         self.0.pre_call_hook(call)
     }
-    fn during_call_hook<'a>(
-        &'a self,
-        call: DuringCall<'a>,
-    ) -> BoxFuture<'a, Result<(), ProxyHookError>> {
+    fn during_call_hook<'call>(
+        &'call self,
+        call: DuringCall<'call>,
+    ) -> BoxFuture<'call, Result<(), ProxyHookError>> {
         self.0.during_call_hook(call)
     }
-    fn post_call_success_hook<'a>(
-        &'a self,
-        call: SuccessCall<'a>,
-    ) -> BoxFuture<'a, Result<JsonValue, ProxyHookError>> {
+    fn post_call_success_hook<'call>(
+        &'call self,
+        call: SuccessCall<'call>,
+    ) -> BoxFuture<'call, Result<JsonValue, ProxyHookError>> {
         self.0.post_call_success_hook(call)
     }
-    fn post_call_failure_hook<'a>(
-        &'a self,
-        call: FailureHookInput<'a>,
-    ) -> BoxFuture<'a, Option<HttpException>> {
+    fn post_call_failure_hook<'call>(
+        &'call self,
+        call: FailureHookInput<'call>,
+    ) -> BoxFuture<'call, Option<HttpException>> {
         for field in ["metadata", "proxy_server_request"] {
             let headers = call.request_data[field]["headers"].as_object().unwrap();
             assert_eq!(headers["x-visible"], "kept");
@@ -345,10 +345,10 @@ impl ProxyHooks for CheckedHooks {
         }
         self.0.post_call_failure_hook(call)
     }
-    fn post_call_response_headers_hook<'a>(
-        &'a self,
-        call: HeadersCall<'a>,
-    ) -> BoxFuture<'a, BTreeMap<String, String>> {
+    fn post_call_response_headers_hook<'call>(
+        &'call self,
+        call: HeadersCall<'call>,
+    ) -> BoxFuture<'call, BTreeMap<String, String>> {
         self.0.post_call_response_headers_hook(call)
     }
     fn set_prompt_templates(&self, templates: Arc<dyn PromptTemplates>) {
@@ -406,7 +406,7 @@ async fn exchange(path: &str, stream: bool, record: &Arc<Record>) -> String {
                 .as_deref(),
             Some("/responses/mcp/call_tool")
         );
-        "Error executing tool:"
+        "Tool call failed: MCP call failed with HTTP status 504"
     } else {
         "orchid"
     };
@@ -694,11 +694,28 @@ async fn mixed_toolset_and_direct() {
     assert_eq!(alpha.fields.server_id, direct);
     assert_eq!(beta.fields.server_id, "beta-id");
     let services = ports.services().unwrap();
-    let access = Access(&services, input.permissions);
-    assert!(access.tools(alpha, input.auth).await.unwrap().is_none());
+    let auth = effective(&services, input.auth, input.permissions)
+        .await
+        .unwrap();
+    let access = &services;
+    assert!(access.tools(alpha, auth.as_ref()).await.unwrap().is_none());
     assert_eq!(
-        access.tools(beta, input.auth).await.unwrap(),
+        access.tools(beta, auth.as_ref()).await.unwrap(),
         Some(vec![String::from("echo")])
+    );
+    let key = caller(
+        r#"{"user_id":"member","object_permission":{"object_permission_id":"own","mcp_servers":["beta-id"],"mcp_tool_permissions":{"beta-id":["read"]}}}"#,
+    );
+    let merged = effective(&services, Some(&key), input.permissions)
+        .await
+        .unwrap();
+    assert_eq!(
+        access.tools(beta, merged.as_ref()).await.unwrap(),
+        Some(vec![String::from("echo"), String::from("read")])
+    );
+    assert_eq!(
+        access.tools(beta, Some(&key)).await.unwrap(),
+        Some(vec![String::from("read")])
     );
     pair.close().await;
 }
@@ -798,7 +815,7 @@ async fn registry_and_headers() {
         r#"{"user_id":"member","object_permission":{"object_permission_id":"permissions","mcp_servers":["alpha"],"mcp_tool_permissions":{"alpha":["echo"]}}}"#,
     );
     let services = ports.services().unwrap();
-    let scope = Access(&services, None);
+    let scope = &services;
     assert_eq!(
         scope.tools(&server, Some(&auth)).await.unwrap(),
         Some(vec![String::from("echo")])

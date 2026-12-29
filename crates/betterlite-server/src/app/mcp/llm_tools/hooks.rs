@@ -71,7 +71,6 @@ pub(super) fn dispatch_error(error: DispatchError<RestAccessError>) -> Failure {
         DispatchError::Call(CallError::Check(CheckError::Denied(denied))) => Failure::Http {
             status: denied.status,
         },
-        DispatchError::Call(timeout @ CallError::Timeout { .. }) => transport(timeout),
         DispatchError::Call(source) => match source.http_response() {
             Ok(Some(reply)) => Failure::Http {
                 status: reply.status,

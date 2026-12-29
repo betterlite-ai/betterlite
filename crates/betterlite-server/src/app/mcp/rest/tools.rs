@@ -38,16 +38,14 @@ use betterlite_core::skills::search::SkillSearchIndex;
 use betterlite_http::proxy::limits::TransportLimits;
 use betterlite_mcp::discovery_slots::clock::TokioClock;
 use betterlite_mcp::rest_access::error::RestAccessError;
-use betterlite_mcp::{
-    allowed_union::UnionError, client::tools::result::ToolCallResult, request_context::McpContext,
-};
+use betterlite_mcp::{client::tools::result::ToolCallResult, request_context::McpContext};
 use betterlite_semantic::SemanticTextIndex;
 use betterlite_server_mcp::mcp::catalog_guard::prefix::PrefixPolicy;
 use betterlite_server_mcp::mcp::tool_call::limits::CallLimits;
 use betterlite_server_mcp::mcp::tool_listing::alerts::CatalogAlerts;
 use betterlite_server_mcp::mcp::{
     catalog_guard::{guard::CallerContext, types::MCPTool},
-    ops_listing::{Operations, Request, error::OperationsError, logging::ListingLog, scope::Scope},
+    ops_listing::{Operations, Request, error::OperationsError, logging::ListingLog},
 };
 use betterlite_server_mcp::mcp::{
     tool_call::{
@@ -111,12 +109,14 @@ impl Ports {
         Box::pin(manager.call_tool(request, self, &mut McpContext::default())).await
     }
 
-    pub(in crate::app::mcp) async fn model_tools<S: Scope<Error = UnionError>, L: ListingLog>(
+    pub(in crate::app::mcp) async fn model_tools<L>(
         &self,
         request: &Request<'_>,
-        access: S,
         log: L,
-    ) -> Result<Vec<MCPTool>, OperationsError<UnionError>> {
+    ) -> Result<Vec<MCPTool>, OperationsError<RestAccessError>>
+    where
+        L: ListingLog,
+    {
         let key = request.headers.auth;
         let hook = guard::Guard(Arc::clone(&self.hooks), key);
         let headers = request
@@ -129,7 +129,7 @@ impl Ports {
         let facts = key
             .map(CallerFacts::read)
             .transpose()
-            .map_err(|error| OperationsError::Service(UnionError::Failed(error.to_string())))?;
+            .map_err(|error| OperationsError::Service(RestAccessError::Port(error.to_string())))?;
         let caller = facts.map(|facts| CallerContext {
             user_id: facts.user_id,
             team_id: facts.team_id,
@@ -138,15 +138,14 @@ impl Ports {
         });
         let mut logging = guard::catalog_log(self, &hook, &headers, &scan);
         logging.caller = caller.as_ref();
-        let store = tokens::rows(self)
-            .map_err(|error| OperationsError::Service(UnionError::Failed(error.to_string())))?;
+        let store = tokens::rows(self).map_err(OperationsError::Service)?;
         let cipher = &self.mcp.core.registry.parts.cipher;
         let db = store.as_ref().map(|rows| tokens::Database { rows, cipher });
         let source = catalog::catalog(self, db.as_ref(), Some(&logging));
         let operations = Operations {
             source: source.source,
             credentials: source.credentials,
-            access,
+            access: self,
             log,
             prefixes: source.prefixes,
             timeout: source.timeout,
@@ -171,31 +170,38 @@ impl Ports {
             .collect();
         scan
     }
+    fn discovery(
+        mcp: &McpState,
+        state: &ServerState,
+        upstream: &McpUpstream,
+    ) -> Option<Arc<Discovery<LiveClients>>> {
+        let sections = &state.config.sections;
+        let registry = &mcp.core.registry;
+        let clients = LiveClients {
+            upstream: Arc::clone(&upstream.clients),
+            runtime: Arc::clone(&upstream.runtime),
+            tasks: registry.parts.tasks.clone(),
+            shutdown: mcp.core.health_sources.cancel.clone(),
+            resources: ResourceSettings {
+                listing_timeout: upstream.listing.timeout,
+            },
+            local: LocalPoolHandle::new(1),
+        };
+        Some(Arc::new(Discovery {
+            clients,
+            lists: Lists::new(&sections.mcp_discovery, Arc::new(TokioClock)).ok()?,
+            prefixes: registry.prefixes.clone(),
+        }))
+    }
     pub(in crate::app::mcp) fn build(
         mcp: &Arc<McpState>,
         state: &Arc<ServerState>,
         upstream: &Arc<McpUpstream>,
     ) -> Option<Self> {
         let callers = mcp.identity.callers.as_ref().ok()?;
-        let sections = &state.config.sections;
-        let registry = &mcp.core.registry;
-        let discovery = mcp.discovery.get_or_init(|| {
-            let clients = LiveClients {
-                upstream: Arc::clone(&upstream.clients),
-                runtime: Arc::clone(&upstream.runtime),
-                tasks: registry.parts.tasks.clone(),
-                shutdown: mcp.core.health_sources.cancel.clone(),
-                resources: ResourceSettings {
-                    listing_timeout: upstream.listing.timeout,
-                },
-                local: LocalPoolHandle::new(1),
-            };
-            Some(Arc::new(Discovery {
-                clients,
-                lists: Lists::new(&sections.mcp_discovery, Arc::new(TokioClock)).ok()?,
-                prefixes: registry.prefixes.clone(),
-            }))
-        });
+        let discovery = mcp
+            .discovery
+            .get_or_init(|| Self::discovery(mcp, state, upstream));
         Some(Self {
             index: Mutex::default(),
             agent_index: AgentSearchIndex::default(),

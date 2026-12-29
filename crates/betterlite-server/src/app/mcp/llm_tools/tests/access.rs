@@ -202,7 +202,7 @@ fn typed_tool_failures() {
     let timeout = CallError::Timeout { seconds: 1.0 };
     assert!(matches!(
         dispatch_error(DispatchError::Call(timeout)),
-        ExecuteError::Transport { .. }
+        ExecuteError::Http { status: 504 }
     ));
     let genuine = dispatch_error(DispatchError::Call(CallError::NotFound("echo".to_owned())));
     let ExecuteError::Transport { source } = genuine else {
@@ -211,4 +211,48 @@ fn typed_tool_failures() {
     assert!(
         matches!(source.get_ref().unwrap().downcast_ref::<CallError>(),Some(CallError::NotFound(name)) if name=="echo")
     );
+}
+
+#[rstest]
+#[case::parent(Some("router-parent"))]
+#[case::generated(None)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gateway_call_id(#[case] parent: Option<&str>) {
+    use super::{McpLlmTools, McpState};
+    use betterlite_models::decisions::Json;
+    use betterlite_sdk::mcp_loop::{GatewayCaller, gateway_context};
+
+    let record = Arc::default();
+    let mut tasks = JoinSet::new();
+    let (_app, state) = boot(&record, &mut tasks).await;
+    let area = McpState::shared(&state);
+    let mut ports = McpLlmTools::<Json>::from_state(&state);
+    ports.snapshot(&area).await;
+    ports.key = Some(Arc::new(caller(r#"{"user_role":"proxy_admin"}"#)));
+    let gateway = GatewayCaller {
+        key: ports.key.as_deref().cloned(),
+        key_header: None,
+        credentials: Vec::new(),
+    };
+    let runner = area.chat.as_ref().unwrap().with_ports(
+        ports.clone(),
+        ports.settings.clone(),
+        ports.execution,
+        ports.timeout,
+    );
+    let request = serde_json::from_value(json!({
+        "model":"mcp-model","messages":[{"role":"user","content":"go"}],
+        "tools":[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","require_approval":"never"}],
+        "request":{"user_api_key_auth":{},"litellm_call_id":parent}
+    })).unwrap();
+    let plan = runner.plan(&request).await.unwrap();
+    assert!(plan.discovery.is_some());
+    let context = gateway_context(&plan, gateway).unwrap();
+    assert_eq!(context.call_id.as_deref(), parent);
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+    tasks.shutdown().await;
 }

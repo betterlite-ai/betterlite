@@ -1,4 +1,7 @@
-use super::{McpLlmTools, listing};
+use super::{
+    McpLlmTools,
+    listing::{self, ListingError},
+};
 use crate::app::mcp::identity::access::registry::union;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::user_api_key_has_admin_view;
@@ -16,13 +19,13 @@ use betterlite_mcp::{
     tools::schemas::McpTool,
     toolset_cache::lookup::toolset_by_name_cached,
 };
-use betterlite_server_mcp::mcp::{
-    ops_auth::HeaderInput,
-    ops_listing::{Request, scope::Scope as _},
-};
+use betterlite_server_mcp::mcp::ops_listing::{error::OperationsError, scope::Scope as _};
 use std::{collections::BTreeMap, fmt::Display};
 
-pub(super) fn failed<E: Display>(error: E) -> UnionError {
+pub(super) fn failed<E>(error: E) -> UnionError
+where
+    E: Display,
+{
     tracing::warn!(%error, "MCP access or listing failed");
     UnionError::Failed(error.to_string())
 }
@@ -71,44 +74,32 @@ impl<A: Send + Sync> ToolsetPermissionSource for McpLlmTools<A> {
 #[async_trait]
 impl<A: Clone + Send + Sync> McpToolListing for McpLlmTools<A> {
     type Auth = A;
-    type Error = UnionError;
+    type Error = ListingError;
     fn has_database(&self) -> bool {
         ToolsetCatalog::has_database(self)
     }
     async fn list_tools(
         &self,
         input: &ToolListingRequest<'_, A>,
-    ) -> Result<Vec<McpTool>, UnionError> {
+    ) -> Result<Vec<McpTool>, ListingError> {
         listing::list(self, input).await
     }
     async fn allowed_servers(
         &self,
         input: &AllowedServersRequest<'_, A>,
-    ) -> Result<Vec<MCPServer>, UnionError> {
+    ) -> Result<Vec<MCPServer>, ListingError> {
         let ports = self.services()?;
-        let request = Request {
-            headers: HeaderInput {
-                per_server: None,
-                fallback: None,
-                oauth: None,
-                raw: &[],
-                auth: self.key.as_deref(),
-                scope: None,
-            },
-            names: input.servers,
-            client_ip: None,
-            root_path: &ports.upstream.clients.settings.scalar_root_path,
-            proxy_mode: false,
-        };
-        listing::Access(&ports, input.permissions)
+        let key = listing::effective(&ports, self.key.as_deref(), input.permissions).await?;
+        let request = listing::request(&ports, key.as_ref(), input.servers);
+        Ok((&ports)
             .servers(&request)
             .await
-            .map_err(failed)
+            .map_err(OperationsError::Scope)?)
     }
     async fn lookup_toolset(
         &self,
         input: &ToolsetLookupRequest<'_, A>,
-    ) -> Result<ToolsetLookup, UnionError> {
+    ) -> Result<ToolsetLookup, ListingError> {
         let Some(row) = self.toolset_by_name_cached(input.name).await? else {
             return Ok(ToolsetLookup::Missing);
         };

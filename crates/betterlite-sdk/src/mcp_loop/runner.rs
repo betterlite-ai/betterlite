@@ -121,13 +121,13 @@ where
             .map_err(self.error)
     }
 
-    pub async fn run_loop<'a>(
-        &'a self,
-        plan: &'a ChatMcpPlansResult<Json>,
+    pub async fn run_loop<'call>(
+        &'call self,
+        plan: &'call ChatMcpPlansResult<Json>,
         initial: ChatMcpLoopResult<'static>,
-        transport: &'a dyn CompletionTransport,
-        context: &'a Context,
-    ) -> Result<ChatMcpLoopResult<'a>, CompletionCallError> {
+        transport: &'call dyn CompletionTransport,
+        context: &'call Context,
+    ) -> Result<ChatMcpLoopResult<'call>, CompletionCallError> {
         if plan.follow_up.is_none() {
             return Ok(initial);
         }
@@ -278,7 +278,7 @@ impl McpLoopRunner for ChatMcpRunner {
         let prepared = call.clone();
         let task = self.service.tracker.spawn_on(
             async move {
-                let result = worker.execute(&prepared, &proxy, None).await;
+                let result = Box::pin(worker.execute(&prepared, &proxy, None)).await;
                 drop(proxy);
                 cleanup.close();
                 cleanup.wait().await;

@@ -29,7 +29,7 @@ use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_call::{error::CompletionCallError, ports::McpLoopRunner};
 use betterlite_sdk::completion_request::call::PreparedCall;
-use betterlite_sdk::mcp_loop::{GatewayCaller, PortRunner, gateway_context, runner::ChatMcpRunner};
+use betterlite_sdk::mcp_loop::{GatewayCaller, PortRunner, gateway_context};
 use futures_util::StreamExt as _;
 use http::HeaderMap;
 use indexmap::IndexMap;
@@ -47,7 +47,10 @@ pub(crate) struct ChatMcpCall {
     request: ChatRequest,
     start: Instant,
 }
-fn failure<E: Display>(error: E) -> ChatFailure {
+fn failure<E>(error: E) -> ChatFailure
+where
+    E: Display,
+{
     tracing::warn!(%error, "MCP chat request failed");
     ChatFailure::Internal {
         message: error.to_string(),
@@ -87,18 +90,6 @@ fn plan_input(
     Ok(Some(input))
 }
 impl McpLlmTools<Json> {
-    fn plan_failure(&self, error: CompletionCallError) -> DispatchError {
-        match self.denied.get() {
-            Some(detail) => DispatchError::Rejected {
-                status: 403,
-                error_type: "permission_error".to_owned(),
-                param: None,
-                code: "403".to_owned(),
-                message: detail.error.clone(),
-            },
-            None => DispatchError::from(failure(error)),
-        }
-    }
     async fn runner(
         &mut self,
         timeout: Duration,
@@ -110,12 +101,11 @@ impl McpLlmTools<Json> {
             key_header: self.key_header.clone(),
             credentials: self.credential_names(),
         };
-        let runner = ChatMcpRunner::with_ports(
+        let runner = area.chat.as_ref().map_err(failure)?.with_ports(
             self.clone(),
             self.settings.clone(),
             self.execution,
             timeout,
-            area.chat.as_ref().map_err(failure)?,
         );
         Ok((runner, caller))
     }
@@ -125,17 +115,11 @@ type Outcome = Result<CallOutcome, CompletionCallError>;
 impl McpLoopRunner for McpLlmTools<Json> {
     async fn run(&self, call: &PreparedCall, target: &dyn CallTarget, _: bool) -> Outcome {
         let mut ports = self.clone();
-        ports.denied = Arc::default();
-        let pending = ports.runner(self.timeout);
-        let (runner, caller) = pending.await.map_err(DispatchError::from)?;
-        let answer = runner.execute(call, target, Some(caller)).await;
-        answer.map_err(|error| {
-            if ports.denied.get().is_some() {
-                CompletionCallError::from(ports.plan_failure(error))
-            } else {
-                error
-            }
-        })
+        let (runner, caller) = ports
+            .runner(self.timeout)
+            .await
+            .map_err(DispatchError::from)?;
+        Box::pin(runner.execute(call, target, Some(caller))).await
     }
 }
 impl ChatMcpCall {
@@ -154,10 +138,10 @@ impl ChatMcpCall {
         ports.key = Some(Arc::new(step.hooked.hooks.key.clone()));
         let start = Instant::now();
         let (runner, caller) = ports.runner(deployment.timeout).await?;
-        let plan = runner
-            .plan(&input)
-            .await
-            .map_err(|error| ports.plan_failure(error))?;
+        let plan = runner.plan(&input).await.map_err(|error| match error {
+            CompletionCallError::Dispatch(source) => source,
+            other => DispatchError::from(failure(other)),
+        })?;
         if plan.mode == CallMode::Direct {
             return Ok(Arc::clone(ordinary));
         }
@@ -293,7 +277,10 @@ fn stream_answer(transport: ChatMcpCall, first: Reply<'static>) -> ChatStreamAns
     }
 }
 
-fn stream_error<E: Display>(error: E) -> HttpError {
+fn stream_error<E>(error: E) -> HttpError
+where
+    E: Display,
+{
     tracing::warn!(%error,"MCP stream stopped");
     HttpError::Timeout
 }

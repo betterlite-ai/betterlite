@@ -1,4 +1,4 @@
-use self::{outcome::execute_context, runner::ChatMcpRunner};
+use self::outcome::execute_context;
 use crate::completion_call::error::CompletionCallError;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::responses_mcp_execute::Settings;
@@ -8,7 +8,10 @@ use betterlite_core::api::{
         ChatMcpPlanError,
         records::{ChatMcpPlansInput, ChatMcpPlansResult},
     },
-    responses_mcp_discovery::{McpToolListing as Listing, records::DiscoverySettings},
+    responses_mcp_discovery::{
+        McpToolListing as Listing, error::ResponsesMcpDiscoveryError as DiscoveryError,
+        records::DiscoverySettings,
+    },
     responses_mcp_execute::{
         McpToolExecution as Execute, logging::ExecutionLog as Log, records::CallContext,
     },
@@ -99,15 +102,19 @@ pub struct PortRunner<P: Listing> {
     loop_timeout: Duration,
     error: fn(ChatMcpPlanError<P::Error>) -> CompletionCallError,
 }
-impl ChatMcpRunner {
+impl GatewayRuntime {
     #[must_use]
-    pub fn with_ports<P: Listing>(
+    pub fn with_ports<P>(
+        &self,
         service: P,
         discovery: DiscoverySettings,
         settings: Settings,
         timeout: Duration,
-        runtime: &GatewayRuntime,
-    ) -> PortRunner<P> {
+    ) -> PortRunner<P>
+    where
+        P: Listing,
+        CompletionCallError: From<P::Error>,
+    {
         let prefixes = PrefixPolicy {
             separator: discovery.tags.separator.clone(),
             short_prefix_enabled: discovery.tags.short_prefix_enabled,
@@ -117,14 +124,19 @@ impl ChatMcpRunner {
             discovery,
             settings,
             prefixes,
-            counter: runtime.counter.clone(),
-            id: runtime.id,
+            counter: self.counter.clone(),
+            id: self.id,
             limits: ApiLimits::default(),
-            clock: runtime.clock,
+            clock: self.clock,
             plan_timeout: timeout,
             loop_timeout: timeout,
-            error: |failure| CompletionCallError::Conversion {
-                message: failure.to_string(),
+            error: |failure| match failure {
+                ChatMcpPlanError::Discovery(
+                    DiscoveryError::Listing(source) | DiscoveryError::AllowedServers(source),
+                ) => CompletionCallError::from(source),
+                other => CompletionCallError::Conversion {
+                    message: other.to_string(),
+                },
             },
         }
     }
@@ -149,6 +161,10 @@ pub fn gateway_context(
     caller: GatewayCaller,
 ) -> Result<CallContext, serde_json::Error> {
     let mut context = execute_context(plan);
+    context.call_id = plan
+        .discovery
+        .as_ref()
+        .and_then(|found| found.context.litellm_call_id.clone());
     context.proxy_logging = true;
     context.key_header_name = caller.key_header;
     context.upstream_header_names = caller.credentials;
