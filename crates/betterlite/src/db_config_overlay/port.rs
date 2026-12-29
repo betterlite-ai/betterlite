@@ -4,6 +4,8 @@ use std::sync::atomic::Ordering;
 
 use async_trait::async_trait;
 use betterlite_config::collector::TracebackPolicy;
+use betterlite_config::sections::includes::ConfigMap;
+use betterlite_config::sections::settings::settings_store::Resolution;
 use betterlite_config::sections::{includes::IncludeError, settings::JsonValue};
 use betterlite_server_management::bucket_config::error::BucketConfigError;
 use betterlite_server_mcp::proxy_config_state::snapshot::ConfigWithBaseline;
@@ -14,7 +16,7 @@ use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio_util::task::TaskTracker;
 
-use super::environ::{Workers, restore_oidc_tokens};
+use super::environ::{ENVIRONMENT_PREFIX, Workers, restore_oidc_tokens};
 use super::error::OverlayError;
 use super::pass_through::{
     PassThroughInstaller, install_pass_through_endpoints, publish_pass_through,
@@ -101,7 +103,7 @@ async fn run_reload(parts: &OverlayParts) -> Result<ConfigWithBaseline, OverlayE
         let revision = policy.field_revision.load(Ordering::Acquire);
         let before = live.settings_snapshot().await;
         let mut staged = before.settings_snapshot().await;
-        let finished = stage_reload(parts, &mut staged).await?;
+        let finished = stage_reload(parts, &mut staged, !policy.seed.is_completed()).await?;
         let mut config = live.lock().await;
         if policy.field_revision.load(Ordering::Acquire) != revision
             || settings_changed(&config, &before)
@@ -127,9 +129,13 @@ pub(super) fn settings_changed(current: &ProxyConfigState, before: &ProxyConfigS
 async fn stage_reload(
     parts: &OverlayParts,
     staged: &mut ProxyConfigState,
+    startup: bool,
 ) -> Result<ConfigWithBaseline, OverlayError> {
     let initial = parts.environment.lock().await.clone();
-    let file_config = read_config(&parts.source, &initial, &parts.workers).await?;
+    let mut file_config = read_config(&parts.source, &initial, &parts.workers).await?;
+    if startup {
+        keep_startup_references(staged, &mut file_config);
+    }
     let stored = match parts.database.as_ref().filter(|_| staged.store_model_in_db) {
         Some(backed) => Some((backed, fetch_db_rows(backed).await?)),
         None => None,
@@ -151,6 +157,27 @@ async fn stage_reload(
     restore_oidc_tokens(&settled.secrets.lookup, oidc_cache);
     drop(settled);
     Ok(finish_reload(staged, resolved_config))
+}
+
+// Until the server mounts its policy, deployment sync must keep the file values resolved before YAML exports.
+fn keep_startup_references(config: &ProxyConfigState, file: &mut ConfigMap) {
+    for section in STORE_SECTIONS {
+        let Some(store) = config.settings_store(section) else {
+            continue;
+        };
+        let Some(JsonValue::Object(fields)) = file.get_mut(section.name()) else {
+            continue;
+        };
+        for (key, value) in fields {
+            if value
+                .as_str()
+                .is_some_and(|text| text.starts_with(ENVIRONMENT_PREFIX))
+                && let Resolution::Config(original) = store.resolution(key)
+            {
+                value.clone_from(original);
+            }
+        }
+    }
 }
 
 // _serve_pass_through_endpoints, with the state guard gone before the installer runs
