@@ -719,16 +719,17 @@ fn catalog_id_precedence(#[case] id: &str, #[case] request: &str) {
     assert_eq!(details.0, id);
 }
 
-#[test]
-fn catalog_group_without_selector() {
+#[rstest]
+#[case::member(r#"{"model":"red"}"#)]
+#[case::fallback(r#"{"model":"missing"}"#)]
+fn catalog_group_without_selector(#[case] request: &str) {
     Python::initialize();
     Python::attach(|py| {
         let mut catalog = fixture(py);
-        let change = r#"[["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"lar1"}]]]"#;
+        let change = r#"[["fallbacks",[{"*":["red"]}]],["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"lar1"}]]]"#;
         catalog.update_settings(change).unwrap();
-        let request = r#"{"model":"red"}"#;
         let sync = catalog.available_deployment(py, request).unwrap_err();
-        let asynchronous = select_async(&catalog, request).unwrap_err();
+        let asynchronous = select_async(&catalog, r#"{"model":"red"}"#).unwrap_err();
         let message = rate_limit_message(py, &sync);
         assert_eq!(rate_limit_message(py, &asynchronous), message);
         let details: LimitDetails = decode(&message).unwrap();
@@ -895,10 +896,10 @@ fn catalog_alias_cooldown() {
             .unwrap();
         let fallback = r#"[["routing_strategy","cost-based-routing"],["fallbacks",[{"*":["red"]}]],["model_group_alias",{"red":"purple"}]]"#;
         catalog.update_settings(fallback).unwrap();
-        let error = catalog
-            .available_deployment(py, r#"{"model":"missing"}"#)
-            .unwrap_err();
+        let request = r#"{"model":"missing"}"#;
+        let error = catalog.available_deployment(py, request).unwrap_err();
         let details: LimitDetails = decode(&rate_limit_message(py, &error)).unwrap();
+        assert_eq!(details.0, "red");
         assert_eq!(details.4, ["a"]);
         assert_eq!(details.1.to_bits(), 5.0_f64.to_bits());
     });

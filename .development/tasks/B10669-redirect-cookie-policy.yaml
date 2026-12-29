@@ -30,6 +30,8 @@ description: >-
   separate when sending the request with the caller's boundary.
 scope:
   paths:
+    - "crates/betterlite-http/src/proxy.rs"
+    - "crates/betterlite-http/src/proxy/redirect.rs"
     - crates/betterlite-http/src/proxy/outbound.rs
     - crates/betterlite-http/src/proxy/outbound/tests.rs
     - crates/betterlite-python/src/router_call/endpoints/provider/media/client.rs
@@ -133,6 +135,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "All Set-Cookie Expires handling (parsing every date shape, and deleting or keeping a stored cookie because of it) as CPython cookiejar does: B10680. This task leaves Expires unread, as main does."
   - B10646 owns per-origin isolation, redirect handling, credential forwarding and moderation retries.
 pitfalls:
   - Converting CookieDomain to a string loses the distinction between HostOnly and Suffix for the same host.

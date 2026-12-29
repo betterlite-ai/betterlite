@@ -175,7 +175,7 @@ impl Picker {
         let request = view.request(sync);
         let rows = match healthy::pool(&view.context(&request, sync), resolved).await {
             Ok(rows) => rows,
-            Err(RoutingError::NoDeployment(error)) => return limit(view, &error.model, false),
+            Err(RoutingError::NoDeployment(error)) => return limit(view, &error.model),
             Err(error) => return Err(routing_error(view.common(), &error)),
         };
         let Some(resolution) = choice.as_ref() else {
