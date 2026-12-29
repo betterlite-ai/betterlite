@@ -6,7 +6,7 @@ import json
 import threading
 from base64 import b64encode
 from collections.abc import Generator
-from contextlib import closing, contextmanager
+from contextlib import aclosing, closing, contextmanager
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import FunctionType, MethodType
@@ -38,7 +38,7 @@ from betterlite._responses.stream import BaseResponsesAPIStreamingIterator as Re
 from betterlite._router.calls import native_errors
 from betterlite._router.endpoint_table import Answer, BoundCall, answer_from, endpoint_request
 from betterlite._router.endpoints import RouterEndpoints
-from betterlite._text.stream import TextCompletionStreamWrapper
+from betterlite._text.stream import TextCompletionStreamWrapper as TextStream
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.batches._create_retrieve import LiteLLMBatch
 from betterlite.exceptions import APIError, BadRequestError, NotFoundError, RateLimitError, Timeout
@@ -46,6 +46,7 @@ from betterlite.exceptions import _openai_base as sdk
 from betterlite.types import utils as models
 from betterlite.types.containers import main as containers
 from betterlite.types.llms.openai import OpenAIModerationResponse
+from betterlite.types.utils import TextCompletionResponse as TextReply
 from betterlite.types.videos.main import VideoObject
 
 
@@ -58,9 +59,10 @@ class Reference(Protocol):
 
 
 LITELLM: Reference = importlib.import_module("litellm")
-TEXT_REPLY: TypeAdapter[models.TextCompletionResponse] = TypeAdapter(
-    InstanceOf[models.TextCompletionResponse],
-)
+TOGETHER = "together_ai/model"
+RESPONSE_STREAM: TypeAdapter[ResponseStream] = TypeAdapter(InstanceOf[ResponseStream])
+TEXT_STREAM: TypeAdapter[TextStream] = TypeAdapter(InstanceOf[TextStream])
+TEXT_REPLY: TypeAdapter[TextReply] = TypeAdapter(InstanceOf[TextReply])
 EMBEDDING: TypeAdapter[models.EmbeddingResponse] = TypeAdapter(InstanceOf[models.EmbeddingResponse])
 
 
@@ -270,12 +272,9 @@ def test_calls_images() -> None:
             model="public", prompt="a cat",
             image=[b"first-data", ("lake.png", b"lake-data", "image/webp")],
         ))
-        match generated, edited:
-            case models.ImageResponse() as image, models.ImageResponse() as edit:
-                assert image.data[0].url == "https://example.test/generated.png"
-                assert edit.data[0].url == "https://example.test/edited.png"
-            case object():
-                pytest.fail("expected image responses for both operations")
+        image: TypeAdapter[models.ImageResponse] = TypeAdapter(InstanceOf[models.ImageResponse])
+        assert image.validate_python(generated).data[0].url == "https://example.test/generated.png"
+        assert image.validate_python(edited).data[0].url == "https://example.test/edited.png"
         creation, change = server.calls
         assert creation["path"] == "/v1/images/generations"
         assert JSON_OBJECT.validate_json(creation["body"])["prompt"] == "a cat"
@@ -318,76 +317,98 @@ class TextMocks(TypedDict, total=False):
     drop_params: bool
 
 
-@pytest.mark.parametrize(("model", "options", "want", "drop"), [
-    (text.TEXT_MODEL, {}, "hello", False),
-    (text.TEXT_MODEL, {"mock_response": text.MOCK_TEXT}, text.MOCK_TEXT, False),
-    ("text-completion-inception/mercury-coder", {"mock_tool_calls": text.MOCK_TOOL_CALLS},
-     text.MOCK_DEFAULT, False),
-    ("together_ai/model", {"mock_response": "local", "max_completion_tokens": 2}, "local", False),
-    (text.TEXT_MODEL, {"drop_params": False, "max_completion_tokens": 2, "mock_response": "local"},
-     "local", True),
-])
-def test_calls_text(model: str, options: TextMocks, want: str, *, drop: bool) -> None:
-    original = betterlite.drop_params
-    try:
+class TestText:
+    def setup_method(self) -> None:
+        self.server = text.TextServer()
+        self.original = betterlite.drop_params
+
+    def teardown_method(self) -> None:
+        betterlite.drop_params = self.original
+        self.server.close()
+
+    @pytest.mark.parametrize(("model", "options", "want", "drop"), [
+        (text.TEXT_MODEL, {}, "done hello", False),
+        (text.TEXT_MODEL, {"mock_response": text.MOCK_TEXT}, text.MOCK_TEXT, False),
+        ("text-completion-inception/mercury-coder", {"mock_tool_calls": text.MOCK_TOOL_CALLS},
+         text.MOCK_DEFAULT, False),
+        (TOGETHER, {"mock_response": "local", "max_completion_tokens": 2}, "local", False),
+        (text.TEXT_MODEL, {"drop_params": False, "max_completion_tokens": 2,
+                           "mock_response": "local"}, "local", True),
+    ])
+    def test_calls_text(self, model: str, options: TextMocks, want: str, *, drop: bool) -> None:
         betterlite.drop_params = drop
-        with closing(EndpointServer()) as server:
-            router = router_for(f"{server.url}/v1", model, group=model)
-            sync = router.text_completion(model, "hello", **options)
-            asynchronous = asyncio.run(router.atext_completion(model, "hello", **options))
-    finally:
-        betterlite.drop_params = original
-    choices = [TEXT_REPLY.validate_python(reply).choices[0].text for reply in (sync, asynchronous)]
-    assert choices == [want, want]
-    assert server.counts == ({} if options else {text.TEXT_PATH: 2})
+        router = router_for(self.server.url, model, group=model)
+        sync = router.text_completion(model, "hello", **options)
+        asynchronous = asyncio.run(router.atext_completion(model, "hello", **options))
+        for answer in (sync, asynchronous):
+            assert TEXT_REPLY.validate_python(answer).choices[0].text == want
+        paths = [call["path"] for call in self.server.calls]
+        assert paths == ([] if options else [text.TEXT_PATH] * 2)
 
-
-@pytest.mark.parametrize("drop", [False, True])
-def test_calls_text_bias(*, drop: bool) -> None:
-    model = "fireworks_ai/llama-v3p1-8b-instruct"
-    with closing(text.TextServer()) as server:
-        router = router_for(server.url, model, group=model)
+    @pytest.mark.parametrize("drop", [False, True])
+    def test_calls_text_bias(self, *, drop: bool) -> None:
+        model = "fireworks_ai/llama-v3p1-8b-instruct"
+        router = router_for(self.server.url, model, group=model)
         router.text_completion(model, "hello", logit_bias={12: -3}, drop_params=drop)
-        (sent,) = server.calls
+        (sent,) = self.server.calls
         assert sent["body"]["model"] == "accounts/fireworks/models/llama-v3p1-8b-instruct"
         assert sent["body"]["logit_bias"] == {"12": -3}
 
+    def keyword_stream(self, **flags: bool) -> Answer:
+        router = router_for(self.server.url, TOGETHER, group=TOGETHER)
+        return router.text_completion(TOGETHER, "hi", stream=True, max_completion_tokens=2, **flags)
 
-def test_calls_text_keyword_stream() -> None:
-    model = "together_ai/model"
-    with closing(text.TextServer()) as server:
-        router = router_for(server.url, model, group=model)
-        match router.text_completion(model, "hello", stream=True, max_completion_tokens=2):
-            case TextCompletionStreamWrapper() as stream:
-                with pytest.raises(errors.InternalServerError) as raised:
-                    next(stream)
-                assert raised.value.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
-                assert "max_completion_tokens" in str(raised.value)
-                with pytest.raises(StopIteration):
-                    next(stream)
-            case object():
-                pytest.fail("expected a blocking stream")
-        assert not server.calls
+    def test_calls_text_keyword_stream(self) -> None:
+        stream = TEXT_STREAM.validate_python(self.keyword_stream())
+        with pytest.raises(errors.InternalServerError, match="max_completion_tokens") as raised:
+            next(stream)
+        assert raised.value.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+        assert list(stream) == []
+        assert not self.server.calls
 
-
-def test_calls_text_keyword_full() -> None:
-    model = "together_ai/model"
-    with closing(text.TextServer()) as server:
-        router = router_for(server.url, model, group=model)
+    def test_calls_text_keyword_full(self) -> None:
         with pytest.raises(errors.InternalServerError, match="max_completion_tokens"):
-            router.text_completion(
-                model, "hello", stream=True, complete_response=True, max_completion_tokens=2,
-            )
-        assert not server.calls
+            self.keyword_stream(complete_response=True)
+        assert not self.server.calls
 
-
-def test_calls_text_timeout() -> None:
-    with closing(text.TextServer()) as server:
-        router = router_for(server.url, text.TEXT_MODEL, group=text.TEXT_MODEL)
+    def test_calls_text_timeout(self) -> None:
+        router = router_for(self.server.url, text.TEXT_MODEL, group=text.TEXT_MODEL)
         with pytest.raises(Timeout) as raised:
             router.text_completion(text.TEXT_MODEL, "hello", mock_timeout=True, timeout=0.1)
         assert raised.value.status_code == HTTPStatus.REQUEST_TIMEOUT
-        assert not server.calls
+        assert not self.server.calls
+
+    @pytest.mark.parametrize("mode", ["buffered", "default", "override"])
+    def test_calls_chat_text(self, mode: str) -> None:
+        router = router_for(self.server.url, text.CHAT_MODEL, complete_response=True)
+        answer = asyncio.run(router.atext_completion(
+            "public", "hello", stream=mode != "buffered",
+            complete_response=False if mode == "override" else None,
+        ))
+        if mode == "override":
+            asyncio.run(TEXT_STREAM.validate_python(answer).completion_stream.aclose())
+        else:
+            expected = text.CHAT_ANSWER if mode == "buffered" else "".join(text.STREAM_PARTS)
+            assert TEXT_REPLY.validate_python(answer).choices[0].text == expected
+        (request,) = self.server.calls
+        assert request["path"] == text.CHAT_PATH
+        assert request["body"]["messages"] == [{"role": "user", "content": "hello"}]
+
+    @pytest.mark.parametrize("complete", [False, True])
+    def test_calls_text_stream(self, *, complete: bool) -> None:
+        model = text.TEXT_MODEL
+        router = router_for(self.server.url, model, group=model)
+        expected = [f"hello {part}" for part in text.STREAM_PARTS]
+        answer = router.text_completion(model, "hello", stream=True, complete_response=complete)
+        if complete:
+            assert TEXT_REPLY.validate_python(answer).choices[0].text == "".join(expected)
+        else:
+            parts = [part.choices[0].text for part in TEXT_STREAM.validate_python(answer)]
+            assert parts[: len(expected)] == expected
+        with asyncio.Runner() as runner:
+            reply = runner.run(router.atext_completion(model, "hello", stream=True))
+            views = runner.run(text.async_texts_of(TEXT_STREAM.validate_python(reply)))
+        assert [text.first_choice(view)["text"] for view in views[: len(expected)]] == expected
 
 
 def test_calls_vector_search() -> None:
@@ -413,73 +434,19 @@ def test_calls_vector_search() -> None:
 
 
 async def read_events(router: RouterEndpoints) -> list[str]:
-    stream = await router.aresponses(model="public", input="hi", stream=True)
-    match stream:
-        case ResponseStream():
-            events = [event async for event in stream]
-            await stream.aclose()
-            return [str(item.get("delta")) for item in events if item.get("delta") is not None]
-        case object():
-            pytest.fail("expected a stream")
+    answer = await router.aresponses(model="public", input="hi", stream=True)
+    async with aclosing(RESPONSE_STREAM.validate_python(answer)) as stream:
+        return [str(e.get("delta")) async for e in stream if e.get("delta") is not None]
 
 
 def test_calls_response_stream() -> None:
     with ResponsesServer() as server:
         router = router_for(server.url, GOOD_MODEL)
         assert asyncio.run(read_events(router)) == list(DELTAS)
-        match router.responses(model="public", input="hi", stream=True):
-            case ResponseStream() as stream:
-                deltas = [e.get("delta") for e in stream if e.get("delta") is not None]
-                assert deltas == list(DELTAS)
-                stream.close()
-            case object():
-                pytest.fail("expected sync responses events")
+        answer = router.responses(model="public", input="hi", stream=True)
+        with closing(RESPONSE_STREAM.validate_python(answer)) as stream:
+            assert [e.get("delta") for e in stream if e.get("delta") is not None] == list(DELTAS)
         assert [call["path"] for call in server.calls] == [RESPONSES_PATH] * 2
-
-
-async def text_parts(router: RouterEndpoints) -> list[str | None]:
-    match await router.atext_completion(text.TEXT_MODEL, "hello", stream=True):
-        case TextCompletionStreamWrapper() as stream:
-            return [chunk.choices[0].text async for chunk in stream]
-        case object():
-            pytest.fail("expected a text stream")
-
-
-@pytest.mark.parametrize("mode", ["buffered", "default", "override"])
-def test_calls_chat_text(mode: str) -> None:
-    with closing(text.TextServer()) as server:
-        router = router_for(server.url, text.CHAT_MODEL, complete_response=True)
-        match asyncio.run(router.atext_completion(
-            "public", "hello", stream=mode != "buffered",
-            complete_response=False if mode == "override" else None,
-        )):
-            case models.TextCompletionResponse() as answer if mode != "override":
-                expected = text.CHAT_ANSWER if mode == "buffered" else "".join(text.STREAM_PARTS)
-                assert answer.choices[0].text == expected
-            case TextCompletionStreamWrapper() as stream if mode == "override":
-                asyncio.run(stream.completion_stream.aclose())
-            case object():
-                pytest.fail("expected the chat reply as text")
-        (request,) = server.calls
-        assert request["path"] == text.CHAT_PATH
-        assert request["body"]["messages"] == [{"role": "user", "content": "hello"}]
-
-
-@pytest.mark.parametrize("complete", [False, True])
-def test_calls_text_stream(*, complete: bool) -> None:
-    with closing(text.TextServer()) as server:
-        router = router_for(server.url, text.TEXT_MODEL, group=text.TEXT_MODEL)
-        expected = [f"hello {part}" for part in text.STREAM_PARTS]
-        match router.text_completion(
-            text.TEXT_MODEL, "hello", stream=True, complete_response=complete,
-        ):
-            case TextCompletionStreamWrapper() as stream if not complete:
-                assert [part.choices[0].text for part in stream][: len(expected)] == expected
-            case models.TextCompletionResponse() as reply if complete:
-                assert reply.choices[0].text == "".join(expected)
-            case object():
-                pytest.fail("expected a blocking stream")
-        assert asyncio.run(text_parts(router))[: len(expected)] == expected
 
 
 def test_calls_batch_operations() -> None:
