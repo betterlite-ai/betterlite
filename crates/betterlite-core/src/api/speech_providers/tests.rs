@@ -28,6 +28,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::StreamExt as _;
 use futures_util::stream;
 use serde_json::Number;
+use tokio::sync::Mutex as AsyncMutex;
 
 use super::config_source::SpeechProviderConfigs;
 use super::elevenlabs::ElevenLabsSpeechConfig;
@@ -200,7 +201,7 @@ async fn eden_speech_uses_configured_wire_plan() {
         settings: &settings,
         secrets: &LiveSecrets {
             lookup: Arc::new(SecretLookup::environment_only()),
-            environment: Arc::new(tokio::sync::Mutex::new(BTreeMap::from([
+            environment: Arc::new(AsyncMutex::new(BTreeMap::from([
                 (
                     "EDENAI_API_BASE".to_owned(),
                     "https://eden.test/test/v3".to_owned(),
