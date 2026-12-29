@@ -225,7 +225,6 @@ class PatternIndex:
         pattern = re.escape(name).replace(r"\*", "(.*)")
         self.patterns.setdefault(pattern, []).append(deepcopy(row))
 
-
 class DeploymentCatalog:
     def __init__(self, settings: str) -> None:
         self.rows: list[CatalogRow] = []
@@ -253,7 +252,8 @@ class DeploymentCatalog:
         info: dict[str, JsonValue] = {} if raw_info is None else _FIELDS.validate_python(raw_info)
         if "id" not in info:
             info["id"] = deployment_id(group, params) if first is None else first
-        shared, info = info["id"], {key: val for key, val in info.items() if val is not None}
+        shared = info["id"]
+        fields: dict[str, JsonValue] = {key: val for key, val in info.items() if val is not None}
         match organizations := [params.get("organization")]:
             case [list() as names]:
                 organizations = names
@@ -263,7 +263,7 @@ class DeploymentCatalog:
             uid = shared if shared is not None else next(ids, None) if organization_index else first
             model_id = _TEXT.validate_python(_router_types.ModelInfo().id if uid is None else uid)
             expanded: dict[str, JsonValue] = {**params, "organization": name}
-            row_info, info = {**info, "id": model_id}, _price_model(info, expanded, model_id)
+            row_info, fields = {**fields, "id": model_id}, _price_model(fields, expanded, model_id)
             if not _active(row_info):
                 continue
             for key in ("rpm", "tpm"):
