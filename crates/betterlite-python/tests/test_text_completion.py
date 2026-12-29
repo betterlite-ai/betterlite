@@ -6,7 +6,7 @@ import threading
 from collections.abc import Iterator
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import ClassVar, Final, Protocol
+from typing import ClassVar, Final, Protocol, TypeVar
 
 import pytest
 from pydantic import JsonValue, TypeAdapter
@@ -846,10 +846,13 @@ def test_text_parameter_limits(field: str, count: int, length: int) -> None:
         assert [call["path"] for call in server.calls] == [TEXT_PATH]
 
 
+StreamFailure = TypeVar("StreamFailure", APIConnectionError, InternalServerError)
+
+
 async def check_first_read(
     server: TextServer,
     model: str,
-    expected: type[APIConnectionError | InternalServerError],
+    expected: type[StreamFailure],
     message: str,
     **options: JsonValue,
 ) -> None:
