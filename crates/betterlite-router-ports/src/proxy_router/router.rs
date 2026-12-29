@@ -106,10 +106,9 @@ impl ProxyRouter {
         let mut bundled = BundledTables::load(&parts, custom_providers)?;
         let hf = hf_client();
         let snapshot = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
-        let lookup_snapshot = bundled.lookup.model_cost.load();
         let model_info = RouterModelInfo {
             cost_map: &bundled.cost_map,
-            resolution: &bundled.lookup.resolution(&lookup_snapshot),
+            resolution: &bundled.lookup.resolution(&bundled.lookup_snapshot),
             hf: &hf,
             snapshot: &snapshot,
             metadata: &metadata,
@@ -130,7 +129,7 @@ impl ProxyRouter {
             fast_mode: serde_json::from_slice(&bundled.bytes)?,
             inferred: inferred_names(Arc::clone(&bundled.lookup)),
             lookup: bundled.lookup,
-            lookup_snapshot,
+            lookup_snapshot: bundled.lookup_snapshot,
             hf,
             metadata,
             live_cost: RwLock::new(Arc::new(snapshot)),

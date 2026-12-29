@@ -15,6 +15,7 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::inferred::inferred_provider;
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
@@ -173,6 +174,7 @@ pub(super) struct BundledTables {
     pub(super) bytes: Vec<u8>,
     pub(super) cost_map: ModelCostMap,
     pub(super) lookup: Arc<ModelCostLookup>,
+    pub(super) lookup_snapshot: Arc<CatalogSnapshot>,
     pub(super) registry: ModelRegistry,
 }
 
@@ -185,11 +187,13 @@ impl BundledTables {
         let cost_map = ModelCostMap::parse(&bytes)?;
         // the lookup resolves against every config entry's name, before the update names any deployment
         let lookup = Arc::new(model_cost_lookup(&bytes, parts, custom_providers)?);
+        let lookup_snapshot = lookup.model_cost.load();
         let registry = seeded_registry(&bytes)?;
         Ok(Self {
             bytes,
             cost_map,
             lookup,
+            lookup_snapshot,
             registry,
         })
     }
