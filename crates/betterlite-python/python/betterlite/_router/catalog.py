@@ -88,10 +88,9 @@ class RouterCatalog:
     routing_strategy: RoutingStrategy | str | None
     routing_strategy_args: dict[str, JsonValue] | None
 
-    def _init_catalog(self, native: NativeRouter) -> None:
+    def _init_catalog(self, live: NativeRouter) -> None:
         cfg = settings.Attributes.model_validate(self, from_attributes=True)
-        data = cfg.model_dump_json(include=cfg.model_fields_set)
-        self._catalog = NativeRouterCatalog(native, data)
+        self._catalog = NativeRouterCatalog(live, cfg.model_dump_json(include=cfg.model_fields_set))
         self._publish = self._catalog.update_settings
 
     @contextmanager
@@ -227,8 +226,9 @@ class RouterCatalog:
         active = JSON_OBJECT.validate_json(self._catalog.get_settings())[_STRATEGY]
         selector, args = self._selector, saved if update is None else update.get(_ARGS)
         if name != "lar1" and update is not None:
-            kind = None if name in (None, "simple-shuffle") else RoutingStrategy(name)
-            self._selector = self._latency_json = None
+            kind = next((option for option in RoutingStrategy if option.value == name), None)
+            if kind is not None or name in (None, "simple-shuffle"):
+                self._selector = self._latency_json = None
             selector = settings.selector(kind, args if _ARGS in update else dict[str, JsonValue]())
         elif name != "lar1" and (selector is None or name != selector.value or saved is None):
             return
