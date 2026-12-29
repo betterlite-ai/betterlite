@@ -212,6 +212,7 @@ async fn hub_resolves_environment_defaults(#[case] catalog: bool) {
     json!(["hello"])
 )]
 #[case::openai("routed", "openai/text-embedding-3-small", "", json!([[15339]]))]
+#[case::foundry("routed", "embed", "      custom_llm_provider: azure_ai\n", json!(["hello"]))]
 #[tokio::test]
 async fn token_lists_are_decoded_for_the_selected_adapter(
     #[case] requested: &str,
@@ -232,7 +233,12 @@ async fn token_lists_are_decoded_for_the_selected_adapter(
     assert_eq!(result.status, StatusCode::OK, "{}", result.body);
     let calls = test.hooks.pre_call_data();
     let data = calls.first().unwrap().as_ref().unwrap();
-    assert_eq!(data.get("input"), Some(&json!([[15339]])));
+    let hook_input = if requested == "routed" {
+        input.clone()
+    } else {
+        json!([[15339]])
+    };
+    assert_eq!(data.get("input"), Some(&hook_input));
     let sent: JsonValue = serde_json::from_slice(&result.sent).unwrap();
     let key = if model.starts_with("huggingface/") {
         "inputs"

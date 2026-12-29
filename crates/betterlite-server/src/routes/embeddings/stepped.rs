@@ -13,6 +13,8 @@ use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::Redactor;
+use betterlite_router::deployment_catalog::scope::litellm_model;
+use serde::Deserialize as _;
 
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::pre_call::pre_call_step;
@@ -42,7 +44,7 @@ pub(super) struct StepRequest<'req> {
 
 pub(super) async fn stepped_embedding(
     state: &EmbeddingState,
-    request: StepRequest<'_>,
+    mut request: StepRequest<'_>,
     caller: &IntakeCaller,
 ) -> Response {
     let server = &request.server;
@@ -59,6 +61,9 @@ pub(super) async fn stepped_embedding(
         .step
         .get_or_init(|| async { pre_call_step(server) })
         .await;
+    if let Some(texts) = decoded_input(server, &request.data) {
+        request.data.insert("input".to_owned(), texts);
+    }
     let input = PreCallInput {
         data: request.data.clone(),
         request: request.parts,
@@ -73,6 +78,32 @@ pub(super) async fn stepped_embedding(
         Ok(output) => Box::pin(routed_embedding(state, request, hooks, output, caller)).await,
         Err(error) => Box::pin(pre_call_failed(state, error, &hooks.key, server)).await,
     }
+}
+
+fn decoded_input(server: &ServerState, data: &JsonMap) -> Option<JsonValue> {
+    let tokens = Vec::<Vec<u32>>::deserialize(data.get("input")?).ok()?;
+    let model = data.get("model")?.as_str()?;
+    let catalog;
+    let backend = if let Some(router) = server.shared.router.get() {
+        catalog = router.catalog_snapshot();
+        let indices = catalog.name_index.get(model)?;
+        litellm_model(catalog.models.get(*indices.first()?)?)
+    } else {
+        let rows = &server.executor.deployments;
+        let row = rows.iter().find(|row| row.model_group == model)?;
+        row.litellm_model.as_str()
+    };
+    let prefixes = ["openai", "azure", "hosted_vllm", "nebius"];
+    if backend == "text-embedding-ada-002"
+        || prefixes.iter().any(|prefix| backend.starts_with(prefix))
+    {
+        return None;
+    }
+    let runtime = server.anthropic_runtime.runtime.as_deref().ok()?;
+    let texts = tokens
+        .iter()
+        .map(|ids| runtime.engine.decode(ids).map(JsonValue::String));
+    texts.collect::<Result<_, _>>().ok().map(JsonValue::Array)
 }
 
 // the typed request read from the step's data, so hook edits reach the provider, routed on the model the step hands back
