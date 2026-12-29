@@ -1,6 +1,7 @@
 use std::time::SystemTime;
 
 use async_trait::async_trait;
+use betterlite_bedrock::mantle_inputs::cost_region::MantleRegions;
 use betterlite_core::cost::call_price::{CallPriceEnv, call_price};
 use betterlite_core::cost::completion::args::{
     CompletionArgs, CostCalculator, SpecialBorrows, SyncImage, ToolBorrows,
@@ -9,6 +10,7 @@ use betterlite_core::cost::completion::lookup::LoadedLookup;
 use betterlite_core::cost::completion::usage::pricing::pricing_usage;
 use betterlite_core::cost::completion::{completion_cost, reading};
 use betterlite_core::cost::prepare::BillingTokenCounter;
+use betterlite_core::cost::recording::VertexRegionNormalizer;
 use betterlite_core::cost::usage::{
     BillingResponse, BillingUsage, BillingUsageError, ResponseKind, get_usage_object,
 };
@@ -24,6 +26,7 @@ use betterlite_provider::pricing::ProviderPricing;
 use betterlite_provider::pricing::grounding::{GroundingPricing, ProviderFormulas};
 use betterlite_provider::pricing::image::ProviderImagePricing;
 use betterlite_tokenizer::count::error::CountError;
+use betterlite_vertex::endpoint_target::cost_region::CatalogRegions;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 
@@ -42,6 +45,21 @@ static PRICING: ProviderPricing = ProviderPricing;
 // One cost resource: the price map, the resolver and the adjustments every call reads.
 pub(crate) struct Engine {
     pub(crate) settings: Settings,
+}
+
+// The region ports borrow the engine's catalog and the session's Mantle settings for one call.
+pub(crate) struct RegionPorts<'call> {
+    pub(crate) view: LoadedLookup<'call>,
+    pub(crate) mantle: MantleRegions<'call>,
+}
+
+impl VertexRegionNormalizer for RegionPorts<'_> {
+    fn region(&self, model: &str, configured: Option<&str>) -> String {
+        CatalogRegions {
+            catalog: &self.view.snapshot.catalog,
+        }
+        .region(model, configured)
+    }
 }
 
 // What one call borrows besides the engine: the image policy, the grounding formulas and the resolution.

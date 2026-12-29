@@ -400,12 +400,6 @@ fn default_search_rerank_vector_lyria_and_route_policies_report_their_provider()
         unavailable(Silent.lyria_cost("p-lyria", "m").unwrap_err()),
         "p-lyria"
     );
-    assert_eq!(
-        unavailable(
-            Silent
-                .vertex_route("m", CallType::Completion, &ModelCatalog::default())
-                .unwrap_err()
-        ),
-        "vertex_ai"
-    );
+    let route = Silent.vertex_route("m", CallType::Completion, &ModelCatalog::default());
+    assert_eq!(unavailable(route.unwrap_err()), "vertex_ai");
 }

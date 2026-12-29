@@ -8,9 +8,7 @@ use betterlite_core::schema::SchemaLimits;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
-use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
-use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::resolution::{CatalogTables, ResolutionContext};
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::openai_base_config::CatalogCapabilities;
@@ -26,33 +24,9 @@ use crate::proxy_router::handle::RouterHandle;
 
 pub(crate) struct OwnedTranslation {
     router: Arc<RouterHandle>,
-    resolution: OwnedResolution,
-    model_cost: Arc<CatalogStore>,
+    resolution: CatalogTables,
     capabilities: CatalogDerived<CatalogCapabilities>,
     limits: SchemaLimits,
-}
-
-struct OwnedResolution {
-    known_model_names: BTreeSet<String>,
-    custom_providers: BTreeSet<String>,
-    environment: BTreeMap<String, String>,
-    registry: JSONProviderRegistry,
-    policies: ProviderPolicies,
-    globals: GlobalCredentials,
-}
-
-impl OwnedResolution {
-    fn context<'call>(&'call self, catalog: &'call ModelCatalog) -> ResolutionContext<'call> {
-        ResolutionContext {
-            catalog,
-            known_model_names: &self.known_model_names,
-            custom_providers: &self.custom_providers,
-            environment: &self.environment,
-            registry: self.registry.clone(),
-            policies: self.policies.clone(),
-            globals: self.globals.clone(),
-        }
-    }
 }
 
 impl OwnedTranslation {
@@ -62,16 +36,15 @@ impl OwnedTranslation {
         model_cost: Arc<CatalogStore>,
         initial: &Arc<ModelCatalog>,
     ) -> Self {
-        let resolution = OwnedResolution {
+        let resolution = CatalogTables {
+            model_cost,
             known_model_names: BTreeSet::new(),
             custom_providers: BTreeSet::new(),
             environment: BTreeMap::new(),
             registry: JSONProviderRegistry::default(),
-            policies: ProviderPolicies::default(),
-            globals: GlobalCredentials::default(),
         };
         let capabilities = CatalogDerived::default();
-        let current = model_cost.load();
+        let current = resolution.model_cost.load();
         // Keep the names known at installation even if the store changed while building the ports.
         let seed = if Arc::ptr_eq(initial, &current.catalog) {
             current
@@ -82,7 +55,6 @@ impl OwnedTranslation {
         Self {
             router,
             resolution,
-            model_cost,
             capabilities,
             limits: SchemaLimits::default(),
         }
@@ -93,10 +65,10 @@ impl OwnedTranslation {
     where
         Visit: FnOnce(&ResolutionContext<'_>, &CatalogCapabilities) -> Answer,
     {
-        let snapshot = self.model_cost.load();
+        let snapshot = self.resolution.model_cost.load();
         let capabilities = self.capabilities.get(&snapshot, grown_capabilities);
         let Some(router) = self.router.get() else {
-            let owned_resolution = self.resolution.context(&snapshot.catalog);
+            let owned_resolution = self.resolution.context(&snapshot);
             return visit(&owned_resolution, &capabilities);
         };
         let router_resolution = router.lookup.resolution(&snapshot);

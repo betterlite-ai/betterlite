@@ -2,17 +2,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 use std::sync::Arc;
 
-pub mod caches;
-use self::caches::LookupCaches;
-use betterlite_models::source::derived::CatalogDerived;
-use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
-
 use betterlite_models::catalog::{CatalogError, ModelCatalog, UnknownFields};
 use betterlite_models::fetch_policy::response::FetchResponse;
 use betterlite_models::full_model_metadata::cache::ModelInfoCache;
+use betterlite_models::full_model_metadata::{
+    HelperQuery, HelperSources, get_model_info_helper_cached,
+};
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::lemonade_model_metadata::{ModelInfoClient, ModelInfoRequest};
+use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::MetadataEnvironment;
+use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
 use betterlite_models::model_metadata_resolution::names::{
     ModelCostMap, ModelCostMapError, NameNormalizers,
@@ -21,9 +21,13 @@ use betterlite_models::price_lookup::{PriceLookup, PriceRecord, PricedModel};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
+use betterlite_models::source::derived::CatalogDerived;
+use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use serde_json::value::RawValue;
 
-use crate::cost::call_price::model_names::names_for;
+pub mod caches;
+use self::caches::LookupCaches;
+use crate::cost::call_price::model_names::{bounded_repo_path, names_for};
 use crate::cost::completion::resolver::MetadataCacheKind as Cache;
 
 #[derive(Debug, thiserror::Error)]
@@ -176,6 +180,46 @@ impl<Client: ModelInfoClient> CatalogLookup<Client> {
     }
 }
 impl<Client: ModelInfoClient> LoadedLookup<'_, Client> {
+    pub async fn prefetch_with<Transport>(
+        &self,
+        kind: Cache,
+        hf: &HfConfigClient<Transport>,
+        model: &str,
+        provider: &str,
+    ) where
+        Transport: ModelInfoClient,
+    {
+        let cache = match kind {
+            Cache::Helper => &self.caches.helper,
+            Cache::Full | Cache::Tool => &self.caches.full,
+        };
+        if provider == "huggingface" && !bounded_repo_path(model) {
+            return;
+        }
+        let mut query = HelperQuery {
+            model,
+            custom_llm_provider: Some(provider),
+            api_base: None,
+        };
+        let resolution = self.lookup.resolution(&self.snapshot);
+        let environment = self.environment(&resolution);
+        let sources = HelperSources {
+            environment: &environment,
+            dynamic: &NoDynamicMetadata,
+            hf,
+        };
+        let mut keys = ModelCostKeys::default();
+        let direct = get_model_info_helper_cached(&query, &sources, &mut keys, cache).await;
+        if direct.is_err()
+            && matches!(kind, Cache::Tool)
+            && model.contains('/')
+            && bounded_repo_path(model)
+        {
+            query.custom_llm_provider = None;
+            let _retry = get_model_info_helper_cached(&query, &sources, &mut keys, cache).await;
+        }
+    }
+
     fn environment<'env>(
         &'env self,
         resolution: &'env ResolutionContext<'env>,

@@ -3,18 +3,17 @@ use betterlite_bedrock::mantle_inputs::cost_region::MantleRegions;
 use betterlite_bedrock::mantle_inputs::records::MantleGlobals;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_core::cost::completion::lookup::LoadedLookup;
+use betterlite_core::cost::recording::CostRecorder;
 use betterlite_core::cost::recording::hidden::record_hidden;
 use betterlite_core::cost::recording::success::{record_success, success_response};
-use betterlite_core::cost::recording::{CostRecorder, VertexRegionNormalizer};
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_logging::logging_success::ports::SuccessCost;
 use betterlite_logging::logging_success::types::SuccessResult;
-use betterlite_vertex::endpoint_target::cost_region::CatalogRegions;
 use betterlite_vertex::gemini_response::cost_conversion::ChatUsageConversion;
 use rust_decimal::Decimal;
 
 use super::wiring::SessionSections;
-use crate::cost::engine::Engine;
+use crate::cost::engine::{Engine, RegionPorts};
 use crate::cost::settings::{Settings, SettingsError, SettingsWire};
 
 mod tests;
@@ -25,21 +24,6 @@ pub(crate) struct RealtimeSuccessCost {
     pub(crate) vertex: VertexSettings,
     pub(crate) mantle: MantleGlobals,
     pub(crate) ptu_cost_attribution: bool,
-}
-
-// The region ports borrow the engine's catalog and the session's Mantle settings for one call.
-struct RegionPorts<'call> {
-    view: LoadedLookup<'call>,
-    mantle: MantleRegions<'call>,
-}
-
-impl VertexRegionNormalizer for RegionPorts<'_> {
-    fn region(&self, model: &str, configured: Option<&str>) -> String {
-        CatalogRegions {
-            catalog: &self.view.snapshot.catalog,
-        }
-        .region(model, configured)
-    }
 }
 
 #[async_trait]

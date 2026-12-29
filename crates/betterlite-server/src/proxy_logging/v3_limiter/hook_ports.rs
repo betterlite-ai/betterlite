@@ -47,11 +47,8 @@ pub fn hook_ports(inputs: HookPortInputs) -> HookPorts {
         .ok()
         .filter(|deadline| Instant::now().checked_add(*deadline).is_some())
         .unwrap_or(FALLBACK_DEADLINE);
-    let translation = OwnedTranslation::new(
-        Arc::clone(&inputs.router),
-        inputs.model_cost,
-        &inputs.catalog,
-    );
+    let router = Arc::clone(&inputs.router);
+    let translation = OwnedTranslation::new(router, inputs.model_cost, &inputs.catalog);
     HookPorts {
         agents: inputs.agents,
         health: Arc::new(HandleDeploymentHealth {

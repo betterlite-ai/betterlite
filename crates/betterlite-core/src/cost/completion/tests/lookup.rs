@@ -845,7 +845,7 @@ fn tool_reads_keep_the_first_provider_but_follow_a_new_model() {
 
 #[test]
 fn live_lookup_prices_the_replacement_and_keeps_inflight_reads_consistent() {
-    let store = Arc::new(CatalogStore::from(lookup().model_cost.load()));
+    let store = lookup().model_cost;
     let live =
         CatalogLookup::live(Arc::clone(&store), settings()).with_cache(ModelInfoCache::new(4));
     let before = live.load();

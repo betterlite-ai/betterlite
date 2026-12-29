@@ -1,15 +1,10 @@
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Mutex, PoisonError};
 
 use betterlite_models::full_model_metadata::cache::ModelInfoCache;
-use betterlite_models::full_model_metadata::{
-    HelperQuery, HelperSources, get_model_info_helper_cached,
-};
 use betterlite_models::lemonade_model_metadata::ModelInfoClient;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::dynamic::NoDynamicMetadata;
-use betterlite_models::model_metadata_resolution::hf_config::{
-    HfConfigClient, huggingface_model_info,
-};
+use betterlite_models::model_metadata_resolution::hf_config::huggingface_model_info;
 use betterlite_models::model_metadata_resolution::{MetadataRequest, get_model_info_helper};
 use betterlite_models::price_lookup::PricedModel;
 use betterlite_models::source::derived::CatalogDerived;
@@ -57,45 +52,6 @@ impl<Client> CatalogLookup<Client> {
 }
 
 impl<Client: ModelInfoClient> LoadedLookup<'_, Client> {
-    pub async fn prefetch_with<Transport>(
-        &self,
-        kind: Cache,
-        hf: &HfConfigClient<Transport>,
-        model: &str,
-        provider: &str,
-    ) where
-        Transport: ModelInfoClient,
-    {
-        let cache = match kind {
-            Cache::Helper => &self.caches.helper,
-            Cache::Full | Cache::Tool => &self.caches.full,
-        };
-        if provider == "huggingface" && !bounded_repo_path(model) {
-            return;
-        }
-        let mut query = HelperQuery {
-            model,
-            custom_llm_provider: Some(provider),
-            api_base: None,
-        };
-        let resolution = self.lookup.resolution(&self.snapshot);
-        let environment = self.environment(&resolution);
-        let sources = HelperSources {
-            environment: &environment,
-            dynamic: &NoDynamicMetadata,
-            hf,
-        };
-        let mut keys = ModelCostKeys::default();
-        let direct = get_model_info_helper_cached(&query, &sources, &mut keys, cache).await;
-        if direct.is_err()
-            && matches!(kind, Cache::Tool)
-            && model.contains('/')
-            && bounded_repo_path(model)
-        {
-            query.custom_llm_provider = None;
-            let _retry = get_model_info_helper_cached(&query, &sources, &mut keys, cache).await;
-        }
-    }
     pub(super) fn cached_info(&self, model: &str, provider: Option<&str>) -> Option<Box<RawValue>> {
         cached(&self.caches.helper, model, provider)
             .or_else(|| cached(&self.caches.full, model, provider))
