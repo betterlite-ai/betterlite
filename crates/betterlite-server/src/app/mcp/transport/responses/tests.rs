@@ -45,6 +45,7 @@ async fn discovery_and_upstream_share_sequence() {
         next_sequence(&mut stream).await,
         next_sequence(&mut stream).await,
         next_sequence(&mut stream).await,
+        next_sequence(&mut stream).await,
     ];
     assert_eq!(sequences, [0, 0, 1, 2, 3, 4, 5, 8]);
     assert_eq!(
