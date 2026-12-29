@@ -1,5 +1,8 @@
 task: B10668
 deviations:
+  - what: An HTTPS proxy with a scoped IPv6 address fails before CONNECT.
+    why: Rustls cannot verify a scoped IP identity. Removing the scope would change the TLS server name that HTTPX passes to its backend.
+    link: https://github.com/encode/httpcore/blob/1.0.9/httpcore/_sync/connection.py#L149-L156
   - what: A late provider 401 leaves a newer cached bearer intact when the rejected bearer has already been replaced.
     why: The SDK clears the current token unconditionally. Checking the rejected bearer prevents a delayed response from discarding a successful concurrent refresh and starting a redundant exchange.
     link: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L225-L229

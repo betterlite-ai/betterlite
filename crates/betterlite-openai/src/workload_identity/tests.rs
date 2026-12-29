@@ -74,6 +74,19 @@ mod secrets;
 #[case::space("http", "HTTP_PROXY", "http://proxy host:8080", "InvalidProxyUrl")]
 #[case::rewritten("http", "HTTP_PROXY", "http://127.1:8080", "InvalidProxyUrl")]
 #[case::empty("http", "HTTP_PROXY", "http://:8080", "InvalidProxyUrl")]
+#[case::braces(
+    "http",
+    "HTTP_PROXY",
+    "http://proxy{test}.example:8080",
+    "InvalidProxyUrl"
+)]
+#[case::scope(
+    "https",
+    "HTTP_PROXY",
+    "http://[fe80::1%\u{3bb}]:3128",
+    "InvalidProxyUrl"
+)]
+#[case::scoped_tls("https", "HTTPS_PROXY", "https://[::1%1]:PORT", "InvalidDnsNameError")]
 #[tokio::test]
 async fn invalid_exchange_proxy(
     #[case] scheme: &str,
@@ -81,7 +94,12 @@ async fn invalid_exchange_proxy(
     #[case] proxy: &str,
     #[case] expected: &str,
 ) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bind = if proxy.contains("[::1%") {
+        "[::1]:0"
+    } else {
+        "127.0.0.1:0"
+    };
+    let listener = TcpListener::bind(bind).await.unwrap();
     let url = format!("{scheme}://{}/oauth/token", listener.local_addr().unwrap());
     let port = listener.local_addr().unwrap().port();
     let env = BTreeMap::from([(key.to_owned(), proxy.replace("PORT", &port.to_string()))]);
@@ -132,14 +150,17 @@ where
 }
 
 #[rstest]
-#[case::direct(false)]
-#[case::proxy(true)]
+#[case::direct(None)]
+#[case::proxy(Some("127.0.0.1"))]
+#[case::expanded(Some("[0:0:0:0:0:0:0:1]"))]
 #[tokio::test]
-async fn exchange_post_headers(#[case] proxied: bool) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = format!("http://{}", listener.local_addr().unwrap());
+async fn exchange_post_headers(#[case] proxy: Option<&str>) {
+    let host = proxy.unwrap_or("127.0.0.1");
+    let listener = TcpListener::bind(format!("{host}:0")).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let address = format!("http://{host}:{port}");
     let mut env = BTreeMap::new();
-    let url = if proxied {
+    let url = if proxy.is_some() {
         env.insert("HTTP_PROXY".to_owned(), address);
         "http://127.0.0.1:1/oauth/token".to_owned()
     } else {
@@ -157,7 +178,7 @@ async fn exchange_post_headers(#[case] proxied: bool) {
     .await
     .unwrap();
     assert_eq!(result.unwrap().status, 200);
-    if proxied {
+    if proxy.is_some() {
         assert!(head.starts_with("post http://127.0.0.1:1/oauth/token "));
     }
     assert_exchange_headers(&head.replace("http://127.0.0.1:1", ""));
