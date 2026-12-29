@@ -9,6 +9,7 @@ use betterlite_redis::cache_primitives::{
 };
 use betterlite_redis::list_operations::{RedisListOperations, RedisListOperationsSettings};
 use betterlite_redis::redis_cache::RedisCache;
+use betterlite_redis::redis_cache_admin::health::ping_commands;
 use betterlite_redis::redis_cache_admin::{RedisAdminError, RedisCacheAdmin};
 use betterlite_redis::redis_cache_values::{RedisCacheValues, RedisCacheValuesSettings};
 use betterlite_redis::redis_client_factories::RedisClient;
@@ -207,20 +208,27 @@ pub(super) async fn server_version(
     RedisVersionValue::Text(version.unwrap_or_else(|| "Unknown".to_owned()))
 }
 
-async fn sync_health(wiring: &RedisCacheWiring, record: &RedisClient) {
-    let result = match wiring.factory.open_async(record, None).await {
-        Ok(client) => client.ping().await,
-        Err(error) => Err(error),
-    };
-    if result.is_err() {
+async fn split_health(wiring: &RedisCacheWiring, sync: &RedisClient, clients: &RedisTransport) {
+    let failure = |call_type| {
         let event = ServiceEvent {
-            call_type: "redis_sync_ping",
+            call_type,
             duration: Duration::ZERO,
             key: None,
         };
         let error = RedisAdminError::StartupConnection;
-        tracing::error!(error = %error, "Error connecting to Sync Redis client");
+        tracing::error!(error = %error, call_type, "Error connecting to Redis client");
         wiring.hooks.failure(&event, &error);
+    };
+    match wiring.factory.open_async(sync, None).await {
+        Ok(client) if client.ping().await.is_ok() => {}
+        Ok(_) | Err(_) => failure("redis_sync_ping"),
+    }
+    let pool = clients.pool.as_ref();
+    match wiring.factory.open_async(&clients.async_record, pool).await {
+        Ok(client) => {
+            let _health = ping_commands(&client, wiring.hooks.as_ref(), None).await;
+        }
+        Err(_source) => failure("async_ping"),
     }
 }
 
@@ -281,13 +289,11 @@ pub(super) async fn finish(
     let same = key == transport.cache_key;
     transport.cache_key = key;
     let cache = assemble(transport, request, wiring, version);
-    // The shared startup probes open both connections from the async record.
-    // After rotation the sync probe needs its own record.
+    // Both shared probes open the async record, so rotated targets need separate sockets.
     if same {
         Box::pin(cache.admin.setup_health_pings()).await;
     } else {
-        sync_health(wiring, record).await;
-        let _health = cache.admin.ping(None).await;
+        split_health(wiring, record, &cache.transport).await;
     }
     cache
 }

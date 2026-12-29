@@ -262,9 +262,16 @@ async fn live_client_read_overrides_a_working_pool() {
     let dead = seeds(refused.address.port());
     let (secrets, reader) = rotation(&[None, None, None, None, Some(&dead)]);
     let direct = format!(r#"{{"host":"127.0.0.1","port":{port}}}"#);
-    let cache = build_usage_redis(&params(&direct), &wiring(), &secrets)
+    let mut wire = wiring();
+    let failures = Arc::new(PingFailures::default());
+    wire.hooks = Arc::<PingFailures>::clone(&failures);
+    let cache = build_usage_redis(&params(&direct), &wire, &secrets)
         .await
         .unwrap();
+    assert_eq!(
+        failures.0.lock().unwrap().as_slice(),
+        [("async_ping", "Redis startup connection failed".to_owned())]
+    );
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
         [REDIS_CLUSTER_NODES; 5]
