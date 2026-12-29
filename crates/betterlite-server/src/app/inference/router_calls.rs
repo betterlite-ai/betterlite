@@ -135,7 +135,11 @@ fn assemble(
     executors: CallExecutors,
     genai: Arc<GoogleSdkCall>,
 ) -> Result<RouterCalls, RouterCallsError> {
-    let ports = call_ports(state, seam, &assembled.completion)?;
+    let AssembledCompletion {
+        completion,
+        summary,
+    } = assembled;
+    let ports = call_ports(state, seam, &completion)?;
     let containers = container_sdk(state);
     let mut listed = container_executors(&containers);
     listed.extend(video_executors(video_client(state)?.entries()));
@@ -143,20 +147,23 @@ fn assemble(
     listed.extend(decisions_executors(&decisions));
     listed.extend(executors);
     let batch = batch_calls(state, seam, ports.generic.clone(), listed.clone())?;
-    let router = RouterGeneric::new(ports.generic.clone(), listed.clone())
-        .map_err(RouterCallsError::Executors)?;
-    let generic = Arc::new(router);
+    let generic = Arc::new(
+        RouterGeneric::new(ports.generic.clone(), listed.clone())
+            .map_err(RouterCallsError::Executors)?,
+    );
     // a messages summary runs through this RouterGeneric's own anthropic_messages, as llms/compaction.py does
-    assembled.summary.bind_generic(&generic);
+    summary.bind_generic(&generic);
     let agents = GoogleAgents::new(state, &generic, &state.shared.environment)
         .map_err(RouterCallsError::Agents)?;
     let embedding = cache_executor(state, seam);
-    let cache_calls = vec![(String::from("aembedding"), Arc::clone(&embedding))];
-    let semantic = single_calls(&ports, cache_calls)?;
+    let semantic = single_calls(
+        &ports,
+        vec![(String::from("aembedding"), Arc::clone(&embedding))],
+    )?;
     let (single, table) = single_and_table(state, ports, Arc::clone(&generic), listed)?;
     Ok(RouterCalls {
         batch: Arc::new(batch),
-        completion: Arc::new(assembled.completion),
+        completion: Arc::new(completion),
         containers,
         agents: Arc::new(agents),
         decisions,

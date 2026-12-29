@@ -24,7 +24,6 @@ use super::call_source;
 use super::error::{MessagesSetup, RouterCallsError};
 use crate::app::inference::router_completion::{RouterPortError, RouterSeam};
 use crate::messages_call::cached::routed::CachedMessagesEntry;
-use crate::proxy_router::handle::RouterHandle;
 use crate::routes::anthropic_messages::gateway::GatewayRouterMessages;
 use crate::routing::fallback_attempts::{FallbackAccess, FallbackBudget};
 use crate::routing::retry_policy;
@@ -51,9 +50,14 @@ pub(super) fn call_ports(
     seam: &RouterSeam<'_>,
     completion: &RouterCompletion,
 ) -> Result<CallPorts, RouterCallsError> {
-    let source: Arc<dyn RouterSource> = Arc::<RouterHandle>::clone(&seam.router);
+    let router_handle = Arc::clone(&seam.router);
+    let source: Arc<dyn RouterSource> = router_handle;
     let fallbacks = Arc::new(fallbacks_config(state, seam)?);
-    let ports = messages_ports(state, seam, &source, Arc::clone(&fallbacks))?;
+    let MessagesPorts {
+        messages,
+        entry,
+        refusal,
+    } = messages_ports(state, seam, &source, Arc::clone(&fallbacks))?;
     let generic = RouterGenericParts {
         completion: completion.clone(),
         fallbacks: Arc::new(GenericFallbacksAdapter {
@@ -73,9 +77,9 @@ pub(super) fn call_ports(
         controls: Arc::new(FallbackControlsAdapter {
             source: Arc::clone(&source),
         }),
-        refusal: ports.refusal,
-        messages: ports.messages,
-        entry: ports.entry,
+        refusal,
+        messages,
+        entry,
     };
     Ok(CallPorts {
         generic,
