@@ -194,8 +194,7 @@ pub(super) async fn open(
         stream.pending = Some((send, settings.max_streaming_duration_seconds));
         return Ok(GenericOutcome::Stream(stream));
     }
-    let pump = send.await.map_err(|error| stream.errors.send(error))?;
-    stream.pump = Some(assembly::Pump::Text(Box::new(pump)));
+    assembly::open(&mut stream, send).await?;
     Ok(GenericOutcome::Stream(Box::new(Relay::Text(stream))))
 }
 
@@ -223,8 +222,7 @@ impl RouterStream for Live {
 impl GenericStream for TextStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         if let Some((send, limit)) = self.pending.take() {
-            let pump = send.await.map_err(|error| self.errors.send(error))?;
-            self.pump = Some(assembly::Pump::Text(Box::new(pump)));
+            assembly::open(self, send).await?;
             self.duration = limit.map(|seconds| (Instant::now(), seconds));
         }
         self.relay_chunk().await
@@ -273,7 +271,7 @@ impl TextStream {
             }
             return Ok(None);
         };
-        while let Some(chunk) = pump.read_chunk(self).await? {
+        while let Some(chunk) = assembly::read_chunk(self, &mut pump).await? {
             if self.decoded.is_none() && chunk.usage.is_some() {
                 return assembly::finalize(self, pump, Some(chunk)).await;
             }

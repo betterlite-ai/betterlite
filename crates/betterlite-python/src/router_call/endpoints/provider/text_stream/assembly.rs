@@ -1,5 +1,6 @@
 use super::super::{GenericError, Json, convert, error::internal, text_reply};
-use super::{Output, TextStream, chat::Chat, duration};
+use super::{Output, TextStream};
+use super::{chat::Chat, duration, http::PendingStream};
 use crate::router_call::streams::FINISH_USAGE;
 use betterlite_core::cost::usage::tiers::resolve_billable_service_tier;
 use betterlite_logging::payload::response::object_field;
@@ -102,19 +103,23 @@ pub(super) async fn finalize(
     Ok(payload)
 }
 
-impl Pump {
-    pub(super) async fn read_chunk(
-        &mut self,
-        stream: &mut TextStream,
-    ) -> Result<Option<StreamChunk>, GenericError> {
-        let first = !mem::replace(&mut stream.opened, true);
-        duration::check(&stream.errors, stream.duration)?;
-        match self {
-            Self::Chat(chat) => chat.next(&stream.errors, first).await,
-            Self::Text(source) => next_chunk(source)
-                .await
-                .transpose()
-                .map_err(|error| stream.errors.iteration(error, first)),
-        }
+pub(super) async fn read_chunk(
+    stream: &mut TextStream,
+    pump: &mut Pump,
+) -> Result<Option<StreamChunk>, GenericError> {
+    let first = !mem::replace(&mut stream.opened, true);
+    duration::check(&stream.errors, stream.duration)?;
+    match pump {
+        Pump::Chat(chat) => chat.next(&stream.errors, first).await,
+        Pump::Text(source) => next_chunk(source)
+            .await
+            .transpose()
+            .map_err(|error| stream.errors.iteration(error, first)),
     }
+}
+
+pub(super) async fn open(stream: &mut TextStream, send: PendingStream) -> Result<(), GenericError> {
+    let state = send.await.map_err(|error| stream.errors.send(error))?;
+    stream.pump = Some(Pump::Text(Box::new(state)));
+    Ok(())
 }
