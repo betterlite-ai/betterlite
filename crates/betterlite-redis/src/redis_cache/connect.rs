@@ -51,7 +51,7 @@ where
 {
     let transport = resolve_transport(&options, env)?;
     let (values, counters, admin) = build_slices(&transport, &options);
-    let version = read_version(&transport).await?;
+    let version = Box::pin(read_version(&transport)).await?;
     let redis_major_version = parse_major_version(&version, options.default_major_version);
     let lists = RedisListOperations::new(
         RedisListOperationsSettings {
@@ -63,7 +63,7 @@ where
         Arc::clone(&options.hooks),
         Arc::clone(&options.gate),
     );
-    admin.setup_health_pings().await;
+    Box::pin(admin.setup_health_pings()).await;
     Ok(RedisCache {
         transport,
         values,

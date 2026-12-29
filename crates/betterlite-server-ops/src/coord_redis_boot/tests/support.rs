@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::error::Error as StdError;
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::future::{Future, pending};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -336,7 +336,8 @@ struct MessageVisitor(String);
 impl Visit for MessageVisitor {
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
         if matches!(field.name(), "message" | "error") {
-            write!(self.0, "{value:?}").unwrap();
+            let rendered = format!("{value:?}");
+            self.0.push_str(&rendered);
         }
     }
 }
@@ -376,7 +377,7 @@ where
     let lines = Arc::new(Mutex::new(Vec::new()));
     let subscriber = tracing_subscriber::registry().with(LogCapture(Arc::clone(&lines)));
     let guard = set_default(subscriber);
-    let outcome = run.await;
+    let outcome = Box::pin(run).await;
     drop(guard);
     let captured = lines.lock().unwrap_or_else(PoisonError::into_inner).clone();
     (outcome, captured)

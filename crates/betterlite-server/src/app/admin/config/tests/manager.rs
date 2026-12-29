@@ -7,13 +7,11 @@ use axum::{
     routing,
 };
 use betterlite_secret_managers::{
-    secret_contracts::{
-        BaseSecretManager as _, options::SecretOptions, stored_keys::StoredKeyWriter,
-    },
+    secret_contracts::{BaseSecretManager, options::SecretOptions, stored_keys::StoredKeyWriter},
     secret_read_dispatch::http_transport::{
         ExchangeFuture, HttpError, HttpExchange, HttpRequest, HttpResponse,
     },
-    secret_read_dispatch::protocols::SyncSecretReader as _,
+    secret_read_dispatch::protocols::{SyncSecretReader as _, VaultProbe},
     secret_types::KeyManagementSystem,
 };
 use betterlite_server_base::auth_context::testing::master_caller;
@@ -49,6 +47,15 @@ fn assert_selected_writer(state: &ServerState, client: &Arc<dyn StoredKeyWriter>
     assert!(Arc::ptr_eq(writer, client));
 }
 
+fn select_vault(ports: &SettingsState, environment: &EnvironmentSnapshot) -> VaultProbe {
+    let mut runtime = ports.vault.runtime.lock().unwrap();
+    let control = &mut runtime.control;
+    control
+        .initialize(KeyManagementSystem::HashicorpVault, environment)
+        .unwrap();
+    control.vault_client().unwrap()
+}
+
 #[tokio::test]
 async fn oneshot_vault_serves_uncached_live_and_async_reads() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -72,14 +79,7 @@ async fn oneshot_vault_serves_uncached_live_and_async_reads() {
             ("HCP_VAULT_TOKEN".to_owned(), "token".to_owned()),
         ]),
     };
-    let client = {
-        let mut runtime = ports.vault.runtime.lock().unwrap();
-        let control = &mut runtime.control;
-        control
-            .initialize(KeyManagementSystem::HashicorpVault, &env)
-            .unwrap();
-        control.vault_client().unwrap()
-    };
+    let client = select_vault(&ports, &env);
     let live = state
         .shared
         .live_secrets
@@ -88,8 +88,8 @@ async fn oneshot_vault_serves_uncached_live_and_async_reads() {
         .unwrap()
         .unwrap();
     assert_eq!(live.expose_secret(), "redis.internal");
-    let direct = client
-        .async_read_secret("CACHE_HOST", SecretOptions::default())
+    let options = SecretOptions::default();
+    let direct = BaseSecretManager::async_read_secret(client.as_ref(), "CACHE_HOST", options)
         .await
         .unwrap()
         .unwrap();
@@ -175,14 +175,7 @@ fn mount_with_vault(
     startup: &SettingsState,
     environment: &EnvironmentSnapshot,
 ) -> SettingsState {
-    let installed = {
-        let mut vault = startup.vault.runtime.lock().unwrap();
-        vault
-            .control
-            .initialize(KeyManagementSystem::HashicorpVault, environment)
-            .unwrap();
-        vault.control.vault_client().unwrap()
-    };
+    let installed = select_vault(startup, environment);
     let mounted = settings::build(state);
     let active = mounted
         .vault

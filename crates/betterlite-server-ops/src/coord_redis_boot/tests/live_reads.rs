@@ -332,7 +332,7 @@ where
         );
     };
     let start = Instant::now();
-    let (result, ()) = timeout(Duration::from_millis(800), join(build, seed))
+    let (result, ()) = timeout(Duration::from_millis(800), join(Box::pin(build), seed))
         .await
         .expect("the handshake must release the socket and blocking pool within both timeouts");
     assert!(start.elapsed() >= Duration::from_millis(500));
@@ -756,7 +756,7 @@ async fn live_fallback_missing_username_uses_password_only_auth() {
         Arc::new(Mutex::new(env)),
     );
     let mut bridge = JoinSet::new();
-    {
+    let checked = {
         let forwarding = forward_connections(&listener, &fixture, &mut bridge);
         let check = async {
             let cache = build_from_live_environment(&wiring(), &secrets)
@@ -766,12 +766,10 @@ async fn live_fallback_missing_username_uses_password_only_auth() {
             assert!(cache.transport.settings.username.is_none());
             assert!(cache.admin.ping(None).await.unwrap());
         };
-        assert!(matches!(
-            select(pin!(check), pin!(forwarding)).await,
-            Either::Left(_)
-        ));
-    }
+        matches!(select(pin!(check), pin!(forwarding)).await, Either::Left(_))
+    };
     bridge.shutdown().await;
+    assert!(checked);
     assert_eq!(reader.reads.lock().unwrap().as_slice(), ["MISSING"]);
 }
 
@@ -822,19 +820,20 @@ async fn live_buffer_uses_a_manager_held_host() {
     assert_eq!(redis.transport.settings.port, Some(6380));
 }
 
+// A Vault miss raises and falls back to the environment. AWS can return a successful miss.
+fn install_aws_reader(secrets: &LiveSecrets, reader: Arc<RecordingReader>) {
+    let mut state = secrets.lookup.manager.write().unwrap();
+    let active = Arc::make_mut(state.as_mut().unwrap());
+    active.client = SecretManagerClient::AwsSecretManager(reader);
+    active.system = Some(KeyManagementSystem::AwsSecretManager);
+}
+
 #[tokio::test]
 async fn live_fallback_drops_a_host_the_consulted_manager_lacks() {
     let reader = manager(&[]);
     let env = environment(&[("REDIS_HOST", "127.0.0.1")]);
     let secrets = live_with_reader(Arc::clone(&reader), None, Arc::new(Mutex::new(env)));
-    // A Vault miss raises and falls back to the environment. AWS can return a successful miss.
-    {
-        let mut state = secrets.lookup.manager.write().unwrap();
-        let active = Arc::make_mut(state.as_mut().unwrap());
-        active.client =
-            SecretManagerClient::AwsSecretManager(Arc::<RecordingReader>::clone(&reader));
-        active.system = Some(KeyManagementSystem::AwsSecretManager)
-    };
+    install_aws_reader(&secrets, Arc::clone(&reader));
     let caches = RecordingCaches::default();
     let attach = UsageAttach {
         caches: caches.usage(),
