@@ -1,13 +1,16 @@
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_env::number;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::source::CatalogStore;
 use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
+use betterlite_router_ports::proxy_router::model_info::RouterMetadata;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use serde_json::Number;
 
 use super::router::ProxyRouter;
@@ -17,12 +20,27 @@ use crate::routing::routing_budgets::Slot;
 #[derive(Debug, Default)]
 pub struct RouterSlot {
     held: RwLock<Option<Arc<ProxyRouter>>>,
+    model_cost: Mutex<Option<Arc<CatalogStore>>>,
 }
 
 #[derive(Debug, Default)]
 pub struct RouterHandle {
     pub budgets: Arc<Slot>,
     pub slot: RouterSlot,
+    pub reconcile_lock: ModelReconcileLock,
+}
+
+impl From<Arc<CatalogStore>> for RouterHandle {
+    fn from(model_cost: Arc<CatalogStore>) -> Self {
+        Self {
+            budgets: Arc::default(),
+            slot: RouterSlot {
+                held: RwLock::default(),
+                model_cost: Mutex::new(Some(model_cost)),
+            },
+            reconcile_lock: ModelReconcileLock::default(),
+        }
+    }
 }
 
 impl RouterHandle {
@@ -30,10 +48,25 @@ impl RouterHandle {
     pub fn new(router: Option<ProxyRouter>) -> Self {
         Self {
             budgets: Arc::default(),
+            reconcile_lock: ModelReconcileLock::default(),
             slot: RouterSlot {
                 held: RwLock::new(router.map(Arc::new)),
+                model_cost: Mutex::default(),
             },
         }
+    }
+
+    #[must_use]
+    pub fn cost_store(&self) -> Arc<CatalogStore> {
+        if let Some(router) = self.get() {
+            return Arc::clone(&router.lookup.model_cost);
+        }
+        let mut held = self
+            .slot
+            .model_cost
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(held.get_or_insert_with(|| Arc::new(CatalogStore::bundled())))
     }
 
     #[must_use]
@@ -57,6 +90,14 @@ impl RouterHandle {
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         if held.is_some() {
+            return false;
+        }
+        // A reload between construction and installation saw an empty slot.
+        let current = router.lookup.model_cost.load();
+        if !Arc::ptr_eq(&current, &router.lookup_snapshot)
+            && let Err(error) = router.follow(&current)
+        {
+            tracing::error!(%error, "could not catch up with the catalog during installation");
             return false;
         }
         *held = Some(Arc::new(router));
@@ -85,7 +126,8 @@ impl RouterHandle {
                     .insert("default_api_key_tpm_limit".to_owned(), value.clone());
             }
         }
-        let router = ProxyRouter::build(parts)?;
+        let router =
+            ProxyRouter::build_over(parts, self.cost_store(), RouterMetadata::CostMapOnly)?;
         Ok(self.install(router))
     }
 }
