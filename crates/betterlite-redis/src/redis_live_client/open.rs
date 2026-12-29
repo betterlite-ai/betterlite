@@ -31,7 +31,7 @@ impl ReadRoutingStrategy for Discovery {
         *lock(&self.0) = first.map(|shard| shard.primary().clone());
     }
 
-    fn route_read<'a>(&self, candidates: &ReadCandidates<'a>) -> &'a NodeAddress {
+    fn route_read<'nodes>(&self, candidates: &ReadCandidates<'nodes>) -> &'nodes NodeAddress {
         if let (false, ReadCandidates::AnyNode(nodes)) = (self.1, candidates) {
             return nodes.primary();
         }

@@ -44,12 +44,16 @@ fn assert_ping_failure(failures: &PingFailures, reply: Option<&str>) {
 }
 
 #[rstest]
-#[case::cold(false, 4)]
-#[case::warm(true, 6)]
+#[case::cold(false, 4, "NOPERM ping denied")]
+#[case::warm(true, 6, "NOPERM ping denied")]
+#[case::noauth(true, 6, "NOAUTH Authentication required.")]
+#[case::wrongpass(true, 6, "WRONGPASS invalid credentials")]
+#[case::loading(true, 6, "LOADING Redis is loading")]
 #[tokio::test]
 async fn live_denied_health_ping_keeps_the_socket_for_del(
     #[case] warm: bool,
     #[case] reads: usize,
+    #[case] error_reply: &str,
 ) {
     let (mut tasks, listener, secrets, reader) = rotating_pool().await;
     let mut wire = wiring();
@@ -61,8 +65,8 @@ async fn live_denied_health_ping_keeps_the_socket_for_del(
         if warm {
             await_warm_ping(&mut socket).await;
         }
-        let denied = b"-NOPERM ping denied\r\n".to_vec();
-        socket.send(denied).await.unwrap();
+        let denied = format!("-{error_reply}\r\n");
+        socket.send(denied.into_bytes()).await.unwrap();
         let command = socket.next().await.unwrap().unwrap();
         let args = from_redis_value::<Vec<String>>(command).unwrap();
         assert_eq!(args, ["DEL", "permitted"]);
@@ -82,7 +86,7 @@ async fn live_denied_health_ping_keeps_the_socket_for_del(
     tasks.shutdown().await;
     assert_eq!(count, 1);
     assert_eq!(reader.reads.lock().unwrap().len(), reads);
-    assert_ping_failure(&failures, Some("NOPERM ping denied"));
+    assert_ping_failure(&failures, Some(error_reply));
 }
 
 #[tokio::test]

@@ -1,33 +1,37 @@
 #![cfg(test)]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_redis::redis_client_factories::dispatch::build_client;
 use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
 use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
 use betterlite_redis::redis_live_client::LiveClientError;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::future::join;
 use futures_util::{SinkExt as _, StreamExt as _};
 use redis::{ValueCodec, cmd, from_redis_value};
 use rstest::rstest;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_util::codec::Framed;
 
-use super::{answer_held_ping, await_command, repeat_slots, rotation, seeds, working_cluster};
+use super::{
+    Rotation, answer_held_ping, await_command, repeat_slots, rotation, seeds, working_cluster,
+};
+use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::{REDIS_CLUSTER_NODES, build_usage_redis};
-use crate::coord_redis_boot::init::buffer_redis;
+use crate::coord_redis_boot::init::{AdminPing, buffer_redis, init_env_fallback};
+use crate::coord_redis_boot::settings::CoordinationLitellmSettings;
 use crate::coord_redis_boot::tests::live_reads::node::{INFO, answer_slots};
 use crate::coord_redis_boot::tests::support::{
-    environment, live, params, settings, wait_for_health, warmed_usage_redis, wiring,
+    RecordingCaches, environment, live, params, settings, wait_for_health, warmed_usage_redis,
+    wiring,
 };
 
-#[rstest]
-#[case::one(1)]
-#[case::spare(2)]
-#[tokio::test]
-async fn live_buffer_returns_while_rotated_health_ping_is_outstanding(#[case] limit: u16) {
-    let (mut tasks, port) = working_cluster().await;
+async fn rotated_health_pool(limit: u16) -> (JoinSet<()>, TcpListener, LiveSecrets, Arc<Rotation>) {
+    let (tasks, port) = working_cluster().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let active = port.to_string();
     let stalled = listener.local_addr().unwrap().port().to_string();
@@ -42,6 +46,15 @@ async fn live_buffer_returns_while_rotated_health_ping_is_outstanding(#[case] li
         ("REDIS_MAX_CONNECTIONS", &capacity),
     ]);
     *secrets.environment.lock().await = env;
+    (tasks, listener, secrets, reader)
+}
+
+#[rstest]
+#[case::one(1)]
+#[case::spare(2)]
+#[tokio::test]
+async fn live_buffer_returns_while_rotated_health_ping_is_outstanding(#[case] limit: u16) {
+    let (mut tasks, listener, secrets, reader) = rotated_health_pool(limit).await;
     let config = settings(r#"{"general_settings":{"use_redis_transaction_buffer":true}}"#);
     let wire = wiring();
     let build = buffer_redis(&config.general_settings, None, &wire, &secrets);
@@ -49,13 +62,38 @@ async fn live_buffer_returns_while_rotated_health_ping_is_outstanding(#[case] li
     let (result, held) = timeout(Duration::from_secs(2), started).await.unwrap();
     let cache = result.unwrap().unwrap();
     assert_eq!(cache.redis_major_version, 8);
-    assert_eq!(reader.reads.lock().unwrap().len(), replies.len());
+    assert_eq!(reader.reads.lock().unwrap().len(), 4);
     let answer = answer_concurrent_pings(held, limit);
     let (pong, ()) = timeout(Duration::from_secs(2), join(cache.admin.ping(None), answer))
         .await
         .unwrap();
     assert!(pong.unwrap());
     wait_for_health(&cache).await;
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_fallback_attaches_during_stalled_health_ping() {
+    let (mut tasks, listener, secrets, reader) = rotated_health_pool(2).await;
+    let caches = RecordingCaches::default();
+    let attach = UsageAttach {
+        caches: caches.usage(),
+        default_redis_ttl: None,
+    };
+    let config = CoordinationLitellmSettings::default();
+    let wire = wiring();
+    let fallback = init_env_fallback(&config, &wire, &secrets, &AdminPing, &attach);
+    let serve = async {
+        let held = await_command(&listener, "PING").await;
+        answer_concurrent_pings(held, 2).await;
+    };
+    let (cache, ()) = timeout(Duration::from_secs(3), join(fallback, serve))
+        .await
+        .unwrap();
+    let cache = cache.unwrap();
+    wait_for_health(&cache).await;
+    assert!(Arc::ptr_eq(&cache, &caches.spend.caches()[0]));
+    assert_eq!(reader.reads.lock().unwrap().len(), 4);
     tasks.shutdown().await;
 }
 
@@ -80,7 +118,7 @@ async fn live_cluster_health_shares_command_capacity(#[case] limit: u16) {
     let wire = wiring();
     let build = build_usage_redis(&config, &wire, &secrets);
     let serve = async {
-        let mut connection = negotiated(&seed, None).await;
+        let mut connection = negotiated(&seed, None, None).await;
         advertise_primary(&mut connection, destination).await;
         answer_held_ping(&mut connection).await;
         let frame = connection.next().await.unwrap().unwrap();
@@ -117,7 +155,7 @@ async fn live_fixed_seeds_share_in_flight_discovery() {
     let wire = wiring();
     let build = build_usage_redis(&config, &wire, &secrets);
     let discovery = async {
-        let mut connection = negotiated(&seed, None).await;
+        let mut connection = negotiated(&seed, None, None).await;
         assert_eq!(
             next_cluster_command(&mut connection).await.unwrap(),
             ["CLUSTER", "SLOTS"]
@@ -170,7 +208,7 @@ async fn live_buffer_survives_a_stalled_ping_after_discovery() {
     let config = settings(r#"{"general_settings":{"use_redis_transaction_buffer":true}}"#);
     let wire = wiring();
     let serve = async {
-        let mut connection = negotiated(&seed, None).await;
+        let mut connection = negotiated(&seed, None, None).await;
         advertise_primary(&mut connection, port).await;
         answer_held_ping(&mut connection).await;
         let mut info = await_command(&seed, "INFO").await;
@@ -209,15 +247,21 @@ async fn live_partial_slot_map_can_discover_a_primary_without_slot_zero() {
     tasks.shutdown().await;
 }
 
-async fn negotiated(listener: &TcpListener, proto: Option<u16>) -> Framed<TcpStream, ValueCodec> {
+async fn negotiated(
+    listener: &TcpListener,
+    proto: Option<u16>,
+    password: Option<&str>,
+) -> Framed<TcpStream, ValueCodec> {
     let (socket, _peer) = listener.accept().await.unwrap();
     let mut frames = Framed::new(socket, ValueCodec::default());
     if let Some(version) = proto {
         let frame = frames.next().await.unwrap().unwrap();
-        assert_eq!(
-            from_redis_value::<Vec<String>>(frame).unwrap(),
-            ["HELLO", "3"]
-        );
+        let args = from_redis_value::<Vec<String>>(frame).unwrap();
+        if let Some(secret) = password {
+            assert_eq!(args, ["HELLO", "3", "AUTH", "default", secret]);
+        } else {
+            assert_eq!(args, ["HELLO", "3"]);
+        }
         let response = format!("%1\r\n+proto\r\n:{version}\r\n");
         frames.send(response.into_bytes()).await.unwrap();
     }
@@ -250,13 +294,13 @@ async fn live_cluster_url_negotiates_resp3_before_discovery(
     let serve = async {
         let owner = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let primary = owner.local_addr().unwrap().port();
-        let mut frames = negotiated(&seed, proto).await;
+        let mut frames = negotiated(&seed, proto, None).await;
         advertise_primary(&mut frames, primary).await;
-        let mut cluster = negotiated(&owner, proto).await;
+        let mut cluster = negotiated(&owner, proto, None).await;
         tasks.spawn(async move {
             assert!(next_cluster_command(&mut cluster).await.is_none());
         });
-        let mut probe = negotiated(&owner, proto).await;
+        let mut probe = negotiated(&owner, proto, None).await;
         assert_eq!(next_cluster_command(&mut probe).await.unwrap(), ["INFO"]);
         probe.send(INFO.to_vec()).await.unwrap();
     };
@@ -269,21 +313,36 @@ async fn live_cluster_url_negotiates_resp3_before_discovery(
 }
 
 #[rstest]
-#[case::resp2(2, None)]
-#[case::resp3(3, Some(3))]
+#[case::resp2(r#","protocol":2"#, None, None, None)]
+#[case::resp3(r#","protocol":3"#, None, Some(3), None)]
+#[case::omitted("", None, None, None)]
+#[case::padded_environment("", Some("03"), None, None)]
+#[case::unsupported(r#","protocol":4"#, None, None, None)]
+#[case::authenticated_mismatch(
+    r#","protocol":3,"password":"test-only""#,
+    None,
+    Some(2),
+    Some("test-only")
+)]
 #[tokio::test]
 async fn live_cluster_driver_uses_protocol_and_retry_limit(
-    #[case] protocol: u16,
+    #[case] options: &str,
+    #[case] env_protocol: Option<&str>,
     #[case] proto: Option<u16>,
+    #[case] password: Option<&str>,
 ) {
     let seed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = seed.local_addr().unwrap().port();
     let nodes = seeds(port);
     let overrides = serde_json::from_str::<RedisOverrides>(&format!(
-        r#"{{"startup_nodes":{nodes},"protocol":{protocol},"cluster_error_retry_attempts":2}}"#
+        r#"{{"startup_nodes":{nodes},"cluster_error_retry_attempts":2{options}}}"#
     ))
     .unwrap();
-    let resolved = resolve_redis_kwargs(overrides, ClientKind::Async, &environment(&[])).unwrap();
+    let mut env = environment(&[]);
+    if let Some(version) = env_protocol {
+        env.insert("REDIS_PROTOCOL".to_owned(), version.to_owned());
+    }
+    let resolved = resolve_redis_kwargs(overrides, ClientKind::Async, &env).unwrap();
     let record = build_client(&resolved, ClientKind::Async).unwrap();
     let wire = wiring();
     let query = async {
@@ -297,7 +356,7 @@ async fn live_cluster_driver_uses_protocol_and_retry_limit(
         );
     };
     let serve = async {
-        let mut connection = negotiated(&seed, proto).await;
+        let mut connection = negotiated(&seed, proto, password).await;
         advertise_primary(&mut connection, port).await;
         answer_held_ping(&mut connection).await;
         reject_held_get(&mut connection).await;
