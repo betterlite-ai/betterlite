@@ -39,6 +39,15 @@ description: |-
   1000 lines and settings.py and endpoint_table.py are at 300 each.
 scope:
   paths:
+    - "crates/betterlite-python/python/betterlite/_router/deployments.py"
+    - "crates/betterlite-python/tests/test_router_text_stream.py"
+    - "crates/betterlite-python/tests/test_router_ptu.py"
+    - "crates/betterlite-python/tests/test_router_endpoints.py"
+    - "crates/betterlite-python/tests/test_router_defaults.py"
+    - "crates/betterlite-python/tests/test_router_class.py"
+    - "crates/betterlite-python/tests/pyrightconfig.json"
+    - "crates/betterlite-python/python/betterlite/types/router.py"
+    - "crates/betterlite-python/pyrightconfig.json"
     - crates/betterlite-python/python/betterlite/_router/__init__.py
     - crates/betterlite-python/python/betterlite/_router/catalog.py
     - crates/betterlite-python/python/betterlite/_router/endpoint_table.py
@@ -288,6 +297,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Retained metadata (model_info.supported_environments and the serialized metadata) on get_model_list rows built from aliases, wildcard patterns and model groups, on deployments that share an ID, and on the get_deployment to upsert_deployment round trip: B10706. This task keeps main's behavior there."
   - B10677 owns catalog selection. Preserve its native handling of literal prefixes and ordered aliases.
   - B9711 owns native runtime settings. Leave Rust, constructor defaults and exception translation unchanged.
 pitfalls:

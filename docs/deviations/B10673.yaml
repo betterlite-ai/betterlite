@@ -1,0 +1,6 @@
+task: B10673
+deviations:
+  - what: betterlite shows only model names for direct targets in the mock fallback error.
+    why: Echoing fallback overrides would expose API keys and other credentials in the error message.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L7636
+kept_bugs: []

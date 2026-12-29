@@ -54,7 +54,7 @@ def test_ptu_production_id(monkeypatch: pytest.MonkeyPatch, provider: Completion
     assert recorded[0]["model_list"] == entries
     answer = reply(asyncio.run(router.acompletion("chat", PROMPT)))
     (sent,) = provider.calls
-    assert sent["body"]["model"] == answer.model == GOOD_MODEL
+    assert sent["body"].get("model") == answer.model == GOOD_MODEL
     assert hidden(answer, "model_id") == pinned
 
 
