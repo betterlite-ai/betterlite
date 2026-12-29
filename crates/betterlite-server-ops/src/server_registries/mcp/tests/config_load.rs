@@ -1,26 +1,81 @@
+use std::sync::atomic::AtomicBool;
+
+use axum::routing::MethodRouter;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::config_loader::error::ConfigError;
 use betterlite_mcp::server_utils::prefixes::compute_short_server_prefix;
 
 use super::error::McpRegistryError;
 
-async fn delayed_config_spec(
-    tasks: &mut JoinSet<()>,
+#[derive(Clone, Copy)]
+enum Document {
+    OpenApi,
+    RefreshedSpec,
+    OAuth,
+}
+
+struct PendingDocument {
+    url: String,
     started: Arc<Notify>,
     resume: Arc<Notify>,
-) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let app = Router::new().route(
-        "/spec.json",
+}
+
+impl PendingDocument {
+    fn delayed_reply(&self, body: String, refresh: Option<&'static str>) -> MethodRouter {
+        let started = Arc::clone(&self.started);
+        let resume = Arc::clone(&self.resume);
+        let requested = Arc::new(AtomicBool::new(false));
         get(move || async move {
+            if let Some(updated) = refresh
+                && requested.swap(true, Ordering::SeqCst)
+            {
+                return updated.to_owned();
+            }
             started.notify_one();
             resume.notified().await;
-            r#"{"paths":{"/tool":{"get":{"operationId":"read"}}}}"#
-        }),
-    );
+            body
+        })
+    }
+
+    fn oauth_routes(&self) -> Router {
+        let base = &self.url;
+        let resource = format!(r#"{{"authorization_servers":["{base}"]}}"#);
+        let endpoints = format!(
+            r#"{{"authorization_endpoint":"{base}/authorize","token_endpoint":"{base}/token"}}"#
+        );
+        Router::new()
+            .route("/", get(|| async { "ok" }))
+            .route(
+                "/.well-known/oauth-protected-resource",
+                get(move || async move { resource }),
+            )
+            .route(
+                "/.well-known/oauth-authorization-server",
+                self.delayed_reply(endpoints, None),
+            )
+    }
+}
+
+async fn delayed_document(tasks: &mut JoinSet<()>, kind: Document) -> PendingDocument {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut pending = PendingDocument {
+        url: format!("http://{}", listener.local_addr().unwrap()),
+        started: Arc::new(Notify::new()),
+        resume: Arc::new(Notify::new()),
+    };
+    let app = match kind {
+        Document::OpenApi | Document::RefreshedSpec => {
+            let path = "/spec.json";
+            pending.url.push_str(path);
+            let spec = r#"{"paths":{"/tool":{"get":{"operationId":"read"}}}}"#;
+            let refresh = matches!(kind, Document::RefreshedSpec)
+                .then_some(r#"{"paths":{"/tool":{"get":{"operationId":"write"}}}}"#);
+            Router::new().route(path, pending.delayed_reply(spec.to_owned(), refresh))
+        }
+        Document::OAuth => pending.oauth_routes(),
+    };
     tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
-    format!("http://{address}/spec.json")
+    pending
 }
 
 async fn run_overlapping<F>(live: &McpRegistry, servers: &JsonValue, concurrent: F)
@@ -39,9 +94,8 @@ async fn overlapping_configs(tasks: &mut JoinSet<()>, replacement_id: &str) -> M
     let mut live = registry(&config());
     live.parts.spec_fetcher.validation = false;
     let dir = TempDir::new().unwrap();
-    let started = Arc::new(Notify::new());
-    let resume = Arc::new(Notify::new());
-    let slow = delayed_config_spec(tasks, Arc::clone(&started), Arc::clone(&resume)).await;
+    let pending = delayed_document(tasks, Document::OpenApi).await;
+    let slow = &pending.url;
     let fast = operation_spec(&dir, "write").await;
     let (reader, _) = upstream(tasks, "reader").await;
     let (writer, _) = upstream(tasks, "writer").await;
@@ -52,13 +106,13 @@ async fn overlapping_configs(tasks: &mut JoinSet<()>, replacement_id: &str) -> M
         r#"{{"writer":{{"server_id":"{replacement_id}","alias":"shared","transport":"http","url":"{writer}","spec_path":"{fast}"}}}}"#
     )).unwrap();
     let next = async {
-        started.notified().await;
+        pending.started.notified().await;
         assert_server_name(&live, "reader-id", "shared").await;
         live.load_servers_from_config(&second, None).await.unwrap();
         assert_routes(&live, replacement_id, "shared", "write").await;
         assert_eq!(invoke(&live, "shared-write").await, "writer");
         assert!(live.tools.get_tool("shared-read").is_none());
-        resume.notify_one();
+        pending.resume.notify_one();
     };
     run_overlapping(&live, &first, next).await;
     assert_routes(&live, replacement_id, "shared", "write").await;
@@ -91,9 +145,8 @@ async fn overlapping_short_prefixes() {
     let mut tasks = JoinSet::new();
     let dir = TempDir::new().unwrap();
     let local = operation_spec(&dir, "read").await;
-    let started = Arc::new(Notify::new());
-    let resume = Arc::new(Notify::new());
-    let pending = delayed_config_spec(&mut tasks, Arc::clone(&started), Arc::clone(&resume)).await;
+    let spec = delayed_document(&mut tasks, Document::OpenApi).await;
+    let pending = &spec.url;
     let (slow, _) = upstream(&mut tasks, "slow").await;
     let (fast, _) = upstream(&mut tasks, "fast").await;
     let natural = compute_short_server_prefix("config-2", 0).unwrap();
@@ -109,10 +162,10 @@ async fn overlapping_short_prefixes() {
         r#"{{"fast":{{"server_id":"config-129","transport":"http","url":"{fast}","spec_path":"{local}"}}}}"#
     )).unwrap();
     let concurrent = async {
-        started.notified().await;
+        spec.started.notified().await;
         live.load_servers_from_config(&second, None).await.unwrap();
         assert_routes(&live, "config-129", &next, "read").await;
-        resume.notify_one();
+        spec.resume.notify_one();
     };
     run_overlapping(&live, &first, concurrent).await;
     assert_routes(&live, "config-2", &natural, "read").await;
@@ -134,34 +187,14 @@ async fn newer_spec_at_same_url_wins() {
     let mut live = registry(&config());
     live.parts.spec_fetcher.validation = false;
     let mut tasks = JoinSet::new();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let started = Arc::new(Notify::new());
-    let resume = Arc::new(Notify::new());
-    let fetching = Arc::clone(&started);
-    let finish = Arc::clone(&resume);
-    let requests = Arc::new(AtomicUsize::new(0));
-    let app = Router::new().route(
-        "/spec.json",
-        get(move || async move {
-            if requests.fetch_add(1, Ordering::SeqCst) == 0 {
-                fetching.notify_one();
-                finish.notified().await;
-                r#"{"paths":{"/tool":{"get":{"operationId":"read"}}}}"#
-            } else {
-                r#"{"paths":{"/tool":{"get":{"operationId":"write"}}}}"#
-            }
-        }),
-    );
-    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let path = format!("http://{address}/spec.json");
-    let definition = docs_config("docs", "https://docs.test", &path);
+    let spec = delayed_document(&mut tasks, Document::RefreshedSpec).await;
+    let definition = docs_config("docs", "https://docs.test", &spec.url);
     let refresh = async {
-        started.notified().await;
+        spec.started.notified().await;
         live.load_servers_from_config(&definition, None)
             .await
             .unwrap();
-        resume.notify_one();
+        spec.resume.notify_one();
     };
     run_overlapping(&live, &definition, refresh).await;
     assert_retired(&live, "docs", "read");
@@ -182,15 +215,13 @@ async fn reversed_config_invalidations() {
     live.load_servers_from_config(&first, None).await.unwrap();
     let revisions = &live.parts.sink.latest;
     let previous = Arc::clone(&revisions.lock().unwrap()["id"]);
-    let started = Arc::new(Notify::new());
-    let resume = Arc::new(Notify::new());
-    let pending = delayed_config_spec(&mut tasks, Arc::clone(&started), Arc::clone(&resume)).await;
-    let replacement = docs_config("docs", &new, &pending);
+    let pending = delayed_document(&mut tasks, Document::OpenApi).await;
+    let replacement = docs_config("docs", &new, &pending.url);
     let reversed = async {
-        started.notified().await;
+        pending.started.notified().await;
         // The last invalidation can precede the other load's registry write.
         revisions.lock().unwrap().insert("id".to_owned(), previous);
-        resume.notify_one();
+        pending.resume.notify_one();
     };
     run_overlapping(&live, &replacement, reversed).await;
     assert_eq!(registered_urls(&live).await, [Some(new)]);
@@ -212,15 +243,13 @@ async fn config_publishes_matched_pair() {
     let spec = operation_spec(&dir, "write").await;
     let (old_url, calls) = upstream(&mut tasks, "original").await;
     let (new_url, _) = upstream(&mut tasks, "replacement").await;
-    let started = Arc::new(Notify::new());
-    let resume = Arc::new(Notify::new());
-    let pending = delayed_config_spec(&mut tasks, Arc::clone(&started), Arc::clone(&resume)).await;
+    let pending = delayed_document(&mut tasks, Document::OpenApi).await;
     let initial = docs_config("old", &old_url, &spec);
     live.load_servers_from_config(&initial, None).await.unwrap();
     assert_eq!(invoke(&live, "old-write").await, "original");
-    let replacement = docs_config("new", &new_url, &pending);
+    let replacement = docs_config("new", &new_url, &pending.url);
     let unrelated = async {
-        started.notified().await;
+        pending.started.notified().await;
         assert_server_name(&live, "id", "new").await;
         assert_retired(&live, "old", "write");
         let other =
@@ -228,7 +257,7 @@ async fn config_publishes_matched_pair() {
                 .unwrap();
         live.load_servers_from_config(&other, None).await.unwrap();
         assert_retired(&live, "old", "write");
-        resume.notify_one();
+        pending.resume.notify_one();
     };
     run_overlapping(&live, &replacement, unrelated).await;
     assert_retired(&live, "old", "write");
@@ -238,35 +267,6 @@ async fn config_publishes_matched_pair() {
     tasks.shutdown().await;
 }
 
-async fn oauth_provider(
-    tasks: &mut JoinSet<()>,
-    started: Arc<Notify>,
-    resume: Arc<Notify>,
-) -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let url = format!("http://{address}");
-    let resource = format!(r#"{{"authorization_servers":["{url}"]}}"#);
-    let endpoints =
-        format!(r#"{{"authorization_endpoint":"{url}/authorize","token_endpoint":"{url}/token"}}"#);
-    let app = Router::new()
-        .route("/", get(|| async { "ok" }))
-        .route(
-            "/.well-known/oauth-protected-resource",
-            get(move || async move { resource }),
-        )
-        .route(
-            "/.well-known/oauth-authorization-server",
-            get(move || async move {
-                started.notify_one();
-                resume.notified().await;
-                endpoints
-            }),
-        );
-    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
-    url
-}
-
 fn oauth_config(url: &str, path: &str) -> JsonValue {
     serde_json::from_str(&format!(
         r#"{{"docs":{{"server_id":"id","transport":"http","url":"{url}","spec_path":"{path}","auth_type":"oauth2","oauth2_flow":"authorization_code"}}}}"#
@@ -274,15 +274,13 @@ fn oauth_config(url: &str, path: &str) -> JsonValue {
 }
 
 async fn start_old_provider(live: &McpRegistry, tasks: &mut JoinSet<()>) -> Arc<Notify> {
-    let started = Arc::new(Notify::new());
-    let resume = Arc::new(Notify::new());
-    let old = oauth_provider(tasks, Arc::clone(&started), Arc::clone(&resume)).await;
-    let first = oauth_config(&old, "");
+    let old = delayed_document(tasks, Document::OAuth).await;
+    let first = oauth_config(&old.url, "");
     live.load_servers_from_config(&first, None).await.unwrap();
-    timeout(Duration::from_secs(5), started.notified())
+    timeout(Duration::from_secs(5), old.started.notified())
         .await
         .unwrap();
-    resume
+    old.resume
 }
 
 #[tokio::test]
@@ -291,21 +289,18 @@ async fn discovery_during_replacement() {
     live.parts.spec_fetcher.validation = false;
     let mut tasks = JoinSet::new();
     let resume = start_old_provider(&live, &mut tasks).await;
-    let ready = Arc::new(Notify::new());
-    ready.notify_one();
-    let started = Arc::new(Notify::new());
-    let new = oauth_provider(&mut tasks, Arc::clone(&started), ready).await;
-    let fetching = Arc::new(Notify::new());
-    let finish = Arc::new(Notify::new());
-    let path = delayed_config_spec(&mut tasks, Arc::clone(&fetching), Arc::clone(&finish)).await;
-    let replacement = oauth_config(&new, &path);
+    let provider = delayed_document(&mut tasks, Document::OAuth).await;
+    provider.resume.notify_one();
+    let new = &provider.url;
+    let spec = delayed_document(&mut tasks, Document::OpenApi).await;
+    let replacement = oauth_config(new, &spec.url);
     let request = async {
-        fetching.notified().await;
+        spec.started.notified().await;
         let current = snapshot(&live).await;
         let server = current.server_by_id("id", None).unwrap();
         drop(live.slots.prime_one(server).unwrap());
-        started.notified().await;
-        finish.notify_one();
+        provider.started.notified().await;
+        spec.resume.notify_one();
     };
     run_overlapping(&live, &replacement, request).await;
     resume.notify_one();
