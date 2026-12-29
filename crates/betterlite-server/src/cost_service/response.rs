@@ -79,7 +79,7 @@ where
     Clock: FnMut() -> SystemTime + Send,
 {
     response_cost_with_view(
-        (service, service.charge_view()),
+        (service, Arc::new(ChargeView::load(service))),
         call,
         cache_hit,
         clock,
@@ -91,7 +91,7 @@ where
 pub(super) async fn response_cost_with_view<'service, Formulas, Target, Clock, Client>(
     pricing: (
         &'service CostService<Formulas, Client>,
-        ChargeView<'service>,
+        Arc<ChargeView<'service>>,
     ),
     call: &Call<'_, '_>,
     cache_hit: Option<bool>,
@@ -104,8 +104,7 @@ where
     Target: CostBreakdownTarget + Send,
     Clock: FnMut() -> SystemTime + Send,
 {
-    let (service, loaded) = pricing;
-    let view = Arc::new(loaded);
+    let (service, view) = pricing;
     let bound = service.bound_at(call.args.billing.model, reading(clock)?, &view);
     let tools = if cache_hit != Some(true) && !provider_stated_cost(call.args.billing.response) {
         prefetch_for_charge(

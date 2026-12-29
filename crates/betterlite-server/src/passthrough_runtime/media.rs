@@ -1,7 +1,7 @@
 use super::RuntimeInputs;
 use super::cost::B068Costs;
 use super::rates::CatalogSpeechRates;
-use crate::cost_service::Bound;
+use crate::cost_service::{Bound, view::ChargeView};
 use crate::pass_through_credentials::shared::SharedEndpointRouter;
 use crate::pass_through_logging::background_tasks::BackgroundTasks;
 use crate::pass_through_logging::provider_dispatch::branch::{ProviderBranch, branch_name};
@@ -177,7 +177,7 @@ impl DeepgramListenLogger for B068Costs {
         let mut clock = SystemTime::now;
         let moment = reading(&mut clock)
             .map_err(|error| ProviderLogError::handler(ProviderBranch::DeepgramListen, error))?;
-        let view = self.service.charge_view();
+        let view = ChargeView::load(&self.service);
         let bound = self.service.bound_at(None, moment, &view);
         let pricer = calculator(self, &bound);
         let outcome =

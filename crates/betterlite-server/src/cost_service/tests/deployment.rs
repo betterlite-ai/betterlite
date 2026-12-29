@@ -1,18 +1,20 @@
 use std::sync::Arc;
 
 use axum::http::HeaderMap;
+use betterlite_core::cost::recording::{CostCalculation as _, VertexRegionNormalizer as _};
 use betterlite_core::routes::CallType;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_vertex::endpoint_target::cost_region::CatalogRegions;
 use rstest::rstest;
 use rust_decimal::Decimal;
 
 use super::slot_build::snapshot;
 use super::{chat_usage, dec, hf_response, hidden_fields};
 use crate::app::inference::chat_stream::tests::{WITH_USAGE, billed_stream, booted, config};
-use crate::cost_service::NeverCounts;
-use crate::cost_service::calculation::ServiceCost;
+use crate::cost_service::calculation::{RecordedCost, ServiceCost};
 use crate::cost_service::deployment::{CostInputs, cost_request, regional_charge};
+use crate::cost_service::{NeverCounts, view::ChargeView};
 use crate::state::ServerState;
 
 const MODEL: &str = "vertex_ai/gemini-3.5-flash";
@@ -52,7 +54,7 @@ async fn region_and_rates_stay_together_when_the_catalog_swaps() {
             service,
             counter: &NeverCounts,
         };
-        regional_charge(ports, service.charge_view(), bill, &empty, vertex)
+        regional_charge(ports, ChargeView::load(service), bill, &empty, vertex)
     };
     let pending = prepare();
     let regional = GLOBAL
@@ -134,4 +136,39 @@ async fn private_registration_does_not_count_against_the_public_catalog_limit() 
     let loaded = state.shared.model_cost.load();
     assert_eq!(loaded.catalog.entries.len(), 10_000);
     assert!(!loaded.cost_map.entries.contains_key("private"));
+}
+
+#[tokio::test]
+async fn stream_recorder_keeps_the_view_that_selected_its_vertex_region() {
+    let (_app, state) = booted(&vertex_config("")).await;
+    let store = &state.shared.model_cost;
+    store.store(snapshot(GLOBAL));
+    let ports = ServiceCost {
+        service: state.cost_service.service.as_ref().unwrap(),
+        counter: &NeverCounts,
+    };
+    let stream = RecordedCost {
+        ports: &ports,
+        view: Arc::new(ChargeView::load(ports.service)),
+    };
+    let regions = CatalogRegions {
+        catalog: &stream.view.lookup.snapshot.catalog,
+    };
+    let region = regions.region(MODEL, None);
+    assert_eq!(region, "global");
+    let usage = chat_usage();
+    let hidden = hidden_fields(r#"{"custom_llm_provider":"vertex_ai"}"#);
+    let response = hf_response(&usage, Some(&hidden), "gemini-3.5-flash");
+    let inputs = CostInputs::new(JsonObject::new(), Json::Null, response);
+    let empty = JsonObject::new();
+    let deployment = state.executor.deployments.first().unwrap();
+    let mut bill = cost_request(deployment, &hidden, &inputs, &empty, CallType::Acompletion);
+    bill.vertex_location = Some(&region);
+    let regional = GLOBAL
+        .replace("global", "us-east5")
+        .replace("token\":1", "token\":2");
+    store.store(snapshot(&regional));
+    assert_eq!(stream.calculate(&bill).await.unwrap().amount, dec("10"));
+    // The router supplies a preferred location. Its own charge selects the new region and rate together.
+    assert_eq!(ports.calculate(&bill).await.unwrap().amount, dec("22"));
 }

@@ -89,12 +89,17 @@ pub fn build_cost_service(
         client: inputs.http.clone(),
         base_url: HF_CONFIG_BASE_URL.to_owned(),
     };
-    Ok(CostService::new(
+    let mut service = CostService::new(
         lookup,
         &config.sections.cost_adjustments,
         Policies::native(),
         database,
         Arc::clone(inputs.overrides),
     )?
-    .with_model_info(hf, cache, metadata.together))
+    .with_model_info(hf, cache, metadata.together);
+    service
+        .vertex
+        .location
+        .clone_from(&config.sections.vertex_credential_sources.location);
+    Ok(service)
 }

@@ -18,19 +18,19 @@ pub(crate) struct ChargeView<'call> {
     pub(crate) database: &'call TimeZoneDatabase,
 }
 
-impl<Formulas, Client> CostService<Formulas, Client> {
-    pub(crate) fn charge_view(&self) -> ChargeView<'_> {
-        let lookup = self.lookup.load();
-        let models = self.models.get(&lookup.snapshot, |snapshot, previous| {
+impl<'call> ChargeView<'call> {
+    pub(crate) fn load<Formulas, Client>(service: &'call CostService<Formulas, Client>) -> Self {
+        let lookup = service.lookup.load();
+        let models = service.models.get(&lookup.snapshot, |snapshot, previous| {
             let mut sets = previous.cloned().unwrap_or_default();
             sets.add_known_models(&snapshot.catalog);
             sets
         });
-        ChargeView {
+        Self {
             lookup,
             models,
             reads: Arc::new(ToolReads::default()),
-            database: &self.database,
+            database: &service.database,
         }
     }
 }

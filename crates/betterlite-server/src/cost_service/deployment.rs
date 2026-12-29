@@ -9,7 +9,7 @@ use betterlite_core::cost::completion::lookup::{CatalogLookup, LoadedLookup, Loo
 use betterlite_core::cost::prepare::ResponseView;
 use betterlite_core::cost::recording::breakdown::CalculatedCost;
 use betterlite_core::cost::recording::identity::resolve_vertex_location;
-use betterlite_core::cost::recording::{CostRequest as Bill, PortFailure};
+use betterlite_core::cost::recording::{CostCalculation as _, CostRequest as Bill, PortFailure};
 use betterlite_core::cost::special::request::LoggingView;
 use betterlite_core::routes::CallType;
 use betterlite_logging::logging_state::pricing::takes_custom_pricing;
@@ -28,8 +28,9 @@ use betterlite_vertex::endpoint_target::cost_region::CatalogRegions;
 mod registration;
 use self::registration::registered_store;
 
+use super::calculation::{RecordedCost, ServiceCost};
 use super::view::ChargeView;
-use super::{CostService, NeverCounts, Policies, calculation::ServiceCost};
+use super::{CostService, NeverCounts, Policies};
 use crate::app::inference::router_completion::assemble::attempt_mantle;
 use crate::state::ServerState;
 
@@ -40,7 +41,7 @@ pub(crate) async fn calculate(
 ) -> Option<CalculatedCost> {
     let shared = state.cost_service.service.as_ref().ok()?;
     let deployment = state.executor.deployments.get(slot)?;
-    let public = shared.charge_view();
+    let public = ChargeView::load(shared);
     let overlay = pricing_for(state, deployment, slot, &public.lookup)
         .filter(|prices| !spillover(state, prices, bill.response))
         .as_ref()
@@ -49,7 +50,7 @@ pub(crate) async fn calculate(
         .inspect_err(|error| tracing::warn!(%error, "cannot build deployment cost lookup"))
         .ok()?;
     let service = overlay.as_ref().unwrap_or(shared);
-    let view = overlay.as_ref().map_or(public, CostService::charge_view);
+    let view = overlay.as_ref().map_or(public, ChargeView::load);
     let counter = &NeverCounts;
     let ports = ServiceCost { service, counter };
     let sections = &state.config.sections;
@@ -92,7 +93,11 @@ pub(super) fn regional_charge<'call>(
             vertex_location: location.as_deref(),
             ..bill
         };
-        ports.calculate_with_view(&request, view).await.ok()
+        let calculator = RecordedCost {
+            ports: &ports,
+            view: Arc::new(view),
+        };
+        calculator.calculate(&request).await.ok()
     }
 }
 

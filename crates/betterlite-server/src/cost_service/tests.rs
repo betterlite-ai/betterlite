@@ -1,6 +1,6 @@
 #![cfg(test)]
 use super::response::{ChargeResult, prefetch_for_charge, response_cost};
-use super::{Call, CostService, Policies};
+use super::{Call, ChargeView, CostService, Policies};
 use async_trait::async_trait;
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as AdjustmentSettings};
@@ -349,7 +349,7 @@ async fn prefetch_expect(service: &HfService, log: &FetchLog, args: &Args<'_>, k
         &bill_call(args),
         false,
         DateTime::UNIX_EPOCH,
-        Arc::new(service.charge_view()),
+        Arc::new(ChargeView::load(service)),
     )
     .await;
     let urls: Vec<String> = key.map(config_url).into_iter().collect();

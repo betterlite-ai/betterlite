@@ -15,7 +15,8 @@ use rust_decimal::Decimal;
 use super::B068Costs;
 use crate::app::inference::router_completion::assemble::attempt_mantle;
 use crate::cost_service::CostService;
-use crate::cost_service::calculation::ServiceCost;
+use crate::cost_service::calculation::{RecordedCost, ServiceCost};
+use crate::cost_service::view::ChargeView;
 use crate::state::ServerState;
 use crate::stream_usage_cost::{StreamCostCalculator, StreamCostRecorder};
 
@@ -30,11 +31,15 @@ pub struct ServiceRecorder {
 
 impl StreamCostRecorder for ServiceRecorder {
     fn response_cost(&self, log: &mut LoggingState, input: RecordInput<'_>) -> Option<Decimal> {
-        let lookup = self.service.lookup.load();
-        let calculator = ServiceCost {
+        let ports = ServiceCost {
             service: self.service.as_ref(),
             counter: self.counter.as_ref(),
         };
+        let calculator = RecordedCost {
+            ports: &ports,
+            view: Arc::new(ChargeView::load(ports.service)),
+        };
+        let lookup = &calculator.view.lookup;
         let regions = CatalogRegions {
             catalog: &lookup.snapshot.catalog,
         };
@@ -43,8 +48,8 @@ impl StreamCostRecorder for ServiceRecorder {
         };
         let recorder = CostRecorder {
             calculator: &calculator,
-            lookup: &lookup,
-            inference: &lookup,
+            lookup,
+            inference: lookup,
             conversion: &ChatUsageConversion,
             regions: &regions,
             mantle: &mantle,

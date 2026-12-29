@@ -5,6 +5,7 @@ use std::time::SystemTime;
 use async_trait::async_trait;
 use betterlite_config::cost_adjustments::{AdjustmentEntry, Settings as AdjustmentSettings};
 use betterlite_config::sections::full_model_metadata::TogetherLimits;
+use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_core::cost::call_price::model_names::ends_before_breakdown;
 use betterlite_core::cost::call_price::policy::ProviderPricePolicy;
 use betterlite_core::cost::completion::args::{
@@ -51,7 +52,7 @@ pub(crate) mod deployment;
 pub mod response;
 pub(crate) mod stream_billing;
 mod tests;
-mod view;
+pub(crate) mod view;
 mod xai;
 
 // DEFAULT_REPLICATE_GPU_PRICE_PER_SECOND: every Replicate call is priced as an A100 80GB second.
@@ -89,6 +90,7 @@ pub struct CostService<Formulas, Client = ProxiedClient> {
     // The transport belongs to the async charge paths only. Other server users borrow the synchronous catalog.
     hf: Option<HfConfigClient<Client>>,
     tiers: TogetherLimits,
+    pub(crate) vertex: VertexSettings,
     pub(crate) lookup: CatalogLookup,
     pub(crate) policies: Policies<Formulas>,
     pub(crate) pattern: SizePattern,
@@ -146,6 +148,7 @@ where
         Ok(Self {
             hf: None,
             tiers: TogetherLimits::default(),
+            vertex: VertexSettings::default(),
             lookup,
             policies,
             pattern: SizePattern::new()?,
@@ -256,7 +259,7 @@ where
         Clock: FnMut() -> SystemTime + Send,
     {
         let moment = reading(clock);
-        let view = Arc::new(self.charge_view());
+        let view = Arc::new(ChargeView::load(self));
         let prefetch = response::prefetch_for_charge(
             self,
             call,
