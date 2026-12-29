@@ -76,3 +76,19 @@ async fn vertex_overlay_keeps_configured_off_peak_rates() {
     let usage = billed_stream(&state, 0, &HeaderMap::new(), WITH_USAGE).await;
     assert_eq!(usage.cost, Some(dec("0.25")));
 }
+
+#[tokio::test]
+async fn deployment_residency_uses_the_reloaded_regional_multiplier() {
+    let yaml = config("eu.api.openai.com", "").replace("http:", "https:");
+    let (_app, state) = booted(&yaml).await;
+    for (multiplier, expected) in [("1.1", "8.8"), ("1.5", "12")] {
+        let map = format!(
+            r#"{{"gpt-4o-mini":{{"litellm_provider":"openai","mode":"chat",
+                "input_cost_per_token":1,"output_cost_per_token":2,
+                "regional_processing_uplift_multiplier_eu":{multiplier}}}}}"#
+        );
+        state.shared.model_cost.store(snapshot(&map));
+        let usage = billed_stream(&state, 0, &HeaderMap::new(), WITH_USAGE).await;
+        assert_eq!(usage.cost, Some(dec(expected)));
+    }
+}
