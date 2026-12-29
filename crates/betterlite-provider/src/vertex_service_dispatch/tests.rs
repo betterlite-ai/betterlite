@@ -16,8 +16,12 @@ use http::Method;
 use secrecy::SecretString;
 use uuid::Uuid;
 
+use super::VertexServiceRequest;
 use super::batches::run_batch;
+use super::native::ServiceOperation;
 use super::{BatchOperation, VertexServicePrepared, VertexServiceResult};
+use crate::operation::{OperationRequest, OperationResult};
+use crate::prepared::PreparedRequest;
 use support::Fixture;
 
 const HOST_A: &str =
@@ -163,14 +167,23 @@ async fn batch_list_sends_one_page_request() {
         after: Some("page-2"),
         limit: Some(25),
     };
-    let result = run_batch(
-        &deployment("cred-a", "proj-a"),
-        operation,
-        None,
-        &fixture.services(),
-    )
-    .await
-    .unwrap();
+    let prepared = PreparedRequest::VertexService(deployment("cred-a", "proj-a"));
+    let request = OperationRequest::VertexService(VertexServiceRequest);
+    let response = fixture
+        .services()
+        .execute(
+            &request,
+            &prepared,
+            ServiceOperation::Batch {
+                operation,
+                timeout: None,
+            },
+        )
+        .await
+        .unwrap();
+    let OperationResult::VertexService(result) = response else {
+        panic!("expected a native batch result");
+    };
     let list = page(result);
     assert_eq!(list.data.len(), 1);
     assert!(list.has_more);
@@ -267,3 +280,5 @@ async fn batch_retrieve_keeps_the_provider_status() {
     ));
     assert_eq!(error.status_code(), 404);
 }
+
+mod capabilities;
