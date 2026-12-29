@@ -166,5 +166,5 @@ pitfalls:
   - A count of cache entries alone misses every retained array behind those entries and every slice held by an earlier hop.
 review_level: standard
 budget:
-  max_changed_lines: 400
+  max_changed_lines: 500
   max_new_expects: 0
