@@ -468,6 +468,14 @@ async fn endpoint_text_stream_extra_body() {
 #[case::text_base("", DAVINCI_BASE, "", "", "0.0000975")]
 #[case::azure_base("", r#","base_model":"azure/gpt-4o-mini""#, "", "", "0.0000975")]
 #[case::missing_prefix("", r#","base_model":"openai/gpt-4o-mini""#, "", "", "0.00000585")]
+#[case::mixed("", r#","base_model":"openai/GPT-4O-MINI""#, "", "", "0.00000585")]
+#[case::fine_tune(
+    "",
+    r#","base_model":"openai/ft:gpt-4o-mini-2024-07-18:org:foo:bar""#,
+    "",
+    "",
+    "0.0000117"
+)]
 #[tokio::test]
 async fn endpoint_text_stream_chat_cost(
     #[case] params: &str,
@@ -571,6 +579,10 @@ async fn endpoint_text_stream_chat_params(
     "provider failed"
 )]
 #[case::finish(r#"{"id":"chatcmpl-1","object":"chat.completion.chunk","created":7,"model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"error"}]}"#, "finish_reason: error")]
+#[case::rate(
+    r#"{"error":{"message":"Rate limit reached","param":"max_tokens","code":"over_quota"}}"#,
+    "Rate limit reached"
+)]
 #[tokio::test]
 async fn endpoint_text_stream_chat_error(#[case] frame: &str, #[case] message: &str) {
     Python::initialize();
@@ -584,8 +596,19 @@ async fn endpoint_text_stream_chat_error(#[case] frame: &str, #[case] message: &
     let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0}"#;
     let (router, answer) = run_async_text(assembly, args).await;
     let payload = text_error_payload(&answer.unwrap_err(), message);
-    assert_text_error(&payload, "MidStreamFallbackError", 500, "");
+    let status = if message == "Rate limit reached" {
+        429
+    } else {
+        500
+    };
+    assert_text_error(&payload, "MidStreamFallbackError", status, "");
     let details = payload.get("body").unwrap();
+    if status == 429 {
+        let cause = object_field(details, "context").unwrap();
+        let kind = object_field(cause, "body_type").and_then(as_text);
+        let param = object_field(cause, "body_param").and_then(as_text);
+        assert_eq!((kind, param), (Some("RateLimitError"), Some("max_tokens")));
+    }
     assert_eq!(
         object_field(details, "generated_content").and_then(as_text),
         Some("hi")
@@ -604,10 +627,11 @@ async fn endpoint_text_stream_chat_error(#[case] frame: &str, #[case] message: &
 }
 
 #[rstest]
-#[case::text(r#""invalid_value""#, "invalid_value")]
-#[case::numeric("400", "400")]
+#[case::text(r#""invalid_value""#)]
+#[case::numeric("400")]
+#[case::digits(r#""400""#)]
 #[tokio::test]
-async fn endpoint_text_stream_bad_input(#[case] code: &str, #[case] expected: &str) {
+async fn endpoint_text_stream_bad_input(#[case] code: &str) {
     Python::initialize();
     let body = format!(
         r#"data: {{"error":{{"message":"invalid_request_error","type":"invalid_request_error","param":"max_tokens","code":{code}}}}}"#
@@ -624,8 +648,8 @@ async fn endpoint_text_stream_bad_input(#[case] code: &str, #[case] expected: &s
         Some("max_tokens")
     );
     assert_eq!(
-        object_field(fields, "code").and_then(as_text),
-        Some(expected)
+        object_field(fields, "code"),
+        Some(&serde_json::from_str::<Json>(code).unwrap())
     );
     assert_eq!(router.caches.counters.failures_for_minute("first"), 1);
     server.finish().unwrap();
@@ -873,8 +897,11 @@ async fn endpoint_text_stream_unsupported(
 ) {
     Python::initialize();
     let server = complete_sse(RELAY_STREAM);
-    let target = format!("openai/{model}");
-    let assembly = endpoint_assembly(&target, &format!("http://{}/v1", server.address));
+    let settings = format!(
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"openai/{model}","api_base":"http://{}/v1","api_key":"sk-test"}},"model_info":{{"id":"first"}}}}]}}"#,
+        server.address
+    );
+    let assembly = assemble_endpoints(&settings);
     let args = format!(r#"{{"model":"g","prompt":"cat","stream":true,{options},"max_retries":0}}"#);
     let (_, answer) = run_async_text(assembly, &args).await;
     let error = text_error_payload(&answer.unwrap_err(), message);

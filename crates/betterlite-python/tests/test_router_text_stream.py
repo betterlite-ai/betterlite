@@ -121,17 +121,34 @@ async def read_chat_failure(server: ChatFailureServer, parts: list[str]) -> MidS
     return raised.value
 
 
-def test_chat_bad_request_fields() -> None:
+def test_chat_rate_limit_cause() -> None:
+    frame: dict[str, JsonValue] = {"error": {
+        "message": "Rate limit reached", "param": "max_tokens", "code": "over_quota",
+    }}
+    with closing(ChatFailureServer([frame])) as server:
+        error = asyncio.run(read_chat_failure(server, []))
+    assert error.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    match error.original_exception:
+        case RateLimitError() as cause:
+            assert cause.type == "throttling_error"
+            assert cause.param == "max_tokens"
+            assert cause.code == "429"
+        case Exception() | None:
+            raise AssertionError(error.original_exception)
+
+
+@pytest.mark.parametrize("code", ["invalid_value", 400, "400"])
+def test_chat_bad_request_fields(code: str | int) -> None:
     frame: dict[str, JsonValue] = {"error": {
         "message": "invalid_request_error", "type": "invalid_request_error",
-        "param": "max_tokens", "code": "invalid_value",
+        "param": "max_tokens", "code": code,
     }}
     with closing(ChatFailureServer([frame])) as server:
         error = asyncio.run(read_bad_request(server))
     assert error.status_code == HTTPStatus.BAD_REQUEST
     assert error.type == "invalid_request_error"
     assert error.param == "max_tokens"
-    assert error.code == "invalid_value"
+    assert error.code == code
 
 
 async def read_bad_request(server: ChatFailureServer) -> BadRequestError:
