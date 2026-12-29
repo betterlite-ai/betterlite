@@ -35,30 +35,16 @@ pub fn mask_api_base(api_base: &str) -> String {
     if !base.contains(['=', '@']) {
         return api_base.to_owned();
     }
-    let classifier =
-        SensitiveDataMasker::with_patterns(["apikey", "sig", "signature"], Vec::<String>::new());
     let mut masked = String::with_capacity(api_base.len());
     let starts_with_fields = base
         .split_once('=')
         .is_some_and(|(name, _)| !name.contains([':', '/', '?']));
     if starts_with_fields {
-        let mut fields = base;
-        // A '?' inside a bare credential stays hidden unless it introduces another assignment.
-        while let Some((prefix, query)) = fields.match_indices('?').find_map(|(offset, _)| {
-            let (before, remainder) = fields.split_at(offset);
-            let after = remainder.strip_prefix('?')?;
-            let candidate = after.split(['&', '?']).next()?;
-            candidate.contains('=').then_some((before, after))
-        }) {
-            append_query(&mut masked, prefix, &classifier);
-            masked.push('?');
-            fields = query;
-        }
-        append_query(&mut masked, fields, &classifier);
+        append_query(&mut masked, base, false);
     } else if let Some((location, query)) = base.split_once('?') {
         append_location(&mut masked, location);
         masked.push('?');
-        append_query(&mut masked, query, &classifier);
+        append_query(&mut masked, query, true);
     } else {
         append_location(&mut masked, base);
     }
@@ -103,25 +89,72 @@ fn append_location(masked: &mut String, location: &str) {
     masked.push_str(path);
 }
 
-fn append_query(masked: &mut String, query: &str, classifier: &SensitiveDataMasker) {
+fn credential_name<'field>(
+    field: &'field str,
+    classifier: &SensitiveDataMasker,
+) -> Option<&'field str> {
+    let (name, _) = field.split_once('=')?;
+    let clean = name.replace(URL_IGNORED, "");
+    let decoded = percent_decode_str(&clean).decode_utf8_lossy();
+    classifier.is_sensitive_key(&decoded, &[]).then_some(name)
+}
+
+fn append_credential(masked: &mut String, name: &str) {
+    masked.push_str(name);
+    masked.push('=');
+    masked.push_str(API_BASE_MASK);
+}
+
+fn append_bare_credential(
+    masked: &mut String,
+    name: &str,
+    suffix: &str,
+    classifier: &SensitiveDataMasker,
+) {
+    // A bare credential can precede a query, but its own suffix must stay hidden.
+    append_credential(masked, name);
+    let nested = suffix
+        .split('?')
+        .find_map(|part| credential_name(part, classifier));
+    if let Some(key) = nested {
+        masked.push('?');
+        append_credential(masked, key);
+    }
+}
+
+fn append_query(masked: &mut String, query: &str, mut in_query: bool) {
+    let classifier =
+        SensitiveDataMasker::with_patterns(["apikey", "sig", "signature"], Vec::<String>::new());
     for (index, field) in query.split('&').enumerate() {
         if index != 0 {
             masked.push('&');
         }
-        let Some((name, value)) = field.split_once('=') else {
-            masked.push_str(field);
+        let mut assignment = field;
+        if let Some((prefix, suffix)) = field.split_once('?').filter(|_| !in_query) {
+            in_query = true;
+            if let Some(name) = credential_name(prefix, &classifier) {
+                append_bare_credential(masked, name, suffix, &classifier);
+                continue;
+            }
+            masked.push_str(prefix);
+            masked.push('?');
+            assignment = suffix;
+        }
+        // Once a query credential starts, only '&' can end its value.
+        if let Some(name) = credential_name(assignment, &classifier) {
+            append_credential(masked, name);
             continue;
-        };
-        let clean = name.replace(URL_IGNORED, "");
-        let decoded = percent_decode_str(&clean).decode_utf8_lossy();
-        let shown = if classifier.is_sensitive_key(&decoded, &[]) {
-            API_BASE_MASK
-        } else {
-            value
-        };
-        masked.push_str(name);
-        masked.push('=');
-        masked.push_str(shown);
+        }
+        let mut segments = assignment.split('?');
+        masked.push_str(segments.next().unwrap_or_default());
+        for part in segments {
+            masked.push('?');
+            if let Some(name) = credential_name(part, &classifier) {
+                append_credential(masked, name);
+                break;
+            }
+            masked.push_str(part);
+        }
     }
 }
 
