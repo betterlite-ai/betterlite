@@ -19,8 +19,7 @@ use crate::app::mcp::core::{
 };
 use crate::app::mcp::upstream::McpUpstream;
 
-// HealthService owns readiness and cooldowns. Its public API exposes no text,
-// so retain the successful probe's reply for the gateway until the same reload.
+// HealthService exposes only readiness, so retain probe replies until the same registry reload.
 pub(in crate::app::mcp) struct Instructions {
     health: Arc<McpHealth>,
     replies: Mutex<BTreeMap<String, String>>,

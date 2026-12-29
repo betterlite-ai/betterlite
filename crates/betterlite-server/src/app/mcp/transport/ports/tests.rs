@@ -7,7 +7,9 @@ use betterlite_server_mcp::mcp::auth_challenge::RequestScope;
 use betterlite_server_mcp::mcp::auth_challenge::{ChallengePorts as _, probe::ProbeAnswer};
 use betterlite_server_mcp::mcp::transport_handler::TransportPorts as _;
 use betterlite_server_mcp::mcp_path_routes::lookups::McpPathLookups as _;
+use betterlite_test_ports::refused_port::RefusedPort;
 use http::{HeaderMap, Request, StatusCode, header};
+use rstest::rstest;
 use secrecy::SecretString;
 use std::net::SocketAddr;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -58,7 +60,11 @@ async fn probe_preserves_challenge() {
         Some("Bearer realm=test")
     );
     tasks.shutdown().await;
-    let failed = ports.probe(&url, &token, Duration::from_secs(5)).await;
+    let refused = RefusedPort::bind().unwrap();
+    let unavailable = format!("http://{}/mcp", refused.address);
+    let failed = ports
+        .probe(&unavailable, &token, Duration::from_secs(5))
+        .await;
     assert_eq!(
         failed,
         ProbeAnswer {
@@ -90,16 +96,13 @@ async fn origins_and_request_facts() {
     assert_eq!(facts.route_path, "/mcp/test");
 }
 
-#[test]
-fn rejects_url_credentials() {
+#[rstest]
+#[case::username("https://user@host.example/mcp")]
+#[case::password("https://:password@host.example/mcp")]
+#[case::malformed("invalid")]
+fn rejects_url_credentials(#[case] url: &str) {
     let token = SecretString::from("Bearer test");
-    for url in [
-        "https://user@host.example/mcp",
-        "https://:password@host.example/mcp",
-        "invalid",
-    ] {
-        assert!(probe_post(url, &token, Duration::from_secs(5)).is_none());
-    }
+    assert!(probe_post(url, &token, Duration::from_secs(5)).is_none());
     let post = probe_post("https://host.example/mcp", &token, Duration::from_secs(5)).unwrap();
     assert_eq!(post.deadline, Duration::from_secs(5));
 }
@@ -158,14 +161,19 @@ async fn version_policy() {
     let guard = config.lock().await;
     assert_eq!(ports.configured_versions(), HANDSHAKE_VERSIONS);
     drop(guard);
-    for invalid in [
-        r#"{"mcp_advertised_versions":[]}"#,
-        r#"{"mcp_advertised_versions":42}"#,
-    ] {
-        let values = serde_json::from_str(invalid).unwrap();
-        config.lock().await.general_settings.load_yaml(values);
-        assert!(ports.configured_versions().is_empty());
-    }
+}
+
+#[rstest]
+#[case::empty(r#"{"mcp_advertised_versions":[]}"#)]
+#[case::wrong_type(r#"{"mcp_advertised_versions":42}"#)]
+#[tokio::test]
+async fn invalid_version(#[case] invalid: &str) {
+    let state = state_for(&empty_config());
+    let ports = ProdPorts::new(&state, Arc::default());
+    let config = &state.shared.general_settings.state.config;
+    let values = serde_json::from_str(invalid).unwrap();
+    config.lock().await.general_settings.load_yaml(values);
+    assert!(ports.configured_versions().is_empty());
 }
 
 #[tokio::test]
