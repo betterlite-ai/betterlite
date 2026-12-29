@@ -91,42 +91,35 @@ where
 
     // LiteLLM's _owned_mapping_values: every mapping value a tool of this server may carry
     fn owned_mapping_values(&self, server: &MCPServer) -> BTreeSet<String> {
-        known_names(server, &self.builder.prefixes)
+        // iter_known_server_prefixes already drops empty prefixes, so no filter is needed here
+        let mut owned: BTreeSet<String> =
+            iter_known_server_prefixes(server, &self.builder.prefixes)
+                .into_iter()
+                .map(|prefix| prefix.replace(' ', "_"))
+                .collect();
+        let name = server.fields.name.replace(' ', "_");
+        if !name.is_empty() {
+            owned.insert(name);
+        }
+        owned
     }
 }
 
 #[must_use]
 pub fn server_names(servers: &ServerRegistry, policy: &PrefixPolicy) -> ServerNames {
     let names = |(id, server): (&String, &MCPServer)| {
-        let prefixes = iter_known_server_prefixes(server, policy);
-        let name = server.fields.name.replace(' ', "_");
-        let tool_prefix =
-            add_server_prefix_to_name("", &get_server_prefix(server, policy), &policy.separator);
-        (
-            id.clone(),
-            Names {
-                prefixes,
-                tool_prefix,
-                name,
-            },
-        )
+        let prefix = get_server_prefix(server, policy);
+        let values = Names {
+            prefixes: iter_known_server_prefixes(server, policy),
+            tool_prefix: add_server_prefix_to_name("", &prefix, &policy.separator),
+            name: server.fields.name.replace(' ', "_"),
+        };
+        (id.clone(), values)
     };
     ServerNames {
         config: servers.config_servers.iter().map(names).collect(),
         database: servers.db_servers.iter().map(names).collect(),
     }
-}
-
-fn known_names(server: &MCPServer, policy: &PrefixPolicy) -> BTreeSet<String> {
-    let mut owned: BTreeSet<String> = iter_known_server_prefixes(server, policy)
-        .into_iter()
-        .map(|prefix| prefix.replace(' ', "_"))
-        .collect();
-    let name = server.fields.name.replace(' ', "_");
-    if !name.is_empty() {
-        owned.insert(name);
-    }
-    owned
 }
 
 fn remove_tool_owners(store: &SharedToolOwners, owned: &BTreeSet<String>) {
