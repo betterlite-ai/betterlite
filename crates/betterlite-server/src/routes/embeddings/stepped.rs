@@ -143,9 +143,9 @@ async fn routed_embedding(
     let model = hooked.data.get("model").and_then(JsonValue::as_str);
     let mut bound = state.clone();
     let step = (&request.server, &hooked);
-    let route = read_through::selected(&mut bound, model, caller, step, &call_id);
-    let deployment = match Box::pin(route).await {
-        Ok(deployment) => deployment,
+    let selection = read_through::selected(&mut bound, model, caller, step, &call_id);
+    let route = match Box::pin(selection).await {
+        Ok(selected) => selected,
         Err(reply) => return *reply,
     };
     let logging = Some(&hooked.logging);
@@ -157,7 +157,8 @@ async fn routed_embedding(
         Ok(failure) => Some(failure),
         Err(error) => return internal_message(&error.to_string(), &call_id, None, redactor),
     };
-    let attempt = embedding_attempt(state, &request.server, &deployment, &hooked.data).await;
+    let attempt = embedding_attempt(state, &request.server, &route, &hooked.data).await;
+    let (deployment, _) = &route;
     let call = RouteCall {
         id: &call_id,
         started: request.started,
@@ -166,7 +167,7 @@ async fn routed_embedding(
         exit,
     };
     let parts = StepParts { attempt, failure };
-    execute(&bound, parsed, &deployment, call, parts).await
+    execute(&bound, parsed, deployment, call, parts).await
 }
 
 // the embedding answer under the model the client named; a stepped request's body is what post_call_success_hook hands back

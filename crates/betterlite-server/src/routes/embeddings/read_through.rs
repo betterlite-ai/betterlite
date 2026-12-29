@@ -66,13 +66,15 @@ pub(super) fn not_found_response(not_found: NotFound, call_id: &str) -> Response
     render(route, call_id, None, Some(not_found.0))
 }
 
+pub(super) type SelectedRoute = (ChatDeployment, Option<String>);
+
 pub(super) async fn selected(
     state: &mut EmbeddingState,
     model: Option<&str>,
     caller: &IntakeCaller,
     step @ (server, hook): Step<'_>,
     id: &str,
-) -> Result<ChatDeployment, Box<Response>> {
+) -> Result<SelectedRoute, Box<Response>> {
     let auth = &hook.hooks.key;
     let key = GrantToken::of(auth);
     let grants = access::KeyGrants {
@@ -99,14 +101,15 @@ pub(super) async fn selected(
                         hook.data.get(name).is_some_and(|item| !item.is_null())
                     })
                 });
+            let input_type = settings.defaults.input_type.clone();
             let selected = Selected(state.clone(), Arc::clone(server), settings);
             state.calls = match conflicts {
                 None | Some((false, false)) => Arc::new(selected),
                 Some(other) => Arc::new(Bedrock(selected, other)),
             };
-            Ok(row)
+            Ok((row, input_type))
         }
-        Ok(Ok((row, None))) => Ok(row),
+        Ok(Ok((row, None))) => Ok((row, None)),
         Ok(Err(raised)) => Err(Box::new(refusal(state, step, raised, id).await)),
         Err(missing) => Err(Box::new(not_found_response(missing, id))),
     }
