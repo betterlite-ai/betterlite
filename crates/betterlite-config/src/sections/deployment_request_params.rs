@@ -1,20 +1,18 @@
+use crate::loader::{ConfigError, EnvironmentLookup};
+use crate::raw::RawNumber;
+use crate::resolve::parse_integer;
+use crate::sections::{Section, embedding_provider_settings::Headers as HeaderDefaults};
 use betterlite_env::flag as env_flag;
 use betterlite_models::decisions::Json;
+use convert::{
+    RawModalities, RawParam, Shape, check_shape, flag_param, modalities, number, parse_seed,
+    resolved_scalar, text_param,
+};
 use serde::de::{IntoDeserializer, value};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use serde_repr::{Deserialize_repr, Serialize_repr};
 use std::fmt;
-
-use crate::loader::{ConfigError, EnvironmentLookup};
-use crate::raw::RawNumber;
-use crate::resolve::parse_integer;
-use crate::sections::{Section, embedding_provider_settings::Headers as HeaderDefaults};
-
-use convert::{
-    RawModalities, RawParam, Shape, check_shape, flag_param, modalities, number, parse_seed,
-    resolved_scalar, text_param,
-};
 
 mod convert;
 mod tests;
@@ -36,39 +34,21 @@ enum Truncate {
     Tokens(i64),
     Mode(String),
 }
-#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum TitanType {
-    Float,
-    Binary,
-}
-#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum NovaPurpose {
-    GenericIndex,
-    GenericRetrieval,
-    TextRetrieval,
-    ImageRetrieval,
-    VideoRetrieval,
-    DocumentRetrieval,
-    AudioRetrieval,
-    Classification,
-    Clustering,
-}
-#[derive(Clone, PartialEq, Eq, Deserialize_repr, Serialize_repr)]
-#[repr(i64)]
-enum NovaDimension {
-    D256 = 256,
-    D384 = 384,
-    D1024 = 1024,
-    D3072 = 3072,
-}
-
 // Keep each option visible to serde_ignored without flattening discovery of unknown keys.
 macro_rules! options {
-    (chat { $($input:ty => $output:ty, [$($chat:ident $(= $key:literal)?),+];)+ }
+    (native { $dim:ident => [$($choice:ident = $value:literal),+];
+               $($kind:ident: $wire:literal => [$($variant:ident),+];)+ }
+     chat { $($input:ty => $output:ty, [$($chat:ident $(= $key:literal)?),+];)+ }
      groups { $($parse:ident : $ty:ty => [$($field:ident $(= $name:literal)?),+];)+ }
      $($direct:ident : $shape:ty),+ $(,)?) => {
+        $(
+            #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+            #[serde(rename_all = $wire)]
+            enum $kind { $($variant),+ }
+        )+
+        #[derive(Clone, PartialEq, Eq, Deserialize_repr, Serialize_repr)]
+        #[repr(i64)]
+        enum $dim { $($choice = $value),+ }
         #[derive(Default, Deserialize)]
         struct RawParams {
             $($($(#[serde(rename = $key)])? $chat: Option<$input>,)+)+
@@ -136,6 +116,12 @@ macro_rules! options {
     };
 }
 options! {
+native {
+NovaDimension => [D256 = 256, D384 = 384, D1024 = 1024, D3072 = 3072];
+TitanType: "lowercase" => [Float, Binary];
+NovaPurpose: "SCREAMING_SNAKE_CASE" => [GenericIndex, GenericRetrieval, TextRetrieval, ImageRetrieval,
+    VideoRetrieval, DocumentRetrieval, AudioRetrieval, Classification, Clustering];
+}
 chat {
 RawParam => Number, [temperature, top_p, presence_penalty, frequency_penalty];
 RawParam => u32, [choice_count = "n", max_tokens, max_completion_tokens, top_logprobs];
@@ -161,13 +147,17 @@ headers: HeaderDefaults, extra_headers: HeaderDefaults, embedding_types: Vec<Str
 impl EmbeddingDefaults {
     // Resolve the native keys across both sources before the Bedrock mapper consumes the aliases.
     pub fn bedrock_overrides(&mut self, model: &str, has: &dyn Fn(&str) -> bool) -> (bool, bool) {
-        let types = self.titan_types.is_some() || has("embeddingTypes");
-        let dimension = self.embedding_dimension.is_some() || has("embedding_dimension");
-        let titan = types && model == "amazon.titan-embed-text-v2:0";
-        let nova = dimension && model.to_lowercase().contains("nova");
-        self.encoding_format = self.encoding_format.take().filter(|_| !titan);
-        self.dimensions = self.dimensions.filter(|_| !nova);
-        (titan && has("encoding_format"), nova && has("dimensions"))
+        let backend = model.strip_prefix("async_invoke/").unwrap_or(model);
+        let cohere = backend.contains("cohere");
+        let titan = backend == "amazon.titan-embed-text-v2:0";
+        let nova = backend.to_lowercase().contains("nova");
+        let format = (titan && (self.titan_types.is_some() || has("embeddingTypes")))
+            || (cohere && (self.embedding_types.is_some() || has("embedding_types")));
+        let size = (nova && (self.embedding_dimension.is_some() || has("embedding_dimension")))
+            || (cohere && (self.output_dimension.is_some() || has("output_dimension")));
+        self.encoding_format = self.encoding_format.take().filter(|_| !format);
+        self.dimensions = self.dimensions.filter(|_| !size);
+        (format && has("encoding_format"), size && has("dimensions"))
     }
 }
 // one entry per model_list item, in file order, so a deployment's params pair with its catalog row
@@ -219,11 +209,24 @@ where
         resolved_scalar(raw.choice_count.take(), &path("n"), lookup, parse_integer)?;
     let integer = |value, key| resolved_scalar(value, &path(key), lookup, parse_integer);
     params.max_tokens = integer(raw.max_tokens.take(), "max_tokens")?;
-    let numeric = |value, key| resolved_scalar(value, &path(key), lookup, number);
-    params.max_completion_tokens =
-        integer(raw.max_completion_tokens.take(), "max_completion_tokens")?;
-    params.presence_penalty = numeric(raw.presence_penalty.take(), "presence_penalty")?;
-    params.frequency_penalty = numeric(raw.frequency_penalty.take(), "frequency_penalty")?;
+    params.max_completion_tokens = resolved_scalar(
+        raw.max_completion_tokens.take(),
+        &path("max_completion_tokens"),
+        lookup,
+        parse_integer,
+    )?;
+    params.presence_penalty = resolved_scalar(
+        raw.presence_penalty.take(),
+        &path("presence_penalty"),
+        lookup,
+        number,
+    )?;
+    params.frequency_penalty = resolved_scalar(
+        raw.frequency_penalty.take(),
+        &path("frequency_penalty"),
+        lookup,
+        number,
+    )?;
     params.seed = resolved_scalar(raw.seed.take(), &path("seed"), lookup, parse_seed)?;
     params.top_logprobs = integer(raw.top_logprobs.take(), "top_logprobs")?;
     let text = |value, key| text_param(value, &path(key), lookup);
@@ -238,6 +241,7 @@ where
     fill_flags_and_shapes(&mut params, raw, prefix, lookup)?;
     Ok(params)
 }
+
 // the flag params read the same way across their fields, so one table names each field once
 fn fill_flags_and_shapes<L>(
     params: &mut DeploymentRequestParams,
