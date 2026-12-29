@@ -244,8 +244,10 @@ impl Jobs<'_> {
 fn pre_call_loggers(config: &Config, names: &mut Vec<&'static str>) {
     let sections = &config.sections;
     let affinity = &sections.deployment_affinity;
-    let checks = affinity.optional_pre_call_checks.as_deref();
-    let global = checks.unwrap_or_default();
+    let global = affinity
+        .optional_pre_call_checks
+        .as_deref()
+        .unwrap_or_default();
     let mut enabled = EnabledChecks::default();
     enabled.add(&OptionalPreCallCheck::listed(global));
     let marker = sections.complexity_placement.stamps_session_marker();
@@ -253,10 +255,12 @@ fn pre_call_loggers(config: &Config, names: &mut Vec<&'static str>) {
         names.push("deployment_affinity");
     }
     let groups = affinity.model_group_affinity_config.iter().flatten();
-    let mut grouped = groups.flat_map(|(_, keys)| keys);
-    let listed = checks.is_some() || names.contains(&BUDGET_LOGGER);
-    let encrypted = |key: &String| key == AFFINITY_CHECK;
-    if global.iter().any(encrypted) || listed && grouped.any(encrypted) {
+    let grouped = groups.flat_map(|(_, keys)| keys);
+    if global
+        .iter()
+        .chain(grouped)
+        .any(|key| key == AFFINITY_CHECK)
+    {
         names.push(AFFINITY_CHECK);
     }
     let prompt = sections.prompt_affinity.prompt_caching;
