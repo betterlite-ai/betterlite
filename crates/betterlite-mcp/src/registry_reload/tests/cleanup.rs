@@ -108,3 +108,61 @@ async fn cleanup_owned_mapping_values_lists_prefixes_and_name() {
     .collect();
     assert_eq!(owned, expected);
 }
+
+use super::cleanup::server_names;
+use super::ports::{Registrations, ServerNames, StagedTools};
+use crate::tool_registry::registry::ToolRegistry;
+
+#[test]
+fn discovery_precedes_route_replay() {
+    let tools = ToolRegistry::default();
+    let mut registrations = Registrations::default();
+    registrations.claim("read", "zulu");
+    registrations.claim("read", "alpha");
+    let mut owners = ToolOwners::default();
+    owners.mapping.insert("read".to_owned(), "zulu".to_owned());
+    let reload = || ToolChange::Reload(StagedTools::new(), ServerNames::default());
+    registrations.publish(reload(), &tools, &mut owners);
+    assert_eq!(owners.mapping["read"], "zulu");
+    owners.mapping.clear();
+    registrations.publish(reload(), &tools, &mut owners);
+    assert_eq!(owners.mapping["read"], "alpha");
+}
+
+#[tokio::test]
+async fn retired_operation_loses_routes() {
+    let fixture = test_fixture();
+    fixture
+        .put_db_server(server(
+            r#"{"server_id":"row","name":"docs","alias":"docs","transport":"http"}"#,
+        ))
+        .await;
+    let live = fixture.registry.read().await;
+    let mut registrations = Registrations::default();
+    let tools = ToolRegistry::default();
+    let mut owners = ToolOwners::default();
+    owners.mapping.insert("read".to_owned(), "old".to_owned());
+    let mut row_tools = ServerTools::default();
+    row_tools
+        .routes
+        .insert("read".to_owned(), "docs".to_owned());
+    row_tools
+        .routes
+        .insert("docs-read".to_owned(), "docs".to_owned());
+    let install = |spec| {
+        ToolChange::Install(
+            "row".to_owned(),
+            spec,
+            server_names(&live, &fixture.prefixes),
+        )
+    };
+    registrations.publish(install(row_tools), &tools, &mut owners);
+    assert_eq!(owners.mapping["read"], "docs");
+    assert_eq!(owners.mapping["docs-read"], "docs");
+    owners
+        .mapping
+        .insert("read".to_owned(), "remote".to_owned());
+    registrations.publish(install(ServerTools::default()), &tools, &mut owners);
+    assert_eq!(owners.mapping["read"], "remote");
+    assert!(!owners.mapping.contains_key("docs-read"));
+}
