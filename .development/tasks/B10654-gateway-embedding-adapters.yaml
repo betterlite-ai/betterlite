@@ -26,6 +26,7 @@ description: >-
   A LiteLLM bug fixed on the way gets a docs/deviations/B10654.yaml entry with a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite/src/lifespan/router_boot.rs"
     - "crates/betterlite-router-ports/src/proxy_router/router.rs"
     - "crates/betterlite-config/src/sections/deployment_request_params.rs"
     - "crates/betterlite-config/src/loader.rs"
