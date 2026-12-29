@@ -79,6 +79,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "A typed header handoff at the provider dispatch boundaries (hosted platform, regional host, self-hosted and the others) that replaces the header serializer in routes/completions/options.rs: B10692. This task keeps main's serializer and header forwarding."
   - "B8355 owns the Python endpoint methods, their signatures and dispatch; B014 owns the provider dispatch behind each executor."
 pitfalls:
   - Reuse ChatParams::supported and map_listed_parameters; a new per-provider table in either crate is the copy this task removes.
