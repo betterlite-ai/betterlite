@@ -221,12 +221,11 @@ async fn typed_rejection_after_restore() {
     assert_eq!(paths, ["model_list.2.model_info.unknown_catalog_key"]);
     assert_eq!(snapshots(&state)[0][0].router_name, "tiers");
     let missing = backend_deployment("broken", "bad", ADAPTIVE);
-    let error = upsert_live(&port, missing).unwrap_err();
     assert!(matches!(
-        error,
-        UpsertError::Rejected(CatalogError::Registration(
+        upsert_live(&port, missing),
+        Err(UpsertError::Rejected(CatalogError::Registration(
             RegistrationError::MissingAdaptiveConfig
-        ))
+        )))
     ));
 }
 

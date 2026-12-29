@@ -70,7 +70,10 @@ impl Admission {
 }
 
 // The synchronous port has to finish a write in order. Let the proxy runtime hand off its worker while it runs.
-fn reconcile<T, F: FnOnce() -> T>(write: F) -> T {
+fn reconcile<T, F>(write: F) -> T
+where
+    F: FnOnce() -> T,
+{
     if Handle::try_current()
         .is_ok_and(|handle| handle.runtime_flavor() == RuntimeFlavor::MultiThread)
     {
