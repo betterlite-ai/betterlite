@@ -205,7 +205,7 @@ def _row_ids(row: _InputRow, ids: Counter[str], times: dict[str, int] | None) ->
     info = row["model_info"] = model.model_dump(mode="json", exclude_none=True, exclude_unset=True)
     if not model.db_model and ptu_pricing(info, group):
         if source.get("id") in (None, ""):
-            raise ValueError(f"{group} needs model_info.id ({uid if uid else 'GET /model/info'})")
+            raise ValueError(f"{group}: model_info.id: {'GET /model/info' if uid is None else uid}")
         if ids[str(info["id"])] > 1:
             raise ValueError(f"PTU model {group!r} has a duplicate model_info.id {info['id']!r}")
     if uid is not None:
