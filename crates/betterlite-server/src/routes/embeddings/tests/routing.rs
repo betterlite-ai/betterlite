@@ -131,6 +131,109 @@ async fn priority_uses_the_team_public_member_name() {
     .await;
 }
 
+#[rstest]
+#[case::full_url("huggingface/*", "emb-http://")]
+#[case::authority("huggingface/http://*", "emb-")]
+#[tokio::test]
+async fn wildcard_model_cannot_replace_the_configured_origin(
+    #[case] model: &str,
+    #[case] prefix: &str,
+) {
+    let response = reply("200 OK", &[], "[[0.25,0.5]]");
+    let configured = serve(response.clone(), Duration::ZERO).unwrap();
+    let other = serve(response, Duration::ZERO).unwrap();
+    let rows = format!(
+        "- {{model_name: 'emb-*', litellm_params: {{model: '{model}', api_base: 'http://{}/embed?v=1', input_type: feature-extraction}}}}",
+        configured.address
+    );
+    let request = format!(
+        r#"{{"model":"{prefix}{}/other","input":"hello"}}"#,
+        other.address
+    );
+    let _answer = post(catalog_app(&rows, "", RED), &request, StatusCode::OK).await;
+    assert_eq!(
+        configured.finish().unwrap().line,
+        "POST /embed?v=1 HTTP/1.1"
+    );
+    assert!(matches!(other.finish(), Err(FixtureError::NoRequest)));
+}
+
+const LOCAL_HOST: &str =
+    "general_settings: {provider_url_destination_allowed_hosts: ['127.0.0.1']}";
+
+#[rstest]
+#[case::denied("", "127.0.0.1", "*", "item?next=1", StatusCode::BAD_REQUEST)]
+#[case::allowed(LOCAL_HOST, "127.0.0.1", "*", "item?next=1", StatusCode::OK)]
+#[case::variable_host(LOCAL_HOST, "*", "item", "127.0.0.1", StatusCode::BAD_REQUEST)]
+#[tokio::test]
+async fn expanded_model_url_requires_an_allowed_host(
+    #[case] settings: &str,
+    #[case] host: &str,
+    #[case] path: &str,
+    #[case] capture: &str,
+    #[case] status: StatusCode,
+) {
+    let upstream = serve(reply("200 OK", &[], "[[0.25,0.5]]"), Duration::ZERO).unwrap();
+    let rows = format!(
+        "- {{model_name: 'emb-*', litellm_params: {{model: 'huggingface/http://{host}:{}/models/{path}', input_type: feature-extraction}}}}",
+        upstream.address.port()
+    );
+    let request = format!(r#"{{"model":"emb-{capture}","input":"hello"}}"#);
+    let _answer = post(catalog_app(&rows, settings, RED), &request, status).await;
+    if status == StatusCode::OK {
+        assert_eq!(
+            upstream.finish().unwrap().line,
+            "POST /models/item%3Fnext%3D1 HTTP/1.1"
+        );
+    } else {
+        assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+    }
+}
+
+#[tokio::test]
+async fn bedrock_encodes_the_wildcard_model_once() {
+    let result = r#"{"embedding":[0.25,0.5],"inputTextTokenCount":3}"#;
+    let upstream = serve(reply("200 OK", &[], result), Duration::ZERO).unwrap();
+    let rows = format!(
+        "- {{model_name: 'emb-*', litellm_params: {{model: 'bedrock/*', api_base: http://{}, aws_region_name: eu-west-1, api_key: own}}}}",
+        upstream.address
+    );
+    let request = r#"{"model":"emb-amazon.titan-embed-text-v2:0","input":"hello"}"#;
+    let _answer = post(catalog_app(&rows, "", RED), request, StatusCode::OK).await;
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /model/amazon.titan-embed-text-v2%3A0/invoke HTTP/1.1"
+    );
+}
+
+#[rstest]
+#[case::teamless("{}", GLOBAL, false)]
+#[case::other_team(RED, GLOBAL, false)]
+#[case::viewer(r#"{"user_role":"proxy_admin_viewer"}"#, GLOBAL, false)]
+#[case::paused("{}", &GLOBAL.replace("id: global", "id: global, blocked: true"), false)]
+#[case::owner(r#"{"team_id":"blue"}"#, GLOBAL, true)]
+#[case::admin(ADMIN, GLOBAL, true)]
+#[tokio::test]
+async fn private_id_matching_a_wildcard_requires_authorization(
+    #[case] auth: &str,
+    #[case] wildcard: &str,
+    #[case] authorized: bool,
+) {
+    let private = PRIVATE.replace("id: private", "id: emb-private");
+    let app = catalog_app(&format!("{wildcard}\n{private}"), "", auth);
+    let request = r#"{"model":"emb-private","input":"hello"}"#;
+    if authorized {
+        assert_mock(app, request, "emb-private", &[2.0]).await;
+        return;
+    }
+    let answer = post(app, request, StatusCode::BAD_REQUEST).await;
+    let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(reply.error.message, litellm_text("emb-private"));
+    assert_eq!(reply.error.error_type, "invalid_request_error");
+    assert_eq!(reply.error.param, None);
+    assert_eq!(reply.error.code, "400");
+}
+
 #[tokio::test]
 async fn explicit_embedding_id_precedes_a_wildcard() {
     let pinned = "- {model_name: regular, model_info: {id: emb-pinned}, litellm_params: {model: huggingface/org/pinned, mock_response: [2]}}";

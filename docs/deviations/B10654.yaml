@@ -3,6 +3,16 @@ deviations:
   - what: Bedrock embedding batches beyond 2,048 inputs or the upstream body budget return HTTP 400.
     why: A batch can expand into a separate upstream call per input, so the gateway bounds the expansion before dispatch.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/embed/embedding.py#L451-L467
+  - what: Wildcard embedding requests keep the deployment's provider and origin. Only the model path can vary, and expanded model URLs must pass the intake host check.
+    why: >-
+      LiteLLM's [wildcard substitution](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pattern_match_deployments.py#L193-L208)
+      can turn a model into a URL that overrides api_base and sends credentials to a caller's server.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/huggingface/embedding/handler.py#L323-L326
+  - what: Only the owning team and proxy admins can select a private embedding deployment by ID. Other callers receive the unknown-model error.
+    why: >-
+      LiteLLM's [single-deployment shortcut](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/common_utils.py#L192-L194)
+      skips team filtering when a global wildcard admits a private ID.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12767-L12782
 kept_bugs:
   - what: Hugging Face scalar input counts tokens character by character.
     why: Clients can rely on the usage fields LiteLLM returns for scalar input.

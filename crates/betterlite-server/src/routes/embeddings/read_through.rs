@@ -13,10 +13,15 @@ use betterlite_router::access_windows::team::filter_team_based_models;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
 use betterlite_router::cooldown_state::filter::all_blocked;
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
+use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_catalog::types::{
     Authority, Candidates, CatalogMatch, LookupRequest,
 };
+use betterlite_router::deployment_credentials::selection::{
+    deployment_usable_by_team, is_deployment_blocked,
+};
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::model_group_usage::access_filter as access;
 use betterlite_router::router_core::candidates::{weights, without_blocked};
 use betterlite_router::simple_shuffle::scoped::select;
@@ -31,6 +36,7 @@ use betterlite_openai::chat::provider_error::ProviderFailure;
 use crate::route_read_through::route_with_read_through;
 use crate::routing::router_weights;
 
+use super::stepped::bind_model;
 use super::vertex::{Selected, Settings, resolve, startup_settings};
 use super::{Dispatch, Hooked, NoRules, TracingCallLog, internal_message};
 use super::{EmbeddingState, render};
@@ -160,7 +166,7 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
         return Some(Ok((row.clone(), startup_settings(&server, row))));
     };
     let authority = Authority {
-        team_id: owner.as_deref(),
+        team_id: owner.as_deref().filter(|team| !team.is_empty()),
         proxy_admin,
     };
     let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
@@ -170,8 +176,15 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
         authority,
     };
     let query = router.catalog_queries(&view, &indexes);
-    let resolve = || router.resolve_candidates(&view, &indexes, &lookup);
-    let (group, rows) = match candidate_pool(&query, lookup, resolve) {
+    let resolved = router.resolve_candidates(&view, &indexes, &lookup);
+    if let Ok(found) = &resolved
+        && let Candidates::Single(row) = &found.candidates
+        && !proxy_admin
+        && !deployment_usable_by_team(row, authority.team_id)
+    {
+        return None;
+    }
+    let (group, rows) = match candidate_pool(&query, lookup, resolved) {
         Ok(pair) => pair,
         Err(error) => return Some(Err(error)),
     };
@@ -185,14 +198,11 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
     let scoped = saved.as_ref().and_then(|all| all.get(&group));
     installed(&server, scoped, (&request, &query))
 }
-fn candidate_pool<F>(
+fn candidate_pool(
     query: &Queries<'_>,
     lookup: LookupRequest<'_>,
-    resolve: F,
-) -> Result<(String, Vec<Spec>), Raised>
-where
-    F: FnOnce() -> Result<CatalogMatch, LookupError>,
-{
+    resolved: Result<CatalogMatch, LookupError>,
+) -> Result<(String, Vec<Spec>), Raised> {
     let model = lookup.model;
     let failure = |status, message| Raised {
         status: Some(status),
@@ -207,23 +217,25 @@ where
         return Err(failure(Blocked::STATUS.as_u16(), blocked.to_string()));
     }
     let bad_request = |error: LookupError| failure(400, error.to_string());
-    let found = match resolve() {
+    let found = match resolved {
         Ok(found) => found,
         Err(LookupError::NoHealthyDeployments { model: name }) => return Ok((name, Vec::new())),
         Err(error) => return Err(bad_request(error)),
     };
-    let pinned = matches!(found.candidates, Candidates::Single(_));
-    let pool = found.candidates.deployments().to_vec();
-    let rows = filter_team_based_models(pool, lookup.authority, model).map_err(bad_request)?;
-    if pinned && all_blocked(&rows) {
-        let backend = found.group;
-        let message = format!("Model '{backend}' is currently paused and cannot accept requests.");
-        return Err(failure(503, message));
+    match found.candidates {
+        Candidates::Single(row) if is_deployment_blocked(&row) => {
+            let backend = found.group;
+            let message =
+                format!("Model '{backend}' is currently paused and cannot accept requests.");
+            Err(failure(503, message))
+        }
+        Candidates::Single(row) => Ok((model.to_owned(), vec![*row])),
+        Candidates::Pool(pool) => {
+            let rows =
+                filter_team_based_models(pool, lookup.authority, model).map_err(bad_request)?;
+            Ok((found.group, rows))
+        }
     }
-    if pinned {
-        return Ok((model.to_owned(), rows));
-    }
-    Ok((found.group, rows))
 }
 type Pool<'row> = (&'row access::AccessFilterRequest<'row>, &'row Queries<'row>);
 fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {
@@ -245,12 +257,41 @@ fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) ->
     let mut random = chat.random.lock().unwrap_or_else(PoisonError::into_inner);
     let index = select(&weighted, &scoped.unwrap_or_default(), &mut *random).ok()?;
     drop(random);
-    match resolve(server, open.get(index)?) {
-        Ok((row, settings)) => Some(Ok((row, Some(settings)))),
+    let selected = open.get(index)?;
+    let configured = template(query, selected)?;
+    match resolve(server, configured) {
+        Ok((mut row, settings)) => {
+            if litellm_model(selected) != litellm_model(configured) {
+                bind_model(server, &mut row, litellm_model(selected))?;
+            }
+            Some(Ok((row, Some(settings))))
+        }
         Err(error) => {
             tracing::warn!(cause = %chat.redactor.redact_internal_details(&error.to_string()));
             let message = "the embedding deployment could not be decoded".to_owned();
             refused(Some(500), message)
         }
     }
+}
+
+// Pattern lookup replaces the model in a copy. Resolve the provider and credentials from its original row.
+fn template<'a>(query: &'a Queries<'_>, selected: &'a Spec) -> Option<&'a Spec> {
+    let public = text(&selected.model_info, "team_public_model_name");
+    if !selected.model_name.contains('*') && !public.is_some_and(|name| name.contains('*')) {
+        return Some(selected);
+    }
+    let catalog = query.lookup.catalog;
+    let indices = catalog.name_index.get(&selected.model_name)?;
+    let mut matching = indices
+        .iter()
+        .filter_map(|index| catalog.models.get(*index))
+        .filter(|row| {
+            row.model_info == selected.model_info
+                && row.litellm_params.len() == selected.litellm_params.len()
+                && row.litellm_params.iter().all(|(key, value)| {
+                    key == "model" || selected.litellm_params.get(key) == Some(value)
+                })
+        });
+    let original = matching.next()?;
+    matching.all(|row| row == original).then_some(original)
 }
