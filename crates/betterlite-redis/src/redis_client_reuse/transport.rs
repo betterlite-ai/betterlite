@@ -125,7 +125,7 @@ impl RedisTransport {
         self.sync_client.cluster = discovery.map(|client| (Handle::current(), client));
         self.cache_key = key;
         let entry = self.entry();
-        let source = &**self.initializer.insert(initializer);
+        let source = Box::as_ref(self.initializer.insert(initializer));
         let target = self.store.resolve(&self.cache_key, &entry, source).await?;
         self.async_record.clone_from(&target.record);
         self.settings.clone_from(&target.settings);
@@ -173,8 +173,10 @@ impl RedisTransport {
     ) -> Result<(LiveAsyncClient, &'entry RedisClient), ClientReuseError> {
         let target = self.store.resolve(&self.cache_key, entry, source).await?;
         let record = &target.record;
-        let open = || self.factory.open_async(record, target.pool.as_ref());
-        let client = entry.connection.get_or_try_init(open).await?;
+        let client = entry
+            .connection
+            .get_or_try_init(|| self.factory.open_async(record, target.pool.as_ref()))
+            .await?;
         Ok((client.clone(), record))
     }
 
@@ -283,8 +285,6 @@ fn needs_reconnect(error: &RedisError) -> bool {
                 | "AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?"
                 | "problem with LDAP service"
         ),
-        "NOPERM" | "OOM" | "EXECABORT" | "NOSCRIPT" | "READONLY" | "ASK" | "TRYAGAIN" | "MOVED"
-        | "CLUSTERDOWN" | "CROSSSLOT" | "MASTERDOWN" => false,
         _ => error.is_io_error(),
     }
 }

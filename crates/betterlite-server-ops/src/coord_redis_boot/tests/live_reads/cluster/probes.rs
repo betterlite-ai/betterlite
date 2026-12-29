@@ -32,6 +32,16 @@ async fn await_warm_ping(socket: &mut Framed<TcpStream, ValueCodec>) {
     assert_eq!(from_redis_value::<Vec<String>>(frame).unwrap(), ["PING"]);
 }
 
+fn assert_ping_failure(failures: &PingFailures, reply: Option<&str>) {
+    let events = failures.0.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "async_ping");
+    if let Some(error) = reply {
+        let detail = error.split_once(' ').map_or(error, |(_, text)| text);
+        assert!(events[0].1.contains(detail));
+    }
+}
+
 #[rstest]
 #[case::cold(false, 4)]
 #[case::warm(true, 6)]
@@ -71,10 +81,7 @@ async fn live_denied_health_ping_keeps_the_socket_for_del(
     tasks.shutdown().await;
     assert_eq!(count, 1);
     assert_eq!(reader.reads.lock().unwrap().len(), reads);
-    let events = failures.0.lock().unwrap();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].0, "async_ping");
-    assert!(events[0].1.contains("ping denied"));
+    assert_ping_failure(&failures, Some("NOPERM ping denied"));
 }
 
 #[tokio::test]
@@ -120,7 +127,12 @@ async fn live_warm_ping_timeout_reopens_only_the_socket() {
 #[case::module_busy("ERR Error unloading module: operation not possible.", false)]
 #[case::fieldset("ERR no such fieldset", false)]
 #[case::other_err("ERR invalid password format", false)]
+#[case::nested_code("ERR NOAUTH Authentication required.", false)]
+#[case::similar_code("NOAUTHZ Authentication required.", false)]
+#[case::not_busy("NOTBUSY no scripts in execution", false)]
+#[case::no_sub("NOSUB not subscribed", false)]
 #[case::unknown("WRONGTYPE unexpected value", false)]
+#[case::bare_noauth("NOAUTH", true)]
 #[tokio::test]
 async fn live_warm_ping_error_socket_reuse(#[case] reply: &str, #[case] reconnect: bool) {
     warm_probe(Some(reply), reconnect).await;
@@ -136,7 +148,6 @@ async fn warm_probe(reply: Option<&str>, reconnect: bool) {
         let first = build_usage_redis(&config, &wire, &secrets).await.unwrap();
         assert!(failures.0.lock().unwrap().is_empty());
         let next = build_usage_redis(&config, &wire, &secrets).await.unwrap();
-        assert_eq!(failures.0.lock().unwrap()[0].0, "async_ping");
         assert!(next.admin.ping(None).await.unwrap());
         assert!(first.admin.ping(None).await.unwrap());
     };
@@ -163,6 +174,7 @@ async fn warm_probe(reply: Option<&str>, reconnect: bool) {
     assert!(listener.accept().now_or_never().is_none());
     assert_eq!(reader.reads.lock().unwrap().as_slice(), ["REDIS_PORT"; 6]);
     tasks.shutdown().await;
+    assert_ping_failure(&failures, reply);
 }
 
 #[rstest]
