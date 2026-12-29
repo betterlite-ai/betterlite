@@ -21,20 +21,25 @@ mod text_chat_projection;
 mod text_defaults;
 mod unsupported_operation;
 
-use std::fs;
+use std::{fs, io};
 
 use super::completion;
 use crate::bedrock_dispatch::frames::projection::UsageMode;
+use crate::stream_frames::frames as provider_frames;
 use crate::stream_frames::reported_usage::{Accumulator, ClosingError, reported_totals};
 use async_trait::async_trait;
+use betterlite_http::error::HttpError;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::ChatRequest;
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
+use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::stream_usage_assembly::{UsageAssemblyError, UsageTokenCounter};
 use betterlite_streaming::streamed_response_assembly::AssemblyError;
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::Message;
-use futures_util::FutureExt as _;
+use futures_util::stream;
+use futures_util::{FutureExt as _, StreamExt as _};
 use rstest::rstest;
 use rust_decimal::Decimal;
 
@@ -792,4 +797,54 @@ fn grafted_trace_keeps_other_provider_fields(
         assert_eq!(provider.unwrap().pointer("/citations/0").unwrap(), expected);
     }
     assert!(visible.get("usage").is_none());
+}
+
+#[rstest]
+#[case::eof(false)]
+#[case::read_error(true)]
+#[tokio::test]
+async fn wrapper_relays_usage_before_ending(#[case] fails: bool) {
+    let mut request =
+        ChatRequest::parse(br#"{"messages":[{"role":"user","content":"hi"}],"stream":true}"#)
+            .unwrap();
+    request.retain_stream_usage = true;
+    let report = event(
+        r#"[{"index":0,"delta":{"content":"hi"}}]"#,
+        r#"{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7,"cost":0.2}"#,
+    );
+    let chunk = ProviderChunk::Json(Box::new(serde_json::from_str(&report).unwrap()));
+    let failure = fails.then(|| Err(io::Error::other("read failed")));
+    let upstream = stream::iter(std::iter::once(Ok(chunk)).chain(failure));
+    let mut encoded = provider_frames(upstream, "chatgpt", &request, "up");
+    let bytes = encoded.next().await.unwrap().unwrap();
+    let data = bytes.strip_prefix(b"data: ").unwrap();
+    let frame: JsonObject = serde_json::from_slice(data).unwrap();
+    let usage = serde_json::to_value(frame.get("usage").unwrap()).unwrap();
+    assert_eq!(usage.get("total_tokens").unwrap(), 7_i64);
+    let next = encoded.next().await.unwrap();
+    if fails {
+        assert!(matches!(next, Err(HttpError::Timeout)));
+    } else {
+        let stop = next.unwrap();
+        let data = stop.strip_prefix(b"data: ").unwrap();
+        let frame: JsonObject = serde_json::from_slice(data).unwrap();
+        let body = serde_json::to_value(frame).unwrap();
+        assert_eq!(body.pointer("/choices/0/finish_reason").unwrap(), "stop");
+    }
+    assert!(encoded.next().await.is_none());
+}
+
+#[test]
+fn priced_content_omits_null_and_unknown_delta_fields() {
+    let mut usage = Accumulator::default();
+    let report = event(
+        r#"[{"index":0,"delta":{"content":"hi","audio":null,"unrecognized":"value"}}]"#,
+        r#"{"cost":0.2}"#,
+    );
+    let (visible, _) = usage.push(report.as_bytes(), "", UsageMode::Typed).unwrap();
+    let body = serde_json::to_value(visible.unwrap()).unwrap();
+    let delta = body.pointer("/choices/0/delta").unwrap();
+    assert_eq!(delta.get("content").unwrap(), "hi");
+    assert!(delta.get("unrecognized").is_none());
+    assert!(delta.get("audio").is_none());
 }
