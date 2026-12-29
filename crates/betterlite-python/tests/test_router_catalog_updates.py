@@ -874,7 +874,7 @@ def test_settings_duplicate_ids(
                 assert [info[key] for info in metadata] == environments
 
 
-@pytest.mark.parametrize("lookup", ["nick", "team"])
+@pytest.mark.parametrize("lookup", ["nick", "team", "group"])
 def test_settings_shared_id(
     monkeypatch: pytest.MonkeyPatch, routers: tuple[Router, Peer], lookup: str,
 ) -> None:
@@ -898,6 +898,12 @@ def test_settings_shared_id(
     for target in (router, reference):
         left, right = target.model_list
         assert left["model_info"]["id"] == right["model_info"]["id"]
+        if lookup == "group":
+            groups: list[JsonValue] = [{**POOL.model_dump(exclude_none=True), "models": ["blue"]}]
+            target.update_settings(
+                routing_groups=groups,
+                model_group_alias={"nick": {"model": "pool", "hidden": False}},
+            )
         if lookup == "team":
             (selected,) = target.get_model_list("blue", team_id="team")
         else:
