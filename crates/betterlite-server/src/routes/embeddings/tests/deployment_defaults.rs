@@ -239,7 +239,7 @@ async fn token_lists_are_decoded_for_the_selected_adapter(
         json!([[15339]])
     };
     assert_eq!(data.get("input"), Some(&hook_input));
-    let sent: JsonValue = serde_json::from_slice(&result.sent).unwrap();
+    let sent: JsonValue = serde_json::from_str(&result.sent).unwrap();
     let key = if model.starts_with("huggingface/") {
         "inputs"
     } else {
@@ -271,7 +271,7 @@ async fn hooks_decode_tokens_for_the_current_catalog_backend() {
     let calls = test.hooks.pre_call_data();
     let hook = calls.first().unwrap().as_ref().unwrap();
     assert_eq!(hook.get("input"), Some(&json!(["hello"])));
-    let sent: JsonValue = serde_json::from_slice(&result.sent).unwrap();
+    let sent: JsonValue = serde_json::from_str(&result.sent).unwrap();
     assert_eq!(sent["input"], json!(["hello"]));
 }
 
@@ -306,7 +306,7 @@ async fn bedrock_invocation_uses_selected_deployment_options(
     let _answer = post(adapters::routes(state), &request, StatusCode::OK).await;
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.line, format!("POST /model/{target}/invoke HTTP/1.1"));
-    let body: JsonValue = serde_json::from_slice(&sent.body).unwrap();
+    let body: JsonValue = serde_json::from_str(&sent.body).unwrap();
     assert_eq!(body["truncate"], truncate);
     assert_eq!(body["output_dimension"], json!(2));
     assert_eq!(body["embedding_types"], json!(["float"]));

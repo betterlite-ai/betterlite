@@ -27,12 +27,13 @@ use crate::routes::chat::call_hooks::failure::{
 use crate::routes::chat::call_hooks::{RouteCall, RouteHooks};
 use crate::routes::chat::headers::success_headers;
 use crate::routes::chat::provider_fields::provider_body;
-use crate::routing::router_weights::strip_untrusted_root_controls;
 use crate::state::ServerState;
 
 use super::cached::{Logged, Served, embedding_attempt};
 use super::failed::{pre_call_failed, step_failure};
-use super::{EmbeddingState, StepParts, execute, internal_message, read_through, render};
+use super::{
+    EmbeddingState, StepParts, execute, internal_message, parse_request, read_through, render,
+};
 
 pub(super) struct StepRequest<'req> {
     pub(super) server: Arc<ServerState>,
@@ -106,7 +107,25 @@ fn decoded_input(server: &ServerState, data: &JsonMap) -> Option<JsonValue> {
     texts.collect::<Result<_, _>>().ok().map(JsonValue::Array)
 }
 
-// the typed request read from the step's data, so hook edits reach the provider, routed on the model the step hands back
+fn parse_hooked_embedding(
+    original: &JsonMap,
+    hooked: &JsonMap,
+    call_id: &str,
+    redactor: &Redactor,
+) -> Result<EmbeddingRequest, Box<Response>> {
+    let fields = provider_body(original, hooked, ["mock_delay", "mock_timeout"]);
+    let encoded = serde_json::to_vec(&fields).map_err(|error| {
+        Box::new(internal_message(
+            &error.to_string(),
+            call_id,
+            None,
+            redactor,
+        ))
+    })?;
+    parse_request(&encoded)
+        .map_err(|error| Box::new(render(route_error(&error, redactor), call_id, None, None)))
+}
+
 async fn routed_embedding(
     state: &EmbeddingState,
     request: StepRequest<'_>,
@@ -117,23 +136,17 @@ async fn routed_embedding(
     let config = &request.server.config.sections.error_body_call_id;
     let (call_id, hooked) = hooks.attach(output);
     let redactor = &state.executor.redactor;
-    let fields = provider_body(&request.data, &hooked.data, ["mock_delay", "mock_timeout"]);
-    let encoded = match serde_json::to_vec(&fields) {
-        Ok(encoded) => encoded,
-        Err(error) => return internal_message(&error.to_string(), &call_id, None, redactor),
-    };
-    let mut parsed = match EmbeddingRequest::parse(&encoded) {
+    let parsed = match parse_hooked_embedding(&request.data, &hooked.data, &call_id, redactor) {
         Ok(parsed) => parsed,
-        Err(error) => return render(route_error(&error, redactor), &call_id, None, None),
+        Err(reply) => return *reply,
     };
-    strip_untrusted_root_controls(&mut parsed.passthrough);
     let model = hooked.data.get("model").and_then(JsonValue::as_str);
     let mut bound = state.clone();
     let step = (&request.server, &hooked);
     let route = read_through::selected(&mut bound, model, caller, step, &call_id);
     let deployment = match Box::pin(route).await {
         Ok(deployment) => deployment,
-        Err(reply) => return reply,
+        Err(reply) => return *reply,
     };
     let logging = Some(&hooked.logging);
     let exit = match SuccessExit::for_step(&request.server, logging, false).await {

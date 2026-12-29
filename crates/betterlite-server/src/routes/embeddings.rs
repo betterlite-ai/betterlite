@@ -117,15 +117,18 @@ async fn embeddings(
     body: Bytes,
 ) -> Response {
     let (started, path_model) = (Instant::now(), model_in_path.map(|Path(model)| model));
-    if let (Some(server), Some(data)) = (caller.server.clone(), request_data(&body)) {
-        let request = StepRequest {
-            server,
-            parts: &parts,
-            path_model,
-            data,
-            started,
-        };
-        return Box::pin(stepped_embedding(&state, request, &caller)).await;
+    if let Some(server) = &caller.server {
+        let fields = request_data(&body);
+        if let Some(data) = fields {
+            let request = StepRequest {
+                server: Arc::clone(server),
+                parts: &parts,
+                path_model,
+                data,
+                started,
+            };
+            return Box::pin(stepped_embedding(&state, request, &caller)).await;
+        }
     }
     let header = caller.headers.get("x-litellm-call-id");
     let call_id = resolve_call_id(header.and_then(|value| value.to_str().ok()));

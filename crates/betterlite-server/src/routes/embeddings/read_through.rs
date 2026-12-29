@@ -102,7 +102,7 @@ pub(super) async fn selected(
     caller: &IntakeCaller,
     step @ (server, hook): Step<'_>,
     id: &str,
-) -> Result<ChatDeployment, Response> {
+) -> Result<ChatDeployment, Box<Response>> {
     let auth = &hook.hooks.key;
     let key = GrantToken::of(auth);
     let grants = access::KeyGrants {
@@ -117,7 +117,8 @@ pub(super) async fn selected(
             let value = hook.data.get("mock_response").cloned().unwrap_or_default();
             let Ok(client) = serde_json::from_value::<Option<_>>(value) else {
                 let (status, message) = (Some(400), "Invalid mock_response".to_owned());
-                return Err(refusal(state, step, Raised { status, message }, id).await);
+                let reply = refusal(state, step, Raised { status, message }, id).await;
+                return Err(Box::new(reply));
             };
             settings.mock = client.or(settings.mock);
             let log = Arc::new(TracingCallLog);
@@ -126,8 +127,8 @@ pub(super) async fn selected(
             Ok(row)
         }
         Ok(Ok((row, None))) => Ok(row),
-        Ok(Err(raised)) => Err(refusal(state, step, raised, id).await),
-        Err(missing) => Err(not_found_response(missing, id)),
+        Ok(Err(raised)) => Err(Box::new(refusal(state, step, raised, id).await)),
+        Err(missing) => Err(Box::new(not_found_response(missing, id))),
     }
 }
 type Step<'call> = (&'call Arc<ServerState>, &'call Hooked);

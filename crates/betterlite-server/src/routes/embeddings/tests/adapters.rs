@@ -16,6 +16,7 @@ use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use futures_util::future::join;
+use rand::{SeedableRng as _, rngs::StdRng};
 use rcgen::{CertificateParams, KeyPair};
 use rstest::rstest;
 use rustls::ServerConfig;
@@ -217,13 +218,13 @@ fn select_row(state: &ServerState, index: usize) -> String {
     let executor = &state.executor;
     let row = &executor.deployments[index];
     // Replay the seeded draw that selects this row without changing its credentials or weight.
-    let draw = (0_u32..100)
-        .find_map(|_| {
-            let random = executor.random.lock().unwrap().clone();
-            ptr::addr_eq(pick_deployment(executor, "emb").unwrap(), row).then_some(random)
+    let seed = (0_u64..100)
+        .find(|candidate| {
+            *executor.random.lock().unwrap() = StdRng::seed_from_u64(*candidate);
+            ptr::addr_eq(pick_deployment(executor, "emb").unwrap(), row)
         })
         .unwrap();
-    *executor.random.lock().unwrap() = draw;
+    *executor.random.lock().unwrap() = StdRng::seed_from_u64(seed);
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     catalog.models[index].id().unwrap().to_owned()
 }
