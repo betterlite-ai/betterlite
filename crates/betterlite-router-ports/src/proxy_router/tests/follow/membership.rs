@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::decisions::Json;
+use betterlite_models::identity::azure::is_non_openai_azure_model;
 use betterlite_models::model_registration::{
     JsonObject, ModelInfoLookup as _, RegistrationEnvironment,
 };
@@ -21,7 +22,7 @@ use serde_json::Number;
 use super::{candidates, group, parts, price, snapshot, swap};
 use crate::proxy_router::construction::NO_FETCH;
 use crate::proxy_router::model_info::{
-    RouterMetadata, RouterModelInfo, RouterModelInfoLookup as _,
+    InstalledRouter, RouterMetadata, RouterModelInfo, RouterModelInfoLookup as _,
 };
 use crate::proxy_router::pre_call_inputs::RouterTokenLimits;
 use crate::proxy_router::router::ProxyRouter;
@@ -339,10 +340,13 @@ fn follow_overlapping_prefixes() {
 }
 
 #[test]
-fn follow_overlap_preserves_registration() {
+fn follow_overlap_registration() {
     let router = overlapping_router();
     assert_eq!(group(&router, "outer").unwrap().providers, ["openai"]);
     let catalog = router.catalog_snapshot();
+    let installed = InstalledRouter::new(&router);
+    assert!(Arc::ptr_eq(&installed.snapshot, &catalog));
+    drop(installed);
     let params = &catalog.models[catalog.id_index["outer-id"]].litellm_params;
     assert!(!params.contains_key("custom_llm_provider"));
     assert_eq!(params["model"], Json::Text("azure/x".to_owned()));
@@ -358,7 +362,7 @@ fn follow_overlap_preserves_registration() {
 }
 
 #[test]
-fn follow_overlap_keeps_catalog_defaults() {
+fn follow_overlap_defaults() {
     let router = build(AZURE, MISTRAL);
     swap(
         &router,
@@ -392,6 +396,10 @@ fn follow_alias_and_bare_order() {
     );
     assert_eq!(group(&router, "service").unwrap().providers, ["openai"]);
     assert_eq!((router.inferred)("x").as_deref(), Some("openai"));
+    assert_eq!(
+        router.costs().providers.metadata("x").unwrap().model,
+        "chat"
+    );
     assert_eq!(
         (router.inferred)("cohere/ordinary").as_deref(),
         Some("cohere")
@@ -488,7 +496,7 @@ fn follow_pricing_cache_clear() {
 }
 
 #[test]
-fn follow_incompatible_combined_row() {
+fn follow_mismatched_combined() {
     let router = build(AZURE, MISTRAL);
     swap(
         &router,
@@ -506,7 +514,7 @@ fn follow_incompatible_combined_row() {
 }
 
 #[test]
-fn follow_prefix_preserves_canonical_names() {
+fn follow_canonical_alias() {
     let router = build(
         AZURE,
         r#"{
@@ -515,6 +523,11 @@ fn follow_prefix_preserves_canonical_names() {
     }"#,
     );
     let costs = router.costs();
+    assert!(is_non_openai_azure_model(
+        "azure/x",
+        &costs.snapshot.catalog
+    ));
+    assert_eq!((router.inferred)("azure/").as_deref(), Some("azure"));
     assert_eq!(
         costs.providers.metadata("mistral/").unwrap().provider,
         "openai"
@@ -522,6 +535,33 @@ fn follow_prefix_preserves_canonical_names() {
     assert_eq!(costs.providers.metadata("mistral/x").unwrap().model, "real");
     swap(&router, "{}");
     assert_eq!(group(&router, "service").unwrap().providers, ["openai"]);
+}
+
+#[test]
+fn follow_replay_keeps_prefixes() {
+    let router = build(
+        r#"[
+        {"model_name":"first","litellm_params":{"model":"mistral/x"}},
+        {"model_name":"service","litellm_params":{"model":"azure/x"},
+         "model_info":{"id":"custom","input_cost_per_token":4}}
+    ]"#,
+        MISTRAL,
+    );
+    swap(
+        &router,
+        r#"{
+        "mistral/x":{"litellm_provider":"cohere_chat","mode":"chat"},
+        "azure/x":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":9}
+    }"#,
+    );
+    assert_eq!(
+        registered(&router, "custom")[CACHE],
+        Json::Number(Number::from(9_u64))
+    );
+    assert_eq!(
+        (router.inferred)("cohere/mistral/x").as_deref(),
+        Some("cohere_chat")
+    );
 }
 
 const WILDCARD: &str = r#"[{"model_name":"openrouter/*","litellm_params":{"model":"openrouter/*"},
@@ -532,7 +572,7 @@ const NIGHT: &str = r#"[{"model_name":"night","litellm_params":{"model":"openrou
     "model_info":{"id":"night-id","off_peak_pricing":{"input_cost_per_token":1}}}]"#;
 
 #[test]
-fn follow_replay_updates_provider_order() {
+fn follow_replay_order() {
     let source = r#"{"model_name":"night","litellm_params":{"model":"openrouter/fresh"},
         "model_info":{"id":"night-id","off_peak_pricing":{"input_cost_per_token":1}}}"#;
     let priced = r#"{"model_name":"priced","litellm_params":{"model":"azure/other"},
@@ -558,7 +598,7 @@ fn follow_replay_updates_provider_order() {
 }
 
 #[test]
-fn follow_inherited_before_case_collision() {
+fn follow_inherited_id_collision() {
     let router = build(WILDCARD, FRESH);
     upsert(&router, NIGHT);
     assert_eq!(
@@ -588,7 +628,7 @@ fn follow_inherited_before_case_collision() {
 }
 
 #[test]
-fn follow_upsert_reactivates_history() {
+fn follow_reactivated_history() {
     let router = build(
         WILDCARD,
         r#"{"fresh":{"litellm_provider":"openrouter","mode":"chat"}}"#,
@@ -606,7 +646,7 @@ fn follow_upsert_reactivates_history() {
 }
 
 #[test]
-fn follow_alias_uses_current_provider() {
+fn follow_alias_provider() {
     let router = build(
         r#"[{"model_name":"alias","litellm_params":{"model":"azure/y"},
         "model_info":{"id":"priced","input_cost_per_token":4}}]"#,
@@ -633,7 +673,7 @@ fn follow_alias_uses_current_provider() {
 }
 
 #[test]
-fn follow_alias_routes_across_swap() {
+fn follow_alias_routes() {
     let router = build(
         WILDCARD,
         r#"{
@@ -674,7 +714,9 @@ fn follow_overlap_token_limits() {
         Json::Text("azure/other".to_owned()),
     );
     assert_eq!(limits.max_input_tokens(&supplied, "service"), Some(22));
-    assert_eq!(group(&router, "service").unwrap().providers, ["openai"]);
+    let service = group(&router, "service").unwrap();
+    assert_eq!(service.providers, ["openai"]);
+    assert_eq!(service.max_input_tokens, Some(Decimal::from(11_u32)));
     assert_eq!(
         router.model_info("azure/x", None).unwrap()["max_input_tokens"],
         Json::Number(Number::from(11_u64))
