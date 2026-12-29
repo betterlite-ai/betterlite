@@ -7,6 +7,7 @@ use betterlite_mcp::client::tools::result::{
 };
 use betterlite_mcp::client_auth_headers::lookup::ServerAuthHeaders;
 use betterlite_mcp::wire_compat::contracts::AuthorizedToolCall;
+use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::Object;
@@ -647,7 +648,7 @@ async fn call_tool_forwards_the_gateway_host_progress_callback() {
     "Error: bad input"
 )]
 #[case::upstream_auth(
-    GatewayError::UpstreamAuth { status: 401 },
+    GatewayError::UpstreamAuth(UpstreamAuthError{status_code:401,www_authenticate:None,server_name:String::new()}),
     "Error: upstream authentication required (HTTP 401)"
 )]
 #[case::protocol_error(
