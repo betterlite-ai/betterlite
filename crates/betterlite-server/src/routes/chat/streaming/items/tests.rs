@@ -102,6 +102,7 @@ const ABSENT: &str = r#"{"model":"chat","messages":[],"stream":true}"#;
 
 #[derive(Deserialize)]
 struct Closing {
+    system_fingerprint: Option<String>,
     usage: Usage,
 }
 
@@ -539,6 +540,26 @@ fn repeated_stop_input(fingerprint: Option<&str>) -> Vec<u8> {
         },
     );
     format!("{EARLY}{first}{repeated}{DONE}").into_bytes()
+}
+
+#[tokio::test]
+async fn bare_usage_keeps_single_stop_fingerprint_and_early_cost() {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let request = ChatRequest::parse(ASK.as_bytes()).unwrap();
+    let stop = STOP.replace(
+        r#""created":7"#,
+        r#""created":7,"system_fingerprint":"fp_stop""#,
+    );
+    let upstream = stream::iter([Ok(format!("{EARLY}{stop}{DONE}").into_bytes())]).boxed();
+    let frames: Vec<_> = direct(&server, upstream, &request, "openai")
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(frames.len(), 4);
+    assert_eq!(frames[3].as_ref(), DONE.as_bytes());
+    let closing: Closing = serde_json::from_slice(&frames[2][6..]).unwrap();
+    assert_eq!(closing.system_fingerprint.as_deref(), Some("fp_stop"));
+    assert_eq!(closing.usage.cost, Some(Decimal::new(125, 4)));
 }
 
 #[rstest]
