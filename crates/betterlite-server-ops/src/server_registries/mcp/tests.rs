@@ -34,8 +34,9 @@ use betterlite_server_mcp::mcp::upstream_discovery::key::DiscoveryKey;
 use secrecy::SecretString;
 use serde_json::json;
 use tokio::net::TcpListener;
-use tokio::sync::OnceCell;
+use tokio::sync::{Notify, OnceCell};
 use tokio::task::JoinSet;
+use tokio::time::timeout;
 use tokio_util::task::TaskTracker;
 
 use super::ports::{BoxedToolLister, DbServerRows, HttpMetadataFetcher, ListedTools};
@@ -373,19 +374,20 @@ async fn mcp_display_names_exclude_database_only_servers() {
     assert!(!names.contains_key("github-id"));
 }
 
+struct Pending(Notify, Notify);
+
+impl BoxedToolLister for Pending {
+    fn list_tools<'call>(&'call self, _server: &'call MCPServer) -> ListedTools<'call> {
+        Box::pin(async {
+            self.0.notify_one();
+            self.1.notified().await;
+            Ok(serde_json::from_str(r#"[{"name":"github-late"}]"#).unwrap())
+        })
+    }
+}
+
 #[tokio::test]
 async fn discovery_drains_after_removal() {
-    use tokio::{sync::Notify, time::timeout};
-    struct Pending(Notify, Notify);
-    impl BoxedToolLister for Pending {
-        fn list_tools<'call>(&'call self, _server: &'call MCPServer) -> ListedTools<'call> {
-            Box::pin(async {
-                self.0.notify_one();
-                self.1.notified().await;
-                Ok(serde_json::from_str(r#"[{"name":"github-late"}]"#).unwrap())
-            })
-        }
-    }
     let registry = registry(&config());
     registry
         .add(&server_row("https://one.example.com/mcp"))
@@ -414,15 +416,17 @@ async fn discovery_drains_after_removal() {
     assert_eq!(registry.owners.read().unwrap().mapping, owners);
 }
 
+struct Count(AtomicUsize);
+
+impl BoxedToolLister for Count {
+    fn list_tools<'call>(&'call self, _server: &'call MCPServer) -> ListedTools<'call> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+}
+
 #[tokio::test]
 async fn config_refresh_uses_installed_lister() {
-    struct Count(AtomicUsize);
-    impl BoxedToolLister for Count {
-        fn list_tools<'call>(&'call self, _server: &'call MCPServer) -> ListedTools<'call> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Box::pin(async { Ok(Vec::new()) })
-        }
-    }
     let registry = registry(&config());
     let count = Arc::new(Count(AtomicUsize::new(0)));
     start_discovery(&registry, Arc::<Count>::clone(&count));

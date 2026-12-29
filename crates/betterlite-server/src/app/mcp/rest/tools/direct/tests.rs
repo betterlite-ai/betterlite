@@ -10,7 +10,7 @@ use betterlite_server_mcp::mcp::{
 use chrono::Utc;
 use secrecy::{ExposeSecret as _, SecretString};
 
-use super::{super::call::direct, ExecutionError, RestAccessError, ToolCallFailure};
+use super::{super::call::direct, Details, ExecutionError, RestAccessError, ToolCallFailure};
 use crate::{
     api::mcp_rest_tool_execution::ports::ExecuteToolCall,
     app::inference::pre_call::pre_call_step,
@@ -20,32 +20,30 @@ use crate::{
 
 #[test]
 fn direct_credentials() {
-    let now = Utc::now().fixed_offset();
     let token = SecretString::from("mcp-only");
     let headers = BTreeMap::new();
     let oauth = BTreeMap::new();
     let data = RequestData::new();
     let guardrail = GuardrailContext::default();
-    let call = direct(
-        &ExecuteToolCall {
-            root: Some("/tenant"),
-            log: &super::Details::from(&data),
-            name: "echo",
-            arguments: &data,
-            allowed_servers: &[],
-            requested_server_id: "first",
-            auth: None,
-            mcp_auth_header: Some(&token),
-            server_auth_headers: &headers,
-            oauth2_headers: Some(&oauth),
-            raw_headers: &[],
-            client_ip: Some("10.0.0.1"),
-            guardrail_context: &guardrail,
-            request_data: &data,
-            start_time: now,
-        },
-        "/gateway",
-    );
+    let details = Details::from(&data);
+    let input = ExecuteToolCall {
+        root: Some("/tenant"),
+        log: &details,
+        name: "echo",
+        arguments: &data,
+        allowed_servers: &[],
+        requested_server_id: "first",
+        auth: None,
+        mcp_auth_header: Some(&token),
+        server_auth_headers: &headers,
+        oauth2_headers: Some(&oauth),
+        raw_headers: &[],
+        client_ip: Some("10.0.0.1"),
+        guardrail_context: &guardrail,
+        request_data: &data,
+        start_time: Utc::now().fixed_offset(),
+    };
+    let call = direct(&input, "/gateway");
     assert_eq!(call.root_path, "/tenant");
     assert_eq!(call.scalar_root_path, "/gateway");
     assert_eq!(call.name, "echo");
@@ -58,7 +56,7 @@ fn direct_credentials() {
     let context = call.guardrail_context.unwrap();
     assert!(addr_eq(context, &raw const guardrail));
     assert_eq!(call.client_ip, Some("10.0.0.1"));
-    assert_eq!(call.start_time, now);
+    assert_eq!(call.start_time, input.start_time);
     assert_eq!(call.wire_compat, WireCompat::Legacy);
 }
 
@@ -91,7 +89,7 @@ fn keeps_upstream_auth_and_status() {
 fn stamps_execution_details() {
     use betterlite_models::decisions::Json;
 
-    use super::{Details, RequestData, StandardLoggingMcpToolCall, ToolCallLog as _};
+    use super::{RequestData, StandardLoggingMcpToolCall, ToolCallLog as _};
     let data: RequestData = serde_json::from_str(r#"{"trace":"abc","raw_headers":{"Authorization":"Bearer secret"},"mcp_auth_header":"MCP secret","mcp_server_auth_headers":{"srv":"secret"},"oauth2_headers":{"Authorization":"oauth"},"user_api_key_auth":{"token":"secret"}}"#).unwrap();
     let meta = StandardLoggingMcpToolCall::without_server("serialize", &RequestData::new(), None);
     let details = Details::from(&data);
@@ -114,7 +112,7 @@ async fn post_call_omits_intake_secrets() {
     use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
     use http::{Request, header::AUTHORIZATION};
 
-    use super::{Details, ToolCallLog as _};
+    use super::ToolCallLog as _;
 
     let ports = super::super::tests::ports();
     let (http_parts, ()) = Request::post("/mcp-rest/tools/call")

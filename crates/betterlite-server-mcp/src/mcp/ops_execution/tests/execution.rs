@@ -515,8 +515,7 @@ async fn byok_error(
     request.mcp_auth_header = header.map(|value| SecretString::from(value.to_owned()));
     let auth = auth_fields.map(auth_fixture);
     request.auth = auth.as_ref();
-    engine
-        .execute_mcp_tool(request)
+    Box::pin(engine.execute_mcp_tool(request))
         .await
         .expect_err("the BYOK check fails")
 }
@@ -904,7 +903,7 @@ use crate::mcp::tool_call::error::{CallError, DispatchError};
 #[test]
 fn managed_failures_retain_http_details() {
     let timeout = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(
-        DispatchError::Call(CallError::Timeout { seconds: 1.5 }),
+        DispatchError::Call(CallError::Timeout { seconds: 1.5_f64 }),
     )));
     let response = timeout.http_response().unwrap();
     assert_eq!(response.status, 504);
