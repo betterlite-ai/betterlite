@@ -256,3 +256,66 @@ async fn swap_skips_write_back_when_config_server_disappears() {
     assert_eq!(fixture.hydrator.calls(), strings(&["srv-cfg"]));
     assert!(!captured.text().contains("hydrated persisted DCR client"));
 }
+
+use axum::Router;
+use axum::routing::get;
+use tokio::net::TcpListener;
+use tokio::sync::Notify;
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+
+async fn delayed_spec(
+    tasks: &mut JoinSet<()>,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().route(
+        "/spec.json",
+        get(move || async move {
+            entered.notify_one();
+            release.notified().await;
+            r#"{"paths":{"/later":{"get":{"operationId":"later"}}}}"#
+        }),
+    );
+    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{address}/spec.json")
+}
+
+#[tokio::test]
+async fn superseded_reload_drops_specs() {
+    let mut tasks = JoinSet::new();
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let delayed = delayed_spec(&mut tasks, Arc::clone(&entered), Arc::clone(&release)).await;
+    let fixture = test_fixture();
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    let mut first = row(PLAIN_ROW);
+    first.alias = Some("old".to_owned());
+    first.spec_path = Some(corpus("petstore.json"));
+    let mut later = row(PLAIN_ROW);
+    later.server_id = "second".to_owned();
+    later.spec_path = Some(delayed);
+    fixture.rows.set(vec![first.clone(), later]);
+    let replace = async {
+        timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        mutator.add(&first).await.unwrap();
+        assert!(fixture.tools.tools().contains("old-listpets"));
+        mutator.remove(&first).await;
+        fixture.rows.set(Vec::new());
+        mutator.reload_and_cleanup().await.unwrap();
+        assert!(fixture.tools.tools().is_empty());
+        release.notify_one();
+    };
+    let (result, ()) = tokio::join!(mutator.reload_and_cleanup(), replace);
+    result.unwrap();
+    fixture.settle().await;
+    assert!(fixture.db_ids().await.is_empty());
+    assert!(fixture.tools.tools().is_empty());
+    assert!(fixture.owners.read().unwrap().mapping.is_empty());
+    tasks.shutdown().await;
+}

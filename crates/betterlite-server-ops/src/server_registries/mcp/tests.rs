@@ -11,6 +11,7 @@ use betterlite_mcp::openapi_tools::request_headers::OpenApiCallContext;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
 use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry};
 use betterlite_mcp::registry::tool_owner::ToolOwnerLookups as _;
+use betterlite_mcp::tool_registry::registry::ToolRegistry;
 use betterlite_mcp::wire_compat::tool_outcome::{TextResult, ToolOutcome, WireCompat};
 use betterlite_prompts::arguments::json::Object;
 use betterlite_server_mcp::mcp::catalog_guard::headers::HeaderSanitizeContext;
@@ -597,8 +598,9 @@ async fn admin_reload_records_owner() {
     live.reload().await.unwrap();
     assert!(!live.prefixes.short_prefix_enabled);
     let installed = live.tools.get_tool("docs-write").unwrap();
+    let records = &live.parts.sink.registrations;
     {
-        let entries = live.parts.sink.registrations.lock().unwrap();
+        let entries = records.lock().unwrap();
         let owned = &entries.database["writer"].tools["docs-write"];
         assert!(Arc::ptr_eq(&installed.handler, &owned.handler));
     }
@@ -606,16 +608,28 @@ async fn admin_reload_records_owner() {
     delete_server(&database, "writer").await;
     live.reload().await.unwrap();
     assert_retired(&live, "docs", "write");
-    assert!(
-        live.parts
-            .sink
-            .registrations
-            .lock()
-            .unwrap()
-            .database
-            .is_empty()
-    );
+    assert!(records.lock().unwrap().database.is_empty());
     database.close().await.unwrap();
+}
+
+struct LocalLister(Arc<ToolRegistry>);
+
+impl BoxedToolLister for LocalLister {
+    fn list_tools<'call>(&'call self, server: &'call MCPServer) -> ListedTools<'call> {
+        Box::pin(async move {
+            let prefix = format!("{}-", server.fields.name);
+            Ok(ToolRegistry::to_sdk_tools(
+                &self.0.list_tools(Some(&prefix)),
+            ))
+        })
+    }
+}
+
+async fn drain_reload(live: &McpRegistry) {
+    live.reload().await.unwrap();
+    live.parts.tasks.close();
+    live.parts.tasks.wait().await;
+    live.parts.tasks.reopen();
 }
 
 #[tokio::test]
@@ -627,16 +641,18 @@ async fn deleted_alias_is_reusable() {
     let (writer, calls) = upstream(&mut tasks, "writer").await;
     let (third, _) = upstream(&mut tasks, "third").await;
     let read = operation_spec(&dir, "read").await;
-    let config_rows =
-        json!({"shared":{"server_id":"reader","transport":"http","url":reader,"spec_path":read}});
-    live.load_servers_from_config(&config_rows, None)
-        .await
-        .unwrap();
+    let config_rows = json!({
+        "shared":{"server_id":"reader","transport":"http","url":reader,"spec_path":read},
+        "writer":{"server_id":"other","transport":"http","url":"https://other.test"}
+    });
+    let loaded = live.load_servers_from_config(&config_rows, None).await;
+    loaded.unwrap();
+    start_discovery(&live, Arc::new(LocalLister(Arc::clone(&live.tools))));
     let original = live.tools.get_tool("shared-read").unwrap();
     let write = operation_spec(&dir, "write").await;
     insert_server(&database, "writer", "shared", &writer, &write).await;
-    live.reload().await.unwrap();
-    live.reload().await.unwrap();
+    drain_reload(&live).await;
+    drain_reload(&live).await;
     assert_routes(&live, "writer", "shared", "write").await;
     assert_eq!(invoke(&live, "shared-write").await, "writer");
     assert_eq!(invoke(&live, "shared-read").await, "reader");
@@ -644,10 +660,10 @@ async fn deleted_alias_is_reusable() {
     remove_writer(&live).await;
     assert_retired(&live, "shared", "write");
     assert_routes(&live, "reader", "shared", "read").await;
-    live.reload().await.unwrap();
+    drain_reload(&live).await;
     let create = operation_spec(&dir, "create").await;
     insert_server(&database, "third", "shared", &third, &create).await;
-    live.reload().await.unwrap();
+    drain_reload(&live).await;
     assert_retired(&live, "shared", "write");
     let kept = live.tools.get_tool("shared-read").unwrap();
     assert!(Arc::ptr_eq(&original.handler, &kept.handler));
@@ -673,8 +689,11 @@ async fn config_survives_db_shadow() {
     let mut tasks = JoinSet::new();
     let (url, _) = upstream(&mut tasks, "original").await;
     let read = operation_spec(&dir, "read").await;
-    let servers =
-        json!({"docs":{"server_id":"pinned","transport":"http","url":url,"spec_path":read}});
+    let search = operation_spec(&dir, "search").await;
+    let servers = json!({
+        "docs":{"server_id":"pinned","transport":"http","url":url,"spec_path":read},
+        "other":{"server_id":"sibling","alias":"docs","transport":"http","url":url,"spec_path":search}
+    });
     live.load_servers_from_config(&servers, None).await.unwrap();
     let original = live.tools.get_tool("docs-read").unwrap();
     let write = operation_spec(&dir, "write").await;
@@ -682,12 +701,15 @@ async fn config_survives_db_shadow() {
     live.reload().await.unwrap();
     assert_server_name(&live, "pinned", "override").await;
     assert_retired(&live, "docs", "read");
+    assert_routes(&live, "sibling", "docs", "search").await;
+    assert_eq!(invoke(&live, "docs-search").await, "original");
     assert_routes(&live, "pinned", "override", "write").await;
     assert!(live.tools.get_tool("override-write").is_some());
     delete_server(&database, "pinned").await;
     live.reload().await.unwrap();
     assert_server_name(&live, "pinned", "docs").await;
-    let listed = live.tools.list_tools(Some("docs-"));
+    assert_routes(&live, "sibling", "docs", "search").await;
+    let listed = live.tools.list_tools(Some("docs-read"));
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].name, "docs-read");
     assert!(Arc::ptr_eq(&original.handler, &listed[0].handler));
