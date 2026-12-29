@@ -4,7 +4,6 @@ use std::sync::{Arc, PoisonError};
 
 use betterlite_http::user_url::validate::Resolve;
 use indexmap::IndexMap;
-use tokio::sync::RwLock;
 
 use super::RegistryMutator;
 use super::error::MutationError;
@@ -17,7 +16,7 @@ use super::reload::RegistryReload as _;
 use crate::config_loader::ports::{DcrHydrator, InstructionsCache};
 use crate::discovery_slots::clock::Clock;
 use crate::oauth_discovery::fetch::MetadataFetcher;
-use crate::registry::servers::{ServerRegistry, SharedRegistry};
+use crate::registry::servers::ServerRegistry;
 use crate::registry::tool_owner::ToolOwners;
 use crate::server_build::{Decryptor, DeferredSlots, StdioPolicy};
 use crate::server_record::MCPServer;
@@ -102,38 +101,8 @@ where
     }
 }
 
-pub async fn config_snapshot(registry: &SharedRegistry) -> SharedRegistry {
-    let live = registry.read().await;
-    Arc::new(RwLock::new(ServerRegistry {
-        config_servers: live.config_servers.clone(),
-        db_servers: live.db_servers.clone(),
-        settings: live.settings.clone(),
-    }))
-}
-
-pub async fn take_config(
-    registry: &SharedRegistry,
-    specs: &StagedTools,
-) -> IndexMap<String, MCPServer> {
-    let mut held = registry.write().await;
-    specs
-        .keys()
-        .filter_map(|id| held.config_servers.swap_remove_entry(id))
-        .collect()
-}
-
-pub fn install_config(
-    live: &mut ServerRegistry,
-    mut staged: IndexMap<String, MCPServer>,
-    specs: StagedTools,
-    policy: &PrefixPolicy,
-) -> ToolChange {
-    staged.retain(|id, _| specs.contains_key(id));
-    live.config_servers.extend(staged);
-    ToolChange::Configure(specs, server_names(live, policy))
-}
-
-pub(super) fn server_names(servers: &ServerRegistry, policy: &PrefixPolicy) -> ServerNames {
+#[must_use]
+pub fn server_names(servers: &ServerRegistry, policy: &PrefixPolicy) -> ServerNames {
     let names = |(id, server): (&String, &MCPServer)| {
         let prefix = get_server_prefix(server, policy);
         let values = Names {
