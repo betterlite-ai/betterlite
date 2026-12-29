@@ -14,7 +14,6 @@ use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
-use betterlite_openai::chat::deployment::Provider;
 use betterlite_server_inference::judge_targets::call::JudgeCall;
 use betterlite_server_inference::judge_targets::sdk::JudgeSdk as _;
 use betterlite_server_inference::shadow_calls::{
@@ -31,7 +30,7 @@ use super::support::{
     json_reply, routed_state, upstream,
 };
 use super::{judge_call, judge_sdk, shadow_call};
-use crate::app::inference::shadow_eval::judges::judge_api_base;
+use crate::app::inference::shadow_eval::judges::JudgeBase;
 use crate::app::inference::shadow_eval::shadow_routers;
 use crate::health_readiness::tests::support::capture_logs;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
@@ -373,6 +372,13 @@ async fn sdk_judge_bills_usage_once_without_an_installed_router() {
     "?region=us&api_key=*****"
 )]
 #[case::fragment("?region=us#part", "?region=us/#part", "?region=us/#part")]
+#[case::apostrophe("?tag=O'Reilly", "?tag=O'Reilly/", "?tag=O'Reilly")]
+#[case::escaped_apostrophe("?tag=O%27Reilly", "?tag=O%27Reilly/", "?tag=O%27Reilly")]
+#[case::mixed(
+    "?tag=O'Reilly&tag=O%27Reilly&region=us",
+    "?tag=O'Reilly&tag=O%27Reilly&region=us/",
+    "?tag=O'Reilly&tag=O%27Reilly&region=us"
+)]
 #[tokio::test]
 async fn sdk_judge_logs_the_openai_client_base(
     #[case] configured: &str,
@@ -406,19 +412,30 @@ async fn sdk_judge_logs_the_openai_client_base(
 #[case::host("", "")]
 #[case::host_query("?region=us", "/?region=us/")]
 #[case::already_normalized("?region=us/", "?region=us/")]
-#[tokio::test]
-async fn sdk_judge_base_uses_httpx_raw_path_only_for_openai(
-    #[case] suffix: &str,
+fn sdk_judge_base_uses_httpx_raw_path_only_for_openai(#[case] suffix: &str, #[case] logged: &str) {
+    let host = "https://example.invalid";
+    let defaults = [format!("{host}{suffix}")];
+    let openai = JudgeBase::OpenAi(&defaults);
+    assert_eq!(openai.logged(None), format!("{host}{logged}"));
+    let other = JudgeBase::Other(host.to_owned());
+    assert_eq!(other.logged(Some(&defaults[0])), host);
+}
+
+#[rstest]
+#[case::configured(
+    &["", "https://first.invalid/v1?tag=O'Reilly", "https://last.invalid/v1?tag=O%27Reilly"],
+    Some(""),
+    "https://first.invalid/v1?tag=O'Reilly/"
+)]
+#[case::default_base(&[], None, "https://api.openai.com/v1/")]
+#[case::invalid_httpx_url(&[], Some("https://host.invalid/v1?token=bad\tvalue"), "https://host.invalid/v1?token=*****")]
+fn sdk_judge_uses_the_first_nonempty_openai_base_in_resolution_order(
+    #[case] configured: &[&str],
+    #[case] prepared: Option<&str>,
     #[case] logged: &str,
 ) {
-    let host = "https://example.invalid";
-    let state = bare_state(&SDK_BASES, &format!("{host}{suffix}"));
-    let mut deployment = state.executor.deployments[0].clone();
-    assert_eq!(judge_api_base(&deployment), format!("{host}{logged}"));
-    deployment.provider = Provider::Unsupported {
-        model: "custom/judge".to_owned(),
-    };
-    assert_eq!(judge_api_base(&deployment), host);
+    let defaults: Vec<String> = configured.iter().map(|base| (*base).to_owned()).collect();
+    assert_eq!(JudgeBase::OpenAi(&defaults).logged(prepared), logged);
 }
 
 #[tokio::test]
@@ -434,14 +451,19 @@ async fn sdk_judge_logs_the_sanitized_override_and_explicit_false() {
         .replacen("http://", "http://user:fixture-password@", 1);
     call.params.insert(
         "api_base".to_owned(),
-        Json::Text(format!("{base}?token=fixture&region=eu")),
+        Json::Text(format!(
+            "{base}?token=fixture&tag=O'Reilly&tag=O%27Reilly&region=eu"
+        )),
     );
     judge.acompletion(call).await.unwrap();
     let events = seen.drained(&state).await;
     let [Delivery::Success(logged, details)] = events.as_slice() else {
         panic!("expected one SDK success, got {events:?}");
     };
-    let masked = format!("{}?token=*****&region=eu", provider.base);
+    let masked = format!(
+        "{}?token=*****&tag=O'Reilly&tag=O%27Reilly&region=eu",
+        provider.base
+    );
     assert_eq!(logged.payload.api_base, masked);
     assert_eq!(details.api_base, Some(Json::Text(format!("{masked}/"))));
     assert_eq!(details.drop_params, Some(Json::Bool(false)));
@@ -464,7 +486,8 @@ async fn sdk_judge_logs_a_provider_failure_once(
     #[case] category: Option<&str>,
 ) {
     let provider = upstream(json_reply(status, reply)).await;
-    let state = bare_state(&SDK_BASES, &provider.base);
+    let base = format!("{}?tag=O'Reilly&tag=O%27Reilly", provider.base);
+    let state = bare_state(&SDK_BASES, &base);
     let seen = record(&state);
     let judge = judge_sdk(&state).unwrap();
     let error = judge
@@ -474,7 +497,7 @@ async fn sdk_judge_logs_a_provider_failure_once(
     assert!(!error.message.contains("fixture-key"));
     let events = seen.drained(&state).await;
     let failed = assert_failed(&events, "shadow_eval_judge");
-    assert_eq!(failed.payload.api_base, provider.base);
+    assert_eq!(failed.payload.api_base, base);
     let info = failed.payload.error_information.as_ref().unwrap();
     assert_eq!(info.error_class.as_ref().unwrap().as_deref(), Some(class));
     assert_eq!(
