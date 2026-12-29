@@ -111,7 +111,8 @@ async fn hooked_call(
             None,
         ))));
     };
-    call.state
+    let mut served = call
+        .state
         .calls
         .transcription(TranscriptionCallInput {
             model,
@@ -119,7 +120,9 @@ async fn hooked_call(
             upload: processed,
         })
         .await
-        .map_err(|failure| call.fail(failure))
+        .map_err(|failure| call.fail(failure))?;
+    served.merge_applied_guardrails(data);
+    Ok(served)
 }
 async fn successful_response(
     served: ServedTranscription,

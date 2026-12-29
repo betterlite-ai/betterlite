@@ -8,15 +8,20 @@ use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_guardrails::guardrail_message_scope::Object;
 use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::serve_each;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use rstest::rstest;
 use serde::Deserialize;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+use crate::api::audio_routes::calls::ServedTranscription;
 use crate::app::callbacks::start;
 use crate::app::tests::started_state;
 use crate::routes::tests::router;
@@ -126,4 +131,45 @@ async fn second_scan_blocks_rewrite() {
     assert_eq!(body["error"]["message"], "restricted transcript");
     assert_eq!(body["error"]["code"], "400");
     assert_eq!(headers["x-litellm-call-id"], "transcription-call");
+}
+
+#[rstest]
+#[case::ordinary(
+    r#"{"metadata":{"user":"alice"}}"#,
+    r#"{"metadata":{"user":"alice","applied_guardrails":["a,b","c"]}}"#
+)]
+#[case::internal(
+    r#"{"metadata":{"user":"alice"},"litellm_metadata":{"team":"blue"}}"#,
+    r#"{"metadata":{"user":"alice"},"litellm_metadata":{"team":"blue","applied_guardrails":["a,b","c"]}}"#
+)]
+#[case::absent("{}", r#"{"metadata":{"applied_guardrails":["a,b","c"]}}"#)]
+#[case::null(
+    r#"{"litellm_metadata":null}"#,
+    r#"{"litellm_metadata":{"applied_guardrails":["a,b","c"]}}"#
+)]
+fn merges_only_scanned_names(#[case] before: &str, #[case] after: &str) {
+    let mut served = ServedTranscription {
+        response: serde_json::from_str(TRANSCRIPT).unwrap(),
+        additional_headers: serde_json::from_str(r#"{"x-provider":"kept"}"#).unwrap(),
+        model_id: "whisper".to_owned(),
+        api_base: String::new(),
+        cache_key: None,
+    };
+    let mut data: JsonObject = serde_json::from_str(before).unwrap();
+    served.merge_applied_guardrails(&mut data);
+    assert_eq!(data, serde_json::from_str::<JsonObject>(before).unwrap());
+    let scanned: Object = serde_json::from_str(
+        r#"{"metadata":{"guardrail_scan_ids":["scan-1"],"applied_guardrails":["a,b","c"]}}"#,
+    )
+    .unwrap();
+    served.add_guardrail_headers(&scanned).unwrap();
+    served.merge_applied_guardrails(&mut data);
+    assert_eq!(data, serde_json::from_str::<JsonObject>(after).unwrap());
+    let headers = served.additional_headers;
+    assert_eq!(headers["x-provider"], Json::Text("kept".to_owned()));
+    assert_eq!(
+        headers["x-litellm-guardrail-scan-id"],
+        Json::Text("scan-1".to_owned())
+    );
+    assert!(!headers.contains_key("x-litellm-applied-guardrails"));
 }

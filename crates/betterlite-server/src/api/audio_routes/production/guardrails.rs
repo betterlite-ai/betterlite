@@ -7,7 +7,7 @@ use betterlite_core::routes::CallType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_deployment::hook_target::{
-    DeploymentHookTarget, HookTarget, PreCallOutcome, StampedKeyFields,
+    DeploymentHookTarget, HookTarget, PreCallOutcome, StampedKeyFields, metadata_bucket,
 };
 use betterlite_guardrails::guardrail_deployment::hooks::{
     DeploymentHookError, DeploymentHooks as _,
@@ -33,6 +33,9 @@ use crate::guardrails::unified_guardrail::recorder::{
 use crate::state::ServerState;
 
 mod tests;
+
+const APPLIED_HEADER: &str = "x-litellm-applied-guardrails";
+const APPLIED: &str = "applied_guardrails";
 
 #[derive(Debug, Error)]
 pub(super) enum ScanError {
@@ -71,15 +74,53 @@ pub(super) async fn scan(
         }
     }
     served.response = convert(&body)?;
-    match logging_caching_headers(&data) {
-        Ok(headers) => {
-            for (name, value) in headers {
-                served.additional_headers.insert(name, Json::Text(value));
-            }
-        }
-        Err(error) => tracing::warn!(%error, "the transcription guardrail headers cannot be built"),
-    }
+    served.add_guardrail_headers(&data)?;
     Ok(served)
+}
+
+impl ServedTranscription {
+    fn add_guardrail_headers(&mut self, data: &Object) -> Result<(), ScanError> {
+        let headers = match logging_caching_headers(data) {
+            Ok(headers) => headers,
+            Err(error) => {
+                tracing::warn!(%error, "the transcription guardrail headers cannot be built");
+                return Ok(());
+            }
+        };
+        for (name, value) in headers {
+            // Keep the names separate until the route projects the final request metadata.
+            let field = if name == APPLIED_HEADER
+                && let Some(GuardrailValue::Object(bucket)) = metadata_bucket(data)
+                && let Some(names) = bucket.get(APPLIED)
+            {
+                convert(names)?
+            } else {
+                Json::Text(value)
+            };
+            self.additional_headers.insert(name, field);
+        }
+        Ok(())
+    }
+
+    pub(in super::super) fn merge_applied_guardrails(&mut self, data: &mut JsonObject) {
+        let Some(Json::List(_)) = self.additional_headers.get(APPLIED_HEADER) else {
+            return;
+        };
+        let key = if data.contains_key("litellm_metadata") {
+            "litellm_metadata"
+        } else {
+            "metadata"
+        };
+        let Some(names) = self.additional_headers.shift_remove(APPLIED_HEADER) else {
+            return;
+        };
+        if let Some(Json::Object(metadata)) = data.get_mut(key) {
+            metadata.insert(APPLIED.to_owned(), names);
+        } else {
+            let metadata = JsonObject::from([(APPLIED.to_owned(), names)]);
+            data.insert(key.to_owned(), Json::Object(metadata));
+        }
+    }
 }
 
 struct Transcript<'hook>(StepGuardrail<'hook>);
