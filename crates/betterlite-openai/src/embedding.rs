@@ -66,11 +66,11 @@ pub struct EmbeddingRecord {
     // Wide similarity IDs use the row's batch position here. Use provider_index() on the wire.
     pub index: u32,
 }
-// ast-grep-ignore: no-custom-serde
+// ast-grep-ignore: no-custom-serde - the derived conversion would clone the embedding payload.
 impl Serialize for EmbeddingRecord {
     // ast-grep-ignore: no-custom-serde
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        ResponseRow::borrowed(self).serialize(serializer)
+        ResponseRow::from(self).serialize(serializer)
     }
 }
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]

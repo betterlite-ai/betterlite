@@ -73,6 +73,16 @@ fn vectors_still_require_a_batch_index() {
 }
 
 #[rstest::rstest]
+#[case::floats("[1,0.25]")]
+#[case::base64(r#""AQID""#)]
+fn vector_records_round_trip(#[case] embedding: &str) {
+    let wire = format!(r#"{{"object":"embedding","embedding":{embedding},"index":4294967295}}"#);
+    let record: EmbeddingRecord = serde_json::from_str(&wire).unwrap();
+    assert_eq!(record.index, u32::MAX);
+    assert_eq!(serde_json::to_string(&record).unwrap(), wire);
+}
+
+#[rstest::rstest]
 #[case::legacy(r#"{"cached_tokens":2,"audio_tokens":0}"#)]
 #[case::image(r#"{"cached_tokens":null,"audio_tokens":null,"text_tokens":null,"image_tokens":null,"video_tokens":null,"image_count":1}"#)]
 #[case::query(r#"{"cached_tokens":null,"audio_tokens":null,"text_tokens":null,"image_tokens":null,"video_tokens":null,"query_count":2}"#)]

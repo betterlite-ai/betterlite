@@ -112,12 +112,12 @@ impl TryFrom<ResponseRow> for GatewayRecord {
     }
 }
 
-impl ResponseRow {
-    pub(crate) fn borrowed(record: &GatewayRecord) -> ResponseRow<&str, &EmbeddingVector> {
-        ResponseRow {
-            index: record.provider_index(),
+impl<'row> From<&'row GatewayRecord> for ResponseRow<&'row str, &'row EmbeddingVector> {
+    fn from(record: &'row GatewayRecord) -> Self {
+        Self {
             object: &record.object,
             embedding: &record.embedding,
+            index: record.provider_index(),
         }
     }
 }
