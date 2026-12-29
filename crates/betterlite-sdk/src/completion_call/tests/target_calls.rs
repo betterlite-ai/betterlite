@@ -806,16 +806,20 @@ async fn mapping_mock_returns_the_finished_mapping() {
     assert_eq!(body_text(&result), Some(&expected));
 }
 
+#[rstest]
+#[case::sync(true)]
+#[case::asynchronous(false)]
 #[tokio::test]
-async fn nonstream_mapping_uses_the_mock_decoder() {
-    let harness = Harness::new();
+async fn nonstream_mapping_uses_the_mock_decoder(#[case] sync: bool) {
+    let mut harness = Harness::new();
+    harness.stream_bytes = 1;
     let call = request(
         r#"{
         "model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":false,
         "mock_response":{"object":"chat.completion.chunk","model":"custom","choices":[]}
     }"#,
     );
-    let result = harness.target().call(call, None).await.unwrap();
+    let result = call_mock(&harness, call, sync).await.unwrap();
     let answer = body_text(&result).unwrap();
     assert_eq!(
         dig(answer, &["model"]),

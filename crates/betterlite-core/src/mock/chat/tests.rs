@@ -72,6 +72,7 @@ fn supplied_mock_uses_catalog_pricing(
 
 #[rstest]
 #[case::qualified("mistral", "mistral-small-latest", None, Decimal::new(156, 7))]
+#[case::tiered("dashscope", "qwen-flash", None, Decimal::new(54, 7))]
 #[case::requested("openai", "gpt-4o", Some("priority"), Decimal::new(442, 6))]
 fn requested_provider_and_tier(
     #[case] provider: &str,
@@ -88,6 +89,58 @@ fn requested_provider_and_tier(
     assert_eq!(
         stream_cost(&first, &usage, &catalog, tier).unwrap(),
         Some(expected)
+    );
+}
+
+#[rstest]
+#[case::cheaper("gpt-4o-mini", Decimal::new(156, 7))]
+#[case::unknown("custom", Decimal::new(26, 5))]
+fn response_model_pricing(#[case] reported: &str, #[case] expected: Decimal) {
+    let catalog = BundledCatalog::default().get();
+    let first = serde_json::from_str(&format!(
+        r#"{{"model":"gpt-4o","hidden_params":{{
+            "custom_llm_provider":"openai","provider_response_model":"{reported}"
+        }}}}"#
+    ))
+    .unwrap();
+    let usage = serde_json::from_str(r#"{"prompt_tokens":100,"completion_tokens":1}"#).unwrap();
+    assert_eq!(
+        stream_cost(&first, &usage, &catalog, None).unwrap(),
+        Some(expected)
+    );
+}
+
+#[rstest]
+#[case::off_peak(3599, Decimal::new(156, 7))]
+#[case::peak(3600, Decimal::new(312, 7))]
+fn deepseek_window_uses_stream_time(#[case] created: i64, #[case] expected: Decimal) {
+    let catalog = BundledCatalog::default().get();
+    let first = StreamChunk {
+        model: String::from("deepseek/deepseek-flash"),
+        created,
+        ..StreamChunk::default()
+    };
+    let usage = serde_json::from_str(r#"{"prompt_tokens":100,"completion_tokens":1}"#).unwrap();
+    assert_eq!(
+        stream_cost(&first, &usage, &catalog, None).unwrap(),
+        Some(expected)
+    );
+}
+
+#[test]
+fn assembled_usage_prices_reasoning_separately() {
+    let catalog = BundledCatalog::default().get();
+    let first = serde_json::from_str(r#"{"model":"dashscope/qwen-plus-2025-07-14"}"#).unwrap();
+    let usage = serde_json::from_str(
+        r#"{
+        "prompt_tokens":100,"completion_tokens":10,
+        "completion_tokens_details":{"reasoning_tokens":8,"text_tokens":2}
+    }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        stream_cost(&first, &usage, &catalog, None).unwrap(),
+        Some(Decimal::new(744, 7))
     );
 }
 

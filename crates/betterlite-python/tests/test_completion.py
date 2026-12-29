@@ -511,6 +511,24 @@ def test_mock_dict_no_model() -> None:
     assert [reply.choices[0].get("delta") for reply in replies] == [expected, expected]
 
 
+def test_mock_dict_defaults() -> None:
+    data: dict[str, JsonValue] = {"object": "chat.completion.chunk"}
+    for reply in mock_dict_replies(data, stream=True):
+        (choice,) = reply.choices
+        assert choice.message.role == "assistant"
+        assert choice.finish_reason == "stop"
+        assert choice.index == 0
+    data.update(
+        choices=[{"message": {"content": "hello"}}], usage=None,
+        provider_specific_fields={"region": "west"},
+    )
+    for reply in mock_dict_replies(data, stream=True):
+        assert reply.choices[0].message.role == "assistant"
+        assert reply.choices[0].message.content == "hello"
+        assert reply.get("usage") is None
+        assert reply.get("provider_specific_fields") == {"region": "west"}
+
+
 def nonstream_replies(choices: list[JsonValue]) -> tuple[ModelResponse, ModelResponse]:
     data: dict[str, JsonValue] = {
         "object": "chat.completion.chunk", "model": "custom", "choices": choices,
@@ -521,10 +539,14 @@ def nonstream_replies(choices: list[JsonValue]) -> tuple[ModelResponse, ModelRes
     return replies
 
 
-def test_mock_dict_nonstream() -> None:
-    sync, asynchronous = nonstream_replies([])
-    assert sync.choices == []
-    assert asynchronous.choices == []
+@pytest.mark.parametrize("count", [0, 129])
+def test_mock_dict_nonstream(count: int) -> None:
+    choices: list[JsonValue] = [
+        {"index": index, "message": {"role": "assistant", "content": "reply"}}
+        for index in range(count)
+    ]
+    for reply in nonstream_replies(choices):
+        assert [choice.index for choice in reply.choices] == list(range(count))
 
 
 def test_mock_dict_native_finish() -> None:
@@ -656,15 +678,34 @@ def test_mock_requested_tier(served: str | None, cost: float) -> None:
 
 
 @pytest.mark.parametrize(
-    ("model", "prompt", "cost"),
-    [("mistral/mistral-small-latest", 100, 0.0000156), ("openai/gpt-5.4", 300_000, 1.5000225)],
+    ("model", "reported", "prompt", "cost"),
+    [
+        ("mistral/mistral-small-latest", None, 100, 0.0000156),
+        ("openai/gpt-5.4", None, 300_000, 1.5000225),
+        (STREAM_MODEL, "gpt-4o-mini", 100, 0.0000156),
+        (STREAM_MODEL, "custom", 100, 0.00026),
+        ("dashscope/qwen-flash", None, 100, 0.0000054),
+    ],
 )
-def test_mock_catalog_cost(model: str, prompt: int, cost: float) -> None:
-    mock = stream_mock(None)
+def test_mock_catalog_cost(model: str, reported: str | None, prompt: int, cost: float) -> None:
+    mock = stream_mock(reported)
     mock["usage"] = {"prompt_tokens": prompt, "completion_tokens": 1, "total_tokens": prompt + 1}
     chunks = asyncio.run(async_mock_chunks(mock, {"include_usage": True}, model=model))
     usage = arguments.JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])
     assert usage["cost"] == pytest.approx(cost)
+
+
+def test_mock_reasoning_cost() -> None:
+    mock = stream_mock(None)
+    mock["usage"] = {
+        "prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110,
+        "completion_tokens_details": {"reasoning_tokens": 8, "text_tokens": 2},
+    }
+    model = "dashscope/qwen-plus-2025-07-14"
+    chunks = asyncio.run(async_mock_chunks(mock, {"include_usage": True}, model=model))
+    counts = arguments.JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])
+    assert counts["completion_tokens_details"] == {"reasoning_tokens": 8, "text_tokens": 2}
+    assert counts["cost"] == pytest.approx(0.0000744)
 
 
 def test_mock_metadata_and_cost() -> None:
