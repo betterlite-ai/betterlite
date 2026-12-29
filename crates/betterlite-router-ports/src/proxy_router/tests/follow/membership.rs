@@ -519,6 +519,8 @@ fn follow_canonical_alias() {
         AZURE,
         r#"{
         "mistral/":{"litellm_provider":"openai","mode":"chat"},
+        "cohere_chat/0":{"litellm_provider":"anthropic","mode":"chat"},
+        "conversation":{"litellm_provider":"cohere_chat","mode":"chat"},
         "real":{"litellm_provider":"mistral","mode":"chat","aliases":["mistral/x"]}
     }"#,
     );
@@ -528,6 +530,18 @@ fn follow_canonical_alias() {
         &costs.snapshot.catalog
     ));
     assert_eq!((router.inferred)("azure/").as_deref(), Some("azure"));
+    assert_eq!(
+        costs.providers.metadata("cohere_chat/0").unwrap().provider,
+        "anthropic"
+    );
+    assert_eq!(
+        costs.providers.entries["cohere_chat/0"]
+            .fields
+            .metadata
+            .litellm_provider,
+        "anthropic"
+    );
+    assert_eq!(costs.providers.lookup["mistral/x"].as_ref(), "real");
     assert_eq!(
         costs.providers.metadata("mistral/").unwrap().provider,
         "openai"
@@ -625,6 +639,12 @@ fn follow_inherited_id_collision() {
     );
     assert!(router.costs().history[&ProviderModelSet::Openrouter].contains("night-id"));
     assert!(router.costs().history[&ProviderModelSet::OpenAiChatCompletion].contains("NIGHT-ID"));
+    fill_history(&router);
+    swap(&router, r#"{"next":{"litellm_provider":"openai"}}"#);
+    assert_eq!(
+        candidates(&router, "fresh"),
+        BTreeSet::from(["wild".to_owned()])
+    );
 }
 
 #[test]
