@@ -1,7 +1,6 @@
 use crate::chat::deployment::{ChatDeployment, DeploymentError, Provider};
 use crate::chat::execution::ChatExecutor;
 use crate::chat::{client_mock, mock_model};
-use crate::openai_base_config::Object;
 use betterlite_config::sections::mock_response::{failure::MockError, selection::resolve_mock};
 use betterlite_http::{error::HttpError, proxy::JsonPost, proxy::UpstreamResponse};
 use http::HeaderMap;
@@ -281,13 +280,11 @@ fn post(
     let authorization = deployment
         .credential()
         .ok_or(EmbeddingError::MissingApiKey)?;
-    let mut object = serde_json::to_value(request)
-        .and_then(serde_json::from_value::<Object>)
-        .map_err(|source| EmbeddingError::Body { source })?;
-    object.insert(String::from("model"), Value::String(model.to_owned()));
+    let mut outbound = request.clone();
+    outbound.model = Some(model.clone());
     // the mock control fields are read before the call and never reach the provider
-    object.remove("mock_response");
-    object.remove("mock_tool_calls");
+    outbound.passthrough.shift_remove("mock_response");
+    outbound.passthrough.shift_remove("mock_tool_calls");
     let url = deployment
         .endpoint_for("embeddings")
         .map_err(|source| EmbeddingError::Endpoint { source })?;
@@ -295,7 +292,7 @@ fn post(
         url,
         authorization,
         headers: Vec::new(),
-        body: serde_json::to_vec(&object).map_err(|source| EmbeddingError::Encode { source })?,
+        body: serde_json::to_vec(&outbound).map_err(|source| EmbeddingError::Encode { source })?,
         timeout: deployment.timeout,
         body_limit: 0x0200_0000,
     })

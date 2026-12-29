@@ -376,7 +376,8 @@ async fn http_boundaries_url_boundary_tests_behavior(
 fn embedding_post_preserves_fields() {
     let (_, deployment) = embedding_executor("https://provider.test/v1/", ", api_key: key");
     let request = EmbeddingRequest::parse(
-        br#"{"model":"alias","input":[1,2],"dimensions":2,"user":"reader","encoding_format":"float"}"#,
+        br#"{"model":"alias","input":[1,2],"dimensions":2,"user":"reader","encoding_format":"float",
+             "mock_response":"local","mock_tool_calls":[],"extra":"kept"}"#,
     )
     .expect("request");
     let outgoing = post(&deployment, &request).expect("post");
@@ -387,6 +388,8 @@ fn embedding_post_preserves_fields() {
     assert_eq!(body.dimensions, Some(2));
     assert_eq!(body.user.as_deref(), Some("reader"));
     assert_eq!(body.encoding_format, Some(EncodingFormat::Float));
+    assert_eq!(body.passthrough.len(), 1);
+    assert_eq!(body.passthrough.get("extra").unwrap(), "kept");
 }
 
 #[rstest::rstest]
