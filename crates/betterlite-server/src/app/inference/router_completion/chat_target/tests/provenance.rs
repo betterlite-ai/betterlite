@@ -55,6 +55,31 @@ fn database_flag_distinguishes_startup_rows(#[case] index: usize) {
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(index)));
 }
 
+#[test]
+fn router_uses_loaded_numbers_and_only_fills_omitted_limits() {
+    let source = "model_list:
+  - model_name: chat
+    rpm: 900
+    tpm: 800
+    litellm_params: {model: openai/gpt-4o, timeout: os.environ/SECONDS, rpm: os.environ/LIMIT, itpm: os.environ/LIMIT, otpm: os.environ/LIMIT}";
+    let variables = BTreeMap::from([
+        ("SECONDS".to_owned(), "1.25".to_owned()),
+        ("LIMIT".to_owned(), "7".to_owned()),
+    ]);
+    let state = state_from(source, &variables);
+    assert!(install_router(&state, false));
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let params = &catalog.models[0].litellm_params;
+    assert_eq!(
+        params["timeout"],
+        Json::Number(Number::from_f64(1.25_f64).unwrap())
+    );
+    for field in ["rpm", "itpm", "otpm"] {
+        assert_eq!(params[field], Json::Number(Number::from(7_u32)));
+    }
+    assert_eq!(params["tpm"], Json::Number(Number::from(800_u32)));
+}
+
 #[rstest]
 #[case::bare("gpt-4o", "openai/*", false)]
 #[case::alias("short", "openai/*", false)]
@@ -74,7 +99,7 @@ router_settings:
   model_group_alias: {{short: gpt-4o}}", upstream.address);
     let state = state_from(&source, &BTreeMap::new());
     if team {
-        install_team_pattern(&state);
+        install_team_pattern(&state, &[0_usize]);
     } else {
         assert!(install_router(&state, false));
     }
@@ -236,19 +261,51 @@ fn named_request(model: &str) -> RequestMap {
     request
 }
 
-fn install_team_pattern(state: &ServerState) {
+fn install_team_pattern(state: &ServerState, team_rows: &[usize]) {
     let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
     restore_chat_params(&mut parts, &state.config);
-    let info = &mut parts.entries[0].model_info;
-    info.insert("team_id".to_owned(), Json::Text("owner".to_owned()));
-    info.insert(
-        "team_public_model_name".to_owned(),
-        Json::Text("openai/*".to_owned()),
-    );
+    for index in team_rows {
+        let info = &mut parts.entries[*index].model_info;
+        info.insert("team_id".to_owned(), Json::Text("owner".to_owned()));
+        info.insert(
+            "team_public_model_name".to_owned(),
+            Json::Text("openai/*".to_owned()),
+        );
+    }
     assert!(
         state
             .shared
             .router
             .install(ProxyRouter::build(parts).unwrap())
     );
+}
+
+#[test]
+fn wildcard_source_must_belong_to_the_selected_group() {
+    let source = "model_list:
+  - model_name: openai/gpt-*
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-*}
+  - model_name: private
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-*}
+  - model_name: private
+    model_info: {id: shared}
+    litellm_params: {model: openai/*}";
+    let state = state_from(source, &BTreeMap::new());
+    install_team_pattern(&state, &[0_usize, 2_usize]);
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    let source_row = &catalog.models[2];
+    let mut picked = Deployment {
+        model_name: source_row.model_name.clone(),
+        litellm_params: source_row.litellm_params.clone(),
+        model_info: source_row.model_info.clone(),
+    };
+    picked
+        .litellm_params
+        .insert("model".to_owned(), Json::Text("openai/gpt-4o".to_owned()));
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = named_request("gpt-4o");
+    router.parts.clients.update(&picked, &mut request).unwrap();
+    assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(2_u32)));
 }

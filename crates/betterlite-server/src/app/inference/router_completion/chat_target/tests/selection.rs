@@ -952,5 +952,6 @@ fn assert_selected_signature(sent: &Request) {
     assert!(headers.contains("/eu-west-1/bedrock/aws4_request"));
     assert!(headers.contains("x-amz-security-token: chosen-token"));
     assert!(!sent.body.contains("chosen-secret"));
+    assert!(!sent.body.contains(STARTUP_INDEX));
     assert!(!headers.contains("file-access"));
 }
