@@ -20,7 +20,7 @@ use crate::registry::servers::ServerRegistry;
 use crate::registry::tool_owner::ToolOwners;
 use crate::server_build::{Decryptor, DeferredSlots, StdioPolicy};
 use crate::server_record::MCPServer;
-use crate::server_utils::prefixes::{PrefixPolicy, get_server_prefix, iter_known_server_prefixes};
+use crate::server_utils::prefixes::{PrefixPolicy, iter_known_server_prefixes};
 use crate::tool_registry::registry::ToolRegistry;
 
 // LiteLLM's _cleanup_server_tool_routing_artifacts and _owned_mapping_values, on a trait because the workspace denies multiple_inherent_impl
@@ -78,18 +78,9 @@ where
     // LiteLLM's _cleanup_server_tool_routing_artifacts
     fn cleanup_tool_routing_artifacts(&self, server: &MCPServer) {
         self.caches.invalidate_server(&server.fields.server_id);
-        let prefix_root = get_server_prefix(server, &self.builder.prefixes).replace(' ', "_");
-        let has_spec = server
-            .fields
-            .spec_path
-            .as_deref()
-            .is_some_and(|path| !path.is_empty());
-        let prefix = (has_spec && !prefix_root.is_empty())
-            .then(|| format!("{prefix_root}{}", self.builder.prefixes.separator));
         self.tools.publish_tools(
             ToolChange::Remove {
                 id: server.fields.server_id.clone(),
-                prefix,
                 names: self.owned_mapping_values(server),
             },
             &self.owners,
@@ -166,7 +157,7 @@ impl Registrations {
                 self.database.insert(id, tools);
                 self.names = names;
             }
-            ToolChange::Remove { id, names, .. } => {
+            ToolChange::Remove { id, names } => {
                 previous.known.extend(names);
                 self.database.shift_remove(&id);
                 self.names.database.shift_remove(&id);

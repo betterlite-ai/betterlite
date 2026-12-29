@@ -61,11 +61,7 @@ pub enum ToolChange {
     Configure(StagedTools, ServerNames),
     Reload(StagedTools, ServerNames),
     Install(String, ServerTools, ServerNames),
-    Remove {
-        id: String,
-        prefix: Option<String>,
-        names: BTreeSet<String>,
-    },
+    Remove { id: String, names: BTreeSet<String> },
 }
 
 pub trait CacheInvalidator: Send + Sync {

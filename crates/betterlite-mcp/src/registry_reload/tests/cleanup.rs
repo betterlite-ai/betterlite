@@ -1,38 +1,34 @@
 #[tokio::test]
 async fn cleanup_removes_openapi_tools_by_prefix_and_owned_mapping_rows() {
+    use super::registration::OpenApiRegistration as _;
     let fixture = test_fixture();
-    let subject = server(
-        r#"{"server_id":"srv-1","name":"Server One","transport":"http","spec_path":"/spec.json","alias":"Prefix One"}"#,
+    let mut subject = server(
+        r#"{"server_id":"srv-1","name":"Server One","transport":"http","url":"https://api.test","alias":"Prefix One"}"#,
     );
-    fixture
-        .tools
-        .seed_tools(&["Prefix_One-echo", "Prefix_One", "Other-echo"]);
-    {
-        let mut owners = fixture.owners.write().unwrap();
-        owners
-            .mapping
-            .insert(String::from("echo"), String::from("Prefix One"));
-        owners
-            .mapping
-            .insert(String::from("Prefix_One-echo"), String::from("Prefix One"));
-        owners
-            .mapping
-            .insert(String::from("bare"), String::from("Prefix_One"));
-        owners
-            .mapping
-            .insert(String::from("named"), String::from("Server One"));
-        owners
-            .mapping
-            .insert(String::from("other"), String::from("Other"))
-    };
+    subject.fields.spec_path = Some(corpus("petstore.json"));
+    fixture.put_db_server(subject.clone()).await;
     let builder = fixture.builder();
     let mutator = fixture.mutator(&builder);
+    assert!(mutator.register_openapi_tools(&subject).await.unwrap());
+    assert!(fixture.tools.tools().contains("Prefix_One-listpets"));
+    fixture
+        .tools
+        .seed_tools(&["Prefix_One-extra", "Prefix_One", "Other-echo"]);
+    {
+        let mut owners = fixture.owners.write().unwrap();
+        owners.mapping.extend([
+            (String::from("echo"), String::from("Prefix One")),
+            (String::from("Prefix_One-echo"), String::from("Prefix One")),
+            (String::from("bare"), String::from("Prefix_One")),
+            (String::from("named"), String::from("Server One")),
+            (String::from("other"), String::from("Other")),
+        ]);
+    }
     mutator.cleanup_tool_routing_artifacts(&subject);
-    assert_eq!(fixture.tools.unregistered(), strings(&["Prefix_One-"]));
-    let tools = fixture.tools.tools();
-    assert!(tools.contains("Prefix_One"));
-    assert!(tools.contains("Other-echo"));
-    assert!(!tools.contains("Prefix_One-echo"));
+    assert_eq!(
+        fixture.tools.tools(),
+        BTreeSet::from_iter(strings(&["Prefix_One-extra", "Prefix_One", "Other-echo"]))
+    );
     assert_eq!(fixture.caches.invalidated(), strings(&["srv-1"]));
     let mapping = fixture.owners.read().unwrap().mapping.clone();
     assert_eq!(
@@ -57,8 +53,10 @@ async fn cleanup_skips_unregister_without_spec_path() {
     let builder = fixture.builder();
     let mutator = fixture.mutator(&builder);
     mutator.cleanup_tool_routing_artifacts(&subject);
-    assert!(fixture.tools.unregistered().is_empty());
-    assert!(fixture.tools.tools().contains("Prefix_One-echo"));
+    assert_eq!(
+        fixture.tools.tools(),
+        BTreeSet::from(["Prefix_One-echo".to_owned()])
+    );
     assert!(fixture.owners.read().unwrap().mapping.is_empty());
     assert_eq!(fixture.caches.invalidated(), strings(&["srv-1"]));
 }
@@ -81,8 +79,10 @@ async fn cleanup_skips_unregister_without_a_prefix() {
     let builder = fixture.builder();
     let mutator = fixture.mutator(&builder);
     mutator.cleanup_tool_routing_artifacts(&subject);
-    assert!(fixture.tools.unregistered().is_empty());
-    assert!(fixture.tools.tools().contains("anything"));
+    assert_eq!(
+        fixture.tools.tools(),
+        BTreeSet::from(["anything".to_owned()])
+    );
     assert_eq!(fixture.owners.read().unwrap().mapping.len(), 2);
     assert_eq!(fixture.caches.invalidated(), strings(&[""]));
 }
@@ -116,8 +116,7 @@ use super::ports::StagedTools;
 async fn removal_preserves_listing() {
     let fixture = test_fixture();
     let registry = &fixture.tools.registry;
-    registry.register_tool("shared-listpetsfull", "", Object::new(), Arc::new(Uncalled));
-    registry.register_tool("other", "", Object::new(), Arc::new(Uncalled));
+    fixture.tools.seed_tools(&["shared-listpetsfull", "other"]);
     let builder = fixture.builder();
     let mutator = fixture.mutator(&builder);
     let mut writer = row(PLAIN_ROW);

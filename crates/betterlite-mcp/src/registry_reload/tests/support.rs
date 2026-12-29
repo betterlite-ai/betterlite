@@ -118,10 +118,8 @@ impl ServerRows for FakeRows {
 #[derive(Default)]
 struct SinkState {
     registrations: Registrations,
-    seeded: BTreeSet<String>,
     owners: BTreeMap<String, String>,
     rebuilds: usize,
-    unregistered: Vec<String>,
 }
 
 #[derive(Default)]
@@ -132,21 +130,18 @@ struct FakeSink {
 
 impl FakeSink {
     fn seed_tools(&self, names: &[&str]) {
-        let mut state = self.state.lock().unwrap();
         for name in names {
-            state.seeded.insert((*name).to_owned());
+            self.registry
+                .register_tool(name, "", Object::new(), Arc::new(Uncalled));
         }
     }
 
     fn tools(&self) -> BTreeSet<String> {
-        let mut names = self.state.lock().unwrap().seeded.clone();
-        names.extend(
-            self.registry
-                .list_tools(None)
-                .into_iter()
-                .map(|tool| tool.name),
-        );
-        names
+        self.registry
+            .list_tools(None)
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect()
     }
 
     fn owners(&self) -> BTreeMap<String, String> {
@@ -155,10 +150,6 @@ impl FakeSink {
 
     fn rebuilds(&self) -> usize {
         self.state.lock().unwrap().rebuilds
-    }
-
-    fn unregistered(&self) -> Vec<String> {
-        self.state.lock().unwrap().unregistered.clone()
     }
 }
 
@@ -232,13 +223,6 @@ impl ToolRegistrySink for FakeSink {
 
     fn publish_tools(&self, change: ToolChange, owners: &SharedToolOwners) {
         let mut state = self.state.lock().unwrap();
-        if let ToolChange::Remove {
-            prefix: Some(root), ..
-        } = &change
-        {
-            state.seeded.retain(|name| !name.starts_with(root));
-            state.unregistered.push(root.clone());
-        }
         let mut held = owners.write().unwrap();
         state
             .registrations
