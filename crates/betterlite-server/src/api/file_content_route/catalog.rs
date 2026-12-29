@@ -2,9 +2,8 @@ use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::sync::Arc;
 
-use super::ports::{OpenCall, OpenFailure, OpenedContent};
-use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
-use crate::state::{ServerState, request_setup, shared::Shared};
+use super::ports::{OpenCall, OpenFailure};
+use crate::state::{request_setup, shared::Shared};
 use async_trait::async_trait;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_patterns::decision::ModelAccessContext;
@@ -19,12 +18,10 @@ use betterlite_core::api::model_credentials::CredentialSource;
 use betterlite_core::api::model_credentials::trusted_snapshot;
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
-use betterlite_logging::gcs_logger::auth::GoogleCloudAuth;
 use betterlite_logging::python_json::dumps_object;
 use betterlite_models::controls::call_params::TrustedCredentials as Trusted;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_provider::vertex_service_dispatch::download::Download;
 use betterlite_router::deployment_credentials::params::CredentialParams;
 use betterlite_router::deployment_credentials::resolve::credentials_with_provider as resolve_credentials;
 use betterlite_router::deployment_credentials::selection::credential_deployment;
@@ -84,7 +81,6 @@ impl CredentialSource for ConfigCatalog {
     }
 }
 
-pub(crate) type OpenResult = Result<OpenedContent, OpenFailure>;
 pub(super) fn resolve_call(shared: &Shared, call: &mut OpenCall) -> Result<(), OpenFailure> {
     if let Some(snapshot) = &mut call.trusted
         && file_pins(shared, snapshot).map_err(|error| OpenFailure::Failure(error.to_string()))?
@@ -92,19 +88,6 @@ pub(super) fn resolve_call(shared: &Shared, call: &mut OpenCall) -> Result<(), O
         call.data.shift_remove("api_key");
     }
     Ok(())
-}
-
-pub(super) fn download(state: &ServerState) -> Download {
-    let credentials = Arc::new(vertex_credential_cache(state));
-    Download {
-        config: Arc::new(state.config.clone()),
-        client: state.shared.client.clone(),
-        environment: Arc::new(state.shared.environment.clone()),
-        credentials,
-        buffered_auth: GoogleCloudAuth::default(),
-        clock: state.executor.clock,
-        next_id: state.executor.next_id,
-    }
 }
 
 pub(crate) fn vertex_fields(shared: &Shared, id: &str) -> Result<JsonObject, Box<ProxyException>> {

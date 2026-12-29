@@ -10,6 +10,7 @@ use betterlite_core::api::file_content_stream::{
     ContentCall, ContentContext, ContentEntry, ContentKwargs, FileContentStream,
 };
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
+use betterlite_logging::gcs_logger::auth::GoogleCloudAuth;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -26,10 +27,11 @@ use chrono::Utc;
 use secrecy::SecretString;
 use serde::de::DeserializeOwned;
 
-use super::catalog::{OpenResult, download, resolve_call};
+use super::catalog::resolve_call;
 use super::dispatch::ContentDispatch;
 pub(crate) use super::dispatch::{DispatchError, SilentLogging};
 use super::ports::{ContentOpener, OpenCall, OpenFailure, OpenedContent};
+use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 
@@ -41,6 +43,8 @@ use self::opened::opened;
 
 pub(in crate::api) struct NoCache;
 pub(in crate::api) struct NoMaterializer;
+
+pub(crate) type OpenResult = Result<OpenedContent, OpenFailure>;
 
 pub(crate) struct ProductionOpener {
     shared: Arc<Shared>,
@@ -62,7 +66,15 @@ impl ProductionOpener {
             api_key: settings.api_key.clone(),
             api_base: settings.api_base.clone(),
             shared: Arc::clone(&state.shared),
-            download: download(state),
+            download: Download {
+                config: Arc::new(state.config.clone()),
+                client: state.shared.client.clone(),
+                environment: Arc::new(state.shared.environment.clone()),
+                credentials: Arc::new(vertex_credential_cache(state)),
+                buffered_auth: GoogleCloudAuth::default(),
+                clock: state.executor.clock,
+                next_id: state.executor.next_id,
+            },
             settings,
             model_cost: Arc::clone(&state.shared.model_cost),
             secrets: state.shared.live_secrets.clone(),
@@ -108,21 +120,17 @@ impl ProductionOpener {
         D: FileContentDispatch<Client = Download, Logging = SilentLogging, Error = DispatchError>,
     {
         resolve_call(&self.shared, &mut call)?;
-        let known_models = BTreeSet::new();
-        let custom_providers = BTreeSet::new();
+        let empty = BTreeSet::new();
         let model_cost = self.model_cost.load();
-        let resolution = self.resolution(&model_cost, &known_models, &custom_providers);
+        let resolution = self.resolution(&model_cost, &empty, &empty);
         let sdk_kwargs = kwargs(&call.data, call.trusted.as_ref())
             .map_err(|error| OpenFailure::Kwargs(Box::new(error)))?;
         // afile_content(**data) applies data last, so a pre-call rewrite of the id wins over the route's own
+        let provider = text(&call.data, "custom_llm_provider").unwrap_or(&call.provider);
         let content_call = ContentCall {
             file_id: text(&call.data, "file_id").unwrap_or(&call.file_id),
             model: text(&call.data, "model"),
-            custom_llm_provider: Some(
-                text(&call.data, "custom_llm_provider")
-                    .unwrap_or(&call.provider)
-                    .to_owned(),
-            ),
+            custom_llm_provider: Some(provider.to_owned()),
             extra_headers: text_map(&call.data, "extra_headers"),
             extra_body: text_map(&call.data, "extra_body"),
             chunk_size: 0,
@@ -137,19 +145,7 @@ impl ProductionOpener {
             call_ids: self.download.next_id,
             secrets: self.secrets.clone(),
         };
-        let context = self.context(&call);
-        let answer = service
-            .run(ContentEntry::Async, &content_call, context)
-            .await;
-        answer
-            .map(|content| opened(&call.data, content))
-            .map_err(failure)
-    }
-    fn context<'call>(
-        &'call self,
-        call: &'call OpenCall,
-    ) -> ContentContext<'call, Download, SilentLogging> {
-        ContentContext {
+        let context = ContentContext {
             trusted: call.trusted.as_ref(),
             client: Some(CallerClient::Http(SuppliedClient {
                 kind: ClientKind::Asynchronous,
@@ -157,7 +153,12 @@ impl ProductionOpener {
             })),
             logger: None,
             logging: None,
-        }
+        };
+        service
+            .run(ContentEntry::Async, &content_call, context)
+            .await
+            .map(|content| opened(&call.data, content))
+            .map_err(failure)
     }
 }
 #[async_trait]
