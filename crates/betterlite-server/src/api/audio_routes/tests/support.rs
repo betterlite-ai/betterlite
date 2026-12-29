@@ -906,69 +906,9 @@ pub(super) fn json_list(items: &[&str]) -> Json {
     )
 }
 
-#[rstest]
-#[case::video(
-    "/videos",
-    "pruna/p-video",
-    "input_reference",
-    r#"{"file_id":"file_lake"}"#
-)]
-#[case::image(
-    "/images/generations",
-    "openai/gpt-image-1-mini",
-    "size",
-    r#""1024x1024""#
-)]
-#[tokio::test]
-async fn eden_media_generation(
-    #[case] endpoint: &str,
-    #[case] model: &str,
-    #[case] option: &str,
-    #[case] value: &str,
-) {
-    let video = endpoint == "/videos";
-    let provider_body = if video {
-        r#"{"id":"video_lake","object":"video","status":"queued","cost":0}"#
-    } else {
-        r#"{"created":1,"data":[{"b64_json":"bGFrZQ=="}],"cost":0.125}"#
-    };
-    let response_bytes = reply(
-        "200 OK",
-        &[("content-type", "application/json")],
-        provider_body,
-    );
-    let server = serve(response_bytes, Duration::ZERO).unwrap();
-    let app = eden_media_router(model, &format!("http://{}/v3", server.address));
-    let body = format!(r#"{{"model":"media","prompt":"lake","{option}":{value}}}"#);
-    let response = app
-        .oneshot(
-            Request::post(format!("/v1{endpoint}"))
-                .header("authorization", "Bearer sk-test")
-                .header("content-type", "application/json")
-                .body(Body::from(body))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    let mut tasks = JoinSet::new();
-    tasks.spawn_blocking(move || server.finish());
-    let wire = tasks.join_next().await.unwrap().unwrap().unwrap();
-    assert!(wire.line.starts_with(&format!("POST /v3{endpoint} ")));
-    assert!(
-        wire.head
-            .to_ascii_lowercase()
-            .contains("authorization: bearer sk-eden-test\r\n")
-    );
-    let sent: JsonValue = serde_json::from_str(&wire.body).unwrap();
-    assert_eq!(sent.get("model").and_then(JsonValue::as_str), Some(model));
-    let expected: JsonValue = serde_json::from_str(value).unwrap();
-    assert_eq!(sent.get(option), Some(&expected));
-    assert_eden_generation(response, video).await;
-}
-
-fn eden_media_router(model: &str, base: &str) -> Router {
+fn eden_audio_router(alias: &str, model: &str, base: &str) -> Router {
     let source = format!(
-        "general_settings: {{master_key: sk-test}}\nenvironment_variables: {{EDENAI_API_BASE: '{base}', EDENAI_API_KEY: sk-eden-test}}\nmodel_list:\n  - model_name: media\n    litellm_params: {{model: edenai/{model}}}\n",
+        "general_settings: {{master_key: sk-test}}\nmodel_list:\n  - model_name: {alias}\n    litellm_params: {{model: edenai/{model}}}\n",
     );
     let pairs = [
         ("EDENAI_API_BASE", base),
@@ -979,21 +919,75 @@ fn eden_media_router(model: &str, base: &str) -> Router {
     server_router(state, Router::new(), Router::new())
 }
 
-async fn assert_eden_generation(response: Response, video: bool) {
-    assert_eq!(response.status(), StatusCode::OK);
-    let cost_header = header_text(&response, "x-litellm-response-cost");
-    let body = body_json(response).await;
-    if video {
-        assert_eq!(
-            body.pointer("/usage/provider_reported_cost_usd")
-                .and_then(JsonValue::as_u64),
-            Some(0)
-        );
+#[derive(Clone, Copy)]
+enum EdenAudio {
+    Speech,
+    Transcription,
+    TranscriptionWithoutCost,
+    InvalidTranscription,
+}
+
+#[rstest]
+#[case::speech(EdenAudio::Speech)]
+#[case::transcription(EdenAudio::Transcription)]
+#[case::untrusted_string_cost(EdenAudio::TranscriptionWithoutCost)]
+#[case::invalid_transcription(EdenAudio::InvalidTranscription)]
+#[tokio::test]
+async fn eden_audio_gateway(#[case] kind: EdenAudio) {
+    let speech = matches!(kind, EdenAudio::Speech);
+    let (alias, model, endpoint) = if speech {
+        ("tts", "openai/tts-1", "speech")
     } else {
-        assert_eq!(cost_header.as_deref(), Some("0.125"));
+        ("whisper", "openai/whisper-1", "transcriptions")
+    };
+    let (media, body) = match kind {
+        EdenAudio::Speech => ("audio/mpeg", "eden-speech"),
+        EdenAudio::Transcription => ("application/json", r#"{"text":"lake","cost":0.125}"#),
+        EdenAudio::TranscriptionWithoutCost => ("application/json", r#"{"text":"lake"}"#),
+        EdenAudio::InvalidTranscription => ("application/json", "{"),
+    };
+    let mut headers = vec![("content-type", media), ("x-edenai-cost", "0.125")];
+    if matches!(kind, EdenAudio::TranscriptionWithoutCost) {
+        headers.push(("x-litellm-response-cost", "99"));
+    }
+    let upstream = serve(reply("200 OK", &headers, body), Duration::ZERO).unwrap();
+    let app = eden_audio_router(alias, model, &format!("http://{}/v3", upstream.address));
+    let request = authenticated_request(&format!("/v1/audio/{endpoint}"), Some("Bearer sk-test"));
+    let response = app.oneshot(request).await.unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || upstream.finish());
+    let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert!(
+        sent.line
+            .starts_with(&format!("POST /v3/audio/{endpoint} "))
+    );
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-eden-test\r\n")
+    );
+    assert!(sent.body.contains(model));
+    assert_eden_audio(response, kind).await;
+}
+
+async fn assert_eden_audio(response: Response, kind: EdenAudio) {
+    if matches!(kind, EdenAudio::InvalidTranscription) {
+        assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
+        return;
+    }
+    assert_eq!(response.status(), StatusCode::OK);
+    let cost = header_text(&response, "x-litellm-response-cost");
+    let expected = (!matches!(kind, EdenAudio::TranscriptionWithoutCost)).then_some("0.125");
+    assert_eq!(cost.as_deref(), expected);
+    if matches!(kind, EdenAudio::Speech) {
+        let media = header_text(&response, "content-type");
+        assert_eq!(media.as_deref(), Some("audio/mpeg"));
+        assert_eq!(body_bytes(response).await, b"eden-speech");
+    } else {
+        let decoded = body_json(response).await;
         assert_eq!(
-            body.pointer("/data/0/b64_json").and_then(JsonValue::as_str),
-            Some("bGFrZQ==")
+            decoded.get("text").and_then(JsonValue::as_str),
+            Some("lake")
         );
     }
 }

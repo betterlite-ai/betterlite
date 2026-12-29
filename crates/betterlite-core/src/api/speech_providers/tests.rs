@@ -343,7 +343,7 @@ fn soniox_headers_and_config() {
 }
 
 #[test]
-fn speech_config_source_tags() {
+fn eden_speech_config_source_tags() {
     let configs = SpeechProviderConfigs::default();
     assert!(!configs.is_lyria_model("lyria-002"));
     assert!(configs.config(TextToSpeechConfigTag::ElevenLabs).is_some());

@@ -49,7 +49,7 @@ fn eden_reference_reaches_the_provider_as_json(
 }
 
 #[test]
-fn another_explicit_provider_still_requires_a_file_reference() {
+fn eden_prefix_with_openai_provider_still_requires_a_file_reference() {
     let mut call = VideoGenerationRequest::new("lake".to_owned());
     call.custom_llm_provider = Some("openai".to_owned());
     call.model = Some("edenai/pruna/p-video".to_owned());

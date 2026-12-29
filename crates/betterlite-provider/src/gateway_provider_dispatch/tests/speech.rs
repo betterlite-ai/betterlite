@@ -20,7 +20,9 @@ use super::super::speech::prepare;
 use super::support::{logging, redactor};
 use crate::api::speech_http::error::SpeechError;
 use crate::api::speech_http::{SpeechCall, SpeechParams};
-use crate::api::speech_provider_contract::{SpeechHeaders, SpeechRequestInput};
+use crate::api::speech_provider_contract::{
+    SpeechHeaders, SpeechMappingOptions, SpeechRequestInput, TextToSpeechConfig,
+};
 
 #[test]
 fn eden_speech_prefers_the_selected_config_and_omits_a_mapping_voice() {
@@ -49,6 +51,7 @@ fn eden_speech_prefers_the_selected_config_and_omits_a_mapping_voice() {
     let first = prepare(call(), Some(&voice), None, &env).unwrap();
     assert_eq!(first.call.voice, Some("alloy"));
     let selected = first.config();
+    assert_eden_speech_mapping(selected);
     let empty = EdenAiEnv::default();
     let mapping = SpeechVoice::Options(Object::new());
     let second = prepare(call(), Some(&mapping), Some(selected), &empty).unwrap();
@@ -73,6 +76,22 @@ fn eden_speech_prefers_the_selected_config_and_omits_a_mapping_voice() {
     assert!(!fields.contains_key("voice"));
     assert_eq!(fields.get("input").unwrap(), "hello");
     assert!(prepare(call(), None, None, &empty).is_err());
+}
+
+fn assert_eden_speech_mapping(config: &dyn TextToSpeechConfig) {
+    let model = "openai/tts-1";
+    assert_eq!(
+        config.supported_openai_params(model),
+        ["voice", "response_format", "speed", "instructions"],
+    );
+    let options = SpeechMappingOptions {
+        voice: Some(SpeechVoice::Name("alloy".to_owned())),
+        drop_params: true,
+        kwargs: Object::new(),
+    };
+    let params: Object = serde_json::from_str(r#"{"extension":"preserve"}"#).unwrap();
+    let mapped = config.map_openai_params(model, params.clone(), &options);
+    assert_eq!(mapped, (Some("alloy".to_owned()), params));
 }
 
 #[derive(Clone, Copy)]

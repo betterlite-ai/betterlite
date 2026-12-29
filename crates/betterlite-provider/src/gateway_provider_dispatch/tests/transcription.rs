@@ -14,7 +14,7 @@ use crate::api::transcription_http::ordered_request;
 use crate::api::transcription_http::wire::TranscriptionBody;
 
 #[test]
-fn ordered_form_keeps_repeated_fields_and_named_audio() {
+fn eden_ordered_form_keeps_repeated_fields_and_named_audio() {
     let optional = IndexMap::from([
         (
             "timestamp_granularities".to_owned(),
@@ -79,6 +79,16 @@ fn eden_native_transcription_selects_whisper_params_without_a_default_format() {
     let mapper = mappers
         .select("edenai", Some(AudioTranscriptionConfigTag::EdenAI))
         .unwrap();
+    assert_eq!(
+        mapper.supported_openai_params("openai/whisper-1"),
+        [
+            "language",
+            "prompt",
+            "response_format",
+            "temperature",
+            "timestamp_granularities"
+        ]
+    );
     let mapped = mapper
         .map_openai_params(&params, Params::new(), "openai/whisper-1", false)
         .unwrap();

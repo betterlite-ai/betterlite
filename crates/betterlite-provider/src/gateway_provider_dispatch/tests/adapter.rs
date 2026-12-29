@@ -1,22 +1,38 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::Duration;
 
-use betterlite_http::proxy::UpstreamResponse;
+use betterlite_config::loader::ConfigLoader;
+use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::types::ProxyTrust;
+use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::controls::json_value::JsonValue;
 use betterlite_openai::chat::ChatRequest;
+use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
+use betterlite_secret_managers::secret_lookup::SecretLookup;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use http::{HeaderMap, Method};
 use indexmap::IndexMap;
+use rstest::rstest;
+use secrecy::ExposeSecret as _;
+use tokio::sync::Mutex;
+use tokio::task::JoinSet;
 
 use crate::azure_dispatch::call::Composition;
+use crate::azure_dispatch::call_environment::PrepareWithSecrets as _;
 use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
 };
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedRequest, Upstream};
 use crate::provider::Provider;
+use crate::regional_host_dispatch::gateway::runtime::RegionalRuntime;
 
 fn deployment() -> Deployment {
     let params = IndexMap::from([
@@ -157,4 +173,81 @@ fn gateway_sends_and_decodes_eden_embeddings() {
     assert_eq!(answer.model, "public");
     assert_eq!(answer.usage.total_tokens, 2);
     assert_eq!(answer.data.len(), 1);
+}
+
+#[rstest]
+#[case::configured(false, "https://mock/v3/chat/completions", "Bearer seller-key")]
+#[case::live(true, "https://configured/v3/chat/completions", "Bearer live-key")]
+#[tokio::test]
+async fn eden_chat_resolves_live_credentials(
+    #[case] use_live: bool,
+    #[case] endpoint: &str,
+    #[case] authorization: &str,
+) {
+    let mut row = deployment();
+    row.regional = Some(eden_runtime(&eden_client()));
+    if use_live {
+        row.api_base.clear();
+        row.api_key = None;
+    }
+    let prepared = adapter()
+        .prepare_with_secrets(&chat(false), &mut row, &catalog())
+        .await
+        .unwrap();
+    let PreparedRequest::Chat(wire) = prepared else {
+        panic!("expected an Eden chat request");
+    };
+    assert_eq!(wire.http.url.as_str(), endpoint);
+    assert_eq!(wire.http.headers["authorization"], authorization);
+    assert_eq!(wire.http.headers["x-tenant"], "shared");
+}
+
+fn eden_client() -> ProxiedClient {
+    let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
+    ProxiedClient::outbound(&Arc::new(policy)).unwrap()
+}
+
+fn eden_runtime(client: &ProxiedClient) -> Arc<RegionalRuntime> {
+    let config = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    }
+    .load("litellm_settings: {headers: {x-tenant: shared}}")
+    .unwrap();
+    let secrets = LiveSecrets {
+        lookup: Arc::new(SecretLookup::environment_only()),
+        environment: Arc::new(Mutex::new(BTreeMap::from([
+            (
+                "EDENAI_API_BASE".to_owned(),
+                "https://configured/v3".to_owned(),
+            ),
+            ("EDENAI_API_KEY".to_owned(), "live-key".to_owned()),
+        ]))),
+    };
+    Arc::new(
+        RegionalRuntime::new(&config, client, Arc::new(ModelCatalog::default()), secrets).unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn eden_gateway_projects_buffered_provider_cost() {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        r#"{"cost":0.125}"#,
+    );
+    let upstream = serve(response, Duration::ZERO).unwrap();
+    let mut row = deployment();
+    row.api_base = format!("http://{}/v3", upstream.address);
+    let provider = adapter();
+    let prepared = provider.prepare(&chat(false), &row, &catalog()).unwrap();
+    let answer = provider
+        .execute(&eden_client(), &prepared, &row)
+        .await
+        .unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn_blocking(move || upstream.finish());
+    let sent = tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert!(sent.line.starts_with("POST /v3/chat/completions "));
+    assert_eq!(answer.headers()[RESPONSE_COST_HEADER], "0.125");
+    assert_eq!(row.api_key.as_ref().unwrap().expose_secret(), "seller-key");
 }
