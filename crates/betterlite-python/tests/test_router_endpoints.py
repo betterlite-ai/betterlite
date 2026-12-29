@@ -410,7 +410,7 @@ def test_calls_response_stream() -> None:
 
 
 async def text_parts(router: RouterEndpoints) -> list[str | None]:
-    match await router.atext_completion("public", "hello", stream=True):
+    match await router.atext_completion(text.TEXT_MODEL, "hello", stream=True):
         case TextCompletionStreamWrapper() as stream:
             return [chunk.choices[0].text async for chunk in stream]
         case object():
@@ -440,9 +440,11 @@ def test_calls_chat_text(mode: str) -> None:
 @pytest.mark.parametrize("complete", [False, True])
 def test_calls_text_stream(*, complete: bool) -> None:
     with closing(text.TextServer()) as server:
-        router = router_for(server.url, text.TEXT_MODEL)
+        router = router_for(server.url, text.TEXT_MODEL, group=text.TEXT_MODEL)
         expected = [f"hello {part}" for part in text.STREAM_PARTS]
-        match router.text_completion("public", "hello", stream=True, complete_response=complete):
+        match router.text_completion(
+            text.TEXT_MODEL, "hello", stream=True, complete_response=complete,
+        ):
             case TextCompletionStreamWrapper() as stream if not complete:
                 assert [part.choices[0].text for part in stream][: len(expected)] == expected
             case models.TextCompletionResponse() as reply if complete:

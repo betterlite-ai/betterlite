@@ -2,7 +2,6 @@ use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_openai::moderation_request::ModerationInput;
 use betterlite_openai::openai_base_config::Object;
-use betterlite_openai::text_completion_policy::SUPPORTED_PARAMS;
 use betterlite_openai::text_completion_request::{CompletionPrompt, CompletionRequest};
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use indexmap::IndexMap;
@@ -163,7 +162,7 @@ pub(crate) fn body(arguments: &TextArguments) -> Result<IndexMap<String, Json>, 
             continue;
         }
         // the policy's provider parameters, then the three settings fields the transport takes itself
-        if SUPPORTED_PARAMS.contains(&field) || ["best_of", "echo", "suffix"].contains(&field) {
+        if CompletionRequest::accepts(field) || ["best_of", "echo"].contains(&field) {
             body.insert(field.to_owned(), value.clone());
             continue;
         }

@@ -767,9 +767,10 @@ fn endpoint_text_retries(#[case] options: &str, #[case] retries: u8) {
         .block_on(text_options::prepare(arguments(options), &session))
         .unwrap();
     let expected = Json::Number(Number::from(retries));
-    assert_eq!(wire.arguments.extra.get("max_retries"), Some(&expected));
-    assert!(!wire.arguments.extra.contains_key("num_retries"));
-    assert!(wire.arguments.provider_options.is_empty());
+    let sent = arguments(&serde_json::to_string(&wire.arguments.provider_options).unwrap());
+    assert_eq!(sent.get("max_retries"), Some(&expected));
+    assert_eq!(sent.len(), 1);
+    assert!(wire.arguments.extra.is_empty());
 }
 
 #[rstest]
@@ -803,8 +804,8 @@ fn endpoint_text_timeout(#[case] options: &str, #[case] seconds: u64) {
 
 mod text {
     use super::{
-        Duration, FixtureError, GenericOutcome, TEXT_REPLY, arguments, call_server, dispatch,
-        failure, get_runtime, reply, rstest, serve,
+        Duration, FixtureError, GenericOutcome, TEXT_REPLY, TextSession, arguments, call_server,
+        dispatch, failure, get_runtime, reply, rstest, serve, text_options,
     };
     use crate::router_call::convert::NativeErrorPayload;
 
@@ -866,5 +867,45 @@ mod text {
         assert_eq!(payload.status_code, Some(500));
         assert!(payload.message.contains("max_completion_tokens"));
         assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+    }
+
+    #[test]
+    fn async_keyword_on_open() {
+        let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
+        let args = arguments(&format!(
+            r#"{{"model":"together_ai/model","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":true,"max_completion_tokens":2}}"#,
+            server.address
+        ));
+        let error = failure("atext_completion", args);
+        let payload = NativeErrorPayload::from_generic_error(&error);
+        assert!(payload.message.contains("max_completion_tokens"));
+        assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+    }
+
+    #[rstest]
+    #[case::mock(
+        r#"{"mock_response":"local","seed":2}"#,
+        r#"{"mock_response":"local"}"#
+    )]
+    #[case::disabled(r#"{"mock_timeout":false}"#, "{}")]
+    fn only_active_mocks_remain(#[case] options: &str, #[case] want: &str) {
+        let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+        let wire = get_runtime()
+            .block_on(text_options::prepare(arguments(options), &session))
+            .unwrap();
+        assert_eq!(wire.arguments.extra, arguments(want));
+    }
+
+    #[test]
+    fn drops_stream_flag() {
+        let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
+        let args = arguments(
+            r#"{"model":"together_ai/model","stream":true,"additional_drop_params":["stream"]}"#,
+        );
+        let wire = get_runtime()
+            .block_on(text_options::prepare(args, &session))
+            .unwrap();
+        assert_eq!(wire.arguments.stream, None);
+        assert!(wire.arguments.provider_options.is_empty());
     }
 }

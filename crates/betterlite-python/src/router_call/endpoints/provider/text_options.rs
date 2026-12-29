@@ -1,25 +1,20 @@
 pub(in crate::router_call::endpoints) mod bounds;
-mod mapping;
-use super::fields::{argument, header_values, opt_text, take_map};
+use super::error::status;
+use super::fields::{argument, opt_text};
 use super::{EndpointError, GenericError, Json, RequestMap, convert};
 use crate::completion::ports::SessionTimeouts;
+use crate::images::error::context;
 use crate::moderation::convert::{SettingsWire, TextArguments, TextCallWire};
 use crate::moderation::session::TextSession;
-use betterlite_context::non_default_params::{
-    Params,
-    filters::{Endpoint, get_non_default_params, get_standard_openai_params, non_default_kwargs},
-    pre_process::{PreProcessOptions, PreProcessRequest, pre_process_non_default_params},
-};
-use betterlite_core::api::responses_parameters::nested::apply_nested_drop_params;
+use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_core::message_utilities::small_helpers::should_run_mock_completion;
-use betterlite_models::headers::{
-    affinity::{AffinityParams, add_provider_affinity_header},
-    provider_specific::{ProviderSpecificHeader, provider_specific_headers},
+use betterlite_error::error::ErrorClass;
+use betterlite_models::{
+    call_helpers::drop_params::{drop_params_env_flag, normalize_drop_params},
+    provider_defaults_b::globals::GlobalCredentials,
 };
-use betterlite_openai::agent_and_diffusion_hosts::inception_fim::SUPPORTED_PARAMS as FIM;
-use betterlite_openai::fireworks_ai_text_completion::extra_body::map_extra_body_params;
-use betterlite_openai::openai_base_config::Object;
-use betterlite_openai::text_completion_policy::SUPPORTED_PARAMS;
+use betterlite_openai::text_completion_execution::request::Parameters;
+use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_sdk::completion_request::{
     call::PreparedTimeout,
     ports::{CompletionTimeout as _, TimeoutRequest},
@@ -73,22 +68,33 @@ pub(in crate::router_call::endpoints) async fn prepare(
     };
     let fields = &mut arguments.extra;
     arguments.timeout = deadline(requested.as_ref(), fields, provider)?;
-    let (mut filtered, mut options) =
-        filter(fields, provider, bare, session, &mut arguments.stream).await?;
-    let headers = request_headers(fields, provider)?;
-    let [response, tools, timeout] = MOCK_OPTIONS.map(|key| fields.get(key).unwrap_or(&Json::Null));
-    if should_run_mock_completion(response, tools, timeout) {
-        filtered.extend(fields.extract_if(.., |key, _| MOCK_OPTIONS.contains(&key.as_str())));
+    set_retries(fields);
+    let preparation = parameters(session, provider, bare, fields);
+    if let Some(stream) = arguments.stream {
+        fields.insert("stream".to_owned(), Json::Bool(stream));
     }
-    if provider != "text-completion-inception" && !headers.is_empty() {
-        options.insert("extra_headers".to_owned(), convert(&headers)?);
+    let result = preparation.prepare(convert(fields)?).await;
+    arguments.provider_options = result.map_err(|failure| match failure.error_type.as_deref() {
+        Some("None") => {
+            let details = context(failure.message, None, Some(provider.to_owned()));
+            GenericError::from(ErrorClass::UnsupportedParams(Box::new(details)))
+        }
+        None | Some(_) => status(Some(failure.status), failure.message),
+    })?;
+    if !arguments.provider_options.contains_key("stream") {
+        arguments.stream = None;
     }
-    arguments.extra = filtered;
-    arguments.provider_options = options;
+    retain_mock(fields);
     Ok(TextCallWire {
         arguments,
         settings: SettingsWire::default(),
     })
+}
+
+fn retain_mock(fields: &mut RequestMap) {
+    let [response, tools, timeout] = MOCK_OPTIONS.map(|key| fields.get(key).unwrap_or(&Json::Null));
+    let mocked = should_run_mock_completion(response, tools, timeout);
+    fields.retain(|key, _| mocked && MOCK_OPTIONS.contains(&key.as_str()));
 }
 
 fn deadline(
@@ -116,102 +122,31 @@ fn deadline(
     }
 }
 
-fn request_headers(
+fn parameters<'call>(
+    session: &'call TextSession,
+    provider: &'call str,
+    model: &'call str,
     fields: &mut RequestMap,
-    provider: &str,
-) -> Result<Vec<(String, String)>, GenericError> {
-    let mut headers = take_map(fields, "headers")?.unwrap_or_default();
-    headers.extend(take_map(fields, "extra_headers")?.unwrap_or_default());
-    let entries: Vec<ProviderSpecificHeader> = match fields.get("provider_specific_header") {
-        None | Some(Json::Null) => Vec::new(),
-        Some(single @ Json::Object(_)) => vec![convert(single)?],
-        Some(list) => convert(list)?,
-    };
-    for (name, value) in provider_specific_headers(Some(&entries), Some(provider)) {
-        headers.insert(name, Json::Text(value));
-    }
-    let merged = header_values(headers, "extra_headers")?;
-    if !fields.contains_key("provider_affinity_header") {
-        return Ok(merged.into_iter().collect());
-    }
-    let affinity: AffinityParams = convert(fields)?;
-    let combined =
-        add_provider_affinity_header(&merged, &affinity).map_err(EndpointError::Invalid)?;
-    let checked = header_values(convert(&combined)?, "extra_headers")?;
-    Ok(checked.into_iter().collect())
-}
-
-async fn filter(
-    fields: &mut RequestMap,
-    provider: &str,
-    model: &str,
-    session: &TextSession,
-    stream: &mut Option<bool>,
-) -> Result<(RequestMap, Object), GenericError> {
-    fields.shift_remove("engine");
-    fields.shift_remove("prompt_cache_retention");
-    let paths = names(fields, "additional_drop_params")?;
-    if paths.iter().any(|name| name == "stream") {
-        *stream = None;
-    }
-    set_retries(fields);
-    let (input, mut rest) = {
-        let mut params: Params = convert(fields)?;
-        params.remove("extra_headers");
-        let request = PreProcessRequest {
-            passed_params: &get_non_default_params(&get_standard_openai_params(&params)),
-            special_params: &non_default_kwargs(&params, Endpoint::Completion),
-            custom_llm_provider: provider,
-            additional_drop_params: &paths,
-            provider_config: None,
-        };
-        let process = |add_provider_specific_params| {
-            let options = PreProcessOptions {
-                remove_sensitive_keys: false,
-                add_provider_specific_params,
-            };
-            pre_process_non_default_params(&request, options).map_err(EndpointError::Invalid)
-        };
-        (process(false)?, process(true)?)
-    };
-    rest.retain(|key, _| !input.contains_key(key));
-    rest.extend(mapping::map(input, fields, provider, model, session).await?);
-    let filtered = apply_nested_drop_params(rest, &paths).map_err(EndpointError::Invalid)?;
-    split_options(filtered, provider, model, session).await
-}
-
-async fn split_options(
-    mut filtered: Params,
-    provider: &str,
-    model: &str,
-    session: &TextSession,
-) -> Result<(RequestMap, Object), GenericError> {
-    let typed = match provider {
-        "text-completion-inception" => FIM,
-        _ => &SUPPORTED_PARAMS,
-    };
-    let fireworks = provider == "fireworks_ai";
-    let options: Params = filtered
-        .extract_if(.., |key, _| match key.as_str() {
-            "stream_options" | "response_format" if fireworks => true,
-            name => !typed.contains(&name),
-        })
-        .collect();
-    let mut passthrough: Object = convert(&options)?;
-    passthrough.retain(|name, value| {
-        name != "extra_body" || value.as_object().is_none_or(|body| !body.is_empty())
+) -> Parameters<'call> {
+    let setting = fields.shift_remove("_litellm_drop_params");
+    let global_drop_params = normalize_drop_params(setting.as_ref()).unwrap_or_else(|| {
+        let global = session.environment.get("LITELLM_DROP_PARAMS");
+        drop_params_env_flag(global.map(String::as_str)).enabled
     });
-    if fireworks {
-        passthrough =
-            map_extra_body_params(&mut session.catalog.as_ref(), model, &passthrough).await;
-    }
-    Ok((convert(&filtered)?, passthrough))
-}
-
-fn names(fields: &RequestMap, key: &str) -> Result<Vec<String>, GenericError> {
-    match fields.get(key) {
-        None | Some(Json::Null) => Ok(Vec::new()),
-        Some(value) => convert(value),
+    let source = ChatParams {
+        resolution: &session.context(&GlobalCredentials::default()),
+        cost_map: &session.model_cost.load().cost_map,
+    };
+    Parameters {
+        provider,
+        model,
+        global_drop_params,
+        supported: source
+            .supported(model, Some(provider), None)
+            .unwrap_or_default(),
+        capabilities: &session.catalog,
+        catalog: &session.capabilities,
+        defaults: DeploymentDropPolicy::default(),
     }
 }
 

@@ -13,9 +13,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
 use betterlite_openai::text_completion_execution::{CompletionCallAnswer, CompletionSend};
-use betterlite_openai::text_completion_request::{
-    CompletionPrompt, CompletionRequest, PromptRefusal,
-};
+use betterlite_openai::text_completion_request::{CompletionPrompt, PromptRefusal};
 use betterlite_openai::text_completion_response::CompletionResponse;
 use betterlite_openai::text_completion_stream::shaped_chunk;
 use betterlite_openai::text_completion_transport::call::TextCompletionRequest as TransportRequest;
@@ -155,14 +153,16 @@ async fn sent_text(
     let redactor = &session.redactor;
     let request = completion_request(arguments).map_err(|error| convert_failure(&error, facts))?;
     let streamed = arguments.stream == Some(true);
-    let mut transport = executor
-        .text_transport(deployment, &request, streamed, &session.agent_hosts)
-        .await
-        .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
-    transport
-        .optional_params
-        .extend(arguments.provider_options.clone());
-    forward_parameters(&request, &mut transport);
+    let hosts = &session.agent_hosts;
+    let transport = if routed {
+        let options = arguments.provider_options.clone();
+        executor.prepared_transport(deployment, &request, options, hosts)
+    } else {
+        executor
+            .text_transport(deployment, &request, streamed, hosts)
+            .await
+    }
+    .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
     if routed && streamed {
         let pending = Box::new((deployment.clone(), transport));
         return Ok(TextAnswer::Pending(pending));
@@ -185,16 +185,6 @@ async fn sent_text(
         CompletionCallAnswer::Streamed(chunked) => Ok(TextAnswer::Chunks {
             chunks: collect_stream(chunked.stream, facts, redactor).await?,
         }),
-    }
-}
-
-fn forward_parameters(request: &CompletionRequest, transport: &mut TransportRequest) {
-    for name in ["best_of", "echo", "suffix"] {
-        if let Some(value) = request.passthrough.get(name) {
-            transport
-                .optional_params
-                .insert(name.to_owned(), value.clone());
-        }
     }
 }
 
