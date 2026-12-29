@@ -259,7 +259,11 @@ impl ServerHandler for Reader {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<ListToolsResult, ErrorData>> {
-        let tools = ["lookup", "hidden"].map(|name| Tool::new(name, "Read", JsonObject::new()));
+        let tools = [
+            Tool::new("lookup", "Read first", JsonObject::new()),
+            Tool::new("alias", "Read duplicate", JsonObject::new()),
+            Tool::new("hidden", "Hidden", JsonObject::new()),
+        ];
         ready(Ok(ListToolsResult::with_all_items(Vec::from(tools))))
     }
 }
@@ -268,9 +272,10 @@ impl ServerHandler for Reader {
 async fn responses_discovery() {
     let (address, mut tasks) = serve_instructions().await;
     let stream = concat!(
-        "data: {\"type\":\"response.output_item.added\",\"sequence_number\":0,\"output_index\":0,\"item\":{\"id\":\"msg_a\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\n",
-        "data: {\"type\":\"response.output_text.delta\",\"sequence_number\":1,\"item_id\":\"msg_a\",\"output_index\":0,\"content_index\":0,\"delta\":\"Seven.\"}\n\n",
-        "data: {\"type\":\"response.completed\",\"sequence_number\":2,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"model\":\"gpt-4o\",\"status\":\"completed\",\"output\":[],\"tools\":[],\"parallel_tool_calls\":true,\"tool_choice\":\"auto\"}}\n\n",
+        "data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"model\":\"gpt-4o\",\"status\":\"in_progress\",\"output\":[],\"tools\":[],\"parallel_tool_calls\":true,\"tool_choice\":\"auto\"}}\n\n",
+        "data: {\"type\":\"response.output_item.added\",\"sequence_number\":1,\"output_index\":0,\"item\":{\"id\":\"msg_a\",\"type\":\"message\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"sequence_number\":2,\"item_id\":\"msg_a\",\"output_index\":0,\"content_index\":0,\"delta\":\"Seven.\"}\n\n",
+        "data: {\"type\":\"response.completed\",\"sequence_number\":3,\"response\":{\"id\":\"resp_a\",\"object\":\"response\",\"created_at\":1741476542,\"model\":\"gpt-4o\",\"status\":\"completed\",\"output\":[],\"tools\":[],\"parallel_tool_calls\":true,\"tool_choice\":\"auto\"}}\n\n",
         "data: [DONE]\n\n"
     );
     let model = serve(
@@ -292,9 +297,8 @@ async fn responses_discovery() {
     verify_discovery(&frames);
     let capture = model.finish().unwrap();
     assert_eq!(capture.line, "POST /v1/responses HTTP/1.1");
-    assert!(capture.body.contains("test_srv-lookup"));
+    verify_unique_tool(&capture.body);
     assert!(capture.body.contains("function"));
-    assert!(!capture.body.contains("hidden"));
     assert!(!capture.body.contains("server_url"));
     tasks.shutdown().await;
 }
@@ -309,8 +313,15 @@ fn verify_discovery(frames: &str) {
     );
     assert!(frames.contains("response.completed"));
     assert!(frames.contains("Reader"));
-    assert!(frames.contains("test_srv-lookup"));
-    assert!(!frames.contains("hidden"));
+    assert!(frames.find("response.created").unwrap() < added);
+    verify_unique_tool(frames);
+}
+
+fn verify_unique_tool(payload: &str) {
+    assert_eq!(payload.matches("test_srv-lookup").count(), 1);
+    assert!(payload.contains("Read first"));
+    assert!(!payload.contains("Read duplicate"));
+    assert!(!payload.contains("hidden"));
 }
 
 async fn responses_app(upstream: SocketAddr, model: SocketAddr) -> Router {
@@ -323,6 +334,8 @@ async fn responses_app(upstream: SocketAddr, model: SocketAddr) -> Router {
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let mut server: MCPServer = serde_json::from_str(r#"{"server_id":"test_srv","name":"test_srv","transport":"http","available_on_public_internet":true,"allow_all_keys":true}"#).unwrap();
     server.fields.url = Some(format!("http://{upstream}/read"));
+    server.fields.tool_name_to_display_name =
+        Some(BTreeMap::from([("alias".to_owned(), "lookup".to_owned())]));
     register(&state, server).await;
     app
 }

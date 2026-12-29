@@ -22,14 +22,17 @@ use betterlite_core::api::responses_mcp_events::{
     list_tools::{DiscoveredTool, ServerEntry, ToolAttribute, create_mcp_list_tools_events},
 };
 use betterlite_core::api::responses_mcp_selection::tools::{
-    McpToolConfig, filter_by_allowed_tools, proxy_path_mcp_name,
+    McpToolConfig, deduplicate_mcp_tools, filter_by_allowed_tools, proxy_path_mcp_name,
 };
 use betterlite_core::api::responses_mcp_tool_selection::should_auto_execute_tools;
 use betterlite_core::api::responses_parameters::mcp_headers::extract_mcp_headers;
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
-use betterlite_core::api::responses_stream_primitives::decode::decode_responses_stream_value;
 use betterlite_mcp::tools::schemas::{McpTool, mcp_tool_to_responses_api};
-use betterlite_models::decisions::Json;
+use betterlite_openai::api::responses_event_records::{
+    records::{KnownResponseEvent, ResponsesAPIStreamingResponse},
+    wire::decode_responses_event_record,
+};
+use betterlite_openai::api::responses_shapes::wire::WireDecodeLimits;
 use betterlite_server_mcp::mcp::ops_auth::HeaderInput;
 use betterlite_server_mcp::mcp::ops_gateway::backend::{GatewayBackend as _, ListingCall};
 use betterlite_server_mcp::mcp_path_routes::lookups::McpPathLookups as _;
@@ -115,14 +118,13 @@ pub(crate) async fn discover(
     let Some(ports) = backend(state, &name, &caller).await else {
         return Ok(None);
     };
-    let tools = list(&ports, &caller, name.into_owned(), &config, call).await?;
-    let filtered = filter_by_allowed_tools(
-        &tools,
-        &[config],
-        &ports.mcp.core.registry.prefixes.separator,
-    );
+    let names = [name.into_owned()];
+    let tools = list(&ports, &caller, &names, &config, call).await?;
+    let separator = &ports.mcp.core.registry.prefixes.separator;
+    let filtered = filter_by_allowed_tools(&tools, &[config], separator);
+    let (unique, _servers) = deduplicate_mcp_tools(&filtered, &names, separator);
     let server = transcode(tool)?;
-    plan(call, server, &filtered, generate()).map(Some)
+    plan(call, server, &unique, generate()).map(Some)
 }
 
 async fn backend(state: &Arc<ServerState>, name: &str, caller: &Caller) -> Option<Arc<Ports>> {
@@ -140,7 +142,7 @@ async fn backend(state: &Arc<ServerState>, name: &str, caller: &Caller) -> Optio
 async fn list(
     ports: &Ports,
     caller: &Caller,
-    name: String,
+    names: &[String],
     config: &McpToolConfig,
     call: &ResponsesCreateCall,
 ) -> Result<Vec<McpTool>, CreateError> {
@@ -157,7 +159,7 @@ async fn list(
         .map(|(key, value)| (key, SecretString::from(value)))
         .collect();
     let request = ListingCall {
-        names: Some(&[name]),
+        names: Some(names),
         headers: HeaderInput {
             auth: Some(&caller.auth),
             raw: &raw,
@@ -244,11 +246,21 @@ impl PayloadSource for AppStream {
         // The Responses iterator inserts discovery after the first output item opens.
         if !self.opened
             && let Ok(payload) = &result
-            && let Ok(Json::Object(fields)) =
-                decode_responses_stream_value(payload, &ApiLimits::default())
         {
-            self.opened = matches!(fields.get("type"), Some(Json::Text(name)) if name == "response.output_item.added");
+            let limits = ApiLimits::default();
+            let wire = WireDecodeLimits {
+                max_json_bytes: limits.max_json_bytes,
+                max_event_bytes: limits.max_event_bytes,
+                max_items: limits.max_items,
+            };
+            if let Ok(ResponsesAPIStreamingResponse::Known(event)) =
+                decode_responses_event_record(payload, wire)
+            {
+                self.opened = matches!(*event, KnownResponseEvent::OutputItemAdded(_));
+            }
         }
         Some(result)
     }
 }
+
+mod tests;
