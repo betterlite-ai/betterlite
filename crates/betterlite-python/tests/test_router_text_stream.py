@@ -34,18 +34,28 @@ def test_deployment_stream_options(*, override: bool | None) -> None:
         asyncio.run(check_stream_options(server, text.TEXT_MODEL, override=override))
 
 
-class ChatUsageHandler(text.TextHandler):
-    @override
-    def chat_stream(self) -> None:
+class UsageHandler(text.TextHandler):
+    def send_choices(self, delta: dict[str, JsonValue], finish: dict[str, JsonValue]) -> None:
         self.start_stream()
-        self.frame(text.chat_frame("hi", None))
-        self.frame(text.chat_frame(None, text.FINISH_REASON))
-        report = text.usage_frame()
-        report.update(model=text.CHAT_MODEL, object="chat.completion.chunk", id=text.CHAT_ID)
-        report["service_tier"] = "priority"
+        self.frame(delta)
+        self.frame(finish)
+
+    def finish_with_usage(self, report: dict[str, JsonValue]) -> None:
         self.frame(report)
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
+
+
+class ChatUsageHandler(UsageHandler):
+    @override
+    def chat_stream(self) -> None:
+        self.send_choices(text.chat_frame("hi", None), text.chat_frame(None, text.FINISH_REASON))
+        report = text.usage_frame()
+        report.update(
+            model=text.CHAT_MODEL, object="chat.completion.chunk", id=text.CHAT_ID,
+            service_tier="priority",
+        )
+        self.finish_with_usage(report)
 
 
 @pytest.mark.parametrize("override", [None, False])
@@ -117,11 +127,8 @@ async def check_extended_options(router: RouterEndpoints, options: dict[str, Jso
     chunks = [chunk async for chunk in stream.completion_stream]
     report = chunks[-1].model_dump()
     assert report["service_tier"] == "priority"
-    match report["usage"]:
-        case {"total_tokens": total}:
-            assert total == text.TOTAL_TOKENS
-        case _:
-            pytest.fail("missing usage")
+    usage = Usage.model_validate(report["usage"])
+    assert usage.total_tokens == text.TOTAL_TOKENS
 
 
 async def check_stream_options(
@@ -250,12 +257,12 @@ class LateUsageServer(text.TextServer):
         self.RequestHandlerClass = LateUsageHandler
 
 
-class LateUsageHandler(text.TextHandler):
+class LateUsageHandler(UsageHandler):
     @override
     def text_stream(self, prompts: list[str]) -> None:
-        self.start_stream()
-        self.frame(text.text_frame(0, prompts[0], None))
-        self.frame(text.text_frame(0, "", text.FINISH_REASON))
+        self.send_choices(
+            text.text_frame(0, prompts[0], None), text.text_frame(0, "", text.FINISH_REASON),
+        )
         match self.owner:
             case LateUsageServer(release=release):
                 if not release.wait(timeout=10):
@@ -267,9 +274,7 @@ class LateUsageHandler(text.TextHandler):
             "prompt_tokens": 3, "completion_tokens": 9, "total_tokens": 12,
             "completion_tokens_details": {"reasoning_tokens": REASONING_TOKENS}, "cost": 0.25,
         }
-        self.frame(report)
-        self.wfile.write(b"data: [DONE]\n\n")
-        self.wfile.flush()
+        self.finish_with_usage(report)
 
 
 def test_finish_before_late_usage() -> None:
