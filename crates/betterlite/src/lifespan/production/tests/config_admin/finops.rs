@@ -33,6 +33,7 @@ use super::super::support::{execute_sql, open_fixture};
 use super::{CALLBACKS, CONFIG, FIRST, Gateway};
 use crate::background_jobs::BackgroundJobInputs;
 use crate::background_jobs::ports::{ExportJob, SpendExportKind, VantageSetup};
+use crate::deployment_sync::callbacks::CallbackSetting;
 use crate::lifespan::tests::handoff_support::{Extra, Handoff, HandoffSetup, start_handoff};
 
 const LIST: &str = r#"{"callbacks":["vantage"]}"#;
@@ -147,6 +148,12 @@ impl Destinations {
         assert!(self.uploads.is_empty());
     }
 
+    fn webhook_config(&self, setting: &str) -> String {
+        GENERIC_VANTAGE
+            .replace("http://127.0.0.1:1", &self.environment)
+            .replace("success_callback", setting)
+    }
+
     async fn webhook(&mut self, app: &Gateway, id: &str) {
         let callbacks = app
             .started
@@ -200,9 +207,7 @@ async fn set_callbacks(store: &PostgresStore, settings: &str) {
 #[tokio::test]
 async fn webhook_and_vantage_coexist(#[case] setting: &str) {
     let mut targets = Destinations::listen().await;
-    let hook = GENERIC_VANTAGE
-        .replace("http://127.0.0.1:1", &targets.environment)
-        .replace("success_callback", setting);
+    let hook = targets.webhook_config(setting);
     let yaml = format!("{CONFIG}environment_variables:\n  DEFAULT_BATCH_SIZE: '1'\n{hook}");
     let app = targets.events(&yaml, SUCCESS).await;
     let store = &app.started.database.as_ref().unwrap().store;
@@ -344,6 +349,8 @@ struct AdminCallbacks {
 #[derive(Deserialize)]
 struct CallbackRow {
     name: String,
+    #[serde(default)]
+    read_only: bool,
 }
 
 async fn listed_callbacks(app: &Gateway) -> ListedCallbacks {
@@ -362,31 +369,59 @@ async fn listed_callbacks(app: &Gateway) -> ListedCallbacks {
     serde_json::from_slice(&bytes).unwrap()
 }
 
+#[rstest]
+#[case::success(
+    CallbackSetting::SuccessCallback,
+    r#"{"failure_callback":["vantage"]}"#
+)]
+#[case::failure(CallbackSetting::FailureCallback, SUCCESS)]
+#[case::general(CallbackSetting::Callbacks, SUCCESS)]
 #[tokio::test]
-async fn webhook_listing_uses_class() {
+async fn webhook_listing_uses_class(#[case] setting: CallbackSetting, #[case] database: &str) {
     let mut targets = Destinations::listen().await;
-    let hook = GENERIC_VANTAGE.replace("http://127.0.0.1:1", &targets.environment);
-    let yaml = format!("{CONFIG}{hook}");
-    let app = targets
-        .events(&yaml, r#"{"failure_callback":["vantage"]}"#)
-        .await;
-    // The resolved settings also request Vantage success, independently of the startup webhook.
+    let yaml = format!("{CONFIG}{}", targets.webhook_config(setting.name()));
+    let app = targets.events(&yaml, database).await;
+    // The resolved settings request both Vantage events independently of the startup webhook.
     assert_events(&app.started.vantage_loggers, true);
     let listed = listed_callbacks(&app).await;
     let webhook = String::from("GenericAPILogger");
     let vantage = String::from("vantage");
-    assert!(listed.success.contains(&webhook));
+    assert_eq!(
+        listed.success.contains(&webhook),
+        setting == CallbackSetting::SuccessCallback
+    );
+    assert_eq!(
+        listed.failure.contains(&webhook),
+        setting == CallbackSetting::FailureCallback
+    );
+    assert_eq!(
+        listed.success_and_failure.contains(&webhook),
+        setting == CallbackSetting::Callbacks
+    );
     assert!(!listed.success.contains(&vantage));
-    assert!(!listed.failure.contains(&webhook));
     assert!(!listed.failure.contains(&vantage));
     assert!(listed.success_and_failure.contains(&vantage));
-    assert!(!listed.success_and_failure.contains(&webhook));
-    let body = app.request(FIRST, CALLBACKS, "", StatusCode::OK).await;
-    let admin: AdminCallbacks = serde_json::from_slice(&body).unwrap();
-    assert!(admin.callbacks.iter().any(|row| row.name == vantage));
-    assert!(!admin.callbacks.iter().any(|row| row.name == webhook));
+    assert_admin_rows(&app).await;
     app.stop().await;
     targets.server.shutdown().await;
+}
+
+async fn assert_admin_rows(app: &Gateway) {
+    let body = app.request(FIRST, CALLBACKS, "", StatusCode::OK).await;
+    let admin: AdminCallbacks = serde_json::from_slice(&body).unwrap();
+    let configured = admin
+        .callbacks
+        .iter()
+        .filter(|row| row.name == "vantage")
+        .map(|row| row.read_only)
+        .collect::<Vec<_>>();
+    assert_eq!(configured, [false, false]);
+    assert!(
+        !admin
+            .callbacks
+            .iter()
+            .any(|row| row.name == "GenericAPILogger" || row.name == "generic_api")
+    );
 }
 
 #[tokio::test]
