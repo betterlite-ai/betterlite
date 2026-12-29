@@ -1,0 +1,42 @@
+name: delete-managed-gate
+config: |-
+  general_settings:
+    master_key: sk-test
+  router_settings: {num_retries: 0}
+  model_list:
+    - model_name: m
+      litellm_params: {model: openai/gpt-4o, api_base: "{{upstream}}/v1", api_key: sk-deploy}
+      model_info: {id: d}
+  litellm_settings: {require_managed_files: true}
+env: {}
+database:
+  seed:
+    users: [{user_id: user}]
+    keys:
+      - {token: sk-user, user_id: user, role: internal_user}
+upstream: []
+steps:
+  - request:
+      method: DELETE
+      path: "/files/f"
+      headers: {"authorization":"Bearer sk-test"}
+      body: null
+    compare: &rejected
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+  # The seeded ordinary key must pass authentication before the managed-ID check.
+  - request:
+      method: DELETE
+      path: "/openai/v1/files/gs://bucket/key"
+      headers: {"authorization":"Bearer sk-user"}
+      body: null
+    compare: *rejected
+  - request:
+      method: DELETE
+      path: "/v1/files/bGl0ZWxsbV9wcm94eTpm"
+      headers: {"authorization":"Bearer sk-test"}
+      body: null
+    compare: *rejected
