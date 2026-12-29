@@ -6,6 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use betterlite_redis::redis_client_factories::RedisClient;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
+use betterlite_redis::redis_connection_settings::model::nodes::ClusterNodeConfig;
+use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
+use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
@@ -13,8 +16,12 @@ use betterlite_secret_managers::secret_read_dispatch::SecretManagerClient;
 use betterlite_secret_managers::secret_read_dispatch::protocols::SyncSecretReader;
 use betterlite_test_ports::refused_port::RefusedPort;
 use futures_util::future::{Either, select};
+use redis::{Value, cmd};
+use rstest::rstest;
+use secrecy::ExposeSecret as _;
 use secrecy::SecretString;
-use tokio::net::TcpListener;
+use tokio::io::copy_bidirectional;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tracing::Level;
 
@@ -23,12 +30,13 @@ use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::{
     REDIS_CLUSTER_NODES, build_from_live_environment, build_usage_redis,
 };
+use crate::coord_redis_boot::env_refs::recheck_cluster;
 use crate::coord_redis_boot::error::CoordRedisError;
 use crate::coord_redis_boot::init::{buffer_redis, init_env_fallback};
 use crate::coord_redis_boot::settings::CoordinationLitellmSettings;
 use crate::coord_redis_boot::tests::support::{
-    PingOutcome, RecordingCaches, RecordingProbe, capture_async_logs, connection_verdict, messages,
-    params, settings, wiring,
+    PingFailures, PingOutcome, RecordingCaches, RecordingProbe, capture_async_logs,
+    connection_verdict, environment, messages, params, settings, wiring,
 };
 
 struct Rotation {
@@ -72,23 +80,22 @@ fn rotation(replies: &[Option<&str>]) -> (LiveSecrets, Arc<Rotation>) {
 }
 
 fn seeds(port: u16) -> String {
-    format!(r#"[{{"host":"127.0.0.1","port":{port}}}]"#)
+    let node = ClusterNodeConfig {
+        host: "127.0.0.1".to_owned(),
+        port: i64::from(port),
+    };
+    serde_json::to_string(&[node]).unwrap()
 }
 
 #[tokio::test]
 async fn live_probe_follows_rotation() {
     let (mut tasks, port) = working_cluster().await;
     let refused = RefusedPort::bind().unwrap();
-    let first = seeds(port);
-    let last = seeds(refused.address.port());
-    let replies = [
-        None,
-        Some(first.as_str()),
-        Some(&first),
-        Some(&first),
-        Some(&last),
-        Some(&last),
-    ];
+    let working = seeds(port);
+    let dead = seeds(refused.address.port());
+    let first = Some(working.as_str());
+    let last = Some(dead.as_str());
+    let replies = [None, first, first, first, last, last];
     let (secrets, reader) = rotation(&replies);
     let config = r#"{"host":"127.0.0.1"}"#;
     let response = connection_verdict(&secrets, config).await;
@@ -115,7 +122,7 @@ async fn live_probe_follows_rotation() {
     assert_eq!(record.health_check_interval, Some(25));
     assert_eq!(record.socket_keepalive, Some(true));
     assert!(record.isolation.is_some());
-    assert!(cache.admin.ping(None).await.is_err());
+    cache.admin.ping(None).await.unwrap_err();
     let mut workers = JoinSet::new();
     workers.spawn_blocking(move || cache.admin.sync_ping(None));
     assert!(workers.join_next().await.unwrap().unwrap().unwrap());
@@ -166,8 +173,13 @@ async fn live_url_seeds_sync_cluster() {
         [REDIS_CLUSTER_NODES; 6]
     );
     let mut workers = JoinSet::new();
-    workers.spawn_blocking(move || cache.admin.sync_ping(None));
-    assert!(workers.join_next().await.unwrap().unwrap().unwrap());
+    workers.spawn_blocking(move || {
+        assert!(cache.admin.sync_ping(None).unwrap());
+        // Only a cluster aggregates INFO by node. A direct URL would return a bulk string.
+        cache.transport.sync_client.query::<Value>(&cmd("INFO"))
+    });
+    let reply = workers.join_next().await.unwrap().unwrap().unwrap();
+    assert!(matches!(reply, Value::Map(nodes) if nodes.len() == 1));
     tasks.shutdown().await;
 }
 
@@ -195,12 +207,10 @@ async fn live_explicit_nodes_recheck() {
     let diagnostic = response.error.unwrap();
     assert!(diagnostic.contains(REDIS_CLUSTER_NODES));
     assert!(!diagnostic.contains("private-invalid-json"));
-    let reads = reader.reads.lock().unwrap();
-    assert!(reads.ends_with(&[
+    assert!(reader.reads.lock().unwrap().ends_with(&[
         "REDIS_AZURE_AD_TOKEN".to_owned(),
         REDIS_CLUSTER_NODES.to_owned()
     ]));
-    drop(reads);
     tasks.shutdown().await;
 }
 
@@ -243,4 +253,225 @@ async fn live_buffer_rejects_dead_seeds() {
             .iter()
             .any(|line| line.contains("could not build"))
     );
+}
+
+#[tokio::test]
+async fn live_client_read_overrides_a_working_pool() {
+    let (mut tasks, port) = working_cluster().await;
+    let refused = RefusedPort::bind().unwrap();
+    let dead = seeds(refused.address.port());
+    let (secrets, reader) = rotation(&[None, None, None, None, Some(&dead)]);
+    let direct = format!(r#"{{"host":"127.0.0.1","port":{port}}}"#);
+    let cache = build_usage_redis(&params(&direct), &wiring(), &secrets)
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.reads.lock().unwrap().as_slice(),
+        [REDIS_CLUSTER_NODES; 5]
+    );
+    assert!(cache.transport.pool.is_none());
+    assert!(matches!(
+        cache.transport.async_record,
+        RedisClient::Cluster(_)
+    ));
+    cache.admin.ping(None).await.unwrap_err();
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_missing_recheck_keeps_sync_nodes_only() {
+    let (mut tasks, port) = working_cluster().await;
+    let refused = RefusedPort::bind().unwrap();
+    let direct = refused.address.port();
+    let nodes = seeds(port);
+    let (secrets, reader) = rotation(&[None, Some(&nodes), None, None, None, None]);
+    let config = params(&format!(r#"{{"host":"127.0.0.1","port":{direct}}}"#));
+    let cache = build_usage_redis(&config, &wiring(), &secrets)
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.reads.lock().unwrap().as_slice(),
+        [REDIS_CLUSTER_NODES; 6]
+    );
+    assert_eq!(cache.redis_major_version, 8);
+    assert!(cache.transport.pool.is_some());
+    assert!(matches!(
+        cache.transport.async_record,
+        RedisClient::Direct(_)
+    ));
+    cache.admin.ping(None).await.unwrap_err();
+    let mut workers = JoinSet::new();
+    workers.spawn_blocking(move || cache.admin.sync_ping(None));
+    assert!(workers.join_next().await.unwrap().unwrap().unwrap());
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_explicit_nodes_are_preserved_for_the_async_client() {
+    let refused = RefusedPort::bind().unwrap();
+    let (mut tasks, port) = working_cluster().await;
+    let replacement = seeds(port);
+    let (secrets, reader) = rotation(&[Some(&replacement)]);
+    let original = seeds(refused.address.port());
+    let config = params(&format!(
+        r#"{{"startup_nodes":{original},"health_check_interval":11,"socket_keepalive":false,"socket_timeout":1.5,"redis_connect_func":"sync_only","client_name":"async_only","unsupported_option":1}}"#
+    ));
+    let cache = build_usage_redis(&config, &wiring(), &secrets)
+        .await
+        .unwrap();
+    assert_eq!(
+        reader.reads.lock().unwrap().as_slice(),
+        [REDIS_CLUSTER_NODES]
+    );
+    assert_eq!(cache.transport.family, RedisCacheFamily::Cluster);
+    assert_eq!(cache.redis_major_version, 8);
+    let RedisClient::Cluster(record) = &cache.transport.async_record else {
+        panic!("the original nodes select the async cluster");
+    };
+    assert_eq!(
+        record.startup_nodes[0].port,
+        i64::from(refused.address.port())
+    );
+    assert_eq!(record.socket_timeout, Some(1.5_f64));
+    assert_eq!(record.health_check_interval, Some(11));
+    assert_eq!(record.socket_keepalive, Some(false));
+    assert!(record.passthrough.contains_key("client_name"));
+    assert!(!record.passthrough.contains_key("redis_connect_func"));
+    assert!(!record.passthrough.contains_key("unsupported_option"));
+    cache.admin.ping(None).await.unwrap_err();
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_recheck_adds_the_tls_url_to_the_new_seeds() {
+    let (secrets, _reader) = rotation(&[Some(r#"[{"host":"replacement","port":"6378"}]"#)]);
+    let env = environment(&[
+        (REDIS_CLUSTER_NODES, r#"[{"host":"old","port":6377}]"#),
+        ("REDIS_URL", "rediss://user:secret@alternate:6379/0"),
+    ]);
+    let mut connection =
+        resolve_redis_kwargs(RedisOverrides::default(), ClientKind::Sync, &env).unwrap();
+    recheck_cluster(&mut connection, &secrets).await.unwrap();
+    let nodes = connection.startup_nodes.unwrap();
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(nodes[0].host, "replacement");
+    assert_eq!(nodes[0].port, 6378);
+    assert_eq!(nodes[1].host, "alternate");
+    assert_eq!(nodes[1].port, 6379);
+    assert_eq!(connection.ssl, Some(true));
+    assert_eq!(connection.username.as_deref(), Some("user"));
+    assert_eq!(connection.password.unwrap().expose_secret(), "secret");
+}
+
+#[rstest]
+#[case::nonzero_database(Some("redis://127.0.0.1:6379/1"))]
+#[case::unix(Some("redis+unix:///unused.sock"))]
+#[case::direct_only(None)]
+#[tokio::test]
+async fn live_empty_recheck_requires_a_cluster_url(#[case] url: Option<&str>) {
+    let (secrets, _reader) = rotation(&[Some("[]")]);
+    let mut env = environment(&[
+        (REDIS_CLUSTER_NODES, r#"[{"host":"old","port":6378}]"#),
+        ("REDIS_HOST", "direct"),
+    ]);
+    if let Some(address) = url {
+        env.insert("REDIS_URL".to_owned(), address.to_owned());
+    }
+    let mut connection =
+        resolve_redis_kwargs(RedisOverrides::default(), ClientKind::Sync, &env).unwrap();
+    let error = recheck_cluster(&mut connection, &secrets)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, CoordRedisError::MissingTarget));
+}
+
+#[tokio::test]
+async fn live_cluster_pool_validation_precedes_async_client_reads() {
+    let (mut tasks, port) = working_cluster().await;
+    let nodes = seeds(port);
+    let (secrets, reader) = rotation(&[None, Some(&nodes), None, Some("bad-seeds")]);
+    let failure = connection_verdict(&secrets, r#"{"host":"127.0.0.1"}"#).await;
+    assert_eq!(failure.status, "unhealthy");
+    assert!(failure.error.unwrap().contains(REDIS_CLUSTER_NODES));
+    assert_eq!(
+        reader.reads.lock().unwrap().as_slice(),
+        [REDIS_CLUSTER_NODES; 4]
+    );
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_sync_health_failure_after_discovery_keeps_async_client() {
+    let (mut tasks, port) = working_cluster().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let seed = seeds(listener.local_addr().unwrap().port());
+    // Let discovery learn the real slot owner, then reject new connections to the seed.
+    tasks.spawn(async move {
+        let (mut client, _peer) = listener.accept().await.unwrap();
+        let mut server = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut bridge = JoinSet::new();
+        bridge.spawn(async move {
+            let _copied = copy_bidirectional(&mut client, &mut server).await;
+        });
+        while let Ok((socket, _address)) = listener.accept().await {
+            drop(socket);
+        }
+    });
+    let active = seeds(port);
+    let last = Some(active.as_str());
+    let (secrets, reader) = rotation(&[None, Some(&seed), None, last, last, last]);
+    let mut wire = wiring();
+    let failures = Arc::new(PingFailures::default());
+    wire.hooks = Arc::<PingFailures>::clone(&failures);
+    let config = params(r#"{"host":"127.0.0.1"}"#);
+    let cache = build_usage_redis(&config, &wire, &secrets).await.unwrap();
+    assert_eq!(cache.redis_major_version, 8);
+    assert_eq!(
+        failures.0.lock().unwrap().as_slice(),
+        [(
+            "redis_sync_ping",
+            "Redis startup connection failed".to_owned()
+        )]
+    );
+    assert!(cache.admin.ping(None).await.unwrap());
+    assert!(cache.admin.ping(None).await.unwrap());
+    assert_eq!(
+        reader.reads.lock().unwrap().as_slice(),
+        [REDIS_CLUSTER_NODES; 6]
+    );
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_explicit_empty_nodes_allow_the_environment_url() {
+    let (mut tasks, port) = working_cluster().await;
+    let url = format!("redis://127.0.0.1:{port}");
+    let reader = manager(&[("REDIS_URL", &url)]);
+    let secrets = live_with_reader(reader, None, Arc::default());
+    let cache = build_usage_redis(&params(r#"{"startup_nodes":[]}"#), &wiring(), &secrets)
+        .await
+        .unwrap();
+    assert_eq!(cache.transport.family, RedisCacheFamily::Standalone);
+    assert!(matches!(cache.transport.async_record, RedisClient::Url(_)));
+    assert!(cache.admin.ping(None).await.unwrap());
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_selected_cluster_must_discover_the_replacement() {
+    let (mut tasks, port) = working_cluster().await;
+    let refused = RefusedPort::bind().unwrap();
+    let selected = seeds(port);
+    let replacement = seeds(refused.address.port());
+    let (secrets, reader) = rotation(&[Some(&selected), Some(&replacement)]);
+    let config = params(r#"{"host":"127.0.0.1"}"#);
+    assert!(matches!(
+        build_usage_redis(&config, &wiring(), &secrets).await,
+        Err(CoordRedisError::Build(_))
+    ));
+    assert_eq!(
+        reader.reads.lock().unwrap().as_slice(),
+        [REDIS_CLUSTER_NODES; 2]
+    );
+    tasks.shutdown().await;
 }

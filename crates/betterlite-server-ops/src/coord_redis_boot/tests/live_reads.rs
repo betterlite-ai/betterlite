@@ -13,7 +13,6 @@ use betterlite_redis::redis_cache_admin::info_parse::InfoValue;
 use betterlite_redis::redis_client_reuse::error::ClientReuseError;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::settings::ClientKind;
-use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
 use betterlite_redis::redis_connection_settings::secret_reads::{
     ENVIRONMENT_KWARGS, read_through_manager,
 };
@@ -44,10 +43,9 @@ use super::support::{
 };
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::{
-    build_from_live_environment, build_usage_redis, client_environment, fallback_request,
-    inferred_request, usage_reads,
+    build_from_live_environment, build_usage_redis, client_environment, usage_reads,
 };
-use crate::coord_redis_boot::env_refs::ReferenceRead;
+use crate::coord_redis_boot::env_refs::{ReferenceRead, inferred_request};
 use crate::coord_redis_boot::error::CoordRedisError;
 use crate::coord_redis_boot::init::{
     AdminPing, buffer_redis, init_env_fallback, init_from_config, init_from_db,
@@ -189,8 +187,15 @@ async fn live_fallback_does_not_restore_missing_numeric_references_during_replay
         Some(vec!["UNSET_PORT".to_owned()]),
         Arc::new(Mutex::new(env)),
     );
-    let (request, client) = fallback_request(&secrets).await.unwrap();
+    let (_, inferred) = read_through_manager(&secrets, inferred_request)
+        .await
+        .unwrap();
+    let (request, references) = inferred.unwrap();
+    let (resolved, client) = client_environment(&request, &secrets, &references, ClientKind::Sync)
+        .await
+        .unwrap();
     assert!(!client.contains_key("REDIS_PORT"));
+    assert!(resolved.port.is_none());
     assert_eq!(request.family, RedisCacheFamily::Standalone);
     assert_eq!(reader.reads.lock().unwrap().as_slice(), ["UNSET_PORT"]);
 }
@@ -437,7 +442,7 @@ async fn live_fallback_checks_the_response_timeout_even_with_a_connect_timeout()
         ("REDIS_SOCKET_TIMEOUT", "-51.25"),
     ]);
     let secrets = live_with_reader(reader, None, Arc::default());
-    let error = fallback_request(&secrets)
+    let error = build_from_live_environment(&wiring(), &secrets)
         .await
         .err()
         .expect("an invalid response timeout fails before connecting");
@@ -954,10 +959,9 @@ async fn live_fallback_reads_a_rotated_eager_name_for_each_override() {
         .lock()
         .unwrap()
         .insert(key.to_owned(), "current".to_owned());
-    let client = client_environment(&request, &secrets, references)
+    let (settings, _) = client_environment(&request, &secrets, &references, ClientKind::Async)
         .await
         .unwrap();
-    let settings = resolve_redis_kwargs(request.overrides, ClientKind::Async, &client).unwrap();
     assert_eq!(settings.password.unwrap().expose_secret(), "current");
     assert_eq!(settings.ssl_password.unwrap().expose_secret(), "previous");
     assert_eq!(reader.reads.lock().unwrap().as_slice(), [key; 3]);
