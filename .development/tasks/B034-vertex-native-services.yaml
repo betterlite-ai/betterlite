@@ -43,6 +43,7 @@ description: >-
   and prepared.rs as they are.
 scope:
   paths:
+    - "crates/betterlite-server/src/routes/managed_file.rs"
     - crates/betterlite-provider/Cargo.toml
     - crates/betterlite-provider/src/vertex_service_dispatch.rs
     - crates/betterlite-provider/src/vertex_service_dispatch/**
