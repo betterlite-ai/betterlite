@@ -68,6 +68,7 @@ async fn oneshot_prediction_uses_the_deployment_and_access_view() {
         .proxy_hook;
     *resources.logging.core.listed.write().unwrap() = Arc::from([Arc::clone(hook)]);
     let host = Host {
+        snapshot: state.shared.model_cost.load(),
         resources: Arc::new(resources),
         access: DeploymentView::default(),
         catalog: Some(catalog),
@@ -137,6 +138,7 @@ async fn oneshot_prediction_shares_usage_cache_and_catalog_prices() {
     Arc::get_mut(&mut state).unwrap().virtual_key_auth.clock = Arc::new(BillingTime);
     let prices = Prices(Arc::clone(state.cost_service.service.as_ref().unwrap()));
     let host = Host {
+        snapshot: state.shared.model_cost.load(),
         resources: Arc::new(Resources::new(&state, prices)),
         access: DeploymentView::default(),
         catalog: None,

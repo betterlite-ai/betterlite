@@ -16,11 +16,13 @@ use betterlite_router::strategy_registration::declarations::{Marker, declaration
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::strategy_registration::registry::{AdaptiveEntry, Registries, StrategyKey};
 use betterlite_router::strategy_registration::{Ports, StrategyRegistration};
+use betterlite_router_ports::classifier_ports::RouterClassifier;
 use rand::make_rng;
 use rand::rngs::StdRng;
 use tokio::sync::Mutex as AsyncMutex;
 
 use self::pending_classifier::pending_classifier;
+use crate::app::inference::router_calls::classifier::SlotClassifierRouter;
 use crate::app::inference::router_calls::route_embedder::RouterRouteEmbedder;
 use crate::routing::routing_value_store::wall_clock;
 use crate::server::ServerError;
@@ -82,15 +84,19 @@ impl LiveStrategies {
 
 // Router(model_list=...) at proxy start: one registration over the loaded config, then the persisted adaptive state
 pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
+    let classifier = Arc::new(RouterClassifier {
+        router: Arc::new(SlotClassifierRouter {
+            state: Arc::downgrade(state),
+        }),
+    });
     let live = Arc::new(LiveStrategies {
         registration: StrategyRegistration {
             ports: Ports {
                 embedder: Arc::new(RouterRouteEmbedder {
                     state: Arc::downgrade(state),
                 }),
-                // B10455 and B10489 fill the classifier completions; register_configured skips a router that needs one
-                classifier: None,
-                capability: None,
+                classifier: Some(Arc::<RouterClassifier>::clone(&classifier)),
+                capability: Some(classifier),
                 clock: wall_clock(),
                 // LiteLLM's AdaptiveRouter draws from the random module, which the OS seeds
                 sampler: || QualitySampler::Beta(Box::new(make_rng::<StdRng>())),

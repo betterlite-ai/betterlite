@@ -16,10 +16,12 @@ use chrono::{DateTime, Utc};
 use rstest::rstest;
 
 use crate::app::spend::mount;
+use crate::cost_service::CostServiceError;
 use crate::routes::tests::{ReplicaPair, empty_config, state_over};
 use crate::spend::startup::tests::with_runtime;
 use crate::state::ServerState;
 use crate::state::cost_service::SlotError;
+use betterlite_core::cost::completion::lookup::LookupError;
 
 use super::super::prometheus::{
     DailySpendFailure, DailySpendSource as _, PrometheusDailySpendSource, daily_spend_source,
@@ -156,10 +158,9 @@ async fn daily_spend_source_queries_the_configured_server(
 
 fn disable_estimates(state: &mut Arc<ServerState>) {
     let owned = Arc::get_mut(state).unwrap();
-    owned.cost_service.service = Err(SlotError::Bundled(CatalogError::TooLarge {
-        size: 2,
-        limit: 1,
-    }));
+    owned.cost_service.service = Err(SlotError::Service(CostServiceError::Lookup(
+        LookupError::Catalog(CatalogError::TooLarge { size: 2, limit: 1 }),
+    )));
 }
 
 #[rstest]
