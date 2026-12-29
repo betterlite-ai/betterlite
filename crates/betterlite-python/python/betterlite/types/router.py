@@ -247,22 +247,22 @@ class DeploymentCatalog:
         self.patterns = PatternIndex()
         self.team_patterns: dict[str, PatternIndex] = {}
         source = _INPUT.validate_json(settings)
-        if (rows := source.get("model_list")) is not None:
-            ids = source.get("generated_ids")
-            for row, key in zip(rows, ids if ids is not None else [None] * len(rows), strict=True):
-                self._expand(row, key)
+        ids = iter(keys if (keys := source.get("generated_ids")) is not None else ())
+        for entry in source["model_list"] if "model_list" in source else ():
+            self._expand(entry, ids)
         for index in (self.patterns, *self.team_patterns.values()):
             ordered = sorted(index.patterns, key=_specificity, reverse=True)
             index.patterns = {key: index.patterns[key] for key in ordered}
 
-    def _expand(self, entry: dict[str, JsonValue], generated: str | None) -> None:
+    def _expand(self, entry: dict[str, JsonValue], ids: Iterator[str | None]) -> None:
         self.names.add(group := _TEXT.validate_python(entry.pop("model_name")))
         params = _FIELDS.validate_python(entry.pop("litellm_params"))
-        raw_info = entry.pop("model_info", None)
+        raw_info, generated = entry.pop("model_info", None), next(ids, None)
         info: dict[str, JsonValue] = {} if raw_info is None else _FIELDS.validate_python(raw_info)
-        if info.get("id") is None:
-            info["id"] = generated if generated is not None else deployment_id(group, params)
-        for expanded in _organizations(params):
+        shared = info["id"] if "id" in info else generated or deployment_id(group, params)
+        for i, expanded in enumerate(_organizations(params)):
+            uid = shared if shared is not None else (next(ids, None) if i else generated)
+            info["id"] = _router_types.ModelInfo().id if uid is None else uid
             row_info, info = info, _price_model(info, expanded)
             if not _active(row_info):
                 continue

@@ -844,11 +844,10 @@ def test_build_rate_inheritance() -> None:
 @pytest.mark.parametrize("key", ["priced-organizations", None])
 def test_build_priced_orgs(key: str | None) -> None:
     entry: dict[str, JsonValue] = {
-        "model_name": "priced",
+        "model_name": "priced", "model_info": {"id": key},
         "litellm_params": {
             "model": GOOD_MODEL, "organization": ["x", "y"], "input_cost_per_token": 0.007,
         },
-        "model_info": {"id": key},
     }
     with discarding(REFERENCE.Router([entry])) as reference:
         router = Router([entry])

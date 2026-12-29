@@ -3,7 +3,7 @@ import inspect
 import json
 import os
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from typing import Final, Literal, TypeAlias
 
@@ -176,7 +176,7 @@ def _deployment_param(key: str, value: CallValue) -> JsonValue:
             return table.logit_bias_value(value) if bias else JSON.validate_python(value)
 
 
-def _deployments(row: _InputRow, latencies: dict[str, int] | None) -> Iterator[_InputRow]:
+def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> None:
     params = row["litellm_params"]
     for key, value in params.items():
         match value:
@@ -184,20 +184,15 @@ def _deployments(row: _InputRow, latencies: dict[str, int] | None) -> Iterator[_
                 if key == "model" and latencies is not None:
                     latencies[value] = 0
                 if value.startswith("os.environ/"):
-                    raw = os.environ.get(name := value.removeprefix("os.environ/"))
+                    name = value.removeprefix("os.environ/")
+                    raw = os.environ.get(name)
                     flag = raw is not None and raw.strip().lower() in ("true", "false")
                     params[key] = env_bool(name) if flag else raw
             case object():
                 pass
-    match row.get("model_info"), params.get("organization"):
-        case {"id": None}, [str(), *_]:
-            for org in TypeAdapter(list[str]).validate_python(params["organization"]):
-                yield {**row, "litellm_params": {**params, "organization": org}}
-        case object():
-            yield row
 
 
-def _identity(row: _InputRow, ids: Counter[str]) -> str | None:
+def _identities(row: _InputRow, ids: Counter[str]) -> list[str | None]:
     group, params, source = row["model_name"], row["litellm_params"], row.get("model_info")
     generated = deployment_id(group, params) if source is None or "id" not in source else None
     for key, value in params.items():
@@ -205,10 +200,9 @@ def _identity(row: _InputRow, ids: Counter[str]) -> str | None:
     if source is None or params.get("organization") == []:
         if source is not None:
             row["model_info"] = {"id": source.get("id")}
-        return generated
+        return [generated]
     model = ModelInfo.model_validate(source)
-    info = model.model_dump(mode="json", exclude_none=True, exclude_unset=True)
-    row["model_info"] = info
+    info = row["model_info"] = model.model_dump(mode="json", exclude_none=True, exclude_unset=True)
     if info.get("db_model") is not True and ptu_pricing(info, group):
         if source.get("id") in (None, ""):
             hint = "shown by GET /model/info" if generated is None else generated
@@ -217,7 +211,12 @@ def _identity(row: _InputRow, ids: Counter[str]) -> str | None:
             raise ValueError(f"PTU model {group!r} has a duplicate model_info.id {info['id']!r}")
     if source.get("id") is None:
         del info["id"]
-    return model.id if "id" in source and source["id"] is None else generated
+    match source, params.get("organization"):
+        case {"id": None}, list() as names:
+            info["id"] = None
+            return [ModelInfo().id for _name in names]
+        case object():
+            return [model.id if "id" in source and source["id"] is None else generated]
 
 
 def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
@@ -273,9 +272,10 @@ def settings_text(
         rows = _ROWS.validate_python(model_list)
         declared = Counter(str(uid) for row in rows if (info := row.get("model_info")) is not None
                            and (uid := info.get("id")) is not None)
-        entries = [entry for row in rows for entry in _deployments(row, latencies)]
-        fields["generated_ids"] = [_identity(row, declared) for row in entries]
-        fields["model_list"] = entries
+        for row in rows:
+            _prepare_deployment(row, latencies)
+        fields["generated_ids"] = [uid for row in rows for uid in _identities(row, declared)]
+        fields["model_list"] = rows
     defaults = call_values({} if default_litellm_params is None else default_litellm_params)
     if attempt_timeout is not None:
         defaults["stream_timeout"] = attempt_timeout

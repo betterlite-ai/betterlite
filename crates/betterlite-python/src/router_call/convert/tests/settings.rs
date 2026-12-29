@@ -558,24 +558,28 @@ fn settings_ptu_ids() {
     use betterlite_router::catalog_updates::entries::deployment_inputs;
 
     let settings = r#"{
-        "generated_ids": ["python-hash", null],
+        "generated_ids": ["one", "two", "python-hash", null],
         "model_list": [
-            {"model_name":"chat",
-             "litellm_params":{"model":"openai/gpt-4o","response_format":{"type":"json_object"}},
-             "model_info":{"supported_environments":["development"]}},
-            {"model_name":"chat",
-             "litellm_params":{"model":"openai/gpt-4o","response_format":{"type":"json_object"}},
-             "model_info":{"supported_environments":["production"],"id":"python-hash",
-                 "team_id":"tenant","ptu_count":1,"cost_per_ptu_per_hour":4,
-                 "ptu_effective_from":"2025-01-01T00:00:00Z"}}
+            {"model_name":"db","litellm_params":{"model":"gpt-4o","organization":[null,"west"]},
+             "model_info":{"id":null,"db_model":true}},
+            {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o"}},
+            {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o"},
+             "model_info":{"id":"python-hash","ptu_count":1,"cost_per_ptu_per_hour":4,
+                           "team_id":"tenant","ptu_effective_from":"2025-01-01T00:00:00Z"}}
         ]
     }"#;
     let parts = parse_settings(settings).parts;
-    assert_eq!(parts.generated_ids, [Some("python-hash".to_owned()), None]);
     let inputs = deployment_inputs(&parts.entries, &parts.generated_ids);
-    let [development, production] = inputs.as_slice() else {
-        panic!("expected both rows before environment filtering");
+    let [east, west, development, production] = inputs.as_slice() else {
+        panic!("expected both organizations and both environments");
     };
+    assert_eq!(east.model_info.get("id"), Some(&json(r#""one""#)));
+    assert_eq!(west.model_info.get("id"), Some(&json(r#""two""#)));
+    assert_eq!(east.litellm_params.get("organization"), Some(&Json::Null));
+    let org = json(r#""west""#);
+    assert_eq!(west.litellm_params.get("organization"), Some(&org));
+    assert_eq!(east.declared_id, None);
+    assert_eq!(west.declared_id, None);
     let effective = Json::Text("python-hash".to_owned());
     assert_eq!(development.model_info.get("id"), Some(&effective));
     assert_eq!(production.model_info.get("id"), Some(&effective));
@@ -590,12 +594,12 @@ fn settings_generated_id_shape() {
     let row = r#""model_list":[{"model_name":"m","litellm_params":{}}]"#;
     let invalid = format!(r#"{{{row},"generated_ids":[1]}}"#);
     let missing = format!(r#"{{{row},"generated_ids":[]}}"#);
-    let length = "one value per model_list entry";
+    let expected = "one string or null per native model_list entry";
     assert_field_errors(&[
         (r#"{"generated_ids":false}"#, "generated_ids", "a list"),
-        (&invalid, "generated_ids", "a list of strings or nulls"),
-        (r#"{"generated_ids":["extra"]}"#, "generated_ids", length),
-        (&missing, "generated_ids", length),
+        (&invalid, "generated_ids", expected),
+        (r#"{"generated_ids":["extra"]}"#, "generated_ids", expected),
+        (&missing, "generated_ids", expected),
     ]);
 }
 

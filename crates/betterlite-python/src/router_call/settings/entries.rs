@@ -1,3 +1,5 @@
+use std::mem::take;
+
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
@@ -11,25 +13,22 @@ pub(super) fn generated_ids(
     let Some(items) = field::<ListValue>(fields, "generated_ids")? else {
         return Ok(Vec::new());
     };
+    let invalid = ConvertError::Field {
+        field: "generated_ids",
+        expected: "one string or null per native model_list entry",
+    };
     if items.len() != count {
-        return Err(ConvertError::Field {
-            field: "generated_ids",
-            expected: "one value per model_list entry",
-        });
+        return Err(invalid);
     }
     items
         .into_iter()
         .map(|item| match item {
-            Json::Null => Ok(None),
-            Json::Text(id) => Ok(Some(id)),
-            Json::Number(_) | Json::Bool(_) | Json::Object(_) | Json::List(_) => {
-                Err(ConvertError::Field {
-                    field: "generated_ids",
-                    expected: "a list of strings or nulls",
-                })
-            }
+            Json::Null => Some(None),
+            Json::Text(id) => Some(Some(id)),
+            Json::Number(_) | Json::Bool(_) | Json::Object(_) | Json::List(_) => None,
         })
-        .collect()
+        .collect::<Option<_>>()
+        .ok_or(invalid)
 }
 
 pub(super) fn model_entries(fields: &JsonObject) -> Result<Vec<ModelEntry>, ConvertError> {
@@ -38,7 +37,19 @@ pub(super) fn model_entries(fields: &JsonObject) -> Result<Vec<ModelEntry>, Conv
     };
     let mut entries = Vec::with_capacity(items.len());
     for item in items {
-        entries.push(entry_of(item)?);
+        let mut entry = entry_of(item)?;
+        // An explicit null gets a fresh Python UUID per organization, unlike a missing ID.
+        if let Some(Json::Null) = entry.model_info.get("id")
+            && let Some(Json::List(names)) = entry.litellm_params.get_mut("organization")
+            && !names.is_empty()
+        {
+            for name in take(names) {
+                entry.litellm_params.insert("organization".to_owned(), name);
+                entries.push(entry.clone());
+            }
+        } else {
+            entries.push(entry);
+        }
     }
     Ok(entries)
 }
