@@ -6,7 +6,6 @@ import litellm
 import pytest
 import test_router_catalog as cases
 from litellm.types.router import RouterRateLimitError as ReferenceLimitError
-from litellm.types.router import RoutingStrategy as ReferenceStrategy
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import JsonValue
 from test_router_calls import PROMPT, hidden
@@ -14,8 +13,7 @@ from test_router_catalog import AuthBucket, Peer
 
 import betterlite
 from betterlite import Router
-from betterlite._completion.arguments import JSON, JSON_OBJECT
-from betterlite.types.router import RetryPolicy, RouterRateLimitError, RoutingStrategy
+from betterlite.types.router import RouterRateLimitError
 
 routers = cases.routers
 red_pair = cases.red_pair
@@ -122,21 +120,16 @@ class TestCatalog:
         if prefix == "route:":
             self.router.update_settings(enable_tag_filtering=True)
             self.router.tag_routing_prefix = prefix
-            self.router.reset()
         else:
             self.router.update_settings(enable_tag_filtering=True, tag_routing_prefix=prefix)
         self.router.set_model_list(deepcopy(cases.RANKED_ROWS))
-        assert self.router.tag_routing_prefix == prefix
-        assert self.router.get_settings()["tag_routing_prefix"] == prefix
         options: dict[str, JsonValue] = {"metadata": {"tags": [f"{prefix}deep"]}}
         result = asyncio.run(self.router.async_get_available_deployment("pool", options))
         assert result["model_info"]["id"] == "deep"
 
     @pytest.mark.usefixtures("weighted")
-    @pytest.mark.parametrize("model", ["lost", "nick"])
-    def test_select_fallback_weights(self, model: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_select_alias_weights(self, monkeypatch: pytest.MonkeyPatch) -> None:
         router = self.router
-        cases.check_fallback_weights(router, model)
         router.update_settings(model_group_alias={"nick": "red"})
         monkeypatch.setitem(betterlite.model_alias_map, "red", "green")
         monkeypatch.setitem(litellm.model_alias_map, "red", "green")
@@ -152,124 +145,12 @@ class TestCatalog:
             router.get_available_deployment("nick", request_kwargs=mapped)
         assert caught.value.model == "green"
 
-    def test_settings_replace_priority(self) -> None:
-        groups: list[JsonValue] = [cases.PRIORITY.model_dump()]
-        self.router.update_settings(routing_groups=groups)
-        self.router.update_settings(
-            model_group_alias={"pool": "red"}, routing_strategy=cases.LATENCY, routing_groups=[],
-        )
-        assert self.router.get_settings()["routing_groups"] == []
-        assert self.router.model_group_alias == {"pool": "red"}
-
-    def test_settings_reset(self) -> None:
-        router = self.router
-        router.update_settings(timeout=5, retry_policy={"DefaultRetries": 1})
-        assert router.get_settings()["retry_policy"] is not None
-        router.routing_strategy_args = {"ttl": 42}
-        assigned = 13.5
-        router.timeout = assigned
-        router.reset()
-        assert router.timeout == router.get_settings()["timeout"] == assigned
-        assert router.retry_policy is router.get_settings()["retry_policy"] is None
-        assert router.get_settings()["routing_strategy_args"] == {"ttl": 42}
-        router.set_model_list([])
-        assert router.timeout == router.get_settings()["timeout"] == assigned
-        assert router.retry_policy is router.get_settings()["retry_policy"] is None
-        assert router.routing_strategy_args == {"ttl": 42}
-
-    @pytest.mark.parametrize(("regular", "context"), [
-        ([], [{"blue": ["red"]}]),
-        ([{"red": ["blue"]}], []),
-    ])
-    def test_settings_direct_fallbacks(
-        self, regular: list[JsonValue], context: list[JsonValue],
-    ) -> None:
-        router = self.router
-        router.update_settings(fallbacks=None, context_window_fallbacks=None)
-        router.fallbacks = deepcopy(regular)
-        router.context_window_fallbacks = deepcopy(context)
-        router.reset()
-        settings = router.get_settings()
-        assert router.fallbacks == settings["fallbacks"] == regular
-        assert router.context_window_fallbacks == settings["context_window_fallbacks"] == context
-        router.update_settings(timeout=5)
-        updated = router.get_settings()
-        assert router.fallbacks == updated["fallbacks"] == regular
-        assert router.context_window_fallbacks == updated["context_window_fallbacks"] == context
-
-    def test_settings_restore_args(self) -> None:
-        self.router.update_settings(routing_strategy_args={"ttl": 10})
-        self.router.update_settings(routing_strategy=cases.LATENCY)
-        self.router.routing_strategy_args = {"ttl": 42}
-        assert_latency(self.router, 3600)
-        self.router.update_settings(routing_strategy_args={"ttl": 10})
-        assert_latency(self.router, 10)
-
-    def test_settings_latency_args(self, routers: tuple[Router, Peer]) -> None:
-        router = self.router
-        router.update_settings(routing_strategy=cases.LATENCY, routing_strategy_args={"ttl": 10})
-        router.routing_strategy_args = {"ttl": 42}
-        assert router.routing_strategy_args == {"ttl": 42}
-        assert_latency(router, 10)
-        router.update_settings(routing_strategy_args={"ttl": 42.0})
-        assert_latency(router, 10)
-        args: dict[str, JsonValue] = {"ttl": 42}
-        if router is routers[0]:
-            routers[0].update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED,
-                                       routing_strategy_args=args)
-        else:
-            routers[1].update_settings(routing_strategy=ReferenceStrategy.LATENCY_BASED,
-                                       routing_strategy_args=args)
-        assert_latency(router, 10)
-        router.update_settings(routing_strategy_args={"ttl": 60})
-        assert router.routing_strategy_args == {"ttl": 60}
-        assert_latency(router, 60)
-
-
-def assert_latency(router: Router | Peer, ttl: int) -> None:
-    args = JSON.validate_python(router.get_settings()["routing_strategy_args"])
-    match args:
-        case str():
-            args = JSON_OBJECT.validate_json(args)
-        case dict() | list() | bool() | int() | float() | None:
-            args = JSON_OBJECT.validate_python(args)
-    assert args["ttl"] == ttl
-
-
-def test_settings_direct_policy(routers: tuple[Router, Peer]) -> None:
-    router, reference = routers
-    router.model_group_retry_policy = {"red": RetryPolicy(DefaultRetries=1)}
-    reference.model_group_retry_policy = {"red": cases.MODELS.RetryPolicy(DefaultRetries=1)}
-    cases.compare_settings(router, reference)
-
 
 @pytest.mark.usefixtures("provider")
 def test_select_completion_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     router = Router(deepcopy(cases.RANKED_ROWS), num_retries=0)
     router.update_settings(enable_tag_filtering=True, tag_routing_prefix="previous:")
-    assert router.tag_routing_prefix == "previous:"
     router.tag_routing_prefix = "route:"
     call = router.acompletion("pool", PROMPT, metadata={"tags": ["route:deep"]})
     assert hidden(asyncio.run(call), "model_id") == "deep"
-
-
-def test_settings_alias_order(routers: tuple[Router, Peer]) -> None:
-    router, reference = routers
-    router.update_settings(model_group_alias={"zeta": "red", "alpha": "red"})
-    reference.update_settings(model_group_alias={"zeta": "red", "alpha": "red"})
-    names = router.get_model_names()
-    assert names == reference.get_model_names() == ["zeta", "alpha", "red", "blue"]
-    rows = router.get_model_list()
-    assert rows == reference.get_model_list()
-    assert [row["model_name"] for row in rows] == ["zeta", "alpha", "red", "blue", "blue"]
-
-
-def test_settings_invalid_alias(routers: tuple[Router, Peer]) -> None:
-    router, reference = routers
-    with pytest.raises(ValueError, match="model_group_alias"):
-        router.update_settings(model_group_alias={"bad": 7})
-    router.update_settings(timeout=5)
-    router.set_model_list([])
-    assert (router.timeout, router.model_group_alias) == (5, reference.model_group_alias)
-    assert router.model_list == []

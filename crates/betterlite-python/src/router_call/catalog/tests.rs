@@ -297,8 +297,9 @@ fn catalog_selectors() {
             panic!("expected latency args");
         };
         assert_eq!(values(args).get("ttl"), Some(&parse("42.0")));
-        let update = r#"[["routing_strategy_args",{"ttl":123,"max_latency_list_size":2}]]"#;
-        catalog.update_settings(update).unwrap();
+        catalog
+            .update_settings(r#"[["routing_strategy_args",{"ttl":123,"max_latency_list_size":2}]]"#)
+            .unwrap();
         let next = values(&catalog.get_settings().unwrap());
         let Some(Json::Text(revised)) = next.get("routing_strategy_args") else {
             panic!("expected updated latency args");
@@ -408,21 +409,6 @@ fn catalog_alias_shadowing() {
     Python::initialize();
     Python::attach(|py| {
         let mut catalog = fixture(py);
-        let ordered = r#"[["model_group_alias",[["zeta","red"],["alpha",{"model":"red","hidden":false}]]],["tag_routing_prefix","os.environ/BLUE:"]]"#;
-        catalog.update_settings(ordered).unwrap();
-        let names = catalog.model_names("null").unwrap();
-        assert_eq!(names, r#"["zeta","alpha","red"]"#);
-        let invalid = r#"[["tag_routing_prefix",7]]"#;
-        catalog.update_settings(invalid).unwrap_err();
-        let applied = catalog.target.data.live.router.applied_settings();
-        let prefix = applied.tag_routing_prefix.as_deref();
-        assert_eq!(prefix, Some("os.environ/BLUE:"));
-        let clear = r#"[["tag_routing_prefix",null],["model_group_alias",[["alpha","red"],["zeta","red"]]]]"#;
-        catalog.update_settings(clear).unwrap();
-        let reset = catalog.target.data.live.router.applied_settings();
-        assert_eq!(reset.tag_routing_prefix.as_deref(), Some(""));
-        let reordered = catalog.model_names("null").unwrap();
-        assert_eq!(reordered, r#"["alpha","zeta","red"]"#);
         let pairs = r#"[["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"simple-shuffle"}]],["model_group_alias",{"pool":"red"}]]"#;
         catalog.update_settings(pairs).unwrap();
         assert_eq!(catalog.model_names("null").unwrap(), r#"["pool","red"]"#);

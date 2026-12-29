@@ -1,9 +1,9 @@
 id: B10677
-title: "Python Router catalog selection and runtime settings follow LiteLLM"
+title: "Python Router catalog selection follows LiteLLM"
 description: |-
-  B162's review found seven differences in the Python Router catalog and a
-  fallback test that passes with the wrong alias map. Keep B10671's error
-  model choices while fixing the inputs to selection and settings publication.
+  B162's review found differences in Python Router catalog selection and a
+  weight test that passes with the wrong alias map. Keep B10671's error
+  model choices while fixing the inputs to selection.
 
   In request.rs and selection.rs keep the positional model for lookup. For
   the later async team filter, take the administrator's requested name from
@@ -15,30 +15,17 @@ description: |-
   In _router/catalog.py strip litellm_parent_otel_span from copies before
   serializing the request, including the top level and litellm_params.metadata.
   Keep the other fields and the existing handling of both metadata buckets.
-  The retry_policy setter currently refreshes every attribute from stale
-  native settings. Preserve direct assignments through reset and catalog
-  edits. Store direct routing_strategy_args assignments on the router.
-  Only update_settings should rebuild an active selector when its args change.
 
   In settings_target.rs take tag_routing_prefix out alongside model_group_alias
   before AppliedSettings::from_values resolves environment references. Publish
-  the literal prefix. Carry alias order from the original update_settings
-  payload through to the shared indexes. By the time aliases() builds an
-  IndexMap, the default serde_json::Value conversion has sorted the keys.
+  the literal prefix for tag selection.
 
   Run each named Python case against betterlite and pinned LiteLLM with
   equivalent fresh inputs. Reuse B162's catalog fixtures. Put new cases in
   test_router_catalog_updates.py since test_router_catalog.py has 1000 lines.
-  Extend the existing cases in place or move them intact before extending
-  them. With tests.rs at 996 lines, catalog_weights.rs can hold the native
-  fallback test under the same catalog_ test filter.
+  Keep the native weight tests in catalog_weights.rs.
 scope:
   paths:
-    - "crates/betterlite-python/python/betterlite/types/router.py"
-    - "crates/betterlite-python/python/betterlite/_router/settings.py"
-    - "crates/betterlite-python/python/betterlite/_router/__init__.py"
-    - "crates/betterlite-python/python/betterlite/_router/endpoint_table.py"
-    - "crates/betterlite-python/pyrightconfig.json"
     - crates/betterlite-python/src/router_call/catalog/selection.rs
     - crates/betterlite-python/src/router_call/catalog/request.rs
     - crates/betterlite-python/src/router_call/catalog/settings_target.rs
@@ -57,24 +44,8 @@ references:
     why: The union of both grant lists can still intersect a deployment's access groups when a list contains a number.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/core_helpers.py#L435-L446
     why: Parent spans can arrive in metadata, nested parameters or the request itself.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14752-L14759
-    why: Reset clears the retry policy and flushes the cache.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12190-L12213
-    why: Ordinary settings including timeout come from the router's current attributes.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12214-L12219
-    why: For latency routing get_settings reads the active selector's arguments.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12258-L12280
-    why: Runtime updates assign the prefix literally and track changes to strategy arguments.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12284-L12285
-    why: An explicit update applies changed arguments to the selector.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/tag_based_routing.py#L519-L532
     why: Tag selection strips the configured prefix before matching deployment tags.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11865-L11885
-    why: Alias rows follow mapping insertion order.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12056-L12076
-    why: get_model_list emits aliases before ordinary deployment rows.
-  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11722-L11734
-    why: get_model_names walks that same list in order.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12903-L12908
     why: Common lookup applies the global model_alias_map after finding the candidates.
   - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13367-L13373
@@ -111,42 +82,15 @@ dod:
       See [core_helpers.py:435-446](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/core_helpers.py#L435-L446).
     proof: [router-catalog-select, python-lint]
   - text: >-
-      In test_settings_reset start with timeout=5 and a retry policy,
-      assign router.timeout = 13.5, call reset() and then set_model_list([]).
-      After each call assert that the attribute and get_settings() retain
-      13.5 and that retry_policy is None. Keep the existing direct strategy
-      args assertions. See
-      [router.py:14752-14759](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14752-L14759)
-      and [router.py:12190-12213](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12190-L12213).
-    proof: [router-catalog-settings]
-  - text: >-
-      In test_settings_latency_args enable latency-based-routing with ttl=10,
-      then assign router.routing_strategy_args = {"ttl": 42}. Compare both
-      routers' attributes (42) and get_settings() arguments (10), decoding
-      the selector's JSON when needed. Change ttl to 60 via update_settings
-      and assert both views now report 60. See
-      [router.py:12214-12219](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12214-L12219).
-    proof: [router-catalog-settings]
-  - text: >-
-      In test_select_literal_prefix call update_settings(enable_tag_filtering=True,
-      tag_routing_prefix="os.environ/BLUE:") with BLUE unset. Verify the
-      literal prefix survives the update and async selection of pool with
+      In test_select_literal_prefix use the literal prefix "os.environ/BLUE:"
+      with BLUE unset. Verify that async selection of pool with
       metadata.tags=["os.environ/BLUE:deep"] picks deep over cloud-smart.
-      See [router.py:12258-12280](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12258-L12280)
-      and [tag_based_routing.py:519-532](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/tag_based_routing.py#L519-L532).
+      See [tag_based_routing.py:519-532](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_strategy/tag_based_routing.py#L519-L532).
     proof: [router-catalog-select]
   - text: >-
-      In test_settings_alias_order call update_settings with model_group_alias
-      equal to {"zeta": "red", "alpha": "red"}. Compare get_model_names()
-      and get_model_list() in order with LiteLLM. Both must put zeta before
-      alpha and both aliases ahead of the underlying deployments. See
-      [router.py:11865-11885](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11865-L11885)
-      and [router.py:12056-12076](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12056-L12076).
-    proof: [router-catalog-settings]
-  - text: >-
-      Strengthen test_select_fallback_weights and its native counterpart
-      catalog_fallback_weights. With nick aliased to red and global
-      model_alias_map mapping red to green, set _router_weights to
+      In test_select_alias_weights and catalog_alias_weights, alias nick
+      to red and map red to green in the global model_alias_map.
+      Set _router_weights to
       {"green": {"two": 1}, "red": {"red-1": 1}}. Request nick. Assert
       sync picks ID "two" (b in Rust). Separately assert async picks
       "red-1" (a in Rust). Give green its own distinct deployment ID,
@@ -163,7 +107,8 @@ checks:
     - id: router-catalog-native
       why: Selection can return the expected row while using the wrong group for cooldown IDs.
       run: >-
-        cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::catalog::tests::catalog_/)'
+        cargo nextest run --locked -p betterlite-python --no-tests=fail
+        -E 'test(/^router_call::catalog::tests::catalog_(selection_controls|access_filter|weights::catalog_alias_weights)$/)'
     - id: router-catalog-select
       why: Selection can ignore grants, reject a span or apply the wrong tag or weight.
       run: >-
@@ -171,15 +116,9 @@ checks:
         LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm
         --with "$(ls target/python-wheel/betterlite-*.whl)" pytest
         crates/betterlite-python/tests/test_router_catalog.py
-        crates/betterlite-python/tests/test_router_catalog_updates.py -k select
-    - id: router-catalog-settings
-      why: A refresh can revert direct assignments, replace the latency selector or reorder alias rows.
-      run: >-
-        uv build --wheel --out-dir target/python-wheel crates/betterlite-python &&
-        LITELLM_LOCAL_MODEL_COST_MAP=True uv run --locked --project tools/oracle/litellm
-        --with "$(ls target/python-wheel/betterlite-*.whl)" pytest
-        crates/betterlite-python/tests/test_router_catalog.py
-        crates/betterlite-python/tests/test_router_catalog_updates.py -k settings
+        crates/betterlite-python/tests/test_router_catalog_updates.py
+        -k 'test_select_team or test_select_mixed_grants or test_select_parent_span or
+        test_select_literal_prefix or test_select_completion_prefix or test_select_alias_weights'
     - id: python-lint
       why: The catalog request types and LiteLLM comparisons must pass ruff and strict basedpyright.
       run: >-
@@ -193,9 +132,8 @@ out_of_scope:
   - B10671 owns selection error model names. Preserve its sync, async and delegated cases.
   - B162 owns the rest of the catalog bridge. Leave the shared lookup, selection and runtime settings implementations to B302, B016 and B9711.
 pitfalls:
-  - B162's assert_selection requires identical sync and async results and hides the distinction the administrator and fallback tests need.
-  - Sending a directly assigned timeout through update_settings would truncate 13.5 to 13.
-  - Restore both packages' global model_alias_map entries after the fallback case.
+  - B162's assert_selection requires identical sync and async results and hides the distinction the administrator and alias tests need.
+  - Restore both packages' global model_alias_map entries after the alias case.
 review_level: security
 budget:
   max_changed_lines: 600

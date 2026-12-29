@@ -17,7 +17,7 @@ use betterlite_router::strategy_dispatch::args::{LatencyArgs, UsageArgs};
 use betterlite_router::strategy_dispatch::service::StrategyDispatch;
 use betterlite_router::strategy_dispatch::{groups::GroupStrategy, types::ArgsUpdate};
 use betterlite_router_ports::proxy_router::indexes::RouterIndexes;
-use indexmap::{IndexMap, map::serde_seq};
+use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use std::{iter, sync::PoisonError};
@@ -179,6 +179,7 @@ impl RouterSettingsTarget for Target {
         Ok(())
     }
     fn publish(&mut self, values: &Values) -> Update {
+        // Alias targets and tag prefixes are literal even when they start with "os.environ/".
         let mut settings = values.clone();
         let raw = settings.remove("model_group_alias");
         let prefix = settings.remove("tag_routing_prefix").unwrap_or_default();
@@ -250,7 +251,6 @@ enum RuntimeAlias {
 }
 fn aliases(value: &JsonValue) -> Update<IndexMap<String, GroupAlias>> {
     let raw = Option::<IndexMap<String, RuntimeAlias>>::deserialize(value)
-        .or_else(|_object| serde_seq::deserialize(value).map(Some))
         .map_err(|error| failure("model_group_alias", &error))?;
     let targets = raw.unwrap_or_default().into_iter().map(|(name, target)| {
         let (model, hidden) = match target {

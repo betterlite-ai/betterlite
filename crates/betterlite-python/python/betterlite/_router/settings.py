@@ -50,8 +50,9 @@ class _InputRow(TypedDict):
     model_info: NotRequired[InstanceOf[Mapping[str, _Param]] | InstanceOf[models.ModelInfo] | None]
 
 
-_HIDDEN: Final = ConfigDict(hide_input_in_errors=True)
-_ROWS: Final[TypeAdapter[list[_InputRow]]] = TypeAdapter(list[_InputRow], config=_HIDDEN)
+_ROWS: Final[TypeAdapter[list[_InputRow]]] = TypeAdapter(
+    list[_InputRow], config=ConfigDict(hide_input_in_errors=True)
+)
 _Setting: TypeAlias = (
     InitValue | RoutingStrategy | models.AssistantsTypedDict | Sequence[_InputRow]
     | Sequence[models.GuardrailTypedDict] | Sequence[models.SearchToolTypedDict]
@@ -60,7 +61,7 @@ _Setting: TypeAlias = (
 )
 
 
-class RouterOptions(TypedDict, closed=True):
+class RouterOptions(TypedDict):
     set_verbose: bool
     debug_level: Literal["DEBUG", "INFO"]
     ignore_invalid_deployments: bool
@@ -148,12 +149,11 @@ def deployment_id(group: str, params: Mapping[str, CallValue]) -> str:
     digest = hashlib.sha256(group.encode())
     for key, value in params.items():
         digest.update(key.encode())
-        field = str(value) if arguments.is_response_format_class(value) else value
-        match field:
+        match value:
             case dict():
-                digest.update(json.dumps(field, default=_stable_name).encode())
+                digest.update(json.dumps(value, default=_stable_name).encode())
             case object():
-                digest.update(str(field).encode())
+                digest.update(str(value).encode())
     return digest.hexdigest()
 
 
@@ -177,13 +177,14 @@ def _deployment_param(key: str, value: CallValue) -> JsonValue:
 
 def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> str | None:
     params = row["litellm_params"]
-    for item in params.items():
-        match item:
-            case str() as key, str() as text:
+    for key, value in params.items():
+        match value:
+            case str():
                 if key == "model" and latencies is not None:
-                    latencies[text] = 0
-                if text.startswith("os.environ/"):
-                    raw = os.environ.get(name := text.removeprefix("os.environ/"))
+                    latencies[value] = 0
+                if value.startswith("os.environ/"):
+                    name = value.removeprefix("os.environ/")
+                    raw = os.environ.get(name)
                     flag = raw is not None and raw.strip().lower() in ("true", "false")
                     params[key] = env_bool(name) if flag else raw
             case object():
@@ -220,25 +221,23 @@ def _row_ids(row: _InputRow, ids: Counter[str], times: dict[str, int] | None) ->
 
 def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
     converters: dict[str, Callable[[CallValue], JsonValue]] = {
-        "logit_bias": table.logit_bias_value, "response_format": response_format_value,
+        "logit_bias": table.logit_bias_value,
         "metadata": table.metadata_value, "litellm_metadata": table.metadata_value,
+        "response_format": response_format_value,
         "request_timeout": arguments.timeout_value, "timeout": arguments.timeout_value,
     }
     fields: dict[str, JsonValue] = {}
     key = "default_litellm_params"
     try:
         for key, value in params.items():
-            if key == "mock_response":
-                match mock := table.MOCK.validate_python(value):
-                    case ModelResponseStream() | Exception():
-                        continue
-                    case ModelResponse():
-                        fields[key] = _model_value(mock)
-                    case dict() | list() | str() | int() | float() | None:
-                        fields[key] = mock
-                continue
-            convert = None if value is None else converters.get(key)
-            fields[key] = JSON.validate_python(value) if convert is None else convert(value)
+            match key, value:
+                case "mock_response", ModelResponseStream() | Exception():
+                    continue
+                case "mock_response", ModelResponse() as mock:
+                    fields[key] = _model_value(mock)
+                case str(), object():
+                    convert = None if value is None else converters.get(key)
+                    fields[key] = JSON.validate_python(value) if convert is None else convert(value)
     except (TypeError, ValueError, UnsupportedCallArgumentError) as error:
         raise ValueError(f"Unsupported default_litellm_params.{key}") from error
     return fields
@@ -252,7 +251,7 @@ def normalize_strategy(strategy: RoutingStrategy | str | None) -> str | None:
             return strategy
 
 
-def _model_value(value: _Setting | ModelResponse) -> JsonValue:
+def _model_value(value: CallValue) -> JsonValue:
     match value:
         case RoutingStrategy():
             return normalize_strategy(value)
@@ -267,7 +266,8 @@ def settings_text(
     signature: inspect.Signature, *, model_list: Sequence[Mapping[str, CallValue]] | None = None,
     latencies: dict[str, int] | None = None,
     default_litellm_params: Mapping[str, CallValue] | None = None,
-    attempt_timeout: float | None = None, **values: _Setting,
+    attempt_timeout: float | None = None,
+    **values: _Setting,
 ) -> str:
     fields: dict[str, _Setting] = {}
     if model_list is not None:

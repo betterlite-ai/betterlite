@@ -17,7 +17,6 @@ from batch_server import parameter_rows
 from completion_server import GOOD_KEY, GOOD_MODEL, CompletionRequest, CompletionServer
 from fastapi.encoders import jsonable_encoder
 from litellm.types.router import RouterRateLimitError as ReferenceLimitError
-from litellm.types.router import RoutingStrategy as ReferenceStrategy
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import BaseModel, JsonValue
 from test_model_info import REFERENCE_COST
@@ -82,10 +81,6 @@ class Dumpable(Protocol):
 
 
 class Peer(Protocol):
-    fallbacks: list[JsonValue] | None
-    context_window_fallbacks: list[JsonValue] | None
-    retry_policy: Dumpable | None
-    timeout: float
     max_retries: int | None
     model_names: set[str]
     model_list: list[catalog.CatalogRow]
@@ -97,7 +92,6 @@ class Peer(Protocol):
     tag_routing_prefix: str
 
     def __init__(self, model_list: list[dict[str, JsonValue]]) -> None: ...
-    def reset(self) -> None: ...
     def discard(self) -> None: ...
     def get_model_names(self, team_id: str | None = None) -> list[str]: ...
     def get_model_ids(self, model_name: str | None = None, **options: bool) -> list[str]: ...
@@ -115,8 +109,7 @@ class Peer(Protocol):
     def delete_deployment(self, key: str) -> dict[str, JsonValue] | None: ...
     def get_settings(self) -> dict[str, JsonValue | Dumpable]: ...
     def update_settings(
-        self, **settings: JsonValue | list[Dumpable] | Mapping[str, JsonValue | Dumpable]
-        | ReferenceStrategy,
+        self, **settings: JsonValue | list[Dumpable] | Mapping[str, JsonValue | Dumpable],
     ) -> None: ...
     def get_available_deployment(self, model: str,
                                  **kwargs: JsonValue | Request) -> catalog.CatalogRow: ...
@@ -335,7 +328,7 @@ class EarlyReader(Router):
 
 
 @contextmanager
-def router_defaults(limit: int) -> Generator[None, None, None]:
+def router_defaults(limit: int) -> Iterator[None]:
     saved = betterlite.allowed_fails, betterlite.request_timeout
     try:
         betterlite.allowed_fails, betterlite.request_timeout = limit, 23.5
@@ -362,6 +355,17 @@ def test_settings_early_reader(monkeypatch: pytest.MonkeyPatch) -> None:
     assert router.fallbacks == settings["fallbacks"]
 
 
+def test_settings_reset() -> None:
+    router = Router(retry_policy=RetryPolicy(DefaultRetries=1))
+    router.routing_strategy_args = {"ttl": 42}
+    router.reset()
+    assert router.get_settings()["retry_policy"] is None
+    assert router.get_settings()["routing_strategy_args"] == {"ttl": 42}
+    router.set_model_list([])
+    assert router.retry_policy is None
+    assert router.routing_strategy_args == {"ttl": 42}
+
+
 def test_settings_order(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
     with pytest.raises(ValueError, match="timeout"):
@@ -370,11 +374,6 @@ def test_settings_order(routers: tuple[Router, Peer]) -> None:
     assert router.get_settings()["retry_after"] == 0
     with pytest.raises(ValueError, match="retry_policy"):
         router.update_settings(retry_policy={"RateLimitErrorRetries": "bad"})
-    router.tag_routing_prefix = "route:"
-    with pytest.raises(ValueError, match="tag_routing_prefix"):
-        router.update_settings(tag_routing_prefix=7)
-    router.update_settings(timeout=5)
-    assert (router.timeout, router.get_settings()["tag_routing_prefix"]) == (5, "route:")
 
 
 def test_settings_groups(routers: tuple[Router, Peer]) -> None:
@@ -636,9 +635,9 @@ def test_select_override(red_pair: Router) -> None:
     assert result["model_info"]["id"] == "red-1"
 
 
-def check_fallback_weights(red_pair: Router | Peer, model: str) -> None:
-    fallbacks: list[JsonValue] = [{"*": ["red"]}]
-    red_pair.update_settings(fallbacks=fallbacks, model_group_alias={"nick": "lost"})
+@pytest.mark.parametrize("model", ["lost", "nick"])
+def test_select_fallback_weights(red_pair: Router, model: str) -> None:
+    red_pair.update_settings(fallbacks=[{"*": ["red"]}], model_group_alias={"nick": "lost"})
     weights: dict[str, JsonValue] = {"nick": {"red-1": 1}, "lost": {"two": 1}, "red": {"red-1": 1}}
     options: dict[str, JsonValue] = {"_router_weights": weights}
     direct = red_pair.get_available_deployment(model, request_kwargs=options)

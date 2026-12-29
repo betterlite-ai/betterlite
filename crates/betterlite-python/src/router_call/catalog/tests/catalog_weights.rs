@@ -1,7 +1,4 @@
-use super::{
-    LimitDetails, NativeRouterCatalog, Python, ROW, decode, fixture, rate_limit_message,
-    select_async,
-};
+use super::{LimitDetails, Python, ROW, decode, fixture, rate_limit_message, select_async};
 
 #[test]
 fn catalog_fallback_weights() {
@@ -26,31 +23,34 @@ fn catalog_fallback_weights() {
         let details: LimitDetails = decode(&rate_limit_message(py, &error)).unwrap();
         assert_eq!(details.0, "red");
         assert_eq!(details.4, ["a", "b"]);
-        assert_mapped(py, &mut catalog, body, &direct, &fallback);
+        let chain = r#"[["fallbacks",[]],["routing_groups",[]],["model_group_alias",{"nick":"red","red":"missing"}]]"#;
+        catalog.update_settings(chain).unwrap();
+        assert_eq!(catalog.available_deployment(py, body).unwrap(), fallback);
+        assert_eq!(select_async(&catalog, body).unwrap(), direct);
+        let mapped = r#"{"model":"nick","model_alias_map":{"red":"green"},"request_kwargs":{"_router_weights":{"red":{"a":1},"missing":{"b":1},"green":{"a":1}}}}"#;
+        assert_eq!(catalog.available_deployment(py, mapped).unwrap(), direct);
+        assert_eq!(select_async(&catalog, mapped).unwrap(), direct);
     });
 }
 
-fn assert_mapped(
-    py: Python<'_>,
-    catalog: &mut NativeRouterCatalog,
-    body: &str,
-    direct: &str,
-    fallback: &str,
-) {
-    let chain = r#"[["fallbacks",[]],["routing_groups",[]],["model_group_alias",{"nick":"red","red":"missing"}]]"#;
-    catalog.update_settings(chain).unwrap();
-    assert_eq!(catalog.available_deployment(py, body).unwrap(), fallback);
-    assert_eq!(select_async(catalog, body).unwrap(), direct);
-    let aliases = r#"[["model_group_alias",{"nick":"red"}]]"#;
-    catalog.update_settings(aliases).unwrap();
-    let green = ROW.replace("blue", "green").replace(r#""b""#, r#""c""#);
-    catalog.add_deployment(&green).unwrap();
-    let mapped = r#"{"model":"nick","model_alias_map":{"red":"green"},"request_kwargs":{"_router_weights":{"red":{"a":1},"green":{"b":1}}}}"#;
-    assert_eq!(catalog.available_deployment(py, mapped).unwrap(), fallback);
-    assert_eq!(select_async(catalog, mapped).unwrap(), direct);
-    let empty = r#"{"model":"nick","model_alias_map":{"red":"green"},"request_kwargs":{"_excluded_deployment_ids":["a","b"]}}"#;
-    let exhausted = catalog.available_deployment(py, empty).unwrap_err();
-    let cooldown: LimitDetails = decode(&rate_limit_message(py, &exhausted)).unwrap();
-    assert_eq!(cooldown.0, "green");
-    assert_eq!(cooldown.4, ["c"]);
+#[test]
+fn catalog_alias_weights() {
+    Python::initialize();
+    Python::attach(|py| {
+        let mut catalog = fixture(py);
+        let first = catalog.deployment(r#""a""#).unwrap();
+        let second = catalog.add_deployment(&ROW.replace("blue", "red")).unwrap();
+        let green = ROW.replace("blue", "green").replace(r#""b""#, r#""c""#);
+        catalog.add_deployment(&green).unwrap();
+        let aliases = r#"[["model_group_alias",{"nick":"red"}]]"#;
+        catalog.update_settings(aliases).unwrap();
+        let mapped = r#"{"model":"nick","model_alias_map":{"red":"green"},"request_kwargs":{"_router_weights":{"red":{"a":1},"green":{"b":1}}}}"#;
+        assert_eq!(catalog.available_deployment(py, mapped).unwrap(), second);
+        assert_eq!(select_async(&catalog, mapped).unwrap(), first);
+        let empty = r#"{"model":"nick","model_alias_map":{"red":"green"},"request_kwargs":{"_excluded_deployment_ids":["a","b"]}}"#;
+        let exhausted = catalog.available_deployment(py, empty).unwrap_err();
+        let cooldown: LimitDetails = decode(&rate_limit_message(py, &exhausted)).unwrap();
+        assert_eq!(cooldown.0, "green");
+        assert_eq!(cooldown.4, ["c"]);
+    });
 }

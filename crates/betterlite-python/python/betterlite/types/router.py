@@ -250,11 +250,10 @@ class DeploymentCatalog:
         self.names.add(group := _TEXT.validate_python(entry.pop("model_name")))
         params = _FIELDS.validate_python(entry.pop("litellm_params"))
         raw_info, first = entry.pop("model_info", None), next(ids, None)
-        source: dict[str, JsonValue] = {} if raw_info is None else _FIELDS.validate_python(raw_info)
-        if "id" not in source:
-            source["id"] = deployment_id(group, params) if first is None else first
-        shared = source["id"]
-        info: dict[str, JsonValue] = {key: item for key, item in source.items() if item is not None}
+        info: dict[str, JsonValue] = {} if raw_info is None else _FIELDS.validate_python(raw_info)
+        if "id" not in info:
+            info["id"] = deployment_id(group, params) if first is None else first
+        shared, info = info["id"], {key: val for key, val in info.items() if val is not None}
         match organizations := [params.get("organization")]:
             case [list() as names]:
                 organizations = names
@@ -270,9 +269,10 @@ class DeploymentCatalog:
             for key in ("rpm", "tpm"):
                 if key in entry and expanded.get(key) is None:
                     expanded[key] = entry[key]
-            model = _router_types.LiteLLM_Params.model_validate(expanded)
-            self._append(_router_types.Deployment(model_name=group, model_info=row_info,
-                                                  litellm_params=model, **entry))
+            self._append(_router_types.Deployment(
+                model_name=group, model_info=row_info,
+                litellm_params=_router_types.LiteLLM_Params.model_validate(expanded), **entry,
+            ))
         return max(1, len(organizations)) if shared is None else 1
 
     def _append(self, deployment: _router_types.Deployment) -> None:
