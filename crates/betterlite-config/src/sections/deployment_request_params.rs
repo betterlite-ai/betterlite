@@ -1,7 +1,9 @@
 use betterlite_env::flag as env_flag;
 use betterlite_models::decisions::Json;
+use serde::de::{IntoDeserializer, value};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
+use serde_repr::{Deserialize_repr, Serialize_repr};
 use std::fmt;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
@@ -16,7 +18,6 @@ use convert::{
 
 mod convert;
 mod tests;
-
 #[derive(Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
@@ -28,22 +29,43 @@ struct RawDeployment {
     #[serde(default)]
     litellm_params: RawParams,
 }
-
+#[derive(Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+enum Truncate {
+    Tokens(i64),
+    Mode(String),
+}
 // Keep each option visible to serde_ignored without flattening discovery of unknown keys.
 macro_rules! options {
-    (struct RawParams { $($chat:tt)* }
-     groups { $($parse:ident : $ty:ty => [$($field:ident),+];)+ }
+    (native { $dim:ident => [$($choice:ident = $value:literal),+];
+               $($kind:ident: $wire:literal => [$($variant:ident),+];)+ }
+     chat { $($input:ty => $output:ty, [$($chat:ident $(= $key:literal)?),+];)+ }
+     groups { $($parse:ident : $ty:ty => [$($field:ident $(= $name:literal)?),+];)+ }
      $($direct:ident : $shape:ty),+ $(,)?) => {
+        $(
+            #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+            #[serde(rename_all = $wire)]
+            enum $kind { $($variant),+ }
+        )+
+        #[derive(Clone, PartialEq, Eq, Deserialize_repr, Serialize_repr)]
+        #[repr(i64)]
+        enum $dim { $($choice = $value),+ }
         #[derive(Default, Deserialize)]
         struct RawParams {
-            $($chat)*
-            $($($field: Option<RawParam>,)+)+
+            $($($(#[serde(rename = $key)])? $chat: Option<$input>,)+)+
+            $($($(#[serde(rename = $name)])? $field: Option<RawParam>,)+)+
+            #[serde(rename = "embeddingTypes")] titan_types: Option<RawModalities>,
             $($direct: Option<$shape>,)+
+        }
+        #[derive(Debug, Clone, Default, PartialEq, Eq)]
+        pub struct DeploymentRequestParams {
+            $($(pub $chat: Option<$output>,)+)+
         }
         #[serde_with::skip_serializing_none]
         #[derive(Clone, Default, PartialEq, Eq, Serialize)]
         pub struct EmbeddingDefaults {
-            $($($field: Option<$ty>,)+)+
+            $($($(#[serde(rename = $name)])? $field: Option<$ty>,)+)+
+            #[serde(rename = "embeddingTypes")] titan_types: Option<Vec<TitanType>>,
             $($direct: Option<$shape>,)+
         }
         fn embedding<L>(raw: &mut RawParams, root: &str, env: &L) -> Result<EmbeddingDefaults, ConfigError>
@@ -52,9 +74,33 @@ macro_rules! options {
         {
             let path = |key| format!("{root}.{key}");
             Ok(EmbeddingDefaults {
-                $($($field: options!(@parse $parse, raw.$field.take(), &path(stringify!($field)), env)?,)+)+
+                $($($field: options!(@parse $parse, raw.$field.take(), &path(options!(@key $field $(= $name)?)), env)?,)+)+
+                titan_types: options!(@native modalities(raw.titan_types.take(), &path("embeddingTypes"))?, &path("embeddingTypes"))?,
                 $($direct: raw.$direct.take(),)+
             })
+        }
+    };
+    (@native $value:expr, $path:expr) => {
+        $value.map(|item| Deserialize::deserialize(IntoDeserializer::<value::Error>::into_deserializer(item)))
+            .transpose().map_err(|_error| ConfigError::InvalidScalar { path: String::from($path), value: false })
+    };
+    (@key $field:ident = $name:literal) => { $name };
+    (@key $field:ident) => { stringify!($field) };
+    (@parse purpose, $value:expr, $path:expr, $env:expr) => {{
+        let purpose = $value;
+        let variable = matches!(&purpose, Some(RawParam::Scalar(RawNumber::Text(key))) if key.starts_with("os.environ/"));
+        options!(@native text_param(purpose, $path, $env)?.filter(|name| !variable || !name.is_empty()), $path)
+    }};
+    (@parse dimension, $value:expr, $path:expr, $env:expr) => {
+        match $value {
+            Some(RawParam::Scalar(RawNumber::Float(_))) => Err(ConfigError::InvalidScalar { path: String::from($path), value: false }),
+            other => options!(@native resolved_scalar(other, $path, $env, parse_seed)?, $path),
+        }
+    };
+    (@parse truncate, $value:expr, $path:expr, $env:expr) => {
+        match $value {
+            Some(RawParam::Scalar(RawNumber::Integer(tokens))) => Ok(Some(Truncate::Tokens(tokens))),
+            other => text_param(other, $path, $env).map(|mode| mode.map(Truncate::Mode)),
         }
     };
     (@parse flag, $value:expr, $path:expr, $env:expr) => {
@@ -71,46 +117,27 @@ macro_rules! options {
     };
 }
 options! {
-struct RawParams {
-    temperature: Option<RawParam>,
-    top_p: Option<RawParam>,
-    #[serde(rename = "n")]
-    choice_count: Option<RawParam>,
-    max_tokens: Option<RawParam>,
-    max_completion_tokens: Option<RawParam>,
-    presence_penalty: Option<RawParam>,
-    frequency_penalty: Option<RawParam>,
-    seed: Option<RawParam>,
-    top_logprobs: Option<RawParam>,
-    reasoning_effort: Option<RawParam>,
-    user: Option<RawParam>,
-    service_tier: Option<RawParam>,
-    prompt_cache_key: Option<RawParam>,
-    prompt_cache_retention: Option<RawParam>,
-    safety_identifier: Option<RawParam>,
-    verbosity: Option<RawParam>,
-    parallel_tool_calls: Option<RawParam>,
-    logprobs: Option<RawParam>,
-    store: Option<RawParam>,
-    stop: Option<Json>,
-    logit_bias: Option<Json>,
-    response_format: Option<Json>,
-    tools: Option<Json>,
-    tool_choice: Option<Json>,
-    modalities: Option<RawModalities>,
-    prediction: Option<Json>,
-    audio: Option<Json>,
-    functions: Option<Json>,
-    function_call: Option<Json>,
-    thinking: Option<Json>,
-    web_search_options: Option<Json>,
-    metadata: Option<Json>,
-    reasoning: Option<Json>,
-    output_config: Option<Json>,
-    extra_body: Option<Json>,
+native {
+NovaDimension => [D256 = 256, D384 = 384, D1024 = 1024, D3072 = 3072];
+TitanType: "lowercase" => [Float, Binary];
+NovaPurpose: "SCREAMING_SNAKE_CASE" => [GenericIndex, GenericRetrieval, TextRetrieval, ImageRetrieval,
+    VideoRetrieval, DocumentRetrieval, AudioRetrieval, Classification, Clustering];
+}
+chat {
+RawParam => Number, [temperature, top_p, presence_penalty, frequency_penalty];
+RawParam => u32, [choice_count = "n", max_tokens, max_completion_tokens, top_logprobs];
+RawParam => i64, [seed];
+RawParam => String, [reasoning_effort, user, service_tier, prompt_cache_key, prompt_cache_retention, safety_identifier, verbosity];
+RawParam => bool, [parallel_tool_calls, logprobs, store];
+RawModalities => Vec<String>, [modalities];
+Json => Json, [stop, logit_bias, response_format, tools, tool_choice, prediction, audio, functions, function_call,
+               thinking, web_search_options, metadata, reasoning, output_config, extra_body];
 }
 groups {
-text: String => [input_type, encoding_format, truncate, model_id];
+text: String => [input_type, encoding_format, model_id];
+truncate: Truncate => [truncate];
+purpose: NovaPurpose => [nova_purpose = "embeddingPurpose"];
+dimension: NovaDimension => [embedding_dimension, nova_dimension = "embeddingDimension"];
 flag: bool => [use_cache, wait_for_model, normalize];
 parse_seed: i64 => [dimensions];
 parse_integer: u32 => [top_k, min_length, max_length, output_dimension];
@@ -118,47 +145,22 @@ number: Number => [max_time, repetition_penalty];
 }
 headers: HeaderDefaults, extra_headers: HeaderDefaults, embedding_types: Vec<String>,
 }
-
-// the request params a deployment carries into every call, under the caller's own
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DeploymentRequestParams {
-    pub reasoning_effort: Option<String>,
-    pub temperature: Option<Number>,
-    pub top_p: Option<Number>,
-    pub choice_count: Option<u32>,
-    pub stop: Option<Json>,
-    pub max_tokens: Option<u32>,
-    pub max_completion_tokens: Option<u32>,
-    pub presence_penalty: Option<Number>,
-    pub frequency_penalty: Option<Number>,
-    pub logit_bias: Option<Json>,
-    pub user: Option<String>,
-    pub response_format: Option<Json>,
-    pub seed: Option<i64>,
-    pub tools: Option<Json>,
-    pub tool_choice: Option<Json>,
-    pub parallel_tool_calls: Option<bool>,
-    pub logprobs: Option<bool>,
-    pub top_logprobs: Option<u32>,
-    pub modalities: Option<Vec<String>>,
-    pub prediction: Option<Json>,
-    pub audio: Option<Json>,
-    pub functions: Option<Json>,
-    pub function_call: Option<Json>,
-    pub thinking: Option<Json>,
-    pub web_search_options: Option<Json>,
-    pub service_tier: Option<String>,
-    pub prompt_cache_key: Option<String>,
-    pub prompt_cache_retention: Option<String>,
-    pub safety_identifier: Option<String>,
-    pub verbosity: Option<String>,
-    pub store: Option<bool>,
-    pub metadata: Option<Json>,
-    pub reasoning: Option<Json>,
-    pub output_config: Option<Json>,
-    pub extra_body: Option<Json>,
+impl EmbeddingDefaults {
+    // Resolve the native keys across both sources before the Bedrock mapper consumes the aliases.
+    pub fn bedrock_overrides(&mut self, model: &str, has: &dyn Fn(&str) -> bool) -> (bool, bool) {
+        let backend = model.strip_prefix("async_invoke/").unwrap_or(model);
+        let cohere = backend.contains("cohere");
+        let titan = backend == "amazon.titan-embed-text-v2:0";
+        let nova = backend.to_lowercase().contains("nova");
+        let format = (titan && (self.titan_types.is_some() || has("embeddingTypes")))
+            || (cohere && (self.embedding_types.is_some() || has("embedding_types")));
+        let size = (nova && (self.embedding_dimension.is_some() || has("embedding_dimension")))
+            || (cohere && (self.output_dimension.is_some() || has("output_dimension")));
+        self.encoding_format = self.encoding_format.take().filter(|_| !format);
+        self.dimensions = self.dimensions.filter(|_| !size);
+        (format && has("encoding_format"), size && has("dimensions"))
+    }
 }
-
 // one entry per model_list item, in file order, so a deployment's params pair with its catalog row
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {

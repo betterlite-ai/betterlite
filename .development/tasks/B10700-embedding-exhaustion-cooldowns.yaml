@@ -1,0 +1,199 @@
+id: B10700
+title: Match router cooldowns and error types for exhausted embedding pools
+description: |-
+  B10681 returns HTTP 429 when team filtering empties a known pool on
+  POST /v1/embeddings. The configured cooldown_time and an empty cooling
+  list describe only the fallback. In read_through.rs, give NoDeployment
+  the delay and error type LiteLLM computes for the installed catalog.
+
+  Use the same catalog snapshot for both lookups. Read get_model_ids(None,
+  false) through CooldownReads in betterlite-router-ports. Include every
+  valid catalog ID, even in unrelated groups. A miss reserves the next
+  Redis read for that key across requests. Keep the configured interval,
+  active local hits and shared cache backfill. Never issue a direct Redis
+  batch, even to recover an evicted record. If needed, add a method in
+  router_caches/reads.rs using the service's cooldown_debug_info to keep
+  active records and their durations together.
+
+  Take the minimum stored cooldown_time among active IDs returned for
+  get_model_ids(Some(&found.group), false). A virtual routing group's
+  members can have different model names. Use the configured default
+  when the name has no active records or the runtime is absent. Pass
+  the catalog's cooling IDs and the complete named ID list to NoDeployment.
+  Only a nonempty named list entirely in cooldown yields
+  all_deployments_in_cooldown. Otherwise use rate_limit_error. Keep
+  B10681's failure path, null param, string code "429" and Retry-After
+  rounded up for a positive delay, omitted for zero.
+
+  Check each deployment:<id>:cooldown with RouteKey::parse before cache
+  operations. Warn on an oversized key and skip just that key in cache
+  calls. Its ID still counts toward group membership. Move textual IDs
+  out of the owned catalog results and use source_text for other values.
+  Keep the fetched durations when backfill exceeds 200 local entries.
+  An immediate repeat must still see the last deployment's cooldown
+  while the read interval prevents another fetch. Keep storage bounded.
+
+  Put each named test below in routes/embeddings/tests/routing.rs.
+  Reuse matching tests and fixtures from B10681. Drive the route as a
+  teamless caller against private deployments. For shared reads, use
+  separate reader and writer runtimes over the same FakeRedis. Reuse
+  the reader across requests and check HTTP 429 on every exhaustion.
+scope:
+  paths:
+    - crates/betterlite-server/src/routes/embeddings/read_through.rs
+    - crates/betterlite-server/src/routes/embeddings/tests/routing.rs
+    - crates/betterlite-router-ports/src/router_caches/reads.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13056-L13065
+    why: The router reads cooldowns before testing for exhaustion.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13152-L13158
+    why: The empty pool passes the resolved model to the error handler.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11444-L11476
+    why: A name selects its indexed deployments. Omitting it enumerates the catalog including team models.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/handle_error.py#L78-L97
+    why: The minimum uses the model's IDs and the exception receives both the named IDs and the full cooling list.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_handlers.py#L499-L503
+    why: The initial asynchronous read covers every model ID.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_handlers.py#L525-L531
+    why: The error handler also collects active records across the catalog.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_cache.py#L130-L133
+    why: The deployment prefix and cooldown suffix both count toward the routing key limit in betterlite.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_cache.py#L159-L166
+    why: The shared batch returns records paired with the requested IDs.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_cache.py#L177-L185
+    why: Active records come from the returned results even when backfill evicts a key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_cache.py#L206-L223
+    why: The minimum uses stored durations and falls back to the router's configured cooldown.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/constants.py#L93-L96
+    why: The default cooldown is five seconds and the default read interval is one second.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/cooldown_cache.py#L43-L52
+    why: The cooldown store has its own memory tier and read interval.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/dual_cache.py#L312-L325
+    why: Local hits skip Redis and a reserved miss stays throttled until its interval expires.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/dual_cache.py#L349-L383
+    why: The async read merges local and remote values and returns the merged batch after backfill.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L28-L34
+    why: The local tier holds 200 entries by default.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/in_memory_cache.py#L163-L170
+    why: Eviction precedes insertion so the last fetched entry survives a full cache.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/types/router.py#L959-L982
+    why: The error type depends on whether every ID in a nonempty named group is cooling.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/common_request_processing.py#L3621-L3623
+    why: A positive router cooldown sets Retry-After to the ceiling in seconds.
+dod:
+  - text: >-
+      virtual_group_delay exhausts a simple-shuffle routing group whose
+      sole private member has a different model name and a cached 37-second
+      cooldown. Assert Retry-After 5 and rate_limit_error.
+    proof: [virtual-group, gateway-embeddings]
+  - text: >-
+      named_group_minimum sets two named cooldowns to 37 and 29 seconds
+      and an unrelated one to 11. Assert Retry-After 29 and
+      all_deployments_in_cooldown. Verify the cooling list includes
+      the unrelated ID.
+    proof: [named-minimum, gateway-embeddings]
+  - text: >-
+      shared_cooldown_backfill starts with a 37-second cooldown only on
+      the other replica. Check the reader's empty local tier before the
+      request, Retry-After 37 and all_deployments_in_cooldown on the
+      response, then the active ID in the reader's local tier.
+    proof: [shared-backfill, router-caches]
+  - text: >-
+      remote_write_after_miss exhausts the same group twice. After the
+      first 5 and rate_limit_error, write a 37-second cooldown remotely.
+      With a 60-second read interval the immediate repeat still returns
+      5 and rate_limit_error. With interval zero it returns 37 and
+      all_deployments_in_cooldown. Use named rstest cases.
+    proof: [throttled-miss, router-caches]
+  - text: >-
+      active_remote_overwrite reads a shared 37-second cooldown, then
+      replaces it remotely with 11 seconds. Even with read interval zero,
+      both responses must give Retry-After 37 and all_deployments_in_cooldown.
+    proof: [cached-overwrite, router-caches]
+  - text: >-
+      cross_group_reservation exhausts group A with a cold cache, writes
+      a 37-second cooldown for group B remotely, then exhausts B within
+      the same read interval. Assert Retry-After 5 and rate_limit_error
+      for both groups.
+    proof: [cross-group, router-caches]
+  - text: >-
+      unrelated_oversized_id places a 1,024-byte ID in another group.
+      The requested group's sole deployment has a shared 37-second
+      cooldown. Assert Retry-After 37 and all_deployments_in_cooldown.
+    proof: [oversized-other]
+  - text: >-
+      named_oversized_id puts the non-cooling 1,024-byte ID in the same
+      group as a valid deployment cooling for 37 seconds. Assert
+      Retry-After 37 and rate_limit_error.
+    proof: [oversized-named]
+  - text: >-
+      last_shared_cooldown installs 200 unrelated IDs z0 through z199
+      followed by the requested group's only ID a. Give all 201 shared
+      records a 37-second cooldown. On the first request assert
+      Retry-After 37 and all_deployments_in_cooldown.
+    proof: [last-shared, router-caches]
+  - text: >-
+      repeated_shared_cooldown uses the same 201-record fixture and sends
+      two immediate requests within the default one-second read interval.
+      Assert Retry-After 37 and all_deployments_in_cooldown on both.
+    proof: [repeat-shared, router-caches]
+  - text: >-
+      shortest_after_eviction puts all 201 private deployments in one
+      group. Write 37-second shared cooldowns for z0 through z199, then
+      11 seconds for a, last in catalog order. Assert Retry-After 11 on
+      both the first request and an immediate repeat.
+    proof: [shortest-evicted, router-caches]
+checks:
+  optional: []
+  commands:
+    - id: virtual-group
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::routing::virtual_group_delay$/)'
+      why: Using candidate IDs would give the virtual group its member's delay and class.
+    - id: named-minimum
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::routing::named_group_minimum$/)'
+      why: A shorter unrelated cooldown distinguishes the group minimum from the catalog minimum.
+    - id: shared-backfill
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::routing::shared_cooldown_backfill$/)'
+      why: A direct fetch can return the right header while leaving memory empty.
+    - id: throttled-miss
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::routing::remote_write_after_miss::/)'
+      why: The interval decides when a sibling's write becomes visible after a miss.
+    - id: cached-overwrite
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::routing::active_remote_overwrite$/)'
+      why: An active local hit takes precedence even when misses can be retried immediately.
+    - id: cross-group
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::routing::cross_group_reservation$/)'
+      why: Reading only A leaves B free to see the new write too early.
+    - id: oversized-other
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::routing::unrelated_oversized_id$/)'
+      why: A single unparseable key can abort every valid shared lookup.
+    - id: oversized-named
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::routing::named_oversized_id$/)'
+      why: Removing the long ID from membership changes the class while preserving the delay.
+    - id: last-shared
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::routing::last_shared_cooldown$/)'
+      why: A local lookup after backfill can lose the requested record and return five seconds.
+    - id: repeat-shared
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::routing::repeated_shared_cooldown$/)'
+      why: A read reservation can outlive the evicted record on the next request.
+    - id: shortest-evicted
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::routing::shortest_after_eviction$/)'
+      why: Equal durations hide an evicted minimum when other members are still cooling.
+    - id: gateway-embeddings
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^routes::embeddings::tests::/) | test(/^server::chat_setup::provider_call::embedding::tests::/)'
+      why: Preserve B10681's admission, configured fallback and provider behavior.
+    - id: router-caches
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^router_caches::tests::services::/)'
+      why: Existing router callers still need the cooling IDs, cooldown list and minimum.
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10681 owns team filtering, reservations, explicit IDs, unknown-model handling and provider defaults.
+  - Leave successful requests, other routes, Redis transport and shared cache limits unchanged.
+pitfalls:
+  - CooldownReads.cooling discards durations and min_cooldown reads only the local tier.
+  - A 1,024-byte ID exceeds MAX_KEY_BYTES once the prefix and suffix are attached.
+  - The remaining TTL decides whether a record is active while its stored cooldown_time sets the delay.
+budget: {max_changed_lines: 300, max_new_expects: 0}
+review_level: standard

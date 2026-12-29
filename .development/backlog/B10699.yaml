@@ -1,0 +1,13 @@
+id: B10699
+milestone: R2 bug fixes
+title: Preserve provider fields at the root of streamed chat chunks
+status: todo
+depends_on: [B140, B10656]
+file: tasks/B10699-stream-provider-fields.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
