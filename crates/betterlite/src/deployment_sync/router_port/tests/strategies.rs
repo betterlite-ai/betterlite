@@ -270,6 +270,11 @@ async fn literal_backend_reference() {
         snapshot.model_costs,
         [(name.to_owned(), Decimal::from(3_i32))]
     );
+}
+
+#[tokio::test]
+async fn configured_backend_reference() {
+    let (_state, port) = installed().await;
     let mut configured = adaptive("other", "config");
     set_info(&mut configured, "db_model", Json::Bool(false));
     params(&mut configured).insert(
