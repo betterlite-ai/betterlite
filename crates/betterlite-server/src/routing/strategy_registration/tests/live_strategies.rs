@@ -21,7 +21,7 @@ use tokio_postgres::NoTls;
 
 use super::config;
 use crate::routes::tests::state_for;
-use crate::routing::strategy_registration::catalog::{finalize, release};
+use crate::routing::strategy_registration::catalog::{Admission, release};
 use crate::routing::strategy_registration::{LiveStrategies, start};
 use crate::server::ServerError;
 use crate::state::ServerState;
@@ -265,7 +265,7 @@ async fn late_and_replaced_routers_load() {
     .unwrap();
     let mut catalog = DeploymentCatalog::default();
     catalog.push(spec);
-    finalize(slot, &catalog).unwrap();
+    Admission::default().finalize(slot, &catalog).unwrap();
     let tasks = &slot.tasks;
     tasks.close();
     timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
@@ -276,7 +276,7 @@ async fn late_and_replaced_routers_load() {
     assert_eq!(loaded.beta.to_bits(), (prior.beta + 3.0_f64).to_bits());
     release(slot, &catalog.models[0]);
     assert!(snapshots(&state).is_empty());
-    finalize(slot, &catalog).unwrap();
+    Admission::default().finalize(slot, &catalog).unwrap();
     timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
     assert_eq!(general_small(&snapshots(&state)[0][0]), loaded);
     drop(state);

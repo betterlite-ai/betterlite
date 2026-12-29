@@ -10,7 +10,6 @@ use std::convert::Infallible;
 use std::future::ready;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use betterlite_auth::fallback_budget::ROUTER_FALLBACK_BUDGET_CHECK;
 use betterlite_config::sections::settings::JsonValue;
@@ -37,6 +36,7 @@ use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::routing::strategy_registration::catalog::Admission;
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use rstest::rstest;
@@ -44,7 +44,7 @@ use rust_decimal::Decimal;
 use serde_json::value::RawValue;
 use tokio::sync::Mutex;
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{Duration, timeout};
 
 use super::catalog::{LiveLookup, LiveRuntime};
 use super::{HandleRouter, RouterSlots, split_deployment};
@@ -670,6 +670,7 @@ fn construction_policy_checks_windows_and_environment_before_admission() {
     let policy = LiveRuntime {
         router_handle: &handle,
         strategies: port.strategies.get(),
+        admission: Admission::default(),
         router: &installed,
         environment: Some("production"),
         timezones: &port.timezones,

@@ -69,6 +69,7 @@ pub(super) struct LiveRuntime<'call, 'resolution> {
     pub(super) router: &'call ProxyRouter,
     pub(super) router_handle: &'call RouterHandle,
     pub(super) strategies: Option<&'call Arc<LiveStrategies>>,
+    pub(super) admission: strategies::Admission,
     pub(super) environment: Option<&'call str>,
     pub(super) timezones: &'call TimeZoneDatabase,
     pub(super) resolution: &'call ResolutionContext<'resolution>,
@@ -93,7 +94,7 @@ impl CatalogEffects for LiveRuntime<'_, '_> {
         // Only set_model_list runs the construction policy's window and environment checks.
         admit_provider(spec, self.resolution)?;
         if let Some(live) = self.strategies {
-            strategies::admit(live, &self.router.catalog_snapshot(), spec)
+            self.admission.admit(live, &self.router.catalog_snapshot(), spec)
                 .map_err(|error| InvalidDeployment::Rejected { message: error.to_string() })?;
         }
         Ok(())
@@ -125,7 +126,7 @@ impl CatalogEffects for LiveRuntime<'_, '_> {
 
     fn finalize_adaptive(&self, catalog: &DeploymentCatalog) {
         if let Some(live) = self.strategies
-            && let Err(error) = strategies::finalize(live, catalog)
+            && let Err(error) = self.admission.finalize(live, catalog)
         {
             tracing::error!(%error, "the adaptive routing catalog could not be finalized");
         }
@@ -172,6 +173,16 @@ struct LiveContext<'router> {
 
 #[rustfmt::skip]
 impl LiveContext<'_> {
+    // A restore commits the old deployment through add_into without running finish_upsert.
+    fn finish_restore(&self, runtime: &LiveRuntime<'_, '_>, catalog: &CatalogHandle) {
+        let restored = catalog.load_full();
+        if !Arc::ptr_eq(&restored, &self.router.catalog_snapshot())
+            && restored.models.last().is_some_and(|spec| runtime.participates_in_adaptive(spec))
+        {
+            runtime.finalize_adaptive(&restored);
+        }
+    }
+
     fn apply(&self, registry: &mut ModelRegistry, catalog: &CatalogHandle, edit: CatalogEdit<'_>) -> CatalogEditOutcome {
         let cost_snapshot = self.router.lookup.model_cost.load();
         let resolution = self.router.lookup.resolution(&cost_snapshot);
@@ -188,6 +199,7 @@ impl LiveContext<'_> {
         let runtime = LiveRuntime {
             router: self.router, router_handle: &self.port.handle, environment,
             timezones: &self.port.timezones, resolution: &resolution, strategies: self.port.strategies.get(),
+            admission: strategies::Admission::default(),
         };
         let outcome = {
             let mut updater = CatalogUpdater {
@@ -202,14 +214,8 @@ impl LiveContext<'_> {
                 CatalogEdit::Delete(id) => CatalogEditOutcome::Deleted(updater.delete_deployment(id)),
             }
         };
-        // A failed upsert that restored the old deployment committed a new catalog without finish_upsert.
         if let CatalogEditOutcome::Upserted(Some(Ok(None))) = &outcome {
-            let restored = catalog.load_full();
-            if !Arc::ptr_eq(&restored, &self.router.catalog_snapshot())
-                && restored.models.last().is_some_and(|spec| runtime.participates_in_adaptive(spec))
-            {
-                runtime.finalize_adaptive(&restored);
-            }
+            self.finish_restore(&runtime, catalog);
         }
         refresh_live_cost(self.router, registry, &outcome);
         outcome

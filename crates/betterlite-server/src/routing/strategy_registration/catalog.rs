@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::loader::{ConfigError, ConfigLoader};
@@ -109,43 +109,68 @@ pub fn release(live: &LiveStrategies, spec: &DeploymentSpec) {
     }
 }
 
-// CatalogUpdater appends the candidate after removing its predecessor, including during a restore.
-pub fn admit(
-    live: &LiveStrategies,
-    published: &DeploymentCatalog,
-    spec: &DeploymentSpec,
-) -> Result<(), CatalogError> {
-    if strategy_model(spec).is_none() {
-        return Ok(());
-    }
-    let others = published.models.iter().filter(|row| row.id() != spec.id());
-    let declared = catalog_declarations(others.chain([spec]))?;
-    let Some(candidate) = declared.markers.last() else {
-        return Ok(());
-    };
-    // The deferred catalog callback cannot reject a write, so check the required config here.
-    if matches!(candidate.marker, Marker::Adaptive(None)) {
-        return Err(CatalogError::from(RegistrationError::MissingAdaptiveConfig));
-    }
-    drop(live.registration.upsert(None, candidate, &declared.facts)?);
-    Ok(())
+// Each edit has its own admission so the deferred pass sees the same resolved declarations.
+#[derive(Default)]
+pub struct Admission {
+    staged: Mutex<Option<Declarations>>,
 }
 
-pub fn finalize(
-    live: &Arc<LiveStrategies>,
-    catalog: &DeploymentCatalog,
-) -> Result<(), CatalogError> {
-    let declared = catalog_declarations(&catalog.models)?;
-    live.registration
-        .finalize_adaptive(&declared.markers, &declared.facts)?;
-    let pending = Arc::clone(live);
-    let _load = live.tasks.spawn_on(
-        async move {
-            if let Err(error) = pending.load_persisted().await {
-                tracing::warn!(%error, "could not load the persisted adaptive routing state");
-            }
-        },
-        &live.runtime,
-    );
-    Ok(())
+impl Admission {
+    pub fn admit(
+        &self,
+        live: &LiveStrategies,
+        published: &DeploymentCatalog,
+        spec: &DeploymentSpec,
+    ) -> Result<(), CatalogError> {
+        if strategy_model(spec).is_none() {
+            return Ok(());
+        }
+        // CatalogUpdater removes only the indexed predecessor and appends the candidate, even on restore.
+        let replaced = spec.id().and_then(|id| published.id_index.get(id));
+        let others = published
+            .models
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| (Some(&index) != replaced).then_some(row));
+        let declared = catalog_declarations(others.chain([spec]))?;
+        let Some(candidate) = declared.markers.last() else {
+            return Ok(());
+        };
+        // The deferred catalog callback cannot reject a write, so check the required config here.
+        if matches!(candidate.marker, Marker::Adaptive(None)) {
+            return Err(CatalogError::from(RegistrationError::MissingAdaptiveConfig));
+        }
+        drop(live.registration.upsert(None, candidate, &declared.facts)?);
+        *self.staged.lock().unwrap_or_else(PoisonError::into_inner) = Some(declared);
+        Ok(())
+    }
+
+    pub fn finalize(
+        &self,
+        live: &Arc<LiveStrategies>,
+        catalog: &DeploymentCatalog,
+    ) -> Result<(), CatalogError> {
+        let staged = self
+            .staged
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let declared = match staged {
+            Some(prepared) => prepared,
+            // An ordinary deployment replacing an adaptive one also triggers this pass.
+            None => catalog_declarations(&catalog.models)?,
+        };
+        live.registration
+            .finalize_adaptive(&declared.markers, &declared.facts)?;
+        let pending = Arc::clone(live);
+        let _load = live.tasks.spawn_on(
+            async move {
+                if let Err(error) = pending.load_persisted().await {
+                    tracing::warn!(%error, "could not load the persisted adaptive routing state");
+                }
+            },
+            &live.runtime,
+        );
+        Ok(())
+    }
 }

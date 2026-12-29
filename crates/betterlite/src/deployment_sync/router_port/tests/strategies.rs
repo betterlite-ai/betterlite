@@ -14,7 +14,7 @@ use betterlite_router::bandit_math::BanditCell;
 use betterlite_router::catalog_updates::updater::CatalogEffects as _;
 use betterlite_router::strategy_registration::declarations::{Marker, declarations};
 use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
-use betterlite_server::routing::strategy_registration::catalog::catalog_declarations;
+use betterlite_server::routing::strategy_registration::catalog::{Admission, catalog_declarations};
 use betterlite_server::routing::strategy_registration::start;
 use betterlite_server::server::chat_setup::chat_executor;
 use betterlite_server::server::shared_state::shared_from_process;
@@ -121,6 +121,14 @@ fn catalog_marker_matches_config() {
 }
 
 async fn installed() -> (Arc<ServerState>, HandleRouter) {
+    installed_with(vec![
+        deployment("small", "base"),
+        deployment("middle", "other"),
+    ])
+    .await
+}
+
+async fn installed_with(rows: Vec<JsonObject>) -> (Arc<ServerState>, HandleRouter) {
     let environment = BTreeMap::<String, String>::new();
     let config = ConfigLoader {
         lookup: environment.clone(),
@@ -144,10 +152,7 @@ async fn installed() -> (Arc<ServerState>, HandleRouter) {
             credentials: SelfHostedCredentials::default(),
         },
     );
-    port.build(build(vec![
-        deployment("small", "base"),
-        deployment("middle", "other"),
-    ]));
+    port.build(build(rows));
     start(&state).await.unwrap();
     (state, port)
 }
@@ -201,18 +206,25 @@ async fn adaptive_add_delete_and_reuse() {
 
 #[tokio::test]
 async fn placement_uses_catalog_prices() {
-    let (state, port) = installed().await;
-    let mut priced = deployment("small", "base");
+    // Only the last row with the same id is indexed for replacement.
+    let mut priced = deployment("small", "complex");
     set_info(
         &mut priced,
         "input_cost_per_token",
         Json::Number(serde_json::Number::from(1_i32)),
     );
-    assert!(port.upsert_deployment(priced));
+    let mut replaced = deployment("middle", "complex");
+    set_info(
+        &mut replaced,
+        "input_cost_per_token",
+        Json::Number(serde_json::Number::from(2_i32)),
+    );
+    let (state, port) = installed_with(vec![priced, replaced]).await;
     assert!(port.upsert_deployment(tiered(true)));
     let placement = snapshots(&state);
     let costs = &placement[0][0].model_costs;
     assert!(costs.contains(&("small".to_owned(), Decimal::ONE)));
+    assert!(!costs.contains(&("middle".to_owned(), Decimal::from(2_i32))));
 }
 
 #[rstest]
@@ -377,6 +389,7 @@ fn finalize_participation(#[case] row: JsonObject, #[case] expected: bool) {
         router: &installed,
         router_handle: &handle,
         strategies: port.strategies.get(),
+        admission: Admission::default(),
         environment: None,
         timezones: &port.timezones,
         resolution: &resolution,
