@@ -1,18 +1,27 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
+use betterlite_logging::logging_state::LoggingState;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
-use futures_util::{FutureExt as _, TryStreamExt as _};
+use futures_util::{FutureExt as _, StreamExt as _, TryStreamExt as _};
+use rstest::rstest;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use tokio::sync::oneshot;
 use tokio_util::task::TaskTracker;
 
+use super::relay_fixture::{
+    EARLY, STOP, UPDATE, assert_visible, last_chunk, logged_end, source_for,
+};
 use super::{
     ChunkLog, DONE, FIRST, LAST, WITH_USAGE, booted, config, item_source, priced_items, sse,
 };
+use crate::routes::chat::streaming::items::upstream_items;
+use crate::sse_data_generator::types::StreamSnapshot as _;
 use crate::stream_chunks::StreamItem;
+use crate::stream_cleanup::ports::RequestLogging as _;
 
 type Pause = (oneshot::Sender<()>, oneshot::Receiver<()>);
 static ASSEMBLY_PAUSE: Mutex<Option<Pause>> = Mutex::new(None);
@@ -118,4 +127,136 @@ async fn billed_closing_usage_takes_metadata_from_content_and_stop() {
     assert_eq!(closing.system_fingerprint, None);
     assert_eq!(closing.service_tier.as_deref(), Some("priority"));
     assert_eq!(closing.usage.cost, Some(Decimal::new(25, 3)));
+}
+
+#[rstest]
+#[case::done(true, DONE, "0.0125")]
+#[case::eof(true, "", "0.0125")]
+#[case::hidden(false, DONE, "0.0125")]
+#[case::done_before_bad(true, "data: [DONE]\n\ndata: bad\n\n", "0.0125")]
+#[case::hidden_update(false, UPDATE, "0")]
+#[case::late_update(true, UPDATE, "0")]
+#[tokio::test]
+async fn generator_bills_the_actual_closing_report(
+    #[case] include_usage: bool,
+    #[case] tail: &str,
+    #[case] expected: &str,
+) {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let (end, state) = logged_end(&server);
+    let log = end.log.clone();
+    let input = [EARLY, STOP, tail].map(|frame| Ok(frame.as_bytes().to_vec()));
+    let mut source = source_for(&server, end, Vec::from(input));
+    source.include_usage = include_usage;
+    let visible: Vec<_> = upstream_items(source, server.executor.deployments.first().unwrap())
+        .map_ok(|item| {
+            let StreamItem::Chunk(chunk) = item else {
+                panic!("expected a projected chat chunk");
+            };
+            serde_json::to_string(&chunk.body).unwrap()
+        })
+        .try_collect()
+        .await
+        .unwrap();
+    assert_visible(&visible, include_usage.then_some(expected));
+    let collected = log.collected();
+    assert_eq!(collected.chunks.len(), if tail == UPDATE { 4 } else { 3 });
+    let billed = serde_json::to_value(collected.chunks.last().unwrap()).unwrap();
+    let price = billed.pointer("/usage/cost").unwrap();
+    assert_eq!(price.as_number().unwrap().to_string(), expected);
+    let locked = state.lock().unwrap();
+    let parked = locked.parked.assembled.as_ref().unwrap();
+    let assembled = serde_json::to_value(&parked.response).unwrap();
+    assert_eq!(assembled.pointer("/usage/cost"), Some(price));
+    assert_eq!(
+        assembled.pointer("/_hidden_params/response_cost"),
+        Some(price)
+    );
+}
+
+#[rstest]
+#[case::disconnect(false)]
+#[case::provider_error(true)]
+#[tokio::test]
+async fn partial_stream_keeps_the_private_price(#[case] read_error: bool) {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let (end, _state) = logged_end(&server);
+    let log = end.log.clone();
+    let logging = Arc::clone(&end.logging);
+    let next = if read_error {
+        "data: {\"error\":{\"message\":\"failed\"}}\n\n".to_owned()
+    } else {
+        EARLY.replace("0.0125", "0.025")
+    };
+    let source = source_for(
+        &server,
+        end,
+        vec![Ok(format!("{EARLY}{next}").into_bytes())],
+    );
+    let mut output = upstream_items(source, server.executor.deployments.first().unwrap());
+    let StreamItem::Chunk(first) = output.next().await.unwrap().unwrap() else {
+        panic!("missing content");
+    };
+    assert!(!first.body.contains_key("usage"));
+    if read_error {
+        output.next().await.unwrap().unwrap_err();
+        assert!(output.next().await.is_none());
+    }
+    drop(output);
+    let collected = log.collected();
+    assert_eq!(collected.chunks.len(), 1);
+    let assembled = logging
+        .assemble_partial(&JsonObject::new(), &collected.chunks, None)
+        .await
+        .unwrap()
+        .unwrap();
+    let billed = serde_json::to_value(assembled).unwrap();
+    assert_eq!(billed.pointer("/usage/cost").unwrap().to_string(), "0.0125");
+    assert_eq!(billed.pointer("/usage/total_tokens").unwrap(), 6_i64);
+}
+
+#[rstest]
+#[case::header("", "0.123")]
+#[case::body_zero(r#","cost":0"#, "0")]
+#[tokio::test]
+async fn private_header_is_only_a_fallback(#[case] body: &str, #[case] expected: &str) {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let (end, state) = logged_end(&server);
+    let log = end.log.clone();
+    let priced = EARLY.replace(r#","cost":0.0125"#, body);
+    let stopped = STOP.replace(r#""created":7"#, r#""created":7,"service_tier":"priority""#);
+    let mut source = source_for(
+        &server,
+        end,
+        vec![Ok(format!("{priced}{stopped}{DONE}").into_bytes())],
+    );
+    source.hidden = serde_json::from_str(
+        r#"{"additional_headers":{"llm_provider-x-litellm-response-cost":"0.123"}}"#,
+    )
+    .unwrap();
+    let items: Vec<_> = upstream_items(source, server.executor.deployments.first().unwrap())
+        .try_collect()
+        .await
+        .unwrap();
+    let closing = serde_json::to_value(&last_chunk(&items).body).unwrap();
+    assert_eq!(
+        closing.pointer("/usage/cost").unwrap().to_string(),
+        expected
+    );
+    assert!(closing.get("_hidden_params").is_none());
+    let private = serde_json::to_value(log.collected().chunks).unwrap();
+    assert_eq!(
+        private
+            .pointer("/2/_hidden_params/additional_headers/llm_provider-x-litellm-response-cost")
+            .unwrap(),
+        "0.123"
+    );
+    check_billed_tier(&state, expected);
+}
+
+fn check_billed_tier(state: &Mutex<LoggingState>, expected: &str) {
+    let locked = state.lock().unwrap();
+    let billed = serde_json::to_value(&locked.parked.assembled.as_ref().unwrap().response).unwrap();
+    assert_eq!(billed.pointer("/usage/cost").unwrap().to_string(), expected);
+    assert_eq!(billed.get("service_tier").unwrap(), "priority");
 }

@@ -238,6 +238,7 @@ impl Accumulator {
         body.choices = vec![empty(None)];
         let mut counted = match finished.assemble(counter, body.created).await {
             Ok(usage) => usage,
+            Err(error @ ClosingError::Assembly(AssemblyError::Usage(_))) => return Err(error),
             Err(error) => {
                 tracing::warn!(%error, "using reported totals after stream assembly failed");
                 reported_totals(&finished.chunks)?

@@ -998,3 +998,4 @@ fn guardrail_headers_from_data(#[case] data: &str, #[case] expected: Option<&str
     assert_eq!(applied.map(|value| value.to_str().unwrap()), expected);
 }
 mod relay;
+pub(crate) mod relay_fixture;
