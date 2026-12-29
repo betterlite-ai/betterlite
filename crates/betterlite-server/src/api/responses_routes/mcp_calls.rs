@@ -122,13 +122,8 @@ pub(super) async fn interception(provider: &Provider) -> impl CreateInterception
     };
     let (id, now) = (area.id, area.now);
     let settings = ports.settings.clone();
-    let discovery = Discovery::new(
-        ports.clone(),
-        ports.clone(),
-        ports.clone(),
-        settings,
-        limits,
-    );
+    let (listing, registry) = (ports.clone(), ports.clone());
+    let discovery = Discovery::new(listing, ports.clone(), registry, settings, limits);
     DispatchInterception {
         create: provider.clone(),
         search: None::<(NoFileSearch, NoFileSearch)>,
