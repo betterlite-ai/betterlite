@@ -249,18 +249,19 @@ class DeploymentCatalog:
     def _expand(self, entry: dict[str, JsonValue], ids: Iterator[str | None]) -> int:
         self.names.add(group := _TEXT.validate_python(entry.pop("model_name")))
         params = _FIELDS.validate_python(entry.pop("litellm_params"))
-        raw_info, generated = entry.pop("model_info", None), next(ids, None)
+        raw_info, first = entry.pop("model_info", None), next(ids, None)
         info: dict[str, JsonValue] = {} if raw_info is None else _FIELDS.validate_python(raw_info)
-        shared = info["id"] if "id" in info else generated or deployment_id(group, params)
-        organizations: list[JsonValue] = [params.get("organization")]
+        if "id" not in info:
+            info["id"] = deployment_id(group, params) if first is None else first
+        shared, organizations = info["id"], [params.get("organization")]
         match params.get("organization"):
             case list() as names:
                 organizations = names
             case str() | int() | float() | dict() | None:
                 pass
         for organization_index, name in enumerate(organizations):
-            uid = next(ids, None) if shared is None and organization_index else generated
-            info["id"] = shared if shared is not None else uid or _router_types.ModelInfo().id
+            uid = shared if shared is not None else next(ids, None) if organization_index else first
+            info["id"] = _router_types.ModelInfo().id if uid is None else uid
             expanded: dict[str, JsonValue] = {**params, "organization": name}
             row_info, info = info, _price_model(info, expanded)
             if not _active(row_info):
@@ -279,9 +280,8 @@ class DeploymentCatalog:
         row = _ROW.validate_python(deployment.to_json(exclude_none=True, mode="json"))
         self.rows.append(row)
         self.models.append(deployment.litellm_params.model)
-        group, info = deployment.model_name, deployment.model_info
-        self.by_name.setdefault(group, []).append(index)
-        if info.id is not None:
+        self.by_name.setdefault(group := deployment.model_name, []).append(index)
+        if (info := deployment.model_info).id is not None:
             self.by_id[info.id] = index
             if "*" in group:
                 self.pattern_ids.append(info.id)

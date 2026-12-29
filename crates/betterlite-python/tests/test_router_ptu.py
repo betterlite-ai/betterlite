@@ -107,8 +107,7 @@ def test_ptu_missing_id(monkeypatch: pytest.MonkeyPatch, org: JsonValue, rate: J
     errors = check_rejected([entry], r"model_info\.id")
     entry["model_info"] = {**PTU_TERMS, "id": "unique"}
     assert deployment_ids(Router([entry])) == ([reference_id(entry)], {"unique": 0})
-    partial: dict[str, JsonValue] = {"ptu_count": 1}
-    for terms in (PTU_TERMS, partial):
+    for terms in (PTU_TERMS, {"ptu_count": PTU_TERMS["ptu_count"]}):
         entry["model_info"] = {**terms, "db_model": True}
         generated = reference_id(entry)
         assert all(generated in message for message in errors)
@@ -139,9 +138,10 @@ def test_catalog_plain_settings() -> None:
     entry = reservation(db_model=True)
     settings: dict[str, JsonValue] = {"model_list": [entry, reservation(id="pinned")]}
     assert DeploymentCatalog(json.dumps(settings)).by_id == {reference_id(entry): 0, "pinned": 1}
-    settings["generated_ids"] = ["original", "unused"]
-    assert DeploymentCatalog(json.dumps(settings)).by_id == {"original": 0, "pinned": 1}
+    settings["generated_ids"] = ["", "second"]
+    assert DeploymentCatalog(json.dumps(settings)).by_id == {"": 0, "pinned": 1}
     settings["model_list"] = [reservation([None, "west"], id=None)]
+    assert DeploymentCatalog(json.dumps(settings)).by_id == {"": 0, "second": 1}
     for size in (1, 3):
         settings["generated_ids"] = [str(index) for index in range(size)]
         with pytest.raises(ValueError, match="generated_ids"):

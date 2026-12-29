@@ -556,8 +556,7 @@ fn settings_retry_policy_rejects_non_integers() {
 #[test]
 fn settings_ptu_ids() {
     use betterlite_router::catalog_updates::entries::deployment_inputs;
-
-    let settings = r#"{"generated_ids":["one","two","python-hash",null],"model_list":[
+    let settings = r#"{"generated_ids":["","second","python-hash",null],"model_list":[
         {"model_name":"db","litellm_params":{"model":"gpt-4o","organization":[null,"west"]},
          "model_info":{"id":null,"db_model":true}},
         {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o"},
@@ -572,11 +571,10 @@ fn settings_ptu_ids() {
     let [first, second, dev, prod] = inputs.as_slice() else {
         panic!("expected both organizations and both environments");
     };
-    assert_eq!(first.model_info.get("id"), Some(&json(r#""one""#)));
-    assert_eq!(second.model_info.get("id"), Some(&json(r#""two""#)));
-    let effective = Json::Text("python-hash".to_owned());
-    assert_eq!(dev.model_info.get("id"), Some(&effective));
-    assert_eq!(prod.model_info.get("id"), Some(&effective));
+    assert_eq!(first.model_info.get("id"), Some(&Json::Text(String::new())));
+    assert_eq!(second.model_info.get("id"), Some(&json(r#""second""#)));
+    assert_eq!(dev.model_info.get("id"), Some(&json(r#""python-hash""#)));
+    assert_eq!(prod.model_info.get("id"), dev.model_info.get("id"));
     assert_eq!(dev.declared_id, None);
     assert_eq!(prod.declared_id.as_deref(), Some("python-hash"));
     assert!(inputs.iter().all(|input| input.duplicate_ids.is_empty()));
