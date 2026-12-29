@@ -173,18 +173,21 @@ impl Section for Raw {
     where
         L: EnvironmentLookup,
     {
-        let mut settings = Settings::default();
-        for (index, deployment) in self.model_list.into_iter().enumerate() {
+        let mut deployments = Vec::with_capacity(self.model_list.len());
+        let mut embeddings = Vec::with_capacity(self.model_list.len());
+        for (index, mut deployment) in self.model_list.into_iter().enumerate() {
             let prefix = format!("model_list.{index}.litellm_params");
-            let mut raw = deployment.litellm_params;
-            settings
-                .embeddings
-                .push(embedding(&mut raw, &prefix, lookup)?);
-            settings
-                .deployments
-                .push(deployment_params(raw, &prefix, lookup)?);
+            embeddings.push(embedding(&mut deployment.litellm_params, &prefix, lookup)?);
+            deployments.push(deployment_params(
+                deployment.litellm_params,
+                &prefix,
+                lookup,
+            )?);
         }
-        Ok(settings)
+        Ok(Settings {
+            deployments,
+            embeddings,
+        })
     }
 }
 

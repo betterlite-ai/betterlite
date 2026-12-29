@@ -128,6 +128,7 @@ fn seeded_registry(bytes: &[u8]) -> Result<ModelRegistry, ProxyRouterError> {
 fn model_cost_lookup(
     bytes: &[u8],
     parts: &RouterParts,
+    custom_providers: Vec<String>,
 ) -> Result<ModelCostLookup, ProxyRouterError> {
     let model_catalog = BundledCatalog::default().get();
     let settings = LookupSettings {
@@ -136,7 +137,7 @@ fn model_cost_lookup(
             .iter()
             .map(|entry| entry.model_name.clone())
             .collect(),
-        custom_providers: BTreeSet::new(),
+        custom_providers: custom_providers.into_iter().collect(),
         environment: parts.environment.clone(),
         policies: ProviderPolicies::default(),
         globals: GlobalCredentials::default(),
@@ -169,11 +170,14 @@ pub(super) struct BundledTables {
 }
 
 impl BundledTables {
-    pub(super) fn load(parts: &RouterParts) -> Result<Self, ProxyRouterError> {
+    pub(super) fn load(
+        parts: &RouterParts,
+        custom_providers: Vec<String>,
+    ) -> Result<Self, ProxyRouterError> {
         let bytes = (BundledCatalog::default().asset)()?;
         let cost_map = ModelCostMap::parse(&bytes)?;
         // the lookup resolves against every config entry's name, before the update names any deployment
-        let lookup = Arc::new(model_cost_lookup(&bytes, parts)?);
+        let lookup = Arc::new(model_cost_lookup(&bytes, parts, custom_providers)?);
         let registry = seeded_registry(&bytes)?;
         Ok(Self {
             bytes,
@@ -214,20 +218,16 @@ struct EmbeddingView<'a>(
 impl CandidateView for EmbeddingView<'_> {
     fn routing_group(&self, model: &str, team_id: Option<&str>) -> Option<Vec<Spec>> {
         let group = self.0.routing_groups.callable_group(model)?;
+        let priorities = group.model_priorities.as_ref();
         let rows = group.models.iter().flat_map(|name| {
-            all_deployments(self.2, name, team_id)
-                .into_iter()
-                .map(|mut row| {
-                    if let Some(priority) = group
-                        .model_priorities
-                        .as_ref()
-                        .and_then(|levels| levels.get(name))
-                    {
-                        row.litellm_params
-                            .insert("order".to_owned(), Json::Number(Number::from(*priority)));
-                    }
-                    row
-                })
+            let mut rows = all_deployments(self.2, name, team_id);
+            if let Some(order) = priorities.and_then(|levels| levels.get(name)) {
+                for row in &mut rows {
+                    row.litellm_params
+                        .insert("order".to_owned(), Json::Number(Number::from(*order)));
+                }
+            }
+            rows
         });
         Some(rows.collect())
     }

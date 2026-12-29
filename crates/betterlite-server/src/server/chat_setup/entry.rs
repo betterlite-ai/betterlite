@@ -167,6 +167,7 @@ pub(crate) struct RowInputs {
     pub(crate) azure: Arc<Composition>,
     pub(crate) bases: AnthropicBases,
     pub(crate) credentials: Credentials,
+    custom_providers: BTreeSet<String>,
 }
 
 impl RowInputs {
@@ -176,6 +177,7 @@ impl RowInputs {
         model_cost: Arc<CatalogStore>,
         azure: Arc<Composition>,
     ) -> Self {
+        let custom = &config.sections.proxy_custom_dispatch.custom_provider_map;
         Self {
             defaults: openai_defaults(config),
             globals: GlobalCredentials::from(config),
@@ -184,6 +186,7 @@ impl RowInputs {
             azure,
             bases: AnthropicBases::new(config),
             credentials: config.sections.anthropic_credentials.clone(),
+            custom_providers: custom.iter().map(|item| item.provider.clone()).collect(),
         }
     }
 
@@ -194,14 +197,13 @@ impl RowInputs {
     ) -> Result<ChatDeployment, RowError> {
         let sections = EntrySections::of_row(litellm_params, &self.environment)?;
         let known_names = BTreeSet::new();
-        let custom_providers = BTreeSet::new();
         let snapshot = self.model_cost.load();
         let resolution = resolution_context(
             self.globals.clone(),
             &snapshot.catalog,
             &self.environment,
             &known_names,
-            &custom_providers,
+            &self.custom_providers,
         );
         let inputs = EntryInputs {
             defaults: &self.defaults,

@@ -16,26 +16,27 @@ use betterlite_bedrock::bedrock_embedding_io::transport::{
 };
 use betterlite_bedrock::embedding_call::error::EmbeddingCallError as Fault;
 use betterlite_bedrock::embedding_call::{Clock, EmbeddingCallResponse, EmbeddingEnvironment};
+use betterlite_bedrock::image_call::transport::{
+    ImageRequest, ImageTransport as _, TransferError as ImageError,
+};
 use betterlite_bedrock::marengo_embeddings::params::map_openai_params;
 use betterlite_bedrock::marengo_three::is_marengo_3_model;
 use betterlite_bedrock::titan_embeddings::{cohere, multimodal, v2};
-use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody, text_headers, text_request};
+use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_openai::cohere_legacy_embedding::error::CohereLegacyEmbeddingError as Legacy;
 use betterlite_openai::cohere_legacy_embedding::execute::LegacyEmbeddingTransport;
-use http::Method;
 use std::{mem, sync::Arc, time::SystemTime};
 impl Clock for Sources {
     fn now(&self) -> SystemTime {
         (self.now)()
     }
 }
-#[derive(Clone, Copy)]
 struct Client<'client>(&'client ProxiedClient);
 impl ClientFactory for Client<'_> {
     type Client = Self;
     fn sync_client(&self, _timeout: Option<Timeout>) -> Self {
-        *self
+        Self(self.0)
     }
     fn async_client(&self, _provider: &str, timeout: Option<Timeout>) -> Self {
         self.sync_client(timeout)
@@ -48,26 +49,20 @@ impl LegacyEmbeddingTransport for Client<'_> {
 }
 impl EmbeddingTransport for Client<'_> {
     async fn post(&self, request: EmbeddingRequest) -> Result<EmbeddingReply, TransferError> {
-        let (http, elapsed) = (&self.0.client, self.0.limits.read_timeout);
-        let (url, headers) = text_request(http, &Method::POST, &request.url, &request.headers)?;
-        let outbound = OutboundRequest {
-            url,
-            method: Method::POST,
-            query: Vec::new(),
-            headers,
-            body: RequestBody::Json(request.body),
-            deadline: elapsed,
+        let wire = ImageRequest {
+            url: request.url.clone(),
+            headers: request.headers,
+            body: request.body,
         };
-        let reply = self.send(outbound).await.map_err(|error| {
-            if let TransportError::Deadline(_) | TransportError::ConnectTimeout(_) = error {
-                TransferError::Timeout { elapsed }
-            } else {
-                TransferError::Failed(error)
-            }
+        let reply = self.0.post(wire).await.map_err(|error| match error {
+            ImageError::Timeout => TransferError::Timeout {
+                elapsed: self.0.limits.read_timeout,
+            },
+            ImageError::Failed(source) => TransferError::Failed(source),
         })?;
         Ok(EmbeddingReply {
             status: reply.status,
-            headers: text_headers(&reply.headers),
+            headers: reply.headers,
             body: reply.body,
             request: ReplyRequest {
                 method: String::from("POST"),
@@ -121,8 +116,10 @@ fn operation<'call>(
     })
 }
 pub(super) async fn embed(mut call: Call<'_>, workers: &Workers, log: &mut Log<'_, '_>) -> Reply {
-    let (identity, region) = (call.aws, &workers.region);
-    let worker = region.get_or_try_init(|| async { ManagedRegionWorker::new() });
+    let identity = call.aws;
+    let worker = workers
+        .region
+        .get_or_try_init(|| async { ManagedRegionWorker::new() });
     let mut bounded = call.context.client.clone();
     let (model, count) = (call.model, call.texts()?.len());
     let batch = embedding_provider(model) == Some(Family::Cohere);
@@ -135,14 +132,15 @@ pub(super) async fn embed(mut call: Call<'_>, workers: &Workers, log: &mut Log<'
     }
     bounded.limits.body_bytes = limit.checked_div(requests).unwrap_or(limit);
     bounded.limits.read_timeout = call.deployment.timeout;
-    let engine = call.shared.engine.clone();
     let services = Services {
         secrets: &call.shared.secrets.lookup,
         region_worker: worker.await.map_err(internal)?,
         source: &SharedCredentials { inner: &identity },
         factory: &Client(&bounded),
         transport: &bounded,
-        encoding: &Tokenizer { engine },
+        encoding: &Tokenizer {
+            engine: call.shared.engine.clone(),
+        },
         signing: &workers.signing,
         clock: Arc::new(identity.0.sources),
         files: &(),

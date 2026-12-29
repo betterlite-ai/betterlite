@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 use axum::{Extension, http::StatusCode};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_router_ports::proxy_router::model_info::RouterMetadata;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_server_management::python_hooks::PythonHooks;
 use pyo3::types::{PyAnyMethods as _, PyModule};
@@ -16,24 +17,30 @@ use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::state::ServerState;
 
 fn configured_router() -> (Config, ProxyRouter) {
-    let model = "model: my-model, custom_llm_provider: my-llm";
-    let rows = format!(
-        "- {{model_name: emb, model_info: {{id: registered}}, litellm_params: {{{model}, weight: 1}}}}
-- {{model_name: other, model_info: {{team_id: red, team_public_model_name: unrelated}}, litellm_params: {{model: huggingface/org/embed, mock_response: [9]}}}}
-- {{model_name: emb, model_info: {{id: rejected}}, litellm_params: {{{model}, tag_regex: ['('], mock_response: [8], weight: 1}}}}"
-    );
+    let rows = "- {model_name: emb, model_info: {id: registered}, litellm_params: {model: my-llm/my-model, weight: 1}}
+- {model_name: other, model_info: {team_id: red, team_public_model_name: unrelated}, litellm_params: {model: huggingface/org/embed, mock_response: [9]}}
+- {model_name: emb, model_info: {id: rejected}, litellm_params: {model: my-llm/my-model, tag_regex: ['('], mock_response: [8], weight: 1}}";
     let source = format!(
         "model_list:\n{rows}\nlitellm_settings:\n  custom_provider_map:\n  - {{provider: my-llm, custom_handler: legacy_settings_handler.handler}}"
     );
     let config = config_for(&source);
     let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
-    parts.entries = serde_saphyr::from_str(&rows).unwrap();
+    parts.entries = serde_saphyr::from_str(rows).unwrap();
     parts.entries.push(
         serde_saphyr::from_str(
             "{model_name: emb, model_info: {id: unregistered}, litellm_params: {model: unknown-provider/model}}",
         ).unwrap(),
     );
-    (config, ProxyRouter::build(parts).unwrap())
+    let providers = config
+        .sections
+        .proxy_custom_dispatch
+        .custom_provider_map
+        .iter()
+        .map(|item| item.provider.clone())
+        .collect();
+    let router =
+        ProxyRouter::build_registered(parts, RouterMetadata::CostMapOnly, providers).unwrap();
+    (config, router)
 }
 
 #[tokio::test]

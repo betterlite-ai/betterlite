@@ -69,15 +69,13 @@ pub(super) async fn embed(mut call: Call<'_>, out: &mut HeaderMap) -> Reply {
         token_provider: None,
     };
     let key = resolve_key(call.deployment.api_key.as_ref(), &globals);
-    let options = FoundryEmbeddingOptions {
-        input_type: None,
-        truncate: None,
-        passthrough: take(&mut call.options),
-    };
     let request = Wire {
         model: call.model,
         input: call.texts()?,
-        options,
+        options: FoundryEmbeddingOptions {
+            passthrough: take(&mut call.options),
+            ..FoundryEmbeddingOptions::default()
+        },
         api_base: call.base,
         api_key: key.as_ref().or(call.context.token),
         params: &Object::new(),
@@ -86,8 +84,7 @@ pub(super) async fn embed(mut call: Call<'_>, out: &mut HeaderMap) -> Reply {
     };
     let sent = dispatch(&request, &globals, None, &call, &call).await;
     let reply = sent.map_err(failure)?;
-    let headers = convert(reply.additional_headers).map_err(internal)?;
-    *out = header_map(&headers).map_err(internal)?;
+    *out = header_map(&convert(reply.additional_headers).map_err(internal)?).map_err(internal)?;
     Ok(EmbeddingResponse {
         data: reply.data,
         model: reply.model.unwrap_or_else(|| call.model.to_owned()),

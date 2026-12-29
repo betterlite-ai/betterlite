@@ -72,10 +72,6 @@ impl Adapter {
         let DeploymentProvider::Unsupported { model } = &row.provider else {
             return None;
         };
-        Self::named(model, catalog)
-    }
-    #[must_use]
-    pub fn named<'row>(model: &'row str, catalog: &Arc<CatalogStore>) -> Option<(Self, &'row str)> {
         match model.split_once('/') {
             Some(("azure_ai", name)) => Some((Self::Foundry, name)),
             Some(("bedrock", name)) => Some((Self::Bedrock, name)),
@@ -84,7 +80,7 @@ impl Adapter {
             None => {
                 let tables = CatalogTables::new(Arc::clone(catalog));
                 let provider = inferred_provider(model, &tables.context(&catalog.load()))?;
-                (provider.slug() == "bedrock").then_some((Self::Bedrock, model))
+                (provider.slug() == "bedrock").then_some((Self::Bedrock, model.as_str()))
             }
             _ => None,
         }
@@ -127,7 +123,9 @@ fn prepare<'call>(
     context: &'call Context<'call>,
 ) -> Result<Call<'call>, Error> {
     let deployment = &input.deployment;
-    let missing = || unavailable(deployment);
+    let missing = || Error::UnsupportedProvider {
+        model: deployment.litellm_model.clone(),
+    };
     let shared = context.shared.ok_or_else(missing)?;
     let runtime = shared.bedrock.as_ref().ok_or_else(missing)?;
     let (options, headers) = options(input, context.defaults)?;
@@ -191,11 +189,6 @@ impl AwsCredentials for Identity<'_> {
     async fn resolve(&self, _: AwsSettings, region: String) -> Result<Credentials, AwsError> {
         let aws = &self.0.credentials;
         aws.resolve_with_region(self.1, Some(&region)).await
-    }
-}
-fn unavailable(deployment: &Row) -> Error {
-    Error::UnsupportedProvider {
-        model: deployment.litellm_model.clone(),
     }
 }
 fn invalid(name: &str) -> Error {

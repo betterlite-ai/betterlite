@@ -159,12 +159,11 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
         let row = scope.pick(&server.executor).ok()?;
         return Some(Ok((row.clone(), startup_settings(&server, row))));
     };
-    let team_id = owner.as_deref();
-    let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
     let authority = Authority {
-        team_id,
+        team_id: owner.as_deref(),
         proxy_admin,
     };
+    let (view, indexes) = (router.catalog_snapshot(), router.indexes_snapshot());
     let lookup = LookupRequest {
         model: requested,
         specific_deployment: false,
@@ -181,7 +180,7 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
         deployments: &rows,
         metadata: Some(&grants),
         litellm_metadata: None,
-        team_id,
+        team_id: authority.team_id,
     };
     let scoped = saved.as_ref().and_then(|all| all.get(&group));
     installed(&server, scoped, (&request, &query))
@@ -195,23 +194,19 @@ where
     F: FnOnce() -> Result<CatalogMatch, LookupError>,
 {
     let model = lookup.model;
-    if query
-        .lookup
-        .get_model_list(Some(model), lookup.authority.team_id)
-        .is_ok_and(|rows| all_blocked(&rows))
-    {
-        return Err(Raised {
-            status: Some(Blocked::STATUS.as_u16()),
-            message: Blocked {
-                model: model.to_owned(),
-            }
-            .to_string(),
-        });
-    }
-    let bad_request = |error: LookupError| Raised {
-        status: Some(400),
-        message: error.to_string(),
+    let failure = |status, message| Raised {
+        status: Some(status),
+        message,
     };
+    let team = lookup.authority.team_id;
+    let listed = query.lookup.get_model_list(Some(model), team);
+    if listed.is_ok_and(|rows| all_blocked(&rows)) {
+        let blocked = Blocked {
+            model: model.to_owned(),
+        };
+        return Err(failure(Blocked::STATUS.as_u16(), blocked.to_string()));
+    }
+    let bad_request = |error: LookupError| failure(400, error.to_string());
     let found = match resolve() {
         Ok(found) => found,
         Err(LookupError::NoHealthyDeployments { model: name }) => return Ok((name, Vec::new())),
@@ -223,25 +218,19 @@ where
     if pinned && all_blocked(&rows) {
         let backend = found.group;
         let message = format!("Model '{backend}' is currently paused and cannot accept requests.");
-        return Err(Raised {
-            status: Some(503),
-            message,
-        });
+        return Err(failure(503, message));
     }
-    let group = if pinned {
-        model.to_owned()
-    } else {
-        found.group
-    };
-    Ok((group, rows))
+    if pinned {
+        return Ok((model.to_owned(), rows));
+    }
+    Ok((found.group, rows))
 }
 type Pool<'row> = (&'row access::AccessFilterRequest<'row>, &'row Queries<'row>);
 fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {
     let ((request, query), chat) = (pool, &server.executor);
     let refused = |status, message| Some(Err(Raised { status, message }));
-    let allowed = access::filter_by_access_groups(request, query.access_groups, &query.lookup)
-        .inspect_err(|error| tracing::warn!(%error, "invalid embedding access groups"))
-        .ok()?;
+    let allowed =
+        access::filter_by_access_groups(request, query.access_groups, &query.lookup).ok()?;
     let (now, zones) = period_inputs(server);
     let open = match reserved_deployments(request.model, &allowed, request.team_id, now, &zones) {
         Ok(available) => get_order_filtered_deployments(without_blocked(available), None),
@@ -250,11 +239,8 @@ fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) ->
             return refused(Some(400), message);
         }
     };
-    let metrics = weights(&open)
-        .inspect_err(|error| tracing::warn!(%error, "invalid deployment weight"))
-        .ok()?;
     let ids = open.iter().map(|row| row.id().unwrap_or_default());
-    let weighted: Vec<_> = ids.zip(metrics).collect();
+    let weighted: Vec<_> = ids.zip(weights(&open).ok()?).collect();
     let scoped = saved.and_then(|value| serde_json::from_value(value.clone()).ok());
     let mut random = chat.random.lock().unwrap_or_else(PoisonError::into_inner);
     let index = select(&weighted, &scoped.unwrap_or_default(), &mut *random).ok()?;

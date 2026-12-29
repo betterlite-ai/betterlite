@@ -76,7 +76,7 @@ impl ProxyRouter {
     // Router.__init__ over the proxy's values: the catalog and its indexes, the aliases, the routing groups and the shared services behind them.
     pub fn build(parts: RouterParts) -> Result<Self, ProxyRouterError> {
         log_initialized_models(&parts.entries);
-        Self::build_with(parts, RouterMetadata::CostMapOnly)
+        Self::build_with(parts, RouterMetadata::CostMapOnly, Vec::new())
     }
 
     // The live router asks the self-hosted servers for metadata through the proxy's outbound client.
@@ -85,11 +85,25 @@ impl ProxyRouter {
         lookups: SelfHostedLookups,
     ) -> Result<Self, ProxyRouterError> {
         log_initialized_models(&parts.entries);
-        Self::build_with(parts, RouterMetadata::SelfHosted(Box::new(lookups)))
+        let metadata = RouterMetadata::SelfHosted(Box::new(lookups));
+        Self::build_with(parts, metadata, Vec::new())
     }
 
-    fn build_with(parts: RouterParts, metadata: RouterMetadata) -> Result<Self, ProxyRouterError> {
-        let mut bundled = BundledTables::load(&parts)?;
+    pub fn build_registered(
+        parts: RouterParts,
+        metadata: RouterMetadata,
+        custom_providers: Vec<String>,
+    ) -> Result<Self, ProxyRouterError> {
+        log_initialized_models(&parts.entries);
+        Self::build_with(parts, metadata, custom_providers)
+    }
+
+    fn build_with(
+        parts: RouterParts,
+        metadata: RouterMetadata,
+        custom_providers: Vec<String>,
+    ) -> Result<Self, ProxyRouterError> {
+        let mut bundled = BundledTables::load(&parts, custom_providers)?;
         let hf = hf_client();
         let snapshot = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
         let model_info = RouterModelInfo {

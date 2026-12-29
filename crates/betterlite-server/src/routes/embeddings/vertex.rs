@@ -180,6 +180,7 @@ pub(super) async fn pooled(
     client.tracker = base.tracker.clone();
     Ok(client)
 }
+#[derive(Default)]
 pub(super) struct Settings {
     pub verify: Option<bool>,
     pub mock: Option<MockResponse>,
@@ -215,9 +216,8 @@ impl EmbeddingCall for Selected {
         if let Some(mock) = &settings.mock {
             let name = call.deployment.litellm_model.as_str();
             let model = name.split_once('/').map_or(name, |(_, model)| model);
-            let reply = (chat.mock_embedding)(Some(mock), model);
             return Ok(EmbeddingResult {
-                response: reply.map_err(EmbeddingError::from)?,
+                response: (chat.mock_embedding)(Some(mock), model).map_err(EmbeddingError::from)?,
                 upstream_headers: HeaderMap::new(),
                 upstream_time: Duration::ZERO,
             });
@@ -262,9 +262,7 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
     let mut settings = Settings {
         verify: entry.litellm_params.ssl_verify,
         mock: serde_json::from_slice(&serde_json::to_vec(&params.get("mock_response"))?)?,
-        aws: AwsSettings::default(),
-        token: None,
-        defaults: EmbeddingDefaults::default(),
+        ..Settings::default()
     };
     if Adapter::select(&deployment, &inputs.model_cost).is_none() {
         return Ok((deployment, settings));
@@ -273,9 +271,8 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
     let mut aws = serde_json::from_str::<bedrock_settings::Raw>(&document)?.convert(lookup)?;
     let mut azure = serde_json::from_str::<azure_credentials::Raw>(&document)?.convert(lookup)?;
     let (raw, _) = RawDefaults::parse(&document)?;
-    let mut defaults = raw.convert(lookup)?.embeddings;
+    settings.defaults = raw.convert(lookup)?.embeddings.pop().unwrap_or_default();
     settings.aws = aws.deployments.pop().unwrap_or_default();
     settings.token = azure.deployments.pop().and_then(|auth| auth.azure_ad_token);
-    settings.defaults = defaults.pop().unwrap_or_default();
     Ok((deployment, settings))
 }
