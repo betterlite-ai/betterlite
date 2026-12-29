@@ -17,7 +17,9 @@ use crate::mcp::ops_execution::helpers::{byok_challenge, header_input, resolve_f
 use crate::mcp::ops_execution::local::LocalTools;
 use crate::mcp::ops_execution::logging::ToolCallLog;
 use crate::mcp::ops_execution::managed::ManagedTools;
-use crate::mcp::ops_execution::route::{Routed, Routing, needs_warm_up, standard_logging_call};
+use crate::mcp::ops_execution::route::{
+    Routed, Routing, needs_warm_up, resolve, standard_logging_call,
+};
 use crate::mcp::ops_execution::types::{
     Call, StandardLoggingMcpToolCall, mcp_server_cost_info, mcp_session_id_from_headers,
 };
@@ -53,8 +55,15 @@ where
     Access: StdError + Send + Sync + 'static,
 {
     pub async fn execute_mcp_tool(&self, call: Call<'_>) -> ToolResult<Access> {
+        let initial = resolve(
+            &self.routing,
+            call.name,
+            call.allowed_servers,
+            call.requested_server_id,
+        )
+        .map_err(ExecutionError::from_http)?;
+        self.preflight(&call, &initial).await?;
         let routed = resolve_for_call(&self.routing, &call).map_err(ExecutionError::from_http)?;
-        self.preflight(&call, &routed).await?;
         let mut metadata = standard_logging_call(
             &self.routing,
             &routed.original_tool_name,

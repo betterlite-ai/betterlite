@@ -413,3 +413,32 @@ async fn discovery_drains_after_removal() {
         .unwrap();
     assert_eq!(registry.owners.read().unwrap().mapping, owners);
 }
+
+#[tokio::test]
+async fn config_refresh_uses_installed_lister() {
+    struct Count(AtomicUsize);
+    impl BoxedToolLister for Count {
+        fn list_tools<'call>(&'call self, _server: &'call MCPServer) -> ListedTools<'call> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+    let registry = registry(&config());
+    let count = Arc::new(Count(AtomicUsize::new(0)));
+    registry.install_lister(Arc::<Count>::clone(&count));
+    let tracker = &registry.parts.tasks;
+    tracker.close();
+    tracker.wait().await;
+    tracker.reopen();
+    let servers = serde_json::from_str(
+        r#"{"github":{"url":"https://mcp.example.com/mcp","transport":"http"}}"#,
+    )
+    .unwrap();
+    registry
+        .load_servers_from_config(&servers, None)
+        .await
+        .unwrap();
+    registry.parts.tasks.close();
+    registry.parts.tasks.wait().await;
+    assert_eq!(count.0.load(Ordering::SeqCst), 1);
+}

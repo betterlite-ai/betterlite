@@ -901,3 +901,52 @@ fn sanitized_request_data_drops_credentials() {
     let keys: Vec<&str> = sanitized.keys().map(String::as_str).collect();
     assert_eq!(keys, ["name"]);
 }
+
+use crate::mcp::ops_execution::branches::managed_error;
+use crate::mcp::tool_call::error::{CallError, DispatchError};
+
+#[test]
+fn managed_failures_retain_http_details() {
+    let timeout = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(
+        DispatchError::Call(CallError::Timeout { seconds: 1.5 }),
+    )));
+    let response = timeout.http_response().unwrap();
+    assert_eq!(response.status, 504);
+    assert_eq!(response.detail["error"], "timeout");
+    assert!(response.detail["message"].as_str().unwrap().contains("1.5"));
+    let forbidden = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(
+        DispatchError::Call(CallError::Forbidden("restricted")),
+    )));
+    let denial = forbidden.http_response().unwrap();
+    assert_eq!(denial.status, 403);
+    assert_eq!(denial.detail, "restricted");
+    let expected = McpHttpError {
+        status: 403,
+        detail: serde_json::from_str(r#"{"error":"tool denied"}"#).unwrap(),
+        headers: vec![("x-policy".to_owned(), "key".to_owned())],
+    };
+    let check = CheckError::Denied(expected.clone());
+    let failure = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(
+        DispatchError::Precheck(PreCheckError::Check(check)),
+    )));
+    assert_eq!(failure.http_response().unwrap(), expected);
+}
+#[test]
+fn managed_challenge_and_hook() {
+    let challenge = CallError::UpstreamAuth {
+        status: 401,
+        server: "toolsrv".to_owned(),
+        www_authenticate: Some("Bearer realm=test".to_owned()),
+    };
+    let error = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(DispatchError::Call(
+        challenge,
+    ))));
+    assert!(
+        matches!(error,ExecutionError::UpstreamAuth(auth) if auth.status_code==401 && auth.server_name=="toolsrv" && auth.www_authenticate.as_deref()==Some("Bearer realm=test"))
+    );
+    let hook = CheckError::Hooks(hook_error_fixture(400, "blocked"));
+    let failure = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(
+        DispatchError::Precheck(PreCheckError::Check(hook)),
+    )));
+    assert!(matches!(failure, ExecutionError::Guardrail(_)));
+}
