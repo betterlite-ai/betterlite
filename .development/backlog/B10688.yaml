@@ -1,13 +1,13 @@
 id: B10688
 milestone: R2 bug fixes
 title: "Fix the prompt prediction and UI settings fixtures from B8675"
-status: todo
+status: done
 depends_on: []
 file: tasks/B10688-config-admin-fixtures.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4874
