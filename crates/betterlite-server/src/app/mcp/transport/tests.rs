@@ -3,6 +3,7 @@
 use super::ports::ProdPorts;
 use axum::Router;
 use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use betterlite_auth::auth_cache::WriteOptions;
@@ -61,6 +62,10 @@ const PROMPTS: &str = r#"{"jsonrpc":"2.0","id":2,"method":"prompts/list","params
 
 pub(super) async fn install(state: &ServerState) {
     let server = serde_json::from_str(r#"{"server_id":"inventory","name":"test_srv","server_name":"test_srv","transport":"http","url":"https://test.invalid","instructions":"Only read","available_on_public_internet":true,"allow_all_keys":true,"access_groups":["team"]}"#).unwrap();
+    register(state, server).await;
+}
+
+async fn register(state: &ServerState, server: MCPServer) {
     let settings = RegistrySettings {
         public_mcp_servers: Vec::new(),
         public_hub_strict: false,
@@ -130,6 +135,33 @@ async fn verify_session(state: &Arc<ServerState>, response: Response, expected: 
     );
     assert!(text(response).await.contains("Only read"));
     transport.stop();
+}
+
+#[tokio::test]
+async fn denied_scoped_listing() {
+    let state = state_for(&master_key_config());
+    let private = serde_json::from_str(r#"{"server_id":"internal","name":"private","transport":"http","url":"https://test.invalid","available_on_public_internet":false,"allow_all_keys":true}"#).unwrap();
+    register(&state, private).await;
+    let app = mount_public(Router::new(), &state);
+    let request = Request::post("/mcp/private")
+        .extension(ConnectInfo(
+            "203.0.113.1:8080".parse::<SocketAddr>().unwrap(),
+        ))
+        .header(header::AUTHORIZATION, "Bearer sk-master")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/list","params":{}}"#,
+        ))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let payload = text(response).await;
+    assert!(payload.contains(r#""code":-32600"#), "{payload}");
+    assert!(
+        payload.contains("The key is not allowed to access the requested MCP servers: private"),
+        "{payload}"
+    );
 }
 
 #[tokio::test]
@@ -291,13 +323,7 @@ async fn responses_app(upstream: SocketAddr, model: SocketAddr) -> Router {
     let app = router(Arc::clone(&state), Router::new(), Router::new());
     let mut server: MCPServer = serde_json::from_str(r#"{"server_id":"test_srv","name":"test_srv","transport":"http","available_on_public_internet":true,"allow_all_keys":true}"#).unwrap();
     server.fields.url = Some(format!("http://{upstream}/read"));
-    let settings = RegistrySettings {
-        public_mcp_servers: Vec::new(),
-        public_hub_strict: false,
-        internal_ip_ranges: None,
-    };
-    *state.shared.mcp_registry.servers.write().await =
-        ServerRegistry::new(settings, vec![server], Vec::new());
+    register(&state, server).await;
     app
 }
 
@@ -465,6 +491,7 @@ impl ToolHandler for Orphan {
 #[tokio::test]
 async fn orphan_tool_failure() {
     let state = state_for(&master_key_config());
+    install(&state).await;
     let app = mount_public(Router::new(), &state);
     state.shared.mcp_registry.tools.register_tool(
         "serialize",

@@ -2,6 +2,13 @@ name: proxy-remainder-local-tool-orphan
 config: |-
   model_list: []
   general_settings: {master_key: sk-mcp-master}
+  mcp_servers:
+    test_srv:
+      server_id: test_srv
+      transport: http
+      url: "https://test.invalid/mcp"
+      available_on_public_internet: true
+      allow_all_keys: true
   mcp_tools:
     - name: serialize
       description: Serialize an object to JSON

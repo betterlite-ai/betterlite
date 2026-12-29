@@ -36,6 +36,7 @@ use betterlite_server_mcp::mcp::ops_gateway::context::OperationContext;
 use betterlite_server_mcp::mcp::ops_gateway::error::GatewayError as Error;
 use betterlite_server_mcp::mcp::ops_gateway::operation::ProgressSink;
 use betterlite_server_mcp::mcp::ops_listing::backend::{DiscoveryItems, DiscoveryKind};
+use betterlite_server_mcp::mcp::ops_listing::error::OperationsError;
 use betterlite_server_mcp::mcp::ops_scoping::denial::Denial;
 use betterlite_server_mcp::mcp::upstream_client::{Caller, ClientRequest as Request};
 use secrecy::ExposeSecret as _;
@@ -49,6 +50,17 @@ where
     Error::Other {
         error_type: "MCPError".to_owned(),
         message: error.to_string(),
+    }
+}
+fn scope_failure(denied: Denial) -> Error {
+    match denied {
+        Denial::Forbidden { detail } => {
+            serde_json::to_value(detail).map_or_else(failure, |value| Error::Http {
+                status: 403,
+                detail: value,
+            })
+        }
+        Denial::Probe(error) => failure(error),
     }
 }
 fn tool_failure(error: ToolCallFailure) -> Error {
@@ -164,7 +176,13 @@ impl GatewayBackend for Ports {
         let logging = catalog_log(self, &guard, &headers, &scan);
         let ops = catalog(self, db.as_ref(), Some(&logging));
         let input = request(self, call);
-        Box::pin(ops.tools(&input)).await.map_err(failure)
+        Box::pin(ops.tools(&input)).await.map_err(|error| {
+            if let OperationsError::Scope(denied) = error {
+                scope_failure(denied)
+            } else {
+                failure(error)
+            }
+        })
     }
     async fn discover(&self, kind: DiscoveryKind, call: ListingCall<'_>) -> DiscoveryItems {
         let ops = catalog(self, None, None);
@@ -178,15 +196,7 @@ impl GatewayBackend for Ports {
         scope(self, call).await.map_err(failure)
     }
     async fn denial(&self, call: ScopedCall<'_>) -> Error {
-        match denial(self, call).await {
-            Denial::Forbidden { detail } => {
-                serde_json::to_value(detail).map_or_else(failure, |value| Error::Http {
-                    status: 403,
-                    detail: value,
-                })
-            }
-            Denial::Probe(error) => failure(error),
-        }
+        scope_failure(denial(self, call).await)
     }
     async fn get_prompt(
         &self,
