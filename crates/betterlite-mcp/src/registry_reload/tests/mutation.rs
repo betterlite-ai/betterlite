@@ -628,6 +628,7 @@ async fn stable_rows_refresh_only_spec_tools() {
     let mutator = fixture.mutator(&builder);
     mutator.reload_and_cleanup().await.unwrap();
     fixture.settle().await;
+    assert!(fixture.caches.invalidated().contains(&"remote".to_owned()));
     fixture.tools.seed_tools(&["pets-obsolete"]);
     fixture.owners.write().unwrap().mapping.extend([
         ("pets-obsolete".to_owned(), "pets".to_owned()),
