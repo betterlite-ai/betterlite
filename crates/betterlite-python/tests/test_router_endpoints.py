@@ -50,6 +50,7 @@ from betterlite.types.llms.openai import OpenAIModerationResponse
 from betterlite.types.utils import TextCompletionResponse as TextReply
 from betterlite.types.videos.main import VideoObject
 
+
 class RouterFactory(Protocol):
     def __call__(self, *, model_list: list[str]) -> SessionLike: ...
 
@@ -362,9 +363,8 @@ class TestText:
     @pytest.mark.parametrize("mode", ["buffered", "default", "override"])
     def test_calls_chat_text(self, mode: str) -> None:
         router = router_for(self.server.url, text.CHAT_MODEL, complete_response=True)
-        answer = asyncio.run(router.atext_completion(
-            "public", "hello", stream=mode != "buffered",
-            complete_response=False if mode == "override" else None,
+        answer = asyncio.run(router.atext_completion("public", "hello",
+            stream=mode != "buffered", complete_response=False if mode == "override" else None,
         ))
         if mode == "override":
             asyncio.run(STREAM.validate_python(answer).aclose())
