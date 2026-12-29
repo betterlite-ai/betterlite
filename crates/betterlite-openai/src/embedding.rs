@@ -282,9 +282,10 @@ fn post(
         .ok_or(EmbeddingError::MissingApiKey)?;
     let mut outbound = request.clone();
     outbound.model = Some(model.clone());
-    // the mock control fields are read before the call and never reach the provider
-    outbound.passthrough.shift_remove("mock_response");
-    outbound.passthrough.shift_remove("mock_tool_calls");
+    // The deployment sets the model, and the executor consumes mock controls locally.
+    for field in ["model", "mock_response", "mock_tool_calls"] {
+        outbound.passthrough.shift_remove(field);
+    }
     let url = deployment
         .endpoint_for("embeddings")
         .map_err(|source| EmbeddingError::Endpoint { source })?;

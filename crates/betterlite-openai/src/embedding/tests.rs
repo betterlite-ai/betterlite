@@ -375,12 +375,17 @@ async fn http_boundaries_url_boundary_tests_behavior(
 #[test]
 fn embedding_post_preserves_fields() {
     let (_, deployment) = embedding_executor("https://provider.test/v1/", ", api_key: key");
-    let request = EmbeddingRequest::parse(
+    let mut request = EmbeddingRequest::parse(
         br#"{"model":"alias","input":[1,2],"dimensions":2,"user":"reader","encoding_format":"float",
              "mock_response":"local","mock_tool_calls":[],"extra":"kept"}"#,
     )
     .expect("request");
+    request
+        .passthrough
+        .insert(String::from("model"), serde_json::json!("shadow"));
+    let original = request.clone();
     let outgoing = post(&deployment, &request).expect("post");
+    assert_eq!(request, original);
     assert_eq!(outgoing.url.as_str(), "https://provider.test/v1/embeddings");
     let body: EmbeddingRequest = serde_json::from_slice(&outgoing.body).expect("upstream body");
     assert_eq!(body.model.as_deref(), Some("embed"));
