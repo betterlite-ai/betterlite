@@ -615,15 +615,28 @@ async fn upload_cache_hit() {
     check_chat(&sent[2], "Bearer fixed", "file-a");
 }
 
-async fn fill_uploaders(entry: &mut Deployment, limit: usize) {
-    for index in 0..limit {
+#[derive(Clone, Copy)]
+enum Access {
+    Granted,
+    MissingCredentials,
+}
+
+async fn exercise_uploaders(entry: &mut Deployment, access: Access) {
+    for index in 0..=MAX_UPLOADERS {
         entry.model_id = Some(format!("group-{index}"));
-        send_image(entry, IMAGE).await.unwrap();
+        let result = send_image(entry, IMAGE).await;
+        let expected = match access {
+            Access::Granted => {
+                result.unwrap();
+                index.checked_add(1).unwrap().min(MAX_UPLOADERS)
+            }
+            Access::MissingCredentials => {
+                check_missing_credentials(&result.unwrap_err());
+                0
+            }
+        };
         let runtime = entry.regional.as_ref().unwrap();
-        assert_eq!(
-            runtime.uploaders.lock().unwrap().len(),
-            index.checked_add(1).unwrap().min(MAX_UPLOADERS)
-        );
+        assert_eq!(runtime.uploaders.lock().unwrap().len(), expected);
     }
 }
 
@@ -647,7 +660,7 @@ async fn upload_map_bound(#[case] model: &str) {
     let (server, base) = upstream(&replies);
     let (runtime, reader) = rotating_runtime(&[(TOKEN, &["fixed"])]);
     let mut entry = regional_entry(model, &base, Arc::clone(&runtime));
-    fill_uploaders(&mut entry, limit).await;
+    exercise_uploaders(&mut entry, Access::Granted).await;
     // The newest deployment is a hit, but the first has been evicted.
     send_image(&entry, IMAGE).await.unwrap();
     entry.model_id = Some("group-0".to_owned());
@@ -657,20 +670,16 @@ async fn upload_map_bound(#[case] model: &str) {
     check_deployments(&server.finish().unwrap(), limit);
 }
 
-async fn reject_attempts(entry: &mut Deployment) {
-    for index in 0..=MAX_UPLOADERS {
-        entry.model_id = Some(format!("denied-{index}"));
-        let error = send_image(entry, IMAGE).await.unwrap_err();
-        let OperationError::Provider { response } = error else {
-            panic!("expected an authentication error");
-        };
-        assert_eq!(response.status, 401);
-        assert!(response.headers.is_empty());
-        assert_eq!(
-            response.body,
-            b"GigaChat credentials are not set: fill in GIGACHAT_CREDENTIALS or GIGACHAT_API_KEY"
-        );
-    }
+fn check_missing_credentials(error: &OperationError) {
+    let OperationError::Provider { response } = error else {
+        panic!("expected an authentication error");
+    };
+    assert_eq!(response.status, 401);
+    assert!(response.headers.is_empty());
+    assert_eq!(
+        response.body,
+        b"GigaChat credentials are not set: fill in GIGACHAT_CREDENTIALS or GIGACHAT_API_KEY"
+    );
 }
 
 #[rstest]
@@ -684,14 +693,9 @@ async fn upload_map_bound_auth_failure(#[case] model: &str) {
     )
     .unwrap();
     let (runtime, reader) = rotating_runtime(&[]);
-    let mut entry = regional_entry(
-        model,
-        &format!("http://{}", server.address),
-        Arc::clone(&runtime),
-    );
+    let mut entry = regional_entry(model, &format!("http://{}", server.address), runtime);
     entry.api_key = None;
-    reject_attempts(&mut entry).await;
-    assert!(runtime.uploaders.lock().unwrap().is_empty());
+    exercise_uploaders(&mut entry, Access::MissingCredentials).await;
     assert_eq!(
         reader.reads(CREDENTIALS),
         MAX_UPLOADERS.checked_add(1).unwrap()
