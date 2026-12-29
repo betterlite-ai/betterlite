@@ -1,13 +1,14 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{Extension, Router, http::StatusCode};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::{error::FixtureError, reply::reply, server::serve};
 use rstest::rstest;
 use std::time::Duration;
 
 use super::{
-    EMBEDDING_ANSWER, ErrorEnvelope, MockEmbeddingReply, adapters, assert_mock,
-    caller_through_key_stage, config_for, installed, litellm_text, post,
+    EMBEDDING_ANSWER, ErrorEnvelope, HUB, MockEmbeddingReply, RESERVED, adapters, assert_mock,
+    caller_through_key_stage, config_for, installed, litellm_text, post, recorder, with_refresh,
 };
 use crate::proxy_router::tests::router_over;
 use crate::routes::tests::executor_and_shared;
@@ -74,11 +75,15 @@ async fn screened_pool_cannot_reuse_startup_mock() {
     let startup =
         "- {model_name: emb, litellm_params: {model: openai/embedding, mock_response: [1]}}";
     let live = PRIVATE.replace("model_name: internal", "model_name: emb");
-    let app = adapters::routes(installed(startup, &live))
+    let (port, asked) = recorder(true);
+    let app = with_refresh(installed(startup, &live), port)
         .layer(Extension(caller_through_key_stage("{}")));
-    let answer = post(app, adapters::TEXT, StatusCode::BAD_REQUEST).await;
-    let envelope: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(envelope.error.message, litellm_text("emb"));
+    let answer = post(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
+    assert!(asked().is_empty());
+    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(envelope["error"]["type"], "rate_limit_error");
+    assert_eq!(envelope["error"].get("param"), Some(&JsonValue::Null));
+    assert_eq!(envelope["error"]["code"], "429");
 }
 
 #[tokio::test]
@@ -250,10 +255,15 @@ async fn proxy_admin_resolves_only_unambiguous_team_public_names() {
     let other = PRIVATE
         .replace("blue", "red")
         .replace("internal", "other")
+        .replace("[2]", "[3]")
         .replace("id: private", "id: other");
     let rows = format!("{PRIVATE}\n{other}");
-    let ambiguous = catalog_app(&rows, "", ADMIN);
-    let answer = post(ambiguous, SERVED, StatusCode::BAD_REQUEST).await;
+    let state = installed(&rows, &rows);
+    let routes = adapters::routes(state);
+    let admin = routes
+        .clone()
+        .layer(Extension(caller_through_key_stage(ADMIN)));
+    let answer = post(admin.clone(), SERVED, StatusCode::BAD_REQUEST).await;
     let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
     assert!(
         reply
@@ -261,6 +271,32 @@ async fn proxy_admin_resolves_only_unambiguous_team_public_names() {
             .message
             .contains("matches deployments from multiple teams")
     );
+    let request = SERVED.replace("served", "private");
+    assert_mock(admin, &request, "private", &[2.0_f64]).await;
+    let ordinary = routes.layer(Extension(caller_through_key_stage("{}")));
+    let denied = post(ordinary, &request, StatusCode::BAD_REQUEST).await;
+    let error: ErrorEnvelope = serde_json::from_slice(&denied).unwrap();
+    assert_eq!(error.error.message, litellm_text("private"));
+}
+
+#[tokio::test]
+async fn reserved_id_precedes_pause() {
+    let info = format!("id: pinned, team_id: red, blocked: true, {RESERVED}");
+    let mut state = adapters::paired([HUB; 2], [&info, "id: spare, blocked: true"]);
+    Arc::get_mut(&mut state.executor).unwrap().clock = || 43_200;
+    let app = adapters::routes(Arc::new(state)).layer(Extension(caller_through_key_stage(RED)));
+    let request = SERVED.replace("served", "pinned");
+    let answer = post(app.clone(), &request, StatusCode::BAD_REQUEST).await;
+    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
+    let error = &envelope["error"];
+    assert_eq!(
+        error["message"],
+        "Deployment huggingface/a/b is reserved for another team until 00:00 UTC"
+    );
+    assert_eq!(error["type"], "invalid_request_error");
+    assert_eq!(error.get("param"), Some(&JsonValue::Null));
+    assert_eq!(error["code"], "400");
+    let _blocked = post(app, adapters::TEXT, StatusCode::FORBIDDEN).await;
 }
 
 #[tokio::test]

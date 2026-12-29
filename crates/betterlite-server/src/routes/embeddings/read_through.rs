@@ -1,7 +1,9 @@
 use crate::api::llm_api_exception::{self as api, convert::Raised};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::failure_logging::route_exit;
-use crate::routing::{router_weights::Scope, routing_budgets::period_inputs};
+use crate::route_read_through::route_with_read_through;
+use crate::routing::router_weights::{self, Scope};
+use crate::routing::routing_budgets::period_inputs;
 use crate::state::ServerState;
 use betterlite_auth::model_grant_intersection::token::GrantToken;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
@@ -29,15 +31,11 @@ use std::sync::{Arc, PoisonError};
 use axum::response::Response;
 use betterlite_core::operation::embedding::EmbeddingRoute;
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
-use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::provider_error::ProviderFailure;
-
-use crate::route_read_through::route_with_read_through;
-use crate::routing::router_weights;
+use betterlite_openai::chat::{deployment::ChatDeployment, execution::ChatExecutor};
 
 use super::vertex::{Selected, Settings, resolve, startup_settings};
-use super::{Dispatch, Hooked, NoRules, TracingCallLog, internal_message};
-use super::{EmbeddingState, render};
+use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
 
 pub(super) struct NotFound {
     pub(super) message: String,
@@ -175,25 +173,25 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
         authority,
     };
     let query = router.catalog_queries(&view, &indexes);
-    let mut resolved = router.resolve_candidates(&view, &indexes, &lookup);
-    if let Ok(found) = &mut resolved
-        && !retain_eligible(found, authority)
-    {
-        return None;
-    }
-    let (group, rows) = match candidate_pool(&query, lookup, resolved) {
-        Ok(pair) => pair,
+    let resolved = router.resolve_candidates(&view, &indexes, &lookup);
+    let found = match screened(&query, lookup, resolved) {
+        Ok(eligible) => eligible?,
         Err(error) => return Some(Err(error)),
     };
     let request = access::AccessFilterRequest {
-        model: &group,
-        deployments: &rows,
+        model: match &found.candidates {
+            Candidates::Single(_) => requested,
+            Candidates::Pool(_) => &found.group,
+        },
+        deployments: found.candidates.deployments(),
         metadata: Some(&grants),
         litellm_metadata: None,
         team_id: authority.team_id,
     };
-    let scoped = saved.as_ref().and_then(|all| all.get(&group));
-    installed(&server, scoped, (&request, &query))
+    let allowed =
+        access::filter_by_access_groups(&request, query.access_groups, &query.lookup).ok()?;
+    let scoped = saved.as_ref().and_then(|all| all.get(&found.group));
+    installed(&server, scoped, &found, &allowed, authority.team_id)
 }
 
 fn retain_eligible(found: &mut CatalogMatch, authority: Authority<'_>) -> bool {
@@ -215,66 +213,71 @@ fn retain_eligible(found: &mut CatalogMatch, authority: Authority<'_>) -> bool {
     }
 }
 
-fn candidate_pool(
+fn screened(
     query: &Queries<'_>,
     lookup: LookupRequest<'_>,
-    resolved: Result<CatalogMatch, LookupError>,
-) -> Result<(String, Vec<Spec>), Raised> {
-    let model = lookup.model;
-    let failure = |status, message| Raised {
-        status: Some(status),
-        message,
-    };
-    let team = lookup.authority.team_id;
-    let listed = query.lookup.get_model_list(Some(model), team);
+    mut resolved: Result<CatalogMatch, LookupError>,
+) -> Result<Option<CatalogMatch>, Raised> {
+    let (model, authority) = (lookup.model, lookup.authority);
+    if let Ok(found) = &mut resolved
+        && !retain_eligible(found, authority)
+    {
+        return Ok(None);
+    }
+    let failure = |status, message| Raised { status, message };
+    let listed = query.lookup.get_model_list(Some(model), authority.team_id);
     if listed.is_ok_and(|rows| all_blocked(&rows)) {
         let blocked = Blocked {
             model: model.to_owned(),
         };
-        return Err(failure(Blocked::STATUS.as_u16(), blocked.to_string()));
+        return Err(failure(Some(Blocked::STATUS.as_u16()), blocked.to_string()));
     }
-    let bad_request = |error: LookupError| failure(400, error.to_string());
-    let found = match resolved {
+    let bad_request = |error: LookupError| failure(Some(400), error.to_string());
+    let mut found = match resolved {
         Ok(found) => found,
-        Err(LookupError::NoHealthyDeployments { model: name }) => return Ok((name, Vec::new())),
+        Err(LookupError::NoHealthyDeployments { .. }) => return Ok(None),
         Err(error) => return Err(bad_request(error)),
     };
-    match found.candidates {
-        Candidates::Single(row) if is_deployment_blocked(&row) => {
-            let backend = found.group;
-            let message =
-                format!("Model '{backend}' is currently paused and cannot accept requests.");
-            Err(failure(503, message))
+    if let Candidates::Pool(pool) = found.candidates {
+        let rows = filter_team_based_models(pool, authority, model).map_err(bad_request)?;
+        if rows.is_empty() {
+            return Err(failure(Some(429), "No deployments available".to_owned()));
         }
-        Candidates::Single(row) => Ok((model.to_owned(), vec![*row])),
-        Candidates::Pool(pool) => {
-            let rows =
-                filter_team_based_models(pool, lookup.authority, model).map_err(bad_request)?;
-            Ok((found.group, rows))
-        }
+        found.candidates = Candidates::Pool(rows);
     }
+    Ok(Some(found))
 }
-type Pool<'row> = (&'row access::AccessFilterRequest<'row>, &'row Queries<'row>);
-fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {
-    let ((request, query), chat) = (pool, &server.executor);
+fn installed(
+    server: &ServerState,
+    saved: Option<&JsonValue>,
+    found: &CatalogMatch,
+    allowed: &[Spec],
+    team: Option<&str>,
+) -> Option<Pick> {
+    let chat = &server.executor;
     let refused = |status, message| Some(Err(Raised { status, message }));
-    let allowed =
-        access::filter_by_access_groups(request, query.access_groups, &query.lookup).ok()?;
     let (now, zones) = period_inputs(server);
-    let open = match reserved_deployments(request.model, &allowed, request.team_id, now, &zones) {
-        Ok(available) => get_order_filtered_deployments(without_blocked(available), None),
+    let group = &found.group;
+    let mut open = match reserved_deployments(group, allowed, team, now, &zones) {
+        Ok(available) => available,
         Err(error) => {
             let message = chat.redactor.redact_internal_details(&error.to_string());
             return refused(Some(400), message);
         }
     };
-    let ids = open.iter().map(|row| row.id().unwrap_or_default());
-    let weighted: Vec<_> = ids.zip(weights(&open).ok()?).collect();
-    let scoped = saved.and_then(|value| serde_json::from_value(value.clone()).ok());
-    let mut random = chat.random.lock().unwrap_or_else(PoisonError::into_inner);
-    let index = select(&weighted, &scoped.unwrap_or_default(), &mut *random).ok()?;
-    drop(random);
-    match resolve(server, open.get(index)?) {
+    let selected = match &found.candidates {
+        Candidates::Single(_) => {
+            let pinned = open.pop()?;
+            if is_deployment_blocked(&pinned) {
+                let message =
+                    format!("Model '{group}' is currently paused and cannot accept requests.");
+                return refused(Some(503), message);
+            }
+            pinned
+        }
+        Candidates::Pool(_) => pick_pool(chat, saved, open)?,
+    };
+    match resolve(server, &selected) {
         Ok((row, settings)) => Some(Ok((row, Some(settings)))),
         Err(error) => {
             tracing::warn!(cause = %chat.redactor.redact_internal_details(&error.to_string()));
@@ -282,4 +285,15 @@ fn installed(server: &ServerState, saved: Option<&JsonValue>, pool: Pool<'_>) ->
             refused(Some(500), message)
         }
     }
+}
+
+fn pick_pool(chat: &ChatExecutor, saved: Option<&JsonValue>, rows: Vec<Spec>) -> Option<Spec> {
+    let open = get_order_filtered_deployments(without_blocked(rows), None);
+    let ids = open.iter().map(|row| row.id().unwrap_or_default());
+    let weighted: Vec<_> = ids.zip(weights(&open).ok()?).collect();
+    let scoped = saved.and_then(|value| serde_json::from_value(value.clone()).ok());
+    let mut random = chat.random.lock().unwrap_or_else(PoisonError::into_inner);
+    let index = select(&weighted, &scoped.unwrap_or_default(), &mut *random).ok()?;
+    drop(random);
+    open.into_iter().nth(index)
 }
