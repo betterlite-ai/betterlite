@@ -26,6 +26,8 @@ description: >-
   Record any LiteLLM bug fixed here in docs/deviations/B10658.yaml with a pinned link.
 scope:
   paths:
+    - "crates/betterlite-server-ops/src/semantic_cache/reply.rs"
+    - "crates/betterlite-server-ops/src/semantic_cache/tests/embedder_dispatch.rs"
     - "crates/betterlite-server/Cargo.toml"
     - crates/betterlite-openai/src/embedding.rs
     - crates/betterlite-openai/src/embedding/tests.rs
