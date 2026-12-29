@@ -2,9 +2,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use axum::{Extension, Router, http::StatusCode};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_config::types::Config;
 use betterlite_http_fixture::{error::FixtureError, reply::reply, server::serve};
-use betterlite_router::routing_state_store::test_support::FakeRedis;
 use rstest::rstest;
 use std::time::Duration;
 
@@ -15,7 +13,6 @@ use super::{
 };
 use crate::proxy_router::tests::router_over;
 use crate::routes::tests::executor_and_shared;
-use crate::routing::io_token_limits::Runtime;
 use crate::state::ServerState;
 
 const GLOBAL: &str = "- {model_name: 'emb-*', model_info: {id: global}, litellm_params: {model: 'huggingface/org/*', weight: 0, mock_response: [1]}}";
@@ -27,14 +24,10 @@ const DEFAULT_SPARE: &str = "router_settings: {fallbacks: [{'*': [spare]}]}";
 
 fn catalog_state(startup: &str, rows: &str, settings: &str) -> Arc<ServerState> {
     let config = config_for(&format!("model_list:\n{startup}\n{settings}"));
-    configured_catalog(&config, rows)
-}
-
-fn configured_catalog(config: &Config, rows: &str) -> Arc<ServerState> {
-    let (chat, shared) = executor_and_shared(config, BTreeMap::new(), None);
+    let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
     let entries = serde_saphyr::from_str(rows).unwrap();
-    assert!(shared.router.install(router_over(config, entries)));
-    Arc::new(ServerState::new(config, Arc::new(chat), Arc::new(shared)))
+    assert!(shared.router.install(router_over(&config, entries)));
+    Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)))
 }
 
 fn catalog_app(rows: &str, settings: &str, auth: &str) -> Router {
@@ -120,168 +113,6 @@ async fn unavailable_public_and_active_private_exhaust_the_pool(#[case] conditio
         "- {{model_name: emb, model_info: {{id: public, {condition}}}, litellm_params: {{{HUB}}}}}"
     );
     assert_exhausted(&format!("{public}\n{private}"), "", Some("5")).await;
-}
-
-#[tokio::test]
-async fn exhausted_pool_reports_the_cached_cooldown_and_type() {
-    let rows = PRIVATE.replace("model_name: internal", "model_name: emb");
-    let state = catalog_state(&rows, &rows, "");
-    let runtime = state.token_limits.as_ref().unwrap();
-    runtime
-        .cooldowns
-        .cooldowns
-        .add("private", "busy", 429, Some(37.0_f64))
-        .await
-        .unwrap();
-    let app = adapters::routes(state).layer(Extension(caller_through_key_stage("{}")));
-    let (headers, answer) = exchange(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
-    assert_eq!(headers["retry-after"], "37");
-    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(envelope["error"]["type"], "all_deployments_in_cooldown");
-}
-
-#[tokio::test]
-async fn virtual_group_exhaustion_uses_the_group_name_for_cooldowns() {
-    let settings = "router_settings:\n  routing_groups:\n  - {group_name: emb, models: [internal], routing_strategy: simple-shuffle}";
-    let state = catalog_state(PRIVATE, PRIVATE, settings);
-    let runtime = state.token_limits.as_ref().unwrap();
-    runtime
-        .cooldowns
-        .cooldowns
-        .add("private", "busy", 429, Some(37.0_f64))
-        .await
-        .unwrap();
-    let app = adapters::routes(state).layer(Extension(caller_through_key_stage("{}")));
-    let (headers, answer) = exchange(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
-    assert_eq!(headers["retry-after"], "5");
-    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(envelope["error"]["type"], "rate_limit_error");
-}
-
-async fn cooldown_replicas(rows: &str, interval: f64) -> (Arc<ServerState>, Runtime, FakeRedis) {
-    let redis = FakeRedis::try_start().await.unwrap();
-    let startup = PRIVATE.replace("model_name: internal", "model_name: emb");
-    let mut config = config_for(&format!(
-        "model_list:\n{startup}\nrouter_settings: {{redis_host: 127.0.0.1, redis_port: {}}}",
-        redis.port()
-    ));
-    config.sections.cooldown_state.read_interval_seconds = interval;
-    let state = configured_catalog(&config, rows);
-    let writer = Runtime::new(&config, Arc::clone(&state.shared.router)).unwrap();
-    (state, writer, redis)
-}
-
-async fn write_cooldowns(writer: &Runtime, ids: &[String], seconds: f64) {
-    for id in ids {
-        writer
-            .cooldowns
-            .cooldowns
-            .add(id, "busy", 429, Some(seconds))
-            .await
-            .unwrap();
-    }
-}
-
-async fn assert_cooldown(app: Router, delay: &str, kind: &str) {
-    let (headers, answer) = exchange(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
-    assert_eq!(headers["retry-after"], delay);
-    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(envelope["error"]["type"], kind);
-}
-
-#[tokio::test]
-async fn exhaustion_reads_the_cooldown_written_by_another_replica() {
-    let rows = PRIVATE.replace("model_name: internal", "model_name: emb");
-    let other = PRIVATE.replace("id: private", &format!("id: {}", "x".repeat(1024)));
-    let (state, writer, _redis) = cooldown_replicas(&format!("{rows}\n{other}"), 1.0_f64).await;
-    let ids = [String::from("private")];
-    write_cooldowns(&writer, &ids, 37.0_f64).await;
-    let reader = &state.token_limits.as_ref().unwrap().cooldowns;
-    assert!(reader.local_cooling_ids(&ids).unwrap().is_empty());
-    let app = adapters::routes(Arc::clone(&state)).layer(Extension(caller_through_key_stage("{}")));
-    assert_cooldown(app, "37", "all_deployments_in_cooldown").await;
-    assert_eq!(reader.local_cooling_ids(&ids).unwrap(), ids);
-}
-
-#[rstest]
-#[case::throttled(60.0_f64, "5", "rate_limit_error")]
-#[case::immediate(0.0_f64, "37", "all_deployments_in_cooldown")]
-#[tokio::test]
-async fn remote_write_after_a_miss_observes_the_read_interval(
-    #[case] interval: f64,
-    #[case] delay: &str,
-    #[case] kind: &str,
-) {
-    let rows = PRIVATE.replace("model_name: internal", "model_name: emb");
-    let (state, writer, _redis) = cooldown_replicas(&rows, interval).await;
-    let app = adapters::routes(state).layer(Extension(caller_through_key_stage("{}")));
-    assert_cooldown(app.clone(), "5", "rate_limit_error").await;
-    write_cooldowns(&writer, &[String::from("private")], 37.0_f64).await;
-    assert_cooldown(app, delay, kind).await;
-}
-
-#[tokio::test]
-async fn remote_overwrite_preserves_the_active_cached_cooldown() {
-    let rows = PRIVATE.replace("model_name: internal", "model_name: emb");
-    let (state, writer, _redis) = cooldown_replicas(&rows, 0.0_f64).await;
-    let app = adapters::routes(state).layer(Extension(caller_through_key_stage("{}")));
-    let ids = [String::from("private")];
-    write_cooldowns(&writer, &ids, 37.0_f64).await;
-    assert_cooldown(app.clone(), "37", "all_deployments_in_cooldown").await;
-    write_cooldowns(&writer, &ids, 11.0_f64).await;
-    assert_cooldown(app, "37", "all_deployments_in_cooldown").await;
-}
-
-#[tokio::test]
-async fn shared_cooldowns_outlive_local_cache_capacity() {
-    let mut ids: Vec<_> = (0_u16..200).map(|index| format!("z{index}")).collect();
-    let mut rows: Vec<_> = ids
-        .iter()
-        .map(|id| {
-            format!("- {{model_name: other, model_info: {{id: {id}}}, litellm_params: {{{HUB}}}}}")
-        })
-        .collect();
-    ids.push(String::from("a"));
-    rows.push(
-        PRIVATE
-            .replace("model_name: internal", "model_name: emb")
-            .replace("id: private", "id: a"),
-    );
-    let (state, writer, _redis) = cooldown_replicas(&rows.join("\n"), 1.0_f64).await;
-    write_cooldowns(&writer, &ids, 37.0_f64).await;
-    let app = adapters::routes(state).layer(Extension(caller_through_key_stage("{}")));
-    assert_cooldown(app.clone(), "37", "all_deployments_in_cooldown").await;
-    assert_cooldown(app, "37", "all_deployments_in_cooldown").await;
-}
-
-#[tokio::test]
-async fn exhaustion_uses_only_the_named_groups_shortest_cooldown() {
-    let first = PRIVATE.replace("model_name: internal", "model_name: emb");
-    let second = first.replace("id: private", "id: second");
-    let other = PRIVATE.replace("id: private", "id: other");
-    let oversized = PRIVATE.replace("id: private", &format!("id: {}", "x".repeat(1024)));
-    let rows = format!("{first}\n{second}\n{other}\n{oversized}");
-    let state = catalog_state(&first, &rows, "");
-    let cache = &state.token_limits.as_ref().unwrap().cooldowns.cooldowns;
-    cache
-        .add("private", "busy", 429, Some(37.0_f64))
-        .await
-        .unwrap();
-    cache
-        .add("second", "busy", 429, Some(29.0_f64))
-        .await
-        .unwrap();
-    cache
-        .add("other", "busy", 429, Some(11.0_f64))
-        .await
-        .unwrap();
-    let app = adapters::routes(state).layer(Extension(caller_through_key_stage("{}")));
-    let (headers, answer) = exchange(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
-    assert_eq!(headers["retry-after"], "29");
-    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(envelope["error"]["type"], "all_deployments_in_cooldown");
-    let message = envelope["error"]["message"].as_str().unwrap();
-    assert!(message.contains("other"), "{message}");
 }
 
 #[rstest]
