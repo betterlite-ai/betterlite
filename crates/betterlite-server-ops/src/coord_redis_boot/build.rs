@@ -24,7 +24,7 @@ use secrecy::ExposeSecret;
 
 use super::env_refs::{References, inferred_overrides, parse_url, recheck_cluster, redis_text};
 use super::error::CoordRedisError;
-use super::init::{finish, server_version};
+use super::init::{finish, finish_discovery};
 use crate::cache_settings_read::view::carries_value;
 use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
@@ -124,7 +124,7 @@ pub(super) async fn client_environment(
         answers.insert(REDIS_CLUSTER_NODES.to_owned(), selected);
     }
     let (mut copy, resolved) = read_through_manager(secrets, |probe| {
-        let reads = ClientReads(probe, &answers);
+        let reads = Reads(probe, &answers);
         resolve_redis_kwargs(request.overrides.clone(), kind, &reads)
     })
     .await?;
@@ -147,12 +147,9 @@ pub(super) async fn client_environment(
     Ok((settings, copy))
 }
 
-struct ClientReads<'read>(
-    &'read ReadProbe<'read>,
-    &'read BTreeMap<String, Option<String>>,
-);
+struct Reads<'io>(&'io ReadProbe<'io>, &'io BTreeMap<String, Option<String>>);
 
-impl EnvironmentLookup for ClientReads<'_> {
+impl EnvironmentLookup for Reads<'_> {
     fn lookup(&self, name: &str) -> Option<String> {
         let Self(probe, answers) = self;
         answers
@@ -263,7 +260,7 @@ async fn connect(
 ) -> Result<RedisCache, CoordRedisError> {
     let (mut sync, _) = client_environment(&request, secrets, references, ClientKind::Sync).await?;
     recheck_cluster(&mut sync, secrets).await?;
-    let record = build_client(&sync, ClientKind::Sync).map_err(RedisCacheError::from)?;
+    let mut record = build_client(&sync, ClientKind::Sync).map_err(RedisCacheError::from)?;
     let factory = Arc::clone(&wiring.factory);
     let discovery = if matches!(record, RedisClient::Cluster(_)) {
         let opened = factory.open_async(&record, None).await;
@@ -273,7 +270,10 @@ async fn connect(
     };
     // RedisClusterCache keeps the constructor pool. RedisCache creates a fresh one on a miss.
     let mut resolved = pool(&request, secrets, references).await?;
-    let version = Box::pin(server_version(wiring, &record, discovery)).await;
+    let version = Box::pin(finish_discovery(wiring, &mut record, discovery)).await?;
+    if let RedisClient::Cluster(topology) = &record {
+        sync.startup_nodes = Some(topology.startup_nodes.clone());
+    }
     if request.family == RedisCacheFamily::Standalone {
         resolved = pool(&request, secrets, references).await?;
     }

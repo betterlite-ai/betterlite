@@ -10,7 +10,7 @@ use betterlite_redis::redis_connection_settings::coercion::coerce_number;
 use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup as _;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use betterlite_redis::redis_connection_settings::model::nodes::{
-    ClusterNodeInput, NodeInput, StartupNodesInput,
+    ClusterNodeInput, NodeInput as _, StartupNodesInput,
 };
 use betterlite_redis::redis_connection_settings::model::scalars::FloatOrText;
 use betterlite_redis::redis_connection_settings::model::settings::{
@@ -137,17 +137,16 @@ async fn take_secret(
     secrets: &LiveSecrets,
     reads: ReferenceRead,
 ) -> Result<Option<SecretString>, CoordRedisError> {
-    let Some(value) = raw else { return Ok(None) };
-    if let Some(text) = value.as_str()
-        && text.starts_with(OS_ENVIRON_PREFIX)
-    {
-        return match reads.read(secrets, text).await? {
-            None => Ok(None),
-            Some(SecretValue::Text(secret)) => Ok(Some(secret)),
-            Some(SecretValue::Bool(_)) => Err(not_text_source(name, "expected a string")),
-        };
+    let Some(item) = raw else { return Ok(None) };
+    let Some(text) = item.as_str().filter(|id| id.starts_with(OS_ENVIRON_PREFIX)) else {
+        return serde_json::from_value(item)
+            .map_err(|source| not_text_source(name, &source.to_string()));
+    };
+    match reads.read(secrets, text).await? {
+        None => Ok(None),
+        Some(SecretValue::Text(secret)) => Ok(Some(secret)),
+        Some(SecretValue::Bool(_)) => Err(not_text_source(name, "expected a string")),
     }
-    serde_json::from_value(value).map_err(|source| not_text_source(name, &source.to_string()))
 }
 
 fn not_text_source(name: &str, message: &str) -> CoordRedisError {
@@ -272,7 +271,7 @@ pub(super) fn parse_url(
     let mut db = None;
     let pairs = parsed
         .query_pairs()
-        .filter(|(k, v)| !v.is_empty() && seen.insert(k.clone()));
+        .filter(|(name, value)| !value.is_empty() && seen.insert(name.clone()));
     for (name, value) in pairs {
         let key = name.as_ref();
         match key {
