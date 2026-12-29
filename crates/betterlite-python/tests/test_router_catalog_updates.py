@@ -816,24 +816,29 @@ def test_settings_pre_checks(routers: tuple[Router, Peer]) -> None:
         compare_settings(router, reference)
 
 
+@pytest.fixture(autouse=False)
+def development_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, JsonValue]]:
+    monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
+    return [
+        {"model_name": "red", "litellm_params": PARAMS.copy(),
+         "model_info": {"id": "dev", "supported_environments": ["development"]}},
+        {"model_name": "blue", "litellm_params": PARAMS.copy(), "model_info": {"id": "other"}},
+    ]
+
+
 @pytest.mark.parametrize("include_inactive", [False, True])
 def test_settings_metadata(
-    monkeypatch: pytest.MonkeyPatch, routers: tuple[Router, Peer], *, include_inactive: bool,
+    development_rows: list[dict[str, JsonValue]], routers: tuple[Router, Peer],
+    *, include_inactive: bool,
 ) -> None:
-    monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
-    info: dict[str, JsonValue] = {
-        "id": "dev", "supported_environments": ["development"], "blocked": False,
-    }
-    rows: list[dict[str, JsonValue]] = [{
-        "model_name": "red", "litellm_params": PARAMS.copy(),
-        "model_info": {**info, "team_id": None},
-    }]
+    red, blue = development_rows
+    info = JSON_OBJECT.validate_python(red["model_info"])
+    red["model_info"] = {**info, "team_id": None, "blocked": False}
+    rows = [red]
     names = {"red"}
     if include_inactive:
-        rows.append({
-            "model_name": "blue", "litellm_params": PARAMS.copy(),
-            "model_info": {"id": "prod", "supported_environments": ["production"]},
-        })
+        blue["model_info"] = {"id": "prod", "supported_environments": ["production"]}
+        rows.append(blue)
         names.add("blue")
     router, reference = Router(deepcopy(rows)), routers[1]
     reference.set_model_list(deepcopy(rows))
@@ -847,6 +852,7 @@ def test_settings_metadata(
             (active,) = target.model_list
             assert active["model_name"] == "red"
             assert info.items() <= active["model_info"].items()
+            assert active["model_info"]["blocked"] is False
             assert "team_id" not in active["model_info"]
             expected = [JSON_OBJECT.validate_python(active)]
             assert target.get_model_list("red") == target.get_model_list() == expected
@@ -856,17 +862,11 @@ def test_settings_metadata(
 
 @pytest.fixture(autouse=False)
 def restricted(
-    monkeypatch: pytest.MonkeyPatch, routers: tuple[Router, Peer],
+    development_rows: list[dict[str, JsonValue]], routers: tuple[Router, Peer],
 ) -> tuple[Router, Peer]:
-    monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
-    rows: list[dict[str, JsonValue]] = [
-        {"model_name": "red", "litellm_params": PARAMS.copy(),
-         "model_info": {"id": "dev", "supported_environments": ["development"]}},
-        {"model_name": "blue", "litellm_params": PARAMS.copy(), "model_info": {"id": "other"}},
-    ]
     reference = routers[1]
-    reference.set_model_list(deepcopy(rows))
-    return Router(rows), reference
+    reference.set_model_list(deepcopy(development_rows))
+    return Router(development_rows), reference
 
 
 def test_settings_delete_metadata(restricted: tuple[Router, Peer]) -> None:
