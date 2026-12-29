@@ -38,8 +38,6 @@ pub(crate) enum ListingError {
     Key(#[from] serde_json::Error),
     #[error("the provider has no listing adapter")]
     MissingAdapter,
-    #[error("provider listing has no answer for this deployment")]
-    MissingAnswer,
     #[error("provider listing is busy")]
     Busy,
     #[error(transparent)]
@@ -63,7 +61,6 @@ impl ListingError {
             Self::Cache(_) => ("cache", None),
             Self::Key(_) => ("identity", None),
             Self::MissingAdapter => ("adapter", None),
-            Self::MissingAnswer => ("missing_answer", None),
             Self::Busy | Self::Worker(_) => ("busy", None),
         };
         tracing::warn!(%provider, category, status, "Error getting valid models");

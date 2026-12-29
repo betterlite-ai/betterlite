@@ -675,38 +675,73 @@ fn team_listing_state(config: &mut Config, base: &str) -> Arc<ServerState> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn full_listing_team_snapshot() {
+    let seed = r#"
+        INSERT INTO "LiteLLM_UserTable" (user_id,user_role,teams) VALUES ('member','internal_user',ARRAY['red']);
+        INSERT INTO "LiteLLM_TeamTable" (team_id,models,members_with_roles) VALUES ('red',ARRAY['ollama/*'],'[]');
+    "#;
+    let change = r#"UPDATE "LiteLLM_TeamTable" SET models=ARRAY['lemonade/*'] WHERE team_id='red'"#;
+    let call = request("/models?team_id=red", r#"{"user_id":"member"}"#);
+    assert_eq!(
+        change_while_pending(seed, call, change).await,
+        ["ollama/llama3.1"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn full_listing_agent_revocation() {
+    let seed = r#"
+        INSERT INTO "LiteLLM_AccessGroupTable" (access_group_id,access_group_name,access_model_names)
+        VALUES ('readers','Readers',ARRAY['seeded-model','ollama/llama3.1']);
+        INSERT INTO "LiteLLM_AgentsTable" (agent_id,agent_name,agent_card_params,created_by,updated_by,access_group_ids)
+        VALUES ('bot','bot','{}'::jsonb,'creator','creator',ARRAY['readers']);
+    "#;
+    let change = r#"UPDATE "LiteLLM_AccessGroupTable" SET access_model_names=ARRAY['seeded-model'] WHERE access_group_id='readers'"#;
+    let call = request(
+        "/models",
+        r#"{"agent_id":"bot","models":["seeded-model","ollama/*"]}"#,
+    );
+    assert_eq!(
+        change_while_pending(seed, call, change).await,
+        ["seeded-model"]
+    );
+}
+
+async fn change_while_pending(seed: &str, call: Request<Body>, change: &str) -> Vec<String> {
     let fixture = database().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let mut config = database_config(Some(&fixture.options.url));
     let state = team_listing_state(&mut config, &base);
     let stores = routed_stores(&state).unwrap();
-    let client = stores.writer.session().await.unwrap();
-    client.batch_execute(r#"
-        INSERT INTO "LiteLLM_UserTable" (user_id,user_role,teams) VALUES ('member','internal_user',ARRAY['red']);
-        INSERT INTO "LiteLLM_TeamTable" (team_id,models,members_with_roles) VALUES ('red',ARRAY['ollama/*'],'[]');
-    "#).await.unwrap();
+    stores
+        .writer
+        .session()
+        .await
+        .unwrap()
+        .batch_execute(seed)
+        .await
+        .unwrap();
     let (observed, release, mut server) = hold_tags(listener);
     let mut calls = JoinSet::new();
-    let call = request("/models?team_id=red", r#"{"user_id":"member"}"#);
     calls.spawn(answer(state, call));
     timeout(Duration::from_secs(5), observed.notified())
         .await
         .unwrap();
-    client
-        .batch_execute(
-            r#"UPDATE "LiteLLM_TeamTable" SET models=ARRAY['lemonade/*'] WHERE team_id='red'"#,
-        )
+    stores
+        .writer
+        .session()
+        .await
+        .unwrap()
+        .batch_execute(change)
         .await
         .unwrap();
     release.notify_one();
     let (status, body) = calls.join_next().await.unwrap().unwrap();
     assert_eq!(status, 200);
-    assert_eq!(ids(body.as_bytes()), ["ollama/llama3.1"]);
     server.shutdown().await;
-    drop(client);
     drop(stores);
     fixture.close_async().await.unwrap();
+    ids(body.as_bytes())
 }
 
 fn hold_tags(listener: TcpListener) -> (Arc<Notify>, Arc<Notify>, JoinSet<()>) {

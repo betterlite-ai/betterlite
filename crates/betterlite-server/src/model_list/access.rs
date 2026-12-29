@@ -7,11 +7,14 @@ use betterlite_server_management::model_listing::access::{
 };
 use tokio::sync::OnceCell;
 
+use super::discovery::Listing;
+
 mod tests;
 
 // Each listing has one caller, one effective team and at most one agent. Freeze only the grants it reads.
-pub(crate) struct Snapshot<Source> {
+pub(crate) struct Snapshot<'request, Source> {
     source: Source,
+    providers: &'request Listing<'request>,
     team: OnceCell<Result<Option<TeamListing>, TeamMissing>>,
     membership: OnceCell<()>,
     team_models: OnceCell<Vec<String>>,
@@ -19,10 +22,11 @@ pub(crate) struct Snapshot<Source> {
     ceiling: OnceCell<Option<BTreeSet<String>>>,
 }
 
-impl<Source> From<Source> for Snapshot<Source> {
-    fn from(source: Source) -> Self {
+impl<'request, Source> From<(Source, &'request Listing<'request>)> for Snapshot<'request, Source> {
+    fn from((source, providers): (Source, &'request Listing<'request>)) -> Self {
         Self {
             source,
+            providers,
             team: OnceCell::new(),
             membership: OnceCell::new(),
             team_models: OnceCell::new(),
@@ -33,7 +37,7 @@ impl<Source> From<Source> for Snapshot<Source> {
 }
 
 #[async_trait]
-impl<Source: AccessLookups> AccessLookups for Snapshot<Source> {
+impl<Source: AccessLookups> AccessLookups for Snapshot<'_, Source> {
     async fn team(&self, team_id: &str) -> Result<Option<TeamListing>, TeamMissing> {
         // A missing team can be ignored for access groups, so remember that failure too.
         self.team
@@ -76,6 +80,10 @@ impl<Source: AccessLookups> AccessLookups for Snapshot<Source> {
     }
 
     async fn agent_ceiling(&self, agent_id: &str) -> Option<BTreeSet<String>> {
+        // LiteLLM applies the agent's current grants only after the caller's expansion completes.
+        if self.providers.has_pending() {
+            return Some(BTreeSet::new());
+        }
         self.ceiling
             .get_or_init(|| self.source.agent_ceiling(agent_id))
             .await

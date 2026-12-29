@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::slice;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -71,20 +72,16 @@ impl Slot {
             .as_ref()
             .map(|router| -> &dyn DeploymentLookup { router });
         let providers = Listing::from(&self.providers);
-        let expand = || {
-            self.service
-                .authorized_models(request, &providers, deployments)
-        };
-        let names = expand()?;
         // Inline discovery never waits for a permit or another caller.
-        let resolved = providers
-            .resolve(Execution::Inline)
+        providers
+            .expand(Execution::Inline, || {
+                ready(
+                    self.service
+                        .authorized_models(request, &providers, deployments),
+                )
+            })
             .now_or_never()
-            .unwrap_or(Err(WildcardError::Lookup))?;
-        if resolved {
-            return expand();
-        }
-        Ok(names)
+            .unwrap_or(Err(WildcardError::Lookup))
     }
 }
 

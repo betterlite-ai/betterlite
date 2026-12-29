@@ -1,5 +1,6 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
+use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -13,6 +14,8 @@ use self::fetch::{Fetch, ListingError};
 use crate::state::auth_model_lists::CatalogModels;
 
 pub(crate) mod fetch;
+pub(crate) mod identity;
+mod tests;
 
 // Leave blocking threads available to the rest of the server even when providers are slow.
 const PROVIDER_WORKERS: usize = 16;
@@ -175,20 +178,21 @@ pub(crate) struct Listing<'request> {
     batch: Mutex<Batch>,
 }
 
+type Answers = BTreeMap<String, VecDeque<Vec<String>>>;
+
+#[derive(Default)]
 struct Batch {
-    // None marks the replay pass, where each occurrence consumes its own answer.
-    pending: Option<Vec<(String, Fetch)>>,
-    answers: BTreeMap<String, VecDeque<Vec<String>>>,
+    pending: Vec<(String, Fetch)>,
+    // Each pass can reveal more occurrences. Preserve earlier answers, including failed rows.
+    replay: Answers,
+    answers: Answers,
 }
 
 impl<'request> From<&'request Arc<CatalogModels>> for Listing<'request> {
     fn from(catalog: &'request Arc<CatalogModels>) -> Self {
         Self {
             catalog,
-            batch: Mutex::new(Batch {
-                pending: Some(Vec::new()),
-                answers: BTreeMap::new(),
-            }),
+            batch: Mutex::default(),
         }
     }
 }
@@ -199,39 +203,71 @@ impl ProviderModels for Listing<'_> {
         provider: Option<&str>,
         parameters: Option<&ModelParameters>,
     ) -> Option<Vec<String>> {
-        self.catalog.models(provider, parameters, self)
+        let names = self.catalog.models(provider, parameters, self)?;
+        // An incomplete inference could put a later provider's wildcard ahead of an earlier one.
+        if provider.is_none() && self.has_pending() {
+            return Some(Vec::new());
+        }
+        Some(names)
     }
 }
 
 impl Listing<'_> {
-    fn record(&self, key: String, fetch: Fetch) -> Result<Vec<String>, ListingError> {
-        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-        let Batch { pending, answers } = &mut *batch;
-        let Some(rows) = pending else {
-            return answers
-                .get_mut(&key)
-                .and_then(VecDeque::pop_front)
-                .ok_or(ListingError::MissingAnswer);
-        };
-        // Once a row must wait, later cache entries may expire before their turn.
-        if rows.is_empty()
-            && let Some(models) = self.catalog.lookup(fetch.provider, &fetch.cache_params)?
-        {
-            answers.entry(key).or_default().push_back(models.clone());
-            return Ok(models);
-        }
-        rows.push((key, fetch));
-        Ok(Vec::new())
-    }
-
-    pub(crate) async fn resolve(&self, execution: Execution) -> Result<bool, WildcardError> {
-        let pending = self
+    pub(crate) fn has_pending(&self) -> bool {
+        !self
             .batch
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .pending
-            .take()
-            .unwrap_or_default();
+            .is_empty()
+    }
+
+    fn record(&self, key: String, fetch: Fetch) -> Result<Vec<String>, ListingError> {
+        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        let previous = batch.replay.get_mut(&key).and_then(VecDeque::pop_front);
+        let answer = match previous {
+            Some(models) => Some(models),
+            // Once a row must wait, later cache entries may expire before their turn.
+            None if batch.pending.is_empty() => {
+                self.catalog.lookup(fetch.provider, &fetch.cache_params)?
+            }
+            None => None,
+        };
+        if let Some(models) = answer {
+            batch
+                .answers
+                .entry(key)
+                .or_default()
+                .push_back(models.clone());
+            return Ok(models);
+        }
+        batch.pending.push((key, fetch));
+        Ok(Vec::new())
+    }
+
+    // Inference can add wildcards, and the agent's ceiling can itself require provider discovery.
+    pub(crate) async fn expand<F, Fut, E>(
+        &self,
+        execution: Execution,
+        collect: F,
+    ) -> Result<Vec<String>, E>
+    where
+        F: Fn() -> Fut + Send + Sync,
+        Fut: Future<Output = Result<Vec<String>, E>> + Send,
+        E: From<WildcardError>,
+    {
+        let mut names = collect().await?;
+        while self.resolve(execution).await? {
+            names = collect().await?;
+        }
+        Ok(names)
+    }
+
+    pub(crate) async fn resolve(&self, execution: Execution) -> Result<bool, WildcardError> {
+        let pending = {
+            let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+            mem::take(&mut batch.pending)
+        };
         if pending.is_empty() {
             return Ok(false);
         }
@@ -253,6 +289,8 @@ impl Listing<'_> {
                 .or_default()
                 .push_back(models);
         }
+        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+        batch.replay = mem::take(&mut batch.answers);
         Ok(true)
     }
 }

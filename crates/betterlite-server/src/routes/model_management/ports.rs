@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::ready;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -97,13 +98,16 @@ impl GroupInfoPorts for RoutePorts<'_> {
             model_access_groups: request.model_access_groups,
             flags: request.flags,
         };
-        let expand =
-            || get_complete_model_list(request.proxy_model_list, &listing_request, &context);
-        let names = expand()?;
-        if providers.resolve(Execution::Worker).await? {
-            return expand().map_err(DependencyError::from);
-        }
-        Ok(names)
+        providers
+            .expand(Execution::Worker, || {
+                ready(get_complete_model_list(
+                    request.proxy_model_list,
+                    &listing_request,
+                    &context,
+                ))
+            })
+            .await
+            .map_err(DependencyError::from)
     }
 
     async fn available_models(
@@ -112,8 +116,8 @@ impl GroupInfoPorts for RoutePorts<'_> {
         request: &AvailableModelsRequest<'_>,
     ) -> Result<Vec<String>, DependencyError> {
         let listing = self.router.as_ref().map(RouterListing::groups);
-        let access = Snapshot::from(RouteAccess { state: self.state });
         let providers = Listing::from(&self.state.providers);
+        let access = Snapshot::from((RouteAccess { state: self.state }, &providers));
         let sources = ListingSources {
             router: listing
                 .as_ref()
@@ -122,13 +126,12 @@ impl GroupInfoPorts for RoutePorts<'_> {
             providers: &providers,
             credentials: &self.state.credentials,
         };
-        let names = available_models_for_user(auth, request, &sources).await?;
-        if providers.resolve(Execution::Worker).await? {
-            return available_models_for_user(auth, request, &sources)
-                .await
-                .map_err(DependencyError::from);
-        }
-        Ok(names)
+        providers
+            .expand(Execution::Worker, || {
+                available_models_for_user(auth, request, &sources)
+            })
+            .await
+            .map_err(DependencyError::from)
     }
 
     async fn undiscoverable(
@@ -201,19 +204,18 @@ impl DeprecationSource for RoutePorts<'_> {
 impl Grants<'_> {
     pub(crate) async fn names(&self) -> Result<Vec<String>, ModelListingError> {
         let state = RouteState::from_state(self.state);
-        let access = Snapshot::from(RouteAccess { state: &state });
         let providers = Listing::from(&state.providers);
+        let access = Snapshot::from((RouteAccess { state: &state }, &providers));
         let sources = ListingSources {
             router: self.router,
             access: &access,
             providers: &providers,
             credentials: &state.credentials,
         };
-        let expand = || authorized_names(self.auth, &self.request, &sources, self.expanded);
-        let names = expand().await?;
-        if providers.resolve(Execution::Worker).await? {
-            return expand().await;
-        }
-        Ok(names)
+        providers
+            .expand(Execution::Worker, || {
+                authorized_names(self.auth, &self.request, &sources, self.expanded)
+            })
+            .await
     }
 }

@@ -737,6 +737,29 @@ async fn deployment_rows_worker_limit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn deployment_rows_inferred_star() {
+    let (listener, base) = loopback().await;
+    let environment = env_map(&[("LEMONADE_API_BASE", &base)]);
+    let source = format!("{CHECKED}environment_variables: {{LEMONADE_API_KEY: sk-test}}\n");
+    let slot = slot(&source, &environment, CATALOG);
+    let mut server = JoinSet::new();
+    server.spawn(async move {
+        let reply = Reply {
+            status: 200,
+            body: r#"{"data":[{"id":"*"}]}"#,
+        };
+        serve_once(&listener, reply).await
+    });
+    let groups = IndexMap::new();
+    let mut listing = request(&groups);
+    listing.flags.infer_model_from_keys = true;
+    assert_eq!(slot.authorized_models(&listing).unwrap(), ["lemonade/*"]);
+    let wire = server.join_next().await.unwrap().unwrap();
+    assert!(wire.starts_with("GET /models "));
+    assert_eq!(slot.authorized_models(&listing).unwrap(), ["lemonade/*"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn deployment_rows_inferred_hit() {
     let (listener, base) = loopback().await;
     let source = format!("{CHECKED}environment_variables: {{OLLAMA_API_KEY: sk-test}}\n");

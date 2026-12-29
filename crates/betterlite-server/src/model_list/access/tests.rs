@@ -4,12 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
+use betterlite_auth::auth_model_lists::providers::ProviderModels as _;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_server_management::model_listing::access::{
     AccessLookups, NotAMember, TeamListing, TeamMissing,
 };
 
 use super::Snapshot;
+use crate::model_list::discovery::{Execution, Listing};
+use crate::routes::tests::{empty_config, state_for};
 
 #[derive(Default)]
 struct Reads {
@@ -61,7 +64,7 @@ impl AccessLookups for Reads {
     }
 }
 
-async fn read_grants(access: &Snapshot<Reads>) {
+async fn read_grants(access: &Snapshot<'_, Reads>) {
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let team = access.team("red").await.unwrap().unwrap();
     assert_eq!(team.models, ["ollama/*"]);
@@ -79,15 +82,48 @@ async fn read_grants(access: &Snapshot<Reads>) {
 
 #[tokio::test]
 async fn reads_grants_once() {
-    let snapshot = Snapshot::from(Reads::default());
+    let state = state_for(&empty_config());
+    let providers = Listing::from(&state.auth_model_lists.providers);
+    let snapshot = Snapshot::from((Reads::default(), &providers));
     read_grants(&snapshot).await;
     read_grants(&snapshot).await;
     assert_eq!(snapshot.source.count.load(Ordering::Relaxed), 5);
 }
 
 #[tokio::test]
+async fn waits_for_provider_answers() {
+    let mut config = empty_config();
+    config.sections.available_models.check_provider_endpoint = true;
+    let state = state_for(&config);
+    let providers = Listing::from(&state.auth_model_lists.providers);
+    let snapshot = Snapshot::from((Reads::default(), &providers));
+    assert!(!providers.resolve(Execution::Worker).await.unwrap());
+    assert_eq!(
+        providers.valid_models(Some("openai"), None),
+        Some(Vec::new())
+    );
+    assert_eq!(
+        snapshot.agent_ceiling("caller").await,
+        Some(BTreeSet::new())
+    );
+    assert_eq!(snapshot.source.count.load(Ordering::Relaxed), 0);
+    assert!(providers.resolve(Execution::Worker).await.unwrap());
+    assert_eq!(
+        providers.valid_models(Some("openai"), None),
+        Some(Vec::new())
+    );
+    assert_eq!(
+        snapshot.agent_ceiling("caller").await.unwrap(),
+        BTreeSet::from(["agent".to_owned()])
+    );
+    assert_eq!(snapshot.source.count.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
 async fn retains_missing_team() {
-    let snapshot = Snapshot::from(Reads::default());
+    let state = state_for(&empty_config());
+    let providers = Listing::from(&state.auth_model_lists.providers);
+    let snapshot = Snapshot::from((Reads::default(), &providers));
     let original = snapshot.team("missing").await.unwrap_err();
     let replayed = snapshot.team("missing").await.unwrap_err();
     assert_eq!(original.team_id, "missing");
