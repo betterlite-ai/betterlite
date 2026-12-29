@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::future::poll_fn;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -16,6 +15,7 @@ use betterlite_server_spend::finops::vantage_exports::{self, EXPORT_PATH, Export
 use betterlite_server_spend::finops::vantage_routes::{self, DELETE_PATH, VantageRoutesState};
 use futures_util::FutureExt as _;
 use rstest::rstest;
+use serde::Deserialize;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::task::{JoinSet, yield_now};
@@ -235,6 +235,12 @@ async fn set_callbacks(store: &PostgresStore, settings: &str) {
 )]
 #[case::agent("", "", r#"{"success_callback":["litellm_agent","vantage"]}"#, "15")]
 #[case::prometheus("", "", r#"{"success_callback":["prometheus","vantage"]}"#, "15")]
+#[case::group_and_budget(
+    "",
+    "router_settings:\n  provider_budget_config: {}\n  model_group_affinity_config: {fast: [encrypted_content_affinity]}\n",
+    SUCCESS,
+    "17"
+)]
 #[tokio::test]
 async fn unregistered_cannot_export(
     #[case] general: &str,
@@ -297,6 +303,11 @@ async fn retry_after_focus_removal() {
 #[case::one_affinity(AFFINITY, SUCCESS, "16")]
 #[case::datadog("", r#"{"success_callback":["datadog","vantage"]}"#, "15")]
 #[case::generic("", r#"{"success_callback":["generic_api","vantage"]}"#, "15")]
+#[case::group_without_list(
+    "router_settings:\n  model_group_affinity_config: {fast: [encrypted_content_affinity]}\n",
+    SUCCESS,
+    "16"
+)]
 #[tokio::test]
 async fn last_slot_accepts_vantage(
     #[case] extra: &str,
@@ -310,6 +321,26 @@ async fn last_slot_accepts_vantage(
     assert!(loggers.has_registered_in(VantageCallbackList::Success));
     assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
     targets.export(&app, "stored").await;
+    app.stop().await;
+    targets.server.shutdown().await;
+}
+
+#[rstest]
+#[case::datadog("datadog", "LITELLM_DD_AGENT_HOST", "127.0.0.1")]
+#[case::generic("generic_api", "GENERIC_LOGGER_ENDPOINT", "http://127.0.0.1:1/events")]
+#[tokio::test]
+async fn server_logger_fills_slot(#[case] name: &str, #[case] key: &str, #[case] value: &str) {
+    let mut targets = Destinations::listen().await;
+    let (fixture, opened) = open_fixture().await;
+    let settings = format!(r#"{{"success_callback":["{name}","vantage"]}}"#);
+    Destinations::callbacks(&opened.handle.store, &settings).await;
+    close_database(opened).await;
+    let mut variables = targets.variables().to_vec();
+    variables.extend([("LITELLM_MAX_CALLBACKS", "15"), (key, value)]);
+    let app = Gateway::with_database(fixture, CONFIG, &variables).await;
+    app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
+        .await;
+    assert!(targets.uploads.is_empty());
     app.stop().await;
     targets.server.shutdown().await;
 }
@@ -403,6 +434,11 @@ async fn sync_with_environment_reader() {
     targets.server.shutdown().await;
 }
 
+#[derive(Deserialize)]
+struct ListedCallbacks {
+    success: Vec<String>,
+}
+
 async fn listed_success(app: &Gateway) -> Vec<String> {
     let request = Request::get("/callbacks/list")
         .extension(ConnectInfo(SocketAddr::from(([10, 0, 0, 3], 5000))))
@@ -416,8 +452,8 @@ async fn listed_success(app: &Gateway) -> Vec<String> {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 0x0001_0000).await.unwrap();
-    let mut lists: BTreeMap<String, Vec<String>> = serde_json::from_slice(&bytes).unwrap();
-    lists.remove("success").unwrap()
+    let lists: ListedCallbacks = serde_json::from_slice(&bytes).unwrap();
+    lists.success
 }
 
 #[tokio::test]

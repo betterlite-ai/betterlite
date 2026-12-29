@@ -13,7 +13,7 @@ use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
 use rstest::rstest;
 
 use super::{ExportCallbacks, Memberships, logger_entry};
-use crate::deployment_sync::callbacks::{CallbackEntry, CallbackList, PendingLoggers};
+use crate::deployment_sync::callbacks::{CallbackEntry, CallbackList};
 
 impl From<Vec<String>> for ExportCallbacks {
     fn from(names: Vec<String>) -> Self {
@@ -235,24 +235,6 @@ litellm_settings:
     );
     assert_eq!(slots.has_room(CallbackList::SuccessCallback), same);
     assert_eq!(slots.has_room(CallbackList::AsyncSuccessCallback), same);
-}
-
-#[test]
-fn pending_slots_are_independent() {
-    let focus = logger_entry("focus");
-    let other = logger_entry("mavvrik");
-    let slots = PendingLoggers::default();
-    let present = (CallbackList::SuccessCallback, focus.clone());
-    let keep = [
-        (CallbackList::AsyncSuccessCallback, focus.clone()),
-        (CallbackList::SuccessCallback, other),
-    ];
-    let mut after = vec![present.clone()];
-    after.extend_from_slice(&keep);
-    slots.record(&after, &[]);
-    assert_eq!(slots.merged(vec![present]), after);
-    slots.remove(CallbackList::SuccessCallback, &focus);
-    assert_eq!(slots.merged(Vec::new()), keep);
 }
 
 #[test]

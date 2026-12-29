@@ -75,7 +75,10 @@ pub(super) async fn update_llm_router(
     *still_desired = change_router(sync, found, search_tools, &environment).await;
     if let Some(loaded) = config {
         let mut callbacks = lock(&sync.callbacks);
-        callbacks.sync_with_environment(loaded.values.get("litellm_settings"), environment)?;
+        callbacks.environment = environment;
+        let result = callbacks.sync(loaded.values.get("litellm_settings"));
+        callbacks.environment.clear();
+        result?;
     }
     router_settings::add_router_settings_from_db(sync, db).await
 }

@@ -6,7 +6,9 @@ use betterlite_config::types::Config;
 use betterlite_db::database_failures::metrics::SystemWallClock;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::datadog_logging::settings::{DatadogInit, DatadogSettings};
 use betterlite_logging::finops::metering::clock::SystemClock;
+use betterlite_logging::generic_api_logger::generic_settings::ENDPOINT_VARIABLE;
 use betterlite_logging::prometheus_query::clock::SystemClock as QueryClock;
 use betterlite_logging::prometheus_query::http_transport::HttpPrometheusTransport;
 use betterlite_logging::prometheus_query::{PrometheusQuery, PrometheusSettings};
@@ -272,10 +274,14 @@ fn pending_loggers(jobs: &Jobs<'_>, settings: &Config) -> InitializeLogger {
             shutdown,
             aws: credentials,
         });
-        let initialized = catalog
-            .resolve_logger(name)
-            .inspect_err(|error| tracing::warn!(%error, "callback adapter unavailable"));
-        matches!(initialized, Ok(Some(_)))
+        match name {
+            "litellm_agent" | "prometheus" => true,
+            "datadog" => DatadogSettings::resolve(&DatadogInit::default(), environment).is_ok(),
+            "generic_api" => environment
+                .get(ENDPOINT_VARIABLE)
+                .is_some_and(|url| !url.is_empty()),
+            _ => matches!(catalog.resolve_logger(name), Ok(Some(_))),
+        }
     })
 }
 

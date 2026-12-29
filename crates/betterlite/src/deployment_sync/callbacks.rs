@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::sections::settings::JsonValue;
@@ -104,7 +104,7 @@ struct Registration {
 
 pub struct CallbackState {
     lists: Arc<dyn CallbackLists>,
-    environment: Env,
+    pub(crate) environment: Env,
     registrations: BTreeMap<(CallbackSetting, String), Registration>,
 }
 
@@ -116,18 +116,6 @@ impl CallbackState {
             environment: Env::new(),
             registrations: BTreeMap::new(),
         }
-    }
-
-    // Use the reload snapshot only while registering. A later sync must never inherit its secrets.
-    pub(crate) fn sync_with_environment(
-        &mut self,
-        litellm_settings: Option<&JsonValue>,
-        environment: Env,
-    ) -> Result<(), DeploymentSyncError> {
-        self.environment = environment;
-        let result = self.sync(litellm_settings);
-        self.environment.clear();
-        result
     }
 
     // _add_callbacks_from_db_config: stale entries are undone first, then every configured callback is registered again
@@ -186,36 +174,8 @@ impl CallbackState {
     }
 }
 
-type Slot = (CallbackList, CallbackEntry);
-
-// The first deployment sync precedes server logger resolution. Keep its slots until removal.
-#[derive(Default)]
-pub(crate) struct PendingLoggers(Mutex<Vec<Slot>>);
-
-impl PendingLoggers {
-    pub(crate) fn merged(&self, mut entries: Vec<Slot>) -> Vec<Slot> {
-        let slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let pending = missing_from(&slots, &entries);
-        entries.extend(pending);
-        entries
-    }
-
-    pub(crate) fn record(&self, after: &[Slot], before: &[Slot]) {
-        let added = missing_from(after, before);
-        let mut slots = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        slots.extend(added);
-    }
-
-    pub(crate) fn remove(&self, list: CallbackList, entry: &CallbackEntry) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .retain(|(key, item)| *key != list || item != entry);
-    }
-}
-
 // _entries_missing_from: (list, entry) pairs of `entries` whose identity is not in `others`
-fn missing_from(
+pub(crate) fn missing_from(
     entries: &[(CallbackList, CallbackEntry)],
     others: &[(CallbackList, CallbackEntry)],
 ) -> Vec<(CallbackList, CallbackEntry)> {

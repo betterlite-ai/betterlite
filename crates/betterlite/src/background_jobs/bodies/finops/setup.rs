@@ -25,7 +25,7 @@ use super::{
     GeneralCapacity, Memberships, VantageLoggers, event_lists, logger_entry, vantage_list,
 };
 use crate::deployment_sync::callbacks::{
-    CallbackEntry, CallbackEvent, CallbackList, CallbackLists, CallbackState, PendingLoggers,
+    CallbackEntry, CallbackEvent, CallbackList, CallbackLists, CallbackState, missing_from,
 };
 use crate::job_scheduler::BoxFuture;
 use crate::lifespan::ports::Env;
@@ -95,9 +95,9 @@ where
 }
 
 type Registry = Arc<dyn CallbackLists>;
+type Binding = (CallbackState, GeneralCapacity);
 type Instance = Arc<dyn VantageExportLogger>;
 type BuildLogger = Box<dyn Fn(&Env) -> Option<Instance> + Send + Sync>;
-
 pub type InitializeLogger = Box<dyn Fn(&str, &Env) -> bool + Send + Sync>;
 
 pub struct VantageEvents {
@@ -111,20 +111,16 @@ struct DeploymentLists {
     original: Registry,
     events: VantageEvents,
     cached: Mutex<Option<Instance>>,
-    pending: PendingLoggers,
+    pending: Mutex<Vec<(CallbackList, CallbackEntry)>>,
 }
 
 #[must_use]
-pub fn bind(
-    original: Registry,
-    events: VantageEvents,
-    environment: &Env,
-) -> (CallbackState, GeneralCapacity) {
+pub fn bind(original: Registry, events: VantageEvents, environment: &Env) -> Binding {
     let lists = Arc::new(DeploymentLists {
         original,
         events,
         cached: Mutex::default(),
-        pending: PendingLoggers::default(),
+        pending: Mutex::default(),
     });
     if lists.events.yaml.requested {
         lists.publish(None, environment);
@@ -137,9 +133,12 @@ pub fn bind(
 impl DeploymentLists {
     fn current(&self) -> Memberships {
         let mut current = self.events.yaml.clone();
-        for (list, entry) in self.pending.merged(self.original.entries()) {
+        let logger = self.concrete();
+        for (list, entry) in self.entries() {
             // The proxy hook already occupies the legacy limiter's slot in both event pairs.
-            if !matches!(&entry, CallbackEntry::Logger(id) if id.class_name == CLASS_NAME) {
+            if Some(&entry) == logger.as_ref() {
+                current.add(list, logger_entry(VANTAGE_CALLBACK));
+            } else if !matches!(&entry, CallbackEntry::Logger(id) if id.class_name == CLASS_NAME) {
                 current.add(list, entry);
             }
         }
@@ -151,24 +150,25 @@ impl DeploymentLists {
         if cache.is_none() {
             *cache = (self.events.build)(environment);
         }
-        let Some(logger) = cache.as_ref() else { return };
+        let Some(logger) = cache.clone() else { return };
+        drop(cache);
         let loggers = &self.events.loggers;
         let Some(kind) = event else {
             for list in self.events.yaml.vantage_lists() {
-                loggers.register(Arc::clone(logger), list);
+                loggers.register(Arc::clone(&logger), list);
             }
             return;
         };
         let pair = event_lists(kind);
         let slots = pair.map(vantage_list);
         let registered = || slots.iter().any(|&list| loggers.has_registered_in(list));
-        if registered() {
-            return;
+        if !registered() {
+            let current = self.current();
+            for list in pair.into_iter().filter(|&list| current.has_room(list)) {
+                loggers.register(Arc::clone(&logger), vantage_list(list));
+            }
         }
-        let current = self.current();
-        for list in pair.into_iter().filter(|&list| current.has_room(list)) {
-            loggers.register(Arc::clone(logger), vantage_list(list));
-        }
+        // The resolver can become available after the concrete logger was accepted.
         if registered() {
             self.add_custom_logger(VANTAGE_CALLBACK, kind);
         }
@@ -183,7 +183,10 @@ impl DeploymentLists {
 
 impl CallbackLists for DeploymentLists {
     fn entries(&self) -> Vec<(CallbackList, CallbackEntry)> {
-        let mut entries = self.pending.merged(self.original.entries());
+        let mut entries = self.original.entries();
+        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.extend(missing_from(&pending, &entries));
+        drop(pending);
         let Some(logger) = self.concrete() else {
             return entries;
         };
@@ -211,15 +214,12 @@ impl CallbackLists for DeploymentLists {
         }
         self.add_custom_logger(name, event);
         let mut current = self.current();
-        for list in event_lists(event) {
-            if self.events.loggers.has_registered_in(vantage_list(list)) {
-                current.add(list, logger_entry(VANTAGE_CALLBACK));
-            }
-        }
         let before = current.entries.clone();
         current.event(name, event, false);
-        if current.entries != before && (self.events.initialize)(name, environment) {
-            self.pending.record(&current.entries, &before);
+        let added = missing_from(&current.entries, &before);
+        if !added.is_empty() && (self.events.initialize)(name, environment) {
+            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            pending.extend(added);
         }
     }
 
@@ -227,7 +227,9 @@ impl CallbackLists for DeploymentLists {
         if self.concrete().as_ref() == Some(entry) {
             let _removed = self.events.loggers.remove_from_list(vantage_list(list));
         } else {
-            self.pending.remove(list, entry);
+            let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+            pending.retain(|(key, item)| *key != list || item != entry);
+            drop(pending);
             self.original.remove_entry(list, entry);
         }
     }

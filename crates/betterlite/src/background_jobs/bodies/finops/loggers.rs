@@ -234,7 +234,11 @@ pub(super) fn generic_loggers(settings: &CallbackSettings) -> BTreeMap<String, S
             continue;
         };
         let format = api.log_format.as_deref().unwrap_or("json_array");
-        let timeout = api.timeout.filter(|value| value.subsec_nanos() == 0);
+        // The resolved duration loses the distinction between YAML 3 and 3.0.
+        let timeout = settings.callback_settings.get(name).and_then(|entry| {
+            let variables = entry.exposed_variables();
+            variables.get("timeout")?.parse::<u64>().ok()
+        });
         let key = (endpoint.expose_secret(), api.max_retries, timeout, format);
         let alias = identities
             .entry(key)

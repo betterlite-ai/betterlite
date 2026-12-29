@@ -6,7 +6,10 @@ use betterlite_config::types::Config;
 use betterlite_db::database_replica::stores::RoutedStores;
 use betterlite_db::worker_heartbeat::SystemWorkerIdentity;
 use betterlite_logging::logging_service_events::pod_lock::PipelineSlot;
+use betterlite_router::responses_affinity::config::AFFINITY_CHECK;
+use betterlite_router::static_eligibility::optional::{EnabledChecks, OptionalPreCallCheck};
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
+use betterlite_server::routing::deployment_affinity::{configured, enabled_flags};
 use betterlite_server::routing::routing_budgets::logger::CALLBACK_NAME as BUDGET_LOGGER;
 use betterlite_server::routing::strategy_dispatch::strategy_from_config;
 use betterlite_server::spend::runtime::{SpendRuntime, SpendRuntimeSlot};
@@ -168,10 +171,7 @@ impl Jobs<'_> {
     fn router_loggers(&self, config: &Config) -> Option<Vec<&'static str>> {
         self.assembled.shared.router.get()?;
         let sections = &config.sections;
-        let groups = sections
-            .routing_groups
-            .iter()
-            .flat_map(|settings| &settings.groups);
+        let groups = sections.routing_groups.iter().flat_map(|set| &set.groups);
         let strategies =
             groups.filter_map(|group| RoutingStrategy::parse(&group.routing_strategy).ok());
         let primary = strategy_from_config(config.router_settings.routing_strategy);
@@ -191,6 +191,7 @@ impl Jobs<'_> {
         {
             names.push(BUDGET_LOGGER);
         }
+        pre_call_loggers(config, &mut names);
         Some(names)
     }
 
@@ -238,6 +239,30 @@ impl Jobs<'_> {
         })
         .map_err(|error| StepError::new("register_jobs", error))
     }
+}
+
+fn pre_call_loggers(config: &Config, names: &mut Vec<&'static str>) {
+    let sections = &config.sections;
+    let affinity = &sections.deployment_affinity;
+    let checks = affinity.optional_pre_call_checks.as_deref();
+    let global = checks.unwrap_or_default();
+    let mut enabled = EnabledChecks::default();
+    enabled.add(&OptionalPreCallCheck::listed(global));
+    let marker = sections.complexity_placement.stamps_session_marker();
+    if configured(affinity, &enabled_flags(&enabled), marker) {
+        names.push("deployment_affinity");
+    }
+    let groups = affinity.model_group_affinity_config.iter().flatten();
+    let mut grouped = groups.flat_map(|(_, keys)| keys);
+    let listed = checks.is_some() || names.contains(&BUDGET_LOGGER);
+    let encrypted = |key: &String| key == AFFINITY_CHECK;
+    if global.iter().any(encrypted) || listed && grouped.any(encrypted) {
+        names.push(AFFINITY_CHECK);
+    }
+    let prompt = sections.prompt_affinity.prompt_caching;
+    let rate = sections.model_rate_limits.enforce_model_rate_limits;
+    names.extend(prompt.then_some("prompt_caching"));
+    names.extend(rate.then_some("enforce_model_rate_limits"));
 }
 
 fn spend_flush(
