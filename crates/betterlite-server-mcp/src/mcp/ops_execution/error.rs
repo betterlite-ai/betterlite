@@ -1,5 +1,4 @@
-use std::error::Error as StdError;
-use std::sync::Arc;
+use std::{error::Error as StdError, sync::Arc};
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::client::tools::result::ToolCallResult;
@@ -94,6 +93,25 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
     }
 
     pub(super) fn from_dispatch(error: DispatchError<RestAccessError>) -> Self {
+        if let DispatchError::Call(
+            CallError::UpstreamAuth {
+                status,
+                www_authenticate,
+                server,
+            }
+            | CallError::OpenApi(ManagedOpenApiError::UpstreamAuth {
+                status,
+                www_authenticate,
+                server,
+            }),
+        ) = error
+        {
+            return Self::UpstreamAuth(UpstreamAuthError {
+                status_code: status,
+                www_authenticate,
+                server_name: server,
+            });
+        }
         match error {
             DispatchError::Precheck(PreCheckError::Check(check))
             | DispatchError::Call(CallError::Check(check)) => {
@@ -106,22 +124,6 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
                 ),
                 RestAccessError::Port(message) => Self::internal("RestAccessError", message),
             },
-            DispatchError::Call(
-                CallError::UpstreamAuth {
-                    status,
-                    www_authenticate,
-                    server,
-                }
-                | CallError::OpenApi(ManagedOpenApiError::UpstreamAuth {
-                    status,
-                    www_authenticate,
-                    server,
-                }),
-            ) => Self::UpstreamAuth(UpstreamAuthError {
-                status_code: status,
-                www_authenticate,
-                server_name: server,
-            }),
             DispatchError::Call(CallError::Hook(hook)) => Self::Guardrail(hook),
             DispatchError::Call(CallError::Client(client)) => {
                 Self::from_http(McpHttpError::from(client.response()))
@@ -179,23 +181,31 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
 
     #[must_use]
     pub fn from_byok(error: &ByokError) -> Self {
-        let ByokError::Challenge {
-            status,
-            detail,
-            www_authenticate,
-        } = error
-        else {
-            return Self::internal("CredentialError", error.to_string());
-        };
-        let headers = www_authenticate
-            .iter()
-            .map(|value| ("WWW-Authenticate".to_owned(), value.clone()))
-            .collect();
-        Self::from_http(McpHttpError {
-            status: *status,
-            detail: serde_json::to_value(detail).unwrap_or(JsonValue::Null),
-            headers,
-        })
+        match error {
+            ByokError::Challenge {
+                status,
+                detail,
+                www_authenticate,
+            } => {
+                let encoded = serde_json::to_value(detail).unwrap_or(JsonValue::Null);
+                let message = detail_message(&encoded);
+                let headers = www_authenticate
+                    .iter()
+                    .map(|value| ("WWW-Authenticate".to_owned(), value.clone()))
+                    .collect();
+                Self::Http {
+                    response: McpHttpError {
+                        status: *status,
+                        detail: encoded,
+                        headers,
+                    },
+                    message,
+                }
+            }
+            ByokError::Store(store_error) => {
+                Self::internal("CredentialError", store_error.to_string())
+            }
+        }
     }
 
     #[must_use]
