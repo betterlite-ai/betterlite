@@ -22,8 +22,9 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::Deserialize;
 
+use super::creation::Creators;
 use super::queue::Eden;
-use super::sdk::{Calls, rejected};
+use super::sdk::{Calls, call_failure, rejected};
 use betterlite_core::api::fal::video_results::content::joined_headers;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_records::VideoObject;
@@ -146,7 +147,7 @@ pub(super) async fn generation(
     let mut hosted = calls.hosted.clone();
     hosted.openai.upload = upload;
     let caller = VideoGenerationCaller {
-        providers: calls.creators(hosted, &request.kwargs),
+        providers: Creators::for_call(hosted, calls.now.timestamp(), &request.kwargs),
         handler: TransportGenerationHandler,
         redactor: calls.caller.redactor.clone(),
         request_timeout: calls.caller.request_timeout,
@@ -183,16 +184,13 @@ pub(super) async fn list(
     let resolution = tables.context(&snapshot);
     let request = ListRequest {
         transport: &transport,
-        deps: calls.deps(&calls.eden, &mut logging, &env),
+        deps: calls.deps(&calls.hosted.eden, &mut logging, &env),
         call: &VideoListCall::from(input),
         client: None,
     };
     let page = Box::pin(avideo_list(request, &resolution))
         .await
-        .map_err(|failure| VideoRouterError::Mapped {
-            class: failure.class,
-            message: failure.error.to_string(),
-        })?;
+        .map_err(call_failure)?;
     serde_json::to_value(page).map_err(|error| rejected(error.to_string()))
 }
 

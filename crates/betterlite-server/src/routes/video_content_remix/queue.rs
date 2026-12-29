@@ -76,7 +76,10 @@ impl Creators {
                     .map_err(|error| AuthorizationError::Runway(Arc::new(error))),
             ),
             openai: Creator::OpenAi(hosted.openai.clone()),
-            eden: None,
+            eden: Creator::Eden(Eden {
+                openai: hosted.openai.clone(),
+                env: hosted.eden.env.clone(),
+            }),
             hosted: Creator::Hosted(hosted),
         }
     }
@@ -201,6 +204,7 @@ pub(super) fn upstream(raw: &UpstreamResponse) -> UpstreamReply {
 }
 
 // The inherited video operations use the same upload and pooled client as the OpenAI transport.
+#[derive(Clone)]
 pub(super) struct Eden {
     pub(super) openai: OpenAi,
     pub(super) env: EdenAiEnv,

@@ -119,9 +119,9 @@ fn bind(
         now: state.virtual_key_auth.clock.now().fixed_offset(),
         model_cost: Arc::clone(&state.shared.model_cost),
         drop_params: state.config.sections.drop_params.policy.global_drop_params,
-        eden: Eden::configured(&caller.providers, &state.config),
         hosted: HostedVllm {
             openai: caller.providers.clone(),
+            eden: Eden::configured(&caller.providers, &state.config),
             environment: state.shared.environment.clone(),
             allowed_hosts: url_policy.user_url_allowed_hosts.clone(),
         },

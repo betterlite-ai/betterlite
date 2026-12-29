@@ -15,8 +15,10 @@ use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::edenai_common::RESPONSE_COST_HEADER;
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
+use betterlite_openai::stream::SseParser;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use futures_util::TryStreamExt as _;
 use http::{HeaderMap, Method};
 use indexmap::IndexMap;
 use rstest::rstest;
@@ -118,14 +120,30 @@ fn gateway_eden_stream_requests_usage() {
     );
 }
 
-#[test]
-fn gateway_refuses_eden_chat_without_a_key() {
+#[rstest]
+#[case::configured(false, false, "Bearer configured")]
+#[case::configured_stream(true, false, "Bearer configured")]
+#[case::resolved(false, true, "Bearer seller-key")]
+fn eden_chat_authorization(#[case] stream: bool, #[case] keyed: bool, #[case] expected: &str) {
     let mut target = deployment();
-    target.api_key = None;
-    let error = adapter()
-        .prepare(&chat(false), &target, &catalog())
-        .unwrap_err();
-    assert!(matches!(error, OperationError::MissingApiKey));
+    if !keyed {
+        target.api_key = None;
+    }
+    let mut runtime = eden_runtime(&eden_client());
+    Arc::get_mut(&mut runtime).unwrap().keys.headers = Some(BTreeMap::from([(
+        "authorization".to_owned(),
+        "Bearer configured".to_owned(),
+    )]));
+    target.regional = Some(runtime);
+    let call = match adapter()
+        .prepare(&chat(stream), &target, &catalog())
+        .unwrap()
+    {
+        PreparedRequest::Chat(call) | PreparedRequest::Stream(call) => call,
+        _ => panic!("expected chat preparation"),
+    };
+    assert_eq!(call.http.headers["authorization"], expected);
+    assert_eq!(call.http.headers.get_all("authorization").iter().count(), 1);
 }
 
 #[test]
@@ -143,13 +161,33 @@ fn eden_chat_rejects_an_invalid_base() {
 
 fn eden_embedding() -> OperationRequest {
     let request = EmbeddingRequest::parse(
-        br#"{"model":"public","input":"hello","dimensions":2,"headers":{"x-test":"caller"}}"#,
+        br#"{"model":"public","input":"hello","dimensions":2,"headers":{"x-test":"old"},
+              "extra_headers":{"x-test":"caller","x-extra":"new"}}"#,
     )
     .unwrap();
     OperationRequest::Embedding(Box::new(EmbeddingOperation {
         model: "openai/seller".to_owned(),
         request,
     }))
+}
+
+#[rstest]
+#[case::count(serde_json::Value::Object((0..1024).map(|id| (format!("x-header-{id}"), serde_json::json!("value"))).collect()))]
+#[case::bytes(serde_json::json!({"long": "a".repeat(0x0000_F000)}))]
+fn eden_embedding_rejects_headers(#[case] supplied: serde_json::Value) {
+    let mut operation = eden_embedding();
+    let OperationRequest::Embedding(call) = &mut operation else {
+        panic!("expected embedding request");
+    };
+    call.request
+        .passthrough
+        .insert("headers".to_owned(), supplied);
+    let Err(OperationError::Provider { response }) =
+        adapter().prepare(&operation, &deployment(), &catalog())
+    else {
+        panic!("expected a client error");
+    };
+    assert_eq!(response.status, 400);
 }
 
 #[test]
@@ -166,6 +204,7 @@ fn gateway_sends_and_decodes_eden_embeddings() {
     assert_eq!(call.http.headers["authorization"], "Bearer seller-key");
     assert!(call.http.headers["authorization"].is_sensitive());
     assert_eq!(call.http.headers["x-test"], "caller");
+    assert_eq!(call.http.headers["x-extra"], "new");
     let body: Object = serde_json::from_slice(&call.http.body).unwrap();
     assert!(!body.contains_key("headers"));
     assert_eq!(body["model"], "openai/seller");
@@ -286,4 +325,44 @@ async fn eden_gateway_projects_buffered_provider_cost() {
     assert!(sent.line.starts_with("POST /v3/chat/completions "));
     assert_eq!(answer.headers()[RESPONSE_COST_HEADER], "0.125");
     assert_eq!(row.api_key.as_ref().unwrap().expose_secret(), "seller-key");
+}
+
+#[tokio::test]
+async fn eden_stream_projects_usage_cost() {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "text/event-stream")],
+        concat!(
+            "data: {\"id\":\"chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"id\":\"chat-1\",\"choices\":[],\"usage\":{\"total_tokens\":3},\"cost\":0.125}\n\n",
+            "data: [DONE]\n\n"
+        ),
+    );
+    let upstream = serve(response, Duration::ZERO).unwrap();
+    let mut row = deployment();
+    row.api_base = format!("http://{}/v3", upstream.address);
+    let provider = adapter();
+    let prepared = provider.prepare(&chat(true), &row, &catalog()).unwrap();
+    let answer = provider
+        .execute(&eden_client(), &prepared, &row)
+        .await
+        .unwrap();
+    let OperationResult::Stream(stream) = provider.decode(&prepared, answer).unwrap() else {
+        panic!("expected an Eden stream");
+    };
+    let bytes = stream.body_stream().try_concat().await.unwrap();
+    let frames = SseParser::default().push(&bytes).unwrap();
+    let [message, usage, done] = frames.as_slice() else {
+        panic!("expected a message, usage and the end marker");
+    };
+    let message: Object = serde_json::from_slice(message).unwrap();
+    let usage: Object = serde_json::from_slice(usage).unwrap();
+    assert_eq!(message["choices"][0]["delta"]["content"], "hi");
+    assert_eq!(usage["usage"]["cost"], serde_json::json!(0.125_f64));
+    assert_eq!(usage["usage"]["total_tokens"], 3_u64);
+    assert_eq!(done.as_slice(), b"[DONE]");
+    tokio::task::spawn_blocking(move || upstream.finish())
+        .await
+        .unwrap()
+        .unwrap();
 }

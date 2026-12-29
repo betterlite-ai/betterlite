@@ -25,6 +25,7 @@ use betterlite_provider::api::image_generation_http::log::{ImageGenerationLogger
 use betterlite_provider::api::image_generation_http::{
     ClientSource, ImageGenerationCall, ImageGenerationDeps, prepare, send as send_generation,
 };
+use betterlite_provider::gateway_provider_dispatch::images::eden_transport_status;
 use betterlite_provider::regional_host_dispatch::configs::{RegionalImageKind, image_kind};
 use http::Method;
 use secrecy::ExposeSecret as _;
@@ -142,10 +143,10 @@ async fn eden_image(
     let plan = eden_plan(&operations.calls.generation, request).await?;
     let post = eden_post(request, &plan)?;
     let client = &operations.calls.executor.client;
-    let raw = client
-        .generate(post)
-        .await
-        .map_err(|error| eden_failure(request, 500, &error))?;
+    let raw = client.generate(post).await.map_err(|error| {
+        let message = error.to_string();
+        eden_failure(request, eden_transport_status(error), &message)
+    })?;
     if raw.status >= 400 {
         return Err(eden_failure(
             request,

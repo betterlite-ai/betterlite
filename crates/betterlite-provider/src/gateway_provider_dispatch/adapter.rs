@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, error::Error, io::Error as IoError};
 
+use betterlite_core::api::speech_providers::operations::check_extra_headers;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
 use betterlite_openai::chat_content::{Mode, RefuseDownloads};
 use betterlite_openai::compatible_wire::header_map;
@@ -9,6 +10,7 @@ use betterlite_openai::edenai_common::{
 };
 use betterlite_openai::edenai_embedding;
 use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers, Object};
+use betterlite_openai::request::HeaderEntries;
 use http::{HeaderMap, HeaderValue, Method};
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
@@ -20,7 +22,7 @@ use crate::operation::{
     ChatOperation, EmbeddingOperation, OperationError, OperationRequest, OperationResult,
     RequestKind, success,
 };
-use crate::prepared::body::headers::{compatible_headers, supplied_error};
+use crate::prepared::body::headers::{HostedAuth, supplied_error, wire_headers};
 use crate::prepared::body::{chat_fields, convert};
 use crate::prepared::deployment::Deployment;
 use crate::prepared::{PreparedChat, PreparedHttp, PreparedRequest, Upstream};
@@ -30,6 +32,8 @@ use crate::regional_host_dispatch::compatible_gateway::gpt_complete_url;
 use crate::transform_retry::TransformRetry;
 
 use super::context::first_secret;
+
+mod stream;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EdenAi;
@@ -72,9 +76,6 @@ impl Adapter for EdenAi {
         deployment: &Deployment,
         catalog: &CatalogCapabilities,
     ) -> Result<PreparedRequest, OperationError> {
-        if Passed::from(deployment).api_key.is_none() {
-            return Err(OperationError::MissingApiKey);
-        }
         match request.kind() {
             RequestKind::Chat(chat) => {
                 prepare_chat(chat, deployment, catalog).map(PreparedRequest::Chat)
@@ -98,14 +99,18 @@ impl Adapter for EdenAi {
         prepared: &PreparedRequest,
         _deployment: &Deployment,
     ) -> Result<Upstream, OperationError> {
-        let mut reply = prepared.send(client).await?;
-        if let Upstream::Buffered(raw) = &mut reply
-            && let Some(cost) = reported_cost_from_bytes(&raw.body)
-            && let Ok(value) = HeaderValue::try_from(cost.normalize().to_string())
-        {
-            raw.headers.insert(RESPONSE_COST_HEADER, value);
-        }
-        Ok(reply)
+        Ok(match prepared.send(client).await? {
+            Upstream::Streaming(raw) => Upstream::Streaming(stream::with_cost(raw)),
+            Upstream::Buffered(mut raw) => {
+                if let Some(cost) = reported_cost_from_bytes(&raw.body)
+                    && let Ok(value) = HeaderValue::try_from(cost.normalize().to_string())
+                {
+                    raw.headers.insert(RESPONSE_COST_HEADER, value);
+                }
+                Upstream::Buffered(raw)
+            }
+            anthropic @ Upstream::Anthropic(_) => anthropic,
+        })
     }
 
     fn decode(
@@ -143,8 +148,12 @@ fn prepare_chat(
     {
         entries.extend(global.clone());
     }
-    let headers = compatible_headers(deployment.api_key.as_ref(), &entries, deployment)?;
-    let base = resolve_api_base(Passed::from(deployment).api_base, &EdenAiEnv::default());
+    let passed = Passed::from(deployment);
+    if passed.api_key.is_some() {
+        entries.retain(|name, _| !name.eq_ignore_ascii_case("authorization"));
+    }
+    let headers = wire_headers(&HostedAuth::Keyed(passed.api_key), &entries, deployment)?;
+    let base = resolve_api_base(passed.api_base, &EdenAiEnv::default());
     let mut fields = chat_fields(request, &chat.model, catalog, deployment)?;
     fields.shift_remove("model");
     fields.shift_remove("messages");
@@ -172,12 +181,22 @@ fn prepare_embedding(
 ) -> Result<Box<PreparedChat>, OperationError> {
     let request = &embedding.request;
     let mapped = edenai_embedding::map_openai_params(&convert(request)?, &Object::new());
-    let supplied: Option<Headers> = convert(request.passthrough.get("headers"))?;
+    let supplied = |name| -> Result<HeaderEntries, OperationError> {
+        serde_json::from_value::<Option<HeaderEntries>>(
+            request.passthrough.get(name).cloned().unwrap_or_default(),
+        )
+        .map(Option::unwrap_or_default)
+        .map_err(|error| failure(400, error.to_string()))
+    };
+    let mut headers = supplied("headers")?;
+    headers.extend(supplied("extra_headers")?);
+    check_extra_headers(&headers)
+        .map_err(|_| failure(400, "the request headers exceed the size limit".to_owned()))?;
     let input = edenai_embedding::TransformInput {
         model: &embedding.model,
         input: &request.input,
         optional_params: &mapped,
-        headers: &supplied.unwrap_or_default(),
+        headers: &headers.into_iter().collect(),
         api_key: deployment.api_key.as_ref(),
         api_base: Passed::from(deployment).api_base,
         env: &EdenAiEnv::default(),

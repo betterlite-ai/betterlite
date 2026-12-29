@@ -43,6 +43,7 @@ use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_openai::edenai_common::EdenAiEnv;
 use betterlite_openai::openai_video_identifiers::ids::encode_video_id_with_provider;
+use betterlite_openai::stream::SseParser;
 use betterlite_openai::videos::VideoOptions;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_secret_managers::custom_interface::{
@@ -419,6 +420,7 @@ async fn unsupported_responses() {
 fn hosted(server: &ServerState) -> Creator {
     Creator::Hosted(HostedVllm {
         openai: caller(server).unwrap().providers.clone(),
+        eden: eden_video_config(),
         environment: BTreeMap::from([(
             "HOSTED_VLLM_API_BASE".to_owned(),
             "http://vllm.test/".to_owned(),
@@ -717,6 +719,21 @@ async fn eden_video_routes(#[case] read: EdenRead, #[case] missing: bool) {
     }
 }
 
+#[rstest]
+#[case::list(EdenRead::List)]
+#[case::remix(EdenRead::Remix)]
+#[tokio::test]
+async fn eden_video_requires_key(#[case] read: EdenRead) {
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("general_settings: {master_key: sk-test}\nenvironment_variables: {EDENAI_API_BASE: 'http://127.0.0.1:1/v3'}")
+    .unwrap();
+    let app = router(state_for(&config), Router::new(), Router::new());
+    let response = app.oneshot(eden_video_request(read)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+}
+
 async fn eden_video_exchange(read: EdenRead, missing: bool) -> Response {
     let (status, headers, body) = if missing {
         (
@@ -912,6 +929,43 @@ async fn assert_eden_generation(response: Response, video: bool) {
             Some("bGFrZQ==")
         );
     }
+}
+
+#[tokio::test]
+async fn eden_chat_stream_cost() {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "text/event-stream")],
+        concat!(
+            "data: {\"id\":\"usage-eden\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"openai/gpt-4o-mini\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: {\"id\":\"usage-eden\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"openai/gpt-4o-mini\",\"choices\":[],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2},\"cost\":0.125}\n\n",
+            "data: [DONE]\n\n"
+        ),
+    );
+    let upstream = serve(response, Duration::ZERO).unwrap();
+    let app = eden_media_router(
+        "openai/gpt-4o-mini",
+        &format!("http://{}/v3", upstream.address),
+    );
+    let request = Request::post("/v1/chat/completions")
+        .header("authorization", "Bearer sk-test")
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"model":"media","messages":[{"role":"user","content":"hi"}],"stream":true,"stream_options":{"include_usage":true}}"#))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 16_384).await.unwrap();
+    let usage = SseParser::default()
+        .push(&body)
+        .unwrap()
+        .into_iter()
+        .filter_map(|frame| serde_json::from_slice::<JsonValue>(&frame).ok())
+        .find_map(|frame| frame.pointer("/usage/cost").cloned());
+    assert_eq!(usage, Some(serde_json::from_str("0.125").unwrap()));
+    tokio::task::spawn_blocking(move || upstream.finish())
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 mod media_providers;

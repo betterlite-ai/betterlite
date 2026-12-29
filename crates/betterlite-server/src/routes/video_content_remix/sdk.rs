@@ -8,12 +8,15 @@ use betterlite_core::api::video_content_call::{
     handler::ContentTransportHandler,
 };
 use betterlite_core::api::video_remix_call::{
-    RemixRequest, VideoRemixCall, avideo_remix, config::DEFAULT_TIMEOUT_SECONDS,
+    RemixRequest, VideoRemixCall, avideo_remix,
+    config::DEFAULT_TIMEOUT_SECONDS,
+    error::{VideoCallError, VideoCallFailure},
     shared::VideoCallDeps,
 };
 use betterlite_core::api::video_remix_list_transport::{
     VideoRemixListTransport,
     client::{VideoClientSource, VideoSyncClient},
+    error::VideoRemixListTransportError,
 };
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::VideoCallArgs;
@@ -34,13 +37,14 @@ use betterlite_models::controls::json_value::JsonValue as Metadata;
 use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::source::CatalogStore;
+use betterlite_openai::edenai_videos::EdenAiVideoError;
 use betterlite_openai::videos::VideoOptions;
 use chrono::{DateTime, FixedOffset};
 use indexmap::IndexMap;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use super::creation::{Creator, Creators, HostedVllm};
+use super::creation::{Creators, HostedVllm};
 use super::openai::{Failure as TransformError, OpenAi};
 use super::provider_headers::ProviderHeadersHandler;
 use super::queue::Eden;
@@ -88,7 +92,6 @@ pub(super) struct Calls {
     pub(super) drop_params: bool,
     // the hosted vLLM create config, which keeps the OpenAI parts it inherits from the content caller
     pub(super) hosted: HostedVllm,
-    pub(super) eden: Eden,
 }
 
 #[derive(Deserialize)]
@@ -150,17 +153,24 @@ pub(super) fn rejected(message: String) -> VideoRouterError {
     }
 }
 
-impl Calls {
-    pub(super) fn creators(&self, hosted: HostedVllm, params: &Params) -> Creators {
-        let eden = Eden {
-            openai: hosted.openai.clone(),
-            env: self.eden.env.clone(),
+pub(super) fn call_failure(failure: VideoCallFailure) -> VideoRouterError {
+    if let VideoCallError::Transport(VideoRemixListTransportError::Prepare { source, .. }) =
+        &failure.error
+        && let Some(TransformError::Eden(EdenAiVideoError::MissingKey(key))) =
+            source.source.downcast_ref::<TransformError>()
+    {
+        return VideoRouterError::Mapped {
+            class: key.class(),
+            message: key.to_string(),
         };
-        let mut providers = Creators::for_call(hosted, self.now.timestamp(), params);
-        providers.eden = Some(Creator::Eden(eden));
-        providers
     }
+    VideoRouterError::Mapped {
+        class: failure.class,
+        message: failure.error.to_string(),
+    }
+}
 
+impl Calls {
     // Both ports share a single logging state. Only take it once the input has decoded.
     pub(super) fn prepare<Input>(
         &self,
@@ -205,7 +215,7 @@ impl Calls {
         VideoContentRequest,
     ) {
         let caller = VideoContentCaller {
-            providers: self.creators(self.hosted.clone(), &input.kwargs),
+            providers: Creators::for_call(self.hosted.clone(), self.now.timestamp(), &input.kwargs),
             handler: ProviderHeadersHandler,
             redactor: self.caller.redactor.clone(),
             request_timeout: self.caller.request_timeout,
@@ -270,15 +280,12 @@ impl Direct for Calls {
         let env = self.env();
         let answer = Box::pin(avideo_remix(RemixRequest {
             transport: &transport,
-            deps: self.deps(&self.eden, &mut logging, &env),
+            deps: self.deps(&self.hosted.eden, &mut logging, &env),
             call: &VideoRemixCall::from(input),
             client: None,
         }))
         .await
-        .map_err(|failure| VideoRouterError::Mapped {
-            class: failure.class,
-            message: failure.error.to_string(),
-        })?;
+        .map_err(call_failure)?;
         serde_json::to_value(answer).map_err(|error| rejected(error.to_string()))
     }
 

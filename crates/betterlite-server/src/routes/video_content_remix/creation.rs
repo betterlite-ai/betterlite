@@ -29,6 +29,7 @@ use super::openai::{Failure, OpenAi, form_parts, params_api_key};
 #[derive(Clone)]
 pub(super) struct HostedVllm {
     pub(super) openai: OpenAi,
+    pub(super) eden: Eden,
     pub(super) environment: BTreeMap<String, String>,
     // the admin allowlist a media reference URL is checked against
     pub(super) allowed_hosts: Vec<String>,
@@ -47,7 +48,7 @@ pub(super) struct Creators {
     pub(super) runway: Creator,
     pub(super) openai: Creator,
     pub(super) hosted: Creator,
-    pub(super) eden: Option<Creator>,
+    pub(super) eden: Creator,
 }
 
 impl VideoGenerationProviders for Creators {
@@ -60,7 +61,7 @@ impl VideoGenerationProviders for Creators {
             VideoConfigTag::HostedVllm(_) => Some((&self.hosted, &self.hosted)),
             VideoConfigTag::RunwayMl => Some((&self.runway, &self.runway)),
             VideoConfigTag::FalAi => Some((&self.fal, &self.fal)),
-            VideoConfigTag::EdenAi => self.eden.as_ref().map(|config| (config, config)),
+            VideoConfigTag::EdenAi => Some((&self.eden, &self.eden)),
             VideoConfigTag::Azure | VideoConfigTag::Gemini | VideoConfigTag::VertexAi => None,
         }
     }
