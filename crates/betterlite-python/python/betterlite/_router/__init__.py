@@ -190,7 +190,7 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         self.model_group_alias = deepcopy(model_group_alias)
         self.model_group_retry_policy = deepcopy(model_group_retry_policy)
         self.routing_strategy_args = deepcopy(routing_strategy_args)
-        self._init_catalog()
+        self._init_catalog(fallbacks, context_window_fallbacks)
         self.router_general_settings = (
             RouterGeneralSettings() if router_general_settings is None
             else router_general_settings.model_copy(deep=True)

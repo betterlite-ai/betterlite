@@ -138,8 +138,13 @@ class RouterCatalog:
         else:
             self._prefix = value
 
-    def _init_catalog(self) -> None:
+    def _init_catalog(self, regular: list[JsonValue], context: list[JsonValue]) -> None:
         cfg = _Attributes.model_validate(self, from_attributes=True)
+        # The SDK uses lists internally, but an absent chain starts as null in the catalog.
+        if regular is settings.FALLBACKS and betterlite.fallbacks is None and not cfg.fallbacks:
+            cfg.fallbacks = None
+        if context is settings.CONTEXT_FALLBACKS and betterlite.context_window_fallbacks is None:
+            cfg.context_window_fallbacks = None
         data = cfg.model_dump_json(include=cfg.model_fields_set)  # Keep nested policy defaults.
         self._catalog = NativeRouterCatalog(self._native_router, data)
         self._ready = True
