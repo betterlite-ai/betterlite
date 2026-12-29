@@ -484,8 +484,7 @@ async fn failure_without_a_handle_returns_the_error_without_logging() {
 
 #[rstest]
 #[case::absent("")]
-#[case::empty(r#","model_info":{}"#)]
-#[case::null_id(r#","model_info":{"id":null}"#)]
+#[case::null(r#","model_info":null"#)]
 #[tokio::test]
 async fn a_request_without_model_info_resolves_from_its_own_model_and_credentials(
     #[case] extra: &str,
@@ -499,8 +498,7 @@ async fn a_request_without_model_info_resolves_from_its_own_model_and_credential
     .unwrap();
     let picked = target(&state).picker.pick(&request).unwrap();
     assert_eq!(picked.model_group, "openai/gpt-4o");
-    let clients = &state.executor.client.deployments;
-    assert!(!clients.contains_key(&picked.model_id));
+    assert_eq!(picked.model_id, "gpt-4o");
     let outcome = target(&state).call(request, None).await.unwrap();
     assert!(matches!(outcome, CallOutcome::Response(_)));
     assert_bearer(upstream, "direct-key");
@@ -815,15 +813,19 @@ fn generated_ids_use_resolved_parameters_in_file_order() {
 }
 
 #[tokio::test]
-async fn direct_lookup_resolves_its_own_model_even_when_a_mock_has_that_id() {
+async fn direct_dispatch_uses_the_startup_mock_at_the_resolved_id() {
     let yaml = "model_list:\n  - model_name: private\n    model_info: {id: gpt-4o}\n    litellm_params: {model: openai/other, mock_response: private}\n";
     let state = state_from(yaml, &BTreeMap::new());
     assert!(state.executor.mock.responses.contains_key("gpt-4o"));
-    let request = attempt(r#","api_base":"https://direct.example/v1""#);
-    let picked = target(&state).picker.pick(&request).unwrap();
+    let request = attempt(r#","api_base":"http://127.0.0.1:1/v1""#);
+    let chat = target(&state);
+    let picked = chat.picker.pick(&request).unwrap();
     assert_eq!(picked.model_id, "gpt-4o");
     assert_eq!(picked.litellm_model, "openai/gpt-4o");
-    assert_eq!(picked.api_base, "https://direct.example/v1");
+    let CallOutcome::Response(body) = chat.call(request, None).await.unwrap() else {
+        panic!("the startup mock answers a buffered completion");
+    };
+    assert!(serde_json::to_string(&body).unwrap().contains("private"));
 }
 
 #[tokio::test]
@@ -932,7 +934,7 @@ async fn wildcard_keeps_the_configured_provider_prefix_once(#[case] expanded: &s
 async fn prepared_logging_records_the_provider_default_base() {
     let state = installed(SocketAddr::from(([127, 0, 0, 1], 1)));
     let handle = logging(0.0);
-    let request = serde_json::from_str(r#"{"model":"groq/llama-3","messages":[{"role":"user","content":"hi"}],"mock_response":"handled"}"#).unwrap();
+    let request = serde_json::from_str(r#"{"model":"groq/llama-3","model_info":{"id":"live"},"messages":[{"role":"user","content":"hi"}],"mock_response":"handled"}"#).unwrap();
     target(&state).call(request, Some(&handle)).await.unwrap();
     let logged = handle.state.lock().unwrap();
     assert_eq!(
@@ -949,7 +951,7 @@ async fn failure_callback_masks_the_provider_resolved_base() {
     let state = state_from(&config(upstream.address), &env);
     let seen = delivery(&state);
     let handle = logging(0.0);
-    let request = serde_json::from_str(r#"{"model":"groq/llama-3","api_key":"test-key","messages":[{"role":"user","content":"hi"}]}"#).unwrap();
+    let request = serde_json::from_str(r#"{"model":"groq/llama-3","model_info":{"id":"live"},"api_key":"test-key","messages":[{"role":"user","content":"hi"}]}"#).unwrap();
     let chat = target(&state);
     chat.call(request, Some(&handle)).await.unwrap_err();
     let events = seen.asynchronous.lock().unwrap();

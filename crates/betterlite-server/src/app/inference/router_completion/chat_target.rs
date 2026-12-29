@@ -56,6 +56,9 @@ impl LoggedTarget {
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
+        if model_info_id(&request).is_none() {
+            return self.picker.direct(request, logging, attempt).await;
+        }
         let clock = &self.failure.runtime.clock;
         let start = clock.now();
         if let Some(handle) = logging {
@@ -164,14 +167,17 @@ impl DeploymentPick for ChatTarget {
             for_attempt(found, request)
         } else {
             let mut row = row_of(request, wanted);
-            if wanted.is_none() {
+            // An object without an id leaves generation to ChatDeployment, even when it is empty.
+            if !matches!(request.get("model_info"), Some(Json::Object(_))) {
                 row.model_info.id = Some(self.direct_key(request, &row.litellm_params)?);
             }
-            self.rows
-                .resolve(&row, request)
-                .map_err(|error| row_error(&self.client, &row.model_name, error))?
+            self.rows.resolve(&row, request).map_err(|error| {
+                row_error(&self.client, &row.model_name, error, wanted.is_some())
+            })?
         };
-        sdk::apply_timeout(request, &mut picked)?;
+        if wanted.is_some() {
+            sdk::apply_timeout(request, &mut picked)?;
+        }
         Ok(picked)
     }
 }
@@ -220,6 +226,13 @@ pub(in crate::app::inference) fn record_attempt(
 // the picked row read back from the attempt's kwargs, which _update_kwargs_with_deployment merged its litellm_params into
 fn row_of(request: &RequestMap, id: Option<&str>) -> ModelDeployment {
     let model = text(request, "model");
+    let direct_seconds = |key: &str| {
+        if let (None, Some(Json::Number(value))) = (id, request.get(key)) {
+            value.as_f64()
+        } else {
+            None
+        }
+    };
     let model_name = model_group(request)
         .or_else(|| model.clone())
         .unwrap_or_default();
@@ -236,8 +249,8 @@ fn row_of(request: &RequestMap, id: Option<&str>) -> ModelDeployment {
             api_base: text(request, "api_base"),
             api_key: text(request, "api_key").map(SecretString::from),
             api_version: text(request, "api_version"),
-            timeout: None,
-            stream_timeout: None,
+            timeout: direct_seconds("timeout"),
+            stream_timeout: direct_seconds("stream_timeout"),
             max_retries: None,
             rpm: None,
             tpm: None,
@@ -251,14 +264,13 @@ fn row_of(request: &RequestMap, id: Option<&str>) -> ModelDeployment {
 }
 
 // an invalid deployment raises inside litellm.acompletion, so a row that does not resolve answers resolve_with's error
-fn row_error(client: &Client, model: &str, error: RowError) -> CallError {
+fn row_error(client: &Client, model: &str, error: RowError, routed: bool) -> CallError {
     let message = error.to_string();
     if let RowError::Setup(setup) = error
-        && let ChatSetupError::Deployment {
-            source: DeploymentError::Resolution { source },
-        } = *setup
+        && let ChatSetupError::Deployment { source } = *setup
+        && (!routed || matches!(source, DeploymentError::Resolution { .. }))
     {
-        return client.deployment_error(model, CompletionError::Resolve(source));
+        return client.deployment_error(model, CompletionError::Deployment(source));
     }
     CallError::from(plain_error(&message))
 }

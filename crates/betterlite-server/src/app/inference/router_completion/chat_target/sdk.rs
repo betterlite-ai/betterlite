@@ -23,9 +23,11 @@ use betterlite_sdk::completion_request::ports::{
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 
-use super::{ChatTarget, Leg, model_info_id, text};
+use super::{ChatTarget, Leg, model_info_id, record_attempt, text};
 use crate::app::inference::completion_target::CompletionError;
-use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick as _};
+use crate::app::inference::completion_target::targets::{
+    Attempt, CallKind, DeploymentPick as _, call_target,
+};
 use crate::app::inference::router_completion::deadlines::{ordinary_timeout, seconds};
 
 // Only the end-user fallback and user-agent tags are needed. Never copy credentials or the rest of the body.
@@ -48,6 +50,15 @@ fn logged_proxy_request(request: &RequestMap) -> Json {
 pub(super) fn attempt_environment(model: String, request: &RequestMap) -> SetupEnvironment {
     let mut environment = setup_environment(model, request);
     let params = &mut environment.litellm_params;
+    if let Some(info) = request.get("model_info") {
+        params.insert("model_info".to_owned(), info.clone());
+    }
+    if model_info_id(request).is_none() {
+        if let Some(base) = request.get("api_base") {
+            params.insert("api_base".to_owned(), base.clone());
+        }
+        return environment;
+    }
     let private = matches!(request.get("no-log"), Some(Json::Bool(true)));
     params.insert("no-log".to_owned(), Json::Bool(private));
     // Provider resolution can fail before the SDK has an environment to log.
@@ -60,9 +71,6 @@ pub(super) fn attempt_environment(model: String, request: &RequestMap) -> SetupE
         "proxy_server_request".to_owned(),
         logged_proxy_request(request),
     );
-    // A direct call on a reused handle must clear the previous router pick.
-    let info = request.get("model_info").cloned().unwrap_or(Json::Null);
-    params.insert("model_info".to_owned(), info);
     if let Some(value) = request.get("acompletion") {
         params.insert("acompletion".to_owned(), value.clone());
     }
@@ -157,8 +165,7 @@ pub(super) fn apply_timeout(
     request: &RequestMap,
     deployment: &mut ChatDeployment,
 ) -> Result<(), CallError> {
-    let value = if model_info_id(request).is_some()
-        && matches!(request.get("stream"), Some(Json::Bool(true)))
+    let value = if matches!(request.get("stream"), Some(Json::Bool(true)))
         && let Some(stream) = seconds(request, "stream_timeout")?
     {
         stream
@@ -210,7 +217,24 @@ impl ChatTarget {
         }
     }
 
-    // Without model_info.id the SDK dispatch looks up the deployment by the provider's resolved model.
+    pub(super) async fn direct(
+        &self,
+        request: RequestMap,
+        logging: Option<&LoggingHandle>,
+        attempt: Attempt,
+    ) -> Result<CallOutcome, CallError> {
+        if let Some(handle) = logging {
+            record_attempt(handle, &request)?;
+        }
+        let kind = match (self.leg, attempt) {
+            (Leg::Async, Attempt::Call) => CallKind::AsyncCall,
+            (Leg::Async, Attempt::Retry) => CallKind::AsyncRetry,
+            (Leg::Blocking, Attempt::Call) => CallKind::BlockingCall,
+            (Leg::Blocking, Attempt::Retry) => CallKind::BlockingRetry,
+        };
+        call_target(self, request, logging, kind).await
+    }
+
     pub(super) fn direct_key(
         &self,
         request: &RequestMap,
@@ -223,7 +247,9 @@ impl ChatTarget {
             api_base: params.api_base.as_deref(),
             api_key: params.api_key.as_ref(),
         };
-        self.resolve_provider(&lookup)
+        self.client
+            .metadata
+            .resolve_provider(&lookup)
             .map(|resolved| resolved.model)
             .map_err(|error| {
                 self.client

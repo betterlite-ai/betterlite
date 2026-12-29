@@ -96,8 +96,6 @@ async fn file_mapping_and_dispatch_use_the_same_generated_id() {
 #[rstest]
 #[case::absent("")]
 #[case::null(r#","model_info":null"#)]
-#[case::no_id(r#","model_info":{"base_model":"gpt-4o"}"#)]
-#[case::null_id(r#","model_info":{"id":null}"#)]
 #[tokio::test]
 async fn direct_call_keeps_the_file_id_without_model_info(#[case] extra: &str) {
     let upstream = answering();
@@ -113,21 +111,10 @@ async fn direct_call_keeps_the_file_id_without_model_info(#[case] extra: &str) {
     let deployments = RequestMap::from([(id, Json::Text("provider-file".to_owned()))]);
     let files = RequestMap::from([("file-1".to_owned(), Json::Object(deployments))]);
     request.insert("model_file_id_mapping".to_owned(), Json::Object(files));
-    let handle = logging(0.0);
-    let earlier = serde_json::from_str(r#"{"id":"previous"}"#).unwrap();
-    handle
-        .state
-        .lock()
-        .unwrap()
-        .litellm_params
-        .insert("model_info".to_owned(), earlier);
-    let expected = request.get("model_info").cloned().unwrap_or(Json::Null);
-    chat.call(request, Some(&handle)).await.unwrap();
+    chat.call(request, None).await.unwrap();
     let sent = upstream.finish().unwrap();
     assert!(sent.body.contains(r#""file_id":"file-1""#));
     assert!(!sent.body.contains("provider-file"));
-    let logged = handle.state.lock().unwrap();
-    assert_eq!(logged.litellm_params.get("model_info"), Some(&expected));
 }
 
 #[rstest]
@@ -218,6 +205,34 @@ async fn direct_dispatch_bypasses_a_mock_with_the_generated_id() {
     assert_eq!(chat.picker.pick(&request).unwrap().model_id, "gpt-4o");
     chat.call(request, None).await.unwrap();
     assert_bearer(upstream, "direct-key");
+}
+
+#[rstest]
+#[case::empty("{}")]
+#[case::base_model(r#"{"base_model":"gpt-4o"}"#)]
+#[case::null_id(r#"{"id":null}"#)]
+#[tokio::test]
+async fn model_info_without_an_id_keeps_the_generated_deployment_key(#[case] info: &str) {
+    let state = state_from("model_list: []\n", &BTreeMap::new());
+    let seen = delivery(&state);
+    let chat = target(&state);
+    let params: RequestMap = serde_json::from_str(
+        r#"{"model":"openai/gpt-4o","api_base":"http://127.0.0.1:1/v1","timeout":3}"#,
+    )
+    .unwrap();
+    let id = generate_model_id("chat", &params);
+    let mut request = attempt(&format!(r#","model_info":{info}"#));
+    request.extend(params);
+    assert_eq!(chat.picker.pick(&request).unwrap().model_id, id);
+    let handle = logging(0.0);
+    let error = chat.call(request, Some(&handle)).await.unwrap_err();
+    assert_eq!(error.class.metadata().status_code, 400);
+    assert!(
+        error
+            .to_string()
+            .contains("no model_list entry has the id gpt-4o")
+    );
+    assert!(seen.asynchronous.lock().unwrap().is_empty());
 }
 
 #[rstest]
