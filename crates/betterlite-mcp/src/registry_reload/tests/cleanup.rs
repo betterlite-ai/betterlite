@@ -363,3 +363,42 @@ async fn relabel_preserves_discovery() {
     assert_eq!(owners.mapping["foo-listpets"], "foo");
     assert_eq!(owners.mapping["listpets"], "remote");
 }
+
+#[tokio::test]
+async fn restored_full_name_wins() {
+    let fixture = test_fixture();
+    let mut live = fixture.registry.write().await;
+    for id in ["first", "second"] {
+        let mut record =
+            server(r#"{"server_id":"id","name":"shared","alias":"shared","transport":"http"}"#);
+        record.fields.server_id = id.to_owned();
+        live.config_servers.insert(id.to_owned(), record);
+    }
+    let mut registrations = Registrations::default();
+    let tools = ToolRegistry::default();
+    let mut owners = ToolOwners::default();
+    let first = operation_handler("shared", "read");
+    let second = operation_handler("shared", "read");
+    let original = Arc::clone(&second.tools["shared-read"].handler);
+    let specs = StagedTools::from([("first".to_owned(), first), ("second".to_owned(), second)]);
+    let change = ToolChange::Configure(specs, server_names(&live, &fixture.prefixes));
+    registrations.publish(change, &tools, &mut owners);
+    let label = owners.mapping["shared-read"].clone();
+    assert_ne!(label, "shared");
+    let row = server(r#"{"server_id":"second","name":"other","transport":"http"}"#);
+    live.db_servers.insert("second".to_owned(), row);
+    let reload = |state: &ServerRegistry| {
+        ToolChange::Reload(StagedTools::new(), server_names(state, &fixture.prefixes))
+    };
+    registrations.publish(reload(&live), &tools, &mut owners);
+    assert_eq!(owners.mapping["read"], "shared");
+    assert_eq!(owners.mapping["shared-read"], "shared");
+    let backup = tools.get_tool("shared-read").unwrap();
+    assert!(!Arc::ptr_eq(&original, &backup.handler));
+    live.db_servers.clear();
+    registrations.publish(reload(&live), &tools, &mut owners);
+    assert_eq!(owners.mapping["read"], label);
+    assert_eq!(owners.mapping["shared-read"], label);
+    let restored = tools.get_tool("shared-read").unwrap();
+    assert!(Arc::ptr_eq(&original, &restored.handler));
+}
