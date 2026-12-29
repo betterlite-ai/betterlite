@@ -17,7 +17,7 @@ use betterlite_router_ports::proxy_router::construction::NoFetchError;
 use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
 use futures_util::FutureExt as _;
 use pyo3::exceptions::PyNotImplementedError;
-use pyo3::types::PyAnyMethods as _;
+use pyo3::types::{PyAnyMethods as _, PyModule};
 use pyo3::{Bound, PyErr, PyResult, Python};
 use pyo3_async_runtimes::tokio::get_runtime;
 use rstest::rstest;
@@ -136,6 +136,28 @@ fn catalog_replace() {
         let request = r#"{"model":"blue","input":"hello"}"#;
         let selected = values(&catalog.available_deployment(py, request).unwrap());
         assert_eq!(selected.get("model_name"), Some(&parse(r#""blue""#)));
+    });
+}
+
+#[test]
+fn catalog_startup_global() {
+    Python::initialize();
+    Python::attach(|py| {
+        let owner = router(py);
+        let modules = py.import("sys").unwrap().getattr("modules").unwrap();
+        let previous = modules.call_method1("get", ("betterlite",)).unwrap();
+        let sdk = PyModule::new(py, "betterlite").unwrap();
+        sdk.setattr("allowed_fails", 11_u32).unwrap();
+        modules.set_item("betterlite", sdk).unwrap();
+        let opened = build(&owner.borrow(), "{}");
+        if previous.is_none() {
+            modules.del_item("betterlite").unwrap();
+        } else {
+            modules.set_item("betterlite", previous).unwrap();
+        }
+        let settings = values(&opened.unwrap().get_settings().unwrap());
+        assert_eq!(settings.get("allowed_fails"), Some(&parse("11")));
+        assert_eq!(settings.get("context_window_fallbacks"), Some(&parse("[]")));
     });
 }
 
