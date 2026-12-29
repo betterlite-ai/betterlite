@@ -456,6 +456,8 @@ async fn endpoint_text_stream_extra_body() {
 )]
 #[case::requested_priority("", r#","service_tier":"priority""#, "", "", "0.00016575")]
 #[case::text_base("", DAVINCI_BASE, "", "", "0.0000975")]
+#[case::azure_base("", r#","base_model":"azure/gpt-4o-mini""#, "", "", "0.0000975")]
+#[case::missing_prefix("", r#","base_model":"openai/gpt-4o-mini""#, "", "", "0.00000585")]
 #[tokio::test]
 async fn endpoint_text_stream_chat_cost(
     #[case] params: &str,
@@ -573,12 +575,45 @@ async fn endpoint_text_stream_chat_error(#[case] frame: &str, #[case] message: &
     let (router, answer) = run_async_text(assembly, args).await;
     let payload = text_error_payload(&answer.unwrap_err(), message);
     assert_text_error(&payload, "MidStreamFallbackError", 500, "");
+    let details = payload.get("body").unwrap();
+    assert_eq!(
+        object_field(details, "generated_content").and_then(as_text),
+        Some("hi")
+    );
+    assert_eq!(
+        object_field(details, "is_pre_first_chunk"),
+        Some(&Json::Bool(false))
+    );
     server.finish().unwrap();
+    assert_eq!(router.caches.counters.failures_for_minute("first"), 1);
     assert_eq!(router.caches.counters.successes_for_minute("first"), 0);
     assert_eq!(
         router.caches.counters.read(&endpoint_keys(CHAT_MODEL).tpm),
         None
     );
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_bad_input() {
+    Python::initialize();
+    let body = r#"data: {"error":{"message":"invalid_request_error","type":"invalid_request_error","param":"max_tokens","code":"invalid_value"}}"#;
+    let server = complete_sse(&format!("{body}\n\n"));
+    let assembly = endpoint_assembly(CHAT_MODEL, &format!("http://{}/v1", server.address));
+    let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0}"#;
+    let (router, answer) = run_async_text(assembly, args).await;
+    let payload = text_error_payload(&answer.unwrap_err(), "invalid_request_error");
+    assert_text_error(&payload, "BadRequestError", 400, "invalid_request_error");
+    let fields = payload.get("body").unwrap();
+    assert_eq!(
+        object_field(fields, "param").and_then(as_text),
+        Some("max_tokens")
+    );
+    assert_eq!(
+        object_field(fields, "code").and_then(as_text),
+        Some("invalid_value")
+    );
+    assert_eq!(router.caches.counters.failures_for_minute("first"), 1);
+    server.finish().unwrap();
 }
 
 #[rstest]

@@ -18,11 +18,14 @@ from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._tool_calls import TOOL_CALLS
 from betterlite.exceptions import (
     BadGatewayError,
+    BadRequestError,
     InternalServerError,
+    MidStreamFallbackError,
     RateLimitError,
     ServiceUnavailableError,
 )
 from betterlite.exceptions._openai_base import APIStatusError
+from betterlite.router import Router
 from betterlite.types.utils import ModelResponseStream, TextCompletionResponse, Usage
 
 REASONING_TOKENS: Final = 4
@@ -58,6 +61,84 @@ class ChatUsageHandler(UsageHandler):
             service_tier="default",
         )
         self.finish_with_usage(report)
+
+
+class ChatFailureServer(text.TextServer):
+    def __init__(self, frames: list[dict[str, JsonValue]]) -> None:
+        self.frames = frames
+        super().__init__()
+        self.RequestHandlerClass = ChatFailureHandler
+
+
+class ChatFailureHandler(text.TextHandler):
+    @override
+    def chat_stream(self) -> None:
+        self.start_stream()
+        match self.owner:
+            case ChatFailureServer(frames=frames):
+                for frame in frames:
+                    self.frame(frame)
+            case text.TextServer():
+                raise AssertionError("expected chat error frames")
+
+
+async def chat_failure_stream(server: ChatFailureServer) -> TextCompletionStreamWrapper:
+    deployment: dict[str, JsonValue] = {
+        "model_name": "public",
+        "litellm_params": {
+            "model": f"openai/{text.CHAT_MODEL}", "api_base": server.url, "api_key": text.GOOD_KEY,
+        },
+    }
+    router = Router(model_list=[deployment], num_retries=0)
+    answer = await router.atext_completion("public", "hello", stream=True, max_retries=0)
+    return require_text_stream(answer)
+
+
+@pytest.mark.parametrize(("frame", "parts"), [
+    ({"error": {"message": "unavailable", "code": 503}}, []),
+    ({"error": {"message": "provider failed", "code": 400}}, ["hi", " there"]),
+    (text.chat_frame(None, "error"), ["hi"]),
+])
+def test_chat_stream_failure(frame: dict[str, JsonValue], parts: list[str]) -> None:
+    frames = [text.chat_frame(part, None) for part in parts]
+    with closing(ChatFailureServer([*frames, frame])) as server:
+        error = asyncio.run(read_chat_failure(server, parts))
+        assert len(server.calls) == 1
+    assert error.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+    assert error.response is not None
+    assert error.response.status_code == error.status_code
+    assert error.generated_content == "".join(parts)
+    assert error.is_pre_first_chunk is (not parts)
+
+
+async def read_chat_failure(server: ChatFailureServer, parts: list[str]) -> MidStreamFallbackError:
+    stream = await chat_failure_stream(server)
+    for part in parts:
+        chunk = await anext(stream)
+        assert chunk.choices[0].text == part
+    with pytest.raises(MidStreamFallbackError) as raised:
+        await anext(stream)
+    return raised.value
+
+
+def test_chat_bad_request_fields() -> None:
+    frame: dict[str, JsonValue] = {"error": {
+        "message": "invalid_request_error", "type": "invalid_request_error",
+        "param": "max_tokens", "code": "invalid_value",
+    }}
+    with closing(ChatFailureServer([frame])) as server:
+        error = asyncio.run(read_bad_request(server))
+    assert error.status_code == HTTPStatus.BAD_REQUEST
+    assert error.type == "invalid_request_error"
+    assert error.param == "max_tokens"
+    assert error.code == "invalid_value"
+
+
+async def read_bad_request(server: ChatFailureServer) -> BadRequestError:
+    stream = await chat_failure_stream(server)
+    with pytest.raises(BadRequestError) as raised:
+        await anext(stream)
+    return raised.value
 
 
 @pytest.mark.parametrize("override", [None, False])
