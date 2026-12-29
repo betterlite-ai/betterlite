@@ -137,6 +137,41 @@ fn text_chunks(items: &[Json]) -> Vec<StreamChunk> {
         .collect()
 }
 
+#[rstest]
+#[case::calculated("", "0.0000225")]
+#[case::reported(r#","cost":0.001"#, "0.001")]
+#[tokio::test]
+async fn endpoint_text_stream_details(#[case] cost: &str, #[case] expected: &str) {
+    use betterlite_streaming::stream_chunk_shaping::usage_totals::resolve_provider_reported_cost;
+    use rust_decimal::Decimal;
+    let details = format!(
+        r#""total_tokens":12,"prompt_tokens_details":{{"cached_tokens":2}},"completion_tokens_details":{{"reasoning_tokens":4}}{cost}"#
+    );
+    let usage = TEXT_USAGE.replace(r#""total_tokens":12"#, &details);
+    let body = text_stream_body(&format!("{usage}{TEXT_ZERO_USAGE}"), true);
+    let (router, result) = routed_text_stream(complete_sse(&body)).await;
+    let encoded = Python::attach(|py| result.unwrap().extract::<String>(py)).unwrap();
+    let fields = arguments(&encoded);
+    assert_text_reply(&fields, TextReply::Chunks(Some(12)), 12);
+    let Some(Json::List(items)) = fields.get("chunks") else {
+        panic!("missing text chunks")
+    };
+    let chunks = text_chunks(items);
+    let report = chunks.last().unwrap().usage.as_ref().unwrap();
+    let prompt = report.prompt_tokens_details.as_ref().unwrap();
+    let completion = report.completion_tokens_details.as_ref().unwrap();
+    assert_eq!(prompt.cached_tokens, Some(2));
+    let reasoning = completion.extra.get("reasoning_tokens").unwrap();
+    assert_eq!(reasoning.as_i64(), Some(4));
+    let actual = resolve_provider_reported_cost(report.cost.as_ref().unwrap());
+    assert_eq!(actual, Some(expected.parse::<Decimal>().unwrap()));
+    assert_endpoint_attempt(&router, TEXT_MODEL, false, AttemptLeg::Async).await;
+    assert_eq!(
+        router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
+        Some(12)
+    );
+}
+
 #[tokio::test]
 async fn endpoint_direct_text_stream() {
     let body = text_stream_body(TEXT_USAGE, true);
@@ -178,30 +213,38 @@ async fn assert_no_text_attempt(router: &NativeRouter) {
     assert!(reads.cooling(&["first".to_owned()]).await.is_empty());
 }
 
-async fn read_limited_text(address: SocketAddr, count: &AtomicUsize) {
-    use pyo3_async_runtimes::tokio::into_future;
+fn routed_text_native(address: SocketAddr) -> (NativeRouter, Py<NativeRouterEndpoints>) {
     let settings = format!(
-        r#"{{"num_retries":1,"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","tpm":100,"api_base":"http://{address}/v1","api_key":"sk-test"}},"model_info":{{"id":"first"}}}}]}}"#
+        r#"{{"num_retries":1,"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","tpm":100,"rpm":10,"api_base":"http://{address}/v1","api_key":"sk-test"}},"model_info":{{"id":"first"}}}}]}}"#
     );
     let (assembled, caches) = assemble_endpoints(&settings);
     let router = from_assembled(assembled, caches).unwrap();
     let endpoints = NativeRouterEndpoints::new(&router).unwrap();
     let native = Python::attach(|py| Py::new(py, endpoints)).unwrap();
+    (router, native)
+}
+
+async fn open_routed_text(native: &Py<NativeRouterEndpoints>) -> PyResult<Py<PyAny>> {
+    use pyo3_async_runtimes::tokio::into_future;
     let args =
         r#"{"model":"g","prompt":"cat","stream":true,"num_retries":1,"max_retries":0,"timeout":1}"#;
-    let open = || {
-        Python::attach(|py| {
-            let call =
-                NativeRouterEndpoints::acall(native.clone_ref(py), py, "atext_completion", args)?;
-            into_future(call)
-        })
-        .unwrap()
-    };
-    let unread = open().await.unwrap();
+    let response = Python::attach(|py| {
+        let call =
+            NativeRouterEndpoints::acall(native.clone_ref(py), py, "atext_completion", args)?;
+        into_future(call)
+    })?;
+    response.await
+}
+
+async fn read_limited_text(address: SocketAddr, count: &AtomicUsize) {
+    use pyo3_async_runtimes::tokio::into_future;
+    let (router, native) = routed_text_native(address);
+    let unread = open_routed_text(&native).await.unwrap();
+    assert_eq!(count.load(Ordering::Relaxed), 0);
     let close = Python::attach(|py| into_future(unread.bind(py).call_method0("aclose")?)).unwrap();
     drop(close.await.unwrap());
     assert_eq!(count.load(Ordering::Relaxed), 0);
-    let stream = open().await.unwrap();
+    let stream = open_routed_text(&native).await.unwrap();
     assert_eq!(count.load(Ordering::Relaxed), 0);
     let read =
         Python::attach(|py| into_future(stream.bind(py).call_method0("anext_chunk")?)).unwrap();
@@ -210,34 +253,92 @@ async fn read_limited_text(address: SocketAddr, count: &AtomicUsize) {
     assert_no_text_attempt(&router).await;
 }
 
+fn assert_text_route(stream: &Py<PyAny>) {
+    let raw = Python::attach(|py| {
+        stream
+            .bind(py)
+            .call_method0("hidden_params")?
+            .extract::<String>()
+    })
+    .unwrap();
+    let hidden = arguments(&raw);
+    assert_eq!(
+        hidden.get("model_id"),
+        Some(&Json::Text("first".to_owned()))
+    );
+    let headers = hidden.get("additional_headers").unwrap();
+    let value = |key| object_field(headers, key).unwrap();
+    let number = |count: i64| Json::Number(Number::from(count));
+    assert_eq!(value("x-litellm-model-group"), &Json::Text("g".to_owned()));
+    assert_eq!(value("x-litellm-attempted-retries"), &number(0));
+    assert_eq!(value("x-ratelimit-limit-requests"), &number(10));
+    assert_eq!(value("x-ratelimit-remaining-requests"), &number(10));
+    assert_eq!(value("x-ratelimit-limit-tokens"), &number(100));
+    assert_eq!(value("x-ratelimit-remaining-tokens"), &number(100));
+}
+
 #[test]
-fn endpoint_text_stream_limited() {
-    use futures_util::future::{Either, select};
-    use pyo3_async_runtimes::tokio::run;
-    use std::pin::pin;
+fn endpoint_text_stream_headers() {
+    use pyo3_async_runtimes::tokio::{into_future, run};
     Python::initialize();
     let operation = async {
-        let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let count = AtomicUsize::new(0);
+        let upstream = complete_sse(&text_stream_body(TEXT_USAGE, false));
+        let (router, native) = routed_text_native(upstream.address);
+        let stream = open_routed_text(&native).await?;
+        assert_text_route(&stream);
+        let read = Python::attach(|py| into_future(stream.bind(py).call_method0("anext_chunk")?))?;
+        let first = read.await?;
+        let raw = Python::attach(|py| first.extract::<String>(py))?;
+        let chunk: StreamChunk = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            chunk.choices.first().unwrap().delta.content.as_deref(),
+            Some("h")
+        );
+        assert_text_route(&stream);
+        let close = Python::attach(|py| into_future(stream.bind(py).call_method0("aclose")?))?;
+        drop(close.await?);
+        upstream.finish().unwrap();
+        assert_no_text_attempt(&router).await;
+        Ok(())
+    };
+    Python::attach(|py| run(py, operation)).unwrap();
+}
+
+async fn assert_single_text_request(
+    response: &[u8],
+    call: impl AsyncFnOnce(SocketAddr, &AtomicUsize),
+) {
+    use futures_util::future::{Either, select};
+    use std::pin::pin;
+    let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let count = AtomicUsize::new(0);
+    let provider = async {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 4096];
+            assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+            count.fetch_add(1, Ordering::Relaxed);
+            socket.write_all(response).await.unwrap();
+        }
+    };
+    let request = pin!(call(address, &count));
+    let serving = pin!(timeout(Duration::from_secs(10), provider));
+    assert!(matches!(select(request, serving).await, Either::Left(_)));
+    assert_eq!(count.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn endpoint_text_stream_limited() {
+    use pyo3_async_runtimes::tokio::run;
+    Python::initialize();
+    let operation = async {
         let limited = reply(
             "429 Too Many Requests",
             &[("content-type", "application/json"), ("Retry-After", "7")],
             r#"{"error":{"message":"rate limit reached","type":"rate_limit_error"}}"#,
         );
-        let provider = async {
-            loop {
-                let (mut socket, _) = listener.accept().await.unwrap();
-                let mut buf = [0_u8; 4096];
-                assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
-                count.fetch_add(1, Ordering::Relaxed);
-                socket.write_all(&limited).await.unwrap();
-            }
-        };
-        let request = pin!(read_limited_text(address, &count));
-        let serving = pin!(timeout(Duration::from_secs(10), provider));
-        assert!(matches!(select(request, serving).await, Either::Left(_)));
-        assert_eq!(count.load(Ordering::Relaxed), 1);
+        assert_single_text_request(&limited, read_limited_text).await;
         Ok(())
     };
     Python::attach(|py| run(py, operation)).unwrap();
@@ -585,23 +686,20 @@ async fn endpoint_text_stream_no_retry() {
     let error = r#"data: {"error":{"message":"invalid prompt","type":"invalid_request_error"}}"#;
     let body = format!("{TEXT_DELTA}\n\n{error}\n\n");
     let headers = [("content-type", "text/event-stream")];
-    let server = serve_each(vec![reply("200 OK", &headers, &body)]).unwrap();
-    let settings = format!(
-        r#"{{"num_retries":1,"model_list":[
-         {{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","tpm":100,"api_base":"http://{}/v1","api_key":"sk-test"}},"model_info":{{"id":"first"}}}}
-        ]}}"#,
-        server.address
-    );
-    let (assembled, caches) = assemble_endpoints(&settings);
-    let router = from_assembled(assembled, caches).unwrap();
-    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
-    let args = r#"{"model":"g","prompt":"cat","stream":true,"num_retries":1,"timeout":1}"#;
-    let request = endpoints.0.parse("atext_completion", args).unwrap();
-    let error_result = endpoints.0.run(request).await.unwrap_err();
-    assert!(error_result.to_string().contains("invalid prompt"));
-    assert_eq!(server.finish().unwrap().len(), 1);
-    let cooled = assert_attempt_counts(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
-    assert!(cooled.is_empty());
+    let response = reply("200 OK", &headers, &body);
+    assert_single_text_request(&response, async |address, _count| {
+        let settings = format!(
+            r#"{{"num_retries":1,"model_list":[
+             {{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","tpm":100,"api_base":"http://{address}/v1","api_key":"sk-test"}},"model_info":{{"id":"first"}}}}
+            ]}}"#
+        );
+        let args = r#"{"model":"g","prompt":"cat","stream":true,"num_retries":1,"timeout":1}"#;
+        let (router, result) = run_async_text(assemble_endpoints(&settings), args).await;
+        assert!(result.unwrap_err().to_string().contains("invalid prompt"));
+        let cooled = assert_attempt_counts(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
+        assert!(cooled.is_empty());
+    })
+    .await;
 }
 
 fn text_error_payload(error: &PyErr, message: &str) -> RequestMap {
