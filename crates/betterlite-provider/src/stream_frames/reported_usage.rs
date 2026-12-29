@@ -119,7 +119,6 @@ impl Accumulator {
             show.then(|| body.clone())
         };
         if let Some(chunks) = &mut self.chunks {
-            // Projection supplies the empty arguments string for a name-only function delta.
             let record = serde_json::to_vec(&Report { body: &body, usage })?;
             chunks.push(serde_json::from_slice(&record)?);
         }

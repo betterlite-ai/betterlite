@@ -109,15 +109,16 @@ where
     E: Display + 'static,
 {
     async_stream::try_stream! {
-        while let Some(item) = chunks.next().await {
-            let chunk = item.map_err(|error| failed(&frames, &error, "source"))?;
-            let shaped = match frames.wrapper.push(&chunk) {
-                Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => break,
-                Ok(written) => written,
-                Err(error) => Err(failed(&frames, &error, "shaped"))?,
+        loop {
+            let read = chunks.next().await.transpose().map_err(|error| failed(&frames, &error, "source"));
+            let Some(chunk) = read? else {
+                break;
             };
-            let Some(written) = shaped else {
-                continue;
+            let written = match frames.wrapper.push(&chunk) {
+                Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => break,
+                Ok(Some(written)) => written,
+                Ok(None) => continue,
+                Err(error) => Err(failed(&frames, &error, "shaped"))?,
             };
             if let Some(bytes) = frame(&frames, &written, "written")? {
                 yield bytes;
@@ -166,8 +167,7 @@ fn frame(
 }
 
 fn failed(frames: &Frames, error: &dyn Display, stage: &'static str) -> HttpError {
-    let provider = &frames.provider;
-    tracing::warn!(message = %error, stage, "the {provider} provider stream failed");
+    tracing::warn!(message = %error, stage, "the {} provider stream failed", frames.provider);
     HttpError::Timeout
 }
 
