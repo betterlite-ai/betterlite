@@ -1,4 +1,8 @@
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_mcp::config_loader::error::ConfigError;
 use futures_util::FutureExt as _;
+
+use super::error::McpRegistryError;
 
 async fn delayed_config_spec(
     tasks: &mut JoinSet<()>,
@@ -115,10 +119,10 @@ async fn exact_operation_precedes_bare() {
         .route("/second", get(|| async { "different operation" }));
     let mut tasks = JoinSet::new();
     tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let config_file = json!({"foo": {
-        "server_id":"foo-id", "transport":"http",
-        "url":format!("http://{address}"), "spec_path":spec
-    }});
+    let path = spec.to_str().unwrap();
+    let config_file = serde_json::from_str(&format!(
+        r#"{{"foo":{{"server_id":"foo-id","transport":"http","url":"http://{address}","spec_path":"{path}"}}}}"#
+    )).unwrap();
     live.load_servers_from_config(&config_file, None)
         .await
         .unwrap();
@@ -126,6 +130,12 @@ async fn exact_operation_precedes_bare() {
     virtual_read(&live).await;
     assert_eq!(invoke(&live, "foo-foo-read").await, "different operation");
     tasks.shutdown().await;
+}
+
+fn docs_config(alias: &str, url: &str, path: &str) -> JsonValue {
+    serde_json::from_str(&format!(
+        r#"{{"docs":{{"server_id":"id","alias":"{alias}","transport":"http","url":"{url}","spec_path":"{path}"}}}}"#
+    )).unwrap()
 }
 
 #[tokio::test]
@@ -140,13 +150,14 @@ async fn config_publishes_matched_pair() {
     let started = Arc::new(Notify::new());
     let resume = Arc::new(Notify::new());
     let pending = delayed_config_spec(&mut tasks, Arc::clone(&started), Arc::clone(&resume)).await;
-    let definition = |alias: &str, url: &str, path: &str| json!({"docs":{"server_id":"id","alias":alias,"transport":"http","url":url,"spec_path":path}});
-    let initial = definition("old", &old_url, &spec);
+    let initial = docs_config("old", &old_url, &spec);
     live.load_servers_from_config(&initial, None).await.unwrap();
-    let replacement = definition("new", &new_url, &pending);
+    let replacement = docs_config("new", &new_url, &pending);
     let unrelated = async {
         started.notified().await;
-        let other = json!({"other":{"transport":"http","url":"https://other.test"}});
+        let other =
+            serde_json::from_str(r#"{"other":{"transport":"http","url":"https://other.test"}}"#)
+                .unwrap();
         live.load_servers_from_config(&other, None).await.unwrap();
         assert_routes(&live, "id", "old", "write").await;
         let urls = registered_urls(&live).await;
@@ -162,6 +173,7 @@ async fn config_publishes_matched_pair() {
     .unwrap();
     result.unwrap();
     assert_retired(&live, "old", "write");
+    assert_eq!(registered_urls(&live).await.len(), 2);
     assert_routes(&live, "id", "new", "read").await;
     assert_eq!(invoke(&live, "new-read").await, "replacement");
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -176,22 +188,43 @@ async fn reversed_config_publications() {
     let path = operation_spec(&dir, "read").await;
     let (old, old_calls) = upstream(&mut tasks, "old").await;
     let (new, _) = upstream(&mut tasks, "new").await;
-    let definition = |url: &str| json!({"docs":{"server_id":"same","transport":"http","url":url,"spec_path":path}});
     let builder = live.builder();
     let first = live
-        .stage_config(&builder, &definition(&old), None)
+        .stage_config(&builder, &docs_config("docs", &old, &path), None)
         .await
         .unwrap();
     let second = live
-        .stage_config(&builder, &definition(&new), None)
+        .stage_config(&builder, &docs_config("docs", &new, &path), None)
         .await
         .unwrap();
     assert!(registered_urls(&live).await.is_empty());
     live.publish_config(second).await;
     live.publish_config(first).await;
     assert_eq!(registered_urls(&live).await, [Some(new)]);
-    assert_routes(&live, "same", "docs", "read").await;
+    assert_routes(&live, "id", "docs", "read").await;
     assert_eq!(invoke(&live, "docs-read").await, "new");
     assert_eq!(old_calls.load(Ordering::SeqCst), 0);
     tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn config_snapshot_keeps_db_ids() {
+    let live = registry(&config());
+    let mut existing = server_row("https://database.test/mcp");
+    existing.server_id = "id".to_owned();
+    live.add(&existing).await.unwrap();
+    let definition = docs_config("docs", "https://config.test", "");
+    let error = live
+        .load_servers_from_config(&definition, None)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        McpRegistryError::Config(ConfigError::CollisionDatabase { server_id, .. }) if server_id == "id"
+    ));
+    assert_eq!(
+        registered_urls(&live).await,
+        [Some("https://database.test/mcp".to_owned())]
+    );
+    assert!(live.config_servers.read().unwrap().is_empty());
 }
