@@ -42,19 +42,13 @@ where
         config: OpenApiToolConfig,
     ) {
         let tool = self.inner.prepare(name, description, input_schema, config);
-        self.staged
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .tools
-            .insert(name.to_owned(), tool);
+        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
+        staged.tools.insert(name.to_owned(), tool);
     }
 
     fn set_tool_owner(&self, tool_name: &str, _server_prefix: &str) {
-        self.staged
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .routes
-            .insert(tool_name.to_owned());
+        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
+        staged.routes.insert(tool_name.to_owned());
     }
 
     fn rebuild_tool_name_mapping(&self) {}
@@ -158,11 +152,8 @@ where
             id_jag_gap: None,
         };
         loader.maybe_register_openapi_tools(server).await?;
-        Ok(Some(
-            sink.staged
-                .into_inner()
-                .unwrap_or_else(PoisonError::into_inner),
-        ))
+        let staged = sink.staged.into_inner();
+        Ok(Some(staged.unwrap_or_else(PoisonError::into_inner)))
     }
 }
 
@@ -176,7 +167,7 @@ pub(super) enum Source {
 pub(super) struct Visible {
     pub(super) tools: IndexMap<String, Arc<LocalTool>>,
     pub(super) exact: BTreeMap<String, String>,
-    aliases: BTreeMap<(String, String), Arc<LocalTool>>,
+    candidates: BTreeMap<(String, String), Arc<LocalTool>>,
     routes: BTreeMap<String, (Source, String)>,
     claims: BTreeMap<(String, Source), String>,
     pub(super) known: BTreeSet<String>,
@@ -190,13 +181,17 @@ impl Visible {
         owner: &str,
         prefix: &str,
     ) {
-        for (name, tool) in &server.tools {
+        let tools = &server.tools;
+        for (name, tool) in tools {
             self.tools.insert(name.clone(), Arc::clone(tool));
             self.exact.insert(name.clone(), owner.to_owned());
         }
         for name in &server.routes {
-            if let Some(tool) = server.tools.get(&format!("{prefix}{name}")) {
-                self.aliases
+            let candidate = tools
+                .get(name)
+                .or_else(|| tools.get(&format!("{prefix}{name}")));
+            if let Some(tool) = candidate {
+                self.candidates
                     .insert((name.clone(), owner.to_owned()), Arc::clone(tool));
             }
             self.claims
@@ -253,9 +248,10 @@ impl Visible {
         // A full name can also be the bare spelling of another local operation.
         for (name, direct) in &mut self.exact {
             if let Some(owner) = owners.mapping.get(name)
-                && let Some(alias) = self.aliases.get(&(name.clone(), owner.clone()))
+                && owner != direct
+                && let Some(candidate) = self.candidates.get(&(name.clone(), owner.clone()))
             {
-                let mut tool = alias.as_ref().clone();
+                let mut tool = candidate.as_ref().clone();
                 tool.name.clone_from(name);
                 self.tools.insert(name.clone(), Arc::new(tool));
                 direct.clone_from(owner);
