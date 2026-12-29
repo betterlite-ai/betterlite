@@ -46,6 +46,33 @@ async fn caller_base_model_supports_reasoning_on_a_hosted_model(#[case] hint: &s
     assert!(!body.contains("base_model"));
 }
 
+#[tokio::test]
+async fn chat_bridge_keeps_text_credentials_in_headers() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+    let address = listener.local_addr().expect("address");
+    let source = format!(
+        "model_list:\n  - model_name: hosted-text\n    litellm_params: {{model: text-completion-openai/gpt-3.5-turbo-instruct, api_base: 'http://{address}/v1', api_key: oracle-key}}\n"
+    );
+    let answer = answered(
+        state_for(&config(&source)),
+        listener,
+        "/v1/chat/completions",
+        r#"{"model":"hosted-text","messages":[{"role":"user","content":"hello"}],"extra_headers":{"Authorization":"Bearer bridge-credential"}}"#,
+        (200, HOSTED_TEXT_REPLY),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.raw);
+    let (headers, body) = answer.sent.split_once("\r\n\r\n").unwrap();
+    assert!(headers.starts_with("POST /v1/completions "));
+    assert!(
+        headers
+            .to_ascii_lowercase()
+            .contains("authorization: bearer bridge-credential")
+    );
+    assert!(body.contains(r#""prompt":"hello""#));
+    assert!(!body.contains("bridge-credential"));
+}
+
 #[rstest]
 #[case::groq("groq", "groq/llama-3.1-8b-instant")]
 #[case::perplexity("perplexity", "perplexity/sonar")]
