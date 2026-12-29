@@ -1,12 +1,13 @@
-use crate::api::mcp_rest_tools::error::ToolFetchError;
 use crate::app::mcp::upstream::listing::Listing;
+use betterlite_mcp::faults::list_outcomes::ListCarrier;
 use betterlite_mcp::registry_reload::RegistryMutator;
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
 use betterlite_mcp::registry_reload::ports::ToolListError;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_record::MCPServer;
-use betterlite_server_mcp::mcp::tool_listing::ListingRequest;
+use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
+use betterlite_server_mcp::mcp::tool_listing::{ListingRequest, error::ListingError};
 use betterlite_server_ops::server_registries::mcp::{
     McpRegistry,
     ports::{BoxedToolLister, ListedTools},
@@ -24,15 +25,28 @@ impl BoxedToolLister for Lister {
             let request = ListingRequest::default();
             let mut context = McpContext::default();
             let result = listing.server_tools(server, &request, &mut context).await;
-            let tools = result.map_err(|error| match ToolFetchError::from(error) {
-                ToolFetchError::UpstreamAuth(challenge) => ToolListError::UpstreamAuth(challenge),
-                ToolFetchError::Listed(fault) => ToolListError::Failed(fault.to_string()),
-            })?;
-            serde_json::to_value(tools)
-                .and_then(serde_json::from_value)
-                .map_err(|error| ToolListError::Failed(error.to_string()))
+            let tools = result.map_err(failure)?;
+            let encoded = serde_json::to_value(tools)?;
+            Ok(serde_json::from_value(encoded)?)
         })
     }
+}
+
+pub(super) fn failure(error: ListingError) -> ToolListError<ListingError> {
+    let ListingError::Failed { carrier, source } = error;
+    let ListCarrier::UpstreamAuth {
+        status_code,
+        www_authenticate,
+        server_name,
+    } = carrier
+    else {
+        return ToolListError::Listing(ListingError::Failed { carrier, source });
+    };
+    ToolListError::UpstreamAuth(UpstreamAuthError {
+        status_code,
+        www_authenticate,
+        server_name,
+    })
 }
 
 // Config loading precedes SDK setup, so initial discovery shares the reload lister.
@@ -41,6 +55,10 @@ pub(super) fn install(registry: &McpRegistry, listing: &Arc<Listing>) {
     if registry.lister.lister.set(lister).is_err() {
         return;
     }
+    start_discovery(registry);
+}
+
+pub(super) fn start_discovery(registry: &McpRegistry) {
     let parts = &registry.parts;
     RegistryMutator {
         builder: &ServerBuilder {

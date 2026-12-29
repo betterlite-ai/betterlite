@@ -102,14 +102,8 @@ async fn run_sync_attempt(
     for invocation in silent_mirrors(router, &mut params, context)? {
         let _mirror = parts.silent.start_blocking(invocation);
     }
-    context.model_name = Some(text_field(&params, "model")?.to_owned());
-    let arguments = finish_arguments(
-        &mut params,
-        parts.clients.as_ref(),
-        context,
-        ClientKind::Sync,
-        &router.settings,
-    )?;
+    let arguments = finish_arguments(router, &mut params, context, ClientKind::Sync)?;
+    context.model_name = Some(text_field(&arguments, "model")?.to_owned());
     let routing = parts.routing.as_ref();
     if routing.model_names_contains(&context.group) || !routing.has_model_id(&context.group) {
         routing

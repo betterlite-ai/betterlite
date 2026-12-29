@@ -1,3 +1,5 @@
+use std::convert::Infallible;
+use std::error::Error as StdError;
 use std::future::Future;
 use std::sync::{Arc, RwLock};
 
@@ -28,7 +30,11 @@ pub trait CacheInvalidator: Send + Sync {
 }
 
 #[derive(Debug, Error)]
-pub enum ToolListError {
+pub enum ToolListError<Cause = Infallible> {
+    #[error("MCP discovery failed: {0}")]
+    Listing(#[source] Cause),
+    #[error("invalid MCP discovery result")]
+    Decode(#[from] serde_json::Error),
     #[error(transparent)]
     UpstreamAuth(#[from] UpstreamAuthError),
     #[error("{0}")]
@@ -36,8 +42,9 @@ pub enum ToolListError {
 }
 
 pub trait ToolLister: Send + Sync {
+    type Cause: StdError + Send + Sync + 'static;
     fn list_tools(
         &self,
         server: &MCPServer,
-    ) -> impl Future<Output = Result<Vec<McpTool>, ToolListError>> + Send;
+    ) -> impl Future<Output = Result<Vec<McpTool>, ToolListError<Self::Cause>>> + Send;
 }

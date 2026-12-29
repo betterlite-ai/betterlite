@@ -25,7 +25,10 @@ use betterlite_router::router_compaction::port::SummaryDispatch;
 use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::router_observations::counter::{CounterError, CounterSink, Increment};
 use betterlite_router::router_predicates::params::{ParamSupport, ResolvedProvider};
-use betterlite_router::routing_timeouts::plan::RouterTimeouts;
+use betterlite_router::routing_timeouts::global::GlobalRequestTimeout;
+use betterlite_router::routing_timeouts::plan::{
+    RouterTimeoutSources, RouterTimeouts, resolve_router_timeouts,
+};
 use betterlite_router::routing_timeouts::seconds::Seconds as TimeoutSeconds;
 use betterlite_router::static_eligibility::optional::{DeploymentPreCallCheck, PreCallError};
 use betterlite_router::static_eligibility::tokens::{TokenCountError, TokenCounter, TokenLimits};
@@ -412,14 +415,13 @@ impl FallbackRuns for Walks {
     }
 }
 
-// the ten-minute router timeout every adapter case runs under
+// With no router override the global setting supplies the deadline for both kinds of walk.
 pub(crate) fn router_timeouts() -> RouterTimeouts {
-    RouterTimeouts {
-        timeout: TimeoutSeconds(600.0_f64),
-        stream_timeout: None,
-        request_timeout: None,
-        default_stream_timeout: None,
-    }
+    let global = GlobalRequestTimeout {
+        seconds: TimeoutSeconds(600.0_f64),
+        explicitly_set: true,
+    };
+    resolve_router_timeouts(&RouterTimeoutSources::default(), global)
 }
 
 // B310's walk with one retry and no backoff, so a failed pick moves straight to the next deployment.
