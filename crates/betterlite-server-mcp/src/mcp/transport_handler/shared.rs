@@ -15,11 +15,11 @@ use crate::mcp::transport_checks::McpHttpError;
 
 pub(super) const TOOLSET_ID_HEADER: &str = "x-mcp-toolset-id";
 
-// get_request_base_url plus the two paths get_request_route and the ASGI scope report
 pub struct RequestFacts {
     pub base_url: String,
     pub route_path: String,
     pub root_path: String,
+    pub effective_root_path: String,
 }
 
 pub(super) struct AuthInputs<'request> {
@@ -82,6 +82,7 @@ pub(super) fn view_scope<'request>(
         base_url: &facts.base_url,
         route_path: &facts.route_path,
         root_path: &facts.root_path,
+        effective_root_path: &facts.effective_root_path,
         headers,
     };
     let scope = RequestScope {

@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 
 use axum::body::Bytes;
-use axum::extract::ConnectInfo;
+use axum::extract::{ConnectInfo, OriginalUri};
 use betterlite_auth::auth_errors::conversion::{AuthFailure as GateAuth, as_proxy_exception};
 use betterlite_auth::auth_key_lookup::error::KeyLookupError;
 use betterlite_auth::trusted_network::request::{
@@ -70,10 +70,17 @@ pub(super) fn facts(parts: &Parts, settings: &TrustedNetworkSettings, root: &str
         from_trusted_proxy: is_request_from_trusted_proxy(&incoming, settings),
     };
     let base_url = get_request_base_url(&settings.proxy_base_url, &origin).unwrap_or(base);
+    let original_uri = parts.extensions.get::<OriginalUri>();
     RequestFacts {
         base_url,
-        route_path: route_relative_request_path(None, parts.uri.path(), None, Some(&effective)),
+        route_path: route_relative_request_path(
+            original_uri.map(|original| original.0.path()),
+            parts.uri.path(),
+            None,
+            Some(&effective),
+        ),
         root_path: root.to_owned(),
+        effective_root_path: effective,
     }
 }
 

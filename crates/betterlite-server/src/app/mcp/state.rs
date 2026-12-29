@@ -4,8 +4,7 @@ use std::sync::Arc;
 
 use betterlite_server_mcp::mcp::startup_diagnostics::check_separator;
 
-use super::transport::instructions::Instructions;
-use super::transport::{BackendSlot, build_transport, ports::ProdPorts};
+use super::transport::{BackendSlot, build_transport, instructions, ports::ProdPorts};
 use crate::app::mcp::core::McpCore;
 use crate::app::mcp::identity::McpIdentity;
 use crate::app::mcp::oauth_flows::McpOauth;
@@ -18,7 +17,6 @@ use betterlite_server_mcp::mcp::transport_handler::McpTransport;
 pub struct McpState {
     pub transport: Arc<McpTransport<ProdPorts>>,
     pub(super) backend: BackendSlot,
-    pub(super) instructions: Arc<Instructions>,
     pub core: McpCore,
     pub identity: McpIdentity,
     pub tokens: McpTokens,
@@ -51,10 +49,10 @@ impl McpState {
         let upstream = McpUpstream::build(&core, &tokens, state)
             .map(Arc::new)
             .map_err(Arc::new);
+        instructions::bind(&core, upstream.as_ref().ok());
         let (transport, backend) = build_transport(state);
         Self {
             transport,
-            instructions: Instructions::bind(&core, upstream.as_ref().ok()),
             backend,
             core,
             identity,

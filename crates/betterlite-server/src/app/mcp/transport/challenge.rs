@@ -1,21 +1,24 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_mcp::outbound_credentials::adapter::challenge::raise_token_exchange_challenge;
 use betterlite_mcp::registry::lookup::ServerLookups as _;
+use betterlite_mcp::server_health::instructions::ServerInstructions as _;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::wire_compat::errors::HttpException;
 use betterlite_server_mcp::mcp::auth_challenge::{
     ChallengePorts, RequestScope,
+    preemptive::PreemptiveInput,
     probe::{ProbeAnswer, probe_request},
 };
+use betterlite_server_mcp::mcp::ops_auth::initialize::merge_instructions;
 use betterlite_server_mcp::mcp::ops_gateway::backend::{GatewayBackend as _, ScopedCall};
 use betterlite_server_mcp::mcp::ops_scoping::denial::Denial;
 use betterlite_server_mcp::mcp::transport_checks::McpHttpError;
 use betterlite_server_mcp::mcp::upstream_client::{Caller, ClientError};
-use http::{HeaderMap, header};
+use http::header;
 use secrecy::SecretString;
 use url::Url;
 
@@ -94,12 +97,11 @@ impl ChallengePorts for ProdPorts {
     async fn preflight_token_exchange(
         &self,
         server: &MCPServer,
-        oauth2_headers: Option<&BTreeMap<String, SecretString>>,
-        auth: Option<&UserAPIKeyAuth>,
-        raw_headers: Option<&HeaderMap>,
+        input: &PreemptiveInput<'_>,
     ) -> Result<(), McpHttpError> {
         let tools = self.tools()?;
-        let raw: Vec<_> = raw_headers
+        let raw: Vec<_> = input
+            .raw_headers
             .into_iter()
             .flatten()
             .map(|(name, value)| {
@@ -108,17 +110,16 @@ impl ChallengePorts for ProdPorts {
             })
             .collect();
         let caller = Caller {
-            auth,
+            auth: input.scope.auth,
             raw_headers: &raw,
-            client_ip: None,
-            root_path: &self.root,
+            client_ip: input.scope.client_ip,
+            root_path: input.view.effective_root_path,
         };
-        Box::pin(
-            tools
-                .upstream
-                .clients
-                .preflight_token_exchange(server, oauth2_headers, &caller),
-        )
+        Box::pin(tools.upstream.clients.preflight_token_exchange(
+            server,
+            input.oauth2_headers,
+            &caller,
+        ))
         .await
         .map_err(|error| exception(error.response()))
     }
@@ -167,7 +168,12 @@ impl ChallengePorts for ProdPorts {
 
     async fn cache_instructions(&self, server: &MCPServer) -> Result<(), McpHttpError> {
         let tools = self.tools()?;
-        tools.mcp.instructions.warm(server).await;
+        tools
+            .mcp
+            .core
+            .health
+            .ensure_instructions_cached(server)
+            .await;
         Ok(())
     }
 
@@ -176,7 +182,8 @@ impl ChallengePorts for ProdPorts {
         allowed: &[MCPServer],
     ) -> Result<Option<String>, McpHttpError> {
         let tools = self.tools()?;
-        Ok(tools.mcp.instructions.merge(allowed))
+        let health = &tools.mcp.core.health;
+        Ok(health.with_cached_instructions(|cached| merge_instructions(allowed, cached)))
     }
 
     async fn probe(

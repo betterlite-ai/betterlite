@@ -1,10 +1,17 @@
 #![cfg(test)]
 
-use axum::{Router, body::Bytes, extract::ConnectInfo, routing::post};
+use axum::{
+    Router,
+    body::Bytes,
+    extract::{ConnectInfo, OriginalUri},
+    routing::post,
+};
 use betterlite_auth::auth_key_validation::constructed_identity;
 use betterlite_mcp::wire_compat::capabilities::versions::{HANDSHAKE_VERSIONS, SpecVersion};
-use betterlite_server_mcp::mcp::auth_challenge::RequestScope;
+use betterlite_server_base::middleware::request_root_paths::RequestRootPath;
+use betterlite_server_mcp::mcp::auth_challenge::preemptive::PreemptiveInput;
 use betterlite_server_mcp::mcp::auth_challenge::{ChallengePorts as _, probe::ProbeAnswer};
+use betterlite_server_mcp::mcp::auth_challenge::{RequestScope, RequestView};
 use betterlite_server_mcp::mcp::transport_handler::TransportPorts as _;
 use betterlite_server_mcp::mcp_path_routes::lookups::McpPathLookups as _;
 use betterlite_test_ports::refused_port::RefusedPort;
@@ -94,6 +101,23 @@ async fn origins_and_request_facts() {
     let facts = ports.request_facts(&parts);
     assert_eq!(facts.base_url, "http://real.example");
     assert_eq!(facts.route_path, "/mcp/test");
+}
+
+#[tokio::test]
+async fn facts_strip_the_prefix_once() {
+    let state = state_for(&empty_config());
+    let ports = ProdPorts::new(&state, Arc::default());
+    let original = OriginalUri("/mcp/mcp/test".parse().unwrap());
+    let (parts, ()) = Request::get("/mcp/test")
+        .extension(original)
+        .extension(RequestRootPath("/mcp".to_owned()))
+        .body(())
+        .unwrap()
+        .into_parts();
+    let facts = ports.request_facts(&parts);
+    assert_eq!(facts.route_path, "/mcp/test");
+    assert_eq!(facts.root_path, "");
+    assert_eq!(facts.effective_root_path, "/mcp");
 }
 
 #[rstest]
@@ -190,8 +214,27 @@ async fn challenge_ports() {
     let discovered = ports.ensure_discovered(server).await.unwrap();
     assert_eq!(discovered.fields.server_id, "inventory");
     assert!(!ports.has_user_oauth_token(&discovered, None).await.unwrap());
+    let headers = HeaderMap::new();
+    let input = PreemptiveInput {
+        view: RequestView {
+            base_url: "https://gateway.example/gateway",
+            route_path: "/mcp/test_srv",
+            root_path: "",
+            effective_root_path: "/gateway",
+            headers: &headers,
+        },
+        scope: RequestScope {
+            auth: None,
+            mcp_servers: None,
+            client_ip: None,
+        },
+        oauth2_headers: None,
+        server_auth_headers: None,
+        allowed_server_ids: None,
+        raw_headers: None,
+    };
     ports
-        .preflight_token_exchange(&discovered, None, None, None)
+        .preflight_token_exchange(&discovered, &input)
         .await
         .unwrap();
     let challenge = ports
@@ -209,7 +252,7 @@ async fn challenge_ports() {
     assert_eq!(failed.status, 503);
     assert_eq!(
         ports
-            .preflight_token_exchange(&discovered, None, None, None)
+            .preflight_token_exchange(&discovered, &input)
             .await
             .unwrap_err()
             .status,

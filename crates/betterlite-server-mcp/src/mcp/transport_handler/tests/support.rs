@@ -24,6 +24,7 @@ use tower::ServiceExt as _;
 
 use crate::mcp::auth_challenge::ChallengePorts;
 use crate::mcp::auth_challenge::RequestScope;
+use crate::mcp::auth_challenge::preemptive::PreemptiveInput;
 use crate::mcp::auth_challenge::probe::ProbeAnswer;
 use crate::mcp::auth_user::McpAuthFields;
 use crate::mcp::debug::auth_diagnostics::request_context;
@@ -256,9 +257,7 @@ impl ChallengePorts for TestPorts {
     fn preflight_token_exchange(
         &self,
         _server: &MCPServer,
-        _oauth2_headers: Option<&BTreeMap<String, SecretString>>,
-        _auth: Option<&UserAPIKeyAuth>,
-        _raw_headers: Option<&HeaderMap>,
+        _input: &PreemptiveInput<'_>,
     ) -> impl Future<Output = Result<(), McpHttpError>> + Send {
         self.record("preflight_token_exchange".to_owned());
         ready(Ok(()))
@@ -380,6 +379,7 @@ impl TransportPorts for TestPorts {
             base_url: BASE_URL.to_owned(),
             route_path: parts.uri.path().to_owned(),
             root_path: String::new(),
+            effective_root_path: String::new(),
         }
     }
 

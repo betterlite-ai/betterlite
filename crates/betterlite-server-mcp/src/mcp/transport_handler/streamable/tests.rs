@@ -41,6 +41,7 @@ fn info(rewritten_path: &str) -> RequestInfo {
             base_url: support::BASE_URL.to_owned(),
             route_path: rewritten_path.to_owned(),
             root_path: String::new(),
+            effective_root_path: String::new(),
         },
         configured: SpecVersion::ALL.to_vec(),
     }

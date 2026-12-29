@@ -143,14 +143,38 @@ async fn verify_session(state: &Arc<ServerState>, response: Response, expected: 
     transport.stop();
 }
 
+#[rstest]
+#[case::passthrough(
+    "none",
+    "",
+    "http://gateway.example/tenant-a/.well-known/oauth-protected-resource/mcp/test_pass"
+)]
+#[case::tenant_exchange(
+    "oauth2_token_exchange",
+    "/gateway",
+    "/tenant-a/.well-known/oauth-protected-resource/mcp/test_pass"
+)]
+#[case::scalar_exchange(
+    "oauth2_token_exchange",
+    "/tenant-a",
+    "/.well-known/oauth-protected-resource/tenant-a/mcp/test_pass"
+)]
 #[tokio::test]
-async fn tenant_passthrough_challenge() {
+async fn challenge_uses_request_root(
+    #[case] auth_type: &str,
+    #[case] scalar_root: &str,
+    #[case] expected: &str,
+) {
     let mut config = master_key_config();
-    config.sections.request_root_paths.server_root_paths =
-        vec!["/tenant-a".to_owned(), "/tenant-b".to_owned()];
-    let paths = RootPaths::from_settings(&config.sections.request_root_paths).unwrap();
+    let roots = &mut config.sections.request_root_paths;
+    roots.server_root_path = scalar_root.to_owned();
+    if scalar_root != "/tenant-a" {
+        roots.server_root_paths = vec!["/tenant-a".to_owned()];
+    }
+    let paths = RootPaths::from_settings(roots).unwrap();
     let state = state_for(&config);
-    let server = serde_json::from_str(r#"{"server_id":"test_pass","name":"test_pass","server_name":"test_pass","transport":"http","url":"https://test.invalid/mcp","available_on_public_internet":true,"allow_all_keys":true,"auth_type":"none","extra_headers":["Authorization"],"oauth_passthrough":true}"#).unwrap();
+    let passthrough = auth_type == "none";
+    let server = serde_json::from_str(&format!(r#"{{"server_id":"test_pass","name":"test_pass","server_name":"test_pass","transport":"http","url":"https://test.invalid/mcp","available_on_public_internet":true,"allow_all_keys":true,"auth_type":"{auth_type}","extra_headers":["Authorization"],"oauth_passthrough":{passthrough}}}"#)).unwrap();
     register(&state, server).await;
     let app = paths.wrap(mount_public(Router::new(), &state));
     let request = Request::post("/tenant-a/mcp/test_pass")
@@ -162,10 +186,15 @@ async fn tenant_passthrough_challenge() {
         .unwrap();
     let response = app.oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        response.headers()[header::WWW_AUTHENTICATE],
-        r#"Bearer resource_metadata="http://gateway.example/tenant-a/.well-known/oauth-protected-resource/mcp/test_pass""#
-    );
+    let header = response.headers()[header::WWW_AUTHENTICATE]
+        .to_str()
+        .unwrap();
+    let metadata = format!(r#"Bearer resource_metadata="{expected}""#);
+    if passthrough {
+        assert_eq!(header, metadata);
+    } else {
+        assert!(header.starts_with(&format!(r#"{metadata}, error="invalid_token", "#)));
+    }
 }
 
 #[tokio::test]
@@ -451,21 +480,14 @@ async fn upstream_instructions_survive_until_reload() {
     let (address, mut tasks) = serve_instructions().await;
     let state = state_for(&master_key_config());
     let mcp = McpState::shared(&state);
-    let mut server: MCPServer =
-        serde_json::from_str(r#"{"server_id":"inventory","name":"read","transport":"http"}"#)
-            .unwrap();
+    let mut server: MCPServer = serde_json::from_str(
+        r#"{"server_id":"inventory","name":"read","server_name":"read","transport":"http","available_on_public_internet":true,"allow_all_keys":true}"#,
+    )
+    .unwrap();
     server.fields.url = Some(format!("http://{address}/read"));
-    let _app = mount_public(Router::new(), &state);
+    register(&state, server.clone()).await;
+    let app = mount_public(Router::new(), &state);
     let ports = ProdPorts::new(&state, Arc::clone(&mcp.backend));
-    ports.cache_instructions(&server).await.unwrap();
-    assert_eq!(
-        mcp.instructions.merge(slice::from_ref(&server)).as_deref(),
-        Some("Read upstream")
-    );
-    mcp.core.registry.instructions.clear();
-    mcp.core
-        .health
-        .remember_instructions("inventory", Some("Read upstream"));
     ports.cache_instructions(&server).await.unwrap();
     assert_eq!(
         ports
@@ -475,15 +497,25 @@ async fn upstream_instructions_survive_until_reload() {
             .as_deref(),
         Some("Read upstream")
     );
-    tasks.shutdown().await;
-    mcp.instructions.warm(&server).await;
-    assert!(mcp.core.health.instructions_are_ready(&server));
-    assert_eq!(
-        mcp.instructions.merge(slice::from_ref(&server)).unwrap(),
-        "Read upstream"
-    );
     mcp.core.registry.instructions.clear();
-    assert_eq!(mcp.instructions.merge(slice::from_ref(&server)), None);
+    let listing = r#"{"jsonrpc":"2.0","id":9,"method":"tools/list"}"#;
+    let listed = send(&app, "/mcp/read", listing).await;
+    assert_eq!(listed.status(), StatusCode::OK);
+    assert!(text(listed).await.contains("read-lookup"));
+    assert!(mcp.core.health.instructions_are_ready(&server));
+    tasks.shutdown().await;
+    let initialized = send(&app, "/mcp/read", INIT).await;
+    assert_eq!(initialized.status(), StatusCode::OK);
+    assert!(text(initialized).await.contains("Read upstream"));
+    assert!(!mcp.core.health.last_probe_within_cooldown("inventory"));
+    mcp.core.registry.instructions.clear();
+    assert_eq!(
+        ports
+            .merge_instructions(slice::from_ref(&server))
+            .await
+            .unwrap(),
+        None
+    );
     assert!(!mcp.core.health.instructions_are_ready(&server));
 }
 
@@ -497,8 +529,10 @@ async fn upstream_instructions_survive_until_reload() {
 async fn instruction_probe_skips(#[case] input: &str) {
     let state = state_for(&master_key_config());
     let mcp = McpState::shared(&state);
+    let _app = mount_public(Router::new(), &state);
+    let ports = ProdPorts::new(&state, Arc::clone(&mcp.backend));
     let server: MCPServer = serde_json::from_str(input).unwrap();
-    mcp.instructions.warm(&server).await;
+    ports.cache_instructions(&server).await.unwrap();
     assert!(
         !mcp.core
             .health
