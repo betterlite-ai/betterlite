@@ -74,9 +74,10 @@ fn router_uses_loaded_numbers_and_only_fills_omitted_limits() {
         params["timeout"],
         Json::Number(Number::from_f64(1.25_f64).unwrap())
     );
-    for field in ["rpm", "itpm", "otpm"] {
-        assert_eq!(params[field], Json::Number(Number::from(7_u32)));
-    }
+    let loaded_limit = Json::Number(Number::from(7_u32));
+    assert_eq!(params["rpm"], loaded_limit);
+    assert_eq!(params["itpm"], loaded_limit);
+    assert_eq!(params["otpm"], loaded_limit);
     assert_eq!(params["tpm"], Json::Number(Number::from(800_u32)));
 }
 
