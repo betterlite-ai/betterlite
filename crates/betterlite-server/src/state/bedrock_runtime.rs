@@ -1,6 +1,7 @@
 use betterlite_bedrock::invoke_events::DecoderClock;
 use betterlite_bedrock::model_routes::ParamMap;
 use betterlite_openai::compatible_wire::system_clock;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -26,6 +27,21 @@ pub(super) fn install(config: &Config, shared: &Shared, executor: &ChatExecutor)
     slot
 }
 
+// Bedrock resolves one position by key. Give ambiguous IDs private keys only in this runtime.
+fn runtime_ids(executor: &ChatExecutor) -> Vec<String> {
+    let keys = executor.deployments.iter().map(|row| &row.model_id);
+    let mut seen = BTreeSet::new();
+    let duplicates: BTreeSet<_> = keys.clone().filter(|key| !seen.insert(*key)).collect();
+    keys.map(|id| {
+        if duplicates.contains(id) {
+            (executor.next_id)().to_string()
+        } else {
+            id.clone()
+        }
+    })
+    .collect()
+}
+
 fn bedrock_runtime(config: &Config, shared: &Shared, executor: &ChatExecutor) -> BedrockRuntime {
     let sections = &config.sections;
     BedrockRuntime {
@@ -39,11 +55,7 @@ fn bedrock_runtime(config: &Config, shared: &Shared, executor: &ChatExecutor) ->
         sources: sources(executor),
         policy: metadata_policy(&config.litellm_settings.bedrock_metadata_fields),
         drops: sections.drop_params.clone(),
-        ids: executor
-            .deployments
-            .iter()
-            .map(|deployment| deployment.model_id.clone())
-            .collect(),
+        ids: runtime_ids(executor),
         settings: chat_settings(config, &executor.deployments),
         endpoints: sections.bedrock_aws_endpoints.clone(),
         legacy: sections.bedrock_legacy_models.clone(),

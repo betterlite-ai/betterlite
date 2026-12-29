@@ -194,28 +194,23 @@ impl ChatTarget {
         deployment: &ChatDeployment,
         request: &RequestMap,
     ) -> Result<Arc<ChatCalls>, CallError> {
-        let failure = |error| {
-            into_call_error(
-                &error,
-                &deployment.litellm_model,
-                Provider::slug(deployment),
-                &self.client.calls.executor.redactor,
-            )
-        };
-        if matches!(request.get("mock_timeout"), Some(Json::Bool(true))) {
+        let failure = if matches!(request.get("mock_timeout"), Some(Json::Bool(true))) {
             sleep(deployment.timeout).await;
-            let cause = CompletionRequestError::MockTimeout;
-            return Err(failure(CompletionCallError::Request(cause)));
-        }
-        let building = self.attempt_calls(deployment, request);
-        timeout(deployment.timeout, building)
-            .await
-            .map_err(|_elapsed| {
-                let call_id = deployment.model_id.clone();
-                let expired = DispatchError::DeadlineExpired { call_id };
-                failure(CompletionCallError::Dispatch(expired))
-            })?
-            .map_err(|error| CallError::from(plain_error(&error.to_string())))
+            CompletionCallError::Request(CompletionRequestError::MockTimeout)
+        } else {
+            let building = self.attempt_calls(deployment, request);
+            if let Ok(result) = timeout(deployment.timeout, building).await {
+                return result.map_err(|error| CallError::from(plain_error(&error.to_string())));
+            }
+            let call_id = deployment.model_id.clone();
+            CompletionCallError::Dispatch(DispatchError::DeadlineExpired { call_id })
+        };
+        Err(into_call_error(
+            &failure,
+            &deployment.litellm_model,
+            Provider::slug(deployment),
+            &self.client.calls.executor.redactor,
+        ))
     }
 
     pub(super) async fn dispatch(

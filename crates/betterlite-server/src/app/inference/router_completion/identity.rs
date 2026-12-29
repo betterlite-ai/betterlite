@@ -48,24 +48,20 @@ fn startup_ids(config: &Config) -> BTreeMap<String, Vec<StartupRow>> {
             let db_model = declarations
                 .get(index)
                 .is_some_and(|entry| entry.db_model == Some(true));
-            let raw = config
-                .sections
-                .deployment_identity
-                .loaded_params(&config.document, index)?;
+            let source = &config.sections.deployment_identity;
+            let raw = source.loaded_params(&config.document, index)?;
             let params = litellm_params(&raw).ok()?;
             let group = row.model_name.clone();
             let model = text(&params, "model")?.to_owned();
             let fingerprint = generate_model_id(&group, &params);
-            Some((
-                id.clone(),
-                StartupRow {
-                    index,
-                    db_model,
-                    group,
-                    model,
-                    fingerprint,
-                },
-            ))
+            let startup = StartupRow {
+                index,
+                db_model,
+                group,
+                model,
+                fingerprint,
+            };
+            Some((id.clone(), startup))
         })
         .fold(BTreeMap::new(), |mut rows, (id, row)| {
             rows.entry(id).or_default().push(row);
@@ -123,16 +119,14 @@ impl ChatTarget {
         let index = position(request);
         let root = &shared.executor.client;
         let configured = root.deployments.get(id);
-        let verification = index
-            .and_then(|row| self.rows.verification.get(row))
-            .copied()
-            .flatten();
+        let verify = &self.rows.verification;
+        let verification = index.and_then(|row| *verify.get(row)?);
         let changed = if let Some(Json::Bool(value)) = request.get("ssl_verify") {
             (Some(*value) != verification).then_some(*value)
         } else {
             None
         };
-        let legacy = legacy_settings(shared, deployment, request);
+        let (legacy, key) = provider_settings(shared, deployment, request, index);
         let variant = index.and_then(|row| configured?.deployments.get(&row.to_string()));
         if index.is_some()
             && variant.is_none()
@@ -152,8 +146,8 @@ impl ChatTarget {
             default_client.deployments = Arc::default();
             default_client
         };
-        let mock = self.selected_mock(id, index);
-        Ok(Arc::new(isolated(shared, client, mock, legacy)))
+        let mock = self.selected_mock(key.as_ref().unwrap_or(id), index);
+        Ok(Arc::new(isolated(shared, client, mock, legacy, key)))
     }
 
     fn selected_mock(&self, id: &str, index: Option<usize>) -> MockSettings {
@@ -194,24 +188,31 @@ impl ChatTarget {
     }
 }
 
-fn legacy_settings(
+fn provider_settings(
     shared: &ChatCalls,
     row: &ChatDeployment,
     request: &JsonObject,
-) -> Option<LegacyProviders> {
-    let Ok(Provider::Legacy(_)) = Provider::from_deployment(row, &shared.azure) else {
-        return None;
+    index: Option<usize>,
+) -> (Option<LegacyProviders>, Option<String>) {
+    let provider = Provider::from_deployment(row, &shared.azure);
+    if matches!(provider, Ok(Provider::BedrockChat(_))) && shared.owns_bedrock {
+        let runtime = shared.anthropic.bedrock.as_ref();
+        return (None, index.and_then(|i| runtime?.ids.get(i)).cloned());
+    }
+    let Ok(Provider::Legacy(_)) = provider else {
+        return (None, None);
     };
     let present = |name| text(request, name).is_some_and(|value| !value.is_empty());
     let flags = Configured {
         base: present("api_base"),
         key: present("api_key"),
     };
-    Some(LegacyProviders {
+    let legacy = LegacyProviders {
         handlers: Vec::new(),
         settings: Arc::clone(&shared.legacy.settings),
         configured: BTreeMap::from([(row.model_id.clone(), flags)]),
-    })
+    };
+    (Some(legacy), None)
 }
 
 fn isolated(
@@ -219,6 +220,7 @@ fn isolated(
     client: ProxiedClient,
     mock: MockSettings,
     legacy: Option<LegacyProviders>,
+    bedrock_key: Option<String>,
 ) -> ChatCalls {
     let source = &shared.executor;
     let random = source
@@ -247,6 +249,8 @@ fn isolated(
         completion,
         counter: Arc::clone(&shared.counter),
         anthropic: Arc::clone(&shared.anthropic),
+        owns_bedrock: shared.owns_bedrock,
+        bedrock_key,
         regional: Arc::clone(&shared.regional),
         self_hosted: Arc::clone(&shared.self_hosted),
         subscription: Arc::clone(&shared.subscription),
