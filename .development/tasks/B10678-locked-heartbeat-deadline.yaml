@@ -1,0 +1,70 @@
+id: B10678
+title: "Test the locked heartbeat deadline independently of startup and shutdown time"
+description: >-
+  Main's scheduled gate run 52406819274 at a4050ea7e40 failed
+  production_jobs_bound_start_and_stop_with_heartbeat_writes_locked at
+  crates/betterlite/src/lifespan/production/tests/jobs.rs:318 with Elapsed(()).
+  B10387 (f0572ab42f4, PR 4779) put a 10 s timeout around all of startup::start.
+  Opening the database, syncing configuration and the other startup steps share
+  that time with the blocked write. The log shows only that the outer timer fired.
+
+
+  background_jobs/register/startup.rs awaits the first beat. In
+  background_jobs/heartbeat.rs, HeartbeatStore::run wraps checkout through
+  commit in one Tokio timeout of IO_LIMIT (5 s). Pending::begin runs
+  SET LOCAL statement_timeout = '10s' and sets no lock_timeout. PostgreSQL
+  can keep waiting after the client discards the connection. Under the SHARE
+  lock the upsert times out after at most one IO_LIMIT and
+  betterlite-db/src/worker_heartbeat.rs skips pruning on error. Only a
+  successful upsert can add another IO_LIMIT for pruning (10 s total).
+  This matches docs/deviations/B10387.yaml. Startup as a whole has no 10 s bound.
+
+
+  Make IO_LIMIT pub(crate) and use it in this test. Drive each lifecycle future
+  alongside an observer. For example, use a separate autocommit session
+  to join pg_locks to pg_stat_activity in the fixture database and identify
+  the blocked INSERT and DELETE separately.
+  Once each wait is visible, allow IO_LIMIT plus half of IO_LIMIT for its
+  client timeout report in support::capture_logs. Check for the Tokio timeout
+  so a database error cannot pass. Bound setup and completion separately
+  with a generous multiple of IO_LIMIT so they cannot consume that margin.
+  Keep the lock held through both phases and preserve the existing lower
+  bounds using IO_LIMIT measured from each phase's start.
+scope:
+  paths:
+    - crates/betterlite/src/lifespan/production/tests/jobs.rs
+    - crates/betterlite/src/background_jobs/heartbeat.rs
+  lint_tables: false
+references:
+  - url: https://github.com/betterlite-ai/betterlite/actions/runs/52406819274/job/162154729406
+    why: The outer startup timeout expired at jobs.rs:318 before shutdown ran.
+  - url: https://github.com/betterlite-ai/betterlite/blob/a4050ea7e40cb71d8c593d4d0def2c190b295984/docs/deviations/B10387.yaml#L3-L4
+    why: B10387 specifies the separate client deadlines and why interrupted checkouts are discarded.
+dod:
+  - text: >-
+      With LOCK TABLE "LiteLLM_ProxyWorkerHeartbeat" IN SHARE MODE, the test
+      proves the first write and deregistration each reach their client timeout.
+      Startup succeeds with zero workers and shutdown completes before releasing
+      the lock. Skipping either write or waiting for the server timeout fails
+      the test even when unrelated startup steps are slow.
+    proof: [locked-heartbeat]
+checks:
+  optional: []
+  commands:
+    - id: locked-heartbeat
+      why: The whole-startup timer can expire even when the locked heartbeat honors its deadline.
+      run: >-
+        cargo nextest run --locked -p betterlite --no-tests=fail -E
+        'test(/^lifespan::production::tests::jobs::production_jobs_bound_start_and_stop_with_heartbeat_writes_locked$/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - Keep B10387's production behavior and deadlines unchanged. Only IO_LIMIT visibility changes outside the test.
+pitfalls:
+  - Deregistration allows IO_LIMIT for checkout and BEGIN, COMMIT_WAIT (11 s) for the advisory lock and IO_LIMIT for DELETE and commit. Only DELETE conflicts with this SHARE lock.
+  - The insert can still be waiting when shutdown starts. Match the delete separately and never wait for the insert to disappear.
+  - No fixed sleeps, retries or larger literal timeouts. Elapsed lifecycle time alone cannot prove a write was attempted.
+review_level: standard
+budget:
+  max_changed_lines: 150
+  max_new_expects: 0
