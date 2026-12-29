@@ -23,6 +23,7 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::tool_registry::handler::{ToolHandler, ToolHandlerError};
 use betterlite_mcp::toolset_cache::{CachedToolset, ToolsetCache as _};
 use betterlite_prompts::arguments::json::Object;
+use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_server_base::middleware::request_root_paths::RootPaths;
 use betterlite_server_mcp::mcp::auth_challenge::ChallengePorts as _;
 use betterlite_server_mcp::mcp::gateway_server::OperationsPort as _;
@@ -271,6 +272,34 @@ async fn toolset_pins_resolved_id() {
     drop(app);
     drop(state);
     pair.close().await;
+}
+
+#[test]
+fn yaml_client_policy_loads() {
+    let loader = ConfigLoader {
+        lookup: BTreeMap::<String, String>::new(),
+    };
+    let config = loader
+        .load(concat!(
+            "general_settings:\n",
+            "  mcp_allowed_clients: [{alias: test-app, value: test-app}]\n",
+            "  mcp_client_id_header: x-test-client\n",
+        ))
+        .unwrap();
+    let settings = &config.document.general_settings;
+    let Some(ConfigValue::List(allowed)) = settings.get("mcp_allowed_clients") else {
+        panic!("missing MCP client list");
+    };
+    let [ConfigValue::Object(client)] = allowed.as_slice() else {
+        panic!("expected one MCP client");
+    };
+    let name = ConfigValue::Text("test-app".to_owned());
+    assert_eq!(client.get("alias"), Some(&name));
+    assert_eq!(client.get("value"), Some(&name));
+    assert_eq!(
+        settings.get("mcp_client_id_header"),
+        Some(&ConfigValue::Text("x-test-client".to_owned()))
+    );
 }
 
 #[tokio::test]
