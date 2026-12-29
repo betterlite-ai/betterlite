@@ -1,5 +1,5 @@
 use super::provider::Providers;
-use super::{AzureSettings, Call, Failure, internal};
+use super::{AzureSettings, Call, Failure, Provider, internal};
 use crate::api::batch_create_route::access::ModelAccess;
 use crate::api::batch_list_route::credentials::NoProviders;
 use crate::api::file_content_route::catalog::{ConfigCatalog, failed};
@@ -86,7 +86,7 @@ impl Call<'_> {
     pub(super) fn dispatch<'request>(
         &'request self,
         checked: Checked<'request>,
-        provider: &'request str,
+        provider: Provider<'request>,
         model: Option<&'request str>,
         expires: Option<ExpiresAfter>,
     ) -> BoxFuture<'request, Result<Option<FileObject>, Failure>> {
@@ -127,12 +127,12 @@ impl Call<'_> {
                 model: checked.params.model.as_deref(),
                 target_storage: Some(&checked.params.target_storage),
             };
-            self.route(request).await
+            Box::pin(self.route(request)).await
         })
     }
-    async fn route(
+    async fn route<'request>(
         &self,
-        request: RouteRequest<'_, (), ()>,
+        request: RouteRequest<'request, (), (), Provider<'request>>,
     ) -> Result<Option<FileObject>, Failure> {
         let (shared, sections) = (&self.server.shared, &self.server.config.sections);
         let tables = CatalogTables::new(Arc::clone(&shared.model_cost));
@@ -167,7 +167,7 @@ impl Call<'_> {
             storage: storage(shared, self.azure.cloned()),
             files: &sections.file_upload_routing,
         };
-        let routed = route_create_file(deps, request).await;
+        let routed = Box::pin(route_create_file(deps, request)).await;
         Ok(Some(match routed.map_err(route_error)? {
             RoutedFile::Stored(stored) => stored.file,
             RoutedFile::Provider(file) => file,
@@ -199,6 +199,9 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
             })?;
         let mut upload = request.clone();
         if let Some(Json::Text(name)) = credentials.get("custom_llm_provider") {
+            Provider::Model(name)
+                .validate()
+                .map_err(|error| Failure::Proxy(error.exception()))?;
             upload.custom_llm_provider = Some(Some(name.clone()));
         }
         apply_kwargs(&mut upload.params, &credentials);
