@@ -31,7 +31,6 @@ use betterlite_mcp::registry_reload::RegistryMutator;
 use betterlite_mcp::registry_reload::cleanup::ToolRoutingCleanup as _;
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
 use betterlite_mcp::registry_reload::ports::SharedToolOwners;
-use betterlite_mcp::registry_reload::reload::RegistryReload as _;
 use betterlite_mcp::server_build::ServerBuilder;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
@@ -134,23 +133,7 @@ impl McpRegistry {
     // reload_servers_from_database, the startup sync and the periodic job's one entry point
     pub async fn reload_servers_from_database(&self) -> Result<(), McpRegistryError> {
         let builder = self.builder();
-        let previous: Vec<_> = self
-            .servers
-            .read()
-            .await
-            .get_registry()
-            .into_iter()
-            .cloned()
-            .collect();
-        let mutator = self.mutator(&builder);
-        mutator.reload().await?;
-        let live = self.servers.read().await;
-        let ids = live.get_all_mcp_server_ids();
-        for server in previous {
-            if !ids.contains(&server.fields.server_id) {
-                mutator.cleanup_tool_routing_artifacts(&server);
-            }
-        }
+        self.mutator(&builder).reload_and_cleanup().await?;
         Ok(())
     }
 

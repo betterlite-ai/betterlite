@@ -461,3 +461,41 @@ async fn mutation_initialize_warns_on_tool_list_failure() {
     let owners = fixture.owners.read().unwrap().mapping.clone();
     assert_eq!(owners.get("echo").map(String::as_str), Some("srv-2"));
 }
+
+#[tokio::test]
+async fn reload_reuses_retired_alias() {
+    let fixture = test_fixture();
+    fixture.put_db_server(server(
+        r#"{"server_id":"retired","name":"shared","alias":"shared","transport":"http","spec_path":"old.json"}"#,
+    )).await;
+    fixture.tools.seed_tools(&["shared-stale", "live-other"]);
+    fixture
+        .owners
+        .write()
+        .unwrap()
+        .mapping
+        .insert("stale".to_owned(), "shared".to_owned());
+    let spec = corpus("petstore.json");
+    fixture.rows.set(vec![row(&format!(
+        r#"{{"server_id":"replacement","transport":"http","alias":"shared","spec_path":"{spec}","url":"https://api.test"}}"#
+    ))]);
+    fixture.lister.plan(
+        "replacement",
+        ToolPlan::Tools(strings(&["shared-listpets"])),
+    );
+    let builder = fixture.builder();
+    fixture
+        .mutator(&builder)
+        .reload_and_cleanup()
+        .await
+        .unwrap();
+    fixture.settle().await;
+    assert_eq!(fixture.db_ids().await, strings(&["replacement"]));
+    let handlers = fixture.tools.tools();
+    assert!(handlers.contains("shared-listpets"));
+    assert!(handlers.contains("live-other"));
+    assert!(!handlers.contains("shared-stale"));
+    let owners = fixture.owners.read().unwrap();
+    assert_eq!(owners.mapping["shared-listpets"], "shared");
+    assert!(!owners.mapping.contains_key("stale"));
+}
