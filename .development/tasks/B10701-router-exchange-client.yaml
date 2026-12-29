@@ -1,0 +1,90 @@
+id: B10701
+title: Defer the Python Router's proxied exchange client until workload identity needs a token
+description: |-
+  B10685 makes ProxiedClient::build reject malformed HTTPX proxy policies
+  in betterlite-http/src/proxy.rs:118-120. In the Python Router,
+  router_call/endpoints/provider.rs:110 calls ProxiedClient::outbound
+  unconditionally in entries. With HTTP_PROXY=http://proxy:bad this
+  aborts Router assembly even for a deployment that uses only an API key.
+  LiteLLM 1.105.1 initializes that Router successfully. A static API key
+  skips workload identity, and OpenAI Python 2.54.0 creates its exchange
+  client only during token refresh in auth/_workload.py:241-252.
+
+  Defer construction in the Router caller until a call needs a workload
+  identity exchange. Use resolve_httpx with the Router's captured environment
+  and preserve the exchange transport, token cache and refresh on 401.
+  Keep the ordinary provider client and its proxy policy separate. Surface
+  an invalid exchange policy on the call before any connection. Leave
+  ProxiedClient::outbound's eager validation of every HTTPX mount intact.
+scope:
+  paths:
+    - crates/betterlite-python/src/router_call/endpoints/provider.rs
+    - crates/betterlite-python/src/router_call/executors/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L1042-L1048
+    why: Router initialization registers the supplied model list.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L9706-L9715
+    why: Adding a deployment leaves OpenAI SDK client initialization disabled.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/workload_identity.py#L43-L61
+    why: A static API key short-circuits identity resolution before the provider, account and token file checks.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L405-L422
+    why: LiteLLM passes either workload identity or an API key to the SDK.
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L241-L252
+    why: The SDK creates the HTTPX client inside the exchange after obtaining the subject token.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_client.py#L685-L710
+    why: Client construction initializes the proxy map before sending any request.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_client.py#L239-L247
+    why: Each retained environment proxy becomes a Proxy even if the request uses another scheme.
+dod:
+  - text: >-
+      api_key_router_bad_proxy uses configured_video in executors/tests.rs:244-265
+      with its openai/sora-2 deployment, an explicit API key and only
+      HTTP_PROXY=http://proxy:bad in the environment. Assert that assemble
+      succeeds and avideo_list returns an empty list for mock_response=[]
+      without workload identity.
+    proof: [api-key-router]
+  - text: >-
+      exchange_rejects_bad_proxy sets the same malformed HTTP_PROXY,
+      OPENAI_IDENTITY_PROVIDER_ID, OPENAI_SERVICE_ACCOUNT_ID and
+      OPENAI_IDENTITY_TOKEN_FILE pointing to a readable temporary file.
+      Point HTTPS_PROXY at a loopback listener. Build the Router successfully,
+      then invoke moderation without a model or API key against the default
+      OpenAI base. Assert a proxy error on the call and no connection to
+      the listener for either the exchange or the provider.
+    proof: [exchange-rejection]
+  - text: >-
+      Keep endpoint_exchange_tunnel passing. The loopback HTTPS_PROXY
+      receives CONNECT auth.openai.com:443 without the subject token and
+      its 403 surfaces as APIConnectionError.
+    proof: [exchange-tunnel]
+  - text: >-
+      Keep B10685's unused_invalid_proxy in betterlite-http/src/proxy/tests/endpoints.rs:159-165
+      passing. The bad_port case must still get HttpError::InvalidProxyUrl
+      naming http directly from ProxiedClient::outbound before dispatch.
+    proof: [constructor-rejection]
+checks:
+  optional: []
+  commands:
+    - id: api-key-router
+      run: cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::executors::tests::api_key_router_bad_proxy$/)'
+      why: The full Router fixture reaches the unconditional exchange client construction during assembly.
+    - id: exchange-rejection
+      run: cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::executors::tests::exchange_rejects_bad_proxy$/)'
+      why: Configuring workload identity alone must not trigger validation before a call needs it.
+    - id: exchange-tunnel
+      run: cargo nextest run --locked -p betterlite-python --no-tests=fail -E 'test(/^router_call::endpoints::tests::endpoint_exchange_tunnel$/)'
+      why: A direct connection would bypass the configured exchange proxy.
+    - id: constructor-rejection
+      run: cargo nextest run --locked -p betterlite-http --no-tests=fail -E 'test(/^proxy::tests::endpoints::unused_invalid_proxy($|::)/)'
+      why: An HTTPS exchange still requires HTTPX to validate the unused HTTP mount at construction.
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10685 owns proxy URL parsing, shared client validation and transport routing. Keep its constructor test unchanged.
+  - Leave NO_PROXY matching, provider requests, identity selection and retry policy unchanged. Add no dependencies.
+pitfalls:
+  - Checking for identity settings during assembly still builds a client for calls that use a static key.
+  - A custom API base can disable workload identity and let the moderation test miss the exchange path.
+budget: {max_changed_lines: 200, max_new_expects: 0}
+review_level: standard

@@ -154,6 +154,7 @@ deviations:
     why: Knowing a deployment ID must not grant access to another team's deployment.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/common_utils.py#L193-L194
 out_of_scope:
+  - "The actual cooldown in the embedding exhaustion error (group minimum read through the throttled router cooldown cache across replicas, Redis read reservations for other groups, oversized IDs, local cache eviction, the all_deployments_in_cooldown class): B10700. This task reports team-filtered exhaustion with the configured cooldown_time and no cooling list."
   - B10654 owns mixed-provider legacy selection and routing-group priority fixtures.
   - Leave provider transforms, shared router and auth code, chat defaults and successful embedding responses unchanged.
 pitfalls:
