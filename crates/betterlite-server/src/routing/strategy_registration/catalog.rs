@@ -14,6 +14,7 @@ use betterlite_router::strategy_registration::registry::StrategyKey;
 use betterlite_router::strategy_router_kind::classify_strategy_router_model;
 use serde::Serialize;
 use thiserror::Error;
+use tokio::task::JoinError;
 
 use super::LiveStrategies;
 use crate::server::ServerError;
@@ -22,16 +23,25 @@ use crate::state::ServerState;
 
 #[derive(Debug, Error)]
 pub enum CatalogError {
-    #[error("the routing catalog could not be loaded ({})", .0.category())]
+    #[error("the strategy registration worker failed: {0}")]
+    Worker(#[from] JoinError),
+    #[error("the routing catalog could not be loaded: {}", config_reason(.0))]
     Config(#[from] ConfigError),
     #[error(transparent)]
     Registration(#[from] RegistrationError),
 }
 
+fn config_reason(error: &ConfigError) -> String {
+    if let ConfigError::Unsupported { paths } = error {
+        return paths.join(", ");
+    }
+    error.category().to_owned()
+}
+
 impl From<CatalogError> for ServerError {
     fn from(error: CatalogError) -> Self {
         match error {
-            CatalogError::Config(source) => {
+            source @ (CatalogError::Config(_) | CatalogError::Worker(_)) => {
                 Self::SharedState(SharedStateError::StrategyConfig(Box::new(source)))
             }
             CatalogError::Registration(source) => Self::StrategyRegistration(Box::new(source)),
@@ -98,7 +108,7 @@ pub(super) fn startup_declarations(
     catalog_declarations(&catalog.models).map(Some)
 }
 
-fn strategy_model(spec: &DeploymentSpec) -> Option<&str> {
+pub(super) fn strategy_model(spec: &DeploymentSpec) -> Option<&str> {
     let Json::Text(model) = spec.litellm_params.get("model")? else {
         return None;
     };
@@ -106,7 +116,7 @@ fn strategy_model(spec: &DeploymentSpec) -> Option<&str> {
     Some(model)
 }
 
-pub fn release(live: &LiveStrategies, spec: &DeploymentSpec) {
+pub fn release(live: &Arc<LiveStrategies>, spec: &DeploymentSpec) {
     let Some(model) = strategy_model(spec) else {
         return;
     };
@@ -114,7 +124,11 @@ pub fn release(live: &LiveStrategies, spec: &DeploymentSpec) {
         model_name: spec.model_name.clone(),
         tags: deployment_tags(&spec.to_json()),
     };
+    let adaptive = live.registration.published.load().adaptive.contains(&key);
     let retired = live.registration.release(&Release { model, key: &key });
+    if adaptive {
+        live.schedule_load();
+    }
     if !retired.tasks.is_empty() {
         let _drain = live.tasks.spawn_on(retired.drained(), &live.runtime);
     }
@@ -178,17 +192,15 @@ impl Admission {
             // An ordinary deployment replacing an adaptive one also triggers this pass.
             None => catalog_declarations(&catalog.models)?,
         };
+        let before = live.registration.published.load_full();
         live.registration
             .finalize_adaptive(&declared.markers, &declared.facts)?;
-        let pending = Arc::clone(live);
-        let _load = live.tasks.spawn_on(
-            async move {
-                if let Err(error) = pending.load_persisted().await {
-                    tracing::warn!(%error, "could not load the persisted adaptive routing state");
-                }
-            },
-            &live.runtime,
-        );
+        let after = live.registration.published.load_full();
+        if after.adaptive.entries.values().flatten().count()
+            > before.adaptive.entries.values().flatten().count()
+        {
+            live.schedule_load();
+        }
         Ok(())
     }
 }

@@ -24,6 +24,7 @@ use rstest::rstest;
 use tracing::Level;
 use tracing::instrument::WithSubscriber as _;
 
+use super::catalog::CatalogError;
 use super::pending_classifier::pending_classifier;
 use super::start;
 use crate::app::inference::evals::tests::capture;
@@ -45,7 +46,7 @@ async fn catalog_start_includes_db() {
     assert!(Arc::ptr_eq(&slot, &state.shared.strategies));
     let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
     parts.entries = serde_json::from_str(
-        r#"[{"model_name":"small","litellm_params":{"model":"openai/gpt-4o-mini"}},
+        r#"[{"model_name":"small","litellm_params":{"model":"openai/gpt-4o-mini","output_cost_per_token":0.001}},
             {"model_name":"from-db","model_info":{"id":"db-id","db_model":true},
              "litellm_params":{"model":"auto_router/adaptive_router","tags":["tenant"],
                 "adaptive_router_config":{"available_models":["small"]}}}]"#,
@@ -67,6 +68,39 @@ async fn catalog_start_includes_db() {
     assert_eq!(held[0].len(), 1);
     assert_eq!(held[0][0].router_name, "from-db");
     assert_eq!(held[0][0].available_models, ["small"]);
+}
+
+#[tokio::test]
+async fn catalog_start_drops_duplicate() {
+    let state = state_for(&config("model_list: []"));
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    parts.entries = serde_json::from_str(
+        r#"[{"model_name":"judge","model_info":{"id":"first","db_model":true},
+          "litellm_params":{"model":"auto_router/quality_router","tags":["blue"],
+            "quality_router_config":{"available_models":[],"default_model":"small"}}},
+            {"model_name":"judge","model_info":{"id":"second","db_model":true},
+          "litellm_params":{"model":"auto_router/quality_router","tags":["blue"],
+            "quality_router_config":{"available_models":[],"default_model":"large"}}},
+            {"model_name":"ordinary","model_info":{"id":"third","db_model":true},
+          "litellm_params":{"model":"openai/gpt-4o"}}]"#,
+    )
+    .unwrap();
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    start(&state).await.unwrap();
+    let snapshot = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(snapshot.models.len(), 2);
+    assert_eq!(snapshot.id_index.get("first"), Some(&0));
+    assert!(!snapshot.id_index.contains_key("second"));
+    assert_eq!(snapshot.id_index.get("third"), Some(&1));
+    let live = state.shared.strategies.get().unwrap();
+    let registered = live.registration.published.load_full();
+    assert_eq!(registered.quality.entries["judge"].len(), 1);
+    assert_eq!(registered.quality.entries["judge"][0].tags, ["blue"]);
 }
 
 fn config(yaml: &str) -> Config {
@@ -95,10 +129,15 @@ async fn catalog_start_keeps_key_errors() {
     );
     let error = start(&state).await.unwrap_err();
     assert!(!error.to_string().contains("private"));
+    assert!(
+        error
+            .to_string()
+            .contains("model_list.0.model_info.unknown_catalog_key")
+    );
     let ServerError::SharedState(SharedStateError::StrategyConfig(source)) = error else {
         panic!("expected a catalog config error");
     };
-    let ConfigError::Unsupported { paths } = *source else {
+    let CatalogError::Config(ConfigError::Unsupported { paths }) = *source else {
         panic!("expected the original unsupported paths");
     };
     assert!(

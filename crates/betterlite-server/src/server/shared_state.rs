@@ -10,7 +10,6 @@ use betterlite_bedrock::credentials::chain::{AwsCredentialChain, ChainError};
 use betterlite_cache::backend::BackendError;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
-use betterlite_config::loader::ConfigError;
 #[cfg(any(test, feature = "testing"))]
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::audit_events::Settings as AuditEventsSettings;
@@ -40,6 +39,7 @@ use crate::health_readiness::shutdown_state::{InFlightCounter, ShutdownState};
 use crate::proxy_logging::state::callbacks::add_proxy_callbacks;
 use crate::router_views::RouterViews;
 use crate::routing::routing_value_store::wall_clock;
+use crate::routing::strategy_registration::catalog::CatalogError;
 use crate::server::inputs::StartupOutputs;
 #[cfg(any(test, feature = "testing"))]
 use crate::server::inputs::memory::InMemoryError;
@@ -59,8 +59,8 @@ pub(crate) const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 
 #[derive(Debug, Error)]
 pub enum SharedStateError {
-    #[error("the router catalog could not be loaded for strategy registration")]
-    StrategyConfig(#[source] Box<ConfigError>),
+    #[error("strategy registration failed: {0}")]
+    StrategyConfig(#[source] Box<CatalogError>),
     #[error("the AWS credential chain cannot be built")]
     AwsCredentials(#[source] Box<ChainError>),
     #[error("the budget services cannot be built")]

@@ -1,0 +1,163 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
+
+use betterlite_cache::write_completion::tracker::CACHE_WRITE_FLUSH_TIMEOUT;
+use betterlite_router::adaptive_persistence::error::AdaptivePersistenceError;
+use betterlite_router::adaptive_persistence::lifecycle::shutdown;
+use betterlite_router::adaptive_persistence::load::cells_snapshot;
+use betterlite_router::strategy_registration::registry::{AdaptiveEntry, StrategyKey};
+use tokio::time::timeout;
+
+use super::LiveStrategies;
+use crate::state::ServerState;
+use crate::state::adaptive_persistence::{Installed, Slot};
+
+// Startup owns the first pass before the slot is published. Later edits need at most one more pass.
+#[derive(Default)]
+enum Work {
+    Idle,
+    #[default]
+    Running,
+    Again,
+}
+
+#[derive(Default)]
+pub(super) struct Persistence {
+    work: Mutex<Work>,
+    pub(super) entries: Mutex<BTreeMap<StrategyKey, Binding>>,
+}
+
+pub(super) struct Binding {
+    instance: Weak<AdaptiveEntry>,
+    pub(super) service: Option<Installed>,
+}
+
+impl LiveStrategies {
+    pub(super) fn schedule_load(self: &Arc<Self>) {
+        let mut work = self
+            .persistence
+            .work
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !matches!(*work, Work::Idle) {
+            *work = Work::Again;
+            return;
+        }
+        *work = Work::Running;
+        drop(work);
+        let pending = Arc::clone(self);
+        let _load = self.tasks.spawn_on(
+            async move {
+                if let Err(error) = pending.load_persisted().await {
+                    tracing::warn!(%error, "could not load the persisted adaptive routing state");
+                }
+            },
+            &self.runtime,
+        );
+    }
+
+    pub(super) async fn load_persisted(&self) -> Result<(), AdaptivePersistenceError> {
+        loop {
+            let result = self.reconcile_services().await;
+            let mut work = self
+                .persistence
+                .work
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if matches!(*work, Work::Again) {
+                *work = Work::Running;
+                if let Err(error) = result {
+                    tracing::warn!(%error, "could not load the previous adaptive catalog");
+                }
+            } else {
+                *work = Work::Idle;
+                return result;
+            }
+        }
+    }
+
+    async fn reconcile_services(&self) -> Result<(), AdaptivePersistenceError> {
+        let Some(state) = self.state.upgrade() else {
+            return Ok(());
+        };
+        let published = self.registration.published.load_full();
+        let mut active = BTreeMap::new();
+        for (model_name, tagged) in &published.adaptive.entries {
+            for entry in tagged {
+                let key = StrategyKey {
+                    model_name: model_name.clone(),
+                    tags: entry.tags.clone(),
+                };
+                active.insert(key, Arc::clone(&entry.strategy));
+            }
+        }
+        let retired = self.persistence.retire_missing(&mut active);
+        // Flush the old instance before reading the replacement's deltas, even when their names match.
+        for service in retired {
+            shutdown(&service).await;
+        }
+        for (key, strategy) in active {
+            self.load_entry(&state, key, &strategy).await?;
+        }
+        Ok(())
+    }
+
+    async fn load_entry(
+        &self,
+        state: &Arc<ServerState>,
+        key: StrategyKey,
+        strategy: &Arc<AdaptiveEntry>,
+    ) -> Result<(), AdaptivePersistenceError> {
+        let sampler = (self.registration.ports.sampler)();
+        let Some(parts) = strategy.persistence_parts(sampler) else {
+            return Ok(());
+        };
+        // Slot caches by name, so each instance needs its own slot to keep its own models and priors.
+        let slot = Slot::new(&state.config, &state.shared);
+        let service = match timeout(CACHE_WRITE_FLUSH_TIMEOUT, slot.service(state, parts)).await {
+            Ok(loaded) => loaded?,
+            Err(error) => {
+                tracing::warn!(%error, router = %key.model_name, "adaptive state load timed out");
+                None
+            }
+        };
+        if let Some(loaded) = &service {
+            strategy.adopt_cells(&cells_snapshot(loaded));
+        }
+        let binding = Binding {
+            instance: Arc::downgrade(strategy),
+            service,
+        };
+        self.persistence
+            .entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, binding);
+        Ok(())
+    }
+}
+
+impl Persistence {
+    fn retire_missing(
+        &self,
+        active: &mut BTreeMap<StrategyKey, Arc<AdaptiveEntry>>,
+    ) -> Vec<Installed> {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut retired = Vec::new();
+        entries.retain(|key, binding| {
+            if active
+                .get(key)
+                .is_some_and(|entry| Weak::ptr_eq(&binding.instance, &Arc::downgrade(entry)))
+            {
+                active.remove(key);
+                return true;
+            }
+            if let Some(service) = binding.service.take() {
+                retired.push(service);
+            }
+            false
+        });
+        drop(entries);
+        retired
+    }
+}

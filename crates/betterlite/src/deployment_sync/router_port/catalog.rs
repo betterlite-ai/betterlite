@@ -247,12 +247,12 @@ pub(super) fn upsert_live(port: &HandleRouter, deployment: JsonObject) -> bool {
     catalog.store(router.catalog_snapshot());
     let context = LiveContext { router: &router, port, environment: &environment };
     let edit = context.apply(&mut registry, &catalog, CatalogEdit::Upsert(Box::new(spec)));
-    drop(registry);
     let Some(outcome) = edit.into_upsert() else {
         tracing::warn!("the deployment update would wait; skipping it");
         return false;
     };
     publish(router.as_ref(), &catalog);
+    drop(registry);
     match outcome {
         Ok(Some(_added)) => true,
         Ok(None) => {
@@ -280,13 +280,13 @@ pub(super) fn delete_live(port: &HandleRouter, id: &str) {
     catalog.store(router.catalog_snapshot());
     let context = LiveContext { router: &router, port, environment: &environment };
     let edit = context.apply(&mut registry, &catalog, CatalogEdit::Delete(id));
-    drop(registry);
     let removed = edit.into_deleted();
     if removed.is_some() {
         publish(router.as_ref(), &catalog);
     } else {
         tracing::debug!(id = id, "the deployment is not in the router");
     }
+    drop(registry);
 }
 
 #[rustfmt::skip]

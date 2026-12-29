@@ -1,30 +1,34 @@
 pub mod catalog;
 pub mod pending_classifier;
+mod persistence;
 mod tests;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use arc_swap::ArcSwap;
-use betterlite_router::adaptive_persistence::error::AdaptivePersistenceError;
-use betterlite_router::adaptive_persistence::load::cells_snapshot;
+use betterlite_models::decisions::Json;
 use betterlite_router::bandit_math::sampler::QualitySampler;
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
+use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
 use betterlite_router::router_predicates::kinds::deployment_tags;
 use betterlite_router::routing_plugins::TierPlugins;
 use betterlite_router::semantic_router::service::RouteEmbedder;
 use betterlite_router::strategy_registration::declarations::{Declarations, Marker};
 use betterlite_router::strategy_registration::error::RegistrationError;
-use betterlite_router::strategy_registration::registry::{AdaptiveEntry, Registries, StrategyKey};
+use betterlite_router::strategy_registration::registry::{Registries, StrategyKey};
 use betterlite_router::strategy_registration::{Ports, StrategyRegistration};
 use betterlite_router_ports::classifier_ports::RouterClassifier;
 use rand::make_rng;
 use rand::rngs::StdRng;
 use tokio::runtime::Handle;
-use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::task::TaskTracker;
+use tracing::dispatcher;
 
-use self::catalog::startup_declarations;
+use self::catalog::{CatalogError, startup_declarations, strategy_model};
 use self::pending_classifier::pending_classifier;
+use self::persistence::Persistence;
 use crate::app::inference::router_calls::classifier::SlotClassifierRouter;
 use crate::app::inference::router_calls::route_embedder::RouterRouteEmbedder;
 use crate::routing::routing_value_store::wall_clock;
@@ -37,59 +41,7 @@ pub struct LiveStrategies {
     state: Weak<ServerState>,
     runtime: Handle,
     tasks: TaskTracker,
-    // A replacement may reuse the same name and tags, but has its own _state_loaded flag.
-    loaded: AsyncMutex<BTreeMap<StrategyKey, Weak<AdaptiveEntry>>>,
-}
-
-impl LiveStrategies {
-    // proxy_startup_event's load_state_from_db pass, and the flusher's lazy load for routers registered later
-    pub async fn load_persisted(&self) -> Result<(), AdaptivePersistenceError> {
-        let Some(state) = self.state.upgrade() else {
-            return Ok(());
-        };
-        let mut loaded = self.loaded.lock().await;
-        let published = self.registration.published.load_full();
-        loaded.retain(|key, _entry| published.adaptive.contains(key));
-        // plain loops: an adapter closure held across the await makes the server future fail Send
-        for (model_name, tagged) in &published.adaptive.entries {
-            for entry in tagged {
-                let key = StrategyKey {
-                    model_name: model_name.clone(),
-                    tags: entry.tags.clone(),
-                };
-                self.load_entry(&state, &mut loaded, key, &entry.strategy)
-                    .await?;
-            }
-        }
-        drop(loaded);
-        Ok(())
-    }
-
-    // one adaptive router's persisted cells, adopted the first time its slot is seen
-    async fn load_entry(
-        &self,
-        state: &Arc<ServerState>,
-        loaded: &mut BTreeMap<StrategyKey, Weak<AdaptiveEntry>>,
-        key: StrategyKey,
-        strategy: &Arc<AdaptiveEntry>,
-    ) -> Result<(), AdaptivePersistenceError> {
-        let current = Arc::downgrade(strategy);
-        if loaded
-            .get(&key)
-            .is_some_and(|entry| Weak::ptr_eq(entry, &current))
-        {
-            return Ok(());
-        }
-        let sampler = (self.registration.ports.sampler)();
-        let Some(parts) = strategy.persistence_parts(sampler) else {
-            return Ok(());
-        };
-        if let Some(service) = state.adaptive_persistence.service(state, parts).await? {
-            strategy.adopt_cells(&cells_snapshot(&service));
-        }
-        loaded.insert(key, current);
-        Ok(())
-    }
+    persistence: Persistence,
 }
 
 fn live_strategies(state: &Arc<ServerState>) -> LiveStrategies {
@@ -123,26 +75,78 @@ fn live_strategies(state: &Arc<ServerState>) -> LiveStrategies {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone(),
-        loaded: AsyncMutex::new(BTreeMap::new()),
+        persistence: Persistence::default(),
     }
 }
 
-// The first database sync runs before the strategy slot is set, so its additions are already in the catalog.
+// Publish under the reconciliation lock, then let edits join the first persistence pass.
 pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
-    let live = Arc::new(live_strategies(state));
-    if let Some(declared) = startup_declarations(state)? {
-        register_configured(&live.registration, &declared)
-            .map_err(|source| ServerError::StrategyRegistration(Box::new(source)))?;
-    }
+    let owned = Arc::clone(state);
+    let tasks = state
+        .audit_sink
+        .parts
+        .tasks
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let dispatch = dispatcher::get_default(Clone::clone);
+    let live = tasks
+        .spawn_blocking(move || dispatcher::with_default(&dispatch, || install(&owned)))
+        .await
+        .map_err(CatalogError::from)??;
     live.load_persisted()
         .await
-        .map_err(|source| ServerError::AdaptivePersistence(Box::new(source)))?;
-    if state.shared.strategies.set(live).is_err() {
+        .map_err(|source| ServerError::AdaptivePersistence(Box::new(source)))
+}
+
+fn install(state: &Arc<ServerState>) -> Result<Arc<LiveStrategies>, ServerError> {
+    let _reconcile = state.shared.model_reconcile_lock.blocking_lock();
+    let router = state.shared.router.get();
+    // Direct row writes also use the registry lock, including the final catalog swap.
+    let _writer = router.as_ref().map(|installed| {
+        installed
+            .registry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    });
+    let live = Arc::new(live_strategies(state));
+    if let Some(declared) = startup_declarations(state)? {
+        let snapshot = router
+            .as_ref()
+            .map(|installed| installed.catalog_snapshot());
+        let rejected = register_configured(&live.registration, &declared, snapshot.as_deref())
+            .map_err(|source| ServerError::StrategyRegistration(Box::new(source)))?;
+        if !rejected.is_empty() {
+            remove_rejected(state, &rejected);
+        }
+    }
+    if state.shared.strategies.set(Arc::clone(&live)).is_err() {
         tracing::warn!(
             "the strategy registration slot is already set; this start's registration was not kept"
         );
     }
-    Ok(())
+    Ok(live)
+}
+
+fn remove_rejected(state: &ServerState, rejected: &[String]) {
+    let Some(router) = state.shared.router.get() else {
+        return;
+    };
+    let mut catalog = (*router.catalog_snapshot()).clone();
+    for id in rejected {
+        if let Some(index) = catalog.id_index.get(id).copied() {
+            catalog.remove(id, index);
+            state.shared.router.budgets.released(id);
+            router.discovery.delete(id);
+        }
+    }
+    *router
+        .catalog
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(catalog);
+    router.group_info.clear();
+    router.access_groups.clear();
+    router.live_snapshot().clear_caches();
 }
 
 // each complexity router's own plugins under its slot: the name and tags of the catalog deployment with that id
@@ -169,14 +173,21 @@ fn tier_plugins(state: &ServerState) -> BTreeMap<StrategyKey, TierPlugins> {
 }
 
 // the startup strategy pass; a router whose classifier cannot call its model stays unregistered and answers as before
-pub fn register_configured<E>(
+fn register_configured<E>(
     registration: &StrategyRegistration<E>,
     declared: &Declarations,
-) -> Result<(), RegistrationError>
+    catalog: Option<&DeploymentCatalog>,
+) -> Result<Vec<String>, RegistrationError>
 where
     E: RouteEmbedder + 'static,
 {
+    let mut rows = catalog
+        .into_iter()
+        .flat_map(|value| &value.models)
+        .filter(|spec| strategy_model(spec).is_some());
+    let mut rejected = Vec::new();
     for deployment in &declared.markers {
+        let row = rows.next();
         if let Marker::Complexity(complexity) = &deployment.marker
             && let Some(kind) = pending_classifier(complexity)
         {
@@ -187,7 +198,17 @@ where
             );
             continue;
         }
-        drop(registration.upsert(None, deployment, &declared.facts)?);
+        if let Err(error) = registration.upsert(None, deployment, &declared.facts) {
+            let Some(id) = row
+                .filter(|spec| spec.model_info.get("db_model") == Some(&Json::Bool(true)))
+                .and_then(DeploymentSpec::id)
+            else {
+                return Err(error);
+            };
+            tracing::warn!(%error, id, "dropping invalid database router");
+            rejected.push(id.to_owned());
+        }
     }
-    registration.finalize_adaptive(&declared.markers, &declared.facts)
+    registration.finalize_adaptive(&declared.markers, &declared.facts)?;
+    Ok(rejected)
 }

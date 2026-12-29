@@ -1,7 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_router::adaptive_classification::request_type::RequestType;
@@ -13,9 +15,12 @@ use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::strategy_registration::registry::AdaptiveEntry;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::task::{JoinSet, yield_now};
 use tokio::time::timeout;
 use tokio_postgres::NoTls;
 
@@ -244,31 +249,39 @@ async fn live_start_loads_the_persisted_state_into_the_complexity_placement() {
     database.close().await;
 }
 
+fn bandit(name: &str, models: &[&str]) -> DeploymentSpec {
+    let params = format!(
+        r#"{{"model":"auto_router/adaptive_router","adaptive_router_config":{{"available_models":{}}}}}"#,
+        serde_json::to_string(models).unwrap()
+    );
+    let info = serde_json::from_str(r#"{"id":"db","db_model":true}"#).unwrap();
+    DeploymentSpec::new(
+        name.to_owned(),
+        serde_json::from_str(&params).unwrap(),
+        info,
+        JsonObject::new(),
+        String::new,
+    )
+    .unwrap()
+}
+
+async fn drained(live: &LiveStrategies) {
+    live.tasks.close();
+    timeout(Duration::from_secs(8), live.tasks.wait())
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn late_and_replaced_routers_load() {
     let database = Database::start().await;
     database.seed("bandit", 9.0_f64, 3.0_f64).await;
     let state = started(&database.settings()).await;
     let slot = state.shared.strategies.get().unwrap();
-    let params = serde_json::from_str(
-        r#"{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}"#,
-    )
-    .unwrap();
-    let info = serde_json::from_str(r#"{"id":"db","db_model":true}"#).unwrap();
-    let spec = DeploymentSpec::new(
-        "bandit".to_owned(),
-        params,
-        info,
-        JsonObject::new(),
-        String::new,
-    )
-    .unwrap();
     let mut catalog = DeploymentCatalog::default();
-    catalog.push(spec);
+    catalog.push(bandit("bandit", &["small"]));
     Admission::default().finalize(slot, &catalog).unwrap();
-    let tasks = &slot.tasks;
-    tasks.close();
-    timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
+    drained(slot).await;
     let prior = initial_cell(&default_preferences(), RequestType::General).unwrap();
     let initial = snapshots(&state);
     let loaded = general_small(&initial[0][0]);
@@ -276,9 +289,219 @@ async fn late_and_replaced_routers_load() {
     assert_eq!(loaded.beta.to_bits(), (prior.beta + 3.0_f64).to_bits());
     release(slot, &catalog.models[0]);
     assert!(snapshots(&state).is_empty());
+    let client = database.pool.get().await.unwrap();
+    client.batch_execute(r#"UPDATE "LiteLLM_AdaptiveRouterState" SET alpha=17;
+        INSERT INTO "LiteLLM_AdaptiveRouterState"
+        (router_name,request_type,model_name,alpha,beta,total_samples) VALUES ('bandit','general','middle',5,4,0)"#)
+        .await.unwrap();
+    drop(client);
+    catalog.models[0] = bandit("bandit", &["small", "middle"]);
     Admission::default().finalize(slot, &catalog).unwrap();
-    timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
-    assert_eq!(general_small(&snapshots(&state)[0][0]), loaded);
+    drained(slot).await;
+    let replaced = snapshots(&state);
+    let current = &replaced[0][0];
+    assert_eq!(
+        general_small(current).alpha.to_bits(),
+        (prior.alpha + 17.0_f64).to_bits()
+    );
+    let middle = current
+        .cells
+        .iter()
+        .find(|cell| cell.request_type == RequestType::General && cell.model == "middle")
+        .unwrap();
+    assert_eq!(middle.beta.to_bits(), (prior.beta + 4.0_f64).to_bits());
+    drop(state);
+    database.close().await;
+}
+
+async fn removed_once(state: &ServerState, name: &str) {
+    let slot = state.shared.strategies.get().unwrap();
+    let mut catalog = DeploymentCatalog::default();
+    catalog.push(bandit(name, &["small"]));
+    Admission::default().finalize(slot, &catalog).unwrap();
+    drained(slot).await;
+    Admission::default().finalize(slot, &catalog).unwrap();
+    assert_eq!(slot.tasks.len(), 0);
+    let service = {
+        let entries = slot.persistence.entries.lock().unwrap();
+        assert_eq!(entries.len(), 1);
+        Arc::clone(entries.values().next().unwrap().service.as_ref().unwrap())
+    };
+    service
+        .add_state_delta(RequestType::General, "small", 2.0_f64, 1.0_f64)
+        .await
+        .unwrap();
+    let weak = Arc::downgrade(&service);
+    drop(service);
+    release(slot, &catalog.models[0]);
+    drained(slot).await;
+    assert!(slot.persistence.entries.lock().unwrap().is_empty());
+    assert!(weak.upgrade().is_none());
+}
+
+#[tokio::test]
+async fn released_services_drain() {
+    let database = Database::start().await;
+    let state = started(&database.settings()).await;
+    removed_once(&state, "one").await;
+    removed_once(&state, "two").await;
+    removed_once(&state, "three").await;
+    let client = database.pool.get().await.unwrap();
+    let rows = client
+        .query(
+            r#"SELECT router_name FROM "LiteLLM_AdaptiveRouterState" WHERE alpha=2 AND beta=1"#,
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+    drop(client);
+    drop(state);
+    database.close().await;
+}
+
+async fn wait_for_reader(pool: &Pool) {
+    let client = pool.get().await.unwrap();
+    let waiting = async {
+        loop {
+            let rows = client.query(r#"SELECT 1 FROM pg_locks WHERE NOT granted AND database = (SELECT oid FROM pg_database WHERE datname=current_database()) AND relation='"LiteLLM_AdaptiveRouterState"'::regclass"#, &[]).await.unwrap();
+            if !rows.is_empty() {
+                return;
+            }
+            yield_now().await;
+        }
+    };
+    timeout(Duration::from_secs(4), waiting).await.unwrap();
+}
+
+fn database_router(database: &Database) -> Arc<ServerState> {
+    let state = state_for(&config(&database.settings()));
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    parts.entries = serde_json::from_str(r#"[{"model_name":"old","model_info":{"db_model":true,"id":"db"},
+        "litellm_params":{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}}]"#).unwrap();
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    state
+}
+
+#[tokio::test]
+async fn edit_during_startup_load() {
+    let database = Database::start().await;
+    database.seed("late", 7.0_f64, 3.0_f64).await;
+    let state = database_router(&database);
+    let mut client = database.pool.get().await.unwrap();
+    let transaction = client.transaction().await.unwrap();
+    transaction
+        .batch_execute(r#"LOCK TABLE "LiteLLM_AdaptiveRouterState" IN ACCESS EXCLUSIVE MODE"#)
+        .await
+        .unwrap();
+    let starting = Arc::clone(&state);
+    let mut jobs = JoinSet::new();
+    jobs.spawn(async move { start(&starting).await });
+    wait_for_reader(&database.pool).await;
+    let slot = state.shared.strategies.get().unwrap();
+    let router = state.shared.router.get().unwrap();
+    let original = router.catalog_snapshot();
+    release(slot, &original.models[0]);
+    let mut changed = DeploymentCatalog::default();
+    changed.push(bandit("late", &["small"]));
+    Admission::default().finalize(slot, &changed).unwrap();
+    *router.catalog.write().unwrap() = Arc::new(changed);
+    transaction.commit().await.unwrap();
+    jobs.join_next().await.unwrap().unwrap().unwrap();
+    drained(slot).await;
+    let all = snapshots(&state);
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0][0].router_name, "late");
+    let prior = initial_cell(&default_preferences(), RequestType::General).unwrap();
+    assert_eq!(
+        general_small(&all[0][0]).alpha.to_bits(),
+        (prior.alpha + 7.0_f64).to_bits()
+    );
+    assert_eq!(slot.persistence.entries.lock().unwrap().len(), 1);
+    drop(client);
+    drop(state);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn stalled_load_is_bounded() {
+    let database = Database::start().await;
+    let state = started(&database.settings()).await;
+    let mut client = database.pool.get().await.unwrap();
+    let transaction = client.transaction().await.unwrap();
+    transaction
+        .batch_execute(r#"LOCK TABLE "LiteLLM_AdaptiveRouterState" IN ACCESS EXCLUSIVE MODE"#)
+        .await
+        .unwrap();
+    let slot = state.shared.strategies.get().unwrap();
+    let mut catalog = DeploymentCatalog::default();
+    catalog.push(bandit("old", &["small"]));
+    Admission::default().finalize(slot, &catalog).unwrap();
+    wait_for_reader(&database.pool).await;
+    release(slot, &catalog.models[0]);
+    catalog.models[0] = bandit("temporary", &["small"]);
+    Admission::default().finalize(slot, &catalog).unwrap();
+    Admission::default().finalize(slot, &catalog).unwrap();
+    release(slot, &catalog.models[0]);
+    assert_eq!(slot.tasks.len(), 1);
+    drained(slot).await;
+    assert!(slot.persistence.entries.lock().unwrap().is_empty());
+    transaction.rollback().await.unwrap();
+    drop(client);
+    drop(state);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn tagged_service_survives() {
+    let database = Database::start().await;
+    let state = started(&database.settings()).await;
+    let slot = state.shared.strategies.get().unwrap();
+    let mut catalog = DeploymentCatalog::default();
+    catalog.push(bandit("shared", &["small"]));
+    let mut sibling = bandit("shared", &["middle"]);
+    sibling.litellm_params.insert(
+        "tags".to_owned(),
+        serde_json::from_str(r#"["green"]"#).unwrap(),
+    );
+    sibling
+        .model_info
+        .insert("id".to_owned(), Json::Text("other".to_owned()));
+    catalog.push(sibling);
+    Admission::default().finalize(slot, &catalog).unwrap();
+    drained(slot).await;
+    let surviving = {
+        let entries = slot.persistence.entries.lock().unwrap();
+        assert_eq!(entries.len(), 2);
+        let service = entries
+            .last_key_value()
+            .unwrap()
+            .1
+            .service
+            .as_ref()
+            .unwrap();
+        let other = entries
+            .first_key_value()
+            .unwrap()
+            .1
+            .service
+            .as_ref()
+            .unwrap();
+        assert!(!Arc::ptr_eq(service, other));
+        Arc::downgrade(service)
+    };
+    release(slot, &catalog.models[0]);
+    drained(slot).await;
+    assert_eq!(slot.persistence.entries.lock().unwrap().len(), 1);
+    assert!(surviving.upgrade().is_some());
+    release(slot, &catalog.models[1]);
+    drained(slot).await;
+    assert!(surviving.upgrade().is_none());
     drop(state);
     database.close().await;
 }
