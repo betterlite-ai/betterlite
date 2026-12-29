@@ -32,6 +32,7 @@ use betterlite_provider::provider::embedding::Adapter;
 use crate::route_read_through::route_with_read_through;
 use crate::routing::router_weights;
 
+use super::cached::selected_input_type;
 use super::vertex::{Selected, Settings, resolve, startup_settings};
 use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
 
@@ -101,7 +102,7 @@ pub(super) async fn selected(
                         hook.data.get(name).is_some_and(|item| !item.is_null())
                     })
                 });
-            let input_type = settings.defaults.input_type.clone();
+            let input_type = selected_input_type(&row, &settings.defaults);
             let selected = Selected(state.clone(), Arc::clone(server), settings);
             state.calls = match conflicts {
                 None | Some((false, false)) => Arc::new(selected),

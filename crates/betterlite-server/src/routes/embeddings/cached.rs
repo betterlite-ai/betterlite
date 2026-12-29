@@ -4,11 +4,13 @@ use std::time::Duration;
 use axum::http::HeaderMap;
 use betterlite_cache::embedding_merge::response::CachedEmbeddingResponse;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
+use betterlite_config::sections::deployment_request_params::EmbeddingDefaults;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::embedding::EmbeddingResult;
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::embedding::{EmbeddingRequest, EmbeddingResponse};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
@@ -81,6 +83,27 @@ impl Logged {
 pub(super) struct Pending {
     attempt: Box<CacheAttempt>,
     cached: Option<CachedEmbeddingResponse>,
+}
+
+#[derive(serde::Deserialize)]
+struct HubDefaults {
+    input_type: Option<String>,
+}
+
+pub(super) fn selected_input_type(
+    deployment: &ChatDeployment,
+    defaults: &EmbeddingDefaults,
+) -> Option<String> {
+    if Provider::slug(deployment) != "huggingface" {
+        return None;
+    }
+    match serde_json::to_value(defaults).and_then(serde_json::from_value::<HubDefaults>) {
+        Ok(fields) => fields.input_type,
+        Err(error) => {
+            tracing::warn!(%error, "could not read the selected Hugging Face task");
+            None
+        }
+    }
 }
 
 // the client decorator over aembedding, built from the request data the hooks left
