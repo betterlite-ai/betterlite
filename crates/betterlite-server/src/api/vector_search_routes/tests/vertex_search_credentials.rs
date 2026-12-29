@@ -309,12 +309,32 @@ async fn rejects_before_store_overlay(#[case] field: &str, #[case] value: &str) 
 #[case::client_cert("client_x509_cert_url", "https://secret")]
 #[case::file("file", "secret")]
 #[case::key("private_key", "secret")]
+#[case::invalid_der(
+    "private_key",
+    "-----BEGIN PRIVATE KEY-----\nYWJj\n-----END PRIVATE KEY-----\n"
+)]
 #[case::email("client_email", "")]
 #[tokio::test]
 async fn rejects_modified_accounts(#[case] field: &str, #[case] value: &str) {
     let mut document = serde_json::from_str::<JsonValue>(&vertex_account("caller")).unwrap();
     document[field] = JsonValue::from(value);
     invalid_input("vertex_ai_credentials", &document.to_string()).await;
+}
+
+#[tokio::test]
+async fn unsafe_alias_cannot_hide() {
+    let (server, settings) = store(DISCOVERY, "", "");
+    let app = gateway(&format!("{ALLOW}{settings}"), defaults());
+    let account = vertex_account("valid");
+    let payload = format!(
+        r#"{{"query":"notes","vertex_credentials":{account},"vertex_ai_credentials":"secret.json"}}"#
+    );
+    let (_, error) = send(&app, post(SEARCH, &payload), StatusCode::BAD_REQUEST).await;
+    assert_eq!(
+        error["detail"],
+        "vertex_ai_credentials is reserved for server configuration"
+    );
+    assert!(matches!(finish(server).await, Err(FixtureError::NoRequest)));
 }
 
 #[test]
@@ -329,7 +349,8 @@ fn standard_account_at_limit() {
     document["universe_domain"] = JsonValue::from("googleapis.com");
     document["client_id"] = JsonValue::from("123");
     let mut text = document.to_string();
-    text.push_str(&" ".repeat(MAX_CREDENTIALS_BYTES - text.len()));
+    let padding = MAX_CREDENTIALS_BYTES.checked_sub(text.len()).unwrap();
+    text.push_str(&" ".repeat(padding));
     let mut fields =
         serde_json::from_str(&format!(r#"{{"vertex_credentials":{document}}}"#)).unwrap();
     assert!(validate_destination(&fields).is_ok());

@@ -52,7 +52,7 @@ pub(super) async fn execute(
         BatchCreatePlan::Provider {
             requested,
             provider,
-        } => Box::pin(by_provider(call, data, requested.as_deref(), &provider)).await,
+        } => Box::pin(by_provider(call, &data, requested.as_deref(), &provider)).await,
     }
 }
 
@@ -174,17 +174,17 @@ async fn by_model(
 // scenario 3: the provider's own environment credentials, after the team's provider credentials
 async fn by_provider(
     call: &Call<'_>,
-    data: JsonObject,
+    data: &JsonObject,
     requested: Option<&str>,
     provider: &str,
 ) -> Result<BatchObject, TuningError> {
     let route = call.route;
     let args = route
         .access
-        .provider_args(&route.server, call.principal, provider, &data)?;
+        .provider_args(&route.server, call.principal, provider, data)?;
     let message = format!(
         "No such File object: {}",
-        text_of(&data, "input_file_id").unwrap_or_default()
+        text_of(data, "input_file_id").unwrap_or_default()
     );
     route.access.unservable(&args, requested, &message)?;
     create_direct(call, &args, provider).await

@@ -24,6 +24,7 @@ use super::{
     BATCH, CREATE, Seen, answer_of, assert_issuer, config, seen_lines, upstream, vertex_account,
 };
 use crate::api::batch_create_route::access::ModelAccess;
+use crate::api::batch_read_routes::tests::openai_fallback;
 use crate::auth_context::testing::caller_through_key_stage;
 use crate::failure_hook::hook::FailureHookInput;
 use crate::guardrails::callback_caps::errors::{HttpException, ProxyHookError};
@@ -261,6 +262,15 @@ async fn team_key_serves_default() {
 }
 
 #[tokio::test]
+async fn fallback_without_team_match() {
+    let (base, seen, _tasks) = upstream(StatusCode::OK, BATCH).await;
+    let settings = config(&openai_fallback(&base));
+    let gateway = router(state_for(&settings), Router::new(), Router::new());
+    send(&gateway, "outside", Method::GET, "/v1/batches/777", "").await;
+    assert_eq!(seen_lines(&seen), ["GET /v1/batches/777 Bearer sk-env"]);
+}
+
+#[tokio::test]
 async fn caller_slot_is_never_trusted() {
     let server = installed(&row("north", "https://north.example", "us-east1"));
     let access = ModelAccess::new(&server);
@@ -291,7 +301,7 @@ async fn private_on_provider_error() {
         .unwrap();
     let response = gateway.oneshot(request).await.unwrap();
     let (status, json) = answer_of(response).await;
-    assert!(status.is_client_error() || status.is_server_error());
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     public(&json.to_string());
     assert_eq!(seen_lines(&seen).len(), 1);
     assert_hooks(&hooks, 1);

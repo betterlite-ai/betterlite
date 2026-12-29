@@ -142,6 +142,17 @@ async fn an_unsupported_credential_type_is_refused() {
 }
 
 #[tokio::test]
+async fn file_read_keeps_io_error() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    fs::write(file.path(), [0xff_u8]).unwrap();
+    let request = token_request(Some(file.path().to_str().unwrap()));
+    let result = GoogleCloudAuth::default()
+        .ensure_access_token_async(request)
+        .await;
+    assert!(matches!(result, Err(AuthError::Read(_))));
+}
+
+#[tokio::test]
 async fn a_credentials_file_is_read_from_its_path() {
     let file = tempfile::NamedTempFile::new().expect("the temporary credentials file is created");
     fs::write(file.path(), r#"{"type": "impersonated_service_account"}"#)

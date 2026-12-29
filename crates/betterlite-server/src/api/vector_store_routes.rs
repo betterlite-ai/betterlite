@@ -20,7 +20,6 @@ use betterlite_core::api::request_body::{DecodedJson, RequestBodyError};
 use betterlite_core::api::vector_store_http_write::service::{ClientSource, WriteTransport};
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_base::request_body::decode_request_body;
-
 use rustls::pki_types::{PrivatePkcs8KeyDer, pem::PemObject as _};
 use secrecy::{ExposeSecret as _, SecretString};
 use serde::Deserialize;
@@ -189,21 +188,15 @@ pub(super) fn validate_destination(data: &Object) -> Result<(), Box<Response>> {
     ]
     .into_iter()
     .find(|field| data.contains_key(*field))
-    {
+    .or_else(|| {
+        ["vertex_credentials", "vertex_ai_credentials"]
+            .into_iter()
+            .find(|field| data.get(*field).is_some_and(|value| !inline_account(value)))
+    }) {
         return Err(Box::new(detail_response(
             400,
             &format!("{field} is reserved for server configuration"),
         )));
-    }
-    for field in ["vertex_credentials", "vertex_ai_credentials"] {
-        if let Some(value) = data.get(field)
-            && !inline_account(value)
-        {
-            return Err(Box::new(detail_response(
-                400,
-                &format!("{field} requires an inline Google service account"),
-            )));
-        }
     }
     Ok(())
 }
