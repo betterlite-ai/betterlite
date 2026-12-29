@@ -1,0 +1,132 @@
+id: B10704
+title: Run MCP result hooks and logging callbacks for call_tool on /mcp/proxy
+description: |-
+  B8728 mounts /mcp/proxy and wires callbacks for ordinary transport calls.
+  A tools/call for the virtual tool call_tool still bypasses inspection.
+  In virtual_tools.rs, VirtualLogging::build returns Details without a
+  logger and Virtual::proxy discards VirtualProxyCall.logging. A configured
+  callback such as Cisco AI Defense can block a result on /mcp/ while the
+  same upstream text reaches the caller unchanged on /mcp/proxy.
+
+  Build one production log for call_tool before dispatch. Use the outer
+  name and arguments, authenticated caller and client IP from
+  VirtualLoggingRequest. Filter its raw headers as the REST path does
+  when preparing the synthetic /mcp/tools/call request.
+  Reuse the REST tool path's ToolCallLogs::call_log, callback_data and
+  request logger in rest/tools/logs.rs. Use the call ID source B8728 injects
+  through Ports. Keep credentials and secret_fields out of callback data.
+
+  Share that log with the nested execute_with_log call and the existing
+  final dispatch in ops_execution/virtual_calls.rs. Let direct.rs stamp
+  the resolved model and mcp_tool_call_metadata on the same state. Keep
+  the nested invocation direct so only the outer call fires callbacks.
+  Keep the outer call_tool arguments distinct from the resolved arguments.
+  Let fire_mcp_tool_call_logging run async_post_mcp_tool_call_hook once,
+  return its result to the client and classify that result for logging.
+  Reuse REST success and failure callbacks without a second logging path.
+  A raised handler error takes the failure path without a result hook.
+
+  Drive POST /mcp/proxy through B8728's production ports with a registered
+  CallbackLogger and a mock MCP server. Use a valid opaque tool_id for the
+  nested call. Put the tests in virtual_tools/tests/proxy.rs and compare
+  callback details with the REST tool path for the same tool and caller.
+scope:
+  paths:
+    - crates/betterlite-server/src/app/mcp/rest/tools/direct.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/direct/tests.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/direct/tests/**
+    - crates/betterlite-server/src/app/mcp/rest/tools/virtual_tools.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/virtual_tools/tests.rs
+    - crates/betterlite-server/src/app/mcp/rest/tools/virtual_tools/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L226-L259
+    why: Virtual calls use the REST pre-call context and call_mcp_tool logging setup.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L302-L362
+    why: Only call_tool builds a proxy log. Handler exceptions and returned results take separate paths.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/tool_search.py#L579-L590
+    why: The proxy passes its logging object to the tool selected by tool_id.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L1988-L2007
+    why: Execution adds the resolved model, tool, server, session and cost details to the call.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/operations.py#L2267-L2299
+    why: The rewritten result determines the response and which callbacks run.
+dod:
+  - text: >-
+      blocks_proxy_result has the callback replace an upstream success with
+      a refusal and set isError. Assert one inspection, HTTP 200 with only
+      the refusal and isError true, one MCPToolResultError failure, one
+      post_call_failure_hook and zero successes.
+    proof: [proxy-block]
+  - text: >-
+      rewrites_proxy_result replaces successful text without setting isError.
+      Assert the client and the single success event both see the replacement
+      and neither contains the original text. No failure callback runs.
+    proof: [proxy-rewrite]
+  - text: >-
+      logs_proxy_success leaves the result intact. Assert one success and
+      no failure. Check the injected call ID and compare the call_mcp_tool
+      type, caller, resolved model, tool name, arguments, server, session
+      and cost with the REST details. Verify the hook sees the nested
+      metadata even with spend logging off.
+    proof: [proxy-success, existing-tool-calls]
+  - text: >-
+      logs_proxy_tool_error returns isError true from the upstream. Assert
+      the inspected error reaches the client unchanged, one failure carries
+      the tool error text and REST metadata, and no success runs. Check one
+      failure hook for /mcp/call_tool with the outer name and arguments.
+      Seed credential headers and verify they and secret_fields are absent
+      from the callback data.
+    proof: [proxy-tool-error]
+  - text: >-
+      logs_proxy_exception makes the handler raise an ordinary error.
+      Assert one failure record and one failure hook, no result inspection
+      or success, and the original error survives a failing failure hook.
+    proof: [proxy-exception]
+  - text: >-
+      logs_proxy_auth_error triggers an upstream authentication challenge.
+      Assert one failure record and no post_call_failure_hook, result
+      inspection or success. Preserve the existing challenge handling.
+    proof: [proxy-auth-error]
+  - text: >-
+      skips_proxy_discovery uses named search_tools and get_tool_schema cases.
+      Both return their normal results without any call_mcp_tool inspection,
+      success or failure events.
+    proof: [proxy-discovery]
+checks:
+  optional: []
+  commands:
+    - id: proxy-block
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::rest::tools::virtual_tools::tests::proxy::blocks_proxy_result$/)'
+      why: A successful upstream reply can still be blocked during inspection.
+    - id: proxy-rewrite
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::rest::tools::virtual_tools::tests::proxy::rewrites_proxy_result$/)'
+      why: Logging the original text would defeat masking even if the client sees the rewrite.
+    - id: proxy-success
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::rest::tools::virtual_tools::tests::proxy::logs_proxy_success$/)'
+      why: A separate outer logger loses the metadata stamped by nested execution.
+    - id: proxy-tool-error
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::rest::tools::virtual_tools::tests::proxy::logs_proxy_tool_error$/)'
+      why: An HTTP 200 MCP error still needs a failure event and sanitized hook data.
+    - id: proxy-exception
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::rest::tools::virtual_tools::tests::proxy::logs_proxy_exception$/)'
+      why: A handler exception bypasses the returned-result path.
+    - id: proxy-auth-error
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::rest::tools::virtual_tools::tests::proxy::logs_proxy_auth_error$/)'
+      why: An upstream challenge skips the failure hook but still records the failure.
+    - id: proxy-discovery
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::rest::tools::virtual_tools::tests::proxy::skips_proxy_discovery::/)'
+      why: Discovery shares the proxy dispatcher with call_tool.
+    - id: existing-tool-calls
+      run: cargo nextest run --locked -p betterlite-server --no-tests=fail -E 'test(/^app::mcp::transport::/) | test(/^app::mcp::rest::tools::(direct|virtual_tools)::tests::/)'
+      why: The same execution code serves REST tools and B8728's ordinary transport calls.
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B8728 owns transport mounting, production TransportPorts and ordinary /mcp/ tool callbacks.
+  - Keep REST behavior, tool lookup, authentication, callback implementations and shared MCP dispatch unchanged.
+pitfalls:
+  - A test on /mcp/ can pass while VirtualLogging::build still returns a handle with no logger.
+  - The shared failure path labels handler errors HTTPException, so preserve the typed upstream challenge before that conversion.
+  - The synthetic request uses /mcp/tools/call while the failure hook receives /mcp/call_tool.
+budget: {max_changed_lines: 250, max_new_expects: 0}
+review_level: security

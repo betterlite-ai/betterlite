@@ -1,0 +1,146 @@
+id: B10698
+title: Preserve provider membership during proxy router cost map replay and live metadata reads
+description: |-
+  B10428 replays deployment prices after a catalog swap. Four cases still
+  lose a provider membership or use it for the wrong lookup.
+
+  In proxy_router/model_info.rs:93-104,242-245, keep the provider inferred
+  for azure/x separate from a declared custom_llm_provider. When mistral/x
+  belongs to Mistral, LiteLLM resolves azure/x to OpenAI and keeps azure/x
+  as the first price candidate. Only an explicit openai declaration tries
+  openai/azure/x first. Preserve that distinction for price inheritance,
+  live metadata and their caches. Keep the original backend name intact
+  and resolve registration keys independently of the pricing override.
+
+  In proxy_router/parameters.rs:51-73, deployment_hint calls add_provider_hint
+  with a synthetic key that also enters the ordinary name lookup. A bare
+  Mistral x then looks like membership of mistral/x. Keep synthetic hints
+  private to the relevant provider check. Preserve real names and aliases
+  and keep the Cohere chat and Mistral checks independent even when their
+  names overlap.
+
+  In proxy_router.rs:63-77, live_keys reads the cost row by exact deployment
+  ID. Registration can instead update an existing key with different case.
+  Retain each live deployment's normalized memberships from its effective
+  registration payload, including the provider inherited by an off-peak-only
+  deployment. Preserve exact ID precedence and the existing history limits
+  of 20,000 memberships and 32 MiB of names.
+
+  At proxy_router.rs:74-77, include the effective service-tier backend in
+  live_keys along with the deployment ID, model and shared registration keys.
+  Use cost_map_backend_model from betterlite_models::lookup::cost_map_keys.
+  It takes model_info.base_model first, then litellm_params.base_model,
+  then litellm_params.model. Keep the prefix memberships that backend needs
+  across pruning. Cache and off-peak inheritance still use the deployment
+  model. A base model adds no new shared registration.
+scope:
+  paths:
+    - crates/betterlite-router-ports/src/proxy_router.rs
+    - crates/betterlite-router-ports/src/proxy_router/parameters.rs
+    - crates/betterlite-router-ports/src/proxy_router/model_info.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests.rs
+    - crates/betterlite-router-ports/src/proxy_router/tests/**
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_model_cost_map.py#L562-L566
+    why: Adoption adds known models before replaying registrations.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L1009-L1015
+    why: Each catalog adds to existing provider sets and refreshes wildcard expansion in place.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10167-L10180
+    why: Replay rebuilds the payload for each served deployment with its declared provider.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L196-L200
+    why: Azure inference returns OpenAI with the original model name.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5786-L5811
+    why: An inferred provider leaves the combined name unchanged. A declaration can prepend the provider.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L6031-L6050
+    why: Metadata checks the combined name before the original name and validates the provider on each hit.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8816-L8826
+    why: Missing cache rates come from the backend metadata lookup with the supplied provider.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/__init__.py#L763-L766
+    why: Cohere chat and Mistral sets each store the actual catalog key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L56-L63
+    why: For azure/x the two membership tests use Cohere chat x and Mistral mistral/x.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8890-L8907
+    why: Off-peak-only deployments inherit missing fields including the backend provider.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10108-L10125
+    why: The deployment ID receives the full payload before shared backend registration.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L5657-L5670
+    why: Exact keys win before the case-insensitive lookup returns an existing spelling.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3372-L3375
+    why: Registration uses the key returned by the existing model lookup.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/utils.py#L3442-L3445
+    why: OpenRouter membership uses the registration value and strips the first prefix from the supplied key.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_llm_provider_logic.py#L445-L447
+    why: The normalized bare name resolves to OpenRouter through that set.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8829-L8836
+    why: The deployment's model_info base model takes precedence over the parameter and model name.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L8847-L8861
+    why: The selected raw cost entry supplies missing service-tier rates.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10045-L10065
+    why: Only service-tier inheritance uses the effective base model.
+dod:
+  - text: >-
+      follow_inferred_azure serves a custom-priced azure/x with Mistral
+      membership for mistral/x. Swap in OpenAI rows with cache_read_input_token_cost
+      2 for azure/x and 3 for openai/azure/x. Assert the replayed deployment
+      inherits 2 and its group reports openai. On the same router, live
+      model_info reads with no provider, explicit openai and no provider
+      again must return 2, 3 and 2. Check explicit openai also inherits 3
+      on replay.
+    proof: [inferred-azure]
+  - text: >-
+      follow_bare_mistral serves azure/x and swaps in a bare Mistral x
+      alongside a priced Azure azure/x with no mistral/x. Assert ordinary
+      lookup has no mistral/x, the group reports azure and both the
+      replayed deployment and live metadata retain the Azure cache rate.
+    proof: [bare-mistral]
+  - text: >-
+      follow_case_variant_ids serves openrouter/* and openrouter/stable
+      with ID night-id. Price openrouter/fresh at 2 in the catalog.
+      Register it with ID NIGHT-ID and only an off_peak_pricing override.
+      Verify registration updates the existing night-id row and fresh
+      resolves to openrouter. Fill history to 20,000 memberships and apply an
+      unrelated upsert through refresh_cost_map. Assert an inactive name
+      was pruned, both deployments keep their normalized memberships and
+      fresh still selects the wildcard deployment.
+    proof: [case-variant-ids]
+  - text: >-
+      follow_base_model_tier serves custom-priced azure/deploy with azure/x
+      in model_info.base_model over a conflicting parameter, then in
+      litellm_params.base_model alone. In each case learn Mistral mistral/x,
+      fill history to 20,000 memberships and replace the catalog twice
+      with an OpenAI azure/x carrying input_cost_per_token_priority.
+      After each swap assert the replayed ID inherits the exact priority
+      rate and retains its custom standard rate.
+    proof: [base-model-tier, router-regression]
+checks:
+  optional: []
+  commands:
+    - id: inferred-azure
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::follow::membership::follow_inferred_azure($|::)/)'
+      why: Distinct rates expose a provider prefix added by inference or a cached explicit lookup.
+    - id: bare-mistral
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::follow::membership::follow_bare_mistral$/)'
+      why: A synthetic mistral/x makes Azure reject its own price.
+    - id: case-variant-ids
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::follow::membership::follow_case_variant_ids$/)'
+      why: The initial registration can succeed while the next upsert evicts the normalized backend.
+    - id: base-model-tier
+      run: cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::tests::follow::membership::follow_base_model_tier($|::)/)'
+      why: A deployment whose name matches its base model hides a missing resolver key.
+    - id: router-regression
+      run: >-
+        test -f crates/betterlite-router-ports/src/proxy_router/tests/follow/membership.rs
+        && cargo nextest run --locked -p betterlite-router-ports --no-tests=fail -E 'test(/^proxy_router::/) | test(/^router_source::/)'
+      why: Preserve B10428's coverage of overlapping prefixes, explicit providers, wildcard routing and history limits.
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B10428 owns the reload hook, replay orchestration, registry publication and cache invalidation.
+  - Leave shared catalog and deployment pricing code, deployment sync and the history limits unchanged.
+pitfalls:
+  - A group can report the right provider while the deployment inherits the wrong price. Inspect the registered ID and live metadata separately.
+  - A provider set can outlive a catalog row. Retain the membership without restoring an old price.
+  - Reuse the fixtures in tests/follow.rs from its membership submodule. The parent already has 973 lines on B10428.
+budget: {max_changed_lines: 450, max_new_expects: 0}
+review_level: security
