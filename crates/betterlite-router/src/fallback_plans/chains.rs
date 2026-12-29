@@ -16,8 +16,6 @@ use betterlite_models::resolution::inferred::inferred_provider;
 use strum::VariantArray as _;
 use tokio::sync::OnceCell;
 
-use crate::fallback_attempts::targets::{has_client_fallback_format, target_model_group};
-
 // The caller owns the resolver's tables, the same split the guardrails crate uses for its provider names.
 pub struct ProviderNames<'context> {
     pub catalog: &'context ModelCatalog,
@@ -84,7 +82,8 @@ pub fn get_fallback_model_group<'plan>(
         match entry {
             FallbackChainEntry::Group(group) => {
                 let Some((name, targets)) = group.iter().next() else {
-                    continue;
+                    resolved = Some((index, [].as_slice()));
+                    break;
                 };
                 if name == model_group {
                     resolved = Some((index, targets.as_slice()));
@@ -123,10 +122,16 @@ fn select<'plan>(
     resolved: Option<(usize, &'plan [FallbackTarget])>,
     generic: Option<(usize, &'plan [FallbackTarget])>,
 ) -> Option<ChainMatch<'plan>> {
-    let (index, targets) = resolved.or(generic)?;
-    Some(ChainMatch {
+    if let Some((index, targets)) = resolved {
+        return Some(ChainMatch {
+            targets: targets.iter().collect(),
+            generic: false,
+            index,
+        });
+    }
+    generic.map(|(index, targets)| ChainMatch {
         targets: targets.iter().collect(),
-        generic: resolved.is_none(),
+        generic: true,
         index,
     })
 }
@@ -186,111 +191,109 @@ fn prefixed_model_group(
     Some(format!("{provider}/{model_group}"))
 }
 
-// Lookup keys feed the same resolver as configured chains. Only a selected index needs typed targets.
-pub type Pending = Option<(Json, OnceCell<Vec<FallbackTarget>>)>;
-pub type Entries = RequestList<Arc<[FallbackChainEntry]>, Arc<[Pending]>>;
-pub type View<'chain> = RequestList<&'chain [FallbackChainEntry], &'chain [Pending]>;
+pub type RequestTarget = (FallbackTarget, Json);
 
-#[derive(Clone, Copy)]
+#[must_use]
+pub fn bind_target((decoded, original): &RequestTarget, current: &str) -> FallbackTarget {
+    let mut target = decoded.clone();
+    if let FallbackTarget::Parameters(params) = &mut target
+        && let Json::Object(fields) = original
+        && !fields.contains_key("model")
+    {
+        current.clone_into(&mut params.model);
+    }
+    target
+}
+
+#[derive(Clone, Debug, thiserror::Error)]
+#[error("invalid target in {0}")]
+pub struct InvalidList(pub &'static str);
+
+pub type Candidate = Result<RequestTarget, InvalidList>;
+
+pub fn decode_target(item: &Json, field: &'static str) -> Candidate {
+    let mut value = item.clone();
+    if let Json::Object(fields) = &mut value {
+        let model = fields.entry(String::from("model"));
+        model.or_insert_with(|| Json::Text(String::new()));
+    }
+    let target = serde_json::to_string(&value).and_then(|wire| serde_json::from_str(&wire));
+    Ok((target.map_err(|_error| InvalidList(field))?, item.clone()))
+}
+
+pub type Pending = (Json, OnceCell<Vec<Candidate>>);
+
+#[derive(Clone)]
 pub enum RequestList<Keys, Values> {
     Absent,
-    Direct(Keys),
-    Lookup(Keys, Values),
+    Present(Keys, Values, &'static str),
 }
+
+pub type Entries = RequestList<Arc<[FallbackChainEntry]>, Arc<[Pending]>>;
+pub type View<'list> = RequestList<&'list [FallbackChainEntry], &'list [Pending]>;
 
 impl Entries {
     #[must_use]
     pub fn as_deref(&self) -> View<'_> {
         match self {
             Self::Absent => View::Absent,
-            Self::Direct(items) => View::Direct(items),
-            Self::Lookup(keys, values) => View::Lookup(keys, values),
+            Self::Present(keys, values, field) => View::Present(keys, values, field),
         }
     }
 }
 
-impl<'chain> View<'chain> {
-    pub fn map<T, F: FnOnce(&'chain [FallbackChainEntry]) -> T>(self, read: F) -> Option<T> {
+impl<'list> View<'list> {
+    pub fn map<T, F>(self, read: F) -> Option<T>
+    where
+        F: FnOnce(&'list [FallbackChainEntry]) -> T,
+    {
         match self {
             Self::Absent => None,
-            Self::Direct(items) | Self::Lookup(items, _) => Some(read(items)),
+            Self::Present(keys, ..) => Some(read(keys)),
         }
     }
 
     #[must_use]
-    pub const fn unwrap_or_default(self) -> &'chain [FallbackChainEntry] {
+    pub const fn unwrap_or_default(self) -> &'list [FallbackChainEntry] {
         match self {
             Self::Absent => &[],
-            Self::Direct(items) | Self::Lookup(items, _) => items,
+            Self::Present(keys, ..) => keys,
         }
     }
 }
 
-#[must_use]
-pub fn decode_targets(items: &[Json], model: &str) -> Option<Vec<FallbackTarget>> {
-    let mut targets = Vec::new();
-    for mut item in items.iter().cloned() {
-        if let Json::Object(fields) = &mut item {
-            fields.entry("model".to_owned()).or_insert_with(|| {
-                let current = targets.last().map_or(model, target_model_group);
-                Json::Text(current.to_owned())
-            });
-            nested_keys(fields);
-        }
-        targets.push(serde_json::from_str(&serde_json::to_string(&item).ok()?).ok()?);
-    }
-    Some(targets)
-}
+// Search merges router settings through sorted JSON maps. Retain the matching ordered list for dispatch.
+pub struct SearchChains(pub JsonObject);
 
-// Parameter passthrough uses sorted maps. Discard ignored keys before crossing that boundary.
-fn retain_first_keys(items: &mut [Json], direct: bool) {
-    for item in items {
-        let Json::Object(fields) = item else {
-            continue;
-        };
-        if direct {
-            nested_keys(fields);
-        } else {
-            fields.truncate(1);
-            if let Some((_, Json::List(values))) = fields.first_mut() {
-                retain_first_keys(values, true);
-            }
+impl SearchChains {
+    #[must_use]
+    pub fn ordered<'a>(&'a self, field: &str, merged: &'a Json) -> &'a Json {
+        let mut value = self.0.get(field);
+        if value.is_none()
+            && let Some(Json::Object(settings)) = self.0.get("router_settings_override")
+        {
+            value = settings.get(field);
         }
-    }
-}
-
-const CHAIN_FIELDS: [&str; 3] = [
-    "fallbacks",
-    "context_window_fallbacks",
-    "content_policy_fallbacks",
-];
-
-pub fn nested_keys(fields: &mut JsonObject) {
-    if let Some(Json::Object(settings)) = fields.get_mut("router_settings_override") {
-        nested_keys(settings);
-    }
-    for field in CHAIN_FIELDS {
-        if let Some(Json::List(nested)) = fields.get_mut(field) {
-            let direct = field == "fallbacks" && has_client_fallback_format(Some(nested));
-            retain_first_keys(nested, direct);
-        }
+        value.filter(|list| *list == merged).unwrap_or(merged)
     }
 }
 
 // Hooks use sorted JSON maps. Keep their changes and restore the order of untouched chains.
 pub fn restore_chains(original: &mut JsonObject, updated: &mut JsonObject) {
-    let settings = "router_settings_override";
-    if let Some(Json::Object(before)) = original.get_mut(settings)
-        && let Some(Json::Object(after)) = updated.get_mut(settings)
-    {
-        restore_chains(before, after);
-    }
-    for name in CHAIN_FIELDS {
-        if let Some(value) = original.get_mut(name)
-            && let Some(result) = updated.get_mut(name)
-            && value == result
+    for (name, before) in original {
+        let Some(after) = updated.get_mut(name) else {
+            continue;
+        };
+        if name == "router_settings_override" {
+            if let (Json::Object(left), Json::Object(right)) = (before, after) {
+                restore_chains(left, right);
+            }
+        } else if matches!(
+            name.as_str(),
+            "fallbacks" | "context_window_fallbacks" | "content_policy_fallbacks"
+        ) && before == after
         {
-            swap(value, result);
+            swap(before, after);
         }
     }
 }

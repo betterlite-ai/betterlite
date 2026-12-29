@@ -9,13 +9,15 @@ use betterlite_error::error::class_message;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_router::fallback_plans::chains::{nested_keys, restore_chains};
+use betterlite_router::fallback_plans::chains::{SearchChains, restore_chains};
 use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_server_ops::search_call_routes::ports::{
     DispatchCall, PreCallCall, PrepareCall, SearchPipeline, SearchTeamLookup,
 };
 use futures_util::future::try_join;
 use http::Uri;
+use opentelemetry::Context;
+use opentelemetry::context::FutureExt as _;
 
 use super::provider::SearchClient;
 use crate::app::inference::google_sdk_call::converted;
@@ -100,9 +102,10 @@ impl SearchPipeline for SearchSteps {
         let mut data: JsonMap = converted(call.data).map_err(|class| self.failure(&class))?;
         let logging = &self.client.server.shared.proxy_logging;
         let kind = HookCallType::Known(call.route_type);
-        let mut request = call.data.clone();
-        nested_keys(&mut request);
-        let routed = self.route(request, call.key);
+        let context = Context::current_with_value(SearchChains(call.data.clone()));
+        let routed = self
+            .route(call.data.clone(), call.key)
+            .with_context(context);
         let during = during_call_hook(logging, &mut data, call.key, kind);
         let ((), body) = try_join(Box::pin(during), Box::pin(routed)).await?;
         let sent = converted(body).map_err(|class| self.failure(&class))?;
