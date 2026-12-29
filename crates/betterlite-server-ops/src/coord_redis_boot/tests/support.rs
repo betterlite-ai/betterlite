@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::coord_redis_boot::build::build_usage_redis;
+use crate::coord_redis_boot::error::CoordRedisError;
 use async_trait::async_trait;
 use betterlite_auth::auth_cache::{AuthCache, gateway_cache};
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
@@ -19,7 +21,7 @@ use betterlite_redis::redis_cache_admin::RedisAdminError;
 use betterlite_redis::redis_client_reuse::breaker::BreakerOpen;
 use betterlite_redis::redis_client_reuse::service_event::ServiceEvent;
 use betterlite_redis::redis_client_reuse::service_hooks::ServiceHooks;
-use betterlite_redis::redis_client_reuse::store::RedisClientStore;
+use betterlite_redis::redis_client_reuse::store::{AsyncTarget, RedisClientStore};
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::settings::RedisOverrides;
 use betterlite_redis::redis_live_client::LiveClientFactory;
@@ -478,4 +480,24 @@ pub(super) async fn connection_verdict(secrets: &LiveSecrets, config: &str) -> T
     checked_connection(&probe_routes(secrets), &json(config))
         .await
         .unwrap()
+}
+
+pub(super) async fn warmed_usage_redis(
+    params: &CoordinationRedisParams,
+    wiring: &RedisCacheWiring,
+    secrets: &LiveSecrets,
+) -> Result<RedisCache, CoordRedisError> {
+    let cache = build_usage_redis(params, wiring, secrets).await?;
+    cache.transport.wait_for_health().await;
+    Ok(cache)
+}
+
+pub(super) fn target(cache: &RedisCache) -> AsyncTarget {
+    let entry = cache.transport.entry().unwrap();
+    let target = entry.target.get().unwrap();
+    AsyncTarget {
+        settings: target.settings.clone(),
+        pool: target.pool.clone(),
+        record: target.record.clone(),
+    }
 }

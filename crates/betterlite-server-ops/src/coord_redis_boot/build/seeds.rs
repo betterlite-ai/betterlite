@@ -14,10 +14,12 @@ use betterlite_redis::redis_connection_settings::model::settings::RedisConnectio
 use betterlite_redis::redis_live_client::{LiveAsyncClient, LiveClientError, LiveClientFactory};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use percent_encoding::percent_decode_str;
-use redis::cluster_routing::{MultipleNodeRoutingInfo, RoutingInfo};
+use redis::cluster_routing::{
+    MultiSlotArgPattern, MultipleNodeRoutingInfo, Route, RoutingInfo, SlotAddr,
+};
 use redis::{
-    ConnectionAddr, ConnectionInfo, IntoConnectionInfo as _, RedisError, cluster::NodeAddress, cmd,
-    from_redis_value, parse_redis_url,
+    ConnectionAddr, ConnectionInfo, ErrorKind, IntoConnectionInfo as _, RedisError, Value,
+    cluster::NodeAddress, cmd, from_redis_value, parse_redis_url,
 };
 use secrecy::{ExposeSecret as _, SecretString};
 use url::Url;
@@ -146,14 +148,12 @@ fn tcp_url(
     Ok(())
 }
 
-fn number<T>(key: &str, value: &str) -> Result<T, CoordRedisError>
+fn number<T>(name: &str, value: &str) -> Result<T, EnvError>
 where
     T: FromStr,
 {
-    betterlite_env::number(key, value)?.ok_or_else(|| {
-        CoordRedisError::Environment(EnvError::Number {
-            name: key.to_owned(),
-        })
+    value.trim().parse().map_err(|_source| EnvError::Number {
+        name: name.to_owned(),
     })
 }
 
@@ -162,12 +162,7 @@ fn query_option(
     key: &str,
     value: &str,
 ) -> Result<(), CoordRedisError> {
-    let flag = || {
-        !matches!(
-            value.to_ascii_uppercase().as_str(),
-            "0" | "F" | "FALSE" | "N" | "NO"
-        )
-    };
+    let flag = || !["0", "F", "FALSE", "N", "NO"].contains(&value.to_ascii_uppercase().as_str());
     let mut carry = |option| {
         settings.passthrough.insert(key.to_owned(), option);
     };
@@ -203,8 +198,7 @@ fn query_option(
 }
 
 fn validate_ssl_flags(value: &str) -> Result<(), CoordRedisError> {
-    let flags = value.replace(['[', ']'], "");
-    for flag in flags.split(',') {
+    for flag in value.replace(['[', ']'], "").split(',') {
         match flag.trim() {
             "VERIFY_DEFAULT"
             | "VERIFY_CRL_CHECK_LEAF"
@@ -233,11 +227,22 @@ pub(super) async fn discover(
     let LiveAsyncClient::Cluster(conn) = &mut opened else {
         return Err(CoordRedisError::MissingTarget);
     };
-    let routes = RoutingInfo::MultiNode((MultipleNodeRoutingInfo::AllMasters, None));
+    // A single-slot fanout returns the primary address together with COMMAND's server reply.
+    let first = vec![(Route::new(0, SlotAddr::Master), Vec::new())];
+    let route = MultipleNodeRoutingInfo::MultiSlot((first, MultiSlotArgPattern::KeysOnly));
+    let query = |nodes| RoutingInfo::MultiNode((nodes, None));
     let failure = |source| RedisCacheError::from(LiveClientError::Redis(source));
-    let ping = conn.route_command(cmd("PING"), routes);
-    let replies = ping.await.map_err(failure)?;
-    let owners = from_redis_value::<BTreeMap<String, String>>(replies)
+    let replies = match conn.route_command(cmd("COMMAND"), query(route)).await {
+        // Partial maps are supported even if slot zero is absent.
+        Err(error) if error.kind() == ErrorKind::ClusterConnectionNotFound => {
+            conn.route_command(cmd("COMMAND"), query(MultipleNodeRoutingInfo::AllMasters))
+                .await
+        }
+        result => result,
+    }
+    .and_then(Value::extract_error)
+    .map_err(failure)?;
+    let owners = from_redis_value::<BTreeMap<String, Value>>(replies)
         .map_err(|source| failure(RedisError::from(source)))?;
     let address = owners.keys().next().ok_or(CoordRedisError::MissingTarget)?;
     let node = NodeAddress::try_from(address.as_str()).map_err(failure)?;

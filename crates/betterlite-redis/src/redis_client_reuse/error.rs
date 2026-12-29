@@ -20,3 +20,18 @@ pub enum ClientReuseError {
     #[error("the redis connection could not be established in time")]
     Timeout(#[from] Elapsed),
 }
+
+pub(super) fn needs_reconnect(error: &redis::RedisError) -> bool {
+    match error.code().unwrap_or_default() {
+        "NOAUTH" | "WRONGPASS" | "LOADING" => true,
+        "ERR" => matches!(
+            error.detail().unwrap_or_default(),
+            "max number of clients reached"
+                | "invalid password"
+                | "Client sent AUTH, but no password is set"
+                | "AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?"
+                | "problem with LDAP service"
+        ),
+        _ => error.is_io_error(),
+    }
+}

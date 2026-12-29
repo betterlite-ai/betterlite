@@ -1,13 +1,13 @@
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
-use redis::{FromRedisValue, RedisError};
+use redis::FromRedisValue;
 use tokio::runtime::Handle;
 use tokio::sync::OnceCell;
-use tokio::task::yield_now;
+use tokio::task::{JoinSet, yield_now};
 
 use super::cache_key::async_client_cache_key;
-use super::error::ClientReuseError;
+use super::error::{ClientReuseError, needs_reconnect};
 use super::pubsub::{LivePubSubClient, cluster_node_connection};
 use super::service_hooks::ServiceHooks;
 use super::store::{ClientEntry, ClientInitializer, RedisClientStore};
@@ -47,7 +47,8 @@ impl SyncClient {
 }
 
 pub struct RedisTransport {
-    pub initializer: Option<Box<dyn ClientInitializer>>,
+    initializer: Option<Arc<dyn ClientInitializer>>,
+    pub startup: tokio::sync::Mutex<JoinSet<()>>,
     pub family: RedisCacheFamily,
     pub cache_key: String,
     pub sync_client: SyncClient,
@@ -95,6 +96,7 @@ impl RedisTransport {
         };
         Self {
             initializer: None,
+            startup: tokio::sync::Mutex::default(),
             family,
             cache_key: async_client_cache_key(&settings),
             sync_client,
@@ -108,44 +110,61 @@ impl RedisTransport {
         }
     }
 
-    fn entry(&self) -> Result<Arc<ClientEntry>, ClientReuseError> {
+    pub fn entry(&self) -> Result<Arc<ClientEntry>, ClientReuseError> {
         match self.family {
             RedisCacheFamily::Standalone => self.store.entry(&self.cache_key),
             RedisCacheFamily::Cluster => Ok(Arc::clone(&self.local)),
         }
     }
 
-    pub async fn prepare(
+    pub fn prepare(
         &mut self,
         key: String,
-        initializer: Box<dyn ClientInitializer>,
+        initializer: Arc<dyn ClientInitializer>,
         discovery: Option<LiveAsyncClient>,
-    ) -> Result<Arc<ClientEntry>, ClientReuseError> {
+    ) -> Self {
         self.sync_client.cluster = discovery.map(|client| (Handle::current(), client));
-        self.cache_key = key;
-        let selected = self.entry();
-        let source = Box::as_ref(self.initializer.insert(initializer));
-        let entry = selected?;
-        let target = self.store.resolve(&self.cache_key, &entry, source).await?;
-        self.async_record.clone_from(&target.record);
-        self.settings.clone_from(&target.settings);
-        self.pool.clone_from(&target.pool);
-        Ok(entry)
+        self.cache_key.clone_from(&key);
+        self.initializer = Some(initializer);
+        let factory = Arc::clone(&self.factory);
+        let store = Arc::clone(&self.store);
+        let records = (self.async_record.clone(), self.async_record.clone());
+        let mut probe =
+            Self::from_records(self.settings.clone(), self.family, factory, store, records);
+        probe.local = Arc::clone(&self.local);
+        probe.cache_key = key;
+        probe
+    }
+
+    pub async fn wait_for_health(&self) {
+        let mut jobs = std::mem::take(&mut *self.startup.lock().await);
+        if let Some(Err(source)) = jobs.join_next().await {
+            tracing::error!(%source, "Redis startup probe stopped");
+        }
     }
 
     pub async fn health_ping(
-        &self,
-        entry: &Arc<ClientEntry>,
+        mut self,
+        source: &dyn ClientInitializer,
         hooks: &dyn ServiceHooks,
     ) -> Result<(), RedisAdminError> {
+        let Ok(entry) = self.entry() else {
+            return Ok(());
+        };
+        let Ok(target) = self.store.resolve(&self.cache_key, &entry, source).await else {
+            return Ok(());
+        };
+        self.settings.clone_from(&target.settings);
+        self.async_record.clone_from(&target.record);
+        self.pool.clone_from(&target.pool);
         let client = match entry.connection.get() {
             Some(held) => Cow::Borrowed(held),
-            None => Cow::Owned(startup_client(self).await?),
+            None => Cow::Owned(startup_client(&self).await?),
         };
         let reply = ping_commands(client.as_ref(), hooks, None).await;
         let broken = matches!(reply, Err(LiveClient(Redis(error))) if needs_reconnect(&error));
         match client {
-            Cow::Borrowed(_) if broken => self.store.discard_socket(&self.cache_key, entry),
+            Cow::Borrowed(_) if broken => self.store.discard_socket(&self.cache_key, &entry),
             Cow::Owned(opened) if !broken => {
                 let _stored = entry.connection.set(opened);
             }
@@ -154,16 +173,10 @@ impl RedisTransport {
         Ok(())
     }
 
-    pub async fn sync_health(&self, same_target: bool) -> Result<bool, RedisAdminError> {
-        let failure = |_source| RedisAdminError::StartupConnection;
-        let client = if same_target && self.sync_client.cluster.is_none() {
-            startup_client(self).await?
-        } else {
-            let record = &self.sync_client.blocking.client;
-            let opening = self.factory.open_async(record, None);
-            opening.await.map_err(failure)?
-        };
-        client.ping().await.map_err(failure)
+    pub async fn sync_health(&self) -> Result<bool, RedisAdminError> {
+        let client = startup_client(self).await?;
+        let failed = |_source| RedisAdminError::StartupConnection;
+        client.ping().await.map_err(failed)
     }
 
     async fn initialized_client<'entry>(
@@ -182,6 +195,7 @@ impl RedisTransport {
 
     pub async fn async_client(&self) -> Result<LiveAsyncClient, ClientReuseError> {
         if let Some(source) = self.initializer.as_deref() {
+            self.wait_for_health().await;
             let entry = self.entry()?;
             let (opened, _) = self.initialized_client(source, &entry).await?;
             return Ok(opened);
@@ -226,6 +240,7 @@ impl RedisTransport {
     pub async fn pubsub_client(&self) -> Result<LivePubSubClient, ClientReuseError> {
         let entry;
         let (client, current) = if let Some(source) = self.initializer.as_deref() {
+            self.wait_for_health().await;
             entry = self.entry()?;
             self.initialized_client(source, &entry).await?
         } else {
@@ -271,21 +286,6 @@ impl RedisTransport {
         self.store.remove(&format!("{}-pubsub", self.cache_key));
         // the dropped client's driver task needs one poll to observe the close
         yield_now().await;
-    }
-}
-
-fn needs_reconnect(error: &RedisError) -> bool {
-    match error.code().unwrap_or_default() {
-        "NOAUTH" | "WRONGPASS" | "LOADING" => true,
-        "ERR" => matches!(
-            error.detail().unwrap_or_default(),
-            "max number of clients reached"
-                | "invalid password"
-                | "Client sent AUTH, but no password is set"
-                | "AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?"
-                | "problem with LDAP service"
-        ),
-        _ => error.is_io_error(),
     }
 }
 

@@ -18,12 +18,12 @@ use tokio_util::codec::Framed;
 use tracing::Level;
 
 use super::{answer_held_ping, rotating_pool};
+use crate::coord_redis_boot::build::REDIS_CLUSTER_NODES;
 use crate::coord_redis_boot::build::seeds::recheck_cluster;
-use crate::coord_redis_boot::build::{REDIS_CLUSTER_NODES, build_usage_redis};
 use crate::coord_redis_boot::tests::live_reads::manager;
 use crate::coord_redis_boot::tests::live_reads::node::await_command;
 use crate::coord_redis_boot::tests::support::{
-    PingFailures, capture_logs, environment, messages, params, wiring,
+    PingFailures, capture_logs, environment, messages, params, warmed_usage_redis, wiring,
 };
 
 async fn await_warm_ping(socket: &mut Framed<TcpStream, ValueCodec>) {
@@ -69,9 +69,9 @@ async fn live_denied_health_ping_keeps_the_socket_for_del(
     };
     let delete = async {
         if warm {
-            build_usage_redis(&config, &wire, &secrets).await.unwrap();
+            warmed_usage_redis(&config, &wire, &secrets).await.unwrap();
         }
-        let cache = build_usage_redis(&config, &wire, &secrets).await.unwrap();
+        let cache = warmed_usage_redis(&config, &wire, &secrets).await.unwrap();
         cache.admin.async_delete_cache("permitted").await.unwrap()
     };
     let ((), count) = timeout(Duration::from_secs(3), join(serve, delete))
@@ -145,9 +145,9 @@ async fn warm_probe(reply: Option<&str>, reconnect: bool) {
     wire.hooks = Arc::<PingFailures>::clone(&failures);
     let config = params(r#"{"host":"127.0.0.1","socket_timeout":0.3}"#);
     let build = async {
-        let first = build_usage_redis(&config, &wire, &secrets).await.unwrap();
+        let first = warmed_usage_redis(&config, &wire, &secrets).await.unwrap();
         assert!(failures.0.lock().unwrap().is_empty());
-        let next = build_usage_redis(&config, &wire, &secrets).await.unwrap();
+        let next = warmed_usage_redis(&config, &wire, &secrets).await.unwrap();
         assert!(next.admin.ping(None).await.unwrap());
         assert!(first.admin.ping(None).await.unwrap());
     };

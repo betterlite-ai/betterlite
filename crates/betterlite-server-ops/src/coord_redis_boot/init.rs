@@ -8,16 +8,14 @@ use betterlite_redis::list_operations::{RedisListOperations, RedisListOperations
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache_admin::{RedisAdminError, RedisCacheAdmin};
 use betterlite_redis::redis_cache_values::{RedisCacheValues, RedisCacheValuesSettings};
-use betterlite_redis::redis_client_reuse::error::ClientReuseError;
 use betterlite_redis::redis_client_reuse::{
-    breaker_gate::BreakerGate, service_event::ServiceEvent, store::ClientEntry,
-    transport::RedisTransport,
+    breaker_gate::BreakerGate, service_event::ServiceEvent, service_hooks::ServiceHooks,
+    store::ClientInitializer, transport::RedisTransport,
 };
 use betterlite_redis::redis_counters::RedisCounters;
 use betterlite_router::redis_failure_policy::{RedisFailurePolicy, gate::PolicyGate};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
-use futures_util::future::join;
 use tokio::time::timeout;
 
 use super::attach::{UsageAttach, attach_usage_redis};
@@ -227,29 +225,27 @@ pub(super) fn assemble(
 
 pub(super) async fn setup_health_pings(
     cache: &RedisCache,
-    prepared: Result<Arc<ClientEntry>, ClientReuseError>,
-    same_target: bool,
+    probe: RedisTransport,
+    source: Arc<dyn ClientInitializer>,
 ) {
-    let clients = &cache.transport;
-    let ping = async {
-        let Ok(entry) = prepared else {
-            return Ok(());
-        };
-        clients.health_ping(&entry, cache.hooks.as_ref()).await
-    };
-    let (ready, sync) = join(ping, clients.sync_health(same_target)).await;
-    for (target, call_type, result) in [
-        ("Async", "async_ping", ready),
-        ("Sync", "redis_sync_ping", sync.map(|_| ())),
-    ] {
-        if let Err(error) = result {
-            let event = ServiceEvent {
-                call_type,
-                duration: Duration::ZERO,
-                key: None,
-            };
-            tracing::error!(error = %error, "Error connecting to {target} Redis client");
-            cache.hooks.failure(&event, &error);
+    // The transport owns the probe until the first operation joins it or shutdown cancels it.
+    let hooks = Arc::clone(&cache.hooks);
+    cache.transport.startup.lock().await.spawn(async move {
+        if let Err(error) = probe.health_ping(source.as_ref(), hooks.as_ref()).await {
+            failure(hooks.as_ref(), "async_ping", "Async", &error);
         }
+    });
+    if let Err(error) = cache.transport.sync_health().await {
+        failure(cache.hooks.as_ref(), "redis_sync_ping", "Sync", &error);
     }
+}
+
+fn failure(hooks: &dyn ServiceHooks, kind: &'static str, target: &str, error: &RedisAdminError) {
+    let event = ServiceEvent {
+        call_type: kind,
+        duration: Duration::ZERO,
+        key: None,
+    };
+    tracing::error!(error = %error, "Error connecting to {target} Redis client");
+    hooks.failure(&event, error);
 }

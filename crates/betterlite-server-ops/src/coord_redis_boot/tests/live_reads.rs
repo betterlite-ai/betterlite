@@ -39,12 +39,11 @@ use tracing::Level;
 use self::node::{await_command, redis_node};
 use super::support::{
     PingFailures, PingOutcome, RecordingCaches, RecordingProbe, block, capture_async_logs,
-    environment, messages, params, settings, wiring,
+    environment, messages, params, settings, warmed_usage_redis, wiring,
 };
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::{
-    build_from_live_environment, build_usage_redis, client_environment, inferred_request,
-    usage_reads,
+    build_from_live_environment, client_environment, inferred_request, usage_reads,
 };
 use crate::coord_redis_boot::env_refs::ReferenceRead;
 use crate::coord_redis_boot::error::CoordRedisError;
@@ -284,7 +283,7 @@ async fn live_sentinel_password_survives_an_overridden_invalid_timeout() {
         Some(vec!["REDIS_SENTINEL_PASSWORD".to_owned()]),
         Arc::new(Mutex::new(env)),
     );
-    let cache = build_usage_redis(&config, &wiring(), &secrets)
+    let cache = warmed_usage_redis(&config, &wiring(), &secrets)
         .await
         .unwrap();
     let settings = &cache.transport.settings;
@@ -377,7 +376,7 @@ fn live_cluster_build_times_out_when_the_first_ping_goes_unanswered(
         ));
         let secrets = live_with_reader(manager(&[]), None, Arc::default());
         let wire = wiring();
-        let build = build_usage_redis(&config, &wire, &secrets);
+        let build = warmed_usage_redis(&config, &wire, &secrets);
         assert_build_deadline(listener, handshake, build).await;
     });
 }
@@ -458,7 +457,7 @@ async fn live_standalone_info_uses_the_longer_response_timeout() {
         r#"{{"host":"127.0.0.1","port":{port},"socket_connect_timeout":0.1,"socket_timeout":5}}"#
     ));
     let secrets = live_with_reader(manager(&[]), None, Arc::default());
-    let cache = build_usage_redis(&config, &wiring(), &secrets)
+    let cache = warmed_usage_redis(&config, &wiring(), &secrets)
         .await
         .unwrap();
     assert_eq!(cache.transport.family, RedisCacheFamily::Standalone);
@@ -526,7 +525,7 @@ async fn live_standalone_health_failure_keeps_the_configured_client() {
     let config = params(&format!(r#"{{"host":"127.0.0.1","port":{port}}}"#));
     let secrets = live_with_reader(manager(&[]), None, Arc::default());
     let wire = wiring();
-    let (result, lines) = capture_async_logs(build_usage_redis(&config, &wire, &secrets)).await;
+    let (result, lines) = capture_async_logs(warmed_usage_redis(&config, &wire, &secrets)).await;
     let cache = result.unwrap();
     assert_eq!(cache.redis_major_version, wire.default_major_version);
     let diagnostics = messages(&lines, Level::ERROR);
@@ -551,7 +550,7 @@ async fn live_cluster_discovery_gives_each_reply_its_own_timeout() {
         r#"{{"startup_nodes":[{{"host":"127.0.0.1","port":{port}}}],"socket_connect_timeout":0.1,"socket_timeout":0.5}}"#
     ));
     let secrets = live_with_reader(manager(&[]), None, Arc::default());
-    let cache = build_usage_redis(&config, &wiring(), &secrets)
+    let cache = warmed_usage_redis(&config, &wiring(), &secrets)
         .await
         .unwrap();
     assert_eq!(cache.redis_major_version, 8);
@@ -572,7 +571,7 @@ async fn live_cluster_info_timeout_keeps_the_default_version() {
     wire.hooks = Arc::<PingFailures>::clone(&failures);
     let cache = timeout(
         Duration::from_secs(3),
-        build_usage_redis(&config, &wire, &secrets),
+        warmed_usage_redis(&config, &wire, &secrets),
     )
     .await
     .unwrap()
@@ -630,7 +629,7 @@ async fn live_cluster_selection_uses_the_manager_and_keeps_an_explicit_timeout()
         Arc::new(Mutex::new(env)),
     );
     let config = params(r#"{"host":"127.0.0.1","socket_timeout":1.5}"#);
-    let cache = build_usage_redis(&config, &wiring(), &secrets)
+    let cache = warmed_usage_redis(&config, &wiring(), &secrets)
         .await
         .unwrap();
     assert_eq!(cache.transport.family, RedisCacheFamily::Cluster);
@@ -740,6 +739,7 @@ async fn live_fallback_resolves_inferred_kwargs_through_the_manager() {
         .await
         .unwrap()
         .unwrap();
+    cache.transport.wait_for_health().await;
     let connection = &cache.transport.settings;
     assert_eq!(connection.host.as_deref(), Some("127.0.0.1"));
     assert_eq!(connection.port, Some(i64::from(port)));

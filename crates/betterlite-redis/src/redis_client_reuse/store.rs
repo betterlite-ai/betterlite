@@ -27,7 +27,7 @@ pub trait ClientInitializer: Send + Sync {
 // An initialized redis-py client is cached before it connects, so a failed socket must not repeat manager reads.
 #[derive(Clone, Default)]
 pub struct ClientEntry {
-    pub(super) target: Arc<OnceCell<Box<AsyncTarget>>>,
+    pub target: Arc<OnceCell<Box<AsyncTarget>>>,
     pub(super) connection: Arc<OnceCell<LiveAsyncClient>>,
 }
 
@@ -63,7 +63,7 @@ impl RedisClientStore {
         }
     }
 
-    pub(super) fn entry(&self, key: &str) -> Result<Arc<ClientEntry>, ClientReuseError> {
+    pub fn entry(&self, key: &str) -> Result<Arc<ClientEntry>, ClientReuseError> {
         let mut entries = lock(&self.entries);
         if let Some(client) = entries.clients.get(key) {
             return Ok(Arc::clone(client));
@@ -89,7 +89,7 @@ impl RedisClientStore {
         entry: &'entry Arc<ClientEntry>,
         source: &dyn ClientInitializer,
     ) -> Result<&'entry AsyncTarget, ClientReuseError> {
-        let target = entry
+        entry
             .target
             .get_or_try_init(|| async {
                 let client = source.resolve().await?;
@@ -100,10 +100,10 @@ impl RedisClientStore {
                     entries.insert_new(key.to_owned(), Arc::clone(entry));
                 }
                 drop(entries);
-                Ok::<_, ClientReuseError>(client)
+                Ok(client)
             })
-            .await?;
-        Ok(target)
+            .await
+            .map(Box::as_ref)
     }
 
     pub async fn get_or_open(
@@ -114,7 +114,10 @@ impl RedisClientStore {
         pool: Option<&PoolConfig>,
     ) -> Result<LiveAsyncClient, ClientReuseError> {
         let known = {
-            let mut entries = lock(&self.entries);
+            let mut entries = match self.entries.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
             let known = entries.clients.get(key).map(Arc::clone);
             let cell = known.unwrap_or_else(|| {
                 let cell = Arc::new(ClientEntry::default());
@@ -141,7 +144,10 @@ impl RedisClientStore {
     }
 
     pub fn remove(&self, key: &str) {
-        let mut entries = lock(&self.entries);
+        let mut entries = match self.entries.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
         // RedisCache.disconnect releases the sockets of an initialized client without evicting its target.
         if let Some(current) = entries.clients.get_mut(key)
             && current.target.initialized()

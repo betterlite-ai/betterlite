@@ -17,11 +17,10 @@ use tracing::Level;
 use super::manager;
 use super::node::{redis_node, stall_startup_pings};
 use crate::coord_redis_boot::attach::UsageAttach;
-use crate::coord_redis_boot::build::build_usage_redis;
 use crate::coord_redis_boot::init::{AdminPing, init_env_fallback};
 use crate::coord_redis_boot::settings::CoordinationLitellmSettings;
 use crate::coord_redis_boot::tests::support::{
-    PingFailures, RecordingCaches, capture_async_logs, messages, params, wiring,
+    PingFailures, RecordingCaches, capture_async_logs, messages, params, warmed_usage_redis, wiring,
 };
 use crate::redis_cache_wiring::build::RedisCacheWiring;
 
@@ -76,15 +75,17 @@ async fn live_startup_hides_the_manager_service_name_on_failed_sentinel_discover
     let reader = manager(&[(key, service)]);
     let secrets = live_with_reader(reader, Some(vec![key.to_owned()]), Arc::default());
     let (wire, failures) = recording_wiring();
-    let (result, lines) = capture_async_logs(build_usage_redis(&config, &wire, &secrets)).await;
+    let (result, lines) = capture_async_logs(warmed_usage_redis(&config, &wire, &secrets)).await;
     let cache = result.unwrap();
     assert_eq!(
         cache.transport.settings.service_name.as_deref(),
         Some(service)
     );
     let diagnostic = "Redis startup connection failed (NoSentinelMaster)";
+    let mut events = failures.0.lock().unwrap().clone();
+    events.sort_unstable();
     assert_eq!(
-        failures.0.lock().unwrap().as_slice(),
+        events,
         [
             ("async_ping", diagnostic.to_owned()),
             ("redis_sync_ping", diagnostic.to_owned()),
@@ -182,7 +183,8 @@ async fn live_timed_out_startup_pings_release_their_sockets_before_fallback() {
     )
     .await
     .expect("both startup sockets must close before the fixture answers the fallback PING");
-    let events = failures.0.lock().unwrap();
+    let mut events = failures.0.lock().unwrap();
+    events.sort_unstable();
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].0, "async_ping");
     assert_eq!(events[1].0, "redis_sync_ping");

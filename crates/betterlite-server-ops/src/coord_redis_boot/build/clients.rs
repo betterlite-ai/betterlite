@@ -6,13 +6,12 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache::error::RedisCacheError;
 use betterlite_redis::redis_client_factories::pool::{PoolConfig, build_connection_pool};
 use betterlite_redis::redis_client_factories::{RedisClient, dispatch::build_client};
-use betterlite_redis::redis_client_reuse::cache_key::async_client_cache_key;
 use betterlite_redis::redis_client_reuse::error::ClientReuseError;
 use betterlite_redis::redis_client_reuse::store::{AsyncTarget, ClientInitializer};
 use betterlite_redis::redis_client_reuse::transport::{RedisCacheFamily, RedisTransport};
 use betterlite_redis::redis_connection_settings::model::scalars::PassthroughValue;
 use betterlite_redis::redis_connection_settings::model::settings::{
-    ClientKind, RedisConnectionSettings,
+    ClientKind, RedisConnectionSettings as Settings,
 };
 use betterlite_redis::redis_connection_settings::secret_reads::ENVIRONMENT_KWARGS;
 use betterlite_redis::redis_connection_settings::target::resolve_target;
@@ -28,9 +27,7 @@ use crate::coord_redis_boot::error::CoordRedisError;
 use crate::coord_redis_boot::init::{assemble, setup_health_pings};
 use crate::redis_cache_wiring::build::RedisCacheWiring;
 
-async fn pool(
-    live: &LiveRequest,
-) -> Result<Option<(RedisConnectionSettings, PoolConfig)>, CoordRedisError> {
+async fn pool(live: &LiveRequest) -> Result<Option<(Settings, PoolConfig)>, CoordRedisError> {
     let kind = ClientKind::Async;
     let (mut settings, copy) =
         client_environment(&live.request, &live.secrets, &live.references, kind).await?;
@@ -47,7 +44,7 @@ async fn pool(
 
 struct SavedArguments {
     live: Arc<LiveRequest>,
-    constructor_pool: Option<(RedisConnectionSettings, PoolConfig)>,
+    constructor_pool: Option<(Settings, PoolConfig)>,
 }
 
 impl ClientInitializer for SavedArguments {
@@ -84,9 +81,9 @@ impl SavedArguments {
                 && let Some(steps) = number.as_i64()
             {
                 // A negative divisor has the same multiples. Larger periods exceed the isolation counter.
-                *number = serde_json::Number::from(
-                    u32::try_from(steps.unsigned_abs()).unwrap_or_default(),
-                );
+                *number = u32::try_from(steps.unsigned_abs())
+                    .unwrap_or_default()
+                    .into();
             }
         } else if let Some((pooled, config)) = resolved
             && (settings.url.is_some()
@@ -112,11 +109,9 @@ pub(super) async fn connect(
     key: String,
 ) -> Result<RedisCache, CoordRedisError> {
     let saved = Arc::new(live);
-    let LiveRequest {
-        request,
-        references,
-        secrets,
-    } = saved.as_ref();
+    let request = &saved.request;
+    let secrets = &saved.secrets;
+    let references = &saved.references;
     let (mut sync, _) = client_environment(request, secrets, references, ClientKind::Sync).await?;
     recheck_cluster(&mut sync, secrets).await?;
     let record = build_client(&sync, ClientKind::Sync).map_err(RedisCacheError::from)?;
@@ -128,15 +123,13 @@ pub(super) async fn connect(
     let store = Arc::clone(&wiring.store);
     let records = (probe.clone(), probe);
     let mut transport = RedisTransport::from_records(sync, request.family, factory, store, records);
-    let sync_key = transport.cache_key.clone();
-    let source = SavedArguments {
+    let source: Arc<dyn ClientInitializer> = Arc::new(SavedArguments {
         live: Arc::clone(&saved),
         constructor_pool,
-    };
-    let prepared = transport.prepare(key, Box::new(source), discovery).await;
-    let same_target = sync_key == async_client_cache_key(&transport.settings);
+    });
+    let health = transport.prepare(key, Arc::clone(&source), discovery);
     let cache = assemble(transport, request, wiring, version);
-    Box::pin(setup_health_pings(&cache, prepared, same_target)).await;
+    Box::pin(setup_health_pings(&cache, health, source)).await;
     Ok(cache)
 }
 
