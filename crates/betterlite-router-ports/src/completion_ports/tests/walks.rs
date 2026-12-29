@@ -66,17 +66,14 @@ fn dedicated(kind: &str) -> ErrorClass {
 }
 
 type Failure = fn(&RequestMap) -> Option<ErrorClass>;
-
 enum Script {
     Ordinary(Failure),
     Weighted(Option<i64>),
 }
-
 struct Scripted {
     seen: Mutex<Vec<RequestMap>>,
     script: Script,
 }
-
 #[async_trait]
 impl AsyncAttempt for Scripted {
     fn delegate_nested_fallbacks(&self) -> bool {
@@ -108,7 +105,6 @@ struct Walked {
     seen: Vec<RequestMap>,
     answer: Result<Json, RouterError>,
 }
-
 fn run_of(request: RequestMap, [fallbacks, window, policy]: [&str; 3]) -> FallbackRun {
     let mut run = fallback_run(request, json(fallbacks));
     run.context_window_fallbacks = json(window);
@@ -139,7 +135,6 @@ async fn walk(
         answer,
     }
 }
-
 async fn ordinary(run: FallbackRun, failure: Failure) -> Walked {
     let script = Script::Ordinary(failure);
     walk(with_backup(), Arc::new(Services), run, script).await
@@ -185,8 +180,7 @@ async fn weighted(router: Arc<ProxyRouter>, request: RequestMap, depth: Option<i
     let flags = [("num_retries", "0"), ("enable_weighted_failover", "true")];
     install_applied(&router, &flags);
     let run = run_of(request, [CHAT_TO_BACKUP, "null", "null"]);
-    let script = Script::Weighted(depth);
-    walk(router, Arc::new(Services), run, script).await
+    walk(router, Arc::new(Services), run, Script::Weighted(depth)).await
 }
 
 #[tokio::test]
@@ -262,8 +256,7 @@ async fn policy_receives_backup_target() {
     let router = ordered_router("chat", false);
     let request = serde_json::from_str(r#"{"model":"chat","_target_order":2}"#).unwrap();
     let run = run_of(request, [CHAT_TO_BACKUP, "null", "null"]);
-    let script = Script::Ordinary(DOWN);
-    let walked = walk(router, Arc::new(Services), run, script).await;
+    let walked = walk(router, Arc::new(Services), run, Script::Ordinary(DOWN)).await;
     walked.answer.unwrap();
     let target = walked.seen.last().unwrap();
     assert_eq!(target.get("model"), Some(&text("backup")));
@@ -357,7 +350,6 @@ async fn successors_follow_the_failure(
 
 const UNTIL_WEB: Failure = |hop| (hop.get("model") != Some(&text("web"))).then(server_error);
 const RETRY: &str = r#"[{"*":[{"timeout":2}]}]"#;
-
 #[tokio::test]
 async fn user_config_search_keeps_nested_messages_in_attempt_identity() {
     let request = r#"{"model":"primary","search_tool_name":"primary","query":"q","num_retries":0}"#;
@@ -433,6 +425,16 @@ async fn empty_lookup_preserves_failure(#[case] list: &str, #[case] metadata: &s
     assert_eq!(error.class.metadata().status_code, 429);
 }
 
+#[tokio::test]
+async fn mock_fallback_hides_api_key() {
+    let args = r#"{"model":"chat","mock_testing_fallbacks":true,"disable_fallbacks":true}"#;
+    let list = json(r#"[{"model":"backup","api_key":"private-override"}]"#);
+    let run = fallback_run(serde_json::from_str(args).unwrap(), list);
+    let message = ordinary(run, DOWN).await.answer.unwrap_err().to_string();
+    assert!(message.contains("Fallbacks="));
+    assert!(!message.contains("private-override"));
+}
+
 fn assert_attempt_metadata(attempt: &RequestMap, bucket: Option<&str>) {
     assert!(!attempt.contains_key("disable_fallbacks"));
     if let Some(key) = bucket {
@@ -443,7 +445,6 @@ fn assert_attempt_metadata(attempt: &RequestMap, bucket: Option<&str>) {
         assert!(!attempt.contains_key("litellm_metadata"));
     }
 }
-
 #[rstest]
 #[case::no_metadata(None)]
 #[case::metadata(Some("metadata"))]
@@ -860,7 +861,6 @@ const POLICY: &str = "content_policy_fallbacks";
 const GROUP_MAP: &str =
     r#"[{"primary":["a",{"model":"b","messages":[{"role":"user","content":"q"}]}]}]"#;
 const GROUP_TARGETS: &str = r#"["a",{"model":"b","messages":[{"role":"user","content":"q"}]}]"#;
-
 #[rstest]
 #[case::absent("primary", REGULAR, "null", (Mode::Absent, "null"))]
 #[case::empty_list("primary", REGULAR, "[]", UNRESOLVED)]

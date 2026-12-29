@@ -12,7 +12,9 @@ use betterlite_router::fallback_attempts::engine::{
 };
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::HopSource;
-use betterlite_router::fallback_attempts::targets::has_client_fallback_format;
+use betterlite_router::fallback_attempts::targets::{
+    has_client_fallback_format, target_model_group,
+};
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::fallback_plans::chains::{
     Candidate, InvalidList, Pending, bind_target, decode_target, restore_chains,
@@ -145,7 +147,9 @@ impl<'list> Found<'list> {
                 rows.push((raw.cloned(), OnceCell::new()));
             } else {
                 let decoded = decode_target(item, field)?;
-                keys.push(FallbackChainEntry::Target(decoded.0.clone()));
+                // Mock errors print the lookup keys, so keep credentials only in the execution target.
+                let model = target_model_group(&decoded.0).to_owned();
+                keys.push(FallbackChainEntry::Target(FallbackTarget::Model(model)));
                 rows.push((None, OnceCell::from(vec![Ok(decoded)])));
             }
         }
