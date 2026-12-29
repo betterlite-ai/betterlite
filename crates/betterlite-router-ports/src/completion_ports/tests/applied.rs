@@ -200,6 +200,41 @@ fn completion_timeouts_keep_startup_values_without_a_router() {
     assert!(effective.stream_timeout.is_none());
 }
 
+#[rstest]
+#[case::implicit(None, &[], false)]
+#[case::startup(Some(6000.0_f64), &[], true)]
+#[case::runtime(None, &[("timeout", "6000")], true)]
+#[tokio::test]
+async fn only_implicit_package_timeout_is_omitted(
+    #[case] initial: Option<f64>,
+    #[case] applied: &[(&str, &str)],
+    #[case] expected: bool,
+) {
+    let mut router = two_deployments();
+    Arc::get_mut(&mut router).unwrap().settings.timeout = initial;
+    install_applied(&router, applied);
+    let mut walk = cooled_walk(Arc::clone(&router), Arc::new(Services));
+    Arc::get_mut(&mut walk.config).unwrap().timeouts.timeout = TimeoutSeconds(6000.0_f64);
+    let target = Arc::new(Target::default());
+    let gateway = completion(
+        router,
+        Arc::clone(&target),
+        Arc::new(walk),
+        Arc::new(UnmanagedPrompts),
+    );
+    let request = chat_request("chat");
+    gateway
+        .completion(request.clone(), None, None)
+        .await
+        .unwrap();
+    gateway.acompletion(request, None, None).await.unwrap();
+    let value = expected.then(|| Json::Number(Number::from_f64(6000.0_f64).unwrap()));
+    let calls = lock(&target.seen);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].get("timeout"), value.as_ref());
+    assert_eq!(calls[1].get("timeout"), value.as_ref());
+}
+
 #[tokio::test]
 async fn applied_flags_route_only_the_matching_prefixed_tag() {
     assert!(Services.tag_policy().is_none());

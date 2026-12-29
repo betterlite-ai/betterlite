@@ -67,6 +67,7 @@ async fn selected_defaults(
     Arc::get_mut(&mut harness.router.parts).unwrap().clients = Arc::new(TestLookup);
     *lock(&harness.fallbacks.timeouts) = CompletionTimeouts {
         timeout: 12.0_f64,
+        explicit_timeout: true,
         stream_timeout: Some(20.0_f64),
         request_timeout: None,
     };
@@ -254,6 +255,7 @@ async fn router_timeout_precedence(
     let harness = Harness::new(options, deployment("group", "dep-model"));
     *lock(&harness.fallbacks.timeouts) = CompletionTimeouts {
         timeout: 12.0_f64,
+        explicit_timeout: true,
         request_timeout,
         stream_timeout,
     };
@@ -294,6 +296,7 @@ async fn invalid_router_timeout_cannot_select_param_default(#[case] sync: bool) 
         .await
         .unwrap_err();
     assert_eq!(error.to_string(), "the router timeout must be finite");
+    assert!(lock(&harness.router.counters).is_empty());
     assert!(lock(&harness.sync_target.seen).is_empty());
     assert!(lock(&harness.async_target.seen).is_empty());
 }
@@ -329,6 +332,7 @@ async fn empty_defaults_resolve_competing_timeouts(
     let harness = Harness::new(settings(), picked);
     *lock(&harness.fallbacks.timeouts) = CompletionTimeouts {
         timeout: 12.0_f64,
+        explicit_timeout: true,
         stream_timeout: Some(20.0_f64),
         request_timeout: None,
     };
@@ -337,6 +341,43 @@ async fn empty_defaults_resolve_competing_timeouts(
     let args = run(&harness, call, sync).await.unwrap();
     assert_eq!(args["timeout"], json(expected));
     assert!(!args.contains_key("metadata"));
+}
+
+#[rstest]
+#[case::ordinary(Some(12.0_f64), None, "12.0")]
+#[case::per_attempt(Some(12.0_f64), Some(4.0_f64), "4.0")]
+#[case::package_with_per_attempt(None, Some(4.0_f64), "4.0")]
+#[case::explicit_per_attempt(None, Some(6000.0_f64), "6000.0")]
+#[case::explicit_package_value(Some(6000.0_f64), None, "6000.0")]
+#[case::zero(Some(0.0_f64), None, "0.0")]
+#[tokio::test]
+async fn empty_defaults_keep_router_timeouts(
+    #[case] timeout: Option<f64>,
+    #[case] request_timeout: Option<f64>,
+    #[case] expected: &str,
+    #[values(true, false)] sync: bool,
+) {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    *lock(&harness.fallbacks.timeouts) = CompletionTimeouts {
+        timeout: timeout.unwrap_or(CompletionTimeouts::PACKAGE_DEFAULT.timeout),
+        explicit_timeout: timeout.is_some(),
+        request_timeout,
+        stream_timeout: None,
+    };
+    let args = run(&harness, chat_request("group"), sync).await.unwrap();
+    assert_eq!(args["timeout"], json(expected));
+    assert!(!args.contains_key("metadata"));
+}
+
+#[rstest]
+#[case::sync(true)]
+#[case::asynchronous(false)]
+#[tokio::test]
+async fn empty_defaults_keep_the_global_timeout(#[case] sync: bool) {
+    let harness = Harness::new(settings(), deployment("group", "dep-model"));
+    lock(&harness.fallbacks.timeouts).timeout = 8.5_f64;
+    let args = run(&harness, chat_request("group"), sync).await.unwrap();
+    assert_eq!(args["timeout"], json("8.5"));
 }
 
 #[rstest]
@@ -349,6 +390,10 @@ async fn empty_and_invalid_defaults(#[case] sync: bool) {
     let args = run(&plain, call.clone(), sync).await.unwrap();
     assert!(!args.contains_key("metadata"));
     assert!(!args.contains_key("timeout"));
+    let mut with_null = call.clone();
+    with_null.insert(String::from("timeout"), Json::Null);
+    let resolved = run(&plain, with_null, sync).await.unwrap();
+    assert_eq!(resolved["timeout"], json("6000.0"));
     let mut options = settings();
     options.default_litellm_params = object(&[("metadata", text("invalid"))]);
     let harness = Harness::new(options, deployment("group", "dep-model"));
@@ -356,6 +401,7 @@ async fn empty_and_invalid_defaults(#[case] sync: bool) {
     assert_eq!(error.to_string(), "the metadata default must be an object");
     assert_eq!(error.failed_deployment_id.as_deref(), Some("group"));
     assert_eq!(*lock(&harness.clients.updates), vec![String::from("group")]);
+    assert!(lock(&harness.router.counters).is_empty());
     assert!(lock(&harness.sync_target.seen).is_empty());
     assert!(lock(&harness.async_target.seen).is_empty());
 }
