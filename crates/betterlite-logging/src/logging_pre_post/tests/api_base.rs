@@ -128,8 +128,22 @@ use crate::logging_pre_post::masking::mask_api_base;
     "key=abc?def&next=/v1?input_cost_?per_token=1&region=eu",
     "key=*****&next=/v1?input_cost_?per_token=1&region=eu"
 )]
+#[case::nested_redirect(
+    "https://h/?next=/v1?redirect=/v2?Signature=abcd&region=eu",
+    "https://h/?next=/v1?redirect=/v2?Signature=*****&region=eu"
+)]
 fn redacts_credentials(#[case] api_base: &str, #[case] expected: &str) {
     assert_eq!(mask_api_base(api_base), expected);
+}
+
+#[test]
+fn masks_deeply_nested_query() {
+    let redirects = "next=/v1?".repeat(16_384);
+    let base = format!("https://h/?{redirects}Signature=abcd&region=eu");
+    assert_eq!(
+        mask_api_base(&base),
+        format!("https://h/?{redirects}Signature=*****&region=eu")
+    );
 }
 
 #[rstest]
