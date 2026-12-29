@@ -1,0 +1,12 @@
+name: mcp-rest-preview-tools-list-openapi-missing-file
+config: |-
+  model_list: []
+  general_settings: {master_key: sk-mcp-master}
+env: {ORACLE_CASE_GROUP: mcp-rest-preview-tools-list-openapi-missing-file}
+upstream: []
+request:
+  method: POST
+  path: /mcp-rest/test/tools/list
+  headers: {content-type: application/json, authorization: Bearer sk-mcp-master}
+  body: {transport: http, spec_path: test-missing-mcp-spec-8626.json}
+compare: {headers: [content-type], headers_present: [], upstream_headers: [], ignore: []}
