@@ -1,6 +1,6 @@
 import inspect
 import json
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Final, Protocol, TypeAlias
 
@@ -20,7 +20,6 @@ _Alias: TypeAlias = str | models.RouterModelGroupAliasItem
 
 
 class _Update(BaseModel):
-    routing_strategy: RoutingStrategy | str | None = None
     model_group_alias: dict[str, _Alias] | None = None
     tag_routing_prefix: str | None = None
 
@@ -154,29 +153,28 @@ class RouterCatalog:
             self.model_list, self.model_names, _ = _STATE.validate_json(self._catalog.attributes())
 
     def update_settings(self, **kwargs: InitValue | RoutingStrategy) -> None:
-        update = _Update.model_validate(kwargs)
-        rows = update.model_group_alias
-        pairs = [(k, list(rows.items()) if k == "model_group_alias" and rows is not None else v)
-                 for k, v in kwargs.items()]
-        values = {**self.get_settings(), _ARGS: self.routing_strategy_args}
-        strategy = settings.normalize_strategy(update.routing_strategy)
+        rows = _Update.model_validate(kwargs).model_group_alias
+        aliases = None if rows is None else list(rows.items())
+        pairs = [(name, aliases if name == "model_group_alias" else value)
+                 for name, value in kwargs.items()]
         with native_errors():
-            if _ARGS in kwargs:
-                args = _INFO.validate_python(kwargs[_ARGS])
-                seed = args if args == self.routing_strategy_args else self.routing_strategy_args
-                self._catalog.update_settings(to_json(((_ARGS, seed),) * 2).decode())  # No rebuild.
+            catalog, current = self._catalog, self.routing_strategy_args
             try:
-                self._catalog.update_settings(to_json(pairs).decode())
-            finally:
-                _, _, stored = _STATE.validate_json(self._catalog.attributes())
-                keys = list(kwargs)
-                if "routing_strategy" in kwargs and stored.routing_strategy != strategy:
-                    keys = keys[:keys.index("routing_strategy")]
-                raw: dict[str, JsonValue] = stored.model_dump(mode="json", include=set(keys))
-                values.update(raw)
-                self._apply_settings(_Attributes.model_validate(values), keys)
+                if _ARGS in kwargs:
+                    args = _INFO.validate_python(kwargs[_ARGS])
+                    seed = args if args == current else current
+                    catalog.update_settings(to_json(((_ARGS, seed),) * 2).decode())  # No rebuild.
+                catalog.update_settings(to_json(pairs).decode())
+            except NativeError:
+                self.model_list, self.model_names, cfg = _STATE.validate_json(catalog.attributes())
+                self._apply_settings(cfg, cfg.model_fields_set)
+                raise
+            _, _, stored = _STATE.validate_json(catalog.attributes())
+        values = {**self.get_settings(), _ARGS: current}
+        changes: dict[str, JsonValue] = stored.model_dump(mode="json", include=set(kwargs))
+        self._apply_settings(_Attributes.model_validate({**values, **changes}), kwargs)
 
-    def _apply_settings(self, cfg: _Attributes, keys: list[str]) -> None:
+    def _apply_settings(self, cfg: _Attributes, keys: Collection[str]) -> None:
         self.num_retries, self.allowed_fails = cfg.num_retries, cfg.allowed_fails
         self.timeout, self.cooldown_time = cfg.timeout, cfg.cooldown_time
         if "max_retries" in cfg.model_fields_set:
@@ -258,14 +256,16 @@ class RouterCatalog:
         cfg = _Attributes.model_validate(self, from_attributes=True)
         answer: dict[str, JsonValue | RetryPolicy] = cfg.model_dump(include=cfg.model_fields_set)
         answer.update(retry_policy=self.retry_policy, routing_groups=raw["routing_groups"])
-        if self.fallbacks is self._default_fallbacks and not self.fallbacks:
-            answer["fallbacks"] = None
-        if (context := self.context_window_fallbacks) is self._default_context and not context:
-            answer["context_window_fallbacks"] = None
-        match raw["routing_strategy_args"]:
+        for name, current, default in (
+            ("fallbacks", self.fallbacks, self._default_fallbacks),
+            ("context_window_fallbacks", self.context_window_fallbacks, self._default_context),
+        ):
+            if not current and (current is default or raw[name] is None):
+                answer[name] = None
+        match raw[_ARGS]:
             case str() as encoded if self.routing_strategy == "latency-based-routing":
-                answer["routing_strategy_args"] = JSON_OBJECT.validate_json(encoded)
-            case object():
+                answer[_ARGS] = JSON_OBJECT.validate_json(encoded)
+            case dict() | list() | str() | int() | float() | None:
                 pass
         return answer
 

@@ -254,7 +254,7 @@ class DeploymentCatalog:
         if "id" not in source:
             source["id"] = deployment_id(group, params) if first is None else first
         shared = source["id"]
-        info: dict[str, JsonValue] = {k: v for k, v in source.items() if v is not None}
+        info: dict[str, JsonValue] = {key: item for key, item in source.items() if item is not None}
         match organizations := [params.get("organization")]:
             case [list() as names]:
                 organizations = names

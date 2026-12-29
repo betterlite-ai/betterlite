@@ -50,9 +50,8 @@ class _InputRow(TypedDict):
     model_info: NotRequired[InstanceOf[Mapping[str, _Param]] | InstanceOf[models.ModelInfo] | None]
 
 
-_ROWS: Final[TypeAdapter[list[_InputRow]]] = TypeAdapter(
-    list[_InputRow], config=ConfigDict(hide_input_in_errors=True)
-)
+_HIDDEN: Final = ConfigDict(hide_input_in_errors=True)
+_ROWS: Final[TypeAdapter[list[_InputRow]]] = TypeAdapter(list[_InputRow], config=_HIDDEN)
 _Setting: TypeAlias = (
     InitValue | RoutingStrategy | models.AssistantsTypedDict | Sequence[_InputRow]
     | Sequence[models.GuardrailTypedDict] | Sequence[models.SearchToolTypedDict]
@@ -222,23 +221,25 @@ def _row_ids(row: _InputRow, ids: Counter[str], times: dict[str, int] | None) ->
 
 def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
     converters: dict[str, Callable[[CallValue], JsonValue]] = {
-        "logit_bias": table.logit_bias_value,
+        "logit_bias": table.logit_bias_value, "response_format": response_format_value,
         "metadata": table.metadata_value, "litellm_metadata": table.metadata_value,
-        "response_format": response_format_value,
         "request_timeout": arguments.timeout_value, "timeout": arguments.timeout_value,
     }
     fields: dict[str, JsonValue] = {}
     key = "default_litellm_params"
     try:
         for key, value in params.items():
-            match key, value:
-                case "mock_response", ModelResponseStream() | Exception():
-                    continue
-                case "mock_response", ModelResponse() as mock:
-                    fields[key] = _model_value(mock)
-                case object():
-                    convert = None if value is None else converters.get(key)
-                    fields[key] = JSON.validate_python(value) if convert is None else convert(value)
+            if key == "mock_response":
+                match mock := table.MOCK.validate_python(value):
+                    case ModelResponseStream() | Exception():
+                        continue
+                    case ModelResponse():
+                        fields[key] = _model_value(mock)
+                    case dict() | list() | str() | int() | float() | None:
+                        fields[key] = mock
+                continue
+            convert = None if value is None else converters.get(key)
+            fields[key] = JSON.validate_python(value) if convert is None else convert(value)
     except (TypeError, ValueError, UnsupportedCallArgumentError) as error:
         raise ValueError(f"Unsupported default_litellm_params.{key}") from error
     return fields
@@ -292,9 +293,8 @@ def settings_text(
     except TypeError as error:
         key = "settings"
         try:
-            for name, item in fields.items():
-                key = name
-                json.dumps(item, default=_model_value)
+            for key in fields:
+                json.dumps(fields[key], default=_model_value)
         except TypeError as cause:
             raise ValueError(f"Unsupported router setting {key}") from cause
         raise ValueError("Invalid router settings") from error

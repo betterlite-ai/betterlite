@@ -4,45 +4,33 @@ use super::{
 };
 
 #[test]
-fn catalog_alias_order() {
+fn catalog_fallback_weights() {
     Python::initialize();
     Python::attach(|py| {
         let mut catalog = fixture(py);
-        let ordered = r#"[["model_group_alias",[["zeta","red"],["alpha",{"model":"red","hidden":false}]]],["tag_routing_prefix","os.environ/BLUE:"]]"#;
-        catalog.update_settings(ordered).unwrap();
-        let names = catalog.model_names("null").unwrap();
-        assert_eq!(names, r#"["zeta","alpha","red"]"#);
-        let invalid = r#"[["tag_routing_prefix",7]]"#;
-        catalog.update_settings(invalid).unwrap_err();
-        let applied = catalog.target.data.live.router.applied_settings();
-        let prefix = applied.tag_routing_prefix.as_deref();
-        assert_eq!(prefix, Some("os.environ/BLUE:"));
-        let clear = r#"[["tag_routing_prefix",null],["model_group_alias",[["alpha","red"],["zeta","red"]]]]"#;
-        catalog.update_settings(clear).unwrap();
-        let reset = catalog.target.data.live.router.applied_settings();
-        assert_eq!(reset.tag_routing_prefix.as_deref(), Some(""));
-        let reordered = catalog.model_names("null").unwrap();
-        assert_eq!(reordered, r#"["alpha","zeta","red"]"#);
+        catalog.add_deployment(&ROW.replace("blue", "red")).unwrap();
+        let settings =
+            r#"[["fallbacks",[{"*":["red"]}]],["model_group_alias",{"nick":"missing"}]]"#;
+        catalog.update_settings(settings).unwrap();
+        let body = r#"{"model":"nick","request_kwargs":{"_router_weights":{"nick":{"a":1},"missing":{"b":1},"red":{"a":1}}}}"#;
+        let direct = catalog.available_deployment(py, body).unwrap();
+        assert_eq!(direct, catalog.deployment(r#""a""#).unwrap());
+        let fallback = select_async(&catalog, body).unwrap();
+        assert_eq!(fallback, catalog.deployment(r#""b""#).unwrap());
+        let groups = r#"[["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"usage-based-routing"}]]]"#;
+        catalog.update_settings(groups).unwrap();
+        assert_eq!(select_async(&catalog, body).unwrap(), fallback);
+        let excluded =
+            r#"{"model":"nick","request_kwargs":{"_excluded_deployment_ids":["a","b"]}}"#;
+        let error = select_async(&catalog, excluded).unwrap_err();
+        let details: LimitDetails = decode(&rate_limit_message(py, &error)).unwrap();
+        assert_eq!(details.0, "red");
+        assert_eq!(details.4, ["a", "b"]);
+        assert_mapped(py, &mut catalog, body, &direct, &fallback);
     });
 }
 
-#[test]
-fn catalog_admin_name() {
-    Python::initialize();
-    Python::attach(|py| {
-        let mut catalog = fixture(py);
-        let private = r#"{"model_name":"blue","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"c","team_id":"team","team_public_model_name":"public"}}"#;
-        let row = catalog.add_deployment(private).unwrap();
-        let missing = r#"{"model":"public","request_kwargs":{"metadata":{"user_api_key_auth":{"user_role":"proxy_admin"}}}}"#;
-        assert_eq!(catalog.available_deployment(py, missing).unwrap(), row);
-        let error = select_async(&catalog, missing).unwrap_err();
-        assert!(error.to_string().contains("RouterRateLimitError"));
-        let named = missing.replace(r#""metadata""#, r#""model":"public","metadata""#);
-        assert_eq!(select_async(&catalog, &named).unwrap(), row);
-    });
-}
-
-pub(super) fn assert_mapped(
+fn assert_mapped(
     py: Python<'_>,
     catalog: &mut NativeRouterCatalog,
     body: &str,

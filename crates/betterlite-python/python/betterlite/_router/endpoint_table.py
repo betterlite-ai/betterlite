@@ -12,7 +12,7 @@ from betterlite import _native
 from betterlite._completion import arguments as completion_args
 from betterlite._completion.arguments import JSON, JSON_OBJECT, CallValue
 from betterlite._completion.completion import MODEL
-from betterlite._endpoints.payload import FILE_KEY, plain_value
+from betterlite._endpoints.payload import FILE_KEY, is_json_container, plain_value
 from betterlite._responses import stream as responses
 from betterlite._router import calls
 from betterlite._text.stream import TextCompletionStreamWrapper
@@ -34,6 +34,8 @@ Answer: TypeAlias = (
 BIAS: Final[TypeAdapter[dict[int | str, JsonValue]]] = TypeAdapter(dict[int | str, JsonValue])
 Metadata: TypeAlias = MutableMapping[str, object]
 METADATA: Final[TypeAdapter[Metadata]] = TypeAdapter(InstanceOf[Metadata])
+_Mock = InstanceOf[u.ModelResponseStream] | InstanceOf[Exception] | InstanceOf[u.ModelResponse]
+MOCK: Final[TypeAdapter[_Mock | JsonValue]] = TypeAdapter(_Mock | JsonValue)
 TextValue: TypeAlias = CallValue | dict[int, int]
 Reply_co = TypeVar("Reply_co", covariant=True)
 Mode = TypeVar("Mode", Literal[True], Literal[False])
@@ -135,14 +137,14 @@ def text_arguments(kwargs: dict[str, TextValue]) -> dict[str, CallValue]:
     for key, value in kwargs.items():
         if key == "logit_bias" and value is not None:
             arguments[key] = logit_bias_value(value)
-        elif completion_args.is_response_format_class(value):
-            arguments[key] = value
-        else:
+        elif is_json_container(value):
             match value:
                 case dict():
                     arguments[key] = JSON_OBJECT.validate_python(value, strict=True)
-                case object():
+                case list():
                     arguments[key] = value
+        else:
+            arguments[key] = value
     arguments["_litellm_drop_params"] = betterlite.drop_params
     return arguments
 
@@ -249,14 +251,14 @@ class BoundCall:
             if direct and "response_headers" not in (data := calls.FAILURE.validate_json(str(exc))):
                 if (kind := data["type"]) == "AuthenticationError":
                     raise OpenAIError("Missing credentials for moderation") from exc
-                match data:
-                    case {"body": {"type": "TypeError"}, "message": message}:
+                message = data.get("message")
+                match data.get("body"):
+                    case {"type": "TypeError"} if message is not None:
                         raise TypeError(message) from exc
-                    case {"type": "Timeout" | "APIConnectionError", "message": url}:
-                        exception = APITimeoutError if kind == "Timeout" else APIConnectionError
-                        raise exception(request=Request("POST", url)) from exc
-                    case object():
-                        pass
+                    case list() | dict() | bool() | float() | str() | int() | None:
+                        if message is not None and kind in {"Timeout", "APIConnectionError"}:
+                            error = APITimeoutError if kind == "Timeout" else APIConnectionError
+                            raise error(request=Request("POST", message)) from exc
             raise calls.router_error(exc) from exc
         return answer_from(self.call_type, raw, kwargs)
 
