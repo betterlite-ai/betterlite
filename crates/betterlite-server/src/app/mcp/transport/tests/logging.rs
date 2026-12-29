@@ -9,8 +9,10 @@ use betterlite_logging::registry::{
 };
 use betterlite_models::decisions::Json;
 use indexmap::IndexMap;
+use uuid::Uuid;
 
 use super::{READER_CALL, master_key_config, mount_reader, send, state_for, text};
+use crate::app::mcp::{rest::tools::Ports, state::McpState};
 use crate::proxy_logging::{state::callbacks::install_hooks_service, testing::RecordingProxyHooks};
 use crate::state::ServerState;
 
@@ -32,6 +34,10 @@ impl CallbackLogger for BlockingCallback {
         call: McpToolHookCall<'_>,
     ) -> Result<Option<McpPostCallResponse>, LoggerError> {
         assert!(call.kwargs.contains_key("mcp_tool_call_metadata"));
+        assert_eq!(
+            call.kwargs.get("litellm_call_id"),
+            Some(&Json::Text(Uuid::nil().to_string()))
+        );
         let [Json::Object(content)] = call.original.content.as_slice() else {
             panic!("expected one upstream content block");
         };
@@ -80,6 +86,15 @@ fn install_loggers(state: &ServerState) -> (Arc<RecordingProxyHooks>, Arc<Blocki
 async fn logs_blocked_tool_once() {
     let state = state_for(&master_key_config());
     let (hooks, callback) = install_loggers(&state);
+    let mcp = McpState::shared(&state);
+    let _backend = Ports::with_call_id(
+        Arc::clone(&mcp),
+        Arc::clone(&state),
+        Arc::clone(mcp.upstream.as_ref().unwrap()),
+        Uuid::nil,
+    )
+    .unwrap()
+    .share();
     let (app, mut tasks) = mount_reader(&state).await;
     let response = send(&app, "/mcp/", READER_CALL).await;
     assert_eq!(response.status(), StatusCode::OK);

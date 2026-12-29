@@ -46,7 +46,6 @@ use betterlite_server_mcp::mcp::upstream_client::{Caller, ClientRequest as Reque
 use secrecy::ExposeSecret as _;
 use std::{fmt::Display, sync::Arc};
 use url::Url;
-use uuid::Uuid;
 
 fn failure<E>(error: E) -> Error
 where
@@ -197,7 +196,7 @@ impl GatewayBackend for Ports {
         let data = callback_data(call.request_data);
         let payload = convert(&data).map_err(failure)?;
         let mut state = factory
-            .logging_state("call_mcp_tool", &Uuid::new_v4().to_string(), &payload)
+            .logging_state("call_mcp_tool", &(self.call_id)().to_string(), &payload)
             .map_err(failure)?;
         state.start_time = call.start_time;
         let environment = setup_environment(state.model.clone(), &data);

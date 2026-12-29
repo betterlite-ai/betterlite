@@ -55,6 +55,7 @@ use std::sync::{Arc, PoisonError};
 use tokio::runtime::Handle;
 use tokio::sync::Mutex;
 use tokio_util::task::LocalPoolHandle;
+use uuid::Uuid;
 
 pub(in crate::app::mcp) struct Ports {
     index: Mutex<SemanticTextIndex>,
@@ -68,6 +69,7 @@ pub(in crate::app::mcp) struct Ports {
     scan: ScanSettings,
     alerts: CatalogAlerts,
     hooks: Arc<ProxyLoggingHooks>,
+    call_id: fn() -> Uuid,
     limits: CallLimits,
 }
 impl Ports {
@@ -133,9 +135,21 @@ impl Ports {
         state: &Arc<ServerState>,
         upstream: &Arc<McpUpstream>,
     ) -> Option<Self> {
-        let callers = mcp.identity.callers.as_ref().ok()?;
-        let sections = &state.config.sections;
+        Self::with_call_id(
+            Arc::clone(mcp),
+            Arc::clone(state),
+            Arc::clone(upstream),
+            Uuid::new_v4,
+        )
+    }
+
+    fn discovery(
+        mcp: &McpState,
+        state: &ServerState,
+        upstream: &McpUpstream,
+    ) -> Option<Discovery<LiveClients>> {
         let registry = &mcp.core.registry;
+        let settings = &state.config.sections.mcp_discovery;
         let clients = LiveClients {
             upstream: Arc::clone(&upstream.clients),
             runtime: Arc::clone(&upstream.runtime),
@@ -146,20 +160,28 @@ impl Ports {
             },
             local: LocalPoolHandle::new(1),
         };
+        Some(Discovery {
+            clients,
+            lists: Lists::new(settings, Arc::new(TokioClock)).ok()?,
+            prefixes: registry.prefixes.clone(),
+        })
+    }
+
+    pub(in crate::app::mcp) fn with_call_id(
+        mcp: Arc<McpState>,
+        state: Arc<ServerState>,
+        upstream: Arc<McpUpstream>,
+        call_id: fn() -> Uuid,
+    ) -> Option<Self> {
+        let callers = mcp.identity.callers.as_ref().ok()?;
         Some(Self {
             index: Mutex::default(),
             agent_index: AgentSearchIndex::default(),
             skill_index: SkillSearchIndex::default(),
-            discovery: Discovery {
-                clients,
-                lists: Lists::new(&sections.mcp_discovery, Arc::new(TokioClock)).ok()?,
-                prefixes: registry.prefixes.clone(),
-            },
-            state: Arc::clone(state),
-            mcp: Arc::clone(mcp),
-            upstream: Arc::clone(upstream),
+            discovery: Self::discovery(&mcp, &state, &upstream)?,
             sources: Arc::clone(&callers.sources),
-            scan: scan_settings(state),
+            call_id,
+            scan: scan_settings(&state),
             alerts: CatalogAlerts::default(),
             limits: CallLimits::default(),
             hooks: Arc::new(ProxyLoggingHooks {
@@ -167,6 +189,9 @@ impl Ports {
                 policies: Arc::clone(&state.shared.policies.policies),
                 premium_user: state.shared.proxy_logging.premium_user(),
             }),
+            state,
+            mcp,
+            upstream,
         })
     }
 }

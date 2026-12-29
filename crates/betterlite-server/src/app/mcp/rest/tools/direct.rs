@@ -11,7 +11,6 @@ use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure;
 use crate::app::mcp::identity::access::registry::snapshot;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
 use betterlite_mcp::registry::servers::ServerRegistry;
 use betterlite_mcp::registry::tool_owner::ToolOwners;
@@ -22,7 +21,6 @@ use betterlite_mcp::server_utils::env_vars::MCPMissingUserEnvVarsError;
 use betterlite_mcp::server_utils::prefixes::{PrefixPolicy, iter_known_server_prefixes};
 use betterlite_models::decisions::Json;
 use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
-use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 use betterlite_server_mcp::mcp::catalog_guard::headers::HeaderSanitizeContext;
 use betterlite_server_mcp::mcp::ops_execution::call::CallToolRequest;
 use betterlite_server_mcp::mcp::ops_execution::error::{ExecutionError, InternalError};
@@ -51,7 +49,25 @@ impl From<&ExecutionError<RestAccessError>> for ToolCallFailure {
             ExecutionError::Cancelled => Self::from_log(LogError::Cancelled),
             ExecutionError::Log(log) => Self::from_log(log.clone()),
             ExecutionError::Access(access) => Self::from_access(access.clone()),
-            ExecutionError::Internal { error_type, source } => rest_internal(error_type, source),
+            ExecutionError::Internal { error_type, source } => {
+                if let InternalError::Call(call) = source
+                    && let CallError::Environment(EnvError::Missing(missing)) = call.as_ref()
+                {
+                    return Self::missing_user_env_vars(MCPMissingUserEnvVarsError {
+                        server_id: missing.server_id.clone(),
+                        server_name: missing.server_name.clone(),
+                        missing: missing.missing.clone(),
+                        setup_url: missing.setup_url.clone(),
+                    });
+                }
+                if let InternalError::Serialization(json) = source {
+                    return Self::Serialization(Arc::clone(json));
+                }
+                Self::Internal {
+                    error_type: error_type.clone(),
+                    message: source.to_string(),
+                }
+            }
             failure @ (ExecutionError::Http { .. } | ExecutionError::PreCheck(_)) => {
                 match failure.http_response() {
                     Some(response) => Self::Http {
@@ -68,78 +84,21 @@ impl From<&ExecutionError<RestAccessError>> for ToolCallFailure {
 
 // Only transport calls turn these failures into MCP tool results. REST needs the original headers.
 pub(super) fn tool_failure(error: ExecutionError<RestAccessError>) -> GatewayError {
-    let response = match error {
-        ExecutionError::Http { response, .. } => response,
-        ExecutionError::PreCheck(_) => {
-            let Some(response) = error.http_response() else {
-                return GatewayError::from(error);
-            };
-            response
+    let failure = ToolCallFailure::from(&error);
+    if let ToolCallFailure::Http { status, detail, .. } = failure {
+        GatewayError::Http { status, detail }
+    } else if let ToolCallFailure::MissingUserEnvVars(details) = failure {
+        GatewayError::Other {
+            error_type: "MCPMissingUserEnvVarsError".to_owned(),
+            message: details.message,
         }
-        ExecutionError::Guardrail(hook) | ExecutionError::Log(LogError::Guardrail(hook)) => {
-            let ProxyHookError::Http { status, .. } = hook else {
-                return GatewayError::Guardrail(hook);
-            };
-            return http_failure(status, ToolCallFailure::from(hook));
-        }
-        ExecutionError::Access(access @ RestAccessError::Http { status, .. }) => {
-            return http_failure(status, ToolCallFailure::from_access(access));
-        }
-        ExecutionError::Internal { ref source, .. } => {
-            let Some(details) = missing_env(source) else {
-                return GatewayError::from(error);
-            };
-            return GatewayError::Other {
-                error_type: "MCPMissingUserEnvVarsError".to_owned(),
-                message: details.to_string(),
-            };
-        }
-        ExecutionError::UpstreamAuth(_)
-        | ExecutionError::Access(RestAccessError::Port(_))
-        | ExecutionError::Cancelled
-        | ExecutionError::Log(_) => return GatewayError::from(error),
-    };
-    GatewayError::Http {
-        status: response.status,
-        detail: response.detail,
-    }
-}
-
-fn missing_env(source: &InternalError) -> Option<&MCPMissingUserEnvVarsError> {
-    let InternalError::Call(call) = source else {
-        return None;
-    };
-    let CallError::Environment(EnvError::Missing(details)) = call.as_ref() else {
-        return None;
-    };
-    Some(details)
-}
-
-fn rest_internal(error_type: &str, source: &InternalError) -> ToolCallFailure {
-    if let Some(missing) = missing_env(source) {
-        return ToolCallFailure::missing_user_env_vars(MCPMissingUserEnvVarsError {
-            server_id: missing.server_id.clone(),
-            server_name: missing.server_name.clone(),
-            missing: missing.missing.clone(),
-            setup_url: missing.setup_url.clone(),
-        });
-    }
-    if let InternalError::Serialization(json) = source {
-        return ToolCallFailure::Serialization(Arc::clone(json));
-    }
-    ToolCallFailure::Internal {
-        error_type: error_type.to_owned(),
-        message: source.to_string(),
-    }
-}
-
-fn http_failure(status: u16, failure: ToolCallFailure) -> GatewayError {
-    let detail = if let ToolCallFailure::Http { detail, .. } = failure {
-        detail
+    } else if let ExecutionError::Guardrail(hook) | ExecutionError::Log(LogError::Guardrail(hook)) =
+        error
+    {
+        GatewayError::Guardrail(hook)
     } else {
-        JsonValue::Null
-    };
-    GatewayError::Http { status, detail }
+        GatewayError::from(error)
+    }
 }
 
 // B4728 logs the final result. Execution adds server and cost metadata for the post-call guardrails.
@@ -150,8 +109,6 @@ impl From<&RequestData> for Details<'_> {
         Self(Mutex::new(callback_data(data)), OnceCell::new(), None)
     }
 }
-type Time = DateTime<FixedOffset>;
-#[async_trait]
 impl ToolCallLog for Details<'_> {
     fn set_tool_metadata(&self, metadata: &StandardLoggingMcpToolCall, model: &str) {
         if let Some(log) = self.2 {
@@ -170,8 +127,24 @@ impl ToolCallLog for Details<'_> {
         }
         self.1.get()
     }
+}
+
+struct ExecutionLog<'log> {
+    details: Details<'log>,
+    callbacks: Log<'log>,
+}
+
+type Time = DateTime<FixedOffset>;
+#[async_trait]
+impl ToolCallLog for ExecutionLog<'_> {
+    fn set_tool_metadata(&self, metadata: &StandardLoggingMcpToolCall, model: &str) {
+        self.details.set_tool_metadata(metadata, model);
+    }
+    fn call_details(&self) -> Option<&RequestData> {
+        self.details.call_details()
+    }
     fn suppress_completed_success(&self) {
-        if let Some(log) = self.2 {
+        if let Some(log) = self.callbacks {
             log.suppress_completed_success();
         }
     }
@@ -181,13 +154,13 @@ impl ToolCallLog for Details<'_> {
         start: Time,
         end: Time,
     ) -> Result<CallToolResult, LogError> {
-        match self.2 {
+        match self.callbacks {
             Some(log) => log.post_mcp_tool_call_hook(result, start, end).await,
             None => Ok(result),
         }
     }
     async fn record(&self, record: CallRecord<'_>, start: Time, end: Time) -> Result<(), LogError> {
-        if let Some(log) = self.2 {
+        if let Some(log) = self.callbacks {
             log.record(record, start, end).await?;
         }
         Ok(())
@@ -199,7 +172,7 @@ impl ToolCallLog for Details<'_> {
         auth: &UserAPIKeyAuth,
         route: &str,
     ) -> Result<(), LogError> {
-        if let Some(log) = self.2 {
+        if let Some(log) = self.callbacks {
             log.post_call_failure(failure, data, auth, route).await?;
         }
         Ok(())
@@ -217,19 +190,28 @@ pub(super) enum Invocation<'call> {
     Direct(Call<'call>),
     Logged(CallToolRequest<'call>),
 }
+
+fn execution_log<'call, 'log>(
+    input: &Invocation<'call>,
+    log: Log<'log>,
+) -> (ExecutionLog<'log>, &'call str, Option<&'call str>) {
+    let (data, root, client_ip, callbacks) = match input {
+        Invocation::Direct(call) => (call.request_data, call.root_path, call.client_ip, None),
+        Invocation::Logged(call) => (call.request_data, call.root_path, call.client_ip, log),
+    };
+    let mut details = Details::from(data);
+    details.2 = log;
+    (ExecutionLog { details, callbacks }, root, client_ip)
+}
+
 pub(super) async fn execute(
     ports: &Ports,
     input: Invocation<'_>,
     log: Log<'_>,
     progress: Option<&dyn ProgressSink>,
 ) -> Reply {
-    let (request_data, root_path, client_ip) = match &input {
-        Invocation::Direct(call) => (call.request_data, call.root_path, call.client_ip),
-        Invocation::Logged(call) => (call.request_data, call.root_path, call.client_ip),
-    };
+    let (logging, root_path, client_ip) = execution_log(&input, log);
     let registry = &ports.mcp.core.registry;
-    let mut details = Details::from(request_data);
-    details.2 = log;
     let store = rows(ports).map_err(ExecutionError::Access)?;
     let cipher = &registry.parts.cipher;
     let db = store.as_ref().map(|rows| Database { rows, cipher });
@@ -247,7 +229,7 @@ pub(super) async fn execute(
         local: Local { ports, failure },
         warm_up: WarmUp(ports, root_path, client_ip),
         post: Post(ports, hooks.logger.as_deref()),
-        log: details,
+        log: logging,
         byok: byok(ports, db.as_ref(), root_path),
         access: ports,
         hooks: Some(hooks.as_ref()),
