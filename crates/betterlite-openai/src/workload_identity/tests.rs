@@ -136,6 +136,7 @@ fn oauth_response_metadata() {
     };
     assert_eq!(error.request_id.as_deref(), Some("exchange-id"));
     assert_eq!(error.name, None);
+    assert_eq!(serde_json::to_string(&error).unwrap(), "null");
     assert_eq!(error.error_type.as_deref(), Some(""));
     assert_eq!(error.param, None);
     assert_eq!(error.code.as_deref(), Some("code-only"));
@@ -216,11 +217,11 @@ async fn no_auth_replay(
     let provider = Script::replying(vec![answer(status, "{}")]);
     let mut request = moderation();
     request.headers.remove(AUTHORIZATION);
-    for &value in headers {
-        request
-            .headers
-            .append(AUTHORIZATION, HeaderValue::from_static(value));
-    }
+    request.headers.extend(
+        headers
+            .iter()
+            .map(|&value| (AUTHORIZATION, HeaderValue::from_static(value))),
+    );
     let response = fixture
         .credentials
         .send_with_auth_retry(enabled.then_some(&config), provider.as_ref(), request)

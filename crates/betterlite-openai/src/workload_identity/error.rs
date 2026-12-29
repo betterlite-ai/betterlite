@@ -1,7 +1,7 @@
 use std::io;
 
 use betterlite_http::proxy::transport_error::TransportError;
-use serde::{Serialize, Serializer};
+use serde::Serialize;
 use thiserror::Error;
 
 use crate::credentials::CredentialsError;
@@ -27,20 +27,19 @@ pub enum TokenFileError {
     TooLarge { path: String, limit: usize },
 }
 
-#[derive(Debug)]
+// The exchange's "error" on the wire is still just the OAuth error name.
+#[derive(Debug, Serialize)]
+#[serde(transparent)]
 pub struct OAuthDetails {
     pub name: Option<String>,
+    #[serde(skip)]
     pub error_type: Option<String>,
+    #[serde(skip)]
     pub param: Option<String>,
+    #[serde(skip)]
     pub code: Option<String>,
+    #[serde(skip)]
     pub request_id: Option<String>,
-}
-
-// The exchange's "error" on the wire is still just the OAuth error name.
-impl Serialize for OAuthDetails {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.name.serialize(serializer)
-    }
 }
 
 #[derive(Debug, Error)]
