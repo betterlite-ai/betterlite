@@ -1,5 +1,32 @@
 #![cfg(test)]
 
+use async_trait::async_trait;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_context::call_context::{CallContext, CallInputs};
+use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
+use betterlite_core::dispatch::video_create_character::execute;
+use betterlite_core::operation::video_create_character::{Routing, VideoCreateCharacterRequest};
+use betterlite_models::decisions::Json;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::GenericOutcome;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_completion::types::AttemptScope;
+use betterlite_sdk::router_video::{GenericDispatch, RouterVideo};
+use betterlite_server_base::auth_context::testing::caller_through_key_stage;
+use std::sync::Mutex;
+use std::time::SystemTime;
+use uuid::Uuid;
+
+use super::{
+    JsonValue, Object, character_fixture, character_model, check_upstream, mounted_character, sdk,
+    send,
+};
+use crate::app::inference::video_runtime::VideoRuntime;
+use crate::app::pass_through::llm_pipeline::views::RouteViews;
+use crate::routes::tests::empty_config;
+use axum::http::StatusCode;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -127,10 +154,10 @@ pub(super) async fn finish(server: Serving) -> Result<Captured, FixtureError> {
 
 #[tokio::test]
 async fn direct_character_key() {
-    use super::{CREATE, form, request, send};
+    use super::{CREATE, form, request};
     use crate::routes::tests::state_in;
     use axum::body::Body;
-    use axum::http::{Method, StatusCode};
+    use axum::http::Method;
 
     let upstream = serve(
         reply("200 OK", &[("content-type", "application/json")], HERO),
@@ -171,8 +198,8 @@ async fn direct_character_key() {
 #[case::removed_token("")]
 #[tokio::test]
 async fn changed_azure_destination(#[case] initial: &str) {
-    use super::{GET, request, send};
-    use axum::http::{Method, StatusCode};
+    use super::{GET, request};
+    use axum::http::Method;
 
     let upstream = serve(
         reply("200 OK", &[("content-type", "application/json")], HERO),
@@ -216,4 +243,124 @@ model_list:
             .contains("authorization: bearer ambient")
     );
     assert!(!wire.head.contains("stored"));
+}
+
+struct SelectionFlag;
+
+#[async_trait]
+impl GenericDispatch for SelectionFlag {
+    async fn dispatch(
+        &self,
+        kind: VideoCallKind,
+        request: RequestMap,
+        _scope: &AttemptScope,
+    ) -> Result<GenericOutcome, GenericError> {
+        assert_eq!(kind, VideoCallKind::CreateCharacter);
+        let selected = request.get("specific_deployment");
+        Ok(GenericOutcome::Json(Json::Bool(
+            selected == Some(&Json::Bool(true)),
+        )))
+    }
+}
+
+// Observe the argument where RouterVideo hands the production dispatch to generic selection.
+pub(super) async fn specific_flag(runtime: &VideoRuntime, model: &str) -> bool {
+    let context = CallContext::start(CallInputs {
+        now: || SystemTime::UNIX_EPOCH,
+        id: Uuid::nil,
+        deadline: None,
+        privacy: false,
+    });
+    let mut fields = Object::new();
+    fields.insert("model".to_owned(), JsonValue::from(model));
+    let request = VideoCreateCharacterRequest {
+        args: VideoCallArgs {
+            fields,
+            uploads: Vec::new(),
+            specific_deployment: false,
+        },
+        team_id: None,
+        admin: true,
+        user_model: None,
+        direct: Arc::new(sdk::Calls {
+            server: state_for(&empty_config()),
+            logging: Mutex::new(None),
+        }),
+        routing: Some(Routing {
+            view: Arc::<RouteViews>::clone(&runtime.view),
+            calls: Arc::new(RouterVideo::new(Arc::new(SelectionFlag))),
+        }),
+    };
+    let VideoReply::Json(JsonValue::Bool(flag)) = execute(request, &context).await.unwrap() else {
+        panic!("character dispatch did not reach selection")
+    };
+    flag
+}
+
+fn sibling_routes(second_team: &str) -> (Router, Serving) {
+    let (mut config, upstream) = character_fixture();
+    let mut sibling = config.model_list.first().unwrap().clone();
+    sibling.model_name = "m2".to_owned();
+    sibling.model_info.id = Some("dep2".to_owned());
+    config.model_list.push(sibling);
+    let server = state_for(&config);
+    let mut parts = RouterParts::from_config(&config, false, RouterConstruction::default());
+    let [first, second] = parts.entries.as_mut_slice() else {
+        panic!("expected both internal groups")
+    };
+    first
+        .litellm_params
+        .insert("api_key".to_owned(), Json::Text("paused".to_owned()));
+    first
+        .model_info
+        .insert("blocked".to_owned(), Json::Bool(true));
+    for (row, team) in [(first, "owner"), (second, second_team)] {
+        row.model_info
+            .insert("team_id".to_owned(), Json::Text(team.to_owned()));
+        row.model_info.insert(
+            "team_public_model_name".to_owned(),
+            Json::Text("public".to_owned()),
+        );
+    }
+    let (app, _runtime) = mounted_character(server, parts);
+    (app, upstream)
+}
+
+#[rstest]
+#[case::owner(r#"{"team_id":"owner"}"#)]
+#[case::admin(r#"{"user_role":"proxy_admin"}"#)]
+#[tokio::test]
+async fn healthy_sibling(#[case] caller: &str) {
+    let (app, upstream) = sibling_routes("owner");
+    let mut call = character_model("public");
+    call.extensions_mut()
+        .insert(caller_through_key_stage(caller));
+    let _response = send(app, call, StatusCode::OK).await;
+    check_upstream(upstream, "POST /videos/characters", true).await;
+}
+
+#[tokio::test]
+async fn ambiguous_public_name() {
+    let (app, upstream) = sibling_routes("other");
+    let mut call = character_model("public");
+    call.extensions_mut()
+        .insert(caller_through_key_stage(r#"{"user_role":"proxy_admin"}"#));
+    let (_headers, body) = send(app, call, StatusCode::BAD_REQUEST).await;
+    assert_eq!(
+        body.pointer("/error/type").unwrap(),
+        "invalid_request_error"
+    );
+    assert_eq!(body.pointer("/error/param"), Some(&JsonValue::Null));
+    assert_eq!(body.pointer("/error/code").unwrap(), "400");
+    assert!(
+        body.pointer("/error/message")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .contains("multiple teams")
+    );
+    assert!(matches!(
+        finish(upstream).await,
+        Err(FixtureError::NoRequest)
+    ));
 }

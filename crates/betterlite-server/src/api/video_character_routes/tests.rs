@@ -26,6 +26,7 @@ use std::sync::Arc;
 use crate::app::inference::pre_call::pre_call_step;
 use crate::app::inference::video_runtime::VideoRuntime;
 use crate::proxy_router::router::ProxyRouter;
+use crate::state::ServerState;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode};
@@ -693,6 +694,11 @@ fn routed_character(team: Option<&str>, blocked: bool) -> (Router, Serving, Vide
         );
     }
     info.insert("blocked".to_owned(), Json::Bool(blocked));
+    let (app, runtime) = mounted_character(server, parts);
+    (app, provider, runtime)
+}
+
+fn mounted_character(server: Arc<ServerState>, parts: RouterParts) -> (Router, VideoRuntime) {
     assert!(
         server
             .shared
@@ -708,7 +714,6 @@ fn routed_character(team: Option<&str>, blocked: bool) -> (Router, Serving, Vide
     };
     (
         super::mount(ready(Some(Arc::new(routes))).boxed().shared()),
-        provider,
         runtime,
     )
 }
@@ -733,6 +738,8 @@ async fn specific_and_blocked(
     let (app, upstream, runtime) = routed_character(None, blocked);
     assert_eq!(runtime.resolve("dep1").unwrap().as_deref(), Some("m1"));
     assert!(runtime.view.deployment_names_has("openai/sora-2"));
+    let flag = upstream::specific_flag(&runtime, model).await;
+    assert_eq!(flag, model == "openai/sora-2");
     let mut call = character_model(model);
     call.extensions_mut().insert(master_caller());
     let _answer = send(app, call, expected).await;

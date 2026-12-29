@@ -217,6 +217,8 @@ fn args(specific_deployment: bool) -> VideoCallArgs {
 #[case::group(r#"{"team_id":"other"}"#, "cinema", false)]
 #[case::specific("{}", "openai/sora-2", false)]
 #[case::id("{}", "fixed", false)]
+#[case::foreign_id(r#"{"team_id":"other"}"#, "fixed", false)]
+#[case::owner_id(r#"{"team_id":"studio"}"#, "fixed", true)]
 #[tokio::test]
 async fn deployment_team_boundary(#[case] team: &str, #[case] model: &str, #[case] allowed: bool) {
     let upstream = serve(

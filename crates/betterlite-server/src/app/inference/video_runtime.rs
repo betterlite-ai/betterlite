@@ -18,11 +18,9 @@ use betterlite_core::operation::video_content::{Direct, VideoContentRequest};
 use betterlite_error::error::{ErrorClass, ErrorContext, details::ApiDetails};
 use betterlite_models::decisions::Json;
 use betterlite_openai::videos::VideoOptions;
-use betterlite_router::deployment_catalog::scope::{across_teams, all_deployments};
 use betterlite_router::deployment_credentials::selection::is_deployment_blocked;
 use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
 use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::types::AttemptScope;
@@ -156,30 +154,6 @@ enum Access {
     Unscoped,
 }
 
-impl Access {
-    // The generic selector accepts a group name, while the proxy view preserves the public name.
-    fn select_group(&self, view: &RouteViews, model: &mut String) -> Result<(), GenericError> {
-        if !view.team_public_model_names_has(model) {
-            return Ok(());
-        }
-        let Some(router) = view.views.handle.get() else {
-            return Ok(());
-        };
-        let catalog = router.catalog_snapshot();
-        let rows = match self {
-            Self::Team(team) => all_deployments(&catalog, model, Some(team)),
-            Self::Admin if !view.model_names_has(model) => {
-                across_teams(&catalog, model).map_err(|error| plain_error(&error.to_string()))?
-            }
-            Self::Admin | Self::Unscoped => return Ok(()),
-        };
-        if let Some(row) = rows.first() {
-            model.clone_from(&row.model_name);
-        }
-        Ok(())
-    }
-}
-
 fn unavailable(model: &str, status: u16) -> GenericError {
     let context = ErrorContext {
         message: format!("No active deployment for {model}"),
@@ -199,7 +173,7 @@ impl GenericDispatch for Bound {
     async fn dispatch(
         &self,
         kind: VideoCallKind,
-        mut request: RequestMap,
+        request: RequestMap,
         scope: &AttemptScope,
     ) -> Result<GenericOutcome, GenericError> {
         let access = match &self.team {
@@ -207,9 +181,8 @@ impl GenericDispatch for Bound {
             None if scope.caller.as_deref().is_some_and(auth_is_proxy_admin) => Access::Admin,
             None => Access::Unscoped,
         };
-        if let Some(Json::Text(model)) = request.get_mut("model") {
+        if let Some(Json::Text(model)) = request.get("model") {
             self.admission(model)?;
-            access.select_group(&self.runtime.view, model)?;
         }
         let executor = VideoCallExecutor {
             kind,
