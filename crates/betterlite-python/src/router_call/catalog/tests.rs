@@ -441,6 +441,8 @@ fn catalog_selection_controls() {
     let options = request.request_kwargs.unwrap();
     assert_eq!(options.authority().team_id, Some("one"));
     assert!(options.authority().proxy_admin);
+    let ordinary: Selection = decode(&json.replace("proxy_admin", "user")).unwrap();
+    assert!(!ordinary.request_kwargs.unwrap().authority().proxy_admin);
     assert_eq!(options.excluded.unwrap(), ["a"]);
     assert_eq!(options.skipped.unwrap(), ["b"]);
     assert_eq!(options.routing_strategy.as_deref(), Some("simple-shuffle"));
@@ -670,6 +672,9 @@ fn catalog_fallback_weights() {
         catalog.update_settings(chain).unwrap();
         assert_eq!(catalog.available_deployment(py, body).unwrap(), fallback);
         assert_eq!(select_async(&catalog, body).unwrap(), direct);
+        let mapped = r#"{"model":"nick","model_alias_map":{"red":"green"},"request_kwargs":{"_router_weights":{"red":{"a":1},"missing":{"b":1},"green":{"a":1}}}}"#;
+        assert_eq!(catalog.available_deployment(py, mapped).unwrap(), direct);
+        assert_eq!(select_async(&catalog, mapped).unwrap(), direct);
     });
 }
 

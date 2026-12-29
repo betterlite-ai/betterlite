@@ -2,7 +2,7 @@ import inspect
 import json
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from typing import Final, TypeAlias
+from typing import Final, Protocol, TypeAlias
 
 from pydantic import BaseModel, JsonValue, TypeAdapter
 from pydantic_core import to_json
@@ -14,7 +14,7 @@ from betterlite._router import settings
 from betterlite._router.calls import FAILURE, Messages, native_errors, router_error
 from betterlite.types import router as models
 from betterlite.types.router import CatalogRow, Deployment, RetryPolicy
-from betterlite.types.utils.base import InitValue
+from betterlite.types.utils.base import Dumpable, InitValue
 
 
 class _Attributes(BaseModel):
@@ -36,7 +36,11 @@ class _Attributes(BaseModel):
     tag_routing_prefix: str | None
 
 
-_Bucket: TypeAlias = Mapping[str, BaseModel | JsonValue]
+class _Span(Protocol):
+    def is_recording(self) -> bool: ...
+
+
+_Bucket: TypeAlias = Mapping[str, BaseModel | JsonValue | _Span]
 _Request: TypeAlias = Mapping[str, JsonValue | _Bucket | models.RoutingStrategy | set[str]]
 _Limit: TypeAlias = tuple[str, float, bool, list[str], list[str]]
 _Rows: TypeAlias = list[dict[str, JsonValue]]
@@ -71,14 +75,24 @@ def _selection_errors() -> Iterator[None]:
 def _selection(model: str, messages: Messages | None, inputs: str | list[JsonValue] | None,
                request: _Request, *, specific: bool | None) -> str:
     options = dict(request)
+    auth = "user_api_key_auth"
     for name in ("metadata", "litellm_metadata"):
         match request.get(name):
-            case Mapping() as bucket if (key := bucket.get("user_api_key_auth")) is not None:
-                data = to_json(key, include={"models", "team_models"})
-                options[name] = {**bucket, "user_api_key_auth": JSON_OBJECT.validate_json(data)}
+            case Mapping() as bucket:
+                fields: dict[str, BaseModel | JsonValue | _Span] = dict(bucket)
+                fields.pop("litellm_parent_otel_span", None)
+                if (key := fields.get(auth)) is not None:
+                    match key:
+                        case Dumpable():
+                            keep = {"models", "team_models", "user_role"}
+                        case object():
+                            keep = {"models", "team_models"}
+                    fields[auth] = JSON_OBJECT.validate_json(to_json(key, include=keep))
+                options[name] = fields
             case object():
                 pass
     payload: dict[str, JsonValue | _Request] = {
+        "model_alias_map": betterlite.model_alias_map,
         "disable_token_counter": betterlite.disable_token_counter,
         "messages": None if messages is None else messages_value(list(messages)),
         "model": model, "input": inputs, "specific_deployment": specific, "request_kwargs": options,
@@ -88,6 +102,18 @@ def _selection(model: str, messages: Messages | None, inputs: str | list[JsonVal
 
 class RouterCatalog:
     _native_router: NativeRouter
+    _ready = False
+
+    @property
+    def retry_policy(self) -> RetryPolicy | None:
+        return self._retry_policy
+
+    @retry_policy.setter
+    def retry_policy(self, value: RetryPolicy | None) -> None:
+        if self._ready:
+            self.update_settings(retry_policy=value)
+        else:
+            self._retry_policy = value
 
     @property
     def routing_strategy_args(self) -> dict[str, JsonValue] | None:
@@ -95,11 +121,15 @@ class RouterCatalog:
 
     @routing_strategy_args.setter
     def routing_strategy_args(self, value: dict[str, JsonValue] | None) -> None:
+        if self._ready:
+            self.update_settings(routing_strategy_args=value)
+            return
         # This is the last catalog field set before apply_default_settings can open a reader.
         self._strategy_args = value
         cfg = _Attributes.model_validate(self, from_attributes=True)
         data = cfg.model_dump_json(exclude_unset=True)
         self._catalog = NativeRouterCatalog(self._native_router, data)
+        self._ready = True
 
     @contextmanager
     def _change(self) -> Iterator[NativeRouterCatalog]:
@@ -119,7 +149,7 @@ class RouterCatalog:
                 self.enable_tag_filtering = cfg.enable_tag_filtering
                 self.enable_weighted_failover = cfg.enable_weighted_failover
                 self.tag_routing_prefix, self.retry_after = cfg.tag_routing_prefix, cfg.retry_after
-                self.routing_strategy, self.retry_policy = cfg.routing_strategy, cfg.retry_policy
+                self.routing_strategy, self._retry_policy = cfg.routing_strategy, cfg.retry_policy
                 regular, context = cfg.fallbacks, cfg.context_window_fallbacks
                 self.fallbacks = [] if regular is None else regular
                 self.context_window_fallbacks = [] if context is None else context

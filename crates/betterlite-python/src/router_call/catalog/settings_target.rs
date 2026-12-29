@@ -1,11 +1,10 @@
 use super::{Arc, BTreeMap, DeploymentSpec, Display, Edit, JsonValue, Live, NativeRouter};
 use super::{PyResult, SelectorArgs, Serialize, Strategy, checked, decode};
-use betterlite_config::sections::{Section as _, deployment_catalog::Raw};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::lar1_routing::{strategy::Lar1Strategy, thresholds::ThresholdArgs};
-use betterlite_router::model_catalog_lookup::alias::{AliasMap, from_config};
+use betterlite_router::model_catalog_lookup::alias::{AliasMap, AliasTarget};
 use betterlite_router::model_catalog_lookup::{cache::CacheClear as _, lookup::CatalogLookup};
 use betterlite_router::router_runtime_settings::error::RouterSettingsError;
 use betterlite_router::router_runtime_settings::target::RouterSettingsTarget;
@@ -238,14 +237,23 @@ struct Confidence {
     high: Option<Decimal>,
 }
 fn aliases(value: &JsonValue) -> Update<AliasMap> {
-    let key = "model_group_alias";
-    let fields = BTreeMap::from([(key, value)]);
-    let doc = serde_json::to_value(BTreeMap::from([("router_settings", fields)]));
-    let decoded = doc.and_then(Raw::deserialize);
-    let raw = decoded.map_err(|error| failure(key, &error))?;
-    let config = raw.convert(&BTreeMap::new());
-    let parsed = config.map_err(|error| failure(key, &error))?;
-    Ok(from_config(&parsed.model_group_alias))
+    let raw = Option::<JsonObject>::deserialize(value)
+        .map_err(|error| failure("model_group_alias", &error))?;
+    let mut result = AliasMap::new();
+    for (name, target) in raw.unwrap_or_default() {
+        let alias = match target {
+            Json::Text(text) => AliasTarget::Name(text),
+            Json::Object(mut item) => AliasTarget::Item {
+                model: item.shift_remove("model"),
+                hidden: item.shift_remove("hidden"),
+            },
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => {
+                AliasTarget::Unsupported(target)
+            }
+        };
+        result.insert(name, alias);
+    }
+    Ok(result)
 }
 pub(super) fn resolved(aliases: &AliasMap) -> BTreeMap<String, String> {
     let entries = aliases.iter();

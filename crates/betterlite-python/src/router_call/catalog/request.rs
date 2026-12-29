@@ -4,6 +4,7 @@ use betterlite_config::sections::router_weights::Weights;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::{Json as Field, Object};
 use betterlite_router::deployment_catalog::error::CatalogLookupError as Lookup;
+use betterlite_router::deployment_catalog::types::Authority;
 use betterlite_router::lar1_routing::metadata::Lar1Metadata;
 use betterlite_router::model_group_info::fields::text_list;
 use betterlite_router::model_group_usage::access_filter::KeyGrants;
@@ -23,6 +24,8 @@ pub(super) struct Selection {
     pub(super) model: String,
     #[serde(default)]
     pub(super) disable_token_counter: bool,
+    #[serde(default)]
+    pub(super) model_alias_map: BTreeMap<String, String>,
     pub(super) messages: Option<Vec<Json>>,
     pub(super) input: Option<Json>,
     pub(super) specific_deployment: Option<bool>,
@@ -30,7 +33,6 @@ pub(super) struct Selection {
 }
 #[derive(Default, Deserialize)]
 pub(super) struct Options {
-    pub(super) input: Option<Json>,
     instructions: Option<String>,
     tools: Option<Vec<Json>>,
     system: Option<Json>,
@@ -66,19 +68,29 @@ impl Options {
             team_models: names("team_models"),
         })
     }
-    pub(super) fn team(&self) -> Option<&str> {
-        ["metadata", "litellm_metadata"].iter().find_map(|name| {
-            let fields = self.prompt.get(*name)?.as_object()?;
-            let team = fields.get("user_api_key_team_id")?.as_str();
-            team.filter(|id| !id.is_empty())
-        })
+    pub(super) fn authority(&self) -> Authority<'_> {
+        let mut buckets = ["metadata", "litellm_metadata"]
+            .into_iter()
+            .filter_map(|name| self.prompt.get(name)?.as_object());
+        let principal = buckets
+            .clone()
+            .find_map(|fields| fields.get("user_api_key_auth")?.as_object());
+        let role = principal.and_then(|key| key.get("user_role")?.as_str());
+        let team_id = buckets.find_map(|fields| {
+            let id = fields.get("user_api_key_team_id")?.as_str();
+            id.filter(|value| !value.is_empty())
+        });
+        Authority {
+            team_id,
+            proxy_admin: role == Some("proxy_admin"),
+        }
     }
     pub(super) fn metadata(&self) -> Result<Lar1Metadata, PyErr> {
         let fields = self.prompt.get("metadata").and_then(Field::as_object);
         let lar1 = fields.and_then(|metadata| metadata.get("lar1"));
         let bytes = checked(lar1.map(serde_json::to_vec).transpose())?;
-        let value = bytes.as_deref().map(Lar1Metadata::from_request_metadata);
-        Ok(value.unwrap_or_default())
+        let values = bytes.as_deref().map(Lar1Metadata::from_request_metadata);
+        Ok(values.unwrap_or_default())
     }
     pub(super) fn inputs(&mut self, messages: Option<Vec<Json>>, input: Option<Json>) -> Facts {
         Facts {
@@ -152,8 +164,7 @@ pub(super) async fn count(live: &Live, facts: &Facts, mode: Strategy) -> Count {
     let (text, messages) = (facts.input.clone(), facts.messages.clone().map(Json::List));
     run_count(&live.admission, &live.waiters, live.timeout, move || {
         let input = BTreeMap::from([("text", text), ("messages", messages)]);
-        let payload = serde_json::to_value(input).ok()?;
-        let wire = TokenRequestWire::deserialize(payload).ok()?;
+        let wire = TokenRequestWire::deserialize(serde_json::to_value(input).ok()?).ok()?;
         let request = wire.request(None);
         get_runtime().block_on(counter.count(&request)).ok()
     })
@@ -161,14 +172,6 @@ pub(super) async fn count(live: &Live, facts: &Facts, mode: Strategy) -> Count {
 }
 pub(super) async fn select_healthy(view: &View, ctx: Context<'_>, sync: bool) -> Reply {
     let (model, rows) = (ctx.model_group, ctx.deployments);
-    let request = ctx.route.request;
-    let named = !request.specific_deployment && !view.snapshot.model_names.contains(request.model);
-    let pinned = !sync && view.options.pinned == Some(true);
-    if let [row] = rows
-        && (pinned || (named && row.id() == Some(request.model)))
-    {
-        return encode(&row.to_json());
-    }
     let mode = ctx.resolution.strategy;
     let supported = mode != Strategy::Lar1 && (!sync || mode != Strategy::CostBasedRouting);
     if supported && let Some(selector) = Selector::of(mode) {
@@ -185,8 +188,8 @@ pub(super) fn limit(view: &View, model: &str, sync: bool) -> Reply {
     let services = &view.data.live.services;
     let key = if sync { view.common() } else { model };
     let lookup = view.data.lookup(&view.snapshot);
-    let items = lookup.get_model_ids(Some(key), false);
-    let ids = checked(text_list(&Json::List(items), "model_ids"))?;
+    let items = Json::List(lookup.get_model_ids(Some(key), false));
+    let ids = checked(text_list(&items, "model_ids"))?;
     let delay = services.min_cooldown(&ids);
     let body = encode(&(model, delay, false, services.cooldown_list(), ids))?;
     Err(native(Payload::plain("RouterRateLimitError", body)))

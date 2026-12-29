@@ -7,7 +7,7 @@ use betterlite_config::types::RouterFallback;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
-use betterlite_router::deployment_catalog::types::{Authority, CandidateView};
+use betterlite_router::deployment_catalog::types::CandidateView;
 use betterlite_router::deployment_catalog::{lookup::CatalogResolver, scope::litellm_model};
 use betterlite_router::fallback_attempts::targets::target_model_group;
 use betterlite_router::lar1_routing::strategy::{Lar1Strategy, pick, sync_deployment};
@@ -42,12 +42,13 @@ pub(super) struct View {
     fallbacks: Vec<RouterFallback>,
     model: String,
     lar1: Lar1Strategy,
-    pub(super) options: Options,
+    options: Options,
     facts: RequestFacts,
     specific: bool,
     strategy: Strategy,
     tags: TagRouter,
-    fallback: OnceCell<String>,
+    named: OnceCell<String>,
+    global: BTreeMap<String, String>,
     mismatch: OnceCell<TagRoutingError>,
 }
 impl CandidateView for View {
@@ -65,6 +66,9 @@ impl CandidateView for View {
         Some(rows)
     }
     fn filter_access_groups(&self, model: &str, deployments: Rows, team_id: Option<&str>) -> Rows {
+        if !deployments.is_empty() {
+            drop(self.named.set(model.to_owned()));
+        }
         let [auth, sdk] = ["metadata", "litellm_metadata"].map(|key| self.options.grants(key));
         let grants = access::AccessFilterRequest {
             model,
@@ -80,13 +84,11 @@ impl CandidateView for View {
     fn filter_reserved(&self, deployments: Rows, team_id: Option<&str>) -> Pool {
         let now = self.data.live.clock.now().to_utc();
         let zones = &self.data.live.timezones;
-        reserved_deployments(self.common(), &deployments, team_id, now, zones)
+        reserved_deployments(self.source(), &deployments, team_id, now, zones)
     }
     fn default_fallback(&self) -> Option<String> {
         let target = first_default_fallback(&self.fallbacks)?;
-        let name = target_model_group(target).to_owned();
-        drop(self.fallback.set(name.clone()));
-        Some(name)
+        Some(target_model_group(target).to_owned())
     }
     fn inferred_provider(&self, model: &str) -> Option<String> {
         (self.data.live.router.inferred)(model)
@@ -150,7 +152,8 @@ impl Picker {
                 disabled: request.disable_token_counter,
                 data: data.clone(),
                 tags: TagRouter { policy },
-                fallback: OnceCell::new(),
+                named: OnceCell::new(),
+                global: request.model_alias_map,
                 mismatch: OnceCell::new(),
                 lar1: target.lar1.clone(),
                 facts: options.inputs(request.messages, request.input),
@@ -170,11 +173,10 @@ impl Picker {
         let text = view.options.routing_strategy.as_deref();
         let override_strategy = text.map_or(StrategyOverride::Absent, StrategyOverride::Text);
         let groups = &self.groups;
-        let scope = RoutingScope { groups, shadowing };
         let mut routing = StrategyRoute {
             dispatch: &mut self.dispatch,
             override_strategy,
-            scope,
+            scope: RoutingScope { groups, shadowing },
         };
         let delegated = matches!(view.strategy, UsageBasedRouting | ProviderBudgetRouting);
         let sync = synchronous || delegated;
@@ -189,13 +191,13 @@ impl Picker {
         let lookup = CatalogResolver {
             catalog: &view.snapshot,
             model_group_alias: &view.aliases,
-            model_alias_map: &BTreeMap::new(),
+            model_alias_map: &view.global,
             view,
         };
         let request = view.request(sync);
         let context = view.context(&request, sync);
         let resolved = pipeline::prepare(&lookup, &context, &mut routing)
-            .map_err(|error| routing_error(view.common(), &error))?;
+            .map_err(|error| routing_error(view.source(), &error))?;
         if sync {
             choice = Some(choose(&mut routing, view.group(true))?);
         }
@@ -203,18 +205,11 @@ impl Picker {
     }
     async fn run(mut self, resolved: Resolved, choice: Option<Resolution>, sync: bool) -> Reply {
         let view = &mut self.view;
-        let mode = choice.as_ref().map_or(view.strategy, |plan| plan.strategy);
-        if !view.disabled {
-            view.facts.input_token_count = count(&view.data.live, &view.facts, mode).await?;
-        }
         if sync {
             view.facts.tools.clear();
         }
-        let input = view.facts.input.take();
-        view.facts.input = input.or_else(|| view.options.input.take());
         let request = view.request(sync);
-        let context = view.context(&request, sync);
-        let rows = match healthy::pool(&context, resolved).await {
+        let rows = match healthy::pool(&view.context(&request, sync), resolved).await {
             Ok(rows) => rows,
             Err(RoutingError::NoDeployment(error)) => return limit(view, &error.model, false),
             Err(error) => {
@@ -225,10 +220,22 @@ impl Picker {
         let Some(resolution) = choice.as_ref() else {
             return view.classify(&rows);
         };
+        let named = !view.specific && !view.snapshot.model_names.contains(&view.model);
+        let pinned = !sync && view.options.pinned == Some(true);
+        if let [row] = rows.as_slice()
+            && (pinned || (named && row.id() == Some(view.model.as_str())))
+        {
+            return encode(&row.to_json());
+        }
+        let mode = resolution.strategy;
+        if !(view.disabled || sync && mode == Strategy::CostBasedRouting) {
+            view.facts.input_token_count = count(&view.data.live, &view.facts, mode).await?;
+        }
+        let dispatch_request = view.request(sync);
         let selector = StrategyContext {
             deployments: &rows,
             model_group: if sync { view.group(true) } else { &view.model },
-            route: &context,
+            route: &view.context(&dispatch_request, sync),
             dispatch: &mut self.dispatch,
             resolution,
         };
@@ -237,9 +244,15 @@ impl Picker {
 }
 impl View {
     pub(super) fn common(&self) -> &str {
+        match self.named.get() {
+            Some(name) => self.global.get(name).unwrap_or(name),
+            None => self.source(),
+        }
+    }
+    fn source(&self) -> &str {
         let (name, db) = (&self.model, &self.snapshot);
         let id = db.id_index.get(name);
-        let common = self.fallback.get().or_else(|| self.aliases.get(name));
+        let common = self.named.get().or_else(|| self.aliases.get(name));
         match (self.specific, id.and_then(|index| db.models.get(*index))) {
             (true, _) => name,
             (false, Some(row)) if !db.model_names.contains(name) => litellm_model(row),
@@ -275,10 +288,7 @@ impl View {
         RouteRequest {
             model: &self.model,
             facts: &self.facts,
-            authority: Authority {
-                team_id: options.team(),
-                proxy_admin: false,
-            },
+            authority: options.authority(),
             environment: self.data.live.config.environment.as_deref(),
             specific_deployment: self.specific,
             affinity: None,
