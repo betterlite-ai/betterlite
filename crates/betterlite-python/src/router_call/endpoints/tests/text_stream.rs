@@ -95,8 +95,7 @@ async fn endpoint_buffered_usage(
     Python::initialize();
     let body = text_stream_body(&reports.concat(), separate_stop);
     let server = complete_sse(&body);
-    let model = "openai/gpt-3.5-turbo-instruct";
-    let assembly = endpoint_assembly(model, &format!("http://{}/v1", server.address));
+    let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", server.address));
     let complete = matches!(output, TextReply::Complete);
     let args = format!(
         r#"{{"model":"g","prompt":"cat","stream":true,"complete_response":{complete}{options}}}"#
@@ -109,8 +108,8 @@ async fn endpoint_buffered_usage(
         arguments(&upstream.body).get("stream_options"),
         arguments(&args).get("stream_options")
     );
-    assert_endpoint_attempt(&router, model, false, AttemptLeg::Async).await;
-    let tokens = router.caches.counters.read(&endpoint_keys(model).tpm);
+    assert_endpoint_attempt(&router, TEXT_MODEL, false, AttemptLeg::Async).await;
+    let tokens = router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm);
     assert_eq!(tokens.unwrap_or_default(), expected);
 }
 
@@ -188,10 +187,8 @@ async fn endpoint_direct_text_stream() {
     assert!(!last.contains_key("usage"));
     let upstream = server.finish().unwrap();
     assert!(upstream.head.contains("Bearer sk-test"));
-    assert_eq!(
-        arguments(&upstream.body).get("stream"),
-        Some(&Json::Bool(true))
-    );
+    let sent = arguments(&upstream.body);
+    assert_eq!(sent.get("stream"), Some(&Json::Bool(true)));
 }
 
 async fn assert_no_text_attempt(router: &NativeRouter) {
@@ -670,6 +667,17 @@ enum TextTail {
     Limited,
 }
 
+async fn send_slow_limit(socket: &mut AsyncSocket) {
+    let head = b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+    socket.write_all(head).await.unwrap();
+    let body = br#"{"error":{"message":"rate limit reached","type":"rate_limit_error"}}"#;
+    for chunk in body.chunks(24) {
+        socket.write_all(chunk).await.unwrap();
+        sleep(Duration::from_millis(600)).await;
+    }
+    socket.shutdown().await.unwrap();
+}
+
 async fn send_text_tail(socket: &mut AsyncSocket, tail: TextTail) {
     use flate2::{Compression, write::GzEncoder};
     use std::io::Write as _;
@@ -721,14 +729,7 @@ async fn endpoint_text_stream_deadline(#[case] tail: TextTail) {
         let mut buf = [0_u8; 4096];
         assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
         if matches!(tail, TextTail::Limited) {
-            let head = b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
-            socket.write_all(head).await.unwrap();
-            let body = br#"{"error":{"message":"rate limit reached","type":"rate_limit_error"}}"#;
-            for chunk in body.chunks(24) {
-                socket.write_all(chunk).await.unwrap();
-                sleep(Duration::from_millis(600)).await;
-            }
-            socket.shutdown().await.unwrap();
+            send_slow_limit(&mut socket).await;
         } else {
             send_text_tail(&mut socket, tail).await;
         }
@@ -978,10 +979,9 @@ async fn endpoint_text_stream_http_facts() {
     let client = sdk.unwrap().unwrap();
     let data =
         serde_json::from_str(r#"{"stream":true,"model":"instruct","prompt":"cat"}"#).unwrap();
-    let response = client.create(&data).await.unwrap();
     let RawCompletion::Stream {
         status, mut body, ..
-    } = response
+    } = client.create(&data).await.unwrap()
     else {
         panic!("expected HTTP stream")
     };
