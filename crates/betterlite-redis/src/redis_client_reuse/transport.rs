@@ -173,10 +173,9 @@ impl RedisTransport {
         if let Some(source) = self.initializer.as_deref() {
             let entry = self.entry()?;
             let (client, target) = entry.open(self, source).await?;
-            let (record, _healthy) = node_record(&client, target).await?;
             return Ok(LivePubSubClient {
                 client,
-                record,
+                record: target.clone(),
                 factory: Arc::clone(&self.factory),
             });
         }
@@ -225,7 +224,7 @@ impl RedisTransport {
 }
 
 // An unaggregated PING identifies a primary for a separate INFO or RESP2 subscription socket.
-async fn node_record(
+pub(super) async fn node_record(
     client: &LiveAsyncClient,
     record: &RedisClient,
 ) -> Result<(RedisClient, bool), ClientReuseError> {

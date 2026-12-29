@@ -6,8 +6,8 @@ deviations:
   - what: Concurrent callers share one cluster connection initialization. The dynamic_startup_nodes flag does not change redis-rs discovery or retries.
     why: The shared client serializes opening, and redis-rs governs topology refresh.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L868-L874
-  - what: Cluster publish uses driver routing, and subscribe uses an advertised primary or the first seed if the primary probe fails.
-    why: The port selects the subscription address from redis-rs primary PING replies.
+  - what: Cluster publish uses driver routing. Subscribing selects an advertised primary or falls back to the first seed if the primary probe fails.
+    why: Only subscription needs a direct endpoint from the driver's primary PING replies.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L303
   - what: Health probes share the driver's max_connections budget with commands. At capacity, requests wait for a permit.
     why: redis-rs multiplexes requests on each node connection and enforces its own concurrency limit.

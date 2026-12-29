@@ -415,8 +415,11 @@ async fn live_cluster_routes_reads_with_the_driver(
     tasks.shutdown().await;
 }
 
+#[rstest]
+#[case::warm_publish(false)]
+#[case::subscription(true)]
 #[tokio::test]
-async fn live_rotated_pubsub_reaches_the_advertised_owner() {
+async fn live_rotated_pubsub_reaches_the_advertised_owner(#[case] listen: bool) {
     let (mut tasks, sync_port) = working_cluster().await;
     let seed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let owner = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -429,17 +432,20 @@ async fn live_rotated_pubsub_reaches_the_advertised_owner() {
         &[None, Some(&active), None, next, next, next],
     );
     let config = params(r#"{"host":"127.0.0.1","socket_timeout":0.5}"#);
-    let serve = serve_pubsub(&seed, &owner, primary);
+    let serve = serve_pubsub(&seed, &owner, primary, listen);
     let publish = async {
-        let cache = warmed_usage_redis(&config, &wiring(), &secrets)
+        let cache = build_usage_redis(&config, &wiring(), &secrets)
             .await
             .unwrap();
+        assert!(cache.admin.ping(None).await.unwrap());
         let client = cache.transport.pubsub_client().await.unwrap();
         assert_eq!(
             client.publish("channel", "message").await.unwrap(),
             i64::from(primary)
         );
-        let _subscription = client.subscribe(&["channel".to_owned()]).await.unwrap();
+        if listen {
+            let _subscription = client.subscribe(&["channel".to_owned()]).await.unwrap();
+        }
     };
     timeout(Duration::from_secs(3), join(serve, publish))
         .await
@@ -448,16 +454,24 @@ async fn live_rotated_pubsub_reaches_the_advertised_owner() {
     tasks.shutdown().await;
 }
 
-async fn serve_pubsub(seed: &TcpListener, owner: &TcpListener, primary: u16) {
+async fn serve_pubsub(seed: &TcpListener, owner: &TcpListener, primary: u16, listen: bool) {
     let slots = format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{primary}\r\n");
     answer_slots(seed, &slots).await;
-    let mut commands = negotiated(owner, None, None).await;
-    let publish = next_cluster_command(&mut commands).await.unwrap();
+    let mut commands = await_command(owner, "PING").await;
+    commands.send(b"+PONG\r\n".to_vec()).await.unwrap();
+    answer_held_ping(&mut commands).await;
+    // The cluster is warm. Its next command must be PUBLISH.
+    let frame = commands.next().await.unwrap().unwrap();
+    let publish = from_redis_value::<Vec<String>>(frame).unwrap();
     assert_eq!(publish, ["PUBLISH", "channel", "message"]);
     commands
         .send(format!(":{primary}\r\n").into_bytes())
         .await
         .unwrap();
+    if !listen {
+        return;
+    }
+    answer_held_ping(&mut commands).await;
     let mut subscription = negotiated(owner, None, None).await;
     let subscribe = next_cluster_command(&mut subscription).await.unwrap();
     assert_eq!(subscribe, ["SUBSCRIBE", "channel"]);

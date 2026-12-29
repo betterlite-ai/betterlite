@@ -8,6 +8,7 @@ use tokio::runtime::Handle;
 use tokio::time;
 
 use super::error::ClientReuseError;
+use super::transport::node_record;
 use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::cluster::ClusterClient;
 use crate::redis_client_factories::fields::ConnectionFields;
@@ -41,7 +42,7 @@ impl LivePubSubClient {
         channels: &[String],
     ) -> Result<LiveSubscription, ClientReuseError> {
         let factory = Arc::clone(&self.factory);
-        let record = self.record.clone();
+        let (record, _healthy) = node_record(&self.client, &self.record).await?;
         let endpoint = Handle::current()
             .spawn_blocking(move || factory.blocking_endpoint(&record))
             .await
