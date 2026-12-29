@@ -22,6 +22,9 @@ description: >-
   fixed on the way gets a docs/deviations/B10649.yaml entry with a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-provider/src/prepared.rs"
+    - "crates/betterlite-provider/src/hosted_platform_dispatch/gateway.rs"
+    - "crates/betterlite-provider/src/hosted_platform_dispatch/gateway/chat.rs"
     - "crates/betterlite-server/src/routes/completions/bridge.rs"
     - "crates/betterlite-server/src/routes/completions/streaming.rs"
     - "crates/betterlite-server/src/routes/completions/tests/call_hooks.rs"
