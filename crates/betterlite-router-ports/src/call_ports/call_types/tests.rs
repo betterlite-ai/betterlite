@@ -2,6 +2,7 @@
 
 mod responses_resume;
 mod search_walk;
+mod weighted_passthrough;
 
 use super::responses::{Launcher, ResponsesAdapter, Source, whole_response};
 use super::search::SearchAdapter;

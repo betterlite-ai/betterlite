@@ -7,6 +7,7 @@ from typing_extensions import NotRequired, TypedDict
 from betterlite import exceptions
 from betterlite._native import NativeError
 from betterlite.exceptions._http import Request, Response
+from betterlite.exceptions._openai_base import APIError, APIStatusError
 
 
 class ErrorPayload(TypedDict):
@@ -16,10 +17,17 @@ class ErrorPayload(TypedDict):
     llm_provider: NotRequired[str | None]
     model: NotRequired[str | None]
     body: NotRequired[JsonValue]
+    sdk_body: NotRequired[dict[str, JsonValue]]
     headers: NotRequired[dict[str, str] | None]
+    response_headers: NotRequired[dict[str, str]]
 
 
 ERROR_PAYLOAD: Final[TypeAdapter[ErrorPayload]] = TypeAdapter(ErrorPayload)
+
+
+class SdkAPIError(exceptions.APIError):
+    response: Response
+
 
 # B5659's NativeError JSON carries the exception class name as `type`, so the table maps that name
 EXCEPTION_TYPES: Final[dict[str, type[BaseException]]] = {
@@ -82,12 +90,27 @@ def _body_content(value: JsonValue) -> bytes | None:
 
 
 def _response(payload: ErrorPayload) -> Response:
+    headers = (
+        payload["response_headers"] if "response_headers" in payload else payload.get("headers")
+    )
+    body = payload["sdk_body"] if "sdk_body" in payload else payload.get("body")
     return Response(
         status_code=_status_value(payload.get("status_code")),
         request=Request(method="POST", url="https://api.openai.com/v1"),
-        headers=payload.get("headers"),
-        content=_body_content(payload.get("body")),
+        headers=headers,
+        content=_body_content(body),
     )
+
+
+def _apply_sdk_body(error: BaseException, response: Response, body: dict[str, JsonValue]) -> None:
+    match error:
+        case APIStatusError():
+            APIStatusError.__init__(error, error.message, response=response, body=body)
+        case exceptions.Timeout() | SdkAPIError():
+            APIError.__init__(error, error.message, response.request, body=body)
+            error.response = response
+        case object():
+            pass
 
 
 # one dispatch over the native error types: each class is built with its own constructor's fields
@@ -111,10 +134,14 @@ def _build_error(payload: ErrorPayload) -> BaseException:
         case "UnprocessableEntityError":
             error = exceptions.UnprocessableEntityError(message, model, provider, response)
         case "Timeout":
-            error = exceptions.Timeout(message, model, provider, headers=headers)
+            error = exceptions.Timeout(
+                message, model, provider, headers=headers,
+                exception_status_code=payload.get("status_code"),
+            )
         case "RateLimitError":
             error = exceptions.RateLimitError(
-                message, provider, model, headers=headers, body=body
+                message, provider, model, headers=headers, body=body,
+                response=response if "response_headers" in payload else None,
             )
         case "BudgetExceededError":
             error = exceptions.BudgetExceededError(
@@ -147,7 +174,8 @@ def _build_error(payload: ErrorPayload) -> BaseException:
                 message=message, llm_provider=provider, model=model, body=body
             )
         case "APIError":
-            error = exceptions.APIError(
+            error_class = SdkAPIError if "sdk_body" in payload else exceptions.APIError
+            error = error_class(
                 status_code=_status_value(payload.get("status_code")),
                 message=message,
                 llm_provider=provider,
@@ -170,6 +198,8 @@ def _build_error(payload: ErrorPayload) -> BaseException:
             pass
     if error is None:
         raise UnknownNativeError(payload["type"])
+    if "sdk_body" in payload:
+        _apply_sdk_body(error, response, payload["sdk_body"])
     return error
 
 

@@ -149,7 +149,8 @@ pub(crate) fn database_document(text: &str, database_url: &str) -> Result<String
     }
     document.general_settings.database_url = Some(database_url.to_owned());
     document.general_settings.disable_prisma_schema_update = Some(true);
-    serde_saphyr::to_string(&document).map_err(OracleError::GeneratedConfigSerialize)
+    // Both YAML readers accept JSON, whose serializer preserves arbitrary-precision numbers as scalars.
+    serde_json::to_string(&document).map_err(OracleError::Json)
 }
 
 mod tests;

@@ -1,0 +1,13 @@
+id: B10674
+milestone: R2 bug fixes
+title: "GigaChat uploads and chat use the same credentials and keep file IDs separate across accounts"
+status: todo
+depends_on: [B9946]
+file: tasks/B10674-gigachat-upload-credentials.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

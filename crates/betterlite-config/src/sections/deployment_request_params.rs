@@ -266,8 +266,11 @@ where
     }
     params.stop = check_shape(raw.stop, &path("stop"), Shape::Stop)?;
     params.logit_bias = check_shape(raw.logit_bias, &path("logit_bias"), Shape::Object)?;
-    params.response_format =
-        check_shape(raw.response_format, &path("response_format"), Shape::Object)?;
+    // Text formats belong to the speech view. Chat formats still require an object.
+    let response = raw
+        .response_format
+        .filter(|value| !matches!(value, Json::Text(_)));
+    params.response_format = check_shape(response, &path("response_format"), Shape::Object)?;
     params.tools = check_shape(raw.tools, &path("tools"), Shape::List)?;
     params.tool_choice = check_shape(raw.tool_choice, &path("tool_choice"), Shape::TextOrObject)?;
     params.modalities = modalities(raw.modalities, &path("modalities"))?;

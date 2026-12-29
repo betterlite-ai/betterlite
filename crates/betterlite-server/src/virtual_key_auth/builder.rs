@@ -1,3 +1,4 @@
+use super::BrowserKey;
 use super::intake::{Headers, Received};
 use super::ports::CustomRequest;
 use crate::auth::auth_headers::lowercased_headers;
@@ -17,13 +18,14 @@ use betterlite_auth::auth_key_validation::request_identity::request_identity;
 use betterlite_auth::auth_key_validation::{ValidationFailure, constructed_identity};
 use betterlite_auth::auth_route_patterns::public_routes::is_public_route;
 use betterlite_auth::auxiliary_routes::public_routes;
+use betterlite_auth::bearer_credentials::get_bearer_token;
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_auth::route_match::classifier::is_llm_api_route;
 use betterlite_auth::route_match::templates::RouteValue;
 use betterlite_auth::user_roles::UserRole;
 use betterlite_db::budget_permission_rows::JsonData;
 use betterlite_models::model_registration::JsonObject;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 use std::fmt::Display;
 use std::sync::Arc;
 
@@ -73,10 +75,7 @@ impl Builder<'_> {
         let values = lowercased_headers(&self.parts.headers);
         let query = self.parts.uri.query().map(str::to_owned);
         let input = self.credential_input(&values, query.as_deref());
-        let mut selected = input.custom_key_header_name.map_or_else(
-            || get_api_key(&input).api_key,
-            |name| Some(custom_key_header(input.headers, name)),
-        );
+        let mut selected = self.select_key(&input).await;
         if let Some(resolved) = self.custom(selected.as_ref()).await? {
             return Ok(resolved);
         }
@@ -99,6 +98,17 @@ impl Builder<'_> {
             return Ok(resolved);
         }
         master::credential_gate(&mut self, selected).await
+    }
+
+    async fn select_key(&self, input: &CredentialInput<'_>) -> Option<SecretString> {
+        let header = input.custom_key_header_name;
+        let custom = header.map(|name| custom_key_header(input.headers, name));
+        let Some(BrowserKey(raw, key)) = self.parts.extensions.get() else {
+            return custom.or_else(|| get_api_key(input).api_key);
+        };
+        let token = custom.or_else(|| get_bearer_token(raw.expose_secret()));
+        let credential = key.get_or_init(async || token.unwrap_or_default()).await;
+        Some(credential.clone())
     }
 
     // get_public_key and auth_jwt run before the master key comparison, as they do in prepare, so an unavailable IdP answers first

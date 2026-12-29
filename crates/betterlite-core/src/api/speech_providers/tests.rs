@@ -1,6 +1,9 @@
 #![cfg(test)]
 
 mod live_reads;
+mod minimax;
+mod providers;
+mod runway;
 
 use std::future::{Future, ready};
 use std::sync::{Arc, Mutex};
@@ -283,8 +286,8 @@ fn speech_config_source_tags() {
     assert!(configs.config(TextToSpeechConfigTag::AWSPolly).is_some());
     assert!(configs.config(TextToSpeechConfigTag::VertexAI).is_none());
     assert!(configs.config(TextToSpeechConfigTag::AzureAVA).is_none());
-    assert!(configs.config(TextToSpeechConfigTag::RunwayML).is_none());
-    assert!(configs.config(TextToSpeechConfigTag::Minimax).is_none());
+    assert!(configs.config(TextToSpeechConfigTag::RunwayML).is_some());
+    assert!(configs.config(TextToSpeechConfigTag::Minimax).is_some());
     assert!(configs.config(TextToSpeechConfigTag::Mistral).is_none());
     assert!(configs.config(TextToSpeechConfigTag::EdenAI).is_none());
     assert!(

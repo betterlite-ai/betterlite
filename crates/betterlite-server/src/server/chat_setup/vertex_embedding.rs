@@ -116,7 +116,7 @@ fn chat_composition(
     let runtime: Arc<dyn VertexChatDispatch> = Arc::new(VertexChatRuntime {
         catalog: Arc::clone(&mesh.catalog), capabilities: CatalogLookup { catalog: Arc::clone(&mesh.catalog) },
         llm: VertexLlm { cache: mesh.cache, refresh: mesh.refresh }, clients: Clients { supplied: None, pooled: mesh.transport },
-        transport: chat.client.clone(), fetcher: super::chat_fetcher(config, &chat.client)?, counter: Arc::new(mesh.counter),
+        transport: chat.client.clone(), fetcher: super::chat_fetcher(config, &chat.client, shared)?, counter: Arc::new(mesh.counter),
         hooks, partner: ProductionHandlers { credentials: CredentialCache::new(mesh.clock, mesh.executor) },
         legacy: LegacyState::new(mesh.catalog.as_ref()).map_err(|source| VertexEmbeddingSetupError::Tokenizer { source })?,
         secrets: shared.live_secrets.clone(),

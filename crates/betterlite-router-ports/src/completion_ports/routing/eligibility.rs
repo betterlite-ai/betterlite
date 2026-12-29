@@ -1,18 +1,57 @@
+use super::RoutingAdapter;
+use super::route_inputs::{RouteShape, prepared_route, route_context};
+use crate::completion_ports::error_classes::{context, selection_error};
 use async_trait::async_trait;
+use betterlite_core::api::passthrough_call::PassthroughCallError;
 use betterlite_error::error::ErrorClass;
+use betterlite_error::error::details::ApiDetails;
 use betterlite_models::decisions::Json;
 use betterlite_router::complexity_placement_gates::eligibility::{
     EligibilityError, EligibilityProbe, GroupEligibility,
 };
+use betterlite_router::generalization_integration::model_generalizations::ModelGeneralizations;
+use betterlite_router::least_busy::LeastBusy;
 use betterlite_router::prompt_affinity::json::messages_json;
 use betterlite_router::router_core::pipeline::healthy;
 use betterlite_router::router_core::route::RouteKind;
+use betterlite_router::router_core::services::{
+    CoolingDeploymentsFuture, HealthInputsFuture, RouteServices,
+};
+use betterlite_router::routing_groups::group::RoutingGroup;
+use betterlite_router::static_eligibility::rpm::RpmUsage;
+use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
 use betterlite_sdk::router_completion::types::{RouterError, Selection};
-
-use super::RoutingAdapter;
-use super::route_inputs::{RouteShape, prepared_route, route_context};
-use crate::completion_ports::error_classes::selection_error;
-
+use std::sync::Arc;
+pub(crate) struct SyncRouteServices(pub(crate) Arc<dyn RouteServices>);
+impl RouteServices for SyncRouteServices {
+    fn min_cooldown(&self, model_ids: &[String]) -> f64 {
+        self.0.min_cooldown(model_ids)
+    }
+    fn cooldown_list(&self) -> Vec<String> {
+        self.0.cooldown_list()
+    }
+    fn cooling_deployments<'read>(
+        &'read self,
+        model_ids: &'read [String],
+    ) -> CoolingDeploymentsFuture<'read> {
+        self.0.cooling_deployments(model_ids)
+    }
+    fn health_inputs(&self) -> HealthInputsFuture<'_> {
+        self.0.health_inputs()
+    }
+    fn model_generalizations(&self) -> Option<&ModelGeneralizations> {
+        self.0.model_generalizations()
+    }
+    fn routing_group(&self, model: &str) -> Option<&RoutingGroup> {
+        self.0.routing_group(model)
+    }
+    fn rpm_counts(&self, model_id: &str, group: &str) -> RpmUsage {
+        self.0.rpm_counts(model_id, group)
+    }
+    fn least_busy(&self) -> Option<Arc<LeastBusy>> {
+        self.0.least_busy()
+    }
+}
 // ComplexityRouter._model_group_can_serve asks the same lookup the route asks, flagged as a health probe
 #[async_trait]
 impl GroupEligibility for RoutingAdapter {
@@ -23,7 +62,6 @@ impl GroupEligibility for RoutingAdapter {
             .map_err(|error| verdict(group, &error))
     }
 }
-
 // async_get_healthy_deployments(model, request_kwargs, messages, input, health_check_probe) on the probe's copy
 async fn healthy_deployments(
     adapter: &RoutingAdapter,
@@ -53,6 +91,7 @@ async fn healthy_deployments(
         specific_deployment: false,
         affinity: None,
         kind,
+        synchronous: false,
     };
     let (route, _, resolved) = prepared_route(adapter, &router, &selection, shape).await?;
     let request = route.request();
@@ -62,7 +101,6 @@ async fn healthy_deployments(
         .map_err(|error| selection_error(error, Some(model_group)))?;
     Ok(!deployments.is_empty())
 }
-
 // the class the route raised: BadRequestError and its context-window subclass say no, a bare message is LiteLLM's ValueError
 fn verdict(group: &str, error: &RouterError) -> EligibilityError {
     let model_group = group.to_owned();
@@ -98,4 +136,34 @@ fn verdict(group: &str, error: &RouterError) -> EligibilityError {
             message,
         },
     }
+}
+pub(crate) fn passthrough_router(error: &PassthroughCallError) -> RouterError {
+    let message = error.to_string();
+    match error {
+        PassthroughCallError::UpstreamStatus { headers, .. } => {
+            with_headers(RouterError::from(message), headers)
+        }
+        PassthroughCallError::Mapped(provider) => match &provider.headers {
+            Some(headers) => with_headers(api_router(provider.status_code, message), headers),
+            None => api_router(provider.status_code, message),
+        },
+        PassthroughCallError::Routing { status, .. } => api_router(*status, message),
+        PassthroughCallError::ProviderNotFound(_)
+        | PassthroughCallError::Resolution(_)
+        | PassthroughCallError::MantleEndpoint(_)
+        | PassthroughCallError::Transport(_) => RouterError::from(message),
+    }
+}
+fn api_router(status: u16, message: String) -> RouterError {
+    RouterError::from(ErrorClass::Api(Box::new(ApiDetails {
+        context: context(message, None, None),
+        status,
+    })))
+}
+fn with_headers(mut router: RouterError, headers: &[(String, String)]) -> RouterError {
+    if !headers.is_empty() {
+        let held: ResponseHeaders = headers.iter().cloned().collect();
+        router.response_headers = Some(Box::new(held));
+    }
+    router
 }

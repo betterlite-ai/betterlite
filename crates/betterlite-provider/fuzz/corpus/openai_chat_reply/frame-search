@@ -1,0 +1,1 @@
+{"id":"chat-one","object":"chat.completion.chunk","created":1,"model":"up","choices":[{"index":0,"delta":{"content":"A fig.","reasoning_content":"Thinking it over.","provider_specific_fields":{"search_results":[{"file_id":"fig"}]}},"finish_reason":null}]}

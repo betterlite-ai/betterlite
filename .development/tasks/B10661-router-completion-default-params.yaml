@@ -1,0 +1,46 @@
+id: B10661
+title: "Router completions apply the selected deployment's default_litellm_params like LiteLLM"
+description: >-
+  B6020 (c61e9216685, #3576) added update_kwargs_with_default_litellm_params in
+  crates/betterlite-sdk/src/router_completion.rs:157-175. Only tests call it.
+  Both completion and acompletion use finish_arguments in router_completion/support.rs:41-67.
+  It skips the router defaults after selecting a deployment.
+
+
+  Call the existing merger in finish_arguments after clients.update and before client lookup.
+  Use the metadata key and propagate merge errors. Test both entry points in defaults_handling.rs.
+  Check the arguments recorded by the sync and async targets.
+scope:
+  paths:
+    - crates/betterlite-sdk/src/router_completion/support.rs
+    - crates/betterlite-sdk/src/router_completion/completion.rs
+    - crates/betterlite-sdk/src/router_completion/acompletion.rs
+    - crates/betterlite-sdk/src/router_completion/tests/defaults_handling.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3916-L3935
+    why: The router fills missing fields from non-null defaults and merges metadata separately.
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4094-L4096
+    why: The router applies defaults at the end of the selected deployment's update.
+dod:
+  - text: Both completion and acompletion send a default temperature when omitted and keep an explicit zero. Null defaults stay out of the call.
+    proof: [completion-defaults]
+  - text: Defaults never add tools or override an explicit tool_choice. Tests cover an empty tools list and a populated one.
+    proof: [completion-defaults]
+checks:
+  optional: []
+  commands:
+    - id: completion-defaults
+      why: a completion skips the defaults or changes explicit request fields
+      run: >-
+        cargo nextest run --locked -p betterlite-sdk --no-tests=fail -E 'test(/^router_completion::tests::(defaults_handling|completion_sync|acompletion_attempt)::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - B8356 owns the Python Router constructor. Leave deployment selection and deployment tool merging unchanged.
+pitfalls:
+  - The merger creates an empty metadata map even with no defaults. Keep the existing argument keys when default_litellm_params is empty.
+review_level: standard
+budget:
+  max_changed_lines: 160
+  max_new_expects: 0

@@ -1,3 +1,4 @@
+pub mod ports;
 mod tests;
 
 use std::collections::HashMap;
@@ -35,11 +36,14 @@ impl ClaimBackend for RedisClaims {
     }
 
     async fn read(&self, key: &str) -> Result<Option<u64>, ClaimBackendError> {
+        // A batch includes missing keys with a null reply, but omits the key on a Redis fault.
         let stored = self
             .redis
-            .async_get_cache(key)
+            .async_batch_get_cache(&[Some(key)])
             .await
-            .map_err(|_error| ClaimBackendError)?;
+            .map_err(|_error| ClaimBackendError)?
+            .remove(key)
+            .ok_or(ClaimBackendError)?;
         // peek reads presence only: LiteLLM counts any stored value but None as claimed, so a value that is not a count reads as one claim
         Ok(match stored {
             None | Some(CachedValue::Null) => None,

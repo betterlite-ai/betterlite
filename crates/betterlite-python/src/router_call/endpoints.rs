@@ -1,0 +1,302 @@
+pub(super) mod destination;
+pub(super) mod provider;
+pub(super) mod request;
+mod tests;
+mod wiring;
+use self::provider::{relay::Relay, text_reply, text_stream::caller_error};
+use self::request::{Call, Request, Routed};
+use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
+use super::error::native;
+use super::native::{NativeRouter, async_answer, generic_answer, sync_answer};
+use betterlite_core::api::passthrough_call::PassthroughBody;
+use betterlite_models::decisions::Json;
+use betterlite_redact::secret::Redactor;
+use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
+use betterlite_router_ports::router_source::RouterSource;
+use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_batch_calls::{BatchCall, RouterBatchCalls};
+use betterlite_sdk::router_batch_retrieve::BatchRetrieveError as Retrieve;
+use betterlite_sdk::router_call_contract::GenericOutcome;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_types::ports::Executor;
+use betterlite_sdk::router_call_types::{RouterCallType, RouterCallTypes};
+use betterlite_sdk::router_completion::{
+    RouterCompletion,
+    types::{AsyncAnswer, AttemptScope, SyncAnswer},
+};
+use betterlite_sdk::router_generic::RouterGenericParts;
+use betterlite_sdk::router_single_calls::AsyncCall::{
+    AdapterCompletion, Embedding, ImageGeneration, Rerank, Speech, TextCompletion, Transcription,
+};
+use betterlite_sdk::router_single_calls::support::JsonStream;
+use betterlite_sdk::router_single_calls::{
+    AsyncCall, BatchAnswers, BlockingCall as Sync, RouterSingleCalls,
+};
+use pyo3::prelude::*;
+use pyo3_async_runtimes::tokio::{future_into_py, get_runtime};
+use std::sync::Arc;
+#[derive(Debug, thiserror::Error)]
+enum Error {
+    #[error(transparent)]
+    Convert(#[from] ConvertError),
+    #[error(transparent)]
+    Call(#[from] GenericError),
+    #[error(transparent)]
+    Retrieve(#[from] Retrieve),
+}
+impl From<Error> for PyErr {
+    #[cfg_attr(test, mutants::skip)]
+    fn from(error: Error) -> Self {
+        error.into_exception(false)
+    }
+}
+impl Error {
+    #[cfg_attr(test, mutants::skip)]
+    fn into_exception(self, direct_sdk: bool) -> PyErr {
+        let payload = match self {
+            Self::Convert(conversion) => return PyErr::from(conversion),
+            Self::Call(call) | Self::Retrieve(Retrieve::Attempt(call)) => {
+                NativeErrorPayload::from_endpoint_error(&call, direct_sdk)
+            }
+            Self::Retrieve(Retrieve::Models(models)) => {
+                NativeErrorPayload::from_router_error(&models.0)
+            }
+            Self::Retrieve(Retrieve::Healthy(healthy)) => {
+                NativeErrorPayload::from_router_error(&healthy.0)
+            }
+            Self::Retrieve(
+                other @ (Retrieve::Empty | Retrieve::NoBatch | Retrieve::MissingModel(_)),
+            ) => NativeErrorPayload::plain("Exception", other.to_string()),
+        };
+        native(payload)
+    }
+}
+pub(super) struct Services {
+    pub(super) parts: RouterGenericParts,
+    pub(super) source: Arc<dyn RouterSource>,
+    pub(super) fallbacks: Arc<FallbacksConfig>,
+    pub(super) entries: Vec<(String, Executor)>,
+}
+#[pyclass(frozen, module = "betterlite._native")]
+struct NativeRouterEndpoints(Endpoints);
+struct Endpoints {
+    redactor: Redactor,
+    completion: RouterCompletion,
+    single: Arc<RouterSingleCalls>,
+    blocking: RouterSingleCalls,
+    batch: Arc<RouterBatchCalls>,
+    factory: Arc<RouterCallTypes>,
+}
+#[cfg_attr(test, mutants::skip)]
+#[pymethods]
+impl NativeRouterEndpoints {
+    #[new]
+    fn new(router: &NativeRouter) -> PyResult<Self> {
+        router
+            .endpoints
+            .build(router)
+            .map_err(|error| native(NativeErrorPayload::plain(VALUE_ERROR, error.to_string())))
+    }
+    fn call(&self, py: Python<'_>, call_type: &str, request: &str) -> PyResult<Py<PyAny>> {
+        py.detach(|| {
+            let parsed = self.0.parse(call_type, request)?;
+            get_runtime().block_on(self.0.run(parsed))
+        })
+    }
+    fn acall<'py>(
+        slf: Py<Self>,
+        py: Python<'py>,
+        call_type: &str,
+        request: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        future_into_py(py, {
+            let parsed = py.detach(|| slf.get().0.parse(call_type, request))?;
+            async move { slf.get().0.run(parsed).await }
+        })
+    }
+}
+#[cfg_attr(test, mutants::skip)]
+impl Endpoints {
+    fn parse(&self, name: &str, text: &str) -> Result<Request, Error> {
+        if name != "abatch_completion" {
+            self.factory.executors.executor(name)?;
+        }
+        Request::parse(name, text)
+    }
+    async fn run(&self, request: Request) -> PyResult<Py<PyAny>> {
+        let Request { call, args } = request;
+        let single = &self.single;
+        let sync = async |model: &str, operation: Sync<'_>, fields| {
+            let result = self.blocking.blocking_call(model, operation, fields).await;
+            Python::attach(|py| sync_answer(py, result.map_err(Error::Call)?))
+        };
+        let send = async |model: &str, operation: AsyncCall<'_>, fields| {
+            let scope = AttemptScope::default();
+            let result = single.async_call(model, operation, fields, &scope).await;
+            Python::attach(|py| async_answer(py, result.map_err(Error::Call)?))
+        };
+        match call {
+            Call::Embedding(model, input) => sync(&model, Sync::Embedding(input), args).await,
+            Call::Image(model, text) => sync(&model, Sync::ImageGeneration(&text), args).await,
+            Call::Text(model, text) => self.text(model, &text, args, false).await,
+            Call::Aembedding(model, input) => send(&model, Embedding(input), args).await,
+            Call::Aimage(model, prompt) => send(&model, ImageGeneration(&prompt), args).await,
+            Call::Atext(model, prompt) => self.text(model, &prompt, args, true).await,
+            Call::Rerank(model) => send(&model, Rerank, args).await,
+            Call::Transcribe(model, file) => send(&model, Transcription(file), args).await,
+            Call::Speech(model, input, voice) => {
+                let speech = Speech {
+                    input: &input,
+                    voice: voice.as_deref(),
+                };
+                send(&model, speech, args).await
+            }
+            Call::Adapter(model, id) => send(&model, AdapterCompletion(&id), args).await,
+            Call::Routed(other) => self.routed_answer(other, args).await,
+        }
+    }
+    async fn text(
+        &self,
+        model: String,
+        prompt: &str,
+        mut args: RequestMap,
+        asynchronous: bool,
+    ) -> PyResult<Py<PyAny>> {
+        let failed = |error| Error::Call(caller_error(error, &self.redactor));
+        let (messages, complete_response) = if asynchronous {
+            let scope = AttemptScope::default();
+            let answer = self
+                .single
+                .async_call(&model, TextCompletion(prompt), args.clone(), &scope)
+                .await
+                .map_err(Error::Call)?;
+            if let AsyncAnswer::Response(body) = &answer
+                && let Some(handoff) = chat_handoff(body)
+            {
+                handoff
+            } else {
+                let body = JsonStream::collect_text(answer).await.map_err(failed)?;
+                return Python::attach(|py| async_answer(py, AsyncAnswer::Response(body)));
+            }
+        } else {
+            let answer = self
+                .blocking
+                .blocking_call(&model, Sync::TextCompletion(prompt), args.clone())
+                .await
+                .map_err(failed)?;
+            if let SyncAnswer::Response(body) = &answer
+                && let Some(handoff) = chat_handoff(body)
+            {
+                handoff
+            } else {
+                return Python::attach(|py| sync_answer(py, answer));
+            }
+        };
+        args.insert("messages".to_owned(), messages);
+        args.insert("model".to_owned(), Json::Text(model));
+        self.chat_text(args, complete_response).await
+    }
+    async fn chat_text(
+        &self,
+        mut args: RequestMap,
+        complete_response: bool,
+    ) -> PyResult<Py<PyAny>> {
+        args.shift_remove("complete_response");
+        let answer = self
+            .completion
+            .acompletion(args, None, None)
+            .await
+            .map_err(|error| native(NativeErrorPayload::from_router_error(&error)))?;
+        let finished = text_reply::finish_chat(answer, complete_response).await?;
+        Python::attach(|py| async_answer(py, finished))
+    }
+    async fn routed_answer(&self, call: Routed, args: RequestMap) -> PyResult<Py<PyAny>> {
+        let responses = matches!(
+            call,
+            Routed::Factory(RouterCallType::Responses | RouterCallType::Aresponses)
+        );
+        let direct_sdk = matches!(
+            call,
+            Routed::Batch(BatchCall::Create | BatchCall::Cancel | BatchCall::File, _)
+                | Routed::Retrieve(_)
+                | Routed::Factory(RouterCallType::Moderation)
+        );
+        let outcome = self
+            .route(call, args)
+            .await
+            .map_err(|error| error.into_exception(direct_sdk))?;
+        Python::attach(|py| {
+            if responses && let GenericOutcome::Stream(source) = outcome {
+                return async_answer(py, AsyncAnswer::Stream(Box::new(JsonStream(source))));
+            }
+            generic_answer(py, outcome)
+        })
+    }
+    async fn route(&self, call: Routed, args: RequestMap) -> Result<GenericOutcome, Error> {
+        let batch = &self.batch;
+        let mut outcome = match call {
+            Routed::Chat(models, messages) => {
+                let single = &self.single;
+                let answers = single.abatch_completion(&models, messages, &args).await?;
+                GenericOutcome::Json(batch_json(answers)?)
+            }
+            Routed::Batch(kind, model) => batch.batch_call(kind, &model, args).await?,
+            Routed::Vector(model) => batch.avector_store_create(model.as_deref(), args).await?,
+            Routed::Retrieve(model) => {
+                GenericOutcome::Json(batch.aretrieve_batch(model.as_deref(), args).await?)
+            }
+            Routed::List(model) => GenericOutcome::Json(batch.alist_batches(&model, &args).await?),
+            Routed::Factory(kind) => self.factory.call(kind.as_str(), args).await?,
+        };
+        if let GenericOutcome::Http(reply) = outcome {
+            outcome = match reply.body {
+                PassthroughBody::Full(bytes) => GenericOutcome::Bytes(bytes.to_vec()),
+                PassthroughBody::Stream(source) => {
+                    GenericOutcome::Stream(Box::new(Relay::Http(source)))
+                }
+            };
+        }
+        Ok(outcome)
+    }
+}
+fn chat_handoff(body: &Json) -> Option<(Json, bool)> {
+    let Json::Object(fields) = body else {
+        return None;
+    };
+    let messages = fields.get("router_chat_messages")?.clone();
+    let complete_response = matches!(fields.get("complete_response"), Some(Json::Bool(true)));
+    Some((messages, complete_response))
+}
+fn batch_json(answers: BatchAnswers) -> Result<Json, ConvertError> {
+    match answers {
+        BatchAnswers::Single(items) => item_list(items),
+        BatchAnswers::Grouped(groups) => groups
+            .into_iter()
+            .map(item_list)
+            .collect::<Result<Vec<_>, _>>()
+            .map(Json::List),
+    }
+}
+fn item_list(items: Vec<Result<AsyncAnswer, GenericError>>) -> Result<Json, ConvertError> {
+    let mut values = Vec::with_capacity(items.len());
+    for item in items {
+        let payload = match item {
+            Ok(AsyncAnswer::Response(body)) => {
+                values.push(*body);
+                continue;
+            }
+            Ok(AsyncAnswer::Stream(_stream)) => NativeErrorPayload::plain(
+                VALUE_ERROR,
+                String::from("a batch item cannot answer with a stream"),
+            ),
+            Err(error) => NativeErrorPayload::from_generic_error(&error),
+        };
+        values.push(payload.error_item()?);
+    }
+    Ok(Json::List(values))
+}
+#[cfg_attr(test, mutants::skip)]
+pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_class::<NativeRouterEndpoints>()?;
+    Ok(())
+}

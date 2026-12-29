@@ -929,7 +929,7 @@ async fn verify_storage(storage: Serving<Vec<StorageRequest>>) {
             .contains("?action=flush&position=5")
     );
 }
-use super::{ExpiresAfter, FileObject};
+use super::{ExpiresAfter, FileObject, Provider};
 use crate::state::ServerState;
 use betterlite_core::api::file_upload_route::validation::Checked;
 fn recording_server() -> (Arc<ServerState>, Arc<RecordingProxyHooks>) {
@@ -947,13 +947,13 @@ fn recording_server() -> (Arc<ServerState>, Arc<RecordingProxyHooks>) {
 fn empty_service<'request>(
     _call: &'request Call<'_>,
     checked: Checked<'request>,
-    provider: &'request str,
+    provider: Provider<'request>,
     model: Option<&'request str>,
     expiry: Option<ExpiresAfter>,
 ) -> BoxFuture<'request, Result<Option<FileObject>, Failure>> {
     Box::pin(async move {
         assert_eq!(checked.file.data, b"hello");
-        assert_eq!(provider, "openai");
+        assert_eq!(provider, Provider::Hint("openai"));
         assert_eq!(model, None);
         assert_eq!(expiry.unwrap().seconds, 60);
         Ok(None)

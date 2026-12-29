@@ -5,10 +5,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_auth::spend_increments::SpendIncrementInput;
 use betterlite_auth::spend_increments::error::SpendIncrementError;
+use betterlite_cache::configuration::cache::Cache;
 use betterlite_config::spend_storage::SpendUpdates;
+use betterlite_db::spend_attribution::access_groups::ServedDeployments;
 use betterlite_interactions::poll_settings::PollSettings;
 use betterlite_logging::end_user::EndUserCostTrackingSettings;
 use betterlite_logging::spend_bodies::session::SpendTimestamp;
+use betterlite_logging::spend_sanitize::SpendSanitizePolicy;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_server_guardrails::failure_hook::ports::Clock;
@@ -21,12 +24,18 @@ use crate::spend_cache_update::alerts::SpendBudgetAlerts;
 use crate::spend_cache_update::cache::SpendCache;
 use crate::spend_cache_update::{UpdateDeps, UpdateInput, update_spend_cache};
 
-// The spend settings the callback reads: the storage policy fields reach it as fields, never as a config read.
-#[derive(Clone, Copy, Debug)]
+pub type DeploymentSnapshot = Arc<dyn Fn() -> Option<Arc<dyn ServedDeployments>> + Send + Sync>;
+
+// The local writer and collector use the same live policy for each spend event.
+#[async_trait]
+pub trait EventPolicy: Send + Sync {
+    async fn snapshot(&self) -> (SpendSanitizePolicy, Option<Arc<Cache>>);
+}
+
+#[derive(Clone)]
 pub struct CallbackSettings {
     pub spend_updates: SpendUpdates,
-    pub store_bodies: bool,
-    pub cache_configured: bool,
+    pub policy: Arc<dyn EventPolicy>,
     pub polling: PollSettings,
     pub end_user: EndUserCostTrackingSettings,
 }

@@ -17,6 +17,7 @@ ignored = ["betterlite-models", "betterlite-prompts", "betterlite-server-base", 
 
 [dependencies]
 betterlite-auth = { path = "../../betterlite-auth" }
+betterlite-config = { path = "../../betterlite-config" }
 betterlite-core = { path = "../../betterlite-core" }
 betterlite-db = { path = "../../betterlite-db" }
 betterlite-models = { path = "../../betterlite-models" }
@@ -26,6 +27,7 @@ betterlite-server = { path = "..", features = ["testing"] }
 betterlite-server-base = { path = "../../betterlite-server-base" }
 betterlite-server-management = { path = "../../betterlite-server-management" }
 betterlite-server-ops = { path = "../../betterlite-server-ops" }
+betterlite-server-spend = { path = "../../betterlite-server-spend" }
 form_urlencoded = "1.2.2"
 libfuzzer-sys = "0.4.9"
 serde.workspace = true
@@ -407,6 +409,13 @@ bench = false
 [[bin]]
 name = "responses_ws_auth"
 path = "fuzz_targets/responses_ws_auth.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp_update_fields"
+path = "fuzz_targets/mcp_update_fields.rs"
 test = false
 doc = false
 bench = false
