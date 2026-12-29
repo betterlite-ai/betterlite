@@ -3,6 +3,7 @@ import importlib
 import inspect
 import json
 import threading
+from collections.abc import Iterator
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar, Final, Protocol
@@ -738,35 +739,58 @@ def test_text_provider_options() -> None:
     assert sent["body"]["top_k"] == MAX_TOKENS
 
 
-def test_text_global_drop_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture(autouse=False)
+def policy_server() -> Iterator[TextServer]:
     original = betterlite.drop_params
-    model = "text-completion-inception/mercury-coder"
     try:
         betterlite.drop_params = False
         with closing(TextServer()) as server:
-            with pytest.raises(UnsupportedParamsError, match="max_completion_tokens") as raised:
-                text_completion(
-                    prompt="hi", model=f"{TEXT_PROVIDER}/{TEXT_MODEL}", max_completion_tokens=2,
-                    drop_params=False, api_key=GOOD_KEY, api_base=server.url,
-                )
-            assert raised.value.status_code == BAD_REQUEST
-            assert not server.calls
-            monkeypatch.setenv("LITELLM_DROP_PARAMS", "true")
-            betterlite.drop_params = env_settings().drop_params
-            assert betterlite.drop_params
-            text_completion(
-                prompt="hi", model=model, temperature=0.5, drop_params=False,
-                api_key=GOOD_KEY, api_base=server.url,
-            )
-            asyncio.run(atext_completion(
-                prompt="hi", model=model, temperature=0.5, drop_params=False,
-                api_key=GOOD_KEY, api_base=server.url,
-            ))
-            sync, asynchronous = server.calls
-            assert "temperature" not in sync["body"]
-            assert "temperature" not in asynchronous["body"]
+            yield server
     finally:
         betterlite.drop_params = original
+
+
+def test_text_unsupported(policy_server: TextServer) -> None:
+    with pytest.raises(UnsupportedParamsError, match="max_completion_tokens") as raised:
+        text_completion(
+            prompt="hi", model=f"{TEXT_PROVIDER}/{TEXT_MODEL}", max_completion_tokens=2,
+            drop_params=False, api_key=GOOD_KEY, api_base=policy_server.url,
+        )
+    assert raised.value.status_code == BAD_REQUEST
+    assert not policy_server.calls
+
+
+class InceptionCall(TypedDict):
+    prompt: str
+    model: str
+    temperature: float
+    drop_params: bool
+    api_key: str
+    api_base: str
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_text_global_drop_setting(
+    policy_server: TextServer, monkeypatch: pytest.MonkeyPatch, *, asynchronous: bool,
+) -> None:
+    monkeypatch.setenv("LITELLM_DROP_PARAMS", "true")
+    betterlite.drop_params = env_settings().drop_params
+    assert betterlite.drop_params
+    options: InceptionCall = {
+        "prompt": "hi",
+        "model": "text-completion-inception/mercury-coder",
+        "temperature": TEMPERATURE,
+        "drop_params": False,
+        "api_key": GOOD_KEY,
+        "api_base": policy_server.url,
+    }
+    if asynchronous:
+        asyncio.run(atext_completion(**options))
+    else:
+        text_completion(**options)
+    (sent,) = policy_server.calls
+    assert sent["path"] == "/v1/fim/completions"
+    assert "temperature" not in sent["body"]
 
 
 @pytest.mark.parametrize("field", ["allowed_openai_params", "additional_drop_params"])
