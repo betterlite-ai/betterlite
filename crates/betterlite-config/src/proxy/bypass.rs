@@ -66,18 +66,6 @@ pub fn uses_tls(policy: &ProxyPolicy, target: &str) -> bool {
 pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
     let mut proxies = environment_proxies(environment);
     let exclusions = proxies.remove("no").unwrap_or_default();
-    let mut invalid = None;
-    for entry in exclusions.split(',').map(str::trim) {
-        if entry == "*" {
-            proxies.clear();
-            invalid = None;
-            break;
-        }
-        if !entry.is_empty() && pattern(entry).is_none() {
-            let name = "no".to_owned();
-            invalid = Some((name.clone(), ProxyRoute::Invalid { name }));
-        }
-    }
     let mut secure = Vec::new();
     let primary = proxies
         .into_iter()
@@ -87,7 +75,6 @@ pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
             let route = httpx_route(&name, &format!("{prefix}{value}"), &mut secure);
             (name, route)
         })
-        .chain(invalid)
         .collect();
     let ca = environment.get("SSL_CERT_FILE").map_or("", String::as_str);
     let names = secure.join(",");
@@ -130,8 +117,7 @@ fn pattern(entry: &str) -> Option<Url> {
     }
     let address = entry.split('/').next()?;
     if address.parse::<Ipv6Addr>().is_ok() {
-        // HTTPX brackets the entire IPv6 entry, so a CIDR prefix makes the literal invalid.
-        return Url::parse(&format!("all://[{entry}]")).ok();
+        return Url::parse(&format!("all://[{address}]")).ok();
     }
     if entry.eq_ignore_ascii_case("localhost") || address.parse::<Ipv4Addr>().is_ok() {
         return Url::parse(&format!("all://{entry}")).ok();

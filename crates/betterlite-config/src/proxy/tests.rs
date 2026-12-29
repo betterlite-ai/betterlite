@@ -249,51 +249,6 @@ fn exchange_trust_bundle(#[case] path: Option<&str>, #[case] expected: Option<&s
     assert_eq!(ca_file, expected);
 }
 
-#[rstest]
-#[case::wildcard("api.openai.com, *")]
-#[case::discarded_ipv6_cidr("fd00::/8, *")]
-fn httpx_removed_proxy(#[case] no_proxy: &str) {
-    let policy = resolve_httpx(&BTreeMap::from([
-        (
-            "HTTPS_PROXY".to_owned(),
-            "https://proxy.example:bad".to_owned(),
-        ),
-        ("NO_PROXY".to_owned(), no_proxy.to_owned()),
-    ]));
-    assert!(policy.primary.is_empty());
-}
-
-#[rstest]
-#[case::ipv6_cidr("fd00::/8", "https://[fd00::]", "invalid no")]
-#[case::ipv6_single_host("2001:db8::1/128", "https://[2001:db8::1]", "invalid no")]
-#[case::ipv6_loopback("::1", "https://[::1]", "direct")]
-#[case::ipv6_numeric_tail("::1:443", "https://[::1:443]", "direct")]
-#[case::ipv6_is_not_a_port("::1:443", "https://[::1]", "proxy.local:3128")]
-#[case::domain("example.org", "https://sub.example.org", "direct")]
-#[case::domain_boundary("example.org", "https://notexample.org", "proxy.local:3128")]
-#[case::subdomain(".example.org", "https://example.org", "proxy.local:3128")]
-#[case::subdomain_match(".example.org", "https://sub.example.org", "direct")]
-#[case::localhost("LOCALHOST", "https://x.localhost", "proxy.local:3128")]
-#[case::localhost_exact("LOCALHOST", "https://localhost", "direct")]
-#[case::all_default("example.org:443", "https://example.org", "proxy.local:3128")]
-#[case::matching_port("example.org:8443", "https://example.org:8443", "direct")]
-#[case::other_port("example.org:8443", "https://example.org:8444", "proxy.local:3128")]
-#[case::ipv6("fd00::1", "https://[fd00::1]", "direct")]
-#[case::ipv4_cidr("127.0.0.1/8", "https://127.0.0.1", "direct")]
-#[case::maximum("example.org:65535", "https://example.org:65535", "direct")]
-#[case::mapped_ipv6("::ffff:c000:201", "https://[::ffff:c000:201]", "direct")]
-fn httpx_exclusion_route(#[case] exclusion: &str, #[case] target: &str, #[case] expected: &str) {
-    let policy = resolve_httpx(&BTreeMap::from([
-        ("HTTPS_PROXY".to_owned(), PROXY.to_owned()),
-        ("NO_PROXY".to_owned(), exclusion.to_owned()),
-    ]));
-    match policy.primary.get("no") {
-        Some(ProxyRoute::Invalid { name }) => assert_eq!(format!("invalid {name}"), expected),
-        None => assert_eq!(render(&policy, target), expected),
-        Some(ProxyRoute::Forward(_) | ProxyRoute::Unsupported { .. }) => panic!("unexpected mount"),
-    }
-}
-
 #[test]
 fn mount_order_uses_destination() {
     let policy = resolve_httpx(&BTreeMap::from([

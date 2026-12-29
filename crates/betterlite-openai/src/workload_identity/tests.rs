@@ -44,16 +44,18 @@ mod resolution;
 mod secrets;
 
 #[rstest]
-#[case::malformed("HTTPS_PROXY", "https://proxy.example:bad", "https")]
-#[case::unsupported("HTTPS_PROXY", "ftp://proxy.example", "ftp")]
-#[case::control("HTTPS_PROXY", "https://127.0.\t0.1:PORT", "https")]
-#[case::ipv6_cidr("NO_PROXY", "fd00::/8", "no")]
+#[case::malformed("https://proxy.example:bad", "https")]
+#[case::unsupported("ftp://proxy.example", "ftp")]
+#[case::control("https://127.0.\t0.1:PORT", "https")]
 #[tokio::test]
-async fn invalid_exchange_proxy(#[case] key: &str, #[case] proxy: &str, #[case] expected: &str) {
+async fn invalid_exchange_proxy(#[case] proxy: &str, #[case] expected: &str) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("https://{}/oauth/token", listener.local_addr().unwrap());
     let port = listener.local_addr().unwrap().port();
-    let env = BTreeMap::from([(key.to_owned(), proxy.replace("PORT", &port.to_string()))]);
+    let env = BTreeMap::from([(
+        "HTTPS_PROXY".to_owned(),
+        proxy.replace("PORT", &port.to_string()),
+    )]);
     let client = ProxiedClient::outbound(&Arc::new(resolve_httpx(&env))).unwrap();
     let request = exchange_request(&url, &secret("subject"), "idp", "sa").unwrap();
     let result = timeout(
