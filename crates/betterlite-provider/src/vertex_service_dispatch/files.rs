@@ -42,7 +42,7 @@ pub struct Storage {
     pub account: Option<SecretString>,
     pub api_key: Option<SecretString>,
     pub headers: BTreeMap<String, String>,
-    extra_headers: Option<SecretString>,
+    pub extra_headers: Option<SecretString>,
 }
 pub struct BatchRows<'call> {
     pub projection: BatchProjection<'call>,
@@ -94,8 +94,7 @@ where
         SelectedUpload::Bytes(data) => data,
         SelectedUpload::Converted(file) | SelectedUpload::Passthrough(file) => {
             let limits = context.mappers.projection.limits;
-            let purpose = request.purpose.wire_name();
-            let flag = Json::Bool(request.passthrough);
+            let (purpose, flag) = (request.purpose.wire_name(), Json::Bool(request.passthrough));
             let source = vertex_batch_upload(file, purpose, &flag, context, limits.max_event_bytes);
             let mut chunks = pin!(source);
             let mut bytes = Vec::new();
@@ -166,7 +165,7 @@ pub async fn file_headers(
 ) -> Result<HeaderMap, NativeError> {
     let headers = match &entry.storage.extra_headers {
         Some(secret) => serde_json::from_str(secret.expose_secret())
-            .map_err(|_| NativeError::Setting("extra_headers"))?,
+            .map_err(|error| NativeError::Setting("extra_headers", Some(error.classify())))?,
         None => fallback.clone(),
     };
     let request = EnvironmentRequest {

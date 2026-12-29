@@ -35,6 +35,7 @@ use betterlite_vertex::vertex_files::error::VertexFilesError;
 use betterlite_vertex::vertex_rag_ingest::error::RagIngestError;
 use betterlite_vertex::vertex_rag_ingest::execution::{RagIngest, StoreRequest};
 use http::Method;
+use serde_json::error::Category;
 use std::{sync::Arc, time::Duration};
 use thiserror::Error;
 pub struct AgentConfig {
@@ -62,7 +63,7 @@ pub enum NativeError {
     #[error("the upload was prepared for a different Vertex deployment")]
     WrongUpload,
     #[error("invalid type for Vertex deployment field {0}")]
-    Setting(&'static str),
+    Setting(&'static str, Option<Category>),
     Credentials(#[from] CredentialDecodeError),
     Batch(#[from] VertexBatchLifecycleError),
     File(#[from] VertexFilesError),
@@ -161,7 +162,7 @@ impl NativeError {
             Self::File(error) => error.status_code().unwrap_or(500),
             Self::Operation(OperationError::Provider { response }) => response.status,
             Credentials(_) | Agent(_) | Ingestion(_) | Content(_) | Headers(_) | Operation(_)
-            | Url(_) | Encode(_) | Transport(_) | Unsupported | Setting(_) | WrongUpload => 500,
+            | Url(_) | Encode(_) | Transport(_) | Unsupported | Setting(..) | WrongUpload => 500,
         }
     }
 }

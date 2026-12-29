@@ -2,7 +2,7 @@
 
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_core::api::vector_search_execution::config::{
-    Params, ResponseHeaders, SearchConfig as _, SearchQuery, SearchRequest, VectorStoreLogging,
+    Params, ResponseHeaders, SearchConfig, SearchQuery, SearchRequest, VectorStoreLogging,
     VectorStoreResponse,
 };
 use betterlite_core::api::vector_store_http_create_read::config::CreateReadConfig as _;
@@ -94,16 +94,8 @@ async fn authenticated_search_uses_backend_records(
     .unwrap();
     let params: Params =
         serde_json::from_str(r#"{"vector_store_id":"docs","vertex_project":"spoofed"}"#).unwrap();
-    let caller = Headers::from([
-        ("authorization".to_owned(), SecretString::from("caller")),
-        ("X-Id".to_owned(), SecretString::from("trace")),
-    ]);
-    let headers = config.validate_environment(caller, &params).unwrap();
-    assert_eq!(headers.len(), 3);
-    assert_eq!(headers["Authorization"].expose_secret(), "Bearer tok-a");
-    assert_eq!(headers["X-Id"].expose_secret(), "trace");
-    assert_eq!(headers["Content-Type"].expose_secret(), "application/json");
-    let base = config.complete_url(&params).unwrap();
+    check_search_headers(&config, &params);
+    let base = SearchConfig::complete_url(&config, &params).unwrap();
     let mut logging = VectorStoreLogging::default();
     let (url, body) = config
         .transform_search_request(SearchRequest {
@@ -117,10 +109,15 @@ async fn authenticated_search_uses_backend_records(
         })
         .unwrap();
     assert_eq!(url, expected);
+    check_search_request(&config, backend, &body);
+    check_search_reply(&config, content, &mut logging);
+}
+
+fn check_search_request(config: &Retrieval, backend: Backend, body: &Params) {
     match backend {
         Backend::Rag => {
             assert!(
-                serde_json::to_string(&body)
+                serde_json::to_string(body)
                     .unwrap()
                     .contains("projects/p/locations/us-central1/ragCorpora/docs")
             );
@@ -131,14 +128,27 @@ async fn authenticated_search_uses_backend_records(
             config.validate_create().unwrap_err();
         }
     }
+}
+
+fn check_search_headers(config: &dyn SearchConfig, params: &Params) {
+    let caller = Headers::from([
+        ("authorization".to_owned(), SecretString::from("caller")),
+        ("X-Id".to_owned(), SecretString::from("trace")),
+    ]);
+    let headers = config.validate_environment(caller, params).unwrap();
+    assert_eq!(headers.len(), 3);
+    assert_eq!(headers["Authorization"].expose_secret(), "Bearer tok-a");
+    assert_eq!(headers["X-Id"].expose_secret(), "trace");
+    assert_eq!(headers["Content-Type"].expose_secret(), "application/json");
+}
+
+fn check_search_reply(config: &dyn SearchConfig, content: &[u8], logging: &mut VectorStoreLogging) {
     let raw = VectorStoreResponse {
         status_code: 200,
         headers: ResponseHeaders::new(),
         body: content.to_vec(),
     };
-    let result = config
-        .transform_search_response(&raw, &mut logging)
-        .unwrap();
+    let result = config.transform_search_response(&raw, logging).unwrap();
     assert_eq!(result.search_query.as_deref(), Some("find me"));
     assert_eq!(result.data.unwrap().len(), 1);
     let error = config.error_class("quota", 429, Params::new());

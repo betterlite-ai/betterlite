@@ -32,6 +32,7 @@ use http::Method;
 use http::header::{CONTENT_LENGTH, HeaderMap, HeaderValue};
 use rstest::rstest;
 use secrecy::SecretString;
+use serde_json::error::Category;
 use uuid::Uuid;
 
 use super::{VertexServicePrepared, deployment, support::Fixture};
@@ -39,7 +40,7 @@ use crate::operation::{OperationRequest, OperationResult};
 use crate::prepared::PreparedRequest;
 use crate::vertex_service_dispatch::download::streamed;
 use crate::vertex_service_dispatch::files::{
-    BatchRows, FileOperation, PreparationError, prepare_upload,
+    BatchRows, FileOperation, PreparationError, file_headers, prepare_upload,
 };
 use crate::vertex_service_dispatch::native::{NativeError, ServiceOperation};
 use crate::vertex_service_dispatch::{VertexServiceRequest, VertexServiceResult};
@@ -47,6 +48,31 @@ use crate::vertex_service_dispatch::{VertexServiceRequest, VertexServiceResult};
 const METADATA: &str = r#"{"id":"docs/litellm-vertex-files/f/1","name":"litellm-vertex-files/f","size":"42","timeCreated":"2024-01-01T00:00:00.000000Z"}"#;
 const ID: &str = "gs://docs/litellm-vertex-files/f";
 const DEADLINE: Duration = Duration::from_secs(8);
+
+#[tokio::test]
+async fn malformed_extra_headers_preserve_decode_category_without_revealing_token() {
+    let fixture = Fixture::new(&[]);
+    let mut entry = deployment("reader", "p");
+    entry.storage.extra_headers = Some(SecretString::from(r#""Bearer private-test-token""#));
+    let error = file_headers(
+        &entry,
+        &entry.storage.headers,
+        None,
+        fixture.services().credentials,
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        NativeError::Setting("extra_headers", Some(Category::Data))
+    ));
+    assert_eq!(
+        error.to_string(),
+        "invalid type for Vertex deployment field extra_headers"
+    );
+    assert!(!format!("{error:?}").contains("private-test-token"));
+    assert!(fixture.executor.loads().is_empty());
+}
 
 #[tokio::test]
 async fn metadata_with_key_preserves_authorization_without_minting() {

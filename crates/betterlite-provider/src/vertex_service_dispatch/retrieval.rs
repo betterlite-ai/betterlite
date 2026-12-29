@@ -65,7 +65,7 @@ impl Retrieval {
                 }
                 Bool(flag) if field == "custom_endpoint" => Ok(Some(flag.to_string())),
                 Bool(_) | Number(_) | List(_) | Object(_) | Text(_) => {
-                    Err(NativeError::Setting(field))
+                    Err(NativeError::Setting(field, None))
                 }
             }
         })
