@@ -111,6 +111,12 @@ use crate::logging_pre_post::masking::mask_api_base;
     "key=abc?def=ghi&next=/v1?token=x?part=y&region=eu",
     "key=*****&next=/v1?token=*****&region=eu"
 )]
+#[case::question_in_url_name("https://h/?token_?tag=abc", "https://h/?token_?tag=*****")]
+#[case::question_in_query_name("a=b?token_?tag=abc", "a=b?token_?tag=*****")]
+#[case::query_after_flag(
+    "a=b&next?access_token=abc?def=ghi&flag",
+    "a=b&next?access_token=*****&flag"
+)]
 fn redacts_credentials(#[case] api_base: &str, #[case] expected: &str) {
     assert_eq!(mask_api_base(api_base), expected);
 }
