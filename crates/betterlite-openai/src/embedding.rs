@@ -74,6 +74,7 @@ pub struct EmbeddingRecord {
 pub enum EmbeddingVector {
     Base64(String),
     Floats(Vec<serde_json::Number>),
+    Score(serde_json::Number),
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -100,6 +101,10 @@ pub struct CompletionTokensDetails {
 pub struct PromptTokensDetails {
     pub cached_tokens: Option<u32>,
     pub audio_tokens: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_count: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query_count: Option<u64>,
 }
 
 #[derive(Debug, Error)]

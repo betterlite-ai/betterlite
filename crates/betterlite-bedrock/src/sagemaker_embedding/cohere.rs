@@ -154,6 +154,7 @@ fn envelope_json(envelope: CohereReplyEnvelope) -> Json {
 fn row_json(embedding: EmbeddingVector) -> Json {
     match embedding {
         EmbeddingVector::Base64(text) => Json::Text(text),
+        EmbeddingVector::Score(score) => Json::Number(score),
         EmbeddingVector::Floats(numbers) => {
             Json::List(numbers.into_iter().map(Json::Number).collect())
         }

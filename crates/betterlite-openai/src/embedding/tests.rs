@@ -20,6 +20,7 @@ use betterlite_http::proxy::ProxiedClient;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use serde_json::Number;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
@@ -27,8 +28,32 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use super::{
-    EmbeddingError, EmbeddingInput, EmbeddingRequest, EmbeddingVector, EncodingFormat, servable,
+    EmbeddingError, EmbeddingInput, EmbeddingRequest, EmbeddingVector, EncodingFormat,
+    PromptTokensDetails, servable,
 };
+
+#[rstest::rstest]
+#[case::zero("0")]
+#[case::negative("-0.375")]
+#[case::precise("0.1234567890123456789")]
+fn similarity_round_trips_as_a_number(#[case] wire: &str) {
+    let score: EmbeddingVector = serde_json::from_str(wire).unwrap();
+    assert_eq!(
+        score,
+        EmbeddingVector::Score(wire.parse::<Number>().unwrap())
+    );
+    assert_eq!(serde_json::to_string(&score).unwrap(), wire);
+}
+
+#[rstest::rstest]
+#[case::legacy(r#"{"cached_tokens":2,"audio_tokens":0}"#)]
+#[case::image(r#"{"cached_tokens":null,"audio_tokens":null,"image_count":1}"#)]
+#[case::query(r#"{"cached_tokens":null,"audio_tokens":null,"query_count":2}"#)]
+#[case::both(r#"{"cached_tokens":null,"audio_tokens":null,"image_count":0,"query_count":0}"#)]
+fn prompt_details_omit_only_absent_counts(#[case] wire: &str) {
+    let details: PromptTokensDetails = serde_json::from_str(wire).unwrap();
+    assert_eq!(serde_json::to_string(&details).unwrap(), wire);
+}
 
 #[test]
 fn parses_embedding_response_vectors() {

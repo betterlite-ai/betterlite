@@ -603,6 +603,10 @@ fn request_mock_usage_keeps_total_tokens_at_zero() {
     );
 }
 #[rstest]
+#[case::score(
+    EmbeddingVector::Score("-0.375".parse().unwrap()),
+    r#"{"object":"embedding","index":3,"embedding":-0.375}"#
+)]
 #[case::floats(EmbeddingVector::Floats(vec![Number::from(1_u32)]), r#"{"object":"embedding","index":3,"embedding":[1]}"#)]
 #[case::base64(
     EmbeddingVector::Base64(String::from("AAAA")),
