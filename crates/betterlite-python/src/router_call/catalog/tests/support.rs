@@ -2,6 +2,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy as Strategy;
+use futures_util::FutureExt as _;
 use pyo3::types::{PyAnyMethods as _, PyModule};
 use pyo3::{Bound, PyAny, PyErr, PyResult, Python};
 use pyo3_async_runtimes::tokio::get_runtime;

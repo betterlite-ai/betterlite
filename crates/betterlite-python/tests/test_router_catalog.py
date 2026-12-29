@@ -267,7 +267,7 @@ def test_write_deployments(routers: tuple[Router, Peer], provider: CompletionSer
     removed = router.delete_deployment(id="live")
     assert removed is not None
     assert removed.model_dump(exclude_none=True) == reference.delete_deployment("live")
-    assert router.delete_deployment("live") is reference.delete_deployment("live") is None
+    assert (router.delete_deployment("live"), reference.delete_deployment("live")) == (None, None)
     compare_catalog(router, reference)
 
 

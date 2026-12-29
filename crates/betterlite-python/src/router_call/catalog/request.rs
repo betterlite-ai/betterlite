@@ -1,5 +1,5 @@
 use super::{Arc, Live, Payload, PyErr, PyResult, Python, Reply, Strategy, selection::View};
-use super::{Duration, Semaphore, encode, get_runtime, invalid, native};
+use super::{BTreeMap, Duration, Semaphore, VALUE_ERROR, checked, encode, get_runtime, native};
 use betterlite_config::sections::router_weights::Weights;
 use betterlite_models::decisions::Json;
 use betterlite_prompts::arguments::json::{Json as Field, Object};
@@ -76,7 +76,7 @@ impl Options {
     pub(super) fn metadata(&self) -> Result<Lar1Metadata, PyErr> {
         let fields = self.prompt.get("metadata").and_then(Field::as_object);
         let lar1 = fields.and_then(|metadata| metadata.get("lar1"));
-        let bytes = lar1.map(serde_json::to_vec).transpose().map_err(invalid)?;
+        let bytes = checked(lar1.map(serde_json::to_vec).transpose())?;
         let value = bytes.as_deref().map(Lar1Metadata::from_request_metadata);
         Ok(value.unwrap_or_default())
     }
@@ -130,28 +130,30 @@ where
         return Err(PyRuntimeError::new_err("token counter overloaded"));
     };
     let task = async move {
-        let permit = Arc::clone(slots).acquire_owned().await.map_err(invalid)?;
+        let permit = checked(Arc::clone(slots).acquire_owned().await)?;
         drop(waiting);
         let mut jobs = JoinSet::new();
         jobs.spawn_blocking(move || {
             let _slot = permit;
             job()
         });
-        let joined = jobs.join_next().await.transpose().map_err(invalid)?;
-        joined.ok_or_else(|| invalid("token counter stopped"))
+        let joined = checked(jobs.join_next().await.transpose())?;
+        checked(joined.ok_or("token counter stopped"))
     };
     timeout(ttl, task)
         .await
-        .map_err(|_| PyTimeoutError::new_err("token counter timed out"))?
+        .map_err(|_elapsed| PyTimeoutError::new_err("token counter timed out"))?
 }
 pub(super) async fn count(live: &Live, facts: &Facts, mode: Strategy) -> Count {
     if !mode.has_selector() || mode == Strategy::LeastBusy {
         return Ok(None);
     }
     let counter = Arc::clone(&live.counter);
-    let payload = serde_json::json!({"text": facts.input, "messages": facts.messages});
+    let (text, messages) = (facts.input.clone(), facts.messages.clone().map(Json::List));
     run_count(&live.admission, &live.waiters, live.timeout, move || {
-        let wire: TokenRequestWire = serde_json::from_value(payload).ok()?;
+        let input = BTreeMap::from([("text", text), ("messages", messages)]);
+        let payload = serde_json::to_value(input).ok()?;
+        let wire = TokenRequestWire::deserialize(payload).ok()?;
         let request = wire.request(None);
         get_runtime().block_on(counter.count(&request)).ok()
     })
@@ -167,7 +169,6 @@ pub(super) async fn select_healthy(view: &View, ctx: Context<'_>, sync: bool) ->
     {
         return encode(&row.to_json());
     }
-    // Sync cost routing and groups configured with LAR-1 have no pool selector.
     let mode = ctx.resolution.strategy;
     let supported = mode != Strategy::Lar1 && (!sync || mode != Strategy::CostBasedRouting);
     if supported && let Some(selector) = Selector::of(mode) {
@@ -185,7 +186,7 @@ pub(super) fn limit(view: &View, model: &str, sync: bool) -> Reply {
     let key = if sync { view.common() } else { model };
     let lookup = view.data.lookup(&view.snapshot);
     let items = lookup.get_model_ids(Some(key), false);
-    let ids = text_list(&Json::List(items), "model_ids").map_err(invalid)?;
+    let ids = checked(text_list(&Json::List(items), "model_ids"))?;
     let delay = services.min_cooldown(&ids);
     let body = encode(&(model, delay, false, services.cooldown_list(), ids))?;
     Err(native(Payload::plain("RouterRateLimitError", body)))
@@ -203,7 +204,7 @@ pub(super) fn routing_error(model: &str, error: &RoutingError) -> PyErr {
             };
             ("BadRequestError", 400, name)
         } else {
-            return invalid(error);
+            return native(Payload::plain(VALUE_ERROR, error.to_string()));
         };
     let mut payload = Payload::plain(kind, error.to_string());
     payload.model = Some(name.to_owned());

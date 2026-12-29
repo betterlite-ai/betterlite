@@ -1,5 +1,5 @@
 use super::{Arc, BTreeMap, DeploymentSpec, Display, Edit, JsonValue, Live, NativeRouter};
-use super::{PyResult, SelectorArgs, Serialize, Strategy, invalid};
+use super::{PyResult, SelectorArgs, Serialize, Strategy, checked, decode};
 use betterlite_config::sections::{Section as _, deployment_catalog::Raw};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -24,17 +24,24 @@ pub(super) fn startup(router: &NativeRouter, allowed: Option<u32>) -> PyResult<V
     let retries = &router.endpoints.fallbacks;
     let config = &router.endpoints.parts.completion.settings;
     let empty = Json::List(Vec::new());
-    let chains = |rows| if rows == &Json::Null { &empty } else { rows };
-    serde_json::from_value(serde_json::json!({
-        "routing_strategy":"simple-shuffle", "routing_strategy_args":{}, "retry_after":0_i64,
-        "model_group_alias":{}, "model_group_retry_policy":{}, "tag_routing_prefix":"",
-        "enable_weighted_failover":false, "enable_tag_filtering":false,
-        "num_retries":retries.num_retries, "timeout":retries.timeouts.timeout.0,
-        "allowed_fails":allowed.unwrap_or(3), "cooldown_time":router.caches.cooldowns.applied.cooldown_time().0,
-        "retry_policy":retries.policies.global, "fallbacks": chains(&config.fallbacks),
-        "context_window_fallbacks": chains(&config.context_window_fallbacks)
-    }))
-    .map_err(invalid)
+    let fallback = |rows| if rows == &Json::Null { &empty } else { rows };
+    let defaults = r#"{"routing_strategy":"simple-shuffle","routing_strategy_args":{},
+        "retry_after":0,"model_group_alias":{},"model_group_retry_policy":{},"tag_routing_prefix":"",
+        "enable_weighted_failover":false,"enable_tag_filtering":false}"#;
+    let mut values: Values = decode(defaults)?;
+    let mut put = |name: &str, value| values.insert(name.to_owned(), value);
+    let cooldown = router.caches.cooldowns.applied.cooldown_time().0;
+    put("num_retries", JsonValue::from(retries.num_retries));
+    put("timeout", JsonValue::from(retries.timeouts.timeout.0));
+    put("allowed_fails", JsonValue::from(allowed.unwrap_or(3)));
+    put("cooldown_time", JsonValue::from(cooldown));
+    let policy = serde_json::to_value(&retries.policies.global);
+    put("retry_policy", checked(policy)?);
+    let chains = |rows| checked(serde_json::to_value(fallback(rows)));
+    let window = &config.context_window_fallbacks;
+    put("fallbacks", chains(&config.fallbacks)?);
+    put("context_window_fallbacks", chains(window)?);
+    Ok(values)
 }
 fn failure(name: &str, error: &dyn Display) -> RouterSettingsError {
     RouterSettingsError::Target {
@@ -72,10 +79,9 @@ pub(super) struct Target {
 impl Target {
     pub(super) fn new(live: Live) -> PyResult<Self> {
         let strategy = Strategy::SimpleShuffle;
-        let dispatch = StrategyDispatch::new(strategy, None).map_err(invalid)?;
         Ok(Self {
             strategy,
-            dispatch,
+            dispatch: checked(StrategyDispatch::new(strategy, None))?,
             data: Sources {
                 live: Arc::new(live),
                 groups: RoutingGroupIndex::default(),
@@ -92,7 +98,7 @@ impl Target {
         let result = self.data.live.apply(edit)?;
         if !self.view.routing_groups.is_empty() {
             let groups = JsonValue::Array(self.view.routing_groups.clone());
-            self.init_routing_groups(Some(&groups)).map_err(invalid)?;
+            checked(self.init_routing_groups(Some(&groups)))?;
         }
         Ok(result)
     }
@@ -148,13 +154,11 @@ impl RouterSettingsTarget for Target {
             self.data.aliases = aliases(value)?;
         }
         let targets = resolved(&self.data.aliases);
-        let mut rows = Vec::new();
-        let mut args = GroupArgs::new();
+        let (mut rows, mut args) = (Vec::new(), GroupArgs::new());
         for (group, row) in parsed.groups.iter().zip(raw.unwrap_or_default()) {
             rows.push(dump(group, row, &mut args)?);
         }
         let mut groups = parsed.groups;
-        // Only catalog and alias refreshes run outside the settings initialization pass.
         groups.retain(|group| {
             let key = &group.group_name;
             let priority = group.routing_strategy == GroupStrategy::Priority;
@@ -235,16 +239,18 @@ struct Confidence {
 }
 fn aliases(value: &JsonValue) -> Update<AliasMap> {
     let key = "model_group_alias";
-    let document = serde_json::json!({"router_settings":{(key):value}});
-    let raw = Raw::deserialize(document).map_err(|error| failure(key, &error))?;
+    let fields = BTreeMap::from([(key, value)]);
+    let doc = serde_json::to_value(BTreeMap::from([("router_settings", fields)]));
+    let decoded = doc.and_then(Raw::deserialize);
+    let raw = decoded.map_err(|error| failure(key, &error))?;
     let config = raw.convert(&BTreeMap::new());
     let parsed = config.map_err(|error| failure(key, &error))?;
     Ok(from_config(&parsed.model_group_alias))
 }
 pub(super) fn resolved(aliases: &AliasMap) -> BTreeMap<String, String> {
-    let items = aliases.iter();
-    let targets = items.filter_map(|(key, item)| Some((key.clone(), item.resolved()?.to_owned())));
-    targets.collect()
+    let entries = aliases.iter();
+    let names = entries.filter_map(|(key, item)| Some((key.clone(), item.resolved()?.to_owned())));
+    names.collect()
 }
 type GroupArgs = BTreeMap<String, SelectorArgs>;
 fn dump(group: &RoutingGroup, mut row: JsonObject, args: &mut GroupArgs) -> Update<JsonValue> {

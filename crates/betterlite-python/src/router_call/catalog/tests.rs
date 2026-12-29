@@ -22,7 +22,7 @@ use rstest::rstest;
 
 use super::request::{Selection, count};
 use super::selection::Picker;
-use super::{NativeRouterCatalog, build, decode, invalid};
+use super::{NativeRouterCatalog, build, checked, decode};
 use crate::completion::error::NativeError;
 mod support;
 use self::support::{
@@ -226,9 +226,7 @@ fn catalog_settings() {
 fn catalog_bad_input(#[case] method: &str, #[case] input: &str) {
     Python::initialize();
     Python::attach(|py| {
-        let handle = router(py);
-        let instance = build(&handle.borrow(), "{}").unwrap();
-        let catalog = Bound::new(py, instance).unwrap();
+        let catalog = Bound::new(py, fixture(py)).unwrap();
         let error = catalog.call_method1(method, (input,)).unwrap_err();
         assert!(error.is_instance_of::<NativeError>(py));
         let payload = error.value(py).str().unwrap().to_string();
@@ -969,7 +967,7 @@ fn catalog_dependencies() {
         let mut catalog = fixture(py);
         let live = Arc::get_mut(&mut catalog.target.data.live).unwrap();
         live.new_id = || "generated".to_owned();
-        live.random = || Err(invalid("random source unavailable"));
+        live.random = || checked(Err("random source unavailable"));
         let row = r#"{"model_name":"red","litellm_params":{"model":"openai/gpt-4o-mini"}}"#;
         let added = catalog.add_deployment(row).unwrap();
         assert_eq!(catalog.deployment(r#""generated""#).unwrap(), added);
@@ -990,8 +988,12 @@ fn catalog_reservation(#[case] id: &str, #[case] expected: &str) {
         let rows = r#"[{"model_name":"red","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"id":"key","access_windows":[{"start":"00:00","end":"12:00","timezone":"UTC","team_ids":["team"]},{"start":"12:00","end":"00:00","timezone":"UTC","team_ids":["team"]}]}}]"#;
         catalog.set_model_list(&rows.replace("key", id)).unwrap();
         let body = format!(r#"{{"model":"{id}"}}"#);
-        let failure = select_async(&catalog, &body).unwrap_err();
-        let payload = values(&failure.value(py).str().unwrap().to_string());
+        let direct = catalog.available_deployment(py, &body).unwrap_err();
+        let awaited = select_async(&catalog, &body).unwrap_err();
+        let payload = values(&direct.value(py).str().unwrap().to_string());
+        let other = values(&awaited.value(py).str().unwrap().to_string());
+        assert_eq!(payload.get("model"), other.get("model"));
+        assert_eq!(payload.get("type"), Some(&parse(r#""BadRequestError""#)));
         assert_eq!(payload.get("model"), Some(&Json::Text(expected.to_owned())));
     });
 }

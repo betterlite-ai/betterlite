@@ -56,12 +56,14 @@ impl Drop for NativeRouter {
         });
     }
 }
-fn invalid<E>(error: E) -> PyErr
+fn checked<T, E>(result: Result<T, E>) -> PyResult<T>
 where
     E: Display,
 {
-    let message = format!("invalid router catalog input: {error}");
-    native(Payload::plain(VALUE_ERROR, message))
+    result.map_err(|error| {
+        let message = format!("invalid router catalog input: {error}");
+        native(Payload::plain(VALUE_ERROR, message))
+    })
 }
 fn decode<T>(text: &str) -> Result<T, ConvertError>
 where
@@ -85,10 +87,13 @@ struct NativeRouterCatalog {
 }
 fn build(router: &NativeRouter, initial: &str) -> PyResult<NativeRouterCatalog> {
     let services = &router.endpoints;
-    let shared = services.source.current().map_err(invalid)?;
-    let mut values: BTreeMap<_, _> = decode(initial)?;
-    if values.is_empty() {
-        values = settings_target::startup(router, shared.settings.allowed_fails)?;
+    let shared = checked(services.source.current())?;
+    let mut settings = RouterRuntimeSettings {
+        values: decode(initial)?,
+        routing_groups_input: None,
+    };
+    if settings.values.is_empty() {
+        settings.values = settings_target::startup(router, shared.settings.allowed_fails)?;
     }
     let source = Arc::clone(&services.source);
     let env = shared.lookup.resolution().environment;
@@ -98,7 +103,7 @@ fn build(router: &NativeRouter, initial: &str) -> PyResult<NativeRouterCatalog> 
     let live = Live {
         config: RouterConstruction::read(&SecretLookup::environment_only(), env),
         router: shared,
-        counter: Arc::new(counter.map_err(invalid)?),
+        counter: Arc::new(checked(counter)?),
         admission: Arc::new(Semaphore::new(4)),
         waiters: Semaphore::new(2),
         timeout: Duration::from_secs(10),
@@ -110,14 +115,11 @@ fn build(router: &NativeRouter, initial: &str) -> PyResult<NativeRouterCatalog> 
         timezones: TimeZoneDatabase::from_env(),
         new_id: || Uuid::new_v4().to_string(),
         clock: Arc::clone(&services.parts.completion.parts.clock),
-        random: || StdRng::try_from_rng(&mut SysRng).map_err(invalid),
+        random: || checked(StdRng::try_from_rng(&mut SysRng)),
     };
     Ok(NativeRouterCatalog {
         target: Target::new(live)?,
-        settings: RouterRuntimeSettings {
-            values,
-            routing_groups_input: None,
-        },
+        settings,
     })
 }
 type Reply = PyResult<String>;
@@ -141,15 +143,14 @@ impl NativeRouterCatalog {
         let [name, team] = [model_name, team_id].map(decode::<Option<String>>);
         let snapshot = self.target.data.live.router.catalog_snapshot();
         let db = self.target.data.lookup(&snapshot);
-        let found = db.get_model_list(name?.as_deref(), team?.as_deref());
-        let rows = found.map_err(invalid)?;
+        let rows = checked(db.get_model_list(name?.as_deref(), team?.as_deref()))?;
         encode(&rows.iter().map(DeploymentSpec::to_json).collect::<Vec<_>>())
     }
     fn model_names(&self, team_id: &str) -> Reply {
         let team: Option<String> = decode(team_id)?;
         let snapshot = self.target.data.live.router.catalog_snapshot();
         let db = self.target.data.lookup(&snapshot);
-        encode(&db.get_model_names(team.as_deref()).map_err(invalid)?)
+        encode(&checked(db.get_model_names(team.as_deref()))?)
     }
     fn model_ids(&self, model_name: &str, exclude_team_models: &str) -> Reply {
         let name: Option<String> = decode(model_name)?;
@@ -166,13 +167,14 @@ impl NativeRouterCatalog {
         let key: String = decode(model_id)?;
         let snapshot = self.target.data.live.router.catalog_snapshot();
         let db = self.target.data.lookup(&snapshot);
-        let row = db.get_deployment(&key).map_err(invalid)?;
+        let row = checked(db.get_deployment(&key))?;
         encode(&row.map(DeploymentSpec::to_json))
     }
     fn model_info(&self, id: &str) -> Reply {
         let key: String = decode(id)?;
         let snapshot = self.target.data.live.router.catalog_snapshot();
-        let row = get_model_info(&CatalogSnapshot { catalog: &snapshot }, &key).map_err(invalid)?;
+        let catalog = CatalogSnapshot { catalog: &snapshot };
+        let row = checked(get_model_info(&catalog, &key))?;
         encode(&row.map(DeploymentSpec::to_json))
     }
     fn model_group_info(&self, model_group: &str) -> Reply {
@@ -181,8 +183,7 @@ impl NativeRouterCatalog {
         let installed = InstalledRouter::new(router);
         let snapshot = &installed.snapshot;
         let catalog = CatalogSnapshot { catalog: snapshot };
-        let resolution = &installed.resolution;
-        let cost_map = &router.cost_map_snapshot();
+        let (resolution, cost_map) = (&installed.resolution, &router.cost_map_snapshot());
         let sources = GroupSources {
             deployment_info: &installed.metadata(&catalog),
             providers: &ContextProviderResolver { resolution },
@@ -195,11 +196,9 @@ impl NativeRouterCatalog {
         };
         let lookup = self.target.data.lookup(snapshot);
         let mut keys = ModelCostKeys::default();
-        let group = get_model_group_info(&lookup, &sources, &name, &mut keys)
-            .now_or_never()
-            .ok_or_else(|| invalid("model group metadata is unavailable"))?
-            .map_err(invalid)?;
-        encode(&group.map(|info| info.to_json()))
+        let result = get_model_group_info(&lookup, &sources, &name, &mut keys).now_or_never();
+        let group = checked(result.ok_or("model group metadata is unavailable"))?;
+        encode(&checked(group)?.map(|info| info.to_json()))
     }
     fn model_access_groups(
         &self,
@@ -215,10 +214,9 @@ impl NativeRouterCatalog {
         let groups = &router.access_groups;
         let rows =
             groups.get_model_access_groups(&db, name?.as_deref(), key?.as_deref(), id?.as_deref());
-        encode(&rows.map_err(invalid)?)
+        encode(&checked(rows)?)
     }
     fn attributes(&self) -> Reply {
-        // The public listings expand aliases and hide team names, unlike Router.model_list and model_names.
         let catalog = self.target.data.live.router.catalog_snapshot();
         let rows: Vec<_> = catalog.models.iter().map(DeploymentSpec::to_json).collect();
         encode(&(rows, &catalog.model_names, &self.settings.values))
@@ -253,8 +251,7 @@ impl NativeRouterCatalog {
     fn update_settings(&mut self, pairs: &str) -> Reply {
         let changes: Vec<(String, JsonValue)> = decode(pairs)?;
         self.target.pending = changes.iter().cloned().collect();
-        let update = self.settings.update_settings(&mut self.target, &changes);
-        update.map_err(invalid)?;
+        checked(self.settings.update_settings(&mut self.target, &changes))?;
         encode(&())
     }
     fn available_deployment(&self, py: Python<'_>, request: &str) -> Reply {

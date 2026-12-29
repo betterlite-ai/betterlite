@@ -1,6 +1,6 @@
 use super::{Arc, DeploymentSpec, Duration, PyResult, RouterConstruction, RouterParams};
 use super::{ContextProviderResolver, Python, request::warn};
-use super::{RouterTokenLimits, Semaphore, StdRng, TimeZoneDatabase, decode, invalid};
+use super::{RouterTokenLimits, Semaphore, StdRng, TimeZoneDatabase, checked, decode};
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::model_catalog_keys::ModelCostKeys as Keys;
 use betterlite_models::model_registration::{
@@ -101,7 +101,6 @@ impl CatalogEffects for Live {
             self.router.discovery.delete(id);
         }
     }
-    // The Python constructor installs neither the budget logger nor adaptive routers.
     fn registered(&self, _spec: &DeploymentSpec) {}
     #[cfg_attr(test, mutants::skip)]
     fn participates_in_adaptive(&self, _spec: &DeploymentSpec) -> bool {
@@ -117,10 +116,10 @@ type Change = PyResult<Option<DeploymentSpec>>;
 impl Live {
     pub(super) fn deployment(&self, body: &str) -> PyResult<DeploymentSpec> {
         let entry: ModelEntry = decode(body)?;
-        let params = entry.litellm_params;
-        require_model(&params).map_err(invalid)?;
-        let (name, info) = (entry.model_name, entry.model_info);
-        DeploymentSpec::new(name, params, info, entry.extra, self.new_id).map_err(invalid)
+        let (name, params, info) = (entry.model_name, entry.litellm_params, entry.model_info);
+        checked(require_model(&params))?;
+        let deployment = DeploymentSpec::new(name, params, info, entry.extra, self.new_id);
+        checked(deployment)
     }
     async fn edit(&self, registry: &mut Registry, handle: &Handle, edit: Edit) -> Change {
         let context = self.router.lookup.resolution();
@@ -147,32 +146,31 @@ impl Live {
                 ignore_invalid_deployments: false,
             },
         };
-        match edit {
+        let change = match edit {
             Edit::Add(spec) => writer.add_deployment(spec).await,
             Edit::Upsert(spec) => writer.upsert_deployment(spec).await,
             Edit::Delete(id) => Ok(writer.delete_deployment(&id)),
             Edit::Set(rows) => writer.set_model_list(&rows, &[]).await.map(|()| None),
-        }
-        .map_err(invalid)
+        };
+        checked(change)
     }
     pub(super) fn apply(&self, edit: Edit) -> Change {
         let router = &self.router;
         let reset = matches!(edit, Edit::Set(_));
         let registration = !matches!(edit, Edit::Delete(_));
-        // The registry lock serializes the whole read-modify-publish cycle across catalog handles.
         let lock = router.registry.lock();
         let mut registry = lock.unwrap_or_else(PoisonError::into_inner);
         let initial = router.catalog_snapshot();
         let next = Handle::from(Arc::clone(&initial));
         // B6022 uses the bundled cost map. Its lookups finish without suspending the registry owner.
         let update = self.edit(&mut registry, &next, edit).now_or_never();
-        let answer = update.ok_or_else(|| invalid("deployment registration did not finish"))??;
+        let answer = checked(update.ok_or("deployment registration did not finish"))??;
         let snapshot = next.load_full();
         if Arc::ptr_eq(&initial, &snapshot) {
             return Ok(answer);
         }
         if registration {
-            router.refresh_cost_map(&registry).map_err(invalid)?;
+            checked(router.refresh_cost_map(&registry))?;
             router.store_live_cost(&registry.model_cost);
         }
         if reset {

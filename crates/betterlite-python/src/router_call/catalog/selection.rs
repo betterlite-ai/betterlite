@@ -1,7 +1,7 @@
 use super::request::{Options, Selection, choose, count, limit, routing_error, select_healthy};
 use super::settings_target::{Sources, resolved as resolve_aliases};
 use super::{Arc, BTreeMap, DeploymentSpec, JsonValue, NativeRouterCatalog};
-use super::{PyResult, Reply, Strategy, encode, invalid};
+use super::{PyResult, Reply, Strategy, checked, encode};
 use Strategy::{ProviderBudgetRouting, UsageBasedRouting};
 use betterlite_config::types::RouterFallback;
 use betterlite_router::access_windows::reservation::reserved_deployments;
@@ -136,15 +136,15 @@ impl Picker {
             match_any: true,
         };
         let raw = settings.get("fallbacks").unwrap_or(&JsonValue::Null);
-        let fallbacks = Option::<Vec<_>>::deserialize(raw).map_err(invalid)?;
+        let fallbacks = checked(Option::<Vec<_>>::deserialize(raw))?;
         let active = target.dispatch.state().selector.map(|current| current.args);
-        let mut dispatch = StrategyDispatch::new(target.strategy, active).map_err(invalid)?;
+        let mut dispatch = checked(StrategyDispatch::new(target.strategy, active))?;
         let data = &target.data;
         let (index, args) = (&data.groups, &target.group_args);
         let built = index.dispatch_groups(&mut dispatch, &|row| args.get(&row.group_name).copied());
         Ok(Self {
             dispatch,
-            groups: built.map_err(invalid)?,
+            groups: checked(built)?,
             view: View {
                 strategy: target.strategy,
                 disabled: request.disable_token_counter,
@@ -218,8 +218,8 @@ impl Picker {
             Ok(rows) => rows,
             Err(RoutingError::NoDeployment(error)) => return limit(view, &error.model, false),
             Err(error) => {
-                let tags = view.mismatch.get();
-                return Err(tags.map_or_else(|| routing_error(view.common(), &error), invalid));
+                let tags = view.mismatch.get().cloned().map(RoutingError::TagRouting);
+                return Err(routing_error(view.common(), &tags.unwrap_or(error)));
             }
         };
         let Some(resolution) = choice.as_ref() else {
@@ -237,8 +237,7 @@ impl Picker {
 }
 impl View {
     pub(super) fn common(&self) -> &str {
-        let name = &self.model;
-        let db = &self.snapshot;
+        let (name, db) = (&self.model, &self.snapshot);
         let id = db.id_index.get(name);
         let common = self.fallback.get().or_else(|| self.aliases.get(name));
         match (self.specific, id.and_then(|index| db.models.get(*index))) {
@@ -267,7 +266,7 @@ impl View {
     fn classify(&self, rows: &[DeploymentSpec]) -> Reply {
         let target = self.lar1.target(&self.options.metadata()?);
         let choice = pick(rows, target).and_then(|(index, _)| rows.get(index));
-        let row = choice.ok_or_else(|| invalid("no available deployment"))?;
+        let row = checked(choice.ok_or("no available deployment"))?;
         encode(&row.to_json())
     }
     fn request(&self, sync: bool) -> RouteRequest<'_> {

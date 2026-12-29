@@ -73,8 +73,8 @@ def _selection(model: str, messages: Messages | None, inputs: str | list[JsonVal
     options = dict(request)
     for name in ("metadata", "litellm_metadata"):
         match request.get(name):
-            case {"user_api_key_auth": BaseModel() as key} as bucket:
-                data = key.model_dump_json(include={"models", "team_models"})
+            case Mapping() as bucket if (key := bucket.get("user_api_key_auth")) is not None:
+                data = to_json(key, include={"models", "team_models"})
                 options[name] = {**bucket, "user_api_key_auth": JSON_OBJECT.validate_json(data)}
             case object():
                 pass
@@ -155,8 +155,7 @@ class RouterCatalog:
         with native_errors():
             return _GROUP.validate_json(self._catalog.model_group_info(json.dumps(model_group)))
 
-    def get_model_ids(
-        self, model_name: str | None = None,
+    def get_model_ids(self, model_name: str | None = None,
         exclude_team_models: bool = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11444
     ) -> list[str]:
         with native_errors():
@@ -178,8 +177,7 @@ class RouterCatalog:
 
     def get_model_access_groups(
         self, model_name: str | None = None, model_access_group: str | None = None,
-        team_id: str | None = None,
-    ) -> dict[str, list[str]]:
+        team_id: str | None = None) -> dict[str, list[str]]:
         with native_errors():
             filters = (json.dumps(model_name), json.dumps(model_access_group), json.dumps(team_id))
             return _ACCESS.validate_json(self._catalog.model_access_groups(*filters))
@@ -198,8 +196,9 @@ class RouterCatalog:
         return answer
 
     def update_settings(self, **kwargs: InitValue | models.RoutingStrategy) -> None:
+        pairs: list[tuple[str, InitValue | models.RoutingStrategy]] = list(kwargs.items())
         with self._change() as catalog:
-            catalog.update_settings(to_json(list(kwargs.items())).decode())
+            catalog.update_settings(to_json(pairs).decode())
 
     def get_available_deployment(
         self, model: str, messages: Messages | None = None,
