@@ -181,6 +181,39 @@ fn unset_slot_waits_for_start() {
 }
 
 #[tokio::test]
+async fn literal_database_model_name() {
+    let (state, port) = installed().await;
+    let name = "os.environ/HOME";
+    assert!(port.upsert_deployment(adaptive(name, "db")));
+    assert_eq!(snapshots(&state)[0][0].router_name, name);
+    port.delete_deployment("db");
+    assert!(snapshots(&state).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn priced_backend_and_second_id() {
+    let (state, port) = installed().await;
+    let mut backend = deployment("small", "base");
+    params(&mut backend).insert(
+        "output_cost_per_token".to_owned(),
+        serde_json::from_str("0.001").unwrap(),
+    );
+    assert!(port.upsert_deployment(backend));
+    assert!(port.upsert_deployment(adaptive("shared", "db")));
+    let original = snapshots(&state);
+    assert_eq!(original.len(), 1);
+    assert!(port.upsert_deployment(backend_deployment("shared", "second", ADAPTIVE)));
+    assert!(port.model_ids().contains("second"));
+    assert_eq!(snapshots(&state), original);
+    let mut different = backend_deployment("shared", "bad", ADAPTIVE);
+    params(&mut different).insert(
+        "tags".to_owned(),
+        serde_json::from_str(r#"["green"]"#).unwrap(),
+    );
+    assert!(!port.upsert_deployment(different));
+}
+
+#[tokio::test]
 async fn adaptive_add_delete_and_reuse() {
     let (state, port) = installed().await;
     assert!(port.upsert_deployment(adaptive("bandit", "db")));

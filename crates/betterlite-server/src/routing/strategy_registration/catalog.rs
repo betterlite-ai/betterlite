@@ -55,17 +55,28 @@ pub fn catalog_declarations<'spec, Specs>(specs: Specs) -> Result<Declarations, 
 where
     Specs: IntoIterator<Item = &'spec DeploymentSpec>,
 {
-    let model_list = specs
-        .into_iter()
+    let rows: Vec<_> = specs.into_iter().collect();
+    let model_list = rows
+        .iter()
         .map(|spec| Row {
-            model_name: &spec.model_name,
+            // Catalog names are already resolved. Never treat a stored name as an environment lookup.
+            model_name: if spec.model_name.starts_with("os.environ/") {
+                "literal-catalog-name"
+            } else {
+                &spec.model_name
+            },
             litellm_params: &spec.litellm_params,
             model_info: &spec.model_info,
         })
         .collect();
     let text = serde_json::to_string(&Document { model_list }).map_err(RegistrationError::from)?;
     let lookup = process_environment();
-    let config = ConfigLoader { lookup }.load(&text)?;
+    let mut config = ConfigLoader { lookup }.load(&text)?;
+    let quality = &mut config.sections.quality_router.deployments;
+    for (spec, (model, facts)) in rows.iter().zip(config.model_list.iter_mut().zip(quality)) {
+        model.model_name.clone_from(&spec.model_name);
+        facts.model_name.clone_from(&spec.model_name);
+    }
     declarations(&config).map_err(CatalogError::from)
 }
 
@@ -137,7 +148,14 @@ impl Admission {
             return Ok(());
         };
         // The deferred catalog callback cannot reject a write, so check the required config here.
-        if matches!(candidate.marker, Marker::Adaptive(None)) {
+        if matches!(candidate.marker, Marker::Adaptive(None))
+            && !live
+                .registration
+                .published
+                .load()
+                .adaptive
+                .contains(&candidate.key)
+        {
             return Err(CatalogError::from(RegistrationError::MissingAdaptiveConfig));
         }
         drop(live.registration.upsert(None, candidate, &declared.facts)?);

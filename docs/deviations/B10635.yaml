@@ -1,0 +1,6 @@
+task: B10635
+deviations:
+  - what: A failed database replacement restores the previous deployment's adaptive registration, including an adaptive complexity placement.
+    why: The rollback adds the previous deployment without the deferred adaptive pass in LiteLLM. Leaving its strategy missing would stop routing for a deployment that the catalog still serves.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10002-L10007
+kept_bugs: []
