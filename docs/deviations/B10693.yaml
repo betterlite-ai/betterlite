@@ -1,0 +1,33 @@
+task: B10693
+deviations:
+  - what: >-
+      Removing or reloading a database server retires its own OpenAPI handlers.
+      It keeps other registrations and discovery results that still own a route
+      and restores missing mappings in registration order.
+    why: >-
+      Removing everything under a shared prefix can erase a live server's tools.
+      Leaving an old handler callable when an alias is reused can send a request
+      to the deleted upstream.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2886-L2906
+  - what: >-
+      When a database row shadows a configured server ID, its configured
+      handlers are hidden until the row is removed.
+    why: >-
+      A configured handler left visible under the database server's identity
+      would let a call reach the wrong upstream.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6831-L6860
+  - what: >-
+      When a database server's prefix resolves to another server, both spellings
+      of its OpenAPI tools map to its server ID.
+    why: >-
+      An ambiguous alias can cause the permission check to use a different
+      server from the one that handles the call.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L2852-L2864
+  - what: >-
+      An admin add or update discards a fetched spec when its server has
+      already been removed or replaced.
+    why: >-
+      Finishing an earlier fetch after a replacement could route calls to
+      the former server.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L3265-L3275
+kept_bugs: []
