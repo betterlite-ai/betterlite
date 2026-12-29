@@ -96,7 +96,8 @@ fn build(router: &NativeRouter, initial: &str) -> PyResult<NativeRouterCatalog> 
         settings.values = settings_target::startup(router, shared.settings.allowed_fails)?;
     }
     let source = Arc::clone(&services.source);
-    let env = shared.lookup.resolution().environment;
+    let cost_snapshot = shared.lookup.model_cost.load();
+    let env = shared.lookup.resolution(&cost_snapshot).environment;
     let session = &router.session;
     let client = Arc::new(session.client.clone());
     let counter = runtime_counter(&runtime_config(), &client, &session.catalog);

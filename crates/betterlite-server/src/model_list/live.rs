@@ -156,7 +156,8 @@ impl ModelInfoSource for Sources<'_> {
         let Some(live) = self.live else {
             return false;
         };
-        let resolution = live.router.lookup.resolution();
+        let cost_snapshot = live.router.lookup.model_cost.load();
+        let resolution = live.router.lookup.resolution(&cost_snapshot);
         let registry = live
             .router
             .registry
@@ -177,7 +178,8 @@ impl FallbackGroups for Sources<'_> {
         model: &str,
     ) -> Result<Option<Vec<String>>, FallbackError> {
         let live = self.live.ok_or(FallbackError::Unresolvable)?;
-        let context = live.router.lookup.resolution();
+        let cost_snapshot = live.router.lookup.model_cost.load();
+        let context = live.router.lookup.resolution(&cost_snapshot);
         let providers = ProviderNames {
             catalog: context.catalog,
             known_model_names: context.known_model_names,

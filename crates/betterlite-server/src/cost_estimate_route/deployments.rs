@@ -133,7 +133,8 @@ impl DeploymentSet {
         service: &CostService<ProviderFormulas>,
         requested: &str,
     ) -> ResolvedCostModel {
-        let resolution = service.lookup.resolution();
+        let cost_snapshot = service.lookup.model_cost.load();
+        let resolution = service.lookup.resolution(&cost_snapshot);
         let inferred = |model: &str| {
             inferred_provider(model, &resolution).map(|identity| identity.slug().to_owned())
         };
