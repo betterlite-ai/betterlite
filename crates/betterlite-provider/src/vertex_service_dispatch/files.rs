@@ -118,7 +118,7 @@ impl FileOperation<'_> {
         let storage = &deployment.storage;
         let metadata = |id| read_url(id, &storage.buckets, &storage.trusted, ReadTarget::Metadata);
         match self {
-            Self::Upload(PreparedUpload(owner, url, body)) if ptr::eq(owner, deployment) => {
+            Self::Upload(PreparedUpload(owner, url, body)) if ptr::addr_eq(owner, deployment) => {
                 Ok((Method::POST, url, body))
             }
             Self::Upload(_) => Err(NativeError::WrongUpload),
