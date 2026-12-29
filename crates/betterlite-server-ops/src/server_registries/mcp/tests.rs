@@ -571,8 +571,10 @@ fn assert_retired(live: &McpRegistry, prefix: &str, bare: &str) {
 async fn admin_reload_records_owner() {
     let (database, live) = db_registry().await;
     let dir = TempDir::new().unwrap();
+    let mut tasks = JoinSet::new();
+    let (writer, calls) = upstream(&mut tasks, "writer").await;
     let spec = operation_spec(&dir, "write").await;
-    insert_server(&database, "writer", "docs", "https://api.test", &spec).await;
+    insert_server(&database, "writer", "docs", &writer, &spec).await;
     live.reload().await.unwrap();
     assert!(!live.prefixes.short_prefix_enabled);
     let installed = live.tools.get_tool("docs-write").unwrap();
@@ -580,10 +582,13 @@ async fn admin_reload_records_owner() {
     let owned = Arc::clone(&records.lock().unwrap().database["writer"]["docs-write"]);
     assert!(Arc::ptr_eq(&installed.handler, &owned.handler));
     assert_routes(&live, "writer", "docs", "write").await;
+    assert_eq!(invoke(&live, "docs-write").await, "writer");
     delete_server(&database, "writer").await;
     live.reload().await.unwrap();
     assert_retired(&live, "docs", "write");
     assert!(records.lock().unwrap().database.is_empty());
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    tasks.shutdown().await;
     database.close().await.unwrap();
 }
 
