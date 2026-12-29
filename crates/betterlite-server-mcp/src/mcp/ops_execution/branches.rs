@@ -175,80 +175,8 @@ where
     Access: StdError + Send + Sync + 'static,
 {
     match error {
-        ManagedError::Dispatch(error) => dispatch_error(*error),
+        ManagedError::Dispatch(cause) => ExecutionError::from_dispatch(*cause),
         ManagedError::UpstreamAuth(upstream) => ExecutionError::UpstreamAuth(upstream),
         ManagedError::Failed(message) => ExecutionError::internal("MCPError", message),
-    }
-}
-
-use crate::mcp::managed_openapi::ManagedOpenApiError;
-use crate::mcp::tool_call::error::{CallError, DispatchError};
-use crate::mcp::tool_precheck::error::PreCheckError;
-use crate::mcp::transport_checks::McpHttpError;
-use crate::mcp::upstream_auth::AuthError;
-use betterlite_mcp::outbound_credentials::adapter::errors::raise_public;
-use betterlite_mcp::rest_access::error::RestAccessError;
-use betterlite_mcp::wire_compat::errors::UpstreamAuthError;
-
-fn dispatch_error<Access>(error: DispatchError<RestAccessError>) -> ExecutionError<Access>
-where
-    Access: StdError + Send + Sync + 'static,
-{
-    match error {
-        DispatchError::Precheck(PreCheckError::Check(check))
-        | DispatchError::Call(CallError::Check(check)) => {
-            ExecutionError::from_precheck(PreCheckError::Check(check))
-        }
-        DispatchError::Precheck(PreCheckError::Access(error)) => access_error(error),
-        DispatchError::Call(
-            CallError::UpstreamAuth {
-                status,
-                www_authenticate,
-                server,
-            }
-            | CallError::OpenApi(ManagedOpenApiError::UpstreamAuth {
-                status,
-                www_authenticate,
-                server,
-            }),
-        ) => ExecutionError::UpstreamAuth(UpstreamAuthError {
-            status_code: status,
-            www_authenticate,
-            server_name: server,
-        }),
-        DispatchError::Call(CallError::Hook(hook)) => ExecutionError::Guardrail(hook),
-        DispatchError::Call(CallError::Client(client)) => {
-            ExecutionError::from_http(McpHttpError::from(client.response()))
-        }
-        DispatchError::Call(CallError::Spec(source) | CallError::Auth(AuthError::Spec(source))) => {
-            ExecutionError::from_http(McpHttpError::from(raise_public(&source)))
-        }
-        DispatchError::Call(failure) => call_error(&failure),
-    }
-}
-fn call_error<Access>(error: &CallError) -> ExecutionError<Access>
-where
-    Access: StdError + Send + Sync + 'static,
-{
-    if let CallError::NotFound(_) = error {
-        return ExecutionError::http(404, JsonValue::String(error.to_string()));
-    }
-    match error.http_response() {
-        Ok(Some(response)) => ExecutionError::from_http(response),
-        Ok(None) => ExecutionError::internal("MCPError", error.to_string()),
-        Err(source) => ExecutionError::internal("SerializationError", source.to_string()),
-    }
-}
-
-fn access_error<Access>(error: RestAccessError) -> ExecutionError<Access>
-where
-    Access: StdError + Send + Sync + 'static,
-{
-    match error {
-        RestAccessError::Http { status, detail } => ExecutionError::http(
-            status,
-            serde_json::to_value(detail).unwrap_or(JsonValue::Null),
-        ),
-        RestAccessError::Port(message) => ExecutionError::internal("RestAccessError", message),
     }
 }

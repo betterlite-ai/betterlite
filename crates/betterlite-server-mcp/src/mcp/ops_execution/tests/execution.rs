@@ -972,3 +972,28 @@ fn managed_access_errors() {
         matches!(unavailable,ExecutionError::Internal{error_type,message} if error_type=="RestAccessError" && message=="offline")
     );
 }
+
+#[test]
+fn managed_missing_tool_keeps_its_name() {
+    let missing = CallError::NotFound("serialize".to_owned());
+    let dispatch = DispatchError::Call(missing);
+    let failure = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(dispatch)));
+    let response = failure.http_response().unwrap();
+    assert_eq!(response.status, 404);
+    assert_eq!(response.detail, "Tool serialize not found");
+}
+
+#[test]
+fn managed_non_http_failure_keeps_its_message() {
+    let dispatch = DispatchError::Call(CallError::InvalidLimit(-1));
+    let failure = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(dispatch)));
+    let ExecutionError::Internal {
+        error_type,
+        message,
+    } = failure
+    else {
+        panic!("invalid configuration should be an internal error")
+    };
+    assert_eq!(error_type, "MCPError");
+    assert_eq!(message, "invalid max_concurrent_requests: -1");
+}

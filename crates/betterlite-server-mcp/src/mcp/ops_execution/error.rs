@@ -2,14 +2,19 @@ use std::error::Error as StdError;
 
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::client::tools::result::ToolCallResult;
+use betterlite_mcp::outbound_credentials::adapter::errors::raise_public;
+use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_mcp::wire_compat::errors::{HttpException, UpstreamAuthError};
 use thiserror::Error;
 
+use crate::mcp::managed_openapi::ManagedOpenApiError;
 use crate::mcp::ops_auth::byok::ByokError;
 use crate::mcp::ops_auth::subject::SubjectError;
 use crate::mcp::ops_execution::logging::LogError;
+use crate::mcp::tool_call::error::{CallError, DispatchError};
 use crate::mcp::tool_precheck::error::{CheckError, PreCheckError};
 use crate::mcp::transport_checks::McpHttpError;
+use crate::mcp::upstream_auth::AuthError;
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 
 pub const USER_NOT_ALLOWED: &str = "User not allowed to call this tool.";
@@ -71,6 +76,57 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
         match error {
             PreCheckError::Check(CheckError::Hooks(hook)) => Self::Guardrail(hook),
             other @ (PreCheckError::Check(_) | PreCheckError::Access(_)) => Self::PreCheck(other),
+        }
+    }
+
+    pub(super) fn from_dispatch(error: DispatchError<RestAccessError>) -> Self {
+        match error {
+            DispatchError::Precheck(PreCheckError::Check(check))
+            | DispatchError::Call(CallError::Check(check)) => {
+                Self::from_precheck(PreCheckError::Check(check))
+            }
+            DispatchError::Precheck(PreCheckError::Access(access)) => match access {
+                RestAccessError::Http { status, detail } => Self::http(
+                    status,
+                    serde_json::to_value(detail).unwrap_or(JsonValue::Null),
+                ),
+                RestAccessError::Port(message) => Self::internal("RestAccessError", message),
+            },
+            DispatchError::Call(
+                CallError::UpstreamAuth {
+                    status,
+                    www_authenticate,
+                    server,
+                }
+                | CallError::OpenApi(ManagedOpenApiError::UpstreamAuth {
+                    status,
+                    www_authenticate,
+                    server,
+                }),
+            ) => Self::UpstreamAuth(UpstreamAuthError {
+                status_code: status,
+                www_authenticate,
+                server_name: server,
+            }),
+            DispatchError::Call(CallError::Hook(hook)) => Self::Guardrail(hook),
+            DispatchError::Call(CallError::Client(client)) => {
+                Self::from_http(McpHttpError::from(client.response()))
+            }
+            DispatchError::Call(
+                CallError::Spec(source) | CallError::Auth(AuthError::Spec(source)),
+            ) => Self::from_http(McpHttpError::from(raise_public(&source))),
+            DispatchError::Call(failure) => Self::call_response(&failure),
+        }
+    }
+
+    fn call_response(error: &CallError) -> Self {
+        if let CallError::NotFound(_) = error {
+            return Self::http(404, JsonValue::String(error.to_string()));
+        }
+        match error.http_response() {
+            Ok(Some(response)) => Self::from_http(response),
+            Ok(None) => Self::internal("MCPError", error.to_string()),
+            Err(source) => Self::internal("SerializationError", source.to_string()),
         }
     }
 
