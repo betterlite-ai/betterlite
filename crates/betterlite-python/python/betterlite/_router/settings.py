@@ -183,8 +183,7 @@ def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> str
                 if key == "model" and latencies is not None:
                     latencies[text] = 0
                 if text.startswith("os.environ/"):
-                    name = text.removeprefix("os.environ/")
-                    raw = os.environ.get(name)
+                    raw = os.environ.get(name := text.removeprefix("os.environ/"))
                     flag = raw is not None and raw.strip().lower() in ("true", "false")
                     params[key] = env_bool(name) if flag else raw
             case object():
@@ -293,8 +292,9 @@ def settings_text(
     except TypeError as error:
         key = "settings"
         try:
-            for key in fields:
-                json.dumps(fields[key], default=_model_value)
+            for name, item in fields.items():
+                key = name
+                json.dumps(item, default=_model_value)
         except TypeError as cause:
             raise ValueError(f"Unsupported router setting {key}") from cause
         raise ValueError("Invalid router settings") from error
