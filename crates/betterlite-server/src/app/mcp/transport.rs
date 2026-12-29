@@ -23,14 +23,15 @@ pub(super) fn build_transport(state: &ServerState) -> (Arc<McpTransport<ProdPort
     (Arc::new(McpTransport::new(ports)), backend)
 }
 
+fn mounted_backend(slot: &BackendSlot) -> Option<Arc<Ports>> {
+    slot.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .upgrade()
+}
+
 pub(super) fn routes(state: &Arc<ServerState>) -> Router {
     let mcp = McpState::shared(state);
-    let current = mcp
-        .backend
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .upgrade();
-    let ports = current.or_else(|| {
+    let ports = mounted_backend(&mcp.backend).or_else(|| {
         let upstream = mcp.upstream.as_ref().ok()?;
         Ports::build(&mcp, state, upstream).map(Ports::share)
     });

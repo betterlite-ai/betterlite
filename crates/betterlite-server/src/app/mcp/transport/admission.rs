@@ -33,12 +33,7 @@ fn network<'request>(
     parts: &'request Parts,
     peer: Option<&'request str>,
 ) -> NetworkRequest<'request> {
-    let header = |name: &str| {
-        parts
-            .headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-    };
+    let header = |name: &str| parts.headers.get(name)?.to_str().ok();
     NetworkRequest {
         peer,
         x_forwarded_for: header("x-forwarded-for"),
@@ -66,12 +61,7 @@ pub(super) fn facts(parts: &Parts, settings: &TrustedNetworkSettings, root: &str
     let incoming = network(parts, source.as_deref());
     let effective = get_request_root_path(&parts.extensions, root);
     let base = RequestHost::read(&parts.uri, &parts.headers).base_url(&effective);
-    let header = |name: &str| {
-        parts
-            .headers
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-    };
+    let header = |name: &str| parts.headers.get(name)?.to_str().ok();
     let origin = RequestOrigin {
         base_url: &base,
         x_forwarded_proto: incoming.x_forwarded_proto,

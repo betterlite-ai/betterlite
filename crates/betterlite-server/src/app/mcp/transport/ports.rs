@@ -31,7 +31,7 @@ use betterlite_server_mcp::mcp::transport_handler::{
 use betterlite_server_ops::app_setup::cors::cors_config;
 use http::request::Parts;
 
-use super::{BackendSlot, Ports, admission};
+use super::{BackendSlot, Ports, admission, mounted_backend};
 use crate::shared_ports::settings::ProxySettingsStore;
 use crate::state::{ServerState, auth_request_policy::RunningSettings};
 
@@ -49,6 +49,7 @@ impl ProdPorts {
     pub(super) fn new(state: &ServerState, backend: BackendSlot) -> Self {
         let shared = &state.shared;
         let env = &shared.environment;
+        let roots = &state.config.sections.request_root_paths;
         let cors = cors_config(
             env.get("LITELLM_CORS_ORIGINS").map(String::as_str),
             env.get("LITELLM_CORS_ALLOW_CREDENTIALS")
@@ -57,12 +58,7 @@ impl ProdPorts {
         Self {
             backend,
             network: Arc::clone(&state.trusted_network.settings),
-            root: state
-                .config
-                .sections
-                .request_root_paths
-                .server_root_path
-                .clone(),
+            root: roots.server_root_path.clone(),
             http: shared.http.clone(),
             settings: Arc::clone(&shared.general_settings),
             committed: Arc::clone(&shared.config_sync.policy),
@@ -71,15 +67,11 @@ impl ProdPorts {
     }
 
     pub(super) fn tools(&self) -> Result<Arc<Ports>, McpHttpError> {
-        self.backend
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .upgrade()
-            .ok_or_else(|| McpHttpError {
-                status: 503,
-                detail: JsonValue::String("MCP services unavailable".to_owned()),
-                headers: Vec::new(),
-            })
+        mounted_backend(&self.backend).ok_or_else(|| McpHttpError {
+            status: 503,
+            detail: JsonValue::String("MCP services unavailable".to_owned()),
+            headers: Vec::new(),
+        })
     }
 
     fn read<T>(&self, read: fn(&SettingsStore) -> T) -> T {

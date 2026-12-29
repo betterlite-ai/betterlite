@@ -1,4 +1,4 @@
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::vec::IntoIter;
 
 use async_trait::async_trait;
@@ -34,7 +34,7 @@ use percent_encoding::percent_decode_str;
 use secrecy::SecretString;
 use uuid::Uuid;
 
-use super::{McpState, Ports};
+use super::{McpState, Ports, mounted_backend};
 use crate::state::ServerState;
 
 pub(crate) struct Caller {
@@ -88,11 +88,7 @@ pub(crate) async fn discover(
 }
 
 async fn backend(state: &Arc<ServerState>, name: &str, caller: &Caller) -> Option<Arc<Ports>> {
-    let ports = McpState::shared(state)
-        .backend
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .upgrade()?;
+    let ports = mounted_backend(&McpState::shared(state).backend)?;
     ports
         .server_by_name(name, caller.address.as_deref())
         .await
