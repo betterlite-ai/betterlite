@@ -1,7 +1,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
+use subtle::ConstantTimeEq as _;
 use tokio::sync::Mutex as FlightMutex;
 
 use super::config::SdkWorkloadIdentity;
@@ -28,7 +29,7 @@ enum Snapshot {
 
 pub struct WorkloadIdentityAuth<T> {
     workload_identity: SdkWorkloadIdentity,
-    exchange_url: String,
+    pub(super) exchange_url: String,
     transport: Arc<T>,
     clock: MonotonicClock,
     cached: Mutex<Option<CachedToken>>,
@@ -52,16 +53,27 @@ impl<T: WorkloadIdentityTransport> WorkloadIdentityAuth<T> {
         }
     }
 
+    pub fn invalidate_token(&self, rejected: &SecretString) {
+        let mut cached = self.cached.lock().unwrap_or_else(PoisonError::into_inner);
+        // A late 401 for a previous bearer must leave a completed refresh intact.
+        cached.take_if(|token| {
+            let current = token.access_token.expose_secret().as_bytes();
+            bool::from(current.ct_eq(rejected.expose_secret().as_bytes()))
+        });
+    }
+
     pub async fn get_token(&self) -> Result<SecretString, WorkloadIdentityError> {
+        let mut queued = None;
         loop {
             let arrival = self.snapshot();
             if let Snapshot::Fresh(token) = arrival {
                 return Ok(token);
             }
-            if let Ok(_flight) = self.flight.try_lock() {
+            if let Some(_flight) = queued.or_else(|| self.flight.try_lock().ok()) {
                 return self.lead_refresh().await;
             }
-            drop(self.flight.lock().await);
+            // A waiter without a usable token keeps its place in the FIFO while rechecking the cache.
+            queued = Some(self.flight.lock().await);
             if !matches!(arrival, Snapshot::Unusable) {
                 return self.usable_token();
             }
@@ -105,7 +117,7 @@ impl<T: WorkloadIdentityTransport> WorkloadIdentityAuth<T> {
         )?;
         let response = self
             .transport
-            .send_buffered(request)
+            .send_exchange(request)
             .await
             .map_err(WorkloadIdentityError::Transport)?;
         let exchange = token_from_response(&response)?;

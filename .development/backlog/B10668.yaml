@@ -1,13 +1,13 @@
 id: B10668
 milestone: R2 bug fixes
 title: "The shared OpenAI client's workload identity errors, HTTPS proxy routing and 401 refresh follow LiteLLM"
-status: todo
+status: done
 depends_on: [B10646]
 file: tasks/B10668-openai-workload-identity-shared-client.yaml
 covers: []
 parent: null
 split_from: null
-resolution: null
+resolution: merged
 superseded_by: null
 blocked_reason: null
-pr: null
+pr: 4838
