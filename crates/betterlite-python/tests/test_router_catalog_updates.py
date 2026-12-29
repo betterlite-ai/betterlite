@@ -339,6 +339,53 @@ class TestCatalog:
         assert latency.routing_strategy_args is None
         self.assert_latency(10)
 
+    def test_settings_no_selector(self) -> None:
+        router = self.router
+        router.routing_strategy = LATENCY
+        router.update_settings(routing_strategy_args={"ttl": 10})
+        view = router.get_settings()
+        assert view["routing_strategy"] == LATENCY
+        assert view["routing_strategy_args"] == router.routing_strategy_args == {"ttl": 10}
+
+    def test_settings_reinit_latency(self, latency: Router | Peer) -> None:
+        latency.update_settings(timeout=5)
+        latency.routing_strategy = "simple-shuffle"
+        before = latency.get_settings()
+        with pytest.raises(ValueError, match="ttft_percentile"):
+            latency.update_settings(routing_strategy=LATENCY,
+                                    routing_strategy_args={"ttft_percentile": 1.5}, timeout=20)
+        assert latency.get_settings() == before
+        assert latency.routing_strategy == "simple-shuffle"
+        assert latency.routing_strategy_args == {"ttl": 10}
+        assert (latency.timeout, before["timeout"]) == (5, 5)
+
+    @pytest.mark.parametrize("strategy", [LATENCY, cases.USAGE, "usage-based-routing-v2"])
+    def test_settings_null_init(self, strategy: str) -> None:
+        router = self.router
+        router.update_settings(timeout=5)
+        before = router.get_settings()
+        with pytest.raises(TypeError, match="mapping"):
+            router.update_settings(routing_strategy=strategy, routing_strategy_args=None,
+                                   timeout=20)
+        assert router.get_settings() == before
+        assert router.routing_strategy_args == {}
+        assert (router.routing_strategy, router.timeout) == ("simple-shuffle", 5)
+        router.update_settings(routing_strategy=strategy, timeout=20)
+        assert (router.routing_strategy, router.timeout) == (strategy, 20)
+        if strategy == LATENCY:
+            self.assert_latency(3600)
+
+    def test_settings_direct_enum(self, latency: Router | Peer) -> None:
+        match latency:
+            case Router():
+                latency.routing_strategy = RoutingStrategy.LATENCY_BASED
+            case object():
+                latency.routing_strategy = ReferenceStrategy.LATENCY_BASED
+        assert latency.get_settings()["routing_strategy_args"] == {"ttl": 10}
+        latency.update_settings(routing_strategy=LATENCY)
+        assert latency.routing_strategy_args == {"ttl": 10}
+        self.assert_latency(3600)
+
     def test_settings_latency_args(self, latency: Router | Peer) -> None:
         latency.routing_strategy_args = {"ttl": 42}
         assert latency.routing_strategy_args == {"ttl": 42}
@@ -440,7 +487,8 @@ def check_cache_reset(router: cases.EarlyReader) -> None:
     assert router.cache.get_cache("saved") is None
 
 
-def test_settings_reset(routers: tuple[Router, Peer]) -> None:
+@pytest.mark.parametrize("direct", [13.5, None])
+def test_settings_reset(routers: tuple[Router, Peer], direct: float | None) -> None:
     router = cases.EarlyReader(timeout=5, retry_policy=RetryPolicy(DefaultRetries=1))
     reference = routers[1]
     reference.update_settings(timeout=5, retry_policy={"DefaultRetries": 1})
@@ -450,7 +498,7 @@ def test_settings_reset(routers: tuple[Router, Peer]) -> None:
     assert router.cache.get_cache("saved") == "value"
     betterlite.success_callback, betterlite.failure_callback = ["sentry"], ["sentry"]
     for target in (router, reference):
-        target.timeout, target.routing_strategy_args = 13.5, {"ttl": 42}
+        target.timeout, target.routing_strategy_args = direct, {"ttl": 42}
         target.reset()
     check_cache_reset(router)
     for edit in (False, True):
@@ -461,7 +509,7 @@ def test_settings_reset(routers: tuple[Router, Peer]) -> None:
         view = router.get_settings()
         assert view["retry_policy"] is router.retry_policy is None
         assert view["routing_strategy_args"] == router.routing_strategy_args == {"ttl": 42}
-        assert (view["timeout"], router.timeout) == (13.5, 13.5)
+        assert (view["timeout"], router.timeout) == (direct, direct)
 
 
 class CallbackLists(BaseModel):

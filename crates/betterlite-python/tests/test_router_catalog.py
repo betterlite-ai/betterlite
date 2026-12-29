@@ -84,9 +84,9 @@ class Probe(Router):
     unrelated: bool
 
 class Peer(Protocol):
-    timeout: float
+    timeout: float | None
     cooldown_time: float
-    routing_strategy: str
+    routing_strategy: str | ReferenceStrategy
     fallbacks: list[JsonValue] | None
     context_window_fallbacks: list[JsonValue] | None
     optional_callbacks: list[BaseModel] | None
