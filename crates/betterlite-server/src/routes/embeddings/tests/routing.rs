@@ -1,9 +1,17 @@
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use axum::{Extension, Router, http::StatusCode};
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::{error::FixtureError, reply::reply, server::serve};
+use betterlite_router::cooldown_state::cooldown::CooldownCache;
+use betterlite_router::cooldown_state::record::CooldownRecord;
+use betterlite_router::cooldown_state::settings::Settings;
+use betterlite_router::cooldown_state::shared::{CooldownWriteFuture, SharedCooldowns};
+use betterlite_router::cooldown_state::store::StoreCooldowns;
+use betterlite_router::routing_read_batch::store::BatchReadFuture;
 use betterlite_router::routing_state_store::test_support::FakeRedis;
+use betterlite_router::routing_value_store::RouteKey;
 use betterlite_router_ports::router_caches::RouterCaches;
 use rstest::rstest;
 
@@ -223,10 +231,10 @@ async fn remote_write_after_miss(#[case] interval: f64, #[case] delay: &str, #[c
 
 #[tokio::test]
 async fn active_remote_overwrite() {
-    let (_redis, reader, writer) = large_pool("other", Some(0.0_f64)).await;
+    let (_redis, reader, writer) = replicas(&private("emb", "a"), Some(0.0_f64)).await;
     cool(&writer, "a", 37.0_f64).await;
     exhausted(&reader, "emb", "37", COOLING).await;
-    fill(&writer, 11.0_f64).await;
+    cool(&writer, "a", 11.0_f64).await;
     exhausted(&reader, "emb", "37", COOLING).await;
 }
 
@@ -256,42 +264,134 @@ async fn named_oversized_id() {
     oversized("emb", LIMITED).await;
 }
 
-async fn large_pool(group: &str, interval: Option<f64>) -> (FakeRedis, Arc<ServerState>, Runtime) {
-    let mut rows: Vec<_> = (0..200_u16)
-        .map(|index| private(group, &format!("z{index}")))
-        .collect();
-    rows.push(private("emb", "a"));
-    replicas(&rows.join("\n"), interval).await
+fn large_ids() -> Vec<String> {
+    let mut ids: Vec<_> = (0..200_u16).map(|index| format!("z{index}")).collect();
+    ids.push("a".to_owned());
+    ids
 }
 
-async fn fill(writer: &Runtime, last: f64) {
-    for index in 0..200_u16 {
-        cool(writer, &format!("z{index}"), 37.0_f64).await;
+async fn large_pool(sole_member: Option<&str>) -> (FakeRedis, Arc<ServerState>, Runtime) {
+    let mut rows = Vec::new();
+    for id in large_ids() {
+        let group = if sole_member.is_none_or(|member| member == id) {
+            "emb"
+        } else {
+            "other"
+        };
+        rows.push(private(group, &id));
     }
-    cool(writer, "a", last).await;
+    replicas(&rows.join("\n"), None).await
+}
+
+async fn fill(writer: &Runtime, shortest: Option<&str>) {
+    for id in large_ids() {
+        let seconds = if shortest == Some(id.as_str()) {
+            11.0_f64
+        } else {
+            37.0_f64
+        };
+        cool(writer, &id, seconds).await;
+    }
 }
 
 #[tokio::test]
 async fn last_shared_cooldown() {
-    let (_redis, reader, writer) = large_pool("other", None).await;
-    fill(&writer, 37.0_f64).await;
+    let (_redis, reader, writer) = large_pool(Some("a")).await;
+    fill(&writer, None).await;
     exhausted(&reader, "emb", "37", COOLING).await;
 }
 
 #[tokio::test]
 async fn repeated_shared_cooldown() {
-    let (_redis, reader, writer) = large_pool("other", None).await;
-    fill(&writer, 37.0_f64).await;
+    let (_redis, reader, writer) = large_pool(Some("a")).await;
+    fill(&writer, None).await;
     exhausted(&reader, "emb", "37", COOLING).await;
     exhausted(&reader, "emb", "37", COOLING).await;
 }
 
 #[tokio::test]
 async fn shortest_after_eviction() {
-    let (_redis, reader, writer) = large_pool("emb", None).await;
-    fill(&writer, 11.0_f64).await;
-    exhausted(&reader, "emb", "11", COOLING).await;
+    let (_redis, reader, writer) = large_pool(None).await;
+    fill(&writer, Some("a")).await;
     exhausted(&reader, "emb", "11", LIMITED).await;
+    exhausted(&reader, "emb", "11", LIMITED).await;
+}
+
+#[rstest]
+#[case::middle("z130")]
+#[case::penultimate("z199")]
+#[tokio::test]
+async fn short_cooldown_survives(#[case] id: &str) {
+    let (_redis, reader, writer) = large_pool(Some(id)).await;
+    fill(&writer, Some(id)).await;
+    exhausted(&reader, "emb", "11", COOLING).await;
+    exhausted(&reader, "emb", "11", COOLING).await;
+}
+
+#[tokio::test]
+async fn evicted_named_cooldown() {
+    let (_redis, reader, writer) = large_pool(Some("z0")).await;
+    fill(&writer, None).await;
+    let message = exhausted(&reader, "emb", "5", LIMITED).await;
+    assert!(!message.contains(r#""z0""#));
+    assert!(message.contains(r#""a""#));
+    exhausted(&reader, "emb", "5", LIMITED).await;
+}
+
+struct DelayedRead {
+    store: StoreCooldowns,
+    now: Arc<AtomicU32>,
+}
+
+impl SharedCooldowns for DelayedRead {
+    fn batch_read<'store>(
+        &'store self,
+        keys: &'store [RouteKey],
+    ) -> BatchReadFuture<'store, CooldownRecord> {
+        Box::pin(async move {
+            let result = self.store.batch_read(keys).await;
+            if keys
+                .iter()
+                .any(|key| key.as_ref() == "deployment:a:cooldown")
+            {
+                self.now.store(4, Ordering::SeqCst);
+            }
+            result
+        })
+    }
+
+    fn write<'store>(
+        &'store self,
+        key: &'store RouteKey,
+        record: &'store CooldownRecord,
+        ttl_seconds: f64,
+    ) -> CooldownWriteFuture<'store> {
+        self.store.write(key, record, ttl_seconds)
+    }
+}
+
+#[tokio::test]
+async fn expires_during_shared_read() {
+    let (_redis, mut reader, writer) = large_pool(Some("z0")).await;
+    let state = Arc::get_mut(&mut reader).unwrap();
+    let runtime = state.token_limits.as_mut().unwrap();
+    let now = Arc::new(AtomicU32::new(0));
+    let delayed = DelayedRead {
+        store: StoreCooldowns {
+            store: runtime.io.remote.clone(),
+        },
+        now: Arc::clone(&now),
+    };
+    let service = Arc::get_mut(&mut runtime.cooldowns).unwrap();
+    service.cooldowns = CooldownCache::new(
+        &Settings::default(),
+        Arc::new(delayed),
+        Arc::new(move || f64::from(now.load(Ordering::SeqCst))),
+    );
+    cool(runtime, "z0", 3.0_f64).await;
+    cool(&writer, "a", 37.0_f64).await;
+    let message = exhausted(&reader, "emb", "5", LIMITED).await;
+    assert!(message.contains(r#"cooldown_list=["a"]"#));
 }
 
 #[rstest]
