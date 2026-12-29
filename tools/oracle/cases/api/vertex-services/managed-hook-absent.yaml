@@ -1,0 +1,34 @@
+kind: http_scenario
+name: managed-hook-absent
+config: |-
+  general_settings: {master_key: sk-test}
+  model_list: []
+env: {}
+steps:
+  - name: unified-delete
+    request:
+      method: DELETE
+      path: /vertex_ai/v1/files/bGl0ZWxsbV9wcm94eTpm
+      headers: &auth {authorization: Bearer sk-test}
+    upstream: []
+    compare: &missing
+      headers: [content-type]
+      headers_present: []
+      upstream_headers: []
+      ignore:
+        - {pointer: /error/message, why: betterlite writes its own message}
+      body: whole
+  - name: unified-metadata
+    request:
+      method: GET
+      path: /v1/files/bGl0ZWxsbV9wcm94eTpm?custom_llm_provider=vertex_ai
+      headers: *auth
+    upstream: []
+    compare: *missing
+  - name: unified-content
+    request:
+      method: GET
+      path: /files/bGl0ZWxsbV9wcm94eTpm/content
+      headers: {authorization: Bearer sk-test, custom-llm-provider: vertex_ai}
+    upstream: []
+    compare: *missing
