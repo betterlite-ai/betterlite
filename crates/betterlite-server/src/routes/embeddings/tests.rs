@@ -26,7 +26,7 @@ use tempfile::{NamedTempFile, tempdir};
 use tower::ServiceExt as _;
 
 use super::provider_route::embed;
-use super::vertex::policies;
+use super::vertex::pooled;
 use super::vertex::resolve;
 use super::{EmbeddingError, embedding_port_failure, embedding_routes, failed_route, render};
 use crate::alerting::bindings::install;
@@ -366,8 +366,8 @@ const STRICT: &str = "litellm_settings: {ssl_verify: false}
 model_list:
 - model_name: emb
   litellm_params: {model: huggingface/org/embed, ssl_verify: true}";
-#[test]
-fn embedding_reuses_the_startup_client_pool() {
+#[tokio::test]
+async fn embedding_reuses_the_startup_client_pool() {
     let config = config_for(STRICT);
     let mut file = NamedTempFile::new().unwrap();
     let params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
@@ -376,10 +376,12 @@ fn embedding_reuses_the_startup_client_pool() {
     let path = file.path().display().to_string();
     let environment = BTreeMap::from([("SSL_CERT_FILE".to_owned(), path)]);
     let chat = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    let (_, shared) = executor_and_shared(&config, environment, None);
+    let state = ServerState::new(&config, Arc::new(chat), Arc::new(shared));
     file.close().unwrap();
-    let [_, verified] = policies(&chat);
-    assert!(chat.client.tracker.close());
-    assert!(verified.get().unwrap().tracker.is_closed());
+    let verified = pooled(&state, true).await.unwrap();
+    assert!(state.executor.client.tracker.close());
+    assert!(verified.tracker.is_closed());
 }
 fn missing_ca(source: &str) -> Result<ChatExecutor, ChatSetupError> {
     let folder = tempdir().unwrap();
@@ -390,9 +392,7 @@ fn missing_ca(source: &str) -> Result<ChatExecutor, ChatSetupError> {
 #[test]
 fn unused_ca_does_not_block_chat() {
     let config = "litellm_settings: {ssl_verify: false}\nmodel_list:\n- model_name: chat\n  litellm_params: {model: openai/gpt-4}";
-    let chat = missing_ca(config).unwrap();
-    let [_, verified] = policies(&chat);
-    assert!(verified.get().is_none());
+    missing_ca(config).unwrap();
 }
 #[tokio::test]
 async fn installed_verification_requires_the_missing_ca_before_dispatch() {

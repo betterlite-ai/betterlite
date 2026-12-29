@@ -32,49 +32,42 @@ struct RawDeployment {
 // Keep each option visible to serde_ignored without flattening discovery of unknown keys.
 macro_rules! options {
     (struct RawParams { $($chat:tt)* }
-     parsers [$text:ident, $flag:ident, $integer:ident, $decimal:ident, $signed:ident];
-     $($field:ident: $ty:ty => $parse:ident),+ $(,)?) => {
+     $($parse:ident : $ty:ty => [$($field:ident),+]);+;
+     $($direct:ident : $shape:ty),+ $(,)?) => {
         #[derive(Default, Deserialize)]
         struct RawParams {
             $($chat)*
-            $($field: Option<RawParam>,)+
-            headers: Option<HeaderDefaults>,
-            extra_headers: Option<HeaderDefaults>,
-            embedding_types: Option<Vec<String>>,
+            $($($field: Option<RawParam>,)+)+
+            $($direct: Option<$shape>,)+
         }
         #[serde_with::skip_serializing_none]
         #[derive(Clone, Default, PartialEq, Eq, Serialize)]
         pub struct EmbeddingDefaults {
-            $($field: Option<$ty>,)+
-            embedding_types: Option<Vec<String>>,
-            headers: Option<HeaderDefaults>,
-            extra_headers: Option<HeaderDefaults>,
+            $($($field: Option<$ty>,)+)+
+            $($direct: Option<$shape>,)+
         }
         fn embedding<L>(raw: &mut RawParams, root: &str, env: &L) -> Result<EmbeddingDefaults, ConfigError>
         where
             L: EnvironmentLookup,
         {
             let path = |key| format!("{root}.{key}");
-            let $flag = |value, key| {
-                // The router's resolved rows carry values read from the environment as text.
-                if let Some(RawParam::Scalar(RawNumber::Text(text))) = &value
-                    && !text.starts_with("os.environ/")
-                {
-                    return env_flag(&path(key), text).map_err(ConfigError::from);
-                }
-                flag_param(value, &path(key), env)
-            };
-            let $integer = |value, key| resolved_scalar(value, &path(key), env, parse_integer);
-            let $decimal = |value, key| resolved_scalar(value, &path(key), env, number);
-            let $text = |value, key| text_param(value, &path(key), env);
-            let $signed = |value, key| resolved_scalar(value, &path(key), env, parse_seed);
             Ok(EmbeddingDefaults {
-                $($field: $parse(raw.$field.take(), stringify!($field))?,)+
-                embedding_types: raw.embedding_types.take(),
-                headers: raw.headers.take(),
-                extra_headers: raw.extra_headers.take(),
+                $($($field: options!(@parse $parse, raw.$field.take(), &path(stringify!($field)), env)?,)+)+
+                $($direct: raw.$direct.take(),)+
             })
         }
+    };
+    (@parse flag, $value:expr, $path:expr, $env:expr) => {
+        match $value {
+            // The catalog stores resolved environment flags as text.
+            Some(RawParam::Scalar(RawNumber::Text(text))) if !text.starts_with("os.environ/") =>
+                env_flag($path, &text).map_err(ConfigError::from),
+            other => flag_param(other, $path, $env),
+        }
+    };
+    (@parse text, $value:expr, $path:expr, $env:expr) => { text_param($value, $path, $env) };
+    (@parse $parse:ident, $value:expr, $path:expr, $env:expr) => {
+        resolved_scalar($value, $path, $env, $parse)
     };
 }
 options! {
@@ -116,21 +109,12 @@ struct RawParams {
     output_config: Option<Json>,
     extra_body: Option<Json>,
 }
-parsers [text, flag, integer, decimal, signed];
-input_type: String => text,
-use_cache: bool => flag,
-wait_for_model: bool => flag,
-encoding_format: String => text,
-normalize: bool => flag,
-dimensions: i64 => signed,
-top_k: u32 => integer,
-min_length: u32 => integer,
-max_length: u32 => integer,
-max_time: Number => decimal,
-repetition_penalty: Number => decimal,
-truncate: String => text,
-model_id: String => text,
-output_dimension: u32 => integer,
+text: String => [input_type, encoding_format, truncate, model_id];
+flag: bool => [use_cache, wait_for_model, normalize];
+parse_seed: i64 => [dimensions];
+parse_integer: u32 => [top_k, min_length, max_length, output_dimension];
+number: Number => [max_time, repetition_penalty];
+headers: HeaderDefaults, extra_headers: HeaderDefaults, embedding_types: Vec<String>,
 }
 // the request params a deployment carries into every call, under the caller's own
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -211,12 +195,20 @@ where
     params.temperature =
         resolved_scalar(raw.temperature.take(), &path("temperature"), lookup, number)?;
     params.top_p = resolved_scalar(raw.top_p.take(), &path("top_p"), lookup, number)?;
-    let integer = |value, key| resolved_scalar(value, &path(key), lookup, parse_integer);
     params.choice_count =
         resolved_scalar(raw.choice_count.take(), &path("n"), lookup, parse_integer)?;
-    params.max_tokens = integer(raw.max_tokens.take(), "max_tokens")?;
-    params.max_completion_tokens =
-        integer(raw.max_completion_tokens.take(), "max_completion_tokens")?;
+    params.max_tokens = resolved_scalar(
+        raw.max_tokens.take(),
+        &path("max_tokens"),
+        lookup,
+        parse_integer,
+    )?;
+    params.max_completion_tokens = resolved_scalar(
+        raw.max_completion_tokens.take(),
+        &path("max_completion_tokens"),
+        lookup,
+        parse_integer,
+    )?;
     params.presence_penalty = resolved_scalar(
         raw.presence_penalty.take(),
         &path("presence_penalty"),
@@ -230,7 +222,12 @@ where
         number,
     )?;
     params.seed = resolved_scalar(raw.seed.take(), &path("seed"), lookup, parse_seed)?;
-    params.top_logprobs = integer(raw.top_logprobs.take(), "top_logprobs")?;
+    params.top_logprobs = resolved_scalar(
+        raw.top_logprobs.take(),
+        &path("top_logprobs"),
+        lookup,
+        parse_integer,
+    )?;
     let text = |value, key| text_param(value, &path(key), lookup);
     params.reasoning_effort = text(raw.reasoning_effort.take(), "reasoning_effort")?;
     params.user = text(raw.user.take(), "user")?;

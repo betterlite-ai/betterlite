@@ -62,7 +62,6 @@ pub(crate) fn embedding_routes(
     runtimes: Runtimes<'_>,
 ) -> Router {
     let calls = vertex::calls(Arc::clone(&executor), vertex, runtimes);
-    let policies = vertex::policies(&executor);
     let log = Arc::new(TracingCallLog);
     let dispatch = Arc::new(Dispatch::new(
         executor.deployments.clone(),
@@ -79,7 +78,7 @@ pub(crate) fn embedding_routes(
         calls,
         dispatch,
         workers: Arc::default(),
-        policies: Arc::new(policies),
+        policies: Arc::default(),
         read_through,
         step: Arc::new(OnceCell::new()),
         cache: Arc::new(OnceCell::new()),

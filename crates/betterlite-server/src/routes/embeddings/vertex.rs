@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 use std::{ptr, time::Duration};
 
 use crate::state::ServerState;
@@ -40,7 +40,6 @@ use super::embedding_port_failure;
 use super::provider_route::embed as provider_embed;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
-use crate::server::chat_setup::policy_key;
 use crate::server::chat_setup::provider_call::Runtimes;
 use crate::server::chat_setup::provider_call::embedding::provider_embedding_with;
 
@@ -154,12 +153,23 @@ pub(crate) fn calls(
     })
 }
 pub(super) type Policies = [OnceCell<ProxiedClient>; 2];
-pub(super) fn policies(chat: &ChatExecutor) -> Policies {
-    let [off, on] = [false, true].map(|verify| policy_key(&chat.deployments, verify));
-    [&off, &on].map(|key| OnceCell::new_with(chat.client.deployments.get(key).cloned()))
-}
-async fn pooled(server: &ServerState, verify: bool) -> Result<ProxiedClient, EmbeddingError> {
-    let base = &server.executor.client;
+pub(super) async fn pooled(
+    server: &ServerState,
+    verify: bool,
+) -> Result<ProxiedClient, EmbeddingError> {
+    let chat = &server.executor;
+    let base = &chat.client;
+    let mut ids = BTreeSet::new();
+    let rows = chat.deployments.iter().zip(&server.config.model_list);
+    // The startup pool stores the last row for duplicate IDs.
+    for (row, entry) in rows.rev() {
+        if ids.insert(&row.model_id)
+            && entry.litellm_params.ssl_verify == Some(verify)
+            && let Some(client) = base.deployments.get(&row.model_id)
+        {
+            return Ok(client.clone());
+        }
+    }
     let resolve = |value| TlsPolicy::resolve(&server.config, &server.shared.environment, value);
     let tls = resolve(Some(verify)).map_err(internal)?;
     if tls == resolve(None).map_err(internal)? {

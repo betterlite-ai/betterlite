@@ -241,25 +241,14 @@ fn outbound_client(
         }
     };
     let mut by_deployment = BTreeMap::new();
-    let [off, on] = [false, true].map(|verify| policy_key(deployments, verify));
     for (resolved, entry) in deployments.iter().zip(&config.model_list) {
         let tls = TlsPolicy::resolve(config, environment, entry.litellm_params.ssl_verify)?;
-        if let Some(verify) = entry.litellm_params.ssl_verify {
-            let key = if verify { &on } else { &off };
-            by_deployment.insert(key.clone(), pool.client(&tls, &policy)?);
-        }
         by_deployment.insert(resolved.model_id.clone(), pool.client(&tls, &policy)?);
     }
     client.deployments = Arc::new(by_deployment);
     Ok(client)
 }
 
-// Reserve a free pool key even when operators chose duplicate IDs or IDs containing NUL.
-pub(crate) fn policy_key(deployments: &[ChatDeployment], verify: bool) -> String {
-    let ids = deployments.iter().map(|row| row.model_id.as_str());
-    let last = ids.max().unwrap_or_default();
-    format!("{last}\0embedding:{verify}")
-}
 mod anthropic_defaults;
 pub(crate) mod entry;
 pub mod legacy_providers;
