@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_config::env_integer::get_env_int;
 use betterlite_config::ptu_pricing::PTU_COST_ATTRIBUTION_ENV_VAR;
 use betterlite_db::database_failures::metrics::SystemWallClock;
 use betterlite_db::postgres_store::session::PostgresStore;
@@ -16,6 +17,9 @@ use betterlite_server_management::jobs::ptu::task::{PtuRollupInputs, ScheduledPt
 use betterlite_server_spend::finops::cloudzero_routes::transport::{
     ProxiedBillingTransport, SystemClock as BillingClock,
 };
+use betterlite_server_spend::finops::focus::export::FocusLoggerDeps;
+use betterlite_server_spend::finops::vantage::export::VantageLogger;
+use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
 use futures_util::future::{FutureExt as _, Shared};
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -26,7 +30,10 @@ use crate::background_jobs::adapters::prometheus_jobs::PrometheusLoggers;
 use crate::background_jobs::adapters::ptu_rollup::{PtuRollup, RouterDeployments};
 use crate::background_jobs::bodies::error::JobBodyError;
 use crate::background_jobs::bodies::finops::engines::{EngineParts, FocusEngines, MavvrikEngines};
-use crate::background_jobs::bodies::finops::{CallbackNames, ExportCallbacks, FinopsExports};
+use crate::background_jobs::bodies::finops::setup::{InstallEvents, VantageEvents, VantageFactory};
+use crate::background_jobs::bodies::finops::{
+    CallbackNames, ExportCallbacks, FinopsExports, GeneralCapacity, Memberships,
+};
 use crate::background_jobs::bodies::ports::FallbackMetricPort;
 use crate::background_jobs::ports::{
     CaptureRateJobs, ExportJob, PtuRollupJobs, SpendExportKind, SpendExportSetup, SpendExports,
@@ -41,7 +48,7 @@ const CLOUDZERO_LIMITS: [&str; 2] = [
     "CLOUDZERO_MAX_FETCHED_DATA_RECORDS",
 ];
 
-// The first setup call follows add_deployment. All four exports share the loggers it builds.
+// Stored settings and the other exporters use the environment after add_deployment.
 struct LiveExports(Shared<BoxFuture<'static, Arc<dyn SpendExports>>>);
 
 #[async_trait]
@@ -139,6 +146,7 @@ pub(super) fn exports(jobs: &Jobs<'_>, database: &DatabaseHandle) -> Arc<dyn Spe
     let cipher = Arc::clone(&jobs.assembled.loaded.values.cipher);
     let vantage_loggers = Arc::clone(&jobs.assembled.shared.vantage_loggers);
     let names = callback_names(jobs);
+    let general_has_room = install_callbacks(jobs, database, Arc::clone(&client));
     let tasks = jobs.first.tasks.clone();
     let timezone_database = jobs.model.job_settings.timezones.clone();
     let engine_setup = engines(jobs, database, Arc::clone(&client));
@@ -150,6 +158,7 @@ pub(super) fn exports(jobs: &Jobs<'_>, database: &DatabaseHandle) -> Arc<dyn Spe
             cipher,
             vantage_loggers,
             names,
+            general_has_room,
             cloudzero_loggers: Mutex::default(),
             focus_loggers: Mutex::default(),
             mavvrik_loggers: Vec::new(),
@@ -202,6 +211,22 @@ fn engines(
     })
 }
 
+fn install_callbacks(
+    jobs: &Jobs<'_>,
+    database: &DatabaseHandle,
+    client: Arc<ProxiedClient>,
+) -> GeneralCapacity {
+    let process = &jobs.assembled.process_environment;
+    let raw = process.get("LITELLM_MAX_CALLBACKS").map(String::as_str);
+    let limit = usize::try_from(get_env_int(raw, 100)).unwrap_or_default();
+    let yaml = Memberships::from_yaml(limit, &jobs.assembled.loaded.proxy_config.litellm_settings);
+    jobs.model.deployment_sync.install_events(VantageEvents {
+        yaml,
+        loggers: Arc::clone(&jobs.assembled.shared.vantage_loggers),
+        build: vantage_factory(jobs, database, client),
+    })
+}
+
 fn callback_names(jobs: &Jobs<'_>) -> CallbackNames {
     let live = Arc::clone(&jobs.assembled.config_sync.shared.live_config);
     Arc::new(move || -> BoxFuture<'static, ExportCallbacks> {
@@ -210,5 +235,45 @@ fn callback_names(jobs: &Jobs<'_>) -> CallbackNames {
             let config = state.lock().await;
             ExportCallbacks::resolve(&config.litellm_settings)
         })
+    })
+}
+
+fn vantage_factory(
+    jobs: &Jobs<'_>,
+    database: &DatabaseHandle,
+    client: Arc<ProxiedClient>,
+) -> VantageFactory {
+    let environment = Arc::clone(&jobs.assembled.shared.environment);
+    let aws = Arc::clone(&jobs.assembled.aws);
+    let store = Arc::clone(&database.store);
+    let tasks = jobs.first.tasks.clone();
+    let lock = Arc::clone(&jobs.model.spend_leases.manager);
+    Box::new(move || {
+        let Ok(guard) = environment.try_lock() else {
+            tracing::error!("the environment is busy, skipping Vantage registration");
+            return None;
+        };
+        let current = Arc::new(guard.clone());
+        drop(guard);
+        let parts = EngineParts {
+            environment: Arc::clone(&current),
+            client: Arc::clone(&client),
+            aws: Arc::clone(&aws),
+            store: Arc::clone(&store),
+        };
+        let pod_lock = Arc::clone(&lock);
+        let deps = FocusLoggerDeps {
+            factory: FocusEngines { parts },
+            clock: Arc::new(SystemClock),
+            pod_lock: Some(pod_lock),
+            tasks: tasks.clone(),
+        };
+        match VantageLogger::new(current.as_ref(), VantageLoggerParams::default(), deps) {
+            Ok(logger) => Some(Arc::new(logger)),
+            Err(error) => {
+                tracing::error!(%error, "the Vantage logger could not be created");
+                None
+            }
+        }
     })
 }

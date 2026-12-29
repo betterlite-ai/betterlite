@@ -137,17 +137,36 @@ async fn unregistered_cannot_export(
     let config = CONFIG.replace("model_list:", &format!("{general}model_list:"));
     let yaml = format!("{config}{callbacks}");
     let app = targets.events(&yaml, database, capacity).await;
-    app.started
+    let loaded = app
+        .started
         .config_sync
         .shared
         .config_overlay
         .reload_config()
         .await
         .unwrap();
+    assert_eq!(
+        loaded.values["litellm_settings"]["success_callback"][0],
+        "vantage"
+    );
+    assert!(app.started.vantage_loggers.snapshot().is_empty());
     assert_events(&app.started.vantage_loggers, false);
     app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
         .await;
     assert!(targets.uploads.is_empty());
+    app.stop().await;
+    targets.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn yaml_general_precedes_limits() {
+    let mut targets = Destinations::listen().await;
+    let yaml = format!("{CONFIG}litellm_settings:\n  callbacks: [vantage]\n");
+    let app = targets.events(&yaml, "{}", "0").await;
+    let loggers = &app.started.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::Callbacks));
+    assert_events(loggers, false);
+    targets.export(&app, "environment").await;
     app.stop().await;
     targets.server.shutdown().await;
 }
@@ -190,15 +209,25 @@ async fn sync_toggles_database_logger() {
     targets.server.shutdown().await;
 }
 
+#[rstest]
+#[case::yaml_only("{}", false)]
+#[case::overlap(LIST, true)]
 #[tokio::test]
-async fn yaml_keeps_original_endpoint() {
+async fn yaml_keeps_original_endpoint(#[case] database: &str, #[case] failure: bool) {
     let mut targets = Destinations::listen().await;
     let yaml = format!("{CONFIG}{YAML_SUCCESS}");
-    let app = targets.events(&yaml, LIST, "100").await;
+    let app = targets.events(&yaml, database, "").await;
     let changes = &app.started.environment;
     assert_eq!(changes.lock().await["VANTAGE_BASE_URL"], targets.stored);
     let loggers = &app.started.vantage_loggers;
-    assert_events(loggers, true);
+    assert_eq!(
+        loggers.has_registered_in(VantageCallbackList::Failure),
+        failure
+    );
+    assert_eq!(
+        loggers.has_registered_in(VantageCallbackList::AsyncFailure),
+        failure
+    );
     assert_eq!(loggers.snapshot().len(), 1);
     targets.export(&app, "environment").await;
     let store = &app.started.database.as_ref().unwrap().store;

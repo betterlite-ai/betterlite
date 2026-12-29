@@ -257,6 +257,7 @@ fn base_exports(database: DatabaseHandle) -> TestExports {
         database,
         cipher: Arc::new(cipher()),
         vantage_loggers: Arc::new(VantageLoggers::new()),
+        general_has_room: Arc::new(|| true),
         names: callback_names(&[]),
         cloudzero_loggers: Mutex::new(Vec::new()),
         focus_loggers: Mutex::new(Vec::new()),
@@ -293,6 +294,8 @@ async fn seed_vantage(handle: &DatabaseHandle) {
 async fn export_setup_vantage_in_config_needs_no_database() {
     let mut exports = base_exports(handle_without_database());
     exports.names = callback_names(&["vantage"]);
+    assert_eq!(exports.setup().await.vantage, VantageSetup::Absent);
+    vantage_logger(exports.focus_factory.clone(), &exports.vantage_loggers);
     let setup = exports.setup().await;
     assert_eq!(setup.vantage, VantageSetup::InConfig);
     assert!(!setup.cloudzero);
@@ -311,6 +314,7 @@ async fn export_setup_vantage_states_from_database() {
     assert_eq!(in_database.vantage, VantageSetup::InDatabase);
     let mut both = base_exports(case.handle());
     both.names = callback_names(&["vantage"]);
+    vantage_logger(both.focus_factory.clone(), &both.vantage_loggers);
     let in_both = both.setup().await;
     assert_eq!(in_both.vantage, VantageSetup::InConfigAndDatabase);
     case.close().await;
@@ -455,6 +459,11 @@ async fn export_register_vantage_from_db_adds_logger() {
     assert!(empty.vantage_loggers.snapshot().is_empty());
     let seed_handle = case.handle();
     seed_vantage(&seed_handle).await;
+    let mut full = base_exports(case.handle());
+    full.general_has_room = Arc::new(|| false);
+    full.register_vantage_from_db().await;
+    assert!(full.vantage_loggers.snapshot().is_empty());
+    drop(full);
     let handle = case.handle();
     let mut exports = base_exports(handle);
     exports.focus_factory = FakeFocusFactory::counting(Arc::new(AtomicUsize::new(0)));
