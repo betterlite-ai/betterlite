@@ -136,5 +136,5 @@ pitfalls:
   - The endpoint tests include text_stream.rs through callbacks.rs and share the parent test module.
 review_level: standard
 budget:
-  max_changed_lines: 600
+  max_changed_lines: 950
   max_new_expects: 0
