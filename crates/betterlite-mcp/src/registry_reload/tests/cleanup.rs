@@ -207,6 +207,19 @@ fn operation_routes(names: &[&str]) -> ServerTools {
     spec
 }
 
+fn operation_handler(owner: &str, bare: &str) -> ServerTools {
+    let name = format!("{owner}-{bare}");
+    let mut spec = operation_routes(&[bare, &name]);
+    let tool = LocalTool {
+        name: name.clone(),
+        description: owner.to_owned(),
+        input_schema: Object::new(),
+        handler: Arc::new(Uncalled),
+    };
+    spec.tools.insert(name, Arc::new(tool));
+    spec
+}
+
 #[tokio::test]
 async fn replacement_ids_replay_routes() {
     let fixture = test_fixture();
@@ -222,28 +235,26 @@ async fn replacement_ids_replay_routes() {
         archive_row.fields.server_id = archive.to_owned();
         foo_row.fields.server_id = foo.to_owned();
         let mut rows = [
-            (
-                archive.to_owned(),
-                archive_row,
-                operation_routes(&["foo-read", "archive-foo-read"]),
-            ),
-            (
-                foo.to_owned(),
-                foo_row,
-                operation_routes(&["read", "foo-read"]),
-            ),
+            (archive_row, operation_handler("archive", "foo-read")),
+            (foo_row, operation_handler("foo", "read")),
         ];
         if reverse {
             rows.reverse();
         }
         let (servers, specs) = rows
             .into_iter()
-            .map(|(id, record, spec)| ((id.clone(), record), (id, spec)))
+            .map(|(record, spec)| {
+                let id = record.fields.server_id.clone();
+                ((id.clone(), record), (id, spec))
+            })
             .unzip();
         live.db_servers = servers;
         let change = ToolChange::Reload(specs, server_names(&live, &fixture.prefixes));
         registrations.publish(change, &tools, &mut owners);
-        owners.mapping["foo-read"].clone()
+        let installed = tools.get_tool("foo-read").unwrap();
+        assert_eq!(installed.name, "foo-read");
+        assert_eq!(installed.description, owners.mapping["foo-read"]);
+        installed.description
     };
     assert_eq!(replace("a1", "f1", false), "foo");
     assert_eq!(replace("a1", "f1", true), "foo");
