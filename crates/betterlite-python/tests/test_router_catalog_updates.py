@@ -192,15 +192,16 @@ class TestCatalog:
     def test_settings_init_order(self) -> None:
         router = self.router
         router.update_settings(timeout=5)
+        before = deepcopy(router.routing_strategy_args), router.timeout
         args: dict[str, JsonValue] = {"confidence_threshold_low": 0.8}
         with pytest.raises(ValueError, match="threshold"):
             router.update_settings(routing_strategy="lar1", routing_strategy_args=args, timeout=20)
-        assert (router.routing_strategy_args, router.timeout) == ({}, 5)
+        assert (router.routing_strategy_args, router.timeout) == before
         with pytest.raises(ValueError, match="bad|timeout"):
             router.update_settings(routing_strategy=cases.LATENCY, timeout="bad",
                                    routing_strategy_args={"ttl": 17})
         assert router.get_settings()["routing_strategy"] == cases.LATENCY
-        assert (router.routing_strategy_args, router.timeout) == ({}, 5)
+        assert (router.routing_strategy_args, router.timeout) == before
         assert_latency(router, 17)
 
     def test_settings_restore_args(self) -> None:
@@ -273,10 +274,11 @@ def test_settings_alias_order(routers: tuple[Router, Peer]) -> None:
     assert [row["model_name"] for row in rows] == ["zeta", "alpha", "red", "blue", "blue"]
 
 
-def test_settings_invalid_alias() -> None:
-    router = Router()
+def test_settings_invalid_alias(routers: tuple[Router, Peer]) -> None:
+    router, reference = routers
     with pytest.raises(ValueError, match="model_group_alias"):
         router.update_settings(model_group_alias={"bad": 7})
     router.update_settings(timeout=5)
     router.set_model_list([])
-    assert (router.timeout, router.model_group_alias, router.model_list) == (5, {}, [])
+    assert (router.timeout, router.model_group_alias) == (5, reference.model_group_alias)
+    assert router.model_list == []
