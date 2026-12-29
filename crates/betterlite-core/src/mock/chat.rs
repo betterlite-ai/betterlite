@@ -12,23 +12,22 @@ use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
 };
 use betterlite_openai::chat::{FunctionCall, ToolCall, choice_finish_reason};
+use betterlite_streaming::collected_assembly::assemble_collected;
 use betterlite_streaming::collected_assembly::counter::{CollectedCounter, count_messages};
-use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamWrapper, WrapperError};
 use betterlite_streaming::stream_chunk_shaping::records::{self, JsonValue, StreamChunk};
 use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::response::Response;
-use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
 use betterlite_tokenizer::count::request::Message;
 use betterlite_tokenizer::engine::{Engine, assets, tiktoken::TiktokenEngine};
 use betterlite_tokenizer::selection::openai_tokenizer_encoding_name;
-use futures_util::FutureExt as _;
 use indexmap::IndexMap;
 use rust_decimal::Decimal;
 use serde_json::{from_value, to_value};
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
@@ -36,7 +35,6 @@ use uuid::Uuid;
 pub const DEFAULT_CONTENT: &str = "This is a mock request";
 // LiteLLM builds one choice per n before it answers, so a mock caps n instead of allocating billions
 pub const MAX_MOCK_CHOICES: u32 = 128;
-
 // The mock iterator hands the wrapper a single OpenAI chunk, even when n asks for more.
 pub fn supplied_chunk(
     wrapper: &mut StreamWrapper,
@@ -57,11 +55,8 @@ pub fn supplied_chunk(
     }
     Ok(visible)
 }
-fn stream_cost(
-    first: &StreamChunk,
-    usage: &Usage,
-    catalog: &ModelCatalog,
-) -> Result<Option<Decimal>, BilledTokenError> {
+type PriceResult<T> = Result<Option<T>, BilledTokenError>;
+fn stream_cost(first: &StreamChunk, usage: &Usage, catalog: &ModelCatalog) -> PriceResult<Decimal> {
     let entry = catalog.entries.get(&first.model);
     let values = entry.map(|model| &model.prices.values);
     let Ok(prices) = to_value(values).and_then(from_value) else {
@@ -88,7 +83,7 @@ pub async fn stream_usage(
     chunks: Vec<StreamChunk>,
     messages: Vec<Message>,
     prompt_tokens: Option<i64>,
-) -> Result<Option<records::Usage>, BilledTokenError> {
+) -> PriceResult<records::Usage> {
     let mut jobs = JoinSet::new();
     jobs.spawn_blocking(move || {
         let catalog = BundledCatalog::default().get();
@@ -117,23 +112,18 @@ fn assembled_usage(
     let counter = CollectedCounter {
         engine: Engine::Tiktoken(Arc::new(engine)),
     };
-    let count = || reserved.map_or_else(|| count_messages(&counter, model, Some(messages)), Ok);
     let projected: Vec<_> = to_value(chunks).and_then(from_value).ok()?;
-    let request = Request {
-        chunks: Some(&projected),
-        messages: Some(messages),
-        count_prompt_tokens: Some(&count),
-        logging: None,
-        costs: &NoCosts,
-        counter: &counter,
-        metadata: None,
-        now: first.created,
+    let assembled = assemble_collected(&projected, &counter, first.created).ok()??;
+    let Response::Chat(chat) = assembled else {
+        return None;
     };
-    let built = stream_chunk_builder(&request, &silent_hooks().ok()?).now_or_never()?;
-    match built.ok()?? {
-        Response::Chat(chat) => Some(chat.usage),
-        Response::Text(_) => None,
+    let mut usage = chat.usage;
+    if first.usage.is_none() {
+        let count = || count_messages(&counter, model, Some(messages)).unwrap_or_default();
+        usage.prompt_tokens = reserved.unwrap_or_else(count);
+        usage.total_tokens = usage.prompt_tokens.checked_add(usage.completion_tokens)?;
     }
+    Some(usage)
 }
 
 pub enum ChatAnswer<'content> {
@@ -230,13 +220,20 @@ fn content_choices(content: &str, plan: &MockPlan<'_>) -> Result<Vec<MockChatCho
 
 // ChatCompletionMessageToolCall fills a uuid id and the function type, and a missing argument list is empty
 fn wire_tool_call(call: &MockToolCall) -> ToolCall {
-    let MockToolCall { id, kind, function } = call;
+    let id = call
+        .id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let kind = call
+        .kind
+        .clone()
+        .unwrap_or_else(|| String::from("function"));
     ToolCall {
-        id: id.clone().unwrap_or_else(|| Uuid::new_v4().to_string()),
-        kind: kind.clone().unwrap_or_else(|| String::from("function")),
+        id,
+        kind,
         function: FunctionCall {
-            name: Some(function.name.clone()),
-            arguments: function.arguments.clone().unwrap_or_default(),
+            name: Some(call.function.name.clone()),
+            arguments: call.function.arguments.clone().unwrap_or_default(),
         },
         passthrough: IndexMap::new(),
     }
@@ -277,13 +274,16 @@ fn object_choices(object: &MockChatObject) -> Vec<ChatChoice> {
         .into_iter()
         .map(|choice| {
             let (finish_reason, native) = choice_finish_reason(choice.finish_reason.as_deref());
-            let calls = choice.message.tool_calls.as_deref();
             ChatChoice {
                 index: choice.index,
                 message: AssistantMessage {
                     role: choice.message.role,
                     content: choice.message.content,
-                    tool_calls: calls.map(|tools| tools.iter().map(wire_tool_call).collect()),
+                    tool_calls: choice
+                        .message
+                        .tool_calls
+                        .as_deref()
+                        .map(|calls| calls.iter().map(wire_tool_call).collect()),
                     annotations: None,
                     audio: None,
                     refusal: None,

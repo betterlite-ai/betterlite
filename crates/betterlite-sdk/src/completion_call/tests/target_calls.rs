@@ -325,6 +325,9 @@ async fn supplied_stream_keeps_the_delta_and_adds_stop() {
     assert_eq!(delta.content.as_deref(), Some("litellm.RateLimitError"));
     assert_eq!(delta.role.as_deref(), Some("assistant"));
     assert_eq!(chunks[0].choices[0].finish_reason, None);
+    let response_cost = resolve_provider_reported_cost(&chunks[0].hidden_params["response_cost"]);
+    assert_eq!(response_cost, Some(Decimal::new(9, 5)));
+    assert_eq!(chunks[1].hidden_params["response_cost"], JsonValue::Null);
     let finish = &chunks[1].choices[0];
     assert_eq!(finish.finish_reason.as_deref(), Some("stop"));
     assert_eq!(finish.delta, StreamDelta::default());
@@ -375,6 +378,14 @@ async fn finished_mock_has_no_second_finish() {
         "choices":[{"index":0,"delta":{},"finish_reason":"length"}]
     }"#,
     ));
+    let implicit = mock_chunks(harness.target().call(call.clone(), None).await.unwrap());
+    let params = &implicit[0].hidden_params;
+    assert_eq!(params["response_cost"], JsonValue::Null);
+    let JsonValue::Object(counts) = &params["usage"] else {
+        panic!("missing hidden usage");
+    };
+    assert_eq!(counts["total_tokens"].as_i64(), Some(0));
+    assert!(!counts.contains_key("cost"));
     call.insert(
         String::from("stream_options"),
         json(r#"{"include_usage":false}"#),
@@ -382,6 +393,8 @@ async fn finished_mock_has_no_second_finish() {
     let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
     assert_eq!(chunks.len(), 1);
     assert!(!chunks[0].hidden_params.contains_key("usage"));
+    let price = resolve_provider_reported_cost(&chunks[0].hidden_params["response_cost"]);
+    assert_eq!(price, Some(Decimal::new(2, 5)));
     assert_eq!(
         chunks[0].choices[0].finish_reason.as_deref(),
         Some("length")
@@ -467,6 +480,7 @@ async fn supplied_usage_moves_to_the_last_chunk() {
     assert_eq!(chunks[0].choices[0].delta.content.as_deref(), Some("part"));
     assert!(chunks[0].usage.is_none());
     assert!(chunks[0].hidden_params.contains_key("usage"));
+    assert_eq!(chunks[0].hidden_params["response_cost"], JsonValue::Null);
     assert!(chunks[1].usage.is_none());
     assert_eq!(chunks[1].choices[0].finish_reason.as_deref(), Some("stop"));
     let usage = chunks[2].usage.as_ref().unwrap();

@@ -1,8 +1,8 @@
 use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::CallError;
 use crate::call_wrapper::response_headers::ResponseHeaders;
-use crate::completion_request::call::PreparedCall;
 use crate::completion_request::error::CompletionRequestError;
+use crate::completion_request::{args::CompletionArgs, call::PreparedCall};
 use crate::mcp_loop::service::McpServiceError;
 use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_core::api::chat_agentic_loop::error::AgenticLoopError;
@@ -91,10 +91,12 @@ pub enum CompletionCallError {
     #[error("the {field} value is not valid here")]
     Field { field: &'static str },
 }
-pub(super) fn optional_kwarg<T>(
-    call: &PreparedCall,
-    field: &'static str,
-) -> Result<Option<T>, CompletionCallError>
+type CallResult<T> = Result<T, CompletionCallError>;
+pub(super) fn parse_args(request: &RequestMap, limit: usize) -> CallResult<CompletionArgs> {
+    let _mock = mock_input(request, limit)?;
+    serde_json::from_value(serde_json::to_value(request)?).map_err(CompletionCallError::from)
+}
+pub(super) fn optional_kwarg<T>(call: &PreparedCall, field: &'static str) -> CallResult<Option<T>>
 where
     T: DeserializeOwned,
 {
@@ -121,10 +123,7 @@ impl Write for ByteLimit {
         Ok(())
     }
 }
-pub(super) fn mock_input(
-    request: &RequestMap,
-    limit: usize,
-) -> Result<Option<MockInput<'_>>, CompletionCallError> {
+pub(super) fn mock_input(request: &RequestMap, limit: usize) -> CallResult<Option<MockInput<'_>>> {
     let Some(Json::Object(fields)) = request.get("mock_response") else {
         return Ok(None);
     };
