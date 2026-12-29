@@ -2,16 +2,21 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use rstest::rstest;
 
-use super::TestLookup;
-use super::support::{Harness, chat_request, deployment, json, lock, object, settings, text};
+use super::support::{
+    Harness, chat_request, chunk, counts, deployment, json, lock, model_of, object, settings, text,
+};
+use super::{TestLookup, answer_hidden};
 use crate::call_setup::RequestMap;
+use crate::call_setup::correlation::CallOutcome;
+use crate::call_wrapper::metadata::{MetadataUpdate, ResponseMetadataUpdater};
 use crate::router_completion::ports::{CompletionTimeouts, DeploymentClients, FallbackRuns};
 use crate::router_completion::support::merge_metadata;
 use crate::router_completion::types::{
-    AsyncAnswer, AsyncAttempt, Deployment, DeploymentSlot, FallbackRun, RouterError, SyncAnswer,
-    SyncAttempt,
+    AsyncAnswer, AsyncAttempt, CallCounts, Deployment, DeploymentSlot, FallbackRun, RouterError,
+    SyncAnswer, SyncAttempt,
 };
 
 type Slot = Option<Box<dyn DeploymentSlot>>;
@@ -92,6 +97,99 @@ const DEFAULTS: &str = r#"{
     "temperature":0.2,"timeout":30,"stream_timeout":10,"top_p":null,"metadata":{"team":"router"},
     "tools":[{"type":"function","function":{"name":"search"}}],"tool_choice":"auto"
 }"#;
+
+struct ModelMetadata;
+
+#[async_trait]
+impl ResponseMetadataUpdater for ModelMetadata {
+    async fn update(&self, hidden: Option<&mut JsonObject>, update: MetadataUpdate<'_>) {
+        let model = update.model.unwrap();
+        assert_eq!(model_of(update.request), Some(model));
+        hidden
+            .unwrap()
+            .insert(String::from("target_model"), text(model));
+    }
+}
+
+fn model_override() -> Harness {
+    let mut options = settings();
+    options.default_litellm_params = object(&[("model", text("gpt-4o-mini"))]);
+    let mut harness = Harness::new(options, deployment("group", "gpt-4o"));
+    Arc::get_mut(&mut harness.router.parts).unwrap().metadata = Arc::new(ModelMetadata);
+    harness
+}
+
+#[rstest]
+#[case::sync(true)]
+#[case::asynchronous(false)]
+#[tokio::test]
+async fn default_model_identifies_the_stream_and_metadata(#[case] sync: bool) {
+    let harness = model_override();
+    let target = if sync {
+        &harness.sync_target
+    } else {
+        &harness.async_target
+    };
+    lock(&target.streams).insert(String::from("gpt-4o-mini"), vec![chunk("hi")]);
+    let mut call = chat_request("group");
+    call.insert(String::from("stream"), Json::Bool(true));
+    let hidden = if sync {
+        let answer = harness.router.completion(call, None, None).await.unwrap();
+        let SyncAnswer::Stream(stream) = answer else {
+            panic!("expected the target model's sync stream");
+        };
+        assert_eq!(stream.model(), "gpt-4o-mini");
+        assert!(lock(&harness.router.counters).is_empty());
+        stream.hidden_params()
+    } else {
+        let answer = harness.router.acompletion(call, None, None).await.unwrap();
+        let AsyncAnswer::Stream(stream) = answer else {
+            panic!("expected the target model's async stream");
+        };
+        let taken = lock(&harness.streams.takeovers);
+        assert_eq!(taken[0].model, "gpt-4o-mini");
+        assert_eq!(model_of(&taken[0].run.request), Some("group"));
+        assert_eq!(counts(&harness.router, "gpt-4o").success, 1);
+        assert_eq!(
+            counts(&harness.router, "gpt-4o-mini"),
+            CallCounts::default()
+        );
+        stream.hidden_params()
+    };
+    assert_eq!(hidden["target_model"], text("gpt-4o-mini"));
+    assert_eq!(hidden["model_id"], text("dep-1"));
+}
+
+#[rstest]
+#[case::sync(true)]
+#[case::asynchronous(false)]
+#[tokio::test]
+async fn default_model_identifies_response_metadata(#[case] sync: bool) {
+    let harness = model_override();
+    let body = CallOutcome::Response(json("{}"));
+    let hidden = answer_hidden(&harness, body, sync).await;
+    assert_eq!(hidden["target_model"], text("gpt-4o-mini"));
+}
+
+#[tokio::test]
+async fn default_model_keeps_deployment_counters() {
+    let harness = model_override();
+    let call = chat_request("group");
+    run(&harness, call.clone(), false).await.unwrap();
+    lock(&harness.async_target.failures).insert(String::from("gpt-4o-mini"));
+    run(&harness, call, false).await.unwrap_err();
+    let expected = CallCounts {
+        total: 2,
+        success: 1,
+        fail: 1,
+    };
+    assert_eq!(counts(&harness.router, "gpt-4o"), expected);
+    assert_eq!(
+        counts(&harness.router, "gpt-4o-mini"),
+        CallCounts::default()
+    );
+    assert_eq!(model_of(&lock(&harness.stamps.requests)[0]), Some("group"));
+}
 
 struct DirectWalk;
 
@@ -204,6 +302,36 @@ async fn run(harness: &Harness, call: RequestMap, sync: bool) -> Result<RequestM
         &harness.async_target
     };
     Ok(lock(&target.seen).pop().unwrap())
+}
+
+#[rstest]
+#[case::caller_alias(r#"{"timeout":5}"#, r#"{"request_timeout":2}"#, "2")]
+#[case::router_stream("{}", r#"{"stream":true,"timeout":5}"#, "20.0")]
+#[case::deployment_alias(r#"{"request_timeout":4}"#, "{}", "4")]
+#[case::caller_null(r#"{"timeout":5}"#, r#"{"timeout":null}"#, "5")]
+#[case::router_ordinary("{}", r#"{"timeout":null}"#, "12.0")]
+#[tokio::test]
+async fn empty_defaults_resolve_competing_timeouts(
+    #[case] params: &str,
+    #[case] input: &str,
+    #[case] expected: &str,
+    #[values(true, false)] sync: bool,
+) {
+    let mut picked = deployment("group", "dep-model");
+    picked
+        .litellm_params
+        .extend(serde_json::from_str::<RequestMap>(params).unwrap());
+    let harness = Harness::new(settings(), picked);
+    *lock(&harness.fallbacks.timeouts) = CompletionTimeouts {
+        timeout: 12.0_f64,
+        stream_timeout: Some(20.0_f64),
+        request_timeout: None,
+    };
+    let mut call = chat_request("group");
+    call.extend(serde_json::from_str::<RequestMap>(input).unwrap());
+    let args = run(&harness, call, sync).await.unwrap();
+    assert_eq!(args["timeout"], json(expected));
+    assert!(!args.contains_key("metadata"));
 }
 
 #[rstest]
