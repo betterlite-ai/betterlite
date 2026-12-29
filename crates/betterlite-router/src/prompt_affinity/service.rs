@@ -7,8 +7,9 @@ use betterlite_core::message_utilities::prompt_cache_checks::{
     is_prompt_caching_valid_prompt,
 };
 use betterlite_logging::logging_metadata::base64::Base64Truncator;
-use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
+use betterlite_models::reload::CatalogInput;
+use betterlite_models::source::CatalogStore;
 use betterlite_prompts::arguments::json::{Json as PromptJson, Object};
 use betterlite_prompts::cache_defaults::chat::{RouterProjection, messages_with_defaults};
 use betterlite_prompts::cache_defaults::{CacheFacts, CachePolicy};
@@ -37,14 +38,14 @@ pub trait TokenGate: Send + Sync {
     async fn meets_minimum(&self, model: &str, messages: &[Json], minimum: Option<u64>) -> bool;
 }
 
-pub struct CountingGate {
+pub struct CountingGate<Source = CatalogStore> {
     pub counter: Arc<Counter>,
     pub settings: PromptCacheSettings,
-    pub catalog: Arc<ModelCatalog>,
+    pub catalog: Arc<Source>,
 }
 
 #[async_trait]
-impl TokenGate for CountingGate {
+impl<Source: CatalogInput> TokenGate for CountingGate<Source> {
     async fn meets_minimum(&self, model: &str, messages: &[Json], minimum: Option<u64>) -> bool {
         let request = PromptCacheRequest {
             model,
@@ -53,7 +54,8 @@ impl TokenGate for CountingGate {
             custom_llm_provider: None,
             min_token_count: minimum,
         };
-        is_prompt_caching_valid_prompt(&request, self.settings, &self.counter, &self.catalog).await
+        let catalog = Arc::clone(&self.catalog).current_catalog();
+        is_prompt_caching_valid_prompt(&request, self.settings, &self.counter, &catalog).await
     }
 }
 
@@ -65,11 +67,11 @@ pub struct InjectionDefaults {
     pub alias_map: BTreeMap<String, String>,
 }
 
-pub struct PromptAffinityDependencies {
+pub struct PromptAffinityDependencies<Source = CatalogStore> {
     pub pins: Arc<dyn PinCache>,
     pub gate: Arc<dyn TokenGate>,
     pub facts: Arc<dyn CacheFacts + Send + Sync>,
-    pub catalog: Arc<ModelCatalog>,
+    pub catalog: Arc<Source>,
     pub settings: PromptCacheSettings,
     pub truncator: Base64Truncator,
     pub defaults: InjectionDefaults,
@@ -96,9 +98,19 @@ pub struct PromptAffinity {
     dependencies: PromptAffinityDependencies,
 }
 
-impl From<PromptAffinityDependencies> for PromptAffinity {
-    fn from(dependencies: PromptAffinityDependencies) -> Self {
-        Self { dependencies }
+impl<Source: CatalogInput> From<PromptAffinityDependencies<Source>> for PromptAffinity {
+    fn from(inputs: PromptAffinityDependencies<Source>) -> Self {
+        Self {
+            dependencies: PromptAffinityDependencies {
+                pins: inputs.pins,
+                gate: inputs.gate,
+                facts: inputs.facts,
+                catalog: inputs.catalog.into_store(),
+                settings: inputs.settings,
+                truncator: inputs.truncator,
+                defaults: inputs.defaults,
+            },
+        }
     }
 }
 
@@ -184,14 +196,11 @@ impl PromptAffinity {
     }
 
     fn minimum_tokens(&self, pool: &[DeploymentSpec]) -> u64 {
+        let snapshot = self.dependencies.catalog.load();
         pool.iter()
             .filter_map(|deployment| deployment_model(deployment))
             .map(|model| {
-                get_prompt_cache_min_tokens(
-                    model,
-                    self.dependencies.settings,
-                    &self.dependencies.catalog,
-                )
+                get_prompt_cache_min_tokens(model, self.dependencies.settings, &snapshot.catalog)
             })
             .min()
             .unwrap_or(DEFAULT_MIN_CACHE_TOKENS)

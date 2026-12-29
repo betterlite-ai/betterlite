@@ -1,13 +1,14 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use axum::{Extension, Router, http::StatusCode};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::{error::FixtureError, reply::reply, server::serve};
 use rstest::rstest;
-use std::time::Duration;
 
 use super::{
-    EMBEDDING_ANSWER, ErrorEnvelope, MockEmbeddingReply, adapters, assert_mock,
-    caller_through_key_stage, config_for, installed, litellm_text, post,
+    EMBEDDING_ANSWER, ErrorEnvelope, HUB, MockEmbeddingReply, RESERVED, adapters, assert_mock,
+    caller_through_key_stage, config_for, exchange, installed, litellm_text, post, recorder,
+    with_refresh,
 };
 use crate::proxy_router::tests::router_over;
 use crate::routes::tests::executor_and_shared;
@@ -20,12 +21,16 @@ const ADMIN: &str = r#"{"user_role":"proxy_admin"}"#;
 const SERVED: &str = r#"{"model":"served","input":"hello"}"#;
 const DEFAULT_SPARE: &str = "router_settings: {fallbacks: [{'*': [spare]}]}";
 
-fn catalog_app(rows: &str, settings: &str, auth: &str) -> Router {
-    let config = config_for(&format!("model_list:\n{rows}\n{settings}"));
+fn catalog_state(startup: &str, rows: &str, settings: &str) -> Arc<ServerState> {
+    let config = config_for(&format!("model_list:\n{startup}\n{settings}"));
     let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
     let entries = serde_saphyr::from_str(rows).unwrap();
     assert!(shared.router.install(router_over(&config, entries)));
-    let state = Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)));
+    Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)))
+}
+
+fn catalog_app(rows: &str, settings: &str, auth: &str) -> Router {
+    let state = catalog_state(rows, rows, settings);
     adapters::routes(state).layer(Extension(caller_through_key_stage(auth)))
 }
 
@@ -69,16 +74,75 @@ async fn promoted_openai_standby_drops_its_startup_mock() {
     assert_eq!(result.data[0].embedding, [0.1_f64]);
 }
 
-#[tokio::test]
-async fn screened_pool_cannot_reuse_startup_mock() {
+async fn assert_exhausted(live: &str, settings: &str, seconds: &str, retry_after: Option<&str>) {
     let startup =
         "- {model_name: emb, litellm_params: {model: openai/embedding, mock_response: [1]}}";
+    let state = catalog_state(startup, live, settings);
+    let (port, asked) = recorder(true);
+    let app = with_refresh(state, port).layer(Extension(caller_through_key_stage("{}")));
+    let (headers, answer) = exchange(app, adapters::TEXT, StatusCode::TOO_MANY_REQUESTS).await;
+    assert!(asked().is_empty());
+    assert_eq!(
+        headers
+            .get("retry-after")
+            .map(|value| value.to_str().unwrap()),
+        retry_after
+    );
+    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
+    let error = &envelope["error"];
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains(&format!(
+        "Try again in {seconds} seconds. Passed model=emb."
+    )));
+    assert!(message.contains("cooldown_list=[]"));
+    assert_eq!(error["type"], "rate_limit_error");
+    assert_eq!(error.get("param"), Some(&JsonValue::Null));
+    assert_eq!(error["code"], "429");
+}
+
+#[tokio::test]
+async fn screened_pool_cannot_reuse_startup_mock() {
     let live = PRIVATE.replace("model_name: internal", "model_name: emb");
-    let app = adapters::routes(installed(startup, &live))
-        .layer(Extension(caller_through_key_stage("{}")));
-    let answer = post(app, adapters::TEXT, StatusCode::BAD_REQUEST).await;
-    let envelope: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(envelope.error.message, litellm_text("emb"));
+    assert_exhausted(&live, "", "5.0", Some("5")).await;
+    assert_exhausted(
+        &live,
+        "router_settings: {cooldown_time: 7.25}",
+        "7.25",
+        Some("8"),
+    )
+    .await;
+    assert_exhausted(&live, "router_settings: {cooldown_time: 0}", "0.0", None).await;
+}
+
+#[rstest]
+#[case::reserved(RESERVED)]
+#[case::paused("blocked: true")]
+#[tokio::test]
+async fn unavailable_public_and_active_private_exhaust_the_pool(#[case] condition: &str) {
+    let private = PRIVATE.replace("model_name: internal", "model_name: emb");
+    let public = format!(
+        "- {{model_name: emb, model_info: {{id: public, {condition}}}, litellm_params: {{{HUB}}}}}"
+    );
+    assert_exhausted(&format!("{public}\n{private}"), "", "5.0", Some("5")).await;
+}
+
+#[rstest]
+#[case::reservation(ADMIN, RESERVED)]
+#[case::grant(
+    r#"{"user_role":"proxy_admin","models":["allowed"]}"#,
+    "access_groups: [other]"
+)]
+#[tokio::test]
+async fn admin_checks_ambiguity_after_pool_restrictions(
+    #[case] auth: &str,
+    #[case] condition: &str,
+) {
+    let rows = format!(
+        "- {{model_name: emb, model_info: {{id: first, team_id: red, {condition}}}, litellm_params: {{{HUB}}}}}
+- {{model_name: emb, model_info: {{id: second, team_id: blue, access_groups: [allowed]}}, litellm_params: {{model: huggingface/org/team, mock_response: [2]}}}}"
+    );
+    let app = catalog_app(&rows, "", auth);
+    assert_mock(app, adapters::TEXT, "second", &[2.0_f64]).await;
 }
 
 #[tokio::test]
@@ -88,6 +152,15 @@ async fn teamless_caller_only_reaches_public_embeddings_in_a_mixed_pool() {
 - {model_name: emb, model_info: {id: hub, team_id: blue}, litellm_params: {model: huggingface/org/embed, weight: 0, mock_response: [3]}}";
     let app = catalog_app(rows, "", "{}");
     assert_mock(app, adapters::TEXT, "public", &[1.0_f64]).await;
+}
+
+#[tokio::test]
+async fn team_screening_keeps_the_weights_of_the_remaining_public_rows() {
+    let rows = "- {model_name: emb, model_info: {id: first}, litellm_params: {model: huggingface/org/a, weight: 0, mock_response: [1]}}
+- {model_name: emb, model_info: {id: private, team_id: blue}, litellm_params: {model: huggingface/org/b, weight: 1, mock_response: [2]}}
+- {model_name: emb, model_info: {id: last}, litellm_params: {model: huggingface/org/c, weight: 1, mock_response: [3]}}";
+    let app = catalog_app(rows, "", "{}");
+    assert_mock(app, adapters::TEXT, "last", &[3.0_f64]).await;
 }
 
 #[tokio::test]
@@ -235,12 +308,15 @@ async fn team_public_names_are_scoped(#[case] auth: &str) {
 #[rstest]
 #[case::active("")]
 #[case::blocked(", blocked: true")]
+#[case::reserved(&format!(", blocked: true, {RESERVED}"))]
 #[tokio::test]
 async fn another_team_cannot_select_an_embedding_id(#[case] info: &str) {
     let rows = PRIVATE.replace("id: private", &format!("id: private{info}"));
     let app = catalog_app(&rows, "", RED);
     let request = SERVED.replace("served", "private");
-    let _answer = post(app, &request, StatusCode::BAD_REQUEST).await;
+    let answer = post(app, &request, StatusCode::BAD_REQUEST).await;
+    let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(reply.error.message, litellm_text("private"));
 }
 
 #[tokio::test]
@@ -250,17 +326,60 @@ async fn proxy_admin_resolves_only_unambiguous_team_public_names() {
     let other = PRIVATE
         .replace("blue", "red")
         .replace("internal", "other")
+        .replace("[2]", "[3]")
         .replace("id: private", "id: other");
     let rows = format!("{PRIVATE}\n{other}");
-    let ambiguous = catalog_app(&rows, "", ADMIN);
-    let answer = post(ambiguous, SERVED, StatusCode::BAD_REQUEST).await;
+    let state = installed(&rows, &rows);
+    let routes = adapters::routes(state);
+    let admin = routes
+        .clone()
+        .layer(Extension(caller_through_key_stage(ADMIN)));
+    let answer = post(admin.clone(), SERVED, StatusCode::BAD_REQUEST).await;
     let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(reply.error.error_type, "invalid_request_error");
+    assert_eq!(reply.error.param, None);
+    assert_eq!(reply.error.code, "400");
     assert!(
         reply
             .error
             .message
             .contains("matches deployments from multiple teams")
     );
+    let request = SERVED.replace("served", "private");
+    assert_mock(admin, &request, "private", &[2.0_f64]).await;
+    let ordinary = routes.layer(Extension(caller_through_key_stage("{}")));
+    let denied = post(ordinary, &request, StatusCode::BAD_REQUEST).await;
+    let error: ErrorEnvelope = serde_json::from_slice(&denied).unwrap();
+    assert_eq!(error.error.message, litellm_text("private"));
+}
+
+#[tokio::test]
+async fn reserved_id_precedes_pause() {
+    let info = format!("id: pinned, team_id: red, blocked: true, {RESERVED}");
+    let spare = format!("id: spare, blocked: true, {RESERVED}");
+    let mut state = adapters::paired([HUB; 2], [&info, &spare]);
+    Arc::get_mut(&mut state.executor).unwrap().clock = || 43_200;
+    let app = adapters::routes(Arc::new(state)).layer(Extension(caller_through_key_stage(RED)));
+    let request = SERVED.replace("served", "pinned");
+    let answer = post(app.clone(), &request, StatusCode::BAD_REQUEST).await;
+    let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
+    let error = &envelope["error"];
+    assert_eq!(
+        error["message"],
+        "Deployment huggingface/a/b is reserved for another team until 00:00 UTC"
+    );
+    assert_eq!(error["type"], "invalid_request_error");
+    assert_eq!(error.get("param"), Some(&JsonValue::Null));
+    assert_eq!(error["code"], "400");
+    let _blocked = post(app, adapters::TEXT, StatusCode::FORBIDDEN).await;
+}
+
+#[tokio::test]
+async fn reserved_id_admits_its_team() {
+    let rows = PRIVATE.replace("id: private", &format!("id: private, {RESERVED}"));
+    let app = catalog_app(&rows, "", r#"{"team_id":"blue"}"#);
+    let request = SERVED.replace("served", "private");
+    assert_mock(app, &request, "private", &[2.0_f64]).await;
 }
 
 #[tokio::test]
