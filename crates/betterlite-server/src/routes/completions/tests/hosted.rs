@@ -167,8 +167,11 @@ async fn hooked_gateway_rejects_forbidden_text_affinity() {
     assert!(answer.sent.is_empty());
 }
 
+#[rstest]
+#[case::default_routes("")]
+#[case::public("general_settings:\n  public_routes: ['/v1/completions']\n")]
 #[tokio::test]
-async fn hooked_gateway_forwards_scoped_headers_and_text_affinity() {
+async fn hooked_gateway_forwards_scoped_headers_and_text_affinity(#[case] settings: &str) {
     let response = reply(
         "200 OK",
         &[("content-type", "application/json")],
@@ -176,7 +179,7 @@ async fn hooked_gateway_forwards_scoped_headers_and_text_affinity() {
     );
     let upstream = serve_http(response, Duration::ZERO).unwrap();
     let (app, _state, _test) =
-        hooked_app("openai/gpt-3.5-turbo-instruct", upstream.address, "").await;
+        hooked_app("openai/gpt-3.5-turbo-instruct", upstream.address, settings).await;
     let request = posted(
         "/v1/completions",
         r#"{"model":"routed","prompt":"hello","provider_affinity_header":"x-session","session_id":"stable","extra_headers":{"x-scope":"extra"},"provider_specific_header":[{"custom_llm_provider":"text-completion-openai","extra_headers":{"x-scope":"scoped"}},{"custom_llm_provider":"fireworks_ai","extra_headers":{"x-scope":"wrong"}}]}"#,
@@ -191,11 +194,14 @@ async fn hooked_gateway_forwards_scoped_headers_and_text_affinity() {
     assert!(!sent.body.contains("provider_specific_header"));
 }
 
+#[rstest]
+#[case::default_routes("")]
+#[case::public("general_settings:\n  public_routes: ['/v1/completions']\n")]
 #[tokio::test]
-async fn routed_text_ignores_model_info() {
+async fn routed_text_ignores_model_info(#[case] settings: &str) {
     let response = reply("200 OK", &[], HOSTED_TEXT_REPLY);
     let upstream = serve_http(response, Duration::ZERO).unwrap();
-    let (app, _state, _test) = hooked_app("together_ai/other", upstream.address, "").await;
+    let (app, _state, _test) = hooked_app("together_ai/other", upstream.address, settings).await;
     let request = posted(
         "/v1/completions",
         r#"{"model":"routed","prompt":"hello","model_info":{"base_model":"openai/gpt-oss-20b"},"reasoning_effort":"low"}"#,
