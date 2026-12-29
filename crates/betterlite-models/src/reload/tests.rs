@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
+use futures_util::FutureExt as _;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use tokio::runtime::{Builder, Runtime};
@@ -16,8 +17,10 @@ use tracing::Level;
 use tracing::subscriber::with_default;
 use tracing_subscriber::fmt;
 
-use crate::reload::{FetchLimits, ReloadOutcome, RetryOutcome, StartupOutcome};
-use crate::source::CatalogSnapshot;
+use crate::reload::{
+    BackgroundRetry, CatalogInput as _, FetchLimits, ReloadOutcome, RetryOutcome, Startup,
+};
+use crate::source::{CatalogSnapshot, CatalogSource};
 
 use plans::Plan;
 
@@ -48,10 +51,9 @@ fn catalog_prefix<'revision>(
     }
 }
 
-pub(super) async fn start(
-    service: &TestService,
-    client: Arc<ScriptedClient>,
-) -> StartupOutcome<ScriptedClient, RecordingSleeper, ScriptedJitter> {
+type TestStartup = Startup<BackgroundRetry<ScriptedClient, RecordingSleeper, ScriptedJitter>>;
+
+pub(super) async fn start(service: &TestService, client: Arc<ScriptedClient>) -> TestStartup {
     service
         .startup(
             limits(3),
@@ -233,6 +235,7 @@ fn runtime_registrations_replay_after_adoption() {
 #[test]
 fn local_mode_never_calls_the_client() {
     let service = local_service();
+    assert!(service.registrations.reconcile_lock().is_none());
     let client = Arc::new(ScriptedClient::new(Vec::new()));
     runtime().block_on(async {
         let startup = start(&service, Arc::clone(&client)).await;
@@ -454,4 +457,129 @@ fn snapshot_cost_map_remote_adopt_carries_the_raw_map_of_the_fetched_body() {
     assert_eq!(raw, catalog);
     assert_eq!(snapshot.provenance.source_revision, Some(blob(&fetched)));
     assert!(Arc::ptr_eq(&service.current.load(), &snapshot));
+}
+
+#[rstest]
+#[case::local(CatalogSource::Local, "bundled-00")]
+#[case::remote(support::remote_source(), "fresh-00")]
+fn registrations_receive_the_stored_snapshot(#[case] source: CatalogSource, #[case] key: &str) {
+    let registrations = Arc::new(RecordingRegistrations::default());
+    let shared = Arc::clone(&registrations);
+    let service = support::build(
+        source,
+        || Ok(catalog_body("bundled", 60).into_bytes()),
+        shared,
+    );
+    let client = ScriptedClient::new(vec![Reply::ok(&catalog_body("fresh", 60))]);
+    let sleeper = RecordingSleeper::default();
+    let snapshot = adopted(runtime().block_on(reload_once(&service, &client, &sleeper)));
+    let received = registrations.snapshot.lock().unwrap();
+    let applied = received.as_ref().unwrap();
+    assert_eq!(registrations.applied.load(Ordering::SeqCst), 1);
+    assert!(Arc::ptr_eq(&snapshot, &service.current.load()));
+    assert!(Arc::ptr_eq(&snapshot.catalog, &applied.catalog));
+    assert!(Arc::ptr_eq(&snapshot.cost_map, &applied.cost_map));
+    assert!(applied.cost_map.entries.contains_key(key));
+    assert_eq!(applied.provenance, snapshot.provenance);
+}
+
+#[test]
+fn registrations_keep_fixed_and_live_catalog_inputs() {
+    let fixed = CatalogSnapshot::default().catalog;
+    let store = Arc::clone(&fixed).into_store();
+    assert!(Arc::ptr_eq(&fixed, &store.load().catalog));
+    let live = Arc::clone(&store).into_store();
+    assert!(Arc::ptr_eq(&store, &live));
+    let next = Arc::new(CatalogSnapshot::default());
+    store.store(Arc::clone(&next));
+    assert!(Arc::ptr_eq(&live.current_catalog(), &next.catalog));
+    assert!(Arc::ptr_eq(&Arc::clone(&fixed).current_catalog(), &fixed));
+}
+
+#[test]
+fn registrations_retry_waits_for_reconciliation_after_a_successful_fetch() {
+    let registrations = Arc::new(RecordingRegistrations::default());
+    let shared = Arc::clone(&registrations);
+    let service = registrations_service(shared);
+    let client = Arc::new(ScriptedClient::new(vec![
+        Reply::status(503),
+        Reply::ok(&catalog_body("retried", 60)),
+    ]));
+    let runtime = runtime();
+    let startup = runtime.block_on(start(&service, Arc::clone(&client)));
+    assert_live(&registrations, &["bundled-00"], &["retried-00"]);
+    let sync = registrations.reconcile.try_lock().unwrap();
+    let retry = startup.retry.unwrap().run(Arc::clone(&service));
+    let mut pending = Box::pin(retry);
+    assert!(pending.as_mut().now_or_never().is_none());
+    assert_eq!(client.requests(), 2);
+    assert!(Arc::ptr_eq(&startup.snapshot, &service.current.load()));
+    assert_eq!(registrations.applied.load(Ordering::SeqCst), 1);
+    drop(sync);
+    let RetryOutcome::Adopted(snapshot) = runtime.block_on(pending) else {
+        panic!("the validated retry was discarded");
+    };
+    assert!(Arc::ptr_eq(&snapshot, &service.current.load()));
+    assert_live(
+        &registrations,
+        &["retried-00", "runtime-override"],
+        &["bundled-00"],
+    );
+    assert_eq!(registrations.applied.load(Ordering::SeqCst), 2);
+    assert_eq!(client.requests(), 2);
+}
+
+#[test]
+fn registrations_fetch_before_waiting_for_a_sync_to_publish() {
+    let registrations = Arc::new(RecordingRegistrations::default());
+    let shared = Arc::clone(&registrations);
+    let service = registrations_service(shared);
+    let client = ScriptedClient::new(vec![Reply::ok(&catalog_body("fresh", 60))]);
+    let sleeper = RecordingSleeper::default();
+    let initial = service.current.load();
+    let sync = registrations.reconcile.try_lock().unwrap();
+    let mut pending = Box::pin(reload_once(&service, &client, &sleeper));
+    assert!(pending.as_mut().now_or_never().is_none());
+    assert_eq!(client.requests(), 1);
+    assert!(Arc::ptr_eq(&initial, &service.current.load()));
+    assert_eq!(registrations.applied.load(Ordering::SeqCst), 0);
+    drop(sync);
+    let latest = adopted(runtime().block_on(pending));
+    assert!(Arc::ptr_eq(&latest, &service.current.load()));
+    assert_live(&registrations, &["fresh-00", "runtime-override"], &[]);
+    assert_eq!(client.requests(), 1);
+}
+
+#[test]
+fn registrations_serialize_two_overlapping_reloads() {
+    let registrations = Arc::new(RecordingRegistrations::default());
+    let shared = Arc::clone(&registrations);
+    let service = registrations_service(shared);
+    let reload = |price: u32| {
+        let row =
+            format!(r#""paid":{{"litellm_provider":"openai","input_cost_per_token":{price}}}"#);
+        let client = ScriptedClient::new(vec![Reply::ok(&body_with_entry("fresh", &row))]);
+        let sleeper = RecordingSleeper::default();
+        adopted(runtime().block_on(reload_once(&service, &client, &sleeper)))
+    };
+    let initial = service.current.load();
+    let pause = registrations.snapshot.lock().unwrap();
+    let latest = thread::scope(|scope| {
+        let first = scope.spawn(|| reload(1));
+        while Arc::ptr_eq(&initial, &service.current.load()) {
+            assert!(!first.is_finished());
+            thread::yield_now();
+        }
+        let second = scope.spawn(|| reload(2));
+        assert!(service.bundled.try_lock().is_err());
+        drop(pause);
+        first.join().unwrap();
+        second.join().unwrap()
+    });
+    let applied = registrations.snapshot.lock().unwrap();
+    assert!(Arc::ptr_eq(&latest, &service.current.load()));
+    assert!(Arc::ptr_eq(
+        &latest.cost_map,
+        &applied.as_ref().unwrap().cost_map
+    ));
 }
