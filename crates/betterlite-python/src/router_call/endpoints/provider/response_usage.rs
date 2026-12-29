@@ -17,14 +17,17 @@ use betterlite_core::api::responses_stream_primitives::decode::{
     JsonShape, decode_responses_stream_value,
 };
 use betterlite_logging::payload::response::object_field;
+use betterlite_models::billed_tokens::custom::{CustomTokenUsage, custom_cost};
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
-use betterlite_openai::text_completion_transport::{
-    error::TextCompletionError, stream::StreamState,
-};
+use betterlite_openai::text_completion_transport::stream::TEXT_COMPLETION_PROVIDER;
 use betterlite_sdk::router_call_contract::GenericOutcome;
-use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
+use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter as _;
-use betterlite_streaming::streamed_response_assembly::records::Chunk;
+use betterlite_streaming::streamed_response_assembly::cost::{CostError, CostInput, StreamLogging};
+use betterlite_streaming::streamed_response_assembly::{
+    Request, records::Chunk, stream_chunk_builder,
+};
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::{Message, MessageContent, Part};
@@ -33,43 +36,64 @@ use betterlite_tokenizer::image::error::ImageError;
 use betterlite_tokenizer::image::geometry::high_detail_upper_bound;
 use betterlite_tokenizer::image::settings::Settings;
 use betterlite_tokenizer::image::tokens::{DEFAULT_BASE_TOKENS, Mode, calculate_img_tokens};
+use rust_decimal::Decimal;
 
-use super::{GenericError, convert, relay::Relay, text_reply, text_stream::Output};
+use super::{GenericError, convert, error::internal, relay::Relay, text_stream::Output};
 use crate::completion::setup::runtime_config;
 use crate::responses::session::SessionState;
 
 impl Output {
-    pub(super) async fn assemble(
-        &self,
-        pump: StreamState<TextCompletionError>,
-        blocking: Option<Vec<Chunk>>,
-        report: &mut Option<StreamChunk>,
-    ) -> Result<Option<Json>, GenericError> {
-        let usage = pump.usage();
-        let mut history = match blocking {
-            Some(decoded) => decoded,
-            None => pump
-                .into_history()
-                .iter()
-                .map(convert)
-                .collect::<Result<Vec<_>, _>>()?,
+    pub(super) async fn assemble(&self, history: &[Chunk]) -> Result<Option<Json>, GenericError> {
+        let request = Request {
+            chunks: Some(history),
+            messages: self.prompt.as_deref(),
+            count_prompt_tokens: None,
+            logging: Some(self.tokens.as_ref()),
+            costs: &NoCosts,
+            counter: &self.tokens.counter,
+            metadata: None,
+            now: chrono::Utc::now().timestamp(),
         };
-        if history.is_empty() {
-            if let Some(chunk) = report {
-                chunk.usage = None;
-            }
-            return Ok(None);
-        }
-        let response = text_reply::from_buffer(&mut history, self, usage.as_ref()).await?;
-        if let Some(chunk) = report {
-            chunk.usage = object_field(&response, "usage").map(convert).transpose()?;
-        }
-        Ok(Some(response))
+        let hooks = silent_hooks().map_err(internal)?;
+        let reply = stream_chunk_builder(&request, &hooks).await;
+        reply.map_err(internal)?.as_ref().map(convert).transpose()
+    }
+}
+
+impl StreamLogging for ResponseTokens {
+    fn provider(&self) -> Option<&str> {
+        Some(TEXT_COMPLETION_PROVIDER)
+    }
+
+    fn response_cost(&self, input: &CostInput<'_>) -> Result<Option<Decimal>, CostError> {
+        let metadata = self.catalog.metadata(input.model);
+        let matched = metadata.filter(|item| Some(item.provider) == self.provider());
+        let rates = matched.and_then(|entry| {
+            let prices = &self.catalog.entries.get(entry.model)?.prices.values;
+            let prompt = prices.input.input_token?;
+            let completion = prices.output.output_token?;
+            let read = prices.cache.cache_read_input_token;
+            let write = prices.cache.cache_write_input_token;
+            Some((prompt, completion, read, write))
+        });
+        let details = input.usage.prompt_tokens_details.as_ref();
+        let written = details.and_then(|block| block.cache_write_tokens);
+        let usage = CustomTokenUsage {
+            prompt_tokens: input.usage.prompt_tokens,
+            completion_tokens: input.usage.completion_tokens,
+            cached_tokens: details.and_then(|block| block.cached_tokens).unwrap_or(0),
+            cache_creation_tokens: written.unwrap_or(0),
+        };
+        let billed = custom_cost(usage, rates, None, None).map_err(|error| CostError {
+            message: error.to_string(),
+        })?;
+        Ok(billed.and_then(|(prompt, completion)| prompt.checked_add(completion)))
     }
 }
 
 pub(super) struct ResponseTokens {
     pub(super) counter: Counter,
+    catalog: Arc<ModelCatalog>,
     tools: Arc<DualLocalCache>,
 }
 
@@ -79,6 +103,7 @@ impl ResponseTokens {
         let counter = runtime_counter(&runtime_config(), &client, &state.catalog)?;
         Ok(Self {
             counter,
+            catalog: Arc::clone(&state.catalog),
             tools: Arc::clone(&state.tool_calls),
         })
     }

@@ -1,5 +1,5 @@
-use super::response_usage::ResponseTokens;
 use super::{Answer, GenericError, GenericOutcome, Json, convert, error::internal, relay::Relay};
+use super::{response_usage::ResponseTokens, text_reply};
 use crate::images::error::context;
 use crate::moderation::{session::TextSession, text::StreamBudget};
 use async_trait::async_trait;
@@ -7,6 +7,7 @@ use betterlite_error::{
     dispatch::{DispatchInput, RawException, RawExceptionBody as ErrorBody, dispatch},
     error::{ErrorClass, class_message},
 };
+use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::HiddenParams;
 use betterlite_openai::{
     chat::deployment::ChatDeployment,
@@ -24,8 +25,7 @@ use betterlite_openai::{
 use betterlite_redact::secret::Redactor;
 use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
-use betterlite_sdk::router_call_contract::GenericStream;
-use betterlite_sdk::router_call_contract::error::FailureCause;
+use betterlite_sdk::router_call_contract::{GenericStream, error::FailureCause};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::{InvalidChunk, Shape};
 use betterlite_streaming::stream_chunk_shaping::{StreamShapeError, records::StreamChunk};
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
@@ -157,48 +157,39 @@ pub(super) async fn open(
         model: request.model.clone().unwrap_or_default(),
         redactor: session.redactor.clone(),
     };
-    if request.acompletion {
-        let selected = deployment.clone();
-        let executor =
-            CompletionExecutor::new(session.client.clone(), Arc::clone(&session.model_cost));
-        let pending = async move { send(&executor, &selected, request, output, errors).await };
+    let lazy = request.acompletion;
+    let selected = deployment.clone();
+    let executor = CompletionExecutor::new(session.client.clone(), Arc::clone(&session.model_cost));
+    let opening = async move {
+        let call = CompletionSend {
+            deployment: &selected,
+            request,
+            streamed: true,
+            redactor: &errors.redactor,
+            logger: &mut TracingCompletionLog,
+        };
+        let pump = open_stream(&executor, call)
+            .await
+            .map_err(|error| errors.send(error))?;
+        Ok(Box::new(TextStream {
+            pump: Some(pump),
+            output,
+            errors,
+            budget: StreamBudget::default(),
+            decoded: (!lazy).then(Vec::new),
+            first: true,
+            hidden: HiddenParams::new(),
+            terminal: Cell::default(),
+        }))
+    };
+    if lazy {
         return Ok(GenericOutcome::Stream(Box::new(Deferred {
-            pending: Some(Box::pin(pending)),
+            pending: Some(Box::pin(opening)),
             active: None,
         })));
     }
-    let stream = send(&session.executor, deployment, request, output, errors).await?;
+    let stream = opening.await?;
     Ok(GenericOutcome::Stream(Box::new(Relay::Text(stream))))
-}
-
-async fn send(
-    executor: &CompletionExecutor,
-    deployment: &ChatDeployment,
-    request: TextCompletionRequest,
-    output: Output,
-    errors: Errors,
-) -> Result<Box<TextStream>, GenericError> {
-    let decoded = (!request.acompletion).then(Vec::new);
-    let call = CompletionSend {
-        deployment,
-        request,
-        streamed: true,
-        redactor: &errors.redactor,
-        logger: &mut TracingCompletionLog,
-    };
-    let pump = open_stream(executor, call)
-        .await
-        .map_err(|error| errors.send(error))?;
-    Ok(Box::new(TextStream {
-        pump: Some(pump),
-        output,
-        errors,
-        budget: StreamBudget::default(),
-        decoded,
-        first: true,
-        hidden: HiddenParams::new(),
-        terminal: Cell::default(),
-    }))
 }
 
 struct Deferred {
@@ -285,11 +276,18 @@ impl TextStream {
                 return serde_json::to_vec(&text).map(Some).map_err(internal);
             }
         }
-        let history = self.decoded.take();
-        let answer = self.output.assemble(pump, history, &mut report).await?;
+        let answer = if let Some(mut history) = self.decoded.take() {
+            let usage = pump.usage();
+            Some(text_reply::from_buffer(&mut history, &self.output, usage.as_ref()).await?)
+        } else {
+            let history: Vec<Chunk> = convert(&pump.into_history())?;
+            self.output.assemble(&history).await?
+        };
         let result = if self.output.complete {
             answer.as_ref().map(serde_json::to_vec)
-        } else if let Some(chunk) = report {
+        } else if let Some(mut chunk) = report {
+            let usage = answer.as_ref().and_then(|body| object_field(body, "usage"));
+            chunk.usage = usage.map(convert).transpose()?;
             Some(serde_json::to_vec(&self.encode(chunk)?))
         } else {
             None
