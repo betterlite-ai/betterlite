@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod construction;
+mod follow;
 mod indexes;
 mod model_info;
 
