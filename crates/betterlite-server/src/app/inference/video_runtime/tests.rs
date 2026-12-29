@@ -194,15 +194,22 @@ fn check_counts(state: &Arc<ServerState>, successes: u64) {
 }
 
 mod runtime_assembly {
+    use async_trait::async_trait;
     use axum::Router;
     use axum::body::to_bytes;
     use axum::http::StatusCode;
     use betterlite_config::sections::settings::JsonValue;
     use betterlite_core::api::video_router_calls::route::VideoRouteView as _;
-    use betterlite_core::api::video_router_calls::types::VideoCallKind;
+    use betterlite_core::api::video_router_calls::types::{
+        VideoCallArgs, VideoCallKind, VideoReply,
+    };
+    use betterlite_error::error::ErrorClass;
     use betterlite_http_fixture::error::FixtureError;
     use betterlite_http_fixture::reply::reply;
     use betterlite_http_fixture::server::serve;
+    use betterlite_openai::videos::VideoOptions;
+    use betterlite_sdk::call_wrapper::error::plain_error;
+    use betterlite_sdk::router_video::executor::VideoEntry;
     use rstest::rstest;
     use std::sync::Arc;
     use std::time::Duration;
@@ -210,9 +217,37 @@ mod runtime_assembly {
 
     use super::{CHARACTER, Deployment, JOB, VideoRuntime, boot, config, request, router_calls};
     use crate::api::video_content_remix_routes::tests::captured;
+    use crate::app::inference::video_runtime::SessionEntry;
     use crate::proxy_logging::state::callbacks::install_hooks_service;
     use crate::proxy_logging::testing::RecordingProxyHooks;
     use crate::routes::tests::{router, state_for};
+
+    struct Standalone;
+
+    #[async_trait]
+    impl VideoEntry for Standalone {
+        async fn call(&self, args: VideoCallArgs) -> Result<VideoReply, ErrorClass> {
+            assert_eq!(args.fields["video_id"], "video_1");
+            Err(plain_error("standalone lookup failed"))
+        }
+    }
+
+    #[tokio::test]
+    async fn standalone_lookup() {
+        let entry = SessionEntry {
+            kind: VideoCallKind::Status,
+            sdk: Arc::new(Standalone),
+        };
+        let mut fields = VideoOptions::new();
+        fields.insert("video_id".to_owned(), JsonValue::from("video_1"));
+        let args = VideoCallArgs {
+            fields,
+            uploads: Vec::new(),
+            specific_deployment: false,
+        };
+        let failure = entry.call(args).await.unwrap_err();
+        assert_eq!(failure, plain_error("standalone lookup failed"));
+    }
 
     #[rstest]
     #[case::create(VideoCallKind::Generation, JOB)]
@@ -729,11 +764,8 @@ mod all_video_entries {
         assert_eq!(bytes.as_ref(), b"a\0b");
         let sent = captured(artifact).await.unwrap();
         assert_eq!(sent.line, "GET /scene.mp4 HTTP/1.1");
-        assert!(
-            sent.head
-                .to_ascii_lowercase()
-                .contains("x-goog-api-key: studio-key")
-        );
+        assert!(!sent.head.to_ascii_lowercase().contains("x-goog-api-key"));
+        assert!(!sent.head.contains("studio-key"));
     }
 
     async fn check_error(response: Response, status: StatusCode, kind: &str) {
@@ -868,6 +900,27 @@ mod all_video_entries {
         let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
         let result: JsonValue = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(result.get("id").unwrap(), "offline");
+        assert!(matches!(
+            captured(server).await,
+            Err(FixtureError::NoRequest)
+        ));
+    }
+
+    #[tokio::test]
+    async fn studio_missing_key() {
+        let server = serve(reply("200 OK", &[], "unexpected"), Duration::ZERO).unwrap();
+        let base = format!("http://{}", server.address);
+        let mut source = config(&base, Deployment::Studio, "");
+        source
+            .model_list
+            .first_mut()
+            .unwrap()
+            .litellm_params
+            .api_key = None;
+        let (app, _state) = boot(&source).await;
+        let body = r#"{"model":"studio","prompt":"dusk"}"#;
+        let response = app.oneshot(studio_request(body.to_owned())).await.unwrap();
+        check_error(response, StatusCode::BAD_REQUEST, "invalid_request_error").await;
         assert!(matches!(
             captured(server).await,
             Err(FixtureError::NoRequest)

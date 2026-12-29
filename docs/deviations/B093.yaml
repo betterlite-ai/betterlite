@@ -1,5 +1,11 @@
 task: B093
 deviations:
+  - what: Studio artifact requests carry the operation headers only when the artifact shares the configured API origin.
+    why: The provider selects the artifact URI. Forwarding the Studio API key or caller headers to another origin would disclose credentials.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L7535-L7540
+  - what: A missing Studio API key returns HTTP 400 before any provider request.
+    why: The provider contract in B1363 treats missing credentials as a configuration error. LiteLLM leaves the error without a status and returns HTTP 500.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gemini/videos/transformation.py#L212-L216
   - what: A Studio video status lookup preserves the provider's HTTP 404 and returns invalid_request_error.
     why: LiteLLM passes a failed lookup to the success transformer. Validating the error document as a video operation turns a missing resource into an HTTP 500.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/custom_httpx/llm_http_handler.py#L8783-L8797

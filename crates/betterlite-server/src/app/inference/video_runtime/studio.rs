@@ -13,6 +13,7 @@ use betterlite_core::operation::video_content::Direct;
 use betterlite_core::operation::video_generation::Job;
 use betterlite_http::proxy::limits::check_headers;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::url_policy::origin::assert_same_origin;
 use betterlite_logging::logging_pre_post::env::PrePostEnv;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::openai_video_identifiers::ids::decode_video_id_with_provider;
@@ -93,7 +94,7 @@ impl Providers {
             keys,
             &self.state.config.sections.studio_identity,
         )
-        .map_err(|error| self.failure(error, "ValueError", None))?;
+        .map_err(|error| self.failure(error, "ValueError", Some(400)))?;
         self.checked_headers(values)
     }
 
@@ -183,9 +184,13 @@ impl Direct for Providers {
             headers: &headers,
             deadline: client.limits.read_timeout,
         };
-        let request = content_request(&lookup, client)
+        let mut request = content_request(&lookup, client)
             .await
             .map_err(|error| self.operation_error(&error))?;
+        // The operation may point to a signed CDN URL outside the Studio credential scope.
+        if assert_same_origin(request.url.as_str(), &base).is_err() {
+            request.headers.clear();
+        }
         download_content(request, client)
             .await
             .map_err(|error| self.operation_error(&error))
