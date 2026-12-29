@@ -10,6 +10,7 @@ use betterlite_redis::redis_client_reuse::cache_key::constructor_cache_key;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use betterlite_redis::redis_connection_settings::model::nodes::ClusterNodeConfig;
+use betterlite_redis::redis_connection_settings::model::scalars::PassthroughValue;
 use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
 use betterlite_redis::redis_connection_settings::resolve::{
     resolve_coordination_kwargs, resolve_redis_kwargs,
@@ -159,10 +160,8 @@ async fn live_rotation_reuses_the_shared_client_until_eviction() {
     let reads = || rotated.reads.lock().unwrap().clone();
     let key = &current.transport.cache_key;
     assert_eq!(previous.transport.cache_key, *key);
-    assert_eq!(
-        previous.transport.settings.startup_nodes,
-        current.transport.settings.startup_nodes
-    );
+    let cached = &previous.transport.settings.startup_nodes;
+    assert_eq!(cached, &current.transport.settings.startup_nodes);
     assert!(current.admin.ping(None).await.unwrap());
     assert_eq!(reads(), [REDIS_CLUSTER_NODES; 4]);
 
@@ -418,7 +417,7 @@ async fn live_recheck_adds_the_tls_url_to_the_new_seeds() {
         (REDIS_CLUSTER_NODES, r#"[{"host":"old","port":6377}]"#),
         (
             "REDIS_URL",
-            "rediss://user:secret@alternate:6379/0?username=query&password=other",
+            "rediss://user:secret@alternate:6379/0?username=query&password=other&ssl_check_hostname=yes&ssl_cert_reqs=required",
         ),
     ]);
     let mut connection =
@@ -431,6 +430,14 @@ async fn live_recheck_adds_the_tls_url_to_the_new_seeds() {
     assert_eq!(nodes[1].host, "alternate");
     assert_eq!(nodes[1].port, 6379);
     assert_eq!(connection.ssl, Some(true));
+    assert_eq!(
+        connection.passthrough["ssl_check_hostname"],
+        PassthroughValue::Bool(true)
+    );
+    assert_eq!(
+        connection.passthrough["ssl_cert_reqs"],
+        PassthroughValue::Text("required".to_owned())
+    );
     assert_eq!(connection.username.as_deref(), Some("user"));
     assert_eq!(connection.password.unwrap().expose_secret(), "secret");
 }
@@ -621,7 +628,7 @@ async fn live_cluster_url_query_overrides_path_and_socket_options() {
         (REDIS_CLUSTER_NODES, "[]"),
         (
             "REDIS_URL",
-            "redis://alternate:6390/1?db=0&socket_timeout=0.25&socket_timeout=7&socket_connect_timeout=1.5&socket_keepalive=N&health_check_interval=27&max_connections=44&username=tester&password=a%2520b",
+            "redis://alternate:6390/1?db=0&socket_timeout=&socket_timeout=0.25&socket_timeout=7&socket_connect_timeout=1.5&socket_keepalive=N&health_check_interval=27&max_connections=44&username=tester&password=a%2520b",
         ),
         ("REDIS_SOCKET_TIMEOUT", "3"),
         ("REDIS_SOCKET_CONNECT_TIMEOUT", "4"),
@@ -855,4 +862,40 @@ async fn live_invalid_sync_url_stops_before_constructor_pool() {
     let result = build_from_live_environment(&wiring(), &secrets).await;
     assert!(matches!(result, Err(CoordRedisError::MissingTarget)));
     assert_eq!(reader.reads.lock().unwrap().as_slice(), [name]);
+}
+
+#[tokio::test]
+async fn live_warm_cache_pings_the_held_socket_after_the_listener_closes() {
+    let (mut tasks, port) = working_cluster().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let live = port.to_string();
+    let fresh = listener.local_addr().unwrap().port().to_string();
+    let normal = Some(live.as_str());
+    let replies = [normal, normal, Some(fresh.as_str()), normal, normal, normal];
+    let (secrets, reader) = rotation("REDIS_PORT", &replies);
+    let wire = wiring();
+    let config = params(r#"{"host":"127.0.0.1"}"#);
+    let build = async {
+        let first = build_usage_redis(&config, &wire, &secrets).await.unwrap();
+        assert!(first.admin.ping(None).await.unwrap());
+        let next = build_usage_redis(&config, &wire, &secrets).await.unwrap();
+        assert!(next.admin.ping(None).await.unwrap());
+    };
+    let serve = async move {
+        let mut health = await_command(&listener, "PING").await;
+        health.send(b"+PONG\r\n".to_vec()).await.unwrap();
+        let mut held = await_command(&listener, "PING").await;
+        drop(listener);
+        held.send(b"+PONG\r\n".to_vec()).await.unwrap();
+        for _ in 0_u8..2 {
+            let frame = held.next().await.unwrap().unwrap();
+            assert_eq!(from_redis_value::<Vec<String>>(frame).unwrap(), ["PING"]);
+            held.send(b"+PONG\r\n".to_vec()).await.unwrap();
+        }
+    };
+    timeout(Duration::from_secs(3), join(build, serve))
+        .await
+        .unwrap();
+    assert_eq!(reader.reads.lock().unwrap().as_slice(), ["REDIS_PORT"; 6]);
+    tasks.shutdown().await;
 }
