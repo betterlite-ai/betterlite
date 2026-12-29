@@ -733,6 +733,12 @@ def test_settings_direct_alias(routers: tuple[Router, Peer]) -> None:
     assert router.get_model_names() == reference.get_model_names() == ["red", "blue"]
 
 
+def test_settings_timeout_zero(routers: tuple[Router, Peer]) -> None:
+    for router in routers:
+        router.update_settings(timeout=-0.5)
+        assert router.timeout == router.get_settings()["timeout"] == 0
+
+
 @pytest.mark.parametrize("initial", [5, 13.5])
 def test_settings_rejected_timeout(initial: float) -> None:
     router = cases.EarlyReader(timeout=initial, retry_policy=RetryPolicy(DefaultRetries=1))
