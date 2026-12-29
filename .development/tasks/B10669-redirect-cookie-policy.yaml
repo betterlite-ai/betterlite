@@ -135,7 +135,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "Set-Cookie Expires dates beyond the RFC 1123, RFC 850 and asctime forms (two-digit year windowing, missing seconds, zone annotations, the other http2time and iso2time shapes of CPython cookiejar.py): B10680."
+  - "All Set-Cookie Expires handling (parsing every date shape, and deleting or keeping a stored cookie because of it) as CPython cookiejar does: B10680. This task leaves Expires unread, as main does."
   - B10646 owns per-origin isolation, redirect handling, credential forwarding and moderation retries.
 pitfalls:
   - Converting CookieDomain to a string loses the distinction between HostOnly and Suffix for the same host.
