@@ -55,9 +55,12 @@ pub(super) fn headers(
     let row = index.and_then(|slot| sections.azure_credentials.deployments.get(slot));
     let env = &server.shared.environment;
     let defaults = row.map(|deployment| variables(deployment, &Environment::new()));
-    let mut credentials = params.deployment_settings(defaults.as_ref().unwrap_or(env));
-    let token = credentials.azure_ad_token;
-    credentials.azure_ad_token = token.or_else(|| settings.azure_ad_token.clone());
+    let credentials = params.deployment_settings(defaults.as_ref().unwrap_or(env));
+    let env_key = env
+        .get("AZURE_OPENAI_API_KEY")
+        .filter(|text| !text.is_empty())
+        .or_else(|| env.get("AZURE_API_KEY"))
+        .map(|text| SecretString::from(text.as_str()));
     let mut request_key = match extra.get("api_key") {
         Some(Json::Text(text)) => Some(SecretString::from(text.clone())),
         Some(_) | None => None,
@@ -68,8 +71,7 @@ pub(super) fn headers(
             .api_key
             .as_ref()
             .or(settings.azure_key.as_ref())
-            .or(settings.azure_openai_api_key.as_ref())
-            .or(settings.azure_api_key.as_ref()),
+            .or(env_key.as_ref()),
         credentials: &credentials,
         refresh_enabled: sections.azure_credentials.enable_azure_ad_token_refresh,
         provider: provider(&credentials, env)

@@ -180,7 +180,7 @@ impl CharacterConfig for Provider<'_> {
         let fallback = settings.api_base.as_deref();
         let request = UrlRequest {
             api_base: self.base,
-            fallback_api_base: fallback.or(settings.azure_api_base.as_deref()),
+            fallback_api_base: fallback.or_else(|| env.get("AZURE_API_BASE").map(String::as_str)),
             api_version,
         };
         Ok(resource_urls::complete_url(AzureResource::Video, &request)?)

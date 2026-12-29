@@ -1,7 +1,10 @@
 #![cfg(test)]
 
-use crate::routes::tests::{empty_config, state_for};
+use crate::api::video_character_routes::{sdk::Arguments, transport::Provider};
+use crate::routes::tests::{empty_config, state_for, state_in};
+use betterlite_core::api::video_character_transport::config::CharacterConfig as _;
 use betterlite_foundry::credentials::params::EntraParams;
+use betterlite_http::interactions::base::Params;
 use betterlite_models::decisions::{Extra, Json};
 use rstest::rstest;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -70,11 +73,64 @@ async fn request_key_wins() {
 
 #[tokio::test]
 async fn direct_token() {
-    let mut config = empty_config();
-    config.sections.resource_sdk_settings.azure_ad_token = Some(SecretString::from("env"));
-    let server = state_for(&config);
+    let env = BTreeMap::from([("AZURE_AD_TOKEN".to_owned(), "env".to_owned())]);
+    let server = state_in(&empty_config(), env);
     let headers = super::headers(&server, None, None, &Extra::new()).unwrap();
     assert_eq!(headers["Authorization"].expose_secret(), "Bearer env");
+}
+
+#[rstest]
+#[case::configured(Some("configured"), Some("preferred"), "configured")]
+#[case::preferred(None, Some("preferred"), "preferred")]
+#[case::empty(None, Some(""), "legacy")]
+#[case::legacy(None, None, "legacy")]
+#[tokio::test]
+async fn direct_key_order(
+    #[case] configured: Option<&str>,
+    #[case] preferred: Option<&str>,
+    #[case] expected: &str,
+) {
+    let mut config = empty_config();
+    config.sections.resource_sdk_settings.azure_key = configured.map(SecretString::from);
+    let mut env = BTreeMap::from([
+        ("AZURE_API_KEY".to_owned(), "legacy".to_owned()),
+        ("AZURE_AD_TOKEN".to_owned(), "token".to_owned()),
+    ]);
+    if let Some(key) = preferred {
+        env.insert("AZURE_OPENAI_API_KEY".to_owned(), key.to_owned());
+    }
+    let server = state_in(&config, env);
+    let headers = super::headers(&server, None, None, &Extra::new()).unwrap();
+    assert_eq!(headers["api-key"].expose_secret(), expected);
+    assert!(!headers.contains_key("Authorization"));
+}
+
+#[rstest]
+#[case::environment(None, "https://env.example/openai/v1/videos")]
+#[case::configured(
+    Some("https://global.example"),
+    "https://global.example/openai/v1/videos"
+)]
+#[tokio::test]
+async fn direct_base(#[case] configured: Option<&str>, #[case] expected: &str) {
+    let mut config = empty_config();
+    config.sections.resource_sdk_settings.api_base = configured.map(str::to_owned);
+    let env = BTreeMap::from([
+        (
+            "AZURE_API_BASE".to_owned(),
+            "https://env.example".to_owned(),
+        ),
+        ("AZURE_API_KEY".to_owned(), "key".to_owned()),
+    ]);
+    let server = state_in(&config, env);
+    let args: Arguments = serde_json::from_str(r#"{"custom_llm_provider":"azure"}"#).unwrap();
+    let provider = Provider::resolve(&server, &args, None, None).unwrap();
+    assert_eq!(
+        provider
+            .complete_url("sora-2", None, &Params::new())
+            .unwrap(),
+        expected
+    );
 }
 
 #[tokio::test]
