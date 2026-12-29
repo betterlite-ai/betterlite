@@ -8,6 +8,7 @@ use betterlite_cache::embedding_merge::response::{
 use betterlite_cache::embedding_merge::usage::Usage;
 use betterlite_cache::types::embedding::EmbeddingPayload;
 use betterlite_cache::write_completion::result::CacheableResult;
+use betterlite_core::operation::embedding::WireResponse;
 use betterlite_openai::embedding::{
     EmbeddingRecord, EmbeddingResponse, EmbeddingUsage, EmbeddingVector, PromptTokensDetails,
 };
@@ -45,8 +46,8 @@ impl CacheHitServices for EmbeddingHits<'_> {
 pub(crate) fn stored_embeddings(
     response: &EmbeddingResponse,
 ) -> Result<CacheableResult, ResponseCacheError> {
-    let stored =
-        serde_json::to_value(response).and_then(serde_json::from_value::<StoredEmbeddings>)?;
+    let stored = serde_json::to_value(WireResponse::from(response))
+        .and_then(serde_json::from_value::<StoredEmbeddings>)?;
     Ok(CacheableResult::Embedding(stored))
 }
 

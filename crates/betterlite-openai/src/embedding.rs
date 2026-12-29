@@ -9,7 +9,7 @@ use betterlite_http::proxy::{JsonPost, UpstreamResponse};
 use http::HeaderMap;
 use indexmap::IndexMap;
 use secrecy::SecretString;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_with::{As, TryFromInto};
 use thiserror::Error;
@@ -58,20 +58,13 @@ pub struct EmbeddingResponse {
     pub model: String,
     pub usage: EmbeddingUsage,
 }
-#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(try_from = "ResponseRow")]
 pub struct EmbeddingRecord {
     pub object: String,
     pub embedding: EmbeddingVector,
     // Wide similarity IDs use the row's batch position here. Use provider_index() on the wire.
     pub index: u32,
-}
-// ast-grep-ignore: no-custom-serde - the derived conversion would clone the embedding payload.
-impl Serialize for EmbeddingRecord {
-    // ast-grep-ignore: no-custom-serde
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        ResponseRow::from(self).serialize(serializer)
-    }
 }
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(untagged)]

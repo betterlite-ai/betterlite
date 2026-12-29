@@ -6,7 +6,7 @@ use betterlite_cache::embedding_merge::response::CachedEmbeddingResponse;
 use betterlite_cache::types::call_type::CachingSupportedCallType;
 use betterlite_config::sections::deployment_request_params::EmbeddingDefaults;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::operation::embedding::EmbeddingResult;
+use betterlite_core::operation::embedding::{EmbeddingResult, WireResponse};
 use betterlite_logging::logging_success::types::SuccessResult;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -59,8 +59,8 @@ impl Logged {
         let (logged, answered) = match self {
             Self::Answer => (serde_json::from_value::<Json>(served.clone())?, answered_at),
             Self::Provider(own) => {
-                let provider =
-                    serde_json::to_value(own).and_then(serde_json::from_value::<Json>)?;
+                let provider = serde_json::to_value(WireResponse::from(&own))
+                    .and_then(serde_json::from_value::<Json>)?;
                 (provider, answered_at)
             }
             Self::CacheHit => {

@@ -58,7 +58,6 @@ fn similarity_ids_are_independent_of_batch_positions() {
     assert_eq!(vector.provider_index(), 2);
     assert_eq!(score.index, 1);
     assert_eq!(score.provider_index(), u64::MAX);
-    assert_eq!(serde_json::to_string(score).unwrap(), last);
     let single: EmbeddingRecord = serde_json::from_str(last).unwrap();
     assert_eq!(single.provider_index(), u64::MAX);
     assert_eq!(single.index, 0);

@@ -153,7 +153,7 @@ async fn marengo_counts_each_media_source_and_nonempty_query() {
 
 #[tokio::test]
 async fn direct_reply_keeps_scores_and_counts() {
-    let wire = r#"{"object":"list","model":"provider","data":[{"object":"embedding","index":5,"embedding":0.25}],
+    let wire = r#"{"object":"list","model":"provider","data":[{"object":"embedding","index":18446744073709551615,"embedding":0.25}],
         "usage":{"prompt_tokens":0,"total_tokens":0,"prompt_tokens_details":{"image_count":2,"query_count":1}}}"#;
     let upstream = serve(reply("200 OK", &[], wire), Duration::ZERO).unwrap();
     let source = format!(
@@ -166,7 +166,7 @@ async fn direct_reply_keeps_scores_and_counts() {
     assert_eq!(response["model"], "emb");
     assert_eq!(
         response["data"],
-        json!([{"object":"embedding","index":5,"embedding":0.25}])
+        json!([{"object":"embedding","index":u64::MAX,"embedding":0.25}])
     );
     assert_eq!(
         response["usage"]["prompt_tokens_details"],

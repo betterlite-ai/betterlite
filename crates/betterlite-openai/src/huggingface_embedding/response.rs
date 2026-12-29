@@ -47,10 +47,10 @@ impl From<Number> for EmbeddingVector {
     }
 }
 
-#[derive(Deserialize, Serialize)]
-pub(crate) struct ResponseRow<Object = String, Vector = EmbeddingVector> {
-    object: Object,
-    embedding: Vector,
+#[derive(Deserialize)]
+pub(crate) struct ResponseRow {
+    object: String,
+    embedding: EmbeddingVector,
     index: u64,
 }
 
@@ -109,16 +109,6 @@ impl TryFrom<ResponseRow> for GatewayRecord {
 
     fn try_from(row: ResponseRow) -> Result<Self, Self::Error> {
         Self::from_provider(row.object, row.embedding, row.index, 0)
-    }
-}
-
-impl<'row> From<&'row GatewayRecord> for ResponseRow<&'row str, &'row EmbeddingVector> {
-    fn from(record: &'row GatewayRecord) -> Self {
-        Self {
-            object: &record.object,
-            embedding: &record.embedding,
-            index: record.provider_index(),
-        }
     }
 }
 

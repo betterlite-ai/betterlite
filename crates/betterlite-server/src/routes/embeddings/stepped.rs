@@ -6,7 +6,7 @@ use axum::Json;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse as _, Response};
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_core::operation::embedding::route_error;
+use betterlite_core::operation::embedding::{WireResponse, route_error};
 use betterlite_core::routes::CallType;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::embedding::EmbeddingRequest;
@@ -190,9 +190,9 @@ pub(super) async fn answered(
     let mut headers = success_headers(upstream, deployment, call.id, result.upstream_time, elapsed);
     headers.extend(projected.unwrap_or_default());
     let (Some(mut step), Some(exit)) = (call.stepped, call.exit) else {
-        return (headers, Json(result.response)).into_response();
+        return (headers, Json(WireResponse::from(&result.response))).into_response();
     };
-    let body = match serde_json::to_value(&result.response) {
+    let body = match serde_json::to_value(WireResponse::from(&result.response)) {
         Ok(body) => body,
         Err(error) => return internal_message(&error.to_string(), call.id, None, redactor),
     };
