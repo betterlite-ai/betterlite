@@ -123,15 +123,13 @@ impl<T: Sync> Observed<T> {
     }
 }
 
-pub(in crate::router_call) fn install_text(
-    entries: &mut [(String, Executor)],
-    router: &Arc<ProxyRouter>,
-    caches: &RouterCaches,
-    clock: &Arc<dyn WrapperClock>,
-) {
+pub(crate) fn install_text(entries: &mut [(String, Executor)], native: &super::NativeRouter) {
     for (name, executor) in entries {
-        if name == "atext_completion" {
-            let usage = Usage(Arc::clone(router), caches.clone(), Arc::clone(clock));
+        if name == "atext_completion"
+            && let Ok(router) = native.endpoints.source.current()
+        {
+            let clock = Arc::clone(&native.endpoints.parts.completion.parts.clock);
+            let usage = Usage(router, native.caches.clone(), clock);
             *executor = Arc::new(Observed(Arc::clone(executor), Arc::new(usage)));
         }
     }
@@ -156,10 +154,8 @@ impl GenericCallExecutor for Observed<Executor> {
     }
 }
 
-pub(in crate::router_call) struct Stamped(
-    pub(in crate::router_call) Box<dyn GenericStream>,
-    pub(in crate::router_call) Args,
-);
+pub(crate) struct Stamped(pub(crate) Box<dyn GenericStream>, pub(crate) Args);
+
 #[async_trait]
 impl GenericStream for Stamped {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {

@@ -87,10 +87,7 @@ impl Services {
     ) -> Result<NativeRouterEndpoints, DuplicateCallType> {
         let caches = &router.caches;
         let mut entries = self.observed(caches, |_| AttemptLeg::Async);
-        if let Ok(current) = self.source.current() {
-            let clock = &self.parts.completion.parts.clock;
-            install_text(&mut entries, &current, caches, clock);
-        }
+        install_text(&mut entries, router);
         let single = Arc::new(self.single(entries.clone())?);
         let blocking = self.single(self.observed(caches, |_| AttemptLeg::Sync))?;
         let batch = Arc::new(RouterBatchCalls::new(

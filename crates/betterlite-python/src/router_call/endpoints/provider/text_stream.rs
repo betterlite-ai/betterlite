@@ -176,7 +176,8 @@ pub(super) async fn open(
         return Ok(GenericOutcome::Stream(stream));
     }
     stream.pump = Some(send.await.map_err(|error| stream.errors.send(error))?);
-    Ok(GenericOutcome::Stream(Box::new(Relay::Text(stream))))
+    let relay = Relay::Text(stream);
+    Ok(GenericOutcome::Stream(Box::new(relay)))
 }
 
 pub(crate) struct Live(pub(crate) Box<dyn RouterStream>, pub(crate) Redactor);
@@ -206,7 +207,7 @@ impl GenericStream for TextStream {
             self.pump = Some(send.await.map_err(|error| self.errors.send(error))?);
             self.hidden = Some(HiddenParams::new());
         }
-        Self::next_chunk(self).await
+        self.relay_chunk().await
     }
     async fn close(&mut self) {
         self.pending = None;
@@ -251,10 +252,13 @@ impl TextStream {
         let shaped = shaped_chunk(chunk, "").map_err(internal)?;
         let text = serde_json::to_string(&shaped).map_err(internal)?;
         self.budget.charge(text.len()).map_err(internal)?;
+        if let Some(decoded) = &mut self.decoded {
+            decoded.push(serde_json::from_str(&text).map_err(internal)?);
+        }
         Ok(text)
     }
 
-    pub(super) async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
+    async fn relay_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         let Some(mut pump) = self.pump.take() else {
             return Ok(None);
         };
@@ -267,9 +271,6 @@ impl TextStream {
             }
             self.first = false;
             let text = self.encode(chunk)?;
-            if let Some(decoded) = &mut self.decoded {
-                decoded.push(serde_json::from_str(&text).map_err(internal)?);
-            }
             if !self.output.complete {
                 self.pump = Some(pump);
                 return serde_json::to_vec(&text).map(Some).map_err(internal);
