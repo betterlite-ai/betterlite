@@ -129,18 +129,6 @@ impl Provider {
                 provider: call.custom_llm_provider.clone().unwrap_or_default(),
                 model: call.model.clone(),
             })?;
-        let Some(app) = discovery else {
-            return Box::pin(self.create(call, log)).await;
-        };
-        let answer = Box::pin(self.create(&app.call, log)).await?;
-        Ok(app.interleave(answer))
-    }
-
-    async fn create(
-        &self,
-        call: &ResponsesCreateCall,
-        log: &mut LogContext<'_, '_>,
-    ) -> Result<Created<()>, AsyncCreateError> {
         // LiteLLM consults the gate only for a github_copilot provider; every other provider stays false
         let copilot_native = self.deployment.litellm_model.starts_with("github_copilot/")
             && self
@@ -155,18 +143,22 @@ impl Provider {
         };
         let policy = policy_callbacks(&self.sdk);
         let deps = self.create_deps(&configs, &continuation, &policy);
-        aresponses(
+        let answer = aresponses(
             &AsyncCreateDeps {
                 resolver: self,
                 lookup: &configs,
                 prompts: None,
             },
             &CreateExecution { deps: &deps },
-            call,
+            discovery.as_ref().map_or(call, |app| &app.call),
             (),
             log,
         )
-        .await
+        .await?;
+        Ok(match discovery {
+            Some(app) => app.interleave(answer),
+            None => answer,
+        })
     }
 
     fn route_configs(&self, copilot_native: bool) -> RouteConfigs<'_> {
