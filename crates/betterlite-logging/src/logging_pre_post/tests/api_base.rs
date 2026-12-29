@@ -82,6 +82,19 @@ use crate::logging_pre_post::masking::mask_api_base;
 )]
 #[case::question_in_bare_value("key=abc?def&sig=ghi", "key=*****&sig=*****")]
 #[case::flag_before_credential("https://h/?flag&sig=abc", "https://h/?flag&sig=*****")]
+#[case::later_query_after_bare_value(
+    "key=abc?def&next=/v1?Signature=123456&region=eu",
+    "key=*****&next=/v1?Signature=*****&region=eu"
+)]
+#[case::later_query_in_same_field(
+    "key=abc?def?%73ig=ghi&region=eu",
+    "key=*****?%73ig=*****&region=eu"
+)]
+#[case::multiple_bare_queries(
+    "key=a?b&next=/v1?token=c?d&last=/v2?sig=e#part",
+    "key=*****&next=/v1?token=*****&last=/v2?sig=*****#part"
+)]
+#[case::question_in_url_value("https://h/?token=abc?def=ghi", "https://h/?token=*****")]
 fn redacts_credentials(#[case] api_base: &str, #[case] expected: &str) {
     assert_eq!(mask_api_base(api_base), expected);
 }
