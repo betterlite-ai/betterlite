@@ -13,9 +13,11 @@ use betterlite_http::proxy::stream::BodyStream;
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::call_helpers::drop_params::{drop_params_env_flag, normalize_drop_params};
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
+use betterlite_openai::chat::{ChatMessage, execution::ChatError};
 use betterlite_openai::chat_choices::stream::extract_error_from_chunk;
+use betterlite_openai::chat_content::{ChatContent, Mode, RefuseDownloads};
 use betterlite_openai::credentials::stream_options::apply_stream_options;
-use betterlite_openai::{chat::execution::ChatError, stream::SseParser};
+use betterlite_openai::stream::SseParser;
 use betterlite_openai::{openai_base_config::Object, reasoning_models::DropParams};
 use betterlite_prompts::message_content::Message;
 use betterlite_prompts::message_fields::system_prompt::add_system_prompt_to_messages;
@@ -24,7 +26,7 @@ use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk as Chunk;
-use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue};
+use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue, StreamOptions};
 use futures_util::StreamExt as _;
 use http::Method;
 use secrecy::SecretString;
@@ -39,6 +41,7 @@ pub(in crate::router_call::endpoints) struct Policy {
     allowed: Vec<String>,
     supported: Vec<String>,
     drop_params: DropParams,
+    options: Option<StreamOptions>,
 }
 
 pub(super) fn policy(session: &TextSession, args: &mut RequestMap, model: &str) -> Checked<Policy> {
@@ -67,6 +70,7 @@ pub(super) fn policy(session: &TextSession, args: &mut RequestMap, model: &str) 
         allowed: names(args, "allowed_openai_params")?,
         supported: supported.unwrap_or_default(),
         drop_params: DropParams { global, request },
+        options: convert(&args.get("stream_options"))?,
     })
 }
 
@@ -75,15 +79,14 @@ pub(in crate::router_call::endpoints) async fn configure(
     policy: Policy,
     request: &mut TextCompletionRequest,
     deployment: &ChatDeployment,
-) -> Checked<()> {
+) -> Checked<(Vec<ChatMessage>, Option<StreamOptions>)> {
     let model = request.model.as_deref().unwrap_or_default();
     request.organization = policy.organization;
     let messages: Vec<Message> = convert(&request.messages)?;
     let projected = add_system_prompt_to_messages(&messages, &policy.system, true);
-    request.messages = Some(convert(&projected)?);
+    let mut chat = convert(&projected)?;
     let drop_params = policy.drop_params;
     let input = &mut request.optional_params;
-    input.remove("max_retries");
     let mut output = Object::from_iter(input.remove_entry("extra_body"));
     let unsupported = |message| {
         let details = context(message, None, Some("openai".to_owned()));
@@ -99,7 +102,7 @@ pub(in crate::router_call::endpoints) async fn configure(
             return Err(unsupported(message));
         }
     }
-    mapping::map(session, model, drop_params, input, &mut output)
+    mapping::map(session, model, drop_params, (input, &mut output), &mut chat)
         .await
         .map_err(|error| unsupported(error.to_string()))?;
     let mut rest = convert(input)?;
@@ -107,15 +110,30 @@ pub(in crate::router_call::endpoints) async fn configure(
     let mut options = mapped.into_iter().collect();
     apply_stream_options(&mut options, &deployment.api_base);
     request.optional_params = convert(&options)?;
-    Ok(())
+    let outgoing: Option<StreamOptions> = convert(&options.get("stream_options"))?;
+    Ok((chat, outgoing.or(policy.options)))
 }
 
 fn outbound(
+    session: &TextSession,
     deployment: &ChatDeployment,
     model: &str,
+    messages: &[ChatMessage],
     request: TextCompletionRequest,
 ) -> Checked<OutboundRequest> {
-    let mut body = request.optional_params;
+    let content = ChatContent {
+        model,
+        messages,
+        optional_params: &convert(&request.optional_params)?,
+        provider: Some("openai"),
+        api_base: Some(&deployment.api_base),
+        global_api_base: None,
+        openai_system_messages_first: false,
+        environment: &session.environment,
+        downloads: &RefuseDownloads,
+    };
+    let transformed = content.transform(Mode::Sync).map_err(internal)?;
+    let mut body: Object = convert(&transformed.to_body().map_err(internal)?)?;
     let raw = body.remove("extra_headers");
     let pairs: Vec<_> = raw.as_ref().map(convert).transpose()?.unwrap_or_default();
     let mut headers = secret_headers(pairs.into_iter().collect());
@@ -127,8 +145,6 @@ fn outbound(
         let entry = headers.entry("OpenAI-Organization".to_owned());
         entry.or_insert_with(|| SecretString::from(org));
     }
-    body.insert("model".to_owned(), convert(&model)?);
-    body.insert("messages".to_owned(), convert(&request.messages)?);
     if let Some(extra) = body.remove("extra_body") {
         body.extend(convert::<Object, _>(&extra)?);
     }
@@ -147,7 +163,6 @@ pub(super) struct Chat {
     parser: SseParser,
     events: VecDeque<Vec<u8>>,
     wrapper: StreamWrapper,
-    served_tier: Option<JsonValue>,
     budget: StreamBudget,
 }
 
@@ -159,14 +174,12 @@ impl Chat {
         mut stream: Box<TextStream>,
         policy: Policy,
     ) -> Answer {
-        configure(session, policy, &mut request, deployment).await?;
+        let (chat, stream_options) = configure(session, policy, &mut request, deployment).await?;
         let settings = loads_stream_duration_settings(&session.environment).map_err(internal)?;
         let limit = settings.max_streaming_duration_seconds;
-        stream.output.prompt = convert(&request.messages)?;
+        stream.output.prompt = Some(convert(&chat)?);
         let model = request.model.take().unwrap_or_default();
-        let options = request.optional_params.get("stream_options");
-        let stream_options = options.map(convert).transpose()?;
-        let wire = outbound(deployment, &model, request)?;
+        let wire = outbound(session, deployment, &model, &chat, request)?;
         let clients = &session.client.deployments;
         let client = clients.get(&deployment.model_id).unwrap_or(&session.client);
         let response = client.send_following(wire).await.map_err(internal)?;
@@ -191,20 +204,26 @@ impl Chat {
             parser: SseParser::default(),
             events: VecDeque::new(),
             wrapper: StreamWrapper::new("openai", setup),
-            served_tier: None,
             budget: StreamBudget::default(),
         })));
         Ok(GenericOutcome::Stream(stream))
     }
 
     pub(super) async fn next(&mut self, errors: &Errors, first: bool) -> Checked<Option<Chunk>> {
+        let failure = |message, wrapper: &StreamWrapper| {
+            let class = errors.classify(message, None, None);
+            let partial = wrapper.decode.complete_response.clone();
+            let caught = mid_stream_failure(class, partial, first, &errors.model, Some("openai"));
+            GenericError::from(caught.class)
+        };
         while let Some(bytes) = &mut self.bytes {
             if self.events.is_empty()
                 && let Some(frame) = bytes.next().await
             {
                 let data = frame.map_err(internal)?;
-                let events = self.parser.push(&data).map_err(internal)?;
-                self.events = VecDeque::from(events);
+                let events = self.parser.push(&data);
+                let parsed = events.map_err(|error| failure(error.to_string(), &self.wrapper))?;
+                self.events = VecDeque::from(parsed);
                 continue;
             }
             let event = self.events.pop_front();
@@ -213,33 +232,25 @@ impl Chat {
                 break;
             };
             self.budget.charge(payload.len()).map_err(internal)?;
-            let fields: JsonObject = serde_json::from_slice(&payload).map_err(internal)?;
+            let fields = serde_json::from_slice::<JsonObject>(&payload)
+                .map_err(|error| failure(error.to_string(), &self.wrapper))?;
             if let Some(raw) = fields.get("error")
-                && let Some((message, code)) = extract_error_from_chunk(&convert(raw)?)
+                && let Some((message, _)) = extract_error_from_chunk(&convert(raw)?)
             {
-                let class = errors.classify(message, Some(code), None);
-                let partial = self.wrapper.decode.complete_response.clone();
-                let caught =
-                    mid_stream_failure(class, partial, first, &errors.model, Some("openai"));
-                return Err(GenericError::from(caught.class));
-            }
-            // A usage-only update can carry the served tier without producing a delta.
-            if let Some(tier @ JsonValue::String(_)) = fields.get("service_tier") {
-                self.served_tier = Some(tier.clone());
+                return Err(failure(message, &self.wrapper));
             }
             let chunk = ProviderChunk::Json(Box::new(JsonValue::Object(fields)));
-            if let Some(item) = self.wrapper.push(&chunk).map_err(internal)? {
+            let shaped = self.wrapper.push(&chunk);
+            if let Some(item) = shaped.map_err(|error| failure(error.to_string(), &self.wrapper))? {
                 return Ok(Some(item));
             }
         }
-        self.wrapper.finish().transpose().map_err(internal)
+        let end = self.wrapper.finish().transpose();
+        end.map_err(|error| failure(error.to_string(), &self.wrapper))
     }
 
     pub(super) fn history(self) -> (Vec<Chunk>, i64) {
         let mut shaper = self.wrapper.shaper;
-        if let (Some(row), Some(tier)) = (shaper.chunks.last_mut(), self.served_tier) {
-            row.extra.insert("service_tier".to_owned(), tier);
-        }
         let mut rows = shaper.chunks.iter_mut().rev();
         let last = rows.find_map(|row| row.choices.first_mut());
         if let (Some(choice), Some(reason)) = (last, self.wrapper.decode.received_finish_reason) {

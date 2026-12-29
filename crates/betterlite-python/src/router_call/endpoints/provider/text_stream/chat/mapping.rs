@@ -1,6 +1,6 @@
 mod tests;
 
-use super::{DropParams, Json, Object, RequestMap, TextSession, as_text};
+use super::{ChatMessage, DropParams, Json, Object, RequestMap, TextSession, as_text};
 use betterlite_models::model_capability_predicates::CapabilityRequest as Query;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_openai::openai_base_config::{ModelFamily, model_family};
@@ -53,9 +53,10 @@ pub(super) async fn map(
     session: &TextSession,
     model: &str,
     drop_params: DropParams,
-    non_default_params: &mut Object,
-    optional_params: &mut Object,
+    params: (&mut Object, &mut Object),
+    messages: &mut Vec<ChatMessage>,
 ) -> Result<(), ReasoningError> {
+    let (non_default_params, optional_params) = params;
     let catalog = &session.capabilities;
     let costs = &session.model_cost.load().cost_map;
     let row = costs.entries.get(model);
@@ -63,6 +64,7 @@ pub(super) async fn map(
     let mut flags = Flags(costs, fields.unwrap_or_default());
     match model_family(model, catalog) {
         ModelFamily::OSeries => {
+            *messages = o_series::transform_messages(&mut flags, model, messages).await;
             let mut mapping = o_series::Mapping {
                 model,
                 non_default_params,

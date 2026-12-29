@@ -905,9 +905,10 @@ async fn endpoint_text_stream_backed(#[case] options: &str, #[case] expected: bo
         panic!("missing pending chat request")
     };
     let (deployment, mut request) = *pending;
-    configure(&session, plan.chat.unwrap(), &mut request, &deployment)
+    let (_, handler) = configure(&session, plan.chat.unwrap(), &mut request, &deployment)
         .await
         .unwrap();
+    assert_eq!(handler.unwrap().include_usage, expected);
     let params = &request.optional_params;
     let effective = params.get("stream_options").unwrap();
     assert_eq!(
