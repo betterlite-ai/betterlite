@@ -816,27 +816,73 @@ def test_settings_pre_checks(routers: tuple[Router, Peer]) -> None:
         compare_settings(router, reference)
 
 
-def test_settings_metadata(monkeypatch: pytest.MonkeyPatch, routers: tuple[Router, Peer]) -> None:
+@pytest.mark.parametrize("include_inactive", [False, True])
+def test_settings_metadata(
+    monkeypatch: pytest.MonkeyPatch, routers: tuple[Router, Peer], *, include_inactive: bool,
+) -> None:
     monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
     info: dict[str, JsonValue] = {
         "id": "dev", "supported_environments": ["development"], "blocked": False,
     }
-    row: dict[str, JsonValue] = {
-        "model_name": "red", "litellm_params": PARAMS, "model_info": {**info, "team_id": None},
-    }
-    router, reference = Router([row]), routers[1]
-    reference.set_model_list([deepcopy(row)])
+    rows: list[dict[str, JsonValue]] = [{
+        "model_name": "red", "litellm_params": PARAMS.copy(),
+        "model_info": {**info, "team_id": None},
+    }]
+    names = {"red"}
+    if include_inactive:
+        rows.append({
+            "model_name": "blue", "litellm_params": PARAMS.copy(),
+            "model_info": {"id": "prod", "supported_environments": ["production"]},
+        })
+        names.add("blue")
+    router, reference = Router(deepcopy(rows)), routers[1]
+    reference.set_model_list(deepcopy(rows))
     for target in (router, reference):
         for action in ("initial", "update", "reset"):
             if action == "update":
                 target.update_settings(timeout=5)
             elif action == "reset":
                 target.reset()
-            assert target.model_names == {"red"}
-            assert info.items() <= target.model_list[0]["model_info"].items()
-            assert "team_id" not in target.model_list[0]["model_info"]
+            assert target.model_names == names
+            (active,) = target.model_list
+            assert active["model_name"] == "red"
+            assert info.items() <= active["model_info"].items()
+            assert "team_id" not in active["model_info"]
         target.set_model_list([])
         assert (target.model_list, target.model_names) == ([], set())
+
+
+@pytest.mark.parametrize("edit", ["add", "upsert", "delete"])
+def test_settings_catalog_edits(routers: tuple[Router, Peer], edit: str) -> None:
+    router, reference = routers
+    direct = 13.5
+    for target in routers:
+        target.update_settings(timeout=5, routing_strategy_args={"ttl": 10}, fallbacks=CHAIN)
+        target.timeout = direct
+        target.routing_strategy_args = {"ttl": 42}
+        target.fallbacks = list[JsonValue]()
+
+    if edit == "delete":
+        for target in routers:
+            assert target.delete_deployment("red-1") is not None
+    else:
+        key = "green-1" if edit == "add" else "red-1"
+        entry = cases.deployment("green", key, {}, **PARAMS)
+        peer = MODELS.Deployment(**entry.model_dump(exclude_none=True))
+        if edit == "add":
+            assert router.add_deployment(entry) is not None
+            assert reference.add_deployment(peer) is not None
+        else:
+            assert router.upsert_deployment(entry) is not None
+            assert reference.upsert_deployment(peer) is not None
+
+    assert router.model_names == reference.model_names
+    assert router.model_list == reference.model_list
+    compare_settings(router, reference)
+    view = router.get_settings()
+    assert view["timeout"] == router.timeout == direct
+    assert view["routing_strategy_args"] == router.routing_strategy_args == {"ttl": 42}
+    assert view["fallbacks"] == router.fallbacks == []
 
 
 def test_settings_omitted_lists(routers: tuple[Router, Peer]) -> None:
