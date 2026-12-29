@@ -141,6 +141,11 @@ async fn hosted_body(model: &str, body: &str) -> Result<Map<String, Value>, Tran
     r#"{"prompt":"hello","safe_tokenization":false}"#,
     Ok(r#"{"model":"accounts/fireworks/models/llama-v3p1-8b-instruct","prompt":"hello","extra_body":{"safe_tokenization":false}}"#)
 )]
+#[case::fireworks_reasoning_options(
+    "fireworks_ai/accounts/fireworks/models/deepseek-v3p1",
+    r#"{"prompt":"hello","chat_template_kwargs":{"enable_thinking":false},"reasoning_history":"preserve"}"#,
+    Ok(r#"{"model":"accounts/fireworks/models/deepseek-v3p1","prompt":"hello","extra_body":{"reasoning_effort":"none","reasoning_history":"preserve"}}"#)
+)]
 #[case::together_prompt(
     TOGETHER_MODEL,
     r#"{"model":"hosted","prompt":"hello"}"#,

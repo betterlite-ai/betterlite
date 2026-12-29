@@ -1,6 +1,6 @@
 use super::http::headers::{Headers, ScopedHeaders};
 use crate::chat::deployment::request_params::merged_request;
-use crate::fireworks_ai_chat_params::supported::BASE_SUPPORTED_PARAMS;
+use crate::fireworks_ai_chat_params::supported::accepts_text_param;
 use crate::fireworks_ai_text_completion::extra_body::map_extra_body_params;
 use crate::openai_base_config::{CatalogCapabilities, Object};
 use crate::reasoning_models::DropParams;
@@ -34,7 +34,6 @@ use super::failure::{CompletionFailure, INTERNAL_ERROR, PreparationError as Erro
 use crate::agent_and_diffusion_hosts::inception_fim::resolve;
 use crate::chat::StreamOptions;
 use crate::chat::deployment::ChatDeployment;
-use crate::text_completion_request::extra_body::EXTRA_BODY_PARAMS;
 use crate::text_completion_request::{
     CONTROL_PARAMS, CUSTOM_PROMPT_PARAMS, CompletionPrompt, CompletionRequest, PromptRefusal,
 };
@@ -89,12 +88,10 @@ pub(super) fn fim_request(
 ) -> Result<(), CompletionFailure> {
     // text_completion takes token ids only for the openai, azure and codestral text providers
     if let CompletionPrompt::Tokens(_) | CompletionPrompt::TokenLists(_) = request.prompt {
-        let message = String::from(MISSING_PROMPT);
-        return Err(CompletionFailure::new(500, None, message));
+        return Err(CompletionFailure::new(500, None, MISSING_PROMPT.to_owned()));
     }
-    resolve(built, agent_hosts).map_err(|error| {
-        CompletionFailure::new(400, Some(INVALID_REQUEST_ERROR), error.to_string())
-    })
+    resolve(built, agent_hosts)
+        .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))
 }
 
 // Preserve insertion order inside header dictionaries across both typed boundaries.
@@ -127,7 +124,6 @@ struct Controls {
     paths: Option<Vec<String>>,
 }
 
-// Read just the usage flag after passthrough has captured the entire stream_options value.
 pub(crate) fn usage<'de, D>(de: D) -> Result<Option<StreamOptions>, D::Error>
 where
     D: Deserializer<'de>,
@@ -171,8 +167,7 @@ pub fn accepts(name: &str) -> bool {
             drop_params extra_body extra_headers headers extra_query provider_specific_header \
             provider_affinity_header session_id litellm_session_id litellm_metadata";
     CHAT_STANDARD_PARAMETER_NAMES.contains(&name)
-        || BASE_SUPPORTED_PARAMS.contains(&name)
-        || EXTRA_BODY_PARAMS.contains(&name)
+        || accepts_text_param(name)
         || OPTIONS.split_whitespace().any(|key| key == name)
 }
 
@@ -206,16 +201,14 @@ pub async fn prepare(
     };
     params.remove("engine");
     params.remove("prompt_cache_retention");
-    let processed = {
-        let request = PreProcessRequest {
-            passed_params: &get_non_default_params(&get_standard_openai_params(&params)),
-            special_params: &non_default_kwargs(&params, Endpoint::Completion),
-            custom_llm_provider: provider,
-            additional_drop_params: paths,
-            provider_config: None,
-        };
-        base_pre_process_params(&request, STANDARD, &["messages", "extra_headers"])
+    let request = PreProcessRequest {
+        passed_params: &get_non_default_params(&get_standard_openai_params(&params)),
+        special_params: &non_default_kwargs(&params, Endpoint::Completion),
+        custom_llm_provider: provider,
+        additional_drop_params: paths,
+        provider_config: None,
     };
+    let processed = base_pre_process_params(&request, STANDARD, &["messages", "extra_headers"]);
     let allowed = controls.allowed_openai_params.unwrap_or_default();
     check_size("allowed_openai_params", allowed.iter().map(String::len))?;
     let input = processed.non_default_params;
@@ -280,6 +273,5 @@ fn refusal(error: ParameterError) -> Error {
     if matches!(error, ParameterError::Unsupported { .. }) {
         return Error::Unsupported(error);
     }
-    let failure = CompletionFailure::new(400, INVALID_TYPE, error.to_string());
-    Error::Request(failure)
+    Error::Request(CompletionFailure::new(400, INVALID_TYPE, error.to_string()))
 }

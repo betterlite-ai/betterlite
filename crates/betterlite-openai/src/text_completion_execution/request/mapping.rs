@@ -115,7 +115,6 @@ impl Parameters<'_> {
         names: &[&'static str],
         policy: &ParameterPolicy,
     ) -> Result<(), Error> {
-        // The text SDK accepts an integer logprobs and consumes max_retries separately.
         let mut fields: Object = convert(input)?;
         fields.remove("max_retries");
         if let Some(count) = fields.get_mut("logprobs") {
@@ -123,10 +122,9 @@ impl Parameters<'_> {
         }
         let chat = serde_json::from_value(Value::Object(fields))
             .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))?;
-        let call = CallType::ChatCompletion;
-        // The gateway uses the config directly. Fireworks additionally resolves router family aliases.
         let use_config = self.supported.is_empty() || self.provider == ProviderId::FireworksAi;
         let listed = if use_config { names } else { &[] };
+        let call = CallType::ChatCompletion;
         let result =
             map_listed_parameters(listed, self.model, call, &chat, policy).map_err(refusal)?;
         for key in result.dropped_fields {

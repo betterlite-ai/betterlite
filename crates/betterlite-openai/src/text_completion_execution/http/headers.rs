@@ -68,9 +68,8 @@ impl ScopedHeaders {
                 headers.insert(name, HeaderSecret(SecretString::from(value)));
             }
         }
-        let lengths = headers.iter().map(|(key, value)| {
-            let bytes = value.0.expose_secret().len();
-            key.len().saturating_add(bytes)
+        let lengths = headers.iter().map(|(name, HeaderSecret(secret))| {
+            name.len().saturating_add(secret.expose_secret().len())
         });
         check_size("extra_headers", lengths)?;
         if provider == "text-completion-inception" {

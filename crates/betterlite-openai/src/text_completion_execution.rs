@@ -107,6 +107,7 @@ impl CompletionExecutor {
         route_for(deployment, &sets)
     }
 
+    // main.py's switch: a non-chat OpenAI model goes to the text-completion-openai identity
     pub async fn text_transport(
         &self,
         deployment: &ChatDeployment,
@@ -124,7 +125,6 @@ impl CompletionExecutor {
             })
     }
 
-    // main.py's switch: a non-chat OpenAI model goes to the text-completion-openai identity
     pub async fn prepare_text(
         &self,
         deployment: &ChatDeployment,
@@ -145,14 +145,9 @@ impl CompletionExecutor {
         let options = if let Some(options) = prepared {
             options.clone()
         } else {
-            provider_options(
-                deployment,
-                request,
-                streamed,
-                (model, *provider),
-                (&snapshot.catalog, &sets),
-            )
-            .await?
+            let target = (model.as_str(), *provider);
+            let catalog = (snapshot.catalog.as_ref(), sets.as_ref());
+            provider_options(deployment, request, streamed, target, catalog).await?
         };
         built.optional_params = options.params;
         Ok(PreparedText {

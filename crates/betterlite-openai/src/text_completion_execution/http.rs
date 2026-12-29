@@ -112,6 +112,7 @@ impl HttpCompletionSdk {
             });
         }
         let mut payload = data.clone();
+        // the SDK reads extra_headers as request options, so they never become part of the JSON body
         let extra = payload.remove("extra_headers");
         let query = payload.remove("extra_query");
         // the SDK merges extra_body over the JSON body it builds, so its fields reach the provider at the top level
@@ -192,6 +193,7 @@ impl TextCompletionSdk for HttpCompletionSdk {
         data: &Map<String, Value>,
     ) -> impl Future<Output = Result<RawCompletion, SdkError>> + Send {
         let prepared = self.prepare(data);
+        // the SDK's create(stream=True) hands back its chunk iterator instead of a buffered model
         let streamed = matches!(data.get("stream"), Some(Value::Bool(true)));
         async move {
             if streamed && let Err(SdkError::Other { message }) = prepared {

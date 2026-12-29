@@ -1,8 +1,11 @@
 use rstest::rstest;
 
 use super::*;
+use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, posted};
 use crate::server::chat_setup::entry::RowInputs;
 use crate::state::azure_runtime;
+use betterlite_config::sections::settings::JsonValue;
+use betterlite_http_fixture::{reply::reply, server::serve as serve_http};
 use betterlite_models::{decisions::Json, model_registration::JsonObject};
 
 const HOSTED_CHAT_STREAM: &str = concat!(
@@ -17,14 +20,22 @@ const HOSTED_CHAT_STREAM_WITH_USAGE: &str = concat!(
 const HOSTED_TEXT_REPLY: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"upstream","choices":[{"text":"answer","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
 
 #[rstest]
-#[case::literal("openai/gpt-oss-20b")]
-#[case::environment("os.environ/TEXT_BASE_MODEL")]
+#[case::literal(", base_model: 'openai/gpt-oss-20b'", "")]
+#[case::environment(", base_model: 'os.environ/TEXT_BASE_MODEL'", "")]
+#[case::metadata("", "    model_info: {base_model: 'os.environ/TEXT_BASE_MODEL'}\n")]
+#[case::direct_wins(
+    ", base_model: 'openai/gpt-oss-20b'",
+    "    model_info: {base_model: other}\n"
+)]
 #[tokio::test]
-async fn configured_base_model_supports_reasoning_on_a_hosted_model(#[case] hint: &str) {
+async fn configured_base_model_supports_reasoning_on_a_hosted_model(
+    #[case] hint: &str,
+    #[case] info: &str,
+) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
     let address = listener.local_addr().expect("address");
     let source = format!(
-        "model_list:\n  - model_name: hosted-text\n    litellm_params: {{model: together_ai/custom, base_model: '{hint}', api_base: 'http://{address}/v1', api_key: oracle-key}}\n"
+        "model_list:\n  - model_name: hosted-text\n    litellm_params: {{model: together_ai/custom{hint}, api_base: 'http://{address}/v1', api_key: oracle-key}}\n{info}"
     );
     let loaded = ConfigLoader {
         lookup: BTreeMap::from([(
@@ -102,29 +113,95 @@ async fn caller_base_model_supports_reasoning_on_a_hosted_model(#[case] hint: &s
 
 #[tokio::test]
 async fn chat_bridge_keeps_text_credentials_in_headers() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
-    let address = listener.local_addr().expect("address");
-    let source = format!(
-        "model_list:\n  - model_name: hosted-text\n    litellm_params: {{model: text-completion-openai/gpt-3.5-turbo-instruct, api_base: 'http://{address}/v1', api_key: oracle-key}}\n"
+    let response = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        HOSTED_TEXT_REPLY,
     );
-    let answer = answered(
-        state_for(&config(&source)),
-        listener,
-        "/v1/chat/completions",
-        r#"{"model":"hosted-text","messages":[{"role":"user","content":"hello"}],"extra_headers":{"Authorization":"Bearer bridge-credential"}}"#,
-        (200, HOSTED_TEXT_REPLY),
+    let upstream = serve_http(response, Duration::ZERO).unwrap();
+    let (app, _state, _test) = hooked_app(
+        "text-completion-openai/gpt-3.5-turbo-instruct",
+        upstream.address,
+        "",
     )
     .await;
-    assert_eq!(answer.status, StatusCode::OK, "{}", answer.raw);
-    let (headers, body) = answer.sent.split_once("\r\n\r\n").unwrap();
-    assert!(headers.starts_with("POST /v1/completions "));
+    let request = posted(
+        "/v1/chat/completions",
+        r#"{"model":"routed","messages":[{"role":"user","content":"hello"}],"extra_headers":{"Authorization":"Bearer bridge-credential"}}"#,
+    );
+    let answer = app.oneshot(request).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/completions "));
     assert!(
-        headers
+        sent.head
             .to_ascii_lowercase()
             .contains("authorization: bearer bridge-credential")
     );
-    assert!(body.contains(r#""prompt":"hello""#));
-    assert!(!body.contains("bridge-credential"));
+    assert!(sent.body.contains(r#""prompt":"hello""#));
+    assert!(!sent.body.contains("bridge-credential"));
+}
+
+#[tokio::test]
+async fn hooked_gateway_rejects_forbidden_text_affinity() {
+    let response = reply("200 OK", &[], HOSTED_TEXT_REPLY);
+    let upstream = serve_http(response, Duration::ZERO).unwrap();
+    let (app, _state, _test) =
+        hooked_app("openai/gpt-3.5-turbo-instruct", upstream.address, "").await;
+    let request = posted(
+        "/v1/completions",
+        r#"{"model":"routed","prompt":"hello","provider_affinity_header":"Authorization","session_id":"stable"}"#,
+    );
+    let answer = exchanged(app, request, upstream).await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
+    assert!(answer.body.contains("provider_affinity_header cannot be"));
+    assert!(answer.sent.is_empty());
+}
+
+#[tokio::test]
+async fn hooked_gateway_forwards_scoped_headers_and_text_affinity() {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        HOSTED_TEXT_REPLY,
+    );
+    let upstream = serve_http(response, Duration::ZERO).unwrap();
+    let (app, _state, _test) =
+        hooked_app("openai/gpt-3.5-turbo-instruct", upstream.address, "").await;
+    let request = posted(
+        "/v1/completions",
+        r#"{"model":"routed","prompt":"hello","provider_affinity_header":"x-session","session_id":"stable","extra_headers":{"x-scope":"extra"},"provider_specific_header":[{"custom_llm_provider":"text-completion-openai","extra_headers":{"x-scope":"scoped"}},{"custom_llm_provider":"fireworks_ai","extra_headers":{"x-scope":"wrong"}}]}"#,
+    );
+    assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap();
+    let headers = sent.head.to_ascii_lowercase();
+    assert!(headers.contains("x-session: stable"));
+    assert!(headers.contains("x-scope: scoped"));
+    assert!(!headers.contains("x-scope: extra"));
+    assert!(!headers.contains("x-scope: wrong"));
+    assert!(!sent.body.contains("provider_specific_header"));
+}
+
+#[tokio::test]
+async fn hooked_gateway_accepts_fireworks_text_options() {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        HOSTED_TEXT_REPLY,
+    );
+    let upstream = serve_http(response, Duration::ZERO).unwrap();
+    let model = "fireworks_ai/accounts/fireworks/models/deepseek-v3p1";
+    let (app, _state, _test) = hooked_app(model, upstream.address, "").await;
+    let request = posted(
+        "/v1/completions",
+        r#"{"model":"routed","prompt":"hello","drop_params":false,"chat_template_kwargs":{"enable_thinking":false},"reasoning_history":"preserve"}"#,
+    );
+    let answer = exchanged(app, request, upstream).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let payload: JsonValue = serde_json::from_str(&answer.sent).unwrap();
+    assert_eq!(payload["reasoning_effort"], "none");
+    assert_eq!(payload["reasoning_history"], "preserve");
+    assert!(payload.get("chat_template_kwargs").is_none());
 }
 
 #[rstest]

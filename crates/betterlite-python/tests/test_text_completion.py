@@ -744,6 +744,19 @@ def test_text_provider_options() -> None:
     assert sent["body"]["safe_tokenization"] is False
 
 
+def test_fireworks_reasoning_text_options() -> None:
+    with closing(TextServer()) as server:
+        text_completion(
+            prompt="hi", model="fireworks_ai/accounts/fireworks/models/deepseek-v3p1",
+            drop_params=False, chat_template_kwargs={"enable_thinking": False},
+            reasoning_history="preserve", api_base=server.url, api_key=GOOD_KEY,
+        )
+        (sent,) = server.calls
+    assert sent["body"]["reasoning_effort"] == "none"
+    assert sent["body"]["reasoning_history"] == "preserve"
+    assert "chat_template_kwargs" not in sent["body"]
+
+
 @pytest.fixture(autouse=False)
 def policy_server() -> Iterator[TextServer]:
     original = betterlite.drop_params

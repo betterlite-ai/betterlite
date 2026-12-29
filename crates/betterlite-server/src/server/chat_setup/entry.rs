@@ -90,11 +90,14 @@ impl EntrySections {
         let drop_policies = &sections.drop_params.policy.deployments;
         let request_parameters = &sections.deployment_request_params.deployments;
         let pins = sections.vertex_embedding_dispatch.deployments.get(index);
+        let info = sections.model_info_v1.deployments.get(index);
+        let direct = pins.and_then(|row| row.0.get("base_model"));
+        let configured = direct.filter(|value| **value != Json::Null).cloned();
         Self {
             custom_llm_provider: identity.get(index).cloned().flatten(),
             drop_policy: drop_policies.get(index).cloned().unwrap_or_default(),
             request_params: request_parameters.get(index).cloned().unwrap_or_default(),
-            base_model: pins.and_then(|row| row.0.get("base_model")).cloned(),
+            base_model: configured.or_else(|| info?.base_model.clone().map(Json::Text)),
             use_xai_oauth: sections.xai_oauth_settings.deployments.get(index) == Some(&true),
         }
     }

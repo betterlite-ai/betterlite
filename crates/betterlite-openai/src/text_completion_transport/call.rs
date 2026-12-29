@@ -151,7 +151,7 @@ pub(super) fn prepare(
         ));
     };
     let transform = configs.selected(provider);
-    let mut data = transform(&model, &messages, request.optional_params)
+    let mut data = transform(&model, &messages, request.optional_params.clone())
         .map_err(|source| TextCompletionError::wrapped(ErrorSource::Transform(source)))?;
     let max_retries = pop_max_retries(&mut data)?;
     logger
