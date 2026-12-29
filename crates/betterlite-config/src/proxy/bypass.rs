@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use percent_encoding::percent_decode_str;
 use secrecy::SecretString;
-use url::Url;
+use unicode_general_category::{GeneralCategory, get_general_category};
+use url::{Host, Url};
 
 use super::{
     ProxyCredentials, ProxyPolicy, ProxyRoute, ProxyServer, bypasses, environment_proxies,
@@ -97,30 +98,6 @@ pub fn httpx_settings(policy: &ProxyPolicy) -> Option<(Option<&str>, &str)> {
     Some((ca_file, exclusions))
 }
 
-fn exclusion(entry: &str, validating: bool) -> Option<Url> {
-    if entry.bytes().any(|byte| byte.is_ascii_control()) {
-        return None;
-    }
-    pattern(entry).or_else(|| {
-        let tail = entry.split_once("://").map_or(entry, |(_, rest)| rest);
-        let authority = tail.split(['/', '?', '#']).next()?;
-        let (host, text) = authority.rsplit_once(':')?;
-        let port = text.trim();
-        let digits = port.strip_prefix(['+', '-']).unwrap_or(port);
-        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        // HTTPX integer ports outside the socket range must pass syntax validation but can never match.
-        let number = match port.parse::<u16>() {
-            Ok(value) => value,
-            Err(_) if digits.trim_matches('0').is_empty() => 0,
-            Err(_) if validating => u16::MAX,
-            Err(_) => return None,
-        };
-        pattern(&entry.replacen(authority, &format!("{host}:{number}"), 1))
-    })
-}
-
 #[must_use]
 pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
     let mut proxies = environment_proxies(environment);
@@ -135,7 +112,7 @@ pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
         if let Some(scheme) = entry.strip_suffix("://") {
             proxies.remove(scheme);
         }
-        if !entry.is_empty() && exclusion(entry, true).is_none() {
+        if !entry.is_empty() && pattern(entry).is_none() {
             let name = "no".to_owned();
             invalid = Some((Mount::from(name.clone()), ProxyRoute::Invalid { name }));
         }
@@ -161,65 +138,153 @@ pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
 }
 
 fn bypasses_url(exclusions: &str, target: &Url, scheme_proxy: bool) -> bool {
-    let proxy_scheme = if scheme_proxy { target.scheme() } else { "all" };
-    exclusions.split(',').map(str::trim).any(|entry| {
-        // A bare wildcard clears all mounts. An identical mount replaces the proxy.
-        if entry == "*" || entry.strip_suffix("://") == Some(proxy_scheme) {
-            return true;
+    let mut mounts = exclusions.split(',').map(str::trim).filter_map(pattern);
+    mounts.any(|mount| {
+        let specific = !matches!(mount.scheme.as_str(), "" | "all");
+        if specific && mount.scheme != target.scheme() {
+            return false;
         }
-        exclusion(entry, false).is_some_and(|pattern| {
-            // HTTPX orders mounts by port, host, then scheme. A tie keeps the proxy first.
-            let specific =
-                pattern.port().is_some() || pattern.host_str().is_some_and(|host| host != "*");
-            let preferred =
-                specific || proxy_scheme == "all" && pattern.scheme() == target.scheme();
-            preferred && matches_url(&pattern, target)
-        })
+        let any_host = matches!(mount.host.as_str(), "" | "*");
+        // A proxy wins ties when HTTPX sorts mounts by port, host, then scheme.
+        match mount.port {
+            Port::OutOfRange => return false,
+            Port::Exact(port) if Some(port) != target.port() => return false,
+            Port::Any if any_host => return specific && !scheme_proxy,
+            Port::Any | Port::Exact(_) => {}
+        }
+        any_host || matches_host(&mount.host, target.host_str().unwrap_or_default())
     })
 }
 
-fn pattern(entry: &str) -> Option<Url> {
-    if entry.is_empty() {
-        return None;
-    }
-    if let Some((scheme, suffix)) = entry.split_once("://") {
-        let authority = suffix.split(['/', '?', '#']).next()?;
-        if authority.is_empty() || authority.starts_with(':') {
-            return Url::parse(&format!("{scheme}://*{authority}")).ok();
-        }
-        return Url::parse(entry).ok();
-    }
-    let address = entry.split('/').next()?;
-    if address.parse::<Ipv6Addr>().is_ok() {
-        return Url::parse(&format!("all://[{entry}]")).ok();
-    }
-    if entry.eq_ignore_ascii_case("localhost") || address.parse::<Ipv4Addr>().is_ok() {
-        return Url::parse(&format!("all://{entry}")).ok();
-    }
-    Url::parse(&format!("all://*{entry}")).ok()
+struct Pattern {
+    scheme: String,
+    host: String,
+    port: Port,
 }
 
-fn matches_url(pattern: &Url, target: &Url) -> bool {
-    if (pattern.scheme() != "all" && pattern.scheme() != target.scheme())
-        || pattern
-            .port()
-            .is_some_and(|port| Some(port) != target.port())
-    {
-        return false;
+enum Port {
+    Any,
+    Exact(u16),
+    OutOfRange,
+}
+
+fn pattern(entry: &str) -> Option<Pattern> {
+    if entry.is_empty() || entry.bytes().any(|byte| byte.is_ascii_control()) {
+        return None;
     }
-    let expected = pattern.host_str().unwrap_or_default().to_ascii_lowercase();
-    let actual = target.host_str().unwrap_or_default().to_ascii_lowercase();
-    match expected.strip_prefix('*') {
-        Some("") => true,
-        Some(suffix) if suffix.starts_with('.') => actual.ends_with(suffix),
-        Some(domain) => {
-            actual == domain
-                || actual
-                    .strip_suffix(domain)
-                    .is_some_and(|subdomain| subdomain.ends_with('.'))
+    // HTTPX classifies the original entry before parsing the resulting mount authority.
+    let address = entry.split('/').next()?;
+    let mount = if entry.contains("://") {
+        entry.to_owned()
+    } else if address.parse::<Ipv4Addr>().is_ok() || entry.eq_ignore_ascii_case("localhost") {
+        format!("all://{entry}")
+    } else if ipv6(address) {
+        format!("all://[{entry}]")
+    } else {
+        format!("all://*{entry}")
+    };
+    if mount.chars().count() > 65_536 {
+        return None;
+    }
+    let (scheme, authority) = split_authority(&mount)?;
+    let bracketed = authority
+        .strip_prefix('[')
+        .and_then(|rest| rest.rsplit_once(']'));
+    let (host, text) = if let Some((literal, tail)) = bracketed {
+        if !ipv6(literal) {
+            return None;
         }
-        None => actual == expected,
+        (literal.to_owned(), tail.strip_prefix(':').unwrap_or(tail))
+    } else {
+        let (name, port) = authority.split_once(':').unwrap_or((authority, ""));
+        (hostname(name)?, port)
+    };
+    Some(Pattern {
+        scheme: scheme.to_ascii_lowercase(),
+        host,
+        port: normalize_port(scheme, text)?,
+    })
+}
+
+fn split_authority(mount: &str) -> Option<(&str, &str)> {
+    let (scheme, rest) = mount.split_once(':')?;
+    let mut bytes = scheme.bytes();
+    let valid = bytes.next().is_none_or(|first| first.is_ascii_alphabetic())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || b"+.-".contains(&byte));
+    let (name, path) = if valid { (scheme, rest) } else { ("", mount) };
+    let suffix = path.strip_prefix("//").unwrap_or_default();
+    let authority = suffix.split(['/', '?', '#']).next()?;
+    Some((name, authority.rsplit('@').next()?))
+}
+
+fn ipv6(address: &str) -> bool {
+    let host = match address.split_once('%') {
+        Some((_, scope)) if scope.is_empty() || scope.contains('%') => return false,
+        Some((literal, _)) => literal,
+        None => address,
+    };
+    host.parse::<Ipv6Addr>().is_ok()
+}
+
+fn hostname(name: &str) -> Option<String> {
+    let lower = name.to_ascii_lowercase();
+    if !name.is_ascii() || lower.starts_with("xn--") {
+        if name.contains('*') {
+            return None;
+        }
+        return Some(Host::parse(name).ok()?.to_string());
     }
+    let mut parts = name.split('.');
+    if parts.clone().count() == 4
+        && parts.all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    {
+        name.parse::<Ipv4Addr>().ok()?;
+    }
+    Some(lower)
+}
+
+fn decimal(digit: char) -> Option<char> {
+    // Unicode decimal digits occur in contiguous sets of ten, sometimes adjacent.
+    let run = ('0'..=digit)
+        .rev()
+        .take_while(|value| get_general_category(*value) == GeneralCategory::DecimalNumber)
+        .count();
+    let offset = u32::try_from(run.checked_sub(1)?).ok()?;
+    char::from_digit(offset.checked_rem(10)?, 10)
+}
+
+fn normalize_port(scheme: &str, text: &str) -> Option<Port> {
+    if text.is_empty() {
+        return Some(Port::Any);
+    }
+    let trimmed = text.trim();
+    let digits = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    if digits.split('_').any(str::is_empty) {
+        return None;
+    }
+    let values = digits.split('_').flat_map(str::chars);
+    let number = values.map(decimal).collect::<Option<String>>()?;
+    if number.len() > 4300 {
+        return None;
+    }
+    match (scheme, number.parse::<u16>()) {
+        (_, Err(_)) => Some(Port::OutOfRange),
+        (_, Ok(1..)) if trimmed.starts_with('-') => Some(Port::OutOfRange),
+        ("http" | "ws", Ok(80)) | ("https" | "wss", Ok(443)) | ("ftp", Ok(21)) => Some(Port::Any),
+        (_, Ok(value)) => Some(Port::Exact(value)),
+    }
+}
+
+fn matches_host(expected: &str, host: &str) -> bool {
+    let actual = host.trim_matches(['[', ']']);
+    let Some(suffix) = expected.strip_prefix('*') else {
+        return actual == expected;
+    };
+    let domain = suffix.strip_prefix('.').unwrap_or(suffix);
+    let prefix = actual
+        .strip_suffix(domain)
+        .and_then(|part| part.strip_suffix('.'));
+    (domain == suffix && actual == domain) || prefix.is_some_and(|part| !part.is_empty())
 }
 
 pub(super) fn bypasses_http(policy: &ProxyPolicy, url: &Url) -> bool {
