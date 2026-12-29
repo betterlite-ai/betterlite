@@ -92,27 +92,28 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
     }
 
     pub(super) fn from_dispatch(error: DispatchError<RestAccessError>) -> Self {
-        match error {
+        let exception = match error {
             DispatchError::Precheck(PreCheckError::Check(check))
             | DispatchError::Call(CallError::Check(check)) => {
-                Self::from_precheck(PreCheckError::Check(check))
+                return Self::from_precheck(PreCheckError::Check(check));
             }
             DispatchError::Precheck(PreCheckError::Access(access)) => match access {
-                RestAccessError::Http { status, detail } => Self::http(
-                    status,
-                    serde_json::to_value(detail).unwrap_or(JsonValue::Null),
-                ),
-                RestAccessError::Port(message) => Self::internal("RestAccessError", message),
+                RestAccessError::Http { status, detail } => {
+                    let body = serde_json::to_value(detail).unwrap_or(JsonValue::Null);
+                    return Self::http(status, body);
+                }
+                RestAccessError::Port(message) => {
+                    return Self::internal("RestAccessError", message);
+                }
             },
-            DispatchError::Call(CallError::Hook(hook)) => Self::Guardrail(hook),
-            DispatchError::Call(CallError::Client(client)) => {
-                Self::from_http(McpHttpError::from(client.response()))
-            }
+            DispatchError::Call(CallError::Hook(hook)) => return Self::Guardrail(hook),
+            DispatchError::Call(CallError::Client(client)) => client.response(),
             DispatchError::Call(
                 CallError::Spec(source) | CallError::Auth(AuthError::Spec(source)),
-            ) => Self::from_http(McpHttpError::from(raise_public(&source))),
-            DispatchError::Call(failure) => Self::call_response(failure),
-        }
+            ) => raise_public(&source),
+            DispatchError::Call(failure) => return Self::call_response(failure),
+        };
+        Self::from_http(McpHttpError::from(exception))
     }
 
     fn call_response(error: CallError) -> Self {

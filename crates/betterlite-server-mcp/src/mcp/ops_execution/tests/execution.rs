@@ -4,6 +4,7 @@ use std::io;
 use std::sync::PoisonError;
 
 use betterlite_mcp::client::tools::result::{InputRequiredResult, ToolCallResult};
+use betterlite_mcp::credential_contracts::errors::CredError;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::wire_compat::tool_outcome::{JsonResult, ToolFailure, ToolOutcome};
 use betterlite_prompts::arguments::json::Json;
@@ -23,6 +24,7 @@ use crate::mcp::ops_execution::route::tool_allowed;
 use crate::mcp::ops_execution::types::{RequestData, sanitized_request_data};
 use crate::mcp::tool_precheck::error::{CheckError, PreCheckError};
 use crate::mcp::transport_checks::McpHttpError;
+use crate::mcp::{upstream_auth::AuthError, upstream_client::ClientError};
 use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
 
 fn srv() -> MCPServer {
@@ -967,6 +969,18 @@ fn managed_missing_tool_keeps_its_name() {
     let response = failure.http_response().unwrap();
     assert_eq!(response.status, 404);
     assert_eq!(response.detail, "Tool serialize not found");
+}
+
+#[rstest]
+#[case::client(CallError::Client(ClientError::Forbidden("private".to_owned())), 403_u16)]
+#[case::spec(CallError::Spec(CredError::UpstreamUnavailable("offline".to_owned())), 503_u16)]
+#[case::auth(CallError::Auth(AuthError::Spec(CredError::PreconditionRequired("missing".to_owned()))), 412_u16)]
+fn managed_public_errors(#[case] source: CallError, #[case] status: u16) {
+    let detail = source.to_string();
+    let failure = ExecutionError::<io::Error>::from_dispatch(DispatchError::Call(source));
+    let response = failure.http_response().unwrap();
+    assert_eq!(response.status, status);
+    assert_eq!(response.detail, detail);
 }
 
 #[test]
