@@ -141,7 +141,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
-  - "Tiered and reasoning token pricing, chat handoff options and final-chunk usage projection for routed atext_completion streams: B10683."
+  - "Cost calculation for routed atext_completion streams (base model, caller and deployment rates, the provider-reported model, the metadata lookup order, tiered and reasoning pricing), chat handoff options and final-chunk usage projection: B10683. This task keeps main's pricing."
   - Blocking text_completion, direct calls and other routed endpoints keep their existing behavior.
 pitfalls:
   - A failure inside the wrapper can occur before the first visible chunk.
