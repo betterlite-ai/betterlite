@@ -11,6 +11,7 @@ mod tests;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use betterlite_config::sections::callback_settings::names::CallbackName;
 use indexmap::IndexMap;
 
 use error::RegistryError;
@@ -200,7 +201,17 @@ impl CallbackRegistry {
         for entry in &self.entries {
             let in_success = entry.phases.contains(&CallbackPhase::Success);
             let in_failure = entry.phases.contains(&CallbackPhase::Failure);
-            let name = entry.identity.class_name.clone();
+            // A webhook can share its configured alias with a different logger. Only the listing uses its resolved class.
+            let name = match &entry.sink {
+                CallbackSink::Logger(logger)
+                    if logger.callback_name() == CallbackName::GenericApi.as_str() =>
+                {
+                    "GenericAPILogger".to_owned()
+                }
+                CallbackSink::Logger(_) | CallbackSink::Channel(_) | CallbackSink::Tracing => {
+                    entry.identity.class_name.clone()
+                }
+            };
             match (in_success, in_failure) {
                 (true, true) => selection.success_and_failure.push(name),
                 (true, false) => selection.success.push(name),
