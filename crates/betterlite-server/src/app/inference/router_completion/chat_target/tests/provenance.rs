@@ -2,7 +2,11 @@
 
 use std::collections::BTreeMap;
 
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_models::decisions::Json;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{Deployment, Selection};
 use rstest::rstest;
@@ -13,6 +17,8 @@ use super::identities::assert_provider_reply;
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
+use crate::proxy_router::handle::restore_chat_params;
+use crate::state::ServerState;
 
 #[rstest]
 #[case::ordinary(0)]
@@ -44,18 +50,43 @@ fn database_flag_distinguishes_startup_rows(#[case] index: usize) {
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(index)));
 }
 
+#[rstest]
+#[case::bare("gpt-4o", "openai/*", false)]
+#[case::alias("short", "openai/*", false)]
+#[case::team("gpt-4o", "private", true)]
 #[tokio::test]
-async fn bare_model_keeps_the_provider_wildcard_row() {
+async fn bare_model_keeps_the_provider_wildcard_row(
+    #[case] model: &str,
+    #[case] group: &str,
+    #[case] team: bool,
+) {
     let upstream = answering();
     let source = format!("model_list:
-  - model_name: openai/*
+  - model_name: '{group}'
     model_info: {{id: wildcard}}
-    litellm_params: {{model: openai/*, ssl_verify: false, api_base: 'http://{}/v1', api_key: trusted}}", upstream.address);
+    litellm_params: {{model: openai/*, ssl_verify: false, api_base: 'http://{}/v1', api_key: trusted}}
+router_settings:
+  model_group_alias: {{short: gpt-4o}}", upstream.address);
     let state = state_from(&source, &BTreeMap::new());
-    assert!(install_router(&state, false));
+    if team {
+        install_team_pattern(&state);
+    } else {
+        assert!(install_router(&state, false));
+    }
     let router = router_completion(&state).unwrap().completion;
-    let mut request = named_request("gpt-4o");
-    let selection = Selection("gpt-4o", &request["messages"], None, &request, None, None);
+    let caller = team.then(|| {
+        let fields = serde_json::from_str(r#"{"team_id":"owner"}"#).unwrap();
+        UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap()
+    });
+    let mut request = named_request(model);
+    let selection = Selection(
+        model,
+        &request["messages"],
+        None,
+        &request,
+        caller.as_ref(),
+        None,
+    );
     let selected = router.parts.routing.select(&selection).await.unwrap();
     assert_eq!(
         selected.litellm_params["model"],
@@ -68,7 +99,7 @@ async fn bare_model_keeps_the_provider_wildcard_row() {
         .unwrap();
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
     let answer = router
-        .acompletion(named_request("gpt-4o"), None, None)
+        .acompletion(named_request(model), None, caller.as_ref())
         .await
         .unwrap();
     assert_provider_reply(answer, "wildcard");
@@ -76,8 +107,11 @@ async fn bare_model_keeps_the_provider_wildcard_row() {
     assert!(sent.body.contains(r#""model":"gpt-4o""#));
 }
 
+#[rstest]
+#[case::group("priority")]
+#[case::alias("priority-alias")]
 #[tokio::test]
-async fn priority_group_keeps_the_bedrock_startup_row() {
+async fn priority_group_keeps_the_bedrock_startup_row(#[case] model: &str) {
     let upstream = answering();
     let source = format!("model_list:
   - model_name: chat
@@ -85,6 +119,7 @@ async fn priority_group_keeps_the_bedrock_startup_row() {
     litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{}', api_key: trusted, aws_region_name: us-east-1, aws_sts_endpoint: 'https://sts.example.test', order: 9}}
 router_settings:
   num_retries: 0
+  model_group_alias: {{priority-alias: priority}}
   routing_groups:
     - group_name: priority
       models: [chat]
@@ -93,8 +128,8 @@ router_settings:
     let state = state_from(&source, &BTreeMap::new());
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
-    let mut request = named_request("priority");
-    let selection = Selection("priority", &request["messages"], None, &request, None, None);
+    let mut request = named_request(model);
+    let selection = Selection(model, &request["messages"], None, &request, None, None);
     let selected = router.parts.routing.select(&selection).await.unwrap();
     assert_eq!(
         selected.litellm_params["order"],
@@ -107,7 +142,7 @@ router_settings:
         .unwrap();
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
     let answer = router
-        .acompletion(named_request("priority"), None, None)
+        .acompletion(named_request(model), None, None)
         .await
         .unwrap();
     assert_provider_reply(answer, "configured");
@@ -118,4 +153,21 @@ fn named_request(model: &str) -> RequestMap {
     let mut request = chat_request();
     request.insert("model".to_owned(), Json::Text(model.to_owned()));
     request
+}
+
+fn install_team_pattern(state: &ServerState) {
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    restore_chat_params(&mut parts, &state.config);
+    let info = &mut parts.entries[0].model_info;
+    info.insert("team_id".to_owned(), Json::Text("owner".to_owned()));
+    info.insert(
+        "team_public_model_name".to_owned(),
+        Json::Text("openai/*".to_owned()),
+    );
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
 }

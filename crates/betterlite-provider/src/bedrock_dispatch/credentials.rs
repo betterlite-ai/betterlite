@@ -35,11 +35,16 @@ pub(super) async fn stage(
         let Some(aws) = runtime.settings.deployments.get(index) else {
             return Ok(());
         };
-        let region = setting(chat, "aws_region_name", aws.region_name.clone())?;
+        let region = setting(chat, "aws_region_name", None)?;
+        let overridden = region.map(|name| AwsSettings {
+            region_name: Some(name),
+            ..aws.clone()
+        });
+        let effective = overridden.as_ref().unwrap_or(aws);
         let reads = if provider == BedrockChat::Mantle {
-            mantle_reads(region.as_deref(), deployment)
+            mantle_reads(effective, deployment)
         } else {
-            runtime_reads(region.as_deref(), deployment)
+            runtime_reads(effective, deployment)
         };
         (shared.secrets.clone(), reads)
     };
@@ -83,11 +88,11 @@ pub(super) fn settings(input: &Inputs<'_>) -> Result<AwsSettings, OperationError
 }
 
 // converse_handler's order: the region the deployment does not name, the bearer when the call has no api_key, then the endpoint
-fn runtime_reads(region: Option<&str>, deployment: &Deployment) -> Vec<AwsRead> {
+fn runtime_reads(aws: &AwsSettings, deployment: &Deployment) -> Vec<AwsRead> {
     // the bedrock/mantle/ URL reads BEDROCK_MANTLE_API_BASE and never calls get_runtime_endpoint
     let mantle_route = named_route(&deployment.model) == Some(BedrockRoute::Mantle);
     let mut reads = Vec::new();
-    if region.is_none() {
+    if aws.region_name.is_none() {
         reads.push(AwsRead::RegionNames);
     }
     if mantle_route && deployment.api_base.is_empty() {
@@ -103,8 +108,11 @@ fn runtime_reads(region: Option<&str>, deployment: &Deployment) -> Vec<AwsRead> 
 }
 
 // _get_openai_compatible_provider_info's order: the region nothing names, the base, then the bearer the call lacks
-fn mantle_reads(region: Option<&str>, deployment: &Deployment) -> Vec<AwsRead> {
-    let named = region.is_some_and(|name| !name.is_empty());
+fn mantle_reads(aws: &AwsSettings, deployment: &Deployment) -> Vec<AwsRead> {
+    let named = aws
+        .region_name
+        .as_deref()
+        .is_some_and(|region| !region.is_empty());
     let (prefixed, _) = split_region_prefix(&deployment.model);
     let passed = Passed::from(deployment);
     [

@@ -4,6 +4,7 @@ use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::model_catalog_lookup::alias::AliasTarget;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::routing_groups::priority::prioritized;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
@@ -57,14 +58,18 @@ pub(in crate::app::inference::router_completion) fn selection(
     let info = &deployment.model_info;
     let group = &deployment.model_name;
     let params = &deployment.litellm_params;
-    let model = text(request, "model");
-    if !group.contains('*') {
-        if let Some((_, row)) = startup_row(startup, info, group, params) {
-            return Some(row.index);
-        }
-        let indexes = router.indexes_snapshot();
-        let priority = indexes.routing_groups.callable_group(model?)?;
-        let catalog = router.catalog_snapshot();
+    if let Some((_, row)) = startup_row(startup, info, group, params) {
+        return Some(row.index);
+    }
+    let indexes = router.indexes_snapshot();
+    let requested = text(request, "model")?;
+    let model = indexes
+        .aliases
+        .get(requested)
+        .and_then(AliasTarget::resolved)
+        .unwrap_or(requested);
+    let catalog = router.catalog_snapshot();
+    if let Some(priority) = indexes.routing_groups.callable_group(model) {
         let source = catalog.models.iter().find(|row| {
             row.model_name == *group
                 && row.model_info == *info
@@ -72,15 +77,19 @@ pub(in crate::app::inference::router_completion) fn selection(
         })?;
         return startup_row(startup, info, group, &source.litellm_params).map(|(_, row)| row.index);
     }
-    let supplied = text(request, "custom_llm_provider");
-    let provider = (router.inferred)(model?);
-    let patterns = &router.catalog_snapshot().pattern_router;
-    let rows = patterns.get_pattern_rows(model?, supplied.or(provider.as_deref()))?;
-    rows.into_iter().find_map(|(candidate, spec)| {
+    let inferred = (router.inferred)(model);
+    let provider = text(request, "custom_llm_provider").or(inferred.as_deref());
+    let global = catalog.pattern_router.get_pattern_rows(model, provider);
+    let team = text(info, "team_id")
+        .and_then(|id| catalog.team_pattern_routers.get(id))
+        .and_then(|patterns| patterns.router.get_pattern_rows(model, provider));
+    let mut rows = global.into_iter().chain(team).flatten();
+    rows.find_map(|(candidate, spec)| {
         if candidate.model != text(params, "model")? {
             return None;
         }
-        let wildcard = spec?.litellm_params.shift_remove("model")?;
+        let mut source = spec.filter(|row| row.model_name == *group && row.model_info == *info)?;
+        let wildcard = source.litellm_params.shift_remove("model")?;
         let mut original = params.clone();
         original.insert("model".to_owned(), wildcard);
         startup_row(startup, info, group, &original).map(|(_, row)| row.index)
