@@ -460,16 +460,16 @@ fn follow_history_bounds() {
     let mut history = History {
         sets: Memberships::new(),
         count: 19_998,
-        bytes: 33_554_429,
+        bytes: 0x01FF_FFFD,
     };
     let provider = ProviderModelSet::Openrouter;
-    assert!(history.insert(provider, "é"));
-    assert!(history.insert(provider, "é"));
-    assert_eq!(history.bytes, 33_554_431);
-    assert!(!history.insert(ProviderModelSet::Cohere, "é"));
+    assert!(history.insert(provider, "\u{e9}"));
+    assert!(history.insert(provider, "\u{e9}"));
+    assert_eq!(history.bytes, 0x01FF_FFFF);
+    assert!(!history.insert(ProviderModelSet::Cohere, "\u{e9}"));
     assert!(history.insert(provider, "a"));
     assert_eq!(history.count, 20_000);
-    assert_eq!(history.bytes, 33_554_432);
+    assert_eq!(history.bytes, 0x0200_0000);
     assert!(history.insert(provider, "a"));
     assert!(!history.insert(provider, ""));
     assert_eq!(history.sets[&provider].len(), 2);
@@ -587,24 +587,32 @@ const NIGHT: &str = r#"[{"model_name":"night","litellm_params":{"model":"openrou
 
 #[test]
 fn follow_replay_order() {
+    check_replay_order("fresh", "fresh");
+    check_replay_order("gpt-4.1", "azure/gpt-41");
+}
+
+fn check_replay_order(name: &str, base: &str) {
     let source = r#"{"model_name":"night","litellm_params":{"model":"openrouter/fresh"},
         "model_info":{"id":"night-id","off_peak_pricing":{"input_cost_per_token":1}}}"#;
     let priced = r#"{"model_name":"priced","litellm_params":{"model":"azure/other"},
         "model_info":{"id":"custom","base_model":"fresh","input_cost_per_token":4}}"#;
-    let prices = r#"{
+    let rates = r#"{
         "openrouter/fresh":{"litellm_provider":"openrouter","mode":"chat","input_cost_per_token":2},
         "fresh":{"litellm_provider":"vertex_ai-chat-models","mode":"chat","input_cost_per_token_priority":7}
     }"#;
-    let later = build(&format!("[{source},{priced}]"), "{}");
-    swap(&later, prices);
+    let source_row = source.replace("fresh", name);
+    let consumer = priced.replace("fresh", base);
+    let catalog = rates.replace("fresh", name);
+    let later = build(&format!("[{source_row},{consumer}]"), "{}");
+    swap(&later, &catalog);
     assert_eq!(price(&registered(&later, "night-id")), Decimal::from(2_u32));
-    assert_eq!((later.inferred)("fresh").as_deref(), Some("openrouter"));
+    assert_eq!((later.inferred)(name).as_deref(), Some("openrouter"));
     let row = registered(&later, "custom");
     assert_eq!(price(&row), Decimal::from(4_u32));
     assert!(!row.contains_key(TIER));
 
-    let earlier = build(&format!("[{priced},{source}]"), "{}");
-    swap(&earlier, prices);
+    let earlier = build(&format!("[{consumer},{source_row}]"), "{}");
+    swap(&earlier, &catalog);
     assert_eq!(
         registered(&earlier, "custom")[TIER],
         Json::Number(Number::from(7_u64))
@@ -770,4 +778,93 @@ fn follow_zero_overrides() {
         Json::Number(Number::from(3_u64))
     );
     assert!(!row.contains_key("litellm_provider"));
+}
+
+#[test]
+fn follow_registration_spelling() {
+    let router = build(AZURE, MISTRAL);
+    swap(
+        &router,
+        r#"{"azure/X":{"litellm_provider":"openai","mode":"chat","cache_read_input_token_cost":2}}"#,
+    );
+    let costs = router.costs();
+    assert!(!costs.map.entries.contains_key("azure/x"));
+    assert!(costs.map.entries.contains_key("azure/X"));
+    assert_eq!(
+        registered(&router, "custom")[CACHE],
+        Json::Number(Number::from(2_u64))
+    );
+    check_cache(&router, None, 2);
+}
+
+#[test]
+fn follow_full_registry() {
+    let router = build(
+        WILDCARD,
+        r#"{"zebra":{"litellm_provider":"openrouter","mode":"chat"}}"#,
+    );
+    swap(&router, &FRESH.replace("fresh", "zebra"));
+    let mut registry = router.registry.lock().unwrap();
+    let filler = (0_usize..19_998)
+        .map(|index| format!("old-{index}"))
+        .collect();
+    registry
+        .provider_sets
+        .sets
+        .insert(ProviderModelSet::OpenAiChatCompletion, filler);
+    router.refresh_cost_map(&registry).unwrap();
+    drop(registry);
+    assert_eq!(
+        router
+            .costs()
+            .history
+            .values()
+            .map(BTreeSet::len)
+            .sum::<usize>(),
+        20_000
+    );
+    upsert(&router, &NIGHT.replace("fresh", "zebra"));
+    let costs = router.costs();
+    let active = &costs.history[&ProviderModelSet::Openrouter];
+    assert!(active.contains("zebra"));
+    assert!(active.contains("night-id"));
+    assert_eq!(
+        candidates(&router, "zebra"),
+        BTreeSet::from(["wild".to_owned()])
+    );
+}
+
+#[test]
+fn follow_hosted_capabilities() {
+    let router = build("[]", "{}");
+    let capable = r#"{"perplexity/capable-model":{"litellm_provider":"perplexity","mode":"chat",
+        "supports_reasoning":true,"supports_web_search":true}}"#;
+    let plain = r#"{"perplexity/capable-model":{"litellm_provider":"perplexity","mode":"chat"}}"#;
+    for (catalog, expected) in [(capable, true), (plain, false)] {
+        swap(&router, catalog);
+        let info = router.model_info("perplexity/capable-model", None).unwrap();
+        let Json::List(params) = &info["supported_openai_params"] else {
+            panic!("expected the hosted provider's supported parameters");
+        };
+        for name in ["reasoning_effort", "web_search_options"] {
+            assert_eq!(params.contains(&Json::Text(name.to_owned())), expected);
+        }
+    }
+}
+
+#[test]
+fn follow_bounded_alias_provider() {
+    let at_limit = "x".repeat(32);
+    let over = "y".repeat(33);
+    let raw = format!(
+        r#"{{
+        "small":{{"litellm_provider":"{at_limit}","aliases":["short"]}},
+        "large":{{"litellm_provider":"{over}","aliases":["long"]}}
+    }}"#
+    );
+    let router = build("[]", &raw);
+    let costs = router.costs();
+    assert!(costs.providers.entries.contains_key("short"));
+    assert!(!costs.providers.entries.contains_key("long"));
+    assert_eq!(costs.providers.metadata("long").unwrap().provider, over);
 }
