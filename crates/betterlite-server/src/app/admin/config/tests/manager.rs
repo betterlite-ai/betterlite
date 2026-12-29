@@ -2,15 +2,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::{
-    Extension,
+    Extension, Router,
     http::{Method, StatusCode},
+    routing,
 };
 use betterlite_secret_managers::{
-    secret_contracts::stored_keys::StoredKeyWriter,
+    secret_contracts::{BaseSecretManager, options::SecretOptions, stored_keys::StoredKeyWriter},
     secret_read_dispatch::http_transport::{
         ExchangeFuture, HttpError, HttpExchange, HttpRequest, HttpResponse,
     },
-    secret_read_dispatch::protocols::SyncSecretReader as _,
+    secret_read_dispatch::protocols::{SyncSecretReader as _, VaultProbe},
     secret_types::KeyManagementSystem,
 };
 use betterlite_server_base::auth_context::testing::master_caller;
@@ -18,6 +19,9 @@ use betterlite_server_management::config_override_support::environment::Environm
 use betterlite_server_ops::settings_api::SettingsState;
 use betterlite_server_ops::vault_config_routes::{self, PROBE_PATH};
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
 
 use super::{MASTER, ServerState, config, send, settings, state_for};
 
@@ -41,6 +45,56 @@ fn assert_selected_writer(state: &ServerState, client: &Arc<dyn StoredKeyWriter>
     let active = state.shared.secrets.manager.read().unwrap();
     let writer = active.as_ref().unwrap().writer.as_ref().unwrap();
     assert!(Arc::ptr_eq(writer, client));
+}
+
+fn select_vault(ports: &SettingsState, environment: &EnvironmentSnapshot) -> VaultProbe {
+    let mut runtime = ports.vault.runtime.lock().unwrap();
+    let control = &mut runtime.control;
+    control
+        .initialize(KeyManagementSystem::HashicorpVault, environment)
+        .unwrap();
+    control.vault_client().unwrap()
+}
+
+#[tokio::test]
+async fn oneshot_vault_serves_uncached_live_and_async_reads() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let vault = Router::new()
+        .route(
+            "/v1/secret/data/REDIS_HOST",
+            routing::get(|| async { r#"{"data":{"data":{"key":"redis.internal"}}}"# }),
+        )
+        .route(
+            "/v1/secret/data/CACHE_HOST",
+            routing::get(|| async { r#"{"data":{"data":{"key":"cache.internal"}}}"# }),
+        );
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { axum::serve(listener, vault).await.unwrap() });
+    let state = state_for(&config(MASTER));
+    let ports = settings::build(&state);
+    let env = EnvironmentSnapshot {
+        values: BTreeMap::from([
+            ("HCP_VAULT_ADDR".to_owned(), address),
+            ("HCP_VAULT_TOKEN".to_owned(), "token".to_owned()),
+        ]),
+    };
+    let client = select_vault(&ports, &env);
+    let live = state
+        .shared
+        .live_secrets
+        .secret_str("REDIS_HOST")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(live.expose_secret(), "redis.internal");
+    let options = SecretOptions::default();
+    let direct = BaseSecretManager::async_read_secret(client.as_ref(), "CACHE_HOST", options)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(direct.expose_secret(), "cache.internal");
+    tasks.shutdown().await;
 }
 
 #[rstest]
@@ -121,14 +175,7 @@ fn mount_with_vault(
     startup: &SettingsState,
     environment: &EnvironmentSnapshot,
 ) -> SettingsState {
-    let installed = {
-        let mut vault = startup.vault.runtime.lock().unwrap();
-        vault
-            .control
-            .initialize(KeyManagementSystem::HashicorpVault, environment)
-            .unwrap();
-        vault.control.vault_client().unwrap()
-    };
+    let installed = select_vault(startup, environment);
     let mounted = settings::build(state);
     let active = mounted
         .vault
