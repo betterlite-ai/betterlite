@@ -20,7 +20,6 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::embedding::{EmbeddingError, EmbeddingRequest};
 use betterlite_provider::provider::embedding::Workers;
 use betterlite_redact::secret::Redactor;
-use futures_util::FutureExt as _;
 use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::OnceCell;
@@ -128,7 +127,7 @@ async fn embeddings(
                 data,
                 started,
             };
-            return stepped_embedding(&state, request, &caller).boxed().await;
+            return Box::pin(stepped_embedding(&state, request, &caller)).await;
         }
     }
     let header = caller.headers.get("x-litellm-call-id");
@@ -139,8 +138,7 @@ async fn embeddings(
         Err(error) => return render(route_error(&error, redactor), &call_id, None, None),
     };
     let model = path_model.or_else(|| request.model.clone());
-    let route = read_through::route(&state, model.as_deref(), &caller, None);
-    let deployment = match route.boxed().await {
+    let deployment = match read_through::route(&state, model.as_deref(), &caller, None).await {
         Ok(Ok((deployment, _))) => deployment,
         Ok(Err(error)) => return internal_message(&error.message, &call_id, None, redactor),
         Err(not_found) => return read_through::not_found_response(not_found, &call_id),
@@ -152,8 +150,7 @@ async fn embeddings(
         stepped: None,
         exit: None,
     };
-    let pending = execute(&state, request, &deployment, call, StepParts::default());
-    pending.boxed().await
+    execute(&state, request, &deployment, call, StepParts::default()).await
 }
 
 async fn execute(
