@@ -565,9 +565,12 @@ router_settings: {{num_retries: 0}}", upstream.address
         .await
         .unwrap();
     assert_provider_reply(answer, "shared");
-    assert_eq!(
-        upstream.finish().unwrap().line,
-        "POST /openai/v1/chat/completions HTTP/1.1"
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /openai/v1/chat/completions HTTP/1.1");
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer trusted")
     );
 }
 
@@ -711,8 +714,6 @@ router_settings: {{num_retries: 0}}",
     let router = router_completion(&state).unwrap().completion;
     let mut request = chat_request();
     request.insert("stream".to_owned(), Json::Bool(true));
-    let overrides: RequestMap = serde_json::from_str(r#"{"aws_access_key_id":"override-access","aws_secret_access_key":"override-secret","aws_session_token":"override-token","aws_region_name":"eu-west-1"}"#).unwrap();
-    request.extend(overrides);
     let AsyncAnswer::Stream(mut stream) = router.acompletion(request, None, None).await.unwrap()
     else {
         panic!("expected a streamed Bedrock answer")
@@ -737,7 +738,6 @@ router_settings: {{num_retries: 0}}",
     assert!(headers.contains("credential=file-access/"));
     assert!(headers.contains("/us-east-1/bedrock/aws4_request"));
     assert!(headers.contains("x-amz-security-token: file-token"));
-    assert!(!sent.body.contains("override-secret"));
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 task: B10670
 deviations:
-  - what: Routed chat takes api_base, base_url, and Bedrock runtime and STS endpoints from trusted configuration. Caller key and timeout overrides still apply.
+  - what: Routed chat strips caller-supplied api_base, base_url, and Bedrock runtime and STS endpoints before merging the request with the selected row. Caller API key and timeout overrides still apply.
     why: B303 requires configuration-only destinations to keep deployment credentials and AWS web identity tokens away from caller-controlled hosts.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L3756-L3764
 kept_bugs: []
