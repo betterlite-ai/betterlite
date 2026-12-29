@@ -349,6 +349,8 @@ struct AdminCallbacks {
 #[derive(Deserialize)]
 struct CallbackRow {
     name: String,
+    #[serde(rename = "type")]
+    callback_type: String,
     #[serde(default)]
     read_only: bool,
 }
@@ -406,9 +408,13 @@ async fn webhook_listing_uses_class(#[case] setting: CallbackSetting, #[case] da
     targets.server.shutdown().await;
 }
 
-async fn assert_admin_rows(app: &Gateway) {
+async fn admin_callbacks(app: &Gateway) -> AdminCallbacks {
     let body = app.request(FIRST, CALLBACKS, "", StatusCode::OK).await;
-    let admin: AdminCallbacks = serde_json::from_slice(&body).unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
+async fn assert_admin_rows(app: &Gateway) {
+    let admin = admin_callbacks(app).await;
     let configured = admin
         .callbacks
         .iter()
@@ -422,6 +428,25 @@ async fn assert_admin_rows(app: &Gateway) {
             .iter()
             .any(|row| row.name == "GenericAPILogger" || row.name == "generic_api")
     );
+}
+
+#[tokio::test]
+async fn plain_name_remains_until_sync() {
+    let mut targets = Destinations::listen().await;
+    let settings = r#"{"success_callback":["vantage","GenericAPILogger"]}"#;
+    let app = targets.events(CONFIG, settings).await;
+    let generic = |row: &CallbackRow| row.name == "GenericAPILogger";
+    set_callbacks(&app.started.database.as_ref().unwrap().store, SUCCESS).await;
+    let before = admin_callbacks(&app).await;
+    let plain = before.callbacks.into_iter().find(generic).unwrap();
+    assert_eq!(plain.callback_type, "success");
+    assert!(plain.read_only);
+
+    app.started.model_sync.sync_port.add_deployment().await;
+    let after = admin_callbacks(&app).await;
+    assert!(!after.callbacks.iter().any(generic));
+    app.stop().await;
+    targets.server.shutdown().await;
 }
 
 #[tokio::test]

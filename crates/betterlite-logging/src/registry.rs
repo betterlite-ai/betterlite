@@ -193,11 +193,13 @@ impl CallbackRegistry {
         removed
     }
 
-    // The admin page shows configured aliases separately and hides the internal webhook class.
     #[must_use]
     pub fn select(&self) -> CallbackSelection {
         let mut selection = self.select_for_listing();
-        let visible = |name: &String| name != GENERIC_API_LOGGER;
+        let has_webhook = active::active_loggers(self)
+            .iter()
+            .any(|logger| logger.callback_name() == CallbackName::GenericApi.as_str());
+        let visible = |name: &String| !has_webhook || name != GENERIC_API_LOGGER;
         selection.success.retain(visible);
         selection.failure.retain(visible);
         selection.success_and_failure.retain(visible);
