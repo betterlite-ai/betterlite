@@ -159,31 +159,23 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
 
     #[must_use]
     pub fn from_byok(error: &ByokError) -> Self {
-        match error {
-            ByokError::Challenge {
-                status,
-                detail,
-                www_authenticate,
-            } => {
-                let encoded = serde_json::to_value(detail).unwrap_or(JsonValue::Null);
-                let message = detail_message(&encoded);
-                let headers = www_authenticate
-                    .iter()
-                    .map(|value| ("WWW-Authenticate".to_owned(), value.clone()))
-                    .collect();
-                Self::Http {
-                    response: McpHttpError {
-                        status: *status,
-                        detail: encoded,
-                        headers,
-                    },
-                    message,
-                }
-            }
-            ByokError::Store(store_error) => {
-                Self::internal("CredentialError", store_error.to_string())
-            }
-        }
+        let ByokError::Challenge {
+            status,
+            detail,
+            www_authenticate,
+        } = error
+        else {
+            return Self::internal("CredentialError", error.to_string());
+        };
+        let headers = www_authenticate
+            .iter()
+            .map(|value| ("WWW-Authenticate".to_owned(), value.clone()))
+            .collect();
+        Self::from_http(McpHttpError {
+            status: *status,
+            detail: serde_json::to_value(detail).unwrap_or(JsonValue::Null),
+            headers,
+        })
     }
 
     #[must_use]

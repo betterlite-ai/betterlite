@@ -3,6 +3,7 @@
 use std::sync::PoisonError;
 
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_db::mcp_user_credentials::types::CredentialError;
 use betterlite_mcp::client::tools::result::{InputRequiredResult, ToolCallResult};
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
@@ -14,7 +15,8 @@ use super::support::{
     plain_result, request_data_fixture, server_fixture,
 };
 use crate::mcp::hook_payloads::ToolArguments;
-use crate::mcp::ops_execution::call::CallToolRequest;
+use crate::mcp::ops_auth::byok::ByokError;
+use crate::mcp::ops_execution::call::{CallDispatch as _, CallToolRequest};
 use crate::mcp::ops_execution::error::ExecutionError;
 use crate::mcp::ops_execution::logging::{LogError, MCP_CALL_TOOL_ROUTE};
 use crate::mcp::ops_execution::managed::ManagedError;
@@ -129,6 +131,22 @@ async fn failure_row_and_failure_hook_on_error() {
     assert_eq!(hooks.len(), 1_usize);
     assert_eq!(hooks[0].route, MCP_CALL_TOOL_ROUTE);
     assert_eq!(hooks[0].request_data, RequestData::new());
+}
+
+#[tokio::test]
+async fn byok_store_failure_keeps_credential_error_in_log() {
+    let harness = Harness::new(vec![srv()]);
+    let allowed = [srv()];
+    let data = RequestData::new();
+    let call = request("srv-read", Some(&data), &allowed, None, &data);
+    let cause = CredentialError::SealedNotText;
+    let message = cause.to_string();
+    let failure = ExecutionError::from_byok(&ByokError::Store(cause));
+    harness.operations().fire_failure(&call, &failure).await;
+    let records = harness.log.failure_records();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].error_type, "CredentialError");
+    assert_eq!(records[0].message, message);
 }
 
 #[tokio::test]

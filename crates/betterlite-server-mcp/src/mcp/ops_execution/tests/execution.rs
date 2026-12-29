@@ -533,12 +533,11 @@ async fn byok_missing_credential_challenges() {
             "No stored credential found for this BYOK server. Complete the OAuth authorization flow to provide your API key."
         )
     );
-    assert!(
-        response
-            .headers
-            .iter()
-            .any(|(name, _value)| name == "WWW-Authenticate")
-    );
+    let challenge =
+        r#"Bearer resource_metadata="https://proxy.test/v1/mcp/oauth/protected-resource""#;
+    let header = ("WWW-Authenticate".to_owned(), challenge.to_owned());
+    assert_eq!(response.headers, [header]);
+    assert_eq!(error.to_string(), response.detail.to_string());
 }
 
 #[tokio::test]
@@ -577,6 +576,7 @@ async fn byok_supplied_header_without_a_database_is_503() {
     let response = error.http_response().expect("a challenge response");
     assert_eq!(response.status, 503_u16);
     assert_eq!(challenge_detail(&response).0, "byok_auth_unavailable");
+    assert!(response.headers.is_empty());
 }
 
 #[tokio::test]
