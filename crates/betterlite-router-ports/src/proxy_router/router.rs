@@ -9,6 +9,7 @@ use betterlite_core::cost::completion::lookup::{CatalogLookup as ModelCostLookup
 use betterlite_models::model_metadata_resolution::hf_config::HfConfigClient;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::{JsonObject, ModelRegistry};
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::catalog_queries::CatalogQueries;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -55,6 +56,8 @@ pub struct ProxyRouter {
     pub fast_mode: RawCatalog,
     pub inferred: InferredProvider,
     pub lookup: Arc<ModelCostLookup>,
+    // Installed router contexts borrow the same fixed snapshot that seeded the private registry.
+    pub lookup_snapshot: Arc<CatalogSnapshot>,
     pub hf: HfConfigClient<NoHfConfig>,
     // self-hosted reads for the live router, or the cost map only for config copies
     pub metadata: RouterMetadata,
@@ -92,9 +95,10 @@ impl ProxyRouter {
         let mut bundled = BundledTables::load(&parts)?;
         let hf = hf_client();
         let snapshot = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
+        let lookup_snapshot = bundled.lookup.model_cost.load();
         let model_info = RouterModelInfo {
             cost_map: &bundled.cost_map,
-            resolution: &bundled.lookup.resolution(),
+            resolution: &bundled.lookup.resolution(&lookup_snapshot),
             hf: &hf,
             snapshot: &snapshot,
             metadata: &metadata,
@@ -115,6 +119,7 @@ impl ProxyRouter {
             fast_mode: serde_json::from_slice(&bundled.bytes)?,
             inferred: inferred_names(Arc::clone(&bundled.lookup)),
             lookup: bundled.lookup,
+            lookup_snapshot,
             hf,
             metadata,
             live_cost: RwLock::new(Arc::new(snapshot)),
