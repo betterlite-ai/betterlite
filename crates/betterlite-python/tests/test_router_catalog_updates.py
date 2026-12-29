@@ -882,15 +882,20 @@ def test_settings_delete_metadata(restricted: tuple[Router, Peer]) -> None:
         assert router.get_model_list("red") == router.get_model_list() == expected
 
 
-def test_settings_reuse_id(restricted: tuple[Router, Peer]) -> None:
+@pytest.mark.parametrize("replace", [False, True])
+def test_settings_reuse_id(restricted: tuple[Router, Peer], *, replace: bool) -> None:
     router, reference = restricted
-    removed = router.delete_deployment("dev")
-    assert removed is not None
-    assert removed.model_dump(exclude_none=True) == reference.delete_deployment("dev")
     new = cases.deployment("red", "dev", {}, **PARAMS)
-    peer = MODELS.Deployment(**new.model_dump(exclude_none=True))
-    assert router.add_deployment(new) is not None
-    assert reference.add_deployment(peer) is not None
+    if replace:
+        router.set_model_list([new.model_dump(exclude_none=True)])
+        reference.set_model_list([new.model_dump(exclude_none=True)])
+    else:
+        removed = router.delete_deployment("dev")
+        assert removed is not None
+        assert removed.model_dump(exclude_none=True) == reference.delete_deployment("dev")
+        peer = MODELS.Deployment(**new.model_dump(exclude_none=True))
+        assert router.add_deployment(new) is not None
+        assert reference.add_deployment(peer) is not None
     cases.compare_catalog(router, reference)
     assert "supported_environments" not in router.model_list[-1]["model_info"]
 

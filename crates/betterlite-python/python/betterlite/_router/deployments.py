@@ -54,11 +54,14 @@ class RouterDeployments:
         self.model_list = rows
         self._groups = None
 
-    def _edited(self, answer: str) -> Deployment | None:
+    def _edited(self, answer: str, *, deleted: bool = False) -> Deployment | None:
         changed = DEPLOYMENT.validate_json(answer)
-        if changed is not None:
-            self._retained.pop(str(changed.model_info.id), None)
-            self._refresh_rows()
+        if changed is None:
+            return None
+        saved = self._retained.pop(str(changed.model_info.id), None)
+        self._refresh_rows()
+        if deleted and saved is not None:
+            return Deployment.model_validate(saved)
         return changed
 
     def set_model_list(self, model_list: Sequence[Mapping[str, CallValue]]) -> None:
@@ -77,13 +80,15 @@ class RouterDeployments:
     def upsert_deployment(self, deployment: Deployment) -> Deployment | None:
         key = deployment.model_info.id
         saved = self._retained.get(key) if key is not None else None
-        payload = deployment.model_dump_json(exclude_none=True)
         if saved is not None:
-            incoming = JSON_OBJECT.validate_json(payload)
-            if (saved["model_name"] == deployment.model_name
-                    and saved["litellm_params"] == incoming["litellm_params"]
-                    and saved["model_info"] == incoming["model_info"]):
+            previous = Deployment.model_validate(saved)
+            if (
+                previous.model_name == deployment.model_name
+                and previous.litellm_params == deployment.litellm_params
+                and previous.model_info == deployment.model_info
+            ):
                 return None
+        payload = deployment.model_dump_json(exclude_none=True)
         with native_errors():
             changed = self._edited(self._catalog.upsert_deployment(payload))
             if changed is None and saved is not None:
