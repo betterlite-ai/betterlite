@@ -22,6 +22,10 @@ description: >-
   fixed on the way gets a docs/deviations/B10649.yaml entry with a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-python/tests/test_text_completion.py"
+    - "crates/betterlite-python/src/router_call/endpoints.rs"
+    - "crates/betterlite-python/python/betterlite/_text/text.py"
+    - "crates/betterlite-openai/src/text_completion_request/tests.rs"
     - "crates/betterlite-sdk/src/router_single_calls/blocking.rs"
     - crates/betterlite-openai/src/text_completion_execution.rs
     - crates/betterlite-openai/src/text_completion_execution/**
