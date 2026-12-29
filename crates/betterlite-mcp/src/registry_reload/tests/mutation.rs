@@ -566,7 +566,6 @@ async fn reload_keeps_longer_config_prefix() {
 
 #[tokio::test]
 async fn alias_visible_during_spec_fetch() {
-    use crate::registry::lookup::ServerLookups as _;
     use futures_util::future::{Either, select};
     use tokio::net::TcpListener;
     use tokio::time::timeout;
@@ -598,6 +597,13 @@ async fn alias_visible_during_spec_fetch() {
         panic!("reload ended before the replacement requested its spec");
     };
     let (stream, _) = connection.unwrap();
+    assert_old_alias(&fixture);
+    drop(stream);
+    drop(pending);
+}
+
+fn assert_old_alias(fixture: &Fixture) {
+    use crate::registry::lookup::ServerLookups as _;
     let registry = fixture.registry.try_read().unwrap();
     assert_eq!(
         registry
@@ -609,9 +615,6 @@ async fn alias_visible_during_spec_fetch() {
     );
     assert_eq!(fixture.owners.read().unwrap().mapping["pets-read"], "pets");
     assert!(fixture.tools.tools().contains("pets-read"));
-    drop(registry);
-    drop(stream);
-    drop(pending);
 }
 
 #[tokio::test]
