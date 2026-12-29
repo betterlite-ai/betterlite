@@ -71,5 +71,5 @@ pitfalls:
   - Reuse ChatParams::supported and map_listed_parameters; a new per-provider table in either crate is the copy this task removes.
 review_level: standard
 budget:
-  max_changed_lines: 1150
+  max_changed_lines: 1400
   max_new_expects: 0
