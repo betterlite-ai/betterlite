@@ -5,6 +5,7 @@ use super::support::{CALL, Knob, Look, look, run_pre};
 const MESSAGES: &str = r#","messages":[{"role":"user","content":"secret question"}]"#;
 const ONLY_RAW: &str = r#","request_logging":{"raw_request_only":true}"#;
 const OK: &str = "Ok(PreCallOutput { classifier_input: None })";
+const MASKED_FIELDS: &str = r#""api_base": "key=*****&next=/v1?Signature=*****&region=eu""#;
 
 #[test]
 fn callback_hides_url_credentials() {
@@ -23,11 +24,20 @@ fn callback_hides_url_credentials() {
 }
 
 #[rstest]
-#[case::bare_key(r#"{"input":"x","additional_args":{"api_base":"key=abcdef&next=/v1?Signature=123456&region=eu"}}"#)]
-#[case::question_in_key(r#"{"input":"x","additional_args":{"api_base":"key=abc?def&next=/v1?Signature=123456&region=eu"}}"#)]
-fn log_and_callback_mask_secrets(#[case] call: &str) {
+#[case::bare_key(
+    r#"{"input":"x","additional_args":{"api_base":"key=abcdef&next=/v1?Signature=123456&region=eu"}}"#,
+    MASKED_FIELDS
+)]
+#[case::question_in_key(
+    r#"{"input":"x","additional_args":{"api_base":"key=abc?def&next=/v1?Signature=123456&region=eu"}}"#,
+    MASKED_FIELDS
+)]
+#[case::question_in_query_key(
+    r#"{"input":"x","additional_args":{"api_base":"a=b?key=abc?def=ghi&region=eu"}}"#,
+    r#""api_base": "a=b?key=*****&region=eu""#
+)]
+fn log_and_callback_mask_secrets(#[case] call: &str, #[case] field: &str) {
     let recorded = run_pre("", call, &[Knob::Verbose, Knob::JsonLogs]);
-    let field = r#""api_base": "key=*****&next=/v1?Signature=*****&region=eu""#;
     assert_eq!(
         look(&recorded, &Look::Record(0)),
         format!("Debug:POST Request Sent from LiteLLM:{{{field}}}")

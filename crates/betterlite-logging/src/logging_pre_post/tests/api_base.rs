@@ -95,6 +95,22 @@ use crate::logging_pre_post::masking::mask_api_base;
     "key=*****&next=/v1?token=*****&last=/v2?sig=*****#part"
 )]
 #[case::question_in_url_value("https://h/?token=abc?def=ghi", "https://h/?token=*****")]
+#[case::question_in_query_key("a=b?key=abc?def=ghi&region=eu", "a=b?key=*****&region=eu")]
+#[case::later_query_fields(
+    "a=b?key=abc?def=ghi&token=x?sig=y&next=/v1?Signature=z?tag=1&region=eu#part",
+    "a=b?key=*****&token=*****&next=/v1?Signature=*****&region=eu#part"
+)]
+#[case::encoded_query_value(
+    "next=/v1?access%5ftoken=a?sig=b?c=d&tag=%2f",
+    "next=/v1?access%5ftoken=*****&tag=%2f"
+)]
+#[case::bare_assignment_in_secret("key=abc?def=ghi&region=eu", "key=*****&region=eu")]
+#[case::safe_query_then_credential("a=b?region=eu&key=abc?sig=ghi", "a=b?region=eu&key=*****")]
+#[case::url_value_with_signature("https://h/?key=a?sig=b", "https://h/?key=*****")]
+#[case::later_bare_query(
+    "key=abc?def=ghi&next=/v1?token=x?part=y&region=eu",
+    "key=*****&next=/v1?token=*****&region=eu"
+)]
 fn redacts_credentials(#[case] api_base: &str, #[case] expected: &str) {
     assert_eq!(mask_api_base(api_base), expected);
 }
