@@ -44,13 +44,15 @@ fn event_specific_lists(
     let mut settings = SettingsStore::from(Section::LitellmSettings);
     let entries = JsonValue::Array(vec![JsonValue::Null, JsonValue::from("vantage")]);
     settings.load_yaml(BTreeMap::from([(key.to_owned(), entries)]));
-    let callbacks = Memberships::from_yaml(2, &settings);
+    // The router and the thirteen proxy loggers are already present when the name expands.
+    let callbacks = Memberships::from_yaml(16, &settings, true);
     assert_eq!(callbacks.vantage_lists(), [event, asynchronous]);
-    assert_eq!(callbacks.entries.len(), 2);
-    let full = Memberships::from_yaml(1, &settings);
+    assert!(callbacks.requested);
+    let full = Memberships::from_yaml(15, &settings, true);
     assert_eq!(full.vantage_lists(), [asynchronous]);
-    let zero = Memberships::from_yaml(0, &settings);
+    let zero = Memberships::from_yaml(0, &settings, true);
     assert!(zero.vantage_lists().is_empty());
+    assert!(!zero.requested);
 }
 
 #[test]
@@ -61,7 +63,7 @@ fn both_event_names_convert() {
         ("success_callback".to_owned(), names.clone()),
         ("failure_callback".to_owned(), names),
     ]));
-    let slots = Memberships::from_yaml(2, &settings);
+    let slots = Memberships::from_yaml(16, &settings, true);
     assert_eq!(
         slots.vantage_lists(),
         [
@@ -71,7 +73,38 @@ fn both_event_names_convert() {
             VantageCallbackList::AsyncFailure,
         ]
     );
-    assert_eq!(slots.entries.len(), 4);
+    assert!(
+        slots
+            .entries
+            .iter()
+            .all(|(_, item)| !matches!(item, CallbackEntry::Name(_)))
+    );
+}
+
+#[test]
+fn router_and_proxy_take_slots() {
+    let settings = SettingsStore::from(Section::LitellmSettings);
+    let bare = Memberships::from_yaml(14, &settings, false);
+    let routed = Memberships::from_yaml(14, &settings, true);
+    for list in [
+        CallbackList::SuccessCallback,
+        CallbackList::FailureCallback,
+        CallbackList::AsyncSuccessCallback,
+        CallbackList::AsyncFailureCallback,
+    ] {
+        assert!(bare.has_room(list));
+        assert!(!routed.has_room(list));
+    }
+    assert!(routed.has_room(CallbackList::Callbacks));
+    let capped = Memberships::from_yaml(13, &settings, true);
+    assert!(!capped.has_room(CallbackList::Callbacks));
+    let cost = logger_entry("_ProxyDBLogger");
+    let limited = Memberships::from_yaml(1, &settings, false);
+    assert!(
+        limited
+            .entries
+            .contains(&(CallbackList::AsyncSuccessCallback, cost))
+    );
 }
 
 #[test]
@@ -79,15 +112,13 @@ fn rejected_name_never_expands() {
     let mut settings = SettingsStore::from(Section::LitellmSettings);
     let names = JsonValue::from(vec!["plain", "vantage"]);
     settings.load_yaml(BTreeMap::from([("success_callback".to_owned(), names)]));
-    let slots = Memberships::from_yaml(1, &settings);
+    let slots = Memberships::from_yaml(1, &settings, true);
     assert!(slots.vantage_lists().is_empty());
-    assert_eq!(
-        slots.entries,
-        [(
-            CallbackList::SuccessCallback,
-            CallbackEntry::Name("plain".to_owned())
-        )]
-    );
+    assert!(!slots.requested);
+    assert!(slots.entries.contains(&(
+        CallbackList::SuccessCallback,
+        CallbackEntry::Name("plain".to_owned())
+    )));
 }
 
 #[test]
@@ -107,7 +138,7 @@ fn yaml_overlapping_lists() {
             JsonValue::from(vec!["focus"]),
         ),
     ]));
-    let slots = Memberships::from_yaml(2, &settings);
+    let slots = Memberships::from_yaml(15, &settings, false);
     assert_eq!(
         slots.vantage_lists(),
         [
@@ -133,5 +164,8 @@ fn yaml_overlapping_lists() {
             .entries
             .contains(&(CallbackList::AsyncFailureCallback, logger_entry("focus")))
     );
-    assert_eq!(slots.entries.len(), 7);
+    assert!(!slots.entries.contains(&(
+        CallbackList::FailureCallback,
+        CallbackEntry::Name("focus".to_owned())
+    )));
 }

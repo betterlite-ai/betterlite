@@ -29,6 +29,14 @@ use crate::lifespan::tests::handoff_support::{Extra, Handoff, HandoffSetup, star
 const LIST: &str = r#"{"callbacks":["vantage"]}"#;
 const SUCCESS: &str = r#"{"success_callback":["vantage"]}"#;
 const YAML_SUCCESS: &str = "litellm_settings:\n  success_callback: [vantage]\n";
+const GENERIC_VANTAGE: &str = "callback_settings:
+  vantage:
+    callback_type: generic_api
+    endpoint: http://127.0.0.1:1/events
+    headers: {X-Callback: generic}
+litellm_settings:
+  success_callback: [vantage]
+";
 const EMPTY: &str = r#"{"success_callback":[]}"#;
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -126,6 +134,9 @@ async fn set_callbacks(store: &PostgresStore, settings: &str) {
 #[case::models_skipped("  supported_db_objects: [mcp]\n", "", SUCCESS, "100")]
 #[case::yaml_rejected("", YAML_SUCCESS, "{}", "0")]
 #[case::database_rejected("", "", SUCCESS, "0")]
+#[case::router_full("", "", SUCCESS, "1")]
+#[case::proxy_full("", "", SUCCESS, "14")]
+#[case::generic_override("  supported_db_objects: [mcp]\n", GENERIC_VANTAGE, "{}", "100")]
 #[tokio::test]
 async fn unregistered_cannot_export(
     #[case] general: &str,
@@ -154,6 +165,42 @@ async fn unregistered_cannot_export(
     app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
         .await;
     assert!(targets.uploads.is_empty());
+    app.stop().await;
+    targets.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn freed_slot_reuses_yaml_logger() {
+    let mut targets = Destinations::listen().await;
+    let yaml = format!("{CONFIG}{YAML_SUCCESS}  callbacks: [focus]\n");
+    let app = targets.events(&yaml, SUCCESS, "1").await;
+    let loggers = &app.started.vantage_loggers;
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
+    assert_eq!(
+        app.started.environment.lock().await["VANTAGE_BASE_URL"],
+        targets.stored
+    );
+    targets.export(&app, "environment").await;
+    app.stop().await;
+    targets.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn yaml_uses_database_credentials() {
+    let mut targets = Destinations::listen().await;
+    let (fixture, opened) = open_fixture().await;
+    let store = &opened.handle.store;
+    Destinations::callbacks(store, "{}").await;
+    let sql = r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES
+        ('environment_variables', jsonb_build_object('VANTAGE_BASE_URL', $1::text,
+            'VANTAGE_API_KEY', 'fixture', 'VANTAGE_INTEGRATION_TOKEN', 'local'))"#;
+    execute_sql(store, sql, &[&targets.stored]).await;
+    close_database(opened).await;
+    let yaml = format!("{CONFIG}{YAML_SUCCESS}");
+    let variables = [("VANTAGE_BASE_URL", targets.environment.as_str())];
+    let app = Gateway::with_database(fixture, &yaml, &variables).await;
+    targets.export(&app, "environment").await;
     app.stop().await;
     targets.server.shutdown().await;
 }
