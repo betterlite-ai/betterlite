@@ -252,9 +252,24 @@ fn outbound_client(
         }
     };
     let mut by_deployment = BTreeMap::new();
-    for (resolved, entry) in deployments.iter().zip(&config.model_list) {
+    let mut variants = BTreeMap::<String, BTreeMap<String, ProxiedClient>>::new();
+    for (index, (resolved, entry)) in deployments.iter().zip(&config.model_list).enumerate() {
         let tls = TlsPolicy::resolve(config, environment, entry.litellm_params.ssl_verify)?;
-        by_deployment.insert(resolved.model_id.clone(), pool.client(&tls, &policy)?);
+        let pooled = pool.client(&tls, &policy)?;
+        let id = &resolved.model_id;
+        variants
+            .entry(id.clone())
+            .or_default()
+            .insert(index.to_string(), pooled.clone());
+        by_deployment.insert(id.clone(), pooled);
+    }
+    // Leave the public ID lookup intact and retain the original pooled handles behind ambiguous IDs.
+    for (id, rows) in variants {
+        if rows.len() > 1
+            && let Some(last) = by_deployment.get_mut(&id)
+        {
+            last.deployments = Arc::new(rows);
+        }
     }
     client.deployments = Arc::new(by_deployment);
     Ok(client)

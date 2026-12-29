@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
+use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::routing_timeouts::plan::{
     DeploymentTimeouts, RequestTimeouts, RouterTimeouts, select_timeouts,
 };
@@ -15,15 +16,15 @@ use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 use serde_json::Number;
 
-use super::identity::catalog::installed_rows;
-use super::identity::{StartupRow, startup_ids, startup_row};
+use super::identity::catalog::{InstalledRow, installed_rows};
+use super::identity::{STARTUP_INDEX, startup_ids};
 use super::inputs::Inputs;
 use crate::routing::routing_timeouts::TimeoutSettings;
 
 pub(super) struct TimedClients {
     inner: ClientsAdapter,
     timeouts: RouterTimeouts,
-    startup: BTreeMap<String, StartupRow>,
+    startup: BTreeMap<String, InstalledRow>,
     deployments: Vec<DeploymentTimeouts>,
 }
 
@@ -33,10 +34,10 @@ impl TimedClients {
         config: &Config,
         settings: &TimeoutSettings,
     ) -> Self {
-        let mut startup = startup_ids(config);
-        if let Ok(router) = source.current() {
-            startup = installed_rows(config, &router.catalog_snapshot(), &startup);
-        }
+        let startup = source
+            .current()
+            .map(|router| installed_rows(config, &router.catalog_snapshot(), &startup_ids(config)))
+            .unwrap_or_default();
         Self {
             inner: ClientsAdapter {
                 source,
@@ -51,12 +52,19 @@ impl TimedClients {
     fn attempt_timeout(
         &self,
         deployment: &Deployment,
-        request: &RequestMap,
+        request: &mut RequestMap,
         router: &RouterTimeouts,
         stream: bool,
     ) -> Result<Seconds, CallError> {
-        let loaded = startup_row(&self.startup, &deployment.model_info)
-            .and_then(|(_, row)| self.deployments.get(row.index))
+        let index = text(&deployment.model_info, "id")
+            .and_then(|id| self.startup.get(id))
+            .and_then(|row| row.selected(deployment));
+        request.insert(
+            STARTUP_INDEX.to_owned(),
+            index.map_or(Json::Null, |value| Json::Number(Number::from(value))),
+        );
+        let loaded = index
+            .and_then(|selected| self.deployments.get(selected))
             .copied()
             .unwrap_or_default();
         let defaults = select_timeouts(&RequestTimeouts::default(), &loaded, router);
@@ -120,11 +128,11 @@ impl DeploymentClients for TimedClients {
     }
 
     fn sync_client(&self, deployment: &Deployment, request: &RequestMap) -> Json {
-        self.inner.sync_client(deployment, request)
+        destination(self.inner.sync_client(deployment, request), deployment)
     }
 
     fn async_client(&self, deployment: &Deployment, request: &RequestMap) -> Json {
-        self.inner.async_client(deployment, request)
+        destination(self.inner.async_client(deployment, request), deployment)
     }
 
     fn slot(
@@ -134,4 +142,17 @@ impl DeploymentClients for TimedClients {
     ) -> Result<Option<Box<dyn DeploymentSlot>>, RouterError> {
         self.inner.slot(deployment, request)
     }
+}
+
+// The cached client description can come from an earlier attempt with the same public ID.
+fn destination(mut client: Json, deployment: &Deployment) -> Json {
+    if let Json::Object(fields) = &mut client {
+        let base = text(&deployment.litellm_params, "api_base").unwrap_or_default();
+        fields.insert(
+            "model_group".to_owned(),
+            Json::Text(deployment.model_name.clone()),
+        );
+        fields.insert("api_base".to_owned(), Json::Text(base.to_owned()));
+    }
+    client
 }

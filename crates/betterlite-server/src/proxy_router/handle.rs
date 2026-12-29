@@ -2,6 +2,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
+use betterlite_models::decisions::Json;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 
@@ -66,6 +67,7 @@ impl RouterHandle {
         construction: RouterConstruction,
     ) -> Result<bool, ProxyRouterError> {
         let mut parts = RouterParts::from_config(config, cache_enabled, construction);
+        restore_chat_params(&mut parts, config);
         let limits = &config.sections.auth_limit_inputs.deployments;
         for (entry, declared) in parts.entries.iter_mut().zip(limits) {
             if let Some(value) = &declared.default_api_key_rpm_limit {
@@ -81,5 +83,26 @@ impl RouterHandle {
         }
         let router = ProxyRouter::build(parts)?;
         Ok(self.install(router))
+    }
+}
+
+// The typed router projection omits these fields, which can be the only difference between rows.
+pub(crate) fn restore_chat_params(parts: &mut RouterParts, config: &Config) {
+    let identity = &config.sections.deployment_identity;
+    let declarations = &config.sections.deployment_construction.deployments;
+    for (index, entry) in parts.entries.iter_mut().enumerate() {
+        if let Some(flag) = declarations.get(index).and_then(|row| row.db_model) {
+            entry
+                .model_info
+                .insert("db_model".to_owned(), Json::Bool(flag));
+        }
+        let Some(mut loaded) = identity.loaded_params(&config.document, index) else {
+            continue;
+        };
+        for key in ["request_timeout", "mock_response", "mock_timeout"] {
+            if let Some(value) = loaded.shift_remove(key) {
+                entry.litellm_params.insert(key.to_owned(), value);
+            }
+        }
     }
 }

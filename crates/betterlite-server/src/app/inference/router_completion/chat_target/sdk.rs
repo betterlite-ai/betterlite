@@ -1,4 +1,4 @@
-use std::sync::{Arc, PoisonError};
+use std::sync::PoisonError;
 use std::time::Instant;
 
 use betterlite_config::types::LiteLlmParams;
@@ -8,6 +8,8 @@ use betterlite_models::decisions::Json;
 use betterlite_models::params::{ParameterError, ParameterMapping};
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest, ResolvedModel, resolve};
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_router::fallback_attempts::metadata::router_metadata_key;
+use betterlite_router::model_catalog_lookup::fields::text as field;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_setup::function_setup::environment::{
@@ -29,6 +31,7 @@ use crate::app::inference::completion_target::targets::{
     Attempt, CallKind, DeploymentPick as _, call_target,
 };
 use crate::app::inference::router_completion::deadlines::{ordinary_timeout, seconds};
+use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 
 // Only the end-user fallback and user-agent tags are needed. Never copy credentials or the rest of the body.
 fn logged_proxy_request(request: &RequestMap) -> Json {
@@ -181,15 +184,37 @@ pub(super) fn apply_timeout(
     Ok(())
 }
 
+fn apply_endpoint(request: &RequestMap, deployment: &mut ChatDeployment) -> Result<(), CallError> {
+    let channel = router_metadata_key(field(request, "original_function"));
+    if request.contains_key(STARTUP_INDEX)
+        && let Some(base) = field(request, "api_base")
+        && let Some(Json::Object(metadata)) = request.get(channel)
+        && field(metadata, "api_base") != Some(base)
+    {
+        deployment
+            .override_base(base)
+            .map_err(CompletionError::Deployment)?;
+    }
+    Ok(())
+}
+
 impl ChatTarget {
     pub(super) async fn dispatch(
         &self,
-        request: RequestMap,
+        mut request: RequestMap,
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
-        let deployment = self.pick(&request)?;
-        let calls = Arc::clone(&self.client.calls);
+        let mut deployment = self.pick(&request)?;
+        apply_endpoint(&request, &mut deployment)?;
+        let id = &deployment.model_id;
+        let calls = self.attempt_calls(id, &request).await?;
+        request.shift_remove(STARTUP_INDEX);
+        // The gateway waits for mock_timeout before considering a response, even if both are set.
+        if calls.executor.mock.mock_timeouts.contains(id) {
+            request.shift_remove("mock_timeout");
+            request.shift_remove("mock_response");
+        }
         let bridge = self.client.bridge();
         let deadline = Deadline(deployment.timeout);
         let prepared = Prepared(logging);
