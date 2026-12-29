@@ -17,7 +17,7 @@ use betterlite_openai::{
         call::TextCompletionRequest,
         error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},
         sdk::SdkError,
-        stream::{StreamState, TEXT_COMPLETION_PROVIDER},
+        stream::{StreamState, TEXT_COMPLETION_PROVIDER, next_chunk},
     },
 };
 use betterlite_redact::secret::Redactor;
@@ -203,8 +203,7 @@ pub(super) async fn open(
         stream.pending = Some((send, settings.max_streaming_duration_seconds));
         return Ok(GenericOutcome::Stream(stream));
     }
-    let opened = send.await.map_err(|error| stream.errors.send(error))?;
-    stream.pump = Some(Pump::Text(Box::new(opened)));
+    stream.start_text(send).await?;
     Ok(GenericOutcome::Stream(Box::new(Relay::Text(stream))))
 }
 
@@ -232,8 +231,7 @@ impl RouterStream for Live {
 impl GenericStream for TextStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         if let Some((send, limit)) = self.pending.take() {
-            let opened = send.await.map_err(|error| self.errors.send(error))?;
-            self.pump = Some(Pump::Text(Box::new(opened)));
+            self.start_text(send).await?;
             self.duration = limit.map(|seconds| (Instant::now(), seconds));
         }
         self.relay_chunk().await

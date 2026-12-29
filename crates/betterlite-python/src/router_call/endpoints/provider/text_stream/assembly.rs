@@ -1,9 +1,9 @@
 use super::super::{GenericError, Json, convert, error::internal, text_reply};
-use super::{Output, Pump, TextStream, duration, pricing::Pricing};
+use super::pricing::Pricing;
+use super::{Output, Pump, TextStream, duration, next_chunk};
 use betterlite_logging::payload::response::object_field;
-use betterlite_openai::{
-    text_completion_stream::shaped_chunk, text_completion_transport::stream::next_chunk,
-};
+use betterlite_openai::text_completion_execution::http::PendingStream;
+use betterlite_openai::text_completion_stream::shaped_chunk;
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::stream_chunk_shaping::records::{JsonValue, StreamChunk};
 use betterlite_streaming::streamed_response_assembly::{
@@ -125,5 +125,11 @@ impl TextStream {
             }
         }
         finalize(self, pump, finish).await
+    }
+
+    pub(super) async fn start_text(&mut self, send: PendingStream) -> Result<(), GenericError> {
+        let opened = send.await.map_err(|error| self.errors.send(error))?;
+        self.pump = Some(Pump::Text(Box::new(opened)));
+        Ok(())
     }
 }
