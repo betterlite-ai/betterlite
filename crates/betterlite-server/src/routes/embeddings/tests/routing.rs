@@ -213,6 +213,15 @@ async fn teamless_caller_only_reaches_public_embeddings_in_a_mixed_pool() {
 }
 
 #[tokio::test]
+async fn team_screening_keeps_the_weights_of_the_remaining_public_rows() {
+    let rows = "- {model_name: emb, model_info: {id: first}, litellm_params: {model: huggingface/org/a, weight: 0, mock_response: [1]}}
+- {model_name: emb, model_info: {id: private, team_id: blue}, litellm_params: {model: huggingface/org/b, weight: 1, mock_response: [2]}}
+- {model_name: emb, model_info: {id: last}, litellm_params: {model: huggingface/org/c, weight: 1, mock_response: [3]}}";
+    let app = catalog_app(rows, "", "{}");
+    assert_mock(app, adapters::TEXT, "last", &[3.0_f64]).await;
+}
+
+#[tokio::test]
 async fn routing_group_resolves_a_members_team_public_name() {
     let global = GLOBAL
         .replace("emb-*", "served")
