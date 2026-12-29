@@ -60,7 +60,8 @@ upstream:
       - '{"type":"response.output_item.added","sequence_number":1,"output_index":0,"item":{"type":"message","id":"msg_turn_one","status":"in_progress","role":"assistant","content":[]}}'
       - '{"type":"response.output_text.delta","sequence_number":2,"item_id":"msg_turn_one","output_index":0,"content_index":0,"delta":"Sev"}'
       - '{"type":"response.output_text.delta","sequence_number":3,"item_id":"msg_turn_one","output_index":0,"content_index":0,"delta":"en."}'
-      - '{"type":"response.completed","sequence_number":4,"response":{"id":"resp_turn_one","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_turn_one","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Seven.","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":6,"output_tokens":2,"total_tokens":8}}}'
+      # These counts yield the same cost in LiteLLM float arithmetic and betterlite decimal arithmetic.
+      - '{"type":"response.completed","sequence_number":4,"response":{"id":"resp_turn_one","object":"response","created_at":1741476542,"status":"completed","model":"gpt-4o","output":[{"type":"message","id":"msg_turn_one","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Seven.","annotations":[]}]}],"parallel_tool_calls":true,"tools":[],"tool_choice":"auto","usage":{"input_tokens":32,"output_tokens":2,"total_tokens":34}}}'
       - '[DONE]'
 compare:
   headers: [content-type]
