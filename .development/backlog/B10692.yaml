@@ -1,0 +1,13 @@
+id: B10692
+milestone: R2 bug fixes
+title: Pass gateway text completion headers to providers without putting credentials in chat JSON
+status: todo
+depends_on: [B10649]
+file: tasks/B10692-text-completion-headers.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null

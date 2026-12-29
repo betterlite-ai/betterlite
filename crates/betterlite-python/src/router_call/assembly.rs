@@ -10,6 +10,7 @@ use betterlite_router_ports::completion_ports::routing::ToolCallViews;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_router_ports::router_caches::RouterCaches;
+use betterlite_router_ports::router_source::{CallSource, draw_random};
 use betterlite_sdk::call_wrapper::ports::WrapperClock;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::router_call_contract::error::GenericError;
@@ -18,6 +19,7 @@ use betterlite_sdk::router_completion::RouterCompletion;
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_tokenizer::count::error::CountError;
 use tokio::runtime::Handle;
+use tokio::time::Instant;
 
 use self::ports::Wiring;
 use super::endpoints::{Services, provider};
@@ -76,7 +78,12 @@ pub(super) fn assemble(input: AssemblyInput) -> Result<Assembled, BuildError> {
         input.tool_calls.view(None),
     )
     .map_err(|source| BuildError::Endpoint(Box::new(source)))?;
-    let wiring = Wiring::new(input)?;
+    let session = Arc::clone(&registry.state);
+    let calls = CallSource {
+        clock: Box::new(Instant::now),
+        random: Box::new(move || draw_random(&session.executor)),
+    };
+    let wiring = Wiring::new(input, calls)?;
     let target = target()?;
     let completion = ports::completion::build(&wiring, target);
     wiring.state.summary.bind(&completion);
