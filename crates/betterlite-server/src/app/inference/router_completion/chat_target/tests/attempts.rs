@@ -4,17 +4,19 @@ use std::time::Duration;
 
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatResult, TextCallMode};
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::server::{serve, serve_each};
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::completion_chat_bridge::ChatEndpoint;
 use betterlite_provider::bedrock_dispatch::runtime::identity;
+use betterlite_provider::provider::Provider;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
+use betterlite_router::router_observations::logged::model_info_id;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
+use betterlite_secret_managers::secret_lookup::live::fake::{RecordingReader, live_with_reader};
 use futures_util::TryStreamExt as _;
 use rstest::rstest;
-use uuid::Uuid;
 
 use super::{
     ANSWER, FAILURE, answering, assert_bearer, attempt, delivery, failed_payload, installed,
@@ -101,9 +103,7 @@ async fn file_mapping_and_dispatch_use_the_same_generated_id() {
 #[tokio::test]
 async fn direct_call_keeps_the_file_id_without_model_info(#[case] extra: &str) {
     let upstream = answering();
-    let mut state = state_from("model_list: []\n", &BTreeMap::new());
-    let server = Arc::get_mut(&mut state).unwrap();
-    Arc::get_mut(&mut server.executor).unwrap().next_id = Uuid::nil;
+    let state = state_from("model_list: []\n", &BTreeMap::new());
     let chat = target(&state);
     let mut request: RequestMap = serde_json::from_str(&format!(
         r#"{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"direct-key",
@@ -112,13 +112,7 @@ async fn direct_call_keeps_the_file_id_without_model_info(#[case] extra: &str) {
     ))
     .unwrap();
     let id = chat.picker.pick(&request).unwrap().model_id;
-    let deployments = RequestMap::from([
-        (id, Json::Text("provider-file".to_owned())),
-        (
-            Uuid::nil().to_string(),
-            Json::Text("dispatch-file".to_owned()),
-        ),
-    ]);
+    let deployments = RequestMap::from([(id, Json::Text("provider-file".to_owned()))]);
     let files = RequestMap::from([("file-1".to_owned(), Json::Object(deployments))]);
     request.insert("model_file_id_mapping".to_owned(), Json::Object(files));
     let handle = logging(0.0);
@@ -134,9 +128,103 @@ async fn direct_call_keeps_the_file_id_without_model_info(#[case] extra: &str) {
     let sent = upstream.finish().unwrap();
     assert!(sent.body.contains(r#""file_id":"file-1""#));
     assert!(!sent.body.contains("provider-file"));
-    assert!(!sent.body.contains("dispatch-file"));
     let logged = handle.state.lock().unwrap();
     assert_eq!(logged.litellm_params.get("model_info"), Some(&expected));
+}
+
+#[rstest]
+#[case::bare("gigachat")]
+#[case::qualified("gigachat/GigaChat-2")]
+#[tokio::test]
+async fn direct_dispatch_keeps_the_gateway_deployment_id(#[case] model: &str) {
+    let state = state_from("model_list: []\n", &BTreeMap::new());
+    let chat = target(&state);
+    let mut request: RequestMap = serde_json::from_str(&format!(
+        r#"{{"model":"{model}","api_base":"https://gigachat.devices.sberbank.ru/api/v1"}}"#
+    ))
+    .unwrap();
+    let expected = generate_model_id(model, &request);
+    let mut repeated = request.clone();
+    let first = chat.picker.prepare_dispatch(&mut request).unwrap();
+    let second = chat.picker.prepare_dispatch(&mut repeated).unwrap();
+    assert_eq!(Provider::slug(&first), "gigachat");
+    assert_eq!(first.model_id, expected);
+    assert_eq!(second.model_id, expected);
+    assert_eq!(model_info_id(&request), Some(expected.as_str()));
+    assert_eq!(model_info_id(&repeated), Some(expected.as_str()));
+}
+
+#[tokio::test]
+async fn direct_calls_reuse_the_gateways_uploaded_image() {
+    let headers = [("content-type", "application/json")];
+    let upload = reply("200 OK", &headers, r#"{"id":"image-1"}"#);
+    let answer = reply("200 OK", &headers, ANSWER);
+    let upstream = serve_each(vec![upload, answer.clone(), answer]).unwrap();
+    let state = state_from("model_list: []\n", &BTreeMap::new());
+    state
+        .shared
+        .live_secrets
+        .environment
+        .lock()
+        .await
+        .insert("GIGACHAT_ACCESS_TOKEN".to_owned(), "fixture".to_owned());
+    let chat = target(&state);
+    let mut request: RequestMap = serde_json::from_str(
+        r#"{"model":"gigachat/GigaChat-2","timeout":3,"messages":[{"role":"user","content":[
+        {"type":"text","text":"Describe this image"},
+        {"type":"image_url","image_url":{"url":"data:image/png;base64,YWJj"}}]}]}"#,
+    )
+    .unwrap();
+    let base = format!("http://{}/api/v1", upstream.address);
+    request.insert("api_base".to_owned(), Json::Text(base));
+    chat.call(request.clone(), None).await.unwrap();
+    chat.call(request, None).await.unwrap();
+    let sent = upstream.finish().unwrap();
+    let [file, first, second] = sent.as_slice() else {
+        panic!("expected one upload and two chat requests");
+    };
+    assert_eq!(file.line, "POST /api/v1/files HTTP/1.1");
+    assert_eq!(first.line, "POST /api/v1/chat/completions HTTP/1.1");
+    assert_eq!(second.line, first.line);
+    assert!(first.body.contains(r#""attachments":["image-1"]"#));
+    assert!(second.body.contains(r#""attachments":["image-1"]"#));
+}
+
+#[tokio::test]
+async fn only_the_gateway_reads_the_live_bearer_for_each_direct_chat() {
+    let state = state_from("model_list: []\n", &BTreeMap::new());
+    let reader = Arc::new(RecordingReader::default());
+    let name = "GIGACHAT_ACCESS_TOKEN";
+    let hosted = Some(vec![name.to_owned()]);
+    let live = live_with_reader(Arc::clone(&reader), hosted, Arc::default());
+    let manager = live.lookup.manager.read().unwrap().clone();
+    *state.shared.live_secrets.lookup.manager.write().unwrap() = manager;
+    let chat = target(&state);
+    let answer = reply("200 OK", &[("content-type", "application/json")], ANSWER);
+    let upstream = serve_each(vec![answer.clone(), answer]).unwrap();
+    let request: RequestMap = serde_json::from_str(&format!(
+        r#"{{"model":"gigachat/GigaChat-2","api_base":"http://{}/api/v1","timeout":3,
+        "messages":[{{"role":"user","content":"hi"}}]}}"#,
+        upstream.address
+    ))
+    .unwrap();
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(name.to_owned(), "first".to_owned());
+    chat.call(request.clone(), None).await.unwrap();
+    assert_eq!(*reader.reads.lock().unwrap(), [name]);
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert(name.to_owned(), "second".to_owned());
+    chat.call(request, None).await.unwrap();
+    let sent = upstream.finish().unwrap();
+    assert_eq!(*reader.reads.lock().unwrap(), [name, name]);
+    assert!(sent[0].head.contains("Bearer first"));
+    assert!(sent[1].head.contains("Bearer second"));
 }
 
 #[tokio::test]
@@ -157,6 +245,10 @@ async fn direct_dispatch_bypasses_a_mock_with_the_generated_id() {
     let messages = serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
     request.insert("messages".to_owned(), messages);
     assert_eq!(chat.picker.pick(&request).unwrap().model_id, id);
+    let mut prepared = request.clone();
+    let selected = chat.picker.prepare_dispatch(&mut prepared).unwrap();
+    assert_ne!(selected.model_id, id);
+    assert_eq!(model_info_id(&prepared), Some(selected.model_id.as_str()));
     chat.call(request, None).await.unwrap();
     assert_bearer(upstream, "direct-key");
 }

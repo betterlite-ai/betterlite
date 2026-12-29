@@ -179,11 +179,7 @@ impl ChatTarget {
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
-        let mut deployment = self.pick(&request)?;
-        if model_info_id(&request).is_none() {
-            deployment.model_id = (self.client.calls.executor.next_id)().to_string();
-            set_direct_id(&mut request, &deployment.model_id);
-        }
+        let deployment = self.prepare_dispatch(&mut request)?;
         let calls = Arc::clone(&self.client.calls);
         let bridge = self.client.bridge();
         let deadline = Deadline(deployment.timeout);
@@ -210,6 +206,26 @@ impl ChatTarget {
             Attempt::Call => target.call(request, logging).await,
             Attempt::Retry => target.retry(request, logging).await,
         }
+    }
+
+    pub(super) fn prepare_dispatch(
+        &self,
+        request: &mut RequestMap,
+    ) -> Result<ChatDeployment, CallError> {
+        let mut deployment = self.pick(request)?;
+        if model_info_id(request).is_some() {
+            return Ok(deployment);
+        }
+        // Providers retain resources by deployment ID. Keep it stable and separate from configured mocks and TLS clients.
+        let startup = &self.client.calls.executor.deployments;
+        while startup
+            .iter()
+            .any(|row| row.model_id == deployment.model_id)
+        {
+            deployment.model_id.push(':');
+        }
+        set_direct_id(request, &deployment.model_id);
+        Ok(deployment)
     }
 }
 
