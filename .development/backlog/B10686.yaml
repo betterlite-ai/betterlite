@@ -1,0 +1,13 @@
+id: B10686
+milestone: R2 bug fixes
+title: "Preserve Runway speech 429 errors while hiding provider messages"
+status: todo
+depends_on: []
+file: tasks/B10686-runway-speech-proxy-errors.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
