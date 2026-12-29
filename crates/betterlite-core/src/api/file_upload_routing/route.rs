@@ -28,7 +28,8 @@ use crate::api::file_storage_service::service::{
 };
 use crate::api::file_upload_route::Purpose;
 use crate::api::managed_file_routes::provider::Provider;
-use crate::api::model_credentials::{CredentialSource, trusted_snapshot};
+use crate::api::model_credentials::CredentialSource;
+use crate::api::model_credentials::trusted_snapshot;
 
 pub const FILE_UPLOAD_CONTEXT: &str = "file upload";
 // LITELLM_DB_STORAGE_BACKEND_NAME spelled out, since a const cannot format the shared name in

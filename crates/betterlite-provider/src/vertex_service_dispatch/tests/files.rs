@@ -30,6 +30,7 @@ use futures_util::{StreamExt as _, stream};
 use http::Method;
 use http::header::{CONTENT_LENGTH, HeaderMap, HeaderValue};
 use rstest::rstest;
+use secrecy::SecretString;
 use uuid::Uuid;
 
 use super::{deployment, support::Fixture};
@@ -45,6 +46,36 @@ use crate::vertex_service_dispatch::{VertexServiceRequest, VertexServiceResult};
 const METADATA: &str = r#"{"id":"docs/litellm-vertex-files/f/1","name":"litellm-vertex-files/f","size":"42","timeCreated":"2024-01-01T00:00:00.000000Z"}"#;
 const ID: &str = "gs://docs/litellm-vertex-files/f";
 const DEADLINE: Duration = Duration::from_secs(8);
+
+#[tokio::test]
+async fn metadata_with_key_preserves_authorization_without_minting() {
+    let fixture = Fixture::new(&[(200, METADATA)]);
+    let mut entry = deployment("reader", "p");
+    entry.storage.buckets.deployment = Some("docs".to_owned());
+    entry.storage.api_key = Some(SecretString::from("provided"));
+    entry
+        .storage
+        .headers
+        .insert("Authorization".to_owned(), "Bearer provided".to_owned());
+    entry
+        .storage
+        .headers
+        .insert("x-goog-user-project".to_owned(), "billing".to_owned());
+    let read = ServiceOperation::File(FileOperation::Metadata(ID), DEADLINE);
+    fixture
+        .services()
+        .execute(
+            &OperationRequest::VertexService(VertexServiceRequest),
+            &PreparedRequest::VertexService(entry),
+            read,
+        )
+        .await
+        .unwrap();
+    let seen = fixture.transport.seen();
+    assert_eq!(seen[0].authorization, "Bearer provided");
+    assert_eq!(seen[0].billing.as_deref(), Some("billing"));
+    assert!(fixture.executor.loads().is_empty());
+}
 
 #[tokio::test]
 async fn metadata_and_delete_use_only_the_prepared_bucket() {
@@ -207,6 +238,10 @@ async fn jsonl_upload_applies_the_classifier_and_row_bindings(
     let operation = prepared_upload.unwrap();
     let mut entry = deployment("uploader", "p");
     entry.storage.buckets.deployment = Some("docs".to_owned());
+    entry
+        .storage
+        .headers
+        .insert("x-goog-user-project".to_owned(), "upload".to_owned());
     let prepared = PreparedRequest::VertexService(entry);
 
     let result = fixture
@@ -230,6 +265,7 @@ async fn jsonl_upload_applies_the_classifier_and_row_bindings(
         "https://storage.googleapis.com/upload/storage/v1/b/docs/o?uploadType=media&name="
     ));
     assert_eq!(calls[0].authorization, "Bearer tok-uploader");
+    assert_eq!(calls[0].billing.as_deref(), Some("upload"));
     let sent = std::str::from_utf8(&calls[0].body).unwrap();
     if passthrough {
         assert_eq!(sent, original);

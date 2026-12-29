@@ -156,15 +156,15 @@ impl FileReadDispatch for ServerReadDispatch {
         match target {
             ReadTarget::Compatible(read) => self.read_compatible(&read, operation).await,
             ReadTarget::Azure(_) => Err(ServerReadError::Unbuilt { config: "azure" }),
-            ReadTarget::Generic(read) if read.config == FileProviderConfig::VertexAi => {
-                let ReadOperation::Retrieve { file_id } = operation else {
-                    return Err(ServerReadError::Unbuilt {
-                        config: read.config.class_name(),
-                    });
-                };
+            ReadTarget::Generic(read)
+                if read.config == FileProviderConfig::VertexAi
+                    && let ReadOperation::Retrieve { file_id } = operation =>
+            {
                 let env = &self.environment;
-                let entry = VertexServicePrepared::files(&self.config, env, read.trusted, None)
+                let mut entry = VertexServicePrepared::files(&self.config, env, read.trusted, None)
                     .map_err(|error| vertex_error(error.status(), error))?;
+                entry.storage.api_key = read.api_key;
+                entry.storage.headers = read.headers;
                 let metadata = FileOperation::Metadata(file_id);
                 let client = &self.files.transport;
                 let call = vertex_file(&entry, metadata, &read.mode.timeout, client, &self.vertex);

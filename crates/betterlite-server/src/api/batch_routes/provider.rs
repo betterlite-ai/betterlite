@@ -11,7 +11,7 @@ use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteEr
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::batches::records::BatchObject;
-use betterlite_provider::vertex_service_dispatch::gateway::Gateway;
+use betterlite_provider::vertex_service_dispatch::gateway::Gateway as BatchTransport;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::Utc;
 
@@ -21,7 +21,7 @@ use crate::state::ServerState;
 // litellm.acancel_batch: the direct branches and the router's acancel_batch executor share this one cancel
 pub(super) struct ProviderCancel {
     settings: Settings,
-    transport: Gateway,
+    transport: BatchTransport,
     secrets: LiveSecrets,
     limits: ApiLimits,
 }

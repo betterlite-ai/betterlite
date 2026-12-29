@@ -7,7 +7,7 @@ use betterlite_core::api::batch_provider_read::http::DispatchFailure;
 use betterlite_core::api::batch_read_routes::input::read_input;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::batches::records::BatchObject;
-use betterlite_provider::vertex_service_dispatch::gateway::Gateway;
+use betterlite_provider::vertex_service_dispatch::gateway::Gateway as BatchTransport;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
 
@@ -17,7 +17,7 @@ use crate::state::ServerState;
 // litellm.aretrieve_batch: the direct branches and the router's aretrieve_batch executor share this one read
 pub(super) struct ProviderRead {
     settings: Settings,
-    transport: Gateway,
+    transport: BatchTransport,
     secrets: LiveSecrets,
     limits: ApiLimits,
 }

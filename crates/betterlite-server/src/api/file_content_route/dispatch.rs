@@ -80,19 +80,17 @@ impl FileContentDispatch for ContentDispatch {
         target: ContentTarget<'_, FileProviderConfig, ()>,
         operation: ContentOperation<'_>,
     ) -> Result<ContentReply, DispatchError> {
-        if let ContentTarget::Generic(content) = &target
-            && content.config == FileProviderConfig::VertexAi
-        {
-            let env = &self.environment;
-            let call = download(&self.config, env, &self.client, content, operation);
-            return Ok(call.await?);
-        }
         let connection = match target {
             ContentTarget::Compatible(content) => {
                 OpenedClient::Compatible(Box::new(compatible_client(&content)?))
             }
             ContentTarget::Azure(content) => {
                 OpenedClient::Azure(Box::new(open_azure(self, &content)?))
+            }
+            ContentTarget::Generic(content) if content.config == FileProviderConfig::VertexAi => {
+                let env = &self.environment;
+                let call = download(&self.config, env, &self.client, &content, operation);
+                return Ok(call.await?);
             }
             ContentTarget::Generic(content) if native_name(content.config, true).is_some() => {
                 let api_key = content.params.api_key;

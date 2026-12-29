@@ -22,9 +22,10 @@ use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::RouteCatalog;
-use crate::api::batch_create_route::tests::routed_state;
-use crate::api::file_content_route::catalog::ConfigCatalog;
+use crate::api::file_content_route::catalog::{ConfigCatalog, vertex_fields};
 use crate::routes::tests::{router, state_in};
+use crate::state::ServerState;
+use std::sync::Arc;
 
 const FILES: &str = include_str!(
     "../../../../../tools/oracle/cases/api/vertex-services/native-file-lifecycle.yaml"
@@ -50,12 +51,16 @@ struct Deployments {
 
 fn app(source: &str, address: &str) -> Router {
     let (case, _) = parse_view::<Scenario>(&source.replace("{{upstream}}", address)).unwrap();
+    router(boot(&case), Router::new(), Router::new())
+}
+
+fn boot(case: &Scenario) -> Arc<ServerState> {
     let config = ConfigLoader {
         lookup: case.env.clone(),
     }
     .load(&case.config)
     .unwrap();
-    let state = state_in(&config, case.env);
+    let state = state_in(&config, case.env.clone());
     if !config.model_list.is_empty() {
         let shared = &state.shared;
         let construction =
@@ -70,7 +75,7 @@ fn app(source: &str, address: &str) -> Router {
                 .install(ProxyRouter::build(parts).unwrap())
         );
     }
-    router(state, Router::new(), Router::new())
+    state
 }
 
 async fn call(gateway: Router, request: Request<Body>, status: StatusCode) -> String {
@@ -90,17 +95,21 @@ async fn upstream(server: Serving) -> Captured {
 
 #[tokio::test]
 async fn catalogs_resolve_the_same_deployment_without_exporting_its_account() {
-    let config = ConfigLoader {lookup:BTreeMap::new()}.load(r#"
+    let config = r#"
 general_settings: {master_key: sk-test}
 model_list:
   - model_name: north
     litellm_params: {model: vertex_ai/gemini-2.5-flash, api_base: "https://same.example", vertex_credentials: n.json, gcs_bucket_name: alpha}
-    model_info: {id: first}
+    model_info: {id: first, supported_environments: [development]}
   - model_name: south
     litellm_params: {model: vertex_ai/gemini-2.5-flash, api_base: "https://same.example", vertex_credentials: s.json, gcs_bucket_name: beta}
     model_info: {id: second}
-"#).unwrap();
-    let server = routed_state(&config);
+"#;
+    let case = Scenario {
+        config: config.to_owned(),
+        env: BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned())]),
+    };
+    let server = boot(&case);
     let list = RouteCatalog { server: &server };
     let fields = list
         .credentials_with_provider("south", None)
@@ -118,7 +127,16 @@ model_list:
         .credentials_with_provider("second", None)
         .unwrap()
         .unwrap();
-    assert_eq!(selected[SLOT], Json::Text("1".to_owned()));
+    assert_eq!(files.router.catalog_snapshot().models.len(), 1);
+    assert_eq!(selected[SLOT], Json::Text("second".to_owned()));
+    let private = vertex_fields(&server.shared, "second").unwrap();
+    assert_eq!(
+        private["vertex_credentials"],
+        Json::Text("s.json".to_owned())
+    );
+    assert_eq!(private["gcs_bucket_name"], Json::Text("beta".to_owned()));
+    assert!(vertex_fields(&server.shared, "first").is_err());
+    assert!(vertex_fields(&server.shared, "south").is_err());
     assert!(!selected.contains_key("vertex_credentials"));
     assert!(
         files
@@ -126,6 +144,31 @@ model_list:
             .unwrap()
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn named_account_overrides_the_inline_bucket_on_the_selected_deployment() {
+    let config = "
+general_settings: {master_key: sk-test}
+credential_list:
+  - credential_name: account
+    credential_info: {}
+    credential_values: {vertex_credentials: {project_id: team}, gcs_bucket_name: shared}
+model_list:
+  - model_name: south
+    litellm_params: {model: vertex_ai/gemini-2.5-flash, litellm_credential_name: account, vertex_credentials: inline.json, gcs_bucket_name: beta}
+    model_info: {id: south-id}
+";
+    let server = boot(&Scenario {
+        config: config.to_owned(),
+        env: BTreeMap::new(),
+    });
+    let fields = vertex_fields(&server.shared, "south-id").unwrap();
+    assert_eq!(
+        fields["vertex_credentials"],
+        Json::Text(r#"{"project_id": "team"}"#.to_owned())
+    );
+    assert_eq!(fields["gcs_bucket_name"], Json::Text("shared".to_owned()));
 }
 
 fn explicit_vertex() -> String {

@@ -1,4 +1,5 @@
 use super::{Failure, ServerState, internal};
+use crate::api::file_content_route::catalog::file_snapshot;
 use crate::api::managed_file_routes::native::vertex_file;
 use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, native_name};
 use crate::server::chat_setup::vertex_embedding::{media_clock, vertex_credential_cache};
@@ -13,8 +14,9 @@ use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::assistant_read_delete::sdk_dispatch::NoSources;
 use betterlite_core::api::executed_batch_input::provider::HttpGetter;
+use betterlite_core::api::file_provider_write::ConfigUpload;
 use betterlite_core::api::file_provider_write::{
-    ConfigUpload, DeleteTarget, FileWriteProviders, ProviderCall, UploadTarget,
+    DeleteTarget, FileWriteProviders, ProviderCall, UploadTarget,
 };
 use betterlite_core::api::vertex_service_bindings::BatchProjection;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
@@ -198,22 +200,25 @@ impl Providers<'_> {
     async fn vertex(&self, upload: ConfigUpload<'_, Self>) -> Result<FileObject, Failure> {
         let config = &self.0.config;
         let shared = &self.0.shared;
-        let fields = upload.params.credentials.as_ref();
+        let mut snapshot = upload.params.credentials.clone().unwrap_or_default();
+        file_snapshot(shared, &mut snapshot).map_err(internal)?;
+        let fields = Some(&snapshot);
         let base = upload.api_base.map(str::to_owned);
-        let entry = VertexServicePrepared::files(config, &shared.environment, fields, base)
+        let mut entry = VertexServicePrepared::files(config, &shared.environment, fields, base)
             .map_err(internal)?;
+        entry.storage.api_key = upload.api_key.cloned();
+        entry.storage.headers = upload.headers.into_iter().collect();
         let data = upload.data.file;
         let file = FileData::Tuple3 {
             filename: data.filename,
             content: FileBody::Bytes(data.data),
             content_type: data.content_type,
         };
+        let model = snapshot.values.get("model");
         let request = FileRequest {
             file: &file,
             purpose: upload.data.purpose,
-            deployment_model: fields
-                .and_then(|snapshot| snapshot.values.get("model"))
-                .map(|model| model.expose_secret()),
+            deployment_model: model.map(|key| key.expose_secret()),
             passthrough: upload.params.passthrough.unwrap_or_default(),
             custom_endpoint: entry.custom_endpoint,
         };
@@ -230,24 +235,17 @@ impl Providers<'_> {
         deps: GcsDeps<'_>,
     ) -> Result<FileOperation<'file>, Failure> {
         let config = &self.0.config;
-        let fetcher = Fetcher::new(
-            self.0.shared.client.clone(),
-            user_urls(config),
-            config.sections.image_url_download.max_download_size_mb,
-            media_clock(),
-        )
-        .map_err(internal)?;
-        let cache = DualLocalCache::with_clock(media_clock()).map_err(internal)?;
-        let rows = BatchRows {
-            projection: BatchProjection {
-                limits: ApiLimits::default(),
-                cache: &cache,
-            },
-            gcs: Some(deps),
-        };
-        let lookup = CatalogLookup {
-            catalog: Arc::clone(&self.0.shared.model_cost.load().catalog),
-        };
+        let client = self.0.shared.client.clone();
+        let size = config.sections.image_url_download.max_download_size_mb;
+        let fetcher =
+            Fetcher::new(client, user_urls(config), size, media_clock()).map_err(internal)?;
+        let cache = &DualLocalCache::with_clock(media_clock()).map_err(internal)?;
+        let limits = ApiLimits::default();
+        let projection = BatchProjection { limits, cache };
+        let gcs = Some(deps);
+        let rows = BatchRows { projection, gcs };
+        let catalog = Arc::clone(&self.0.shared.model_cost.load().catalog);
+        let lookup = CatalogLookup { catalog };
         let context = RowContext {
             mappers: &rows,
             fetcher: &fetcher,
@@ -258,8 +256,7 @@ impl Providers<'_> {
             support: &lookup,
             modify_params: true,
         };
-        prepare_upload(request, Uuid::new_v4(), &context)
-            .await
-            .map_err(internal)
+        let prepared = prepare_upload(request, Uuid::new_v4(), &context).await;
+        prepared.map_err(internal)
     }
 }

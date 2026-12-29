@@ -27,9 +27,7 @@ use betterlite_vertex::vertex_files::{
     selection::{BatchJsonlFiles, SelectedUpload, select_upload},
     targets::{ReadTarget, read_url, upload_url},
 };
-use betterlite_vertex::vertex_gcs_access::bucket::{
-    BucketCandidates, GCS_BATCH_BUCKET_ENV, GCS_BUCKET_ENV,
-};
+use betterlite_vertex::vertex_gcs_access::bucket::{self, BucketCandidates};
 use futures_util::StreamExt as _;
 use http::{HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -41,6 +39,8 @@ pub struct Storage {
     pub buckets: BucketCandidates,
     pub trusted: TrustedModelCredentials,
     pub account: Option<SecretString>,
+    pub api_key: Option<SecretString>,
+    pub headers: BTreeMap<String, String>,
 }
 pub struct BatchRows<'call> {
     pub projection: BatchProjection<'call>,
@@ -55,10 +55,8 @@ impl RowMappers for BatchRows<'_> {
         normalize_roles(&messages)
     }
     fn gcs_deps(&self) -> Option<GcsDeps<'_>> {
-        self.gcs.as_ref().map(|deps| GcsDeps {
-            transport: deps.transport,
-            tokens: deps.tokens,
-        })
+        let &GcsDeps { transport, tokens } = self.gcs.as_ref()?;
+        Some(GcsDeps { transport, tokens })
     }
 }
 pub enum FileOperation<'call> {
@@ -115,6 +113,7 @@ impl FileOperation<'_> {
         deployment: &VertexServicePrepared,
     ) -> Result<(Method, String, RequestBody), VertexFilesError> {
         let storage = &deployment.storage;
+        let metadata = |id| read_url(id, &storage.buckets, &storage.trusted, ReadTarget::Metadata);
         match self {
             Self::Upload(mut request, id, body) => {
                 request.custom_endpoint = deployment.custom_endpoint;
@@ -122,15 +121,8 @@ impl FileOperation<'_> {
                 let url = upload_url(&request, base, &storage.buckets, id)?;
                 Ok((Method::POST, url, body))
             }
-            Self::Metadata(id) | Self::Delete(id) => {
-                let url = read_url(id, &storage.buckets, &storage.trusted, ReadTarget::Metadata)?;
-                let method = if matches!(self, Self::Delete(_)) {
-                    Method::DELETE
-                } else {
-                    Method::GET
-                };
-                Ok((method, url, RequestBody::Empty))
-            }
+            Self::Metadata(id) => Ok((Method::GET, metadata(id)?, RequestBody::Empty)),
+            Self::Delete(id) => Ok((Method::DELETE, metadata(id)?, RequestBody::Empty)),
         }
     }
 }
@@ -143,8 +135,8 @@ pub async fn run_file<Transport: CacheTransport, Fetch>(
 ) -> Result<VertexServiceResult, NativeError> {
     let (method, url, body) = operation.target(deployment)?;
     let request = EnvironmentRequest {
-        headers: BTreeMap::new(),
-        api_key: None,
+        headers: deployment.storage.headers.clone(),
+        api_key: deployment.storage.api_key.as_ref(),
         credentials: deployment.credentials.as_deref(),
         project: deployment.project.as_deref(),
     };
@@ -161,10 +153,9 @@ pub async fn run_file<Transport: CacheTransport, Fetch>(
     if method == Method::DELETE {
         return Ok(VertexServiceResult::Deleted(deleted_file(Some(&url))));
     }
-    let shape = if method == Method::POST {
-        MetadataShape::Upload
-    } else {
-        MetadataShape::Retrieve
+    let shape = match method {
+        Method::POST => MetadataShape::Upload,
+        _ => MetadataShape::Retrieve,
     };
     let file = decode_vertex_file_metadata(&response.body, shape, services.local)?;
     Ok(VertexServiceResult::File(Box::new(file)))
@@ -189,18 +180,15 @@ impl VertexServicePrepared {
         let legacy = "allow_legacy_cloud_file_ids";
         let account = field("vertex_credentials")
             .or_else(|| environment.get("VERTEXAI_CREDENTIALS").cloned());
-        deployment.storage = Storage {
-            account: account.map(SecretString::from),
-            buckets: BucketCandidates {
-                deployment: field("gcs_bucket_name"),
-                deployment_alias: field("bucket_name"),
-                batch_environment: environment.get(GCS_BATCH_BUCKET_ENV).cloned(),
-                environment: environment.get(GCS_BUCKET_ENV).cloned(),
-            },
-            trusted: frozen_mapping(
-                field(legacy).map(|value| (legacy.to_owned(), TrustedValue::Text(value))),
-            ),
+        deployment.storage.account = account.map(SecretString::from);
+        deployment.storage.buckets = BucketCandidates {
+            deployment: field("gcs_bucket_name"),
+            deployment_alias: field("bucket_name"),
+            batch_environment: environment.get(bucket::GCS_BATCH_BUCKET_ENV).cloned(),
+            environment: environment.get(bucket::GCS_BUCKET_ENV).cloned(),
         };
+        let flag = field(legacy).map(|value| (legacy.to_owned(), TrustedValue::Text(value)));
+        deployment.storage.trusted = frozen_mapping(flag);
         Ok(deployment)
     }
 }

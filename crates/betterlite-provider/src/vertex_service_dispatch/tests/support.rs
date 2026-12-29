@@ -38,6 +38,7 @@ pub(super) struct Recorded {
     pub(super) query: Vec<(String, String)>,
     pub(super) authorization: String,
     pub(super) sensitive: bool,
+    pub(super) billing: Option<String>,
     pub(super) body: Vec<u8>,
     pub(super) deadline: Duration,
     // true when the call went through the SSRF-checked GET rather than the pooled client
@@ -81,6 +82,10 @@ impl CacheTransport for Scripted {
         };
         let (authorization, sensitive) = bearer(&request.headers);
         let reply = self.answer(Recorded {
+            billing: request
+                .headers
+                .get("x-goog-user-project")
+                .map(|v| v.to_str().unwrap().to_owned()),
             method: request.method,
             url: request.url.to_string(),
             query: request.query,
@@ -103,6 +108,7 @@ impl ProtectedGet for Scripted {
     ) -> impl Future<Output = Result<UpstreamResponse, VertexBatchCreateError>> + Send {
         let (authorization, sensitive) = bearer(headers);
         let reply = self.answer(Recorded {
+            billing: None,
             method: Method::GET,
             url: url.to_owned(),
             query: Vec::new(),

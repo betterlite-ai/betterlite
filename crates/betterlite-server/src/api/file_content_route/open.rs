@@ -26,9 +26,11 @@ use secrecy::SecretString;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
+use super::catalog::file_snapshot;
 use super::dispatch::{ContentDispatch, DispatchError};
 use super::ports::{ContentOpener, OpenCall, OpenFailure, OpenedContent};
 use crate::state::ServerState;
+use crate::state::shared::Shared;
 
 pub(super) mod environment;
 mod opened;
@@ -40,6 +42,7 @@ pub(in crate::api) struct NoCache;
 pub(in crate::api) struct NoMaterializer;
 
 pub(crate) struct ProductionOpener {
+    shared: Arc<Shared>,
     client: ProxiedClient,
     environment: BTreeMap<String, String>,
     config: Arc<Config>,
@@ -60,6 +63,7 @@ impl ProductionOpener {
         Self {
             client: state.shared.client.clone(),
             environment,
+            shared: Arc::clone(&state.shared),
             config: Arc::new(state.config.clone()),
             api_key: settings.api_key.clone(),
             api_base: settings.api_base.clone(),
@@ -107,7 +111,11 @@ impl ProductionOpener {
 
 #[async_trait]
 impl ContentOpener for ProductionOpener {
-    async fn open(&self, call: OpenCall) -> Result<OpenedContent, OpenFailure> {
+    async fn open(&self, mut call: OpenCall) -> Result<OpenedContent, OpenFailure> {
+        if let Some(snapshot) = &mut call.trusted {
+            file_snapshot(&self.shared, snapshot)
+                .map_err(|error| OpenFailure::Failure(error.to_string()))?;
+        }
         let known_models = BTreeSet::new();
         let custom_providers = BTreeSet::new();
         let model_cost = self.model_cost.load();
