@@ -437,7 +437,23 @@ async fn upload_one_bearer() {
     let entry = regional_entry("GigaChat-2", &base, runtime);
     send_image(&entry, IMAGE).await.unwrap();
     assert_eq!(reader.reads(TOKEN), 1);
+    assert_eq!(reader.reads(BASE), 0);
     check_pair(&server.finish().unwrap(), "Bearer first", "file-a");
+}
+
+#[tokio::test]
+async fn supplied_endpoint_needs_no_live_fallback() {
+    let (runtime, reader) = rotating_runtime(&[(BASE, &["https://ignored.example"])]);
+    let live = live_call(
+        &runtime.secrets,
+        &runtime.keys,
+        None,
+        Some("https://chosen.example"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(live.base, None);
+    assert_eq!(reader.reads(BASE), 0);
 }
 
 #[tokio::test]
@@ -459,34 +475,50 @@ async fn multiple_images_without_a_key() {
     assert_eq!(chat.messages[0].attachments, ["file-a", "file-b"]);
 }
 
+#[rstest]
+#[case::explicit(false)]
+#[case::environment(true)]
 #[tokio::test]
-async fn standalone_uploads_cannot_reuse_another_accounts_file() {
-    let (server, base) = upstream(&[FILE_A, FILE_B]);
-    let (runtime, reader) = rotating_runtime(&[(TOKEN, &["first", "second"])]);
+async fn standalone_uploads_cannot_reuse_another_accounts_file(#[case] environment: bool) {
+    let (server, base) = upstream(&[FILE_A, FILE_B, r#"{"id":"file-c"}"#]);
+    let (runtime, reader) =
+        rotating_runtime(&[(TOKEN, &["first", "second", "third"]), (BASE, &[&base])]);
+    let supplied = (!environment).then_some(base.as_str());
+    let live = live_call(&runtime.secrets, &runtime.keys, None, supplied)
+        .await
+        .unwrap();
     let settings = GigachatFilesSettings {
-        api_base: Some(&base),
-        api_base_env: None,
-        credentials: None,
+        api_base: supplied,
+        api_base_env: live.base.as_deref(),
+        credentials: live.key.as_ref(),
     };
     let uploader = runtime.uploader("same", &settings);
     let image = "data:image/png;base64,YQ==";
     let first = uploader.upload(image).await;
-    let second = uploader.upload(image).await;
+    let second = uploader.upload("data:image/png;base64,Yg==").await;
+    let third = uploader.upload(image).await;
     assert_eq!(first.as_deref(), Some("file-a"));
     assert_eq!(second.as_deref(), Some("file-b"));
-    assert_eq!(reader.reads(TOKEN), 2);
+    assert_eq!(third.as_deref(), Some("file-c"));
+    assert_eq!(reader.reads(TOKEN), 3);
+    assert_eq!(reader.reads(BASE), usize::from(environment));
+    assert!(runtime.uploaders.lock().unwrap().is_empty());
     let sent = server.finish().unwrap();
     check_post(&sent[0], "/files", "Bearer first");
     check_post(&sent[1], "/files", "Bearer second");
+    check_post(&sent[2], "/files", "Bearer third");
 }
 
+#[rstest]
+#[case::explicit(false)]
+#[case::environment(true)]
 #[tokio::test]
-async fn overlapping_attempts_keep_their_own_bearers() {
+async fn overlapping_attempts_keep_their_own_bearers(#[case] environment: bool) {
     let (server, base) = upstream(&[FILE_B, FILE_A]);
     let (runtime, reader) = rotating_runtime(&[(TOKEN, &["first", "second"])]);
     let settings = GigachatFilesSettings {
-        api_base: None,
-        api_base_env: Some(&base),
+        api_base: (!environment).then_some(base.as_str()),
+        api_base_env: environment.then_some(base.as_str()),
         credentials: None,
     };
     let bearer = GigachatTokenBearer {
