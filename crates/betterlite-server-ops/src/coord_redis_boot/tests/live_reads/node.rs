@@ -12,7 +12,7 @@ use tokio::task::JoinSet;
 use tokio::time::sleep;
 use tokio_util::codec::Framed;
 
-const INFO: &[u8] = b"$21\r\nredis_version:8.1.0\r\n\r\n";
+pub(super) const INFO: &[u8] = b"$21\r\nredis_version:8.1.0\r\n\r\n";
 
 pub(super) async fn await_command(
     listener: &TcpListener,
@@ -36,10 +36,16 @@ pub(super) async fn stall_startup_pings(listener: &TcpListener) {
     info.send(INFO.to_vec()).await.unwrap();
     let mut first = await_command(listener, "PING").await;
     let mut second = await_command(listener, "PING").await;
-    assert!(first.next().await.is_none());
-    assert!(second.next().await.is_none());
-    let mut fallback = await_command(listener, "PING").await;
-    fallback.send(b"+PONG\r\n".to_vec()).await.unwrap();
+    let (frame, mut fallback) = match first.next().await {
+        Some(frame) => (frame, first),
+        None => (second.next().await.unwrap(), second),
+    };
+    assert_eq!(
+        from_redis_value::<Vec<String>>(frame.unwrap()).unwrap(),
+        ["PING"]
+    );
+    sleep(Duration::from_millis(100)).await;
+    fallback.send(b"+LATE\r\n+PONG\r\n".to_vec()).await.unwrap();
 }
 
 struct Session {
@@ -161,17 +167,13 @@ pub(super) async fn fill_store(transport: &RedisTransport, prefix: &str, count: 
 }
 
 pub(super) async fn answer_slots(listener: &TcpListener, reply: &str) {
-    let mut session = await_command(listener, "PING").await;
-    loop {
-        session.send(b"+PONG\r\n".to_vec()).await.unwrap();
-        let frame = session.next().await.unwrap().unwrap();
-        let args = from_redis_value::<Vec<String>>(frame).unwrap();
-        if args == ["PING"] {
-            continue;
-        }
-        assert_eq!(args, ["CLUSTER", "SLOTS"]);
-        break;
-    }
+    let mut session = await_command(listener, "READONLY").await;
+    session.send(b"+OK\r\n".to_vec()).await.unwrap();
+    let frame = session.next().await.unwrap().unwrap();
+    assert_eq!(
+        from_redis_value::<Vec<String>>(frame).unwrap(),
+        ["CLUSTER", "SLOTS"]
+    );
     session.send(reply.as_bytes().to_vec()).await.unwrap();
 }
 

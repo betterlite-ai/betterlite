@@ -1,5 +1,4 @@
 use std::error::Error;
-use std::mem;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,13 +8,16 @@ use betterlite_redis::cache_primitives::version::parse_major_version;
 use betterlite_redis::list_operations::{RedisListOperations, RedisListOperationsSettings};
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache_admin::RedisAdminError;
-use betterlite_redis::redis_cache_admin::RedisCacheAdmin;
+use betterlite_redis::redis_cache_admin::RedisAdminError::{SentinelDiscovery, StartupConnection};
+use betterlite_redis::redis_cache_admin::{RedisCacheAdmin, health::ping_commands};
 use betterlite_redis::redis_cache_values::{RedisCacheValues, RedisCacheValuesSettings};
+use betterlite_redis::redis_client_reuse::error::{ClientReuseError, InitializationError};
 use betterlite_redis::redis_client_reuse::{
-    breaker_gate::BreakerGate, error::InitializationError, service_event::ServiceEvent,
-    service_hooks::ServiceHooks, transport::RedisTransport,
+    breaker_gate::BreakerGate, service_event::ServiceEvent, service_hooks::ServiceHooks,
+    transport::RedisTransport,
 };
 use betterlite_redis::redis_counters::RedisCounters;
+use betterlite_redis::redis_live_client::LiveClientError::NoSentinelMaster;
 use betterlite_router::redis_failure_policy::{RedisFailurePolicy, gate::PolicyGate};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
@@ -47,9 +49,6 @@ pub struct AdminPing;
 #[async_trait]
 impl UsageRedisProbe for AdminPing {
     async fn ping(&self, redis: &RedisCache) -> Result<bool, RedisAdminError> {
-        // Let a timed-out startup probe release its socket before the fallback reuses the client.
-        let mut startup = mem::take(&mut *redis.transport.startup.lock().await);
-        let _completed = startup.join_next().await;
         redis.admin.ping(None).await
     }
 }
@@ -243,12 +242,19 @@ pub(super) fn assemble(
 pub(super) async fn setup_health_pings(cache: &RedisCache, probe: RedisTransport) {
     // The transport owns the probe until shutdown. Other operations share its resolved target without waiting for PING.
     let hooks = Arc::clone(&cache.hooks);
-    let background = Box::pin(async move {
-        if let Err(error) = probe.health_ping(hooks.as_ref()).await {
-            failure(hooks.as_ref(), "async_ping", "Async", &error);
-        }
+    cache.transport.startup.lock().await.spawn(async move {
+        let error = match probe.async_client().await {
+            Ok(client) => {
+                let _reply = ping_commands(&client, hooks.as_ref(), None).await;
+                return;
+            }
+            Err(ClientReuseError::Initialization(_)) => return,
+            Err(ClientReuseError::Live(NoSentinelMaster { .. })) => SentinelDiscovery,
+            Err(_source) => StartupConnection,
+        };
+        failure(hooks.as_ref(), "async_ping", "Async", &error);
     });
-    if let Err(error) = cache.transport.start_probes(background).await {
+    if let Err(error) = cache.transport.sync_startup_ping().await {
         failure(cache.hooks.as_ref(), "redis_sync_ping", "Sync", &error);
     }
 }

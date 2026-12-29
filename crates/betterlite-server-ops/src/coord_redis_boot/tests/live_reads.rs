@@ -320,12 +320,12 @@ async fn live_usage_copy_keeps_the_manager_selected_cluster_nodes() {
     assert_eq!(reader.reads.lock().unwrap().as_slice(), [name]);
 }
 
-async fn assert_build_deadline<F, T>(listener: TcpListener, handshake: &str, build: F)
+async fn assert_build_deadline<F, T>(listener: TcpListener, build: F)
 where
     F: Future<Output = Result<T, CoordRedisError>>,
 {
     let seed = async {
-        let mut connection = await_command(&listener, handshake).await;
+        let mut connection = await_command(&listener, "READONLY").await;
         let mut workers = JoinSet::new();
         workers.spawn_blocking(|| {});
         timeout(Duration::from_millis(300), workers.join_next())
@@ -352,12 +352,9 @@ where
 }
 
 #[rstest]
-#[case::ping(false, "PING")]
-#[case::readonly(true, "READONLY")]
-fn live_cluster_build_times_out_when_the_first_ping_goes_unanswered(
-    #[case] replicas: bool,
-    #[case] handshake: &str,
-) {
+#[case::primary(false)]
+#[case::replicas(true)]
+fn live_cluster_build_times_out_when_the_handshake_goes_unanswered(#[case] replicas: bool) {
     let runtime = Builder::new_current_thread()
         .enable_all()
         .max_blocking_threads(1)
@@ -372,7 +369,7 @@ fn live_cluster_build_times_out_when_the_first_ping_goes_unanswered(
         let secrets = live_with_reader(manager(&[]), None, Arc::default());
         let wire = wiring();
         let build = warmed_usage_redis(&config, &wire, &secrets);
-        assert_build_deadline(listener, handshake, build).await;
+        assert_build_deadline(listener, build).await;
     });
 }
 
@@ -397,7 +394,7 @@ async fn live_buffer_propagates_the_manager_connect_timeout() {
     let config = settings(r#"{"general_settings":{"use_redis_transaction_buffer":true}}"#);
     let wire = wiring();
     let build = buffer_redis(&config.general_settings, None, &wire, &secrets);
-    assert_build_deadline(listener, "PING", build).await;
+    assert_build_deadline(listener, build).await;
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
         [

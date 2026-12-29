@@ -86,7 +86,7 @@ async fn live_denied_health_ping_keeps_the_socket_for_del(
 }
 
 #[tokio::test]
-async fn live_warm_ping_timeout_reopens_only_the_socket() {
+async fn live_warm_ping_timeout_preserves_the_target_and_discards_the_late_reply() {
     let (mut tasks, listener, secrets, reader) = rotating_pool().await;
     let mut wire = wiring();
     let failures = Arc::new(PingFailures::default());
@@ -102,10 +102,10 @@ async fn live_warm_ping_timeout_reopens_only_the_socket() {
     let serve = async {
         let mut held = await_command(&listener, "PING").await;
         await_warm_ping(&mut held).await;
-        // Keep the original socket open so only the client can force a reconnect.
-        let mut fresh = await_command(&listener, "PING").await;
-        fresh.send(b"+PONG\r\n".to_vec()).await.unwrap();
-        answer_held_ping(&mut fresh).await;
+        let frame = held.next().await.unwrap().unwrap();
+        assert_eq!(from_redis_value::<Vec<String>>(frame).unwrap(), ["PING"]);
+        held.send(b"+LATE\r\n+PONG\r\n".to_vec()).await.unwrap();
+        answer_held_ping(&mut held).await;
     };
     timeout(Duration::from_secs(3), join(build, serve))
         .await

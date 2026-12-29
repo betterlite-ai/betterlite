@@ -130,6 +130,7 @@ pub(super) async fn client_environment(
     for (field, source) in references {
         answers.insert(field.clone(), redis_text(secrets, source).await?);
     }
+    // Keep the selected manager answer in the copy, but discard stale environment nodes for explicit lists.
     if request.family == RedisCacheFamily::Cluster {
         let selected = match &request.overrides.startup_nodes {
             Some(StartupNodesInput::Text(nodes)) => Some(nodes.clone()),
@@ -227,7 +228,11 @@ pub(super) async fn inferred_request(
     Ok((request, references, args))
 }
 
-fn usage_overrides(params: &CoordinationRedisParams) -> Result<RedisOverrides, CoordRedisError> {
+// litellm hands RedisCache every model_dump field, so the cache's own namespace and flush size come from the block and the client never sees them.
+fn usage_cache_request(
+    params: &CoordinationRedisParams,
+    family: RedisCacheFamily,
+) -> Result<RedisCacheRequest, CoordRedisError> {
     let mut carried = params.clone();
     carried.password = None;
     carried.url = None;
@@ -253,15 +258,6 @@ fn usage_overrides(params: &CoordinationRedisParams) -> Result<RedisOverrides, C
     overrides
         .sentinel_password
         .clone_from(&params.sentinel_password);
-    Ok(overrides)
-}
-
-// litellm hands RedisCache every model_dump field, so the cache's own namespace and flush size come from the block and the client never sees them.
-fn usage_cache_request(
-    params: &CoordinationRedisParams,
-    family: RedisCacheFamily,
-) -> Result<RedisCacheRequest, CoordRedisError> {
-    let overrides = usage_overrides(params)?;
     Ok(RedisCacheRequest {
         overrides,
         family,

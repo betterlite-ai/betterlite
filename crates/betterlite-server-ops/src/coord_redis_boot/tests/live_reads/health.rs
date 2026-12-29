@@ -132,8 +132,11 @@ async fn live_sentinel_retry_hides_the_service_from_fallback_and_hooks() {
     assert!(lines.iter().all(|line| !line.message.contains(service)));
     let events = failures.0.lock().unwrap();
     assert_eq!(events.len(), 3);
-    assert_eq!(events[2].0, "async_ping");
-    assert!(events[2].1.contains("[REDACTED]"));
+    assert!(
+        events
+            .iter()
+            .any(|(call, message)| *call == "async_ping" && message.contains("[REDACTED]"))
+    );
     assert!(events.iter().all(|(_, message)| !message.contains(service)));
 }
 
@@ -173,7 +176,7 @@ async fn live_fallback_attaches_when_each_startup_ping_fits_the_response_timeout
 }
 
 #[tokio::test]
-async fn live_timed_out_startup_pings_release_their_sockets_before_fallback() {
+async fn live_fallback_handles_late_startup_replies_on_the_shared_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let startup = attached_fallback_failures(port);
@@ -182,7 +185,7 @@ async fn live_timed_out_startup_pings_release_their_sockets_before_fallback() {
         join(startup, stall_startup_pings(&listener)),
     )
     .await
-    .expect("both startup sockets must close before the fixture answers the fallback PING");
+    .expect("the fallback PING gets its own reply");
     let mut events = failures.0.lock().unwrap();
     events.sort_unstable();
     assert_eq!(events.len(), 2);

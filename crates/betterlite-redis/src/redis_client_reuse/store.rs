@@ -7,9 +7,11 @@ use tokio::sync::OnceCell;
 
 use super::error::ClientReuseError;
 use super::error::InitializationError;
+use super::transport::RedisTransport;
 use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::pool::PoolConfig;
 use crate::redis_connection_settings::model::settings::RedisConnectionSettings;
+use crate::redis_live_client::open::Primary;
 use crate::redis_live_client::{LiveAsyncClient, LiveClientFactory};
 use crate::request_batch::lock;
 
@@ -27,28 +29,39 @@ pub trait ClientInitializer: Send + Sync {
 }
 
 // An initialized redis-py client is cached before it connects, so a failed socket must not repeat manager reads.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ClientEntry {
-    pub target: OnceCell<AsyncTarget>,
-    pub(super) standalone: Mutex<Arc<OnceCell<LiveAsyncClient>>>,
+    pub target: Arc<OnceCell<AsyncTarget>>,
+    pub(super) primary: Primary,
     pub connection: Arc<OnceCell<LiveAsyncClient>>,
 }
 
 impl ClientEntry {
     pub(super) async fn open(
-        &self,
-        target: &AsyncTarget,
-        factory: &LiveClientFactory,
-    ) -> Result<LiveAsyncClient, ClientReuseError> {
-        let connection = if matches!(target.record, RedisClient::Cluster(_)) {
-            Arc::clone(&self.connection)
-        } else {
-            Arc::clone(&lock(&self.standalone))
-        };
-        let held = connection
-            .get_or_try_init(|| factory.open_async(&target.record, target.pool.as_ref()))
+        self: &Arc<Self>,
+        transport: &RedisTransport,
+        source: &dyn ClientInitializer,
+    ) -> Result<(LiveAsyncClient, &RedisClient), ClientReuseError> {
+        let target = self
+            .target
+            .get_or_try_init(|| async {
+                let client = source.resolve().await?;
+                let key = &transport.cache_key;
+                let mut entries = lock(&transport.store.entries);
+                if entries.pending.remove(key).is_some() {
+                    entries.insert_new(key.clone(), Arc::clone(self));
+                }
+                drop(entries);
+                Ok::<_, ClientReuseError>(client)
+            })
             .await?;
-        Ok(held.clone())
+        let limit = target.pool.as_ref().map(|pool| pool.max_connections);
+        let factory = &transport.factory;
+        let held = self
+            .connection
+            .get_or_try_init(|| factory.open(&target.record, limit, Some(&self.primary)))
+            .await?;
+        Ok((held.clone(), &target.record))
     }
 }
 
@@ -103,26 +116,6 @@ impl RedisClientStore {
         Ok(cell)
     }
 
-    pub(super) async fn resolve<'entry>(
-        &self,
-        key: &str,
-        entry: &'entry Arc<ClientEntry>,
-        source: &dyn ClientInitializer,
-    ) -> Result<&'entry AsyncTarget, ClientReuseError> {
-        entry
-            .target
-            .get_or_try_init(|| async {
-                let client = source.resolve().await?;
-                let mut entries = lock(&self.entries);
-                if entries.pending.remove(key).is_some() {
-                    entries.insert_new(key.to_owned(), Arc::clone(entry));
-                }
-                drop(entries);
-                Ok(client)
-            })
-            .await
-    }
-
     pub async fn get_or_open(
         &self,
         key: &str,
@@ -158,9 +151,11 @@ impl RedisClientStore {
         };
         // RedisCache.disconnect releases the sockets of an initialized client without evicting its target.
         if let Some(current) = entries.clients.get_mut(key)
-            && current.target.initialized()
+            && let Some(target) = current.target.get()
         {
-            *lock(&current.standalone) = Arc::default();
+            if !matches!(target.record, RedisClient::Cluster(_)) {
+                Arc::make_mut(current).connection = Arc::default();
+            }
             return;
         }
         entries.clients.remove(key);

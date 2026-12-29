@@ -18,4 +18,16 @@ deviations:
   - what: A successful credential-free HELLO 3 reply is accepted even if its proto field differs from 3.
     why: redis-rs handles the protocol handshake and treats a non-error HELLO response as success.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L705
+  - what: AdminPing shares the background health connection, so a stalled startup PING can delay the fallback probe even with spare capacity.
+    why: redis-rs owns connection health and reuse; betterlite does not rebuild redis-py's connection internals.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/proxy_server.py#L5933
+  - what: A standalone connection can be reused after a health PING returns NOAUTH, WRONGPASS or LOADING.
+    why: redis-rs owns connection health and reuse; betterlite does not rebuild redis-py's connection internals.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L1806-L1811
+  - what: Async cluster connections use the driver's RESP2 default for omitted or unsupported protocol versions and for REDIS_PROTOCOL=03.
+    why: redis-rs owns connection health and reuse; betterlite does not rebuild redis-py's connection internals.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L871-L874
+  - what: Authenticated async cluster connections accept a successful HELLO 3 AUTH reply even if the server advertises proto=2.
+    why: redis-rs owns connection health and reuse; betterlite does not rebuild redis-py's connection internals.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L871-L874
 kept_bugs: []
