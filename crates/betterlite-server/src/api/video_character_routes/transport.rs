@@ -54,11 +54,8 @@ impl<'call> Provider<'call> {
         filename: Option<&'call str>,
     ) -> Result<Self, VideoRouterError> {
         let id = name.parse().map_err(|error| failed(server, name, error))?;
-        let (key, base) = if deployment.is_some() {
-            (args.api_key.take(), args.api_base.take())
-        } else {
-            (None, None)
-        };
+        let key = args.api_key.take();
+        let base = deployment.and_then(|_id| args.api_base.take());
         let backend = match get_provider_video_config(None, id) {
             Ok(Some(Tag::OpenAi)) => Backend::OpenAi(key),
             Ok(Some(Tag::HostedVllm(_))) => {
@@ -66,8 +63,7 @@ impl<'call> Provider<'call> {
                 Backend::Hosted(SecretString::from(key_text))
             }
             Ok(Some(Tag::Azure)) => {
-                let azure_key = key.or_else(|| args.api_key.take());
-                azure_backend(server, index, azure_key, base.clone(), &args.extra).await?
+                azure_backend(server, index, key, base.clone(), &args.extra).await?
             }
             Ok(Some(Tag::Gemini | Tag::VertexAi | Tag::RunwayMl | Tag::FalAi) | None) => {
                 let source = VideoSelectionError::Unavailable {

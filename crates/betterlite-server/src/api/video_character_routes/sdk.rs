@@ -76,7 +76,10 @@ impl Calls {
         let upload = args.uploads.pop();
         let (filename, bytes) = upload.map(|file| (file.filename, file.bytes)).unzip();
         let index = deployment.and_then(|id| self.config_index(id, &fields));
-        let name = self.provider_name(&fields, index).to_owned();
+        let name = fields
+            .custom_llm_provider
+            .take()
+            .unwrap_or_else(|| DEFAULT_PROVIDER.to_owned());
         let provider = Provider::resolve(
             &self.server,
             &mut fields,
@@ -96,19 +99,6 @@ impl Calls {
             return None;
         }
         Some(index)
-    }
-
-    fn provider_name<'call>(
-        &'call self,
-        fields: &'call Arguments,
-        index: Option<usize>,
-    ) -> &'call str {
-        let configured = &self.server.config.sections.provider_resolution.deployments;
-        index
-            .and_then(|slot| configured.get(slot)?.as_deref())
-            .filter(|name| !name.is_empty())
-            .or(fields.custom_llm_provider.as_deref())
-            .unwrap_or(DEFAULT_PROVIDER)
     }
 
     async fn send(

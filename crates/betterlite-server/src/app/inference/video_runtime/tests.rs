@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::api::video_content_remix_routes::tests::captured;
+use crate::proxy_router::router::ProxyRouter;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::StatusCode;
@@ -17,9 +18,11 @@ use betterlite_http::proxy::multipart::{MultipartPart, encode};
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::serve;
+use betterlite_models::decisions::Json;
 use betterlite_openai::openai_video_identifiers::ids::{
     encode_character_id, encode_video_id_with_provider,
 };
+use betterlite_router_ports::proxy_router::parts::RouterParts;
 use rstest::rstest;
 use secrecy::SecretString;
 use std::time::Duration;
@@ -65,12 +68,16 @@ model_list:
 
 async fn boot(config: &Config) -> (Router, Arc<ServerState>) {
     let (chat, shared) = executor_and_shared(config, BTreeMap::new(), None);
-    assert!(
-        shared
-            .router
-            .install_from_config(config, false, RouterConstruction::default())
-            .unwrap()
-    );
+    let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
+    // Like lifespan::router_boot, install full model entries including their provider declarations.
+    let providers = &config.sections.provider_resolution.deployments;
+    for (row, provider) in parts.entries.iter_mut().zip(providers) {
+        if let Some(name) = provider {
+            row.litellm_params
+                .insert("custom_llm_provider".to_owned(), Json::Text(name.clone()));
+        }
+    }
+    assert!(shared.router.install(ProxyRouter::build(parts).unwrap()));
     application(config, chat, Arc::new(shared), &TaskTracker::new())
         .await
         .unwrap()
@@ -576,10 +583,11 @@ mod all_video_entries {
     }
 
     #[rstest]
-    #[case::first(false)]
-    #[case::second(true)]
+    #[case::first(false, false)]
+    #[case::second(true, false)]
+    #[case::provider_reload(true, true)]
     #[tokio::test]
-    async fn character_declaration(#[case] spare_first: bool) {
+    async fn character_declaration(#[case] spare_first: bool, #[case] reload: bool) {
         let answer = reply("200 OK", &[("content-type", "application/json")], CHARACTER);
         let server = serve(answer, Duration::ZERO).unwrap();
         let base = format!("http://{}", server.address);
@@ -590,9 +598,18 @@ mod all_video_entries {
         let index = usize::from(spare_first);
         source.model_list.insert(1_usize.abs_diff(index), spare);
         let mut providers = vec![None; 2];
-        *providers.get_mut(index).unwrap() = Some("azure".to_owned());
+        let initial = if reload { "openai" } else { "azure" };
+        *providers.get_mut(index).unwrap() = Some(initial.to_owned());
         source.sections.provider_resolution.deployments = providers;
-        let (app, _state) = boot(&source).await;
+        let (app, state) = boot(&source).await;
+        if reload {
+            let declarations = &mut source.sections.provider_resolution.deployments;
+            *declarations.get_mut(index).unwrap() = Some("azure".to_owned());
+            let (_other, replacement) = boot(&source).await;
+            let current = state.shared.router.get().unwrap();
+            *current.catalog.write().unwrap() =
+                replacement.shared.router.get().unwrap().catalog_snapshot();
+        }
         let response = app
             .oneshot(request(VideoCallKind::CreateCharacter))
             .await

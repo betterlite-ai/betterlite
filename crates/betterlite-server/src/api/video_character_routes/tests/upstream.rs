@@ -144,3 +144,44 @@ pub(super) async fn finish(server: Serving) -> Result<Captured, FixtureError> {
     tasks.spawn_blocking(move || server.finish());
     tasks.join_next().await.unwrap().unwrap()
 }
+
+#[tokio::test]
+async fn direct_character_key() {
+    use super::{CREATE, form, request, send};
+    use crate::routes::tests::state_in;
+    use axum::body::Body;
+    use axum::http::{Method, StatusCode};
+
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "application/json")], HERO),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let lookup = BTreeMap::from([
+        (
+            "HOSTED_VLLM_API_BASE".to_owned(),
+            format!("http://{}", upstream.address),
+        ),
+        ("HOSTED_VLLM_API_KEY".to_owned(), "server-key".to_owned()),
+    ]);
+    let loader = ConfigLoader { lookup };
+    let config = loader
+        .load("general_settings: {master_key: sk-test}")
+        .unwrap();
+    let server = state_in(&config, loader.lookup);
+    assert!(server.shared.router.get().is_none());
+    let app = router(server, Router::new(), Router::new());
+    let mut call = request(Method::POST, CREATE);
+    call.headers_mut()
+        .insert("custom-llm-provider", "hosted_vllm".parse().unwrap());
+    *call.body_mut() = Body::from(form(&[("name", "hero"), ("api_key", "caller-key")], true));
+    let _answer = send(app, call, StatusCode::OK).await;
+    let wire = finish(upstream).await.unwrap();
+    assert_eq!(wire.line, "POST /v1/videos/characters HTTP/1.1");
+    assert!(
+        wire.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer caller-key")
+    );
+    assert!(!wire.head.contains("server-key"));
+}
