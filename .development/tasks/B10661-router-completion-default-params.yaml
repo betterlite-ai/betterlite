@@ -12,6 +12,8 @@ description: >-
   Check the arguments recorded by the sync and async targets.
 scope:
   paths:
+    - "crates/betterlite-router-ports/src/completion_ports/fallbacks.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/tests/applied.rs"
     - "crates/betterlite-sdk/src/router_completion/tests/support.rs"
     - "crates/betterlite-sdk/src/router_completion.rs"
     - "crates/betterlite-sdk/src/router_completion/ports.rs"
