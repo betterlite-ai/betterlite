@@ -1,7 +1,9 @@
 import asyncio
 import json
+from collections.abc import Mapping
 from contextlib import closing
 from http import HTTPStatus
+from typing import Protocol, runtime_checkable
 
 import pytest
 import test_text_completion as text
@@ -148,6 +150,11 @@ class OpeningErrorHandler(text.TextHandler):
         self.wfile.write(body)
 
 
+@runtime_checkable
+class HasErrorHeaders(Protocol):
+    headers: Mapping[str, str] | None
+
+
 @pytest.mark.parametrize(("status", "error_type"), [
     (HTTPStatus.TOO_MANY_REQUESTS, RateLimitError),
     (HTTPStatus.INTERNAL_SERVER_ERROR, InternalServerError),
@@ -165,7 +172,7 @@ def test_opening_error_headers(status: HTTPStatus, error_type: type[APIStatusErr
     assert error.response.headers["retry-after"] == "7"
     assert error.response.headers["x-vendor"] == "vendor"
     match error:
-        case RateLimitError(headers=headers) if headers is not None:
+        case HasErrorHeaders(headers=headers) if headers is not None:
             assert "x-vendor" not in {name.lower() for name in headers}
         case APIStatusError():
             pass

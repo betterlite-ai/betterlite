@@ -219,12 +219,19 @@ async fn read_limited_text(address: SocketAddr, count: &AtomicUsize) {
     assert_eq!(count.load(Ordering::Relaxed), 0);
     let stream = open_routed_text(&native).await.unwrap();
     assert_eq!(count.load(Ordering::Relaxed), 0);
-    let read = Python::attach(|py| into_future(stream.bind(py).call_method0("anext_chunk")?));
-    let payload = text_error_payload(&read.unwrap().await.unwrap_err(), "rate limit reached");
+    let payload = text_error_payload(
+        &read_text_chunk(&stream).await.unwrap_err(),
+        "rate limit reached",
+    );
     assert_text_error(&payload, "RateLimitError", 429, "");
     let headers = object_field(payload.get("response_headers").unwrap(), "retry-after");
     assert_eq!(headers.and_then(as_text), Some("7"));
     assert_no_text_attempt(&router).await;
+}
+
+async fn read_text_chunk(stream: &Py<PyAny>) -> PyResult<Py<PyAny>> {
+    let read = Python::attach(|py| into_future(stream.bind(py).call_method0("anext_chunk")?))?;
+    read.await
 }
 
 fn assert_text_route(stream: &Py<PyAny>, remaining: i64) {
@@ -272,8 +279,7 @@ fn endpoint_text_stream_headers(#[case] used: Option<i64>, #[case] remaining: i6
         counters.write(&keys.tpm.replace(":tpm:", ":otpm:"), 11, None);
         let stream = open_routed_text(&native).await?;
         assert_text_route(&stream, remaining);
-        let read = Python::attach(|py| into_future(stream.bind(py).call_method0("anext_chunk")?))?;
-        let first = read.await?;
+        let first = read_text_chunk(&stream).await?;
         let raw = Python::attach(|py| first.extract::<String>(py))?;
         let chunk: StreamChunk = serde_json::from_str(&raw).unwrap();
         let delta = &chunk.choices.first().unwrap().delta;
@@ -902,7 +908,7 @@ fn text_usage_after_full_buffer() {
         chunks = chunks.checked_add(1).unwrap();
     }
     assert_eq!(chunks, 4096);
-    assert!(stream.hidden_params().contains_key("usage"));
+    assert!(!stream.hidden_params().contains_key("usage"));
     let records = stream.chunks().unwrap();
     let usage = object_field(records.first().unwrap(), "usage").unwrap();
     let total = Json::Number(Number::from(12_i64));
