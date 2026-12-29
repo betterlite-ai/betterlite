@@ -102,7 +102,7 @@ fn reload_waits_for_a_staged_deletion_before_admitting_a_backend() {
 #[test]
 fn upsert_refreshes_prices_and_fast_mode() {
     let env = BootEnv::new(environment(&[]));
-    let (port, _source) = boot(&env);
+    let (port, source) = boot(&env);
     let router = env.router().unwrap();
     let deployment = serde_json::from_str(
         r#"{"model_name":"fresh","litellm_params":{"model":"openai/gpt-4o"},
@@ -119,4 +119,23 @@ fn upsert_refreshes_prices_and_fast_mode() {
     );
     let fast = exact_capability(&costs.fast_mode, "fresh-id", "supports_fast_mode").unwrap();
     assert_eq!(fast, Some(true));
+    assert!(!costs.map.entries.contains_key("admitted"));
+
+    let ReloadOutcome::Reloaded(adopted) = source.refetch_cost_map().now_or_never().unwrap() else {
+        panic!("the local reload failed");
+    };
+    assert_eq!(adopted.cost_map.entries.len(), 1);
+    assert!(adopted.cost_map.entries.contains_key("new-backend"));
+    let replayed = router.costs();
+    assert!(!Arc::ptr_eq(&costs, &replayed));
+    assert!(replayed.map.entries.contains_key("admitted"));
+    let registered: JsonObject =
+        serde_json::from_str(replayed.map.entries["fresh-id"].get()).unwrap();
+    assert_eq!(
+        registered["input_cost_per_token"],
+        row["input_cost_per_token"]
+    );
+    let refreshed =
+        exact_capability(&replayed.fast_mode, "fresh-id", "supports_fast_mode").unwrap();
+    assert_eq!(refreshed, Some(true));
 }

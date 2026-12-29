@@ -149,6 +149,34 @@ fn follow_reapplies_the_deployment_price_with_the_new_cache_rate() {
 }
 
 #[test]
+fn follow_refreshes_service_tiers_from_each_deployments_base_model() {
+    let configured = parts(
+        r#"[
+            {"model_name":"by-params","litellm_params":{"model":"openai/one","base_model":"gpt-4o"},
+             "model_info":{"id":"first","input_cost_per_token":4}},
+            {"model_name":"by-info","litellm_params":{"model":"openai/two","base_model":"gpt-4o"},
+             "model_info":{"id":"second","base_model":"gpt-4o-mini","input_cost_per_token":5}}
+        ]"#,
+    );
+    let router = ProxyRouter::build(configured).unwrap();
+    swap(
+        &router,
+        r#"{
+            "gpt-4o":{"litellm_provider":"openai","mode":"chat","input_cost_per_token_priority":8},
+            "gpt-4o-mini":{"litellm_provider":"openai","mode":"chat","input_cost_per_token_priority":9}
+        }"#,
+    );
+    let costs = router.cost_map_snapshot();
+    let first: JsonObject = serde_json::from_str(costs.entries["first"].get()).unwrap();
+    let second: JsonObject = serde_json::from_str(costs.entries["second"].get()).unwrap();
+    let tier = "input_cost_per_token_priority";
+    assert_eq!(first[tier], Json::Number(Number::from(8_u64)));
+    assert_eq!(second[tier], Json::Number(Number::from(9_u64)));
+    assert_eq!(price(&first), Decimal::from(4_u32));
+    assert_eq!(price(&second), Decimal::from(5_u32));
+}
+
+#[test]
 fn follow_recomputes_cached_group_info_and_fast_mode() {
     let initial = snapshot(
         r#"{"new-backend":{"litellm_provider":"anthropic","mode":"chat","input_cost_per_token":3}}"#,
