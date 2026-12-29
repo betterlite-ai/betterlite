@@ -16,7 +16,9 @@ use betterlite_router::fallback_attempts::metadata::request_metadata;
 use betterlite_router::fallback_attempts::targets::{
     has_client_fallback_format, update_kwargs_before_fallbacks,
 };
-use betterlite_router::fallback_plans::chains::{ProviderNames, resolve_for_lookup_groups};
+use betterlite_router::fallback_plans::chains::{
+    ProviderNames, client_targets, decode_chain, lookup_targets,
+};
 use betterlite_router::fallback_plans::groups::{
     fallback_lookup_groups, fallbacks_disabled_for_request,
 };
@@ -57,15 +59,8 @@ impl Successors {
         class: &ErrorClass,
         lookup: &[&str],
         names: &ProviderNames<'_>,
-    ) -> Option<Vec<&FallbackTarget>> {
+    ) -> Option<&[FallbackTarget]> {
         let entries = self.ordinary.as_deref().unwrap_or_default();
-        if self.client_format {
-            let targets = entries.iter().filter_map(|entry| match entry {
-                FallbackChainEntry::Target(target) => Some(target),
-                FallbackChainEntry::Group(_) => None,
-            });
-            return Some(targets.collect());
-        }
         let special = if matches!(class, ErrorClass::ContextWindowExceeded(_)) {
             self.window.as_deref()
         } else if matches!(class, ErrorClass::ContentPolicyViolation(_)) {
@@ -73,8 +68,7 @@ impl Successors {
         } else {
             None
         };
-        resolve_for_lookup_groups(special.unwrap_or(entries), lookup, names)
-            .map(|found| found.targets)
+        lookup_targets(special.unwrap_or(entries), lookup, names).map(|found| found.targets)
     }
 }
 
@@ -87,13 +81,11 @@ impl SearchAdapter {
         let base = &self.settings;
         let (ordinary, window) = active_chains(applied, base);
         let chain = |key: &str, default: &Json| {
-            serde_json::to_vec(args.get(key).unwrap_or(default))
-                .and_then(|wire| serde_json::from_slice::<Chain>(&wire))
-                .map_err(|error| {
-                    let field = format!("{key} ({error})");
-                    let expected = "a fallback list";
-                    fallback_error(FallbackError::InvalidField { field, expected }).class
-                })
+            decode_chain(args.get(key).unwrap_or(default)).map_err(|error| {
+                let field = format!("{key} ({error})");
+                let expected = "a fallback list";
+                fallback_error(FallbackError::InvalidField { field, expected }).class
+            })
         };
         let fallbacks = args.get("fallbacks").unwrap_or(&ordinary);
         let plans = Successors {
@@ -221,10 +213,15 @@ impl FallbackSuccessors for &Successors {
         {
             return Err(failed.error);
         }
-        let Some(targets) = plans.targets(&class, &lookup, walk.run.names) else {
+        if plans.client_format {
+            let entries = plans.ordinary.as_deref().unwrap_or_default();
+            let chain = client_targets(entries);
+            let hop = ChainHop { failed, chain };
+            return run_async_fallback(source, self, hop, walk, random).await;
+        }
+        let Some(chain) = plans.targets(&class, &lookup, walk.run.names) else {
             return Err(failed.error);
         };
-        let chain = targets.as_slice();
         let hop = ChainHop { failed, chain };
         run_async_fallback(source, self, hop, walk, random).await
     }

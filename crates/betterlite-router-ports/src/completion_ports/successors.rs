@@ -8,14 +8,13 @@ use std::sync::{Arc, Mutex};
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::decisions::Json;
-use betterlite_models::deployment_filters::OrderedDeployment;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::engine::{FailedHop, Walk};
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::metadata::request_metadata;
 use betterlite_router::fallback_categories::contracts::{
     FallbackFailure, FallbackSuccessor, MetadataBucket, OrderExternal, OrderFallbacks,
-    OrdinaryFallbacks, SuccessorRequest, TargetSource,
+    OrdinaryFallbacks, StopReason, SuccessorRequest, TargetSource, WeightedFailover,
 };
 use betterlite_router::fallback_categories::decide::decide;
 use betterlite_router::fallback_plans::groups::{
@@ -59,7 +58,7 @@ struct Resolved<'chain> {
 }
 
 impl<'chain> Resolved<'chain> {
-    fn ordinary(&self) -> OrdinaryFallbacks<'_> {
+    const fn ordinary(&self) -> OrdinaryFallbacks<'_> {
         if self.client {
             return OrdinaryFallbacks::NonStandard(self.ordinary.chain());
         }
@@ -71,15 +70,40 @@ impl<'chain> Resolved<'chain> {
         }
     }
 
-    // the external fallbacks an order walk appends: client fallbacks as given, a group chain as it resolved
-    fn external(&self) -> OrderExternal<'_> {
-        if self.client {
-            return OrderExternal::ClientFallbacks;
+    fn ordered(&self, failure: FallbackFailure, orders: Ordered) -> Option<Ordered> {
+        if failure.skips_order_fallback() || orders.targets.len() < 2 {
+            return None;
         }
-        match self.ordinary {
-            ChainState::Resolved(_) => OrderExternal::Targets(self.ordinary.decided()),
-            ChainState::Absent | ChainState::Unresolved => OrderExternal::Absent,
-        }
+        let external = self.client
+            || matches!(&self.ordinary, ChainState::Resolved(found) if !found.targets.is_empty());
+        (orders.offset < orders.targets.len() || external).then_some(orders)
+    }
+
+    // The policy chooses the tail without allocating another list of order targets.
+    fn decide_tail(
+        &self,
+        failed: &FailedHop<'_>,
+        class: &ErrorClass,
+        disabled: bool,
+        weighted_failover: WeightedFailover<'_>,
+    ) -> FallbackSuccessor {
+        let group = failed.group.as_deref();
+        decide(&SuccessorRequest {
+            failure: failure_of(class),
+            original_model_group: group,
+            disable_fallbacks: disabled,
+            guardrail_intervention: matches!(class, ErrorClass::GuardrailRaised(_)),
+            order: OrderFallbacks {
+                model_group: group.unwrap_or_default(),
+                deployment_orders: &[],
+                current_target: None,
+                external: OrderExternal::Absent,
+            },
+            weighted_failover,
+            context_window: self.window.chain(),
+            content_policy: self.policy.chain(),
+            ordinary: self.ordinary(),
+        })
     }
 
     const fn source(&self, source: TargetSource) -> &ChainState<'chain> {
@@ -93,11 +117,10 @@ impl<'chain> Resolved<'chain> {
 
 impl Successors {
     pub(super) fn new(source: Arc<Source>, errors: Arc<Mutex<WalkErrors>>, weighted: bool) -> Self {
-        let client_targets = if source.chains.client_format {
-            ParsedChains::client_targets(source.chains.fallbacks.as_deref())
-        } else {
-            Arc::default()
-        };
+        let chains = &source.chains;
+        let client_targets =
+            ParsedChains::direct_targets(chains.fallbacks.as_deref(), chains.client_format)
+                .unwrap_or_default();
         Self {
             source,
             errors,
@@ -183,27 +206,24 @@ impl Successors {
         let order_group = selected.or(group).unwrap_or_default();
         let indexes = self.source.router.indexes_snapshot();
         let deployments = self.deployments(order_group, failed.request, &indexes)?;
-        let levels: Vec<_> = deployments.iter().map(OrderedDeployment::order).collect();
         let pool = weighted::Pool::load(self, failed, &indexes, &deployments).await;
         let class = failed.error.class();
-        let decision = decide(&SuccessorRequest {
-            failure: failure_of(&class),
-            original_model_group: group,
-            disable_fallbacks: fallbacks_disabled_for_request(&state, chains.disabled),
-            guardrail_intervention: matches!(class, ErrorClass::GuardrailRaised(_)),
-            order: OrderFallbacks {
-                model_group: order_group,
-                deployment_orders: &levels,
-                current_target: failed.request.get("_target_order").and_then(integer),
-                external: resolved.external(),
-            },
-            weighted_failover: pool.plan(failed, self.weighted),
-            context_window: resolved.window.chain(),
-            content_policy: resolved.policy.chain(),
-            ordinary: resolved.ordinary(),
-        });
+        let current = failed.request.get("_target_order").and_then(integer);
+        let orders = self.orders.remaining(order_group, &deployments, current);
+        let ordered = resolved.ordered(failure_of(&class), orders);
+        let decision = resolved.decide_tail(
+            failed,
+            &class,
+            fallbacks_disabled_for_request(&state, chains.disabled),
+            pool.plan(failed, self.weighted && ordered.is_none()),
+        );
         failed.request.shift_remove(EXCLUDED_IDS);
-        Ok(self.targets_for((decision, pool.bucket), &resolved, failed.request, client))
+        Ok(self.targets_for(
+            (decision, pool.bucket),
+            &resolved,
+            failed.request,
+            (ordered, client),
+        ))
     }
 
     fn targets_for(
@@ -211,29 +231,24 @@ impl Successors {
         (decision, bucket): (FallbackSuccessor, MetadataBucket),
         resolved: &Resolved<'_>,
         request: &mut JsonMap,
-        client: Targets,
+        (ordered, client): (Option<Ordered>, Targets),
     ) -> Next {
-        match decision {
-            FallbackSuccessor::Stop(_) => Next::Stop,
+        let tail = match decision {
+            FallbackSuccessor::Stop(StopReason::NoFallbackChain) if ordered.is_some() => {
+                Arc::default()
+            }
+            FallbackSuccessor::Stop(_) => return Next::Stop,
             FallbackSuccessor::RunWeightedFailover {
                 targets,
                 excluded_deployment_ids,
-            } => weighted::targets(request, bucket, targets, excluded_deployment_ids),
-            FallbackSuccessor::RunClientFallbacks => Next::Run(client),
-            FallbackSuccessor::RunTargets { source, .. } => {
-                Next::Run(self.shared(resolved.source(source)))
-            }
-            FallbackSuccessor::RunOrder {
-                targets,
-                client_fallbacks_after,
-            } => {
-                let tail = if client_fallbacks_after {
-                    client
-                } else {
-                    self.shared(&resolved.ordinary)
-                };
-                Next::Ordered(self.orders.remaining(&targets), tail)
-            }
+            } => return weighted::targets(request, bucket, targets, excluded_deployment_ids),
+            FallbackSuccessor::RunClientFallbacks => client,
+            FallbackSuccessor::RunTargets { source, .. } => self.shared(resolved.source(source)),
+            FallbackSuccessor::RunOrder { .. } => self.shared(&resolved.ordinary),
+        };
+        match ordered {
+            Some(orders) => Next::Ordered(orders, tail),
+            None => Next::Run(tail),
         }
     }
 
@@ -241,15 +256,15 @@ impl Successors {
         let ChainState::Resolved(found) = state else {
             return Arc::default();
         };
-        let Some(first) = state.targets().first() else {
+        let Some(first) = found.targets.first() else {
             return Arc::default();
         };
         // A resolved group supplies its entire list. The source and nested cache keep addresses stable.
-        let key = from_ref(*first).addr();
+        let key = from_ref(first).addr();
         let cached = self
             .groups
             .entry(key)
-            .or_insert_with(|| found.targets.iter().copied().cloned().collect());
+            .or_insert_with(|| Arc::from(found.targets));
         Arc::clone(cached)
     }
 }

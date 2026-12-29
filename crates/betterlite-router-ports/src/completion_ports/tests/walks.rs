@@ -10,8 +10,8 @@ use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::hops::HopSource as _;
-use betterlite_router::fallback_categories::contracts::FallbackTarget as PolicyTarget;
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
@@ -320,23 +320,25 @@ async fn applied_flags_nested_walk_shares_the_carried_targets() {
     assert_eq!(error.failed_deployment_id.as_deref(), Some("dep-a"));
 }
 
-#[test]
-fn policy_receives_backup_target() {
-    let tables = NameTables::new(&with_backup().catalog_snapshot());
-    let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
-    let chains = ParsedChains::new(&run).unwrap();
-    let resolved = resolve(
-        chains.fallbacks.as_deref(),
-        &["chat"],
-        &tables.names(),
-        &AttemptedTargets::default(),
-    );
-    let [target] = resolved.decided() else {
-        panic!("the order policy needs the external fallback after the last order");
-    };
-    assert_eq!(target.model, "backup");
-    assert_eq!(target.target_order, None);
-    assert!(target.excluded_deployment_ids.is_empty());
+#[tokio::test]
+async fn policy_receives_backup_target() {
+    let entries = vec![ordered("dep-a", 1, false), ordered("dep-b", 2, false)];
+    let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
+    let mut request = chat_request("chat");
+    request.insert(String::from("_target_order"), json("2"));
+    let run = run_of(request, [CHAT_TO_BACKUP, "null", "null"]);
+    let walked = walk(
+        router,
+        Arc::new(Services),
+        run,
+        Script::Ordinary(chat_fails_down),
+    )
+    .await;
+    walked.answer.unwrap();
+    let target = walked.seen.last().unwrap();
+    assert_eq!(target.get("model"), Some(&text("backup")));
+    assert!(!target.contains_key("_target_order"));
+    assert!(!target.contains_key(EXCLUDED_IDS));
 }
 
 fn walk_source(run: &FallbackRun) -> Source {
@@ -673,17 +675,56 @@ fn fallback_deadline_preserves_the_typed_timeout_cause() {
     ));
 }
 
+fn order_deployments(levels: &[u8]) -> Vec<DeploymentSpec> {
+    levels
+        .iter()
+        .map(|level| {
+            let row = ordered("deployment", *level, false);
+            DeploymentSpec {
+                model_name: row.model_name,
+                litellm_params: row.litellm_params,
+                model_info: row.model_info,
+                extra: row.extra,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn descending_overrides_reuse_all_orders() {
+    let mut cache = OrderCache::default();
+    let deployments = order_deployments(&[3, 1, 2, 2]);
+    let overrides: [RequestMap; 3] = serde_json::from_str(
+        r#"[
+        {"model":"chat","_target_order":3},
+        {"model":"chat","_target_order":2},
+        {"model":"chat","_target_order":1}
+    ]"#,
+    )
+    .unwrap();
+    let [last, middle, first] = overrides.map(|fields| {
+        cache.remaining(
+            "chat",
+            &deployments,
+            fields.get("_target_order").and_then(integer),
+        )
+    });
+    assert!(Arc::ptr_eq(&last.targets, &middle.targets));
+    assert!(Arc::ptr_eq(&middle.targets, &first.targets));
+    assert_eq!(last.targets.len(), 3);
+    assert_eq!([last.offset, middle.offset, first.offset], [3, 2, 1]);
+    assert_eq!(
+        serde_json::to_string(first.targets.get(first.offset).unwrap()).unwrap(),
+        r#"{"model":"chat","_target_order":2}"#
+    );
+}
+
 #[test]
 fn ordered_hops_share_storage() {
     let mut cache = OrderCache::default();
-    let levels = [Some(2), Some(4), Some(7), None].map(|target_order| PolicyTarget {
-        model: "web".to_owned(),
-        target_order,
-        excluded_deployment_ids: Vec::new(),
-    });
-    let first = cache.remaining(&levels);
-    let [_, tail @ ..] = &levels;
-    let second = cache.remaining(tail);
+    let levels = order_deployments(&[2, 4, 7]);
+    let first = cache.remaining("web", &levels, Some(1));
+    let second = cache.remaining("web", &levels, None);
     assert!(Arc::ptr_eq(&first.targets, &second.targets));
     assert_eq!(first.targets.len(), 3);
     assert_eq!(first.offset, 0);
@@ -693,8 +734,7 @@ fn ordered_hops_share_storage() {
         serde_json::to_string(next).unwrap(),
         r#"{"model":"web","_target_order":4}"#
     );
-    let [_, _, last @ ..] = &levels;
-    let third = cache.remaining(last);
+    let third = cache.remaining("web", &levels, Some(4));
     assert!(Arc::ptr_eq(&first.targets, &third.targets));
     assert_eq!(third.offset, 2);
 }
@@ -702,15 +742,8 @@ fn ordered_hops_share_storage() {
 #[test]
 fn changed_order_levels_keep_the_previous_hops_intact() {
     let mut cache = OrderCache::default();
-    let mut plan = [Some(2), Some(5)].map(|target_order| PolicyTarget {
-        model: "web".to_owned(),
-        target_order,
-        excluded_deployment_ids: Vec::new(),
-    });
-    let original = cache.remaining(&plan);
-    let [_, changed] = &mut plan;
-    changed.target_order = Some(6);
-    let updated = cache.remaining(&plan);
+    let original = cache.remaining("web", &order_deployments(&[2, 5]), Some(1));
+    let updated = cache.remaining("web", &order_deployments(&[2, 6]), Some(1));
     assert_eq!(updated.offset, 0);
     assert_eq!(
         serde_json::to_string(original.targets.last().unwrap()).unwrap(),

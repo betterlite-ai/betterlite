@@ -9,17 +9,16 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
+use betterlite_models::deployment_filters::OrderedDeployment;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::engine::{FailedHop, Walk};
 use betterlite_router::fallback_attempts::error::FallbackError;
-use betterlite_router::fallback_attempts::targets::{
-    has_client_fallback_format, target_model_group,
+use betterlite_router::fallback_attempts::targets::has_client_fallback_format;
+use betterlite_router::fallback_categories::contracts::FallbackChain;
+use betterlite_router::fallback_plans::attempts::{AttemptedTargets, attempt_key};
+use betterlite_router::fallback_plans::chains::{
+    ProviderNames, client_targets, decode_chain, lookup_targets,
 };
-use betterlite_router::fallback_categories::contracts::{
-    FallbackChain, FallbackTarget as PolicyTarget,
-};
-use betterlite_router::fallback_plans::attempts::{AttemptedTargets, has_unattempted_targets};
-use betterlite_router::fallback_plans::chains::ProviderNames;
-use betterlite_router::fallback_plans::plan::resolve_chain;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
 use indexmap::IndexMap;
@@ -36,45 +35,77 @@ pub(super) struct Ordered {
     pub(super) offset: usize,
 }
 
-#[derive(Default)]
-pub(super) struct OrderCache {
-    groups: BTreeMap<String, (Vec<i64>, Targets)>,
+struct GroupOrders {
+    source: Vec<i64>,
+    levels: Vec<i64>,
+    targets: Targets,
 }
 
-impl OrderCache {
-    pub(super) fn remaining(&mut self, plan: &[PolicyTarget]) -> Ordered {
-        let Some(first) = plan.first() else {
-            return Ordered::default();
-        };
-        let Some(start) = first.target_order else {
-            return Ordered::default();
-        };
-        let levels = plan.iter().filter_map(|target| target.target_order);
-        let (orders, targets) = self.groups.entry(first.model.clone()).or_default();
-        // A team or alias change can give the same group a different set of orders.
-        if let Ok(offset) = orders.binary_search(&start)
-            && orders.iter().skip(offset).copied().eq(levels.clone())
-        {
-            return Ordered {
-                targets: Arc::clone(targets),
-                offset,
-            };
+impl GroupOrders {
+    fn build(group: &str, deployments: &[DeploymentSpec]) -> Self {
+        let mut source = Vec::new();
+        let mut levels = Vec::new();
+        for order in deployments.iter().filter_map(OrderedDeployment::order) {
+            source.push(order);
+            levels.push(order);
         }
-        *orders = levels.collect();
-        *targets = orders
+        levels.sort_unstable();
+        levels.dedup();
+        let targets = levels
             .iter()
             .map(|level| {
                 let order = (String::from("_target_order"), JsonValue::from(*level));
                 FallbackTarget::Parameters(ParameterizedTarget {
-                    model: first.model.clone(),
+                    model: group.to_owned(),
                     parameters: IndexMap::from([order]),
                 })
             })
             .collect();
-        Ordered {
-            targets: Arc::clone(targets),
-            offset: 0,
+        Self {
+            source,
+            levels,
+            targets,
         }
+    }
+
+    fn after(&self, current: Option<i64>) -> Ordered {
+        let attempted = current.or_else(|| self.levels.first().copied());
+        let offset = attempted.map_or(0, |order| {
+            self.levels.partition_point(|level| *level <= order)
+        });
+        Ordered {
+            targets: Arc::clone(&self.targets),
+            offset,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct OrderCache {
+    groups: BTreeMap<String, GroupOrders>,
+}
+
+impl OrderCache {
+    pub(super) fn remaining(
+        &mut self,
+        group: &str,
+        deployments: &[DeploymentSpec],
+        current: Option<i64>,
+    ) -> Ordered {
+        // A team or alias change can give the same group a different set of orders.
+        if let Some(cached) = self.groups.get(group)
+            && cached
+                .source
+                .iter()
+                .copied()
+                .eq(deployments.iter().filter_map(OrderedDeployment::order))
+        {
+            return cached.after(current);
+        }
+        let orders = GroupOrders::build(group, deployments);
+        let remaining = orders.after(current);
+        self.groups.insert(group.to_owned(), orders);
+        remaining
     }
 }
 
@@ -103,15 +134,15 @@ impl ParsedChains {
         })
     }
 
-    // the client-side fallbacks, run in order as their own targets
-    pub(super) fn client_targets(list: Option<&[FallbackChainEntry]>) -> Targets {
-        let entries = list.unwrap_or_default().iter();
-        entries
-            .filter_map(|entry| match entry {
-                FallbackChainEntry::Target(target) => Some(target.clone()),
-                FallbackChainEntry::Group(_) => None,
-            })
-            .collect()
+    pub(super) fn direct_targets(
+        entries: Option<&[FallbackChainEntry]>,
+        direct: bool,
+    ) -> Option<Targets> {
+        direct.then(|| {
+            client_targets(entries.unwrap_or_default())
+                .cloned()
+                .collect()
+        })
     }
 }
 
@@ -127,8 +158,8 @@ impl NestedChains {
         client: &Targets,
         failed: &FailedHop<'_>,
         walk: &Walk<'_, '_>,
-    ) -> Result<(ParsedChains, Targets), FallbackError> {
-        let mut chains = source.chains.as_ref().clone();
+    ) -> Result<(Arc<ParsedChains>, Targets), FallbackError> {
+        let mut chains = Arc::clone(&source.chains);
         let mut targets = Arc::clone(client);
         if walk.state.in_fallback
             && let AttemptKind::Async(attempt) = &source.kind
@@ -142,26 +173,26 @@ impl NestedChains {
     // Parameterized targets override only the lists they supply. The engine restores the request for siblings.
     fn apply(
         &mut self,
-        chains: &mut ParsedChains,
+        chains: &mut Arc<ParsedChains>,
         targets: &mut Targets,
         request: &RequestMap,
     ) -> Result<(), FallbackError> {
-        for (field, entries) in [
-            ("fallbacks", &mut chains.fallbacks),
-            ("context_window_fallbacks", &mut chains.context_window),
-            ("content_policy_fallbacks", &mut chains.content_policy),
-        ] {
-            let Some(value) = request.get(field) else {
-                continue;
-            };
-            let (parsed, direct) = self.cached(field, value)?;
-            entries.clone_from(parsed);
-            if field == "fallbacks" {
-                chains.client_format = direct.is_some();
-                if let Some(client) = direct {
-                    *targets = Arc::clone(client);
-                }
+        if let Some(value) = request.get("fallbacks") {
+            let (entries, direct) = self.cached("fallbacks", value)?;
+            let plan = Arc::make_mut(chains);
+            plan.fallbacks = entries.as_ref().map(Arc::clone);
+            plan.client_format = direct.is_some();
+            if let Some(client) = direct {
+                *targets = Arc::clone(client);
             }
+        }
+        if let Some(value) = request.get("context_window_fallbacks") {
+            let (entries, _) = self.cached("context_window_fallbacks", value)?;
+            Arc::make_mut(chains).context_window = entries.as_ref().map(Arc::clone);
+        }
+        if let Some(value) = request.get("content_policy_fallbacks") {
+            let (entries, _) = self.cached("content_policy_fallbacks", value)?;
+            Arc::make_mut(chains).content_policy = entries.as_ref().map(Arc::clone);
         }
         Ok(())
     }
@@ -179,25 +210,22 @@ impl NestedChains {
         match self.by_value.entry(wire) {
             Entry::Occupied(held) => Ok(held.into_mut()),
             Entry::Vacant(slot) => {
-                let parsed = decode_chain(slot.key()).map_err(|_error| invalid())?;
+                let parsed = decode_chain(value)
+                    .map_err(|_error| invalid())?
+                    .map(Arc::<[FallbackChainEntry]>::from);
                 let direct =
-                    matches!(value, Json::List(items) if has_client_fallback_format(Some(items)))
-                        .then(|| ParsedChains::client_targets(parsed.as_deref()));
-                Ok(slot.insert((parsed, direct)))
+                    matches!(value, Json::List(items) if has_client_fallback_format(Some(items)));
+                let client = ParsedChains::direct_targets(parsed.as_deref(), direct);
+                Ok(slot.insert((parsed, client)))
             }
         }
     }
 }
 
-fn decode_chain(text: &str) -> Result<Entries, serde_json::Error> {
-    serde_json::from_str::<Option<Vec<FallbackChainEntry>>>(text)
-        .map(|entries| entries.map(Arc::from))
-}
-
 // a fallback list is typed list | None, so any other value is the caller's error, named by its field
 pub(super) fn parse_chain(field: &str, value: &Json) -> Result<Entries, RouterError> {
-    serde_json::to_string(value)
-        .and_then(|text| decode_chain(&text))
+    decode_chain(value)
+        .map(|entries| entries.map(Arc::from))
         .map_err(|error| {
             let message = format!("{field} is not a valid fallback list: {error}");
             RouterError::from(ErrorClass::BadRequest(Box::new(
@@ -207,8 +235,7 @@ pub(super) fn parse_chain(field: &str, value: &Json) -> Result<Entries, RouterEr
 }
 
 pub(super) struct Found<'chain> {
-    pub(super) targets: Vec<&'chain FallbackTarget>,
-    decided: Vec<PolicyTarget>,
+    pub(super) targets: &'chain [FallbackTarget],
     has_unattempted: bool,
 }
 
@@ -219,12 +246,13 @@ pub(super) enum ChainState<'chain> {
 }
 
 impl ChainState<'_> {
-    pub(super) fn chain(&self) -> FallbackChain<'_> {
+    pub(super) const fn chain(&self) -> FallbackChain<'_> {
         match self {
             Self::Absent => FallbackChain::Absent,
             Self::Unresolved => FallbackChain::Unresolved,
             Self::Resolved(found) => FallbackChain::Resolved {
-                targets: &found.decided,
+                // The policy chooses a source. The walk borrows its targets directly.
+                targets: &[],
                 has_unattempted: found.has_unattempted,
             },
         }
@@ -233,24 +261,14 @@ impl ChainState<'_> {
     // has_unattempted_fallback_target: a request no walk stamped has tried nothing, so a resolved chain counts
     pub(super) fn attempted_by(mut self, attempted: Option<&AttemptedTargets>) -> Self {
         if let Self::Resolved(found) = &mut self {
-            found.has_unattempted =
-                attempted.is_none_or(|keys| has_unattempted_targets(&found.targets, keys));
+            found.has_unattempted = attempted.is_none_or(|keys| {
+                found
+                    .targets
+                    .iter()
+                    .any(|target| !keys.keys.contains(&attempt_key(target)))
+            });
         }
         self
-    }
-
-    pub(super) fn decided(&self) -> &[PolicyTarget] {
-        match self {
-            Self::Resolved(found) => &found.decided,
-            Self::Absent | Self::Unresolved => &[],
-        }
-    }
-
-    pub(super) fn targets(&self) -> &[&FallbackTarget] {
-        match self {
-            Self::Resolved(found) => &found.targets,
-            Self::Absent | Self::Unresolved => &[],
-        }
     }
 }
 
@@ -264,21 +282,12 @@ pub(super) fn resolve<'chain>(
     let Some(chain) = entries else {
         return ChainState::Absent;
     };
-    let Some(found) = resolve_chain(chain, lookup_groups, names, attempted) else {
+    let Some(found) = lookup_targets(chain, lookup_groups, names) else {
         return ChainState::Unresolved;
     };
-    let decided = found
-        .targets
-        .iter()
-        .map(|target| PolicyTarget {
-            model: target_model_group(target).to_owned(),
-            target_order: None,
-            excluded_deployment_ids: Vec::new(),
-        })
-        .collect();
     ChainState::Resolved(Found {
         targets: found.targets,
-        decided,
-        has_unattempted: found.has_unattempted,
+        has_unattempted: false,
     })
+    .attempted_by(Some(attempted))
 }
