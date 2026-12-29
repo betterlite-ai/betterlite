@@ -162,7 +162,11 @@ class RouterCatalog:
         applied: set[str] = set()
         with native_errors():
             try:
-                self._write(kwargs, applied)
+                for name in tuple(kwargs):
+                    self._apply_setting(name, kwargs)
+                    applied.add(name)
+                if pairs := list(kwargs.items()):
+                    self._catalog.update_settings(to_json(pairs).decode())
             finally:
                 raw = JSON_OBJECT.validate_json(self._catalog.get_settings())
                 values.update((key, raw[key]) for key in applied.intersection(raw) - {_ARGS})
@@ -182,21 +186,17 @@ class RouterCatalog:
                 self.fallbacks = [] if regular is None else regular
                 self.context_window_fallbacks = [] if context is None else context
 
-    def _write(self, changes: dict[str, InitValue | RoutingStrategy], applied: set[str]) -> None:
-        pending: dict[str, InitValue | RoutingStrategy] = {}
-        for name, value in changes.items():
-            pending[name] = value
-            _Update.model_validate(pending)
-            if name == _ARGS:
-                self._catalog.update_settings(to_json(((name, self._strategy_args),) * 2).decode())
-                self._strategy_args = _INFO.validate_python(value)
-            elif name not in {"routing_groups", "routing_strategy"}:
-                if name == "model_group_alias" and value is not None:
-                    pending[name] = list(JSON_OBJECT.validate_python(value).items())
-                self._catalog.update_settings(to_json(((name, pending.pop(name)),)).decode())
-            applied.add(name)
-        if pairs := list(pending.items()):
-            self._catalog.update_settings(to_json(pairs).decode())
+    def _apply_setting(self, name: str, pending: dict[str, InitValue | RoutingStrategy]) -> None:
+        value = pending[name]
+        field: dict[str, InitValue | RoutingStrategy] = {name: value}
+        _Update.model_validate(field)
+        if name == _ARGS:
+            self._catalog.update_settings(to_json(((name, self._strategy_args),) * 2).decode())
+            self._strategy_args = _INFO.validate_python(value)
+        elif name not in {"routing_groups", "routing_strategy"}:
+            if name == "model_group_alias" and value is not None:
+                pending[name] = list(JSON_OBJECT.validate_python(value).items())
+            self._catalog.update_settings(to_json(((name, pending.pop(name)),)).decode())
 
     def set_model_list(self, model_list: Sequence[Mapping[str, CallValue]]) -> None:
         text = settings.settings_text(inspect.Signature(), model_list=model_list)
