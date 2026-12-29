@@ -187,10 +187,7 @@ impl Reader {
             Ok((_, None)) => {
                 let records = &self.billing.records;
                 let mut retained = records.lock().unwrap_or_else(PoisonError::into_inner);
-                if let Some(last) = retained.last_mut() {
-                    last.system_fingerprint
-                        .clone_from(&self.usage.closing_fingerprint);
-                }
+                self.usage.refresh_retained_fingerprint(&mut retained);
                 return Decoded::Skipped;
             }
             Err(error) => return Decoded::Failed(relay_failure(&error)),
