@@ -193,11 +193,7 @@ pub(crate) fn completion_request(
 ) -> Result<CompletionRequest, ConvertError> {
     let plain =
         serde_json::to_value(body(arguments)?).map_err(|source| ConvertError::Encode { source })?;
-    let mut request: CompletionRequest =
-        serde_json::from_value(plain).map_err(|source| ConvertError::Body { source })?;
-    request.scoped_headers.clone_from(&arguments.scoped_headers);
-    request.extra_headers.clone_from(&arguments.extra_headers);
-    Ok(request)
+    serde_json::from_value(plain).map_err(|source| ConvertError::Body { source })
 }
 
 pub(crate) fn chat_messages(

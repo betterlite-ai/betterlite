@@ -36,16 +36,17 @@ use std::{cell::Cell, mem, sync::Arc, time::Instant};
 mod assembly;
 mod duration;
 
-const ASYNC_CREATE: &str = "AsyncCompletions.create()";
 pub(super) struct Output {
     pub(super) complete: bool,
     pub(super) prompt: Option<Vec<Message>>,
     pub(super) tokens: Arc<ResponseTokens>,
 }
+
 struct Errors {
     model: String,
     redactor: Redactor,
 }
+
 impl Errors {
     fn classify(&self, text: String, status: Option<u16>, body: Option<ErrorBody>) -> ErrorClass {
         let input = DispatchInput::Raw(Box::new(RawException {
@@ -91,12 +92,16 @@ impl Errors {
         }
     }
     fn iteration(&self, error: TextCompletionError, first: bool, deployment: &str) -> GenericError {
+        if error.status == ErrorStatus::Null {
+            let message = self.redactor.redact_string(&error.message);
+            let provider = Some("openai".to_owned());
+            let details = context(message, Some(deployment.to_owned()), provider);
+            return GenericError::from(ErrorClass::ApiConnection(Box::new(details)));
+        }
         let details = || {
             let message = self.redactor.redact_string(&error.message);
             let provider = Some(TEXT_COMPLETION_PROVIDER.to_owned());
-            let keyword = message.starts_with(ASYNC_CREATE);
-            let model = if keyword { deployment } else { &self.model };
-            Box::new(context(message, Some(model.to_owned()), provider))
+            Box::new(context(message, Some(self.model.clone()), provider))
         };
         if matches!(error.status, ErrorStatus::Code(_))
             && let ErrorSource::Sdk(source) = *error.source
@@ -141,11 +146,6 @@ pub(in crate::router_call) fn caller_error(err: GenericError, redactor: &Redacto
         };
         if matches!(class, ErrorClass::InternalServer(_)) {
             return errors.mapped(class.clone(), false);
-        }
-        if raw.message.starts_with(ASYNC_CREATE) {
-            let mut details = raw.clone();
-            details.provider = Some("openai".to_owned());
-            return GenericError::from(ErrorClass::ApiConnection(details));
         }
         let mapped = errors.classify(raw.message.clone(), None, None);
         return errors.mapped(mapped, false);

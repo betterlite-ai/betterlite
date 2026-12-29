@@ -79,14 +79,13 @@ class ChunksWire(BaseModel):
 
 class FailedWire(BaseModel):
     kind: Literal["failed"]
-    model: str
-    provider: str
     error: ErrorPayload
 
-    def stream(self, values: Mapping[str, CallValue]) -> TextCompletionStreamWrapper:
+    def stream(self, values: Mapping[str, CallValue], *, sync: bool) -> TextCompletionStreamWrapper:
         source = CustomStreamWrapper(FailedChunks(self.error))
         options = OPTIONS.validate_python(values.get("stream_options"))
-        return TextCompletionStreamWrapper(source, self.model, options, self.provider)
+        provider = self.error.get("llm_provider") if sync else None
+        return TextCompletionStreamWrapper(source, self.error.get("model"), options, provider)
 
 
 Wire: TypeAlias = TextWire | ChatWire | ChunksWire | FailedWire
@@ -211,7 +210,7 @@ def sync_answer(
         case TextWire(response=response):
             return buffered_text(response)
         case FailedWire() as failure:
-            return failure.stream(values)
+            return failure.stream(values, sync=True)
         case ChunksWire(chunks=chunks):
             return text_stream(CustomStreamWrapper(ChunkList(chunks)), values)
 
@@ -228,7 +227,7 @@ async def async_answer(
         case TextWire(response=response):
             return buffered_text(response)
         case FailedWire() as failure:
-            return failure.stream(values)
+            return failure.stream(values, sync=False)
         case ChunksWire(chunks=chunks):
             return text_stream(CustomStreamWrapper(ChunkList(chunks)), values)
 
