@@ -1,11 +1,8 @@
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use betterlite_config::sections::fallback_plans::chains::{
-    FallbackChainEntry, FallbackTarget, ParameterizedTarget,
-};
-use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
 use betterlite_error::error::ErrorClass;
 use betterlite_error::error::details::ResponseDetails;
 use betterlite_models::decisions::Json;
@@ -22,7 +19,6 @@ use betterlite_router::fallback_plans::chains::ProviderNames;
 use betterlite_router::fallback_plans::plan::resolve_chain;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{FallbackRun, RouterError};
-use indexmap::IndexMap;
 
 use super::error_classes::context;
 use super::fallback_helpers::{AttemptKind, Source};
@@ -32,13 +28,14 @@ pub(super) type Entries = Option<Arc<[FallbackChainEntry]>>;
 
 #[derive(Default)]
 pub(super) struct Ordered {
-    pub(super) targets: Targets,
+    pub(super) levels: Arc<[i64]>,
+    pub(super) model: String,
     pub(super) offset: usize,
 }
 
 #[derive(Default)]
 pub(super) struct OrderCache {
-    groups: BTreeMap<(String, Vec<i64>), Targets>,
+    pub(super) levels: BTreeSet<Arc<[i64]>>,
 }
 
 impl OrderCache {
@@ -51,27 +48,21 @@ impl OrderCache {
         let mut orders: Vec<_> = levels.iter().flatten().copied().collect();
         orders.sort_unstable();
         orders.dedup();
-        let offset = current
-            .or_else(|| orders.first().copied())
-            .map_or(0, |order| orders.partition_point(|level| *level <= order));
-        // The full set stays shared when a request fallback moves the current order backwards.
-        let targets = self
-            .groups
-            .entry((group.to_owned(), orders))
-            .or_insert_with_key(|(model, sorted_orders)| {
-                sorted_orders
-                    .iter()
-                    .map(|level| {
-                        let order = (String::from("_target_order"), JsonValue::from(*level));
-                        FallbackTarget::Parameters(ParameterizedTarget {
-                            model: model.clone(),
-                            parameters: IndexMap::from([order]),
-                        })
-                    })
-                    .collect()
-            });
+        let [lowest, _, ..] = orders.as_slice() else {
+            return Ordered::default();
+        };
+        let skip = current.unwrap_or(*lowest);
+        let offset = orders.partition_point(|level| *level <= skip);
+        let shared = if let Some(existing) = self.levels.get(orders.as_slice()) {
+            Arc::clone(existing)
+        } else {
+            let added = Arc::<[i64]>::from(orders);
+            self.levels.insert(Arc::clone(&added));
+            added
+        };
         Ordered {
-            targets: Arc::clone(targets),
+            levels: shared,
+            model: group.to_owned(),
             offset,
         }
     }

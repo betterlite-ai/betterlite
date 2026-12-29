@@ -31,7 +31,7 @@ use super::support::{
     Cooling, Services, chat_request, cooled_walk, entry, lock, parts, server_error, text,
     two_deployments, with_backup,
 };
-use crate::completion_ports::chains::{OrderCache, ParsedChains, resolve};
+use crate::completion_ports::chains::{OrderCache, Ordered, ParsedChains, resolve};
 use crate::completion_ports::errors::{EXCLUDED_IDS, integer, object};
 use crate::completion_ports::fallback_helpers::{AttemptKind, Source};
 use crate::completion_ports::fallback_support::NameTables;
@@ -693,12 +693,12 @@ fn descending_overrides_reuse_all_orders() {
             fields.get("_target_order").and_then(integer),
         )
     });
-    assert!(Arc::ptr_eq(&last.targets, &middle.targets));
-    assert!(Arc::ptr_eq(&middle.targets, &first.targets));
-    assert_eq!(last.targets.len(), 3);
+    assert!(Arc::ptr_eq(&last.levels, &middle.levels));
+    assert!(Arc::ptr_eq(&middle.levels, &first.levels));
+    assert_eq!(last.levels.len(), 3);
     assert_eq!([last.offset, middle.offset, first.offset], [3, 2, 1]);
     assert_eq!(
-        serde_json::to_string(first.targets.get(first.offset).unwrap()).unwrap(),
+        serde_json::to_string(&first.targets().next().unwrap()).unwrap(),
         r#"{"model":"chat","_target_order":2}"#
     );
 }
@@ -709,17 +709,17 @@ fn ordered_hops_share_storage() {
     let levels = [Some(2), Some(4), Some(7)];
     let first = cache.remaining("web", &levels, Some(1));
     let second = cache.remaining("web", &levels, None);
-    assert!(Arc::ptr_eq(&first.targets, &second.targets));
-    assert_eq!(first.targets.len(), 3);
+    assert!(Arc::ptr_eq(&first.levels, &second.levels));
+    assert_eq!(first.levels.len(), 3);
     assert_eq!(first.offset, 0);
     assert_eq!(second.offset, 1);
-    let next = second.targets.get(second.offset).unwrap();
+    let next = second.targets().next().unwrap();
     assert_eq!(
-        serde_json::to_string(next).unwrap(),
+        serde_json::to_string(&next).unwrap(),
         r#"{"model":"web","_target_order":4}"#
     );
     let third = cache.remaining("web", &levels, Some(4));
-    assert!(Arc::ptr_eq(&first.targets, &third.targets));
+    assert!(Arc::ptr_eq(&first.levels, &third.levels));
     assert_eq!(third.offset, 2);
 }
 
@@ -730,11 +730,11 @@ fn changed_order_levels_keep_the_previous_hops_intact() {
     let updated = cache.remaining("web", &[Some(2), Some(6)], Some(1));
     assert_eq!(updated.offset, 0);
     assert_eq!(
-        serde_json::to_string(original.targets.last().unwrap()).unwrap(),
+        serde_json::to_string(&original.targets().last().unwrap()).unwrap(),
         r#"{"model":"web","_target_order":5}"#
     );
     assert_eq!(
-        serde_json::to_string(updated.targets.last().unwrap()).unwrap(),
+        serde_json::to_string(&updated.targets().last().unwrap()).unwrap(),
         r#"{"model":"web","_target_order":6}"#
     );
 }
@@ -761,4 +761,80 @@ fn wildcard_groups_share_the_same_target_storage() {
     let initial = targets("chat");
     assert_eq!(initial.len(), 3);
     assert!(Arc::ptr_eq(&initial, &targets("a")));
+}
+
+const LEVELS: i64 = 64;
+
+fn assert_suffix(hop: &Ordered, model: &str, current: i64) {
+    let orders = hop.targets().map(|target| {
+        let wire = serde_json::to_string(&target).unwrap();
+        let fields: RequestMap = serde_json::from_str(&wire).unwrap();
+        assert_eq!(fields.get("model"), Some(&text(model)));
+        fields.get("_target_order").and_then(integer).unwrap()
+    });
+    assert!(orders.eq(current.saturating_add(1)..=LEVELS));
+}
+
+fn assert_storage(cache: &OrderCache, held: &[Ordered]) {
+    // Destructure all storage so a new backing store cannot escape the count.
+    let OrderCache { levels } = cache;
+    let mut allocations = BTreeMap::new();
+    for array in levels {
+        allocations.insert(array.as_ptr(), array.len());
+    }
+    for Ordered {
+        levels: array,
+        model: _,
+        offset: _,
+    } in held
+    {
+        allocations.insert(array.as_ptr(), array.len());
+    }
+    assert_eq!(allocations.len(), 1);
+    let slots: usize = allocations.values().sum();
+    assert!(
+        slots.saturating_add(held.len())
+            <= 8_usize.saturating_mul(usize::try_from(LEVELS).unwrap())
+    );
+}
+
+#[test]
+fn order_cache_bound() {
+    let mut cache = OrderCache::default();
+    let mut deployments: Vec<_> = (1..=LEVELS)
+        .rev()
+        .flat_map(|level| [Some(level), None, Some(level)])
+        .collect();
+    deployments.rotate_left(17);
+    let aliases: Vec<_> = (1..=LEVELS).map(|id| format!("alias-{id}")).collect();
+    let mut held: Vec<_> = aliases
+        .iter()
+        .map(|alias| cache.remaining(alias, &deployments, Some(LEVELS)))
+        .collect();
+    assert_eq!(held.iter().flat_map(Ordered::targets).count(), 0);
+    assert_storage(&cache, &held);
+    let previous = LEVELS.saturating_sub(1);
+    for alias in &aliases {
+        let hop = cache.remaining(alias, &deployments, Some(previous));
+        assert_suffix(&hop, alias, previous);
+        held.push(hop);
+    }
+    let alias = aliases.first().unwrap();
+    let start = held.len();
+    for current in (1..=LEVELS).rev() {
+        held.push(cache.remaining(alias, &deployments, Some(current)));
+    }
+    for (hop, current) in held.iter().skip(start).zip((1..=LEVELS).rev()) {
+        assert_suffix(hop, alias, current);
+    }
+    assert_storage(&cache, &held);
+}
+
+#[rstest]
+#[case::none(&[None])]
+#[case::one(&[Some(2), None, Some(2)])]
+fn single_level_has_no_retry(#[case] deployments: &[Option<i64>]) {
+    let mut cache = OrderCache::default();
+    let hop = cache.remaining("web", deployments, Some(0));
+    assert_eq!(hop.targets().count(), 0);
 }

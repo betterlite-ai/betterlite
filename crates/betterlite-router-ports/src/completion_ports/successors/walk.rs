@@ -2,10 +2,12 @@ use std::mem;
 use std::sync::PoisonError;
 
 use async_trait::async_trait;
-use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
+use betterlite_config::sections::fallback_plans::chains::{FallbackTarget, ParameterizedTarget};
+use betterlite_config::sections::settings::JsonValue;
 use betterlite_models::decisions::Json;
 use betterlite_router::fallback_attempts::engine::{
-    AttemptState, ChainHop, FailedHop, FallbackSuccessors, Walk, attempts::run_async_fallback,
+    AttemptState, ChainHop, FailedHop, FallbackSuccessors, TargetRef, Walk,
+    attempts::run_async_fallback,
 };
 use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::HopSource;
@@ -13,6 +15,7 @@ use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::router_core::headers::Response;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::RouterError;
+use indexmap::IndexMap;
 use rand::Rng;
 
 use super::{Next, Ordered, Successors, weighted};
@@ -110,14 +113,38 @@ where
     run_async_fallback(source, successors, hop, &mut branch, random).await
 }
 
-fn walk_targets<'hop>(
-    ordered: &'hop [FallbackTarget],
-    shared: &'hop [FallbackTarget],
-) -> Box<dyn Iterator<Item = &'hop FallbackTarget> + Send + 'hop> {
-    if ordered.is_empty() {
-        return Box::new(shared.iter());
+impl Ordered {
+    pub(crate) fn targets(&self) -> impl Iterator<Item = FallbackTarget> {
+        self.levels.iter().skip(self.offset).map(|level| {
+            let order = (String::from("_target_order"), JsonValue::from(*level));
+            FallbackTarget::Parameters(ParameterizedTarget {
+                model: self.model.clone(),
+                parameters: IndexMap::from([order]),
+            })
+        })
     }
-    Box::new(ordered.iter().chain(shared.iter()))
+}
+
+enum HopTarget<'hop> {
+    Order(FallbackTarget),
+    External(&'hop FallbackTarget),
+}
+
+impl TargetRef for HopTarget<'_> {
+    fn target(&self) -> &FallbackTarget {
+        match self {
+            Self::Order(target) => target,
+            Self::External(target) => target,
+        }
+    }
+}
+
+fn walk_targets<'hop>(
+    ordered: &'hop Ordered,
+    shared: &'hop [FallbackTarget],
+) -> Box<dyn Iterator<Item = HopTarget<'hop>> + Send + 'hop> {
+    let levels = ordered.targets().map(HopTarget::Order);
+    Box::new(levels.chain(shared.iter().map(HopTarget::External)))
 }
 
 #[async_trait]
@@ -160,8 +187,7 @@ impl FallbackSuccessors for Successors {
             }
         };
         let original = retain.then(|| retain_failure(&mut failed.error));
-        let levels = ordered.targets.get(ordered.offset..).unwrap_or_default();
-        let chain = walk_targets(levels, &shared);
+        let chain = walk_targets(&ordered, &shared);
         let hop = ChainHop { failed, chain };
         let result = run_async_fallback(source, self, hop, walk, random).await;
         WalkErrors::finish_chain(&self.errors, result, original, was_retaining)
