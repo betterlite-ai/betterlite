@@ -1,0 +1,13 @@
+id: B10710
+milestone: R2 bug fixes
+title: Reuse vacated MCP tool prefixes and start OAuth2 discovery once on config reload
+status: todo
+depends_on: [B10693]
+file: tasks/B10710-mcp-config-reload.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
