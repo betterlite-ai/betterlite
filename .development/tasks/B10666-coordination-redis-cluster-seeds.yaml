@@ -125,5 +125,5 @@ pitfalls:
   - Several cluster success tests in tests/build.rs and tests/live_reads.rs use RefusedPort. Give those cases a working cluster and retain their settings assertions.
 review_level: standard
 budget:
-  max_changed_lines: 900
+  max_changed_lines: 930
   max_new_expects: 0
