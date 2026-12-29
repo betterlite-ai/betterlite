@@ -16,7 +16,7 @@ use http::{HeaderMap, HeaderValue, Method};
 use rust_decimal::Decimal;
 use secrecy::SecretString;
 
-use super::super::speech::prepare;
+use super::super::speech::{Prepared, prepare};
 use super::support::{logging, redactor};
 use crate::api::speech_http::error::SpeechError;
 use crate::api::speech_http::{SpeechCall, SpeechParams};
@@ -56,26 +56,30 @@ fn eden_speech_prefers_the_selected_config_and_omits_a_mapping_voice() {
     let mapping = SpeechVoice::Options(Object::new());
     let second = prepare(call(), Some(&mapping), Some(selected), &empty).unwrap();
     assert_eq!(second.call.voice, None);
-    let config = second.config();
+    assert_eden_config(&second, &options);
+    assert!(prepare(call(), None, None, &empty).is_err());
+}
+
+fn assert_eden_config(prepared: &Prepared<'_>, options: &Object) {
+    let config = prepared.config();
     let headers = config.validate_environment(&SpeechHeaders::new(), "openai/tts-1", None, None);
     assert_eq!(headers.get("Authorization").unwrap(), "Bearer eden-key");
     assert_eq!(headers.get("Content-Type").unwrap(), "application/json");
     assert_eq!(
-        config.complete_url("openai/tts-1", None, &options).unwrap(),
+        config.complete_url("openai/tts-1", None, options).unwrap(),
         "https://mock/v3/audio/speech"
     );
     let body = config.speech_request(&SpeechRequestInput {
-        model: second.call.model,
-        input: second.call.input,
-        voice: second.call.voice,
-        optional_params: &options,
-        litellm_params: &options,
+        model: prepared.call.model,
+        input: prepared.call.input,
+        voice: prepared.call.voice,
+        optional_params: options,
+        litellm_params: options,
         headers: &headers,
     });
     let fields = body.dict_body.unwrap();
     assert!(!fields.contains_key("voice"));
     assert_eq!(fields.get("input").unwrap(), "hello");
-    assert!(prepare(call(), None, None, &empty).is_err());
 }
 
 fn assert_eden_speech_mapping(config: &dyn TextToSpeechConfig) {

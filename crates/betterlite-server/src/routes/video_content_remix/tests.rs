@@ -38,6 +38,7 @@ use betterlite_http::proxy::{
     UpstreamResponse, outbound::RequestBody, transport_error::TransportError,
 };
 use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_openai::edenai_common::EdenAiEnv;
@@ -828,6 +829,21 @@ async fn eden_media_generation(
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || server.finish());
     let wire = tasks.join_next().await.unwrap().unwrap().unwrap();
+    assert_eden_generation_wire(&wire, endpoint, model, option, value);
+    if missing {
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    } else {
+        assert_eden_generation(response, video).await;
+    }
+}
+
+fn assert_eden_generation_wire(
+    wire: &Captured,
+    endpoint: &str,
+    model: &str,
+    option: &str,
+    value: &str,
+) {
     assert!(wire.line.starts_with(&format!("POST /v3{endpoint} ")));
     assert!(
         wire.head
@@ -838,11 +854,6 @@ async fn eden_media_generation(
     assert_eq!(sent.get("model").and_then(JsonValue::as_str), Some(model));
     let expected: JsonValue = serde_json::from_str(value).unwrap();
     assert_eq!(sent.get(option), Some(&expected));
-    if missing {
-        assert_eq!(response.status(), StatusCode::NOT_FOUND);
-    } else {
-        assert_eden_generation(response, video).await;
-    }
 }
 
 fn eden_media_router(model: &str, base: &str) -> Router {
