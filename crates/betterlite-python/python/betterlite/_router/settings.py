@@ -192,7 +192,8 @@ def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> Non
                 pass
 
 
-def _identities(row: _InputRow, ids: Counter[str]) -> list[str | None]:
+def _row_ids(row: _InputRow, ids: Counter[str], times: dict[str, int] | None) -> list[str | None]:
+    _prepare_deployment(row, times)
     group, params, source = row["model_name"], row["litellm_params"], row.get("model_info")
     generated = deployment_id(group, params) if source is None or "id" not in source else None
     for key, value in params.items():
@@ -221,8 +222,9 @@ def _identities(row: _InputRow, ids: Counter[str]) -> list[str | None]:
 
 def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
     converters: dict[str, Callable[[CallValue], JsonValue]] = {
-        "logit_bias": table.logit_bias_value, "response_format": response_format_value,
+        "logit_bias": table.logit_bias_value,
         "metadata": table.metadata_value, "litellm_metadata": table.metadata_value,
+        "response_format": response_format_value,
         "request_timeout": arguments.timeout_value, "timeout": arguments.timeout_value,
     }
     fields: dict[str, JsonValue] = {}
@@ -270,11 +272,9 @@ def settings_text(
     fields: dict[str, _Setting] = {}
     if model_list is not None:
         rows = _ROWS.validate_python(model_list)
-        declared = Counter(str(uid) for row in rows if (info := row.get("model_info")) is not None
-                           and (uid := info.get("id")) is not None)
-        for row in rows:
-            _prepare_deployment(row, latencies)
-        fields["generated_ids"] = [uid for row in rows for uid in _identities(row, declared)]
+        ids = Counter(str(uid) for row in rows if (info := row.get("model_info")) is not None
+                      and (uid := info.get("id")) is not None)
+        fields["generated_ids"] = [uid for row in rows for uid in _row_ids(row, ids, latencies)]
         fields["model_list"] = rows
     defaults = call_values({} if default_litellm_params is None else default_litellm_params)
     if attempt_timeout is not None:

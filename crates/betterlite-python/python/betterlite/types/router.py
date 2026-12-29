@@ -246,10 +246,10 @@ class DeploymentCatalog:
         self.pattern_ids: list[str] = []
         self.patterns = PatternIndex()
         self.team_patterns: dict[str, PatternIndex] = {}
-        source = _INPUT.validate_json(settings)
-        ids = iter(keys if (keys := source.get("generated_ids")) is not None else ())
-        for entry in source["model_list"] if "model_list" in source else ():
-            self._expand(entry, ids)
+        if "model_list" in (source := _INPUT.validate_json(settings)):
+            ids = iter(keys if (keys := source.get("generated_ids")) is not None else ())
+            for entry in source["model_list"]:
+                self._expand(entry, ids)
         for index in (self.patterns, *self.team_patterns.values()):
             ordered = sorted(index.patterns, key=_specificity, reverse=True)
             index.patterns = {key: index.patterns[key] for key in ordered}
