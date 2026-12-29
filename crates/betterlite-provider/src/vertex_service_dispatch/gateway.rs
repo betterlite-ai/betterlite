@@ -8,7 +8,7 @@ use betterlite_core::api::batch_provider_cancel::{
     http::{DispatchFailure as CancelFailure, sdk_timeout},
 };
 use betterlite_core::api::batch_provider_create::{
-    BatchProviderCreateCall as Create, VertexCredentials,
+    BatchProviderCreateCall as Create, ProviderBatchCall, VertexCredentials,
     error::BatchProviderCreateError as CreateFailure, http::BatchTransport,
     transports::BatchCreateTransport,
 };
@@ -32,12 +32,6 @@ use secrecy::ExposeSecret as _;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use uuid::Uuid;
 
-fn single(reply: Result<Reply, NativeError>) -> Result<BatchObject, NativeError> {
-    let Reply::Batch(batch) = reply? else {
-        return Err(NativeError::Unsupported);
-    };
-    Ok(*batch)
-}
 #[derive(Clone)]
 pub struct Gateway {
     pub fallback: BatchTransport,
@@ -63,6 +57,19 @@ impl Gateway {
         };
         Ok(run_batch(&entry, job, timeout, &services).await?)
     }
+
+    async fn single_job(
+        &self,
+        entry: Deployment,
+        job: Job<'_>,
+        timeout: Option<Duration>,
+    ) -> Result<BatchObject, NativeError> {
+        let Reply::Batch(batch) = self.job(entry, job, timeout).await? else {
+            return Err(NativeError::Unsupported);
+        };
+        Ok(*batch)
+    }
+
     pub async fn list(&self, window: Window, call: List) -> Result<Page, NativeError> {
         let account = match call.vertex_credentials {
             Some(ListCredentials::Path(path)) => Some(path),
@@ -88,6 +95,29 @@ impl Gateway {
         })
     }
 }
+
+fn create_deployment(input: &ProviderBatchCall) -> Result<Deployment, NativeError> {
+    let account = match &input.vertex_credentials {
+        Some(VertexCredentials::Text(text)) => Some(text.expose_secret().to_owned()),
+        Some(VertexCredentials::Fields(fields)) => {
+            let document: BTreeMap<_, _> = fields
+                .iter()
+                .map(|(key, value)| (key, value.expose_secret()))
+                .collect();
+            Some(serde_json::to_string(&document)?)
+        }
+        None => None,
+    };
+    let mut entry = Deployment::resolved(
+        input.api_base.clone(),
+        input.vertex_project.clone(),
+        input.vertex_location.clone(),
+        account,
+    )?;
+    entry.custom_endpoint = input.custom_endpoint.unwrap_or_default();
+    Ok(entry)
+}
+
 impl BatchCreateTransport for Gateway {
     async fn create(&self, call: &Create) -> Result<BatchObject, CreateFailure> {
         let Create::VertexAi(input) = call else {
@@ -96,28 +126,12 @@ impl BatchCreateTransport for Gateway {
         let failure = |error: NativeError| CreateFailure::Provider {
             status: error.status(),
         };
-        let account = match &input.vertex_credentials {
-            Some(VertexCredentials::Text(text)) => Some(text.expose_secret().to_owned()),
-            Some(VertexCredentials::Fields(fields)) => {
-                let document: BTreeMap<_, _> = fields
-                    .iter()
-                    .map(|(key, value)| (key, value.expose_secret()))
-                    .collect();
-                let encoded = serde_json::to_string(&document).map_err(NativeError::Encode);
-                Some(encoded.map_err(failure)?)
-            }
-            None => None,
-        };
-        let project = input.vertex_project.clone();
-        let location = input.vertex_location.clone();
-        let base = input.api_base.clone();
-        let mut entry = Deployment::resolved(base, project, location, account).map_err(failure)?;
-        entry.custom_endpoint = input.custom_endpoint.unwrap_or_default();
+        let entry = create_deployment(input).map_err(failure)?;
         let job = Job::Create {
             request: &input.body,
             display_id: Uuid::new_v4(),
         };
-        single(self.job(entry, job, None).await).map_err(failure)
+        self.single_job(entry, job, None).await.map_err(failure)
     }
 }
 impl BatchReadDispatch for Gateway {
@@ -145,7 +159,7 @@ impl BatchReadDispatch for Gateway {
         let entry = Deployment::resolved(base, project, location, account).map_err(failure)?;
         let batch_id = &input.batch_id;
         let job = Job::Retrieve { batch_id };
-        single(self.job(entry, job, None).await).map_err(failure)
+        self.single_job(entry, job, None).await.map_err(failure)
     }
 }
 impl BatchCancelDispatch for Gateway {
@@ -168,6 +182,8 @@ impl BatchCancelDispatch for Gateway {
         let batch_id = input.values.batch_id;
         let job = Job::Cancel { batch_id };
         let timeout = sdk_timeout(input.values.timeout).duration()?;
-        single(self.job(entry, job, Some(timeout)).await).map_err(failure)
+        self.single_job(entry, job, Some(timeout))
+            .await
+            .map_err(failure)
     }
 }

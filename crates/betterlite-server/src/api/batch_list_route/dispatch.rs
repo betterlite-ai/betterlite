@@ -64,7 +64,11 @@ pub(super) async fn list_model_or_target(
     };
     match kind {
         ModelListKind::Target => list_target_deployments(state, input, model).await,
-        ModelListKind::Model => list_model_page(state, input, model, credentials).await,
+        ModelListKind::Model => {
+            let provider = credentials::text_field(&credentials, "custom_llm_provider")
+                .unwrap_or_else(|| String::from("openai"));
+            list_credential_page(state, input, &provider, credentials, Some(model)).await
+        }
     }
 }
 async fn list_target_deployments(
@@ -94,16 +98,6 @@ async fn list_target_deployments(
         }
     }
     Json(BatchListRouteResult::merged(pages)).into_response()
-}
-async fn list_model_page(
-    state: &BatchListRouteState,
-    input: &BatchListRouteInput,
-    model: &str,
-    credentials: JsonObject,
-) -> Response {
-    let provider = credentials::text_field(&credentials, "custom_llm_provider")
-        .unwrap_or_else(|| String::from("openai"));
-    list_credential_page(state, input, &provider, credentials, Some(model)).await
 }
 async fn authorized_model_credentials(
     state: &BatchListRouteState,
