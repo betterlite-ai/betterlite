@@ -208,11 +208,13 @@ fn catalog_reader_lifetime() {
 fn catalog_settings() {
     Python::initialize();
     Python::attach(|py| {
-        let handle = router(py);
+        let overrides =
+            r#"{"timeout":12.5,"cooldown_time":9.5,"context_window_fallbacks":[{"blue":["red"]}]}"#;
+        let mut config = values(INITIAL);
+        config.extend(values(overrides));
+        let handle = configured(py, &serde_json::to_string(&config).unwrap());
         let mut catalog = build(&handle.borrow(), "{}").unwrap();
-        let initial = values(&catalog.get_settings().unwrap());
-        assert_eq!(initial.get("num_retries"), Some(&parse("4")));
-        support::assert_catalog_defaults(&initial);
+        support::assert_catalog_startup(&values(&catalog.get_settings().unwrap()));
         let pairs = r#"[["num_retries","3"],["timeout",30.5],["retry_policy",{"DefaultRetries":1}],["optional_pre_call_checks",["prompt_caching"]]]"#;
         assert_eq!(catalog.update_settings(pairs).unwrap(), "null");
         let settings = values(&catalog.get_settings().unwrap());

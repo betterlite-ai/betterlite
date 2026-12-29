@@ -58,7 +58,14 @@ pub(super) fn read_settings(handle: &Bound<'_, PyAny>) -> JsonObject {
     values(&body)
 }
 
-pub(super) fn assert_catalog_defaults(settings: &JsonObject) {
+pub(super) fn assert_catalog_startup(settings: &JsonObject) {
+    assert_eq!(settings.get("num_retries"), Some(&parse("4")));
+    assert_eq!(settings.get("timeout"), Some(&parse("12.5")));
+    assert_eq!(settings.get("cooldown_time"), Some(&parse("9.5")));
+    assert_eq!(
+        settings.get("context_window_fallbacks"),
+        Some(&parse(r#"[{"blue":["red"]}]"#))
+    );
     let empty = Json::Object(JsonObject::new());
     assert_eq!(settings.get("model_group_alias"), Some(&empty));
     assert_eq!(settings.get("model_group_retry_policy"), Some(&empty));
@@ -78,7 +85,6 @@ pub(super) fn assert_catalog_defaults(settings: &JsonObject) {
     assert_eq!(settings.get("retry_after"), Some(&parse("0")));
     assert_eq!(settings.get("retry_policy"), Some(&Json::Null));
     assert_eq!(settings.get("fallbacks"), Some(&parse("[]")));
-    assert_eq!(settings.get("context_window_fallbacks"), Some(&parse("[]")));
 }
 
 pub(super) struct Cooling;
