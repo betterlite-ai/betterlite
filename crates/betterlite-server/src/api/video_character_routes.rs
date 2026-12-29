@@ -170,7 +170,7 @@ fn operation(call: &Call<'_>, data: &Object, file: Option<VideoUpload>, log: Log
         let sdk = VideoSession::Characters(Arc::clone(&adapter));
         Routing {
             view: Arc::<RouteViews>::clone(&runtime.view),
-            calls: runtime.bind(sdk, data, team_id.as_deref()),
+            calls: runtime.bind(sdk, data, call.key),
         }
     });
     let entry = VideoCreateCharacterRequest {

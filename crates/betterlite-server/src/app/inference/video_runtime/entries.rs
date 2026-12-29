@@ -1,3 +1,4 @@
+use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::VideoCallKind::{
@@ -6,14 +7,18 @@ use betterlite_core::api::video_router_calls::types::VideoCallKind::{
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoReply};
 use betterlite_core::operation::video_edit::Job as EditJob;
 use betterlite_core::operation::video_generation::Job;
+use betterlite_error::error::ErrorClass;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_sdk::call_wrapper::error::plain_error;
 use betterlite_sdk::router_call_contract::error::GenericError;
-use opentelemetry::Context;
+use betterlite_sdk::router_video::executor::VideoEntry;
 
 use super::VideoSession::{self, Characters, Edits, Jobs};
 
-pub(super) struct Entry(pub(super) VideoCallKind);
+pub(super) struct Entry {
+    pub(super) kind: VideoCallKind,
+    pub(super) session: VideoSession,
+}
 
 fn mapped(error: VideoRouterError) -> GenericError {
     match error {
@@ -38,19 +43,22 @@ fn with_model(mut reply: VideoReply, id: Option<String>) -> VideoReply {
     reply
 }
 
-impl Entry {
-    pub(super) async fn call(&self, args: VideoCallArgs) -> Result<VideoReply, GenericError> {
-        let context = Context::current();
-        let missing =
-            || GenericError::from(plain_error("video call has no matching request session"));
-        let session = context.get::<VideoSession>().ok_or_else(missing)?;
+#[async_trait]
+impl VideoEntry for Entry {
+    async fn call(&self, args: VideoCallArgs) -> Result<VideoReply, ErrorClass> {
+        self.call_with_headers(args)
+            .await
+            .map_err(|error| error.class())
+    }
+
+    async fn call_with_headers(&self, args: VideoCallArgs) -> Result<VideoReply, GenericError> {
         let model_id = args
             .fields
             .get("model_info")
             .and_then(|info| info.get("id"))
             .and_then(JsonValue::as_str)
             .map(str::to_owned);
-        let result = match (session, self.0) {
+        let result = match (&self.session, self.kind) {
             (Jobs(sdk), Content) => sdk.content(args.fields).await.map(VideoReply::Bytes),
             (Jobs(sdk), Remix) => sdk.remix(args.fields).await.map(VideoReply::Json),
             (Jobs(sdk), Generation) => sdk.call(Job::Generation, args).await.map(VideoReply::Json),
@@ -71,7 +79,9 @@ impl Entry {
             | (Characters(_), Edit | Extension)
             | (Jobs(_), CreateCharacter | GetCharacter | Edit | Extension)
             | (Characters(_), Generation | List | Status | Content | Remix) => {
-                return Err(missing());
+                return Err(GenericError::from(plain_error(
+                    "video call has no matching request session",
+                )));
             }
         };
         result

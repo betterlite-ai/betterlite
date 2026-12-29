@@ -59,7 +59,7 @@ fn services(
             };
             let mut request = bind(&server, caller, output, key);
             if let Some(active) = &handle {
-                active.bind_jobs(&mut request);
+                active.bind_jobs(&mut request, key);
             }
             Ok(request)
         }),

@@ -39,6 +39,7 @@ use betterlite_sdk::router_container::stack::{SessionClock, SessionIds};
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_sdk::router_single_calls::RouterSingleCalls;
 use betterlite_sdk::router_video::client::{VideoClient, pool::Pool};
+use betterlite_sdk::router_video::executor::video_executors;
 
 use self::batch_calls::batch_calls;
 use self::containers::container_sdk;
@@ -60,7 +61,6 @@ use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
 use crate::app::inference::router_completion::{
     AssembledCompletion, RouterSeam, proxy_seam, router_completion as completion_parts,
 };
-use crate::app::inference::video_runtime;
 use crate::routes::embeddings::vertex::calls as embedding_calls;
 use crate::server::chat_setup::entry::RowInputs;
 use crate::shared_ports::cache::embedding::CacheEmbedding;
@@ -142,7 +142,7 @@ fn assemble(
     let ports = call_ports(state, seam, &completion)?;
     let containers = container_sdk(state);
     let mut listed = container_executors(&containers);
-    listed.extend(video_runtime::executors(video_client(state)?.entries()));
+    listed.extend(video_executors(video_client(state)?.entries()));
     let decisions = Arc::new(server_decisions(state).map_err(RouterCallsError::Decisions)?);
     listed.extend(decisions_executors(&decisions));
     listed.extend(executors);

@@ -35,8 +35,8 @@ pub struct VideoEntries {
 
 // factory_function's original_function for one video call type: the attempt's arguments become the entry point's fields and file.
 pub struct VideoCallExecutor {
-    kind: VideoCallKind,
-    entry: Arc<dyn VideoEntry>,
+    pub kind: VideoCallKind,
+    pub entry: Arc<dyn VideoEntry>,
 }
 
 // _initialize_video_endpoints' nine async call types, in LiteLLM's order.

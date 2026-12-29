@@ -96,10 +96,11 @@ struct FakeDispatch {
 impl GenericDispatch for FakeDispatch {
     async fn dispatch(
         &self,
-        call_type: &str,
+        kind: VideoCallKind,
         request: RequestMap,
         scope: &AttemptScope,
     ) -> Result<GenericOutcome, GenericError> {
+        let call_type = kind.name();
         assert!(scope.logging.is_none() && scope.caller.is_none());
         self.seen
             .lock()

@@ -244,7 +244,7 @@ impl Call<'_> {
             let sdk = VideoSession::Edits(EditSession(Arc::clone(&session)));
             Routing {
                 view: Arc::<RouteViews>::clone(&runtime.view),
-                calls: runtime.bind(sdk, &args.fields, team),
+                calls: runtime.bind(sdk, &args.fields, self.key),
             }
         });
         let request = VideoEditRequest {

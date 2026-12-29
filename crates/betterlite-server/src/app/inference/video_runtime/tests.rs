@@ -207,7 +207,7 @@ mod runtime_assembly {
     use betterlite_http_fixture::error::FixtureError;
     use betterlite_http_fixture::reply::reply;
     use betterlite_http_fixture::server::serve;
-    use betterlite_openai::videos::VideoOptions;
+    use betterlite_models::decisions::Json;
     use betterlite_sdk::call_wrapper::error::plain_error;
     use betterlite_sdk::router_video::executor::VideoEntry;
     use rstest::rstest;
@@ -217,10 +217,11 @@ mod runtime_assembly {
 
     use super::{CHARACTER, Deployment, JOB, VideoRuntime, boot, config, request, router_calls};
     use crate::api::video_content_remix_routes::tests::captured;
-    use crate::app::inference::video_runtime::SessionEntry;
     use crate::proxy_logging::state::callbacks::install_hooks_service;
     use crate::proxy_logging::testing::RecordingProxyHooks;
     use crate::routes::tests::{router, state_for};
+    use betterlite_sdk::router_call_contract::{GenericCallExecutor as _, GenericRequest};
+    use betterlite_sdk::router_video::executor::VideoCallExecutor;
 
     struct Standalone;
 
@@ -234,19 +235,22 @@ mod runtime_assembly {
 
     #[tokio::test]
     async fn standalone_lookup() {
-        let entry = SessionEntry {
+        let entry = VideoCallExecutor {
             kind: VideoCallKind::Status,
-            sdk: Arc::new(Standalone),
+            entry: Arc::new(Standalone),
         };
-        let mut fields = VideoOptions::new();
-        fields.insert("video_id".to_owned(), JsonValue::from("video_1"));
-        let args = VideoCallArgs {
-            fields,
-            uploads: Vec::new(),
-            specific_deployment: false,
+        let request = GenericRequest {
+            call_type: VideoCallKind::Status.name().to_owned(),
+            args: [("video_id".to_owned(), Json::Text("video_1".to_owned()))]
+                .into_iter()
+                .collect(),
+            caller: None,
+            logging: None,
         };
-        let failure = entry.call(args).await.unwrap_err();
-        assert_eq!(failure, plain_error("standalone lookup failed"));
+        let Err(failure) = entry.call(request).await else {
+            panic!("expected standalone SDK failure");
+        };
+        assert_eq!(failure.class(), plain_error("standalone lookup failed"));
     }
 
     #[rstest]
@@ -316,6 +320,7 @@ mod runtime_assembly {
 }
 
 mod router_failure {
+    mod tests;
     use super::{JOB, router_calls};
     use crate::routes;
     use axum::Router;

@@ -7,9 +7,10 @@ mod tests;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::{UserAPIKeyAuth, readers::team_id};
 use betterlite_core::api::video_router_calls::calls::VideoRouterCalls;
 use betterlite_core::api::video_router_calls::route::VideoRouteView as _;
-use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoCallKind, VideoReply};
+use betterlite_core::api::video_router_calls::types::VideoCallKind;
 use betterlite_core::dispatch::llm_passthrough::ports::BlockedModels as _;
 use betterlite_core::dispatch::video_content::has_api_key_or_base;
 use betterlite_core::operation::video_content::{Direct, VideoContentRequest};
@@ -19,19 +20,17 @@ use betterlite_openai::videos::VideoOptions;
 use betterlite_router::deployment_credentials::selection::is_deployment_blocked;
 use betterlite_router::model_catalog_lookup::error::LookupError;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::router_call_contract::GenericOutcome;
 use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::types::AttemptScope;
 use betterlite_sdk::router_generic::RouterGeneric;
-use betterlite_sdk::router_video::executor::{VideoEntries, VideoEntry, video_executors};
+use betterlite_sdk::router_video::executor::VideoCallExecutor;
 use betterlite_sdk::router_video::{GenericDispatch, RouterVideo};
-use opentelemetry::Context;
-use opentelemetry::context::FutureExt as _;
 use thiserror::Error;
 
 use self::entries::Entry;
 use super::router_calls::error::RouterCallsError;
-use super::router_calls::{CallExecutors, router_calls};
+use super::router_calls::router_calls;
 use crate::api::video_character_routes::sdk::Calls as CharacterCalls;
 use crate::api::video_edit_extension_routes::EditSession;
 use crate::app::pass_through::llm_pipeline::views::RouteViews;
@@ -81,21 +80,27 @@ impl VideoRuntime {
         &self,
         sdk: VideoSession,
         fields: &VideoOptions,
-        team: Option<&str>,
+        key: &UserAPIKeyAuth,
     ) -> Arc<dyn VideoRouterCalls> {
         let bound = Bound {
             runtime: self.clone(),
-            team: team.map(str::to_owned),
+            team: team_id(key).map(str::to_owned),
             credentials: has_api_key_or_base(fields),
             sdk,
         };
-        Arc::new(RouterVideo::new(Arc::new(bound)))
+        Arc::new(RouterVideo {
+            generic: Arc::new(bound),
+            scope: AttemptScope {
+                caller: Some(Arc::new(key.clone())),
+                logging: None,
+            },
+        })
     }
 
-    pub(crate) fn bind_jobs(&self, request: &mut VideoContentRequest) {
+    pub(crate) fn bind_jobs(&self, request: &mut VideoContentRequest, key: &UserAPIKeyAuth) {
         request.view = Some(Arc::<RouteViews>::clone(&self.view));
         let sdk = VideoSession::Jobs(Arc::clone(&request.direct));
-        request.router = Some(self.bind(sdk, &request.fields, request.team_id.as_deref()));
+        request.router = Some(self.bind(sdk, &request.fields, key));
     }
 }
 
@@ -159,56 +164,29 @@ impl Bound {
 impl GenericDispatch for Bound {
     async fn dispatch(
         &self,
-        call_type: &str,
+        kind: VideoCallKind,
         request: RequestMap,
         scope: &AttemptScope,
     ) -> Result<GenericOutcome, GenericError> {
         if let Some(Json::Text(model)) = request.get("model") {
             self.admission(model)?;
         }
-        let context = Context::current_with_value(self.sdk.clone());
+        let executor = VideoCallExecutor {
+            kind,
+            entry: Arc::new(Entry {
+                kind,
+                session: self.sdk.clone(),
+            }),
+        };
+        let call = GenericRequest {
+            call_type: kind.name().to_owned(),
+            args: request,
+            logging: scope.logging.clone(),
+            caller: scope.caller.clone(),
+        };
         self.runtime
             .generic
-            .dispatch(call_type, request, scope)
-            .with_context(context)
+            .generic_call_with_fallbacks(Arc::new(executor), None, call)
             .await
     }
-}
-
-struct SessionEntry {
-    kind: VideoCallKind,
-    sdk: Arc<dyn VideoEntry>,
-}
-
-#[async_trait]
-impl VideoEntry for SessionEntry {
-    async fn call(&self, args: VideoCallArgs) -> Result<VideoReply, ErrorClass> {
-        self.call_with_headers(args)
-            .await
-            .map_err(|error| error.class())
-    }
-
-    async fn call_with_headers(&self, args: VideoCallArgs) -> Result<VideoReply, GenericError> {
-        // Only HTTP handlers bind a request session. Standalone router calls use the shared SDK.
-        if Context::current().get::<VideoSession>().is_some() {
-            Entry(self.kind).call(args).await
-        } else {
-            self.sdk.call_with_headers(args).await
-        }
-    }
-}
-
-pub(super) fn executors(entries: VideoEntries) -> CallExecutors {
-    let entry = |kind, sdk| Arc::new(SessionEntry { kind, sdk });
-    video_executors(VideoEntries {
-        generation: entry(VideoCallKind::Generation, entries.generation),
-        list: entry(VideoCallKind::List, entries.list),
-        status: entry(VideoCallKind::Status, entries.status),
-        content: entry(VideoCallKind::Content, entries.content),
-        remix: entry(VideoCallKind::Remix, entries.remix),
-        create_character: entry(VideoCallKind::CreateCharacter, entries.create_character),
-        get_character: entry(VideoCallKind::GetCharacter, entries.get_character),
-        edit: entry(VideoCallKind::Edit, entries.edit),
-        extension: entry(VideoCallKind::Extension, entries.extension),
-    })
 }
