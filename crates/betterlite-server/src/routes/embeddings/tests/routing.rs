@@ -240,12 +240,15 @@ async fn team_public_names_are_scoped(#[case] auth: &str) {
 #[rstest]
 #[case::active("")]
 #[case::blocked(", blocked: true")]
+#[case::reserved(&format!(", blocked: true, {RESERVED}"))]
 #[tokio::test]
 async fn another_team_cannot_select_an_embedding_id(#[case] info: &str) {
     let rows = PRIVATE.replace("id: private", &format!("id: private{info}"));
     let app = catalog_app(&rows, "", RED);
     let request = SERVED.replace("served", "private");
-    let _answer = post(app, &request, StatusCode::BAD_REQUEST).await;
+    let answer = post(app, &request, StatusCode::BAD_REQUEST).await;
+    let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(reply.error.message, litellm_text("private"));
 }
 
 #[tokio::test]
@@ -265,6 +268,9 @@ async fn proxy_admin_resolves_only_unambiguous_team_public_names() {
         .layer(Extension(caller_through_key_stage(ADMIN)));
     let answer = post(admin.clone(), SERVED, StatusCode::BAD_REQUEST).await;
     let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
+    assert_eq!(reply.error.error_type, "invalid_request_error");
+    assert_eq!(reply.error.param, None);
+    assert_eq!(reply.error.code, "400");
     assert!(
         reply
             .error
@@ -282,7 +288,8 @@ async fn proxy_admin_resolves_only_unambiguous_team_public_names() {
 #[tokio::test]
 async fn reserved_id_precedes_pause() {
     let info = format!("id: pinned, team_id: red, blocked: true, {RESERVED}");
-    let mut state = adapters::paired([HUB; 2], [&info, "id: spare, blocked: true"]);
+    let spare = format!("id: spare, blocked: true, {RESERVED}");
+    let mut state = adapters::paired([HUB; 2], [&info, &spare]);
     Arc::get_mut(&mut state.executor).unwrap().clock = || 43_200;
     let app = adapters::routes(Arc::new(state)).layer(Extension(caller_through_key_stage(RED)));
     let request = SERVED.replace("served", "pinned");
@@ -297,6 +304,14 @@ async fn reserved_id_precedes_pause() {
     assert_eq!(error.get("param"), Some(&JsonValue::Null));
     assert_eq!(error["code"], "400");
     let _blocked = post(app, adapters::TEXT, StatusCode::FORBIDDEN).await;
+}
+
+#[tokio::test]
+async fn reserved_id_admits_its_team() {
+    let rows = PRIVATE.replace("id: private", &format!("id: private, {RESERVED}"));
+    let app = catalog_app(&rows, "", r#"{"team_id":"blue"}"#);
+    let request = SERVED.replace("served", "private");
+    assert_mock(app, &request, "private", &[2.0_f64]).await;
 }
 
 #[tokio::test]
