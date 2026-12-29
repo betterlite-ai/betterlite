@@ -16,7 +16,7 @@ use tracing::Level;
 use tracing::subscriber::with_default;
 use tracing_subscriber::fmt;
 
-use crate::reload::{FetchLimits, ReloadOutcome, RetryOutcome, StartupOutcome};
+use crate::reload::{CatalogInput as _, FetchLimits, ReloadOutcome, RetryOutcome, StartupOutcome};
 use crate::source::{CatalogSnapshot, CatalogSource};
 
 use plans::Plan;
@@ -478,4 +478,17 @@ fn registrations_receive_the_stored_snapshot(#[case] source: CatalogSource, #[ca
     assert!(Arc::ptr_eq(&snapshot.cost_map, &applied.cost_map));
     assert!(applied.cost_map.entries.contains_key(key));
     assert_eq!(applied.provenance, snapshot.provenance);
+}
+
+#[test]
+fn registrations_keep_fixed_and_live_catalog_inputs() {
+    let fixed = CatalogSnapshot::default().catalog;
+    let store = Arc::clone(&fixed).into_store();
+    assert!(Arc::ptr_eq(&fixed, &store.load().catalog));
+    let live = Arc::clone(&store).into_store();
+    assert!(Arc::ptr_eq(&store, &live));
+    let next = Arc::new(CatalogSnapshot::default());
+    store.store(Arc::clone(&next));
+    assert!(Arc::ptr_eq(&live.current_catalog(), &next.catalog));
+    assert!(Arc::ptr_eq(&Arc::clone(&fixed).current_catalog(), &fixed));
 }
