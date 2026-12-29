@@ -2,12 +2,13 @@ use std::collections::BTreeSet;
 use std::future::{Future, ready};
 
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
+use betterlite_core::api::request_metadata_safety::metadata::metadata_name_from_data;
 use betterlite_core::guardrails::streaming_rewrite::traits::PostCallHook;
 use betterlite_core::routes::CallType;
 use betterlite_guardrails::guardrail_base::failure::GuardrailFailure;
 use betterlite_guardrails::guardrail_base::inputs::GuardrailLogTarget;
 use betterlite_guardrails::guardrail_deployment::hook_target::{
-    DeploymentHookTarget, HookTarget, PreCallOutcome, StampedKeyFields, metadata_bucket,
+    DeploymentHookTarget, HookTarget, PreCallOutcome, StampedKeyFields,
 };
 use betterlite_guardrails::guardrail_deployment::hooks::{
     DeploymentHookError, DeploymentHooks as _,
@@ -74,12 +75,16 @@ pub(super) async fn scan(
         }
     }
     served.response = convert(&body)?;
-    served.add_guardrail_headers(&data)?;
+    served.add_guardrail_headers(&data, request)?;
     Ok(served)
 }
 
 impl ServedTranscription {
-    fn add_guardrail_headers(&mut self, data: &Object) -> Result<(), ScanError> {
+    fn add_guardrail_headers(
+        &mut self,
+        data: &Object,
+        request: &JsonObject,
+    ) -> Result<(), ScanError> {
         let headers = match logging_caching_headers(data) {
             Ok(headers) => headers,
             Err(error) => {
@@ -87,17 +92,19 @@ impl ServedTranscription {
                 return Ok(());
             }
         };
+        // Translation can create a private litellm_metadata bucket on the scan copy.
+        // Only names in the bucket shared with the proxy reach its response headers.
+        let key = metadata_name_from_data(request).as_str();
         for (name, value) in headers {
-            // Keep the names separate until the route projects the final request metadata.
-            let field = if name == APPLIED_HEADER
-                && let Some(GuardrailValue::Object(bucket)) = metadata_bucket(data)
+            if name != APPLIED_HEADER {
+                self.additional_headers.insert(name, Json::Text(value));
+                continue;
+            }
+            if let Some(GuardrailValue::Object(bucket)) = data.get(key)
                 && let Some(names) = bucket.get(APPLIED)
             {
-                convert(names)?
-            } else {
-                Json::Text(value)
-            };
-            self.additional_headers.insert(name, field);
+                self.additional_headers.insert(name, convert(names)?);
+            }
         }
         Ok(())
     }
@@ -106,19 +113,12 @@ impl ServedTranscription {
         let Some(Json::List(_)) = self.additional_headers.get(APPLIED_HEADER) else {
             return;
         };
-        let key = if data.contains_key("litellm_metadata") {
-            "litellm_metadata"
-        } else {
-            "metadata"
-        };
+        let key = metadata_name_from_data(data).as_str();
         let Some(names) = self.additional_headers.shift_remove(APPLIED_HEADER) else {
             return;
         };
         if let Some(Json::Object(metadata)) = data.get_mut(key) {
             metadata.insert(APPLIED.to_owned(), names);
-        } else {
-            let metadata = JsonObject::from([(APPLIED.to_owned(), names)]);
-            data.insert(key.to_owned(), Json::Object(metadata));
         }
     }
 }

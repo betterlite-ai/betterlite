@@ -189,7 +189,7 @@ fn merges_only_scanned_names(#[case] source: &str, #[case] before: &str, #[case]
     )
     .unwrap();
     let scanned = Object::from([(source.to_owned(), fields)]);
-    served.add_guardrail_headers(&scanned).unwrap();
+    served.add_guardrail_headers(&scanned, &data).unwrap();
     served.merge_applied_guardrails(&mut data);
     assert_eq!(data, serde_json::from_str::<JsonObject>(after).unwrap());
     let headers = served.additional_headers;
