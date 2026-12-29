@@ -1,6 +1,7 @@
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
+use betterlite_config::types::LiteLlmParams;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_models::decisions::Json;
@@ -22,7 +23,8 @@ use betterlite_sdk::completion_request::ports::{
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 
-use super::{ChatTarget, Leg, model_info_id};
+use super::{ChatTarget, Leg, model_info_id, text};
+use crate::app::inference::completion_target::CompletionError;
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick as _};
 use crate::app::inference::router_completion::deadlines::{ordinary_timeout, seconds};
 
@@ -175,11 +177,11 @@ pub(super) fn apply_timeout(
 impl ChatTarget {
     pub(super) async fn dispatch(
         &self,
-        mut request: RequestMap,
+        request: RequestMap,
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
     ) -> Result<CallOutcome, CallError> {
-        let deployment = self.prepare_dispatch(&mut request)?;
+        let deployment = self.pick(&request)?;
         let calls = Arc::clone(&self.client.calls);
         let bridge = self.client.bridge();
         let deadline = Deadline(deployment.timeout);
@@ -208,35 +210,24 @@ impl ChatTarget {
         }
     }
 
-    pub(super) fn prepare_dispatch(
+    // Without model_info.id the SDK dispatch looks up the deployment by the provider's resolved model.
+    pub(super) fn direct_key(
         &self,
-        request: &mut RequestMap,
-    ) -> Result<ChatDeployment, CallError> {
-        let mut deployment = self.pick(request)?;
-        if model_info_id(request).is_some() {
-            return Ok(deployment);
-        }
-        // Providers retain resources by deployment ID. Keep it stable and separate from configured mocks and TLS clients.
-        let startup = &self.client.calls.executor.deployments;
-        while startup
-            .iter()
-            .any(|row| row.model_id == deployment.model_id)
-        {
-            deployment.model_id.push(':');
-        }
-        set_direct_id(request, &deployment.model_id);
-        Ok(deployment)
+        request: &RequestMap,
+        params: &LiteLlmParams,
+    ) -> Result<String, CallError> {
+        let provider = text(request, "custom_llm_provider");
+        let lookup = ProviderLookup {
+            model: params.model.as_deref().unwrap_or_default(),
+            custom_llm_provider: provider.as_deref(),
+            api_base: params.api_base.as_deref(),
+            api_key: params.api_key.as_ref(),
+        };
+        self.resolve_provider(&lookup)
+            .map(|resolved| resolved.model)
+            .map_err(|error| {
+                self.client
+                    .deployment_error(lookup.model, CompletionError::Resolve(error))
+            })
     }
-}
-
-// The SDK also uses model_info.id for file lookups, so detach the mapping before assigning a dispatch-only ID.
-fn set_direct_id(request: &mut RequestMap, id: &str) {
-    request.shift_remove("model_file_id_mapping");
-    let mut info = match request.shift_remove("model_info") {
-        Some(Json::Object(fields)) => fields,
-        Some(Json::Null | Json::Text(_) | Json::Bool(_) | Json::List(_) | Json::Number(_))
-        | None => RequestMap::new(),
-    };
-    info.insert("id".to_owned(), Json::Text(id.to_owned()));
-    request.insert("model_info".to_owned(), Json::Object(info));
 }

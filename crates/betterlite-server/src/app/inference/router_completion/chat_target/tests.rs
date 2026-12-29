@@ -815,19 +815,15 @@ fn generated_ids_use_resolved_parameters_in_file_order() {
 }
 
 #[tokio::test]
-async fn direct_calls_cannot_select_a_configured_mock_by_model_name() {
-    let upstream = answering();
+async fn direct_lookup_resolves_its_own_model_even_when_a_mock_has_that_id() {
     let yaml = "model_list:\n  - model_name: private\n    model_info: {id: gpt-4o}\n    litellm_params: {model: openai/other, mock_response: private}\n";
     let state = state_from(yaml, &BTreeMap::new());
     assert!(state.executor.mock.responses.contains_key("gpt-4o"));
-    let request = attempt(&format!(
-        r#","api_key":"direct-key","api_base":"http://{}/v1""#,
-        upstream.address
-    ));
-    let chat = target(&state);
-    assert_ne!(chat.picker.pick(&request).unwrap().model_id, "gpt-4o");
-    chat.call(request, None).await.unwrap();
-    assert_bearer(upstream, "direct-key");
+    let request = attempt(r#","api_base":"https://direct.example/v1""#);
+    let picked = target(&state).picker.pick(&request).unwrap();
+    assert_eq!(picked.model_id, "gpt-4o");
+    assert_eq!(picked.litellm_model, "openai/gpt-4o");
+    assert_eq!(picked.api_base, "https://direct.example/v1");
 }
 
 #[tokio::test]

@@ -163,7 +163,10 @@ impl DeploymentPick for ChatTarget {
         let mut picked = if let Some(found) = matching {
             for_attempt(found, request)
         } else {
-            let row = row_of(request, wanted);
+            let mut row = row_of(request, wanted);
+            if wanted.is_none() {
+                row.model_info.id = Some(self.direct_key(request, &row.litellm_params)?);
+            }
             self.rows
                 .resolve(&row, request)
                 .map_err(|error| row_error(&self.client, &row.model_name, error))?
