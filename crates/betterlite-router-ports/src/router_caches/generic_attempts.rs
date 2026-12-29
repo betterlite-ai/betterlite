@@ -70,16 +70,9 @@ impl<T: GenericCallExecutor + ?Sized> GenericCallExecutor for Callbacks<T> {
         let attempt = self.stamped(&request.call_type, &request.args);
         match self.inner.call(request).await {
             Ok(GenericOutcome::Stream(inner)) => {
-                let route = if attempt.call_type == "atext_completion" {
-                    self.text_headers(&attempt.params)
-                } else {
-                    HiddenParams::new()
-                };
-                Ok(GenericOutcome::Stream(Box::new(ExecutorStream {
-                    inner,
-                    route,
-                    monitor: Monitor::new(attempt),
-                })))
+                let monitor = Monitor::new(attempt);
+                let stream = ExecutorStream { inner, monitor };
+                Ok(GenericOutcome::Stream(Box::new(stream)))
             }
             Ok(GenericOutcome::Json(body)) => {
                 let name = attempt.call_type.as_str();
@@ -122,10 +115,12 @@ fn classify(error: &MessagesExecuteError) -> ErrorClass {
     };
     provider_class(status, &error.to_string())
 }
+
 enum FailedChunk<'error> {
     Messages(&'error MessagesExecuteError),
     Executor(&'error GenericError),
 }
+
 struct Monitor {
     attempt: Option<Attempt>,
     parser: Option<SseParser>,
@@ -140,6 +135,7 @@ impl Monitor {
             usage: RequestMap::new(),
         }
     }
+
     // The endpoint relay yields JSON payloads, while native messages can split an SSE event over reads.
     fn events<F>(&mut self, bytes: Option<&[u8]>, responses: bool, chunks: &F) -> Vec<Json>
     where
@@ -169,6 +165,7 @@ impl Monitor {
             .filter_map(|frame| decode_responses_stream_value(frame, &limits).ok())
             .collect()
     }
+
     async fn observe<F>(&mut self, step: Result<&Option<Vec<u8>>, FailedChunk<'_>>, chunks: F)
     where
         F: Fn() -> Option<Vec<Json>>,
@@ -211,6 +208,7 @@ impl Monitor {
             self.finish(&attempt, self.usage.is_empty().then(chunks).flatten());
         }
     }
+
     fn finish(&mut self, attempt: &Attempt, chunks: Option<Vec<Json>>) {
         for chunk in chunks.into_iter().flatten() {
             self.record(&chunk, attempt);
@@ -224,6 +222,7 @@ impl Monitor {
             attempt.success(usage_tokens(Some(&self.usage)));
         }
     }
+
     fn record(&mut self, event: &Json, attempt: &Attempt) {
         let message = object_field(event, "message").unwrap_or(event);
         let Some(usage) = usage_fields(message) else {
@@ -248,11 +247,13 @@ impl Monitor {
         }
     }
 }
+
 struct MessagesStream {
     inner: Box<dyn MessagesExecuteStream>,
     source: Arc<dyn MessagesStreamSource>,
     monitor: Monitor,
 }
+
 #[async_trait]
 impl MessagesExecuteStream for MessagesStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, MessagesExecuteError> {
@@ -262,11 +263,12 @@ impl MessagesExecuteStream for MessagesStream {
         result
     }
 }
+
 struct ExecutorStream {
-    route: HiddenParams,
     inner: Box<dyn GenericStream>,
     monitor: Monitor,
 }
+
 #[async_trait]
 impl GenericStream for ExecutorStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
@@ -281,9 +283,7 @@ impl GenericStream for ExecutorStream {
         self.inner.close().await;
     }
     fn hidden_params(&self) -> HiddenParams {
-        let mut hidden = self.inner.hidden_params();
-        hidden.extend(self.route.clone());
-        hidden
+        self.inner.hidden_params()
     }
     fn has_buffered_provider_output(&self) -> bool {
         self.inner.has_buffered_provider_output()
