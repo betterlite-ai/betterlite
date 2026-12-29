@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use betterlite_config::loader::{ConfigLoader, startup::process_environment};
+use betterlite_config::sections::openai_workload_identity;
 use betterlite_config::vertex::VertexDispatchSettings;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::subscription_dispatch::SubscriptionRuntime;
@@ -45,7 +46,6 @@ use crate::vector_search::{RagSearcher, SessionCore, SystemClock, SystemIds};
 
 use super::convert::SessionWire;
 use super::error::SessionError;
-
 // Everything one Python responses session owns: the environment snapshot, the clients and the ports every call reads.
 pub(crate) struct SessionState {
     pub(crate) environment: BTreeMap<String, String>,
@@ -56,6 +56,8 @@ pub(crate) struct SessionState {
     pub(crate) client: ProxiedClient,
     pub(crate) subscription: SubscriptionRuntime,
     pub(crate) defaults: OpenAiDefaults,
+    pub(crate) openai_identity: openai_workload_identity::Settings,
+    pub(crate) default_max_retries: i64,
     pub(crate) redactor: Redactor,
     pub(crate) globals: GlobalCredentials,
     pub(crate) drop_params: bool,
@@ -65,7 +67,6 @@ pub(crate) struct SessionState {
     pub(crate) searches: RagSearcher,
     pub(crate) tool_calls: Arc<DualLocalCache>,
 }
-
 // The vector store session's own settings text, so both families resolve the same module credentials.
 #[derive(Serialize)]
 struct SearchSession<'wire> {
@@ -83,14 +84,12 @@ impl SessionState {
     pub(crate) fn build(text: &str, tool_calls: Arc<DualLocalCache>) -> Result<Self, SessionError> {
         let mut wire: SessionWire =
             serde_json::from_str(text).map_err(|source| SessionError::Json { source })?;
-        let pinned = wire.environment.take();
-        let environment = session_environment(pinned, wire.openai_key.as_ref());
+        let environment = session_environment(wire.environment.take(), wire.openai_key.as_ref());
         let (client, catalog, executor) = session_executor(&environment)?;
         let lookup = environment.clone();
         let config = ConfigLoader { lookup }.load("{}")?;
         let subscription =
             SubscriptionRuntime::new(&config, &client, Arc::clone(&executor.model_cost));
-        let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?;
         let credentials = session_credentials(
             secret_text(wire.api_key.as_ref()),
             wire.api_base.filter(|base| !base.is_empty()),
@@ -105,6 +104,8 @@ impl SessionState {
         )?;
         Ok(Self {
             defaults: openai_defaults(&environment),
+            openai_identity: config.sections.openai_workload_identity,
+            default_max_retries: config.sections.azure_endpoints.default_max_retries,
             environment,
             catalog,
             known_model_names: BTreeSet::new(),
@@ -112,7 +113,7 @@ impl SessionState {
             registry: JSONProviderRegistry::load(),
             client,
             subscription,
-            redactor,
+            redactor: executor.redactor.clone(),
             globals: credentials.globals,
             drop_params: wire.drop_params,
             reasoning_auto_summary: wire.reasoning_auto_summary,
