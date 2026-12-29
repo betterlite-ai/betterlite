@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
@@ -41,17 +41,12 @@ pub(crate) struct LegLogging {
 
 impl LegLogging {
     // wrapper_async runs function_setup for every leg, so each gets a state and a uuid4 call id of its own, never the parent's
-    pub(crate) fn start(
-        &self,
-        arguments: &mut RequestMap,
-    ) -> Result<LoggingHandle, LegLoggingError> {
-        // The SDK dispatch generates a second ID if the wrapper leaves it out of the request.
-        let call_id = Uuid::new_v4().to_string();
-        arguments.insert("litellm_call_id".to_owned(), Json::Text(call_id.clone()));
+    pub(crate) fn start(&self, arguments: &RequestMap) -> Result<LoggingHandle, LegLoggingError> {
         let mut data = serde_json::to_value(arguments)
             .and_then(serde_json::from_value::<JsonMap>)
             .map_err(LegLoggingError::Arguments)?;
-        let mut state = build_state(LoggingRequest {
+        let call_id = Uuid::new_v4().to_string();
+        let state = build_state(LoggingRequest {
             data: &mut data,
             route_type: RouteType::Completion,
             start_time: Utc::now().fixed_offset(),
@@ -59,14 +54,28 @@ impl LegLogging {
             loggers: self.loggers.as_ref(),
             redactor: &self.redactor,
         })?;
-        state
-            .litellm_params
-            .insert("litellm_call_id".to_owned(), Json::Text(call_id));
         Ok(LoggingHandle {
             state: Arc::new(Mutex::new(state)),
             correlation: Arc::new(Mutex::new(CorrelationContext::default())),
             deferred: Arc::new(Mutex::new(None)),
         })
+    }
+
+    // The SDK dispatch generates another ID unless the detached request carries the log's ID.
+    pub(super) fn start_dispatch(
+        &self,
+        arguments: &mut RequestMap,
+    ) -> Result<LoggingHandle, LegLoggingError> {
+        let handle = self.start(arguments)?;
+        {
+            let mut state = handle.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let call_id = Json::Text(state.litellm_call_id.clone());
+            state
+                .litellm_params
+                .insert("litellm_call_id".to_owned(), call_id.clone());
+            arguments.insert("litellm_call_id".to_owned(), call_id);
+        }
+        Ok(handle)
     }
 
     // A detached leg has no post-call hook to release a deferred success.
@@ -107,7 +116,10 @@ impl LegLogging {
 }
 
 // The category and dimension enums already declare their wire names via serde.
-fn limit_name<Label: Serialize>(label: &Label) -> Option<String> {
+fn limit_name<Label>(label: &Label) -> Option<String>
+where
+    Label: Serialize,
+{
     transcode(label)
         .inspect_err(|error| tracing::error!(%error, "could not encode the rate limit label"))
         .ok()

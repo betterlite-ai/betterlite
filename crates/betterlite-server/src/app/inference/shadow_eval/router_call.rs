@@ -14,7 +14,7 @@ pub(crate) async fn routed_body(
 ) -> Result<Json, RouterError> {
     // an error raised inside function_setup fails the leg before any attempt starts
     let handle = logging
-        .start(&mut request)
+        .start_dispatch(&mut request)
         .map_err(|error| RouterError::from(error.to_string()))?;
     // a failed attempt is the target's to log, and a selection failure has no logging object in LiteLLM
     match Box::pin(completion.acompletion(request, Some(&handle), None)).await? {

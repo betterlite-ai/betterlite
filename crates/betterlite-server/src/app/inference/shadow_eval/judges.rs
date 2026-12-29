@@ -97,7 +97,7 @@ async fn judge_dispatch(arm: JudgeArm<'_>, call: JudgeCall) -> Result<Json, Judg
                 Err(error) => error.to_string(),
             }
         }
-        JudgeArm::Sdk(judge) => match judge.logging.start(&mut arguments) {
+        JudgeArm::Sdk(judge) => match judge.logging.start_dispatch(&mut arguments) {
             Ok(handle) => return judge.dispatch(&handle, &arguments).await,
             Err(error) => error.to_string(),
         },
