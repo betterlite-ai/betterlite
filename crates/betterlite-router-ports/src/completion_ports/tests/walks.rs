@@ -15,7 +15,7 @@ use betterlite_router::fallback_attempts::hops::HopSource as _;
 use betterlite_router::fallback_attempts::targets::{apply_target, target_model_group};
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::fallback_plans::chains::{
-    Candidate, SearchChains, bind_target, resolve_for_lookup_groups,
+    Candidate, SearchChains, View, bind_target, resolve_for_lookup_groups,
 };
 use betterlite_router::router_core::services::RouteServices;
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
@@ -863,7 +863,9 @@ fn selected(
 ) -> (Mode, Json) {
     let model = *groups.last().unwrap();
     if chains.client_format {
-        let direct = ParsedChains::client_targets(chains.fallbacks.as_deref());
+        let view = chains.fallbacks.as_deref();
+        assert!(matches!(view, View::Present(_, raw, ..) if raw.iter().all(|row| row.0.is_none())));
+        let direct = ParsedChains::client_targets(view);
         return (Mode::Direct, bound(&direct, model));
     }
     let list = match field {

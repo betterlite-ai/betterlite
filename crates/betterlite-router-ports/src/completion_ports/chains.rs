@@ -72,7 +72,6 @@ impl OrderCache {
     }
 }
 
-// The three chains one request walks; None is a chain the request and the router both leave unset.
 #[derive(Clone)]
 pub(super) struct ParsedChains {
     pub(super) fallbacks: Entries,
@@ -93,6 +92,14 @@ impl ParsedChains {
             content_policy: parse_chain("content_policy_fallbacks", &run.content_policy_fallbacks)?,
             disabled: matches!(run.request.get("disable_fallbacks"), Some(Json::Bool(true))),
         })
+    }
+
+    pub(super) fn client_targets(list: View<'_>) -> Targets {
+        let View::Present(_, entries, ..) = list else {
+            return Arc::default();
+        };
+        let ready = entries.iter().filter_map(|(_, cell)| cell.get());
+        ready.flatten().cloned().collect()
     }
 }
 
@@ -182,18 +189,18 @@ fn decode_chain(field: &'static str, value: &Json) -> Result<Entries, InvalidLis
     let direct = field == "fallbacks" && has_client_fallback_format(Some(items));
     let (mut keys, mut values) = (Vec::new(), Vec::new());
     for item in items {
-        let cell = OnceCell::new();
         if direct || matches!(item, Json::Text(_)) {
             let decoded = decode_target(item, field)?;
             keys.push(FallbackChainEntry::Target(decoded.0.clone()));
-            drop(cell.set(vec![Ok(decoded)]));
+            values.push((None, OnceCell::from(vec![Ok(decoded)])));
         } else if let Json::Object(fields) = item {
-            let group = fields.keys().take(1).map(|key| (key.clone(), Vec::new()));
+            let (name, raw) = fields.first().unzip();
+            let group = name.into_iter().map(|key| (key.clone(), Vec::new()));
             keys.push(FallbackChainEntry::Group(group.collect()));
+            values.push((raw.cloned(), OnceCell::new()));
         } else {
             return Err(InvalidList(field));
         }
-        values.push((item.clone(), cell));
     }
     let pending = Arc::from(values);
     Ok(Entries::Present(Arc::from(keys), pending, field, direct))
@@ -201,18 +208,14 @@ fn decode_chain(field: &'static str, value: &Json) -> Result<Entries, InvalidLis
 
 // a fallback list is typed list | None, so any other value is the caller's error, named by its field
 pub(super) fn parse_chain(field: &'static str, value: &Json) -> Result<Entries, RouterError> {
-    Context::current()
-        .get::<SearchChains>()
-        .map_or_else(
-            || decode_chain(field, value),
-            |chains| decode_chain(field, chains.ordered(field, value)),
-        )
-        .map_err(|error| {
-            let message = format!("{field} is not a valid fallback list: {error}");
-            RouterError::from(ErrorClass::BadRequest(Box::new(
-                ResponseDetails::<400>::from(context(message, None, Some(""))),
-            )))
-        })
+    let scope = Context::current();
+    let search = scope.get::<SearchChains>();
+    let input = search.map_or(value, |chains| chains.ordered(field, value));
+    decode_chain(field, input).map_err(|error| {
+        let message = format!("{field} is not a valid fallback list: {error}");
+        let details = ResponseDetails::<400>::from(context(message, None, Some("")));
+        RouterError::from(ErrorClass::BadRequest(Box::new(details)))
+    })
 }
 
 pub(super) struct Found<'chain> {
@@ -278,12 +281,9 @@ pub(super) fn resolve<'chain>(
     let Some(selected) = found.and_then(|entry| values.get(entry.index)) else {
         return ChainState::Unresolved;
     };
-    let targets = ParsedChains::selected(selected, field);
-    let decoded: Vec<_> = targets
-        .iter()
-        .filter_map(|&item| item.as_ref().ok().map(|(target, _)| target))
-        .collect();
-    let decided = decoded
+    let targets = Found::selected(selected, field);
+    let valid: Vec<_> = targets.iter().flatten().map(|(target, _)| target).collect();
+    let decided = valid
         .iter()
         .map(|target| PolicyTarget {
             model: target_model_group(target).to_owned(),
@@ -292,9 +292,9 @@ pub(super) fn resolve<'chain>(
         })
         .collect();
     ChainState::Resolved(Found {
-        targets,
+        targets: targets.iter().collect(),
         decided,
-        has_unattempted: has_unattempted_targets(&decoded, attempted),
-        decoded,
+        has_unattempted: has_unattempted_targets(&valid, attempted),
+        decoded: valid,
     })
 }

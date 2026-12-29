@@ -228,9 +228,9 @@ pub fn decode_target(item: &Json, field: &'static str) -> Candidate {
     Ok((target, item.clone()))
 }
 
-pub type Pending = (Json, OnceCell<Vec<Candidate>>);
+pub type Pending = (Option<Json>, OnceCell<Vec<Candidate>>);
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub enum RequestList<Keys, Values> {
     Absent,
     Present(Keys, Values, &'static str, bool),

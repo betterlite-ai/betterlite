@@ -13,7 +13,7 @@ use betterlite_router::fallback_attempts::error::FallbackError;
 use betterlite_router::fallback_attempts::hops::HopSource;
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::fallback_plans::chains::{
-    Candidate, InvalidList, Pending, View, bind_target, decode_target, restore_chains,
+    Candidate, InvalidList, Pending, bind_target, decode_target, restore_chains,
 };
 use betterlite_router::router_core::headers::Response;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
@@ -23,7 +23,7 @@ use rand::Rng;
 
 use super::{Next, Ordered, Successors, weighted};
 use crate::call_ports::fallbacks::WalkErrors;
-use crate::completion_ports::chains::{ParsedChains, Targets};
+use crate::completion_ports::chains::Found;
 use crate::completion_ports::fallback_helpers::retain_failure;
 
 // A weighted retry may return its own error or resume the original failure and its provider details.
@@ -128,33 +128,20 @@ impl Ordered {
     }
 }
 
-impl ParsedChains {
-    // the client-side fallbacks, run in order as their own targets
-    pub(crate) fn client_targets(list: View<'_>) -> Targets {
-        match list {
-            View::Absent => Arc::default(),
-            View::Present(_, raw, ..) => {
-                let ready = raw.iter().filter_map(|(_, cell)| cell.get());
-                ready.flatten().cloned().collect()
-            }
-        }
-    }
-
+impl Found<'_> {
     pub(crate) fn selected<'list>(
         (raw, cell): &'list Pending,
         field: &'static str,
-    ) -> Vec<&'list Candidate> {
+    ) -> &'list [Candidate] {
         if cell.get().is_none() {
-            let items = if let Json::Object(fields) = raw
-                && let Some((_, Json::List(list))) = fields.first()
-            {
+            let items = if let Some(Json::List(list)) = raw {
                 list.iter().map(|item| decode_target(item, field)).collect()
             } else {
                 vec![Err(InvalidList(field))]
             };
             drop(cell.set(items));
         }
-        cell.get().into_iter().flatten().collect()
+        cell.get().map_or(&[], Vec::as_slice)
     }
 }
 
