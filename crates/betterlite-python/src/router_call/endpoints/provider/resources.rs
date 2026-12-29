@@ -129,13 +129,11 @@ impl Resources {
                 let (deployment, mut request) = *pending;
                 request.acompletion = asynchronous;
                 // Token ID prompts have no text messages for the estimator.
-                let messages = request.messages.as_ref();
-                let prompt = messages.and_then(|data| convert(data).ok());
                 let output = text_stream::Output {
                     pricing: plan,
                     late_usage: false,
                     complete: complete_response,
-                    prompt,
+                    prompt: convert(&request.messages).ok().flatten(),
                     tokens: Arc::clone(&self.tokens),
                 };
                 text_stream::open(&self.text, &deployment, request, output).await

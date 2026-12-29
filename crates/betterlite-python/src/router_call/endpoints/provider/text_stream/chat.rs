@@ -25,7 +25,7 @@ use betterlite_prompts::{
 };
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_streaming::provider_chunk_decode::{
-    chunk::{ProviderChunk, as_object},
+    chunk::ProviderChunk,
     wrapper::{StreamSetup, StreamWrapper},
 };
 use betterlite_streaming::stream_chunk_shaping::{
@@ -51,16 +51,11 @@ pub(super) fn policy(
     fields: &mut RequestMap,
     model: &str,
 ) -> Result<Policy, GenericError> {
-    let system = if fields.get("supports_system_message") == Some(&Json::Bool(false)) {
-        String::new()
-    } else {
-        opt_text(fields, "litellm_system_prompt")?.unwrap_or_default()
-    };
+    let supports = fields.get("supports_system_message") != Some(&Json::Bool(false));
+    let system = opt_text(fields, "litellm_system_prompt")?.filter(|_| supports);
     fields.insert("model".to_owned(), Json::Text(model.to_owned()));
-    let base = fields
-        .get("base_model")
-        .and_then(as_text)
-        .or_else(|| object_field(fields.get("model_info")?, "base_model").and_then(as_text));
+    let hint = || object_field(fields.get("model_info")?, "base_model").and_then(as_text);
+    let base = fields.get("base_model").and_then(as_text).or_else(hint);
     let params = ChatParams {
         resolution: &session.context(&GlobalCredentials::default()),
         cost_map: &session.model_cost.load().cost_map,
@@ -72,7 +67,7 @@ pub(super) fn policy(
     let request = normalize_drop_params(fields.get("drop_params")) == Some(true);
     let supported = params.supported(model, Some("openai"), base);
     Ok(Policy {
-        system,
+        system: system.unwrap_or_default(),
         organization: text_at(fields, "organization")?,
         allowed: names(fields, "allowed_openai_params")?,
         supported: supported.unwrap_or_default(),
@@ -129,14 +124,11 @@ fn outbound(
     let raw = body.remove("extra_headers");
     let pairs: Vec<_> = raw.as_ref().map(convert).transpose()?.unwrap_or_default();
     let mut headers = secret_headers(pairs.into_iter().collect());
-    let auth = deployment
-        .credential()
-        .ok_or_else(|| internal(ChatError::MissingApiKey))?;
+    let credential = deployment.credential();
+    let auth = credential.ok_or_else(|| internal(ChatError::MissingApiKey))?;
     headers.entry("Authorization".to_owned()).or_insert(auth);
-    let organization = request
-        .organization
-        .or_else(|| deployment.organization.clone());
-    if let Some(org) = organization {
+    let fallback = || deployment.organization.clone();
+    if let Some(org) = request.organization.or_else(fallback) {
         let entry = headers.entry("OpenAI-Organization".to_owned());
         entry.or_insert_with(|| SecretString::from(org));
     }
@@ -216,42 +208,38 @@ impl Chat {
         first: bool,
     ) -> Result<Option<StreamChunk>, GenericError> {
         while let Some(bytes) = &mut self.bytes {
-            if let Some(payload) = self.events.pop_front() {
-                if payload.trim_ascii() == b"[DONE]" {
-                    self.bytes = None;
-                    break;
-                }
-                self.budget.charge(payload.len()).map_err(internal)?;
-                let data: JsonValue = serde_json::from_slice(&payload).map_err(internal)?;
-                let fields = as_object(&data);
-                if let Some(raw) = fields.and_then(|row| row.get("error"))
-                    && let Some((message, code)) = extract_error_from_chunk(&convert(raw)?)
-                {
-                    let class = errors.classify(message, Some(code), None);
-                    let partial = self.wrapper.decode.complete_response.clone();
-                    let caught =
-                        mid_stream_failure(class, partial, first, &errors.model, Some("openai"));
-                    return Err(GenericError::from(caught.class));
-                }
-                // A usage-only update can carry the served tier without producing a delta.
-                if let Some(tier @ JsonValue::String(_)) =
-                    fields.and_then(|row| row.get("service_tier"))
-                {
-                    self.served_tier = Some(tier.clone());
-                }
-                let chunk = ProviderChunk::Json(Box::new(data));
-                if let Some(item) = self.wrapper.push(&chunk).map_err(internal)? {
-                    return Ok(Some(item));
-                }
+            if self.events.is_empty()
+                && let Some(frame) = bytes.next().await
+            {
+                let data = frame.map_err(internal)?;
+                let events = self.parser.push(&data).map_err(internal)?;
+                self.events = VecDeque::from(events);
                 continue;
             }
-            let Some(frame) = bytes.next().await else {
+            let event = self.events.pop_front();
+            let Some(payload) = event.filter(|data| data.trim_ascii() != b"[DONE]") else {
                 self.bytes = None;
                 break;
             };
-            let data = frame.map_err(internal)?;
-            let events = self.parser.push(&data).map_err(internal)?;
-            self.events.extend(events);
+            self.budget.charge(payload.len()).map_err(internal)?;
+            let fields: JsonObject = serde_json::from_slice(&payload).map_err(internal)?;
+            if let Some(raw) = fields.get("error")
+                && let Some((message, code)) = extract_error_from_chunk(&convert(raw)?)
+            {
+                let class = errors.classify(message, Some(code), None);
+                let partial = self.wrapper.decode.complete_response.clone();
+                let caught =
+                    mid_stream_failure(class, partial, first, &errors.model, Some("openai"));
+                return Err(GenericError::from(caught.class));
+            }
+            // A usage-only update can carry the served tier without producing a delta.
+            if let Some(tier @ JsonValue::String(_)) = fields.get("service_tier") {
+                self.served_tier = Some(tier.clone());
+            }
+            let chunk = ProviderChunk::Json(Box::new(JsonValue::Object(fields)));
+            if let Some(item) = self.wrapper.push(&chunk).map_err(internal)? {
+                return Ok(Some(item));
+            }
         }
         self.wrapper.finish().transpose().map_err(internal)
     }

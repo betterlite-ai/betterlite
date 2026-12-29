@@ -8,17 +8,27 @@ use betterlite_openai::reasoning_models::{
     ProviderResolution, ReasoningCapabilities, ReasoningError, ResolvedModel, audio,
     catalogue_declares_default, gpt_5, o_series,
 };
+use std::future::ready;
+
 struct Flags<'catalog>(&'catalog ModelCostMap, RequestMap);
 
 impl ReasoningCapabilities for Flags<'_> {
-    async fn supports_factory(&mut self, _: &Query<'_>, key: &str) -> bool {
-        self.1.get(key) == Some(&Json::Bool(true))
+    fn supports_factory(&mut self, _: &Query<'_>, key: &str) -> impl Future<Output = bool> + Send {
+        ready(self.1.get(key) == Some(&Json::Bool(true)))
     }
-    async fn declared_value_factory(&mut self, _: &Query<'_>, key: &str) -> Option<String> {
-        self.1.get(key).and_then(as_text).map(str::to_owned)
+    fn declared_value_factory(
+        &mut self,
+        _: &Query<'_>,
+        key: &str,
+    ) -> impl Future<Output = Option<String>> + Send {
+        ready(self.1.get(key).and_then(as_text).map(str::to_owned))
     }
-    async fn is_explicitly_disabled_factory(&mut self, _: &Query<'_>, key: &str) -> bool {
-        self.1.get(key) == Some(&Json::Bool(false))
+    fn is_explicitly_disabled_factory(
+        &mut self,
+        _: &Query<'_>,
+        key: &str,
+    ) -> impl Future<Output = bool> + Send {
+        ready(self.1.get(key) == Some(&Json::Bool(false)))
     }
     async fn supports_response_schema(&mut self, request: &Query<'_>) -> bool {
         self.supports_factory(request, "supports_response_schema")
@@ -48,12 +58,9 @@ pub(super) async fn map(
 ) -> Result<(), ReasoningError> {
     let catalog = &session.capabilities;
     let costs = &session.model_cost.load().cost_map;
-    let fields = costs
-        .entries
-        .get(model)
-        .and_then(|row| serde_json::from_str(row.get()).ok())
-        .unwrap_or_default();
-    let mut flags = Flags(costs, fields);
+    let row = costs.entries.get(model);
+    let fields = row.and_then(|value| serde_json::from_str(value.get()).ok());
+    let mut flags = Flags(costs, fields.unwrap_or_default());
     match model_family(model, catalog) {
         ModelFamily::OSeries => {
             let mut mapping = o_series::Mapping {
