@@ -51,7 +51,6 @@ use axum::http::StatusCode as AxumStatus;
 use axum::routing::get;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
-use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_core::api::mcp_client_resources::types::Prompt;
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
@@ -91,14 +90,6 @@ struct CountingInstructions {
 impl InstructionsCache for CountingInstructions {
     fn clear(&self) {
         self.clears.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-struct EmptyLister;
-
-impl BoxedToolLister for EmptyLister {
-    fn list_tools<'call>(&'call self, _server: &'call MCPServer) -> ListedTools<'call> {
-        Box::pin(async { Ok(Vec::new()) })
     }
 }
 
@@ -170,16 +161,12 @@ fn byok_cache_has_litellm_limits() {
 
 #[tokio::test]
 async fn mcp_config_load_and_reload_share_the_readers_registry() {
-    let loaded = config();
-    let registry = registry(&loaded);
+    let registry = registry(&config());
     let instructions = Arc::new(CountingInstructions::default());
     let installed: Arc<dyn InstructionsCache> = Arc::<CountingInstructions>::clone(&instructions);
     assert!(registry.instructions.cache.set(installed).is_ok());
-    let servers: JsonValue = serde_json::from_str(
-        r#"{"github": {"url": "https://mcp.example.com/mcp", "transport": "http"}}"#,
-    )
-    .unwrap();
-    let aliases: JsonValue = serde_json::from_str(r#"{"gh": "github"}"#).unwrap();
+    let servers = json!({"github":{"url":"https://mcp.example.com/mcp","transport":"http"}});
+    let aliases = json!({"gh":"github"});
     registry
         .load_servers_from_config(&servers, Some(&aliases))
         .await
@@ -201,8 +188,7 @@ async fn mcp_config_load_and_reload_share_the_readers_registry() {
 
 #[tokio::test]
 async fn mcp_config_load_refuses_a_list_for_the_servers_mapping() {
-    let loaded = config();
-    let registry = registry(&loaded);
+    let registry = registry(&config());
     let error = registry
         .load_servers_from_config(&json!(["github"]), None)
         .await
@@ -226,8 +212,7 @@ async fn mcp_server_rows_read_nothing_without_a_database() {
 
 #[tokio::test]
 async fn mcp_invalidator_drops_one_server_from_every_cache() {
-    let loaded = config();
-    let registry = registry(&loaded);
+    let registry = registry(&config());
     let fetches = Arc::new(AtomicUsize::new(0));
     list_prompts(&registry, "srv-1", &fetches).await;
     list_prompts(&registry, "srv-2", &fetches).await;
@@ -289,8 +274,7 @@ fn mcp_cipher_decryptor_leaves_plain_text_alone() {
 
 #[test]
 fn mcp_instructions_cell_forwards_clear_only_after_set() {
-    let loaded = config();
-    let registry = registry(&loaded);
+    let registry = registry(&config());
     let instructions = Arc::new(CountingInstructions::default());
     registry.instructions.clear();
     assert_eq!(instructions.clears.load(Ordering::SeqCst), 0);
@@ -302,15 +286,14 @@ fn mcp_instructions_cell_forwards_clear_only_after_set() {
 
 #[tokio::test]
 async fn mcp_tool_lister_cell_fails_until_a_lister_is_installed() {
-    let loaded = config();
-    let registry = registry(&loaded);
+    let registry = registry(&config());
     let server: MCPServer = serde_json::from_str(
         r#"{"server_id":"srv-1","name":"docs","transport":"http","url":"https://mcp.test"}"#,
     )
     .unwrap();
     let missing = registry.lister.list_tools(&server).await.unwrap_err();
     assert!(matches!(missing, ToolListError::Failed(_)), "{missing}");
-    let installed: Arc<dyn BoxedToolLister> = Arc::new(EmptyLister);
+    let installed: Arc<dyn BoxedToolLister> = Arc::new(Count::default());
     assert!(registry.lister.lister.set(installed).is_ok());
     assert!(
         registry
@@ -342,8 +325,7 @@ async fn registered_urls(registry: &McpRegistry) -> Vec<Option<String>> {
 
 #[tokio::test]
 async fn mcp_admin_add_and_update_change_the_registered_server() {
-    let loaded = config();
-    let registry = registry(&loaded);
+    let registry = registry(&config());
     registry
         .add(&server_row("https://one.example.com/mcp"))
         .await
@@ -364,8 +346,7 @@ async fn mcp_admin_add_and_update_change_the_registered_server() {
 
 #[tokio::test]
 async fn mcp_admin_remove_drops_the_deleted_server() {
-    let loaded = config();
-    let registry = registry(&loaded);
+    let registry = registry(&config());
     registry
         .add(&server_row("https://one.example.com/mcp"))
         .await
@@ -380,8 +361,7 @@ async fn mcp_admin_remove_drops_the_deleted_server() {
 
 #[tokio::test]
 async fn mcp_admin_reload_replaces_the_servers_with_the_database_rows() {
-    let loaded = config();
-    let registry = registry(&loaded);
+    let registry = registry(&config());
     registry
         .add(&server_row("https://one.example.com/mcp"))
         .await
@@ -397,10 +377,7 @@ async fn mcp_display_names_exclude_database_only_servers() {
         .add(&server_row("https://db.example.org/mcp"))
         .await
         .unwrap();
-    let config_servers: JsonValue = serde_json::from_str(
-        r#"{"docs":{"transport":"http","url":"https://docs.example.org/mcp"}}"#,
-    )
-    .unwrap();
+    let config_servers = json!({"docs":{"transport":"http","url":"https://docs.example.org/mcp"}});
     registry
         .load_servers_from_config(&config_servers, None)
         .await
@@ -439,7 +416,7 @@ async fn discovery_drains_after_removal() {
     timeout(Duration::from_secs(5), pending.0.notified())
         .await
         .unwrap();
-    start_discovery(&registry, Arc::new(EmptyLister));
+    start_discovery(&registry, Arc::new(Count::default()));
     let tracker = &registry.parts.tasks;
     assert_eq!(tracker.len(), 1);
     let mut owners = BTreeMap::from([
@@ -457,6 +434,7 @@ async fn discovery_drains_after_removal() {
     assert_eq!(registry.owners.read().unwrap().mapping, owners);
 }
 
+#[derive(Default)]
 struct Count(AtomicUsize);
 
 impl BoxedToolLister for Count {
@@ -469,7 +447,7 @@ impl BoxedToolLister for Count {
 #[tokio::test]
 async fn config_refresh_uses_installed_lister() {
     let registry = registry(&config());
-    let count = Arc::new(Count(AtomicUsize::new(0)));
+    let count = Arc::new(Count::default());
     start_discovery(&registry, Arc::<Count>::clone(&count));
     let tracker = &registry.parts.tasks;
     tracker.close();
@@ -617,6 +595,9 @@ struct LocalLister(Arc<ToolRegistry>);
 impl BoxedToolLister for LocalLister {
     fn list_tools<'call>(&'call self, server: &'call MCPServer) -> ListedTools<'call> {
         Box::pin(async move {
+            if server.fields.server_id == "archive-id" {
+                return Ok(serde_json::from_str(r#"[{"name":"archive-foo-read"}]"#).unwrap());
+            }
             let prefix = format!("{}-", server.fields.name);
             Ok(ToolRegistry::to_sdk_tools(
                 &self.0.list_tools(Some(&prefix)),
@@ -641,12 +622,12 @@ async fn deleted_alias_is_reusable() {
     let (writer, calls) = upstream(&mut tasks, "writer").await;
     let (third, _) = upstream(&mut tasks, "third").await;
     let read = operation_spec(&dir, "read").await;
-    let config_rows = json!({
+    let rows = json!({
         "shared":{"server_id":"reader","transport":"http","url":reader,"spec_path":read},
+        "vacant":{"server_id":"empty","alias":"shared","transport":"http","url":"https://vacant.test","spec_path":""},
         "writer":{"server_id":"other","transport":"http","url":"https://other.test"}
     });
-    let loaded = live.load_servers_from_config(&config_rows, None).await;
-    loaded.unwrap();
+    live.load_servers_from_config(&rows, None).await.unwrap();
     start_discovery(&live, Arc::new(LocalLister(Arc::clone(&live.tools))));
     let original = live.tools.get_tool("shared-read").unwrap();
     let write = operation_spec(&dir, "write").await;
@@ -688,9 +669,11 @@ async fn config_survives_db_shadow() {
     let dir = TempDir::new().unwrap();
     let mut tasks = JoinSet::new();
     let (url, _) = upstream(&mut tasks, "original").await;
+    let (backup, _) = upstream(&mut tasks, "backup").await;
     let read = operation_spec(&dir, "read").await;
     let search = operation_spec(&dir, "search").await;
     let servers = json!({
+        "backup":{"server_id":"backup-id","alias":"docs","transport":"http","url":backup,"spec_path":read},
         "docs":{"server_id":"pinned","transport":"http","url":url,"spec_path":read},
         "other":{"server_id":"sibling","alias":"docs","transport":"http","url":url,"spec_path":search}
     });
@@ -700,7 +683,8 @@ async fn config_survives_db_shadow() {
     insert_server(&database, "pinned", "override", "https://api.test", &write).await;
     live.reload().await.unwrap();
     assert_server_name(&live, "pinned", "override").await;
-    assert_retired(&live, "docs", "read");
+    assert_routes(&live, "backup-id", "docs", "read").await;
+    assert_eq!(invoke(&live, "docs-read").await, "backup");
     assert_routes(&live, "sibling", "docs", "search").await;
     assert_eq!(invoke(&live, "docs-search").await, "original");
     assert_routes(&live, "pinned", "override", "write").await;
@@ -778,7 +762,14 @@ async fn surviving_route_precedence() {
     virtual_read(&live).await;
     retire_secondary(&database, &live, true).await;
     virtual_read(&live).await;
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let remote = json!({"archive":{"server_id":"archive-id","transport":"http","url":"https://archive.test"}});
+    live.load_servers_from_config(&remote, None).await.unwrap();
+    start_discovery(&live, Arc::new(LocalLister(Arc::clone(&live.tools))));
+    live.parts.tasks.close();
+    live.parts.tasks.wait().await;
+    assert_routes(&live, "foo-id", "foo", "read").await;
+    virtual_read(&live).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     tasks.shutdown().await;
     database.close().await.unwrap();
 }

@@ -319,3 +319,57 @@ async fn superseded_reload_drops_specs() {
     assert!(fixture.owners.read().unwrap().mapping.is_empty());
     tasks.shutdown().await;
 }
+
+async fn delayed_row(
+    tasks: &mut JoinSet<()>,
+    fetching: &Arc<Notify>,
+    finish: &Arc<Notify>,
+    id: &str,
+) -> McpServerTable {
+    let mut entry = row(PLAIN_ROW);
+    entry.server_id = id.to_owned();
+    entry.alias = Some(id.to_owned());
+    entry.spec_path = Some(delayed_spec(tasks, Arc::clone(fetching), Arc::clone(finish)).await);
+    entry
+}
+
+#[tokio::test]
+async fn newer_reload_reserves_its_turn() {
+    let mut tasks = JoinSet::new();
+    let fetching = Arc::new(Notify::new());
+    let finish_old = Arc::new(Notify::new());
+    let finish_new = Arc::new(Notify::new());
+    let old = delayed_row(&mut tasks, &fetching, &finish_old, "old").await;
+    let new = delayed_row(&mut tasks, &fetching, &finish_new, "fresh").await;
+    let fixture = test_fixture();
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    fixture.rows.set(vec![old.clone()]);
+    let periodic = async {
+        mutator.reload().await.unwrap();
+        assert!(fixture.db_ids().await.is_empty());
+        assert!(fixture.tools.tools().is_empty());
+        finish_new.notify_one();
+    };
+    let admin = async {
+        fetching.notified().await;
+        mutator.remove(&old).await;
+        fixture.rows.set(vec![new]);
+        let release = async {
+            fetching.notified().await;
+            finish_old.notify_one();
+        };
+        let (result, ()) = tokio::join!(mutator.reload_and_prune_owners(), release);
+        result.unwrap();
+    };
+    timeout(Duration::from_secs(10), async {
+        tokio::join!(periodic, admin)
+    })
+    .await
+    .unwrap();
+    fixture.settle().await;
+    assert_eq!(fixture.db_ids().await, strings(&["fresh"]));
+    assert!(fixture.tools.tools().contains("fresh-later"));
+    assert!(!fixture.tools.tools().contains("old-later"));
+    tasks.shutdown().await;
+}

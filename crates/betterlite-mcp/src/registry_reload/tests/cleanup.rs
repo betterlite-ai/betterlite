@@ -320,3 +320,38 @@ async fn no_safe_identifier_hides_tool() {
     assert!(!owners.mapping.contains_key("shared-listpets"));
     assert!(!owners.mapping.contains_key("listpets"));
 }
+
+#[tokio::test]
+async fn relabel_preserves_discovery() {
+    let fixture = test_fixture();
+    fixture
+        .put_config_server(server(
+            r#"{"server_id":"live","name":"remote","alias":"remote","transport":"http"}"#,
+        ))
+        .await;
+    let mut blocker = row(PLAIN_ROW);
+    blocker.alias = Some("bar".to_owned());
+    blocker.server_name = Some("foo".to_owned());
+    let mut survivor = row(PLAIN_ROW);
+    survivor.server_id = "reader".to_owned();
+    survivor.alias = Some("foo".to_owned());
+    survivor.spec_path = Some(corpus("petstore.json"));
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    fixture.rows.set(vec![blocker, survivor.clone()]);
+    mutator.reload().await.unwrap();
+    fixture.settle().await;
+    {
+        let mut owners = fixture.owners.write().unwrap();
+        assert_ne!(owners.mapping["foo-listpets"], "foo");
+        owners
+            .mapping
+            .insert("listpets".to_owned(), "remote".to_owned());
+    }
+    fixture.rows.set(vec![survivor]);
+    mutator.reload().await.unwrap();
+    fixture.settle().await;
+    let owners = fixture.owners.read().unwrap();
+    assert_eq!(owners.mapping["foo-listpets"], "foo");
+    assert_eq!(owners.mapping["listpets"], "remote");
+}
