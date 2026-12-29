@@ -1,8 +1,6 @@
 from collections.abc import AsyncIterator, Awaitable, Iterator
 from typing import Protocol, TypeAlias
 
-from pydantic import JsonValue
-
 from betterlite._completion.wire import (
     CHAT,
     CHUNK,
@@ -64,7 +62,7 @@ def choice_from_wire(choice: WireChoice) -> Choices:
 
 
 def response_from_wire(reply: WireResponse) -> ModelResponse:
-    if reply["object"] == "chat.completion.chunk":
+    if reply.get("object") == "chat.completion.chunk" or "model_response_stream" in reply:
         return ModelResponse.model_validate(reply)
     wire = CHAT.validate_python(reply)
     raw_usage = wire.get("usage")
@@ -100,13 +98,6 @@ def streaming_choice(choice: WireStreamChoice, *, first: bool) -> StreamingChoic
 
 
 def chunk_from_wire(wire: WireChunk, *, first: bool) -> ModelResponseStream:
-    # Native StreamChunk records already carry the wrapper's per-choice roles.
-    if "hidden_params" in wire:
-        shaped = wire.copy()
-        hidden = shaped.pop("hidden_params")
-        response = ModelResponseStream.model_validate(shaped)
-        response["_hidden_params"] = hidden
-        return response
     extras: dict[str, InitValue] = {
         "model": wire["model"], "system_fingerprint": wire.get("system_fingerprint"),
         "moderation": None, "service_tier": None,
@@ -133,7 +124,7 @@ class CustomStreamWrapper:
         self.source = source
         self.closed = False
         self.sent_first = False
-        self.pending: tuple[dict[str, JsonValue], str, JsonValue] | None = None
+        self.pending: tuple[dict[str, InitValue], str, InitValue] | None = None
 
     def __iter__(self) -> Iterator[ModelResponseStream]:
         return self
@@ -150,12 +141,19 @@ class CustomStreamWrapper:
             self._settle()
         first = not self.sent_first
         self.sent_first = True
-        hidden = wire.get("hidden_params")
-        if first and hidden is not None and "response_cost" in hidden:
-            field = "usage" if "initial_usage" in hidden else "response_cost"
-            self.pending = hidden, field, hidden[field]
-            hidden[field] = hidden.pop("initial_usage", None)
-        return chunk_from_wire(wire, first=first)
+        if "hidden_params" not in wire:
+            return chunk_from_wire(wire, first=first)
+        params: dict[str, InitValue] = dict(wire.pop("hidden_params"))
+        for key in ("usage", "initial_usage"):
+            if params.get(key) is not None:
+                params[key] = Usage.model_validate(params[key])
+        if first and "response_cost" in params:
+            field = "usage" if "initial_usage" in params else "response_cost"
+            self.pending = params, field, params[field]
+            params[field] = params.pop("initial_usage", None)
+        response = ModelResponseStream.model_validate(wire)
+        response["_hidden_params"] = params
+        return response
 
     def __next__(self) -> ModelResponseStream:
         if self.closed:

@@ -6,8 +6,7 @@ use crate::completion_request::args::CompletionArgs;
 use crate::completion_request::call::{PreparedCall, PreparedTimeout};
 use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_context::call_context::{CallContext, CallInputs};
-use betterlite_core::cost::call_price::CallPriceInput;
-use betterlite_core::cost::call_price::usage::{UsageView, usage_view};
+use betterlite_core::cost::call_price::usage::UsageView;
 use betterlite_core::cost::completion::usage::pricing::pricing_usage;
 use betterlite_core::dispatch::Dispatch;
 use betterlite_core::mock::chat::MAX_MOCK_CHOICES;
@@ -18,46 +17,47 @@ use betterlite_core::operation::chat::{
     ChatStreamAnswer,
 };
 use betterlite_core::operation::{CallResult, Operation};
-use betterlite_core::routes::CallType;
 use betterlite_http::error::HttpError;
 use betterlite_logging::fields::usage::parse::usage_from_mapping;
 use betterlite_models::call_helpers::headers::{
     AdditionalHeaders, HeaderSource, process_response_headers,
 };
-use betterlite_models::cost_usage::modality_projection::CacheCreationTokenDetails;
+use betterlite_models::cost_usage::modality_projection::CachedTokenCounters;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::stream::SseParser;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use bytes::BufMut as _;
 use futures_util::StreamExt as _;
 use indexmap::IndexMap;
-use rust_decimal::Decimal;
 use secrecy::ExposeSecret as _;
 use serde_json::Number;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use uuid::Uuid;
 impl CompletionArgs {
-    pub(super) fn bounded(request: &RequestMap, limit: usize) -> Result<Self, CompletionCallError> {
+    pub(super) fn bounded(request: &RequestMap, bytes: usize) -> Result<Self, CompletionCallError> {
         if matches!(request.get("stream"), Some(Json::Bool(true)))
-            && let Some(body @ Json::Object(fields)) = request.get("mock_response")
+            && let Some(body @ (Json::Object(_) | Json::List(_))) = request.get("mock_response")
         {
-            let chunk = fields.get("model_response_stream").unwrap_or(body);
+            let chunk = if let Json::List(items) = body {
+                items.first().unwrap_or(body)
+            } else {
+                body
+            };
             if let Json::Object(data) = chunk
                 && let Some(Json::List(choices)) = data.get("choices")
             {
                 let count = u32::try_from(choices.len()).unwrap_or(u32::MAX);
-                if count > MAX_MOCK_CHOICES {
-                    return Err(CompletionCallError::Mock(MockError::TooManyChoices {
-                        count,
-                        limit: MAX_MOCK_CHOICES,
-                    }));
+                let limit = MAX_MOCK_CHOICES;
+                if count > limit {
+                    return Err(MockError::TooManyChoices { count, limit }.into());
                 }
             }
-            serde_json::to_writer(Vec::new().limit(limit).writer(), chunk)
-                .map_err(|source| CompletionCallError::MockChunkBytes(limit, source))?;
+            serde_json::to_writer(Vec::new().limit(bytes).writer(), body)
+                .map_err(|source| CompletionCallError::MockChunkBytes(bytes, source))?;
         }
         Ok(serde_json::from_value(serde_json::to_value(request)?)?)
     }
@@ -240,43 +240,27 @@ fn append_payloads(
 
 pub(super) fn mock_usage(usage: &Usage) -> Option<UsageView> {
     let fields = serde_json::from_value(serde_json::to_value(usage).ok()?).ok()?;
-    let logged = usage_from_mapping(&fields).ok()?;
-    let counts = pricing_usage(&logged).ok()?;
-    let mut view = usage_view(&CallPriceInput {
-        model: None,
-        prompt_tokens: usage.prompt_tokens,
-        completion_tokens: usage.completion_tokens,
-        response_time_ms: None,
-        custom_llm_provider: None,
-        region_name: None,
-        prompt_characters: None,
-        completion_characters: None,
-        cache_creation_input_tokens: usage.cache_creation_input_tokens,
-        cache_read_input_tokens: usage.cache_read_input_tokens,
-        custom_cost_per_token: None,
-        custom_cost_per_second: None,
-        number_of_queries: None,
-        usage: Some(&counts),
-        rerank_billed_units: None,
-        call_type: CallType::Completion,
-        audio_seconds: Decimal::ZERO,
-        service_tier: None,
-        data_residency: None,
-        vertex_location: None,
-        vector_response: None,
-        ocr_billing: None,
-        search_hidden_params: None,
-        request_model: None,
-        custom_model_info: None,
-        server_tool_projection: None,
-    })
-    .ok()?;
-    // The shared pricing usage has no duration buckets for cache writes.
-    let prompt = usage.prompt_tokens_details.as_ref();
-    let writes = prompt.and_then(|details| details.cache_creation_token_details.as_ref());
-    view.extras.cache_creation_token_details = writes.map(|split| CacheCreationTokenDetails {
-        ephemeral_5m_input_tokens: split.ephemeral_5m_input_tokens,
-        ephemeral_1h_input_tokens: split.ephemeral_1h_input_tokens,
-    });
-    Some(view)
+    let counts = pricing_usage(&usage_from_mapping(&fields).ok()?).ok()?;
+    let cost = (&counts).into();
+    let prompt = counts.prompt_tokens_details.unwrap_or_default();
+    let details = usage.prompt_tokens_details.as_ref();
+    let writes = details.and_then(|detail| detail.cache_creation_token_details.as_ref());
+    let hits = prompt.cached_tokens_details;
+    let extras = PromptExtras {
+        cache_write_tokens: prompt.cache_write_tokens,
+        cache_creation_tokens: prompt.cache_creation_tokens,
+        cache_creation_token_details: serde_json::from_value(serde_json::to_value(writes).ok()?)
+            .ok()?,
+        cached_tokens_details: hits.map(|cache| CachedTokenCounters {
+            text_tokens: cache.text_tokens,
+            audio_tokens: cache.audio_tokens,
+            image_tokens: cache.image_tokens,
+        }),
+        character_count: prompt.character_count,
+        image_count: prompt.image_count,
+        video_length_seconds: prompt.video_length_seconds,
+        audio_length_seconds: prompt.audio_length_seconds,
+        query_count: prompt.query_count,
+    };
+    Some(UsageView { cost, extras })
 }

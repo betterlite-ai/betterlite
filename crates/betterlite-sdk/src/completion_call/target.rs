@@ -61,20 +61,25 @@ impl CompletionTarget<'_> {
             PreparedCompletion::Dispatch(call) => self.dispatch_call(&call).await,
             PreparedCompletion::ResponsesBridge(call) => Self::bridge_call(&call),
             PreparedCompletion::McpLoop(call) => self.mcp.run(&call, target, acompletion).await,
-            PreparedCompletion::Mock(call) => {
+            PreparedCompletion::Mock(call) if call.call.stream => {
                 let mock = call.call.kwargs.get("mock_response");
-                if let Some(data @ Json::Object(fields)) = mock.filter(|_| call.call.stream) {
-                    if let Some(raw) = fields.get("model_response_stream") {
-                        let wrapper = self.mock_wrapper(&call.call)?;
-                        return chunk_mock(wrapper, &call, raw, acompletion).await;
-                    }
+                if let Some(Json::List(items)) = mock
+                    && let [raw @ Json::Object(_)] = items.as_slice()
+                {
+                    let wrapper = self.mock_wrapper(&call.call)?;
+                    return chunk_mock(wrapper, &call, raw, acompletion).await;
+                }
+                if let Some(data @ Json::Object(fields)) = mock {
                     let object = fields.get("object");
-                    if matches!(object, Some(Json::Text(name)) if name == "chat.completion.chunk") {
+                    if fields.contains_key("model_response_stream")
+                        || matches!(object, Some(Json::Text(name)) if name == "chat.completion.chunk")
+                    {
                         return Ok(CallOutcome::Response(data.clone()));
                     }
                 }
                 self.mock_call(&call)
             }
+            PreparedCompletion::Mock(call) => self.mock_call(&call),
             PreparedCompletion::Fallbacks(call) => {
                 super::fallbacks::run_fallbacks(self, call, logging, self.ids.as_ref()).await
             }
@@ -138,8 +143,12 @@ impl CompletionTarget<'_> {
                 created,
             };
             let chunks: Vec<_> = mock::stream::chunks(&spec).collect();
-            let body = serde_json::to_value(chunks).and_then(serde_json::from_value)?;
-            return Ok(mock_stream(body));
+            return Ok(CallOutcome::ChatStream(ChatStream {
+                model_response: serde_json::from_value(serde_json::to_value(&chunks)?)?,
+                json_mode: false,
+                converted_from_mock: true,
+                additional_headers: AdditionalHeaders::new(),
+            }));
         }
         let response =
             mock::chat::response(&plan, self.mock.usage, &call.call.model, &id, created)?;
@@ -153,14 +162,13 @@ impl CompletionTarget<'_> {
         let provider = request.custom_llm_provider.as_deref().unwrap_or("openai");
         let logged = JsonValue::String(provider.to_owned());
         let headers = JsonValue::Object(JsonObject::new());
-        let timestamp = JsonValue::Number(serde_json::Number::from(created));
         let hidden = JsonObject::from([
             ("model_id".to_owned(), model_id),
             ("api_base".to_owned(), JsonValue::String(String::new())),
             ("custom_llm_provider".to_owned(), logged),
             ("additional_headers".to_owned(), headers),
             ("response_cost".to_owned(), JsonValue::Null),
-            ("created_at".to_owned(), timestamp),
+            ("created_at".to_owned(), JsonValue::Number(created.into())),
         ]);
         let merge = optional_kwarg(request, "merge_reasoning_content_in_choices")?;
         let options = request.non_default_params.get("stream_options");
@@ -272,12 +280,4 @@ where
     };
     let encoded = serde_json::to_value(value)?;
     serde_json::from_value(encoded).map_err(|err| CompletionCallError::MockArgument(name, err))
-}
-pub(super) fn mock_stream(model_response: Json) -> CallOutcome {
-    CallOutcome::ChatStream(ChatStream {
-        model_response,
-        json_mode: false,
-        converted_from_mock: true,
-        additional_headers: AdditionalHeaders::new(),
-    })
 }

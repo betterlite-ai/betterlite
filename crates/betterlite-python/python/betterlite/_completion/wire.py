@@ -44,7 +44,7 @@ class WireUsage(TypedDict):
 
 @with_config(ConfigDict(extra="allow"))
 class WireResponse(TypedDict):
-    object: str
+    object: NotRequired[str]
 
 
 class WireChat(TypedDict):
@@ -69,7 +69,6 @@ class WireDelta(TypedDict):
     images: NotRequired[list[JsonValue] | None]
     annotations: NotRequired[list[JsonValue] | None]
     reasoning_content: NotRequired[JsonValue]
-    reasoning_items: NotRequired[list[JsonValue] | None]
     thinking_blocks: NotRequired[list[JsonValue] | None]
     provider_specific_fields: NotRequired[dict[str, JsonValue] | None]
 
@@ -90,7 +89,6 @@ class WireChunk(TypedDict):
     object: str
     choices: NotRequired[list[WireStreamChoice]]
     hidden_params: NotRequired[dict[str, JsonValue]]
-    service_tier: NotRequired[str | None]
     usage: NotRequired[WireUsage]
     system_fingerprint: NotRequired[str | None]
     provider_specific_fields: NotRequired[dict[str, JsonValue] | None]

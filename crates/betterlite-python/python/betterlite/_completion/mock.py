@@ -1,6 +1,9 @@
 import asyncio
+import json
 import time
+from collections.abc import Iterable, Mapping, Sequence
 from http import HTTPStatus
+from itertools import chain
 from typing import Final, NoReturn, Protocol, runtime_checkable
 
 from pydantic import JsonValue
@@ -9,9 +12,12 @@ from betterlite import exceptions
 from betterlite._completion.arguments import JSON, CallValue, is_response_format_class
 from betterlite.exceptions._http import Request
 from betterlite.types.utils import ModelResponse, ModelResponseStream
+from betterlite.types.utils.base import InitValue, ResponseObject
 
 # the request httpx request LiteLLM builds beside a mock exception
 MOCK_REQUEST_URL: Final = "https://api.openai.com/v1/"
+MAX_MOCK_CHOICES: Final = 128
+MAX_MOCK_BYTES: Final = 16 * 1024 * 1024
 
 
 @runtime_checkable
@@ -144,13 +150,49 @@ def raise_text_mock(text: str, model: str, provider: str) -> None:
         )
 
 
+def charge_mock(value: InitValue, remaining: int) -> int:
+    fields: Iterable[tuple[str, InitValue]] = ()
+    match value:
+        case ResponseObject():
+            extra: dict[str, JsonValue] | None = value.model_extra
+            keys = chain(type(value).model_fields, () if extra is None else extra)
+            fields = ((key, value[key]) for key in keys if value.get(key) is not None)
+        case Mapping():
+            remaining -= 0 if value else 2
+            fields = value.items()
+        case str() if len(value) > remaining:
+            raise ValueError("mock_response exceeds byte limit")
+        case str() | int() | float() | None:
+            remaining -= len(json.dumps(value))
+        case Sequence():
+            remaining -= max(2, 2 * len(value))
+            for entry in value:
+                remaining = charge_mock(entry, remaining)
+        case object():
+            raise ValueError("unsupported mock_response field")
+    for name, item in fields:
+        remaining = charge_mock(item, charge_mock(name, remaining) - 4)
+    if remaining < 0:
+        raise ValueError("mock_response exceeds byte limit")
+    return remaining
+
+
 def mock_response_value(value: CallValue, model: str, provider: str) -> JsonValue:
     # a ModelResponse becomes the JSON a mock object is built from; an Exception is raised
     if is_response_format_class(value):
         return JSON.validate_python(value)
     match value:
         case ModelResponseStream():
-            return {"model_response_stream": value.model_dump(exclude_none=True)}
+            if len(value.choices) > MAX_MOCK_CHOICES:
+                raise ValueError("mock_response exceeds choice limit")
+            keys = ("provider_specific_fields", "is_finished")
+            hidden: dict[str, InitValue] = {}
+            match value["_hidden_params"]:
+                case Mapping() as params:
+                    hidden = {key: params[key] for key in keys if key in params}
+            charge_mock(hidden, charge_mock(value, MAX_MOCK_BYTES) - len('[{"hidden_params": }]'))
+            chunk = value.model_dump(exclude_none=True)
+            return [{**chunk, "hidden_params": JSON.validate_python(hidden)}]
         case ModelResponse():
             # the Rust mock object rejects unknown keys, so the dump leaves its nulls out
             return JSON.validate_python(value.model_dump(exclude_none=True))

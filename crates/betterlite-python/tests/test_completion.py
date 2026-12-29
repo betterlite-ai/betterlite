@@ -512,6 +512,10 @@ def test_mock_dict_no_model() -> None:
 
 
 def test_mock_dict_defaults() -> None:
+    marker: dict[str, JsonValue] = {"model_response_stream": {"choices": []}}
+    for reply in mock_dict_replies(marker, stream=True):
+        assert reply.object == "chat.completion"
+        assert reply.get("model_response_stream") == marker["model_response_stream"]
     data: dict[str, JsonValue] = {"object": "chat.completion.chunk"}
     for reply in mock_dict_replies(data, stream=True):
         (choice,) = reply.choices
@@ -615,6 +619,17 @@ def test_mock_reasoning(*, merge: bool) -> None:
         delta = initial.choices[0].delta.model_dump(exclude_none=True)
         assert delta == {"role": "assistant", **expected}
         assert finish.choices[0].finish_reason == "stop"
+
+
+def test_mock_reasoning_language() -> None:
+    choices: list[JsonValue] = [{"delta": {"reasoning_content": "你好世界"}}]
+    mock = ModelResponseStream(choices=choices)
+    for chunks in mock_sequences(mock, {"include_usage": True}):
+        counts = arguments.JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])
+        assert counts["completion_tokens_details"] == {"reasoning_tokens": 5, "text_tokens": 0}
+        assert [counts["prompt_tokens"], counts["completion_tokens"], counts["total_tokens"]] == [
+            8, 5, 13,
+        ]
 
 
 @pytest.mark.parametrize("reported", [True, False])

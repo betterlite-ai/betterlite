@@ -1,9 +1,9 @@
 use super::error::{CompletionCallError, into_call_error};
 use super::request::mock_usage;
 use super::retry;
-use super::target::{CompletionTarget, mock_stream};
+use super::target::CompletionTarget;
 use crate::call_setup::RequestMap;
-use crate::call_setup::correlation::CallOutcome;
+use crate::call_setup::correlation::{CallOutcome, ChatStream};
 use crate::call_wrapper::error::CallError;
 use crate::call_wrapper::state::LoggingHandle;
 use crate::call_wrapper::target::CallTarget;
@@ -15,6 +15,7 @@ use async_trait::async_trait;
 use betterlite_context::agentic_callback::AgenticCallback;
 use betterlite_core::api::chat_agentic_loop::fake_stream::FakeStreamPort;
 use betterlite_core::mock::chat::{assembled_usage, stream_cost};
+use betterlite_models::call_helpers::headers::AdditionalHeaders;
 use betterlite_models::decisions::Json;
 use betterlite_models::source::CatalogStore;
 use betterlite_openai::completion_chat_bridge::answer::chat_completion_body;
@@ -25,7 +26,6 @@ use betterlite_streaming::stream_chunk_shaping::creation;
 use betterlite_streaming::stream_chunk_shaping::records::{self, StreamChunk, Usage};
 use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
 use serde_json::from_value as decode;
-use std::iter::from_fn;
 use std::{sync::Arc, time::Duration};
 use tokio::task::JoinSet;
 pub(crate) mod tail;
@@ -217,8 +217,8 @@ pub(super) async fn chunk_mock(
     let raw = decode(serde_json::to_value(supplied)?)?;
     let delta = supplied_chunk(&mut wrapper, raw, provider, acompletion)?;
     let hidden = wrapper.shaper.progress.sent_last_chunk && !wrapper.has_stream_options;
-    let closing_chunks = from_fn(|| wrapper.finish());
-    let stream = delta.map(Ok).into_iter().chain(closing_chunks);
+    let tail = std::iter::from_fn(|| wrapper.finish());
+    let stream = delta.map(Ok).into_iter().chain(tail);
     let mut chunks = stream.collect::<Result<Vec<_>, _>>()?;
     let history = wrapper.shaper.chunks;
     let shared = history.first().is_some_and(|chunk| {
@@ -246,7 +246,12 @@ pub(super) async fn chunk_mock(
             last.usage = usage;
         }
     }
-    Ok(mock_stream(decode(serde_json::to_value(chunks)?)?))
+    Ok(CallOutcome::ChatStream(ChatStream {
+        model_response: decode(serde_json::to_value(chunks)?)?,
+        json_mode: false,
+        converted_from_mock: true,
+        additional_headers: AdditionalHeaders::new(),
+    }))
 }
 fn supplied_chunk(
     wrapper: &mut StreamWrapper,
@@ -265,7 +270,7 @@ fn supplied_chunk(
         if item.choices.is_empty() {
             item.choices.push(records::StreamChoice::default());
         }
-        if !asynchronous {
+        if !asynchronous && !item.hidden_params.contains_key("usage") {
             let hidden = serde_json::from_value(serde_json::to_value(usage)?)?;
             item.hidden_params.insert("usage".to_owned(), hidden);
         }

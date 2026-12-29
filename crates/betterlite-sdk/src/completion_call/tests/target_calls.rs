@@ -286,13 +286,9 @@ async fn target_mock_stream_is_a_chat_stream() {
 }
 
 fn supplied_request(chunk: Json) -> RequestMap {
-    let mut call = request(
-        r#"{
-        "model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true
-    }"#,
-    );
-    let mock = JsonObject::from([(String::from("model_response_stream"), chunk)]);
-    call.insert(String::from("mock_response"), Json::Object(mock));
+    let mut call =
+        request(r#"{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true}"#);
+    call.insert(String::from("mock_response"), Json::List(vec![chunk]));
     call
 }
 
@@ -462,7 +458,7 @@ async fn supplied_finish_has_final_hidden_cost(#[case] sync: bool) {
     let call = supplied_request(json(
         r#"{
         "object":"chat.completion.chunk","id":"sample",
-        "usage":{"prompt_tokens":21,"completion_tokens":13,"total_tokens":34},
+        "usage":{"prompt_tokens":21,"completion_tokens":13},
         "choices":[{"index":0,"delta":{},"finish_reason":"length"}]
     }"#,
     ));
@@ -724,8 +720,8 @@ async fn supplied_chunk_byte_limit_is_inclusive(#[case] sync: bool) {
     let chunk = json(
         r#"{"id":"sample","object":"chat.completion.chunk","choices":[{"delta":{"content":"hello"}}]}"#,
     );
-    harness.stream_bytes = serde_json::to_vec(&chunk).unwrap().len();
     let call = supplied_request(chunk);
+    harness.stream_bytes = serde_json::to_vec(&call["mock_response"]).unwrap().len();
     let chunks = mock_chunks(call_mock(&harness, call.clone(), sync).await.unwrap());
     assert_eq!(chunks.len(), 2);
     assert_eq!(chunks[0].choices[0].delta.content.as_deref(), Some("hello"));
@@ -782,6 +778,10 @@ async fn oversized_mock_precedes_preparation(
     let mut harness = Harness::new();
     harness.stream_bytes = limit;
     let mut call = many_choices(choices);
+    if limit == 8 {
+        let body = json(r#"{"model_response_stream":{},"outer":"oversized"}"#);
+        call.insert(String::from("mock_response"), body);
+    }
     call.shift_remove("model");
     if let Some(value) = model {
         call.insert(String::from("model"), value);
@@ -797,7 +797,7 @@ async fn mapping_mock_returns_the_finished_mapping() {
     let call = request(
         r#"{
         "model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"stream":true,
-        "mock_response":{"object":"chat.completion.chunk","id":"sample","model":"custom","choices":[]}
+        "mock_response":{"model_response_stream":{"choices":[]},"id":"sample","model":"custom"}
     }"#,
     );
     let expected = call["mock_response"].clone();
