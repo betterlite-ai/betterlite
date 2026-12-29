@@ -13,6 +13,7 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::embedding::{EmbeddingRequest, EmbeddingResponse};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_provider::provider::Provider;
+use betterlite_router::model_catalog_lookup::fields::text;
 use chrono::{DateTime, FixedOffset, Utc};
 
 use crate::app::inference::response_cache::attempt::CacheAttempt;
@@ -83,6 +84,27 @@ pub(super) struct Pending {
     cached: Option<CachedEmbeddingResponse>,
 }
 
+fn configured_task(server: &ServerState, deployment: &ChatDeployment) -> Option<String> {
+    // The active catalog can replace the startup row without changing its ID.
+    if let Some(router) = server.shared.router.get() {
+        let catalog = router.catalog_snapshot();
+        let index = catalog.id_index.get(&deployment.model_id)?;
+        let spec = catalog.models.get(*index)?;
+        let task = text(&spec.litellm_params, "input_type")?;
+        return match task.strip_prefix("os.environ/") {
+            Some(key) => server.shared.environment.get(key).cloned(),
+            None => Some(task.to_owned()),
+        };
+    }
+    let rows = &server.executor.deployments;
+    let index = rows
+        .iter()
+        .position(|row| row.model_id == deployment.model_id)?;
+    let defaults = &server.config.sections.deployment_request_params.embeddings;
+    let fields = serde_json::to_value(defaults.get(index)?).ok()?;
+    fields.get("input_type")?.as_str().map(str::to_owned)
+}
+
 // the client decorator over aembedding, built from the request data the hooks left
 pub(super) async fn embedding_attempt(
     state: &EmbeddingState,
@@ -92,7 +114,14 @@ pub(super) async fn embedding_attempt(
 ) -> Option<Box<CacheAttempt>> {
     // A Hub task can be selected at dispatch, after a per-input hit would have removed the source or a comparison.
     if Provider::slug(deployment) == "huggingface" {
-        let task = data.get("input_type").and_then(JsonValue::as_str);
+        let default;
+        let task = match data.get("input_type") {
+            None | Some(JsonValue::Null) => {
+                default = configured_task(server, deployment);
+                default.as_deref()
+            }
+            Some(value) => value.as_str(),
+        };
         if deployment.litellm_model.contains("sentence-transformers")
             || !matches!(task, Some("embed" | "feature-extraction"))
         {

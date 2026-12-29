@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,9 +12,10 @@ use betterlite_http_fixture::server::{Serving, serve, serve_each};
 use rstest::rstest;
 use tokio::task::JoinSet;
 
-use super::{adapters, config_for, embedding_router, executor_for, post, state_for};
+use super::{adapters, config_for, embedding_router, executor_for, post, state_for, state_in};
 use crate::app::inference::success_logging::tests::recording::{SeenSuccesses, record_successes};
 use crate::cache_settings_update::manager::CacheParams;
+use crate::proxy_router::tests::router_over;
 use crate::routes::chat::call_hooks::tests::{drain_tasks, hooked_app, json};
 use crate::state::ServerState;
 
@@ -176,10 +178,14 @@ async fn cached_gateway(
     defaults: &str,
 ) -> (Router, Arc<ServerState>) {
     let (app, state, _hooks) = hooked_app(model, address, defaults).await;
+    open_cache(&state);
+    (app, state)
+}
+
+fn open_cache(state: &ServerState) {
     let params: CacheParams = serde_json::from_str(r#"{"type":"local"}"#).unwrap();
     let prior = state.shared.cache_reinit.init_cache_usage(&params).unwrap();
     assert!(prior.is_none());
-    (app, state)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -222,7 +228,52 @@ async fn marengo_hit_and_merge_keep_provider_usage_separate() {
 }
 
 #[rstest]
-#[case::requested("", r#","input_type":"similarity""#)]
+#[case::omitted("feature-extraction", "", false)]
+#[case::explicit_null("feature-extraction", r#","input_type":null"#, false)]
+#[case::catalog("embed", "", true)]
+#[case::catalog_null("feature-extraction", r#","input_type":null"#, true)]
+#[case::catalog_environment("os.environ/EMBED_TASK", "", true)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deployment_task_allows_cached_vectors(
+    #[case] task: &str,
+    #[case] supplied: &str,
+    #[case] catalog: bool,
+) {
+    let upstream = serve(reply("200 OK", &[], "[[0.5]]"), Duration::ZERO).unwrap();
+    let row = format!(
+        "- model_name: emb\n  model_info: {{id: hub}}\n  litellm_params: {{model: {HUB}, input_type: {task}, api_key: own, api_base: http://{}}}",
+        upstream.address
+    );
+    let state = if catalog {
+        let startup = row.replace(&format!("input_type: {task}"), "input_type: similarity");
+        let config = config_for(&format!("model_list:\n{startup}"));
+        let env = BTreeMap::from([("EMBED_TASK".to_owned(), "feature-extraction".to_owned())]);
+        let live = state_in(&config, env);
+        let entries = serde_saphyr::from_str(&row).unwrap();
+        assert!(live.shared.router.install(router_over(&config, entries)));
+        live
+    } else {
+        state_for(&config_for(&format!("model_list:\n{row}")))
+    };
+    open_cache(&state);
+    let app = adapters::routes(Arc::clone(&state));
+    let body = format!(r#"{{"model":"emb","input":["target"],"caching":true{supplied}}}"#);
+    let first = answer(app.clone(), &body).await;
+    assert_eq!(first["data"][0]["embedding"], json!([0.5]));
+    state.shared.cache_writes.wait_idle().await;
+    let sent = finish(upstream).await.unwrap();
+    let request: JsonValue = serde_json::from_str(&sent.body).unwrap();
+    assert_eq!(request["inputs"], json!(["target"]));
+    let hit = answer(app, &body).await;
+    assert_eq!(hit["data"], first["data"]);
+    drain_tasks(&state).await;
+}
+
+#[rstest]
+#[case::requested(
+    "      input_type: feature-extraction\n",
+    r#","input_type":"similarity""#
+)]
 #[case::configured("      input_type: sentence-similarity\n", "")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cached_vectors_cannot_remove_a_comparison_sentence(

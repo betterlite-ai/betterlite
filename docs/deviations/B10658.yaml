@@ -3,7 +3,7 @@ deviations:
   - what: The gateway preserves integer Hugging Face similarity scores, including zero.
     why: LiteLLM tries to index a plain integer score and raises TypeError. The gateway can return the numeric value the adapter received.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/huggingface/embedding/handler.py#L194-L209
-  - what: Hugging Face requests bypass the per-input cache unless an explicit embed or feature-extraction task makes the inputs independent. Sentence-transformers models always compare sentences.
+  - what: Hugging Face requests bypass the per-input cache unless the request or selected deployment specifies embed or feature-extraction. Sentence-transformers models always compare sentences.
     why: Removing a cached sentence can change the source or drop a comparison before the adapter resolves the task. A score depends on both sentences.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/caching_handler.py#L512-L518
 kept_bugs: []
