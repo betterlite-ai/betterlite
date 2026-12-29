@@ -128,6 +128,7 @@ pub(crate) async fn prepare(
         declared_facts.provider,
         declared_facts.globals,
     )?;
+    deployment.litellm_model = requested;
     deployment.global_drop_params = global_drop(session, arguments.global_drop_params.as_ref());
     answer_for(session, &deployment, &arguments, &facts, routed).await
 }

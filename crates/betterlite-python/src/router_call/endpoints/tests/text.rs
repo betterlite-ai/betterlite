@@ -168,16 +168,8 @@ const INVALID_AFFINITY: &str =
 const LOCAL_MOCK: &str = r#"{"mock_response":"local"}"#;
 
 #[rstest]
-#[case::mock(
-    "openai/gpt-3.5-turbo-instruct",
-    LOCAL_MOCK,
-    Some("UnsupportedParamsError")
-)]
-#[case::affinity(
-    "openai/gpt-3.5-turbo-instruct",
-    INVALID_AFFINITY,
-    Some("UnsupportedParamsError")
-)]
+#[case::mock(TEXT_MODEL, LOCAL_MOCK, Some("UnsupportedParamsError"))]
+#[case::affinity(TEXT_MODEL, INVALID_AFFINITY, Some("UnsupportedParamsError"))]
 #[case::explicit_text(
     "text-completion-openai/gpt-4o",
     INVALID_AFFINITY,
@@ -809,10 +801,10 @@ fn endpoint_text_timeout(#[case] options: &str, #[case] seconds: u64) {
 }
 
 mod text {
-    use super::super::{Json, JsonStream, Live, Sync, SyncAnswer};
+    use super::super::{ASYNC_TEXT_ATTEMPT, AttemptScope, Live, Sync, SyncAnswer, TextCompletion};
     use super::{
-        Duration, FixtureError, GenericOutcome, NativeRouterEndpoints, Python, SocketAddr,
-        TEXT_REPLY, TextSession, arguments, assemble_endpoints, call_server, dispatch, failure,
+        AsyncAnswer, Duration, FixtureError, Json, LOCAL_MOCK, NativeRouterEndpoints, Python,
+        SocketAddr, TEXT_REPLY, TextSession, arguments, assemble_endpoints, call_server, failure,
         from_assembled, get_runtime, reply, rstest, serve, text_options,
     };
     use crate::moderation::convert::{NativeTextErrorPayload, TextCallWire, body as text_body};
@@ -861,37 +853,48 @@ mod text {
     }
 
     #[rstest]
-    fn async_keyword_timing(#[values(true, false)] streamed: bool) {
+    #[case::buffered("together_ai/model", r#"{"stream":false}"#)]
+    #[case::together("together_ai/model", r#"{"stream":true}"#)]
+    #[case::unprefixed(
+        "gpt-3.5-turbo-instruct",
+        r#"{"stream":true,"allowed_openai_params":["max_completion_tokens"]}"#
+    )]
+    #[tokio::test]
+    async fn async_keyword_timing(#[case] model: &str, #[case] options: &str) {
         let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
-        let args = arguments(&format!(
-            r#"{{"model":"together_ai/model","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":{streamed},"max_completion_tokens":2}}"#,
-            server.address
-        ));
+        let endpoints = text_endpoints("public", model, server.address).0;
+        let mut args = arguments(options);
+        let streamed = args.get("stream") == Some(&Json::Bool(true));
+        args.extend(arguments(r#"{"max_completion_tokens":2}"#));
+        args.insert(ASYNC_TEXT_ATTEMPT.to_owned(), Json::Bool(true));
+        let scope = AttemptScope::default();
+        let operation = TextCompletion("cat");
+        let router = &endpoints.single;
+        let result = router.async_call("public", operation, args, &scope).await;
         if !streamed {
-            let error = failure("atext_completion", args);
+            let error = result.err().unwrap();
             assert!(error.to_string().contains("max_completion_tokens"));
             assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
             return;
         }
-        let GenericOutcome::Stream(source) = dispatch("atext_completion", args).unwrap() else {
+        let AsyncAnswer::Stream(source) = result.unwrap() else {
             panic!("expected an unopened text stream")
         };
-        let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
-        let mut live = Live(Box::new(JsonStream(source)), session.redactor);
-        let error = get_runtime().block_on(live.next_chunk()).unwrap_err();
+        let mut live = Live(source, endpoints.redactor);
+        let error = live.next_chunk().await.unwrap_err();
         let payload = NativeErrorPayload::from_router_error(&error);
         assert_eq!(payload.kind, "APIConnectionError");
         assert_eq!(payload.llm_provider.as_deref(), Some("openai"));
-        assert_eq!(payload.model.as_deref(), Some("together_ai/model"));
+        assert_eq!(payload.model.as_deref(), Some(model));
         assert_eq!(payload.status_code, Some(500));
         assert!(payload.message.contains("max_completion_tokens"));
         assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
     }
 
-    fn text_endpoints(model: &str, address: SocketAddr) -> NativeRouterEndpoints {
+    fn text_endpoints(group: &str, model: &str, address: SocketAddr) -> NativeRouterEndpoints {
         Python::initialize();
         let settings = format!(
-            r#"{{"num_retries":0,"model_list":[{{"model_name":"{model}","litellm_params":{{"model":"{model}","api_base":"http://{address}/v1","api_key":"sk-test"}},"model_info":{{"id":"first"}}}}]}}"#
+            r#"{{"num_retries":0,"model_list":[{{"model_name":"{group}","litellm_params":{{"model":"{model}","api_base":"http://{address}/v1","api_key":"sk-test"}},"model_info":{{"id":"first"}}}}]}}"#
         );
         let (assembled, caches) = assemble_endpoints(&settings);
         let router = from_assembled(assembled, caches).unwrap();
@@ -903,7 +906,7 @@ mod text {
     async fn blocking_router_keyword(#[values("read", "close", "assemble")] action: &str) {
         let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
         let model = "together_ai/model";
-        let endpoints = text_endpoints(model, server.address);
+        let endpoints = text_endpoints(model, model, server.address);
         let mut args = arguments(r#"{"stream":true,"max_completion_tokens":2}"#);
         if action == "assemble" {
             args.extend(arguments(r#"{"complete_response":true}"#));
@@ -957,10 +960,7 @@ mod text {
     }
 
     #[rstest]
-    #[case::mock(
-        r#"{"mock_response":"local","seed":2}"#,
-        r#"{"mock_response":"local"}"#
-    )]
+    #[case::mock(r#"{"mock_response":"local","seed":2}"#, LOCAL_MOCK)]
     #[case::disabled(r#"{"mock_timeout":false}"#, "{}")]
     fn only_active_mocks_remain(#[case] options: &str, #[case] want: &str) {
         let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
