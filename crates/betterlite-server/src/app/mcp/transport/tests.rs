@@ -22,6 +22,7 @@ use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::tool_registry::handler::{ToolHandler, ToolHandlerError};
 use betterlite_mcp::toolset_cache::{CachedToolset, ToolsetCache as _};
 use betterlite_prompts::arguments::json::Object;
+use betterlite_server_base::middleware::request_root_paths::RootPaths;
 use betterlite_server_mcp::mcp::auth_challenge::ChallengePorts as _;
 use betterlite_server_mcp::mcp::session_registry::tracking::Tracking as _;
 use betterlite_server_mcp::mcp::transport_handler::TransportPorts as _;
@@ -135,6 +136,31 @@ async fn verify_session(state: &Arc<ServerState>, response: Response, expected: 
     );
     assert!(text(response).await.contains("Only read"));
     transport.stop();
+}
+
+#[tokio::test]
+async fn tenant_passthrough_challenge() {
+    let mut config = master_key_config();
+    config.sections.request_root_paths.server_root_paths =
+        vec!["/tenant-a".to_owned(), "/tenant-b".to_owned()];
+    let paths = RootPaths::from_settings(&config.sections.request_root_paths).unwrap();
+    let state = state_for(&config);
+    let server = serde_json::from_str(r#"{"server_id":"test_pass","name":"test_pass","server_name":"test_pass","transport":"http","url":"https://test.invalid/mcp","available_on_public_internet":true,"allow_all_keys":true,"auth_type":"none","extra_headers":["Authorization"],"oauth_passthrough":true}"#).unwrap();
+    register(&state, server).await;
+    let app = paths.wrap(mount_public(Router::new(), &state));
+    let request = Request::post("/tenant-a/mcp/test_pass")
+        .header("x-litellm-api-key", "sk-master")
+        .header(header::HOST, "gateway.example")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(INIT))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        response.headers()[header::WWW_AUTHENTICATE],
+        r#"Bearer resource_metadata="http://gateway.example/tenant-a/.well-known/oauth-protected-resource/mcp/test_pass""#
+    );
 }
 
 #[tokio::test]

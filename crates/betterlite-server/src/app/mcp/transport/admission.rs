@@ -12,6 +12,8 @@ use betterlite_config::sections::settings::JsonValue;
 use betterlite_mcp::oauth_resource::base_url::{RequestOrigin, get_request_base_url};
 use betterlite_mcp::oauth_resource::challenge::route_relative_request_path;
 use betterlite_mcp::request_headers::raw_headers::DuplicateAuthorization;
+use betterlite_server_base::middleware::request_root_paths::get_request_root_path;
+use betterlite_server_base::request_host::RequestHost;
 use betterlite_server_mcp::mcp::admission_fallback::challenge::ChallengeContext;
 use betterlite_server_mcp::mcp::live_admission::{
     AdmissionRejection, AdmissionRequest, gate_rejection::GateRejection,
@@ -62,11 +64,8 @@ pub(super) fn client_ip(parts: &Parts, settings: &TrustedNetworkSettings) -> Opt
 pub(super) fn facts(parts: &Parts, settings: &TrustedNetworkSettings, root: &str) -> RequestFacts {
     let source = peer(parts);
     let incoming = network(parts, source.as_deref());
-    let base = format!(
-        "{}://{}",
-        incoming.scheme,
-        incoming.host.unwrap_or_default()
-    );
+    let effective = get_request_root_path(&parts.extensions, root);
+    let base = RequestHost::read(&parts.uri, &parts.headers).base_url(&effective);
     let header = |name: &str| {
         parts
             .headers
@@ -83,7 +82,7 @@ pub(super) fn facts(parts: &Parts, settings: &TrustedNetworkSettings, root: &str
     let base_url = get_request_base_url(&settings.proxy_base_url, &origin).unwrap_or(base);
     RequestFacts {
         base_url,
-        route_path: route_relative_request_path(None, parts.uri.path(), None, Some(root)),
+        route_path: route_relative_request_path(None, parts.uri.path(), None, Some(&effective)),
         root_path: root.to_owned(),
     }
 }
