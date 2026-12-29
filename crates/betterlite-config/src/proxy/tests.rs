@@ -277,6 +277,9 @@ fn httpx_removed_proxy(#[case] no_proxy: &str) {
 #[case::missing_digits("example.org:-")]
 #[case::duplicate_port("example.org:1:99999")]
 #[case::extra_colon("example.org::99999")]
+#[case::invalid_before_path("https://example.org:bad/path:99999")]
+#[case::double_sign("https://example.org:++443")]
+#[case::signed_without_number("https://example.org:+/path:443")]
 fn invalid_httpx_exclusion(#[case] exclusion: &str) {
     let policy = resolve_httpx(&BTreeMap::from([(
         "NO_PROXY".to_owned(),
@@ -303,6 +306,37 @@ fn invalid_httpx_exclusion(#[case] exclusion: &str) {
     "https://example.org",
     "proxy.local:3128"
 )]
+#[case::signed_default(
+    "https://auth.openai.com:+443",
+    "https://auth.openai.com/oauth/token",
+    "direct"
+)]
+#[case::colon_in_path(
+    "https://example.org:99999/path:abc",
+    "https://auth.openai.com/oauth/token",
+    "proxy.local:3128"
+)]
+#[case::wide_same_host(
+    "https://example.org:99999/path:abc",
+    "https://example.org:65535",
+    "proxy.local:3128"
+)]
+#[case::signed_nondefault("example.org:+08443", "https://example.org:8443", "direct")]
+#[case::signed_wrong_port("example.org:+8443", "https://example.org:8444", "proxy.local:3128")]
+#[case::negative_zero("https://example.org:-0", "https://example.org:0", "direct")]
+#[case::signed_ipv6("https://[::1]:+8443/path:443", "https://[::1]:8443", "direct")]
+#[case::query(
+    "https://example.org:+8443?q=host:99999",
+    "https://example.org:8443",
+    "direct"
+)]
+#[case::fragment(
+    "https://example.org:+65536#port:443",
+    "https://example.org",
+    "proxy.local:3128"
+)]
+#[case::wide_not_zero("example.org:65536", "https://example.org:0", "proxy.local:3128")]
+#[case::negative_not_zero("example.org:-1", "https://example.org:0", "proxy.local:3128")]
 fn httpx_exclusion_route(#[case] exclusion: &str, #[case] target: &str, #[case] expected: &str) {
     let policy = resolve_httpx(&BTreeMap::from([
         ("HTTPS_PROXY".to_owned(), PROXY.to_owned()),

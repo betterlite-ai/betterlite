@@ -97,16 +97,28 @@ pub fn httpx_settings(policy: &ProxyPolicy) -> Option<(Option<&str>, &str)> {
     Some((ca_file, exclusions))
 }
 
-fn valid_exclusion(entry: &str) -> bool {
-    // HTTPX allows ports outside the socket range. Substitute a valid port only for syntax validation.
-    let normalized = entry.rsplit_once(':').and_then(|(host, tail)| {
-        let port = tail.split(['/', '?', '#']).next()?;
+fn exclusion(entry: &str, validating: bool) -> Option<Url> {
+    if entry.bytes().any(|byte| byte.is_ascii_control()) {
+        return None;
+    }
+    pattern(entry).or_else(|| {
+        let tail = entry.split_once("://").map_or(entry, |(_, rest)| rest);
+        let authority = tail.split(['/', '?', '#']).next()?;
+        let (host, text) = authority.rsplit_once(':')?;
+        let port = text.trim();
         let digits = port.strip_prefix(['+', '-']).unwrap_or(port);
-        let integer = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
-        (integer && port.parse::<u16>().is_err()).then(|| format!("{host}:{}", u16::MAX))
-    });
-    !entry.bytes().any(|byte| byte.is_ascii_control())
-        && pattern(normalized.as_deref().unwrap_or(entry)).is_some()
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        // HTTPX integer ports outside the socket range must pass syntax validation but can never match.
+        let number = match port.parse::<u16>() {
+            Ok(value) => value,
+            Err(_) if digits.trim_matches('0').is_empty() => 0,
+            Err(_) if validating => u16::MAX,
+            Err(_) => return None,
+        };
+        pattern(&entry.replacen(authority, &format!("{host}:{number}"), 1))
+    })
 }
 
 #[must_use]
@@ -123,7 +135,7 @@ pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
         if let Some(scheme) = entry.strip_suffix("://") {
             proxies.remove(scheme);
         }
-        if !entry.is_empty() && !valid_exclusion(entry) {
+        if !entry.is_empty() && exclusion(entry, true).is_none() {
             let name = "no".to_owned();
             invalid = Some((Mount::from(name.clone()), ProxyRoute::Invalid { name }));
         }
@@ -155,7 +167,7 @@ fn bypasses_url(exclusions: &str, target: &Url, scheme_proxy: bool) -> bool {
         if entry == "*" || entry.strip_suffix("://") == Some(proxy_scheme) {
             return true;
         }
-        pattern(entry).is_some_and(|pattern| {
+        exclusion(entry, false).is_some_and(|pattern| {
             // HTTPX orders mounts by port, host, then scheme. A tie keeps the proxy first.
             let specific =
                 pattern.port().is_some() || pattern.host_str().is_some_and(|host| host != "*");
