@@ -49,14 +49,18 @@ impl InterceptionError {
     where
         Port: StdError + Send + Sync + 'static,
     {
-        std::iter::successors(self.source(), |&cause| cause.source())
-            .find_map(<dyn StdError>::downcast_ref::<DiscoveryError<Port>>)
-            .and_then(|failure| match failure {
-                DiscoveryError::Listing(error) | DiscoveryError::AllowedServers(error) => {
-                    Some(error)
-                }
-                DiscoveryError::Preparation(_) => None,
-            })
+        let root: &(dyn StdError + 'static) = self;
+        let mut causes = std::iter::successors(Some(root), |&cause| {
+            let next: &(dyn StdError + 'static) = match cause.downcast_ref::<Self>() {
+                Some(nested) => nested.source.as_deref()?,
+                None => cause.source()?,
+            };
+            Some(next)
+        });
+        match causes.find_map(<dyn StdError>::downcast_ref::<DiscoveryError<Port>>)? {
+            DiscoveryError::Listing(error) | DiscoveryError::AllowedServers(error) => Some(error),
+            DiscoveryError::Preparation(_) => None,
+        }
     }
 }
 #[derive(Debug, Error)]

@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use super::super::interception::{FILE_SEARCH_ENTRY, refusal, refusal_entry};
+use super::super::interception::{FILE_SEARCH_ENTRY, refusal_entry};
 use crate::api::responses_create::error::InterceptionError;
 use crate::api::responses_mcp_discovery::error::{
     DiscoveryPrepError, ResponsesMcpDiscoveryError as Discovery,
@@ -9,7 +9,10 @@ use crate::api::responses_mcp_dispatch::error::ResponsesMcpDispatchError as Disp
 use std::io::{Error, ErrorKind};
 #[test]
 fn only_file_search_is_refused() {
-    let file_search = refusal(FILE_SEARCH_ENTRY);
+    let file_search = InterceptionError {
+        message: String::from(FILE_SEARCH_ENTRY),
+        source: None,
+    };
     assert!(file_search.source.is_none());
     assert_eq!(refusal_entry(&file_search), Some(FILE_SEARCH_ENTRY));
     assert!(file_search.discovery_failure::<Error>().is_none());
@@ -25,6 +28,10 @@ fn discovery_cause_survives_refetch() {
     let listing = Discovery::Listing(Error::from(ErrorKind::PermissionDenied));
     let failure = InterceptionError::caused_by(listing);
     assert_eq!(failure.message, "the mcp tool listing failed");
+    assert_eq!(
+        failure.discovery_failure::<Error>().unwrap().kind(),
+        ErrorKind::PermissionDenied
+    );
     let dispatch = Dispatch::<Error, Error, _>::Refetch(failure);
     let repeated = InterceptionError::caused_by(dispatch);
     assert_eq!(repeated.message, "the second gateway tool listing failed");

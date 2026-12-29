@@ -5,7 +5,7 @@ use super::{
 };
 use super::{
     Record, RecordingProxyHooks, Scenario, boot, caller, install_hooks_service, logging_wiring,
-    post_gateway, proxy_logging,
+    post_gateway, proxy_logging, shutdown,
 };
 use crate::app::inference::router_completion::router_completion;
 use axum::http::StatusCode;
@@ -61,17 +61,23 @@ async fn router_binds_caller(#[case] url: &str) {
         *record.actions.lock().unwrap(),
         ["list", "model", "call", "list", "model"]
     );
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
+    shutdown(&state, &mut tasks).await;
 }
 
+#[rstest]
+#[case::initial(Scenario::Success, "missing", &[])]
+#[case::refetch(Scenario::Revoke, "alpha", &["list", "model", "call", "list", "model"])]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn responses_dispatch_denied() {
-    let record = Arc::default();
+async fn responses_dispatch_denied(
+    #[case] scenario: Scenario,
+    #[case] name: &str,
+    #[case] actions: &[&str],
+) {
+    let record = Arc::new(Record {
+        actions: Mutex::default(),
+        requests: Mutex::default(),
+        scenario,
+    });
     let mut tasks = JoinSet::new();
     let (app, state) = boot(&record, &mut tasks).await;
     let logged = proxy_logging().unwrap();
@@ -79,13 +85,11 @@ async fn responses_dispatch_denied() {
         &state.shared.proxy_logging,
         Arc::<RecordingProxyHooks>::clone(&logged.hooks),
     );
-    let data = json!({"model":"mcp-model","input":"go","tools":[{"type":"mcp","server_label":"missing","server_url":"litellm_proxy/mcp/missing"}]});
+    let data = json!({"model":"mcp-model","input":"go","tools":[{"type":"mcp","server_label":name,"server_url":format!("litellm_proxy/mcp/{name}"),"require_approval":"never"}]});
     let (status, body) = post_gateway(app, "/responses", &data).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert!(
-        body.contains("missing") && body.contains("permission_error"),
-        "{body}"
-    );
+    assert!(body.contains(name), "{body}");
+    assert!(body.contains("permission_error"), "{body}");
     assert!(
         logged
             .hooks
@@ -93,13 +97,8 @@ async fn responses_dispatch_denied() {
             .iter()
             .any(|entry| entry.route.as_deref() == Some("/mcp/list_tools"))
     );
-    assert!(record.actions.lock().unwrap().is_empty());
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
+    assert_eq!(record.actions.lock().unwrap().as_slice(), actions);
+    shutdown(&state, &mut tasks).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -120,12 +119,7 @@ async fn catalog_blocks_description() {
         !requests[0].to_string().contains("alpha-echo"),
         "{requests:?}"
     );
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
+    shutdown(&state, &mut tasks).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -154,12 +148,7 @@ async fn shared_call_limit() {
     let (status, body) = pending.await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body.contains("orchid"));
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
+    shutdown(&state, &mut tasks).await;
 }
 
 #[test]
@@ -259,12 +248,7 @@ async fn gateway_call_id(#[case] parent: Option<&str>) {
     assert!(plan.discovery.is_some());
     let context = gateway_context(&plan, gateway).unwrap();
     assert_eq!(context.call_id.as_deref(), parent);
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
+    shutdown(&state, &mut tasks).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

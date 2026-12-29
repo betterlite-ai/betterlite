@@ -51,6 +51,7 @@ use betterlite_core::api::{
     responses_mcp_discovery::{ToolListingRequest, ToolsetLookup, ToolsetLookupRequest},
     responses_mcp_selection::ports::{McpServerRegistry as _, ToolsetCatalog},
 };
+use betterlite_mcp::registry::servers::{RegistrySettings, ServerRegistry, SharedRegistry};
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use futures_util::future::BoxFuture;
 use rand::{SeedableRng as _, rngs::StdRng};
@@ -84,6 +85,7 @@ enum Scenario {
     BlockDescription,
     SlowTool,
     RateLimit,
+    Revoke,
 }
 
 #[derive(Default)]
@@ -193,7 +195,16 @@ fn responses_events(data: &JsonValue) -> Response {
     ])
 }
 
-fn upstream_routes(record: &Arc<Record>) -> Router {
+async fn remove_servers(servers: &SharedRegistry) {
+    let settings = RegistrySettings {
+        public_mcp_servers: Vec::new(),
+        public_hub_strict: false,
+        internal_ip_ranges: None,
+    };
+    *servers.write().await = ServerRegistry::new(settings, Vec::new(), Vec::new());
+}
+
+fn upstream_routes(record: &Arc<Record>, servers: SharedRegistry) -> Router {
     let echo = Arc::clone(record);
     let service: StreamableHttpService<Echo, LocalSessionManager> = StreamableHttpService::new(
         move || Ok(Echo(Arc::clone(&echo))),
@@ -203,8 +214,10 @@ fn upstream_routes(record: &Arc<Record>) -> Router {
     let capture = Arc::clone(record);
     let model = post(move |Json(body): Json<JsonValue>| async move {
         capture.actions.lock().unwrap().push("model");
-        let mut requests = capture.requests.lock().unwrap();
-        let first = requests.is_empty();
+        let first = capture.requests.lock().unwrap().is_empty();
+        if capture.scenario == Scenario::Revoke && !first {
+            remove_servers(&servers).await;
+        }
         let mut reply = if capture.scenario == Scenario::RateLimit && !first {
             (
                 StatusCode::TOO_MANY_REQUESTS,
@@ -218,7 +231,7 @@ fn upstream_routes(record: &Arc<Record>) -> Router {
         reply
             .headers_mut()
             .insert("x-ratelimit-remaining-requests", remaining.parse().unwrap());
-        requests.push(body);
+        capture.requests.lock().unwrap().push(body);
         reply
     });
     Router::new()
@@ -303,12 +316,8 @@ async fn await_index(state: &ServerState, record: &Record) {
     }
 }
 async fn boot(record: &Arc<Record>, tasks: &mut JoinSet<()>) -> (Router, Arc<ServerState>) {
-    let upstream = upstream_routes(record);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    tasks.spawn(async move {
-        axum::serve(listener, upstream).await.unwrap();
-    });
     let config = gateway_config(addr, record);
     let chat = chat_executor(&config, &BTreeMap::new(), StdRng::seed_from_u64(1)).unwrap();
     let values = shared(
@@ -317,6 +326,10 @@ async fn boot(record: &Arc<Record>, tasks: &mut JoinSet<()>) -> (Router, Arc<Ser
         BTreeMap::new(),
     )
     .unwrap();
+    let upstream = upstream_routes(record, Arc::clone(&values.mcp_registry.servers));
+    tasks.spawn(async move {
+        axum::serve(listener, upstream).await.unwrap();
+    });
     register_alpha(&values, addr, record).await;
     let (app, state) = application(&config, chat, Arc::new(values), &TaskTracker::new())
         .await
@@ -333,6 +346,12 @@ async fn boot(record: &Arc<Record>, tasks: &mut JoinSet<()>) -> (Router, Arc<Ser
     start(&state).await.unwrap();
     await_index(&state, record).await;
     (app, state)
+}
+
+async fn shutdown(state: &Arc<ServerState>, tasks: &mut JoinSet<()>) {
+    let wiring = logging_wiring::Slot::wiring(state).unwrap();
+    wiring.pipeline.stop().await;
+    tasks.shutdown().await;
 }
 
 struct CheckedHooks(Arc<RecordingProxyHooks>);
@@ -404,12 +423,7 @@ async fn exchange(path: &str, stream: bool, record: &Arc<Record>) -> String {
         data["messages"] = json!([{"role":"user","content":"go"}]);
     }
     let (status, body) = post_gateway(app, path, &data).await;
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
+    shutdown(&state, &mut tasks).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     check_exchange(record, &recorded.hooks, &body);
     body
@@ -519,12 +533,7 @@ async fn selection_waits_for_registry() {
     let registered = ports.registered_servers();
     assert_eq!(registered.first().unwrap().fields.name, "alpha");
     drop(held);
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
+    shutdown(&state, &mut tasks).await;
 }
 
 async fn post_gateway(app: Router, path: &str, data: &JsonValue) -> (StatusCode, String) {
@@ -574,12 +583,7 @@ async fn manual(
         data["tools"][0]["allowed_tools"] = json!([name]);
     }
     let (status, body) = post_gateway(app, "/v1/chat/completions", &data).await;
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
+    shutdown(&state, &mut tasks).await;
     let actions = record.actions.lock().unwrap().clone();
     (status, body, actions)
 }
@@ -927,12 +931,7 @@ async fn chat_gateway_selection() {
     assert!(reason.contains("allowed_tools"), "{reason}");
     assert!(!reason.contains("never-send"));
     assert!(record.actions.lock().unwrap().is_empty());
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
+    shutdown(&state, &mut tasks).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -953,12 +952,7 @@ async fn chat_followup_rate_limit() {
     assert_eq!(record.requests.lock().unwrap().len(), 2);
     let error: JsonValue = serde_json::from_str(&body).unwrap();
     assert_eq!(error["error"]["code"], "429");
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
+    shutdown(&state, &mut tasks).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -986,10 +980,5 @@ async fn chat_rejects_bad_controls() {
     let (status, body) = post_gateway(app, "/v1/chat/completions", &data).await;
     assert!(status.is_client_error(), "{status} {body}");
     assert!(record.actions.lock().unwrap().is_empty());
-    logging_wiring::Slot::wiring(&state)
-        .unwrap()
-        .pipeline
-        .stop()
-        .await;
-    tasks.shutdown().await;
+    shutdown(&state, &mut tasks).await;
 }

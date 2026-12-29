@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
@@ -15,6 +16,31 @@ use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
 use crate::routes::chat::streaming::ChatCalls;
 
 use super::Client;
+use super::plain_error;
+use crate::app::inference::router_completion::chat_target::ChatTarget;
+
+pub(in crate::app::inference) fn for_tools(
+    picker: &ChatTarget,
+    request: &RequestMap,
+    caller: Option<&UserAPIKeyAuth>,
+) -> Result<Option<ChatTarget>, CallError> {
+    let (Some(key), Some(Json::List(tools))) = (caller, request.get("tools")) else {
+        return Ok(None);
+    };
+    if !tools.iter().any(|tool| matches!(tool, Json::Object(fields) if matches!(fields.get("type"), Some(Json::Text(name)) if name == "mcp"))) {
+        return Ok(None);
+    }
+    let mcp = picker.client.mcp.area();
+    let area = mcp.map_err(|error| plain_error(&error.to_string()))?;
+    let server = area.server.upgrade();
+    let state = server.ok_or_else(|| plain_error("MCP server unavailable"))?;
+    let mut scoped = Client::over_calls(&state, Arc::clone(&picker.client.calls));
+    scoped.mcp.key = Some(Arc::new(key.clone()));
+    let client = Arc::new(scoped);
+    let rows = Arc::clone(&picker.rows);
+    let leg = picker.leg;
+    Ok(Some(ChatTarget { client, rows, leg }))
+}
 
 pub struct SdkAsyncTarget {
     pub(crate) client: Arc<Client>,

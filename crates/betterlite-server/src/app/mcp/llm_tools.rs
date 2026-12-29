@@ -6,32 +6,26 @@ pub(crate) mod logging;
 mod ports;
 mod tests;
 
-use super::{
-    rest::tools::{Ports, scan_settings},
-    state::McpState,
-};
+use super::rest::tools::{Ports, scan_settings};
+use super::state::McpState;
 use crate::api::mcp_rest_tools::ScanSettings;
 use crate::state::{ServerState, shared::Shared};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::responses_mcp_execute::Settings;
-use betterlite_core::api::{
-    responses_mcp_discovery::records::DiscoverySettings,
-    responses_mcp_selection::records::SelectionSettings,
-};
+use betterlite_core::api::responses_mcp_discovery::records::DiscoverySettings;
+use betterlite_core::api::responses_mcp_selection::records::SelectionSettings;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_mcp::{allowed_union::UnionError, server_record::MCPServer};
 use betterlite_server_mcp::mcp::tool_precheck::records::GuardrailLogWriter;
 use chrono::{DateTime, Utc};
 use std::marker::PhantomData;
-use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, Weak};
 use uuid::Uuid;
 
 // The SDK uses opaque JSON for discovery. Only the key captured at admission grants access.
 #[derive(Clone)]
 pub(crate) struct McpLlmTools<A = UserAPIKeyAuth> {
     shared: Weak<Shared>,
-    pub(crate) timeout: OnceLock<Duration>,
     servers: Arc<[MCPServer]>,
     pub(crate) execution: Settings,
     writer: Arc<GuardrailLogWriter>,
@@ -54,7 +48,6 @@ impl<A> McpLlmTools<A> {
             extra_spend_tag_headers: Vec::new(),
         };
         Self {
-            timeout: OnceLock::new(),
             shared: Arc::downgrade(&state.shared),
             servers: Arc::default(),
             execution: sections.responses_mcp_execute,

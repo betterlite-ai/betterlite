@@ -22,9 +22,11 @@ use rand::SeedableRng as _;
 use rand::rngs::StdRng;
 use tokio::runtime::Builder;
 
-use super::targets::{SdkAsyncTarget, SdkBlockingTarget};
+use super::targets::{SdkAsyncTarget, SdkBlockingTarget, for_tools};
 use super::{Client, CompletionError};
+use crate::app::inference::router_completion::chat_target::{ChatTarget, Leg};
 use crate::server::chat_setup::chat_executor;
+use crate::server::chat_setup::entry::RowInputs;
 use crate::server::shared_state::shared;
 use crate::state::ServerState;
 
@@ -53,12 +55,23 @@ fn client(base: String) -> Arc<Client> {
     Arc::new(Client::from_server(&state).unwrap())
 }
 
+fn assert_timeout(client: &Client, state: &ServerState, seconds: u64) {
+    use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
+    let mut deployment = state.executor.deployments.first().unwrap().clone();
+    deployment.timeout = Duration::from_secs(seconds);
+    let deadline = Deadline(deployment.timeout);
+    let ports = client.bridge();
+    let calls = Arc::clone(&client.calls);
+    let target = client.target(deployment, &ports, &deadline, calls).unwrap();
+    let runner = ports.1.get().unwrap();
+    assert!(std::ptr::addr_eq(target.mcp, runner));
+    assert_eq!(runner.1, Duration::from_secs(seconds));
+}
+
 #[tokio::test]
 async fn scoped_mcp_deployment_timeout() {
     use crate::{app::mcp::state::McpState, routes::tests::state_for};
     use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-    use betterlite_server_ops::policy_catalog_routes::sdk::ports::Deadline;
-
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -66,28 +79,31 @@ async fn scoped_mcp_deployment_timeout() {
     .unwrap();
     let state = state_for(&config);
     drop(McpState::shared(&state));
-    let shared = Arc::new(Client::from_server(&state).unwrap());
+    let rows = RowInputs::new(
+        &config,
+        BTreeMap::new(),
+        Arc::clone(&state.executor.model_cost),
+        Arc::clone(&state.azure_runtime.composition),
+    );
+    let picker = ChatTarget {
+        client: Arc::new(Client::from_server(&state).unwrap()),
+        rows: Arc::new(rows),
+        leg: Leg::Async,
+    };
+    let shared = &picker.client;
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
     let external = serde_json::from_str(r#"{"tools":[{"type":"function"}]}"#).unwrap();
-    let ordinary = Client::for_tools(&shared, &external, Some(&key)).unwrap();
-    assert!(Arc::ptr_eq(&ordinary, &shared));
+    assert!(for_tools(&picker, &external, Some(&key)).unwrap().is_none());
     let request =
         serde_json::from_str(r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy"}]}"#).unwrap();
-    let scoped = Client::for_tools(&shared, &request, Some(&key)).unwrap();
-    assert!(scoped.mcp.key.is_some());
+    let scoped = for_tools(&picker, &request, Some(&key)).unwrap().unwrap();
+    assert!(scoped.client.mcp.key.is_some());
     assert!(shared.mcp.key.is_none());
-    assert!(Arc::ptr_eq(&scoped.calls, &shared.calls));
-    let mut deployment = state.executor.deployments.first().unwrap().clone();
-    let duration = Duration::from_secs(17);
-    deployment.timeout = duration;
-    let calls = Arc::clone(&scoped.calls);
-    drop(
-        scoped
-            .target(deployment, &scoped.bridge(), &Deadline(duration), calls)
-            .unwrap(),
-    );
-    assert_eq!(scoped.mcp.timeout.get(), Some(&duration));
-    assert!(shared.mcp.timeout.get().is_none());
+    assert!(Arc::ptr_eq(&scoped.client.calls, &shared.calls));
+    assert!(for_tools(&picker, &request, None).unwrap().is_none());
+    assert_timeout(&scoped.client, &state, 17);
+    assert_timeout(shared, &state, 3);
+    assert_timeout(shared, &state, 29);
 }
 
 fn answer_bytes() -> Vec<u8> {

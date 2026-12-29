@@ -4,27 +4,23 @@ use crate::server::chat_setup::provider_call::control_options;
 use crate::state::ServerState;
 use arc_swap::ArcSwap;
 use async_trait::async_trait;
+use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
+use betterlite_core::api::chat_mcp_loop::records::{
+    ChatMcpLoopResult as Reply, Completion, CompletionTransport,
+};
+use betterlite_core::api::chat_mcp_plans::records::{
+    CallMode, ChatMcpPlansInput, ChatMcpPlansResult, InitialCall,
+};
 use betterlite_core::api::responses_mcp_execute::records::CallContext;
 use betterlite_core::dispatch::error::DispatchError;
-use betterlite_core::{
-    api::{
-        chat_mcp_loop::{
-            error::ChatMcpError,
-            records::{ChatMcpLoopResult as Reply, Completion, CompletionTransport},
-        },
-        chat_mcp_plans::records::{CallMode, ChatMcpPlansInput, ChatMcpPlansResult, InitialCall},
-    },
-    operation::chat::{
-        ChatCall, ChatCallInput, ChatCompletionAnswer, ChatFailure, ChatStreamAnswer,
-    },
+use betterlite_core::operation::chat::{
+    ChatCall, ChatCallInput, ChatCompletionAnswer, ChatFailure, ChatStreamAnswer,
 };
 use betterlite_http::{error::HttpError, proxy::transport_error::TransportError};
 use betterlite_models::{controls::control_options::ControlOptions, decisions::Json};
+use betterlite_openai::chat::{ChatRequest, deployment::ChatDeployment, execution::ChatError};
 use betterlite_openai::openai_base_config::Object as JsonMap;
-use betterlite_openai::{
-    chat::{ChatRequest, deployment::ChatDeployment, execution::ChatError},
-    stream::SseParser,
-};
+use betterlite_openai::stream::SseParser;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use betterlite_sdk::completion_call::{error::CompletionCallError, ports::McpLoopRunner};
@@ -95,7 +91,7 @@ fn plan_input(
 }
 impl McpLlmTools<Json> {
     async fn runner(
-        &mut self,
+        mut self,
         timeout: Duration,
     ) -> Result<(PortRunner<Self>, GatewayCaller), DispatchError> {
         let area = self.area().map_err(failure)?;
@@ -105,22 +101,20 @@ impl McpLlmTools<Json> {
             key_header: self.scan.custom_key_header_name.clone(),
             credentials: self.scan.upstream_credential_names.clone(),
         };
-        let runner = area.chat.as_ref().map_err(failure)?.with_ports(
-            self.clone(),
-            self.settings.clone(),
-            self.execution,
-            timeout,
-        );
+        let settings = self.settings.clone();
+        let execution = self.execution;
+        let runtime = area.chat.as_ref().map_err(failure)?;
+        let runner = runtime.with_ports(self, settings, execution, timeout);
         Ok((runner, caller))
     }
 }
+pub(crate) struct AttemptRunner<'call>(pub(crate) &'call McpLlmTools<Json>, pub(crate) Duration);
 type Outcome = Result<CallOutcome, CompletionCallError>;
 #[async_trait]
-impl McpLoopRunner for McpLlmTools<Json> {
+impl McpLoopRunner for AttemptRunner<'_> {
     async fn run(&self, call: &PreparedCall, target: &dyn CallTarget, _: bool) -> Outcome {
-        let fallback = Duration::from_secs(300);
-        let timeout = self.timeout.get().copied().unwrap_or(fallback);
-        let (runner, caller) = self.clone().runner(timeout).await?;
+        let Self(tools, timeout) = *self;
+        let (runner, caller) = tools.clone().runner(timeout).await?;
         Box::pin(runner.execute(call, target, Some(caller))).await
     }
 }

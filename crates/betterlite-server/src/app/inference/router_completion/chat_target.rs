@@ -21,7 +21,7 @@ use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use secrecy::SecretString;
 
-use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick};
+use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick, for_tools};
 use crate::app::inference::completion_target::{Client, CompletionError};
 use crate::app::inference::failure_logging::FailureExit;
 use crate::server::chat_setup::entry::{RowError, RowInputs};
@@ -35,7 +35,6 @@ pub(crate) enum Leg {
 }
 
 // Router._acompletion's litellm.acompletion: the deployment the router picked, called through the gateway's one ChatCalls
-#[derive(Clone)]
 pub(crate) struct ChatTarget {
     pub(crate) client: Arc<Client>,
     pub(crate) rows: Arc<RowInputs>,
@@ -43,7 +42,6 @@ pub(crate) struct ChatTarget {
 }
 
 // Embeddings reuse the deployment picker without opening a chat failure exit.
-#[derive(Clone)]
 pub(super) struct LoggedTarget {
     pub(super) picker: ChatTarget,
     pub(super) failure: Arc<FailureExit>,
@@ -112,9 +110,11 @@ impl CallTarget for LoggedTarget {
         logging: Option<&LoggingHandle>,
         caller: Option<&betterlite_auth::resolved_key::auth::UserAPIKeyAuth>,
     ) -> Result<CallOutcome, CallError> {
-        let mut target = self.clone();
-        target.picker.client = Client::for_tools(&self.picker.client, &request, caller)?;
-        target.call(request, logging).await
+        let Some(picker) = for_tools(&self.picker, &request, caller)? else {
+            return self.call(request, logging).await;
+        };
+        let failure = Arc::clone(&self.failure);
+        Self { picker, failure }.call(request, logging).await
     }
 
     async fn retry(
