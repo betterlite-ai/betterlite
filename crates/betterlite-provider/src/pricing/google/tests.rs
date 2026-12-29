@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
+use std::sync::Arc;
 
 use betterlite_core::cost::call_price::policy::error::PolicyError;
 use betterlite_core::cost::call_price::policy::{
@@ -16,7 +17,7 @@ use betterlite_models::token_cost::GenericCostResult;
 use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use chrono::DateTime;
 use jiff::tz::{TimeZoneDatabase, db};
-use std::sync::Arc;
+use rstest::rstest;
 
 use super::{GoogleLookup, call_type_name};
 use crate::pricing::ProviderPricing;
@@ -444,14 +445,16 @@ fn private_gemini(prices: &str) -> Arc<ModelCatalog> {
 
 #[test]
 fn vertex_tier_follows_a_swap_without_a_base_rate_change() {
-    let store = CatalogStore::default();
-    let usage = cost_usage(4, 0);
-    let extras = PromptExtras::default();
-    for (rate, expected) in [(1_i32, "4"), (3, "12")] {
+    let tier = |rate: i32| {
         let catalog = private_gemini(&format!(
             r#""tiered_pricing":[{{"range":[0,10],"input_cost_per_token":{rate}}}]"#
         ));
-        store.store(Arc::new(CatalogSnapshot::from(catalog)));
+        Arc::new(CatalogSnapshot::from(catalog))
+    };
+    let store = CatalogStore::from(tier(1));
+    let usage = cost_usage(4, 0);
+    let extras = PromptExtras::default();
+    let prompt_charge = || {
         let snapshot = store.load();
         let request = token_request(
             "vertex_ai",
@@ -460,8 +463,11 @@ fn vertex_tier_follows_a_swap_without_a_base_rate_change() {
             &extras,
             &snapshot.catalog,
         );
-        assert_eq!(charges(ProviderPricing.token_cost(&request)).0, expected);
-    }
+        charges(ProviderPricing.token_cost(&request)).0
+    };
+    assert_eq!(prompt_charge(), "4");
+    store.store(tier(3));
+    assert_eq!(prompt_charge(), "12");
 }
 
 #[test]
@@ -484,26 +490,26 @@ fn off_peak_prices_use_the_request_time_zone_and_instant() {
     assert_eq!(charges(ProviderPricing.token_cost(&request)).0, "8");
 }
 
-#[test]
-fn off_peak_cache_read_distinguishes_zero_from_absence() {
-    for (extra, present) in [("", false), (r#","cache_read_input_token_cost":0"#, true)] {
-        let catalog = private_gemini(&format!(
-            r#""off_peak_pricing":{{"input_cost_per_token":1{extra}}}"#
-        ));
-        let lookup = GoogleLookup { catalog: &catalog };
-        let rates = lookup
-            .effective_priced_model("gemini-2-private", Some("vertex_ai"))
-            .unwrap();
-        assert_eq!(rates.off_peak_cache_read_present, present);
-        assert_eq!(
-            rates
-                .off_peak_pricing
-                .unwrap()
-                .cache_read_input_token_cost
-                .is_some(),
-            present
-        );
-    }
+#[rstest]
+#[case::absent("", false)]
+#[case::explicit_zero(r#","cache_read_input_token_cost":0"#, true)]
+fn off_peak_cache_read_distinguishes_zero_from_absence(#[case] extra: &str, #[case] present: bool) {
+    let catalog = private_gemini(&format!(
+        r#""off_peak_pricing":{{"input_cost_per_token":1{extra}}}"#
+    ));
+    let lookup = GoogleLookup { catalog: &catalog };
+    let rates = lookup
+        .effective_priced_model("gemini-2-private", Some("vertex_ai"))
+        .unwrap();
+    assert_eq!(rates.off_peak_cache_read_present, present);
+    assert_eq!(
+        rates
+            .off_peak_pricing
+            .unwrap()
+            .cache_read_input_token_cost
+            .is_some(),
+        present
+    );
 }
 
 #[test]
