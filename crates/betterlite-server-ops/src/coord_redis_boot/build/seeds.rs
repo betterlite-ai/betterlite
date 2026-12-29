@@ -1,7 +1,6 @@
 use std::net::Ipv6Addr;
-use std::str::FromStr;
 
-use betterlite_env::EnvError;
+use betterlite_env::number;
 use betterlite_redis::redis_connection_settings::coercion::coerce_number;
 use betterlite_redis::redis_connection_settings::model::nodes::{ClusterNodeInput, NodeInput as _};
 use betterlite_redis::redis_connection_settings::model::scalars::PassthroughValue;
@@ -38,17 +37,13 @@ pub(super) fn configure_url(settings: &mut RedisConnectionSettings) -> Result<()
     let Some(url) = settings.url.take() else {
         return Ok(());
     };
-    let raw = url.expose_secret();
-    let mut parsed = parse_redis_url(raw)
-        .or_else(|| parse_redis_url(&raw.replacen("@/", "@localhost/", 1)))
-        .ok_or(MissingTarget)?;
+    let (mut parsed, absent) = parse_endpoint(url.expose_secret())?;
     let mut query = BTreeMap::new();
     for (name, mut value) in parsed.query_pairs().into_owned() {
-        if value.is_empty() || query.contains_key(&name) {
-            continue;
+        if !value.is_empty() && !query.contains_key(&name) {
+            query_option(settings, &name, &mut value)?;
+            query.insert(name, value);
         }
-        query_option(settings, &name, &mut value)?;
-        query.insert(name, value);
     }
     let decode = |value: &str| percent_decode_str(value).decode_utf8_lossy().into_owned();
     if !parsed.username().is_empty() {
@@ -57,11 +52,13 @@ pub(super) fn configure_url(settings: &mut RedisConnectionSettings) -> Result<()
     if let Some(pass) = parsed.password() {
         settings.password = Some(SecretString::from(decode(pass)));
     }
+    let standalone = settings.startup_nodes.is_none();
     match parsed.scheme() {
-        "redis" | "rediss" => tcp_url(&mut parsed, &query, settings)?,
-        "unix" if settings.startup_nodes.is_none() => {
-            if let Some(pass) = &settings.password {
-                query.insert("pass".to_owned(), pass.expose_secret().to_owned());
+        "redis" | "rediss" => tcp_url(&mut parsed, &query, settings, absent)?,
+        "unix" if standalone => {
+            let password = settings.password.as_ref().map(ExposeSecret::expose_secret);
+            if password.is_some() || settings.username.is_some() {
+                query.insert("pass".to_owned(), password.unwrap_or_default().to_owned());
             }
         }
         _ => return Err(MissingTarget),
@@ -70,34 +67,42 @@ pub(super) fn configure_url(settings: &mut RedisConnectionSettings) -> Result<()
     parsed.query_pairs_mut().extend_pairs(query);
     let uri = parsed.as_str();
     uri.into_connection_info().map_err(|_error| MissingTarget)?;
-    if settings.startup_nodes.is_none() {
-        settings.url = Some(SecretString::from(uri));
-    }
+    settings.url = standalone.then(|| SecretString::from(uri));
     Ok(())
+}
+
+fn parse_endpoint(raw: &str) -> Result<(Url, bool), CoordRedisError> {
+    if let Some(url) = parse_redis_url(raw) {
+        return Ok((url, false));
+    }
+    let url = parse_redis_url(&raw.replacen("@/", "@localhost/", 1))
+        .or_else(|| parse_redis_url(&raw.replacen("://:", "://localhost:", 1)))
+        .ok_or(MissingTarget)?;
+    Ok((url, true))
 }
 
 fn tcp_url(
     url: &mut Url,
     query: &BTreeMap<String, String>,
     settings: &mut RedisConnectionSettings,
+    absent: bool,
 ) -> Result<(), CoordRedisError> {
     let fallback = query.get("host").map_or("localhost", String::as_str);
-    let host = match url.host_str() {
+    let host = match url.host_str().filter(|_host| !absent) {
         Some(name) => percent_decode_str(name).decode_utf8_lossy().into_owned(),
         None => fallback.to_owned(),
     };
-    let address = host
-        .parse::<Ipv6Addr>()
-        .map_or(host, |ip| format!("[{ip}]"));
+    let ipv6 = host.parse::<Ipv6Addr>();
+    let address = ipv6.map_or(host, |ip| format!("[{ip}]"));
     url.set_host(Some(&address))
         .map_err(|_error| MissingTarget)?;
     if let (None, Some(port)) = (url.port(), query.get("port")) {
-        url.set_port(Some(number("port", port)?))
+        url.set_port(Some(number("port", port)?.ok_or(MissingTarget)?))
             .map_err(|()| MissingTarget)?;
     }
     let path = percent_decode_str(url.path()).decode_utf8_lossy();
     let db = match query.get("db") {
-        Some(value) => number::<i64>("db", value)?,
+        Some(value) => number::<i64>("db", value)?.ok_or(MissingTarget)?,
         None => path.replace('/', "").trim().parse().unwrap_or_default(),
     };
     url.set_path(&db.to_string());
@@ -107,6 +112,10 @@ fn tcp_url(
         }
         if url.scheme() == "rediss" {
             settings.ssl = Some(true);
+        }
+        if let Some(protocol) = query.get("protocol") {
+            let version = PassthroughValue::Text(protocol.clone());
+            settings.passthrough.insert("protocol".to_owned(), version);
         }
         let server = address.trim_matches(['[', ']']).to_owned();
         let port = i64::from(url.port().unwrap_or(6379));
@@ -118,15 +127,6 @@ fn tcp_url(
             .map_err(|()| MissingTarget)?;
     }
     Ok(())
-}
-
-fn number<T>(name: &str, value: &str) -> Result<T, EnvError>
-where
-    T: FromStr,
-{
-    betterlite_env::number(name, value)?.ok_or_else(|| EnvError::Number {
-        name: name.to_owned(),
-    })
 }
 
 const VERIFY_FLAGS: [&str; 7] = [
@@ -151,23 +151,25 @@ fn query_option(
         settings.passthrough.insert(key.to_owned(), option);
     };
     let text = || PassthroughValue::Text(value.to_owned());
+    let integer = || number::<i64>(key, value)?.ok_or(MissingTarget);
+    let seconds = || number::<f64>(key, value)?.ok_or(MissingTarget);
     match key {
-        "protocol" => *value = number::<i64>(key, value)?.to_string(),
+        "protocol" => *value = integer()?.to_string(),
         "username" => settings.username = Some(value.to_owned()),
         "password" => settings.password = Some(SecretString::from(value.as_str())),
-        "socket_timeout" => settings.socket_timeout = Some(number(key, value)?),
-        "socket_connect_timeout" => settings.socket_connect_timeout = Some(number(key, value)?),
+        "socket_timeout" => settings.socket_timeout = Some(seconds()?),
+        "socket_connect_timeout" => settings.socket_connect_timeout = Some(seconds()?),
         "socket_keepalive" => settings.socket_keepalive = Some(enabled),
-        "max_connections" => settings.max_connections = Some(number(key, value)?),
-        "health_check_interval" => settings.health_check_interval = Some(number(key, value)?),
+        "max_connections" => settings.max_connections = Some(integer()?),
+        "health_check_interval" => settings.health_check_interval = Some(integer()?),
         "ssl_check_hostname" => carry(PassthroughValue::Bool(enabled)),
         "ssl_cert_reqs" | "ssl_ca_certs" | "ssl_keyfile" | "ssl_certfile" => carry(text()),
         "socket_read_size" | "ssl_min_version" => {
-            let parsed = number::<i64>(key, value)?;
+            let parsed = integer()?;
             carry(PassthroughValue::Number(serde_json::Number::from(parsed)));
         }
         "timeout" => {
-            number::<f64>(key, value)?;
+            seconds()?;
             carry(text());
         }
         "ssl_include_verify_flags" | "ssl_exclude_verify_flags" => {

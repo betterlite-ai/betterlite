@@ -12,9 +12,8 @@ pub(crate) mod tests;
 use std::time::Duration;
 
 use redis::Value::{Array, Int};
-use redis::aio::ConnectionLike;
 use redis::aio::ConnectionManager;
-use redis::aio::MultiplexedConnection as Connection;
+use redis::aio::{ConnectionLike, MultiplexedConnection as Connection};
 use redis::cluster::ClusterClient;
 use redis::cluster_async::ClusterConnection;
 use redis::cluster_async::Connect;

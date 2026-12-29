@@ -243,11 +243,11 @@ pub(super) fn assemble(
 pub(super) async fn setup_health_pings(cache: &RedisCache, probe: RedisTransport) {
     // The transport owns the probe until shutdown. Other operations share its resolved target without waiting for PING.
     let hooks = Arc::clone(&cache.hooks);
-    let background = async move {
+    let background = Box::pin(async move {
         if let Err(error) = probe.health_ping(hooks.as_ref()).await {
             failure(hooks.as_ref(), "async_ping", "Async", &error);
         }
-    };
+    });
     if let Err(error) = cache.transport.start_probes(background).await {
         failure(cache.hooks.as_ref(), "redis_sync_ping", "Sync", &error);
     }

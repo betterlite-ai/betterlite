@@ -24,9 +24,9 @@ use crate::coord_redis_boot::init::{assemble, setup_health_pings};
 async fn pool(
     live: &LiveRequest,
 ) -> Result<Option<(RedisConnectionSettings, PoolConfig)>, CoordRedisError> {
-    let kind = ClientKind::Async;
+    let LiveRequest(request, refs, secrets) = live;
     let (mut settings, copy) =
-        client_environment(&live.request, &live.secrets, &live.references, kind).await?;
+        client_environment(request, secrets, refs, ClientKind::Async).await?;
     if settings.startup_nodes.is_some() {
         return Ok(None);
     }
@@ -47,11 +47,11 @@ impl ClientInitializer for LiveRequest {
 
 impl LiveRequest {
     async fn resolve_target(&self) -> Result<Arc<AsyncTarget>, CoordRedisError> {
-        let standalone = self.request.family == RedisCacheFamily::Standalone;
+        let Self(request, refs, secrets) = self;
+        let standalone = request.family == RedisCacheFamily::Standalone;
         let resolved = if standalone { pool(self).await? } else { None };
         let kind = ClientKind::Async;
-        let (mut settings, _) =
-            client_environment(&self.request, &self.secrets, &self.references, kind).await?;
+        let (mut settings, _) = client_environment(request, secrets, refs, kind).await?;
         let mut pool = None;
         if let Some(nodes) = &settings.startup_nodes {
             nodes.first().ok_or(CoordRedisError::MissingTarget)?;
@@ -85,9 +85,7 @@ pub(super) async fn connect(
     mut args: JsonValue,
 ) -> Result<RedisCache, CoordRedisError> {
     let saved = Arc::new(live);
-    let request = &saved.request;
-    let secrets = &saved.secrets;
-    let references = &saved.references;
+    let LiveRequest(request, references, secrets) = saved.as_ref();
     let (mut sync, _) = client_environment(request, secrets, references, ClientKind::Sync).await?;
     let fields = args.as_object_mut().ok_or(CoordRedisError::NotMapping)?;
     fields.retain(|_key, value| !value.is_null());
@@ -130,7 +128,9 @@ pub(super) fn environment_args(copy: &BTreeMap<String, String>) -> JsonValue {
         .into_iter()
         .filter_map(|key| {
             let value = copy.get(&format!("REDIS_{}", key.to_uppercase()))?;
-            Some((key.to_owned(), JsonValue::String(value.clone())))
+            let flag = super::text_to_bool(value);
+            let arg = flag.map_or_else(|| JsonValue::String(value.clone()), JsonValue::Bool);
+            Some((key.to_owned(), arg))
         })
         .collect()
 }

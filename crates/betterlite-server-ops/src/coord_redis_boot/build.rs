@@ -178,22 +178,15 @@ impl EnvironmentLookup for ClientReads<'_> {
     }
 }
 
-struct LiveRequest {
-    request: RedisCacheRequest,
-    references: References,
-    secrets: LiveSecrets,
-}
+struct LiveRequest(RedisCacheRequest, References, LiveSecrets);
 
 pub async fn build_usage_redis(
     params: &CoordinationRedisParams,
     wiring: &RedisCacheWiring,
     secrets: &LiveSecrets,
 ) -> Result<RedisCache, CoordRedisError> {
-    let live = LiveRequest {
-        request: usage_request(params, secrets).await?,
-        references: Vec::new(),
-        secrets: secrets.clone(),
-    };
+    let request = usage_request(params, secrets).await?;
+    let live = LiveRequest(request, Vec::new(), secrets.clone());
     let args =
         serde_json::to_value(params).map_err(|source| CoordRedisError::Overrides { source })?;
     Box::pin(connect(live, wiring, args)).await
@@ -212,15 +205,18 @@ pub async fn build_from_live_environment(
     if !live_target(secrets).await? {
         return Ok(None);
     }
+    let (live, args) = fallback_request(secrets).await?;
+    Box::pin(connect(live, wiring, args)).await.map(Some)
+}
+
+// The presence check, constructor arguments and client settings are independent manager reads.
+async fn fallback_request(
+    secrets: &LiveSecrets,
+) -> Result<(LiveRequest, JsonValue), CoordRedisError> {
     let (copy, inferred) = read_through_manager(secrets, inferred_request).await?;
     let (request, references) = inferred?;
-    let live = LiveRequest {
-        request,
-        references,
-        secrets: secrets.clone(),
-    };
-    let args = clients::environment_args(&copy);
-    Box::pin(connect(live, wiring, args)).await.map(Some)
+    let live = LiveRequest(request, references, secrets.clone());
+    Ok((live, clients::environment_args(&copy)))
 }
 
 pub(super) fn inferred_request(

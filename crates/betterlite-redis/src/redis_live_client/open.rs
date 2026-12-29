@@ -6,7 +6,7 @@ use redis::cluster_async::{ClusterConnection, Connect};
 use redis::cluster_routing::{
     MultiSlotArgPattern, MultipleNodeRoutingInfo, Route, RoutingInfo, SlotAddr,
 };
-use redis::{Value, cluster::NodeAddress, cmd};
+use redis::{cluster::NodeAddress, cmd};
 use tokio::runtime::Handle;
 
 use super::connection_info;
@@ -15,6 +15,7 @@ use super::plans::{ConnectionPlan, StandalonePlan, plan_cluster, plan_standalone
 use super::sentinel::{self, SentinelConnection};
 use super::{LiveAsyncClient, LiveClientError, LiveClientFactory, LiveEndpoint};
 use crate::redis_client_factories::RedisClient;
+use crate::redis_client_factories::fields::ConnectionFields;
 use crate::redis_client_factories::pool::PoolConfig;
 
 impl LiveClientFactory {
@@ -128,7 +129,8 @@ where
 pub(crate) async fn initialize_commands<C>(
     conn: &mut ClusterConnection<C>,
     slot: u16,
-) -> Result<NodeAddress, LiveClientError>
+    mut probe: ConnectionFields,
+) -> Result<RedisClient, LiveClientError>
 where
     C: ConnectionLike + Connect + Clone + Send + Sync + Unpin + 'static,
 {
@@ -144,9 +146,15 @@ where
         return Err(invalid);
     };
     for row in commands {
-        if !matches!(row.as_sequence(), Some([_, Int(_), Array(_), _, _, _, ..])) {
+        let Some([_, Int(_), Array(_), _, _, _, extra @ ..]) = row.as_sequence() else {
+            return Err(invalid);
+        };
+        if !matches!(extra, [] | [Array(_)] | [Array(_), _, _, _, ..]) {
             return Err(invalid);
         }
     }
-    Ok(String::from_utf8_lossy(address).parse()?)
+    let node: NodeAddress = str::from_utf8(address).map_err(|_error| invalid)?.parse()?;
+    probe.host = Some(node.host().to_owned());
+    probe.port = Some(i64::from(node.port()));
+    Ok(RedisClient::Direct(probe))
 }
