@@ -150,3 +150,18 @@ pub(super) async fn fill_store(transport: &RedisTransport) {
             .unwrap();
     }
 }
+
+pub(super) async fn answer_empty_slots(listener: &TcpListener) {
+    let mut session = await_command(listener, "PING").await;
+    loop {
+        session.send(b"+PONG\r\n".to_vec()).await.unwrap();
+        let frame = session.next().await.unwrap().unwrap();
+        let args = from_redis_value::<Vec<String>>(frame).unwrap();
+        if args == ["PING"] {
+            continue;
+        }
+        assert_eq!(args, ["CLUSTER", "SLOTS"]);
+        session.send(b"*0\r\n".to_vec()).await.unwrap();
+        break;
+    }
+}

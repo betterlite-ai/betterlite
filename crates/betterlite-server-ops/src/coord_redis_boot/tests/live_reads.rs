@@ -562,17 +562,29 @@ async fn live_cluster_discovery_gives_each_reply_its_own_timeout() {
 #[tokio::test]
 async fn live_cluster_info_timeout_keeps_the_default_version() {
     let mut tasks = JoinSet::new();
-    let port = redis_node(&mut tasks, Duration::from_secs(2), Duration::ZERO).await;
+    let port = redis_node(&mut tasks, Duration::from_secs(10), Duration::ZERO).await;
     let config = params(&format!(
         r#"{{"startup_nodes":[{{"host":"127.0.0.1","port":{port}}}],"socket_timeout":0.3}}"#
     ));
     let secrets = live_with_reader(manager(&[]), None, Arc::default());
     let wire = wiring();
-    let cache = build_usage_redis(&config, &wire, &secrets).await.unwrap();
+    let cache = timeout(
+        Duration::from_secs(3),
+        build_usage_redis(&config, &wire, &secrets),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert_eq!(cache.redis_major_version, wire.default_major_version);
     assert!(cache.transport.cluster_client.initialized());
     assert!(cache.admin.ping(None).await.unwrap());
     assert!(cache.transport.cluster_client.initialized());
+    let mut workers = JoinSet::new();
+    workers.spawn_blocking(move || cache.admin.sync_ping(None));
+    let reply = timeout(Duration::from_secs(1), workers.join_next())
+        .await
+        .unwrap();
+    assert!(reply.unwrap().unwrap().unwrap());
     tasks.shutdown().await;
 }
 

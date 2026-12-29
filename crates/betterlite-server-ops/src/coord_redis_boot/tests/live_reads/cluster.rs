@@ -1,5 +1,7 @@
 #![cfg(test)]
 
+mod probes;
+
 use std::collections::VecDeque;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -31,7 +33,7 @@ use tokio::time::timeout;
 use tokio_util::codec::Framed;
 use tracing::Level;
 
-use super::node::{await_command, fill_store, redis_node, single_use_seed};
+use super::node::{answer_empty_slots, await_command, fill_store, redis_node, single_use_seed};
 use super::{forward_connections, manager, password_only_redis, working_cluster};
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::seeds::recheck_cluster;
@@ -76,11 +78,10 @@ fn rotation(name: &str, replies: &[Option<&str>]) -> (LiveSecrets, Arc<Rotation>
         reads: Mutex::default(),
     });
     let secrets = live_with_reader(manager(&[]), Some(vec![name.to_owned()]), Arc::default());
-    {
-        let mut state = secrets.lookup.manager.write().unwrap();
-        let active = Arc::make_mut(state.as_mut().unwrap());
-        active.client = SecretManagerClient::Vault(Arc::<Rotation>::clone(&reader))
-    };
+    let mut state = secrets.lookup.manager.write().unwrap();
+    let active = Arc::make_mut(state.as_mut().unwrap());
+    active.client = SecretManagerClient::Vault(Arc::<Rotation>::clone(&reader));
+    drop(state);
     (secrets, reader)
 }
 
@@ -199,14 +200,15 @@ async fn live_empty_async_seeds() {
     let direct_port = listener.local_addr().unwrap().port();
     let config = format!(r#"{{"host":"127.0.0.1","port":{direct_port}}}"#);
     let mut bridge = JoinSet::new();
-    {
+    let status = {
         let forwarding = forward_connections(&listener, &direct, &mut bridge);
         let probe = connection_verdict(&secrets, &config);
         let Either::Left((response, _pending)) = select(pin!(probe), pin!(forwarding)).await else {
             panic!("the direct listener stopped");
         };
-        assert_eq!(response.status, "unhealthy")
+        response.status
     };
+    assert_eq!(status, "unhealthy");
     assert!(bridge.is_empty());
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
@@ -683,20 +685,7 @@ async fn live_buffer_rejects_empty_cluster_slots() {
     let secrets = live_with_reader(reader, None, Arc::default());
     let config = settings(r#"{"general_settings":{"use_redis_transaction_buffer":true}}"#);
     let wire = wiring();
-    let answer = async move {
-        let mut session = await_command(&listener, "PING").await;
-        loop {
-            session.send(b"+PONG\r\n".to_vec()).await.unwrap();
-            let frame = session.next().await.unwrap().unwrap();
-            let args = from_redis_value::<Vec<String>>(frame).unwrap();
-            if args == ["PING"] {
-                continue;
-            }
-            assert_eq!(args, ["CLUSTER", "SLOTS"]);
-            session.send(b"*0\r\n".to_vec()).await.unwrap();
-            break;
-        }
-    };
+    let answer = answer_empty_slots(&listener);
     let build = buffer_redis(&config.general_settings, None, &wire, &secrets);
     let (result, ()) = timeout(Duration::from_secs(3), join(build, answer))
         .await
@@ -774,7 +763,7 @@ async fn live_buffer_survives_bad_async_nodes_and_retries_initialization(
         [("async_ping", "Redis startup connection failed".to_owned())]
     );
     assert!(cache.admin.ping(None).await.unwrap());
-    assert_eq!(reader.reads.lock().unwrap().len(), reads + 2);
+    assert_eq!(reader.reads.lock().unwrap().len(), replies.len());
     tasks.shutdown().await;
 }
 

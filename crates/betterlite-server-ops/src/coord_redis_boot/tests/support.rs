@@ -347,7 +347,7 @@ struct MessageVisitor(String);
 
 impl Visit for MessageVisitor {
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
-        if matches!(field.name(), "message" | "error") {
+        if matches!(field.name(), "message" | "error" | "key") {
             let rendered = format!("{value:?}");
             self.0.push_str(&rendered);
         }
