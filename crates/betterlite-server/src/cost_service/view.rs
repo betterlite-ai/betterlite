@@ -10,7 +10,6 @@ use jiff::tz::TimeZoneDatabase;
 
 use super::CostService;
 
-// A reload between the metadata request and the charge must not mix two sets of rates.
 pub(crate) struct ChargeView<'call> {
     pub(crate) lookup: LoadedLookup<'call>,
     pub(crate) models: Arc<ProviderModelSets>,
