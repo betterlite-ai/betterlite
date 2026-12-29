@@ -214,9 +214,9 @@ fn an_openai_deployment_with_every_request_param_loads() {
 #[case::empty("truncate: ''", json!({"truncate":""}))]
 #[case::types("embedding_types: [float], embeddingTypes: [binary]", json!({"embedding_types":["float"],"embeddingTypes":["binary"]}))]
 #[case::empty_types("embeddingTypes: []", json!({"embeddingTypes":[]}))]
-#[case::titan_native_wins("encoding_format: float, embeddingTypes: [binary, float]", json!({"embeddingTypes":["binary","float"]}))]
+#[case::titan_both("encoding_format: float, embeddingTypes: [binary, float]", json!({"encoding_format":"float","embeddingTypes":["binary","float"]}))]
 #[case::encoding_only("encoding_format: base64", json!({"encoding_format":"base64"}))]
-#[case::nova_native_wins("dimensions: 1024, embedding_dimension: 256", json!({"embedding_dimension":256}))]
+#[case::nova_both("dimensions: 1024, embedding_dimension: 256", json!({"dimensions":1024,"embedding_dimension":256}))]
 #[case::nova_camel("embeddingDimension: 384", json!({"embeddingDimension":384}))]
 #[case::nova_large("embeddingDimension: 3072", json!({"embeddingDimension":3072}))]
 #[case::nova_environment("embedding_dimension: os.environ/DIM", json!({"embedding_dimension":1024}))]
@@ -250,6 +250,29 @@ fn embedding_default_wire_types(#[case] options: &str, #[case] expected: JsonVal
         serde_json::to_value(&loaded.embeddings[0]).unwrap(),
         expected
     );
+}
+
+#[rstest]
+#[case::titan_native_wins("encoding_format: float, embeddingTypes: [binary, float]", &[], (false, false), json!({"embeddingTypes":["binary","float"]}))]
+#[case::nova_native_wins("dimensions: 1024, embedding_dimension: 256", &[], (false, false), json!({"embedding_dimension":256}))]
+#[case::titan_request("encoding_format: float, dimensions: 512", &["embeddingTypes", "encoding_format", "dimensions"], (true, false), json!({"dimensions":512}))]
+#[case::nova_request("encoding_format: float, dimensions: 1024", &["embedding_dimension", "encoding_format", "dimensions"], (false, true), json!({"encoding_format":"float"}))]
+#[case::alias_only("dimensions: 1024", &["encoding_format", "dimensions"], (false, false), json!({"dimensions":1024}))]
+fn bedrock_overrides_follow_the_selected_defaults_and_request(
+    #[case] options: &str,
+    #[case] request: &[&str],
+    #[case] suppressed: (bool, bool),
+    #[case] expected: JsonValue,
+) {
+    let source = format!(
+        "model_list:\n- model_name: emb\n  litellm_params: {{model: bedrock/amazon.titan-embed-text-v2, {options}}}"
+    );
+    let mut defaults = settings(&source, &[]).unwrap().embeddings.pop().unwrap();
+    assert_eq!(
+        defaults.bedrock_overrides(|key| request.contains(&key)),
+        suppressed
+    );
+    assert_eq!(serde_json::to_value(defaults).unwrap(), expected);
 }
 
 #[test]
