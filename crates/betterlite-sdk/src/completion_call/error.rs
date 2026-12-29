@@ -1,5 +1,7 @@
+use crate::call_setup::RequestMap;
 use crate::call_wrapper::error::CallError;
 use crate::call_wrapper::response_headers::ResponseHeaders;
+use crate::completion_request::call::PreparedCall;
 use crate::completion_request::error::CompletionRequestError;
 use crate::mcp_loop::service::McpServiceError;
 use betterlite_config::sections::mock_response::failure::MockError;
@@ -8,14 +10,19 @@ use betterlite_core::api::chat_mcp_loop::error::ChatMcpError;
 use betterlite_core::api::chat_mcp_plans::ChatMcpPlanError;
 use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
 use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::mock::chat::MAX_MOCK_CHOICES;
 use betterlite_core::operation::chat::ChatFailure;
 use betterlite_error::dispatch::{DispatchInput, RawException, dispatch};
 use betterlite_http::error::HttpError;
+use betterlite_models::billed_tokens::BilledTokenError;
+use betterlite_models::decisions::Json;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::chat::{RequestError, execution::ChatError};
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::provider_chunk_decode::wrapper::WrapperError;
+use serde::de::DeserializeOwned;
+use std::io::{self, Write};
 use thiserror::Error;
 use tokio::task::JoinError;
 #[derive(Debug, Error)]
@@ -36,20 +43,14 @@ pub enum CompletionCallError {
     Agentic(#[from] AgenticLoopError),
     #[error(transparent)]
     Mock(#[from] MockError),
+    #[error("mock_response pricing failed: {0}")]
+    MockPricing(#[from] BilledTokenError),
     #[error("invalid mock_response stream: {0}")]
     MockStream(#[source] ProviderChunkError),
-    #[error("the {field} value is not valid here")]
-    MockArgument {
-        field: &'static str,
-        #[source]
-        source: serde_json::Error,
-    },
-    #[error("the mock_response chunk exceeds the {limit} byte limit: {source}")]
-    MockChunkBytes {
-        limit: usize,
-        #[source]
-        source: serde_json::Error,
-    },
+    #[error("the {0} value is not valid here")]
+    MockArgument(&'static str, #[source] serde_json::Error),
+    #[error("the mock_response chunk exceeds the {0} byte limit: {1}")]
+    MockChunkBytes(usize, #[source] serde_json::Error),
     #[error(transparent)]
     Resolution(#[from] ResolutionError),
     #[error(transparent)]
@@ -89,6 +90,63 @@ pub enum CompletionCallError {
     TooManyDeployments { count: usize, maximum: usize },
     #[error("the {field} value is not valid here")]
     Field { field: &'static str },
+}
+pub(super) fn optional_kwarg<T>(
+    call: &PreparedCall,
+    field: &'static str,
+) -> Result<Option<T>, CompletionCallError>
+where
+    T: DeserializeOwned,
+{
+    let mut value = call.kwargs.get(field);
+    if let ("mock_response", Some(Json::Object(item))) = (field, value) {
+        value = item.get("model_response").or(value);
+    }
+    let encoded = serde_json::to_value(value)?;
+    serde_json::from_value(encoded)
+        .map_err(|source| CompletionCallError::MockArgument(field, source))
+}
+pub(super) enum MockInput<'input> {
+    Chunk(&'input Json),
+    Response(&'input Json),
+}
+struct ByteLimit(usize);
+impl Write for ByteLimit {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let accepted = data.len().min(self.0);
+        self.0 = self.0.saturating_sub(accepted);
+        Ok(accepted)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+pub(super) fn mock_input(
+    request: &RequestMap,
+    limit: usize,
+) -> Result<Option<MockInput<'_>>, CompletionCallError> {
+    let Some(Json::Object(fields)) = request.get("mock_response") else {
+        return Ok(None);
+    };
+    let stream = fields.get("model_response_stream");
+    let Some(chunk) = stream.or_else(|| fields.get("model_response")) else {
+        return Ok(None);
+    };
+    if let Json::Object(data) = chunk
+        && let Some(Json::List(choices)) = data.get("choices")
+    {
+        let count = u32::try_from(choices.len()).unwrap_or(u32::MAX);
+        if count > MAX_MOCK_CHOICES {
+            return Err(CompletionCallError::Mock(MockError::TooManyChoices {
+                count,
+                limit: MAX_MOCK_CHOICES,
+            }));
+        }
+    }
+    serde_json::to_writer(ByteLimit(limit), chunk)
+        .map_err(|source| CompletionCallError::MockChunkBytes(limit, source))?;
+    let tagged = stream.map_or(MockInput::Response(chunk), MockInput::Chunk);
+    Ok(Some(tagged))
 }
 impl From<WrapperError> for CompletionCallError {
     fn from(error: WrapperError) -> Self {
@@ -181,9 +239,10 @@ fn status_of(error: &CompletionCallError) -> Option<u16> {
         CompletionCallError::Request(_)
         | CompletionCallError::ChatRequest(_)
         | CompletionCallError::Field { .. }
-        | CompletionCallError::MockArgument { .. }
+        | CompletionCallError::MockArgument(..)
+        | CompletionCallError::MockPricing(_)
         | CompletionCallError::MockStream(_)
-        | CompletionCallError::MockChunkBytes { .. }
+        | CompletionCallError::MockChunkBytes(..)
         | CompletionCallError::MissingMock
         | CompletionCallError::TooManyDeployments { .. }
         | CompletionCallError::NoMcpLoop => Some(400),

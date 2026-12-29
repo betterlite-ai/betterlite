@@ -6,18 +6,18 @@ use betterlite_config::sections::mock_response::{
     MockChatChoice, MockChatMessage, MockChatObject, MockFunctionCall, MockResponse, MockToolCall,
     MockUsage, UsageDefaults,
 };
+use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::catalog::BundledCatalog;
 use betterlite_openai::chat::response::ChatUsage;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, StreamChunk};
-use betterlite_streaming::streamed_response_assembly::cost::{CostInput, StreamLogging as _};
 use rstest::rstest;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use super::{
-    DEFAULT_CONTENT, MAX_MOCK_CHOICES, MockPricing, response, stream_usage, supplied_chunk,
+    DEFAULT_CONTENT, MAX_MOCK_CHOICES, response, stream_cost, stream_usage, supplied_chunk,
 };
 
 #[tokio::test]
@@ -28,30 +28,74 @@ async fn supplied_usage_counts_the_delta_with_reserved_input() {
     )
     .unwrap();
     let messages = serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
-    let usage = stream_usage(chunks, messages, Some(42)).await.unwrap();
+    let usage = stream_usage(chunks, messages, Some(42))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(usage.prompt_tokens, 42);
     assert_eq!(usage.completion_tokens, 7);
     assert_eq!(usage.total_tokens, 49);
     assert!(usage.cost.is_some());
 }
 
-#[test]
-fn supplied_mock_uses_catalog_pricing() {
+#[rstest]
+#[case::flex("gpt-5", "flex", 8, 0, Decimal::new(1, 5))]
+#[case::priority("gpt-4o", "priority", 100, 80, Decimal::new(272, 6))]
+#[case::standard("gpt-4o", "default", 100, 80, Decimal::new(16, 5))]
+fn supplied_mock_uses_catalog_pricing(
+    #[case] model: &str,
+    #[case] service: &str,
+    #[case] prompt: i64,
+    #[case] cached: i64,
+    #[case] expected: Decimal,
+) {
     let catalog = BundledCatalog::default().get();
-    let first: StreamChunk =
-        serde_json::from_str(r#"{"model":"gpt-5","service_tier":"flex"}"#).unwrap();
-    let prices = MockPricing(&first, &catalog);
-    assert_eq!(prices.provider(), Some("openai"));
-    let usage = serde_json::from_str(r#"{"prompt_tokens":8,"completion_tokens":1}"#).unwrap();
-    let input = CostInput {
-        model: &first.model,
-        usage: &usage,
-        hidden_params: &first.hidden_params,
-    };
+    let first: StreamChunk = serde_json::from_str(&format!(
+        r#"{{"model":"{model}","service_tier":"{service}"}}"#
+    ))
+    .unwrap();
+    let usage = serde_json::from_str(&format!(
+        r#"{{
+        "prompt_tokens":{prompt},"completion_tokens":1,
+        "prompt_tokens_details":{{"cached_tokens":{cached}}}
+    }}"#
+    ))
+    .unwrap();
     assert_eq!(
-        prices.response_cost(&input).unwrap(),
-        Some(Decimal::new(1, 5))
+        stream_cost(&first, &usage, &catalog).unwrap(),
+        Some(expected)
     );
+}
+
+#[tokio::test]
+async fn zero_catalog_cost_is_omitted() {
+    let chunks = serde_json::from_str(
+        r#"[{"id":"sample","model":"codestral/codestral-latest",
+            "choices":[{"index":0,"delta":{"content":"hi"}}]}]"#,
+    )
+    .unwrap();
+    let usage = stream_usage(chunks, Vec::new(), Some(8))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(usage.prompt_tokens, 8);
+    assert_eq!(usage.cost, None);
+}
+
+#[test]
+fn supplied_cost_retains_token_overflow() {
+    let catalog = BundledCatalog::default().get();
+    let first = serde_json::from_str(r#"{"model":"gpt-4o"}"#).unwrap();
+    let usage = serde_json::from_str(
+        r#"{
+        "prompt_tokens":9223372036854775807,"prompt_tokens_details":{"cached_tokens":-1}
+    }"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        stream_cost(&first, &usage, &catalog),
+        Err(BilledTokenError::Overflow)
+    ));
 }
 
 #[test]
@@ -444,7 +488,7 @@ fn tool_calls_fill_litellm_defaults() {
     assert_eq!(attached[0].kind, "function");
     assert_eq!(attached[0].function.name.as_deref(), Some("lookup"));
     assert_eq!(attached[0].function.arguments, r#"{"a":1}"#);
-    uuid::Uuid::parse_str(&attached[0].id).expect("generated id");
+    Uuid::parse_str(&attached[0].id).expect("generated id");
 }
 
 #[rstest]

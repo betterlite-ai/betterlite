@@ -4,8 +4,10 @@ use betterlite_config::sections::mock_response::{
     MockChatChoice, MockChatMessage, MockChatObject, MockResponse, MockToolCall, MockUsage,
     UsageDefaults,
 };
+use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::billed_tokens::custom::{CustomTokenUsage, custom_cost};
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog};
+use betterlite_models::modality_cost::pricing::{price_for_key, service_tier_cost_key};
 use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
 };
@@ -14,9 +16,9 @@ use betterlite_streaming::collected_assembly::counter::{CollectedCounter, count_
 use betterlite_streaming::collected_assembly::silent::{NoCosts, silent_hooks};
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamWrapper, WrapperError};
-use betterlite_streaming::stream_chunk_shaping::records::{self, StreamChunk, Usage};
+use betterlite_streaming::stream_chunk_shaping::records::{self, JsonValue, StreamChunk};
 use betterlite_streaming::stream_chunk_shaping::usage_totals::calculate_total_usage;
-use betterlite_streaming::streamed_response_assembly::cost::{CostError, CostInput, StreamLogging};
+use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::response::Response;
 use betterlite_streaming::streamed_response_assembly::{Request, stream_chunk_builder};
 use betterlite_tokenizer::count::request::Message;
@@ -38,7 +40,7 @@ pub const MAX_MOCK_CHOICES: u32 = 128;
 // The mock iterator hands the wrapper a single OpenAI chunk, even when n asks for more.
 pub fn supplied_chunk(
     wrapper: &mut StreamWrapper,
-    raw: records::JsonValue,
+    raw: JsonValue,
     asynchronous: bool,
 ) -> Result<Option<StreamChunk>, WrapperError> {
     let mut visible = wrapper.push(&ProviderChunk::Json(Box::new(raw)))?;
@@ -55,83 +57,81 @@ pub fn supplied_chunk(
     }
     Ok(visible)
 }
-struct MockPricing<'stream>(&'stream StreamChunk, &'stream ModelCatalog);
-impl StreamLogging for MockPricing<'_> {
-    fn provider(&self) -> Option<&str> {
-        self.1.metadata(&self.0.model).map(|entry| entry.provider)
-    }
-    fn response_cost(&self, input: &CostInput<'_>) -> Result<Option<Decimal>, CostError> {
-        let Some(model) = self.1.entries.get(input.model) else {
-            return Ok(None);
-        };
-        let prices = &model.prices.values;
-        let (prompt, reply) = (&prices.input, &prices.output);
-        let tier = self.0.extra.get("service_tier");
-        let rates = match tier.and_then(records::JsonValue::as_str) {
-            Some("priority") => prompt.input_token_priority.zip(reply.output_token_priority),
-            Some("flex") => prompt.input_token_flex.zip(reply.output_token_flex),
-            Some(_) | None => None,
-        }
-        .or(prompt.input_token.zip(reply.output_token));
-        let cache = &prices.cache;
-        let read = cache.cache_read_input_token;
-        let priced = rates.map(|(i, o)| (i, o, read, cache.cache_write_input_token));
-        let details = input.usage.prompt_tokens_details.as_ref();
-        let usage = CustomTokenUsage {
-            prompt_tokens: input.usage.prompt_tokens,
-            completion_tokens: input.usage.completion_tokens,
-            cached_tokens: details.and_then(|d| d.cached_tokens).unwrap_or_default(),
-            cache_creation_tokens: input.usage.cache_creation_input_tokens.unwrap_or_default(),
-        };
-        let billed = custom_cost(usage, priced, None, None).map_err(|error| CostError {
-            message: error.to_string(),
-        })?;
-        Ok(billed.and_then(|(a, b)| a.checked_add(b)))
-    }
+fn stream_cost(
+    first: &StreamChunk,
+    usage: &Usage,
+    catalog: &ModelCatalog,
+) -> Result<Option<Decimal>, BilledTokenError> {
+    let entry = catalog.entries.get(&first.model);
+    let values = entry.map(|model| &model.prices.values);
+    let Ok(prices) = to_value(values).and_then(from_value) else {
+        return Ok(None);
+    };
+    let tier = first.extra.get("service_tier").and_then(JsonValue::as_str);
+    let lookup = |key| price_for_key(&prices, &service_tier_cost_key(key, tier));
+    let pair = lookup("input_cost_per_token")?.zip(lookup("output_cost_per_token")?);
+    let read = lookup("cache_read_input_token_cost")?;
+    let write = lookup("cache_creation_input_token_cost")?;
+    let rates = pair.map(|(input_rate, output_rate)| (input_rate, output_rate, read, write));
+    let details = usage.prompt_tokens_details.as_ref();
+    let cached = details.and_then(|prompt| prompt.cached_tokens);
+    let tokens = CustomTokenUsage {
+        prompt_tokens: usage.prompt_tokens,
+        completion_tokens: usage.completion_tokens,
+        cached_tokens: cached.unwrap_or_default(),
+        cache_creation_tokens: usage.cache_creation_input_tokens.unwrap_or_default(),
+    };
+    let billed = custom_cost(tokens, rates, None, None)?;
+    Ok(billed.and_then(|(prompt, completion)| prompt.checked_add(completion)))
 }
 pub async fn stream_usage(
     chunks: Vec<StreamChunk>,
     messages: Vec<Message>,
     prompt_tokens: Option<i64>,
-) -> Option<Usage> {
-    // Building the model vocabulary and counting tokens can occupy a runtime worker for a whole call.
+) -> Result<Option<records::Usage>, BilledTokenError> {
     let mut jobs = JoinSet::new();
     jobs.spawn_blocking(move || {
-        assembled_usage(&chunks, &messages, prompt_tokens)
-            .unwrap_or_else(|| calculate_total_usage(&chunks))
+        let catalog = BundledCatalog::default().get();
+        let Some(mut usage) = assembled_usage(&chunks, &messages, prompt_tokens, &catalog) else {
+            return Ok(chunks.first().map(|_| calculate_total_usage(&chunks)));
+        };
+        if let (None, Some(first)) = (usage.cost, chunks.first()) {
+            let cost = stream_cost(first, &usage, &catalog)?;
+            usage.cost = cost.filter(|amount| *amount > Decimal::ZERO);
+        }
+        Ok(to_value(usage).and_then(from_value).ok())
     });
-    jobs.join_next().await?.ok()
+    let result = jobs.join_next().await.and_then(Result::ok);
+    result.unwrap_or(Ok(None))
 }
 fn assembled_usage(
     chunks: &[StreamChunk],
     messages: &[Message],
-    prompt_tokens: Option<i64>,
+    reserved: Option<i64>,
+    catalog: &ModelCatalog,
 ) -> Option<Usage> {
     let first = chunks.first()?;
     let model = first.model.as_str();
-    let catalog = BundledCatalog::default().get();
-    let encoding = openai_tokenizer_encoding_name(model, &catalog);
+    let encoding = openai_tokenizer_encoding_name(model, catalog);
     let engine = TiktokenEngine::from_bpe_file(encoding, &assets::bundled(encoding)?).ok()?;
     let counter = CollectedCounter {
         engine: Engine::Tiktoken(Arc::new(engine)),
     };
-    let count =
-        || prompt_tokens.map_or_else(|| count_messages(&counter, model, Some(messages)), Ok);
-    let projected: Vec<_> = from_value(to_value(chunks).ok()?).ok()?;
+    let count = || reserved.map_or_else(|| count_messages(&counter, model, Some(messages)), Ok);
+    let projected: Vec<_> = to_value(chunks).and_then(from_value).ok()?;
     let request = Request {
         chunks: Some(&projected),
         messages: Some(messages),
         count_prompt_tokens: Some(&count),
-        logging: Some(&MockPricing(first, &catalog)),
+        logging: None,
         costs: &NoCosts,
         counter: &counter,
         metadata: None,
         now: first.created,
     };
-    let hooks = silent_hooks().ok()?;
-    let built = stream_chunk_builder(&request, &hooks).now_or_never()?;
+    let built = stream_chunk_builder(&request, &silent_hooks().ok()?).now_or_never()?;
     match built.ok()?? {
-        Response::Chat(chat) => from_value(to_value(chat.usage).ok()?).ok(),
+        Response::Chat(chat) => Some(chat.usage),
         Response::Text(_) => None,
     }
 }
@@ -270,9 +270,10 @@ fn object_response(object: &MockChatObject, model: &str, id: &str, created: u64)
 }
 
 fn object_choices(object: &MockChatObject) -> Vec<ChatChoice> {
-    let supplied = object.choices.clone();
-    let choices = supplied.unwrap_or_else(|| vec![MockChatChoice::default()]);
-    choices
+    object
+        .choices
+        .clone()
+        .unwrap_or_else(|| vec![MockChatChoice::default()])
         .into_iter()
         .map(|choice| {
             let (finish_reason, native) = choice_finish_reason(choice.finish_reason.as_deref());
