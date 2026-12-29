@@ -10,7 +10,9 @@ use betterlite_foundry::embeddings::call::{
     EmbeddingClientFactory, TextEmbedding, TextEmbeddingCall, projected_headers,
 };
 use betterlite_foundry::embeddings::error::FoundryEmbeddingError as Fault;
-use betterlite_foundry::embeddings::reply::{EmbeddingReply, decode_foundry_embedding};
+use betterlite_foundry::embeddings::reply::{
+    EmbeddingReply, FoundryEmbeddingResponse, decode_foundry_embedding,
+};
 use betterlite_foundry::embeddings::request::FoundryEmbeddingOptions;
 use betterlite_foundry::{chat::sources::NoSources, credentials::params::EntraParams};
 use betterlite_http::client_kind::ClientKind;
@@ -85,10 +87,14 @@ pub(super) async fn embed(mut call: Call<'_>, out: &mut HeaderMap) -> Reply {
     };
     let sent = dispatch(&request, &globals, None, &call, &call).await;
     let reply = sent.map_err(failure)?;
+    response(reply, call.model, out)
+}
+
+fn response(reply: FoundryEmbeddingResponse, fallback: &str, out: &mut HeaderMap) -> Reply {
     *out = header_map(&convert(reply.additional_headers).map_err(internal)?).map_err(internal)?;
     Ok(EmbeddingResponse {
         data: reply.data,
-        model: reply.model.unwrap_or_else(|| call.model.to_owned()),
+        model: reply.model.unwrap_or_else(|| fallback.to_owned()),
         object: reply.object,
         usage: reply.usage,
     })
