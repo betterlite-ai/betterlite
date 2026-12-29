@@ -63,9 +63,10 @@ pub(super) fn body(input: &Input, head: &mut HeaderMap, state: &Session) -> Chec
     let generate = || (state.executor.next_id)().simple().to_string();
     // The SDK checks the literal before HTTPX parses parameter names case-insensitively.
     if value.contains("boundary")
-        && let Entry::Occupied(mut fields) = head.entry(CONTENT_TYPE)
+        && let Entry::Occupied(fields) = head.entry(CONTENT_TYPE)
     {
-        for field in &mut fields {
+        let content_type = fields.get().clone();
+        for field in fields {
             field.set_sensitive(false);
         }
         let boundary = value
@@ -74,7 +75,6 @@ pub(super) fn body(input: &Input, head: &mut HeaderMap, state: &Session) -> Chec
             .find(|(key, _)| key.eq_ignore_ascii_case("boundary"))
             .map_or_else(generate, |(_, text)| text.trim_matches('"').to_owned());
         let data = encode(&boundary, &parts).map_err(transport)?;
-        let content_type = fields.get().clone();
         return Ok(RequestBody::Bytes { content_type, data });
     }
     head.remove(CONTENT_TYPE);
