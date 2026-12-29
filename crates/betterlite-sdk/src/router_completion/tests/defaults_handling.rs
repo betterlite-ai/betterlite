@@ -161,14 +161,19 @@ async fn default_model_identifies_the_stream_and_metadata(#[case] sync: bool) {
 }
 
 #[rstest]
-#[case::sync(true)]
-#[case::asynchronous(false)]
+#[case::body(CallOutcome::Response(json("{}")))]
+#[case::responses_stream(CallOutcome::ResponsesStream(json("{}")))]
 #[tokio::test]
-async fn default_model_identifies_response_metadata(#[case] sync: bool) {
+async fn default_model_identifies_response_metadata(
+    #[case] body: CallOutcome,
+    #[values(true, false)] sync: bool,
+) {
     let harness = model_override();
-    let body = CallOutcome::Response(json("{}"));
     let hidden = answer_hidden(&harness, body, sync).await;
     assert_eq!(hidden["target_model"], text("gpt-4o-mini"));
+    if !sync {
+        assert_eq!(counts(&harness.router, "gpt-4o").success, 1);
+    }
 }
 
 #[tokio::test]

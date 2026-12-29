@@ -231,7 +231,7 @@ impl RouterCompletion {
             Ok(answer) => Ok(answer),
             Err(error) => {
                 let deployment = Some(&context.deployment);
-                let model_name = context.model_name.as_deref();
+                let model_name = text_field(&context.deployment.litellm_params, "model").ok();
                 Err(attempt_error(
                     self,
                     error,
