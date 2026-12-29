@@ -1,6 +1,7 @@
 use super::super::{GenericError, Json, convert, error::internal, text_reply};
 use super::pricing::Pricing;
 use super::{Output, TextStream, chat::Chat, duration};
+use crate::router_call::streams::FINISH_USAGE;
 use betterlite_logging::payload::response::object_field;
 use betterlite_openai::text_completion_execution::http::PendingStream;
 use betterlite_openai::text_completion_stream::shaped_chunk;
@@ -13,7 +14,7 @@ use betterlite_streaming::stream_chunk_shaping::records::{JsonValue, StreamChunk
 use betterlite_streaming::streamed_response_assembly::{
     Request, cost::StreamLogging, records::Chunk, stream_chunk_builder,
 };
-use std::mem;
+use std::{collections::BTreeMap, mem};
 
 pub(super) enum Pump {
     Text(Box<StreamState<TextCompletionError>>),
@@ -88,13 +89,10 @@ pub(super) async fn finalize(
     let result = if stream.output.complete {
         answer.as_ref().map(serde_json::to_vec)
     } else if let Some(mut chunk) = report {
-        if chunk.usage.is_some() {
-            chunk.usage = usage.map(convert).transpose()?;
-        } else if let Some(final_usage) = usage {
-            let hidden = &mut chunk.hidden_params;
-            hidden.insert("usage".to_owned(), convert(final_usage)?);
-        }
+        chunk.usage = usage.map(convert).transpose()?;
         Some(serde_json::to_vec(&encode(stream, chunk)?))
+    } else if stream.late_usage {
+        usage.map(|value| serde_json::to_vec(&BTreeMap::from([(FINISH_USAGE, value)])))
     } else {
         None
     };

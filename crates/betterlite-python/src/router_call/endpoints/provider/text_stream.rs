@@ -180,12 +180,12 @@ pub(super) async fn open(
         budget: StreamBudget::default(),
         decoded: (!lazy).then(Vec::new),
         opened: false,
+        late_usage: false,
         exhaustion_pending: false,
         terminal: Cell::default(),
     });
     if chat {
-        let limit = duration::limit(session)?;
-        return chat::Chat::open(session, deployment, call.request, stream, limit).await;
+        return chat::Chat::open(session, deployment, call.request, stream).await;
     }
     let send =
         http::prepare_stream(&session.executor, call).map_err(|error| stream.errors.send(error))?;
@@ -259,6 +259,7 @@ pub(in crate::router_call::endpoints) struct TextStream {
     budget: StreamBudget,
     decoded: Option<Vec<Chunk>>,
     opened: bool,
+    late_usage: bool,
     exhaustion_pending: bool,
     pub(super) terminal: Cell<Option<Json>>,
 }
@@ -271,23 +272,18 @@ impl TextStream {
             }
             return Ok(None);
         };
-        let mut finish = None;
         while let Some(chunk) = self.read_chunk(&mut pump).await? {
             if self.decoded.is_none() && chunk.usage.is_some() {
                 return assembly::finalize(self, pump, Some(chunk)).await;
             }
-            // A serialized finish cannot be patched after a late usage frame arrives.
-            if self.decoded.is_none() && chunk.hidden_params.contains_key("usage") {
-                finish = Some(chunk);
-                continue;
-            }
+            self.late_usage |= self.decoded.is_none() && chunk.hidden_params.contains_key("usage");
             let text = assembly::encode(self, chunk)?;
             if !self.output.complete {
                 self.pump = Some(pump);
                 return serde_json::to_vec(&text).map(Some).map_err(internal);
             }
         }
-        assembly::finalize(self, pump, finish).await
+        assembly::finalize(self, pump, None).await
     }
 }
 

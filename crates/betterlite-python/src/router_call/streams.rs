@@ -13,10 +13,12 @@ use super::error::native;
 
 mod tests;
 
-// The two stream shapes B6020 hands back: the wrapped async stream, or the sync fallback wrapper.
+pub(super) const FINISH_USAGE: &str = "_router_text_finish_usage";
+
 pub(crate) enum ChatSource {
     Async(Box<dyn RouterStream>),
     Sync(Box<dyn SyncChunkStream>),
+    Finished { route: JsonObject, usage: Json },
 }
 
 impl ChatSource {
@@ -25,6 +27,7 @@ impl ChatSource {
         match self {
             Self::Async(stream) => stream.hidden_params(),
             Self::Sync(stream) => stream.hidden_params(),
+            Self::Finished { route, .. } => route.clone(),
         }
     }
 }
@@ -34,6 +37,7 @@ async fn next_of(source: &mut ChatSource) -> Result<Option<Json>, RouterError> {
     match source {
         ChatSource::Async(stream) => stream.next_chunk().await,
         ChatSource::Sync(stream) => stream.next_chunk().transpose(),
+        ChatSource::Finished { .. } => Ok(None),
     }
 }
 
@@ -42,6 +46,7 @@ async fn close_source(source: &mut ChatSource) {
     match source {
         ChatSource::Async(stream) => stream.close().await,
         ChatSource::Sync(stream) => stream.close(),
+        ChatSource::Finished { .. } => {}
     }
 }
 
@@ -67,6 +72,15 @@ impl From<ChatSource> for NativeRouterChatStream {
 
 #[pymethods]
 impl NativeRouterChatStream {
+    fn finish_usage(&self) -> PyResult<Option<String>> {
+        if let Ok(guard) = self.source.try_lock()
+            && let Some(ChatSource::Finished { usage, .. }) = guard.as_ref()
+        {
+            return chunk_text(Ok(Some(usage.clone())));
+        }
+        Ok(None)
+    }
+
     // the blocking form: waits for the source with the GIL released, and a close unblocks it
     #[cfg_attr(test, mutants::skip)]
     fn next_chunk(&self, py: Python<'_>) -> PyResult<Option<String>> {
@@ -154,7 +168,23 @@ async fn next_json(
     let Some(outcome) = cancel.run_until_cancelled(next_of(stream)).await else {
         return Ok(None);
     };
-    store_hidden(hidden, stream.hidden_params());
+    let route = stream.hidden_params();
+    if route.contains_key("_router_text_stream_options")
+        && let Ok(Some(Json::Object(item))) = &outcome
+        && let Some(usage) = item.get(FINISH_USAGE)
+    {
+        // Consume EOF for the deployment callback before publishing the finish update.
+        let Some(end) = cancel.run_until_cancelled(next_of(stream)).await else {
+            return Ok(None);
+        };
+        let terminal = end?;
+        *stream = ChatSource::Finished {
+            route,
+            usage: usage.clone(),
+        };
+        return Ok(terminal);
+    }
+    store_hidden(hidden, route);
     outcome
 }
 

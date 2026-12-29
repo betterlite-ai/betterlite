@@ -25,9 +25,7 @@ use chrono::{DateTime, Utc};
 use jiff::tz::TimeZoneDatabase;
 use rust_decimal::Decimal;
 use serde::Deserialize;
-use std::convert::Infallible;
-use std::sync::Arc;
-use std::time::Duration;
+use std::{convert::Infallible, sync::Arc, time::Duration};
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -64,32 +62,25 @@ impl Pricing {
             return Ok((None, false));
         }
         let options = &mut request.optional_params;
-        let entry = options.remove(TEXT_PRICING).or_else(|| {
-            options
-                .get_mut("extra_body")?
-                .as_object_mut()?
-                .remove(TEXT_PRICING)
-        });
+        let body = options.get_mut("extra_body");
+        let entry = body
+            .and_then(|item| item.as_object_mut()?.remove(TEXT_PRICING))
+            .or_else(|| options.remove(TEXT_PRICING));
         let Some(value) = entry else {
             return Ok((None, false));
         };
-        let model = request.model.as_deref().unwrap_or_default();
         let mut plan: Plan = convert(&value)?;
         plan.service_tier = options.get("service_tier").map(convert).transpose()?;
         let chat = plan.chat;
-        Ok((Some(Self::new(store, model, plan, clock)), chat))
-    }
-
-    fn new(store: &CatalogStore, model: &str, plan: Plan, clock: Clock) -> Self {
-        let name = plan.prices.get("litellm_provider").and_then(as_text);
-        let provider = name.unwrap_or("openai").to_owned();
-        Self {
+        let provider = plan.prices.get("litellm_provider").and_then(as_text);
+        let pricing = Self {
             catalog: store.load(),
-            requested: model.to_owned(),
+            requested: request.model.clone().unwrap_or_default(),
+            provider: provider.unwrap_or("openai").to_owned(),
             plan,
             clock,
-            provider,
-        }
+        };
+        Ok((Some(pricing), chat))
     }
 
     pub(super) fn set_served_tier(&mut self, served: Option<&str>) {
@@ -153,11 +144,8 @@ impl Pricing {
         }
         let raw = self.catalog.cost_map.entries.get(key)?;
         let fields = serde_json::from_str(raw.get()).ok()?;
-        if takes_custom_pricing(&fields) {
-            priced_model(&fields, None)
-        } else {
-            None
-        }
+        takes_custom_pricing(&fields).then_some(())?;
+        priced_model(&fields, None)
     }
 }
 

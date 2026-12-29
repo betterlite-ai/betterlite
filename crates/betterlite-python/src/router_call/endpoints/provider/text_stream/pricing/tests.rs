@@ -11,24 +11,25 @@ use jiff::tz::db;
 use rust_decimal::Decimal;
 use std::time::Duration;
 
-fn fixed_clock(elapsed: Duration) -> Clock {
-    Clock {
+fn fixed_pricing(model: &str, plan: Plan, elapsed: Duration) -> Pricing {
+    let clock = Clock {
         elapsed: Box::new(move || elapsed),
         moment: || DateTime::UNIX_EPOCH,
         zones: db(),
+    };
+    Pricing {
+        catalog: CatalogStore::bundled().load(),
+        requested: model.to_owned(),
+        provider: "openai".to_owned(),
+        plan,
+        clock,
     }
 }
 
 #[test]
 fn requested_model_fallback() {
-    let store = CatalogStore::bundled();
     let plan: Plan = serde_json::from_str(r#"{"base_model":"missing-base"}"#).unwrap();
-    let pricing = Pricing::new(
-        &store,
-        "gpt-3.5-turbo-instruct",
-        plan,
-        fixed_clock(Duration::ZERO),
-    );
+    let pricing = fixed_pricing("gpt-3.5-turbo-instruct", plan, Duration::ZERO);
     let usage: Usage =
         serde_json::from_str(r#"{"prompt_tokens":3,"completion_tokens":9,"total_tokens":12}"#)
             .unwrap();
@@ -51,17 +52,11 @@ fn requested_model_fallback() {
 
 #[test]
 fn duration_only_pricing() {
-    let store = CatalogStore::bundled();
     let plan: Plan = serde_json::from_str(
         r#"{"custom_pricing":true,"router_model_id":"east","prices":{"input_cost_per_second":0.2}}"#,
     )
     .unwrap();
-    let pricing = Pricing::new(
-        &store,
-        "gpt-3.5-turbo-instruct",
-        plan,
-        fixed_clock(Duration::from_millis(1_250)),
-    );
+    let pricing = fixed_pricing("gpt-3.5-turbo-instruct", plan, Duration::from_millis(1_250));
     let input = CostInput {
         model: "davinci-002",
         usage: &Usage::default(),

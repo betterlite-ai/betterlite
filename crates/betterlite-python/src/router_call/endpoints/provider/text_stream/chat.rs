@@ -1,17 +1,12 @@
-use super::super::{
-    convert,
-    error::upstream,
-    fields::{http_headers, secret_headers},
-};
-use super::assembly::Pump;
+use super::super::fields::{http_headers, secret_headers};
+use super::super::{convert, error::upstream};
 use super::{
     Answer, ChatDeployment, Errors, GenericError, GenericOutcome, StreamBudget,
     TextCompletionRequest, TextSession, TextStream, internal, mid_stream_failure,
 };
-use betterlite_http::proxy::{
-    outbound::{OutboundRequest, RequestBody},
-    stream::BodyStream,
-};
+use super::{assembly::Pump, duration};
+use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
+use betterlite_http::proxy::stream::BodyStream;
 use betterlite_openai::{
     chat::execution::ChatError,
     chat_choices::stream::extract_error_from_chunk,
@@ -25,7 +20,7 @@ use betterlite_streaming::provider_chunk_decode::{
 };
 use betterlite_streaming::stream_chunk_shaping::{
     creation::system_instant,
-    records::{JsonObject, JsonValue, StreamChunk, StreamOptions},
+    records::{JsonObject, JsonValue, StreamChunk},
 };
 use futures_util::StreamExt as _;
 use http::Method;
@@ -94,11 +89,11 @@ impl Chat {
         deployment: &ChatDeployment,
         mut request: TextCompletionRequest,
         mut stream: Box<TextStream>,
-        limit: Option<f64>,
     ) -> Answer {
+        let limit = duration::limit(session)?;
         let model = request.model.take().unwrap_or_default();
         let options = &request.optional_params;
-        let projection = options.get("stream_options").map(convert).transpose()?;
+        let stream_options = options.get("stream_options").map(convert).transpose()?;
         let wire = outbound(session, deployment, &model, request)?;
         let clients = &session.client.deployments;
         let client = clients.get(&deployment.model_id).unwrap_or(&session.client);
@@ -110,13 +105,7 @@ impl Chat {
                 .map_err(internal)?;
             return Err(upstream(&error, &model, &session.redactor));
         }
-        let source = Self::wrap(model, projection, response.body_stream());
         stream.duration = limit.map(|seconds| (Instant::now(), seconds));
-        stream.pump = Some(Pump::Chat(Box::new(source)));
-        Ok(GenericOutcome::Stream(stream))
-    }
-
-    fn wrap(model: String, stream_options: Option<StreamOptions>, bytes: BodyStream) -> Self {
         let setup = StreamSetup {
             model,
             stream_options,
@@ -127,13 +116,14 @@ impl Chat {
             now: system_instant,
             next_id: Uuid::new_v4,
         };
-        Self {
-            bytes: Some(bytes),
+        stream.pump = Some(Pump::Chat(Box::new(Self {
+            bytes: Some(response.body_stream()),
             parser: SseParser::default(),
             events: VecDeque::new(),
             wrapper: StreamWrapper::new("openai", setup),
             budget: StreamBudget::default(),
-        }
+        })));
+        Ok(GenericOutcome::Stream(stream))
     }
 
     pub(super) async fn next(
@@ -169,8 +159,8 @@ impl Chat {
                 break;
             };
             let data = frame.map_err(internal)?;
-            self.events
-                .extend(self.parser.push(&data).map_err(internal)?);
+            let events = self.parser.push(&data).map_err(internal)?;
+            self.events.extend(events);
         }
         self.wrapper.finish().transpose().map_err(internal)
     }
