@@ -292,6 +292,23 @@ async fn hub_tls_policy_belongs_to_the_selected_row(
     let both = join(upstream, post(router, FEATURE, status));
     timeout(Duration::from_secs(10), both).await.unwrap();
 }
+
+#[tokio::test]
+async fn catalog_embedding_initializes_a_new_tls_policy() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let configured = format!(
+        "- {{model_name: emb, litellm_params: {{model: huggingface/org/embed, api_key: own, api_base: https://{address}}}}}"
+    );
+    let live = configured.replace("api_key: own", "api_key: own, ssl_verify: false");
+    let router = routes(super::installed(&configured, &live));
+    let upstream = sagemaker_request(listener, reply("200 OK", &[], VECTOR));
+    let calls = join(upstream, post(router, FEATURE, StatusCode::OK));
+    let ((head, _body), answer) = timeout(Duration::from_secs(10), calls).await.unwrap();
+    assert!(head.contains("authorization: Bearer own"));
+    check_reply(&answer, (5, 5, 5));
+}
+
 #[tokio::test]
 async fn inferred_titan_rows_sign_with_the_selected_credentials() {
     let body = r#"{"embedding":[0.25,0.5],"inputTextTokenCount":1}"#;
