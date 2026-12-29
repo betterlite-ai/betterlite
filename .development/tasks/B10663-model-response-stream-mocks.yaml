@@ -116,5 +116,5 @@ pitfalls:
   - Name the Python tests with mock in test_completion.py and streams in test_router_calls.py so both filters run them.
 review_level: standard
 budget:
-  max_changed_lines: 400
+  max_changed_lines: 460
   max_new_expects: 0
