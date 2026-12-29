@@ -218,7 +218,7 @@ fn unused_chat(
 fn unused_embedding(
     _response: Option<&MockResponse>,
     _model: &str,
-) -> Result<super::EmbeddingResponse, MockError> {
+) -> Result<EmbeddingResponse, MockError> {
     Err(MockError::EmbeddingFailure)
 }
 
@@ -356,7 +356,7 @@ fn embedding_post_preserves_fields() {
 #[case::alias(Some("alias"), "alias")]
 #[case::provider(None, "upstream")]
 fn embedding_response_model_mapping(#[case] requested: Option<&str>, #[case] expected: &str) {
-    let response: super::EmbeddingResponse = serde_json::from_str(
+    let response: EmbeddingResponse = serde_json::from_str(
         r#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.25,-1]}],"model":"upstream","usage":{"prompt_tokens":2,"total_tokens":2}}"#,
     )
     .expect("response");
@@ -374,7 +374,7 @@ fn embedding_response_model_mapping(#[case] requested: Option<&str>, #[case] exp
 fn replays_the_embedding_corpus(#[files("fuzz/corpus/embedding/*")] path: PathBuf) {
     let bytes = fs::read(path).expect("corpus file");
     let _request = EmbeddingRequest::parse(&bytes);
-    let _response = serde_json::from_slice::<super::EmbeddingResponse>(&bytes);
+    let _response = serde_json::from_slice::<EmbeddingResponse>(&bytes);
 }
 
 #[rstest::rstest]
