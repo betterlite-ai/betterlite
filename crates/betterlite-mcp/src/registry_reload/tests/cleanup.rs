@@ -113,6 +113,29 @@ use super::cleanup::server_names;
 use super::ports::StagedTools;
 
 #[tokio::test]
+async fn removal_preserves_listing() {
+    let fixture = test_fixture();
+    let registry = &fixture.tools.registry;
+    registry.register_tool("shared-listpetsfull", "", Object::new(), Arc::new(Uncalled));
+    registry.register_tool("other", "", Object::new(), Arc::new(Uncalled));
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    let mut writer = row(PLAIN_ROW);
+    writer.alias = Some("shared".to_owned());
+    writer.spec_path = Some(corpus("petstore.json"));
+    mutator.add(&writer).await.unwrap();
+    assert!(registry.get_tool("shared-listpets").is_some());
+    mutator.remove(&writer).await;
+    fixture.settle().await;
+    let listed: Vec<_> = registry
+        .list_tools(None)
+        .into_iter()
+        .map(|tool| tool.name)
+        .collect();
+    assert_eq!(listed, strings(&["shared-listpetsfull", "other"]));
+}
+
+#[tokio::test]
 async fn discovery_precedes_route_replay() {
     let fixture = test_fixture();
     fixture
