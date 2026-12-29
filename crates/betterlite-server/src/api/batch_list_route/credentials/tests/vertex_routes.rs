@@ -5,6 +5,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
 use betterlite_config::loader::{ConfigLoader, parse_view};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_core::api::file_routing_ids::{RoutingIdType, routing::encode_file_id_with_model};
 use betterlite_core::api::model_credentials::{CredentialSource as _, trusted_snapshot};
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
@@ -227,6 +228,34 @@ model_list:
         pins.values.get("model").map(|name| name.expose_secret()),
         model
     );
+}
+
+#[rstest]
+#[case::allowed(true, StatusCode::OK)]
+#[case::denied(false, StatusCode::INTERNAL_SERVER_ERROR)]
+#[tokio::test]
+async fn encoded_legacy_content_uses_named_flag(#[case] legacy: bool, #[case] status: StatusCode) {
+    let source = format!(
+        "
+config: |
+  general_settings: {{master_key: oracle-master}}
+  credential_list:
+    - credential_name: account
+      credential_info: {{}}
+      credential_values: {{allow_legacy_cloud_file_ids: {legacy}}}
+  model_list:
+    - model_name: north
+      litellm_params: {{model: vertex_ai/gemini-2.5-flash, litellm_credential_name: account, gcs_bucket_name: docs}}
+      model_info: {{id: north-id}}
+env: {{GCS_MOCK: 'true', GCS_MOCK_LATENCY_MS: '0'}}
+"
+    );
+    let id = encode_file_id_with_model("gs://docs/legacy.jsonl", "north", RoutingIdType::File);
+    let request = Request::get(format!("/v1/files/{id}/content"))
+        .header("authorization", "Bearer oracle-master")
+        .body(Body::empty())
+        .unwrap();
+    call(app(&source, ""), request, status).await;
 }
 
 fn explicit_vertex() -> String {
