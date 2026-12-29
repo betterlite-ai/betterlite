@@ -61,7 +61,6 @@ policy_server = text.policy_server
 FIREWORKS = "fireworks_ai/llama-v3p1-8b-instruct"
 TOGETHER = "together_ai/model"
 RESPONSE_STREAM: TypeAdapter[ResponseStream] = TypeAdapter(InstanceOf[ResponseStream])
-STREAM: TypeAdapter[TextStream] = TypeAdapter(InstanceOf[TextStream])
 TEXT_REPLY: TypeAdapter[TextReply] = TypeAdapter(InstanceOf[TextReply])
 EMBEDDING: TypeAdapter[models.EmbeddingResponse] = TypeAdapter(InstanceOf[models.EmbeddingResponse])
 
@@ -358,7 +357,7 @@ class TestText:
             stream=mode != "buffered", complete_response=False if mode == "override" else None,
         ))
         if mode == "override":
-            asyncio.run(STREAM.validate_python(answer).aclose())
+            asyncio.run(text.STREAM.validate_python(answer).aclose())
         else:
             expected = text.CHAT_ANSWER if mode == "buffered" else "".join(text.STREAM_PARTS)
             assert TEXT_REPLY.validate_python(answer).choices[0].text == expected
@@ -386,7 +385,7 @@ class TestText:
         if complete:
             assert TEXT_REPLY.validate_python(answer).choices[0].text == "".join(expected)
         else:
-            parts = [part.choices[0].text for part in STREAM.validate_python(answer)]
+            parts = [part.choices[0].text for part in text.STREAM.validate_python(answer)]
             assert parts[: len(expected)] == expected
         routed = router_for(self.url, model, limits=limits)
         assert asyncio.run(text_parts(routed, limits))[: len(expected)] == expected
@@ -428,12 +427,14 @@ def test_calls_response_stream() -> None:
 
 async def limited_text(server: CompletionServer) -> None:
     router = router_for(server.url, text.TEXT_MODEL, RATE_LIMITED_KEY)
-    unread = STREAM.validate_python(await router.atext_completion("public", "hello", stream=True))
+    unread = text.STREAM.validate_python(
+        await router.atext_completion("public", "hello", stream=True)
+    )
     assert not server.calls
     await unread.aclose()
     assert not server.calls
     pending = router.atext_completion("public", "hello", stream=True, num_retries=1, max_retries=0)
-    stream = STREAM.validate_python(await pending)
+    stream = text.STREAM.validate_python(await pending)
     assert not server.calls
     with pytest.raises(RateLimitError) as raised:
         await anext(stream)

@@ -9,7 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar, Final, Protocol
 
 import pytest
-from pydantic import JsonValue, TypeAdapter
+from pydantic import InstanceOf, JsonValue, TypeAdapter
 from typing_extensions import TypedDict
 
 import betterlite
@@ -107,6 +107,9 @@ class ResponseView(TypedDict):
 
 
 VIEW: Final[TypeAdapter[ResponseView]] = TypeAdapter(ResponseView)
+STREAM: Final[TypeAdapter[TextCompletionStreamWrapper]] = TypeAdapter(
+    InstanceOf[TextCompletionStreamWrapper]
+)
 
 
 class ReferenceCall(Protocol):
@@ -403,13 +406,9 @@ def requested(
             api_key=GOOD_KEY,
         )
         call = server.calls[-1]
-    match outcome:
-        case TextCompletionResponse():
-            assert stream is not True
-            return [view_of(outcome)], call
-        case TextCompletionStreamWrapper():
-            assert stream is True
-            return chunk_views(outcome), call
+    if stream is True:
+        return chunk_views(STREAM.validate_python(outcome)), call
+    return [view_of(answer_of(outcome))], call
 
 
 async def async_requested(prompt: str) -> list[ResponseView]:
@@ -421,11 +420,7 @@ async def async_requested(prompt: str) -> list[ResponseView]:
             api_base=server.url,
             api_key=GOOD_KEY,
         )
-    match outcome:
-        case TextCompletionResponse():
-            raise AssertionError("a streaming call answered a complete response")
-        case TextCompletionStreamWrapper():
-            return await async_texts_of(outcome)
+    return await async_texts_of(STREAM.validate_python(outcome))
 
 
 def test_signature_matches_litellm() -> None:
