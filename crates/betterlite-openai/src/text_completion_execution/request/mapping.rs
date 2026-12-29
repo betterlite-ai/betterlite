@@ -41,11 +41,12 @@ impl Parameters<'_> {
                 let pairs: Vec<_> = convert::<Object, _>(&input)?.into_iter().collect();
                 map_openai_params(&mut reader, &catalog, model, &pairs, &mut mapped)
                     .await
-                    .map_err(invalid)?;
+                    .map_err(|error| {
+                        let status = error.status_code().unwrap_or(500);
+                        CompletionFailure::new(status, None, error.to_string())
+                    })?;
             }
-            "together_ai" => {
-                mapped = self.together(&mut input, drop_params, &policy)?;
-            }
+            "together_ai" => mapped = self.together(&mut input, drop_params, &policy)?,
             "text-completion-inception" => {
                 check(FIM)?;
                 InceptionTextCompletionConfig::map_params(&convert(&input)?, &mut mapped);
@@ -116,8 +117,8 @@ impl Parameters<'_> {
         // The gateway uses the config directly. Fireworks additionally resolves router family aliases.
         let use_config = self.supported.is_empty() || self.provider == "fireworks_ai";
         let listed = if use_config { names } else { &[] };
-        let result = map_listed_parameters(listed, self.model, call, &chat, policy)
-            .map_err(|error| refusal(error, self.provider))?;
+        let result =
+            map_listed_parameters(listed, self.model, call, &chat, policy).map_err(refusal)?;
         for key in result.dropped_fields {
             input.remove(&key);
         }

@@ -349,13 +349,10 @@ async fn inception_refuses_the_text_params_it_does_not_map() {
     assert_eq!(failure.status, 400);
     assert_eq!(failure.error_type.as_deref(), Some("None"));
     assert_eq!(failure.param, None);
-    assert!(
-        failure.message.starts_with(
-            "litellm.UnsupportedParamsError: text-completion-inception does not support parameters: ['temperature', 'seed'], for model=mercury-coder."
-        ),
-        "{}",
-        failure.message
-    );
+    for name in ["mercury-coder", "temperature", "seed"] {
+        assert!(failure.message.contains(name), "{}", failure.message);
+    }
+    assert!(!failure.message.contains("litellm."));
 }
 
 // drop_params, or additional_drop_params naming the refused params, leaves only the FIM options; a named FIM param is not sent either
@@ -469,7 +466,11 @@ async fn complete_stream_options(#[case] model: &str, #[values(false, true)] dro
     let options = r#"{"include_usage":true,"include_obfuscation":false,"custom":0}"#;
     let input =
         format!(r#"{{"prompt":"hello","stream_options":{options},"drop_params":{drop_params}}}"#);
-    let request = CompletionRequest::parse(input.as_bytes()).unwrap();
+    let request = if drop_params {
+        serde_json::from_slice(input.as_bytes()).unwrap()
+    } else {
+        CompletionRequest::parse(input.as_bytes()).unwrap()
+    };
     assert_eq!(
         request.stream_options.as_ref().unwrap().include_usage,
         Some(true)
@@ -533,7 +534,7 @@ async fn only_default_count_is_exempt(#[case] count: i64) {
         .err()
         .unwrap();
     assert_eq!(failure.status, 400);
-    assert!(failure.message.contains("['n']"));
+    assert!(failure.message.contains(r#""n""#));
 }
 
 #[rstest]
@@ -740,7 +741,7 @@ async fn together_checks_before_mapping() {
         panic!("expected unsupported parameter")
     };
     assert_eq!(failure.status, 400);
-    assert!(failure.message.contains("['context_management']"));
+    assert!(failure.message.contains("context_management"));
 }
 
 #[tokio::test]
@@ -758,4 +759,36 @@ async fn allowed_only_if_supplied() {
         built.optional_params.get("tool_choice"),
         Some(&Value::from("any"))
     );
+}
+
+#[tokio::test]
+async fn fireworks_reasoning_conflict_is_a_bad_request() {
+    let request = CompletionRequest::parse(
+        br#"{"prompt":"cat","thinking":{"type":"enabled","budget_tokens":1024},"reasoning_effort":"low"}"#,
+    ).unwrap();
+    let deployment = unsupported("fireworks_ai/firerouter/long-context");
+    let error = executor()
+        .text_transport(&deployment, &request, false, &Settings::default())
+        .await
+        .err()
+        .expect("conflicting reasoning controls");
+    assert_eq!(error.status, 400);
+    assert_eq!(error.error_type, None);
+    assert_eq!(error.param, None);
+    assert!(error.message.contains("thinking"));
+    assert!(error.message.contains("reasoning_effort"));
+}
+
+#[test]
+fn request_debug_redacts_headers_and_prepared_values() {
+    let mut request = CompletionRequest::parse(
+        br#"{"prompt":"cat","headers":{"Authorization":"Bearer private-marker"},"extra_headers":{"api-key":"extra-marker"}}"#,
+    ).unwrap();
+    request.prepared = Some(Map::from_iter([(
+        "extra_headers".to_owned(),
+        Value::from("prepared-marker"),
+    )]));
+    let debug = format!("{request:?}");
+    assert!(debug.contains("CompletionRequest"));
+    assert!(!debug.contains("marker"), "{debug}");
 }

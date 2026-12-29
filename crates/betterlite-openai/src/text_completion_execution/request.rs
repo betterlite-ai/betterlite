@@ -16,8 +16,8 @@ use betterlite_models::{
     call_helpers::drop_params::normalize_drop_params, catalog::ModelCatalog, decisions::Json,
 };
 use betterlite_paths::paths::{Document, PathLimits, delete::remove};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::fmt::Display;
+use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use std::fmt::{self, Display};
 
 mod mapping;
 
@@ -25,7 +25,6 @@ use super::failure::{CompletionFailure, INTERNAL_ERROR};
 use crate::agent_and_diffusion_hosts::inception_fim::resolve;
 use crate::chat::StreamOptions;
 use crate::chat::deployment::ChatDeployment;
-use crate::text_completion_request::CompletionRequestError;
 use crate::text_completion_request::extra_body::EXTRA_BODY_PARAMS;
 use crate::text_completion_request::{CompletionPrompt, CompletionRequest, PromptRefusal};
 use crate::text_completion_transport::call::TextCompletionRequest as TransportRequest;
@@ -120,23 +119,21 @@ struct Controls {
     additional_drop_params: Option<Vec<String>>,
 }
 
-impl CompletionRequest {
-    pub(crate) fn read_usage(&mut self) -> Result<(), CompletionRequestError> {
-        #[derive(Deserialize)]
-        struct Usage {
-            include_usage: Option<bool>,
-        }
-        let options = self.passthrough.get("stream_options");
-        if let Some(value) = options.filter(|entry| !entry.is_null()) {
-            let usage = Usage::deserialize(value)
-                .map_err(|source| CompletionRequestError::Body { source })?;
-            self.stream_options = Some(StreamOptions {
-                include_usage: usage.include_usage,
-            });
-        }
-        Ok(())
+// Read just the usage flag after passthrough has captured the entire stream_options value.
+pub(crate) fn usage<'de, D: Deserializer<'de>>(de: D) -> Result<Option<StreamOptions>, D::Error> {
+    #[derive(Deserialize)]
+    struct View {
+        stream_options: Option<Usage>,
     }
+    #[derive(Deserialize)]
+    struct Usage {
+        include_usage: Option<bool>,
+    }
+    let options = View::deserialize(de)?.stream_options;
+    Ok(options.map(|Usage { include_usage }| StreamOptions { include_usage }))
+}
 
+impl CompletionRequest {
     #[must_use]
     pub fn accepts(name: &str) -> bool {
         const OPTIONS: &str = "suffix max_retries additional_drop_params allowed_openai_params \
@@ -181,7 +178,8 @@ impl Parameters<'_> {
             openai_params: &STANDARD.split_whitespace().collect::<Vec<_>>(),
             additional_drop_params: paths,
         };
-        let mut output = filtered(mapped, &specific)?;
+        let options = add_provider_specific_params(mapped, &specific).map_err(invalid)?;
+        let mut output = filtered(options, paths)?;
         if self.provider == "fireworks_ai" {
             output = map_extra_body_params(&mut self.capabilities, self.model, &output).await;
         }
@@ -190,12 +188,7 @@ impl Parameters<'_> {
     }
 }
 
-fn filtered(
-    mapped: Params,
-    request: &ProviderSpecificRequest<'_>,
-) -> Result<Object, CompletionFailure> {
-    let options = add_provider_specific_params(mapped, request).map_err(invalid)?;
-    let paths = request.additional_drop_params;
+fn filtered(options: Params, paths: &[String]) -> Result<Object, CompletionFailure> {
     let limits = PathLimits {
         max_path_bytes: 512,
         max_depth: 32,
@@ -215,18 +208,15 @@ fn filtered(
     Ok(output)
 }
 
-fn refusal(error: ParameterError, provider: &str) -> CompletionFailure {
-    let ParameterError::Unsupported { model, mut names } = error else {
+impl fmt::Debug for CompletionRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompletionRequest").finish_non_exhaustive()
+    }
+}
+
+fn refusal(error: ParameterError) -> CompletionFailure {
+    if !matches!(error, ParameterError::Unsupported { .. }) {
         return invalid(error);
-    };
-    let order = CHAT_STANDARD_PARAMETER_NAMES;
-    names.sort_by_key(|name| order.iter().position(|key| *key == name));
-    let listed = format!("'{}'", names.join("', '"));
-    CompletionFailure::new(
-        400,
-        Some(UNSET_TYPE),
-        format!(
-            "litellm.UnsupportedParamsError: {provider} does not support parameters: [{listed}], for model={model}. To drop these, set `litellm.drop_params=True` or for proxy:\n\n`litellm_settings:\n drop_params: true`\n. \n If you want to use these params dynamically send allowed_openai_params=[{listed}] in your request."
-        ),
-    )
+    }
+    CompletionFailure::new(400, Some(UNSET_TYPE), error.to_string())
 }

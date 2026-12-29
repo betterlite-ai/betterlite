@@ -10,6 +10,7 @@ use thiserror::Error;
 use crate::chat::{
     FunctionDefinition, FunctionName, ResponseFormat, Stop, StreamOptions, Tool, ToolChoice,
 };
+use crate::text_completion_execution::request::usage;
 use crate::text_completion_policy::SUPPORTED_PARAMS;
 
 use self::extra_body::attach_extra_body;
@@ -206,16 +207,13 @@ fn user_message(content: Value) -> Value {
 
 // The completion body the proxy accepts; params betterlite does not model stay in passthrough until parse refuses them
 #[skip_serializing_none]
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 pub struct CompletionRequest {
     pub model: Option<String>,
     // the prompt is never part of optional_params; it reaches the provider as the message the transport builds
     #[serde(skip_serializing)]
     pub prompt: CompletionPrompt,
     pub stream: Option<bool>,
-    // The text handler forwards the complete dictionary. The chat bridge only needs include_usage.
-    #[serde(skip)]
-    pub stream_options: Option<StreamOptions>,
     pub max_tokens: Option<i64>,
     pub temperature: Option<serde_json::Number>,
     pub top_p: Option<serde_json::Number>,
@@ -243,6 +241,8 @@ pub struct CompletionRequest {
     pub extra_headers: Option<IndexMap<String, String>>,
     #[serde(flatten)]
     pub passthrough: IndexMap<String, Value>,
+    #[serde(flatten, skip_serializing, deserialize_with = "usage")]
+    pub stream_options: Option<StreamOptions>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -259,7 +259,6 @@ impl CompletionRequest {
         // a client api_key is never used; taking it out here keeps the plaintext out of every log and Debug print
         request.passthrough.retain(|name, _| name != "api_key");
         request.check_params()?;
-        request.read_usage()?;
         Ok(request)
     }
 
