@@ -35,13 +35,13 @@ use super::ports::{
     FileReadFailure, FileReadHooks, FileReadSdk, FileReadState, FileReply, Operation, ReadCall,
     ReadKey,
 };
-use crate::api::managed_file_routes::native::vertex_file;
-use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, native_name};
+use crate::api::managed_file_routes::native::{
+    AdapterError, NativeFiles, SYSTEM, native_name, vertex_file,
+};
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::server::chat_setup::vertex_embedding::credential_parts;
 use crate::state::shared::Shared;
 use betterlite_provider::vertex_service_dispatch::files::{FileOperation, file_deployment};
-use betterlite_provider::vertex_service_dispatch::native::NativeError;
 use betterlite_vertex::token_cache::CredentialCache;
 use std::collections::BTreeMap;
 
@@ -108,7 +108,7 @@ pub(super) enum ServerReadError {
     #[error(transparent)]
     Files(#[from] FilesError),
     #[error(transparent)]
-    Vertex(#[from] NativeError),
+    Vertex(#[from] AdapterError),
     #[error("the {config} file call is not implemented in this build")]
     Unbuilt { config: &'static str },
 }
@@ -164,7 +164,8 @@ impl FileReadDispatch for ServerReadDispatch {
                     && let ReadOperation::Retrieve { file_id } = operation =>
             {
                 let env = &self.environment;
-                let mut entry = file_deployment(&self.config, env, read.trusted, None)?;
+                let mut entry = file_deployment(&self.config, env, read.trusted, None)
+                    .map_err(AdapterError::from)?;
                 entry.storage.api_key = read.api_key;
                 entry.storage.headers = read.headers;
                 let metadata = FileOperation::Metadata(file_id);
@@ -266,7 +267,7 @@ fn dispatch_error(error: FileReadError<ServerReadError>) -> FileReadFailure {
             errors::files_error(&file_error)
         }
         FileReadError::Dispatch(ServerReadError::Vertex(vertex)) => {
-            errors::http(vertex.status(), &vertex.to_string())
+            errors::files_error(&FilesError::from(vertex))
         }
         FileReadError::Dispatch(ServerReadError::Unbuilt { config }) => FileReadFailure::Raised(
             format!("the {config} file call is not implemented in this build"),

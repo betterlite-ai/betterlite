@@ -5,16 +5,18 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
 use betterlite_config::loader::{ConfigLoader, parse_view};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
-use betterlite_core::api::model_credentials::CredentialSource as _;
+use betterlite_core::api::model_credentials::{CredentialSource as _, trusted_snapshot};
 use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_http::proxy::multipart::{MultipartPart, encode};
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::{parts::RouterParts, router::ProxyRouter};
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -23,7 +25,7 @@ use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
 use super::super::RouteCatalog;
-use crate::api::file_content_route::catalog::{ConfigCatalog, vertex_fields};
+use crate::api::file_content_route::catalog::{ConfigCatalog, file_pins, vertex_fields};
 use crate::routes::tests::{router, state_in};
 use crate::state::ServerState;
 
@@ -94,6 +96,28 @@ async fn upstream(server: Serving) -> Captured {
     tasks.join_next().await.unwrap().unwrap().unwrap()
 }
 
+#[tokio::test]
+async fn provider_metadata_uses_selected_key() {
+    let response = r#"{"id":"f","object":"file","bytes":3,"created_at":1,"filename":"a.txt","purpose":"assistants"}"#;
+    let upstream_server = serve(reply("200 OK", &[], response), Duration::ZERO).unwrap();
+    let source = "
+config: |
+  general_settings: {master_key: oracle-master}
+  model_list:
+    - model_name: team-model
+      litellm_params: {model: openai/gpt-4o, api_base: '{{upstream}}/v1', api_key: sk-team-file}
+env: {OPENAI_API_KEY: sk-global-file}
+";
+    let request = Request::get("/openai/v1/files/f")
+        .header("authorization", "Bearer oracle-master")
+        .body(Body::empty())
+        .unwrap();
+    let gateway = app(source, &format!("http://{}", upstream_server.address));
+    call(gateway, request, StatusCode::OK).await;
+    let captured = upstream(upstream_server).await;
+    assert!(captured.head.contains("Bearer sk-team-file"));
+}
+
 const DEPLOYMENTS: &str = r#"
 general_settings: {master_key: sk-test}
 model_list:
@@ -157,29 +181,52 @@ async fn file_catalog_pins_the_active_deployment_privately() {
     );
 }
 
+#[rstest]
+#[case::wildcard(Some("gemini-2.5-flash-lite"), true)]
+#[case::provider(None, false)]
 #[tokio::test]
-async fn named_account_overrides_inline() {
-    let config = "
-general_settings: {master_key: sk-test}
+async fn named_account_overrides_inline(#[case] model: Option<&str>, #[case] legacy: bool) {
+    let config = format!(
+        "
+general_settings: {{master_key: sk-test}}
 credential_list:
   - credential_name: account
-    credential_info: {}
-    credential_values: {vertex_credentials: {project_id: team}, gcs_bucket_name: shared}
+    credential_info: {{}}
+    credential_values:
+      vertex_credentials: {{project_id: team}}
+      gcs_bucket_name: shared
+      allow_legacy_cloud_file_ids: {legacy}
 model_list:
   - model_name: south
-    litellm_params: {model: vertex_ai/gemini-2.5-flash, litellm_credential_name: account, vertex_credentials: inline.json, gcs_bucket_name: beta}
-    model_info: {id: south-id}
-";
+    litellm_params: {{model: vertex_ai/gemini-2.5-flash, litellm_credential_name: account, vertex_credentials: inline.json, gcs_bucket_name: beta}}
+    model_info: {{id: south-id}}
+"
+    );
     let server = boot(&Scenario {
-        config: config.to_owned(),
+        config,
         env: BTreeMap::new(),
     });
-    let fields = vertex_fields(&server.shared, "south-id").unwrap();
+    let mut fields = JsonObject::new();
+    fields.insert(SLOT.to_owned(), Json::Text("south-id".to_owned()));
+    if let Some(name) = model {
+        fields.insert("model".to_owned(), Json::Text(name.to_owned()));
+    }
+    let mut pins = trusted_snapshot(&fields);
+    file_pins(&server.shared, &mut pins).unwrap();
     assert_eq!(
-        fields["vertex_credentials"],
-        Json::Text(r#"{"project_id": "team"}"#.to_owned())
+        pins.values["vertex_credentials"].expose_secret(),
+        r#"{"project_id": "team"}"#
     );
-    assert_eq!(fields["gcs_bucket_name"], Json::Text("shared".to_owned()));
+    assert_eq!(pins.values["gcs_bucket_name"].expose_secret(), "shared");
+    let expected = if legacy { "true" } else { "false" };
+    assert_eq!(
+        pins.values["allow_legacy_cloud_file_ids"].expose_secret(),
+        expected
+    );
+    assert_eq!(
+        pins.values.get("model").map(|name| name.expose_secret()),
+        model
+    );
 }
 
 fn explicit_vertex() -> String {
@@ -227,11 +274,17 @@ async fn rejects_another_bucket_before_opening_gcs(
     );
 }
 
+#[rstest]
+#[case::inline(FILES.to_owned(), true)]
+#[case::named(named_upload(), false)]
 #[tokio::test]
-async fn gateway_posts_converted_jsonl_to_the_selected_bucket() {
+async fn gateway_posts_converted_jsonl_to_the_selected_bucket(
+    #[case] scenario: String,
+    #[case] minted: bool,
+) {
     let metadata = r#"{"id":"docs/litellm-vertex-files/f/1","name":"litellm-vertex-files/f","size":"42","timeCreated":"2024-01-01T00:00:00.000000Z"}"#;
     let server = serve(reply("200 OK", &[], metadata), Duration::ZERO).unwrap();
-    let gateway = app(FILES, &format!("http://{}", server.address));
+    let gateway = app(&scenario, &format!("http://{}", server.address));
     let input = r#"{"custom_id":"x","method":"POST","url":"/v1/responses","body":{"model":"gemini-2.5-flash","input":"Explain"}}"#;
     let parts = [("purpose", "batch"), ("model", "north"), ("file", input)].map(|(name, data)| {
         MultipartPart {
@@ -256,7 +309,19 @@ async fn gateway_posts_converted_jsonl_to_the_selected_bucket() {
     );
     assert!(captured.body.contains("contents"));
     assert!(captured.body.contains("Explain"));
-    assert!(captured.head.contains("Bearer "));
+    assert_eq!(captured.head.contains("Bearer "), minted);
+}
+
+fn named_upload() -> String {
+    FILES
+        .replace(
+            r#"api_base: "{{upstream}}""#,
+            "api_base: http://127.0.0.1:1\n        litellm_credential_name: account",
+        )
+        .replace(
+            "  model_list:",
+            "  credential_list:\n    - credential_name: account\n      credential_info: {}\n      credential_values: {api_base: \"{{upstream}}\", api_key: named-key, vertex_credentials: absent.json}\n  model_list:",
+        )
 }
 
 #[rstest]

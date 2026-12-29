@@ -34,6 +34,7 @@ use betterlite_core::api::vector_store_search::service::{
 };
 use betterlite_http::tls::TlsError;
 use betterlite_logging::logging_pre_post::context::LogContext;
+use betterlite_logging::python_json::dumps_object;
 use betterlite_models::decisions::Json;
 use betterlite_openai::credentials::LiteLlmGlobals;
 use betterlite_openai::embedding::EmbeddingResponse;
@@ -218,10 +219,13 @@ pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteT
     failure.into_inner().map_or(result, Err)
 }
 
-fn vertex_failure(error: Box<dyn StdError + Send + Sync>) -> SdkError {
+fn vertex_failure<E>(error: E) -> SdkError
+where
+    E: StdError + Send + Sync + 'static,
+{
     SdkError::Search {
         provider: "vertex_ai".to_owned(),
-        source: SearchError::Direct(DirectFailure(error)),
+        source: SearchError::Direct(DirectFailure(Box::new(error))),
     }
 }
 
@@ -235,12 +239,10 @@ impl Arguments {
     ) -> Result<Option<Retrieval>, SdkError> {
         let settings = &server.config.sections.vertex_credential_sources;
         let search = route == RouteType::VectorStoreSearch;
-        let store = self.vector_store_id.as_ref().filter(|_| search);
-        let registered = store.and_then(|id| {
+        if let Some(id) = self.vector_store_id.as_ref().filter(|_| search) {
             self.params
                 .insert("vector_store_id".to_owned(), Json::Text(id.clone()));
-            stores.registry.store_by_id(id)?.litellm_params.as_ref()
-        });
+        }
         match (search, self.params.get("mock_response")) {
             (true, Some(Json::List(items))) if !items.is_empty() => return Ok(None),
             (true, Some(Json::Text(text))) if !text.is_empty() => return Ok(None),
@@ -252,22 +254,24 @@ impl Arguments {
             Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
         });
         let deployment = Deployment::configured(settings, base, &|key| {
-            let value = registered?.get(key)?;
-            let raw = value.as_str().map(str::to_owned);
-            raw.or_else(|| value.is_object().then(|| value.to_string()))
+            let value = self.params.get(key).filter(|_| search)?;
+            match value {
+                Json::Text(text) => Some(text.clone()),
+                Json::Object(fields) => Some(dumps_object(fields)),
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) => None,
+            }
         })
-        .map_err(|error| vertex_failure(Box::new(error)))?;
+        .map_err(vertex_failure)?;
         let cache = vertex_credential_cache(server);
         let auth = Retrieval::authorize(backend, deployment, &cache, &stores.studio.local);
-        let failed = |error| vertex_failure(Box::new(error));
-        auth.await.map(Some).map_err(failed)
+        auth.await.map(Some).map_err(vertex_failure)
     }
 
     #[rustfmt::skip]
     fn create_payload(&self, route: RouteType, tag: Tag, vertex: Option<&Retrieval>) -> Result<Option<Vec<u8>>, SdkError> {
         if matches!(route, RouteType::VectorStoreSearch) { return Ok(None); }
         if let Some(config) = vertex {
-            let corpus = config.corpus(&requested_create_params(&self.params)).map_err(|error| vertex_failure(Box::new(error)))?;
+            let corpus = config.corpus(&requested_create_params(&self.params)).map_err(vertex_failure)?;
             return Ok(Some(serde_json::to_vec(&corpus.body)?));
         }
         if !matches!(tag, Tag::Gemini) { return Ok(None); }

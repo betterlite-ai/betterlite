@@ -99,7 +99,13 @@ pub(crate) fn vertex_fields(shared: &Shared, id: &str) -> Result<JsonObject, Box
 
 pub(crate) fn file_pins(shared: &Shared, pins: &mut Trusted) -> Result<(), Box<ProxyException>> {
     if let Some(id) = pins.values.remove(SLOT) {
-        *pins = trusted_snapshot(&vertex_fields(shared, id.expose_secret())?);
+        let mut fields = vertex_fields(shared, id.expose_secret())?;
+        fields.shift_remove("model");
+        let legacy = "allow_legacy_cloud_file_ids";
+        if let Some(Json::Bool(flag)) = fields.get(legacy) {
+            fields.insert(legacy.to_owned(), Json::Text(flag.to_string()));
+        }
+        pins.values.extend(trusted_snapshot(&fields).values);
     }
     Ok(())
 }

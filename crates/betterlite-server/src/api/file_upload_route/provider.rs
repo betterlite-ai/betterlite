@@ -141,11 +141,10 @@ impl Providers<'_> {
         let shared = &self.0.shared;
         let mut snapshot = upload.params.credentials.clone().unwrap_or_default();
         file_pins(shared, &mut snapshot).map_err(internal)?;
-        let fields = Some(&snapshot);
         let base = upload.api_base.map(str::to_owned);
-        let mut entry =
-            file_deployment(config, &shared.environment, fields, base).map_err(internal)?;
-        entry.storage.api_key = upload.api_key.cloned();
+        let mut entry = file_deployment(config, &shared.environment, Some(&snapshot), base)
+            .map_err(internal)?;
+        entry.storage.api_key = snapshot.values.get("api_key").or(upload.api_key).cloned();
         entry.storage.headers = upload.headers.into_iter().collect();
         let data = upload.data.file;
         let file = FileData::Tuple3 {
@@ -166,7 +165,9 @@ impl Providers<'_> {
         let deps = GcsDeps { transport, tokens };
         let operation = self.translate(request, deps).await?;
         let task = vertex_file(&entry, operation, &upload.timeout, transport, tokens);
-        Ok(*task.await.map_err(files_error)?)
+        Ok(*task
+            .await
+            .map_err(|error| files_error(FilesError::from(error)))?)
     }
     async fn translate<'file>(
         &self,
@@ -195,7 +196,7 @@ impl Providers<'_> {
             support: &lookup,
             modify_params: true,
         };
-        let prepared = prepare_upload(request, Uuid::new_v4(), &context).await;
+        let prepared = prepare_upload(request, (self.0.executor.next_id)(), &context).await;
         prepared.map_err(internal)
     }
     async fn azure(&self, call: ProviderCall, data: &FileCreate) -> Result<FileObject, Failure> {

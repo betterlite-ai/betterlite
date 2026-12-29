@@ -23,7 +23,7 @@ use betterlite_openai::openai_base_config::Object as JsonMap;
 
 use super::errors;
 use super::flow::{self, Failure, Flow, Start};
-use super::ports::{FileReadFailure, FileReadState, Operation};
+use super::ports::{FileReadFailure, FileReadState, Operation, ReadCall};
 use super::request::{self, Query};
 use super::team::TeamContext;
 use crate::pre_call::route_type::RouteType;
@@ -211,19 +211,18 @@ where
         trusted: Option<TrustedCredentials>,
         routed: Option<RoutedFile<'_>>,
     ) -> Result<Response, Failure> {
-        let answer = flow::dispatch::read(
-            self.state,
-            &self.data,
-            flow::dispatch::ReadRequest {
-                operation: Operation::Retrieve,
-                file_id,
-                purpose: None,
-                provider,
-                trusted,
-            },
-        )
-        .await
-        .map_err(Failure::Refused)?;
+        let mut kwargs = request::read_kwargs(&self.data, provider);
+        if let Some(key) = trusted.as_ref().and_then(|pins| pins.values.get("api_key")) {
+            kwargs.api_key = Some(key.clone());
+        }
+        let call = ReadCall {
+            operation: Operation::Retrieve,
+            file_id,
+            purpose: None,
+            kwargs,
+            trusted,
+        };
+        let answer = self.state.sdk.read(&call).await.map_err(Failure::Refused)?;
         if let Some(details) = &routed {
             flow::routed_debug(Operation::Retrieve, details.model, details.original);
         }
