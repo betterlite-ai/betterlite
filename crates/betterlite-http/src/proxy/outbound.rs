@@ -55,63 +55,69 @@ fn cookie_path(path: &str) -> String {
     }
     escaped
 }
-
 fn cookie_port(url: &Url) -> String {
     let ipv6 = matches!(url.host(), Some(Host::Ipv6(_)));
     let port = url.port().filter(|_| !ipv6);
     port.unwrap_or(80).to_string()
 }
-
 fn cookie_integer(text: &str) -> Option<i64> {
+    // Unicode 16 added eight decimal blocks after CPython 3.13's Unicode 15.1.
+    let newer = [68928, 71376, 71386, 72688, 90416, 93552, 118_000, 124_401];
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
     let sign = if text.starts_with('-') { -1 } else { 1 };
     let mut total = 0_i64;
     let mut symbols = digits.chars().filter(|ch| *ch != '_');
     for symbol in symbols.by_ref().take(4_300) {
         let value = symbol.to_decimal_utf8()?;
-        // Unicode 16 added eight decimal blocks after CPython 3.13's Unicode 15.1.
         let zero = u32::from(symbol).checked_sub(u32::from(value))?;
-        if [68928, 71376, 71386, 72688, 90416, 93552, 118_000, 124_401].contains(&zero) {
-            return None;
-        }
+        (!newer.contains(&zero)).then_some(())?;
         let digit = i64::from(value).saturating_mul(sign);
         total = total.saturating_mul(10).saturating_add(digit);
     }
     (symbols.next().is_none() && !digits.split('_').any(str::is_empty)).then_some(total)
 }
-
 fn allows_port(ports: Option<&str>, port: &str) -> bool {
     let Some(list) = ports else { return true };
     list.split(',')
         .take_while(|item| cookie_integer(item).is_some())
         .any(|item| item == port)
 }
-
 fn attributes<'raw>(text: &'raw str, name: &'raw str) -> impl Iterator<Item = Option<&'raw str>> {
     text.split(';').skip(1).filter_map(move |field| {
         let mut pair = field.splitn(2, '=').map(str::trim);
         pair.next()?.eq_ignore_ascii_case(name).then(|| pair.next())
     })
 }
-
 fn unquote(value: &str) -> &str {
     let left = value.strip_prefix('"').unwrap_or(value);
     let inner = left.strip_suffix('"').unwrap_or(left);
     inner.trim()
 }
-
+fn expiry(value: &str) -> Option<OffsetDateTime> {
+    let text = unquote(value);
+    let (date, tail) = text.split_at_checked(text.rfind(':')?.checked_add(3)?)?;
+    let raw = RawCookie::parse(format!("x=; Expires={date} GMT")).ok()?;
+    let stamp = raw.expires_datetime()?;
+    (stamp >= OffsetDateTime::UNIX_EPOCH).then_some(())?;
+    let zone = tail.trim_start();
+    if ["", "GMT", "UT", "UTC", "Z"].contains(&zone.to_ascii_uppercase().as_str()) {
+        return Some(stamp);
+    }
+    let offset = zone.parse::<i64>().ok()?;
+    let (hours, minutes) = match zone.trim_start_matches(['+', '-']).len() {
+        2 => (offset, 0),
+        3 | 4 => (offset.checked_div(100)?, offset.checked_rem(100)?),
+        _ => return None,
+    };
+    let delta = hours.checked_mul(60)?.checked_add(minutes)?;
+    stamp.checked_sub(SignedDuration::minutes(delta))
+}
 #[must_use]
 pub fn parse_redirect_cookie(text: &str, url: &Url, now: OffsetDateTime) -> Option<Stored> {
     let mut raw = RawCookie::parse(text.split(';').next()?).ok()?;
     let first = |name| attributes(text, name).next();
     raw.set_secure(first("secure").is_some());
-    let mut expires = attributes(text, "expires").flatten().find_map(|value| {
-        let (date, zone) = unquote(value).rsplit_once(' ')?;
-        let utc = ["GMT", "UT", "UTC", "Z"].contains(&zone.to_ascii_uppercase().as_str());
-        let raw_date = RawCookie::parse(format!("x=; Expires={date} GMT")).ok()?;
-        let stamp = raw_date.expires_datetime()?;
-        (utc && stamp.year() >= 1970).then_some(stamp)
-    });
+    let mut expires = attributes(text, "expires").flatten().find_map(expiry);
     for age in attributes(text, "max-age") {
         expires = Some(now.saturating_add(SignedDuration::seconds(cookie_integer(age?)?.max(0))));
     }
@@ -133,9 +139,8 @@ pub fn parse_redirect_cookie(text: &str, url: &Url, now: OffsetDateTime) -> Opti
         let name = domain?;
         let suffix = name.strip_prefix('.').unwrap_or(name).to_ascii_lowercase();
         let matches = format!(".{host}{local}").ends_with(&format!(".{suffix}"));
-        if host != suffix && (!matches || (!suffix.contains('.') && suffix != "local")) {
-            return None;
-        }
+        let allowed = matches && (suffix.contains('.') || suffix == "local");
+        (host == suffix || allowed).then_some(())?;
         visible = matches || number.is_negative();
         cookie.domain = CookieDomain::Suffix(suffix);
     }
@@ -172,7 +177,6 @@ impl CookieStore for RedirectCookies {
             group.insert(key, (cookie, ports, visible));
         }
     }
-
     fn cookies(&self, url: &Url) -> Option<Value> {
         let jars = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let jar = jars.get(&url.origin())?;
@@ -182,12 +186,9 @@ impl CookieStore for RedirectCookies {
         let mut matched = Vec::new();
         let now = (self.1)();
         for (cookie, ports, visible) in jar.values().flat_map(IndexMap::values) {
-            if *visible
-                && allows_port(ports.as_deref(), &port)
-                && !cookie.expires_by(&now)
-                && cookie.path.matches(&target)
-                && (cookie.secure() != Some(true) || url.scheme() == "https")
-            {
+            let secure = cookie.secure() != Some(true) || url.scheme() == "https";
+            let active = *visible && !cookie.expires_by(&now) && cookie.path.matches(&target);
+            if active && secure && allows_port(ports.as_deref(), &port) {
                 matched.push(cookie);
             }
         }
