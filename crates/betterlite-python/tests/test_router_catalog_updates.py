@@ -347,6 +347,37 @@ class TestCatalog:
         assert view["routing_strategy"] == LATENCY
         assert view["routing_strategy_args"] == router.routing_strategy_args == {"ttl": 10}
 
+    @pytest.mark.parametrize("strategy", [cases.USAGE, "usage-based-routing-v2"])
+    def test_settings_failed_selector(self, latency: Router | Peer, strategy: str) -> None:
+        with pytest.raises(TypeError, match="mapping"):
+            latency.update_settings(routing_strategy=strategy, routing_strategy_args=None)
+        assert latency.routing_strategy == LATENCY
+        assert latency.routing_strategy_args == {"ttl": 10}
+        assert latency.get_settings()["routing_strategy_args"] == {"ttl": 10}
+        latency.update_settings(routing_strategy_args={"ttl": 20})
+        assert latency.get_settings()["routing_strategy_args"] == {"ttl": 20}
+
+    def test_settings_lar1_selector(self, latency: Router | Peer) -> None:
+        latency.update_settings(routing_strategy="lar1")
+        assert latency.get_settings()["routing_strategy_args"] == {"ttl": 10}
+        latency.routing_strategy = LATENCY
+        self.assert_latency(10)
+        latency.update_settings(routing_strategy_args={"ttft_percentile": 1.5})
+        self.assert_latency(10)
+        latency.update_settings(routing_strategy_args={"ttl": 20})
+        assert latency.routing_strategy_args == {"ttl": 20}
+        self.assert_latency(20)
+
+    @pytest.mark.parametrize("strategy", [
+        "simple-shuffle", "least-busy", "cost-based-routing", "provider-budget-routing",
+    ])
+    def test_settings_switch_selector(self, latency: Router | Peer, strategy: str) -> None:
+        latency.update_settings(routing_strategy=strategy, routing_strategy_args=None)
+        assert latency.get_settings()["routing_strategy"] == strategy
+        latency.routing_strategy = LATENCY
+        latency.update_settings(routing_strategy_args={"ttl": 20})
+        assert latency.get_settings()["routing_strategy_args"] == {"ttl": 20}
+
     @pytest.mark.parametrize("percentile", [0.0, 1.5])
     def test_settings_reinit_latency(self, latency: Router | Peer, percentile: float) -> None:
         latency.update_settings(timeout=5)
