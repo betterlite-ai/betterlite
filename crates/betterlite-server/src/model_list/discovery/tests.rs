@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::ready;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -30,9 +30,33 @@ use tokio::task::JoinSet;
 use super::replay::{MAX_OCCURRENCES, MAX_REPLAY_BYTES};
 use super::{Batch, Execution, Listing};
 use crate::model_list::Grants;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{empty_config, state_for};
 use crate::state::ServerState;
 use crate::state::auth_model_lists::deployments::RouterListing;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn defers_partial_inference() {
+    let mut config = empty_config();
+    config.sections.available_models.check_provider_endpoint = true;
+    config.environment_variables = BTreeMap::from([
+        ("OPENAI_API_KEY".to_owned(), None),
+        ("AZURE_API_KEY".to_owned(), None),
+    ]);
+    let state = state_for(&config);
+    let listing = Listing::from(&state.auth_model_lists.providers);
+    // Azure contributes a name immediately while OpenAI still needs an endpoint answer.
+    assert_eq!(listing.valid_models(None, None), Some(Vec::new()));
+    assert!(listing.resolve(Execution::Worker).await.unwrap());
+    assert_eq!(listing.valid_models(None, None).unwrap(), ["Azure-LLM"]);
+
+    let over = Listing::from(&state.auth_model_lists.providers);
+    over.batch.lock().unwrap().occurrences = MAX_OCCURRENCES;
+    assert_eq!(over.valid_models(None, None), Some(Vec::new()));
+    assert!(matches!(
+        over.resolve(Execution::Worker).await,
+        Err(WildcardError::Lookup)
+    ));
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn inferred_wildcards_share_list() {
@@ -107,8 +131,12 @@ fn replay_charges_distinct_lists() {
     let bytes = size_of_val(models.as_slice()).saturating_add(6);
     // Leave exactly one answer's worth of the 64 MiB budget.
     let mut batch = Batch {
+        pending: Vec::new(),
+        replay: BTreeMap::new(),
+        answers: BTreeMap::new(),
+        shared: BTreeSet::new(),
         bytes: 0x0400_0000_usize.saturating_sub(bytes),
-        ..Batch::default()
+        occurrences: 0,
     };
     let first = batch.share(models.clone()).unwrap();
     assert_eq!(batch.bytes, MAX_REPLAY_BYTES);
@@ -142,7 +170,6 @@ async fn replay_bounds_parameters() {
         Some(Vec::new())
     );
     assert!(over.batch.lock().unwrap().pending.is_empty());
-    assert!(over.has_pending());
     assert!(matches!(
         over.resolve(Execution::Worker).await,
         Err(WildcardError::Lookup)

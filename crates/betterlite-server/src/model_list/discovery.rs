@@ -176,14 +176,14 @@ impl Execution {
 // The authorization API is synchronous at the provider boundary. Collect only the endpoints the caller can list.
 pub(crate) struct Listing<'request> {
     catalog: &'request Arc<CatalogModels>,
-    batch: Mutex<Batch>,
+    pub(super) batch: Mutex<Batch>,
 }
 
 type Answers = BTreeMap<String, VecDeque<Arc<[String]>>>;
 
 #[derive(Default)]
-struct Batch {
-    pending: Vec<(String, Fetch)>,
+pub(super) struct Batch {
+    pub(super) pending: Vec<(String, Fetch)>,
     // Each pass can reveal more occurrences. Preserve earlier answers, including failed rows.
     replay: Answers,
     answers: Answers,
@@ -209,19 +209,17 @@ impl ProviderModels for Listing<'_> {
     ) -> Option<Vec<String>> {
         let names = self.catalog.models(provider, parameters, self)?;
         // An incomplete inference could put a later provider's wildcard ahead of an earlier one.
-        if provider.is_none() && self.has_pending() {
-            return Some(Vec::new());
+        if provider.is_none() {
+            let batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
+            if !batch.pending.is_empty() || batch.check_limits().is_err() {
+                return Some(Vec::new());
+            }
         }
         Some(names)
     }
 }
 
 impl Listing<'_> {
-    pub(crate) fn has_pending(&self) -> bool {
-        let batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-        !batch.pending.is_empty() || batch.check_limits().is_err()
-    }
-
     // Inference can add wildcards, and the agent's ceiling can itself require provider discovery.
     pub(crate) async fn expand<F, Fut, E>(
         &self,

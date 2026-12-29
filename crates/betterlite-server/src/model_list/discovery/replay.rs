@@ -12,7 +12,7 @@ pub(super) const MAX_OCCURRENCES: usize = 16_384;
 pub(super) const MAX_REPLAY_BYTES: usize = 64 * 1024 * 1024;
 
 impl Batch {
-    pub(super) const fn check_limits(&self) -> Result<(), WildcardError> {
+    pub(in crate::model_list) const fn check_limits(&self) -> Result<(), WildcardError> {
         if self.occurrences > MAX_OCCURRENCES || self.bytes > MAX_REPLAY_BYTES {
             return Err(WildcardError::Lookup);
         }

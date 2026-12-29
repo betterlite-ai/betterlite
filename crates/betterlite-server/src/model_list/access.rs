@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::sync::PoisonError;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
@@ -81,8 +82,15 @@ impl<Source: AccessLookups> AccessLookups for Snapshot<'_, Source> {
 
     async fn agent_ceiling(&self, agent_id: &str) -> Option<BTreeSet<String>> {
         // LiteLLM applies the agent's current grants only after the caller's expansion completes.
-        if self.providers.has_pending() {
-            return Some(BTreeSet::new());
+        {
+            let batch = self
+                .providers
+                .batch
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if !batch.pending.is_empty() || batch.check_limits().is_err() {
+                return Some(BTreeSet::new());
+            }
         }
         self.ceiling
             .get_or_init(|| self.source.agent_ceiling(agent_id))
