@@ -130,19 +130,16 @@ impl GatewayRuntime {
             clock: self.clock,
             plan_timeout: timeout,
             loop_timeout: timeout,
-            error: |failure| {
-                let error = match failure {
-                    ChatMcpPlanError::Discovery(
-                        DiscoveryError::Listing(source) | DiscoveryError::AllowedServers(source),
-                    ) => return CompletionCallError::from(source),
-                    ChatMcpPlanError::Discovery(DiscoveryError::Preparation(source)) => {
-                        ChatMcpPlanError::Discovery(DiscoveryError::Preparation(source))
-                    }
-                    ChatMcpPlanError::Limit(limit) => ChatMcpPlanError::Limit(limit),
-                    ChatMcpPlanError::Expired(expired) => ChatMcpPlanError::Expired(expired),
-                    ChatMcpPlanError::Timeout { source } => ChatMcpPlanError::Timeout { source },
-                };
-                CompletionCallError::McpPlan(Box::new(error))
+            error: |failure| match failure {
+                ChatMcpPlanError::Discovery(
+                    DiscoveryError::Listing(source) | DiscoveryError::AllowedServers(source),
+                ) => CompletionCallError::from(source),
+                error @ (ChatMcpPlanError::Discovery(DiscoveryError::Preparation(_))
+                | ChatMcpPlanError::Limit(_)
+                | ChatMcpPlanError::Expired(_)
+                | ChatMcpPlanError::Timeout { .. }) => {
+                    CompletionCallError::McpPlan(Box::new(error))
+                }
             },
         }
     }

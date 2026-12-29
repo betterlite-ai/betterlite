@@ -36,7 +36,7 @@ pub(crate) struct McpLlmTools<A = UserAPIKeyAuth> {
     pub(crate) key: Option<Arc<UserAPIKeyAuth>>,
     pub(crate) settings: DiscoverySettings,
     pub(crate) scan: ScanSettings,
-    marker: PhantomData<A>,
+    marker: PhantomData<fn() -> A>,
 }
 impl<A> McpLlmTools<A> {
     pub(crate) fn from_state(state: &ServerState) -> Self {
