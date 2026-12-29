@@ -77,10 +77,8 @@ pub(super) fn routes(proxies: &BTreeMap<String, String>, exclusions: &mut String
 }
 
 fn raw_host(name: &str) -> Option<String> {
-    if let Some(inner) = name.strip_prefix('[')
-        && let Some(ip) = inner.strip_suffix(']')
-    {
-        return (ip.is_ascii() && ipv6(ip)).then(|| name.to_owned());
+    if let Some(ip) = name.strip_prefix('[').and_then(|raw| raw.strip_suffix(']')) {
+        return ipv6(ip).then(|| name.to_owned());
     }
     // A proxy uses raw_host, so an ASCII A-label never goes through URL.host's IDNA decoder.
     let mut lower = name.to_ascii_lowercase();
@@ -149,6 +147,7 @@ fn server(name: &str, fields: &Captures<'_>, scheme: String, default: u16) -> Op
     if !matches!(scheme.as_str(), "http" | "https") {
         return Some(Unsupported { scheme });
     }
+    host.is_ascii().then_some(())?;
     let user = field("user");
     let (login, secret) = user.split_once(':').unwrap_or((user, ""));
     let credentials = if login.is_empty() && secret.is_empty() {

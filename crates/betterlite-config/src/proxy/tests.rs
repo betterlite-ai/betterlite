@@ -967,3 +967,20 @@ fn httpx_socks_unsupported(#[case] scheme: &str) {
         format!("unsupported {scheme}")
     );
 }
+
+#[rstest]
+#[case::encoded_left("xn--ngba799qt29t", "invalid http")]
+#[case::encoded_right("xn--ngba799qu29t", "invalid http")]
+#[case::literal_left("\u{628}\u{1171e}\u{64e}\u{200c}\u{628}", "invalid http")]
+#[case::literal_right("\u{628}\u{200c}\u{64e}\u{1171e}\u{628}", "invalid http")]
+#[case::transparent_left("xn--ngba592nbne", "xn--ngba592nbne.example:8080")]
+#[case::transparent_right("xn--ngba913ndme", "xn--ngba913ndme.example:8080")]
+#[case::trailing_mark("xn--ngba799qv29t", "xn--ngba799qv29t.example:8080")]
+#[case::unrelated_mark("xn--ngba103n2me0947a", "xn--ngba103n2me0947a.example:8080")]
+#[case::virama("xn--11b6iv14eu29t", "xn--11b6iv14eu29t.example:8080")]
+#[case::bidi_end("\u{628}\u{200c}\u{628}-\u{1171e}", "invalid http")]
+fn httpx_proxy_joiners(#[case] label: &str, #[case] expected: &str) {
+    let proxy = format!("http://{label}\u{3002}example:8080");
+    let policy = resolve_httpx(&BTreeMap::from([("HTTP_PROXY".to_owned(), proxy)]));
+    assert_eq!(render(&policy, "http://auth.openai.com"), expected);
+}

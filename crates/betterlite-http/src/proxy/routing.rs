@@ -206,8 +206,8 @@ pub(crate) fn with_forward_routes(
             configured = configured
                 .proxy(tunnel)
                 .proxy(forward_proxy(policy, server, target, false));
-        } else if httpx_mount(policy, &mount.target).is_some() {
-            invalid = true;
+        } else {
+            invalid |= httpx_mount(policy, &mount.target).is_some();
         }
     }
     if invalid {

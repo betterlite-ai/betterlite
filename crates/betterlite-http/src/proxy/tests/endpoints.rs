@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
+use std::iter::once;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -93,6 +94,24 @@ fn independently_deferred_mounts_can_coexist() {
     ProxiedClient::outbound(&Arc::new(policy)).unwrap();
 }
 
+#[tokio::test]
+async fn two_deferred_mounts_still_block_direct_dispatch() {
+    let policy = resolve_httpx(&BTreeMap::from([
+        ("HTTP_PROXY".to_owned(), "http://:8080".to_owned()),
+        ("HTTPS_PROXY".to_owned(), "http://proxy:99999".to_owned()),
+    ]));
+    let shared = ProxiedClient::outbound(&Arc::new(policy)).unwrap();
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = Url::parse(&format!("http://{}", origin.local_addr().unwrap())).unwrap();
+    let request = Request::new(Method::GET, url);
+    let error = timeout(DEADLINE, shared.client.execute(request))
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(error.is_connect());
+    assert!(origin.accept().now_or_never().is_none());
+}
+
 #[test]
 fn other_proxy_clients_keep_deferred_errors() {
     let environment = BTreeMap::from([("HTTP_PROXY".to_owned(), "http://proxy:bad".to_owned())]);
@@ -109,9 +128,12 @@ fn other_proxy_clients_keep_deferred_errors() {
     );
 }
 
+#[rstest]
+#[case::hostname("ftp://proxy.example:8080")]
+#[case::unicode_scope("ftp://[fe80::1%\u{3bb}]:3128")]
 #[tokio::test]
-async fn unsupported_exchange_scheme_is_rejected_before_connection() {
-    let shared = client("HTTPS_PROXY", "ftp://proxy.example:8080");
+async fn unsupported_exchange_scheme_is_rejected_before_connection(#[case] proxy: &str) {
+    let shared = client("HTTPS_PROXY", proxy);
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let request = grant(&format!("https://{}", origin.local_addr().unwrap()));
     let response = UpstreamResponse::from_exchange(&shared, base_builder(), request).await;
@@ -128,6 +150,10 @@ async fn unsupported_exchange_scheme_is_rejected_before_connection() {
 #[case::unsupported_host("ftp://256.0.0.1")]
 #[case::unknown_bidi("http://\u{088f}.example")]
 #[case::scope("http://[fe80::1%\u{3bb}]:3128")]
+#[case::encoded_joiner("http://xn--ngba799qt29t\u{3002}example:8080")]
+#[case::unsupported_address("ftp://[invalid%\u{3bb}]:3128")]
+#[case::unsupported_scope("ftp://[fe80::1%]:3128")]
+#[case::unsupported_scope_port("ftp://[fe80::1%\u{3bb}]:bad")]
 #[tokio::test]
 async fn unused_invalid_proxy(#[case] proxy: &str) {
     let policy = Arc::new(resolve_httpx(&BTreeMap::from([(
@@ -281,7 +307,7 @@ struct Loopback {
 impl dns::Resolve for Loopback {
     fn resolve(&self, name: Name) -> Resolving {
         assert_eq!(name.as_str(), self.host);
-        let addresses: Addrs = Box::new(std::iter::once(self.address));
+        let addresses: Addrs = Box::new(once(self.address));
         Box::pin(async move { Ok(addresses) })
     }
 }

@@ -13,7 +13,6 @@ use crate::sections::provider_url_destination::pattern::Scheme;
 
 mod bidi;
 pub mod endpoint;
-
 pub(super) type Routes = BTreeMap<Mount, ProxyRoute>;
 
 // Mount priority and lookup depend on the target scheme alone, regardless of the connection to the proxy.
@@ -50,6 +49,9 @@ impl PartialOrd for Mount {
 pub(super) fn primary_routes(proxies: &BTreeMap<String, String>, httpx: bool) -> Routes {
     let mut primary = BTreeMap::new();
     for (name, value) in proxies {
+        if httpx && !matches!(name.as_str(), "http" | "https" | "all") {
+            continue;
+        }
         let prefix = if value.contains("://") { "" } else { "http://" };
         let (mount, parsed) = parse_route(name, &format!("{prefix}{value}"), None, httpx);
         let route = match parsed {

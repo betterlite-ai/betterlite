@@ -8,16 +8,21 @@ pub(super) fn proxy_label(raw: &str, invalid: &Regex) -> Option<String> {
     // ICU rejects some valid A-labels before exposing the Unicode text to our bidi checks.
     let decoded = raw.strip_prefix("xn--").and_then(decode);
     let label = decoded.as_deref().unwrap_or(raw);
-    let marks = ['\u{1b3a}', '\u{1b3c}', '\u{1b42}', '\u{1171e}'];
-    if !label.contains(marks) {
+    let balinese = ['\u{1b3a}', '\u{1b3c}', '\u{1b42}'];
+    if !label.contains(balinese) && !label.contains('\u{1171e}') {
         return idna_label(raw, invalid);
     }
-    // These Unicode 15.1 nonspacing marks became L. Check NFC pairs before substituting a stable NSM.
+    // The Unicode 15.1 bidi substitute hides non-NFC pairs, so check the original text.
     let pairs = ["\u{1b3a}\u{1b35}", "\u{1b3c}\u{1b35}", "\u{1b42}\u{1b35}"];
-    if pairs.iter().any(|&pair| label.contains(pair)) {
-        return None;
+    (!pairs.iter().any(|&pair| label.contains(pair))).then_some(())?;
+    let joining = label.replace(balinese, "\u{1b00}");
+    idna_label(&joining.replace('\u{1171e}', "\u{1b00}"), invalid)?;
+    // Unlike the Balinese marks, U+1171E stops joining. Use a nonjoining letter of either direction.
+    if label.contains('\u{200c}') {
+        ["q", "\u{5d0}"]
+            .into_iter()
+            .find_map(|letter| idna_label(&joining.replace('\u{1171e}', letter), invalid))?;
     }
-    idna_label(&label.replace(marks, "\u{1b00}"), invalid)?;
     let encoded = punycode(label)?;
     (raw == label || raw == encoded).then_some(encoded)
 }
