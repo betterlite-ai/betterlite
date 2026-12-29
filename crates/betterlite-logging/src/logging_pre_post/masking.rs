@@ -135,8 +135,8 @@ fn append_query(masked: &mut String, query: &str, mut in_query: bool) {
         if index != 0 {
             masked.push('&');
         }
-        let mut assignment = field;
-        if let Some((prefix, suffix)) = field.split_once('?').filter(|_| !in_query) {
+        let assignment = if let Some((prefix, suffix)) = field.split_once('?').filter(|_| !in_query)
+        {
             in_query = true;
             if let Some(value) = credential_value(prefix, &classifier) {
                 append_credential(masked, prefix, value);
@@ -145,8 +145,10 @@ fn append_query(masked: &mut String, query: &str, mut in_query: bool) {
             }
             masked.push_str(prefix);
             masked.push('?');
-            assignment = suffix;
-        }
+            suffix
+        } else {
+            field
+        };
         if let Some(value) = credential_value(assignment, &classifier) {
             append_credential(masked, assignment, value);
         } else {
