@@ -399,3 +399,44 @@ async fn restored_full_name_wins() {
     let restored = tools.get_tool("shared-read").unwrap();
     assert!(Arc::ptr_eq(&original, &restored.handler));
 }
+
+#[tokio::test]
+async fn reversed_rows_keep_handler() {
+    let mut tasks = JoinSet::new();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = Router::new().route(
+        "/spec.json",
+        get(|| async { r#"{"paths":{"/tool":{"get":{"operationId":"read"}}}}"# }),
+    );
+    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let fixture = test_fixture();
+    let builder = fixture.builder();
+    let mutator = fixture.mutator(&builder);
+    let shared = |id: &str| {
+        let mut entry = row(PLAIN_ROW);
+        entry.server_id = id.to_owned();
+        entry.url = Some(format!("https://{id}.test"));
+        entry.alias = Some("shared".to_owned());
+        entry.spec_path = Some(format!("http://{address}/spec.json"));
+        entry
+    };
+    let verify = || {
+        let held = fixture.tools.registrations.lock().unwrap();
+        let winning = &held.database["second"].tools["shared-read"];
+        let installed = fixture.tools.registry.get_tool("shared-read").unwrap();
+        assert!(Arc::ptr_eq(&winning.handler, &installed.handler));
+        let owners = fixture.owners.read().unwrap();
+        assert_eq!(owners.mapping["read"], owners.mapping["shared-read"]);
+        owners.mapping["read"].clone()
+    };
+    fixture.rows.set(vec![shared("first"), shared("second")]);
+    mutator.reload().await.unwrap();
+    fixture.settle().await;
+    assert_ne!(verify(), "shared");
+    fixture.rows.set(vec![shared("second"), shared("first")]);
+    mutator.reload().await.unwrap();
+    fixture.settle().await;
+    assert_eq!(verify(), "shared");
+    tasks.shutdown().await;
+}
