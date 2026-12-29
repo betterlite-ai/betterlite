@@ -93,6 +93,7 @@ pub(super) async fn finalize(
         }
         Some(serde_json::to_vec(&encode(stream, chunk)?))
     } else if stream.output.late_usage {
+        stream.duration = None;
         usage.map(|value| serde_json::to_vec(&BTreeMap::from([(FINISH_USAGE, value)])))
     } else {
         None

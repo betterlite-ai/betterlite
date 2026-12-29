@@ -130,17 +130,16 @@ class CustomStreamWrapper:
     def __iter__(self) -> Iterator[ModelResponseStream]:
         return self
 
-    def _chunk(
-        self, text: str | None, end: type[StopIteration] | type[StopAsyncIteration],
-    ) -> ModelResponseStream:
-        if text is None:
-            if self._finish is not None:
-                source, hidden = self._finish
-                self._finish = None
-                update = source.finish_usage()
-                if update is not None:
-                    hidden["usage"] = JSON_OBJECT.validate_json(update)
-            raise end
+    def _received(self, text: str | None) -> str | None:
+        if text is None and self._finish is not None:
+            source, hidden = self._finish
+            self._finish = None
+            update = source.finish_usage()
+            if update is not None:
+                hidden["usage"] = JSON_OBJECT.validate_json(update)
+        return text
+
+    def _chunk(self, text: str) -> ModelResponseStream:
         # only the first chunk carries the assistant role LiteLLM writes
         first = not self.sent_first
         self.sent_first = True
@@ -161,7 +160,10 @@ class CustomStreamWrapper:
     def __next__(self) -> ModelResponseStream:
         if self.closed:
             raise StopIteration
-        return self._chunk(self.source.next_chunk(), StopIteration)
+        text = self._received(self.source.next_chunk())
+        if text is None:
+            raise StopIteration
+        return self._chunk(text)
 
     def __aiter__(self) -> AsyncIterator[ModelResponseStream]:
         return self
@@ -169,7 +171,10 @@ class CustomStreamWrapper:
     async def __anext__(self) -> ModelResponseStream:
         if self.closed:
             raise StopAsyncIteration
-        return self._chunk(await self.source.anext_chunk(), StopAsyncIteration)
+        text = self._received(await self.source.anext_chunk())
+        if text is None:
+            raise StopAsyncIteration
+        return self._chunk(text)
 
     def close(self) -> None:
         self.closed = True
