@@ -62,7 +62,7 @@ impl AuthorizedAudioFiles for MemoryFiles {
         Ok(b"path-audio".to_vec())
     }
 
-    fn open(&self, _path: &Path) -> io::Result<Box<dyn std::io::Read + Send>> {
+    fn open(&self, _path: &Path) -> io::Result<Box<dyn io::Read + Send>> {
         Err(io::Error::new(io::ErrorKind::NotFound, "no such file"))
     }
 }
@@ -485,7 +485,7 @@ fn transform_response_reads_the_cost_through_the_header_alias() {
 
 #[rstest]
 #[case::invalid(br#"{"text":"#)]
-#[case::array(br#"[1, 2]"#)]
+#[case::array(b"[1, 2]")]
 #[case::text_value(br#""plain""#)]
 fn transform_response_rejects_a_json_body_that_is_not_an_object(#[case] body: &[u8]) {
     let error = transform_response(body, Some("application/json")).unwrap_err();

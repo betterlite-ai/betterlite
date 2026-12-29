@@ -22,7 +22,7 @@ pub fn map_openai_params(
 ) -> (Option<String>, Object) {
     let chosen = match voice {
         Some(SpeechVoice::Name(text)) => Some(text.clone()),
-        Some(SpeechVoice::Options(_fields)) | None => None,
+        Some(SpeechVoice::Options(_)) | None => None,
     };
     (chosen, optional_params.clone())
 }
