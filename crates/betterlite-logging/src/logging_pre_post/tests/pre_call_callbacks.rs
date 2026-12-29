@@ -36,6 +36,14 @@ fn callback_hides_url_credentials() {
     r#"{"input":"x","additional_args":{"api_base":"a=b?key=abc?def=ghi&region=eu"}}"#,
     r#""api_base": "a=b?key=*****&region=eu""#
 )]
+#[case::question_in_nested_name(
+    r#"{"input":"x","additional_args":{"api_base":"key=abc?def&next=/v1?token_?tag=abcd&region=eu"}}"#,
+    r#""api_base": "key=*****&next=/v1?token_?tag=*****&region=eu""#
+)]
+#[case::nested_name_and_value(
+    r#"{"input":"x","additional_args":{"api_base":"key=abc?token_?tag=abcd?sig=efgh&region=eu"}}"#,
+    r#""api_base": "key=*****?token_?tag=*****&region=eu""#
+)]
 fn log_and_callback_mask_secrets(#[case] call: &str, #[case] field: &str) {
     let recorded = run_pre("", call, &[Knob::Verbose, Knob::JsonLogs]);
     assert_eq!(

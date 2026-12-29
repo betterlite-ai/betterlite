@@ -119,6 +119,15 @@ use crate::logging_pre_post::masking::mask_api_base;
     "a=b&next?access_token=abc?def=ghi&flag",
     "a=b&next?access_token=*****&flag"
 )]
+#[case::bare_suffix_with_assignment("key=abc?def=ghi?sig=jkl&region=eu", "key=*****&region=eu")]
+#[case::nested_name_and_value(
+    "key=abc?token_?tag=abcd?sig=efgh&region=eu",
+    "key=*****?token_?tag=*****&region=eu"
+)]
+#[case::nested_cost_override(
+    "key=abc?def&next=/v1?input_cost_?per_token=1&region=eu",
+    "key=*****&next=/v1?input_cost_?per_token=1&region=eu"
+)]
 fn redacts_credentials(#[case] api_base: &str, #[case] expected: &str) {
     assert_eq!(mask_api_base(api_base), expected);
 }
