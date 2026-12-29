@@ -182,14 +182,11 @@ def mock_response_value(value: CallValue, model: str, provider: str) -> JsonValu
     if is_response_format_class(value):
         return JSON.validate_python(value)
     match value:
-        case ModelResponseStream():
+        case ModelResponseStream(_hidden_params=params):
             if len(value.choices) > MAX_MOCK_CHOICES:
                 raise ValueError("mock_response exceeds choice limit")
             keys = ("provider_specific_fields", "is_finished")
-            hidden: dict[str, InitValue] = {}
-            match value["_hidden_params"]:
-                case Mapping() as params:
-                    hidden = {key: params[key] for key in keys if key in params}
+            hidden = {key: params[key] for key in keys if key in params}
             charge_mock(hidden, charge_mock(value, MAX_MOCK_BYTES) - len('[{"hidden_params": }]'))
             chunk = value.model_dump(exclude_none=True)
             return [{**chunk, "hidden_params": JSON.validate_python(hidden)}]

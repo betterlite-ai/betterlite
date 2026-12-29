@@ -156,6 +156,13 @@ class BrokenProxyAuth:
         raise ValueError("boom")
 
 
+PROVIDER_CHARGES: Final[list[tuple[str, int, dict[str, JsonValue], float]]] = [
+    ("claude-sonnet-4-6", 100, {"inference_geo": "us"}, 0.0003465),
+    ("claude-opus-4-8", 100, {"speed": "fast"}, 0.00105),
+    ("claude-opus-4-8", 100, {"speed": "fast", "inference_geo": "us"}, 0.001155),
+    ("claude-sonnet-4-5", 8, {"server_tool_use": {"web_search_requests": 1}}, 0.010039),
+    ("claude-sonnet-4-5", 8, {"server_tool_use": {"web_search_requests": 2}, "cost": 0.25}, 0.25),
+]
 MOCK_VALUES: Final[list[tuple[str | Exception, type[BaseException]]]] = [
     ("litellm.RateLimitError", RateLimitError),
     ("litellm.ContextWindowExceededError", ContextWindowExceededError),
@@ -758,25 +765,16 @@ def test_mock_output_cost(model: str, kind: str, cost: float) -> None:
     assert counts["cost"] == pytest.approx(cost)
 
 
-@pytest.mark.parametrize(
-    ("model", "tokens", "extra", "price"),
-    [
-        ("claude-sonnet-4-6", 100, {"inference_geo": "us"}, 0.0003465),
-        ("claude-opus-4-8", 100, {"speed": "fast"}, 0.00105),
-        ("claude-opus-4-8", 100, {"speed": "fast", "inference_geo": "us"}, 0.001155),
-        ("claude-sonnet-4-5", 8, {"server_tool_use": {"web_search_requests": 1}}, 0.010039),
-        ("claude-sonnet-4-5", 8, {
-            "server_tool_use": {"web_search_requests": 2}, "cost": 0.25,
-        }, 0.25),
-    ],
-)
+@pytest.mark.parametrize(("model", "tokens", "extra", "price"), PROVIDER_CHARGES)
 def test_mock_provider_charges(
     model: str, tokens: int, extra: dict[str, JsonValue], price: float,
 ) -> None:
-    mock = stream_mock(None)
-    mock["usage"] = {"prompt_tokens": tokens, "completion_tokens": 1, **extra}
-    for chunks in mock_sequences(mock, {"include_usage": True}, model=f"anthropic/{model}"):
-        counts = arguments.JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])
+    choices: list[JsonValue] = [{"delta": {"content": "hi"}}]
+    usage: dict[str, JsonValue] = {"prompt_tokens": tokens, "completion_tokens": 1, **extra}
+    mock = ModelResponseStream(choices=choices, usage=usage)
+    for _, _, closing in mock_sequences(mock, {"include_usage": True}, model=f"anthropic/{model}"):
+        counts = arguments.JSON_OBJECT.validate_python(closing.model_dump()["usage"])
+        assert [counts["prompt_tokens"], counts["completion_tokens"]] == [tokens, 1]
         assert counts["cost"] == pytest.approx(price)
 
 
