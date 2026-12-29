@@ -556,9 +556,11 @@ fn settings_retry_policy_rejects_non_integers() {
 #[test]
 fn settings_ptu_ids() {
     use betterlite_router::catalog_updates::entries::deployment_inputs;
-    let settings = r#"{"generated_ids":["","second","python-hash",null],"model_list":[
-        {"model_name":"db","litellm_params":{"model":"gpt-4o","organization":[null,"west"]},
-         "model_info":{"id":null,"db_model":true}},
+    let settings = r#"{"generated_ids":[null,"","second","python-hash",null],"model_list":[
+        {"model_name":"unused","litellm_params":{"model":"gpt-4o","organization":[]},
+         "model_info":{"ptu_count":1}},
+        {"model_name":"split","litellm_params":{"model":"gpt-4o","organization":[null,"west"]},
+         "model_info":{"id":null,"ptu_count":1}},
         {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o"},
          "model_info":{"supported_environments":["development"]}},
         {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o"},
@@ -567,12 +569,16 @@ fn settings_ptu_ids() {
                        "ptu_effective_from":"2025-01-01T00:00:00Z"}}]}"#;
     let env = BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned())]);
     let sdk = settings::parse_with_environment(settings, env).unwrap();
+    assert_eq!(sdk.parts.entries.len(), 4);
     let inputs = deployment_inputs(&sdk.parts.entries, &sdk.parts.generated_ids);
     let [first, second, dev, prod] = inputs.as_slice() else {
         panic!("expected both organizations and both environments");
     };
     assert_eq!(first.model_info.get("id"), Some(&Json::Text(String::new())));
+    assert_eq!(first.litellm_params["organization"], Json::Null);
     assert_eq!(second.model_info.get("id"), Some(&json(r#""second""#)));
+    assert_eq!(second.litellm_params["organization"], json(r#""west""#));
+    assert_eq!((&first.declared_id, &second.declared_id), (&None, &None));
     assert_eq!(dev.model_info.get("id"), Some(&json(r#""python-hash""#)));
     assert_eq!(prod.model_info.get("id"), dev.model_info.get("id"));
     assert_eq!(dev.declared_id, None);

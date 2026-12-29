@@ -8,17 +8,19 @@ import pytest
 import test_router_class as checks
 from completion_server import GOOD_KEY, GOOD_MODEL, CompletionServer
 from pydantic import JsonValue, TypeAdapter
+from test_model_info import REFERENCE_COST
 from test_router_calls import PROMPT, hidden, reply
 from test_router_class import REFERENCE, deployment_ids, discarding
 from test_router_defaults import PTU_TERMS
 
-from betterlite import Router
+from betterlite import Router, model_cost
 from betterlite.types.router import DeploymentCatalog
 
 FLAG: Final = "LITELLM_ENABLE_PTU_COST_ATTRIBUTION"
 UUID_VERSION: Final = 4
 INVERTED: Final[dict[str, JsonValue]] = {**PTU_TERMS, "ptu_effective_to": "2024-01-01T00:00:00Z"}
 provider = checks.provider
+recorded = checks.recorded
 restore_router_globals = checks.restore_router_globals
 
 
@@ -40,7 +42,8 @@ def reference_id(entry: dict[str, JsonValue]) -> str:
         return TypeAdapter(str).validate_python(row["model_info"]["id"])
 
 
-def test_ptu_production_id(monkeypatch: pytest.MonkeyPatch, provider: CompletionServer) -> None:
+def test_ptu_production_id(monkeypatch: pytest.MonkeyPatch, provider: CompletionServer,
+                           recorded: list[dict[str, JsonValue]]) -> None:
     monkeypatch.setenv(FLAG, "True")
     monkeypatch.setenv("LITELLM_ENVIRONMENT", "production")
     entry = reservation(None, provider)
@@ -55,6 +58,9 @@ def test_ptu_production_id(monkeypatch: pytest.MonkeyPatch, provider: Completion
         assert deployment_ids(router) == deployment_ids(reference) == ([pinned], {pinned: 0})
         for rows in (router.model_list, reference.model_list):
             assert rows[0]["model_info"]["supported_environments"] == ["production"]
+    (settings,) = recorded
+    assert settings["generated_ids"] == [pinned, None]
+    assert settings["model_list"] == entries
     answer = reply(asyncio.run(router.acompletion("chat", PROMPT)))
     (sent,) = provider.calls
     assert sent["body"]["model"] == answer.model == GOOD_MODEL
@@ -82,19 +88,30 @@ def test_ptu_empty_organizations(monkeypatch: pytest.MonkeyPatch) -> None:
     check_rejected([entry, reservation([], id=42, **INVERTED)], r"model_info\.id.*42")
 
 
-@pytest.mark.parametrize("orgs", [["east", "west"], [None, "west"], ["east", None]])
+def test_ptu_warning_rows(monkeypatch: pytest.MonkeyPatch, recorded: list[dict[str, JsonValue]]) -> None:
+    monkeypatch.delenv(FLAG, raising=False)
+    entries = [reservation([], **INVERTED), reservation(["east", "west"], id=None, **PTU_TERMS)]
+    entries[0]["model_name"] = "unused"
+    Router(entries)
+    assert recorded[0]["model_list"] == entries
+
+
+@pytest.mark.parametrize("orgs", ["single", ["east", "west"], [None, "west"], ["east", None]])
 def test_ptu_null_id(monkeypatch: pytest.MonkeyPatch, provider: CompletionServer,
                      orgs: JsonValue) -> None:
     monkeypatch.setenv(FLAG, "True")
     entry = reservation(orgs, provider, id=None, db_model=True, **PTU_TERMS)
     router = Router([entry], num_retries=0)
     with discarding(REFERENCE.Router([deepcopy(entry)])) as reference:
-        assert [row["litellm_params"].get("organization") for row in router.model_list] == orgs
+        names = [orgs] if orgs == "single" else orgs
+        assert [row["litellm_params"].get("organization") for row in router.model_list] == names
         for ids, index in (deployment_ids(reference), deployment_ids(router)):
-            east, west = TypeAdapter(list[str]).validate_python(ids)
-            assert UUID(east).version == UUID(west).version == UUID_VERSION
-            assert east != west
-            assert index == {east: 0, west: 1}
+            keys = TypeAdapter(list[str]).validate_python(ids)
+            assert len(keys) == len(index)
+            assert all(UUID(key).version == UUID_VERSION for key in keys)
+            assert index == {key: pos for pos, key in enumerate(keys)}
+        for ours, theirs in zip(deployment_ids(router)[1], deployment_ids(reference)[1], strict=True):
+            assert model_cost[ours] == REFERENCE_COST.model_cost[theirs]
     for key in router.model_id_to_deployment_index_map:
         assert hidden(reply(router.completion(key, PROMPT)), "model_id") == key
 

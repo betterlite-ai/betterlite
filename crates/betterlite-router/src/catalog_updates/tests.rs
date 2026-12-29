@@ -170,6 +170,10 @@ async fn catalog_updates_boundaries(
 #[case::config_models_flagged_false_count(vec![ptu("p", r#"{"db_model":false,"ptu_count":2}"#)], false, "p")]
 #[case::enabled_attribution_is_silent(vec![ptu("p", r#"{"ptu_count":2}"#)], true, "")]
 #[case::names_are_listed_in_order(vec![ptu("p", r#"{"ptu_count":2}"#), ptu("m", r#"{"id":"a"}"#), ptu("q", r#"{"ptu_count":3}"#)], false, "p, q")]
+#[case::before_organization_expansion(vec![
+    r#"{"model_name":"unused","litellm_params":{"organization":[]},"model_info":{"ptu_count":1}}"#.to_owned(),
+    r#"{"model_name":"split","litellm_params":{"organization":[null,"west"]},"model_info":{"ptu_count":1,"id":null}}"#.to_owned(),
+], false, "unused, split")]
 #[test]
 fn ptu_declarations_are_warned_about(
     #[case] entries: Vec<String>,
