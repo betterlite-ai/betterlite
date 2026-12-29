@@ -92,24 +92,7 @@ impl SearchSteps {
         key: &UserAPIKeyAuth,
         user: Option<&UserRouter>,
     ) -> Result<Json, RouterError> {
-        let group = match request
-            .get("search_tool_name")
-            .or_else(|| request.get(MODEL))
-        {
-            Some(Json::Text(name)) if !name.is_empty() => name.clone(),
-            None | Some(_) => {
-                return Err(RouterError::from(
-                    SearchToolRoutingError::NameRequired.to_string(),
-                ));
-            }
-        };
-        let authorized = request
-            .contains_key("search_tool_name")
-            .then(|| group.clone());
-        request.insert(MODEL.to_owned(), Json::Text(group.clone()));
-        let indexes = router.indexes_snapshot();
-        update_kwargs_before_fallbacks(&mut request, &group, &indexes.aliases, "litellm_metadata")
-            .map_err(|error| RouterError::from(error.class()))?;
+        let authorized = prepare_tool(router, &mut request)?;
         let provider = ToolProvider {
             caller: Arc::new(key.clone()),
             authorized,
@@ -202,6 +185,29 @@ impl SearchSteps {
             provider_specific_fields: BTreeMap::new(),
         }))
     }
+}
+
+fn prepare_tool(
+    router: &ProxyRouter,
+    request: &mut RequestMap,
+) -> Result<Option<String>, RouterError> {
+    let group = match request
+        .get("search_tool_name")
+        .or_else(|| request.get(MODEL))
+    {
+        Some(Json::Text(name)) if !name.is_empty() => name.clone(),
+        None | Some(_) => {
+            return Err(RouterError::from(
+                SearchToolRoutingError::NameRequired.to_string(),
+            ));
+        }
+    };
+    let named = request.contains_key("search_tool_name");
+    request.insert(MODEL.to_owned(), Json::Text(group.clone()));
+    let indexes = router.indexes_snapshot();
+    update_kwargs_before_fallbacks(request, &group, &indexes.aliases, "litellm_metadata")
+        .map_err(|error| RouterError::from(error.class()))?;
+    Ok(named.then_some(group))
 }
 
 struct ToolAttempt {

@@ -58,8 +58,8 @@ impl OrderCache {
         let targets = self
             .groups
             .entry((group.to_owned(), orders))
-            .or_insert_with_key(|(model, levels)| {
-                levels
+            .or_insert_with_key(|(model, sorted_orders)| {
+                sorted_orders
                     .iter()
                     .map(|level| {
                         let order = (String::from("_target_order"), JsonValue::from(*level));
