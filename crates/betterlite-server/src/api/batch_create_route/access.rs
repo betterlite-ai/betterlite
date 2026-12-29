@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use crate::state::shared::Shared;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
@@ -12,14 +11,12 @@ use betterlite_core::api::file_credentials::routing::{
 };
 use betterlite_core::api::file_credentials::team::apply_team_credentials;
 use betterlite_core::api::model_credentials::CredentialSource as _;
-use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::failure::{credentials_error, raised};
 use crate::api::batch_list_route::credentials::NoProviders;
-use crate::api::file_content_route::catalog::vertex_fields;
 use crate::api::file_content_route::catalog::{ConfigCatalog, ContentGrants};
 use crate::api::file_content_route::ports::CatalogSlot as _;
 use crate::api::fine_tuning_routes::ports::TuningError;
@@ -30,7 +27,6 @@ use crate::state::ServerState;
 pub(in crate::api) struct ModelAccess {
     pub(in crate::api) catalog: InstalledCatalog,
     pub(in crate::api) grants: ContentGrants<'static, ConfigCatalog>,
-    shared: Arc<Shared>,
     fallback: FallbackSettings,
 }
 
@@ -43,7 +39,6 @@ impl ModelAccess {
             grants: ContentGrants::Configured {
                 max_recurse_depth: server.auth_model_patterns.max_recurse_depth,
             },
-            shared: Arc::clone(&server.shared),
             fallback: server.config.sections.batch_route_support.clone(),
         }
     }
@@ -64,9 +59,6 @@ impl ModelAccess {
             operation_context,
         );
         let mut credentials = Box::pin(authorized).await.map_err(credentials_error)?;
-        if let Some(Json::Text(id)) = credentials.shift_remove(SLOT) {
-            return vertex_fields(&self.shared, &id).map_err(|error| raised(&error, None));
-        }
         // the catalog keeps deployment keys out of its rows; get_deployment_credentials_with_provider answers with the key
         if let Some(secret) = catalog.and_then(|installed| installed.provider_secret(model, None)) {
             let key = Json::Text(secret.expose_secret().to_owned());

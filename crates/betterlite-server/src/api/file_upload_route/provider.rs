@@ -13,7 +13,7 @@ use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::assistant_read_delete::sdk_dispatch::NoSources;
 use betterlite_core::api::executed_batch_input::provider::HttpGetter;
-use betterlite_core::api::file_provider_write::ConfigUpload;
+use betterlite_core::api::file_provider_write::{ConfigUpload, FileWriteError};
 use betterlite_core::api::file_provider_write::{
     DeleteTarget, FileWriteProviders, ProviderCall, UploadTarget,
 };
@@ -137,9 +137,13 @@ impl FileWriteProviders for Providers<'_> {
 }
 impl Providers<'_> {
     async fn vertex(&self, upload: ConfigUpload<'_, Self>) -> Result<FileObject, Failure> {
-        let config = &self.0.config;
-        let shared = &self.0.shared;
-        let mut snapshot = upload.params.credentials.clone().unwrap_or_default();
+        let (config, shared) = (&self.0.config, &self.0.shared);
+        // Only direct uploads carry a trusted snapshot, even when using environment defaults.
+        let Some(mut snapshot) = upload.params.credentials.clone() else {
+            return Err(internal(FileWriteError::<Failure>::UnsupportedUpload {
+                provider: ProviderId::VertexAi.to_string(),
+            }));
+        };
         let resolved = file_pins(shared, &mut snapshot).map_err(internal)?;
         let (base, fallback_key) = if resolved {
             (None, None)
