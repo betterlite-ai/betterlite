@@ -162,7 +162,7 @@ fn parameters<'call>(
     session: &'call TextSession,
     provider: ProviderId,
     model: &'call str,
-    fields: &RequestMap,
+    fields: &'call RequestMap,
     global_drop_params: bool,
 ) -> Parameters<'call> {
     let source = ChatParams {
@@ -181,7 +181,7 @@ fn parameters<'call>(
     let supported = source.supported(model, Some(<&str>::from(provider)), base);
     Parameters {
         provider,
-        base_model: None,
+        base_model: base,
         model,
         global_drop_params,
         supported: supported.unwrap_or_default(),

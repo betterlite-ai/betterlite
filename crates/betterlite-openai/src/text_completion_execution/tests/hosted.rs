@@ -612,6 +612,19 @@ async fn headers_and_body_options(#[case] model: &str) {
         .text_transport(&unsupported(model), &request, false, &Settings::default())
         .await
         .unwrap();
+    let headers: Vec<_> = built
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.0.expose_secret()))
+        .collect();
+    assert_eq!(
+        headers,
+        [
+            ("x-demo", "base"),
+            ("X-Demo", "extra"),
+            ("x-session", "abc")
+        ]
+    );
     let expected =
         r#"{"extra_body":{"session_id":"abc","extra_query":{"foo":"bar"},"foo":{"kept":4}}}"#;
     assert_eq!(
@@ -690,6 +703,7 @@ async fn inception_query_and_headers() {
     let built = inception_transport(&inception_deployment("", None), input)
         .await
         .unwrap();
+    assert!(built.headers.is_empty());
     let expected =
         serde_json::from_str::<Map<String, Value>>(r#"{"extra_query":{"audit":1}}"#).unwrap();
     assert_eq!(built.request.optional_params, expected);

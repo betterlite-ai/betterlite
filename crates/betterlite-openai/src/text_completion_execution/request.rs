@@ -96,7 +96,11 @@ pub(super) fn fim_request(
 }
 
 // Preserve insertion order inside header dictionaries across both typed boundaries.
-pub(super) fn convert<T: DeserializeOwned, S: Serialize>(data: &S) -> Result<T, CompletionFailure> {
+pub(super) fn convert<T, S>(data: &S) -> Result<T, CompletionFailure>
+where
+    T: DeserializeOwned,
+    S: Serialize,
+{
     serde_json::to_vec(data)
         .and_then(|bytes| serde_json::from_slice(&bytes))
         .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))
@@ -113,14 +117,10 @@ pub struct Parameters<'call> {
     pub defaults: DeploymentDropPolicy,
 }
 
-#[derive(Deserialize)]
-struct Controls {
-    drop_params: Option<Json>,
-    allowed_openai_params: Option<Vec<String>>,
-    additional_drop_params: Option<Vec<String>>,
-}
-
-pub(crate) fn usage<'de, D: Deserializer<'de>>(de: D) -> Result<Option<StreamOptions>, D::Error> {
+pub(crate) fn usage<'de, D>(de: D) -> Result<Option<StreamOptions>, D::Error>
+where
+    D: Deserializer<'de>,
+{
     #[derive(Deserialize)]
     struct View {
         stream_options: Option<Usage>,
@@ -182,20 +182,21 @@ pub async fn prepare(
     (scoped, extra): (&ScopedHeaders, Option<&ExtraHeaders>),
 ) -> Result<PreparedOptions, Error> {
     let provider = <&str>::from(config.provider);
-    let controls: Controls = convert(&fields)?;
+    let requested: Option<Vec<String>> = convert(&fields.get("additional_drop_params"))?;
     let defaults = &config.defaults.additional_drop_params;
-    let requested = controls.additional_drop_params.as_deref();
-    let paths = requested.unwrap_or(defaults);
+    let paths = requested.as_ref().unwrap_or(defaults);
     check_size("additional_drop_params", paths.iter().map(String::len))?;
+    let names: Option<Vec<String>> = convert(&fields.get("allowed_openai_params"))?;
+    let allowed = names.unwrap_or_default();
+    check_size("allowed_openai_params", allowed.iter().map(String::len))?;
+    let flag: Option<Json> = convert(&fields.get("drop_params"))?;
     let drop_params = DropParams {
         global: config.global_drop_params,
-        request: normalize_drop_params(controls.drop_params.as_ref())
+        request: normalize_drop_params(flag.as_ref())
             .or(config.defaults.drop_params)
             .unwrap_or(false),
     };
     let processed = preprocess(&mut fields, provider, paths);
-    let allowed = controls.allowed_openai_params.unwrap_or_default();
-    check_size("allowed_openai_params", allowed.iter().map(String::len))?;
     let input = processed.non_default_params;
     let mapped = config.map(input, drop_params, &allowed).await?;
     let specific = Extras {

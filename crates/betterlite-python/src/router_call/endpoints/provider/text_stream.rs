@@ -32,8 +32,10 @@ use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_tokenizer::count::request::Message;
 use std::{cell::Cell, mem, sync::Arc, time::Instant};
+
 mod assembly;
 mod duration;
+
 const ASYNC_CREATE: &str = "AsyncCompletions.create()";
 pub(super) struct Output {
     pub(super) complete: bool,

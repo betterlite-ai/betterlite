@@ -37,11 +37,7 @@ fn endpoint_native_text(#[case] allow_override: bool) {
 )]
 fn endpoint_text_mock(
     #[case] options: &str,
-    #[values(
-        "openai/gpt-3.5-turbo-instruct",
-        "text-completion-inception/mercury-coder"
-    )]
-    model: &str,
+    #[values(TEXT_MODEL, "text-completion-inception/mercury-coder")] model: &str,
 ) {
     let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
     let mut args = arguments(&format!(
@@ -165,6 +161,8 @@ fn endpoint_text_bad_session(#[case] model: &str) {
 
 const INVALID_AFFINITY: &str =
     r#"{"provider_affinity_header":"x-session","litellm_session_id":"bad\nsession"}"#;
+const TOOL_MOCK: &str = r#"{"tool_choice":"required","mock_response":"mocked"}"#;
+const LLAMA: &str = "fireworks_ai/llama-v3p1-8b-instruct";
 const LOCAL_MOCK: &str = r#"{"mock_response":"local"}"#;
 
 #[rstest]
@@ -177,9 +175,11 @@ const LOCAL_MOCK: &str = r#"{"mock_response":"local"}"#;
 )]
 #[case::chat("openai/gpt-4o", INVALID_AFFINITY, Some("BadRequestError"))]
 #[case::together_mock("together_ai/model", LOCAL_MOCK, None)]
-#[case::firerouter(
-    "fireworks_ai/firerouter/long-context",
-    r#"{"tool_choice":"required","mock_response":"local"}"#,
+#[case::firerouter("fireworks_ai/firerouter/long-context", TOOL_MOCK, None)]
+#[case::no_alias(LLAMA, TOOL_MOCK, Some("UnsupportedParamsError"))]
+#[case::alias(
+    LLAMA,
+    r#"{"base_model":"firerouter/long-context","tool_choice":"required","mock_response":"mocked"}"#,
     None
 )]
 #[case::prefixed(
