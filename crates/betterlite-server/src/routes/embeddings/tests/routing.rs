@@ -114,7 +114,7 @@ async fn assert_exhausted(live: &str, settings: &str, seconds: &str, retry_after
     assert!(message.contains(&format!(
         "Try again in {seconds} seconds. Passed model=emb."
     )));
-    assert!(message.contains("cooldown_list=[]"));
+    assert!(message.contains("pre-call-checks=false, cooldown_list=[]"));
     assert_eq!(error["type"], "rate_limit_error");
     assert_eq!(error.get("param"), Some(&JsonValue::Null));
     assert_eq!(error["code"], "429");
@@ -180,13 +180,16 @@ async fn named_group_minimum() {
         private("emb", "three"),
     ]
     .join("\n");
-    let state = catalog_state(PRIVATE, &format!("{named}\n{PRIVATE}"), "");
+    let settings = "router_settings: {enable_pre_call_checks: true}";
+    let state = catalog_state(PRIVATE, &format!("{named}\n{PRIVATE}"), settings);
     let runtime = state.token_limits.as_ref().unwrap();
     cool(runtime, "one", 37.0_f64).await;
     cool(runtime, "two", 29.0_f64).await;
     cool(runtime, "three", 41.0_f64).await;
     cool(runtime, "private", 11.0_f64).await;
     let message = exhausted(&state, "emb", "29", COOLING).await;
+    assert!(message.contains("All deployments for selected model are in cooldown."));
+    assert!(message.contains("Passed model=emb. pre-call-checks=true"));
     assert!(message.contains(r#"cooldown_list=["one", "two", "three", "private"]"#));
 }
 
@@ -362,17 +365,30 @@ async fn named_promotion_survives() {
     cool(runtime, "z1", 20.0_f64).await;
     fill(&writer, &ids[2..], None).await;
     exhausted(&reader, "emb", "11", COOLING).await;
+    let expiry = runtime
+        .cooldowns
+        .cooldowns
+        .local_expiries(&ids[..1])
+        .unwrap();
+    assert_eq!(expiry[0].unwrap().to_bits(), 14.0_f64.to_bits());
     exhausted(&reader, "emb", "11", COOLING).await;
 }
 
+#[rstest]
+#[case::full(999, "5", LIMITED)]
+#[case::overflow(1_000, "37", COOLING)]
 #[tokio::test]
-async fn oldest_reservation_is_released() {
-    let ids = large_ids(1_000);
+async fn oldest_reservation_is_released(
+    #[case] count: u16,
+    #[case] delay: &str,
+    #[case] kind: &str,
+) {
+    let ids = large_ids(count);
     let (_redis, reader, writer) = large_pool(&ids, Some("z0")).await;
     fill(&writer, &ids, None).await;
-    let message = exhausted(&reader, "emb", "37", COOLING).await;
+    let message = exhausted(&reader, "emb", delay, kind).await;
     // Every reservation freed by this reread makes the following miss eligible.
-    assert!(message.contains(r#""z1""#));
+    assert_eq!(message.contains(r#""z1""#), kind == COOLING);
     assert!(message.contains(r#""z800""#));
     assert!(message.contains(r#""a""#));
 }
