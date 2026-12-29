@@ -14,7 +14,7 @@ use betterlite_models::fetch_policy::retry::JitterSource;
 use betterlite_models::reload::CatalogService;
 use betterlite_models::reload::FetchLimits;
 use betterlite_models::reload::NoRuntimeRegistrations;
-use betterlite_models::reload::ReloadOutcome;
+use betterlite_models::reload::{ReloadOutcome, RuntimeRegistrations};
 use betterlite_models::source::{CatalogSnapshot, CatalogSource, CatalogStore};
 use chrono::Utc;
 use rand::rngs::{StdRng, SysError, SysRng};
@@ -172,17 +172,36 @@ pub fn catalog_source(
     })
 }
 
+// A router supplies its own store together with its callback. Offline callers have only a store.
+pub struct CatalogTarget {
+    pub current: Arc<CatalogStore>,
+    pub registrations: Arc<dyn RuntimeRegistrations>,
+}
+
+impl From<Arc<CatalogStore>> for CatalogTarget {
+    fn from(current: Arc<CatalogStore>) -> Self {
+        Self {
+            current,
+            registrations: Arc::new(NoRuntimeRegistrations),
+        }
+    }
+}
+
 // the one cost map service a pod reloads into, over the store the executor, Shared and the requests hold
 #[must_use]
-pub fn catalog_service(
+pub fn catalog_service<Target>(
     settings: &catalog_source::Settings,
-    current: Arc<CatalogStore>,
-) -> Arc<CatalogService> {
+    target: Target,
+) -> Arc<CatalogService>
+where
+    CatalogTarget: From<Target>,
+{
+    let destination = CatalogTarget::from(target);
     Arc::new(CatalogService {
         source: CatalogSource::from_settings(settings.local, &settings.url),
         bundled: Mutex::new(BundledCatalog::default()),
         clock: Arc::new(Utc::now),
-        registrations: Arc::new(NoRuntimeRegistrations),
-        current,
+        registrations: destination.registrations,
+        current: destination.current,
     })
 }

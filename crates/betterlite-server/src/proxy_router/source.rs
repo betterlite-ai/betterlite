@@ -3,7 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::resolution::{ResolutionContext, ResolutionError};
+use betterlite_models::resolution::ResolutionError;
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_router::catalog_queries::CatalogQueries;
 use betterlite_router::deployment_model_info::deployment_info::get_deployment_model_info;
@@ -15,6 +15,7 @@ use betterlite_router::model_group_info::error::GroupInfoError;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
 use betterlite_router::model_group_info::provider::ContextProviderResolver;
 use betterlite_router::model_group_info::sources::GroupSources;
+use betterlite_router_ports::proxy_router::construction::RouterCosts;
 use betterlite_router_ports::proxy_router::model_info::{
     InstalledRouter, RouterModelInfoLookup as _,
 };
@@ -59,8 +60,7 @@ pub(crate) fn model_group_info(
     cached_group_info(
         &queries,
         &installed.metadata(&catalog),
-        &installed.resolution,
-        router,
+        &installed.costs,
         model_group,
     )
 }
@@ -69,25 +69,24 @@ pub(crate) fn model_group_info(
 fn cached_group_info<Source>(
     queries: &CatalogQueries<'_>,
     metadata: &RouterMetadata<'_, '_, '_, Source>,
-    resolution: &ResolutionContext<'_>,
-    router: &ProxyRouter,
+    costs: &RouterCosts,
     model_group: &str,
 ) -> Result<Option<ModelGroupInfo>, GroupInfoError<ResolutionError>>
 where
     Source: ModelMetadataSource,
 {
+    let resolution = metadata.resolution;
     let providers = ContextProviderResolver { resolution };
-    let cost_map = router.cost_map_snapshot();
     let parameters = ChatParams {
         resolution,
-        cost_map: &cost_map,
+        cost_map: &costs.map,
     };
     let sources = GroupSources {
         deployment_info: metadata,
         providers: &providers,
         parameters: &parameters,
-        cost_map: &cost_map,
-        fast_mode_catalog: &router.fast_mode,
+        cost_map: &costs.map,
+        fast_mode_catalog: &costs.fast_mode,
     };
     let mut keys = ModelCostKeys::default();
     let answer = queries
