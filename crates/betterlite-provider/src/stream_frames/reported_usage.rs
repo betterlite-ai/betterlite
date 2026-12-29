@@ -198,8 +198,8 @@ impl Accumulator {
             logprobs: None,
         };
         if !finished.progress.sent_last_chunk {
-            let reason = finished.finish_reason.as_deref().unwrap_or("stop");
-            body.choices = vec![empty(Some(reason.to_owned()))];
+            let pending = finished.finish_reason.take();
+            body.choices = vec![empty(Some(pending.unwrap_or_else(|| String::from("stop"))))];
             frames.push(serde_json::from_slice(&serde_json::to_vec(&body)?)?);
         }
         if finished.omit_usage {
