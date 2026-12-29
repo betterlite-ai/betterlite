@@ -133,6 +133,10 @@ async fn native_content_sends_vertex_body_and_projects_citations() {
     .unwrap();
     assert_eq!(answer.response.wire, expected);
     assert_eq!(answer.status, 200);
+    check_generation_call(&fixture);
+}
+
+fn check_generation_call(fixture: &Fixture) {
     let calls = fixture.transport.seen();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].method, Method::POST);

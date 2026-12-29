@@ -71,10 +71,9 @@ impl Gateway {
         };
         let base = Some(call.api_base);
         let entry = Deployment::resolved(base, call.vertex_project, call.vertex_location, account)?;
-        let job = Job::List {
-            after: window.after.as_deref(),
-            limit: window.limit,
-        };
+        let after = window.after.as_deref();
+        let limit = window.limit;
+        let job = Job::List { after, limit };
         let Reply::Batches(page) = self.job(entry, job, None).await? else {
             return Err(NativeError::Unsupported);
         };
@@ -124,6 +123,7 @@ impl BatchCreateTransport for Gateway {
 impl BatchReadDispatch for Gateway {
     type Error = ReadFailure;
     async fn retrieve(&self, call: &Read) -> Result<BatchObject, ReadFailure> {
+        use VertexReadCredentials::{Path, ServiceAccount};
         let Read::VertexAi(input) = call else {
             return self.fallback.retrieve(call).await;
         };
@@ -131,7 +131,6 @@ impl BatchReadDispatch for Gateway {
             status: error.status(),
             message: error.to_string(),
         };
-        use VertexReadCredentials::{Path, ServiceAccount};
         let account = match &input.vertex_credentials {
             Some(Path(path)) => Some(path.expose_secret().to_owned()),
             Some(ServiceAccount(fields)) => {

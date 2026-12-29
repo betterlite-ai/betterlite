@@ -97,35 +97,35 @@ impl SearchConfig for Retrieval {
     fn validate_environment(&self, headers: Headers, _: &Params) -> Result<Headers, SearchError> {
         Ok(self.authenticated(headers))
     }
-    fn complete_url(&self, fields: &Params) -> Result<String, SearchError> {
+    fn complete_url(&self, litellm_params: &Params) -> Result<String, SearchError> {
         let params = self.deployment.params();
         let base = self.deployment.api_base.as_deref();
         let settings = VertexSettings::default();
         match self.backend {
             Backend::Rag => rag_auth::get_complete_url(base, params, &settings)
-                .map_err(|e| SearchError::Direct(DirectFailure(Box::new(e)))),
+                .map_err(|error| SearchError::Direct(DirectFailure(Box::new(error)))),
             Backend::Discovery => {
-                let options = VertexSearchOptions::from_params(fields).map_err(direct)?;
+                let options = VertexSearchOptions::from_params(litellm_params).map_err(direct)?;
                 discovery_auth::get_complete_url(base, params, &settings, &options).map_err(direct)
             }
         }
     }
     fn transform_search_request(
         &self,
-        req: SearchRequest<'_>,
+        request: SearchRequest<'_>,
     ) -> Result<PreparedSearch, SearchError> {
-        let query = match req.query {
+        let query = match request.query {
             SearchQuery::Text(text) => rag::SearchQuery::Text(text.clone()),
             SearchQuery::Sequence(parts) => rag::SearchQuery::Texts(parts.clone()),
         };
-        let details = &mut req.logging.model_call_details;
+        let details = &mut request.logging.model_call_details;
         let (url, raw) = match self.backend {
             Backend::Rag => {
                 let input = rag::SearchRequest {
-                    vector_store_id: req.vector_store_id,
+                    vector_store_id: request.vector_store_id,
                     query: &query,
-                    optional_params: req.optional_params,
-                    api_base: req.api_base,
+                    optional_params: request.optional_params,
+                    api_base: request.api_base,
                     params: self.deployment.params(),
                     settings: &VertexSettings::default(),
                 };
@@ -136,10 +136,10 @@ impl SearchConfig for Retrieval {
             Backend::Discovery => {
                 let input = discovery::SearchRequest {
                     query: &query,
-                    optional_params: req.optional_params,
-                    api_base: req.api_base,
-                    extra_body: req.extra_body,
-                    litellm_params: req.litellm_params,
+                    optional_params: request.optional_params,
+                    api_base: request.api_base,
+                    extra_body: request.extra_body,
+                    litellm_params: request.litellm_params,
                 };
                 let call = discovery::transform_search_request(&input, details).map_err(direct)?;
                 (call.url, call.body)
@@ -166,7 +166,7 @@ impl SearchConfig for Retrieval {
         let log = &logging.model_call_details;
         match self.backend {
             Backend::Rag => payload::transform_search_response(&reply, log)
-                .map_err(|e| SearchError::Direct(DirectFailure(Box::new(e)))),
+                .map_err(|error| SearchError::Direct(DirectFailure(Box::new(error)))),
             Backend::Discovery => hits::transform_search_response(&reply, log).map_err(direct),
         }
     }

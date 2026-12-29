@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::future::ready;
+use std::str;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -109,6 +110,10 @@ async fn metadata_and_delete_use_only_the_prepared_bucket() {
     };
     assert!(receipt.deleted);
     assert_eq!(receipt.id, ID);
+    check_metadata_calls(&fixture);
+}
+
+fn check_metadata_calls(fixture: &Fixture) {
     let calls = fixture.transport.seen();
     let [get, removal] = calls.as_slice() else {
         panic!("expected metadata followed by deletion");
@@ -266,7 +271,7 @@ async fn jsonl_upload_applies_the_classifier_and_row_bindings(
     ));
     assert_eq!(calls[0].authorization, "Bearer tok-uploader");
     assert_eq!(calls[0].billing.as_deref(), Some("upload"));
-    let sent = std::str::from_utf8(&calls[0].body).unwrap();
+    let sent = str::from_utf8(&calls[0].body).unwrap();
     if passthrough {
         assert_eq!(sent, original);
     } else {

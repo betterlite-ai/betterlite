@@ -85,7 +85,7 @@ impl CacheTransport for Scripted {
             billing: request
                 .headers
                 .get("x-goog-user-project")
-                .map(|v| v.to_str().unwrap().to_owned()),
+                .map(|value| value.to_str().unwrap().to_owned()),
             method: request.method,
             url: request.url.to_string(),
             query: request.query,

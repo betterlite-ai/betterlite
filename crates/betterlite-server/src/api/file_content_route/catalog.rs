@@ -79,8 +79,8 @@ impl CredentialSource for ConfigCatalog {
     }
 }
 
-pub(crate) fn vertex_fields(shared: &Shared, id: &str) -> Result<JsonObject, ProxyException> {
-    let unavailable = || failed(&"Vertex deployment no longer active");
+pub(crate) fn vertex_fields(shared: &Shared, id: &str) -> Result<JsonObject, Box<ProxyException>> {
+    let unavailable = || Box::new(failed(&"Vertex deployment no longer active"));
     let router = shared.router.get().ok_or_else(unavailable)?;
     let catalog = router.catalog_snapshot();
     if !catalog.id_index.contains_key(id) {
@@ -97,9 +97,9 @@ pub(crate) fn vertex_fields(shared: &Shared, id: &str) -> Result<JsonObject, Pro
     Ok(fields)
 }
 
-pub(crate) fn file_snapshot(shared: &Shared, trusted: &mut Trusted) -> Result<(), ProxyException> {
-    if let Some(id) = trusted.values.remove(SLOT) {
-        *trusted = trusted_snapshot(&vertex_fields(shared, id.expose_secret())?);
+pub(crate) fn file_pins(shared: &Shared, pins: &mut Trusted) -> Result<(), Box<ProxyException>> {
+    if let Some(id) = pins.values.remove(SLOT) {
+        *pins = trusted_snapshot(&vertex_fields(shared, id.expose_secret())?);
     }
     Ok(())
 }

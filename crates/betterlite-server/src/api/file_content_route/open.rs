@@ -26,7 +26,7 @@ use secrecy::SecretString;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use super::catalog::file_snapshot;
+use super::catalog::file_pins;
 use super::dispatch::{ContentDispatch, DispatchError};
 use super::ports::{ContentOpener, OpenCall, OpenFailure, OpenedContent};
 use crate::state::ServerState;
@@ -113,7 +113,7 @@ impl ProductionOpener {
 impl ContentOpener for ProductionOpener {
     async fn open(&self, mut call: OpenCall) -> Result<OpenedContent, OpenFailure> {
         if let Some(snapshot) = &mut call.trusted {
-            file_snapshot(&self.shared, snapshot)
+            file_pins(&self.shared, snapshot)
                 .map_err(|error| OpenFailure::Failure(error.to_string()))?;
         }
         let known_models = BTreeSet::new();

@@ -1,5 +1,5 @@
 use super::{Failure, ServerState, internal};
-use crate::api::file_content_route::catalog::file_snapshot;
+use crate::api::file_content_route::catalog::file_pins;
 use crate::api::managed_file_routes::native::vertex_file;
 use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, native_name};
 use crate::server::chat_setup::vertex_embedding::{media_clock, vertex_credential_cache};
@@ -29,9 +29,8 @@ use betterlite_prompts::media_metadata::{FileBody, FileData};
 use betterlite_provider::api::file_provider_selection::{self, FileProviderConfig};
 use betterlite_provider::bedrock_dispatch::runtime::user_urls;
 use betterlite_provider::vertex_dispatch::runtime::CatalogLookup;
-use betterlite_provider::vertex_service_dispatch::VertexServicePrepared;
 use betterlite_provider::vertex_service_dispatch::files::{
-    BatchRows, FileOperation, prepare_upload, thinking,
+    BatchRows, FileOperation, file_deployment, prepare_upload, thinking,
 };
 use betterlite_vertex::studio_files::RequestParams;
 use betterlite_vertex::{
@@ -137,6 +136,68 @@ impl FileWriteProviders for Providers<'_> {
     }
 }
 impl Providers<'_> {
+    async fn vertex(&self, upload: ConfigUpload<'_, Self>) -> Result<FileObject, Failure> {
+        let config = &self.0.config;
+        let shared = &self.0.shared;
+        let mut snapshot = upload.params.credentials.clone().unwrap_or_default();
+        file_pins(shared, &mut snapshot).map_err(internal)?;
+        let fields = Some(&snapshot);
+        let base = upload.api_base.map(str::to_owned);
+        let mut entry =
+            file_deployment(config, &shared.environment, fields, base).map_err(internal)?;
+        entry.storage.api_key = upload.api_key.cloned();
+        entry.storage.headers = upload.headers.into_iter().collect();
+        let data = upload.data.file;
+        let file = FileData::Tuple3 {
+            filename: data.filename,
+            content: FileBody::Bytes(data.data),
+            content_type: data.content_type,
+        };
+        let model = snapshot.values.get("model");
+        let request = FileRequest {
+            file: &file,
+            purpose: upload.data.purpose,
+            deployment_model: model.map(|key| key.expose_secret()),
+            passthrough: upload.params.passthrough.unwrap_or_default(),
+            custom_endpoint: entry.custom_endpoint,
+        };
+        let transport = &shared.client;
+        let tokens = &vertex_credential_cache(self.0);
+        let deps = GcsDeps { transport, tokens };
+        let operation = self.translate(request, deps).await?;
+        let task = vertex_file(&entry, operation, &upload.timeout, transport, tokens);
+        Ok(*task.await.map_err(files_error)?)
+    }
+    async fn translate<'file>(
+        &self,
+        request: FileRequest<'file>,
+        deps: GcsDeps<'_>,
+    ) -> Result<FileOperation<'file>, Failure> {
+        let config = &self.0.config;
+        let client = self.0.shared.client.clone();
+        let size = config.sections.image_url_download.max_download_size_mb;
+        let fetcher =
+            Fetcher::new(client, user_urls(config), size, media_clock()).map_err(internal)?;
+        let cache = &DualLocalCache::with_clock(media_clock()).map_err(internal)?;
+        let limits = ApiLimits::default();
+        let projection = BatchProjection { limits, cache };
+        let gcs = Some(deps);
+        let rows = BatchRows { projection, gcs };
+        let catalog = Arc::clone(&self.0.shared.model_cost.load().catalog);
+        let lookup = CatalogLookup { catalog };
+        let context = RowContext {
+            mappers: &rows,
+            fetcher: &fetcher,
+            capabilities: &lookup,
+            options: &OptionSettings::default(),
+            schema: &Settings::default(),
+            thinking: &thinking(self.0.executor.vertex_dispatch_settings.thinking),
+            support: &lookup,
+            modify_params: true,
+        };
+        let prepared = prepare_upload(request, Uuid::new_v4(), &context).await;
+        prepared.map_err(internal)
+    }
     async fn azure(&self, call: ProviderCall, data: &FileCreate) -> Result<FileObject, Failure> {
         let opened = Connection {
             settings: ClientSettings {
@@ -193,70 +254,5 @@ fn files_error(error: FilesError) -> Failure {
     Failure::Provider {
         status: details.status,
         message: details.message,
-    }
-}
-
-impl Providers<'_> {
-    async fn vertex(&self, upload: ConfigUpload<'_, Self>) -> Result<FileObject, Failure> {
-        let config = &self.0.config;
-        let shared = &self.0.shared;
-        let mut snapshot = upload.params.credentials.clone().unwrap_or_default();
-        file_snapshot(shared, &mut snapshot).map_err(internal)?;
-        let fields = Some(&snapshot);
-        let base = upload.api_base.map(str::to_owned);
-        let mut entry = VertexServicePrepared::files(config, &shared.environment, fields, base)
-            .map_err(internal)?;
-        entry.storage.api_key = upload.api_key.cloned();
-        entry.storage.headers = upload.headers.into_iter().collect();
-        let data = upload.data.file;
-        let file = FileData::Tuple3 {
-            filename: data.filename,
-            content: FileBody::Bytes(data.data),
-            content_type: data.content_type,
-        };
-        let model = snapshot.values.get("model");
-        let request = FileRequest {
-            file: &file,
-            purpose: upload.data.purpose,
-            deployment_model: model.map(|key| key.expose_secret()),
-            passthrough: upload.params.passthrough.unwrap_or_default(),
-            custom_endpoint: entry.custom_endpoint,
-        };
-        let transport = &shared.client;
-        let tokens = &vertex_credential_cache(self.0);
-        let deps = GcsDeps { transport, tokens };
-        let operation = self.translate(request, deps).await?;
-        let task = vertex_file(&entry, operation, &upload.timeout, transport, tokens);
-        Ok(*task.await.map_err(files_error)?)
-    }
-    async fn translate<'file>(
-        &self,
-        request: FileRequest<'file>,
-        deps: GcsDeps<'_>,
-    ) -> Result<FileOperation<'file>, Failure> {
-        let config = &self.0.config;
-        let client = self.0.shared.client.clone();
-        let size = config.sections.image_url_download.max_download_size_mb;
-        let fetcher =
-            Fetcher::new(client, user_urls(config), size, media_clock()).map_err(internal)?;
-        let cache = &DualLocalCache::with_clock(media_clock()).map_err(internal)?;
-        let limits = ApiLimits::default();
-        let projection = BatchProjection { limits, cache };
-        let gcs = Some(deps);
-        let rows = BatchRows { projection, gcs };
-        let catalog = Arc::clone(&self.0.shared.model_cost.load().catalog);
-        let lookup = CatalogLookup { catalog };
-        let context = RowContext {
-            mappers: &rows,
-            fetcher: &fetcher,
-            capabilities: &lookup,
-            options: &OptionSettings::default(),
-            schema: &Settings::default(),
-            thinking: &thinking(self.0.executor.vertex_dispatch_settings.thinking),
-            support: &lookup,
-            modify_params: true,
-        };
-        let prepared = prepare_upload(request, Uuid::new_v4(), &context).await;
-        prepared.map_err(internal)
     }
 }

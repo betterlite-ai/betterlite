@@ -1,4 +1,5 @@
-use super::{VertexServicePrepared as Deployment, files::Storage};
+use super::files::{Storage, file_deployment};
+use crate::api::file_provider_selection::FileProviderConfig;
 use betterlite_config::types::Config;
 use betterlite_core::api::batch_provider_cancel::http::sdk_timeout;
 use betterlite_core::api::file_content_stream::target::{
@@ -35,19 +36,22 @@ use secrecy::ExposeSecret as _;
 use std::{collections::BTreeMap, fmt::Display, future::ready, num::NonZeroUsize, sync::Arc};
 use uuid::Uuid;
 
-fn failure<E: Display>(error: E) -> FilesError {
+fn failure<E>(error: E) -> FilesError
+where
+    E: Display,
+{
     let status = StatusError::from_response(500, error.to_string().as_bytes());
     FilesError::Status(Box::new(status))
 }
 
-pub async fn download<Provider>(
+pub async fn download(
     config: &Config,
     env: &BTreeMap<String, String>,
     client: &ProxiedClient,
-    content: &GenericContent<'_, Provider, ()>,
+    content: &GenericContent<'_, FileProviderConfig, ()>,
     operation: ContentOperation<'_>,
 ) -> Result<ContentReply, FilesError> {
-    let entry = Deployment::files(config, env, content.trusted, None);
+    let entry = file_deployment(config, env, content.trusted, None);
     let storage = entry.map_err(failure)?.storage;
     let bucket = configured_bucket_name(&storage.buckets).map_err(failure)?;
     let http = PooledGcsClient {
@@ -55,7 +59,7 @@ pub async fn download<Provider>(
     };
     let auth = GoogleCloudAuth::default();
     let base = initialize(Arc::new(env.clone()), None, auth, http).map_err(failure)?;
-    let mut context = ConversionContext {
+    let mut conversion = ConversionContext {
         now: Timestamp::now().as_second(),
         ids: Box::new(Uuid::new_v4),
     };
@@ -67,23 +71,20 @@ pub async fn download<Provider>(
             chunk_size,
         } => (&request.file_id, chunk_size),
         ContentOperation::Buffered { request } => {
-            return buffered(&base, request, &storage, disabled, &mut context).await;
+            return buffered(&base, request, &storage, disabled, &mut conversion).await;
         }
     };
     let fallback = base.path_service_account.as_ref();
     let account = storage.account.as_ref().or(fallback);
     let url =
         read_url(id, &storage.buckets, &storage.trusted, ReadTarget::Content).map_err(failure)?;
-    let fields = construct_request_headers(&base, &bucket, account, None)
-        .await
-        .map_err(failure)?;
+    let fields = construct_request_headers(&base, &bucket, account, None).await;
     let timeout = sdk_timeout(&content.mode.timeout);
-    let headers = header_map(&fields).map_err(failure)?;
+    let headers = header_map(&fields.map_err(failure)?).map_err(failure)?;
     let mock = base.is_mock_mode.then_some(&base.client);
     let stream = open(client, &url, headers, timeout, mock).await?;
-    streamed(stream, &url, disabled, context, chunk_size)
-        .await
-        .map_err(|source| FilesError::Body { source })
+    let reply = streamed(stream, &url, disabled, conversion, chunk_size).await;
+    reply.map_err(|source| FilesError::Body { source })
 }
 
 async fn open(
@@ -143,13 +144,17 @@ pub async fn streamed(
     Ok(ContentReply::Streamed(Box::new(output)))
 }
 
-pub async fn buffered<Auth: VertexAuth + Clone, Http: GcsHttpClient>(
+pub async fn buffered<Auth, Http>(
     base: &GcsBucketBase<Auth, Http>,
     request: &FileContentRequest,
     storage: &Storage,
     disabled: bool,
     state: &mut ConversionContext,
-) -> Result<ContentReply, FilesError> {
+) -> Result<ContentReply, FilesError>
+where
+    Auth: VertexAuth + Clone,
+    Http: GcsHttpClient,
+{
     let account = storage.account.as_ref();
     let deployment = ReadDeployment {
         gcs_bucket_name: storage.buckets.deployment.clone().map(Json::Text),

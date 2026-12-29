@@ -40,7 +40,7 @@ use crate::api::managed_file_routes::native::{vertex_error, vertex_file};
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
 use crate::server::chat_setup::vertex_embedding::credential_parts;
 use crate::state::shared::Shared;
-use betterlite_provider::vertex_service_dispatch::{VertexServicePrepared, files::FileOperation};
+use betterlite_provider::vertex_service_dispatch::files::{FileOperation, file_deployment};
 use betterlite_vertex::token_cache::CredentialCache;
 use std::collections::BTreeMap;
 
@@ -161,8 +161,8 @@ impl FileReadDispatch for ServerReadDispatch {
                     && let ReadOperation::Retrieve { file_id } = operation =>
             {
                 let env = &self.environment;
-                let mut entry = VertexServicePrepared::files(&self.config, env, read.trusted, None)
-                    .map_err(|error| vertex_error(error.status(), error))?;
+                let mut entry = file_deployment(&self.config, env, read.trusted, None)
+                    .map_err(|error| vertex_error(error.status(), &error))?;
                 entry.storage.api_key = read.api_key;
                 entry.storage.headers = read.headers;
                 let metadata = FileOperation::Metadata(file_id);

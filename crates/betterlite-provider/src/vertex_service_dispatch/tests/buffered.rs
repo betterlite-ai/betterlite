@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,7 +28,7 @@ struct Bucket;
 
 #[async_trait]
 impl VertexAuth for Bucket {
-    type Error = Infallible;
+    type Error = io::Error;
     async fn ensure_access_token_async(
         &self,
         request: EnsureAccessToken,
@@ -39,7 +40,7 @@ impl VertexAuth for Bucket {
         })
     }
     fn ensure_access_token(&self, _request: EnsureAccessToken) -> Result<AccessToken, Self::Error> {
-        panic!("expected async authorization");
+        Err(io::Error::other("expected async authorization"))
     }
     fn get_token_and_url(&self, request: GetTokenAndUrl) -> Result<TokenAndUrl, Self::Error> {
         Ok(TokenAndUrl {

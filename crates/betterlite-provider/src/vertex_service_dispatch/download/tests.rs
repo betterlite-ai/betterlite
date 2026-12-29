@@ -31,7 +31,7 @@ use secrecy::SecretString;
 use url::ParseError;
 use uuid::Uuid;
 
-use super::{download, failure, open, streamed};
+use super::{FileProviderConfig, download, failure, open, streamed};
 
 fn client() -> ProxiedClient {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
@@ -62,7 +62,7 @@ async fn downloads_use_the_selected_bucket_and_mock_transport(
         values: BTreeMap::from([("gcs_bucket_name".to_owned(), SecretString::from("docs"))]),
     };
     let content = GenericContent {
-        config: (),
+        config: FileProviderConfig::VertexAi,
         params: ContentParams::default(),
         trusted: Some(&trusted),
         headers: BTreeMap::new(),

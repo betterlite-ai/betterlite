@@ -145,22 +145,7 @@ async fn gateway_lists_and_returns_the_job_after_cancellation() {
     let server = serve_each(Vec::from(answers)).unwrap();
     let base = format!("http://{}/v1", server.address);
     let services = gateway();
-    let window = BatchListWindow {
-        after: Some("page-2".to_owned()),
-        limit: Some(25),
-        timeout: Timeout::Seconds(10.0),
-    };
-    let listing = VertexBatchListCall {
-        api_base: base.clone(),
-        vertex_project: Some("proj-a".to_owned()),
-        vertex_location: Some("us-central1".to_owned()),
-        vertex_credentials: Some(ListCredentials::Path("lister".to_owned())),
-        max_retries: None,
-    };
-    let page = services.list(window, listing).await.unwrap();
-    assert_eq!(page.next_page_token, Some(Some("page-3".to_owned())));
-    assert_eq!(page.has_more, Some(true));
-    assert_eq!(page.data[0].id, "777");
+    check_listing(&services, &base).await;
     let request = BatchIdRequest {
         batch_id: Some("777".to_owned()),
         extra_headers: None,
@@ -194,4 +179,23 @@ async fn gateway_lists_and_returns_the_job_after_cancellation() {
     assert!(calls[2].line.starts_with("GET "));
     assert!(calls[2].line.contains("/777 "));
     assert!(calls[2].head.contains("Bearer tok-owner"));
+}
+
+async fn check_listing(services: &Gateway, base: &str) {
+    let window = BatchListWindow {
+        after: Some("page-2".to_owned()),
+        limit: Some(25),
+        timeout: Timeout::Seconds(10.0),
+    };
+    let listing = VertexBatchListCall {
+        api_base: base.to_owned(),
+        vertex_project: Some("proj-a".to_owned()),
+        vertex_location: Some("us-central1".to_owned()),
+        vertex_credentials: Some(ListCredentials::Path("lister".to_owned())),
+        max_retries: None,
+    };
+    let page = services.list(window, listing).await.unwrap();
+    assert_eq!(page.next_page_token, Some(Some("page-3".to_owned())));
+    assert_eq!(page.has_more, Some(true));
+    assert_eq!(page.data[0].id, "777");
 }

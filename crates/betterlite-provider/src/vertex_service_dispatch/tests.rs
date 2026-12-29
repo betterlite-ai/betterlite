@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
+use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_openai::api::batch_records::CreateBatchRequest;
 use betterlite_openai::batches::records::{BatchObject, BatchStatus};
 use betterlite_vertex::vertex_batch_create::error::VertexBatchCreateError;
@@ -18,7 +19,7 @@ use uuid::Uuid;
 
 use super::VertexServiceRequest;
 use super::batches::run_batch;
-use super::files::Storage;
+use super::files::{Storage, file_deployment};
 use super::native::ServiceOperation;
 use super::{BatchOperation, VertexServicePrepared, VertexServiceResult};
 use crate::operation::{OperationRequest, OperationResult};
@@ -335,7 +336,7 @@ fn registered_vertex_aliases_override_global_settings() {
         location: Some("us-central1".to_owned()),
         ..VertexSettings::default()
     };
-    let entry = VertexServicePrepared::configured(&settings, None, |key| {
+    let entry = VertexServicePrepared::configured(&settings, None, &|key| {
         fields.get(key).map(|value| (*value).to_owned())
     })
     .unwrap();
@@ -350,7 +351,6 @@ fn registered_vertex_aliases_override_global_settings() {
 #[test]
 fn gateway_storage_uses_only_the_selected_snapshot_and_environment() {
     use betterlite_config::loader::ConfigLoader;
-    use betterlite_models::controls::call_params::TrustedCredentials;
     use std::collections::BTreeMap;
     let defaults = ConfigLoader {
         lookup: BTreeMap::new(),
@@ -364,20 +364,8 @@ fn gateway_storage_uses_only_the_selected_snapshot_and_environment() {
             "fallback.json".to_owned(),
         ),
     ]);
-    let fields = TrustedCredentials {
-        values: [
-            ("vertex_project", "project"),
-            ("vertex_credentials", "account.json"),
-            ("bucket_name", "alias"),
-            ("gcs_bucket_name", "local"),
-            ("allow_legacy_cloud_file_ids", "true"),
-            ("custom_endpoint", "true"),
-        ]
-        .map(|(key, value)| (key.to_owned(), SecretString::from(value)))
-        .into_iter()
-        .collect(),
-    };
-    let selected = VertexServicePrepared::files(&defaults, &env, Some(&fields), None).unwrap();
+    let fields = storage_credentials();
+    let selected = file_deployment(&defaults, &env, Some(&fields), None).unwrap();
     assert_eq!(selected.project.as_deref(), Some("project"));
     assert_eq!(
         selected.credentials.unwrap().as_text(),
@@ -397,7 +385,27 @@ fn gateway_storage_uses_only_the_selected_snapshot_and_environment() {
     );
     assert!(selected.custom_endpoint);
     assert!(selected.storage.trusted.allows_legacy());
-    let other = VertexServicePrepared::files(&defaults, &env, None, None).unwrap();
+    let other = file_deployment(&defaults, &env, None, None).unwrap();
+    check_fallback(other);
+}
+
+fn storage_credentials() -> TrustedCredentials {
+    TrustedCredentials {
+        values: [
+            ("vertex_project", "project"),
+            ("vertex_credentials", "account.json"),
+            ("bucket_name", "alias"),
+            ("gcs_bucket_name", "local"),
+            ("allow_legacy_cloud_file_ids", "true"),
+            ("custom_endpoint", "true"),
+        ]
+        .map(|(key, value)| (key.to_owned(), SecretString::from(value)))
+        .into_iter()
+        .collect(),
+    }
+}
+
+fn check_fallback(other: VertexServicePrepared) {
     assert_eq!(other.project.as_deref(), Some("common"));
     assert!(other.credentials.is_none());
     assert_eq!(other.storage.buckets.environment.as_deref(), Some("global"));
@@ -470,7 +478,7 @@ model_list:
     let mut untrusted = JsonObject::from([(SLOT.to_owned(), Json::Text("0".to_owned()))]);
     let authorized = JsonObject::from([(SLOT.to_owned(), Json::Text("1".to_owned()))]);
     let snapshot = prepare_data_with_credentials(&mut untrusted, &authorized, None, true);
-    let entry = VertexServicePrepared::files(&config, &env, snapshot.as_ref(), None).unwrap();
+    let entry = file_deployment(&config, &env, snapshot.as_ref(), None).unwrap();
     assert!(untrusted.is_empty());
     assert_eq!(entry.project.as_deref(), Some("south"));
     assert_eq!(entry.credentials.unwrap().as_text(), Some("s.json"));

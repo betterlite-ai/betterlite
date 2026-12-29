@@ -218,10 +218,10 @@ pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteT
     failure.into_inner().map_or(result, Err)
 }
 
-fn vertex_failure<E: StdError + Send + Sync + 'static>(error: E) -> SdkError {
+fn vertex_failure(error: Box<dyn StdError + Send + Sync>) -> SdkError {
     SdkError::Search {
         provider: "vertex_ai".to_owned(),
-        source: SearchError::Direct(DirectFailure(Box::new(error))),
+        source: SearchError::Direct(DirectFailure(error)),
     }
 }
 
@@ -247,27 +247,27 @@ impl Arguments {
             (false, Some(Json::Object(fields))) if !fields.is_empty() => return Ok(None),
             _ => {}
         }
-        let base = if let Some(Json::Text(url)) = self.params.get("api_base") {
-            Some(url.clone())
-        } else {
-            None
-        };
-        let deployment = Deployment::configured(settings, base, |key| {
+        let base = self.params.get("api_base").and_then(|param| match param {
+            Json::Text(text) => Some(text.clone()),
+            Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => None,
+        });
+        let deployment = Deployment::configured(settings, base, &|key| {
             let value = registered?.get(key)?;
             let raw = value.as_str().map(str::to_owned);
             raw.or_else(|| value.is_object().then(|| value.to_string()))
         })
-        .map_err(vertex_failure)?;
+        .map_err(|error| vertex_failure(Box::new(error)))?;
         let cache = vertex_credential_cache(server);
         let auth = Retrieval::authorize(backend, deployment, &cache, &stores.studio.local);
-        Ok(Some(auth.await.map_err(vertex_failure)?))
+        let failed = |error| vertex_failure(Box::new(error));
+        auth.await.map(Some).map_err(failed)
     }
 
     #[rustfmt::skip]
     fn create_payload(&self, route: RouteType, tag: Tag, vertex: Option<&Retrieval>) -> Result<Option<Vec<u8>>, SdkError> {
         if matches!(route, RouteType::VectorStoreSearch) { return Ok(None); }
         if let Some(config) = vertex {
-            let corpus = config.corpus(&requested_create_params(&self.params)).map_err(vertex_failure)?;
+            let corpus = config.corpus(&requested_create_params(&self.params)).map_err(|error| vertex_failure(Box::new(error)))?;
             return Ok(Some(serde_json::to_vec(&corpus.body)?));
         }
         if !matches!(tag, Tag::Gemini) { return Ok(None); }

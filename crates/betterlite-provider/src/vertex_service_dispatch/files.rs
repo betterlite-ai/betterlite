@@ -73,11 +73,14 @@ pub enum PreparationError {
     TooLarge(usize),
 }
 
-pub async fn prepare_upload<'file, Fetch: RemoteMediaFetcher + Sync>(
+pub async fn prepare_upload<'file, Fetch>(
     request: FileRequest<'file>,
     id: Uuid,
     context: &RowContext<'_, BatchRows<'_>, Fetch>,
-) -> Result<FileOperation<'file>, PreparationError> {
+) -> Result<FileOperation<'file>, PreparationError>
+where
+    Fetch: RemoteMediaFetcher + Sync,
+{
     let chosen = select_upload(&request, &BatchJsonlFiles)?;
     let mime = chosen.content_type().unwrap_or("application/octet-stream");
     let content_type = HeaderValue::from_static(mime);
@@ -85,13 +88,9 @@ pub async fn prepare_upload<'file, Fetch: RemoteMediaFetcher + Sync>(
         SelectedUpload::Bytes(data) => data,
         SelectedUpload::Converted(file) | SelectedUpload::Passthrough(file) => {
             let limits = context.mappers.projection.limits;
-            let source = vertex_batch_upload(
-                file,
-                request.purpose.wire_name(),
-                &Json::Bool(request.passthrough),
-                context,
-                limits.max_event_bytes,
-            );
+            let purpose = request.purpose.wire_name();
+            let flag = Json::Bool(request.passthrough);
+            let source = vertex_batch_upload(file, purpose, &flag, context, limits.max_event_bytes);
             let mut chunks = pin!(source);
             let mut bytes = Vec::new();
             while let Some(chunk) = chunks.next().await {
@@ -127,12 +126,16 @@ impl FileOperation<'_> {
     }
 }
 
-pub async fn run_file<Transport: CacheTransport, Fetch>(
+pub async fn run_file<Transport, Fetch>(
     deployment: &VertexServicePrepared,
     operation: FileOperation<'_>,
     deadline: Duration,
     services: &Services<'_, Transport, Fetch>,
-) -> Result<VertexServiceResult, NativeError> {
+) -> Result<VertexServiceResult, NativeError>
+where
+    Transport: CacheTransport,
+    Fetch: Sync,
+{
     let (method, url, body) = operation.target(deployment)?;
     let request = EnvironmentRequest {
         headers: deployment.storage.headers.clone(),
@@ -160,37 +163,35 @@ pub async fn run_file<Transport: CacheTransport, Fetch>(
     let file = decode_vertex_file_metadata(&response.body, shape, services.local)?;
     Ok(VertexServiceResult::File(Box::new(file)))
 }
-impl VertexServicePrepared {
-    pub fn files(
-        config: &Config,
-        environment: &BTreeMap<String, String>,
-        credentials: Option<&TrustedCredentials>,
-        base: Option<String>,
-    ) -> Result<Self, NativeError> {
-        let mut fields = credentials.cloned().unwrap_or_default().values;
-        if let Some(slot) = fields.get(SLOT)
-            && let Ok(index) = slot.expose_secret().parse()
-            && let Some(pins) = deployment_fields(config, index)
-        {
-            fields.extend(trusted_snapshot(&pins).values);
-        }
-        let field = |key: &str| Some(fields.get(key)?.expose_secret().to_owned());
-        let settings = &config.sections.vertex_credential_sources;
-        let mut deployment = Self::configured(settings, base, field)?;
-        let legacy = "allow_legacy_cloud_file_ids";
-        let account = field("vertex_credentials")
-            .or_else(|| environment.get("VERTEXAI_CREDENTIALS").cloned());
-        deployment.storage.account = account.map(SecretString::from);
-        deployment.storage.buckets = BucketCandidates {
-            deployment: field("gcs_bucket_name"),
-            deployment_alias: field("bucket_name"),
-            batch_environment: environment.get(bucket::GCS_BATCH_BUCKET_ENV).cloned(),
-            environment: environment.get(bucket::GCS_BUCKET_ENV).cloned(),
-        };
-        let flag = field(legacy).map(|value| (legacy.to_owned(), TrustedValue::Text(value)));
-        deployment.storage.trusted = frozen_mapping(flag);
-        Ok(deployment)
+pub fn file_deployment(
+    config: &Config,
+    environment: &BTreeMap<String, String>,
+    credentials: Option<&TrustedCredentials>,
+    base: Option<String>,
+) -> Result<VertexServicePrepared, NativeError> {
+    let mut fields = credentials.cloned().unwrap_or_default().values;
+    if let Some(slot) = fields.get(SLOT)
+        && let Ok(index) = slot.expose_secret().parse()
+        && let Some(pins) = deployment_fields(config, index)
+    {
+        fields.extend(trusted_snapshot(&pins).values);
     }
+    let field = |key: &str| Some(fields.get(key)?.expose_secret().to_owned());
+    let settings = &config.sections.vertex_credential_sources;
+    let mut deployment = VertexServicePrepared::configured(settings, base, &field)?;
+    let legacy = "allow_legacy_cloud_file_ids";
+    let account =
+        field("vertex_credentials").or_else(|| environment.get("VERTEXAI_CREDENTIALS").cloned());
+    deployment.storage.account = account.map(SecretString::from);
+    deployment.storage.buckets = BucketCandidates {
+        deployment: field("gcs_bucket_name"),
+        deployment_alias: field("bucket_name"),
+        batch_environment: environment.get(bucket::GCS_BATCH_BUCKET_ENV).cloned(),
+        environment: environment.get(bucket::GCS_BUCKET_ENV).cloned(),
+    };
+    let flag = field(legacy).map(|value| (legacy.to_owned(), TrustedValue::Text(value)));
+    deployment.storage.trusted = frozen_mapping(flag);
+    Ok(deployment)
 }
 impl MinimalEffortSupport for CatalogLookup {
     fn disables_minimal(&self, model: &str) -> bool {
@@ -201,7 +202,8 @@ impl MinimalEffortSupport for CatalogLookup {
     }
 }
 
-pub fn thinking(settings: GeminiThinkingSettings) -> ThinkingSettings {
+#[must_use]
+pub const fn thinking(settings: GeminiThinkingSettings) -> ThinkingSettings {
     let [minimum, flash, pro, lite, low, medium, high, disable] = settings.budgets;
     ThinkingSettings {
         budgets: ThinkingBudgets {

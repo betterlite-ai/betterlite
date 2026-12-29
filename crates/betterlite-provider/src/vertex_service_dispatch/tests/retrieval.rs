@@ -5,7 +5,7 @@ use betterlite_core::api::vector_search_execution::config::{
     VectorStoreResponse,
 };
 use betterlite_core::api::vector_store_http_create_read::config::CreateReadConfig as _;
-use betterlite_core::api::vector_store_http_write::config::WriteParams;
+use betterlite_core::api::vector_store_http_write::config::{WriteConfig, WriteParams};
 use betterlite_models::decisions::Json;
 use betterlite_openai::vector_stores::Headers;
 use http::Response;
@@ -128,6 +128,10 @@ async fn corpus_creation_uses_rag_body_and_openai_response() {
         write.validate_environment(Headers::new(), &args)["Authorization"].expose_secret(),
         "Bearer tok-a"
     );
+    check_created_corpus(write);
+}
+
+fn check_created_corpus(write: &dyn WriteConfig) {
     let response = Response::new(
         br#"{"name":"projects/p/locations/us-central1/ragCorpora/9","display_name":"docs"}"#
             .to_vec(),

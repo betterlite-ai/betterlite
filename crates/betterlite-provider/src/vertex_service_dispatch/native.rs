@@ -67,7 +67,6 @@ pub enum NativeError {
     Content(#[from] NativeContentError),
     Headers(#[from] GoogleCountError),
     Operation(#[from] OperationError),
-    #[error("the Vertex request URL is invalid")]
     Url(#[from] url::ParseError),
     #[error("the Vertex request cannot be encoded")]
     Encode(#[from] serde_json::Error),
@@ -188,10 +187,10 @@ impl Deployment {
             storage: Storage::default(),
         })
     }
-    pub fn configured<Field: Fn(&str) -> Option<String>>(
+    pub fn configured(
         settings: &VertexSettings,
         base: Option<String>,
-        field: Field,
+        field: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, NativeError> {
         let pick = |key, alias| field(key).or_else(|| field(alias));
         let mut deployment = Self::resolved(
@@ -200,9 +199,8 @@ impl Deployment {
             pick("vertex_location", "vertex_ai_location").or_else(|| settings.location.clone()),
             pick("vertex_credentials", "vertex_ai_credentials"),
         )?;
-        deployment.credentials = deployment
-            .credentials
-            .or_else(|| settings.credentials.clone().map(Arc::new));
+        let fallback = || settings.credentials.clone().map(Arc::new);
+        deployment.credentials = deployment.credentials.or_else(fallback);
         deployment.custom_endpoint = field("custom_endpoint").as_deref() == Some("true");
         Ok(deployment)
     }
