@@ -37,6 +37,8 @@ pub(crate) struct SpeechCallInput<'call> {
     pub(crate) headers_supplied: bool,
     pub(crate) response_format: Option<String>,
     pub(crate) api_key: Option<SecretString>,
+    pub(crate) organization: Option<String>,
+    pub(crate) project: Option<String>,
     pub(crate) custom_llm_provider: Option<String>,
     pub(crate) options: SpeechOptions,
     pub(crate) timeouts: RequestTimeouts,
