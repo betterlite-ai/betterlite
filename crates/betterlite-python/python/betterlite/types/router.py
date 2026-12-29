@@ -188,7 +188,8 @@ def _price_model(info: dict[str, JsonValue], params: dict[str, JsonValue]) -> di
 def _organizations(params: dict[str, JsonValue]) -> Iterator[dict[str, JsonValue]]:
     match params.get("organization"):
         case list() as organizations:
-            yield from ({**params, "organization": name} for name in organizations)
+            for name in organizations:
+                yield {**params, "organization": name}
         case str() | int() | float() | dict() | None:
             yield params
 
@@ -255,8 +256,7 @@ class DeploymentCatalog:
             index.patterns = {key: index.patterns[key] for key in ordered}
 
     def _expand(self, entry: dict[str, JsonValue], generated: str | None) -> None:
-        group = _TEXT.validate_python(entry.pop("model_name"))
-        self.names.add(group)
+        self.names.add(group := _TEXT.validate_python(entry.pop("model_name")))
         params = _FIELDS.validate_python(entry.pop("litellm_params"))
         raw_info = entry.pop("model_info", None)
         info: dict[str, JsonValue] = {} if raw_info is None else _FIELDS.validate_python(raw_info)
