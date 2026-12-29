@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::pin::pin;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -841,7 +841,7 @@ fn live_constructor_cache_key_tracks_node_arguments_and_reference_names() {
     let args = RedisOverrides::default();
     let references = [("REDIS_URL".to_owned(), "SOURCE".to_owned())];
     let other = constructor_cache_key(&args, &references).unwrap();
-    let mut distinct = std::collections::BTreeSet::new();
+    let mut distinct = BTreeSet::new();
     for key in keys {
         assert_ne!(other, key);
         assert!(key.starts_with("async-redis-client-"));
