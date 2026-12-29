@@ -17,7 +17,8 @@ from betterlite._settings import sets
 from betterlite.exceptions import ModelNotMappedError
 from betterlite.types.utils.pricing import CustomPricingLiteLLMParams
 
-__all__ = ["CustomRoutingStrategyBase", *_router_types.__all__]
+__all__ = ["CustomRoutingStrategyBase"]
+__all__ += _router_types.__all__
 
 
 @with_config(ConfigDict(extra="allow"))
@@ -187,8 +188,7 @@ def _price_model(info: dict[str, JsonValue], params: dict[str, JsonValue]) -> di
 def _organizations(params: dict[str, JsonValue]) -> Iterator[dict[str, JsonValue]]:
     match params.get("organization"):
         case list() as organizations:
-            for name in organizations:
-                yield {**params, "organization": name}
+            yield from ({**params, "organization": name} for name in organizations)
         case str() | int() | float() | dict() | None:
             yield params
 

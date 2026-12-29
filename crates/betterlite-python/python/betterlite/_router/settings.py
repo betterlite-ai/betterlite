@@ -282,10 +282,9 @@ def settings_text(
         fields["default_litellm_params"] = defaults
     for name, value in values.items():
         default: _Setting = signature.parameters[name].default
-        if value is None or value == default:
-            continue
-        # Rust rejects callbacks by name. Python callbacks cannot cross the JSON boundary.
-        fields[name] = True if name in _CALLBACKS else value
+        if value is not None and value != default:
+            # Rust rejects callbacks by name. Python callbacks cannot cross the JSON boundary.
+            fields[name] = True if name in _CALLBACKS else value
     if betterlite.allowed_fails != _DEFAULT_ALLOWED_FAILS:
         fields["litellm_allowed_fails"] = betterlite.allowed_fails
     try:
@@ -293,7 +292,8 @@ def settings_text(
     except TypeError as error:
         key = "settings"
         try:
-            for key, item in fields.items():
+            for name, item in fields.items():
+                key = name
                 json.dumps(item, default=_model_value)
         except TypeError as cause:
             raise ValueError(f"Unsupported router setting {key}") from cause

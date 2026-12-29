@@ -175,8 +175,8 @@ def test_catalog_plain_settings() -> None:
     entry = reservation(None)
     entry["model_info"] = {"db_model": True}
     pinned: dict[str, JsonValue] = {**entry, "model_info": {"id": "pinned"}}
-    rows = [entry, pinned]
-    catalog = DeploymentCatalog(json.dumps({"model_list": rows}))
+    settings: dict[str, JsonValue] = {"model_list": [entry, pinned]}
+    catalog = DeploymentCatalog(json.dumps(settings))
     assert catalog.by_id == {reference_id(entry): 0, "pinned": 1}
-    text = json.dumps({"model_list": rows, "generated_ids": ["original", "unused"]})
-    assert DeploymentCatalog(text).by_id == {"original": 0, "pinned": 1}
+    settings["generated_ids"] = ["original", "unused"]
+    assert DeploymentCatalog(json.dumps(settings)).by_id == {"original": 0, "pinned": 1}
