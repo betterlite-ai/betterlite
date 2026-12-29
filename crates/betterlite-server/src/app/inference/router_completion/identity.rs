@@ -1,7 +1,6 @@
 pub(super) mod catalog;
 
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
@@ -56,15 +55,16 @@ pub(super) fn startup_ids(config: &Config) -> BTreeMap<String, StartupRow> {
 }
 
 // A live database row can replace a file row, but a file row can itself declare db_model.
-pub(super) fn startup_row(
-    startup: &BTreeMap<String, StartupRow>,
+pub(super) fn startup_row<'rows>(
+    startup: &'rows BTreeMap<String, StartupRow>,
     info: &JsonObject,
     group: &str,
     params: &JsonObject,
-) -> Option<(String, StartupRow)> {
+) -> Option<(&'rows str, StartupRow)> {
     let db_model = matches!(info.get("db_model"), Some(Json::Bool(true)));
     let key = catalog::row_key((text(info, "id")?, db_model), group, params)?;
-    startup.get(&key).copied().map(|row| (key, row))
+    let (stored, row) = startup.get_key_value(&key)?;
+    Some((stored, *row))
 }
 
 pub(super) const STARTUP_INDEX: &str = "_betterlite_startup_index";
@@ -92,11 +92,12 @@ impl ChatTarget {
         &self,
         deployment: &ChatDeployment,
         request: &JsonObject,
-    ) -> Result<Arc<ChatCalls>, TlsOverride> {
+    ) -> Result<(Arc<ChatCalls>, JsonObject), TlsOverride> {
         let id = &deployment.model_id;
         let shared = &self.client.calls;
+        let mut bedrock = JsonObject::new();
         if !request.contains_key(STARTUP_INDEX) {
-            return Ok(Arc::clone(shared));
+            return Ok((Arc::clone(shared), bedrock));
         }
         let index = position(request);
         let root = &shared.executor.client;
@@ -112,18 +113,32 @@ impl ChatTarget {
         let unique = index.is_some() && variant.is_none() && !root.network_mock;
         let overrides = changed.is_some() || legacy.is_some() || key.is_some();
         if unique && !overrides && !request.contains_key("mock_timeout") {
-            return Ok(Arc::clone(shared));
+            return Ok((Arc::clone(shared), bedrock));
         }
         let client = self.attempt_client(variant.or(configured), changed).await?;
         let mock = self.selected_mock(key.as_ref().unwrap_or(id), index);
-        let mut calls = isolated(shared, client, mock, legacy, key);
-        if calls.bedrock_key.is_some() {
-            calls.bedrock_params = AUTHENTICATION_PARAMS
+        if key.is_some() {
+            let defaults = &deployment.drop_policy.additional_drop_params;
+            let drops = request.get("additional_drop_params");
+            bedrock = AUTHENTICATION_PARAMS
                 .into_iter()
-                .filter_map(|name| Some((name.to_owned(), request.get(name)?.clone())))
+                .filter_map(|field| {
+                    let name = field.to_owned();
+                    let dropped = name.ends_with("_endpoint")
+                        && if let Some(Json::List(fields)) = drops {
+                            fields.contains(&Json::Text(name.clone()))
+                        } else {
+                            defaults.contains(&name)
+                        };
+                    let value = dropped
+                        .then_some(&Json::Null)
+                        .or_else(|| request.get(&name))?;
+                    Some((name, value.clone()))
+                })
                 .collect();
         }
-        Ok(Arc::new(calls))
+        let calls = isolated(shared, client, mock, legacy, key);
+        Ok((Arc::new(calls), bedrock))
     }
 
     fn selected_mock(&self, id: &str, index: Option<usize>) -> MockSettings {
@@ -131,7 +146,7 @@ impl ChatTarget {
         let response = answer.map(|mock| (id.to_owned(), mock.clone()));
         MockSettings {
             responses: response.into_iter().collect(),
-            mock_timeouts: BTreeSet::new(),
+            mock_timeouts: Default::default(),
             usage: self.rows.mocks.usage,
             permission: self.client.calls.executor.mock.permission,
         }
@@ -235,7 +250,6 @@ fn isolated(
         anthropic: Arc::clone(&shared.anthropic),
         owns_bedrock: shared.owns_bedrock,
         bedrock_key,
-        bedrock_params: JsonObject::new(),
         regional: Arc::clone(&shared.regional),
         self_hosted: Arc::clone(&shared.self_hosted),
         subscription: Arc::clone(&shared.subscription),

@@ -906,14 +906,14 @@ async fn selected_mock_has_its_own_reply_and_tls_client() {
     request.extend(timed_attempt(&router, first, "30.0"));
     let chat = target(&state);
     let row = &state.executor.deployments[0];
-    let calls = chat.picker.attempt_calls(row, &request).await.unwrap();
+    let (calls, _) = chat.picker.attempt_calls(row, &request).await.unwrap();
     let clients = &state.executor.client.deployments;
     assert!(Arc::ptr_eq(
         &calls.executor.client.deployments,
         &clients["control"].deployments
     ));
     request.insert("ssl_verify".to_owned(), Json::Bool(true));
-    let verified = chat.picker.attempt_calls(row, &request).await.unwrap();
+    let (verified, _) = chat.picker.attempt_calls(row, &request).await.unwrap();
     assert!(!Arc::ptr_eq(
         &verified.executor.client.deployments,
         &clients["control"].deployments

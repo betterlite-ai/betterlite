@@ -2,12 +2,13 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::serve;
+use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_provider::bedrock_dispatch::BedrockChat;
@@ -23,7 +24,7 @@ use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
-use betterlite_sdk::router_completion::types::{Deployment, Selection};
+use betterlite_sdk::router_completion::types::{AsyncAnswer, Deployment, Selection};
 use rstest::rstest;
 use serde_json::Number;
 
@@ -440,29 +441,21 @@ router_settings: {num_retries: 0}";
 async fn live_bedrock_uses_its_runtime_and_sts_endpoints() {
     let runtime = answering();
     let other = answering();
-    let xml = "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIAFIXTURE</AccessKeyId><SecretAccessKey>assumed-secret</SecretAccessKey><SessionToken>assumed-token</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>";
-    let sts = serve(
-        reply("200 OK", &[("content-type", "text/xml")], xml),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let source = "model_list:
-  - model_name: chat
-    model_info: {id: shared}
-    litellm_params: {model: openai/gpt-4o, mock_response: startup}
-router_settings: {num_retries: 0}";
+    let sts = assume_role_fixture();
     let alternate = format!("http://{}", other.address);
     let environment = BTreeMap::from([
         ("AWS_BEDROCK_RUNTIME_ENDPOINT".to_owned(), alternate.clone()),
         ("AWS_STS_ENDPOINT".to_owned(), alternate.clone()),
     ]);
-    let state = state_from(source, &environment);
-    assert!(install_router(&state, false));
-    let router = router_completion(&state).unwrap().completion;
-    upsert(
-        &state.shared.router,
-        live_bedrock_role(runtime.address, sts.address),
+    let state = bedrock_live_state(
+        &environment,
+        live_bedrock_role(
+            "bedrock/chat_completions/test",
+            runtime.address,
+            sts.address,
+        ),
     );
+    let router = router_completion(&state).unwrap().completion;
     let mut request = named_request("live");
     let injected = Json::Text(alternate);
     request.insert("aws_bedrock_runtime_endpoint".to_owned(), injected.clone());
@@ -478,16 +471,232 @@ router_settings: {num_retries: 0}";
     assert!(matches!(other.finish(), Err(FixtureError::NoRequest)));
 }
 
-fn live_bedrock_role(runtime: SocketAddr, sts: SocketAddr) -> DeploymentSpec {
+fn assume_role_fixture() -> Serving {
+    let xml = "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIAFIXTURE</AccessKeyId><SecretAccessKey>assumed-secret</SecretAccessKey><SessionToken>assumed-token</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>";
+    serve(
+        reply("200 OK", &[("content-type", "text/xml")], xml),
+        Duration::ZERO,
+    )
+    .unwrap()
+}
+
+fn live_bedrock_role(model: &str, runtime: SocketAddr, sts: SocketAddr) -> DeploymentSpec {
     let params = format!(
-        r#"{{"model":"bedrock/chat_completions/test","aws_region_name":"us-east-1","aws_access_key_id":"base-access","aws_secret_access_key":"base-secret","aws_role_name":"arn:aws:iam::123456789012:role/test","aws_session_name":"live","aws_bedrock_runtime_endpoint":"http://{runtime}","aws_sts_endpoint":"http://{sts}"}}"#
+        r#"{{"model":"{model}","aws_region_name":"us-east-1","aws_access_key_id":"base-access","aws_secret_access_key":"base-secret","aws_role_name":"arn:aws:iam::123456789012:role/test","aws_session_name":"live","aws_bedrock_runtime_endpoint":"http://{runtime}","aws_sts_endpoint":"http://{sts}"}}"#
     );
+    live_bedrock_spec(&params)
+}
+
+fn live_bedrock_spec(params: &str) -> DeploymentSpec {
+    let info = r#"{"id":"shared","db_model":true}"#;
     DeploymentSpec {
         model_name: "live".to_owned(),
-        model_info: serde_json::from_str(r#"{"id":"shared","db_model":true}"#).unwrap(),
-        litellm_params: serde_json::from_str(&params).unwrap(),
+        model_info: serde_json::from_str(info).unwrap(),
+        litellm_params: serde_json::from_str(params).unwrap(),
         extra: RequestMap::new(),
     }
+}
+
+fn bedrock_live_state(
+    environment: &BTreeMap<String, String>,
+    spec: DeploymentSpec,
+) -> Arc<ServerState> {
+    let source = "model_list:
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, mock_response: startup}
+router_settings: {num_retries: 0}";
+    let state = state_from(source, environment);
+    assert!(install_router(&state, false));
+    upsert(&state.shared.router, spec);
+    state
+}
+
+fn live_bedrock_bearer_row(model: &str, endpoint: SocketAddr) -> DeploymentSpec {
+    let params = format!(
+        r#"{{"model":"{model}","api_key":"live-key","aws_region_name":"us-east-1","aws_bedrock_runtime_endpoint":"http://{endpoint}"}}"#
+    );
+    live_bedrock_spec(&params)
+}
+
+#[rstest]
+#[case::deployment_key(true)]
+#[case::environment_key(false)]
+#[tokio::test]
+async fn live_converse_stream_uses_the_selected_endpoint(#[case] deployment_key: bool) {
+    let selected = serve(
+        reply(
+            "200 OK",
+            &[("content-type", "application/vnd.amazon.eventstream")],
+            "",
+        ),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let environment = answering();
+    let caller = answering();
+    let mut variables = BTreeMap::from([
+        ("AWS_REGION_NAME".to_owned(), "us-east-1".to_owned()),
+        (
+            "AWS_BEDROCK_RUNTIME_ENDPOINT".to_owned(),
+            format!("http://{}", environment.address),
+        ),
+    ]);
+    let mut spec = live_bedrock_bearer_row("bedrock/converse/test", selected.address);
+    if !deployment_key {
+        spec.litellm_params.shift_remove("api_key");
+        variables.insert("AWS_BEARER_TOKEN_BEDROCK".to_owned(), "live-key".to_owned());
+    }
+    let state = bedrock_live_state(&variables, spec);
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = named_request("live");
+    request.insert("stream".to_owned(), Json::Bool(true));
+    request.insert(
+        "aws_bedrock_runtime_endpoint".to_owned(),
+        Json::Text(format!("http://{}", caller.address)),
+    );
+    let AsyncAnswer::Stream(mut stream) = router.acompletion(request, None, None).await.unwrap()
+    else {
+        panic!("expected a Converse stream");
+    };
+    stream.close().await;
+    let sent = selected.finish().unwrap();
+    assert_eq!(sent.line, "POST /model/test/converse-stream HTTP/1.1");
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer live-key")
+    );
+    assert!(matches!(environment.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(caller.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::configured(false)]
+#[case::api_base(true)]
+#[tokio::test]
+async fn live_mantle_uses_the_selected_endpoint(#[case] api_base: bool) {
+    let body = r#"{"id":"mantle-answer","type":"message","model":"anthropic.claude-mythos-preview","role":"assistant","content":[{"type":"text","text":"hello"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":2}}"#;
+    let selected = serve(
+        reply("200 OK", &[("content-type", "application/json")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let environment = answering();
+    let ignored = answering();
+    let endpoint = if api_base {
+        ignored.address
+    } else {
+        selected.address
+    };
+    let mut spec =
+        live_bedrock_bearer_row("bedrock/mantle/anthropic.claude-mythos-preview", endpoint);
+    spec.litellm_params.insert(
+        "aws_bedrock_runtime_endpoint".to_owned(),
+        Json::Text(format!("http://{endpoint}/v1")),
+    );
+    if api_base {
+        spec.litellm_params.insert(
+            "api_base".to_owned(),
+            Json::Text(format!("http://{}", selected.address)),
+        );
+    }
+    let variables = BTreeMap::from([(
+        "BEDROCK_MANTLE_API_BASE".to_owned(),
+        format!("http://{}", environment.address),
+    )]);
+    let state = bedrock_live_state(&variables, spec);
+    let router = router_completion(&state).unwrap().completion;
+    router
+        .acompletion(named_request("live"), None, None)
+        .await
+        .unwrap();
+    let sent = selected.finish().unwrap();
+    let prefix = if api_base { "" } else { "/v1" };
+    assert_eq!(
+        sent.line,
+        format!("POST {prefix}/anthropic/v1/messages HTTP/1.1")
+    );
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer live-key")
+    );
+    assert!(matches!(environment.finish(), Err(FixtureError::NoRequest)));
+    assert!(matches!(ignored.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[rstest]
+#[case::deployment_drops(true, false)]
+#[case::caller_clears_drops(true, true)]
+#[case::startup_drops(false, false)]
+#[tokio::test]
+async fn converse_drops_configured_endpoints(#[case] live: bool, #[case] clear_drops: bool) {
+    let body = r#"{"output":{"message":{"role":"assistant","content":[{"text":"hello"}]}},"stopReason":"end_turn","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}"#;
+    let runtime = serve(
+        reply("200 OK", &[("content-type", "application/json")], body),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let sts = assume_role_fixture();
+    let unused = answering();
+    let (environment, configured) = if clear_drops {
+        (
+            (unused.address, unused.address),
+            (runtime.address, sts.address),
+        )
+    } else {
+        (
+            (runtime.address, sts.address),
+            (unused.address, unused.address),
+        )
+    };
+    let variables = BTreeMap::from([
+        (
+            "AWS_BEDROCK_RUNTIME_ENDPOINT".to_owned(),
+            format!("http://{}", environment.0),
+        ),
+        (
+            "AWS_STS_ENDPOINT".to_owned(),
+            format!("http://{}", environment.1),
+        ),
+    ]);
+    let mut spec = live_bedrock_role("bedrock/converse/test", configured.0, configured.1);
+    let fields =
+        serde_json::from_str(r#"["aws_bedrock_runtime_endpoint","aws_sts_endpoint"]"#).unwrap();
+    spec.litellm_params
+        .insert("additional_drop_params".to_owned(), fields);
+    let state = if live {
+        bedrock_live_state(&variables, spec)
+    } else {
+        spec.litellm_params
+            .shift_remove("aws_bedrock_runtime_endpoint");
+        let params = serde_json::to_string(&spec.litellm_params).unwrap();
+        let source = format!(
+            "model_list:\n  - model_name: live\n    litellm_params: {params}\nrouter_settings: {{num_retries: 0}}"
+        );
+        let state = state_from(&source, &variables);
+        assert!(install_router(&state, false));
+        state
+    };
+    let router = router_completion(&state).unwrap().completion;
+    let mut request = named_request("live");
+    if !live {
+        request.insert("aws_access_key_id".to_owned(), Json::Null);
+    }
+    if clear_drops {
+        request.insert("additional_drop_params".to_owned(), Json::List(Vec::new()));
+    }
+    router.acompletion(request, None, None).await.unwrap();
+    let sent = runtime.finish().unwrap();
+    assert_eq!(sent.line, "POST /model/test/converse HTTP/1.1");
+    assert!(
+        sent.head
+            .to_ascii_lowercase()
+            .contains("x-amz-security-token: assumed-token")
+    );
+    assert!(sts.finish().unwrap().body.contains("Action=AssumeRole"));
+    assert!(matches!(unused.finish(), Err(FixtureError::NoRequest)));
 }
 
 #[tokio::test]

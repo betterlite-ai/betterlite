@@ -28,7 +28,7 @@ pub(super) async fn stage(
         return nova(deployment).await;
     }
     // the reads are chosen and the secrets cloned before the await, since bedrock() borrows the whole deployment
-    let (secrets, reads) = {
+    let (secrets, mut reads) = {
         // a deployment without its Bedrock runtime reads nothing, so prepare answers the unavailable error as before
         let Ok((shared, runtime, index)) = deployment.bedrock() else {
             return Ok(());
@@ -44,41 +44,41 @@ pub(super) async fn stage(
         };
         (shared.secrets.clone(), reads)
     };
+    let endpoint: Option<String> = setting(None, "aws_bedrock_runtime_endpoint", None)?;
+    if let Some(url) = endpoint.as_ref().filter(|url| !url.is_empty()) {
+        if reads.contains(&AwsRead::MantleApiBase) {
+            deployment.api_base.clone_from(url);
+        }
+        reads.retain(|read| !matches!(read, AwsRead::RuntimeEndpoint | AwsRead::MantleApiBase));
+    }
     let mut environment = read_environment(&secrets, &reads)
         .await
         .map_err(|error| provider_error(500, error))?;
-    environment.runtime_endpoint = setting(
-        None,
-        "aws_bedrock_runtime_endpoint",
-        environment.runtime_endpoint,
-    )?;
+    environment.runtime_endpoint = endpoint.or(environment.runtime_endpoint);
     deployment.aws_environment = Some(environment);
     Ok(())
 }
 
-pub(super) fn setting<T>(
+pub(super) fn setting<T: DeserializeOwned>(
     chat: Option<&ChatOperation>,
     field: &'static str,
     configured: Option<T>,
-) -> Result<Option<T>, OperationError>
-where
-    T: DeserializeOwned,
-{
+) -> Result<Option<T>, OperationError> {
     let invalid = |source| rejected(AuthError::Field { field, source });
     let routed = ROUTED_BEDROCK
-        .try_with(|params| params.get(field).map(serde_json::to_value))
-        .ok()
-        .flatten()
-        .transpose()
-        .map_err(invalid)?;
+        .try_with(|params| params.get(field).map(serde_json::to_value).transpose())
+        .unwrap_or(Ok(None))
+        .map_err(invalid)?
+        .filter(|_| chat.is_some() || field.ends_with("_endpoint"));
     let value = routed
         .as_ref()
         .or_else(|| chat.and_then(|call| call.request.passthrough.get(field)));
-    let supplied = value
-        .map(Option::deserialize)
-        .transpose()
-        .map_err(invalid)?;
-    Ok(supplied.flatten().or(configured))
+    match value {
+        Some(raw) if field == "aws_sts_endpoint" || !raw.is_null() => {
+            Option::deserialize(raw).map_err(invalid)
+        }
+        Some(_) | None => Ok(configured),
+    }
 }
 
 pub(super) fn settings(input: &Inputs<'_>) -> Result<AwsSettings, OperationError> {

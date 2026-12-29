@@ -117,12 +117,10 @@ impl DeploymentClients for TimedClients {
     fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
         self.inner.update(deployment, request)?;
         // B303 keeps credentials on the selected upstream even when a caller supplies another URL.
-        request.retain(|name, _| {
-            !matches!(
-                name.as_str(),
-                "api_base" | "base_url" | "aws_bedrock_runtime_endpoint" | "aws_sts_endpoint"
-            )
-        });
+        request.shift_remove("api_base");
+        request.shift_remove("base_url");
+        request.shift_remove("aws_bedrock_runtime_endpoint");
+        request.shift_remove("aws_sts_endpoint");
         let stream = matches!(request.get("stream"), Some(Json::Bool(true)));
         let current = self.inner.source.current()?;
         let index = selection(&self.startup, &current, deployment, request);
@@ -172,7 +170,7 @@ impl ChatTarget {
         &self,
         deployment: &ChatDeployment,
         request: &RequestMap,
-    ) -> Result<Arc<ChatCalls>, CallError> {
+    ) -> Result<(Arc<ChatCalls>, RequestMap), CallError> {
         let (message, provider) = if matches!(request.get("mock_timeout"), Some(Json::Bool(true))) {
             sleep(deployment.timeout).await;
             (CompletionRequestError::MockTimeout.to_string(), "openai")

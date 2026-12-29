@@ -33,7 +33,7 @@ pub(in crate::app::inference::router_completion) fn installed_rows(
             continue;
         };
         if spec.model_name == row.model_name && row.litellm_params.model.as_ref() == Some(model) {
-            ids.insert(id, loaded);
+            ids.insert(id.to_owned(), loaded);
         }
     }
     ids

@@ -1,5 +1,5 @@
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
-use betterlite_provider::bedrock_dispatch::gateway::{ROUTED_BEDROCK, frame_bytes};
+use betterlite_provider::bedrock_dispatch::gateway::frame_bytes;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -16,7 +16,6 @@ use betterlite_error::envelope::{ErrorObject, ErrorResponse, WireField};
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_logging::logging_state::LoggingState;
 use betterlite_models::controls::control_options::ControlOptions;
-use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
 use betterlite_openai::chat::{ChatRequest, RequestError, client_mock};
@@ -52,7 +51,6 @@ pub(crate) struct ChatCalls {
     pub(crate) anthropic: Arc<AnthropicRuntime>,
     pub(crate) owns_bedrock: bool,
     pub(crate) bedrock_key: Option<String>,
-    pub(crate) bedrock_params: JsonObject,
     pub(crate) regional: Arc<RegionalRuntime>,
     pub(crate) self_hosted: Arc<SelfHostedRuntime>,
     pub(crate) subscription: Arc<SubscriptionRuntime>,
@@ -80,7 +78,6 @@ impl ChatCalls {
         Ok(Self {
             owns_bedrock: Arc::ptr_eq(&state.executor, &executor),
             bedrock_key: None,
-            bedrock_params: JsonObject::new(),
             executor,
             counter: Arc::new(counter),
             anthropic: state.anthropic_runtime.runtime.clone()?,
@@ -129,17 +126,15 @@ impl ChatCall for ChatCalls {
         if let Some(key) = &self.bedrock_key {
             call.deployment.model_id.clone_from(key);
         }
-        let answering = answer_chat(
+        let (result, upstream_headers, upstream_time) = answer_chat(
             &self.executor,
             call.request,
             &call.deployment,
             control,
             self.runtimes(call.logging),
-        );
-        let (result, upstream_headers, upstream_time) = ROUTED_BEDROCK
-            .scope(self.bedrock_params.clone(), answering)
-            .await
-            .map_err(chat_failure)?;
+        )
+        .await
+        .map_err(chat_failure)?;
         if let OperationResult::BedrockChat(BedrockChatResult::Complete(body)) = result {
             #[rustfmt::skip]
             return Ok(ChatCompletionAnswer{body,upstream_headers,upstream_time});

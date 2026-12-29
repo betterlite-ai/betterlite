@@ -8,6 +8,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::params::{ParameterError, ParameterMapping};
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest, ResolvedModel, resolve};
 use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_provider::bedrock_dispatch::gateway::ROUTED_BEDROCK;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_setup::function_setup::environment::{
@@ -191,8 +192,8 @@ impl ChatTarget {
     ) -> Result<CallOutcome, CallError> {
         let deployment = self.pick(&request)?;
         let started = Instant::now();
-        let calls = self.bounded_calls(&deployment, &request).await?;
-        request.retain(|name, _| name != STARTUP_INDEX && !calls.bedrock_params.contains_key(name));
+        let (calls, bedrock) = self.bounded_calls(&deployment, &request).await?;
+        request.retain(|name, _| name != STARTUP_INDEX && !bedrock.contains_key(name));
         let usage = calls.executor.mock.usage;
         let bridge = self.client.bridge();
         let deadline = Deadline(deployment.timeout.saturating_sub(started.elapsed()));
@@ -216,10 +217,11 @@ impl ChatTarget {
             }
             Leg::Blocking => &inner,
         };
-        match attempt {
-            Attempt::Call => target.call(request, logging).await,
-            Attempt::Retry => target.retry(request, logging).await,
-        }
+        let dispatch = match attempt {
+            Attempt::Call => target.call(request, logging),
+            Attempt::Retry => target.retry(request, logging),
+        };
+        ROUTED_BEDROCK.scope(bedrock, dispatch).await
     }
 
     pub(super) async fn direct(
