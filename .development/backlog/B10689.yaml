@@ -2,7 +2,7 @@ id: B10689
 milestone: R2 bug fixes
 title: "Preserve embedding wildcard models and deployment identity through selection"
 status: todo
-depends_on: [B10654]
+depends_on: [B10654, B10690]
 file: tasks/B10689-embedding-wildcards.yaml
 covers: []
 parent: null
