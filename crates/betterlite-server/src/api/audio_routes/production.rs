@@ -123,19 +123,19 @@ impl<Context: AudioContext> AudioCalls for ProductionCalls<Context> {
         let (executor, state) = self.executor.resources();
         let deployment = pick_deployment(executor, call.model).map_err(call_failure)?;
         let attempt = match cached::lookup(&self.cache, state, deployment, &call).await {
-            Lookup::Hit(served) => return Ok(*served),
+            Lookup::Hit(cached_response) => return Ok(*cached_response),
             Lookup::Call(attempt) => attempt,
         };
         let data = call.data;
-        let mut served = self
+        let mut transcript = self
             .provider_transcription(deployment, call, key.as_ref())
             .await?;
         if let Some(list) = &deployment.request_params.guardrails {
             let server = state.ok_or_else(|| unsupported(deployment))?;
-            served = guardrails::scan(server, list, data, served).await?;
+            transcript = guardrails::scan(server, list, data, transcript).await?;
         }
-        cached::store(attempt.as_deref(), &served);
-        Ok(served)
+        cached::store(attempt.as_deref(), &transcript);
+        Ok(transcript)
     }
 }
 impl<Context> ProductionCalls<Context> {
