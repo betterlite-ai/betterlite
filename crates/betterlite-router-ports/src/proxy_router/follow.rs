@@ -106,11 +106,11 @@ fn resolver_snapshot(
 }
 
 // Stage the rebuild beside the installed registry so a failed read cannot leave a partial replay.
-pub(super) fn follow(
+pub(super) fn follow_snapshot(
     router: &ProxyRouter,
-    registry: &mut ModelRegistry,
+    registry: &ModelRegistry,
     snapshot: &CatalogSnapshot,
-) -> Result<(), ProxyRouterError> {
+) -> Result<ModelRegistry, ProxyRouterError> {
     let mut next = seeded_registry(
         snapshot,
         registry.provider_sets.clone(),
@@ -137,15 +137,15 @@ pub(super) fn follow(
         .ok_or(ProxyRouterError::ConstructionPending)??;
     let costs = registered_cost_map(&next, resolver, None)?;
     publish_costs(router, costs, live);
-    *registry = next;
     if !Arc::ptr_eq(&catalog, &published) {
         update_indexes(router, &catalog);
         *published = catalog;
         router.access_groups.clear();
     }
     drop(published);
+    // Group readers wait on the registry lock until the caller installs the rebuilt registry.
     router.group_info.clear();
-    Ok(())
+    Ok(next)
 }
 
 fn publish_costs(router: &ProxyRouter, costs: Arc<RouterCosts>, live: LiveCostSnapshot) {

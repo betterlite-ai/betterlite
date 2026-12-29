@@ -407,7 +407,7 @@ fn follow_group_read_waits_for_matching_registry_and_resolver() {
         ready.wait();
         let next = snapshot(UPDATED);
         router.lookup.model_cost.store(Arc::clone(&next));
-        follow::follow(&router, &mut registry, &next).unwrap();
+        **registry = follow::follow_snapshot(&router, &registry, &next).unwrap();
         // The next publication is waiting for its own callback.
         router.lookup.model_cost.store(snapshot("{}"));
         drop(registry);

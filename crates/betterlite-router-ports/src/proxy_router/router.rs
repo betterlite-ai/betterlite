@@ -266,10 +266,10 @@ impl ProxyRouter {
 
     pub fn follow(&self, snapshot: &CatalogSnapshot) -> Result<(), ProxyRouterError> {
         let mut registry = self.registry.lock().unwrap_or_else(PoisonError::into_inner);
-        follow::follow(self, &mut registry, snapshot)
+        **registry = follow::follow_snapshot(self, &registry, snapshot)?;
+        Ok(())
     }
 
-    // The live cost entries and read caches of one consistent moment; store_live_cost swaps in the next snapshot.
     #[must_use]
     pub fn live_snapshot(&self) -> Arc<LiveCostSnapshot> {
         let held = self
