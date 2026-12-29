@@ -163,17 +163,17 @@ fn pattern(entry: &str, grammar: &Regex) -> Option<Pattern> {
     (key.chars().count() <= 0x0001_0000 && key.bytes().all(|byte| !byte.is_ascii_control()))
         .then_some(())?;
     let captures = grammar.captures(&key)?;
-    let part = |name| captures.name(name).map_or("", |field| field.as_str());
-    let (original, raw, path) = (part("scheme"), part("port"), part("path"));
+    let field = |name| captures.name(name).map_or("", |value| value.as_str());
+    let (original, raw, path) = (field("scheme"), field("port"), field("path"));
     let host = if let Some(ip) = captures.name("ip") {
         ipv6(ip.as_str()).then_some(())?;
         ip.as_str().to_owned()
     } else {
-        let relative = (original, part("user"), part("name"), raw) == ("", "", "", "");
+        let relative = (original, field("user"), field("name"), raw) == ("", "", "", "");
         if relative && (path.starts_with("//") || path.starts_with(':')) {
             return None;
         }
-        hostname(part("name"))?
+        hostname(field("name"))?
     };
     let port = if raw.is_empty() {
         None
@@ -222,6 +222,7 @@ fn hostname(name: &str) -> Option<String> {
     {
         name.parse::<Ipv4Addr>().ok()?;
     }
+    (name.is_ascii() || Regex::new(r"^\p{Age=15.1}+$").ok()?.is_match(name)).then_some(())?;
     let lower = if name.is_empty() { "*" } else { name }.to_lowercase();
     if name.is_ascii() && !lower.starts_with("xn--") {
         return Some(lower);
@@ -232,7 +233,7 @@ fn hostname(name: &str) -> Option<String> {
     let invalid = Regex::new(concat!(
         r"^$|^-|-$|^..--|\P{Age=15.1}",
         r"|[^\p{Ll}\p{Lo}\p{Lm}\p{Mn}\p{Mc}\d\u{6fd}\u{6fe}\u{f0b}\u{3007}\u{200c}\u{200d}",
-        r"\u{b7}\u{375}\u{5f3}\u{5f4}\u{30fb}-]",
+        r"\u{b7}\u{375}\u{5f3}\u{5f4}\u{30fb}\u{13a0}-\u{13f5}-]",
         r"|[\u{640}\u{7fa}\u{302e}\u{302f}\u{3031}-\u{3035}\u{303b}\u{20d0}-\u{20ff}\u{1d100}-\u{1d24f}]",
         r"|[\u{1100}-\u{11ff}\u{a960}-\u{a97f}\u{d7b0}-\u{d7ff}]",
         r"|(?:^|[^l])\u{b7}|\u{b7}(?:$|[^l])",
@@ -245,9 +246,8 @@ fn hostname(name: &str) -> Option<String> {
         .map(|label| idna_label(label, &invalid))
         .collect::<Option<Vec<_>>>()?;
     let mut encoded = labels.join(".");
-    if !name.is_ascii() && (encoded.len() > 253 || labels.iter().any(|label| label.len() > 63)) {
-        return None;
-    }
+    (name.is_ascii() || encoded.len() <= 253 && labels.iter().all(|label| label.len() <= 63))
+        .then_some(())?;
     if domain.ends_with('.') {
         encoded.push('.');
     }
