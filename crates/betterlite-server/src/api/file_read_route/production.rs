@@ -36,8 +36,13 @@ use super::ports::{
     ReadKey,
 };
 use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, native_name};
+use crate::api::managed_file_routes::native::{vertex_error, vertex_file};
 use crate::pre_call_step::{PreCallSettings, PreCallStep};
+use crate::server::chat_setup::vertex_embedding::credential_parts;
 use crate::state::shared::Shared;
+use betterlite_provider::vertex_service_dispatch::{VertexServicePrepared, files::FileOperation};
+use betterlite_vertex::token_cache::CredentialCache;
+use std::collections::BTreeMap;
 
 pub(crate) mod catalog;
 
@@ -72,10 +77,13 @@ pub(crate) fn state(config: &Config, shared: &Shared, redactor: Arc<Redactor>) -
 }
 
 pub(super) fn server_sdk(config: &Config, shared: &Shared) -> ServerSdk {
+    let (clock, executor) = credential_parts(config, &shared.client, &shared.aws_credentials);
     ServerSdk {
         reads: FileProviderRead {
             dispatch: ServerReadDispatch {
                 config: config.clone(),
+                vertex: CredentialCache::new(clock, executor),
+                environment: shared.environment.clone(),
                 files: FilesApi {
                     transport: shared.client.clone(),
                     boundaries: Uuid::new_v4,
@@ -103,6 +111,8 @@ pub(super) enum ServerReadError {
 }
 
 pub(super) struct ServerReadDispatch {
+    vertex: CredentialCache,
+    environment: BTreeMap<String, String>,
     config: Config,
     files: FilesApi<ProxiedClient>,
 }
@@ -146,6 +156,21 @@ impl FileReadDispatch for ServerReadDispatch {
         match target {
             ReadTarget::Compatible(read) => self.read_compatible(&read, operation).await,
             ReadTarget::Azure(_) => Err(ServerReadError::Unbuilt { config: "azure" }),
+            ReadTarget::Generic(read) if read.config == FileProviderConfig::VertexAi => {
+                let ReadOperation::Retrieve { file_id } = operation else {
+                    return Err(ServerReadError::Unbuilt {
+                        config: read.config.class_name(),
+                    });
+                };
+                let settings = &self.config.sections.vertex_credential_sources;
+                let entry =
+                    VertexServicePrepared::files(settings, &self.environment, read.trusted, None)
+                        .map_err(|error| vertex_error(error.status(), error))?;
+                let metadata = FileOperation::Metadata(file_id);
+                let client = &self.files.transport;
+                let call = vertex_file(&entry, metadata, &read.mode.timeout, client, &self.vertex);
+                Ok(ReadAnswer::File(call.await?))
+            }
             ReadTarget::Generic(read) if native_name(read.config, false).is_some() => {
                 let api_key = read.api_key;
                 let api_base = read.api_base;

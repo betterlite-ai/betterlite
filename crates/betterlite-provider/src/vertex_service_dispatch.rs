@@ -13,6 +13,7 @@ use betterlite_vertex::vertex_rag_ingest::execution::StoreOutcome;
 use uuid::Uuid;
 
 pub mod batches;
+pub mod download;
 pub mod files;
 pub mod gateway;
 pub mod native;

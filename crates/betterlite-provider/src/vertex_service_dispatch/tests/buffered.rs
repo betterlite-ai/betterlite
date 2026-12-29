@@ -24,7 +24,7 @@ use indexmap::IndexMap;
 use secrecy::SecretString;
 use uuid::Uuid;
 
-use crate::vertex_service_dispatch::files::buffered;
+use crate::vertex_service_dispatch::download::buffered;
 
 #[derive(Clone, Debug)]
 struct Bucket;

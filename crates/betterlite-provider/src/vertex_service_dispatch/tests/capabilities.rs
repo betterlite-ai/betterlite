@@ -32,18 +32,14 @@ async fn rejects_generic_input_or_preparation_before_lookup() {
     let fixture = Fixture::new(&[]);
     let services = fixture.services();
     let prepared = PreparedRequest::VertexService(deployment("a", "project"));
-    let op = ServiceOperation::AgentEngine {
-        model: "agent_engine/7",
-    };
+    let op = ServiceOperation::AgentEngine("agent_engine/7");
     let generic = OperationRequest::File(FileRequest);
     assert!(matches!(
         services.execute(&generic, &prepared, op).await,
         Err(NativeError::Unsupported)
     ));
     let wrong = PreparedRequest::File(FilePrepared);
-    let agent = ServiceOperation::AgentEngine {
-        model: "agent_engine/8",
-    };
+    let agent = ServiceOperation::AgentEngine("agent_engine/8");
     assert!(matches!(
         services
             .execute(
@@ -65,9 +61,7 @@ async fn agent_target_uses_the_deployment_and_exposes_native_errors() {
     entry.location = Some("us-west1".to_owned());
     let services = fixture.services();
     let selected = PreparedRequest::VertexService(entry.clone());
-    let op = ServiceOperation::AgentEngine {
-        model: "agent_engine/7",
-    };
+    let op = ServiceOperation::AgentEngine("agent_engine/7");
     let result = services
         .execute(
             &OperationRequest::VertexService(VertexServiceRequest),
@@ -86,7 +80,7 @@ async fn agent_target_uses_the_deployment_and_exposes_native_errors() {
     assert_eq!(config.supported, ["user"]);
     entry.project = None;
     let missing = PreparedRequest::VertexService(entry);
-    let short = ServiceOperation::AgentEngine { model: "9" };
+    let short = ServiceOperation::AgentEngine("9");
     assert!(matches!(
         services
             .execute(
@@ -232,10 +226,7 @@ async fn ingestion_keeps_upload_before_optional_import(
         embeddings: None,
         existing_file_id: None,
     };
-    let op = ServiceOperation::Ingest {
-        provider: &provider,
-        request,
-    };
+    let op = ServiceOperation::Ingest(&provider, request);
     let fixture = Fixture::new(&[]);
     let prepared = PreparedRequest::VertexService(deployment("a", "p"));
     let reply = fixture

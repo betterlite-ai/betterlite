@@ -1,24 +1,44 @@
 use super::{Failure, ServerState, internal};
+use crate::api::managed_file_routes::native::vertex_file;
 use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, native_name};
+use crate::server::chat_setup::vertex_embedding::{media_clock, vertex_credential_cache};
 use async_trait::async_trait;
 use betterlite_azure::azure_files::client::{self, ClientSettings, Connection};
 use betterlite_azure::azure_files::{self, Operation, Reply, error::AzureFilesError};
 use betterlite_azure::credentials::cache::RefreshProviderCache;
 use betterlite_azure::endpoints::get_client::ClientCache;
 use betterlite_azure::endpoints::projection::{self, ClientIdentity, ClientKind, SessionKind};
+use betterlite_config::sections::vertex_schema_shaping::Settings;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::assistant_read_delete::sdk_dispatch::NoSources;
 use betterlite_core::api::executed_batch_input::provider::HttpGetter;
 use betterlite_core::api::file_provider_write::{
-    DeleteTarget, FileWriteProviders, ProviderCall, UploadTarget,
+    ConfigUpload, DeleteTarget, FileWriteProviders, ProviderCall, UploadTarget,
 };
+use betterlite_core::api::vertex_service_bindings::BatchProjection;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::records::{FileCreate, FileDeleted, FileObject};
 use betterlite_openai::files::{self, ClientArgs, FilesApi};
+use betterlite_prompts::media_fetch::fetcher::Fetcher;
+use betterlite_prompts::media_metadata::{FileBody, FileData};
 use betterlite_provider::api::file_provider_selection::{self, FileProviderConfig};
+use betterlite_provider::bedrock_dispatch::runtime::user_urls;
+use betterlite_provider::vertex_dispatch::runtime::CatalogLookup;
+use betterlite_provider::vertex_service_dispatch::VertexServicePrepared;
+use betterlite_provider::vertex_service_dispatch::files::{
+    BatchRows, FileOperation, prepare_upload, thinking,
+};
 use betterlite_vertex::studio_files::RequestParams;
+use betterlite_vertex::{
+    gemini_media::gcs_metadata::GcsDeps, gemini_options::defaults::OptionSettings,
+    vertex_batch_upload::rows::RowContext, vertex_files::FileRequest,
+};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
+use secrecy::ExposeSecret as _;
+use std::sync::Arc;
 use std::{collections::BTreeMap, future::ready, time::Duration};
 use uuid::Uuid;
 
@@ -62,7 +82,9 @@ impl FileWriteProviders for Providers<'_> {
 
     fn files_config(&self, provider: ProviderId) -> Option<Self::Config> {
         let selected = file_provider_selection::file_config_selection("", provider);
-        selected.filter(|config| native_name(*config, false).is_some())
+        selected.filter(|config| {
+            *config == FileProviderConfig::VertexAi || native_name(*config, false).is_some()
+        })
     }
 
     async fn upload(&self, target: UploadTarget<'_, Self>) -> Result<FileObject, Failure> {
@@ -70,6 +92,9 @@ impl FileWriteProviders for Providers<'_> {
             UploadTarget::OpenAi { call, data } => (call, data),
             UploadTarget::Azure { call, data, .. } => {
                 return self.azure(call, &data).await;
+            }
+            UploadTarget::Config(upload) if upload.config == FileProviderConfig::VertexAi => {
+                return self.vertex(upload).await;
             }
             UploadTarget::Config(upload) => {
                 let api_key = upload.api_key.cloned();
@@ -166,5 +191,81 @@ fn files_error(error: FilesError) -> Failure {
     Failure::Provider {
         status: details.status,
         message: details.message,
+    }
+}
+
+impl Providers<'_> {
+    async fn vertex(&self, upload: ConfigUpload<'_, Self>) -> Result<FileObject, Failure> {
+        let config = &self.0.config;
+        let shared = &self.0.shared;
+        let fields = upload.params.credentials.as_ref();
+        let settings = &config.sections.vertex_credential_sources;
+        let base = upload.api_base.map(str::to_owned);
+        let entry = VertexServicePrepared::files(settings, &shared.environment, fields, base)
+            .map_err(internal)?;
+        let data = upload.data.file;
+        let file = FileData::Tuple3 {
+            filename: data.filename,
+            content: FileBody::Bytes(data.data),
+            content_type: data.content_type,
+        };
+        let request = FileRequest {
+            file: &file,
+            purpose: upload.data.purpose,
+            deployment_model: fields
+                .and_then(|snapshot| snapshot.values.get("model"))
+                .map(|model| model.expose_secret()),
+            passthrough: upload.params.passthrough.unwrap_or_default(),
+            custom_endpoint: entry.custom_endpoint,
+        };
+        let transport = &shared.client;
+        let tokens = vertex_credential_cache(self.0);
+        let deps = GcsDeps {
+            transport,
+            tokens: &tokens,
+        };
+        let operation = self.translate(request, deps).await?;
+        let file_object = vertex_file(&entry, operation, &upload.timeout, transport, &tokens)
+            .await
+            .map_err(files_error)?;
+        Ok(*file_object)
+    }
+    async fn translate<'file>(
+        &self,
+        request: FileRequest<'file>,
+        deps: GcsDeps<'_>,
+    ) -> Result<FileOperation<'file>, Failure> {
+        let config = &self.0.config;
+        let fetcher = Fetcher::new(
+            self.0.shared.client.clone(),
+            user_urls(config),
+            config.sections.image_url_download.max_download_size_mb,
+            media_clock(),
+        )
+        .map_err(internal)?;
+        let cache = DualLocalCache::with_clock(media_clock()).map_err(internal)?;
+        let rows = BatchRows {
+            projection: BatchProjection {
+                limits: ApiLimits::default(),
+                cache: &cache,
+            },
+            gcs: Some(deps),
+        };
+        let lookup = CatalogLookup {
+            catalog: Arc::clone(&self.0.shared.model_cost.load().catalog),
+        };
+        let context = RowContext {
+            mappers: &rows,
+            fetcher: &fetcher,
+            capabilities: &lookup,
+            options: &OptionSettings::default(),
+            schema: &Settings::default(),
+            thinking: &thinking(self.0.executor.vertex_dispatch_settings.thinking),
+            support: &lookup,
+            modify_params: true,
+        };
+        prepare_upload(request, Uuid::new_v4(), &context)
+            .await
+            .map_err(internal)
     }
 }

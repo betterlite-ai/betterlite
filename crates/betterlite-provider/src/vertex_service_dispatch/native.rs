@@ -37,7 +37,7 @@ use thiserror::Error;
 
 use super::batches::run_batch;
 use super::files::{FileOperation, run_file};
-use super::{BatchOperation, Services, VertexServicePrepared, VertexServiceResult};
+use super::{BatchOperation, Services, VertexServicePrepared, VertexServiceResult as Reply};
 use crate::operation::{OperationError, OperationRequest, OperationResult, success};
 use crate::prepared::PreparedRequest;
 
@@ -47,21 +47,10 @@ pub struct AgentConfig {
 }
 
 pub enum ServiceOperation<'call> {
-    File {
-        operation: FileOperation<'call>,
-        deadline: Duration,
-    },
-    Batch {
-        operation: BatchOperation<'call>,
-        timeout: Option<Duration>,
-    },
-    AgentEngine {
-        model: &'call str,
-    },
-    Ingest {
-        provider: &'call dyn RagIngest,
-        request: StoreRequest<'call>,
-    },
+    File(FileOperation<'call>, Duration),
+    Batch(BatchOperation<'call>, Option<Duration>),
+    AgentEngine(&'call str),
+    Ingest(&'call dyn RagIngest, StoreRequest<'call>),
     Generate(Generation<'call>),
 }
 
@@ -127,29 +116,26 @@ impl<Transport: CacheTransport, Fetch: ProtectedGet> Services<'_, Transport, Fet
             return Err(NativeError::Unsupported);
         };
         let result = match operation {
-            ServiceOperation::File {
-                operation: file,
-                deadline,
-            } => run_file(deployment, file, deadline, self).await?,
-            ServiceOperation::Batch {
-                operation: batch,
-                timeout,
-            } => run_batch(deployment, batch, timeout, self).await?,
-            ServiceOperation::AgentEngine { model } => {
+            ServiceOperation::File(file, deadline) => {
+                run_file(deployment, file, deadline, self).await?
+            }
+            ServiceOperation::Batch(batch, timeout) => {
+                run_batch(deployment, batch, timeout, self).await?
+            }
+            ServiceOperation::AgentEngine(model) => {
                 let target = AgentEngineTarget {
                     model,
                     project: deployment.project.as_deref(),
                     location: deployment.location.as_deref(),
                 };
-                VertexServiceResult::AgentEngine(AgentConfig {
+                Reply::AgentEngine(AgentConfig {
                     url: complete_url(&target)?,
                     supported: &SUPPORTED_OPENAI_PARAMS,
                 })
             }
-            ServiceOperation::Ingest {
-                provider,
-                request: upload,
-            } => VertexServiceResult::Ingested(provider.store(upload).await?),
+            ServiceOperation::Ingest(provider, upload) => {
+                Reply::Ingested(provider.store(upload).await?)
+            }
             ServiceOperation::Generate(content) => self.generate(deployment, content).await?,
         };
         Ok(OperationResult::VertexService(result))
@@ -159,7 +145,7 @@ impl<Transport: CacheTransport, Fetch: ProtectedGet> Services<'_, Transport, Fet
         &self,
         deployment: &VertexServicePrepared,
         generation: Generation<'_>,
-    ) -> Result<VertexServiceResult, NativeError> {
+    ) -> Result<Reply, NativeError> {
         let params = deployment.params();
         let auth = NativeAuth {
             provider: NativeProvider::Vertex,
@@ -191,27 +177,23 @@ impl<Transport: CacheTransport, Fetch: ProtectedGet> Services<'_, Transport, Fet
             headers: &text_headers(&response.headers),
             body: &response.body,
         })?;
-        Ok(VertexServiceResult::Generated(Box::new(generated)))
+        Ok(Reply::Generated(Box::new(generated)))
     }
 }
 
 impl NativeError {
     #[must_use]
     pub fn status(&self) -> u16 {
+        use NativeError::{
+            Agent, Content, Credentials, Encode, Headers, Ingestion, Operation, Transport,
+            Unsupported, Url,
+        };
         match self {
             Self::Batch(error) => error.status_code(),
             Self::File(error) => error.status_code().unwrap_or(500),
             Self::Operation(OperationError::Provider { response }) => response.status,
-            Self::Credentials(_)
-            | Self::Agent(_)
-            | Self::Ingestion(_)
-            | Self::Content(_)
-            | Self::Headers(_)
-            | Self::Operation(_)
-            | Self::Url(_)
-            | Self::Encode(_)
-            | Self::Transport(_)
-            | Self::Unsupported => 500,
+            Credentials(_) | Agent(_) | Ingestion(_) | Content(_) | Headers(_) | Operation(_)
+            | Url(_) | Encode(_) | Transport(_) | Unsupported => 500,
         }
     }
 }
@@ -235,5 +217,23 @@ impl VertexServicePrepared {
             custom_endpoint: false,
             storage: Storage::default(),
         })
+    }
+
+    pub fn configured<Field: Fn(&str) -> Option<String>>(
+        settings: &VertexSettings,
+        base: Option<String>,
+        field: Field,
+    ) -> Result<Self, NativeError> {
+        let mut deployment = Self::resolved(
+            base,
+            field("vertex_project").or_else(|| settings.project.clone()),
+            field("vertex_location").or_else(|| settings.location.clone()),
+            field("vertex_credentials"),
+        )?;
+        deployment.credentials = deployment
+            .credentials
+            .or_else(|| settings.credentials.clone().map(Arc::new));
+        deployment.custom_endpoint = field("custom_endpoint").as_deref() == Some("true");
+        Ok(deployment)
     }
 }

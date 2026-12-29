@@ -1,33 +1,31 @@
+use crate::vertex_dispatch::runtime::CatalogLookup;
+use betterlite_bedrock::s3_access::{TrustedModelCredentials, TrustedValue, frozen_mapping};
+use betterlite_config::sections::vertex_credential_sources::VertexSettings;
+use betterlite_config::vertex::GeminiThinkingSettings;
+use betterlite_models::controls::call_params::TrustedCredentials;
+use betterlite_vertex::gemini_thinking::settings::{
+    MinimalEffortSupport, ThinkingBudgets, ThinkingSettings,
+};
+use betterlite_vertex::vertex_gcs_access::bucket::{
+    BucketCandidates, GCS_BATCH_BUCKET_ENV, GCS_BUCKET_ENV,
+};
+use secrecy::ExposeSecret as _;
 use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
 use std::pin::pin;
 use std::time::Duration;
 
-use betterlite_bedrock::s3_access::TrustedModelCredentials;
-use betterlite_core::api::file_content_stream::target::ContentReply;
 use betterlite_core::api::vertex_service_bindings::{
     BatchProjection, ProjectionError, normalize_roles,
 };
-use betterlite_http::error::HttpError;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
-use betterlite_logging::gcs_client::gcs_storage_auth::GcsBucketBase;
-use betterlite_logging::gcs_mock::auth::VertexAuth;
-use betterlite_logging::gcs_mock::client::GcsHttpClient;
-use betterlite_openai::files::stream::FileContentStreamingResult;
 use betterlite_prompts::arguments::json::{Json, Object};
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use betterlite_vertex::cache_lookup::transport::CacheTransport;
 use betterlite_vertex::gemini_media::gcs_metadata::GcsDeps;
 use betterlite_vertex::google_count_tokens::transport::header_map;
-use betterlite_vertex::vertex_batch_download::records::ConversionContext;
-use betterlite_vertex::vertex_batch_download::streaming::{
-    FileContentStreamingResult as Source, transform_file_content_stream,
-};
 use betterlite_vertex::vertex_batch_upload::rows::{RowContext, RowMappers};
 use betterlite_vertex::vertex_batch_upload::upload::error::UploadError;
 use betterlite_vertex::vertex_batch_upload::upload::vertex_batch_upload;
-use betterlite_vertex::vertex_file_content::execution::error::FileContentError;
-use betterlite_vertex::vertex_file_content::execution::{ContentRead, file_content};
 use betterlite_vertex::vertex_files::FileRequest;
 use betterlite_vertex::vertex_files::auth::{EnvironmentRequest, validate_environment};
 use betterlite_vertex::vertex_files::error::VertexFilesError;
@@ -36,7 +34,6 @@ use betterlite_vertex::vertex_files::records::{
 };
 use betterlite_vertex::vertex_files::selection::{BatchJsonlFiles, SelectedUpload, select_upload};
 use betterlite_vertex::vertex_files::targets::{ReadTarget, read_url, upload_url};
-use betterlite_vertex::vertex_gcs_access::bucket::BucketCandidates;
 use futures_util::StreamExt as _;
 use http::{HeaderValue, Method};
 use thiserror::Error;
@@ -92,8 +89,8 @@ pub enum PreparationError {
     File(#[from] VertexFilesError),
     #[error(transparent)]
     Row(#[from] UploadError<ProjectionError>),
-    #[error("the translated file exceeds the configured request limit of {limit} bytes")]
-    TooLarge { limit: usize },
+    #[error("the translated file exceeds the configured request limit of {0} bytes")]
+    TooLarge(usize),
 }
 
 pub async fn prepare_upload<'file, Fetch: RemoteMediaFetcher + Sync>(
@@ -102,11 +99,10 @@ pub async fn prepare_upload<'file, Fetch: RemoteMediaFetcher + Sync>(
     context: &RowContext<'_, BatchRows<'_>, Fetch>,
 ) -> Result<FileOperation<'file>, PreparationError> {
     let selection = select_upload(&request, &BatchJsonlFiles)?;
-    let content_type = HeaderValue::from_static(
-        selection
-            .content_type()
-            .unwrap_or("application/octet-stream"),
-    );
+    let mime = selection
+        .content_type()
+        .unwrap_or("application/octet-stream");
+    let content_type = HeaderValue::from_static(mime);
     let data = match selection {
         SelectedUpload::Bytes(data) => data,
         SelectedUpload::Converted(file) | SelectedUpload::Passthrough(file) => {
@@ -123,20 +119,15 @@ pub async fn prepare_upload<'file, Fetch: RemoteMediaFetcher + Sync>(
             while let Some(chunk) = chunks.next().await {
                 let row = chunk?;
                 if bytes.len().saturating_add(row.len()) > limits.max_json_bytes {
-                    return Err(PreparationError::TooLarge {
-                        limit: limits.max_json_bytes,
-                    });
+                    return Err(PreparationError::TooLarge(limits.max_json_bytes));
                 }
                 bytes.extend(row);
             }
             bytes
         }
     };
-    Ok(FileOperation::Upload(Upload {
-        request,
-        id,
-        body: RequestBody::Bytes { content_type, data },
-    }))
+    let body = RequestBody::Bytes { content_type, data };
+    Ok(FileOperation::Upload(Upload { request, id, body }))
 }
 
 impl FileOperation<'_> {
@@ -148,12 +139,8 @@ impl FileOperation<'_> {
         match self {
             Self::Upload(mut upload) => {
                 upload.request.custom_endpoint = deployment.custom_endpoint;
-                let url = upload_url(
-                    &upload.request,
-                    deployment.api_base.as_deref(),
-                    &storage.buckets,
-                    upload.id,
-                )?;
+                let base = deployment.api_base.as_deref();
+                let url = upload_url(&upload.request, base, &storage.buckets, upload.id)?;
                 Ok((Method::POST, url, upload.body))
             }
             Self::Metadata(id) | Self::Delete(id) => {
@@ -169,7 +156,7 @@ impl FileOperation<'_> {
     }
 }
 
-pub(super) async fn run_file<Transport: CacheTransport, Fetch>(
+pub async fn run_file<Transport: CacheTransport, Fetch>(
     deployment: &VertexServicePrepared,
     operation: FileOperation<'_>,
     deadline: Duration,
@@ -204,25 +191,53 @@ pub(super) async fn run_file<Transport: CacheTransport, Fetch>(
     Ok(VertexServiceResult::File(Box::new(file)))
 }
 
-pub async fn streamed(
-    source: Source,
-    url: &str,
-    disabled: bool,
-    context: ConversionContext,
-    chunk_size: Option<NonZeroUsize>,
-) -> Result<ContentReply, HttpError> {
-    let converted =
-        transform_file_content_stream(source.stream, url, source.headers, disabled, context)
-            .await?;
-    let output = FileContentStreamingResult::new(converted.stream, &converted.headers, chunk_size);
-    Ok(ContentReply::Streamed(Box::new(output)))
+impl VertexServicePrepared {
+    pub fn files(
+        settings: &VertexSettings,
+        environment: &BTreeMap<String, String>,
+        credentials: Option<&TrustedCredentials>,
+        base: Option<String>,
+    ) -> Result<Self, NativeError> {
+        let field = |key: &str| Some(credentials?.values.get(key)?.expose_secret().to_owned());
+        let mut deployment = Self::configured(settings, base, field)?;
+        let legacy = "allow_legacy_cloud_file_ids";
+        deployment.storage = Storage {
+            buckets: BucketCandidates {
+                deployment: field("gcs_bucket_name"),
+                deployment_alias: field("bucket_name"),
+                batch_environment: environment.get(GCS_BATCH_BUCKET_ENV).cloned(),
+                environment: environment.get(GCS_BUCKET_ENV).cloned(),
+            },
+            trusted: frozen_mapping(
+                field(legacy).map(|value| (legacy.to_owned(), TrustedValue::Text(value))),
+            ),
+        };
+        Ok(deployment)
+    }
 }
 
-pub async fn buffered<Auth: VertexAuth + Clone, Http: GcsHttpClient>(
-    base: &GcsBucketBase<Auth, Http>,
-    read: &ContentRead<'_>,
-    state: &mut ConversionContext,
-) -> Result<ContentReply, FileContentError<Auth, Http>> {
-    let result = file_content(base, read, state).await?;
-    Ok(ContentReply::Buffered(Box::new(result)))
+impl MinimalEffortSupport for CatalogLookup {
+    fn disables_minimal(&self, model: &str) -> bool {
+        let key = self.catalog.lookup.get(model);
+        let entry = key.and_then(|name| self.catalog.entries.get(name.as_ref()));
+        let reasoning = entry.map(|data| &data.fields.capabilities.reasoning);
+        reasoning.and_then(|settings| settings.supports_min_reasoning_effort) == Some(false)
+    }
+}
+
+pub fn thinking(settings: GeminiThinkingSettings) -> ThinkingSettings {
+    let [minimum, flash, pro, lite, low, medium, high, disable] = settings.budgets;
+    ThinkingSettings {
+        budgets: ThinkingBudgets {
+            minimal: minimum,
+            minimal_flash: flash,
+            minimal_pro: pro,
+            minimal_flash_lite: lite,
+            low,
+            medium,
+            high,
+            disable,
+        },
+        default_thinking_level_low: settings.default_thinking_level_low,
+    }
 }

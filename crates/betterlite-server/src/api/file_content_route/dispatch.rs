@@ -1,3 +1,4 @@
+use betterlite_provider::vertex_service_dispatch::download::download;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -85,6 +86,11 @@ impl FileContentDispatch for ContentDispatch {
             }
             ContentTarget::Azure(content) => {
                 OpenedClient::Azure(Box::new(open_azure(self, &content)?))
+            }
+            ContentTarget::Generic(content) if content.config == FileProviderConfig::VertexAi => {
+                let env = &self.environment;
+                let call = download(&self.config, env, &self.client, &content, operation);
+                return Ok(call.await?);
             }
             ContentTarget::Generic(content) if native_name(content.config, true).is_some() => {
                 let api_key = content.params.api_key;

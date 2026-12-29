@@ -54,9 +54,17 @@ pub(crate) struct ProductionOpener {
 impl ProductionOpener {
     pub(crate) fn new(state: &Arc<ServerState>) -> Self {
         let settings = resource_settings(&state.config);
+        let mut environment = environment_variables(state);
+        for (key, value) in &state.shared.environment {
+            if key.starts_with("GCS_") || key == "VERTEXAI_CREDENTIALS" {
+                environment
+                    .entry(key.clone())
+                    .or_insert_with(|| value.clone());
+            }
+        }
         Self {
             client: state.shared.client.clone(),
-            environment: environment_variables(state),
+            environment,
             config: Arc::new(state.config.clone()),
             api_key: settings.api_key.clone(),
             api_base: settings.api_base.clone(),

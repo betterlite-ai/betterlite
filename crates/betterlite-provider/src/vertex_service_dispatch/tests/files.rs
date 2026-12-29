@@ -9,7 +9,6 @@ use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::file_content_stream::target::ContentReply;
 use betterlite_core::api::vertex_service_bindings::BatchProjection;
-use betterlite_core::shadow_requests::surfaces::environment::{NoBridge, NoParameters};
 use betterlite_openai::files::records::{CreatePurpose, FileStatus};
 use betterlite_prompts::media::inline::RemoteMediaFetcher;
 use betterlite_prompts::media_fetch::error::ImageFetchError;
@@ -36,7 +35,10 @@ use uuid::Uuid;
 use super::{deployment, support::Fixture};
 use crate::operation::{OperationRequest, OperationResult};
 use crate::prepared::PreparedRequest;
-use crate::vertex_service_dispatch::files::{BatchRows, FileOperation, prepare_upload, streamed};
+use crate::vertex_service_dispatch::download::streamed;
+use crate::vertex_service_dispatch::files::{
+    BatchRows, FileOperation, PreparationError, prepare_upload,
+};
 use crate::vertex_service_dispatch::native::{NativeError, ServiceOperation};
 use crate::vertex_service_dispatch::{VertexServiceRequest, VertexServiceResult};
 
@@ -54,24 +56,14 @@ async fn metadata_and_delete_use_only_the_prepared_bucket() {
     let request = OperationRequest::VertexService(VertexServiceRequest);
     let wrong = FileOperation::Metadata("gs://other/litellm-vertex-files/f");
     let refused = services
-        .execute(
-            &request,
-            &prepared,
-            ServiceOperation::File {
-                operation: wrong,
-                deadline: DEADLINE,
-            },
-        )
+        .execute(&request, &prepared, ServiceOperation::File(wrong, DEADLINE))
         .await;
     assert!(matches!(
         refused,
         Err(NativeError::File(VertexFilesError::Gcs(_)))
     ));
     assert!(fixture.executor.loads().is_empty());
-    let read = ServiceOperation::File {
-        operation: FileOperation::Metadata(ID),
-        deadline: DEADLINE,
-    };
+    let read = ServiceOperation::File(FileOperation::Metadata(ID), DEADLINE);
     let answer = services.execute(&request, &prepared, read).await.unwrap();
     let OperationResult::VertexService(VertexServiceResult::File(file)) = answer else {
         panic!("expected metadata");
@@ -79,10 +71,7 @@ async fn metadata_and_delete_use_only_the_prepared_bucket() {
     assert_eq!(file.id, ID);
     assert_eq!(file.bytes, 42);
     assert_eq!(file.status, Some(FileStatus::Processed));
-    let delete = ServiceOperation::File {
-        operation: FileOperation::Delete(ID),
-        deadline: DEADLINE,
-    };
+    let delete = ServiceOperation::File(FileOperation::Delete(ID), DEADLINE);
     let result = services.execute(&request, &prepared, delete).await.unwrap();
     let OperationResult::VertexService(VertexServiceResult::Deleted(receipt)) = result else {
         panic!("expected deletion");
@@ -139,10 +128,14 @@ impl RemoteMediaFetcher for TextModel {
 }
 
 #[rstest]
-#[case::converted(false)]
-#[case::raw(true)]
+#[case::converted(false, false)]
+#[case::raw(true, false)]
+#[case::oversized(true, true)]
 #[tokio::test]
-async fn jsonl_upload_applies_the_classifier_and_row_bindings(#[case] passthrough: bool) {
+async fn jsonl_upload_applies_the_classifier_and_row_bindings(
+    #[case] passthrough: bool,
+    #[case] oversized: bool,
+) {
     let cache = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
     let original = concat!(
         r#"{"custom_id":"x","method":"POST","url":"/v1/responses","body":{"model":"gemini-2.5-flash","input":"Explain"}}"#,
@@ -151,15 +144,13 @@ async fn jsonl_upload_applies_the_classifier_and_row_bindings(#[case] passthroug
     );
     let mut limits = ApiLimits::default();
     if passthrough {
-        limits.max_json_bytes = original.len();
+        limits.max_json_bytes = original.len().saturating_sub(usize::from(oversized));
     }
     let fixture = Fixture::new(&[(200, METADATA)]);
     let rows = BatchRows {
         projection: BatchProjection {
             limits,
             cache: &cache,
-            parameters: &NoParameters,
-            probe: &NoBridge,
         },
         gcs: Some(GcsDeps {
             transport: &fixture.transport,
@@ -202,7 +193,15 @@ async fn jsonl_upload_applies_the_classifier_and_row_bindings(#[case] passthroug
         passthrough,
         custom_endpoint: false,
     };
-    let operation = prepare_upload(input, Uuid::nil(), &context).await.unwrap();
+    let prepared_upload = prepare_upload(input, Uuid::nil(), &context).await;
+    if oversized {
+        assert!(
+            matches!(prepared_upload,Err(PreparationError::TooLarge(limit)) if limit == limits.max_json_bytes)
+        );
+        assert!(fixture.transport.seen().is_empty());
+        return;
+    }
+    let operation = prepared_upload.unwrap();
     let mut entry = deployment("uploader", "p");
     entry.storage.buckets.deployment = Some("docs".to_owned());
     let prepared = PreparedRequest::VertexService(entry);
@@ -212,10 +211,7 @@ async fn jsonl_upload_applies_the_classifier_and_row_bindings(#[case] passthroug
         .execute(
             &OperationRequest::VertexService(VertexServiceRequest),
             &prepared,
-            ServiceOperation::File {
-                operation,
-                deadline: DEADLINE,
-            },
+            ServiceOperation::File(operation, DEADLINE),
         )
         .await
         .unwrap();

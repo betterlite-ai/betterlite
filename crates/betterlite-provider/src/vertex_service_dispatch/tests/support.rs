@@ -183,7 +183,7 @@ impl CredentialExecutor for TokenPerCredential {
 pub(super) struct Fixture {
     pub(super) transport: Scripted,
     pub(super) executor: Arc<TokenPerCredential>,
-    credentials: CredentialCache,
+    pub(super) credentials: CredentialCache,
     local: LocalTimeContext,
 }
 

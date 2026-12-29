@@ -33,9 +33,14 @@ async fn authenticated_search_uses_backend_records(
     #[case] content: &[u8],
 ) {
     let fixture = Fixture::new(&[]);
-    let config = Retrieval::authorize(backend, deployment("a", "p"), &fixture.services())
-        .await
-        .unwrap();
+    let config = Retrieval::authorize(
+        backend,
+        deployment("a", "p"),
+        fixture.services().credentials,
+        fixture.services().local,
+    )
+    .await
+    .unwrap();
     let params: Params =
         serde_json::from_str(r#"{"vector_store_id":"docs","vertex_project":"spoofed"}"#).unwrap();
     let caller = Headers::from([
@@ -94,9 +99,14 @@ async fn authenticated_search_uses_backend_records(
 #[tokio::test]
 async fn corpus_creation_uses_rag_body_and_openai_response() {
     let fixture = Fixture::new(&[]);
-    let config = Retrieval::authorize(Backend::Rag, deployment("a", "p"), &fixture.services())
-        .await
-        .unwrap();
+    let config = Retrieval::authorize(
+        Backend::Rag,
+        deployment("a", "p"),
+        fixture.services().credentials,
+        fixture.services().local,
+    )
+    .await
+    .unwrap();
     let params: Params =
         serde_json::from_str(r#"{"name":"docs","metadata":{"owner":"reader"}}"#).unwrap();
     let plan = config.corpus(&params).unwrap();

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::error::Error;
 
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_core::api::vector_search_execution::config::{
@@ -31,7 +32,8 @@ use betterlite_vertex::vertex_rag_store::records::payload::{self, Reply};
 use betterlite_vertex::vertex_rag_store::records::search as rag;
 use http::Response;
 
-use super::{Services, VertexServicePrepared};
+use super::VertexServicePrepared;
+use betterlite_vertex::token_cache::CredentialCache;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Backend {
@@ -49,31 +51,28 @@ pub struct Retrieval {
 }
 
 impl Retrieval {
-    pub async fn authorize<Transport, Fetch>(
+    pub async fn authorize(
         backend: Backend,
         deployment: VertexServicePrepared,
-        services: &Services<'_, Transport, Fetch>,
+        credentials: &CredentialCache,
+        local: &LocalTimeContext,
     ) -> Result<Self, CredentialCacheError> {
         let params = deployment.params();
-        let token = services
-            .credentials
+        let token = credentials
             .get_access_token(params.credentials, params.project)
             .await?;
         Ok(Self {
             backend,
             deployment,
-            local: services.local.clone(),
+            local: local.clone(),
             headers: set_headers(Some(&token.token), &BTreeMap::new()),
         })
     }
 
     fn authenticated(&self, mut headers: Headers) -> Headers {
-        headers.retain(|name, _value| {
-            !self
-                .headers
-                .keys()
-                .any(|key| key.eq_ignore_ascii_case(name))
-        });
+        for key in self.headers.keys() {
+            headers.retain(|name, _| !name.eq_ignore_ascii_case(key));
+        }
         headers.extend(self.headers.clone());
         headers
     }
@@ -91,6 +90,10 @@ impl Retrieval {
     }
 }
 
+fn direct<E: Error + Send + Sync + 'static>(error: E) -> SearchError {
+    SearchError::Direct(DirectFailure(Box::new(error)))
+}
+
 impl SearchConfig for Retrieval {
     fn validate_environment(
         &self,
@@ -105,15 +108,10 @@ impl SearchConfig for Retrieval {
         let base = self.deployment.api_base.as_deref();
         let settings = VertexSettings::default();
         match self.backend {
-            Backend::Rag => Ok(rag_auth::get_complete_url(base, params, &settings)
-                .map_err(|error| DirectFailure(Box::new(error)))?),
+            Backend::Rag => rag_auth::get_complete_url(base, params, &settings).map_err(direct),
             Backend::Discovery => {
-                let options = VertexSearchOptions::from_params(fields)
-                    .map_err(|error| DirectFailure(Box::new(error)))?;
-                Ok(
-                    discovery_auth::get_complete_url(base, params, &settings, &options)
-                        .map_err(|error| DirectFailure(Box::new(error)))?,
-                )
+                let options = VertexSearchOptions::from_params(fields).map_err(direct)?;
+                discovery_auth::get_complete_url(base, params, &settings, &options).map_err(direct)
             }
         }
     }
@@ -137,8 +135,7 @@ impl SearchConfig for Retrieval {
                     params: self.deployment.params(),
                     settings: &VertexSettings::default(),
                 };
-                let call = rag::transform_search_request(&input, details)
-                    .map_err(|error| DirectFailure(Box::new(error)))?;
+                let call = rag::transform_search_request(&input, details).map_err(direct)?;
                 (call.url, call.body)
             }
             Backend::Discovery => {
@@ -149,12 +146,17 @@ impl SearchConfig for Retrieval {
                     extra_body: request.extra_body,
                     litellm_params: request.litellm_params,
                 };
-                let call = discovery::transform_search_request(&input, details)
-                    .map_err(|error| DirectFailure(Box::new(error)))?;
+                let call = discovery::transform_search_request(&input, details).map_err(direct)?;
                 (call.url, call.body)
             }
         };
-        search_body(url, raw)
+        let Json::Object(body) = raw else {
+            return Err(SearchError::Field {
+                field: "body",
+                expected: "an object",
+            });
+        };
+        Ok((url, body.into_iter().collect()))
     }
 
     fn transform_search_response(
@@ -169,10 +171,10 @@ impl SearchConfig for Retrieval {
         };
         let details = &logging.model_call_details;
         match self.backend {
-            Backend::Rag => Ok(payload::transform_search_response(&reply, details)
-                .map_err(|error| DirectFailure(Box::new(error)))?),
-            Backend::Discovery => Ok(results::transform_search_response(&reply, details)
-                .map_err(|error| DirectFailure(Box::new(error)))?),
+            Backend::Rag => payload::transform_search_response(&reply, details).map_err(direct),
+            Backend::Discovery => {
+                results::transform_search_response(&reply, details).map_err(direct)
+            }
         }
     }
 
@@ -217,12 +219,8 @@ impl WriteConfig for Retrieval {
             body: response.body(),
         };
         let failure = || {
-            SearchConfig::error_class(
-                self,
-                "invalid Vertex corpus",
-                502,
-                header_map(response.headers()),
-            )
+            let headers = header_map(response.headers());
+            SearchConfig::error_class(self, "invalid Vertex corpus", 502, headers)
         };
         let created = transform_create_response(&reply, &self.local).map_err(|_error| failure())?;
         serde_json::to_value(created)
@@ -232,14 +230,4 @@ impl WriteConfig for Retrieval {
     fn error_class(&self, message: &str, status_code: u16, headers: HeaderMap) -> BaseLlmException {
         SearchConfig::error_class(self, message, status_code, headers)
     }
-}
-
-fn search_body(url: String, raw: Json) -> Result<PreparedSearch, SearchError> {
-    let Json::Object(body) = raw else {
-        return Err(SearchError::Field {
-            field: "body",
-            expected: "an object",
-        });
-    };
-    Ok((url, body.into_iter().collect()))
 }

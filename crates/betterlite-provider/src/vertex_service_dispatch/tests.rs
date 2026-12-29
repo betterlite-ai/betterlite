@@ -176,10 +176,7 @@ async fn batch_list_sends_one_page_request() {
         .execute(
             &request,
             &prepared,
-            ServiceOperation::Batch {
-                operation,
-                timeout: None,
-            },
+            ServiceOperation::Batch(operation, None),
         )
         .await
         .unwrap();
@@ -286,6 +283,7 @@ async fn batch_retrieve_keeps_the_provider_status() {
 mod buffered;
 mod capabilities;
 mod files;
+mod gateway;
 mod retrieval;
 
 #[test]
@@ -320,4 +318,90 @@ fn gateway_preserves_upstream_status_and_loads_one_account() {
     assert_eq!(entry.api_base.as_deref(), Some("base"));
     assert_eq!(entry.location.as_deref(), Some("west"));
     assert!(!entry.custom_endpoint);
+}
+
+#[test]
+fn gateway_storage_uses_only_the_selected_snapshot_and_environment() {
+    use betterlite_config::sections::vertex_credential_sources::VertexSettings;
+    use betterlite_models::controls::call_params::TrustedCredentials;
+    use std::collections::BTreeMap;
+    let mut defaults = VertexSettings::default();
+    defaults.project = Some("common".to_owned());
+    let env = BTreeMap::from([("GCS_BUCKET_NAME".to_owned(), "global".to_owned())]);
+    let fields = TrustedCredentials {
+        values: [
+            ("vertex_project", "project"),
+            ("vertex_credentials", "account.json"),
+            ("bucket_name", "alias"),
+            ("gcs_bucket_name", "local"),
+            ("allow_legacy_cloud_file_ids", "true"),
+            ("custom_endpoint", "true"),
+        ]
+        .map(|(key, value)| (key.to_owned(), SecretString::from(value)))
+        .into_iter()
+        .collect(),
+    };
+    let selected = VertexServicePrepared::files(&defaults, &env, Some(&fields), None).unwrap();
+    assert_eq!(selected.project.as_deref(), Some("project"));
+    assert_eq!(
+        selected.credentials.unwrap().as_text(),
+        Some("account.json")
+    );
+    assert_eq!(
+        selected.storage.buckets.deployment.as_deref(),
+        Some("local")
+    );
+    assert_eq!(
+        selected.storage.buckets.deployment_alias.as_deref(),
+        Some("alias")
+    );
+    assert!(selected.custom_endpoint);
+    assert!(selected.storage.trusted.allows_legacy());
+    let other = VertexServicePrepared::files(&defaults, &env, None, None).unwrap();
+    assert_eq!(other.project.as_deref(), Some("common"));
+    assert!(other.credentials.is_none());
+    assert_eq!(other.storage.buckets.environment.as_deref(), Some("global"));
+    assert!(other.storage.buckets.deployment.is_none());
+    assert!(!other.custom_endpoint);
+    assert!(!other.storage.trusted.allows_legacy());
+}
+
+#[test]
+fn upload_thinking_uses_deployment_budgets_and_model_capabilities() {
+    use super::files::thinking;
+    use crate::vertex_dispatch::runtime::CatalogLookup;
+    use betterlite_config::vertex::GeminiThinkingSettings;
+    use betterlite_models::catalog::{ModelCatalog, UnknownFields};
+    use betterlite_vertex::gemini_thinking::settings::MinimalEffortSupport as _;
+
+    let catalog = ModelCatalog::parse(
+        br#"{"off":{"supports_minimal_reasoning_effort":false},"on":{"supports_minimal_reasoning_effort":true}}"#,
+        UnknownFields::Reject,
+    ).unwrap();
+    let lookup = CatalogLookup {
+        catalog: Arc::new(catalog),
+    };
+    assert!(lookup.disables_minimal("off"));
+    assert!(!lookup.disables_minimal("on"));
+    assert!(!lookup.disables_minimal("absent"));
+    let settings = GeminiThinkingSettings {
+        budgets: [9, 17, 33, 65, 129, 257, 513, 0],
+        default_thinking_level_low: true,
+    };
+    let actual = thinking(settings);
+    let values = actual.budgets;
+    assert_eq!(
+        [
+            values.minimal,
+            values.minimal_flash,
+            values.minimal_pro,
+            values.minimal_flash_lite,
+            values.low,
+            values.medium,
+            values.high,
+            values.disable
+        ],
+        settings.budgets
+    );
+    assert!(actual.default_thinking_level_low);
 }

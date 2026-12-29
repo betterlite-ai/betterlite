@@ -1,6 +1,7 @@
 use betterlite_config::types::{Config, LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::batch_provider_cancel::http::sdk_timeout;
 use betterlite_core::api::file_content_stream::target::{ContentOperation, ContentReply};
 use betterlite_core::api::file_provider_read::target::{FileListing, ReadAnswer, ReadOperation};
 use betterlite_core::api::resource_sdk_settings::timeout::FineTuningTimeout;
@@ -16,10 +17,16 @@ use betterlite_openai::mistral_files::transformation::FileUploadRequest;
 use betterlite_prompts::media_metadata::{FileBody, FileData};
 use betterlite_provider::api::file_provider_selection::FileProviderConfig as Provider;
 use betterlite_provider::studio_dispatch::files::{StudioFileError, StudioFiles};
+use betterlite_provider::vertex_service_dispatch::{
+    Services, VertexServicePrepared, VertexServiceResult,
+    files::{FileOperation, run_file},
+};
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use betterlite_vertex::studio_files::RequestParams;
+use betterlite_vertex::token_cache::CredentialCache;
 use chrono::{DateTime, FixedOffset, Utc};
 use jiff::tz::TimeZone;
+use std::fmt::Display;
 use std::{result::Result as StdResult, sync::Arc, time::SystemTime};
 use uuid::Uuid;
 
@@ -242,4 +249,36 @@ impl From<AdapterError> for FilesError {
             code: None,
         }))
     }
+}
+
+pub(in crate::api) async fn vertex_file(
+    deployment: &VertexServicePrepared,
+    operation: FileOperation<'_>,
+    timeout: &FineTuningTimeout,
+    transport: &ProxiedClient,
+    credentials: &CredentialCache,
+) -> StdResult<Box<FileObject>, FilesError> {
+    let services = Services {
+        transport,
+        credentials,
+        fetcher: &(),
+        local: &LocalTimeContext {
+            zone: TimeZone::system(),
+        },
+    };
+    let deadline = sdk_timeout(timeout)
+        .duration()
+        .map_err(|error| vertex_error(400, error))?;
+    let result = run_file(deployment, operation, deadline, &services)
+        .await
+        .map_err(|error| vertex_error(error.status(), error))?;
+    let VertexServiceResult::File(file) = result else {
+        return Err(vertex_error(500, "expected Vertex file metadata"));
+    };
+    Ok(file)
+}
+
+pub(in crate::api) fn vertex_error<E: Display>(status: u16, error: E) -> FilesError {
+    let failure = StatusError::from_response(status, error.to_string().as_bytes());
+    FilesError::Status(Box::new(failure))
 }

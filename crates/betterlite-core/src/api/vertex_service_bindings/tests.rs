@@ -15,7 +15,6 @@ use crate::api::api_boundaries::ApiLimits;
 use crate::api::file_credentials::routing::RoutingOutcome;
 use crate::api::file_storage_contracts::batch::BatchBodyError;
 use crate::api::managed_file_routes::target;
-use crate::shadow_requests::surfaces::environment::{NoBridge, NoParameters};
 
 #[test]
 fn responses_row_keeps_vertex_options_and_requires_input() {
@@ -32,8 +31,6 @@ fn responses_row_keeps_vertex_options_and_requires_input() {
     let projection = BatchProjection {
         limits: ApiLimits::default(),
         cache: &cache,
-        parameters: &NoParameters,
-        probe: &NoBridge,
     };
     let mut body: Object = serde_json::from_str(
         r#"{"model":"gemini-2.5-flash","input":"Explain","max_output_tokens":29}"#,
