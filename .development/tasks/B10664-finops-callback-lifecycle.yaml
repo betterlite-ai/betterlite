@@ -134,5 +134,5 @@ pitfalls:
   - A config read alone can change the settings store. Only a successful callback sync changes database event memberships.
 review_level: standard
 budget:
-  max_changed_lines: 450
+  max_changed_lines: 650
   max_new_expects: 0
