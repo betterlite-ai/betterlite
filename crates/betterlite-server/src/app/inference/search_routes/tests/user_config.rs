@@ -342,6 +342,7 @@ async fn user_search_uses_its_own_fallback_chain(#[case] primary: &str) {
     "/search/primary",
     r#"[{"primary":[{"model":"secondary","fallbacks":[{"secondary":["web"]}]}]}]"#
 )]
+#[case::later_key("/search/tags", r#"["web",{"model":"missing","tags":["missing"]}]"#)]
 #[tokio::test]
 async fn request_mapping_resolves_the_selected_group(#[case] path: &str, #[case] fallbacks: &str) {
     let user = upstream(SERPER);

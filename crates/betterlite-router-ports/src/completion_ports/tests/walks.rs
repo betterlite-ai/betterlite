@@ -10,7 +10,6 @@ use betterlite_error::rate_limit::RateLimitCategory;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
-use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::fallback_attempts::hops::HopSource as _;
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::router_core::services::RouteServices;
@@ -675,25 +674,10 @@ fn fallback_deadline_preserves_the_typed_timeout_cause() {
     ));
 }
 
-fn order_deployments(levels: &[u8]) -> Vec<DeploymentSpec> {
-    levels
-        .iter()
-        .map(|level| {
-            let row = ordered("deployment", *level, false);
-            DeploymentSpec {
-                model_name: row.model_name,
-                litellm_params: row.litellm_params,
-                model_info: row.model_info,
-                extra: row.extra,
-            }
-        })
-        .collect()
-}
-
 #[test]
 fn descending_overrides_reuse_all_orders() {
     let mut cache = OrderCache::default();
-    let deployments = order_deployments(&[3, 1, 2, 2]);
+    let deployments = [Some(3), Some(1), Some(2), Some(2), None];
     let overrides: [RequestMap; 3] = serde_json::from_str(
         r#"[
         {"model":"chat","_target_order":3},
@@ -722,7 +706,7 @@ fn descending_overrides_reuse_all_orders() {
 #[test]
 fn ordered_hops_share_storage() {
     let mut cache = OrderCache::default();
-    let levels = order_deployments(&[2, 4, 7]);
+    let levels = [Some(2), Some(4), Some(7)];
     let first = cache.remaining("web", &levels, Some(1));
     let second = cache.remaining("web", &levels, None);
     assert!(Arc::ptr_eq(&first.targets, &second.targets));
@@ -742,8 +726,8 @@ fn ordered_hops_share_storage() {
 #[test]
 fn changed_order_levels_keep_the_previous_hops_intact() {
     let mut cache = OrderCache::default();
-    let original = cache.remaining("web", &order_deployments(&[2, 5]), Some(1));
-    let updated = cache.remaining("web", &order_deployments(&[2, 6]), Some(1));
+    let original = cache.remaining("web", &[Some(2), Some(5)], Some(1));
+    let updated = cache.remaining("web", &[Some(2), Some(6)], Some(1));
     assert_eq!(updated.offset, 0);
     assert_eq!(
         serde_json::to_string(original.targets.last().unwrap()).unwrap(),

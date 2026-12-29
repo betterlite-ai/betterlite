@@ -3,52 +3,13 @@ use std::slice;
 
 use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
 use betterlite_models::catalog::ModelCatalog;
-use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::resolution::inferred::inferred_provider;
-use indexmap::IndexMap;
 use strum::VariantArray as _;
-
-use crate::fallback_attempts::targets::has_client_fallback_format;
-
-pub fn client_targets(entries: &[FallbackChainEntry]) -> impl Iterator<Item = &FallbackTarget> {
-    entries.iter().filter_map(|entry| match entry {
-        FallbackChainEntry::Target(target) => Some(target),
-        FallbackChainEntry::Group(_) => None,
-    })
-}
-
-pub fn decode_chain(value: &Json) -> Result<Option<Vec<FallbackChainEntry>>, serde_json::Error> {
-    let Json::List(entries) = value else {
-        return serde_json::from_str(&serde_json::to_string(value)?);
-    };
-    if has_client_fallback_format(Some(entries)) {
-        return serde_json::from_str(&serde_json::to_string(entries)?);
-    }
-    entries
-        .iter()
-        .map(lookup_entry)
-        .collect::<Result<_, _>>()
-        .map(Some)
-}
-
-fn lookup_entry(entry: &Json) -> Result<FallbackChainEntry, serde_json::Error> {
-    // Deserializing a parameterized target first would pull model out of its wire position.
-    if let Json::Object(fields) = entry
-        && let Some((name, Json::List(targets))) = fields.first()
-    {
-        let list = serde_json::from_str(&serde_json::to_string(targets)?)?;
-        return Ok(FallbackChainEntry::Group(IndexMap::from([(
-            name.to_owned(),
-            list,
-        )])));
-    }
-    serde_json::from_str(&serde_json::to_string(entry)?)
-}
 
 // The caller owns the resolver's tables, the same split the guardrails crate uses for its provider names.
 pub struct ProviderNames<'context> {
@@ -101,34 +62,13 @@ pub struct ChainMatch<'plan> {
     pub generic: bool,
 }
 
-pub struct TargetList<'plan> {
-    pub targets: &'plan [FallbackTarget],
-    pub generic: bool,
-}
-
 #[must_use]
 pub fn get_fallback_model_group<'plan>(
     chain: &'plan [FallbackChainEntry],
     model_group: &str,
     names: &ProviderNames<'_>,
 ) -> Option<ChainMatch<'plan>> {
-    let (specific, generic) = lookup_group(chain, model_group, names);
-    let targets = specific.or(generic)?;
-    Some(ChainMatch {
-        targets: targets.iter().collect(),
-        generic: specific.is_none(),
-    })
-}
-
-fn lookup_group<'plan>(
-    chain: &'plan [FallbackChainEntry],
-    model_group: &str,
-    names: &ProviderNames<'_>,
-) -> (
-    Option<&'plan [FallbackTarget]>,
-    Option<&'plan [FallbackTarget]>,
-) {
-    let prefixed = prefixed_model_group(model_group, chain, names);
+    let prefixed = prefixed_model_group(model_group, &chain_keys(chain), names);
     let mut generic: Option<&'plan [FallbackTarget]> = None;
     let mut stripped: Option<&'plan [FallbackTarget]> = None;
     let mut resolved = None;
@@ -157,7 +97,33 @@ fn lookup_group<'plan>(
             FallbackChainEntry::Target(FallbackTarget::Parameters(_)) => {}
         }
     }
-    (resolved.or(stripped), generic)
+    select(resolved.or(stripped), generic)
+}
+
+fn chain_keys(chain: &[FallbackChainEntry]) -> Vec<&str> {
+    chain
+        .iter()
+        .filter_map(|entry| match entry {
+            FallbackChainEntry::Group(group) => group.keys().next().map(String::as_str),
+            FallbackChainEntry::Target(_) => None,
+        })
+        .collect()
+}
+
+fn select<'plan>(
+    resolved: Option<&'plan [FallbackTarget]>,
+    generic: Option<&'plan [FallbackTarget]>,
+) -> Option<ChainMatch<'plan>> {
+    if let Some(targets) = resolved {
+        return Some(ChainMatch {
+            targets: targets.iter().collect(),
+            generic: false,
+        });
+    }
+    generic.map(|targets| ChainMatch {
+        targets: targets.iter().collect(),
+        generic: true,
+    })
 }
 
 #[must_use]
@@ -166,34 +132,17 @@ pub fn resolve_for_lookup_groups<'plan>(
     lookup_groups: &[&str],
     names: &ProviderNames<'_>,
 ) -> Option<ChainMatch<'plan>> {
-    let found = lookup_targets(chain, lookup_groups, names)?;
-    Some(ChainMatch {
-        targets: found.targets.iter().collect(),
-        generic: found.generic,
-    })
-}
-
-#[must_use]
-pub fn lookup_targets<'plan>(
-    chain: &'plan [FallbackChainEntry],
-    lookup_groups: &[&str],
-    names: &ProviderNames<'_>,
-) -> Option<TargetList<'plan>> {
-    let mut generic = None;
+    let mut generic: Option<ChainMatch<'plan>> = None;
     for group in lookup_groups {
-        let (specific, wildcard) = lookup_group(chain, group, names);
-        if let Some(targets) = specific {
-            return Some(TargetList {
-                targets,
-                generic: false,
-            });
+        let Some(found) = get_fallback_model_group(chain, group, names) else {
+            continue;
+        };
+        if !found.generic {
+            return Some(found);
         }
-        generic = generic.or(wildcard);
+        generic.get_or_insert(found);
     }
-    generic.map(|targets| TargetList {
-        targets,
-        generic: true,
-    })
+    generic
 }
 
 // LiteLLM strips every occurrence with str.replace, so a group naming its provider twice loses both
@@ -215,19 +164,13 @@ fn stripped_model_group(model_group: &str, fallback_key: &str, names: &ProviderN
 
 fn prefixed_model_group(
     model_group: &str,
-    chain: &[FallbackChainEntry],
+    fallback_keys: &[&str],
     names: &ProviderNames<'_>,
 ) -> Option<String> {
     if model_group.contains('/') {
         return None;
     }
-    let listed = chain.iter().any(|entry| {
-        let FallbackChainEntry::Group(group) = entry else {
-            return false;
-        };
-        let Some(key) = group.keys().next() else {
-            return false;
-        };
+    let listed = fallback_keys.iter().any(|key| {
         key.strip_suffix(model_group)
             .is_some_and(|prefix| prefix.ends_with('/'))
     });

@@ -92,14 +92,41 @@ impl SearchSteps {
         key: &UserAPIKeyAuth,
         user: Option<&UserRouter>,
     ) -> Result<Json, RouterError> {
-        let authorized = prepare_tool(router, &mut request)?;
-        let caller = Arc::new(key.clone());
+        let group = match request
+            .get("search_tool_name")
+            .or_else(|| request.get(MODEL))
+        {
+            Some(Json::Text(name)) if !name.is_empty() => name.clone(),
+            None | Some(_) => {
+                return Err(RouterError::from(
+                    SearchToolRoutingError::NameRequired.to_string(),
+                ));
+            }
+        };
+        let authorized = request
+            .contains_key("search_tool_name")
+            .then(|| group.clone());
+        request.insert(MODEL.to_owned(), Json::Text(group.clone()));
+        let indexes = router.indexes_snapshot();
+        update_kwargs_before_fallbacks(&mut request, &group, &indexes.aliases, "litellm_metadata")
+            .map_err(|error| RouterError::from(error.class()))?;
         let provider = ToolProvider {
-            caller: Arc::clone(&caller),
+            caller: Arc::new(key.clone()),
             authorized,
             teams: Arc::clone(&self.teams),
             client: Arc::clone(&self.client),
         };
+        self.run_fallbacks(router, request, provider, user).await
+    }
+
+    async fn run_fallbacks(
+        &self,
+        router: &ProxyRouter,
+        request: RequestMap,
+        provider: ToolProvider,
+        user: Option<&UserRouter>,
+    ) -> Result<Json, RouterError> {
+        let caller = Arc::clone(&provider.caller);
         let answer = if let Some(owner) = user {
             let run = Self::fallback_run(&owner.calls.completion, request, caller);
             user::run(owner, provider, run).await?
@@ -175,28 +202,6 @@ impl SearchSteps {
             provider_specific_fields: BTreeMap::new(),
         }))
     }
-}
-
-fn prepare_tool(
-    router: &ProxyRouter,
-    request: &mut RequestMap,
-) -> Result<Option<String>, RouterError> {
-    let group = match request
-        .get("search_tool_name")
-        .or_else(|| request.get(MODEL))
-    {
-        Some(Json::Text(name)) if !name.is_empty() => name.clone(),
-        None | Some(_) => {
-            return Err(RouterError::from(
-                SearchToolRoutingError::NameRequired.to_string(),
-            ));
-        }
-    };
-    request.insert(MODEL.to_owned(), Json::Text(group.clone()));
-    let indexes = router.indexes_snapshot();
-    update_kwargs_before_fallbacks(request, &group, &indexes.aliases, "litellm_metadata")
-        .map_err(|error| RouterError::from(error.class()))?;
-    Ok(request.contains_key("search_tool_name").then_some(group))
 }
 
 struct ToolAttempt {

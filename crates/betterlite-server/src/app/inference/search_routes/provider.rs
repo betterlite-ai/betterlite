@@ -117,21 +117,6 @@ impl SearchClient {
     }
 }
 
-// The fallback walk keeps its bookkeeping alongside kwargs. These names must never reach a provider.
-const ROUTER_FIELDS: [&str; 11] = [
-    ATTEMPTED_TARGETS,
-    "__b8630_retry_skipped",
-    "original_function",
-    "original_generic_function",
-    "specific_deployment",
-    "user_config",
-    "router_settings_override",
-    "model_group_retry_policy",
-    "include_fallback_errors",
-    "context_window_fallbacks",
-    "content_policy_fallbacks",
-];
-
 fn arguments(attempt: SearchAttempt) -> Result<SearchRequest, RouterError> {
     let mut params = attempt.params;
     let query = params
@@ -148,7 +133,20 @@ fn arguments(attempt: SearchAttempt) -> Result<SearchRequest, RouterError> {
         country: parameter(&mut params, "country")?,
     };
     let extra_headers = parameter(&mut params, "extra_headers")?.unwrap_or_default();
-    for field in ROUTER_FIELDS {
+    // The fallback walk keeps its bookkeeping alongside kwargs. These names must never reach a provider.
+    for field in [
+        ATTEMPTED_TARGETS,
+        "__b8630_retry_skipped",
+        "original_function",
+        "original_generic_function",
+        "specific_deployment",
+        "user_config",
+        "router_settings_override",
+        "model_group_retry_policy",
+        "include_fallback_errors",
+        "context_window_fallbacks",
+        "content_policy_fallbacks",
+    ] {
         params.shift_remove(field);
     }
     Ok(SearchRequest {
