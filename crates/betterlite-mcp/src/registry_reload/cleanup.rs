@@ -62,15 +62,7 @@ where
             slots: Arc::clone(&self.slots),
             tasks: self.tasks.clone(),
             lister: Arc::clone(&self.lister),
-            builder: self.builder,
-            rows: self.rows,
-            instructions: self.instructions,
-            caches: self.caches,
-            dcr: self.dcr,
-            spec_fetcher: self.spec_fetcher,
-            client: self.client,
-            warned_shadowed: self.warned_shadowed,
-            warned_capturing: self.warned_capturing,
+            ..*self
         };
         let (registered, openapi_tools) = batch.register_staged(&mut staged).await;
         let published: Vec<_> = registered.values().cloned().collect();

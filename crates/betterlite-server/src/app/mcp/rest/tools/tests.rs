@@ -343,7 +343,7 @@ async fn registered_local_tool() {
 
 #[tokio::test]
 async fn missing_managed_tool() {
-    use super::execution::Managed;
+    use super::{execution::Managed, guard::CallHooks};
     use betterlite_server_mcp::mcp::tool_call::error::DispatchError;
     let executor = &ports();
     let call = ManagedCall {
@@ -353,8 +353,16 @@ async fn missing_managed_tool() {
         arguments: &ToolArguments::new(),
         guardrail_context: None,
     };
+    let hooks = Arc::new(CallHooks {
+        proxy: Arc::clone(&executor.hooks),
+        logger: None,
+    });
+    let managed = Managed {
+        ports: executor,
+        hooks: &hooks,
+    };
     assert!(matches!(
-        ManagedTools::call(&Managed{ports:executor,logger:None}, call).await,
+        ManagedTools::call(&managed, call).await,
         Err(ManagedError::Dispatch(cause)) if matches!(*cause,DispatchError::Call(_))
     ));
 }
