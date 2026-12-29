@@ -39,11 +39,32 @@ enum TextReply {
 async fn run_async_text(
     (assembled, caches): (Assembled, RouterCaches),
     args: &str,
-) -> (NativeRouter, PyResult<Py<PyAny>>) {
+) -> (NativeRouter, PyResult<RequestMap>) {
     let router = from_assembled(assembled, caches).unwrap();
     let endpoints = NativeRouterEndpoints::new(&router).unwrap();
     let request = endpoints.0.parse("atext_completion", args).unwrap();
-    (router, endpoints.0.run(request).await)
+    let answer = endpoints.0.run(request).await;
+    let complete = arguments(args).get("complete_response") == Some(&Json::Bool(true));
+    let mut reads = tokio::task::JoinSet::new();
+    reads.spawn_blocking(move || {
+        let stream = answer?;
+        Python::attach(|py| {
+            if complete {
+                return Ok(arguments(&stream.extract::<String>(py)?));
+            }
+            let mut chunks = Vec::new();
+            let next = stream.bind(py).getattr("next_chunk")?;
+            while let Some(text) = next.call0()?.extract::<Option<String>>()? {
+                chunks.push(Json::Text(text));
+            }
+            Ok(RequestMap::from([
+                ("kind".to_owned(), Json::Text("chunks".to_owned())),
+                ("chunks".to_owned(), Json::List(chunks)),
+            ]))
+        })
+    });
+    let collected = reads.join_next().await.unwrap().unwrap();
+    (router, collected)
 }
 
 #[rstest]
@@ -83,9 +104,7 @@ async fn endpoint_buffered_usage(
         r#"{{"model":"g","prompt":"cat","stream":true,"complete_response":{complete}{options}}}"#
     );
     let (router, result) = run_async_text(assembly, &args).await;
-    let answer = result.unwrap();
-    let encoded = Python::attach(|py| answer.extract::<String>(py)).unwrap();
-    assert_text_reply(&arguments(&encoded), output, expected);
+    assert_text_reply(&result.unwrap(), output, expected);
     let upstream = server.finish().unwrap();
     assert!(upstream.line.starts_with("POST /v1/completions "));
     assert_eq!(
@@ -150,8 +169,7 @@ async fn endpoint_text_stream_details(#[case] cost: &str, #[case] expected: &str
     let usage = TEXT_USAGE.replace(r#""total_tokens":12"#, &details);
     let body = text_stream_body(&format!("{usage}{TEXT_ZERO_USAGE}"), true);
     let (router, result) = routed_text_stream(complete_sse(&body)).await;
-    let encoded = Python::attach(|py| result.unwrap().extract::<String>(py)).unwrap();
-    let fields = arguments(&encoded);
+    let fields = result.unwrap();
     assert_text_reply(&fields, TextReply::Chunks(Some(12)), 12);
     let Some(Json::List(items)) = fields.get("chunks") else {
         panic!("missing text chunks")
@@ -272,9 +290,9 @@ fn assert_text_route(stream: &Py<PyAny>) {
     assert_eq!(value("x-litellm-model-group"), &Json::Text("g".to_owned()));
     assert_eq!(value("x-litellm-attempted-retries"), &number(0));
     assert_eq!(value("x-ratelimit-limit-requests"), &number(10));
-    assert_eq!(value("x-ratelimit-remaining-requests"), &number(10));
+    assert_eq!(value("x-ratelimit-remaining-requests"), &number(9));
     assert_eq!(value("x-ratelimit-limit-tokens"), &number(100));
-    assert_eq!(value("x-ratelimit-remaining-tokens"), &number(100));
+    assert_eq!(value("x-ratelimit-remaining-tokens"), &number(85));
 }
 
 #[test]
@@ -284,6 +302,10 @@ fn endpoint_text_stream_headers() {
     let operation = async {
         let upstream = complete_sse(&text_stream_body(TEXT_USAGE, false));
         let (router, native) = routed_text_native(upstream.address);
+        let keys = endpoint_keys(TEXT_MODEL);
+        let counters = &router.caches.counters;
+        counters.write(&keys.rpm, 1, None);
+        counters.write(&keys.tpm, 15, None);
         let stream = open_routed_text(&native).await?;
         assert_text_route(&stream);
         let read = Python::attach(|py| into_future(stream.bind(py).call_method0("anext_chunk")?))?;
@@ -298,16 +320,19 @@ fn endpoint_text_stream_headers() {
         let close = Python::attach(|py| into_future(stream.bind(py).call_method0("aclose")?))?;
         drop(close.await?);
         upstream.finish().unwrap();
-        assert_no_text_attempt(&router).await;
+        assert_eq!(counters.read(&keys.rpm), Some(1));
+        assert_eq!(counters.read(&keys.tpm), Some(15));
+        assert_eq!(counters.successes_for_minute("first"), 0);
+        assert_eq!(counters.failures_for_minute("first"), 0);
         Ok(())
     };
     Python::attach(|py| run(py, operation)).unwrap();
 }
 
-async fn assert_single_text_request(
-    response: &[u8],
-    call: impl AsyncFnOnce(SocketAddr, &AtomicUsize),
-) {
+async fn assert_single_text_request<F>(response: &[u8], call: F)
+where
+    F: AsyncFnOnce(SocketAddr, &AtomicUsize),
+{
     use futures_util::future::{Either, select};
     use std::pin::pin;
     let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
@@ -467,13 +492,11 @@ async fn endpoint_text_stream_eof(#[case] tail: &str, #[case] tokens: i64) {
 
 async fn assert_completed_text(
     router: &NativeRouter,
-    result: PyResult<Py<PyAny>>,
+    result: PyResult<RequestMap>,
     reason: &str,
     tokens: i64,
 ) {
-    let answer = result.unwrap();
-    let encoded = Python::attach(|py| answer.extract::<String>(py)).unwrap();
-    let fields = arguments(&encoded);
+    let fields = result.unwrap();
     assert_text_reply(&fields, TextReply::Chunks(Some(tokens)), tokens);
     let Some(Json::List(chunks)) = fields.get("chunks") else {
         panic!("missing completed text stream");
@@ -574,8 +597,7 @@ async fn endpoint_text_stream_empty(
     let options = if include_usage { SHOW_USAGE } else { "" };
     let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{options}}}"#);
     let (router, result) = run_async_text(assembly, &args).await;
-    let encoded = Python::attach(|py| result.unwrap().extract::<String>(py)).unwrap();
-    let fields = arguments(&encoded);
+    let fields = result.unwrap();
     let Some(Json::List(items)) = fields.get("chunks") else {
         panic!("expected closing chunk")
     };
@@ -586,6 +608,36 @@ async fn endpoint_text_stream_empty(
     assert!(parsed.iter().all(|chunk| chunk.usage.is_none()));
     assert_no_text_attempt(&router).await;
     server.finish().unwrap();
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_close() {
+    use betterlite_sdk::router_completion::types::{AttemptScope, RouterStream as _};
+    use betterlite_sdk::router_single_calls::AsyncCall;
+    Python::initialize();
+    let port = RefusedPort::bind().unwrap();
+    let base = format!("http://{}/v1", port.address);
+    let (built, caches) = endpoint_assembly(TEXT_MODEL, &base);
+    let router = from_assembled(built, caches).unwrap();
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap().0;
+    let call = AsyncCall::TextCompletion("cat");
+    let args = arguments(r#"{"stream":true}"#);
+    let scope = AttemptScope::default();
+    let answer = endpoints
+        .single
+        .async_call("g", call, args, &scope)
+        .await
+        .unwrap();
+    let AsyncAnswer::Stream(source) = answer else {
+        panic!("missing text iterator")
+    };
+    let mut live = super::Live(source, endpoints.redactor);
+    let hidden = live.hidden_params();
+    let headers = hidden.get("additional_headers").unwrap();
+    assert_eq!(object_field(headers, "x-ratelimit-limit-requests"), None);
+    live.close().await;
+    assert_eq!(live.next_chunk().await.unwrap(), None);
+    assert_no_text_attempt(&router).await;
 }
 
 #[test]
@@ -674,10 +726,12 @@ async fn endpoint_text_stream_deadline(#[case] tail: TextTail) {
     };
     let call = join(upstream, run_async_text(assembly, args));
     let (_socket, (router, result)) = timeout(Duration::from_secs(10), call).await.unwrap();
-    if matches!(tail, TextTail::Progress) {
-        return assert_completed_text(&router, result, "stop", 9).await;
-    }
-    assert_iteration_failure(&router, &result.unwrap_err(), "the request failed").await;
+    let message = match tail {
+        TextTail::Stalled => "deadline has elapsed",
+        TextTail::Corrupt => "the request failed",
+        TextTail::Progress => return assert_completed_text(&router, result, "stop", 9).await,
+    };
+    assert_iteration_failure(&router, &result.unwrap_err(), message).await;
 }
 
 #[tokio::test]
@@ -707,15 +761,11 @@ fn text_error_payload(error: &PyErr, message: &str) -> RequestMap {
     Python::attach(|py| arguments(error.value(py).str().unwrap().to_str().unwrap()))
 }
 
-async fn routed_text_stream(server: Serving) -> (NativeRouter, PyResult<Py<PyAny>>) {
+async fn routed_text_stream(server: Serving) -> (NativeRouter, PyResult<RequestMap>) {
     Python::initialize();
-    let (assembled, caches) =
-        endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", server.address));
-    let router = from_assembled(assembled, caches).unwrap();
-    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", server.address));
     let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0,"stream_options":{"include_usage":true}}"#;
-    let request = endpoints.0.parse("atext_completion", args).unwrap();
-    let result = endpoints.0.run(request).await;
+    let (router, result) = run_async_text(assembly, args).await;
     let upstream = server.finish().unwrap();
     assert!(upstream.line.starts_with("POST /v1/completions "));
     (router, result)
@@ -904,4 +954,46 @@ fn text_usage_history_limit(#[case] count: usize, #[case] size: usize, #[case] e
         assert_text_reply(&fields, TextReply::Chunks(None), 12);
     }
     server.finish().unwrap();
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_http_facts() {
+    use betterlite_http::client_kind::ClientKind;
+    use betterlite_openai::text_completion_execution::http::HttpCompletionConstructor;
+    use betterlite_openai::text_completion_transport::sdk::{
+        ClientConstructor as _, HttpClientSource, RawCompletion, SdkArguments,
+        TextCompletionSdk as _,
+    };
+    use secrecy::SecretString;
+    let server = complete_sse("data: [DONE]\n\n");
+    let constructor = HttpCompletionConstructor {
+        client: outbound_client(&BTreeMap::new()).unwrap(),
+        authorization: Some(SecretString::from("Bearer sk-test")),
+        facts: Arc::default(),
+    };
+    let args = SdkArguments {
+        api_key: None,
+        base_url: Some(format!("http://{}/v1", server.address)),
+        timeout: 5.0,
+        max_retries: None,
+        organization: Some("example".to_owned()),
+        http_client: HttpClientSource::AClientSession,
+    };
+    let client = constructor
+        .construct(&args, ClientKind::Asynchronous)
+        .unwrap()
+        .unwrap();
+    let data =
+        serde_json::from_str(r#"{"stream":true,"model":"instruct","prompt":"cat"}"#).unwrap();
+    let response = client.create(&data).await.unwrap();
+    assert!(matches!(
+        response,
+        RawCompletion::Stream { status: 200, .. }
+    ));
+    let head = server.finish().unwrap().head.to_ascii_lowercase();
+    assert!(head.contains("authorization: bearer sk-test"));
+    assert!(head.contains("openai-organization: example"));
+    let facts = constructor.facts.lock().unwrap();
+    let headers = &facts.as_ref().unwrap().headers;
+    assert_eq!(headers.get("content-type").unwrap(), "text/event-stream");
 }
