@@ -58,12 +58,15 @@ fn later_boundary_parameter() {
 }
 
 #[rstest]
-#[case::first("multipart/form-data; boundary=caf\u{e9}", "multipart/form-data")]
+#[case::first(
+    "multipart/form-data; boundary=ch\u{f6}s\u{e9}n",
+    "multipart/form-data"
+)]
 #[case::later(
     "multipart/form-data; boundary=ok",
     "multipart/form-data; boundary=ch\u{f6}s\u{e9}n"
 )]
-#[case::json("application/json", "multipart/form-data; boundary=caf\u{e9}")]
+#[case::json("application/json", "multipart/form-data; boundary=ch\u{f6}s\u{e9}n")]
 fn invalid_content_type(#[case] first: &str, #[case] second: &str) {
     let custom = format!("Content-Type: {first}\ncontent-type: {second}");
     let error = moderation(&custom).unwrap_err().to_string();
