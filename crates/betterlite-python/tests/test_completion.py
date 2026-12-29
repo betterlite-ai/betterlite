@@ -703,7 +703,8 @@ def test_mock_reasoning_cost() -> None:
     }
     model = "dashscope/qwen-plus-2025-07-14"
     chunks = asyncio.run(async_mock_chunks(mock, {"include_usage": True}, model=model))
-    counts = arguments.JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])
+    closing = chunks[-1].model_dump(exclude_none=True)
+    counts = arguments.JSON_OBJECT.validate_python(closing["usage"])
     assert counts["completion_tokens_details"] == {"reasoning_tokens": 8, "text_tokens": 2}
     assert counts["cost"] == pytest.approx(0.0000744)
 
