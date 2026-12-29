@@ -65,7 +65,7 @@ fn reservation() -> PtuDeclaration {
 #[test]
 fn mirrored_prices() {
     let rows = declared(
-        "{output_cost_per_token: os.environ/OUT, input_cost_per_character: 2, output_cost_per_character: 3, cache_read_input_token_cost: 4, cache_creation_input_token_cost: 5, tiered_pricing: [{range: [1, 10], input_cost_per_token: 6}]}",
+        "{output_cost_per_token: os.environ/OUT, input_cost_per_character: 2, output_cost_per_character: 3, cache_read_input_token_cost: 4, cache_creation_input_token_cost: 5, tiered_pricing: [{range: [1, 10], input_cost_per_token: 6, cache_creation_input_token_cost_above_1hr: 0.007}]}",
         &[("OUT", "0.001")],
     ).unwrap();
     let prices = &rows[0].prices;
@@ -75,6 +75,14 @@ fn mirrored_prices() {
     assert_eq!(prices.cache_read, Some(Decimal::from(4_i32)));
     assert_eq!(prices.cache_creation, Some(Decimal::from(5_i32)));
     assert_eq!(prices.tiers[0].input_token, Some(Decimal::from(6_i32)));
+    assert_eq!(
+        prices.tiers[0].cache_creation_hour,
+        Some(Decimal::new(7, 3))
+    );
+    assert_eq!(
+        prices.tiers[0].range,
+        Some(vec![Decimal::ONE, Decimal::TEN])
+    );
 }
 
 #[test]

@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use betterlite_models::price_fields::nested::TierPricing;
 use betterlite_models::savings_evidence::billed_at::decode_billed_at;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use chrono::{DateTime, Utc};
@@ -60,7 +59,27 @@ struct RawInfo {
     cache_read_input_token_cost: Option<String>,
     #[serde(rename = "cache_creation_input_token_cost")]
     cache_creation: Option<String>,
-    tiered_pricing: Option<Vec<TierPricing>>,
+    tiered_pricing: Option<Vec<MirroredTier>>,
+}
+
+// Deployment tiers also accept the long-lived cache rate omitted by the catalog price model.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MirroredTier {
+    #[serde(rename = "input_cost_per_token")]
+    pub input_token: Option<Decimal>,
+    #[serde(rename = "output_cost_per_token")]
+    pub output_token: Option<Decimal>,
+    #[serde(rename = "output_cost_per_reasoning_token")]
+    pub output_reasoning_token: Option<Decimal>,
+    pub cache_read_input_token_cost: Option<Decimal>,
+    pub input_cost_per_query: Option<Decimal>,
+    #[serde(rename = "cache_creation_input_token_cost")]
+    pub cache_create_token: Option<Decimal>,
+    #[serde(rename = "cache_creation_input_token_cost_above_1hr")]
+    pub cache_creation_hour: Option<Decimal>,
+    pub range: Option<Vec<Decimal>>,
+    pub max_results_range: Option<Vec<Decimal>>,
 }
 
 // The quality-router view already reads model_info.input_cost_per_token.
@@ -71,7 +90,7 @@ pub struct MirroredPrices {
     pub output_character: Option<Decimal>,
     pub cache_read: Option<Decimal>,
     pub cache_creation: Option<Decimal>,
-    pub tiers: Vec<TierPricing>,
+    pub tiers: Vec<MirroredTier>,
 }
 
 impl RawInfo {
