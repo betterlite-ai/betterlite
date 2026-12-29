@@ -1,7 +1,6 @@
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use betterlite_db::budget_permission_rows::JsonData;
@@ -43,11 +42,12 @@ use http::StatusCode;
 use tokio::sync::OnceCell;
 use tokio::time;
 
+use super::{Registrations, Routes};
 pub type McpSlots = DiscoverySlots<HttpMetadataFetcher, TokioClock>;
 // startup opens the database after the registry exists, so the database readers share this slot and the lifespan fills it once
 pub type DatabaseSlot = Arc<OnceCell<RoutedStores>>;
-pub type ListedTools<'call> =
-    Pin<Box<dyn Future<Output = Result<Vec<McpTool>, ToolListError<ListingError>>> + Send + 'call>>;
+type ListingResult = Result<Vec<McpTool>, ToolListError<ListingError>>;
+pub type ListedTools<'call> = Pin<Box<dyn Future<Output = ListingResult> + Send + 'call>>;
 
 // reload_servers_from_database reads every loadable row; a proxy without a database has none
 pub struct DbServerRows {
@@ -75,6 +75,7 @@ impl ServerRows for DbServerRows {
 }
 
 // _invalidate_server_definition_caches: the three discovery lists and the OAuth metadata cache
+#[derive(Clone)]
 pub struct DiscoveryInvalidator {
     pub lists: Arc<Lists>,
     pub oauth_metadata: OAuthMetadataCache,
@@ -87,7 +88,7 @@ impl CacheInvalidator for DiscoveryInvalidator {
     }
 }
 
-impl ServerDefinitionCaches for DiscoveryInvalidator {
+impl ServerDefinitionCaches for Registrations {
     fn invalidate(&self, server_id: &str) {
         self.invalidate_server(server_id);
     }
@@ -141,14 +142,6 @@ pub struct RegistryToolSink {
     pub transport: Arc<ProxiedTransport>,
 }
 
-// A registration batch owns only names it installs. Discovery updates the live routes separately.
-pub struct Registrations {
-    pub(super) tools: Arc<ToolRegistry>,
-    pub(super) owners: SharedToolOwners,
-    pub(super) transport: Arc<ProxiedTransport>,
-    pub(super) handlers: Mutex<BTreeMap<String, String>>,
-}
-
 impl OpenApiToolSink for Registrations {
     fn register_tool(
         &self,
@@ -157,9 +150,11 @@ impl OpenApiToolSink for Registrations {
         input_schema: Object,
         config: OpenApiToolConfig,
     ) {
+        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        name.clone_into(&mut current.tool);
         let mut handlers = self.handlers.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(label) = &config.server_label {
-            handlers.insert(name.to_owned(), label.clone());
+        if !current.server_id.is_empty() {
+            handlers.insert(name.to_owned(), (current.server_id.clone(), Routes::new()));
         }
         let transport: Arc<dyn OpenApiTransport> = Arc::<ProxiedTransport>::clone(&self.transport);
         let handler = OpenApiToolHandler {
@@ -172,6 +167,13 @@ impl OpenApiToolSink for Registrations {
 
     fn set_tool_owner(&self, tool_name: &str, server_prefix: &str) {
         let mut owners = self.owners.write().unwrap_or_else(PoisonError::into_inner);
+        let current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut handlers = self.handlers.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((id, routes)) = handlers.get_mut(&current.tool)
+            && *id == current.server_id
+        {
+            routes.insert(tool_name.to_owned(), server_prefix.to_owned());
+        }
         owners
             .mapping
             .insert(tool_name.to_owned(), server_prefix.to_owned());
@@ -182,12 +184,18 @@ impl OpenApiToolSink for Registrations {
 }
 
 impl ToolPrefixSink for Registrations {
+    fn begin_server(&self, server_id: &str) {
+        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        server_id.clone_into(&mut current.server_id);
+    }
+
     fn stage(&self) -> Self {
         Self {
             tools: Arc::default(),
             owners: Arc::default(),
-            transport: Arc::clone(&self.transport),
-            handlers: Mutex::default(),
+            handlers: Arc::default(),
+            current: Arc::default(),
+            ..self.clone()
         }
     }
 
@@ -198,33 +206,30 @@ impl ToolPrefixSink for Registrations {
             install(&self.tools, tool);
         }
         let origins = staged.handlers;
-        handlers.extend(origins.into_inner().unwrap_or_else(PoisonError::into_inner));
+        handlers.append(&mut origins.lock().unwrap_or_else(PoisonError::into_inner));
         let batch = staged.owners.read().unwrap_or_else(PoisonError::into_inner);
         owners.mapping.extend(batch.mapping.clone());
     }
 
-    fn unregister_prefix(&self, prefix: &str, owner: &str, keep: &mut ToolOwners) {
+    fn retire(&self, server: &MCPServer, keep: &mut ToolOwners) {
         let mut handlers = self.handlers.lock().unwrap_or_else(PoisonError::into_inner);
-        let registry = &self.tools;
-        let (retired, remaining): (Vec<_>, Vec<_>) = registry
-            .list_tools(Some(prefix))
-            .into_iter()
-            .partition(|tool| handlers.get(&tool.name).is_some_and(|id| id == owner));
-        for tool in retired {
-            handlers.remove(&tool.name);
-            let _removed = registry.unregister_tools_with_prefix(&tool.name);
-        }
-        // A retired tool's entire name may itself prefix a live handler.
-        for tool in remaining {
-            if let Some(label) = handlers.get(&tool.name) {
-                keep.mapping
-                    .entry(tool.name.clone())
-                    .or_insert_with(|| label.clone());
+        handlers.retain(|name, (id, routes)| {
+            if *id != server.fields.server_id {
+                for (route, prefix) in routes {
+                    let entry = keep.mapping.entry(route.clone());
+                    entry.or_insert_with(|| prefix.clone());
+                }
+                return true;
             }
-            if registry.get_tool(&tool.name).is_none() {
-                install(registry, tool);
+            let overlapping = self.tools.list_tools(Some(name));
+            let _removed = self.tools.unregister_tools_with_prefix(name);
+            for other in overlapping {
+                if other.name != *name {
+                    install(&self.tools, other);
+                }
             }
-        }
+            false
+        });
     }
 }
 
@@ -284,10 +289,7 @@ pub struct ToolListerCell {
 
 impl ToolLister for ToolListerCell {
     type Cause = ListingError;
-    async fn list_tools(
-        &self,
-        server: &MCPServer,
-    ) -> Result<Vec<McpTool>, ToolListError<ListingError>> {
+    async fn list_tools(&self, server: &MCPServer) -> ListingResult {
         let Some(lister) = self.lister.get() else {
             return Err(ToolListError::Failed(
                 "no MCP tool lister is installed yet".to_owned(),

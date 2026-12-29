@@ -16,6 +16,7 @@ use betterlite_mcp::tool_registry::handler::ToolHandlerError;
 use betterlite_mcp::wire_compat::errors::{HttpException, UpstreamAuthError};
 use betterlite_mcp::wire_compat::tool_outcome::{JsonResult, TextResult, ToolOutcome, WireCompat};
 use betterlite_server_mcp::mcp::catalog_guard::headers::HeaderSanitizeContext;
+use betterlite_server_mcp::mcp::managed_openapi::ManagedOpenApiError;
 use betterlite_server_mcp::mcp::ops_auth::byok::ByokChecks;
 use betterlite_server_mcp::mcp::ops_execution::error::ExecutionError;
 use betterlite_server_mcp::mcp::ops_execution::local::{LocalCall, LocalToolError, LocalTools};
@@ -231,7 +232,7 @@ impl ManagedTools for Managed<'_> {
         let call = tool_request(self, request, &headers);
         Box::pin(manager.call_tool(call, ports, &mut McpContext::default()))
             .await
-            .map_err(|error| ManagedError::Dispatch(Box::new(error)))
+            .map_err(managed_error)
     }
 }
 
@@ -257,5 +258,29 @@ pub(super) fn byok<'call, Store>(
         cache: &core.registry.byok_credentials,
         proxy_base_url: core.settings.proxy_base_url.as_deref().unwrap_or_default(),
         root_path,
+    }
+}
+
+pub(super) fn managed_error(error: DispatchError<RestAccessError>) -> ManagedError {
+    match error {
+        DispatchError::Call(
+            CallError::UpstreamAuth {
+                status,
+                www_authenticate,
+                server,
+            }
+            | CallError::OpenApi(ManagedOpenApiError::UpstreamAuth {
+                status,
+                www_authenticate,
+                server,
+            }),
+        ) => ManagedError::UpstreamAuth(UpstreamAuthError {
+            status_code: status,
+            www_authenticate,
+            server_name: server,
+        }),
+        failure @ (DispatchError::Call(_) | DispatchError::Precheck(_)) => {
+            ManagedError::Dispatch(Box::new(failure))
+        }
     }
 }

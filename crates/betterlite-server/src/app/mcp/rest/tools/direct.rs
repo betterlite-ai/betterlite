@@ -78,11 +78,8 @@ impl From<&ExecutionError<RestAccessError>> for ToolCallFailure {
 }
 
 // B4728 logs the final result. Execution adds server and cost metadata for the post-call guardrails.
-pub(super) struct Details<'log>(
-    Mutex<RequestData>,
-    OnceCell<RequestData>,
-    Option<&'log dyn ToolCallLog>,
-);
+type Log<'call> = Option<&'call dyn ToolCallLog>;
+pub(super) struct Details<'log>(Mutex<RequestData>, OnceCell<RequestData>, Log<'log>);
 impl From<&RequestData> for Details<'_> {
     fn from(data: &RequestData) -> Self {
         Self(Mutex::new(callback_data(data)), OnceCell::new(), None)
@@ -119,13 +116,11 @@ pub(super) enum Invocation<'call> {
     Direct(Call<'call>),
     Logged(CallToolRequest<'call>),
 }
-pub(super) async fn execute(
-    ports: &Ports,
-    input: Invocation<'_>,
-    log: Option<&dyn ToolCallLog>,
-) -> Reply {
-    let (request_data, warm_up) = warmup_context(ports, &input);
-    let root_path = warm_up.root;
+pub(super) async fn execute(ports: &Ports, input: Invocation<'_>, log: Log<'_>) -> Reply {
+    let (request_data, root_path, client_ip) = match &input {
+        Invocation::Direct(call) => (call.request_data, call.root_path, call.client_ip),
+        Invocation::Logged(call) => (call.request_data, call.root_path, call.client_ip),
+    };
     let registry = &ports.mcp.core.registry;
     let mut details = Details::from(request_data);
     details.2 = log;
@@ -137,17 +132,13 @@ pub(super) async fn execute(
         proxy: Arc::clone(&ports.hooks),
         logger: log.and_then(ToolCallLog::request_logger),
     });
+    let servers = snapshot(registry).await;
+    let failure = OnceCell::new();
     let ops = Operations {
-        routing: LiveRoute {
-            ports,
-            servers: snapshot(registry).await,
-        },
+        routing: LiveRoute { ports, servers },
         managed: Managed { ports, hooks },
-        local: Local {
-            ports,
-            failure: OnceCell::new(),
-        },
-        warm_up,
+        local: Local { ports, failure },
+        warm_up: WarmUp(ports, root_path, client_ip),
         post: Post(ports, hooks.logger.as_deref()),
         log: details,
         byok: byok(ports, db.as_ref(), root_path),
@@ -197,22 +188,4 @@ impl Routing for LiveRoute<'_> {
         let owners = shared.read().unwrap_or_else(PoisonError::into_inner);
         server_exposes_tool(server, name, &owners, self.policy())
     }
-}
-
-fn warmup_context<'call>(
-    ports: &'call Ports,
-    input: &Invocation<'call>,
-) -> (&'call RequestData, WarmUp<'call>) {
-    let (data, root, client_ip) = match input {
-        Invocation::Direct(call) => (call.request_data, call.root_path, call.client_ip),
-        Invocation::Logged(call) => (call.request_data, call.root_path, call.client_ip),
-    };
-    (
-        data,
-        WarmUp {
-            ports,
-            root,
-            client_ip,
-        },
-    )
 }

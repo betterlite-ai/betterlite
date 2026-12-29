@@ -22,10 +22,11 @@ pub trait ServerRows: Send + Sync {
 }
 
 pub trait ToolRegistrySink: OpenApiToolSink {
+    fn begin_server(&self, server_id: &str);
     #[must_use]
     fn stage(&self) -> Self;
     fn apply(&self, staged: Self);
-    fn unregister_prefix(&self, prefix: &str, owner: &str, keep: &mut ToolOwners);
+    fn retire(&self, server: &MCPServer, keep: &mut ToolOwners);
 }
 
 pub trait CacheInvalidator: Send + Sync {

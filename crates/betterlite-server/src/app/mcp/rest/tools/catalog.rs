@@ -114,11 +114,7 @@ use super::guard::{Guard, catalog_log};
 use secrecy::ExposeSecret as _;
 use std::sync::Arc;
 
-pub(super) struct WarmUp<'call> {
-    pub ports: &'call Ports,
-    pub root: &'call str,
-    pub client_ip: Option<&'call str>,
-}
+pub(super) struct WarmUp<'call>(pub &'call Ports, pub &'call str, pub Option<&'call str>);
 #[async_trait]
 impl ToolWarmUp for WarmUp<'_> {
     async fn list_before_call(
@@ -131,11 +127,11 @@ impl ToolWarmUp for WarmUp<'_> {
         let request = Request {
             headers: HeaderInput { ..*headers },
             names: None,
-            client_ip: self.client_ip,
-            root_path: self.root,
+            client_ip: self.2,
+            root_path: self.1,
             proxy_mode: false,
         };
-        let ports = self.ports;
+        let ports = self.0;
         let store = rows(ports)
             .inspect_err(|error| tracing::warn!(%error))
             .ok()
@@ -150,7 +146,7 @@ impl ToolWarmUp for WarmUp<'_> {
             .map(|(key, value)| (key.clone(), value.expose_secret().to_owned()))
             .collect();
         let logging = catalog_log(ports, &guard, &raw, &scan);
-        let ops = catalog(ports, db.as_ref(), Some(&logging), self.root);
+        let ops = catalog(ports, db.as_ref(), Some(&logging), self.1);
         Box::pin(ops.warm_up(Some(server), tool_name, allowed, &request)).await;
     }
 }

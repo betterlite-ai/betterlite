@@ -7,7 +7,6 @@ use betterlite_mcp::rest_access::error::RestAccessError;
 use betterlite_mcp::wire_compat::errors::{HttpException, UpstreamAuthError};
 use thiserror::Error;
 
-use crate::mcp::managed_openapi::ManagedOpenApiError;
 use crate::mcp::ops_auth::byok::ByokError;
 use crate::mcp::ops_auth::subject::SubjectError;
 use crate::mcp::ops_execution::logging::LogError;
@@ -93,25 +92,6 @@ impl<Access: StdError + Send + Sync + 'static> ExecutionError<Access> {
     }
 
     pub(super) fn from_dispatch(error: DispatchError<RestAccessError>) -> Self {
-        if let DispatchError::Call(
-            CallError::UpstreamAuth {
-                status,
-                www_authenticate,
-                server,
-            }
-            | CallError::OpenApi(ManagedOpenApiError::UpstreamAuth {
-                status,
-                www_authenticate,
-                server,
-            }),
-        ) = error
-        {
-            return Self::UpstreamAuth(UpstreamAuthError {
-                status_code: status,
-                www_authenticate,
-                server_name: server,
-            });
-        }
         match error {
             DispatchError::Precheck(PreCheckError::Check(check))
             | DispatchError::Call(CallError::Check(check)) => {

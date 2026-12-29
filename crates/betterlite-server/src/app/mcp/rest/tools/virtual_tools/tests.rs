@@ -454,14 +454,12 @@ use crate::api::mcp_rest_tool_execution::{
     ports::{ToolCallLogs as _, ToolCallPorts as _, VirtualSearchCall, VirtualToolCallRequest},
 };
 
-#[tokio::test]
-async fn live_virtual_denial() {
-    let ports = ports();
+async fn virtual_call(ports: &Ports, tool_name: &str) -> Result<CallToolResult, ToolCallFailure> {
     let data = RequestData::new();
     let log = ports.failure_log(&data);
     let request = VirtualToolCallRequest {
         root: None,
-        tool_name: "ungranted",
+        tool_name,
         arguments: &data,
         auth: &auth(),
         client_ip: Some("10.0.0.1"),
@@ -475,11 +473,62 @@ async fn live_virtual_denial() {
         log: log.as_ref(),
         request_data: &data,
     };
-    let reply = ports.virtual_tool_call(request).await;
+    Box::pin(ports.virtual_tool_call(request)).await
+}
+
+#[tokio::test]
+async fn live_virtual_denial() {
+    let reply = virtual_call(&ports(), "ungranted").await;
     assert!(matches!(
         reply,
         Err(ToolCallFailure::Http { status: 403, .. })
     ));
+}
+
+use axum::{Router, routing::get};
+use betterlite_server_mcp::mcp::server_admin::ports::McpRegistryAdmin as _;
+use serde_json::json;
+use tempfile::NamedTempFile;
+use tokio::{net::TcpListener, task::JoinSet};
+
+#[tokio::test]
+async fn virtual_call_after_alias_drop() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new().route("/items", get(|| async { "configured" }));
+    let mut tasks = JoinSet::new();
+    tasks.spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let spec = NamedTempFile::new().unwrap();
+    let document = json!({
+        "openapi":"3.0.3","info":{"title":"Items","version":"1"},
+        "paths":{"/items":{"get":{"operationId":"read","responses":{"200":{"description":"ok"}}}}}
+    });
+    tokio::fs::write(spec.path(), document.to_string())
+        .await
+        .unwrap();
+    let services = ports();
+    let registry = &services.mcp.core.registry;
+    let servers = json!({"items":{"server_id":"toolsrv","alias":"foo","transport":"http",
+        "url":url,"spec_path":spec.path(),"allow_all_keys":true,"available_on_public_internet":true}});
+    registry
+        .load_servers_from_config(&servers, None)
+        .await
+        .unwrap();
+    let row = serde_json::from_value(json!({"server_id":"db","server_name":"foo","alias":"bar",
+        "transport":"http","url":"https://db.test","spec_path":spec.path()}))
+    .unwrap();
+    registry.add(&row).await.unwrap();
+    assert!(registry.tools.get_tool("bar-read").is_some());
+    registry.reload_servers_from_database().await.unwrap();
+    assert!(registry.tools.get_tool("bar-read").is_none());
+    assert_eq!(registry.owners.read().unwrap().mapping["read"], "foo");
+    assert_eq!(registry.owners.read().unwrap().mapping["foo-read"], "foo");
+    let result = virtual_call(&services, "foo-read").await.unwrap();
+    assert!(!result.is_error);
+    assert!(
+        matches!(result.content.as_slice(), [ContentBlock::Text(text)] if text.text == "configured")
+    );
+    tasks.shutdown().await;
 }
 
 #[rstest]

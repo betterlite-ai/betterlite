@@ -451,6 +451,7 @@ async fn staged_handlers_replace_only_their_owners() {
     let sink = &registry.registrations;
     let config_tool = registry.tools.get_tool("foo-bar-listpets").unwrap();
     let staged = sink.stage();
+    staged.begin_server("old-id");
     staged.register_tool(
         "foo-bar",
         "old",
@@ -476,7 +477,9 @@ async fn staged_handlers_replace_only_their_owners() {
 
     let mut owners = registry.owners.read().unwrap().clone();
     owners.mapping.remove("foo-bar");
-    sink.unregister_prefix("foo-", "foo", &mut owners);
+    let old =
+        serde_json::from_str(r#"{"server_id":"old-id","name":"foo","transport":"http"}"#).unwrap();
+    sink.retire(&old, &mut owners);
     assert!(registry.tools.get_tool("foo-bar").is_none());
     let surviving = registry.tools.get_tool("foo-bar-listpets").unwrap();
     assert!(Arc::ptr_eq(&surviving.handler, &config_tool.handler));
@@ -555,10 +558,63 @@ async fn discovery_cannot_retire_a_longer_alias() {
     assert!(Arc::ptr_eq(&original.handler, &current.handler));
 }
 
+use betterlite_db::database_replica::stores::RoutedStores;
+use tempfile::NamedTempFile;
+
+use crate::key_persistence::fixtures::database::TestDatabase;
+
+async fn operation_spec(operation: &str) -> NamedTempFile {
+    let spec = NamedTempFile::new().unwrap();
+    let document = json!({
+        "openapi":"3.0.3","info":{"title":"Records","version":"1"},
+        "paths":{"/records":{"get":{"operationId":operation,"responses":{"200":{"description":"ok"}}}}}
+    });
+    tokio::fs::write(spec.path(), document.to_string())
+        .await
+        .unwrap();
+    spec
+}
+
+#[tokio::test]
+async fn reload_keeps_shared_alias() {
+    let registry = registry(&config());
+    let read = operation_spec("read").await;
+    let write = operation_spec("write").await;
+    let servers = json!({"reader":{"alias":"shared","transport":"http",
+        "url":"https://reader.test","spec_path":read.path()}});
+    registry
+        .load_servers_from_config(&servers, None)
+        .await
+        .unwrap();
+    let original = registry.tools.get_tool("shared-read").unwrap();
+    let db = TestDatabase::start().await.unwrap();
+    let insert = r#"INSERT INTO "LiteLLM_MCPServerTable"
+        (server_id, server_name, alias, transport, url, spec_path, approval_status)
+        VALUES ('db', 'writer', 'shared', 'http', 'https://writer.test', $1, 'active')"#;
+    db.execute(insert, &[&write.path().to_str().unwrap()])
+        .await
+        .unwrap();
+    registry
+        .attach_database(RoutedStores::writer_only(Arc::new(db.store().clone())))
+        .unwrap();
+    registry.reload_servers_from_database().await.unwrap();
+    assert!(registry.tools.get_tool("shared-write").is_some());
+    registry.reload_servers_from_database().await.unwrap();
+    let surviving = registry.tools.get_tool("shared-read").unwrap();
+    {
+        let routes = registry.owners.read().unwrap();
+        assert_eq!(routes.mapping["read"], "shared");
+        assert_eq!(routes.mapping["shared-read"], "shared");
+        assert_eq!(routes.mapping["shared-write"], "shared");
+    }
+    assert!(Arc::ptr_eq(&original.handler, &surviving.handler));
+    assert!(registry.tools.get_tool("shared-write").is_some());
+    db.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn bare_operation_cannot_claim_a_handler() {
     use std::fs;
-    use tempfile::NamedTempFile;
 
     let registry = registry(&config());
     let row = serde_json::from_value(json!({

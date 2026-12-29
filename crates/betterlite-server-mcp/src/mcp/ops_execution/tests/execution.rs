@@ -927,17 +927,9 @@ fn managed_failures_retain_http_details() {
 }
 #[test]
 fn managed_challenge_and_hook() {
-    let challenge = CallError::UpstreamAuth {
-        status: 401,
-        server: "toolsrv".to_owned(),
-        www_authenticate: Some("Bearer realm=test".to_owned()),
-    };
-    let error = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(DispatchError::Call(
-        challenge,
-    ))));
-    assert!(
-        matches!(error,ExecutionError::UpstreamAuth(auth) if auth.status_code==401 && auth.server_name=="toolsrv" && auth.www_authenticate.as_deref()==Some("Bearer realm=test"))
-    );
+    let challenge = upstream_auth_fixture(401);
+    let error = managed_error::<io::Error>(ManagedError::UpstreamAuth(challenge.clone()));
+    assert!(matches!(error, ExecutionError::UpstreamAuth(auth) if auth == challenge));
     let hook = CheckError::Hooks(hook_error_fixture(400, "blocked"));
     let failure = managed_error::<io::Error>(ManagedError::Dispatch(Box::new(
         DispatchError::Precheck(PreCheckError::Check(hook)),

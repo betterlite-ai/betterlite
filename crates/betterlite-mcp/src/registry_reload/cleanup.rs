@@ -6,11 +6,10 @@ use betterlite_http::user_url::validate::Resolve;
 use indexmap::IndexMap;
 
 use super::RegistryMutator;
-use super::error::MutationError;
-use super::hydrate::hydrate_config_servers;
-use super::owners::ToolOwnerInitialization as _;
 use super::ports::{CacheInvalidator, ServerRows, ToolLister, ToolRegistrySink};
-use super::reload::RegistryReload as _;
+use super::{error::MutationError, hydrate::hydrate_config_servers};
+use super::{owners::ToolOwnerInitialization as _, reload::RegistryReload as _};
+use super::{prefix_owners::prefix_owners, registration::OpenApiRegistration as _};
 use crate::config_loader::ports::{DcrHydrator, InstructionsCache};
 use crate::discovery_slots::clock::Clock;
 use crate::oauth_discovery::fetch::MetadataFetcher;
@@ -18,13 +17,15 @@ use crate::oauth_discovery::fetch::MetadataFetcher;
 use crate::server_build::warnings::warn_on_shared_identifier_prefixes as warn_prefixes;
 use crate::server_build::{Decryptor, DeferredSlots, StdioPolicy};
 use crate::server_record::MCPServer;
-use crate::server_utils::prefixes::{get_server_prefix, iter_known_server_prefixes};
+use crate::server_utils::prefixes::iter_known_server_prefixes;
 
 type Servers = IndexMap<String, MCPServer>;
 
 // LiteLLM's _cleanup_server_tool_routing_artifacts and _owned_mapping_values, on a trait because the workspace denies multiple_inherent_impl
 pub trait ToolRoutingCleanup {
     fn reload_and_cleanup(&self) -> impl Future<Output = Result<(), MutationError>> + Send;
+
+    fn register_specs(&self, staged: &mut Servers) -> impl Future<Output = bool> + Send;
 
     fn retire_stale(&self, previous: &Servers, registered: &Servers);
 
@@ -53,7 +54,7 @@ where
         self.instructions.clear();
         let rows = self.rows.find_active().await?;
         let previous = self.registry.read().await.db_servers.clone();
-        let mut staged = self.stage_rows(&rows, &previous).await;
+        let mut registered = self.stage_rows(&rows, &previous).await;
         let sink = self.tools.stage();
         let batch = RegistryMutator {
             tools: &sink,
@@ -64,7 +65,7 @@ where
             lister: Arc::clone(&self.lister),
             ..*self
         };
-        let (registered, openapi_tools) = batch.register_staged(&mut staged).await;
+        let openapi_tools = batch.register_specs(&mut registered).await;
         let published: Vec<_> = registered.values().cloned().collect();
         let mut live = self.registry.write().await;
         self.retire_stale(&live.db_servers, &registered);
@@ -80,6 +81,29 @@ where
         self.warn_reload_sets(&published).await;
         hydrate_config_servers(&self.registry, self.dcr).await;
         Ok(())
+    }
+
+    async fn register_specs(&self, staged: &mut Servers) -> bool {
+        let mut any = false;
+        for id in staged.keys().cloned().collect::<Vec<_>>() {
+            let used = prefix_owners(staged.values(), &id);
+            let Some(server) = staged.get_mut(&id) else {
+                continue;
+            };
+            self.tools.begin_server(&id);
+            let result = match self.builder.assign_unique_short_prefix(server, &used) {
+                Ok(()) => self.register_openapi_tools(server).await,
+                Err(error) => Err(MutationError::from(error)),
+            };
+            match result {
+                Ok(registered) => any |= registered,
+                Err(error) => {
+                    tracing::error!("Skipping MCP server {id} during DB reload: {error}");
+                    staged.shift_remove(&id);
+                }
+            }
+        }
+        any
     }
 
     fn retire_stale(&self, previous: &Servers, registered: &Servers) {
@@ -100,23 +124,12 @@ where
     // LiteLLM's _cleanup_server_tool_routing_artifacts
     fn cleanup_tool_routing_artifacts(&self, server: &MCPServer) {
         self.caches.invalidate_server(&server.fields.server_id);
-        let prefix_root = get_server_prefix(server, &self.builder.prefixes).replace(' ', "_");
-        let has_spec = server
-            .fields
-            .spec_path
-            .as_deref()
-            .is_some_and(|path| !path.is_empty());
         let owned = self.owned_mapping_values(server);
         let mut owners = self.owners.write().unwrap_or_else(PoisonError::into_inner);
         owners
             .mapping
             .retain(|_tool_name, mapped| !owned.contains(&mapped.replace(' ', "_")));
-        if has_spec && !prefix_root.is_empty() {
-            let separator = &self.builder.prefixes.separator;
-            let prefix = format!("{prefix_root}{separator}");
-            self.tools
-                .unregister_prefix(&prefix, &server.fields.name, &mut owners);
-        }
+        self.tools.retire(server, &mut owners);
     }
 
     // LiteLLM's _owned_mapping_values: every mapping value a tool of this server may carry

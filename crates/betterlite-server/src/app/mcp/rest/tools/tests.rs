@@ -341,6 +341,21 @@ async fn registered_local_tool() {
     );
 }
 
+#[test]
+fn managed_auth_challenge() {
+    use super::execution::managed_error;
+    use betterlite_server_mcp::mcp::tool_call::error::{CallError, DispatchError};
+    let challenge = CallError::UpstreamAuth {
+        status: 401,
+        server: "toolsrv".to_owned(),
+        www_authenticate: Some("Bearer realm=test".to_owned()),
+    };
+    let error = managed_error(DispatchError::Call(challenge));
+    assert!(
+        matches!(error,ManagedError::UpstreamAuth(auth) if auth.status_code==401 && auth.server_name=="toolsrv" && auth.www_authenticate.as_deref()==Some("Bearer realm=test"))
+    );
+}
+
 #[tokio::test]
 async fn missing_managed_tool() {
     use super::{execution::Managed, guard::CallHooks};
