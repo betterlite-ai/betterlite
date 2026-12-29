@@ -71,7 +71,7 @@ fn group(router: &ProxyRouter, name: &str) -> Option<ModelGroupInfo> {
     let queries = router.catalog_queries(&installed.snapshot, &indexes);
     let metadata = installed.metadata(&catalog);
     let resolution = metadata.resolution;
-    let costs = router.costs();
+    let costs = &installed.costs;
     let sources = GroupSources {
         deployment_info: &metadata,
         providers: &ContextProviderResolver { resolution },
@@ -82,11 +82,13 @@ fn group(router: &ProxyRouter, name: &str) -> Option<ModelGroupInfo> {
         cost_map: &costs.map,
         fast_mode_catalog: &costs.fast_mode,
     };
-    queries
+    let Some(Ok(info)) = queries
         .cached_model_group_info(&sources, name, &mut ModelCostKeys::default())
         .now_or_never()
-        .unwrap()
-        .unwrap()
+    else {
+        panic!("group metadata did not resolve synchronously");
+    };
+    info
 }
 
 fn price(info: &JsonObject) -> Decimal {
@@ -103,11 +105,10 @@ fn follow_replaces_bundled_prices_and_clears_the_metadata_cache() {
     let old = router.cost_map_snapshot();
     assert!(old.entries.contains_key("gpt-4o-mini"));
     assert_ne!(before[PRICE], Json::Number(Number::from(7_u64)));
-    {
-        let mut registry = router.registry.lock().unwrap();
-        registry.keys.generation = 12;
-        registry.keys.lowercase_index = Some(HashMap::new());
-    }
+    let mut registry = router.registry.lock().unwrap();
+    registry.keys.generation = 12;
+    registry.keys.lowercase_index = Some(HashMap::new());
+    drop(registry);
     swap(&router, UPDATED);
     let after = router.model_info("gpt-4o", None).unwrap();
     assert_eq!(price(&after), Decimal::from(7_u32));
@@ -326,7 +327,7 @@ fn follow_allows_runtime_entries_beyond_the_download_limit() {
     let router = ProxyRouter::build(parts(PAID)).unwrap();
     let mut raw =
         r#"{"large":{"litellm_provider":"openai","mode":"chat","description":""#.to_owned();
-    raw.push_str(&"x".repeat(16_777_212_usize.saturating_sub(raw.len())));
+    raw.push_str(&"x".repeat(0x00FF_FFFC_usize.saturating_sub(raw.len())));
     raw.push_str(r#""}}"#);
     swap(&router, &raw);
     assert!(router.cost_map_snapshot().entries.contains_key("paid-id"));

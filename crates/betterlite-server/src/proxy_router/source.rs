@@ -15,6 +15,7 @@ use betterlite_router::model_group_info::error::GroupInfoError;
 use betterlite_router::model_group_info::group::ModelGroupInfo;
 use betterlite_router::model_group_info::provider::ContextProviderResolver;
 use betterlite_router::model_group_info::sources::GroupSources;
+use betterlite_router_ports::proxy_router::construction::RouterCosts;
 use betterlite_router_ports::proxy_router::model_info::{
     InstalledRouter, RouterModelInfoLookup as _,
 };
@@ -56,14 +57,19 @@ pub(crate) fn model_group_info(
     };
     let indexes = router.indexes_snapshot();
     let queries = router.catalog_queries(&installed.snapshot, &indexes);
-    cached_group_info(&queries, &installed.metadata(&catalog), router, model_group)
+    cached_group_info(
+        &queries,
+        &installed.metadata(&catalog),
+        &installed.costs,
+        model_group,
+    )
 }
 
 // The group aggregation over one metadata read, with the openai parameter source the group info asks.
 fn cached_group_info<Source>(
     queries: &CatalogQueries<'_>,
     metadata: &RouterMetadata<'_, '_, '_, Source>,
-    router: &ProxyRouter,
+    costs: &RouterCosts,
     model_group: &str,
 ) -> Result<Option<ModelGroupInfo>, GroupInfoError<ResolutionError>>
 where
@@ -71,7 +77,6 @@ where
 {
     let resolution = metadata.resolution;
     let providers = ContextProviderResolver { resolution };
-    let costs = router.costs();
     let parameters = ChatParams {
         resolution,
         cost_map: &costs.map,

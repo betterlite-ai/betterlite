@@ -15,6 +15,7 @@ use crate::routing::routing_budgets::Slot;
 #[derive(Debug, Default)]
 pub struct RouterSlot {
     held: RwLock<Option<Arc<ProxyRouter>>>,
+    model_cost: Mutex<Option<Arc<CatalogStore>>>,
 }
 
 #[derive(Debug, Default)]
@@ -22,16 +23,17 @@ pub struct RouterHandle {
     pub budgets: Arc<Slot>,
     pub slot: RouterSlot,
     pub reconcile_lock: ModelReconcileLock,
-    model_cost: Mutex<Option<Arc<CatalogStore>>>,
 }
 
 impl From<Arc<CatalogStore>> for RouterHandle {
     fn from(model_cost: Arc<CatalogStore>) -> Self {
         Self {
             budgets: Arc::default(),
-            slot: RouterSlot::default(),
+            slot: RouterSlot {
+                held: RwLock::default(),
+                model_cost: Mutex::new(Some(model_cost)),
+            },
             reconcile_lock: ModelReconcileLock::default(),
-            model_cost: Mutex::new(Some(model_cost)),
         }
     }
 }
@@ -41,10 +43,10 @@ impl RouterHandle {
     pub fn new(router: Option<ProxyRouter>) -> Self {
         Self {
             budgets: Arc::default(),
-            model_cost: Mutex::default(),
             reconcile_lock: ModelReconcileLock::default(),
             slot: RouterSlot {
                 held: RwLock::new(router.map(Arc::new)),
+                model_cost: Mutex::default(),
             },
         }
     }
@@ -55,6 +57,7 @@ impl RouterHandle {
             return Arc::clone(&router.lookup.model_cost);
         }
         let mut held = self
+            .slot
             .model_cost
             .lock()
             .unwrap_or_else(PoisonError::into_inner);

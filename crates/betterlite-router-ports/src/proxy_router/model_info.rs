@@ -117,8 +117,8 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
 
 // The tables one installed-router read borrows: its catalog snapshot, resolver, port and registration registry.
 pub struct InstalledRouter<'router, 'view> {
-    costs: Arc<RouterCosts>,
-    context: OnceCell<ResolutionContext<'view>>,
+    pub costs: Arc<RouterCosts>,
+    pub context: OnceCell<ResolutionContext<'view>>,
     pub snapshot: Arc<DeploymentCatalog>,
     // Fixed SDK callers borrow this field directly. Metadata resolves over the locked registry's catalog.
     pub resolution: ResolutionContext<'router>,
