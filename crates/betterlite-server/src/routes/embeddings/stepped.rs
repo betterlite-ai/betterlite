@@ -11,7 +11,6 @@ use betterlite_core::api::request_destination::destination::{
 };
 use betterlite_core::operation::embedding::route_error;
 use betterlite_core::routes::CallType;
-use betterlite_http::url_path::encode_segment;
 use betterlite_openai::chat::deployment::{ChatDeployment, Provider as DeploymentProvider};
 use betterlite_openai::embedding::EmbeddingRequest;
 use betterlite_openai::openai_base_config::Object as JsonMap;
@@ -126,14 +125,7 @@ pub(super) fn bind_model(
         }
         DeploymentProvider::Unsupported { model } => {
             let (provider, pattern) = model.split_once('/')?;
-            // Foundry sends the model in the body and Bedrock quotes the path segment itself.
-            let name = match provider {
-                "azure_ai" | "bedrock" => {
-                    let (start, end) = model_bounds(pattern)?;
-                    format!("{start}{capture}{end}")
-                }
-                _ => model_path(server, pattern, capture, &row.api_base)?,
-            };
+            let name = model_path(server, pattern, capture, &row.api_base)?;
             let qualified = format!("{provider}/{name}");
             row.litellm_model = if row.litellm_model == *model {
                 qualified.clone()
@@ -154,18 +146,17 @@ fn model_bounds(pattern: &str) -> Option<(&str, &str)> {
 
 fn model_path(server: &ServerState, pattern: &str, capture: &str, base: &str) -> Option<String> {
     let (start, end) = model_bounds(pattern)?;
-    let segment = encode_segment(capture, "model").ok()?;
-    let name = format!("{start}{segment}{end}");
+    let name = format!("{start}{capture}{end}");
     if reject_url_valued_destination(DestinationField::Model, &name, &[]).is_ok() {
         return Some(name);
     }
     // A URL-valued model takes precedence over api_base in the Hugging Face adapter.
-    if !base.is_empty() {
-        return encode_segment(&format!("{start}{capture}{end}"), "model").ok();
-    }
-    let configured = Url::parse(pattern).ok()?;
     let final_url = Url::parse(&name).ok()?;
-    if !configured.path().contains('*') || configured.origin() != final_url.origin() {
+    let origin = final_url.origin();
+    if ![pattern, base]
+        .into_iter()
+        .any(|source| Url::parse(source).is_ok_and(|configured| configured.origin() == origin))
+    {
         return None;
     }
     let policy = &server.config.sections.provider_url_destination;

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::{
     EMBEDDING_ANSWER, ErrorEnvelope, MockEmbeddingReply, adapters, assert_mock,
-    caller_through_key_stage, config_for, installed, litellm_text, post,
+    caller_through_key_stage, config_for, exchange, installed, litellm_text, post,
 };
 use crate::proxy_router::tests::router_over;
 use crate::routes::tests::executor_and_shared;
@@ -132,6 +132,47 @@ async fn priority_uses_the_team_public_member_name() {
 }
 
 #[rstest]
+#[case::organization("emb-*", "huggingface/*", "emb-org/embed")]
+#[case::empty("emb*", "huggingface/org/embed*", "emb")]
+#[tokio::test]
+async fn wildcard_preserves_huggingface_model(
+    #[case] group: &str,
+    #[case] model: &str,
+    #[case] requested: &str,
+) {
+    let rows = format!(
+        "- {{model_name: '{group}', litellm_params: {{model: '{model}', mock_response: [1]}}}}"
+    );
+    let request = format!(r#"{{"model":"{requested}","input":"hello"}}"#);
+    let (headers, _) = exchange(catalog_app(&rows, "", RED), &request, StatusCode::OK).await;
+    assert_eq!(headers["x-litellm-model-name"], "huggingface/org/embed");
+}
+
+const LOCAL_HOST: &str =
+    "general_settings: {provider_url_destination_allowed_hosts: ['127.0.0.1']}";
+
+#[rstest]
+#[case::template("http://HOST/models/*", "item")]
+#[case::base("*", "http://HOST/models/item")]
+#[tokio::test]
+async fn allowed_model_url_precedes_api_base(#[case] pattern: &str, #[case] capture: &str) {
+    let upstream = serve(reply("200 OK", &[], "[[0.25,0.5]]"), Duration::ZERO).unwrap();
+    let host = upstream.address.to_string();
+    let model = pattern.replace("HOST", &host);
+    let rows = format!(
+        "- {{model_name: 'emb-*', litellm_params: {{model: 'huggingface/{model}', api_base: 'http://{host}/fallback', input_type: feature-extraction}}}}"
+    );
+    let name = capture.replace("HOST", &host);
+    let request = format!(r#"{{"model":"emb-{name}","input":"hello"}}"#);
+    let app = catalog_app(&rows, LOCAL_HOST, RED);
+    let _answer = post(app, &request, StatusCode::OK).await;
+    assert_eq!(
+        upstream.finish().unwrap().line,
+        "POST /models/item HTTP/1.1"
+    );
+}
+
+#[rstest]
 #[case::full_url("huggingface/*", "emb-http://")]
 #[case::authority("huggingface/http://*", "emb-")]
 #[tokio::test]
@@ -150,16 +191,11 @@ async fn wildcard_model_cannot_replace_the_configured_origin(
         r#"{{"model":"{prefix}{}/other","input":"hello"}}"#,
         other.address
     );
-    let _answer = post(catalog_app(&rows, "", RED), &request, StatusCode::OK).await;
-    assert_eq!(
-        configured.finish().unwrap().line,
-        "POST /embed?v=1 HTTP/1.1"
-    );
+    let app = catalog_app(&rows, LOCAL_HOST, RED);
+    let _answer = post(app, &request, StatusCode::BAD_REQUEST).await;
+    assert!(matches!(configured.finish(), Err(FixtureError::NoRequest)));
     assert!(matches!(other.finish(), Err(FixtureError::NoRequest)));
 }
-
-const LOCAL_HOST: &str =
-    "general_settings: {provider_url_destination_allowed_hosts: ['127.0.0.1']}";
 
 #[rstest]
 #[case::denied("", "127.0.0.1", "*", "item?next=1", StatusCode::BAD_REQUEST)]
@@ -183,7 +219,7 @@ async fn expanded_model_url_requires_an_allowed_host(
     if status == StatusCode::OK {
         assert_eq!(
             upstream.finish().unwrap().line,
-            "POST /models/item%3Fnext%3D1 HTTP/1.1"
+            "POST /models/item?next=1 HTTP/1.1"
         );
     } else {
         assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));

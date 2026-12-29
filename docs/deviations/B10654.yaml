@@ -3,7 +3,7 @@ deviations:
   - what: Bedrock embedding batches beyond 2,048 inputs or the upstream body budget return HTTP 400.
     why: A batch can expand into a separate upstream call per input, so the gateway bounds the expansion before dispatch.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/bedrock/embed/embedding.py#L451-L467
-  - what: Wildcard embedding requests keep the deployment's provider and origin. Only the model path can vary, and expanded model URLs must pass the intake host check.
+  - what: Wildcard embedding requests keep the deployment's provider. Expanded model URLs must match the origin of the configured model template or api_base and pass the intake host check.
     why: >-
       LiteLLM's [wildcard substitution](https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router_utils/pattern_match_deployments.py#L193-L208)
       can turn a model into a URL that overrides api_base and sends credentials to a caller's server.
