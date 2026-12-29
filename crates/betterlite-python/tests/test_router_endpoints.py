@@ -348,10 +348,10 @@ class TestText:
             router.text_completion(TOGETHER, "hi", complete_response=True, **opts)
         with asyncio.Runner() as runner:
             reply = runner.run(router.atext_completion(TOGETHER, "hi", **opts))
-            with pytest.raises(errors.APIConnectionError, match="max_completion_tokens") as failed:
+            with pytest.raises(errors.APIConnectionError, match="max_completion_tokens") as exc:
                 runner.run(text.async_texts_of(STREAM.validate_python(reply)))
-            assert failed.value.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
-        assert self.server.calls == []
+            assert (exc.value.llm_provider, exc.value.model) == ("openai", TOGETHER)
+        assert (exc.value.status_code, self.server.calls) == (HTTPStatus.INTERNAL_SERVER_ERROR, [])
 
     def test_calls_text_timeout(self) -> None:
         router = router_for(self.server.url, text.TEXT_MODEL, group=text.TEXT_MODEL)

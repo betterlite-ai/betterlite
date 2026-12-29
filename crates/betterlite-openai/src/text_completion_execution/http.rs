@@ -28,7 +28,6 @@ use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH};
 pub mod headers;
 use headers::{HeaderSecret, Headers, header_value};
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
-pub const ASYNC_CREATE: &str = "AsyncCompletions.create()";
 const KEYWORDS: &str = "model prompt best_of echo frequency_penalty logit_bias logprobs max_tokens n presence_penalty seed stop stream stream_options suffix temperature top_p user extra_headers extra_query extra_body timeout";
 
 // The provider answer the route needs besides the body it already got from the transport
@@ -103,12 +102,12 @@ impl HttpCompletionSdk {
     fn prepare(&self, data: &Map<String, Value>) -> Result<Prepared, SdkError> {
         let accepted = |key: &str| KEYWORDS.split_whitespace().any(|name| name == key);
         if let Some(name) = data.keys().find(|key| !accepted(key)) {
-            let method = match self.kind {
-                ClientKind::Asynchronous => ASYNC_CREATE,
-                ClientKind::Sync => "Completions.create()",
+            let class = match self.kind {
+                ClientKind::Asynchronous => "AsyncCompletions",
+                ClientKind::Sync => "Completions",
             };
             return Err(SdkError::Other {
-                message: format!("{method} got an unexpected keyword argument '{name}'"),
+                message: format!("{class}.create() got an unexpected keyword argument '{name}'"),
             });
         }
         let mut payload = data.clone();

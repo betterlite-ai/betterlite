@@ -32,20 +32,18 @@ use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_tokenizer::count::request::Message;
 use std::{cell::Cell, mem, sync::Arc, time::Instant};
-
 mod assembly;
 mod duration;
+const ASYNC_CREATE: &str = "AsyncCompletions.create()";
 pub(super) struct Output {
     pub(super) complete: bool,
     pub(super) prompt: Option<Vec<Message>>,
     pub(super) tokens: Arc<ResponseTokens>,
 }
-
 struct Errors {
     model: String,
     redactor: Redactor,
 }
-
 impl Errors {
     fn classify(&self, text: String, status: Option<u16>, body: Option<ErrorBody>) -> ErrorClass {
         let input = DispatchInput::Raw(Box::new(RawException {
@@ -60,7 +58,6 @@ impl Errors {
         }));
         dispatch(&input, &self.redactor)
     }
-
     fn send(&self, error: TextCompletionFailure) -> GenericError {
         let (message, status, body, headers) = match error {
             TextCompletionFailure::Wrapped(wrapped) => {
@@ -91,12 +88,13 @@ impl Errors {
             _ => failure,
         }
     }
-
-    fn iteration(&self, error: TextCompletionError, first: bool) -> GenericError {
+    fn iteration(&self, error: TextCompletionError, first: bool, deployment: &str) -> GenericError {
         let details = || {
             let message = self.redactor.redact_string(&error.message);
             let provider = Some(TEXT_COMPLETION_PROVIDER.to_owned());
-            Box::new(context(message, Some(self.model.clone()), provider))
+            let keyword = message.starts_with(ASYNC_CREATE);
+            let model = if keyword { deployment } else { &self.model };
+            Box::new(context(message, Some(model.to_owned()), provider))
         };
         if matches!(error.status, ErrorStatus::Code(_))
             && let ErrorSource::Sdk(source) = *error.source
@@ -116,7 +114,6 @@ impl Errors {
         }
         self.mapped(self.classify(error.message, None, None), first)
     }
-
     fn mapped(&self, class: ErrorClass, first: bool) -> GenericError {
         let provider = Some(TEXT_COMPLETION_PROVIDER);
         let caught = mid_stream_failure(class, String::new(), first, &self.model, provider);
@@ -143,8 +140,10 @@ pub(in crate::router_call) fn caller_error(err: GenericError, redactor: &Redacto
         if matches!(class, ErrorClass::InternalServer(_)) {
             return errors.mapped(class.clone(), false);
         }
-        if raw.message.starts_with(http::ASYNC_CREATE) {
-            return GenericError::from(ErrorClass::ApiConnection(raw.clone()));
+        if raw.message.starts_with(ASYNC_CREATE) {
+            let mut details = raw.clone();
+            details.provider = Some("openai".to_owned());
+            return GenericError::from(ErrorClass::ApiConnection(details));
         }
         let mapped = errors.classify(raw.message.clone(), None, None);
         return errors.mapped(mapped, false);
@@ -174,6 +173,7 @@ pub(super) async fn open(
         pending: None,
         pump: None,
         duration: None,
+        deployment_model: deployment.litellm_model.clone(),
         output,
         errors,
         budget: StreamBudget::default(),
@@ -190,7 +190,6 @@ pub(super) async fn open(
     stream.pump = Some(send.await.map_err(|error| stream.errors.send(error))?);
     Ok(GenericOutcome::Stream(Box::new(Relay::Text(stream))))
 }
-
 pub(crate) struct Live(pub(crate) Box<dyn RouterStream>, pub(crate) Redactor);
 #[async_trait]
 impl RouterStream for Live {
@@ -242,11 +241,11 @@ impl GenericStream for TextStream {
         None
     }
 }
-
 pub(in crate::router_call::endpoints) struct TextStream {
     pending: Option<(http::PendingStream, Option<f64>)>,
     pump: Option<StreamState<TextCompletionError>>,
     duration: Option<(Instant, f64)>,
+    deployment_model: String,
     output: Output,
     errors: Errors,
     budget: StreamBudget,
@@ -255,7 +254,6 @@ pub(in crate::router_call::endpoints) struct TextStream {
     exhaustion_pending: bool,
     pub(super) terminal: Cell<Option<Json>>,
 }
-
 impl TextStream {
     async fn read_chunk(
         &mut self,
@@ -266,7 +264,7 @@ impl TextStream {
         next_chunk(pump)
             .await
             .transpose()
-            .map_err(|error| self.errors.iteration(error, first))
+            .map_err(|error| self.errors.iteration(error, first, &self.deployment_model))
     }
 
     async fn relay_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
