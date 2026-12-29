@@ -169,7 +169,8 @@ impl<Source: ClientSource<Client: WriteTransport>> Provider<'_, Source> {
         let Ok(service) = &self.server.cost_service.service else {
             return Err(Failure::Unavailable);
         };
-        let resolution = service.lookup.resolution();
+        let cost_snapshot = service.lookup.model_cost.load();
+        let resolution = service.lookup.resolution(&cost_snapshot);
         let deps = VectorStoreWriteDeps {
             logging,
             redactor: &self.server.executor.redactor,
