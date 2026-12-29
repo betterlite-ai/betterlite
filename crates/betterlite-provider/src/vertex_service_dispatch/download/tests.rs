@@ -1,12 +1,15 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::future::ready;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::proxy::ProxyPolicy;
+use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_config::types::ProxyTrust;
 use betterlite_core::api::file_content_stream::target::{
     ContentLogger, ContentMode, ContentOperation, ContentReply, GenericContent, NewLogger,
@@ -21,7 +24,9 @@ use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_openai::batches::sdk::{Timeout, TimeoutError};
 use betterlite_openai::files::error::FilesError;
 use betterlite_openai::files::records::FileContentRequest;
+use betterlite_vertex::token_cache::probe::AccessToken;
 use betterlite_vertex::vertex_batch_download::records::ConversionContext;
+use betterlite_vertex::vertex_interactions::mint::{MintAccessToken, MintFuture, ProjectOnlyMint};
 use chrono::Utc;
 use futures_util::StreamExt as _;
 use http::HeaderMap;
@@ -31,11 +36,99 @@ use secrecy::SecretString;
 use url::ParseError;
 use uuid::Uuid;
 
-use super::{DownloadError, FileProviderConfig, download, open, streamed};
+use super::{
+    Download, DownloadError, FileProviderConfig, GoogleCloudAuth, VertexServicePrepared, open,
+    streamed,
+};
 
 fn client() -> ProxiedClient {
     let policy = ProxyPolicy::resolve(&ProxyTrust::default(), &BTreeMap::new()).unwrap();
     ProxiedClient::outbound(&Arc::new(policy)).unwrap()
+}
+
+struct RecordedMint(AtomicUsize);
+
+impl MintAccessToken for RecordedMint {
+    fn mint<'mint>(
+        &'mint self,
+        credentials: Option<&'mint ConfiguredCredentials>,
+        project: Option<&'mint str>,
+    ) -> MintFuture<'mint> {
+        assert_eq!(credentials.unwrap().as_text(), Some("selected.json"));
+        assert_eq!(project, Some("selected"));
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Box::pin(ready(Ok(AccessToken {
+            token: SecretString::from("cache-token"),
+            project: "selected".to_owned(),
+        })))
+    }
+}
+
+#[rstest]
+#[case::cache(None, Some("Bearer cache-token"), 1)]
+#[case::supplied(Some(SecretString::from("provided")), None, 0)]
+#[tokio::test]
+async fn stream_uses_selected_vertex_auth(
+    #[case] api_key: Option<SecretString>,
+    #[case] authorization: Option<&str>,
+    #[case] mints: usize,
+) {
+    let tokens = RecordedMint(AtomicUsize::new(0));
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("")
+    .unwrap();
+    let download = Download {
+        config: &config,
+        environment: &BTreeMap::new(),
+        client: &client(),
+        credentials: &tokens,
+        buffered_auth: &GoogleCloudAuth::default(),
+        now: 10,
+        next_id: Uuid::nil,
+    };
+    let entry = VertexServicePrepared::resolved(
+        None,
+        Some("selected".to_owned()),
+        None,
+        Some("selected.json".to_owned()),
+    )
+    .unwrap();
+    let mut content = content(None);
+    content.params.api_key = api_key;
+    content
+        .headers
+        .insert("x-goog-user-project".to_owned(), "billing".to_owned());
+    let headers = download.stream_headers(&entry, &content).await.unwrap();
+    assert_eq!(
+        headers
+            .get("authorization")
+            .map(|value| value.to_str().unwrap()),
+        authorization
+    );
+    assert_eq!(headers["x-goog-user-project"], "billing");
+    assert_eq!(tokens.0.load(Ordering::Relaxed), mints);
+}
+
+fn content(trusted: Option<&TrustedCredentials>) -> GenericContent<'_, FileProviderConfig, ()> {
+    GenericContent {
+        config: FileProviderConfig::VertexAi,
+        params: ContentParams::default(),
+        trusted,
+        headers: BTreeMap::new(),
+        logger: ContentLogger::Created(Box::new(NewLogger {
+            call_type: "afile_content",
+            start_time: Utc::now().fixed_offset(),
+            litellm_call_id: "download".to_owned(),
+            function_id: "read".to_owned(),
+        })),
+        client: None,
+        mode: ContentMode {
+            is_async: true,
+            timeout: FineTuningTimeout::Seconds(10.0),
+        },
+    }
 }
 
 #[rstest]
@@ -61,23 +154,7 @@ async fn downloads_use_the_selected_bucket_and_mock_transport(
     let trusted = TrustedCredentials {
         values: BTreeMap::from([("gcs_bucket_name".to_owned(), SecretString::from("docs"))]),
     };
-    let content = GenericContent {
-        config: FileProviderConfig::VertexAi,
-        params: ContentParams::default(),
-        trusted: Some(&trusted),
-        headers: BTreeMap::new(),
-        logger: ContentLogger::Created(Box::new(NewLogger {
-            call_type: "afile_content",
-            start_time: Utc::now().fixed_offset(),
-            litellm_call_id: "download".to_owned(),
-            function_id: "read".to_owned(),
-        })),
-        client: None,
-        mode: ContentMode {
-            is_async: true,
-            timeout: FineTuningTimeout::Seconds(10.0),
-        },
-    };
+    let content = content(Some(&trusted));
     let http = client();
     let expected = serde_json::to_vec(&MOCK_LOGGING_PAYLOAD).unwrap();
     let request = FileContentRequest {
@@ -94,7 +171,18 @@ async fn downloads_use_the_selected_bucket_and_mock_transport(
     } else {
         ContentOperation::Buffered { request: &request }
     };
-    let result = download(&config, &env, &http, &content, operation).await;
+    let download = Download {
+        config: &config,
+        environment: &env,
+        client: &http,
+        credentials: &ProjectOnlyMint {
+            project: "mock".to_owned(),
+        },
+        buffered_auth: &GoogleCloudAuth::default(),
+        now: 10,
+        next_id: Uuid::nil,
+    };
+    let result = download.read(&content, operation).await;
     if bucket == "other" {
         let Err(error @ (DownloadError::Target(_) | DownloadError::Buffered(_))) = result else {
             panic!("expected a bucket mismatch");

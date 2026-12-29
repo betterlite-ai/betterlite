@@ -10,6 +10,7 @@ use betterlite_core::api::file_content_stream::{
     ContentCall, ContentContext, ContentEntry, ContentKwargs, FileContentStream,
 };
 use betterlite_http::proxy::ProxiedClient;
+use betterlite_logging::gcs_logger::auth::GoogleCloudAuth;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -20,8 +21,11 @@ use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::files::FilesApi;
 use betterlite_openai::files::error::{FilesError, StatusError};
-use betterlite_provider::vertex_service_dispatch::download::DownloadError;
+use betterlite_provider::vertex_service_dispatch::download::{
+    Download, DownloadError, VertexContent,
+};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use betterlite_vertex::token_cache::CredentialCache;
 use chrono::Utc;
 use secrecy::SecretString;
 use serde::de::DeserializeOwned;
@@ -30,6 +34,7 @@ use uuid::Uuid;
 use super::catalog::file_pins;
 use super::dispatch::{ContentDispatch, DispatchError};
 use super::ports::{ContentOpener, OpenCall, OpenFailure, OpenedContent};
+use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 
@@ -52,6 +57,10 @@ pub(crate) struct ProductionOpener {
     pub(super) model_cost: Arc<CatalogStore>,
     api_key: Option<SecretString>,
     api_base: Option<String>,
+    credentials: CredentialCache,
+    buffered_auth: GoogleCloudAuth,
+    clock: fn() -> u64,
+    next_id: fn() -> Uuid,
     secrets: LiveSecrets,
 }
 
@@ -68,6 +77,10 @@ impl ProductionOpener {
             config: Arc::new(state.config.clone()),
             api_key: settings.api_key.clone(),
             api_base: settings.api_base.clone(),
+            credentials: vertex_credential_cache(state),
+            buffered_auth: GoogleCloudAuth::default(),
+            clock: state.executor.clock,
+            next_id: state.executor.next_id,
             settings,
             model_cost: Arc::clone(&state.shared.model_cost),
             secrets: state.shared.live_secrets.clone(),
@@ -97,16 +110,26 @@ impl ProductionOpener {
         }
     }
 
-    fn dispatch(&self) -> ContentDispatch {
-        ContentDispatch {
+    fn dispatch(&self) -> VertexContent<'_, ContentDispatch> {
+        let fallback = ContentDispatch {
             openai: FilesApi {
                 transport: self.client.clone(),
-                boundaries: Uuid::new_v4,
+                boundaries: self.next_id,
             },
             client: self.client.clone(),
             environment: self.environment.clone(),
             config: Arc::clone(&self.config),
-        }
+        };
+        let download = Download {
+            config: &self.config,
+            environment: &self.environment,
+            client: &self.client,
+            credentials: &self.credentials,
+            buffered_auth: &self.buffered_auth,
+            now: i64::try_from((self.clock)()).unwrap_or(i64::MAX),
+            next_id: self.next_id,
+        };
+        VertexContent { fallback, download }
     }
 }
 
@@ -143,7 +166,7 @@ impl ContentOpener for ProductionOpener {
             settings: self.settings.clone(),
             resolution: &resolution,
             clock: || Utc::now().fixed_offset(),
-            call_ids: Uuid::new_v4,
+            call_ids: self.next_id,
             secrets: self.secrets.clone(),
         };
         let context = ContentContext {
@@ -216,7 +239,14 @@ pub(super) fn failure(error: FileContentError<DispatchError>) -> OpenFailure {
         }));
     }
     match error {
-        FileContentError::Dispatch(dispatch) => dispatch_failure(dispatch),
+        FileContentError::Dispatch(
+            DispatchError::Files(FilesError::Status(status))
+            | DispatchError::Vertex(DownloadError::Files(FilesError::Status(status)))
+            | DispatchError::Azure(AzureFilesError::Files {
+                source: FilesError::Status(status),
+            }),
+        ) => OpenFailure::Status(status),
+        FileContentError::Dispatch(dispatch) => OpenFailure::Failure(dispatch.to_string()),
         FileContentError::Timeout(timeout) => OpenFailure::Failure(timeout.to_string()),
         FileContentError::UnknownProvider { provider } => {
             OpenFailure::Failure(format!("{provider} is not a valid LlmProviders"))
@@ -234,25 +264,6 @@ pub(super) fn failure(error: FileContentError<DispatchError>) -> OpenFailure {
             "the file content dispatch answered with another reply kind",
         )),
         FileContentError::Secret(secret) => OpenFailure::Failure(secret.to_string()),
-    }
-}
-
-fn dispatch_failure(error: DispatchError) -> OpenFailure {
-    match error {
-        DispatchError::Files(FilesError::Status(status))
-        | DispatchError::Vertex(DownloadError::Files(FilesError::Status(status)))
-        | DispatchError::Azure(AzureFilesError::Files {
-            source: FilesError::Status(status),
-        }) => OpenFailure::Status(status),
-        DispatchError::Files(files) => OpenFailure::Failure(files.to_string()),
-        DispatchError::Vertex(vertex) => OpenFailure::Failure(vertex.to_string()),
-        DispatchError::Azure(azure) => OpenFailure::Failure(azure.to_string()),
-        DispatchError::Unbuilt { config } => OpenFailure::Failure(format!(
-            "the {config} file content call is not implemented in this build"
-        )),
-        DispatchError::Reply => OpenFailure::Failure(String::from(
-            "the file content dispatch answered with another reply kind",
-        )),
     }
 }
 
