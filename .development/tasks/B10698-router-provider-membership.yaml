@@ -35,6 +35,7 @@ description: |-
   model. A base model adds no new shared registration.
 scope:
   paths:
+    - "crates/betterlite-models/src/identity/azure.rs"
     - "crates/betterlite-router-ports/src/proxy_router/build.rs"
     - "crates/betterlite-router-ports/src/proxy_router/construction.rs"
     - "crates/betterlite-router-ports/src/proxy_router/follow.rs"
