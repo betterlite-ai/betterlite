@@ -248,6 +248,33 @@ async fn token_lists_are_decoded_for_the_selected_adapter(
     assert_eq!(sent[key], input);
 }
 
+#[tokio::test]
+async fn hooks_decode_tokens_for_the_current_catalog_backend() {
+    let upstream = serve(reply("200 OK", &[], EMBEDDING_ANSWER), Duration::ZERO).unwrap();
+    let address = upstream.address;
+    let (app, state, test) = hooked_app("openai/text-embedding-3-small", address, "").await;
+    let rows = format!(
+        "- {{model_name: routed, litellm_params: {{model: embed, custom_llm_provider: azure_ai, api_key: own, api_base: http://{address}/v1}}}}"
+    );
+    let entries = serde_saphyr::from_str(&rows).unwrap();
+    assert!(
+        state
+            .shared
+            .router
+            .install(router_over(&state.config, entries))
+    );
+
+    let body = r#"{"model":"routed","input":[[15339]]}"#;
+    let request = posted("/v1/embeddings", body);
+    let result = exchanged(app, request, upstream).await;
+    assert_eq!(result.status, StatusCode::OK, "{}", result.body);
+    let calls = test.hooks.pre_call_data();
+    let hook = calls.first().unwrap().as_ref().unwrap();
+    assert_eq!(hook.get("input"), Some(&json!(["hello"])));
+    let sent: JsonValue = serde_json::from_slice(&result.sent).unwrap();
+    assert_eq!(sent["input"], json!(["hello"]));
+}
+
 #[rstest]
 #[case::startup(false, "", "configured-target", "START")]
 #[case::catalog(true, "", "configured-target", "START")]
