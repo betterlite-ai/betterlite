@@ -352,36 +352,8 @@ fn expired_before_port_check() {
     "route=other; Path=/; Expires=Wed, 31 Dec 1969 23:59:59 GMT",
     Some("route=other")
 )]
-#[case::utc_before_expired(
-    "route=other; Path=/; Expires=Wed, 09 Jun 2038 10:18:14 UTC; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Port=9000",
-    Some("route=ok")
-)]
-#[case::utc_epoch(
-    "route=other; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 UTC; Expires=Wed, 09 Jun 2038 10:18:14 GMT",
-    None
-)]
-#[case::universal_time("route=other; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 ut", None)]
-#[case::zulu("route=other; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 Z", None)]
-#[case::unknown_zone(
-    "route=other; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 PST",
-    Some("route=other")
-)]
-#[case::numeric_zone(
-    "route=gone; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 +0000; Port=9000",
-    None
-)]
-#[case::omitted_zone(
-    "route=gone; Path=/; Expires=Thu, 01 Jan 1970 00:00:00; Port=9000",
-    None
-)]
-#[case::numeric_first(
-    "route=other; Path=/; Expires=Wed, 09 Jun 2038 10:18:14 -0700; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Port=9000",
-    Some("route=ok")
-)]
-#[case::invalid_numeric_first(
-    "route=gone; Path=/; Expires=Wed, 09 Jun 2038 10:18:14 +01000; Expires=Thu, 01 Jan 1970 00:00:00; Port=9000",
-    None
-)]
+#[case::rfc850("route=gone; Path=/; Expires=Friday, 01-Jan-99 00:00:00 GMT", None)]
+#[case::asctime("route=gone; Path=/; Expires=Thu Jan  1 00:00:00 1970", None)]
 #[case::future_first(
     "route=other; Path=/; Expires=Wed, 09 Jun 2038 10:18:14 GMT; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Port=9000",
     Some("route=ok")
@@ -409,29 +381,6 @@ fn first_valid_expiry(#[case] field: &'static str, #[case] expected: Option<&'st
     jar.set_cookies(&cookie_fields(&[update]), &url);
     let next = url.join("/next").unwrap();
     assert_eq!(jar.cookies(&next), expected.map(HeaderValue::from_static));
-}
-
-#[rstest]
-#[case::east("+0530", -19_800)]
-#[case::west("-0330", 12_600)]
-#[case::hours("-01", 3_600)]
-#[case::short("+530", -19_800)]
-#[case::unsigned("0130", -5_400)]
-#[case::negative_minutes("-0030", 1_800)]
-#[case::no_zone("", 0)]
-#[case::utc("Z", 0)]
-#[case::too_short("+1", 1)]
-#[case::too_long("-12345", 1)]
-#[case::colon("+01:00", 1)]
-#[case::non_numeric("03aa", 1)]
-fn expiry_zone_offsets(#[case] zone: &str, #[case] seconds: i64) {
-    let url = Url::parse("http://host:8000/start").unwrap();
-    let field = format!(
-        "route=ok; Expires=Thu, 01 Jan 1970 00:00:00 {zone}; Expires=Thu, 01 Jan 1970 00:00:01 GMT"
-    );
-    let (cookie, ..) = parse_redirect_cookie(&field, &url, OffsetDateTime::UNIX_EPOCH).unwrap();
-    let instant = OffsetDateTime::from_unix_timestamp(seconds).unwrap();
-    assert_eq!(cookie.expires, CookieExpiration::AtUtc(instant));
 }
 
 #[test]

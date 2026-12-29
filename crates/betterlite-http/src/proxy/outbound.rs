@@ -4,6 +4,7 @@ use std::time::Duration;
 use cookie_store::{Cookie, CookieDomain, CookiePath, RawCookie};
 use dec_from_char::DecimalExtended as _;
 use http::Request as HttpRequest;
+use httpdate::parse_http_date;
 use reqwest::header::{
     AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHORIZATION,
 };
@@ -79,32 +80,15 @@ fn unquote(value: &str) -> &str {
     inner.trim()
 }
 
-fn expiry(value: &str) -> Option<OffsetDateTime> {
-    let text = unquote(value);
-    let (date, tail) = text.split_at_checked(text.rfind(':')?.checked_add(3)?)?;
-    let raw = RawCookie::parse(format!("x=; Expires={date} GMT")).ok()?;
-    let stamp = raw.expires_datetime()?;
-    (stamp >= OffsetDateTime::UNIX_EPOCH).then_some(())?;
-    let zone = tail.trim_start();
-    if ["", "GMT", "UT", "UTC", "Z"].contains(&zone.to_ascii_uppercase().as_str()) {
-        return Some(stamp);
-    }
-    let offset = zone.parse::<i64>().ok()?;
-    let (hours, minutes) = match zone.trim_start_matches(['+', '-']).len() {
-        2 => (offset, 0),
-        3 | 4 => (offset.checked_div(100)?, offset.checked_rem(100)?),
-        _ => return None,
-    };
-    let delta = hours.checked_mul(60)?.checked_add(minutes)?;
-    stamp.checked_sub(SignedDuration::minutes(delta))
-}
-
 #[must_use]
 pub fn parse_redirect_cookie(text: &str, url: &Url, now: OffsetDateTime) -> Option<Stored> {
     let mut raw = RawCookie::parse(text.split(';').next()?).ok()?;
     let first = |name| attributes(text, name).next();
     raw.set_secure(first("secure").is_some());
-    let mut expires = attributes(text, "expires").flatten().find_map(expiry);
+    let mut expires = attributes(text, "expires")
+        .flatten()
+        .find_map(|value| parse_http_date(unquote(value)).ok())
+        .map(OffsetDateTime::from);
     for age in attributes(text, "max-age") {
         expires = Some(now.saturating_add(SignedDuration::seconds(cookie_integer(age?)?.max(0))));
     }
