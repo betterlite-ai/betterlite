@@ -3,12 +3,77 @@ use rstest::rstest;
 use crate::logging_pre_post::masking::mask_api_base;
 
 #[rstest]
-#[case::no_marker("https://api.example.com/v1", "https://api.example.com/v1")]
+#[case::access_token("https://h/?access_token=abcd", "https://h/?access_token=*****")]
+#[case::mixed_case_key("https://h/?Key=abcd", "https://h/?Key=*****")]
+#[case::short_key("https://h/?key=a", "https://h/?key=*****")]
+#[case::four_character_key("https://h/?key=abcd", "https://h/?key=*****")]
+#[case::long_key("https://h/v1?key=abcdef1234", "https://h/v1?key=*****")]
+#[case::api_key("https://h/?api_key=abcd", "https://h/?api_key=*****")]
+#[case::apikey("https://h/?apikey=abcd", "https://h/?apikey=*****")]
+#[case::token("https://h/?token=abcd", "https://h/?token=*****")]
+#[case::sig("https://h/?sig=abcd", "https://h/?sig=*****")]
+#[case::signature("https://h/?signature=abcd", "https://h/?signature=*****")]
+#[case::password("https://h/?password=abcd", "https://h/?password=*****")]
+#[case::secret("https://h/?secret=abcd", "https://h/?secret=*****")]
+#[case::auth("https://h/?auth=abcd", "https://h/?auth=*****")]
+#[case::authorization("https://h/?authorization=abcd", "https://h/?authorization=*****")]
+#[case::cookie("https://h/?cookie=abcd", "https://h/?cookie=*****")]
+#[case::credential("https://h/?credential=abcd", "https://h/?credential=*****")]
+#[case::credentials("https://h/?credentials=abcd", "https://h/?credentials=*****")]
+#[case::access("https://h/?access=abcd", "https://h/?access=*****")]
+#[case::private("https://h/?private=abcd", "https://h/?private=*****")]
+#[case::certificate("https://h/?certificate=abcd", "https://h/?certificate=*****")]
+#[case::fingerprint("https://h/?fingerprint=abcd", "https://h/?fingerprint=*****")]
+#[case::tenancy("https://h/?tenancy=abcd", "https://h/?tenancy=*****")]
+#[case::client_secret("https://h/?client_secret=abcd", "https://h/?client_secret=*****")]
+#[case::vertex_credentials(
+    "https://h/?vertex_credentials=abcd",
+    "https://h/?vertex_credentials=*****"
+)]
+#[case::signed_request("https://h/?X-Amz-Signature=abcd", "https://h/?X-Amz-Signature=*****")]
+#[case::hyphenated_key("https://h/?Api-Key=abcd", "https://h/?Api-Key=*****")]
+#[case::encoded_name("https://h/?access%5Ftoken=abcd", "https://h/?access%5Ftoken=*****")]
+#[case::username_password("https://user:password@host/v1", "https://host/v1")]
+#[case::username_only("https://user@host/v1", "https://host/v1")]
+#[case::encoded_userinfo(
+    "https://us%40er:p%3Ass@Host:8443/v1?key=abcd",
+    "https://Host:8443/v1?key=*****"
+)]
+#[case::signed_base(
+    "https://user:password@host/v1?Signature=abcd",
+    "https://host/v1?Signature=*****"
+)]
+#[case::relative_authority("//user:pass@[::1]:8080", "//[::1]:8080")]
+#[case::last_at_in_authority("https://u:p@ss@host/@path", "https://host/@path")]
+fn redacts_credentials(#[case] api_base: &str, #[case] expected: &str) {
+    assert_eq!(mask_api_base(api_base), expected);
+}
+
+#[rstest]
+#[case::clean_base("https://api.example.com/v1", "https://api.example.com/v1")]
 #[case::empty("", "")]
-#[case::key_query("https://h/v1?key=abcdef1234", "https://h/v1?key=*****1234")]
-#[case::first_marker_wins("https://h/?key=a&key=bcdefg", "https://h/?key=*****defg")]
-#[case::tail_counts_characters("key=\u{e9}\u{20ac}", "key=*****y=\u{e9}\u{20ac}")]
-#[case::marker_is_case_sensitive("https://h/?KEY=abcd", "https://h/?KEY=abcd")]
+#[case::max_tokens("https://h/?max_tokens=42", "https://h/?max_tokens=42")]
+#[case::monkey("https://h/?monkey=yes", "https://h/?monkey=yes")]
+#[case::cost_override(
+    "https://h/?input_cost_per_token=1",
+    "https://h/?input_cost_per_token=1"
+)]
+#[case::repeated_key("https://h/?key=a&key=bcdefg", "https://h/?key=*****&key=*****")]
+#[case::mixed_query(
+    "https://h/?key=a&region=eu&KEY=b&sig=c%26d",
+    "https://h/?key=*****&region=eu&KEY=*****&sig=*****"
+)]
+#[case::invalid_base("invalid?key=abcd", "invalid?key=*****")]
+#[case::bare_unicode("key=\u{e9}\u{20ac}", "key=*****")]
+#[case::empty_value_and_flags("https://h/?key=&flag&&key&", "https://h/?key=*****&flag&&key&")]
+#[case::original_spelling(
+    "HTTPS://Host:443/a%2fb/@v1?region=a+b%20c&%4Bey=a=b&tag=%2f#part?x=1",
+    "HTTPS://Host:443/a%2fb/@v1?region=a+b%20c&%4Bey=*****&tag=%2f#part?x=1"
+)]
+#[case::outside_query(
+    "https://h/key=path&token=ok#?key=fragment",
+    "https://h/key=path&token=ok#?key=fragment"
+)]
 fn logging_pre_post_behavior_tests_behavior(#[case] api_base: &str, #[case] expected: &str) {
     assert_eq!(mask_api_base(api_base), expected);
 }

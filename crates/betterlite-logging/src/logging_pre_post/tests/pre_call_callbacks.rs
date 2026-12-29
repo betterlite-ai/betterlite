@@ -6,6 +6,22 @@ const MESSAGES: &str = r#","messages":[{"role":"user","content":"secret question
 const ONLY_RAW: &str = r#","request_logging":{"raw_request_only":true}"#;
 const OK: &str = "Ok(PreCallOutput { classifier_input: None })";
 
+#[test]
+fn callback_hides_url_credentials() {
+    let call = r#"{"input":"x","additional_args":{"api_base":"https://user:password@host/v1?Signature=abcd"}}"#;
+    let snapshot = run_pre("", call, &[])
+        .recorder
+        .events()
+        .into_iter()
+        .find(|event| event.starts_with("logger_pre:"))
+        .unwrap();
+    assert!(snapshot.contains(r#""api_base": "https://host/v1?Signature=*****""#));
+    assert!(!snapshot.contains("user:"));
+    assert!(!snapshot.contains("user@"));
+    assert!(!snapshot.contains("password"));
+    assert!(!snapshot.contains("abcd"));
+}
+
 #[rstest]
 #[case::default_order("", &[], Look::Kinds, "logger_fn|logger_pre|input_event")]
 #[case::sentry_runs_first("", &[Knob::Sentry], Look::Kinds, "logger_fn|sentry|logger_pre|input_event")]

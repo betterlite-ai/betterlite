@@ -2,7 +2,7 @@ use rstest::rstest;
 
 use super::support::{CALL, Knob, Look, look, run_pre};
 
-const MASKED_BASE: &str = r#""https://host/v1?key=*****1234""#;
+const MASKED_BASE: &str = r#""https://host/v1?key=*****""#;
 const ORIGINAL_START: &str = r#""2026-01-01T00:00:05+00:00""#;
 const TEXT_BODY: &str = r#"{"input":"x","additional_args":{"complete_input_dict":"{\"prompt\": \"hidden question\"}"}}"#;
 const MANUAL: &str =
@@ -21,6 +21,7 @@ const REDACTED_REQUEST: &str = r#""request_str": "redacted-by-litellm""#;
 #[case::litellm_params_api_base_is_masked("", CALL, &[], Look::Param("api_base"), MASKED_BASE)]
 #[case::details_api_base_is_masked("", CALL, &[], Look::Detail(&["litellm_params", "api_base"]), MASKED_BASE)]
 #[case::missing_api_base_is_empty("", r#"{"input":"x"}"#, &[], Look::Param("api_base"), r#""""#)]
+#[case::null_api_base_is_empty("", r#"{"input":"x","additional_args":{"api_base":null}}"#, &[], Look::Param("api_base"), r#""""#)]
 #[case::missing_additional_args_are_stored_empty("", r#"{"input":"x"}"#, &[], Look::Detail(&["additional_args"]), "{}")]
 #[case::api_key_is_not_stored("", CALL, &[], Look::Detail(&["api_key"]), "absent")]
 #[case::call_model_replaces_the_logged_one("", r#"{"input":"x","model":"gpt-4o-mini"}"#, &[], Look::Detail(&["model"]), r#""gpt-4o-mini""#)]
