@@ -32,7 +32,7 @@ use betterlite_vertex::vertex_interactions::mint::MintAccessToken;
 use futures_util::StreamExt as _;
 use http::{HeaderMap, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
-use std::{collections::BTreeMap, pin::pin, time::Duration};
+use std::{collections::BTreeMap, pin::pin, ptr, time::Duration};
 use thiserror::Error;
 use uuid::Uuid;
 #[derive(Clone, Default)]
@@ -62,14 +62,11 @@ impl RowMappers for BatchRows<'_> {
     }
 }
 pub enum FileOperation<'call> {
-    Upload(PreparedUpload),
+    Upload(PreparedUpload<'call>),
     Metadata(&'call str),
     Delete(&'call str),
 }
-pub struct PreparedUpload {
-    url: String,
-    body: RequestBody,
-}
+pub struct PreparedUpload<'call>(&'call VertexServicePrepared, String, RequestBody);
 #[derive(Debug, Error)]
 #[error(transparent)]
 pub enum PreparationError {
@@ -79,22 +76,15 @@ pub enum PreparationError {
     TooLarge(usize),
 }
 
-pub async fn prepare_upload<Fetch>(
+pub async fn prepare_upload<'call, Fetch: RemoteMediaFetcher + Sync>(
     mut request: FileRequest<'_>,
-    deployment: &VertexServicePrepared,
+    deployment: &'call VertexServicePrepared,
     id: Uuid,
     context: &RowContext<'_, BatchRows<'_>, Fetch>,
-) -> Result<FileOperation<'static>, PreparationError>
-where
-    Fetch: RemoteMediaFetcher + Sync,
-{
+) -> Result<FileOperation<'call>, PreparationError> {
     request.custom_endpoint = deployment.custom_endpoint;
-    let url = upload_url(
-        &request,
-        deployment.api_base.as_deref(),
-        &deployment.storage.buckets,
-        id,
-    )?;
+    let base = deployment.api_base.as_deref();
+    let url = upload_url(&request, base, &deployment.storage.buckets, id)?;
     let chosen = select_upload(&request, &BatchJsonlFiles)?;
     let mime = chosen.content_type().unwrap_or("application/octet-stream");
     let content_type = HeaderValue::from_static(mime);
@@ -118,42 +108,36 @@ where
         }
     };
     let body = RequestBody::Bytes { content_type, data };
-    Ok(FileOperation::Upload(PreparedUpload { url, body }))
+    Ok(FileOperation::Upload(PreparedUpload(deployment, url, body)))
 }
 impl FileOperation<'_> {
     fn target(
         self,
         deployment: &VertexServicePrepared,
-    ) -> Result<(Method, String, RequestBody), VertexFilesError> {
+    ) -> Result<(Method, String, RequestBody), NativeError> {
         let storage = &deployment.storage;
         let metadata = |id| read_url(id, &storage.buckets, &storage.trusted, ReadTarget::Metadata);
         match self {
-            Self::Upload(upload) => Ok((Method::POST, upload.url, upload.body)),
+            Self::Upload(PreparedUpload(owner, url, body)) if ptr::eq(owner, deployment) => {
+                Ok((Method::POST, url, body))
+            }
+            Self::Upload(_) => Err(NativeError::WrongUpload),
             Self::Metadata(id) => Ok((Method::GET, metadata(id)?, RequestBody::Empty)),
             Self::Delete(id) => Ok((Method::DELETE, metadata(id)?, RequestBody::Empty)),
         }
     }
 }
 
-pub async fn run_file<Transport, Fetch>(
+pub async fn run_file<Transport: CacheTransport, Fetch: Sync>(
     deployment: &VertexServicePrepared,
     operation: FileOperation<'_>,
     deadline: Duration,
     services: &Services<'_, Transport, Fetch>,
-) -> Result<VertexServiceResult, NativeError>
-where
-    Transport: CacheTransport,
-    Fetch: Sync,
-{
+) -> Result<VertexServiceResult, NativeError> {
     let (method, url, body) = operation.target(deployment)?;
     let storage = &deployment.storage;
-    let headers = file_headers(
-        deployment,
-        &storage.headers,
-        storage.api_key.as_ref(),
-        services.credentials,
-    )
-    .await?;
+    let api_key = storage.api_key.as_ref();
+    let headers = file_headers(deployment, &storage.headers, api_key, services.credentials).await?;
     let outbound = OutboundRequest {
         method: method.clone(),
         url: url.parse()?,
@@ -171,7 +155,7 @@ where
     let file = decode_vertex_file_metadata(&response.body, shape, services.local)?;
     Ok(VertexServiceResult::File(Box::new(file)))
 }
-pub(super) async fn file_headers(
+pub async fn file_headers(
     entry: &VertexServicePrepared,
     fallback: &BTreeMap<String, String>,
     api_key: Option<&SecretString>,

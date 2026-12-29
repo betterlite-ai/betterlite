@@ -2,10 +2,13 @@
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
 use betterlite_config::loader::{ConfigLoader, parse_view};
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_core::api::file_content_stream::target::{
+    ContentOperation, ContentReply, ContentTarget, FileContentDispatch, NewLogger,
+};
 use betterlite_core::api::file_routing_ids::{RoutingIdType, routing::encode_file_id_with_model};
 use betterlite_core::api::model_credentials::{CredentialSource as _, trusted_snapshot};
 use betterlite_core::api::vertex_service_bindings::SLOT;
@@ -15,9 +18,15 @@ use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as Captured;
 use betterlite_http_fixture::server::{Serving, serve};
 use betterlite_models::decisions::Json;
+use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::files::stream::FileContentStreamingResult;
+use betterlite_provider::api::file_provider_selection::FileProviderConfig;
+use betterlite_provider::vertex_service_dispatch::download::Download;
+use betterlite_provider::vertex_service_dispatch::files::{file_deployment, file_headers};
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router_ports::proxy_router::{parts::RouterParts, router::ProxyRouter};
+use futures_util::stream;
 use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
@@ -34,6 +43,8 @@ use tracing::instrument::WithSubscriber as _;
 
 use super::super::RouteCatalog;
 use crate::api::file_content_route::catalog::{ConfigCatalog, file_pins, vertex_fields};
+use crate::api::file_content_route::open::{DispatchError, ProductionOpener, SilentLogging};
+use crate::api::file_content_route::ports::{OpenCall, OpenedContent};
 use crate::routes::tests::{ReplicaPair, executor_and_shared, router, state_over};
 use crate::state::ServerState;
 
@@ -420,35 +431,105 @@ fn named_upload(fields: &str) -> String {
 
 const UPLOAD_HEADERS: &str = "extra_headers: {Authorization: 'Bearer configured-header'}";
 
+struct InspectDownload;
+
+impl FileContentDispatch for InspectDownload {
+    type Client = Download;
+    type Config = FileProviderConfig;
+    type Logging = SilentLogging;
+    type Error = DispatchError;
+
+    fn files_config(&self, provider: ProviderId) -> Option<FileProviderConfig> {
+        assert_eq!(provider, ProviderId::VertexAi);
+        Some(FileProviderConfig::VertexAi)
+    }
+
+    fn create_logging(&self, _seed: &NewLogger) -> Arc<SilentLogging> {
+        Arc::new(SilentLogging)
+    }
+
+    async fn content(
+        &self,
+        target: ContentTarget<'_, Self::Config, Self::Client>,
+        operation: ContentOperation<'_>,
+    ) -> Result<ContentReply, DispatchError> {
+        let ContentTarget::Generic(content) = target else {
+            panic!("expected Vertex content");
+        };
+        let ContentOperation::Streamed {
+            request,
+            chunk_size,
+        } = operation
+        else {
+            panic!("expected a streaming request");
+        };
+        assert!(!format!("{request:?}").contains("configured-header"));
+        let client = content.client.unwrap().transport;
+        let entry =
+            file_deployment(&client.config, &client.environment, content.trusted, None).unwrap();
+        let headers = file_headers(
+            &entry,
+            &content.headers,
+            content.params.api_key.as_ref(),
+            client.credentials.as_ref(),
+        )
+        .await
+        .unwrap();
+        assert!(headers["authorization"].is_sensitive());
+        assert_eq!(headers["authorization"], "Bearer configured-header");
+        let reply = FileContentStreamingResult::new(
+            Box::pin(stream::empty()),
+            &HeaderMap::new(),
+            chunk_size,
+        );
+        Ok(ContentReply::Streamed(Box::new(reply)))
+    }
+}
+
+#[tokio::test]
+async fn named_authorization_stays_out_of_content_request_debug() {
+    let config = NAMED_ACCOUNT_CONFIG
+        .replace("LEGACY_FLAG", "false")
+        .replace("extra_headers: null", UPLOAD_HEADERS)
+        .replace(
+            "vertex_credentials: {project_id: team}",
+            "api_key: named-key",
+        );
+    let state = boot(&Scenario {
+        config,
+        env: BTreeMap::new(),
+    });
+    let pins = JsonObject::from([(SLOT.to_owned(), Json::Text("south-id".to_owned()))]);
+    let call = OpenCall {
+        file_id: "gs://shared/litellm-vertex-files/f".to_owned(),
+        provider: "vertex_ai".to_owned(),
+        data: JsonObject::new(),
+        stream: true,
+        trusted: Some(trusted_snapshot(&pins)),
+    };
+    let opener = ProductionOpener::new(&state);
+    let result = opener.open_with(call, InspectDownload).await.unwrap();
+    assert!(matches!(result, OpenedContent::Streamed(_)));
+}
+
 #[rstest]
-#[case::cleared(named_upload(CLEARED_UPLOAD_FIELDS), "selected-docs", "Bearer ", false)]
+#[case::cleared(named_upload(CLEARED_UPLOAD_FIELDS), "selected-docs", "Bearer ")]
 #[case::headers(
     named_upload(&format!("{NAMED_UPLOAD_KEY}, {UPLOAD_HEADERS}")),
     "docs",
-    "Bearer configured-header",
-    false
-)]
-#[case::balanced(
-    named_upload(&format!("{NAMED_UPLOAD_KEY}, {UPLOAD_HEADERS}")),
-    "docs",
-    "Bearer configured-header",
-    true
+    "Bearer configured-header"
 )]
 #[tokio::test]
 async fn upload_uses_named_storage_and_authorization(
     #[case] scenario: String,
     #[case] bucket: &str,
     #[case] authorization: &str,
-    #[case] balanced: bool,
 ) {
     let response = r#"{"id":"test/litellm-vertex-files/f/1","name":"litellm-vertex-files/f","size":"42","timeCreated":"2024-01-01T00:00:00.000000Z"}"#;
     let server = serve(reply("200 OK", &[], response), Duration::ZERO).unwrap();
-    let gateway = app(
-        &upload_scenario(&scenario, balanced),
-        &format!("http://{}", server.address),
-    );
+    let gateway = app(&scenario, &format!("http://{}", server.address));
     let input = UPLOAD_ROW.replace("gemini-2.5-pro", "north");
-    let request = upload_request((!balanced).then_some("north"), &input);
+    let request = upload_request(Some("north"), &input);
     call(gateway, request, StatusCode::OK).await;
     let captured = upstream(server).await;
     assert!(
@@ -480,29 +561,14 @@ async fn content_uses_the_named_bucket_after_clearing_inline_storage(#[case] str
     call(app(&source, "http://127.0.0.1:1"), request, StatusCode::OK).await;
 }
 
-fn upload_scenario(source: &str, balanced: bool) -> String {
-    if balanced {
-        source.replace(
-            "  router_settings:",
-            "  litellm_settings: {enable_loadbalancing_on_batch_endpoints: true}\n  router_settings:",
-        )
-    } else {
-        source.to_owned()
-    }
-}
-
-#[rstest]
-#[case::direct(false)]
-#[case::balanced(true)]
 #[tokio::test]
-async fn named_custom_endpoint_rejects_batch_upload(#[case] balanced: bool) {
+async fn named_custom_endpoint_rejects_batch_upload() {
     let sink = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", sink.local_addr().unwrap());
     let source = named_upload("api_key: named-key, custom_endpoint: true");
-    let scenario = upload_scenario(&source, balanced)
-        .replace("env: {}", &format!("env: {{HTTPS_PROXY: '{address}'}}"));
+    let scenario = source.replace("env: {}", &format!("env: {{HTTPS_PROXY: '{address}'}}"));
     let row = r#"{"custom_id":"x","method":"POST","url":"/v1/chat/completions","body":{"model":"north","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"gs://docs/photo"}}]}]}}"#;
-    let request = upload_request((!balanced).then_some("north"), row);
+    let request = upload_request(Some("north"), row);
     let response = call(app(&scenario, &address), request, StatusCode::BAD_REQUEST).await;
     assert!(
         response.contains("batch prediction is not supported"),

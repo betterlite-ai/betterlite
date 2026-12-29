@@ -101,12 +101,6 @@ async fn stream_uses_selected_vertex_auth(
         ]),
     };
     let entry = file_deployment(&config(), &BTreeMap::new(), Some(&trusted), None).unwrap();
-    let request = FileContentRequest {
-        file_id: "gs://docs/f".to_owned(),
-        extra_headers: IndexMap::new(),
-        extra_body: IndexMap::new(),
-        timeout: None,
-    };
     let headers = file_headers(&entry, &BTreeMap::new(), api_key.as_ref(), &tokens)
         .await
         .unwrap();
@@ -118,9 +112,7 @@ async fn stream_uses_selected_vertex_auth(
     );
     assert_eq!(headers["x-goog-user-project"], "billing");
     assert_eq!(tokens.0.load(Ordering::Relaxed), mints);
-    assert!(
-        !format!("{request:?} {trusted:?} {entry:?} {headers:?}").contains("configured-header")
-    );
+    assert!(!format!("{trusted:?} {entry:?} {headers:?}").contains("configured-header"));
 }
 
 fn content_fixture(

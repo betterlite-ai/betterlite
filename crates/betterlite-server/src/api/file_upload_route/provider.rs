@@ -156,11 +156,10 @@ impl Providers<'_> {
             content: FileBody::Bytes(data.data),
             content_type: data.content_type,
         };
-        let model = snapshot.values.get("model");
         let request = FileRequest {
             file: &file,
             purpose: upload.data.purpose,
-            deployment_model: model.map(|key| key.expose_secret()),
+            deployment_model: snapshot.values.get("model").map(|key| key.expose_secret()),
             passthrough: upload.params.passthrough.unwrap_or_default(),
             custom_endpoint: entry.custom_endpoint,
         };
@@ -173,12 +172,12 @@ impl Providers<'_> {
             .await
             .map_err(|error| files_error(FilesError::from(error)))?)
     }
-    async fn translate(
+    async fn translate<'call>(
         &self,
         request: FileRequest<'_>,
-        entry: &VertexServicePrepared,
+        entry: &'call VertexServicePrepared,
         deps: GcsDeps<'_>,
-    ) -> Result<FileOperation<'static>, Failure> {
+    ) -> Result<FileOperation<'call>, Failure> {
         let config = &self.0.config;
         let client = self.0.shared.client.clone();
         let size = config.sections.image_url_download.max_download_size_mb;

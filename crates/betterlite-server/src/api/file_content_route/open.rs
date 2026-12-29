@@ -5,12 +5,11 @@ use async_trait::async_trait;
 use betterlite_azure::azure_files::error::AzureFilesError;
 use betterlite_config::sections::resource_sdk_settings::Settings as ResourceSettings;
 use betterlite_core::api::file_content_stream::error::FileContentError;
-use betterlite_core::api::file_content_stream::target::CallerClient;
+use betterlite_core::api::file_content_stream::target::{CallerClient, FileContentDispatch};
 use betterlite_core::api::file_content_stream::{
     ContentCall, ContentContext, ContentEntry, ContentKwargs, FileContentStream,
 };
 use betterlite_http::client_kind::{ClientKind, SuppliedClient};
-use betterlite_logging::gcs_logger::auth::GoogleCloudAuth;
 use betterlite_models::controls::call_params::TrustedCredentials;
 use betterlite_models::decisions::Json;
 use betterlite_models::json_provider_registry::JSONProviderRegistry;
@@ -27,10 +26,10 @@ use chrono::Utc;
 use secrecy::SecretString;
 use serde::de::DeserializeOwned;
 
-use super::catalog::file_pins;
-use super::dispatch::{ContentDispatch, DispatchError};
+use super::catalog::{OpenResult, download, resolve_call};
+use super::dispatch::ContentDispatch;
+pub(crate) use super::dispatch::{DispatchError, SilentLogging};
 use super::ports::{ContentOpener, OpenCall, OpenFailure, OpenedContent};
-use crate::server::chat_setup::vertex_embedding::vertex_credential_cache;
 use crate::state::ServerState;
 use crate::state::shared::Shared;
 
@@ -60,24 +59,15 @@ impl ProductionOpener {
         let settings = resource_settings(&state.config);
         Self {
             environment: environment_variables(state),
-            shared: Arc::clone(&state.shared),
             api_key: settings.api_key.clone(),
             api_base: settings.api_base.clone(),
-            download: Download {
-                config: Arc::new(state.config.clone()),
-                client: state.shared.client.clone(),
-                environment: Arc::new(state.shared.environment.clone()),
-                credentials: Arc::new(vertex_credential_cache(state)),
-                buffered_auth: GoogleCloudAuth::default(),
-                clock: state.executor.clock,
-                next_id: state.executor.next_id,
-            },
+            shared: Arc::clone(&state.shared),
+            download: download(state),
             settings,
             model_cost: Arc::clone(&state.shared.model_cost),
             secrets: state.shared.live_secrets.clone(),
         }
     }
-
     pub(super) fn resolution<'deps>(
         &'deps self,
         snapshot: &'deps CatalogSnapshot,
@@ -100,7 +90,6 @@ impl ProductionOpener {
             },
         }
     }
-
     fn dispatch(&self) -> ContentDispatch {
         ContentDispatch {
             openai: FilesApi {
@@ -116,13 +105,16 @@ impl ProductionOpener {
 
 #[async_trait]
 impl ContentOpener for ProductionOpener {
-    async fn open(&self, mut call: OpenCall) -> Result<OpenedContent, OpenFailure> {
-        if let Some(snapshot) = &mut call.trusted
-            && file_pins(&self.shared, snapshot)
-                .map_err(|error| OpenFailure::Failure(error.to_string()))?
-        {
-            call.data.shift_remove("api_key");
-        }
+    async fn open(&self, call: OpenCall) -> Result<OpenedContent, OpenFailure> {
+        self.open_with(call, self.dispatch()).await
+    }
+}
+impl ProductionOpener {
+    pub(crate) async fn open_with<D>(&self, mut call: OpenCall, dispatch: D) -> OpenResult
+    where
+        D: FileContentDispatch<Client = Download, Logging = SilentLogging, Error = DispatchError>,
+    {
+        resolve_call(&self.shared, &mut call)?;
         let known_models = BTreeSet::new();
         let custom_providers = BTreeSet::new();
         let model_cost = self.model_cost.load();
@@ -145,16 +137,26 @@ impl ContentOpener for ProductionOpener {
             kwargs: &sdk_kwargs,
         };
         let service = FileContentStream {
-            dispatch: self.dispatch(),
+            dispatch,
             settings: self.settings.clone(),
             resolution: &resolution,
             clock: || Utc::now().fixed_offset(),
             call_ids: self.download.next_id,
             secrets: self.secrets.clone(),
         };
+        self.run(&call, content_call, service).await
+    }
+    async fn run<D>(
+        &self,
+        call: &OpenCall,
+        content_call: ContentCall<'_>,
+        service: FileContentStream<'_, D>,
+    ) -> OpenResult
+    where
+        D: FileContentDispatch<Client = Download, Logging = SilentLogging, Error = DispatchError>,
+    {
         let context = ContentContext {
             trusted: call.trusted.as_ref(),
-            // Both Vertex content paths carry the server's HTTP client through the SDK.
             client: Some(CallerClient::Http(SuppliedClient {
                 kind: ClientKind::Asynchronous,
                 transport: &self.download,

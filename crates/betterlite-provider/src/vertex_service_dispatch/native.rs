@@ -59,6 +59,8 @@ pub struct Generation<'call> {
 pub enum NativeError {
     #[error("a native Vertex service needs a Vertex service request and deployment")]
     Unsupported,
+    #[error("the upload was prepared for a different Vertex deployment")]
+    WrongUpload,
     #[error("invalid type for Vertex deployment field {0}")]
     Setting(&'static str),
     Credentials(#[from] CredentialDecodeError),
@@ -152,14 +154,14 @@ impl NativeError {
     pub fn status(&self) -> u16 {
         use NativeError::{
             Agent, Content, Credentials, Encode, Headers, Ingestion, Operation, Setting, Transport,
-            Unsupported, Url,
+            Unsupported, Url, WrongUpload,
         };
         match self {
             Self::Batch(error) => error.status_code(),
             Self::File(error) => error.status_code().unwrap_or(500),
             Self::Operation(OperationError::Provider { response }) => response.status,
             Credentials(_) | Agent(_) | Ingestion(_) | Content(_) | Headers(_) | Operation(_)
-            | Url(_) | Encode(_) | Transport(_) | Unsupported | Setting(_) => 500,
+            | Url(_) | Encode(_) | Transport(_) | Unsupported | Setting(_) | WrongUpload => 500,
         }
     }
 }

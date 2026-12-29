@@ -34,7 +34,7 @@ use rstest::rstest;
 use secrecy::SecretString;
 use uuid::Uuid;
 
-use super::{deployment, support::Fixture};
+use super::{VertexServicePrepared, deployment, support::Fixture};
 use crate::operation::{OperationRequest, OperationResult};
 use crate::prepared::PreparedRequest;
 use crate::vertex_service_dispatch::download::streamed;
@@ -166,63 +166,54 @@ impl RemoteMediaFetcher for TextModel {
     }
 }
 
-#[rstest]
-#[case::converted(false, false)]
-#[case::raw(true, false)]
-#[case::oversized(true, true)]
-#[tokio::test]
-async fn jsonl_upload_applies_the_classifier_and_row_bindings(
-    #[case] passthrough: bool,
-    #[case] oversized: bool,
-) {
-    let cache = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
-    let original = concat!(
-        r#"{"custom_id":"x","method":"POST","url":"/v1/responses","body":{"model":"gemini-2.5-flash","input":"Explain"}}"#,
-        "\n",
-        r#"{"custom_id":"y","method":"POST","url":"/v1/chat/completions","body":{"model":"gemini-2.5-flash","messages":[{"role":"developer","content":"Concise"},{"role":"user","content":"Hi"}]}}"#
-    );
-    let mut limits = ApiLimits::default();
-    if passthrough {
-        limits.max_json_bytes = original.len().saturating_sub(usize::from(oversized));
-    }
-    let fixture = Fixture::new(&[(200, METADATA)]);
+const ORIGINAL: &str = concat!(
+    r#"{"custom_id":"x","method":"POST","url":"/v1/responses","body":{"model":"gemini-2.5-flash","input":"Explain"}}"#,
+    "\n",
+    r#"{"custom_id":"y","method":"POST","url":"/v1/chat/completions","body":{"model":"gemini-2.5-flash","messages":[{"role":"developer","content":"Concise"},{"role":"user","content":"Hi"}]}}"#
+);
+const THINKING: ThinkingSettings = ThinkingSettings {
+    budgets: ThinkingBudgets {
+        minimal: 128,
+        minimal_flash: 1,
+        minimal_pro: 128,
+        minimal_flash_lite: 1,
+        low: 1024,
+        medium: 2048,
+        high: 4096,
+        disable: 0,
+    },
+    default_thinking_level_low: false,
+};
+
+async fn prepare_jsonl<'call>(
+    fixture: &Fixture,
+    entry: &'call VertexServicePrepared,
+    limits: ApiLimits,
+    passthrough: bool,
+) -> Result<FileOperation<'call>, PreparationError> {
+    let cache = &DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    let projection = BatchProjection { limits, cache };
     let rows = BatchRows {
-        projection: BatchProjection {
-            limits,
-            cache: &cache,
-        },
+        projection,
         gcs: Some(GcsDeps {
             transport: &fixture.transport,
             tokens: fixture.services().credentials,
         }),
     };
     assert!(rows.gcs_deps().is_some());
-    let thinking = ThinkingSettings {
-        budgets: ThinkingBudgets {
-            minimal: 128,
-            minimal_flash: 1,
-            minimal_pro: 128,
-            minimal_flash_lite: 1,
-            low: 1024,
-            medium: 2048,
-            high: 4096,
-            disable: 0,
-        },
-        default_thinking_level_low: false,
-    };
     let context = RowContext {
         mappers: &rows,
         fetcher: &TextModel,
         capabilities: &TextModel,
         options: &OptionSettings::default(),
         schema: &Settings::default(),
-        thinking: &thinking,
+        thinking: &THINKING,
         support: &TextModel,
         modify_params: true,
     };
     let file = FileData::Tuple3 {
         filename: Some("batch.jsonl".to_owned()),
-        content: FileBody::Bytes(original.as_bytes().to_vec()),
+        content: FileBody::Bytes(ORIGINAL.as_bytes().to_vec()),
         content_type: Some("application/jsonl".to_owned()),
     };
     let input = FileRequest {
@@ -232,9 +223,62 @@ async fn jsonl_upload_applies_the_classifier_and_row_bindings(
         passthrough,
         custom_endpoint: false,
     };
-    let mut entry = deployment("uploader", "p");
-    entry.storage.buckets.deployment = Some("docs".to_owned());
-    let prepared_upload = prepare_upload(input, &entry, Uuid::nil(), &context).await;
+    prepare_upload(input, entry, Uuid::nil(), &context).await
+}
+
+#[tokio::test]
+async fn upload_rejects_another_deployment_before_loading_credentials() {
+    let fixture = Fixture::new(&[(200, METADATA)]);
+    let mut first = deployment("uploader", "p");
+    first.api_base = Some("https://first.example".to_owned());
+    first.storage.buckets.deployment = Some("docs".to_owned());
+    let upload = prepare_jsonl(&fixture, &first, ApiLimits::default(), true)
+        .await
+        .unwrap();
+    let mut other = deployment("other", "q");
+    other.storage.buckets.deployment = Some("private".to_owned());
+    let result = fixture
+        .services()
+        .execute(
+            &OperationRequest::VertexService(VertexServiceRequest),
+            &PreparedRequest::VertexService(other),
+            ServiceOperation::File(upload, DEADLINE),
+        )
+        .await;
+    assert!(matches!(result, Err(NativeError::WrongUpload)));
+    assert!(fixture.executor.loads().is_empty());
+    assert!(fixture.transport.seen().is_empty());
+}
+
+fn upload_deployment() -> PreparedRequest {
+    let mut uploader = deployment("uploader", "p");
+    uploader.storage.buckets.deployment = Some("docs".to_owned());
+    uploader
+        .storage
+        .headers
+        .insert("x-goog-user-project".to_owned(), "upload".to_owned());
+    PreparedRequest::VertexService(uploader)
+}
+
+#[rstest]
+#[case::converted(false, false)]
+#[case::raw(true, false)]
+#[case::oversized(true, true)]
+#[tokio::test]
+async fn jsonl_upload_applies_the_classifier_and_row_bindings(
+    #[case] passthrough: bool,
+    #[case] oversized: bool,
+) {
+    let mut limits = ApiLimits::default();
+    if passthrough {
+        limits.max_json_bytes = ORIGINAL.len().saturating_sub(usize::from(oversized));
+    }
+    let fixture = Fixture::new(&[(200, METADATA)]);
+    let prepared = upload_deployment();
+    let PreparedRequest::VertexService(entry) = &prepared else {
+        panic!("expected Vertex deployment");
+    };
+    let prepared_upload = prepare_jsonl(&fixture, entry, limits, passthrough).await;
     if oversized {
         assert!(
             matches!(prepared_upload,Err(PreparationError::TooLarge(limit)) if limit == limits.max_json_bytes)
@@ -243,12 +287,6 @@ async fn jsonl_upload_applies_the_classifier_and_row_bindings(
         return;
     }
     let operation = prepared_upload.unwrap();
-    entry
-        .storage
-        .headers
-        .insert("x-goog-user-project".to_owned(), "upload".to_owned());
-    let prepared = PreparedRequest::VertexService(entry);
-
     let result = fixture
         .services()
         .execute(
@@ -263,6 +301,10 @@ async fn jsonl_upload_applies_the_classifier_and_row_bindings(
     };
     assert_eq!(uploaded.id, ID);
     assert_eq!(uploaded.status, Some(FileStatus::Uploaded));
+    check_upload(&fixture, passthrough);
+}
+
+fn check_upload(fixture: &Fixture, passthrough: bool) {
     let calls = fixture.transport.seen();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].method, Method::POST);
@@ -273,7 +315,7 @@ async fn jsonl_upload_applies_the_classifier_and_row_bindings(
     assert_eq!(calls[0].billing.as_deref(), Some("upload"));
     let sent = str::from_utf8(&calls[0].body).unwrap();
     if passthrough {
-        assert_eq!(sent, original);
+        assert_eq!(sent, ORIGINAL);
     } else {
         assert_eq!(sent.lines().count(), 2);
         assert!(sent.contains("Explain"));

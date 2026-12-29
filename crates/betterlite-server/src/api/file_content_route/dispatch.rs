@@ -42,7 +42,7 @@ use crate::api::managed_file_routes::native::{NativeFiles, SYSTEM, native_name};
 use betterlite_vertex::studio_files::RequestParams;
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum DispatchError {
+pub(crate) enum DispatchError {
     #[error(transparent)]
     Files(#[from] FilesError),
     #[error(transparent)]
@@ -245,7 +245,7 @@ impl ClientMaterializer for NoMaterializer {
 }
 
 // B250 and B251 have no production bridge in this build, so a streamed file logs to nothing
-pub(super) struct SilentLogging;
+pub(crate) struct SilentLogging;
 
 impl ContentLogging for SilentLogging {
     fn record_identity(&self, _identity: &StreamIdentity<'_>) {}
