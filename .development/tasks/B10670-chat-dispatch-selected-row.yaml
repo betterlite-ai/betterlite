@@ -136,6 +136,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Per-attempt Bedrock signing credentials for the selected row on streaming calls (a typed field on Deployment::aws_environment, the betterlite-bedrock live_reads carrier, removing the JSON relay in router_completion/identity.rs): B10696. Bedrock streaming keeps main's credential path in this task."
   - Keep catalog indexing, PTU validation, routing weights, SDK dispatch and the HTTP route unchanged.
 pitfalls:
   - Exercise acompletion through the assembled router. A correct selection can still dispatch to the wrong upstream or return a mock response.
