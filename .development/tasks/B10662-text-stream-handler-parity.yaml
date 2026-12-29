@@ -27,6 +27,30 @@ description: >-
   still receives the closing chunk without recording a deployment success.
 scope:
   paths:
+    - "crates/betterlite-python/python/betterlite/_completion/errors.py"
+    - "crates/betterlite-python/src/router_call/endpoints/tests/text.rs"
+    - "crates/betterlite-python/python/betterlite/_router/endpoint_table.py"
+    - "crates/betterlite-python/python/betterlite/_text/text.py"
+    - "crates/betterlite-python/src/router_call/convert.rs"
+    - "crates/betterlite-python/src/router_call/endpoints/provider/resources.rs"
+    - "crates/betterlite-python/src/router_call/endpoints/provider/text_stream/assembly.rs"
+    - "crates/betterlite-python/src/router_call/endpoints/provider/text_stream/duration.rs"
+    - "crates/betterlite-python/src/router_call/endpoints/tests/text_stream/options.rs"
+    - "crates/betterlite-python/tests/test_router_text_stream.py"
+    - "crates/betterlite-router-ports/src/call_ports/deployments.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/clients.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/fallback_support.rs"
+    - "crates/betterlite-python/src/router_call/native/video_usage.rs"
+    - "crates/betterlite-python/src/router_call/endpoints/wiring.rs"
+    - "crates/betterlite-openai/src/text_completion_transport/sdk.rs"
+    - "crates/betterlite-openai/src/stream.rs"
+    - "crates/betterlite-python/tests/test_router_endpoints.py"
+    - "crates/betterlite-python/python/betterlite/_text/stream.py"
+    - "crates/betterlite-python/python/betterlite/_completion/wire.py"
+    - "crates/betterlite-python/python/betterlite/_completion/stream.py"
+    - "crates/betterlite-router-ports/src/completion_ports/fallback_helpers.rs"
+    - "crates/betterlite-python/src/router_call/endpoints.rs"
+    - "crates/betterlite-openai/src/text_completion_execution/http.rs"
     - crates/betterlite-python/src/router_call/endpoints/provider/text_stream.rs
     - crates/betterlite-python/src/router_call/endpoints/provider/response_usage.rs
     - crates/betterlite-python/src/router_call/endpoints/tests/text_stream.rs
@@ -117,6 +141,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Cost calculation for routed atext_completion streams (base model, caller and deployment rates, the provider-reported model, the metadata lookup order, tiered and reasoning pricing), chat handoff options and final-chunk usage projection: B10683. This task keeps main's pricing."
   - Blocking text_completion, direct calls and other routed endpoints keep their existing behavior.
 pitfalls:
   - A failure inside the wrapper can occur before the first visible chunk.
@@ -124,5 +149,5 @@ pitfalls:
   - The endpoint tests include text_stream.rs through callbacks.rs and share the parent test module.
 review_level: standard
 budget:
-  max_changed_lines: 600
+  max_changed_lines: 950
   max_new_expects: 0
