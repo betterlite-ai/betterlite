@@ -6,6 +6,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request as ProviderRequest;
@@ -20,6 +21,7 @@ use betterlite_sdk::call_wrapper::error::{CallError, class_name, class_status};
 use betterlite_sdk::call_wrapper::target::CallTarget;
 use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rstest::rstest;
 use tokio::runtime::Builder;
 
 use super::targets::{SdkAsyncTarget, SdkBlockingTarget, for_tools};
@@ -68,10 +70,8 @@ fn assert_timeout(client: &Client, state: &ServerState, seconds: u64) {
     assert_eq!(runner.1, Duration::from_secs(seconds));
 }
 
-#[tokio::test]
-async fn scoped_mcp_deployment_timeout() {
+fn scoped_target() -> (Arc<ServerState>, ChatTarget, UserAPIKeyAuth) {
     use crate::{app::mcp::state::McpState, routes::tests::state_for};
-    use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
     let config = ConfigLoader {
         lookup: BTreeMap::<String, String>::new(),
     }
@@ -90,10 +90,27 @@ async fn scoped_mcp_deployment_timeout() {
         rows: Arc::new(rows),
         leg: Leg::Async,
     };
-    let shared = &picker.client;
     let key = UserAPIKeyAuth::construct(AuthInput::Dict(BTreeMap::new())).unwrap();
-    let external = serde_json::from_str(r#"{"tools":[{"type":"function"}]}"#).unwrap();
-    assert!(for_tools(&picker, &external, Some(&key)).unwrap().is_none());
+    (state, picker, key)
+}
+
+#[rstest]
+#[case::function(r#"{"tools":[{"type":"function"}]}"#)]
+#[case::external_mcp(r#"{"tools":[{"type":"mcp","server_url":"https://tools.example/v1"}]}"#)]
+#[case::skipped_gateway(
+    r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy"}],"_skip_mcp_handler":true}"#
+)]
+#[tokio::test]
+async fn reuses_sdk_target(#[case] body: &str) {
+    let (_state, picker, key) = scoped_target();
+    let request = serde_json::from_str(body).unwrap();
+    assert!(for_tools(&picker, &request, Some(&key)).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn scoped_mcp_deployment_timeout() {
+    let (state, picker, key) = scoped_target();
+    let shared = &picker.client;
     let request =
         serde_json::from_str(r#"{"tools":[{"type":"mcp","server_url":"litellm_proxy"}]}"#).unwrap();
     let scoped = for_tools(&picker, &request, Some(&key)).unwrap().unwrap();

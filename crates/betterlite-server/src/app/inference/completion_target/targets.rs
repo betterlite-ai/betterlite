@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
+use betterlite_core::api::response_id_traversal::response_id::transcode;
+use betterlite_core::api::responses_mcp_selection::tools::should_use_mcp_gateway;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_sdk::call_setup::{RequestMap, correlation::CallOutcome};
@@ -27,7 +29,13 @@ pub(in crate::app::inference) fn for_tools(
     let (Some(key), Some(Json::List(tools))) = (caller, request.get("tools")) else {
         return Ok(None);
     };
-    if !tools.iter().any(|tool| matches!(tool, Json::Object(fields) if matches!(fields.get("type"), Some(Json::Text(name)) if name == "mcp"))) {
+    let skip = matches!(request.get("_skip_mcp_handler"), Some(Json::Bool(true)));
+    if skip
+        || !tools.iter().any(|tool| {
+            matches!(tool, Json::Object(fields) if fields.contains_key("server_url"))
+                && transcode(tool).is_ok_and(|config| should_use_mcp_gateway(&[config]))
+        })
+    {
         return Ok(None);
     }
     let mcp = picker.client.mcp.area();
