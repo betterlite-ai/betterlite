@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use rstest::rstest;
 use rust_decimal::Decimal;
 
-use super::{ParameterFlags, PtuDeclaration, RouterConstruction, Settings};
+use super::{MirroredPrices, ParameterFlags, PtuDeclaration, RouterConstruction, Settings};
 use crate::loader::{ConfigError, ConfigLoader};
 
 fn lookup_of(environment: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -58,7 +58,23 @@ fn reservation() -> PtuDeclaration {
         created_by: None,
         updated_by: None,
         litellm_params: ParameterFlags::default(),
+        prices: MirroredPrices::default(),
     }
+}
+
+#[test]
+fn mirrored_prices() {
+    let rows = declared(
+        "{output_cost_per_token: os.environ/OUT, input_cost_per_character: 2, output_cost_per_character: 3, cache_read_input_token_cost: 4, cache_creation_input_token_cost: 5, tiered_pricing: [{range: [1, 10], input_cost_per_token: 6}]}",
+        &[("OUT", "0.001")],
+    ).unwrap();
+    let prices = &rows[0].prices;
+    assert_eq!(prices.output_token, Some(Decimal::new(1, 3)));
+    assert_eq!(prices.input_character, Some(Decimal::from(2_i32)));
+    assert_eq!(prices.output_character, Some(Decimal::from(3_i32)));
+    assert_eq!(prices.cache_read, Some(Decimal::from(4_i32)));
+    assert_eq!(prices.cache_creation, Some(Decimal::from(5_i32)));
+    assert_eq!(prices.tiers[0].input_token, Some(Decimal::from(6_i32)));
 }
 
 #[test]

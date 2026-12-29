@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use betterlite_models::price_fields::nested::TierPricing;
 use betterlite_models::savings_evidence::billed_at::decode_billed_at;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use chrono::{DateTime, Utc};
@@ -53,6 +54,57 @@ struct RawInfo {
     updated_at: Option<String>,
     created_by: Option<String>,
     updated_by: Option<String>,
+    output_cost_per_token: Option<RawNumber>,
+    input_cost_per_character: Option<RawNumber>,
+    output_cost_per_character: Option<RawNumber>,
+    cache_read_input_token_cost: Option<RawNumber>,
+    #[serde(rename = "cache_creation_input_token_cost")]
+    cache_creation: Option<RawNumber>,
+    tiered_pricing: Option<Vec<TierPricing>>,
+}
+
+// The quality-router view already reads model_info.input_cost_per_token.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MirroredPrices {
+    pub output_token: Option<Decimal>,
+    pub input_character: Option<Decimal>,
+    pub output_character: Option<Decimal>,
+    pub cache_read: Option<Decimal>,
+    pub cache_creation: Option<Decimal>,
+    pub tiers: Vec<TierPricing>,
+}
+
+impl RawInfo {
+    fn take_prices(
+        &mut self,
+        index: usize,
+        lookup: &dyn EnvironmentLookup,
+    ) -> Result<MirroredPrices, ConfigError> {
+        let rate = |key: &str, value| {
+            let path = format!("model_list.{index}.model_info.{key}");
+            resolve_number(value, &path, lookup, parse_money)
+        };
+        Ok(MirroredPrices {
+            output_token: rate("output_cost_per_token", self.output_cost_per_token.take())?,
+            input_character: rate(
+                "input_cost_per_character",
+                self.input_cost_per_character.take(),
+            )?,
+            output_character: rate(
+                "output_cost_per_character",
+                self.output_cost_per_character.take(),
+            )?,
+            cache_read: rate(
+                "cache_read_input_token_cost",
+                self.cache_read_input_token_cost.take(),
+            )?,
+            cache_creation: rate(
+                "cache_creation_input_token_cost",
+                self.cache_creation.take(),
+            )?,
+            tiers: self.tiered_pricing.take().unwrap_or_default(),
+        })
+    }
 }
 
 // Keep absent flags distinct from the explicit false defaults supplied by database deployments.
@@ -69,6 +121,7 @@ pub struct PtuDeclaration {
     pub created_by: Option<String>,
     pub updated_by: Option<String>,
     pub litellm_params: ParameterFlags,
+    pub prices: MirroredPrices,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -149,7 +202,7 @@ fn declaration(
     deployment: RawDeployment,
     lookup: &dyn EnvironmentLookup,
 ) -> Result<PtuDeclaration, ConfigError> {
-    let info = deployment.model_info;
+    let mut info = deployment.model_info;
     let path = |key: &str| format!("model_list.{index}.model_info.{key}");
     let time = |value, key| instant(value, &path(key), lookup);
     let user = |value: Option<String>, key| {
@@ -158,6 +211,7 @@ fn declaration(
             .transpose()
     };
     Ok(PtuDeclaration {
+        prices: info.take_prices(index, lookup)?,
         ptu_count: resolve_number(info.ptu_count, &path("ptu_count"), lookup, parse_count)?,
         cost_per_ptu_per_hour: resolve_number(
             info.cost_per_ptu_per_hour,
