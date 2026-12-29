@@ -489,7 +489,7 @@ use axum::{Router, routing::get};
 use betterlite_server_mcp::mcp::server_admin::ports::McpRegistryAdmin as _;
 use serde_json::json;
 use tempfile::NamedTempFile;
-use tokio::{net::TcpListener, task::JoinSet};
+use tokio::{fs, net::TcpListener, task::JoinSet};
 
 #[tokio::test]
 async fn virtual_call_after_alias_drop() {
@@ -503,9 +503,7 @@ async fn virtual_call_after_alias_drop() {
         "openapi":"3.0.3","info":{"title":"Items","version":"1"},
         "paths":{"/items":{"get":{"operationId":"read","responses":{"200":{"description":"ok"}}}}}
     });
-    tokio::fs::write(spec.path(), document.to_string())
-        .await
-        .unwrap();
+    fs::write(spec.path(), document.to_string()).await.unwrap();
     let services = ports();
     let registry = &services.mcp.core.registry;
     let servers = json!({"items":{"server_id":"toolsrv","alias":"foo","transport":"http",

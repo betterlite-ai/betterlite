@@ -460,6 +460,7 @@ async fn staged_handlers_replace_only_their_owners() {
     );
     staged.set_tool_owner("foo-bar", "foo");
     assert!(registry.tools.get_tool("foo-bar").is_none());
+    assert!(!sink.handlers.lock().unwrap().contains_key("foo-bar"));
     assert!(
         !registry
             .owners
@@ -483,6 +484,29 @@ async fn staged_handlers_replace_only_their_owners() {
     assert!(registry.tools.get_tool("foo-bar").is_none());
     let surviving = registry.tools.get_tool("foo-bar-listpets").unwrap();
     assert!(Arc::ptr_eq(&surviving.handler, &config_tool.handler));
+}
+
+#[test]
+fn registration_batches_keep_separate_ids() {
+    use betterlite_mcp::config_loader::ports::OpenApiToolSink as _;
+    use betterlite_mcp::registry_reload::ports::ToolRegistrySink as _;
+    use betterlite_prompts::arguments::json::Object;
+
+    let registry = registry(&config());
+    let (_, live) = registry.builder();
+    let (_, other) = registry.builder();
+    let staged = live.stage();
+    live.begin_server("one");
+    other.begin_server("two");
+    staged.begin_server("three");
+    live.register_tool("foo-read", "reader", Object::new(), old_config());
+    live.set_tool_owner("read", "foo");
+    let reader =
+        serde_json::from_str(r#"{"server_id":"one","name":"foo","transport":"http"}"#).unwrap();
+    let mut owners = registry.owners.read().unwrap().clone();
+    assert!(registry.tools.get_tool("foo-read").is_some());
+    live.retire(&reader, &mut owners);
+    assert!(registry.tools.get_tool("foo-read").is_none());
 }
 
 use betterlite_mcp::openapi_tools::document::Operation;
@@ -564,14 +588,14 @@ use tempfile::NamedTempFile;
 use crate::key_persistence::fixtures::database::TestDatabase;
 
 async fn operation_spec(operation: &str) -> NamedTempFile {
+    use tokio::fs;
+
     let spec = NamedTempFile::new().unwrap();
     let document = json!({
         "openapi":"3.0.3","info":{"title":"Records","version":"1"},
         "paths":{"/records":{"get":{"operationId":operation,"responses":{"200":{"description":"ok"}}}}}
     });
-    tokio::fs::write(spec.path(), document.to_string())
-        .await
-        .unwrap();
+    fs::write(spec.path(), document.to_string()).await.unwrap();
     spec
 }
 
@@ -609,7 +633,21 @@ async fn reload_keeps_shared_alias() {
     }
     assert!(Arc::ptr_eq(&original.handler, &surviving.handler));
     assert!(registry.tools.get_tool("shared-write").is_some());
+    retire_writer(&registry, &db).await;
     db.close().await.unwrap();
+}
+
+async fn retire_writer(registry: &McpRegistry, db: &TestDatabase) {
+    let delete = r#"DELETE FROM "LiteLLM_MCPServerTable" WHERE server_id = 'db'"#;
+    db.execute(delete, &[]).await.unwrap();
+    registry.reload_servers_from_database().await.unwrap();
+    assert!(registry.tools.get_tool("shared-write").is_none());
+    assert!(registry.tools.get_tool("shared-read").is_some());
+    let routes = registry.owners.read().unwrap();
+    assert!(!routes.mapping.contains_key("write"));
+    assert!(!routes.mapping.contains_key("shared-write"));
+    assert_eq!(routes.mapping["read"], "shared");
+    assert_eq!(routes.mapping["shared-read"], "shared");
 }
 
 #[tokio::test]

@@ -947,6 +947,7 @@ async fn listing_challenge_keeps_effective_root() {
 
 #[tokio::test]
 async fn reload_keeps_authenticated_owner() {
+    use betterlite_server_mcp::mcp::server_admin::ports::McpRegistryAdmin as _;
     use serde_json::json;
     use std::fs;
     use tempfile::NamedTempFile;
@@ -967,12 +968,19 @@ async fn reload_keeps_authenticated_owner() {
         .await
         .unwrap();
     let name = "toolsrv-serialize";
-    let owner = || registry.owners.read().unwrap().mapping[name].clone();
-    assert_eq!(owner(), "archive");
+    let owner = |tool: &str| registry.owners.read().unwrap().mapping[tool].clone();
+    assert_eq!(owner(name), "archive");
     let key = authorized_user();
     list_as_user(&ports, &server, &key).await;
     registry.reload_servers_from_database().await.unwrap();
-    assert_eq!(owner(), "toolsrv");
+    assert_eq!(owner(name), "toolsrv");
+    let row = serde_json::from_value(json!({"server_id":"retiring","server_name":"archive",
+        "alias":"backup","transport":"http","url":"https://backup.test"}))
+    .unwrap();
+    registry.add(&row).await.unwrap();
+    registry.reload_servers_from_database().await.unwrap();
+    assert_eq!(owner(name), "toolsrv");
+    assert_eq!(owner("archive-toolsrv-serialize"), "archive");
     Box::pin(ready_and_warm(&ports, &server, &key, name)).await;
     tasks.shutdown().await;
 }
