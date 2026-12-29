@@ -5,7 +5,7 @@ import os
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
-from typing import Final, Literal, TypeAlias
+from typing import Annotated, Final, Literal, TypeAlias
 
 import pydantic
 from pydantic import BaseModel, ConfigDict, InstanceOf, JsonValue, TypeAdapter
@@ -19,16 +19,12 @@ from betterlite._completion.errors import UnsupportedCallArgumentError
 from betterlite._native import NativeRouter, NativeToolCalls
 from betterlite._router import endpoint_table as table
 from betterlite._router_types import RouterGeneralSettings, RoutingStrategy
+from betterlite._settings.callbacks import Callback
 from betterlite._settings.env import env_bool, env_str
 from betterlite.types.utils import ModelResponse, ModelResponseStream
 from betterlite.types.utils.base import InitValue
 
-__all__ = [
-    "CONTENT_FALLBACKS", "CONTEXT_FALLBACKS", "DEFAULT_GENERAL", "DEFAULT_TIMEOUT", "FALLBACKS",
-    "RouterOptions", "Strategies", "call_defaults", "call_values", "deployment_id", "fallback_list",
-    "native_router", "normalize_strategy", "ptu_pricing", "settings_text", "timeouts",
-]
-
+STRATEGY: Final[TypeAdapter[str | None]] = TypeAdapter(str | None)
 DEFAULT_GENERAL: Final[RouterGeneralSettings] = RouterGeneralSettings()
 DEFAULT_TIMEOUT: Final = 6000.0
 FALLBACKS: Final[list[JsonValue]] = []
@@ -42,13 +38,11 @@ _CALLBACKS: Final = frozenset({
     "auto_router_capability_limit", "fallback_access_check", "fallback_budget_check", "plugins",
 })
 
-
 @pydantic.with_config(ConfigDict(extra="allow", hide_input_in_errors=True))
 class _InputRow(TypedDict):
     model_name: str
     litellm_params: dict[str, _Param | type[BaseModel] | InstanceOf[Exception]]
     model_info: NotRequired[InstanceOf[Mapping[str, _Param]] | InstanceOf[models.ModelInfo] | None]
-
 
 _ROWS: Final[TypeAdapter[list[_InputRow]]] = TypeAdapter(
     list[_InputRow], config=ConfigDict(hide_input_in_errors=True)
@@ -60,8 +54,36 @@ _Setting: TypeAlias = (
     | models.FallbackAccessCheck | models.FallbackBudgetCheck | models.AutoRouterCapabilityLimit
 )
 
+class Omitted(list[JsonValue]):
+    @staticmethod
+    def resolve(value: list[JsonValue] | None) -> list[JsonValue] | None:
+        return None if value.__class__ is Omitted and not value else value
 
-class RouterOptions(TypedDict):
+Fallbacks: TypeAlias = Annotated[list[JsonValue] | None, pydantic.BeforeValidator(Omitted.resolve)]
+
+class CallbackLists(BaseModel):
+    success: InstanceOf[list[Callback]] = pydantic.Field(alias="_async_success_callback")
+    failure: InstanceOf[list[Callback]] = pydantic.Field(alias="_async_failure_callback")
+
+class LatencyArgs(BaseModel):
+    ttl: float = 3600
+    lowest_latency_buffer: float = 0
+    max_latency_list_size: int = 10
+    ttft_percentile: float | None = pydantic.Field(default=None, gt=0, le=1)
+
+def selector(kind: RoutingStrategy | None, args: _Setting) -> RoutingStrategy | None:
+    match kind:
+        case None | RoutingStrategy.PROVIDER_BUDGET_LIMITING:
+            return None
+        case RoutingStrategy.LEAST_BUSY | RoutingStrategy.COST_BASED:
+            return kind
+        case (RoutingStrategy.LATENCY_BASED | RoutingStrategy.USAGE_BASED_ROUTING
+              | RoutingStrategy.USAGE_BASED_ROUTING_V2):
+            if args is None:
+                raise TypeError("routing_strategy_args must be a mapping")
+            return kind
+
+class RouterOptions(TypedDict, closed=True):
     set_verbose: bool
     debug_level: Literal["DEBUG", "INFO"]
     ignore_invalid_deployments: bool
@@ -91,30 +113,8 @@ def fallback_list(
     default: list[JsonValue], supplied: list[JsonValue], configured: list[JsonValue] | None
 ) -> list[JsonValue]:
     # Only the omitted argument inherits the global list. A caller can explicitly pass [].
-    if configured is not None and supplied is default:
-        return deepcopy(configured)
-    return deepcopy(supplied)
-
-
-def call_defaults(
-    supplied: Mapping[str, CallValue] | None, timeout: float | None,
-    caching_groups: list[tuple[str, ...]] | None,
-) -> dict[str, CallValue]:
-    memo: dict[int, CallValue] = {}  # SDK exceptions cannot be reconstructed by deepcopy.
-    match supplied:
-        case {"mock_response": ModelResponseStream() | Exception() as mock}:
-            memo[id(mock)] = mock
-        case object():
-            pass
-    params: dict[str, CallValue] = {} if supplied is None else dict(supplied)
-    raw = params.pop("metadata", None)
-    copied = deepcopy(params, memo)
-    copied.setdefault("timeout", timeout)
-    copied.setdefault("max_retries", 0)
-    fields: table.Metadata = {} if raw is None else deepcopy(table.METADATA.validate_python(raw))
-    fields["caching_groups"] = deepcopy(caching_groups)
-    copied["metadata"] = fields
-    return copied
+    rows = configured if supplied is default else supplied
+    return Omitted() if rows is None else deepcopy(rows)
 
 
 def timeouts(timeout: float | None) -> tuple[float, float | None, float | None, float | None]:
@@ -149,8 +149,8 @@ def deployment_id(group: str, params: Mapping[str, CallValue]) -> str:
     digest = hashlib.sha256(group.encode())
     for key, value in params.items():
         digest.update(key.encode())
-        match value:
-            case dict():
+        match key, value:
+            case str(), dict():
                 digest.update(json.dumps(value, default=_stable_name).encode())
             case object():
                 digest.update(str(value).encode())
@@ -178,8 +178,8 @@ def _deployment_param(key: str, value: CallValue) -> JsonValue:
 def _prepare_deployment(row: _InputRow, latencies: dict[str, int] | None) -> str | None:
     params = row["litellm_params"]
     for key, value in params.items():
-        match value:
-            case str():
+        match key, value:
+            case str(), str() as value:
                 if key == "model" and latencies is not None:
                     latencies[value] = 0
                 if value.startswith("os.environ/"):
@@ -235,7 +235,7 @@ def call_values(params: Mapping[str, CallValue]) -> dict[str, JsonValue]:
                     continue
                 case "mock_response", ModelResponse() as mock:
                     fields[key] = _model_value(mock)
-                case str(), object():
+                case object():
                     convert = None if value is None else converters.get(key)
                     fields[key] = JSON.validate_python(value) if convert is None else convert(value)
     except (TypeError, ValueError, UnsupportedCallArgumentError) as error:
@@ -251,7 +251,7 @@ def normalize_strategy(strategy: RoutingStrategy | str | None) -> str | None:
             return strategy
 
 
-def _model_value(value: CallValue) -> JsonValue:
+def _model_value(value: _Setting | ModelResponse) -> JsonValue:
     match value:
         case RoutingStrategy():
             return normalize_strategy(value)
