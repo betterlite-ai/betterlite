@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_config::tls::TlsPolicyError;
+use betterlite_config::types::Config;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::pool::PoolError;
 use betterlite_models::decisions::Json;
@@ -14,6 +15,8 @@ use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::text_completion_execution::CompletionExecutor;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::Redactor;
+use betterlite_router::deployment_identity::params::litellm_params;
+use betterlite_router::deployment_identity::stable_id::{generate_model_id, generated_ids};
 use betterlite_router::model_catalog_lookup::fields::text;
 use rand::SeedableRng as _;
 use thiserror::Error;
@@ -22,6 +25,53 @@ use tokio::task::{JoinError, JoinSet};
 use super::chat_target::ChatTarget;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
+
+#[derive(Clone)]
+pub(super) struct StartupRow {
+    pub(super) index: usize,
+    db_model: bool,
+    group: String,
+    model: String,
+    fingerprint: String,
+}
+
+// Timeout settings follow file positions, even when the router filters the catalog.
+fn startup_ids(config: &Config) -> BTreeMap<String, Vec<StartupRow>> {
+    let declarations = &config.sections.deployment_construction.deployments;
+    config
+        .model_list
+        .iter()
+        .zip(generated_ids(config).iter())
+        .enumerate()
+        .filter_map(|(index, (row, generated))| {
+            let id = row.model_info.id.as_ref().or(generated.as_ref())?;
+            let db_model = declarations
+                .get(index)
+                .is_some_and(|entry| entry.db_model == Some(true));
+            let raw = config
+                .sections
+                .deployment_identity
+                .loaded_params(&config.document, index)?;
+            let params = litellm_params(&raw).ok()?;
+            let group = row.model_name.clone();
+            let model = text(&params, "model")?.to_owned();
+            let fingerprint = generate_model_id(&group, &params);
+            Some((
+                id.clone(),
+                StartupRow {
+                    index,
+                    db_model,
+                    group,
+                    model,
+                    fingerprint,
+                },
+            ))
+        })
+        .fold(BTreeMap::new(), |mut rows, (id, row)| {
+            rows.entry(id).or_default().push(row);
+            rows
+        })
+}
 
 // TimedClients stamps this on each attempt before the caller's parameters replace deployment values.
 pub(super) const STARTUP_INDEX: &str = "_betterlite_startup_index";

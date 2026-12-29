@@ -86,7 +86,7 @@ impl RouterHandle {
     }
 }
 
-// The typed router projection omits these fields, which can be the only difference between rows.
+// Preserve provider settings and their loaded order, even when two rows have the same typed fields.
 pub(crate) fn restore_chat_params(parts: &mut RouterParts, config: &Config) {
     let identity = &config.sections.deployment_identity;
     let declarations = &config.sections.deployment_construction.deployments;
@@ -96,13 +96,8 @@ pub(crate) fn restore_chat_params(parts: &mut RouterParts, config: &Config) {
                 .model_info
                 .insert("db_model".to_owned(), Json::Bool(flag));
         }
-        let Some(mut loaded) = identity.loaded_params(&config.document, index) else {
-            continue;
-        };
-        for key in ["request_timeout", "mock_response", "mock_timeout"] {
-            if let Some(value) = loaded.shift_remove(key) {
-                entry.litellm_params.insert(key.to_owned(), value);
-            }
+        if let Some(loaded) = identity.loaded_params(&config.document, index) {
+            entry.litellm_params = loaded;
         }
     }
 }

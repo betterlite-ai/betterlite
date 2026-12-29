@@ -767,17 +767,9 @@ router_settings: {{num_retries: 0}}",
         upstream.address
     );
     let state = state_from(&yaml, &BTreeMap::new());
-    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
-    // The typed model list omits the db_model flag that file startup passes to the router.
-    parts.entries[0]
-        .model_info
-        .insert("db_model".to_owned(), Json::Bool(true));
-    assert!(
-        state
-            .shared
-            .router
-            .install(ProxyRouter::build(parts).unwrap())
-    );
+    assert!(install_router(&state, false));
+    let catalog = state.shared.router.get().unwrap().catalog_snapshot();
+    assert_eq!(catalog.models[0].model_info["db_model"], Json::Bool(true));
     let router = router_completion(&state).unwrap().completion;
     let answer = router
         .acompletion(chat_request(), None, None)

@@ -16,15 +16,15 @@ use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 use serde_json::Number;
 
-use super::identity::STARTUP_INDEX;
-use super::identity::catalog::{InstalledRow, installed_rows};
+use super::identity::catalog::installed_rows;
+use super::identity::{STARTUP_INDEX, StartupRow};
 use super::inputs::Inputs;
 use crate::routing::routing_timeouts::TimeoutSettings;
 
 pub(super) struct TimedClients {
     inner: ClientsAdapter,
     timeouts: RouterTimeouts,
-    startup: BTreeMap<String, Vec<InstalledRow>>,
+    startup: BTreeMap<String, Vec<StartupRow>>,
     deployments: Vec<DeploymentTimeouts>,
 }
 
