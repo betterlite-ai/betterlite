@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use futures_util::future::BoxFuture;
 use tokio::sync::OnceCell;
@@ -25,13 +25,14 @@ pub trait ClientInitializer: Send + Sync {
 
 // An initialized redis-py client is cached before it connects, so a failed socket must not repeat manager reads.
 #[derive(Default)]
-pub(super) struct ClientEntry {
+pub struct ClientEntry {
     pub(super) target: OnceCell<Box<AsyncTarget>>,
-    pub(super) connection: OnceCell<LiveAsyncClient>,
+    pub(super) connection: Arc<OnceCell<LiveAsyncClient>>,
 }
 
 #[derive(Default)]
 struct Entries {
+    pending: HashMap<String, Weak<ClientEntry>>,
     clients: HashMap<String, Arc<ClientEntry>>,
     order: VecDeque<String>,
 }
@@ -61,19 +62,54 @@ impl RedisClientStore {
         }
     }
 
-    pub(super) fn entry(&self, key: &str) -> Arc<ClientEntry> {
-        let mut entries = match self.entries.lock() {
+    fn locked(&self) -> MutexGuard<'_, Entries> {
+        match self.entries.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
-        };
-        let known = entries.clients.get(key).map(Arc::clone);
-        let cell = known.unwrap_or_else(|| {
-            let cell = Arc::new(ClientEntry::default());
-            entries.insert_new(key.to_owned(), Arc::clone(&cell));
-            cell
-        });
+        }
+    }
+
+    pub(super) fn entry(&self, key: &str) -> Arc<ClientEntry> {
+        let mut entries = self.locked();
+        if let Some(client) = entries.clients.get(key) {
+            return Arc::clone(client);
+        }
+        // Share concurrent attempts without retaining a failed or cancelled initializer.
+        let pending = &mut entries.pending;
+        pending.retain(|_, entry| entry.upgrade().is_some());
+        if let Some(current) = pending.get(key).and_then(Weak::upgrade) {
+            return current;
+        }
+        let cell = Arc::default();
+        pending.insert(key.to_owned(), Arc::downgrade(&cell));
         drop(entries);
         cell
+    }
+
+    pub(super) async fn resolve<'entry>(
+        &self,
+        key: &str,
+        entry: &'entry Arc<ClientEntry>,
+        source: &dyn ClientInitializer,
+    ) -> Result<&'entry AsyncTarget, ClientReuseError> {
+        let target = entry
+            .target
+            .get_or_try_init(|| async {
+                let client = source.resolve().await?;
+                let mut entries = self.locked();
+                if entries
+                    .pending
+                    .get(key)
+                    .is_some_and(|pending| pending.ptr_eq(&Arc::downgrade(entry)))
+                {
+                    entries.pending.remove(key);
+                    entries.insert_new(key.to_owned(), Arc::clone(entry));
+                }
+                drop(entries);
+                Ok::<_, ClientReuseError>(client)
+            })
+            .await?;
+        Ok(target)
     }
 
     pub async fn get_or_open(
@@ -83,7 +119,17 @@ impl RedisClientStore {
         client: &RedisClient,
         pool: Option<&PoolConfig>,
     ) -> Result<LiveAsyncClient, ClientReuseError> {
-        let known = self.entry(key);
+        let known = {
+            let mut entries = self.locked();
+            let known = entries.clients.get(key).map(Arc::clone);
+            let cell = known.unwrap_or_else(|| {
+                let cell = Arc::new(ClientEntry::default());
+                entries.insert_new(key.to_owned(), Arc::clone(&cell));
+                cell
+            });
+            drop(entries);
+            cell
+        };
         let opened = known
             .connection
             .get_or_try_init(|| async { factory.open_async(client, pool).await })
@@ -92,10 +138,8 @@ impl RedisClientStore {
     }
 
     pub fn remove(&self, key: &str) {
-        let mut entries = match self.entries.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        };
+        let mut entries = self.locked();
+        entries.pending.remove(key);
         entries.clients.remove(key);
         entries.order.retain(|entry| entry != key);
     }

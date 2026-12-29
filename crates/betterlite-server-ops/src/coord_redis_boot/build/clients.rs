@@ -5,7 +5,7 @@ use betterlite_redis::cache_primitives::version::RedisVersionValue;
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache::error::RedisCacheError;
 use betterlite_redis::redis_client_factories::pool::{PoolConfig, build_connection_pool};
-use betterlite_redis::redis_client_factories::{RedisClient, cluster, dispatch::build_client};
+use betterlite_redis::redis_client_factories::{RedisClient, dispatch::build_client};
 use betterlite_redis::redis_client_reuse::cache_key::{
     async_client_cache_key, constructor_cache_key,
 };
@@ -30,13 +30,9 @@ use crate::redis_cache_wiring::build::RedisCacheWiring;
 async fn pool(
     live: &LiveRequest,
 ) -> Result<Option<(RedisConnectionSettings, PoolConfig)>, CoordRedisError> {
-    let (mut settings, copy) = client_environment(
-        &live.request,
-        &live.secrets,
-        &live.references,
-        ClientKind::Async,
-    )
-    .await?;
+    let kind = ClientKind::Async;
+    let (mut settings, copy) =
+        client_environment(&live.request, &live.secrets, &live.references, kind).await?;
     if settings.startup_nodes.is_some() {
         return Ok(None);
     }
@@ -86,13 +82,10 @@ impl SavedArguments {
         } else if settings.startup_nodes.is_none() {
             configure_url(&mut settings)?;
         }
-        let record = if settings.startup_nodes.as_ref().is_some_and(Vec::is_empty) {
-            cluster::build(&settings, kind).map(RedisClient::Cluster)
-        } else {
-            build_client(&settings, kind)
+        if settings.startup_nodes.as_ref().is_some_and(Vec::is_empty) {
+            return Err(CoordRedisError::MissingTarget);
         }
-        .map_err(RedisCacheError::from)?;
-
+        let record = build_client(&settings, kind).map_err(RedisCacheError::from)?;
         Ok(AsyncTarget {
             settings,
             record,
@@ -113,14 +106,14 @@ pub(super) async fn connect(
     } = saved.as_ref();
     let (mut sync, _) = client_environment(request, secrets, references, ClientKind::Sync).await?;
     recheck_cluster(&mut sync, secrets).await?;
-    let mut record = build_client(&sync, ClientKind::Sync).map_err(RedisCacheError::from)?;
+    let record = build_client(&sync, ClientKind::Sync).map_err(RedisCacheError::from)?;
     let factory = Arc::clone(&wiring.factory);
-    let discovery = Box::pin(discover(&factory, &mut record, &mut sync)).await?;
+    let discovery = Box::pin(discover(&factory, &record)).await?;
     // RedisClusterCache keeps the constructor pool. RedisCache creates a fresh one on a miss.
     let constructor_pool = pool(&saved).await?;
-    let version = Box::pin(server_version(wiring, &record, discovery)).await;
+    let version = Box::pin(server_version(wiring, &record, discovery.as_ref())).await;
     let store = Arc::clone(&wiring.store);
-    let records = (record.clone(), record.clone());
+    let records = (record.clone(), record);
     let mut transport = RedisTransport::from_records(sync, request.family, factory, store, records);
     let sync_key = transport.cache_key.clone();
     let key = constructor_cache_key(&request.overrides, references)
@@ -129,24 +122,17 @@ pub(super) async fn connect(
         live: Arc::clone(&saved),
         constructor_pool,
     };
-    let prepared = transport.prepare(key, Box::new(source)).await;
+    let prepared = transport.prepare(key, Box::new(source), discovery).await;
     let same_target = sync_key == async_client_cache_key(&transport.settings);
     let cache = assemble(transport, request, wiring, version);
-    Box::pin(setup_health_pings(
-        &cache,
-        wiring,
-        &record,
-        prepared,
-        same_target,
-    ))
-    .await;
+    Box::pin(setup_health_pings(&cache, prepared, same_target)).await;
     Ok(cache)
 }
 
 async fn server_version(
     wiring: &RedisCacheWiring,
     record: &RedisClient,
-    discovery: Option<LiveAsyncClient>,
+    discovery: Option<&LiveAsyncClient>,
 ) -> RedisVersionValue {
     let info = if let Some(cluster) = discovery {
         let nodes: BTreeMap<String, InfoDict> =

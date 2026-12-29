@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use betterlite_env::number;
 use betterlite_redis::redis_cache::error::RedisCacheError;
@@ -12,8 +12,7 @@ use betterlite_redis::redis_connection_settings::model::settings::RedisConnectio
 use betterlite_redis::redis_live_client::{LiveAsyncClient, LiveClientError, LiveClientFactory};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use redis::cluster_routing::{MultipleNodeRoutingInfo, RoutingInfo};
-use redis::{ConnectionAddr, ConnectionInfo, IntoConnectionInfo as _, parse_redis_url};
-use redis::{RedisError, Value, cluster::NodeAddress, cmd, from_redis_value};
+use redis::{ConnectionAddr, ConnectionInfo, IntoConnectionInfo as _, cmd, parse_redis_url};
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::REDIS_CLUSTER_NODES;
@@ -55,9 +54,6 @@ pub(in crate::coord_redis_boot) async fn recheck_cluster(
     }
     let node = ClusterNodeInput::from_parts(host.clone(), i64::from(*port));
     settings.startup_nodes.get_or_insert_default().push(node);
-    if let Some(name) = auth.username() {
-        settings.username = Some(name.to_owned());
-    }
     if let Some(password) = auth.password() {
         settings.password = Some(SecretString::from(password));
     }
@@ -66,10 +62,7 @@ pub(in crate::coord_redis_boot) async fn recheck_cluster(
 
 pub(super) fn configure_url(settings: &mut RedisConnectionSettings) -> Result<(), CoordRedisError> {
     if let Some(mut url) = settings.url.take() {
-        let info = parse_url(settings, &mut url)?;
-        if let Some(name) = info.redis_settings().username() {
-            settings.username = Some(name.to_owned());
-        }
+        parse_url(settings, &mut url)?;
         settings.url = Some(url);
     }
     Ok(())
@@ -96,17 +89,29 @@ fn parse_url(
             query_option(settings, &name, &value)?;
         }
     }
-    if let Some(database) = db
-        && matches!(parsed.scheme(), "redis" | "rediss")
-    {
-        parsed.set_path(&database.to_string());
+    if matches!(parsed.scheme(), "redis" | "rediss") {
+        if let Some(database) = db {
+            parsed.set_path(&database.to_string());
+        }
+        // UrlClient reads TCP credentials from userinfo. Escape literal percent signs before redis-rs decodes them.
+        if parsed.password().is_none()
+            && let Some(password) = &settings.password
+        {
+            let encoded = password.expose_secret().replace('%', "%25");
+            parsed
+                .set_password(Some(&encoded))
+                .map_err(|()| CoordRedisError::MissingTarget)?;
+        }
         *url = SecretString::from(parsed.as_str());
     }
-    parsed
+    let info = parsed
         .into_connection_info()
         .map_err(LiveClientError::from)
-        .map_err(RedisCacheError::from)
-        .map_err(CoordRedisError::from)
+        .map_err(RedisCacheError::from)?;
+    if let Some(name) = info.redis_settings().username() {
+        settings.username = Some(name.to_owned());
+    }
+    Ok(info)
 }
 
 fn query_option(
@@ -138,16 +143,42 @@ fn query_option(
                 .passthrough
                 .insert(key.to_owned(), PassthroughValue::Text(value.to_owned()));
         }
+        _ => validate_query(key, value)?,
+    }
+    Ok(())
+}
+
+fn validate_query(key: &str, value: &str) -> Result<(), CoordRedisError> {
+    match key {
+        "socket_read_size" | "ssl_min_version" | "protocol" => {
+            number::<i64>(key, value)?.ok_or(CoordRedisError::MissingTarget)?;
+        }
+        "timeout" => {
+            number::<f64>(key, value)?.ok_or(CoordRedisError::MissingTarget)?;
+        }
+        "ssl_include_verify_flags" | "ssl_exclude_verify_flags" => {
+            for flag in value.replace(['[', ']'], "").split(',') {
+                match flag.trim() {
+                    "VERIFY_DEFAULT"
+                    | "VERIFY_CRL_CHECK_LEAF"
+                    | "VERIFY_CRL_CHECK_CHAIN"
+                    | "VERIFY_X509_STRICT"
+                    | "VERIFY_ALLOW_PROXY_CERTS"
+                    | "VERIFY_X509_TRUSTED_FIRST"
+                    | "VERIFY_X509_PARTIAL_CHAIN" => {}
+                    _ => return Err(CoordRedisError::MissingTarget),
+                }
+            }
+        }
         _ => {}
     }
     Ok(())
 }
 
-// redis-rs accepts an empty slot map. Routing to all primaries requires a nonempty map and returns the owner addresses.
+// redis-rs accepts an empty slot map. Routing to all primaries requires a nonempty map.
 pub(super) async fn discover(
     factory: &LiveClientFactory,
-    record: &mut RedisClient,
-    sync: &mut RedisConnectionSettings,
+    record: &RedisClient,
 ) -> Result<Option<LiveAsyncClient>, CoordRedisError> {
     if !matches!(record, RedisClient::Cluster(_)) {
         return Ok(None);
@@ -156,21 +187,12 @@ pub(super) async fn discover(
         .open_async(record, None)
         .await
         .map_err(|source| RedisCacheError::from(ClientReuseError::Live(source)))?;
-    if let (RedisClient::Cluster(group), LiveAsyncClient::Cluster(conn)) = (record, &mut opened) {
+    if let LiveAsyncClient::Cluster(conn) = &mut opened {
         let routes = RoutingInfo::MultiNode((MultipleNodeRoutingInfo::AllMasters, None));
-        let problem = |source| RedisCacheError::from(LiveClientError::Redis(source));
-        let responses = conn.route_command(cmd("PING"), routes).await;
-        let reply = responses.map_err(problem)?;
-        let nodes = from_redis_value::<BTreeMap<String, Value>>(reply)
-            .map_err(|source| problem(RedisError::from(source)))?;
-        let seeds = &mut group.startup_nodes;
-        seeds.clear();
-        for name in nodes.keys() {
-            let addr = name.parse::<NodeAddress>().map_err(problem)?;
-            let host = addr.host().to_owned();
-            seeds.push(ClusterNodeInput::from_parts(host, i64::from(addr.port())));
-        }
-        sync.startup_nodes = Some(seeds.clone());
+        conn.route_command(cmd("PING"), routes)
+            .await
+            .map_err(LiveClientError::from)
+            .map_err(RedisCacheError::from)?;
     }
     Ok(Some(opened))
 }

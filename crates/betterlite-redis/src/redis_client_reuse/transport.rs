@@ -1,13 +1,20 @@
 use std::sync::{Arc, Mutex};
 
+use redis::FromRedisValue;
+use tokio::runtime::Handle;
 use tokio::sync::OnceCell;
 use tokio::task::yield_now;
 
 use super::cache_key::async_client_cache_key;
 use super::error::ClientReuseError;
 use super::pubsub::{LivePubSubClient, cluster_node_connection};
+use super::service_hooks::ServiceHooks;
 use super::store::{ClientEntry, ClientInitializer, RedisClientStore};
 use super::sync_client::LiveSyncClient;
+use crate::cache_primitives::protocol::AsyncRedisCommands as _;
+use crate::redis_cache::connect::startup_client;
+use crate::redis_cache_admin::RedisAdminError;
+use crate::redis_cache_admin::health::ping_commands;
 use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::dispatch::build_client;
 use crate::redis_client_factories::pool::PoolConfig;
@@ -20,17 +27,35 @@ pub enum RedisCacheFamily {
     Cluster,
 }
 
+pub struct SyncClient {
+    blocking: LiveSyncClient,
+    cluster: Option<(Handle, LiveAsyncClient)>,
+}
+
+impl SyncClient {
+    // Like LiveSyncClient, this runs on a blocking thread. Use the same slot map and sockets as discovery.
+    pub fn query<T>(&self, command: &redis::Cmd) -> Result<T, ClientReuseError>
+    where
+        T: FromRedisValue,
+    {
+        if let Some((runtime, opened)) = &self.cluster {
+            return Ok(runtime.block_on(opened.query(command))?);
+        }
+        self.blocking.query(command)
+    }
+}
+
 pub struct RedisTransport {
-    initializer: Option<Box<dyn ClientInitializer>>,
-    local: Arc<ClientEntry>,
+    pub initializer: Option<Box<dyn ClientInitializer>>,
+    pub local: Arc<ClientEntry>,
     pub family: RedisCacheFamily,
     pub cache_key: String,
-    pub sync_client: LiveSyncClient,
+    pub sync_client: SyncClient,
     pub async_record: RedisClient,
     pub factory: Arc<LiveClientFactory>,
     pub store: Arc<RedisClientStore>,
     pub pool: Option<PoolConfig>,
-    pub cluster_client: OnceCell<LiveAsyncClient>,
+    pub cluster_client: Arc<OnceCell<LiveAsyncClient>>,
     pub settings: RedisConnectionSettings,
 }
 
@@ -66,21 +91,26 @@ impl RedisTransport {
     ) -> Self {
         let cache_key = async_client_cache_key(&settings);
         let (sync_record, async_record) = records;
+        let local = Arc::new(ClientEntry::default());
+        let cluster_client = Arc::clone(&local.connection);
         Self {
             initializer: None,
-            local: Arc::default(),
+            local,
             family,
             cache_key,
-            sync_client: LiveSyncClient {
-                factory: Arc::clone(&factory),
-                client: sync_record,
-                connection: Mutex::new(None),
+            sync_client: SyncClient {
+                cluster: None,
+                blocking: LiveSyncClient {
+                    factory: Arc::clone(&factory),
+                    client: sync_record,
+                    connection: Mutex::new(None),
+                },
             },
             async_record,
             factory,
             store,
             pool: None,
-            cluster_client: OnceCell::new(),
+            cluster_client,
             settings,
         }
     }
@@ -96,28 +126,64 @@ impl RedisTransport {
         &mut self,
         key: String,
         initializer: Box<dyn ClientInitializer>,
-    ) -> Result<Option<LiveAsyncClient>, ClientReuseError> {
+        discovery: Option<LiveAsyncClient>,
+    ) -> Result<Arc<ClientEntry>, ClientReuseError> {
+        self.sync_client.cluster = discovery.map(|client| (Handle::current(), client));
         self.cache_key = key;
         let entry = self.entry();
-        let resolved = entry.target.get_or_try_init(|| initializer.resolve()).await;
+        let resolved = self
+            .store
+            .resolve(&self.cache_key, &entry, initializer.as_ref())
+            .await;
         self.initializer = Some(initializer);
         let target = resolved?;
         self.async_record.clone_from(&target.record);
         self.settings.clone_from(&target.settings);
         self.pool.clone_from(&target.pool);
-        Ok(entry.connection.get().cloned())
+        Ok(entry)
+    }
+
+    pub async fn health_ping(
+        &self,
+        entry: &ClientEntry,
+        hooks: &dyn ServiceHooks,
+    ) -> Result<(), RedisAdminError> {
+        let cell = &entry.connection;
+        let opened = match cell.get() {
+            Some(client) => client.clone(),
+            None => startup_client(self).await?,
+        };
+        // A timed-out startup probe may still have a reply pending. Publish only a confirmed socket.
+        if matches!(ping_commands(&opened, hooks, None).await, Ok(true)) {
+            let _stored = cell.set(opened);
+        }
+        Ok(())
+    }
+
+    pub async fn sync_health(&self, same_target: bool) -> Result<bool, RedisAdminError> {
+        let client = if let Some((_, discovered)) = &self.sync_client.cluster {
+            discovered.clone()
+        } else if same_target {
+            startup_client(self).await?
+        } else {
+            self.factory
+                .open_async(&self.sync_client.blocking.client, None)
+                .await
+                .map_err(|_source| RedisAdminError::StartupConnection)?
+        };
+        client
+            .ping()
+            .await
+            .map_err(|_source| RedisAdminError::StartupConnection)
     }
 
     async fn initialized_client<'entry>(
         &self,
         source: &dyn ClientInitializer,
-        entry: &'entry ClientEntry,
+        entry: &'entry Arc<ClientEntry>,
     ) -> Result<(LiveAsyncClient, &'entry RedisClient), ClientReuseError> {
-        let target = entry.target.get_or_try_init(|| source.resolve()).await?;
-        let cell = match self.family {
-            RedisCacheFamily::Standalone => &entry.connection,
-            RedisCacheFamily::Cluster => &self.cluster_client,
-        };
+        let target = self.store.resolve(&self.cache_key, entry, source).await?;
+        let cell = &entry.connection;
         let client = cell
             .get_or_try_init(|| {
                 self.factory

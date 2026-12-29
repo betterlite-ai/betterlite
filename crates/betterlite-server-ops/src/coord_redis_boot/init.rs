@@ -3,25 +3,21 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_redis::breaker_metrics::BreakerMetrics;
-use betterlite_redis::cache_primitives::{
-    protocol::AsyncRedisCommands as _,
-    version::{RedisVersionValue, parse_major_version},
-};
+use betterlite_redis::cache_primitives::version::{RedisVersionValue, parse_major_version};
 use betterlite_redis::list_operations::{RedisListOperations, RedisListOperationsSettings};
 use betterlite_redis::redis_cache::RedisCache;
-use betterlite_redis::redis_cache_admin::health::ping_commands;
 use betterlite_redis::redis_cache_admin::{RedisAdminError, RedisCacheAdmin};
 use betterlite_redis::redis_cache_values::{RedisCacheValues, RedisCacheValuesSettings};
-use betterlite_redis::redis_client_factories::RedisClient;
 use betterlite_redis::redis_client_reuse::error::ClientReuseError;
 use betterlite_redis::redis_client_reuse::{
-    breaker_gate::BreakerGate, service_event::ServiceEvent, transport::RedisTransport,
+    breaker_gate::BreakerGate, service_event::ServiceEvent, store::ClientEntry,
+    transport::RedisTransport,
 };
 use betterlite_redis::redis_counters::RedisCounters;
-use betterlite_redis::redis_live_client::LiveAsyncClient;
 use betterlite_router::redis_failure_policy::{RedisFailurePolicy, gate::PolicyGate};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
+use futures_util::future::join;
 use tokio::time::timeout;
 
 use super::attach::{UsageAttach, attach_usage_redis};
@@ -231,45 +227,27 @@ pub(super) fn assemble(
 
 pub(super) async fn setup_health_pings(
     cache: &RedisCache,
-    wiring: &RedisCacheWiring,
-    record: &RedisClient,
-    prepared: Result<Option<LiveAsyncClient>, ClientReuseError>,
+    prepared: Result<Arc<ClientEntry>, ClientReuseError>,
     same_target: bool,
 ) {
-    // Both shared probes open the async record, so rotated targets need separate sockets.
-    if same_target && matches!(prepared, Ok(None)) {
-        Box::pin(cache.admin.setup_health_pings()).await;
-        return;
-    }
-    let failure = |call_type| {
-        let event = ServiceEvent {
-            call_type,
-            duration: Duration::ZERO,
-            key: None,
-        };
-        let error = RedisAdminError::StartupConnection;
-        tracing::error!(error = %error, call_type, "Error connecting to Redis client");
-        wiring.hooks.failure(&event, &error);
-    };
-    match wiring.factory.open_async(record, None).await {
-        Ok(client) if client.ping().await.is_ok() => {}
-        Ok(_) | Err(_) => failure("redis_sync_ping"),
-    }
     let clients = &cache.transport;
-    let pool = clients.pool.as_ref();
-    let opened = match prepared {
-        Ok(Some(held)) => Some(held),
-        Ok(None) => wiring
-            .factory
-            .open_async(&clients.async_record, pool)
-            .await
-            .ok(),
-        Err(_source) => None,
+    let ping = async {
+        let entry = prepared.map_err(|_source| RedisAdminError::StartupConnection)?;
+        clients.health_ping(&entry, cache.hooks.as_ref()).await
     };
-    match opened {
-        Some(client) => {
-            let _health = ping_commands(&client, wiring.hooks.as_ref(), None).await;
+    let (ready, sync) = join(ping, clients.sync_health(same_target)).await;
+    for (target, call_type, result) in [
+        ("Async", "async_ping", ready),
+        ("Sync", "redis_sync_ping", sync.map(|_| ())),
+    ] {
+        if let Err(error) = result {
+            let event = ServiceEvent {
+                call_type,
+                duration: Duration::ZERO,
+                key: None,
+            };
+            tracing::error!(error = %error, "Error connecting to {target} Redis client");
+            cache.hooks.failure(&event, &error);
         }
-        None => failure("async_ping"),
     }
 }
