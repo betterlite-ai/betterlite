@@ -233,7 +233,7 @@ async fn unshadow_keeps_discovery() {
     let fixture = test_fixture();
     fixture
         .put_config_server(server(
-            r#"{"server_id":"id","name":"docs","alias":"docs","transport":"http"}"#,
+            r#"{"server_id":"id","name":"Manual Pages","alias":"docs","transport":"http"}"#,
         ))
         .await;
     fixture
@@ -255,11 +255,15 @@ async fn unshadow_keeps_discovery() {
     };
     registrations.publish(config, &tools, &mut owners);
     assert_eq!(owners.mapping["read"], "docs");
+    owners
+        .mapping
+        .insert("index".to_owned(), "Manual Pages".to_owned());
     let override_row =
         server(r#"{"server_id":"id","name":"shadow","alias":"shadow","transport":"http"}"#);
     live.db_servers.insert("id".to_owned(), override_row);
     registrations.publish(reload(&live), &tools, &mut owners);
     assert!(!owners.mapping.contains_key("read"));
+    assert!(!owners.mapping.contains_key("index"));
     owners
         .mapping
         .insert("read".to_owned(), "remote".to_owned());
