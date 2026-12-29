@@ -19,7 +19,11 @@ use crate::proxy_router::indexes::RouterIndexes;
 use crate::proxy_router::router::ProxyRouter;
 use crate::router_source::{NoRouter, RouterSource};
 
-pub type CatalogView<'a> = (&'a ProxyRouter, &'a DeploymentCatalog, &'a RouterIndexes);
+pub type CatalogView<'view> = (
+    &'view ProxyRouter,
+    &'view DeploymentCatalog,
+    &'view RouterIndexes,
+);
 
 fn catalog_ids((router, view, indexes): CatalogView<'_>, group: Option<&str>) -> Vec<String> {
     let lookup = router.catalog_queries(view, indexes).lookup;

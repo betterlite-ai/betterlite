@@ -242,7 +242,7 @@ async fn exhausted(server: &ServerState, group: &str, catalog: CatalogView<'_>) 
     plain
 }
 
-type Pool<'a> = (&'a CatalogMatch, &'a [Spec], LookupRequest<'a>);
+type Pool<'pool> = (&'pool CatalogMatch, &'pool [Spec], LookupRequest<'pool>);
 
 async fn installed(
     server: &ServerState,
