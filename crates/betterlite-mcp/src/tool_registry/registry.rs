@@ -56,14 +56,7 @@ impl ToolRegistry {
         current: &IndexMap<String, Arc<LocalTool>>,
     ) {
         let mut tools = self.tools.write().unwrap_or_else(PoisonError::into_inner);
-        // Other local tools can share an entire OpenAPI operation name as a prefix.
-        tools.retain(|name, _| {
-            if previous.contains_key(name) && !current.contains_key(name) {
-                debug!("Unregistered MCP tool {name}");
-                return false;
-            }
-            true
-        });
+        tools.retain(|name, _| !previous.contains_key(name) || current.contains_key(name));
         for (name, tool) in current {
             if previous.get(name).is_some_and(|old| Arc::ptr_eq(old, tool)) {
                 continue;

@@ -39,11 +39,7 @@ pub trait ToolRegistrySink: Send + Sync {
     fn publish_tools(&self, change: ToolChange, owners: &SharedToolOwners);
 }
 
-#[derive(Default)]
-pub struct ServerTools {
-    pub tools: IndexMap<String, Arc<LocalTool>>,
-    pub routes: BTreeSet<String>,
-}
+pub type ServerTools = IndexMap<String, Arc<LocalTool>>;
 
 pub(super) struct Names {
     pub(super) prefixes: Vec<String>,

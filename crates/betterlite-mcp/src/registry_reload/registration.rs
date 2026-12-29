@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_http::user_url::validate::Resolve;
 use betterlite_prompts::arguments::json::Object;
-use indexmap::IndexMap;
 
 use super::RegistryMutator;
 use super::cleanup::server_names;
@@ -43,13 +42,11 @@ where
     ) {
         let tool = self.inner.prepare(name, description, input_schema, config);
         let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
-        staged.tools.insert(name.to_owned(), tool);
+        staged.insert(name.to_owned(), tool);
     }
 
-    fn set_tool_owner(&self, tool_name: &str, _server_prefix: &str) {
-        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
-        staged.routes.insert(tool_name.to_owned());
-    }
+    // Both spellings follow the final prefix chosen at publication.
+    fn set_tool_owner(&self, _: &str, _: &str) {}
 
     fn rebuild_tool_name_mapping(&self) {}
 }
@@ -107,15 +104,10 @@ where
         if held.db_servers.get(&server.fields.server_id) != Some(server) {
             return Ok(false);
         }
-        let policy = &self.builder.prefixes;
-        self.tools.publish_tools(
-            ToolChange::Install(
-                server.fields.server_id.clone(),
-                staged.unwrap_or_default(),
-                server_names(&held, policy),
-            ),
-            &self.owners,
-        );
+        let names = server_names(&held, &self.builder.prefixes);
+        let id = server.fields.server_id.clone();
+        let change = ToolChange::Install(id, staged.unwrap_or_default(), names);
+        self.tools.publish_tools(change, &self.owners);
         drop(held);
         Ok(has_spec)
     }
@@ -165,7 +157,7 @@ pub(super) enum Source {
 
 #[derive(Default)]
 pub(super) struct Visible {
-    pub(super) tools: IndexMap<String, Arc<LocalTool>>,
+    pub(super) tools: ServerTools,
     pub(super) exact: BTreeMap<String, String>,
     candidates: BTreeMap<(String, String), Arc<LocalTool>>,
     routes: BTreeMap<String, (Source, String)>,
@@ -174,46 +166,32 @@ pub(super) struct Visible {
 }
 
 impl Visible {
-    pub(super) fn include(
-        &mut self,
-        server: &ServerTools,
-        source: &Source,
-        owner: &str,
-        prefix: &str,
-    ) {
-        let tools = &server.tools;
-        for (name, tool) in tools {
+    pub(super) fn include(&mut self, server: &ServerTools, source: &Source, label: (&str, &str)) {
+        let (owner, prefix) = label;
+        for (name, tool) in server {
             self.tools.insert(name.clone(), Arc::clone(tool));
             self.exact.insert(name.clone(), owner.to_owned());
-        }
-        for name in &server.routes {
-            let candidate = tools
-                .get(name)
-                .or_else(|| tools.get(&format!("{prefix}{name}")));
-            if let Some(tool) = candidate {
-                self.candidates
-                    .insert((name.clone(), owner.to_owned()), Arc::clone(tool));
+            let bare = name.strip_prefix(prefix).unwrap_or(name);
+            for spelling in [bare, name.as_str()] {
+                let candidate = server.get(spelling).unwrap_or(tool);
+                let key = (spelling.to_owned(), owner.to_owned());
+                self.candidates.insert(key, Arc::clone(candidate));
+                let claim = (spelling.to_owned(), source.clone());
+                self.claims.insert(claim, owner.to_owned());
+                self.routes
+                    .insert(spelling.to_owned(), (source.clone(), owner.to_owned()));
             }
-            self.claims
-                .insert((name.clone(), source.clone()), owner.to_owned());
-            self.routes
-                .insert(name.clone(), (source.clone(), owner.to_owned()));
         }
     }
 
-    pub(super) fn update_routes(
-        &self,
-        previous: &Self,
-        owners: &mut ToolOwners,
-        configuring: bool,
-    ) {
-        let stale: BTreeSet<_> = previous.known.difference(&self.known).collect();
+    pub(super) fn update_routes(&self, prior: &Self, owners: &mut ToolOwners, config: bool) {
+        let stale: BTreeSet<_> = prior.known.difference(&self.known).collect();
         owners
             .mapping
             .retain(|_, owner| !stale.contains(&owner.replace(' ', "_")));
         // Change labels together so a label swap cannot move the same mapping twice.
         let mut relabeled = BTreeMap::new();
-        for (key, prefix) in &previous.claims {
+        for (key, prefix) in &prior.claims {
             let name = &key.0;
             if owners.mapping.get(name) != Some(prefix) {
                 continue;
@@ -226,14 +204,14 @@ impl Visible {
         }
         owners.mapping.extend(relabeled);
         for (name, (source, prefix)) in &self.routes {
-            let prior_local = previous
+            let prior_local = prior
                 .routes
                 .get(name)
                 .is_some_and(|(_, old)| owners.mapping.get(name) == Some(old));
             let key = (name.clone(), source.clone());
-            let fresh = !previous.claims.contains_key(&key);
+            let fresh = !prior.claims.contains_key(&key);
             let entry = owners.mapping.entry(key.0);
-            if fresh && (configuring || matches!(source, Source::Database(_)) || prior_local) {
+            if fresh && (config || matches!(source, Source::Database(_)) || prior_local) {
                 entry.insert_entry(prefix.clone());
             } else {
                 entry.or_insert_with(|| prefix.clone());

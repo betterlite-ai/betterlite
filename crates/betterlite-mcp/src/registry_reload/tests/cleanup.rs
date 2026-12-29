@@ -148,8 +148,8 @@ async fn discovery_precedes_route_replay() {
     let tools = ToolRegistry::default();
     let mut registrations = Registrations::default();
     let specs = StagedTools::from([
-        ("z".to_owned(), operation_routes(&["read"])),
-        ("a".to_owned(), operation_routes(&["read"])),
+        ("z".to_owned(), operation_handler("zulu", "read")),
+        ("a".to_owned(), operation_handler("alpha", "read")),
     ]);
     let mut owners = ToolOwners::default();
     let config = ToolChange::Configure(specs, server_names(&live, &fixture.prefixes));
@@ -177,9 +177,7 @@ async fn retired_operation_loses_routes() {
     let tools = ToolRegistry::default();
     let mut owners = ToolOwners::default();
     owners.mapping.insert("read".to_owned(), "old".to_owned());
-    let mut row_tools = ServerTools::default();
-    row_tools.routes.insert("read".to_owned());
-    row_tools.routes.insert("docs-read".to_owned());
+    let row_tools = operation_handler("docs", "read");
     let install = |spec| {
         ToolChange::Install(
             "row".to_owned(),
@@ -198,23 +196,15 @@ async fn retired_operation_loses_routes() {
     assert!(!owners.mapping.contains_key("docs-read"));
 }
 
-fn operation_routes(names: &[&str]) -> ServerTools {
-    let mut spec = ServerTools::default();
-    spec.routes.extend(strings(names));
-    spec
-}
-
 fn operation_handler(owner: &str, bare: &str) -> ServerTools {
     let name = format!("{owner}-{bare}");
-    let mut spec = operation_routes(&[bare, &name]);
     let tool = LocalTool {
         name: name.clone(),
         description: owner.to_owned(),
         input_schema: Object::new(),
         handler: Arc::new(Uncalled),
     };
-    spec.tools.insert(name, Arc::new(tool));
-    spec
+    ServerTools::from([(name, Arc::new(tool))])
 }
 
 #[tokio::test]
@@ -275,7 +265,7 @@ async fn unshadow_keeps_discovery() {
     let mut owners = ToolOwners {
         mapping: BTreeMap::from([("read".to_owned(), "remote".to_owned())]),
     };
-    let specs = StagedTools::from([("id".to_owned(), operation_routes(&["read", "docs-read"]))]);
+    let specs = StagedTools::from([("id".to_owned(), operation_handler("docs", "read"))]);
     let config = ToolChange::Configure(specs, server_names(&live, &fixture.prefixes));
     let reload = |state: &ServerRegistry| {
         ToolChange::Reload(StagedTools::new(), server_names(state, &fixture.prefixes))
@@ -376,7 +366,7 @@ async fn restored_full_name_wins() {
     let mut owners = ToolOwners::default();
     let first = operation_handler("shared", "read");
     let second = operation_handler("shared", "read");
-    let original = Arc::clone(&second.tools["shared-read"].handler);
+    let original = Arc::clone(&second["shared-read"].handler);
     let specs = StagedTools::from([("first".to_owned(), first), ("second".to_owned(), second)]);
     let change = ToolChange::Configure(specs, server_names(&live, &fixture.prefixes));
     registrations.publish(change, &tools, &mut owners);
@@ -423,7 +413,7 @@ async fn reversed_rows_keep_handler() {
     };
     let verify = || {
         let held = fixture.tools.registrations.lock().unwrap();
-        let winning = &held.database["second"].tools["shared-read"];
+        let winning = &held.database["second"]["shared-read"];
         let installed = fixture.tools.registry.get_tool("shared-read").unwrap();
         assert!(Arc::ptr_eq(&winning.handler, &installed.handler));
         let owners = fixture.owners.read().unwrap();
@@ -439,4 +429,47 @@ async fn reversed_rows_keep_handler() {
     fixture.settle().await;
     assert_eq!(verify(), "shared");
     tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn config_rechecks_new_db_prefix() {
+    use super::cleanup::{config_snapshot, take_config};
+
+    let mut fixture = test_fixture();
+    fixture.prefixes.short_prefix_enabled = true;
+    let (writer, reader) = colliding_ids();
+    let natural = compute_short_server_prefix(&writer, 0).unwrap();
+    let rehashed = compute_short_server_prefix(&reader, 1).unwrap();
+    let snapshot = config_snapshot(&fixture.registry).await;
+    let record = |id: &str| {
+        let mut entry = server(&format!(
+            r#"{{"server_id":"{id}","name":"{id}","transport":"http","url":"https://{id}.test"}}"#
+        ));
+        entry.fields.short_prefix = Some(natural.clone());
+        entry
+    };
+    fixture.put_db_server(record(&writer)).await;
+    snapshot
+        .write()
+        .await
+        .config_servers
+        .insert(reader.clone(), record(&reader));
+    let specs = StagedTools::from([(reader.clone(), operation_handler(&natural, "read"))]);
+    let staged = take_config(&snapshot, &specs).await;
+    let builder = fixture.builder();
+    let mut live = fixture.registry.write().await;
+    let mutator = fixture.mutator(&builder);
+    mutator.install_config(&mut live, staged, specs).unwrap();
+    assert_eq!(
+        live.config_servers[&reader].fields.short_prefix.as_ref(),
+        Some(&rehashed)
+    );
+    drop(live);
+    let full = format!("{rehashed}-read");
+    let tool = fixture.tools.registry.get_tool(&full).unwrap();
+    assert_eq!(tool.name, full);
+    assert!(!fixture.tools.tools().contains(&format!("{natural}-read")));
+    let owners = fixture.owners.read().unwrap();
+    assert_eq!(owners.mapping["read"], rehashed);
+    assert_eq!(owners.mapping[&full], rehashed);
 }

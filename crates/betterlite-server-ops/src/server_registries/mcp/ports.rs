@@ -43,8 +43,6 @@ use http::StatusCode;
 use tokio::sync::OnceCell;
 use tokio::time;
 
-use super::parts::Collaborators;
-
 pub type McpSlots = DiscoverySlots<HttpMetadataFetcher, TokioClock>;
 // startup opens the database after the registry exists, so the database readers share this slot and the lifespan fills it once
 pub type DatabaseSlot = Arc<OnceCell<RoutedStores>>;
@@ -86,6 +84,17 @@ impl CacheInvalidator for DiscoveryInvalidator {
     fn invalidate_server(&self, server_id: &str) {
         self.lists.invalidate(server_id);
         self.oauth_metadata.invalidate(server_id);
+    }
+}
+
+impl ServerDefinitionCaches for ConfigLoad<'_> {
+    fn invalidate(&self, server_id: &str) {
+        let latest = &self.sink.latest;
+        let mut revisions = latest.lock().unwrap_or_else(PoisonError::into_inner);
+        revisions.insert(server_id.to_owned(), Arc::clone(&self.revision));
+        drop(revisions);
+        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
+        staged.insert(server_id.to_owned(), ServerTools::default());
     }
 }
 
@@ -133,44 +142,18 @@ impl MetadataFetcher for HttpMetadataFetcher {
 
 // the registry's OpenAPI tools call out through the shared proxied client, and their owners land in the one tool name map
 pub struct RegistryToolSink {
-    pub(super) registrations: SharedRegistrations,
-    pub(super) latest: Mutex<BTreeMap<String, Arc<()>>>,
-    pub(super) tools: Arc<ToolRegistry>,
-    pub(super) transport: Arc<ProxiedTransport>,
+    pub registrations: SharedRegistrations,
+    pub latest: Mutex<BTreeMap<String, Arc<()>>>,
+    pub tools: Arc<ToolRegistry>,
+    pub transport: Arc<ProxiedTransport>,
 }
 
 pub(super) struct ConfigLoad<'load> {
-    pub(super) parts: &'load Collaborators,
+    pub(super) sink: &'load RegistryToolSink,
     pub(super) servers: SharedRegistry,
+    pub(super) slots: Arc<McpSlots>,
     pub(super) staged: Mutex<StagedTools>,
     pub(super) revision: Arc<()>,
-}
-
-impl ServerDefinitionCaches for ConfigLoad<'_> {
-    fn invalidate(&self, server_id: &str) {
-        self.parts.invalidator.invalidate_server(server_id);
-        let latest = &self.parts.sink.latest;
-        let mut revisions = latest.lock().unwrap_or_else(PoisonError::into_inner);
-        revisions.insert(server_id.to_owned(), Arc::clone(&self.revision));
-        drop(revisions);
-        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
-        staged.insert(server_id.to_owned(), ServerTools::default());
-    }
-}
-
-impl ConfigLoad<'_> {
-    fn record<Apply>(&self, apply: Apply)
-    where
-        Apply: FnOnce(&mut ServerTools),
-    {
-        // Each loader announces a unique ID before registering its operations in sequence.
-        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, entry)) = staged.last_mut() {
-            apply(entry);
-        } else {
-            tracing::error!("MCP configuration supplied an operation without a server definition");
-        }
-    }
 }
 
 impl OpenApiToolSink for ConfigLoad<'_> {
@@ -181,18 +164,17 @@ impl OpenApiToolSink for ConfigLoad<'_> {
         input_schema: Object,
         config: OpenApiToolConfig,
     ) {
-        let sink = &self.parts.sink;
-        let tool = sink.prepare(name, description, input_schema, config);
-        self.record(|entry| {
-            entry.tools.insert(name.to_owned(), tool);
-        });
+        let tool = self.sink.prepare(name, description, input_schema, config);
+        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, entry)) = staged.last_mut() {
+            entry.insert(name.to_owned(), tool);
+        } else {
+            tracing::error!("MCP configuration supplied an operation without a server definition");
+        }
     }
 
-    fn set_tool_owner(&self, tool_name: &str, _server_prefix: &str) {
-        self.record(|entry| {
-            entry.routes.insert(tool_name.to_owned());
-        });
-    }
+    // Both spellings follow the final prefix chosen at publication.
+    fn set_tool_owner(&self, _: &str, _: &str) {}
 
     // McpRegistry runs initialize_tool_owners once the config load returns, since that pass needs the mutator
     fn rebuild_tool_name_mapping(&self) {}
@@ -224,10 +206,8 @@ impl ToolRegistrySink for RegistryToolSink {
     }
 
     fn publish_tools(&self, change: ToolChange, owners: &SharedToolOwners) {
-        let mut registrations = self
-            .registrations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let store = &self.registrations;
+        let mut registrations = store.lock().unwrap_or_else(PoisonError::into_inner);
         let mut held = owners.write().unwrap_or_else(PoisonError::into_inner);
         registrations.publish(change, &self.tools, &mut held);
     }
