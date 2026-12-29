@@ -383,7 +383,7 @@ def test_call_mock_base64() -> None:
     assert records_of(response)[0]["embedding"] == BASE64_TEXT
 
 
-def test_response_keeps_similarity_scores() -> None:
+def test_response_keeps_scores() -> None:
     scores: list[JsonValue] = [
         {"index": 4294967296, "object": "embedding", "embedding": 0},
         {"index": 2, "object": "embedding", "embedding": -0.375},
