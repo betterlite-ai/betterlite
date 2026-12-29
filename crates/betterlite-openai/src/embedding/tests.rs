@@ -287,7 +287,7 @@ fn embedding_executor(base: &str, api_key: &str) -> (ChatExecutor, ChatDeploymen
     (executor, deployment)
 }
 
-async fn read_head(listener: TcpListener) -> String {
+async fn reply_to_request(listener: TcpListener, response: &str) -> String {
     let (mut stream, _) = listener.accept().await.expect("connection");
     let mut received = Vec::new();
     let mut chunk = [0_u8; 1024];
@@ -296,7 +296,7 @@ async fn read_head(listener: TcpListener) -> String {
         received.extend_from_slice(&chunk[..read]);
     }
     stream
-        .write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+        .write_all(response.as_bytes())
         .await
         .expect("response");
     String::from_utf8(received).expect("head")
@@ -336,7 +336,10 @@ async fn http_boundaries_url_boundary_tests_behavior(
     }
     let request = EmbeddingRequest::parse(br#"{"input":"hello"}"#).expect("request");
     let (head, result) = tokio::join!(
-        read_head(listener),
+        reply_to_request(
+            listener,
+            "HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+        ),
         super::send(&executor, &deployment, &request)
     );
     assert!(matches!(result, Err(EmbeddingError::Provider { .. })));
@@ -376,12 +379,24 @@ fn embedding_post_preserves_fields() {
 #[rstest::rstest]
 #[case::alias(Some("alias"), "alias")]
 #[case::provider(None, "upstream")]
-fn embedding_response_model_mapping(#[case] requested: Option<&str>, #[case] expected: &str) {
-    let response: EmbeddingResponse = serde_json::from_str(
-        r#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.25,-1]}],"model":"upstream","usage":{"prompt_tokens":2,"total_tokens":2}}"#,
-    )
-    .expect("response");
-    let mapped = response.clone().for_client(requested);
+#[tokio::test]
+async fn embedding_response_model_mapping(#[case] requested: Option<&str>, #[case] expected: &str) {
+    let wire = r#"{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.25,-1]}],"model":"upstream","usage":{"prompt_tokens":2,"total_tokens":2}}"#;
+    let response: EmbeddingResponse = serde_json::from_str(wire).expect("response");
+    let reply = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{wire}",
+        wire.len()
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (executor, deployment) = embedding_executor(&base, ", api_key: key");
+    let mut request = EmbeddingRequest::parse(br#"{"input":"hello"}"#).unwrap();
+    request.model = requested.map(str::to_owned);
+    let (_, outcome) = tokio::join!(
+        reply_to_request(listener, &reply),
+        super::send(&executor, &deployment, &request)
+    );
+    let mapped = outcome.unwrap().response;
     assert_eq!(mapped.model, expected);
     assert_eq!(mapped.data, response.data);
     assert_eq!(mapped.usage, response.usage);
