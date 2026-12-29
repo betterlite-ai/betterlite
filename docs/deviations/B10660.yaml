@@ -1,0 +1,9 @@
+task: B10660
+deviations:
+  - what: Retiring an OpenAPI server preserves tools owned by a live server with a longer overlapping prefix.
+    why: Removing every matching name would delete another server's registered handlers and make its tools unavailable.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/tool_registry.py#L59-L73
+  - what: Database reload retires stale handlers and owner entries when a replacement fails OpenAPI registration.
+    why: Otherwise a later server using the same alias could expose a retired tool.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6841-L6860
+kept_bugs: []
