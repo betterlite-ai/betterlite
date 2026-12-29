@@ -150,7 +150,9 @@ pub(crate) fn body(arguments: &TextArguments) -> Result<IndexMap<String, Json>, 
     }
     for (name, value) in &arguments.extra {
         let field = name.as_str();
-        if CONTROL_PARAMETERS.contains(&field) {
+        let affinity =
+            field == "metadata" && arguments.extra.contains_key("provider_affinity_header");
+        if CONTROL_PARAMETERS.contains(&field) && !affinity {
             continue;
         }
         // completion lets num_retries stand in for max_retries, and it wins when both are given
@@ -162,7 +164,7 @@ pub(crate) fn body(arguments: &TextArguments) -> Result<IndexMap<String, Json>, 
             continue;
         }
         // the policy's provider parameters, then the three settings fields the transport takes itself
-        if CompletionRequest::accepts(field) || ["best_of", "echo"].contains(&field) {
+        if CompletionRequest::accepts(field) {
             body.insert(field.to_owned(), value.clone());
             continue;
         }

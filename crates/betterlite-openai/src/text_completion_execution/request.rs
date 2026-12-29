@@ -86,18 +86,13 @@ pub(super) fn fim_request(
 }
 
 pub(super) fn invalid<E: Display>(source: E) -> CompletionFailure {
-    CompletionFailure::new(
-        400,
-        Some(INVALID_REQUEST_ERROR),
-        format!("invalid text completion parameters: {source}"),
-    )
+    let message = format!("invalid text completion parameters: {source}");
+    CompletionFailure::new(400, Some(INVALID_REQUEST_ERROR), message)
 }
 
 // Preserve insertion order inside header dictionaries across both typed boundaries.
-pub(super) fn convert<T: DeserializeOwned, S: Serialize>(
-    source: &S,
-) -> Result<T, CompletionFailure> {
-    serde_json::to_vec(source)
+pub(super) fn convert<T: DeserializeOwned, S: Serialize>(data: &S) -> Result<T, CompletionFailure> {
+    serde_json::to_vec(data)
         .and_then(|bytes| serde_json::from_slice(&bytes))
         .map_err(invalid)
 }
@@ -136,7 +131,7 @@ pub(crate) fn usage<'de, D: Deserializer<'de>>(de: D) -> Result<Option<StreamOpt
 impl CompletionRequest {
     #[must_use]
     pub fn accepts(name: &str) -> bool {
-        const OPTIONS: &str = "suffix max_retries additional_drop_params allowed_openai_params \
+        const OPTIONS: &str = "best_of echo suffix top_k max_retries additional_drop_params allowed_openai_params \
             drop_params extra_body extra_headers headers extra_query provider_specific_header \
             provider_affinity_header session_id litellm_session_id litellm_metadata";
         CHAT_STANDARD_PARAMETER_NAMES.contains(&name)
@@ -158,7 +153,6 @@ impl Parameters<'_> {
                 .or(self.defaults.drop_params)
                 .unwrap_or(false),
         };
-        let headers = params.remove("extra_headers");
         params.remove("engine");
         params.remove("prompt_cache_retention");
         let request = PreProcessRequest {
@@ -168,10 +162,11 @@ impl Parameters<'_> {
             additional_drop_params: paths,
             provider_config: None,
         };
-        let processed = base_pre_process_params(&request, STANDARD, &["messages"]);
+        let processed = base_pre_process_params(&request, STANDARD, &["messages", "extra_headers"]);
         let allowed = controls.allowed_openai_params.unwrap_or_default();
-        let input = processed.non_default_params;
-        let mapped = self.map(input, drop_params, &allowed).await?;
+        let mapped = self
+            .map(processed.non_default_params, drop_params, &allowed)
+            .await?;
         let specific = ProviderSpecificRequest {
             passed_params: &processed.passed_params,
             custom_llm_provider: self.provider,
@@ -183,8 +178,7 @@ impl Parameters<'_> {
         if self.provider == "fireworks_ai" {
             output = map_extra_body_params(&mut self.capabilities, self.model, &output).await;
         }
-        attach(&params, headers.as_ref(), self.provider, &mut output)?;
-        Ok(output)
+        attach(&params, self.provider, output)
     }
 }
 
@@ -195,9 +189,7 @@ fn filtered(options: Params, paths: &[String]) -> Result<Object, CompletionFailu
         max_selectors: 32,
         max_visits: 4096,
     };
-    let mut document = Document {
-        json: serde_json::to_value(options).map_err(invalid)?,
-    };
+    let mut document: Document = convert(&options)?;
     for path in paths.iter().filter(|path| path.contains(['.', '['])) {
         document = remove(&limits, &document, path).map_err(invalid)?;
     }

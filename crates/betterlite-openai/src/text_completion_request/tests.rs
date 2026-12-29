@@ -193,9 +193,7 @@ fn the_supported_parameters_keep_their_exact_json_values() {
 }
 
 #[rstest]
-#[case::unknown_parameter(r#"{"model":"m","prompt":"x","top_k":5}"#)]
-#[case::best_of_is_not_a_text_parameter(r#"{"model":"m","prompt":"x","best_of":2}"#)]
-#[case::echo_is_not_a_text_parameter(r#"{"model":"m","prompt":"x","echo":true}"#)]
+#[case::unknown_parameter(r#"{"model":"m","prompt":"x","unknown_param":5}"#)]
 #[case::fallbacks_are_not_served(
     r#"{"model":"m","prompt":"x","fallbacks":["gpt-3.5-turbo-instruct"]}"#
 )]

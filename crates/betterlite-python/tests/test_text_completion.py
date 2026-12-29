@@ -721,3 +721,16 @@ def test_stream_unknown_argument() -> None:
             api_key=GOOD_KEY,
         )
     assert server.calls == []
+
+
+def test_text_provider_options() -> None:
+    with closing(TextServer()) as server:
+        text_completion(
+            prompt="hi", model="fireworks_ai/llama-v3p1-8b-instruct", top_k=MAX_TOKENS,
+            metadata={"session_id": "abc"}, provider_affinity_header="x-session",
+            api_base=server.url, api_key=GOOD_KEY,
+        )
+        (sent,) = server.calls
+    assert header_of(sent, "x-session") == "abc"
+    assert "metadata" not in sent["body"]
+    assert sent["body"]["top_k"] == MAX_TOKENS

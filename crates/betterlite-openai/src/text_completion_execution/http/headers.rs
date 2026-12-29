@@ -18,15 +18,14 @@ use indexmap::IndexMap;
 
 pub(in crate::text_completion_execution) fn attach(
     params: &Params,
-    extra: Option<&JsonValue>,
     provider: &str,
-    options: &mut Object,
-) -> Result<(), CompletionFailure> {
+    mut options: Object,
+) -> Result<Object, CompletionFailure> {
     let values = |value: Option<&JsonValue>| {
         convert::<Option<IndexMap<String, String>>, _>(&value).map(Option::unwrap_or_default)
     };
     let mut headers = values(params.get("headers"))?;
-    headers.extend(values(extra)?);
+    headers.extend(values(params.get("extra_headers"))?);
     let entries: Vec<ProviderSpecificHeader> = match params.get("provider_specific_header") {
         None | Some(JsonValue::Null) => Vec::new(),
         Some(single @ JsonValue::Object(_)) => vec![convert(single)?],
@@ -47,7 +46,7 @@ pub(in crate::text_completion_execution) fn attach(
         let pairs = headers.into_iter().collect::<Vec<_>>();
         options.insert("extra_headers".to_owned(), convert(&pairs)?);
     }
-    Ok(())
+    Ok(options)
 }
 
 pub(super) fn header_value(name: &str, value: &str) -> Result<HeaderValue, SdkError> {

@@ -118,6 +118,16 @@ async fn hosted_body(model: &str, body: &str) -> Result<Map<String, Value>, Tran
 }
 
 #[rstest]
+#[case::declared_text_options(
+    "text-completion-openai/instruct",
+    r#"{"prompt":"hello","best_of":2,"echo":true}"#,
+    Ok(r#"{"model":"instruct","prompt":"hello","extra_body":{"best_of":2,"echo":true}}"#)
+)]
+#[case::fireworks_top_k(
+    FIREWORKS_MODEL,
+    r#"{"prompt":"hello","top_k":3}"#,
+    Ok(r#"{"model":"accounts/fireworks/models/llama-v3p1-8b-instruct","prompt":"hello","extra_body":{"top_k":3}}"#)
+)]
 #[case::together_prompt(
     TOGETHER_MODEL,
     r#"{"model":"hosted","prompt":"hello"}"#,
@@ -791,4 +801,23 @@ fn request_debug_redacts_headers_and_prepared_values() {
     let debug = format!("{request:?}");
     assert!(debug.contains("CompletionRequest"));
     assert!(!debug.contains("marker"), "{debug}");
+}
+
+#[rstest]
+#[case::deployment(r#"{"prompt":"hello"}"#, Some(32))]
+#[case::explicit(r#"{"prompt":"hello","max_tokens":7}"#, Some(7))]
+#[case::removed(r#"{"prompt":"hello","additional_drop_params":["max_tokens"]}"#, None)]
+#[tokio::test]
+async fn deployment_options(#[case] options: &str, #[case] limit: Option<u32>) {
+    let mut deployment = unsupported("text-completion-openai/instruct");
+    deployment.request_params.max_tokens = Some(32);
+    let request = CompletionRequest::parse(options.as_bytes()).unwrap();
+    let built = executor()
+        .text_transport(&deployment, &request, false, &Settings::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        built.optional_params.get("max_tokens"),
+        limit.map(Value::from).as_ref()
+    );
 }

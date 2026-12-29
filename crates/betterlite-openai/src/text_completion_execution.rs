@@ -15,6 +15,7 @@ use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use uuid::Uuid;
 
 use crate::chat::deployment::ChatDeployment;
+use crate::chat::deployment::request_params::merged_request;
 use crate::completion_chat_bridge::CompletionEndpoint;
 use crate::fireworks_ai_text_completion::request::project_completion_request;
 use crate::openai_base_config::CatalogCapabilities;
@@ -130,7 +131,11 @@ impl CompletionExecutor {
             built.optional_params.clone_from(options);
             return Ok(built);
         }
-        let mut params: Params = convert(request)?;
+        let empty = serde_json::from_str(r#"{"messages":[]}"#).map_err(request::invalid)?;
+        let mut params: Params = convert(&merged_request(deployment, &empty))?;
+        params.remove("stream");
+        params.remove("messages");
+        params.extend(convert::<Params, _>(request)?);
         for key in CONTROL_PARAMS.into_iter().chain(CUSTOM_PROMPT_PARAMS) {
             params.remove(key);
         }
