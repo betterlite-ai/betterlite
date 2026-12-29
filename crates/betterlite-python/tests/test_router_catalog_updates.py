@@ -874,6 +874,35 @@ def test_settings_duplicate_metadata(
                 assert [info[key] for info in metadata] == environments
 
 
+def test_settings_edit_metadata(
+    monkeypatch: pytest.MonkeyPatch, routers: tuple[Router, Peer],
+) -> None:
+    monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
+    key = "supported_environments"
+    rows: list[dict[str, JsonValue]] = [{
+        "model_name": "red", "litellm_params": PARAMS,
+        "model_info": {"id": "r", key: ["development"]},
+    }]
+    router, reference = Router(deepcopy(rows)), routers[1]
+    reference.set_model_list(deepcopy(rows))
+    router.model_group_alias = {"nick": "red"}
+    reference.model_group_alias = {"nick": "red"}
+    extra = cases.deployment("red", "extra", {key: ["development", "staging"]})
+    router.add_deployment(extra)
+    reference.add_deployment(MODELS.Deployment(**extra.model_dump(exclude_none=True)))
+    for target in (router, reference):
+        assert [row["model_info"][key] for row in target.model_list] == [
+            ["development"], ["development", "staging"],
+        ]
+    changed = cases.deployment("red", "r", {}, model=cases.MINI)
+    router.upsert_deployment(changed)
+    reference.upsert_deployment(MODELS.Deployment(**changed.model_dump(exclude_none=True)))
+    for target in (router, reference):
+        first, last = target.get_model_list("nick")
+        assert JSON_OBJECT.validate_python(first["model_info"])[key] == ["development", "staging"]
+        assert key not in JSON_OBJECT.validate_python(last["model_info"])
+
+
 def test_settings_omitted_lists(routers: tuple[Router, Peer]) -> None:
     assert betterlite.fallbacks is betterlite.context_window_fallbacks is None
     assert betterlite.default_fallbacks is None
