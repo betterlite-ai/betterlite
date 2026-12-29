@@ -44,6 +44,21 @@ pub struct RouterCosts {
     pub fast_mode: Arc<RawCatalog>,
 }
 
+// Production binds self-hosted metadata to the shared store. Standalone callers supply only lookups.
+pub struct LiveRouterSources {
+    pub model_cost: Arc<CatalogStore>,
+    pub lookups: SelfHostedLookups,
+}
+
+impl From<SelfHostedLookups> for LiveRouterSources {
+    fn from(lookups: SelfHostedLookups) -> Self {
+        Self {
+            model_cost: Arc::new(CatalogStore::bundled()),
+            lookups,
+        }
+    }
+}
+
 // The proxy's one router: the catalog behind one lock, the router settings, the shared search tools, the response-cache flag and the usage Redis.
 pub struct ProxyRouter {
     pub catalog: RwLock<Arc<DeploymentCatalog>>,
@@ -84,24 +99,20 @@ impl ProxyRouter {
     // Router.__init__ over the proxy's values: the catalog and its indexes, the aliases, the routing groups and the shared services behind them.
     pub fn build(parts: RouterParts) -> Result<Self, ProxyRouterError> {
         log_initialized_models(&parts.entries);
-        build_with(
-            parts,
-            Arc::new(CatalogStore::bundled()),
-            RouterMetadata::CostMapOnly,
-        )
+        build_with(parts, Arc::new(CatalogStore::bundled()), None)
     }
 
     // The live router asks the self-hosted servers for metadata through the proxy's outbound client.
-    pub fn build_live(
+    pub fn build_live<Sources>(
         parts: RouterParts,
-        lookups: SelfHostedLookups,
-    ) -> Result<Self, ProxyRouterError> {
+        sources: Sources,
+    ) -> Result<Self, ProxyRouterError>
+    where
+        LiveRouterSources: From<Sources>,
+    {
         log_initialized_models(&parts.entries);
-        build_with(
-            parts,
-            Arc::new(CatalogStore::bundled()),
-            RouterMetadata::SelfHosted(Box::new(lookups)),
-        )
+        let live = LiveRouterSources::from(sources);
+        build_with(parts, live.model_cost, Some(live.lookups))
     }
 
     pub fn build_over(
@@ -109,20 +120,7 @@ impl ProxyRouter {
         model_cost: Arc<CatalogStore>,
     ) -> Result<Self, ProxyRouterError> {
         log_initialized_models(&parts.entries);
-        build_with(parts, model_cost, RouterMetadata::CostMapOnly)
-    }
-
-    pub fn build_live_over(
-        parts: RouterParts,
-        model_cost: Arc<CatalogStore>,
-        lookups: SelfHostedLookups,
-    ) -> Result<Self, ProxyRouterError> {
-        log_initialized_models(&parts.entries);
-        build_with(
-            parts,
-            model_cost,
-            RouterMetadata::SelfHosted(Box::new(lookups)),
-        )
+        build_with(parts, model_cost, None)
     }
 
     // switch_on_llm_response_caching: the flag only ever turns on, after the cache it names exists.

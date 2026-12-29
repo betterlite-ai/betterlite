@@ -34,7 +34,9 @@ use betterlite_bedrock::model_name_normalizers::name_normalizers;
 use super::construction::{build_catalog, registered_cost_map};
 use super::error::ProxyRouterError;
 use super::indexes::RouterIndexes;
-use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
+use super::model_info::{
+    RouterMetadata, RouterModelInfo, SelfHostedLookups, live_snapshot::LiveCostSnapshot,
+};
 use super::parts::RouterParts;
 use super::router::{InferredProvider, MODEL_INFO_CAPACITY, ProxyRouter};
 
@@ -228,8 +230,11 @@ const GROUP_INFO_CAPACITY: i64 = 64;
 pub(super) fn build_with(
     parts: RouterParts,
     model_cost: Arc<CatalogStore>,
-    metadata: RouterMetadata,
+    lookups: Option<SelfHostedLookups>,
 ) -> Result<ProxyRouter, ProxyRouterError> {
+    let metadata = lookups.map_or(RouterMetadata::CostMapOnly, |hosted| {
+        RouterMetadata::SelfHosted(Box::new(hosted))
+    });
     let hf = hf_client();
     let snapshot = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
     let tables = Tables::load(&parts, model_cost, &metadata, &snapshot, &hf)?;
