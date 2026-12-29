@@ -60,7 +60,7 @@ pub(crate) fn merged_answer(
     for record in &fresh.data {
         data.push(Embedding {
             embedding: payload(&record.embedding),
-            index: i64::from(record.index),
+            index: i64::try_from(record.provider_index())?,
         });
     }
     let counts = &fresh.usage;
@@ -85,7 +85,7 @@ fn payload(vector: &EmbeddingVector) -> EmbeddingPayload {
     match vector {
         EmbeddingVector::Floats(values) => EmbeddingPayload::Vector(values.clone()),
         EmbeddingVector::Base64(text) => EmbeddingPayload::Text(text.clone()),
-        EmbeddingVector::Score(score) => EmbeddingPayload::Score(score.clone()),
+        EmbeddingVector::Score(score) => EmbeddingPayload::Score(score.value.clone()),
     }
 }
 
@@ -96,17 +96,18 @@ pub(crate) fn client_answer(
     usage: &Usage,
 ) -> Result<EmbeddingResponse, ResponseCacheError> {
     let mut records = Vec::with_capacity(data.len());
-    for item in data {
+    for (position, item) in data.into_iter().enumerate() {
         let embedding = match item.embedding {
             EmbeddingPayload::Vector(values) => EmbeddingVector::Floats(values),
             EmbeddingPayload::Text(text) => EmbeddingVector::Base64(text),
-            EmbeddingPayload::Score(score) => EmbeddingVector::Score(score),
+            EmbeddingPayload::Score(value) => EmbeddingVector::from(value),
         };
-        records.push(EmbeddingRecord {
-            object: EMBEDDING_OBJECT.to_owned(),
+        records.push(EmbeddingRecord::from_provider(
+            EMBEDDING_OBJECT.to_owned(),
             embedding,
-            index: u32::try_from(item.index)?,
-        });
+            u64::try_from(item.index)?,
+            position,
+        )?);
     }
     let prompt_tokens_details = match &usage.prompt_tokens_details {
         Some(details) => Some(

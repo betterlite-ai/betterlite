@@ -48,11 +48,12 @@ async fn answer(router: Router, body: &str) -> JsonValue {
 #[rstest]
 #[case::plain("similarity", "[0,-0.375]", [0,1])]
 #[case::indexed("sentence-similarity", r#"{"similarities":[[9,0],[2,-0.375]]}"#, [9,2])]
+#[case::wide("sentence-similarity", r#"{"similarities":[[4294967296,0],[4294967295,-0.375]]}"#, [4_294_967_296,4_294_967_295])]
 #[tokio::test]
 async fn hub_returns_scores_in_provider_order(
     #[case] tag: &str,
     #[case] scores: &str,
-    #[case] indices: [u32; 2],
+    #[case] indices: [u64; 2],
 ) {
     let upstream = serve(reply("200 OK", &[], scores), Duration::ZERO).unwrap();
     let body = format!(r#"{{"model":"emb","input":["source","one","two"],"input_type":"{tag}"}}"#);

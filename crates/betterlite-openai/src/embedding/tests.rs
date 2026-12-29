@@ -28,8 +28,8 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use super::{
-    EmbeddingError, EmbeddingInput, EmbeddingRequest, EmbeddingVector, EncodingFormat,
-    PromptTokensDetails, servable,
+    EmbeddingError, EmbeddingInput, EmbeddingRecord, EmbeddingRequest, EmbeddingResponse,
+    EmbeddingVector, EncodingFormat, PromptTokensDetails, servable,
 };
 
 #[rstest::rstest]
@@ -37,12 +37,39 @@ use super::{
 #[case::negative("-0.375")]
 #[case::precise("0.1234567890123456789")]
 fn similarity_round_trips_as_a_number(#[case] wire: &str) {
-    let score: EmbeddingVector = serde_json::from_str(wire).unwrap();
-    assert_eq!(
-        score,
-        EmbeddingVector::Score(wire.parse::<Number>().unwrap())
+    let embedding: EmbeddingVector = serde_json::from_str(wire).unwrap();
+    let EmbeddingVector::Score(score) = &embedding else {
+        panic!("a score must stay numeric");
+    };
+    assert_eq!(score.value, wire.parse::<Number>().unwrap());
+    assert_eq!(serde_json::to_string(&embedding).unwrap(), wire);
+}
+
+#[test]
+fn similarity_ids_are_independent_of_batch_positions() {
+    let last = r#"{"object":"embedding","embedding":-0.375,"index":18446744073709551615}"#;
+    let body = format!(
+        r#"{{"object":"list","model":"m","data":[{{"object":"embedding","embedding":[1],"index":2}},{last}],"usage":{{"prompt_tokens":0,"total_tokens":0}}}}"#
     );
-    assert_eq!(serde_json::to_string(&score).unwrap(), wire);
+    let response: EmbeddingResponse = serde_json::from_str(&body).unwrap();
+    let [vector, score] = response.data.as_slice() else {
+        panic!("expected both rows");
+    };
+    assert_eq!(vector.provider_index(), 2);
+    assert_eq!(score.index, 1);
+    assert_eq!(score.provider_index(), u64::MAX);
+    assert_eq!(serde_json::to_string(score).unwrap(), last);
+    let single: EmbeddingRecord = serde_json::from_str(last).unwrap();
+    assert_eq!(single.provider_index(), u64::MAX);
+    assert_eq!(single.index, 0);
+    let next = EmbeddingRecord::from_provider(single.object, single.embedding, 3, 0).unwrap();
+    assert_eq!(next.provider_index(), 3);
+}
+
+#[test]
+fn vectors_still_require_a_batch_index() {
+    let body = r#"{"object":"embedding","embedding":[1],"index":4294967296}"#;
+    serde_json::from_str::<EmbeddingRecord>(body).unwrap_err();
 }
 
 #[rstest::rstest]

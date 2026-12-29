@@ -17,6 +17,7 @@ use thiserror::Error;
 use crate::chat::deployment::{ChatDeployment, DeploymentError, Provider};
 use crate::chat::execution::ChatExecutor;
 use crate::chat::{client_mock, mock_model};
+use crate::huggingface_embedding::response::{SimilarityScore, response_rows};
 
 pub mod reply_error;
 
@@ -54,15 +55,17 @@ pub enum EncodingFormat {
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct EmbeddingResponse {
     pub object: String,
+    #[serde(deserialize_with = "response_rows")]
     pub data: Vec<EmbeddingRecord>,
     pub model: String,
     pub usage: EmbeddingUsage,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmbeddingRecord {
     pub object: String,
     pub embedding: EmbeddingVector,
+    // Wide similarity IDs use the row's batch position here. Use provider_index() on the wire.
     pub index: u32,
 }
 
@@ -71,7 +74,7 @@ pub struct EmbeddingRecord {
 pub enum EmbeddingVector {
     Base64(String),
     Floats(Vec<serde_json::Number>),
-    Score(serde_json::Number),
+    Score(SimilarityScore),
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]

@@ -604,11 +604,11 @@ fn request_mock_usage_keeps_total_tokens_at_zero() {
 }
 #[rstest]
 #[case::score(
-    EmbeddingVector::Score("-0.375".parse().unwrap()),
+    serde_json::from_str("-0.375").unwrap(),
     r#"{"object":"embedding","index":3,"embedding":-0.375}"#
 )]
 #[case::zero(
-    EmbeddingVector::Score(Number::from(0_u32)),
+    serde_json::from_str("0").unwrap(),
     r#"{"object":"embedding","index":3,"embedding":0}"#
 )]
 #[case::floats(EmbeddingVector::Floats(vec![Number::from(1_u32)]), r#"{"object":"embedding","index":3,"embedding":[1]}"#)]
@@ -623,6 +623,13 @@ fn request_records_keep_the_vector_shape(#[case] vector: EmbeddingVector, #[case
         index: 3_u32,
     };
     assert_eq!(text_of(&record_json(&record)), expected);
+}
+
+#[test]
+fn python_keeps_the_provider_similarity_index() {
+    let wire = r#"{"object":"embedding","index":4294967296,"embedding":0.5}"#;
+    let record = serde_json::from_str(wire).unwrap();
+    assert_eq!(text_of(&record_json(&record)), wire);
 }
 #[rstest]
 #[case::empty(None, None)]

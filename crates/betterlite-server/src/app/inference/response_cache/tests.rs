@@ -373,6 +373,20 @@ fn cache_conversions_preserve_embedding_shape(
     assert_eq!(merged.data[0].embedding, response.data[0].embedding);
 }
 
+#[test]
+fn cached_score_preserves_the_provider_index() {
+    let score = Embedding {
+        embedding: EmbeddingPayload::Score(Number::from(0_u32)),
+        index: 4_294_967_296,
+    };
+    let response = client_answer(None, vec![score], &Usage::default()).unwrap();
+    assert_eq!(response.data[0].provider_index(), 4_294_967_296);
+    let CacheableResult::Embedding(stored) = stored_embeddings(&response).unwrap() else {
+        panic!("expected an embedding cache record");
+    };
+    assert_eq!(stored.data[0].index, Some(4_294_967_296));
+}
+
 #[rstest]
 #[case::both(r#"{"image_count":2,"query_count":1}"#, 5, 3)]
 #[case::image(r#"{"image_count":2}"#, 5, 2)]
