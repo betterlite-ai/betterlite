@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::chat::{
     FunctionDefinition, FunctionName, ResponseFormat, Stop, StreamOptions, Tool, ToolChoice,
 };
-use crate::text_completion_execution::http::headers::HeaderSecret;
+use crate::text_completion_execution::http::headers::{Headers, ScopedHeaders};
 use crate::text_completion_execution::request::{accepts, usage};
 use crate::text_completion_policy::SUPPORTED_PARAMS;
 
@@ -236,8 +236,10 @@ pub struct CompletionRequest {
     pub max_retries: Option<i64>,
     // the completion call's own deadline, which replaces the deployment's timeout
     pub timeout: Option<f64>,
-    pub headers: Option<IndexMap<String, HeaderSecret>>,
-    pub extra_headers: Option<IndexMap<String, HeaderSecret>>,
+    #[serde(flatten, skip_serializing)]
+    pub scoped_headers: ScopedHeaders,
+    #[serde(skip_serializing)]
+    pub extra_headers: Option<Headers>,
     #[serde(flatten)]
     pub passthrough: IndexMap<String, Value>,
     #[serde(flatten, skip_serializing, deserialize_with = "usage")]

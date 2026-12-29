@@ -25,7 +25,7 @@ use betterlite_openai::completion_chat_bridge::{
 use betterlite_openai::text_completion_execution::failure::CompletionFailure;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
 use betterlite_openai::text_completion_execution::{
-    CompletionCallAnswer, CompletionExecutor, CompletionSend,
+    CompletionCallAnswer, CompletionExecutor, CompletionSend, request::prepared::PreparedText,
 };
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicRuntime;
 use betterlite_provider::azure_dispatch::call::Composition;
@@ -240,12 +240,13 @@ async fn bridged_send(
     let model = text_endpoint_model(&call.deployment).ok_or(ChatFailure::Mismatched)?;
     let transport =
         text_request(&call.deployment, call.request, &model).map_err(completion_failure)?;
+    let prepared = PreparedText::from_chat(transport).map_err(completion_failure)?;
     let mut logger = TracingCompletionLog;
     calls
         .completion
         .send(CompletionSend {
             deployment: &call.deployment,
-            request: transport,
+            request: prepared,
             streamed,
             redactor: &calls.executor.redactor,
             logger: &mut logger,

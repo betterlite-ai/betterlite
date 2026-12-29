@@ -186,10 +186,7 @@ fn the_supported_parameters_keep_their_exact_json_values() {
     assert!(text.contains("\"logprobs\":3"), "{text}");
     assert!(text.contains("\"top_logprobs\":1"), "{text}");
     assert!(text.contains("\"stop\":[\"a\",\"b\"]"), "{text}");
-    assert!(
-        text.contains("\"extra_headers\":{\"x-caller\":\"yes\"}"),
-        "{text}"
-    );
+    assert!(!text.contains("extra_headers"), "{text}");
 }
 
 #[rstest]

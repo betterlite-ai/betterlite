@@ -49,6 +49,7 @@ use betterlite_http::client_kind::ClientKind;
 
 mod hosted;
 mod logging;
+mod protected_headers;
 
 fn deployment(model: &str) -> ChatDeployment {
     let listed = ModelDeployment {

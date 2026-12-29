@@ -1,0 +1,63 @@
+use betterlite_config::sections::agent_host_settings::Settings;
+use indexmap::IndexMap;
+use secrecy::SecretString;
+use serde_json::{Map, Value};
+
+use super::super::http::headers::HeaderSecret;
+use super::super::request::prepared::PreparedOptions;
+use super::{completion, executor, unsupported};
+use crate::text_completion_request::CompletionRequest;
+
+#[tokio::test]
+async fn prepared_options_are_final() {
+    let request = completion(r#""hello""#);
+    let options = PreparedOptions {
+        params: Map::from_iter([("max_completion_tokens".to_owned(), Value::from(2_i64))]),
+        headers: IndexMap::from([(
+            "Authorization".to_owned(),
+            HeaderSecret(SecretString::from("Bearer caller-credential")),
+        )]),
+    };
+    let built = executor()
+        .prepare_text(
+            &unsupported("text-completion-openai/gpt-3.5-turbo-instruct"),
+            &request,
+            &Settings::default(),
+            (true, Some(&options)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(built.request.optional_params, options.params);
+    assert_eq!(built.headers, options.headers);
+    assert!(!format!("{:?}", built.headers).contains("caller-credential"));
+}
+
+#[test]
+fn request_debug_redacts_headers() {
+    let request = CompletionRequest::parse(
+        br#"{"prompt":"cat","headers":{"Authorization":"Bearer private-marker"},"extra_headers":{"api-key":"extra-marker"}}"#,
+    ).unwrap();
+    let again = request.clone();
+    assert_eq!(request, again);
+    let auth = request
+        .scoped_headers
+        .headers
+        .as_ref()
+        .unwrap()
+        .get("Authorization")
+        .unwrap();
+    let key = request
+        .extra_headers
+        .as_ref()
+        .unwrap()
+        .get("api-key")
+        .unwrap();
+    assert_ne!(auth, key);
+    assert!(!format!("{:?}", request.scoped_headers).contains("marker"));
+    let debug = format!("{request:?}");
+    assert!(debug.contains("CompletionRequest"));
+    assert!(!debug.contains("marker"), "{debug}");
+    let wire = serde_json::to_value(&request).unwrap();
+    assert!(wire.get("headers").is_none());
+    assert!(wire.get("extra_headers").is_none());
+}

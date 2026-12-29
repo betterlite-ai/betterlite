@@ -15,11 +15,11 @@ use super::super::catalog::{CompletionRoute, route_for};
 use super::super::failure::{CompletionFailure, PreparationError};
 use super::super::http::headers::HeaderSecret;
 use super::super::log::TracingCompletionLog;
+use super::super::request::prepared::PreparedText;
 use super::super::{CompletionCallAnswer, CompletionExecutor, CompletionSend, TRANSFORMS};
 use super::{catalog, completion, executor, serve_text_completion, unsupported};
 use crate::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use crate::text_completion_request::CompletionRequest;
-use crate::text_completion_transport::call::TextCompletionRequest;
 use crate::text_completion_transport::error::TransformError;
 use crate::text_completion_transport::sdk::missing_api_key;
 use betterlite_models::params::ParameterError;
@@ -114,9 +114,9 @@ async fn hosted_body(model: &str, body: &str) -> Result<Map<String, Value>, Tran
         .expect("transport request");
     let transform = TRANSFORMS.selected(executor.route(&deployment).text_provider());
     transform(
-        built.model.as_deref().expect("model"),
-        built.messages.as_deref().expect("messages"),
-        built.optional_params,
+        built.request.model.as_deref().expect("model"),
+        built.request.messages.as_deref().expect("messages"),
+        built.request.optional_params,
     )
 }
 
@@ -204,7 +204,7 @@ async fn hosted_text_bodies(
 async fn refused_call(
     executor: &CompletionExecutor,
     deployment: &ChatDeployment,
-    request: TextCompletionRequest,
+    request: PreparedText,
 ) -> CompletionFailure {
     let redactor = Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH).expect("redactor");
     let mut logger = TracingCompletionLog;
@@ -265,9 +265,9 @@ async fn hosted_text_never_inherits_openai_credentials(#[case] model: &str, #[ca
         .text_transport(&deployment, &request, false, &Settings::default())
         .await
         .expect("transport request");
-    assert_eq!(built.api_base.as_deref(), Some(base));
-    assert!(built.api_key.is_none());
-    assert!(built.organization.is_none());
+    assert_eq!(built.request.api_base.as_deref(), Some(base));
+    assert!(built.request.api_key.is_none());
+    assert!(built.request.organization.is_none());
     assert!(deployment.credential().is_none());
     let failure = refused_call(&executor, &deployment, built).await;
     assert_eq!(failure.message, missing_api_key().to_string());
@@ -325,17 +325,21 @@ async fn inception_fim_requests(
         .text_transport(&inception_deployment(base, key), &request, false, &hosts)
         .await
         .expect("transport request");
-    assert_eq!(built.api_base.as_deref(), Some(endpoint));
+    assert_eq!(built.request.api_base.as_deref(), Some(endpoint));
     assert_eq!(
-        built.api_key.as_ref().map(ExposeSecret::expose_secret),
+        built
+            .request
+            .api_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
         sent_key
     );
     assert_eq!(
-        built.optional_params.get("suffix"),
+        built.request.optional_params.get("suffix"),
         Some(&Value::from("return 1"))
     );
     assert_eq!(
-        built.optional_params.get("max_tokens"),
+        built.request.optional_params.get("max_tokens"),
         Some(&Value::from(5_i64))
     );
 }
@@ -344,7 +348,7 @@ async fn inception_fim_requests(
 async fn inception_transport(
     deployment: &ChatDeployment,
     body: &str,
-) -> Result<TextCompletionRequest, CompletionFailure> {
+) -> Result<PreparedText, CompletionFailure> {
     let request = CompletionRequest::parse(body.as_bytes()).expect("completion request");
     let hosts = inception_hosts(String::from("https://env.test/v1"));
     executor()
@@ -359,7 +363,7 @@ async fn a_null_suffix_stays_out_of_the_fim_request() {
     let built = inception_transport(&inception_deployment("", None), body)
         .await
         .expect("transport request");
-    assert!(!built.optional_params.contains_key("suffix"));
+    assert!(!built.request.optional_params.contains_key("suffix"));
 }
 
 // get_optional_params refuses the text params InceptionTextCompletionConfig does not list, in its own argument order
@@ -402,7 +406,7 @@ async fn dropped_params_leave_only_the_fim_options(
     if let Some(tokens) = limit {
         expected.insert(String::from("max_tokens"), Value::from(tokens));
     }
-    assert_eq!(built.optional_params, expected);
+    assert_eq!(built.request.optional_params, expected);
 }
 
 const GUIDED_BODY: &str = r#"{"model":"hosted","prompt":"def f(","guided_json":{"type":"object"}}"#;
@@ -413,8 +417,8 @@ async fn the_guided_params_stay_top_level_in_the_fim_request() {
     let built = inception_transport(&inception_deployment("", None), GUIDED_BODY)
         .await
         .expect("transport request");
-    assert!(!built.optional_params.contains_key("extra_body"));
-    assert!(built.optional_params.contains_key("guided_json"));
+    assert!(!built.request.optional_params.contains_key("extra_body"));
+    assert!(built.request.optional_params.contains_key("guided_json"));
 }
 
 // completions.create(**data) has no guided_json keyword, so the call fails with the SDK's TypeError before any request
@@ -503,9 +507,12 @@ async fn complete_stream_options(#[case] model: &str, #[values(false, true)] dro
         .await
         .unwrap();
     let expected = serde_json::from_str::<Value>(options).unwrap();
-    assert_eq!(built.optional_params.get("stream_options"), Some(&expected));
     assert_eq!(
-        built.optional_params.get("stream"),
+        built.request.optional_params.get("stream_options"),
+        Some(&expected)
+    );
+    assert_eq!(
+        built.request.optional_params.get("stream"),
         Some(&Value::Bool(true))
     );
 }
@@ -534,7 +541,7 @@ async fn drop_precedence(
         .text_transport(&deployment, &request, false, &Settings::default())
         .await;
     if status.is_none() {
-        let options = result.unwrap().optional_params;
+        let options = result.unwrap().request.optional_params;
         assert_eq!(options.len(), 1);
         assert_eq!(options.get("logprobs"), Some(&Value::from(3_i64)));
     } else {
@@ -583,7 +590,7 @@ async fn limits_and_allowed_parameters(#[case] model: &str, #[case] expected: &s
         .await
         .unwrap();
     assert_eq!(
-        built.optional_params,
+        built.request.optional_params,
         serde_json::from_str::<Map<String, Value>>(expected).unwrap()
     );
 }
@@ -601,9 +608,10 @@ async fn headers_and_body_options(#[case] model: &str) {
         .text_transport(&unsupported(model), &request, false, &Settings::default())
         .await
         .unwrap();
-    let expected = r#"{"extra_headers":[["x-demo","base"],["X-Demo","extra"],["x-session","abc"]],"extra_body":{"session_id":"abc","extra_query":{"foo":"bar"},"foo":{"kept":4}}}"#;
+    let expected =
+        r#"{"extra_body":{"session_id":"abc","extra_query":{"foo":"bar"},"foo":{"kept":4}}}"#;
     assert_eq!(
-        built.optional_params,
+        built.request.optional_params,
         serde_json::from_str::<Map<String, Value>>(expected).unwrap()
     );
 }
@@ -635,9 +643,7 @@ async fn merged_header_limits(#[case] count: usize, #[case] length: usize, #[cas
         )
         .await;
     if accepted {
-        let options = result.unwrap().optional_params;
-        let pairs = options.get("extra_headers").unwrap().as_array().unwrap();
-        assert_eq!(pairs.len(), count);
+        assert_eq!(result.unwrap().headers.len(), count);
     } else {
         let Err(failure) = result else {
             panic!("oversized headers")
@@ -661,12 +667,22 @@ async fn provider_header_order() {
         )
         .await
         .unwrap();
-    let pairs: Value = serde_json::from_str(
-        r#"[["z","scoped"],["Z","case"],["a","one"],["b","two"],["x-session","abc"]]"#,
-    )
-    .unwrap();
-    assert_eq!(built.optional_params.get("extra_headers"), Some(&pairs));
-    assert_eq!(built.optional_params.len(), 1);
+    let pairs: Vec<_> = built
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.0.expose_secret()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("z", "scoped"),
+            ("Z", "case"),
+            ("a", "one"),
+            ("b", "two"),
+            ("x-session", "abc")
+        ]
+    );
+    assert!(built.request.optional_params.is_empty());
 }
 
 #[tokio::test]
@@ -677,7 +693,7 @@ async fn inception_query_and_headers() {
         .unwrap();
     let expected =
         serde_json::from_str::<Map<String, Value>>(r#"{"extra_query":{"audit":1}}"#).unwrap();
-    assert_eq!(built.optional_params, expected);
+    assert_eq!(built.request.optional_params, expected);
 }
 
 #[tokio::test]
@@ -690,7 +706,7 @@ async fn fireworks_promotes_aliases() {
         .await
         .unwrap();
     assert_eq!(
-        built.optional_params.get("tool_choice"),
+        built.request.optional_params.get("tool_choice"),
         Some(&Value::from("any"))
     );
 }
@@ -703,9 +719,9 @@ async fn named_drop_before_validation() {
         .text_transport(&deployment, &request, true, &Settings::default())
         .await
         .unwrap();
-    assert_eq!(built.optional_params.len(), 1);
+    assert_eq!(built.request.optional_params.len(), 1);
     assert_eq!(
-        built.optional_params.get("max_tokens"),
+        built.request.optional_params.get("max_tokens"),
         Some(&Value::from(3_i64))
     );
 }
@@ -725,9 +741,9 @@ async fn transport_only_controls() {
         )
         .await
         .unwrap();
-    assert_eq!(built.optional_params.len(), 1);
+    assert_eq!(built.request.optional_params.len(), 1);
     assert_eq!(
-        built.optional_params.get("max_tokens"),
+        built.request.optional_params.get("max_tokens"),
         Some(&Value::from(3_i64))
     );
 }
@@ -736,22 +752,6 @@ async fn transport_only_controls() {
 fn prepared_options_are_internal() {
     let result = CompletionRequest::parse(br#"{"prompt":"cat","prepared":{"model":"other"}}"#);
     assert!(result.unwrap_err().to_string().contains("prepared"));
-}
-
-#[tokio::test]
-async fn prepared_options_are_final() {
-    let request = completion(r#""hello""#);
-    let options = Map::from_iter([("max_completion_tokens".to_owned(), Value::from(2_i64))]);
-    let built = executor()
-        .prepare_text(
-            &unsupported("text-completion-openai/gpt-3.5-turbo-instruct"),
-            &request,
-            &Settings::default(),
-            (true, Some(&options)),
-        )
-        .await
-        .unwrap();
-    assert_eq!(built.optional_params, options);
 }
 
 #[tokio::test]
@@ -783,9 +783,9 @@ async fn allowed_only_if_supplied() {
         .text_transport(&model, &request, false, &Settings::default())
         .await
         .unwrap();
-    assert_eq!(built.optional_params.len(), 1);
+    assert_eq!(built.request.optional_params.len(), 1);
     assert_eq!(
-        built.optional_params.get("tool_choice"),
+        built.request.optional_params.get("tool_choice"),
         Some(&Value::from("any"))
     );
 }
@@ -808,43 +808,6 @@ async fn fireworks_reasoning_conflict_is_a_bad_request() {
     assert!(error.message.contains("reasoning_effort"));
 }
 
-#[test]
-fn request_debug_redacts_headers() {
-    let request = CompletionRequest::parse(
-        br#"{"prompt":"cat","headers":{"Authorization":"Bearer private-marker"},"extra_headers":{"api-key":"extra-marker"}}"#,
-    ).unwrap();
-    let again = request.clone();
-    assert_eq!(request, again);
-    let auth = request
-        .headers
-        .as_ref()
-        .unwrap()
-        .get("Authorization")
-        .unwrap();
-    let key = request
-        .extra_headers
-        .as_ref()
-        .unwrap()
-        .get("api-key")
-        .unwrap();
-    assert_ne!(auth, key);
-    assert!(!format!("{:?}", request.headers).contains("marker"));
-    let debug = format!("{request:?}");
-    assert!(debug.contains("CompletionRequest"));
-    assert!(!debug.contains("marker"), "{debug}");
-    let wire = serde_json::to_value(&request).unwrap();
-    assert_eq!(
-        wire.pointer("/headers/Authorization")
-            .and_then(Value::as_str),
-        Some("Bearer private-marker")
-    );
-    assert_eq!(
-        wire.pointer("/extra_headers/api-key")
-            .and_then(Value::as_str),
-        Some("extra-marker")
-    );
-}
-
 #[rstest]
 #[case::deployment(r#"{"prompt":"hello"}"#, Some(32))]
 #[case::explicit(r#"{"prompt":"hello","max_tokens":7}"#, Some(7))]
@@ -859,7 +822,7 @@ async fn deployment_options(#[case] options: &str, #[case] limit: Option<u32>) {
         .await
         .unwrap();
     assert_eq!(
-        built.optional_params.get("max_tokens"),
+        built.request.optional_params.get("max_tokens"),
         limit.map(Value::from).as_ref()
     );
 }
@@ -880,7 +843,7 @@ async fn base_model_support(#[case] hint: Option<&str>, #[case] extra: &str, #[c
         .text_transport(&deployment, &request, false, &Settings::default())
         .await;
     if valid {
-        let options = result.unwrap().optional_params;
+        let options = result.unwrap().request.optional_params;
         assert!(options.is_empty(), "{options:?}");
     } else {
         let error = result.err().unwrap();
@@ -918,7 +881,7 @@ async fn parameter_list_limits(
     }
     .await;
     if accepted {
-        assert!(result.unwrap().optional_params.is_empty());
+        assert!(result.unwrap().request.optional_params.is_empty());
     } else {
         assert!(result.err().unwrap().contains(key));
     }
@@ -948,7 +911,13 @@ async fn nested_work_limit(#[case] paths: usize, #[case] accepted: bool) {
         )
         .await;
     if accepted {
-        assert!(result.unwrap().optional_params.contains_key("extra_body"));
+        assert!(
+            result
+                .unwrap()
+                .request
+                .optional_params
+                .contains_key("extra_body")
+        );
     } else {
         assert!(
             result

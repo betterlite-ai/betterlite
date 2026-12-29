@@ -14,11 +14,12 @@ use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
 use betterlite_openai::text_completion_execution::failure::PreparationError;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
-use betterlite_openai::text_completion_execution::{CompletionCallAnswer, CompletionSend};
+use betterlite_openai::text_completion_execution::{
+    CompletionCallAnswer, CompletionSend, request::prepared::PreparedText,
+};
 use betterlite_openai::text_completion_request::{CompletionPrompt, PromptRefusal};
 use betterlite_openai::text_completion_response::CompletionResponse;
 use betterlite_openai::text_completion_stream::shaped_chunk;
-use betterlite_openai::text_completion_transport::call::TextCompletionRequest as TransportRequest;
 use betterlite_openai::text_completion_transport::stream::CompletionStream;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
@@ -40,7 +41,7 @@ pub(crate) enum TextAnswer {
         messages: Vec<Json>,
     },
     #[serde(skip)]
-    Pending(Box<(ChatDeployment, TransportRequest)>),
+    Pending(Box<(ChatDeployment, PreparedText)>),
 }
 
 pub(crate) struct StreamBudget {

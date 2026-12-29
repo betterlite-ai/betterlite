@@ -27,7 +27,7 @@ use betterlite_http::client_kind::ClientKind;
 use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH};
 
 pub mod headers;
-use headers::header_value;
+use headers::{HeaderSecret, Headers, header_value};
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
 const KEYWORDS: &str = "model prompt best_of echo frequency_penalty logit_bias logprobs max_tokens n presence_penalty seed stop stream stream_options suffix temperature top_p user extra_headers extra_query extra_body timeout";
@@ -76,6 +76,7 @@ impl ClientConstructor for HttpCompletionConstructor {
             organization: arguments.organization.clone(),
             timeout,
             facts: Arc::clone(&self.facts),
+            extra: Headers::new(),
         }))
     }
 }
@@ -89,6 +90,7 @@ pub struct HttpCompletionSdk {
     organization: Option<String>,
     timeout: Duration,
     facts: Arc<Mutex<Option<UpstreamFacts>>>,
+    extra: Headers,
 }
 
 struct Prepared {
@@ -110,7 +112,6 @@ impl HttpCompletionSdk {
             });
         }
         let mut payload = data.clone();
-        // the SDK reads extra_headers as request options, so they never become part of the JSON body
         let extra = payload.remove("extra_headers");
         let query = payload.remove("extra_query");
         // the SDK merges extra_body over the JSON body it builds, so its fields reach the provider at the top level
@@ -153,18 +154,19 @@ impl HttpCompletionSdk {
                 header_value("openai-organization", organization)?,
             );
         }
-        let fields = match extra {
-            Some(Value::Object(fields)) => fields.into_iter().collect::<Vec<_>>(),
+        let fields: Vec<(String, HeaderSecret)> = match extra {
+            Some(fields @ Value::Object(_)) => serde_json::from_value::<Headers>(fields)
+                .map_err(sdk_other)?
+                .into_iter()
+                .collect(),
             Some(pairs @ Value::Array(_)) => serde_json::from_value(pairs).map_err(sdk_other)?,
             None | Some(Value::Bool(_) | Value::Null | Value::Number(_) | Value::String(_)) => {
-                return Ok(headers);
+                Vec::new()
             }
         };
         let mut overridden = HashSet::new();
-        for (name, value) in fields {
-            let text = value.as_str().ok_or_else(|| SdkError::Other {
-                message: format!("the extra header {name} is not a string"),
-            })?;
+        let legacy = fields.iter().map(|(name, value)| (name, value));
+        for (name, value) in legacy.chain(self.extra.iter()) {
             let header_name =
                 HeaderName::try_from(name.as_str()).map_err(|source| SdkError::Other {
                     message: format!("the extra header name {name} is not valid: {source}"),
@@ -173,7 +175,7 @@ impl HttpCompletionSdk {
                 headers.remove(&header_name);
             }
             headers
-                .try_append(header_name, header_value(&name, text)?)
+                .try_append(header_name, header_value(name, value.0.expose_secret())?)
                 .map_err(sdk_other)?;
         }
         Ok(headers)
@@ -289,13 +291,11 @@ fn stream_transport(source: TransportError) -> SdkError {
 
 pub async fn open_stream(
     executor: &CompletionExecutor,
-    call: CompletionSend<'_>,
+    mut call: CompletionSend<'_>,
 ) -> Result<StreamState<TextCompletionError>, TextCompletionFailure> {
-    let mut keyed = call.deployment.clone();
-    keyed.api_key.clone_from(&call.request.api_key);
-    let transport = executor.transport(&keyed, &Arc::default());
+    let transport = executor.transport(&mut call, &Arc::default());
     let provider = executor.route(call.deployment).text_provider();
-    let begun = transport.begin(call.request, provider, &mut *call.logger)?;
+    let begun = transport.begin(call.request.request, provider, &mut *call.logger)?;
     let sent = transport.send(&begun, None).await?;
     tracked_stream(&begun, sent, call.logger)
 }

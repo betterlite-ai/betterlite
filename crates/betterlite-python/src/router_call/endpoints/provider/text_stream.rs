@@ -10,10 +10,12 @@ use betterlite_error::{
 };
 use betterlite_openai::{
     chat::deployment::ChatDeployment,
-    text_completion_execution::{CompletionSend, http::open_stream, log::TracingCompletionLog},
+    text_completion_execution::{
+        CompletionSend, http::open_stream, log::TracingCompletionLog,
+        request::prepared::PreparedText,
+    },
     text_completion_stream::shaped_chunk,
     text_completion_transport::{
-        call::TextCompletionRequest,
         error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},
         sdk::SdkError,
         stream::{StreamState, TEXT_COMPLETION_PROVIDER, next_chunk as read_chunk},
@@ -146,11 +148,11 @@ pub(in crate::router_call) fn caller_error(err: GenericError, redactor: &Redacto
 pub(super) async fn open(
     session: &TextSession,
     deployment: &ChatDeployment,
-    request: TextCompletionRequest,
+    request: PreparedText,
     output: Output,
 ) -> Answer {
     let errors = Errors {
-        model: request.model.clone().unwrap_or_default(),
+        model: request.request.model.clone().unwrap_or_default(),
         redactor: session.redactor.clone(),
     };
     let call = CompletionSend {

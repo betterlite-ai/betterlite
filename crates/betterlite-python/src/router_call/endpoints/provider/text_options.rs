@@ -14,10 +14,11 @@ use betterlite_models::identity::provider_id::ProviderId::{
     self, FireworksAi, TextCompletionInception, TextCompletionOpenai, TogetherAi,
 };
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_execution::failure::PreparationError;
-use betterlite_openai::text_completion_execution::http::headers::attach;
-use betterlite_openai::text_completion_execution::request::{self, Parameters};
+use betterlite_openai::text_completion_execution::http::headers::{Headers, ScopedHeaders};
+use betterlite_openai::text_completion_execution::request::{
+    self, Parameters, prepared::PreparedOptions,
+};
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_sdk::completion_request::{
     call::PreparedTimeout,
@@ -77,8 +78,9 @@ pub(in crate::router_call::endpoints) async fn prepare(
     if let Some(stream) = arguments.stream {
         fields.insert("stream".to_owned(), Json::Bool(stream));
     }
-    arguments.provider_options = filter(fields, provider, bare, session, global).await?;
-    if !arguments.provider_options.contains_key("stream") {
+    let headers = (&arguments.scoped_headers, arguments.extra_headers.as_ref());
+    arguments.provider_options = filter(fields, (provider, bare), session, global, headers).await?;
+    if !arguments.provider_options.params.contains_key("stream") {
         arguments.stream = None;
     }
     let mut filtered = RequestMap::new();
@@ -120,20 +122,23 @@ fn deadline(
 
 async fn filter(
     fields: &RequestMap,
-    provider: &str,
-    model: &str,
+    (provider, model): (&str, &str),
     session: &TextSession,
     global: bool,
-) -> Result<Object, GenericError> {
+    (scoped, extra): (&ScopedHeaders, Option<&Headers>),
+) -> Result<PreparedOptions, GenericError> {
     let result = if let Ok(
         id @ (FireworksAi | TogetherAi | TextCompletionOpenai | TextCompletionInception),
     ) = provider.parse()
     {
         let preparation = parameters(session, id, model, fields, global);
-        request::prepare(preparation, convert(fields)?).await
+        request::prepare(preparation, convert(fields)?, (scoped, extra)).await
     } else {
         // Chat handles its own parameter policy after the handoff, but validates affinity even on a mock.
-        attach(&convert(fields)?, provider, Object::new()).map_err(PreparationError::Request)
+        scoped
+            .prepare(extra, &convert(fields)?, provider)
+            .map(|_| PreparedOptions::default())
+            .map_err(PreparationError::Request)
     };
     result.map_err(|failure| match failure {
         PreparationError::Unsupported(_) | PreparationError::Together(_) => {

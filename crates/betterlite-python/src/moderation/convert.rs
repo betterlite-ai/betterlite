@@ -1,8 +1,8 @@
 use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_openai::moderation_request::ModerationInput;
-use betterlite_openai::openai_base_config::Object;
-use betterlite_openai::text_completion_execution::request::accepts;
+use betterlite_openai::text_completion_execution::http::headers::{Headers, ScopedHeaders};
+use betterlite_openai::text_completion_execution::request::{accepts, prepared::PreparedOptions};
 use betterlite_openai::text_completion_request::{CompletionPrompt, CompletionRequest};
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use indexmap::IndexMap;
@@ -54,7 +54,10 @@ pub(crate) struct TextArguments {
     #[serde(rename = "_litellm_drop_params")]
     pub(crate) global_drop_params: Option<Json>,
     #[serde(skip)]
-    pub(crate) provider_options: Object,
+    pub(crate) provider_options: PreparedOptions,
+    #[serde(flatten)]
+    pub(crate) scoped_headers: ScopedHeaders,
+    pub(crate) extra_headers: Option<Headers>,
     #[serde(flatten)]
     pub(crate) extra: IndexMap<String, Json>,
 }
@@ -189,7 +192,11 @@ pub(crate) fn completion_request(
 ) -> Result<CompletionRequest, ConvertError> {
     let plain =
         serde_json::to_value(body(arguments)?).map_err(|source| ConvertError::Encode { source })?;
-    serde_json::from_value(plain).map_err(|source| ConvertError::Body { source })
+    let mut request: CompletionRequest =
+        serde_json::from_value(plain).map_err(|source| ConvertError::Body { source })?;
+    request.scoped_headers.clone_from(&arguments.scoped_headers);
+    request.extra_headers.clone_from(&arguments.extra_headers);
+    Ok(request)
 }
 
 pub(crate) fn chat_messages(

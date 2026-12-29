@@ -5,27 +5,22 @@ use ::http::HeaderMap;
 use betterlite_config::sections::agent_host_settings::Settings;
 use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::source::CatalogStore;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
-use serde_json::Value;
 use uuid::Uuid;
 
 use crate::chat::deployment::ChatDeployment;
 use crate::completion_chat_bridge::CompletionEndpoint;
 use crate::fireworks_ai_text_completion::request::project_completion_request;
-use crate::openai_base_config::{CatalogCapabilities, Object};
 use crate::text_completion_policy::transform_completion_request;
 use crate::text_completion_request::CompletionRequest;
 use crate::text_completion_response::CompletionResponse;
-use crate::text_completion_transport::call::{
-    TextCompletionOutcome, TextCompletionReply, TextCompletionRequest as TransportRequest,
-};
+use crate::text_completion_transport::call::{TextCompletionOutcome, TextCompletionReply};
 use crate::text_completion_transport::error::TextCompletionFailure;
-use crate::text_completion_transport::logging::CompletionLogger;
+use crate::text_completion_transport::logging::{CompletionLogger, SecretHeaders};
 use crate::text_completion_transport::sdk::{SdkError, StatusError};
 use crate::text_completion_transport::stream::CompletionStream;
 use crate::text_completion_transport::{TextCompletionConfigs, TextCompletionTransport};
@@ -35,8 +30,9 @@ use self::catalog::{CompletionCatalog, CompletionRoute, route_for};
 use self::failure::{
     CompletionFailure, INTERNAL_ERROR, PreparationError, exception_text, transport_failure,
 };
-use self::http::{HttpCompletionConstructor, UpstreamFacts};
-use self::request::{Parameters, fim_request, transport_request};
+use self::http::{HttpCompletionConstructor, UpstreamFacts, headers::ProtectedConstructor};
+use self::request::prepared::{PreparedOptions, PreparedText, provider_options};
+use self::request::{fim_request, transport_request};
 
 pub mod catalog;
 pub mod failure;
@@ -79,7 +75,7 @@ pub struct CompletionExecutor {
 
 pub struct CompletionSend<'call> {
     pub deployment: &'call ChatDeployment,
-    pub request: TransportRequest,
+    pub request: PreparedText,
     pub streamed: bool,
     pub redactor: &'call Redactor,
     pub logger: &'call mut (dyn CompletionLogger + Send),
@@ -116,7 +112,7 @@ impl CompletionExecutor {
         request: &CompletionRequest,
         streamed: bool,
         agent_hosts: &Settings,
-    ) -> Result<TransportRequest, CompletionFailure> {
+    ) -> Result<PreparedText, CompletionFailure> {
         self.prepare_text(deployment, request, agent_hosts, (streamed, None))
             .await
             .map_err(|error| match error {
@@ -133,8 +129,8 @@ impl CompletionExecutor {
         deployment: &ChatDeployment,
         request: &CompletionRequest,
         agent_hosts: &Settings,
-        (streamed, prepared): (bool, Option<&Object>),
-    ) -> Result<TransportRequest, PreparationError> {
+        (streamed, prepared): (bool, Option<&PreparedOptions>),
+    ) -> Result<PreparedText, PreparationError> {
         let snapshot = self.model_cost.load();
         let sets = self.catalog.get(&snapshot, CompletionCatalog::grown);
         let route = route_for(deployment, &sets);
@@ -145,45 +141,31 @@ impl CompletionExecutor {
         if *provider == ProviderId::TextCompletionInception {
             fim_request(&mut built, request, agent_hosts)?;
         }
-        if let Some(options) = prepared {
-            built.optional_params.clone_from(options);
-            return Ok(built);
-        }
-        let params = request::parameters(request, deployment, streamed)?;
-        let fields = &request.passthrough;
-        let info = fields
-            .get("model_info")
-            .and_then(|info| info.get("base_model"));
-        let hint = fields.get("base_model").or(info).and_then(Value::as_str);
-        let preparation = Parameters {
-            model,
-            provider: *provider,
-            base_model: hint.or(match &deployment.base_model {
-                Some(Json::Text(name)) => Some(name.as_str()),
-                Some(_) | None => None,
-            }),
-            supported: Vec::new(),
-            capabilities: &snapshot.catalog,
-            catalog: &CatalogCapabilities {
-                chat_models: sets.chat_models.clone(),
-                text_models: sets.text_models.clone(),
-            },
-            defaults: deployment.drop_policy.clone(),
-            global_drop_params: deployment.global_drop_params,
+        let options = if let Some(options) = prepared {
+            options.clone()
+        } else {
+            provider_options(
+                deployment,
+                request,
+                streamed,
+                (model, *provider),
+                (&snapshot.catalog, &sets),
+            )
+            .await?
         };
-        built.optional_params = request::prepare(preparation, params).await?;
-        Ok(built)
+        built.optional_params = options.params;
+        Ok(PreparedText {
+            request: built,
+            headers: options.headers,
+        })
     }
 
     pub async fn send(
         &self,
-        call: CompletionSend<'_>,
+        mut call: CompletionSend<'_>,
     ) -> Result<CompletionCallAnswer, CompletionFailure> {
         let facts = Arc::new(Mutex::new(None));
-        // a provider branch may resolve a key past the deployment's own, and the SDK sends the key its call carries
-        let mut keyed = call.deployment.clone();
-        keyed.api_key.clone_from(&call.request.api_key);
-        let transport = self.transport(&keyed, &facts);
+        let transport = self.transport(&mut call, &facts);
         let provider = self.route(call.deployment).text_provider();
         let streamed = call.streamed;
         let outcome = drive(&transport, call, provider).await?;
@@ -222,14 +204,21 @@ impl CompletionExecutor {
 
     fn transport(
         &self,
-        deployment: &ChatDeployment,
+        call: &mut CompletionSend<'_>,
         facts: &Arc<Mutex<Option<UpstreamFacts>>>,
-    ) -> TextCompletionTransport<HttpCompletionConstructor> {
+    ) -> TextCompletionTransport<ProtectedConstructor> {
+        let mut keyed = call.deployment.clone();
+        keyed.api_key.clone_from(&call.request.request.api_key);
+        // The pooled client owns the live headers. The legacy transport must only receive logging metadata.
+        call.request.request.headers = Some(SecretHeaders::default());
         TextCompletionTransport {
-            constructor: HttpCompletionConstructor {
-                client: self.client.clone(),
-                authorization: deployment.credential(),
-                facts: Arc::clone(facts),
+            constructor: ProtectedConstructor {
+                base: HttpCompletionConstructor {
+                    client: self.client.clone(),
+                    authorization: keyed.credential(),
+                    facts: Arc::clone(facts),
+                },
+                headers: std::mem::take(&mut call.request.headers),
             },
             configs: TRANSFORMS,
             now: system_instant,
@@ -249,13 +238,13 @@ fn read_reply(reply: TextCompletionReply) -> Result<CompletionResponse, Completi
 }
 
 async fn drive(
-    transport: &TextCompletionTransport<HttpCompletionConstructor>,
+    transport: &TextCompletionTransport<ProtectedConstructor>,
     call: CompletionSend<'_>,
     provider: ProviderId,
 ) -> Result<TextCompletionOutcome, CompletionFailure> {
     let redactor = call.redactor;
     let begun = transport
-        .begin(call.request, provider, &mut *call.logger)
+        .begin(call.request.request, provider, &mut *call.logger)
         .map_err(|failure| transport_failure(failure, redactor))?;
     // atext_completion re-raises a raw status error through exception_type, which forwards the error object the SDK parsed
     let sent = transport

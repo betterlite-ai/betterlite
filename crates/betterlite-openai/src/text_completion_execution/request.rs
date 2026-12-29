@@ -1,4 +1,4 @@
-use super::http::headers::attach;
+use super::http::headers::{Headers, ScopedHeaders};
 use crate::chat::deployment::request_params::merged_request;
 use crate::fireworks_ai_chat_params::supported::BASE_SUPPORTED_PARAMS;
 use crate::fireworks_ai_text_completion::extra_body::map_extra_body_params;
@@ -26,6 +26,9 @@ use serde_json::Value;
 use std::{collections::BTreeSet, fmt};
 
 mod mapping;
+pub mod prepared;
+
+use prepared::PreparedOptions;
 
 use super::failure::{CompletionFailure, INTERNAL_ERROR, PreparationError as Error};
 use crate::agent_and_diffusion_hosts::inception_fim::resolve;
@@ -146,12 +149,6 @@ pub(super) fn parameters(
     deployment: &ChatDeployment,
     streamed: bool,
 ) -> Result<Params, CompletionFailure> {
-    for name in ["allowed_openai_params", "additional_drop_params"] {
-        if let Some(Value::Array(items)) = request.passthrough.get(name) {
-            let lengths = items.iter().map(|item| item.as_str().map_or(0, str::len));
-            check_size(name, lengths)?;
-        }
-    }
     // Only deployment defaults come from chat. Text accepts integer logprobs and token prompts.
     let empty = serde_json::from_str(r#"{"messages":[]}"#)
         .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))?;
@@ -191,7 +188,11 @@ where
     Ok(())
 }
 
-pub async fn prepare(mut config: Parameters<'_>, mut params: Params) -> Result<Object, Error> {
+pub async fn prepare(
+    mut config: Parameters<'_>,
+    mut params: Params,
+    (scoped, extra): (&ScopedHeaders, Option<&Headers>),
+) -> Result<PreparedOptions, Error> {
     let provider = <&str>::from(config.provider);
     let controls: Controls = convert(&params)?;
     let defaults = &config.defaults.additional_drop_params;
@@ -229,7 +230,11 @@ pub async fn prepare(mut config: Parameters<'_>, mut params: Params) -> Result<O
     if config.provider == ProviderId::FireworksAi {
         output = map_extra_body_params(&mut config.capabilities, config.model, &output).await;
     }
-    attach(&params, provider, output).map_err(Error::Request)
+    let headers = scoped.prepare(extra, &params, provider)?;
+    Ok(PreparedOptions {
+        params: output,
+        headers,
+    })
 }
 
 fn filtered(mapped: Params, specific: &Extras<'_>) -> Result<Object, CompletionFailure> {

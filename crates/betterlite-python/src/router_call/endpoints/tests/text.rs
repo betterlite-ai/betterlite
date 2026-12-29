@@ -593,7 +593,7 @@ fn endpoint_text_complete(#[values("text_completion", "atext_completion")] name:
     )
     .unwrap();
     let args = arguments(&format!(
-        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":true,"complete_response":true}}"#,
+        r#"{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_key":"sk-test","api_base":"http://{}/v1","stream":true,"complete_response":true,"extra_headers":{{"Authorization":"Bearer caller-credential"}}}}"#,
         server.address
     ));
     let Json::Object(body) = *collected_text(name, args).unwrap() else {
@@ -613,6 +613,9 @@ fn endpoint_text_complete(#[values("text_completion", "atext_completion")] name:
         Some(&Json::Text("bonjour".to_owned()))
     );
     let request = server.finish().unwrap();
+    let head = &request.head;
+    assert!(head.contains("authorization: Bearer caller-credential"));
+    assert!(!request.body.contains("caller-credential"));
     assert_eq!(
         arguments(&request.body).get("stream"),
         Some(&Json::Bool(true))
@@ -772,7 +775,7 @@ fn endpoint_text_retries(#[case] options: &str, #[case] retries: u8) {
         .block_on(text_options::prepare(arguments(options), &session))
         .unwrap();
     let expected = Json::Number(Number::from(retries));
-    let sent = arguments(&serde_json::to_string(&wire.arguments.provider_options).unwrap());
+    let sent = arguments(&serde_json::to_string(&wire.arguments.provider_options.params).unwrap());
     assert_eq!(sent.get("max_retries"), Some(&expected));
     assert_eq!(sent.len(), 1);
     assert!(wire.arguments.extra.is_empty());
@@ -797,14 +800,12 @@ fn endpoint_text_timeout(#[case] options: &str, #[case] seconds: u64) {
     let wire = get_runtime()
         .block_on(text_options::prepare(arguments(options), &session))
         .unwrap();
-    assert_eq!(
-        wire.arguments.custom_llm_provider.as_deref(),
-        Some("openai")
-    );
+    let provider = wire.arguments.custom_llm_provider.as_deref();
+    assert_eq!(provider, Some("openai"));
     let duration = Duration::try_from_secs_f64(wire.arguments.timeout.unwrap()).unwrap();
     assert_eq!(duration, Duration::from_secs(seconds));
     assert!(wire.arguments.extra.is_empty());
-    assert!(wire.arguments.provider_options.is_empty());
+    assert!(wire.arguments.provider_options.params.is_empty());
 }
 
 mod text {
@@ -979,7 +980,7 @@ mod text {
             .block_on(text_options::prepare(args, &session))
             .unwrap();
         assert_eq!(wire.arguments.stream, None);
-        assert!(wire.arguments.provider_options.is_empty());
+        assert!(wire.arguments.provider_options.params.is_empty());
     }
 
     #[rstest]

@@ -121,9 +121,10 @@ impl Resources {
             buffered @ TextAnswer::Chunks { .. } => Ok(GenericOutcome::Json(convert(&buffered)?)),
             TextAnswer::Pending(pending) => {
                 let (deployment, mut request) = *pending;
-                request.acompletion = asynchronous;
+                request.request.acompletion = asynchronous;
                 // Token ID prompts have no text messages for the estimator.
                 let prompt = request
+                    .request
                     .messages
                     .as_ref()
                     .and_then(|data| convert(data).ok());

@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::super::prepare;
 use super::{Parameters, ProviderId};
 use crate::openai_base_config::CatalogCapabilities;
+use crate::text_completion_execution::http::headers::ScopedHeaders;
 
 #[test]
 fn fireworks_resource_and_aliases() {
@@ -52,7 +53,10 @@ async fn model_specific_support() {
     };
     let input =
         serde_json::from_str(r#"{"temperature":0.5,"seed":0,"max_completion_tokens":2}"#).unwrap();
-    let result = prepare(parameters, input).await.unwrap();
+    let result = prepare(parameters, input, (&ScopedHeaders::default(), None))
+        .await
+        .unwrap()
+        .params;
     assert_eq!(result.len(), 2);
     assert_eq!(result.get("seed"), Some(&Value::from(0_i64)));
     assert_eq!(
