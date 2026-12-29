@@ -6,11 +6,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use betterlite_redis::redis_client_factories::RedisClient;
+use betterlite_redis::redis_client_reuse::cache_key::constructor_cache_key;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use betterlite_redis::redis_connection_settings::model::nodes::ClusterNodeConfig;
 use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
-use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
+use betterlite_redis::redis_connection_settings::resolve::{
+    resolve_coordination_kwargs, resolve_redis_kwargs,
+};
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
@@ -32,10 +35,10 @@ use tracing::Level;
 use super::node::{await_command, redis_node};
 use super::{forward_connections, manager, working_cluster};
 use crate::coord_redis_boot::attach::UsageAttach;
+use crate::coord_redis_boot::build::seeds::recheck_cluster;
 use crate::coord_redis_boot::build::{
     REDIS_CLUSTER_NODES, build_from_live_environment, build_usage_redis,
 };
-use crate::coord_redis_boot::env_refs::recheck_cluster;
 use crate::coord_redis_boot::error::CoordRedisError;
 use crate::coord_redis_boot::init::{buffer_redis, init_env_fallback};
 use crate::coord_redis_boot::settings::CoordinationLitellmSettings;
@@ -148,13 +151,19 @@ async fn live_rotation_reuses_the_shared_client_until_eviction() {
     );
     let previous = build_usage_redis(&config, &wire, &before).await.unwrap();
     assert!(previous.admin.ping(None).await.unwrap());
+    let alternate = seeds(redis_node(&mut tasks, Duration::ZERO, Duration::ZERO).await);
+    let next = Some(alternate.as_str());
     let (after, rotated) = rotation(
         REDIS_CLUSTER_NODES,
-        &[None, first, first, first, first, last, last, first],
+        &[None, next, next, next, first, last, last, first],
     );
     let current = build_usage_redis(&config, &wire, &after).await.unwrap();
     let key = &current.transport.cache_key;
     assert_eq!(previous.transport.cache_key, *key);
+    assert_eq!(
+        previous.transport.settings.startup_nodes,
+        current.transport.settings.startup_nodes
+    );
     assert!(current.admin.ping(None).await.unwrap());
     assert_eq!(
         rotated.reads.lock().unwrap().as_slice(),
@@ -172,6 +181,7 @@ async fn live_rotation_reuses_the_shared_client_until_eviction() {
     let (left, right) = join(ping(), ping()).await;
     assert!(left.unwrap());
     assert!(right.unwrap());
+    current.transport.pubsub_client().await.unwrap();
     assert_eq!(
         rotated.reads.lock().unwrap().as_slice(),
         [REDIS_CLUSTER_NODES; 8]
@@ -777,4 +787,63 @@ async fn live_distinct_constructor_arguments_do_not_share_a_rotated_client() {
         [REDIS_CLUSTER_NODES; 12]
     );
     tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_async_cluster_validation_does_not_abort_sync_construction() {
+    let (mut tasks, port) = working_cluster().await;
+    let active = seeds(port);
+    let config = params(&format!(
+        r#"{{"startup_nodes":{active},"reinitialize_steps":-1}}"#
+    ));
+    let secrets = live_with_reader(manager(&[]), None, Arc::default());
+    let mut wire = wiring();
+    let failures = Arc::new(PingFailures::default());
+    wire.hooks = Arc::<PingFailures>::clone(&failures);
+    let cache = build_usage_redis(&config, &wire, &secrets).await.unwrap();
+    assert_eq!(cache.redis_major_version, 8);
+    assert_eq!(
+        failures.0.lock().unwrap().as_slice(),
+        [("async_ping", "Redis startup connection failed".to_owned())]
+    );
+    let error = cache.admin.ping(None).await.unwrap_err();
+    assert!(error.to_string().contains("async client settings"));
+    let mut workers = JoinSet::new();
+    workers.spawn_blocking(move || cache.admin.sync_ping(None));
+    assert!(workers.join_next().await.unwrap().unwrap().unwrap());
+    tasks.shutdown().await;
+}
+
+#[test]
+fn live_coordination_without_any_target_still_fails() {
+    let env = environment(&[]);
+    let result = resolve_coordination_kwargs(RedisOverrides::default(), ClientKind::Async, &env);
+    assert!(matches!(result, Err(RedisSettingsError::MissingTarget)));
+}
+
+#[test]
+fn live_constructor_cache_key_tracks_node_arguments_and_reference_names() {
+    let keys = [
+        "{}",
+        r#"{"startup_nodes":[{"host":"first","port":6379}]}"#,
+        r#"{"startup_nodes":"os.environ/SEEDS"}"#,
+        r#"{"sentinel_nodes":[["first",6379]]}"#,
+        r#"{"sentinel_password":"private-value"}"#,
+        r#"{"url":null}"#,
+        r#"{"password":null}"#,
+    ]
+    .map(|json| {
+        let args = serde_json::from_str::<RedisOverrides>(json).unwrap();
+        constructor_cache_key(&args, &[]).unwrap()
+    });
+    let args = RedisOverrides::default();
+    let references = [("REDIS_URL".to_owned(), "SOURCE".to_owned())];
+    let other = constructor_cache_key(&args, &references).unwrap();
+    let mut distinct = std::collections::BTreeSet::new();
+    for key in keys {
+        assert_ne!(other, key);
+        assert!(key.starts_with("async-redis-client-"));
+        assert!(!key.contains("private-value"));
+        assert!(distinct.insert(key));
+    }
 }
