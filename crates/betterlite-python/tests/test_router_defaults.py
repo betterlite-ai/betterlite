@@ -15,7 +15,12 @@ from test_text_completion import TextServer
 
 import betterlite._native as native
 from betterlite import Router
-from betterlite._completion.arguments import JSON_OBJECT, CallValue, response_format_value
+from betterlite._completion.arguments import (
+    JSON_OBJECT,
+    CallValue,
+    is_response_format_class,
+    response_format_value,
+)
 from betterlite._completion.completion import settle_outcome
 from betterlite._router import calls, settings
 from betterlite._router.calls import request_text
@@ -147,6 +152,7 @@ def check_chat_mapping(*, asynchronous: bool) -> dict[str, JsonValue]:
         assert deployed[key] == encoded
         assert request[key] == {**encoded, **extra}
         copied = router.default_litellm_params[key]
+        assert not is_response_format_class(copied)
         assert copied.__class__ is UserDict
         assert copied == {**original, **extra}
     assert metadata == original

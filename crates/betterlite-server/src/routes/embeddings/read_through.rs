@@ -1,13 +1,19 @@
 use crate::api::llm_api_exception::{self as api, convert::Raised};
 use crate::api::request_intake::IntakeCaller;
 use crate::app::inference::failure_logging::route_exit;
-use crate::routing::{router_weights::Scope, routing_budgets::period_inputs};
+use crate::route_read_through::route_with_read_through;
+use crate::routing::{router_weights, routing_budgets::period_inputs};
 use crate::state::ServerState;
+use axum::response::Response;
 use betterlite_auth::model_grant_intersection::token::GrantToken;
 use betterlite_auth::vector_index_admin::auth_is_proxy_admin;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::dispatch::llm_passthrough::error::ModelBlockedError as Blocked;
+use betterlite_core::operation::embedding::{self, EmbeddingCall, EmbeddingCallInput as Input};
+use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
 use betterlite_models::deployment_filters::get_order_filtered_deployments;
+use betterlite_openai::chat::{deployment::ChatDeployment, execution::ChatExecutor};
+use betterlite_provider::provider::embedding::Adapter;
 use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::access_windows::team::filter_team_based_models;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
@@ -23,15 +29,7 @@ use betterlite_router::simple_shuffle::scoped::select;
 use std::future::ready;
 use std::sync::{Arc, PoisonError};
 
-use axum::response::Response;
-use betterlite_core::operation::embedding::{self, EmbeddingCall, EmbeddingCallInput as Input};
-use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
-use betterlite_openai::chat::{deployment::ChatDeployment, execution::ChatExecutor};
-use betterlite_provider::provider::embedding::Adapter;
-
-use crate::route_read_through::route_with_read_through;
-use crate::routing::router_weights;
-
+use super::cached::selected_input_type;
 use super::vertex::{Selected, Settings, resolve, startup_settings};
 use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
 
@@ -44,17 +42,18 @@ pub(super) async fn route(
     target: Option<Selection>,
 ) -> Result<Pick, NotFound> {
     let scope = router_weights::scope(caller, model).await;
-    let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
+    // Own the retry inputs so the AsyncFn stays Send across a model refresh.
     let model_text = model.map(str::to_owned);
-    let shared_executor = Arc::clone(&state.executor);
+    let chat = Arc::clone(&state.executor);
     let redactor = &state.executor.redactor;
     route_with_read_through(model, state.read_through.as_deref(), move || {
-        let executor = shared_executor.as_ref();
-        let name = model_text.as_deref().unwrap_or("None");
+        let requested = model_text.as_deref();
         let picked = match target.clone() {
-            Some(input) => admitted(input, model_text.as_deref().unwrap_or_default(), &scope),
-            None => scope.pick(executor).ok().map(|row| Ok((row.clone(), None))),
+            Some(input) => admitted(input, requested.unwrap_or_default(), &scope),
+            None => scope.pick(&chat).ok().map(|row| Ok((row.clone(), None))),
         };
+        let endpoint = route_endpoint("aembedding").unwrap_or("aembedding");
+        let name = requested.unwrap_or("None");
         ready(picked.ok_or_else(|| ProxyModelNotFoundError::new(endpoint, name, true)))
     })
     .await
@@ -68,13 +67,11 @@ pub(super) fn not_found_response(not_found: NotFound, call_id: &str) -> Response
     render(route, call_id, None, Some(not_found.0))
 }
 
-pub(super) async fn selected(
-    state: &mut EmbeddingState,
-    model: Option<&str>,
-    caller: &IntakeCaller,
-    step @ (server, hook): Step<'_>,
-    id: &str,
-) -> Result<ChatDeployment, Box<Response>> {
+type Rejection = Box<api::PlainFailure>;
+type Step<'call> = (&'call Arc<ServerState>, &'call Hooked);
+pub(super) type SelectedRoute = (ChatDeployment, Option<String>);
+
+fn selection((server, hook): Step<'_>) -> Selection {
     let auth = &hook.hooks.key;
     let key = GrantToken::of(auth);
     let grants = access::KeyGrants {
@@ -83,8 +80,17 @@ pub(super) async fn selected(
     };
     let saved = hook.data.get("_router_weights").cloned();
     let principal = (key.team_id, auth_is_proxy_admin(auth), grants);
-    let target = (Arc::clone(server), principal, saved);
-    match route(state, model, caller, Some(target)).await {
+    (Arc::clone(server), principal, saved)
+}
+
+pub(super) async fn selected(
+    state: &mut EmbeddingState,
+    model: Option<&str>,
+    caller: &IntakeCaller,
+    step @ (server, hook): Step<'_>,
+    id: &str,
+) -> Result<SelectedRoute, Box<Response>> {
+    match route(state, model, caller, Some(selection(step))).await {
         Ok(Ok((row, Some(mut settings)))) => {
             let value = hook.data.get("mock_response").cloned().unwrap_or_default();
             let Ok(client) = serde_json::from_value::<Option<_>>(value) else {
@@ -101,14 +107,15 @@ pub(super) async fn selected(
                         hook.data.get(name).is_some_and(|item| !item.is_null())
                     })
                 });
+            let input_type = selected_input_type(&row, &settings.defaults);
             let selected = Selected(state.clone(), Arc::clone(server), settings);
             state.calls = match conflicts {
                 None | Some((false, false)) => Arc::new(selected),
                 Some(other) => Arc::new(Bedrock(selected, other)),
             };
-            Ok(row)
+            Ok((row, input_type))
         }
-        Ok(Ok((row, None))) => Ok(row),
+        Ok(Ok((row, None))) => Ok((row, None)),
         Ok(Err(raised)) => Err(Box::new(refusal(state, step, raised, id).await)),
         Err(missing) => Err(Box::new(not_found_response(missing, id))),
     }
@@ -128,16 +135,12 @@ impl EmbeddingCall for Bedrock {
     }
 }
 
-type Rejection = Box<api::PlainFailure>;
-
 fn rejected(code: u16, message: String) -> Rejection {
     Box::new(api::PlainFailure::from(Raised {
         status: Some(code),
         message,
     }))
 }
-
-type Step<'call> = (&'call Arc<ServerState>, &'call Hooked);
 
 async fn refusal(state: &EmbeddingState, step: Step<'_>, cause: Rejection, id: &str) -> Response {
     let (server, hook) = step;
@@ -167,7 +170,7 @@ type Pick = Result<(ChatDeployment, Option<Settings>), Rejection>;
 type Principal = (Option<String>, bool, access::KeyGrants);
 type Selection = (Arc<ServerState>, Principal, Option<JsonValue>);
 
-fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
+fn admitted(target: Selection, requested: &str, scope: &router_weights::Scope) -> Option<Pick> {
     let (server, (owner, proxy_admin, grants), saved) = target;
     let Some(router) = server.shared.router.get() else {
         let row = scope.pick(&server.executor).ok()?;
@@ -247,7 +250,7 @@ fn exhausted(server: &ServerState, group: &str) -> Rejection {
     plain
 }
 
-type Pool<'a> = (&'a CatalogMatch, &'a [Spec], LookupRequest<'a>);
+type Pool<'pool> = (&'pool CatalogMatch, &'pool [Spec], LookupRequest<'pool>);
 
 fn installed(server: &ServerState, raw: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {
     let ((found, allowed, lookup), chat) = (pool, &server.executor);

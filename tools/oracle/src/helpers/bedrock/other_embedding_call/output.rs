@@ -75,7 +75,7 @@ fn response_value(response: &EmbeddingCallResponse) -> Result<Value, AdapterErro
             "data": records(&reply.data, |record| {
                 Ok(json!({
                     "object": record.object,
-                    "index": record.index,
+                    "index": record.wire().index,
                     "embedding": vector_value(&record.embedding)?,
                 }))
             })?,
@@ -131,6 +131,7 @@ where
 fn vector_value(vector: &EmbeddingVector) -> Result<Value, AdapterError> {
     match vector {
         EmbeddingVector::Base64(encoded) => Ok(Value::String(encoded.clone())),
+        EmbeddingVector::Score(score) => Ok(Value::Number(score.value.clone())),
         EmbeddingVector::Floats(numbers) => floats_value(numbers),
     }
 }
