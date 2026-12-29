@@ -254,6 +254,46 @@ async fn deployment_team_boundary(#[case] team: &str, #[case] model: &str, #[cas
     }
 }
 
+#[rstest]
+#[case::admin(r#"{"user_role":"proxy_admin"}"#, "global")]
+#[case::owner(r#"{"team_id":"studio"}"#, "deployed")]
+#[tokio::test]
+async fn shared_public_name(#[case] key: &str, #[case] expected: &str) {
+    let upstream = serve(
+        reply("200 OK", &[("content-type", "video/mp4")], "clip"),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let mut config = team_config("cinema", &format!("http://{}", upstream.address));
+    let mut global = config.model_list.first().unwrap().clone();
+    global.model_name = "public".to_owned();
+    global.model_info.id = Some("shared".to_owned());
+    global.litellm_params.api_key = Some(SecretString::from("global"));
+    config.model_list.push(global);
+    let server = state_for(&config);
+    install_team(&server, &config);
+    let fields = serde_json::from_str(key).unwrap();
+    let identity = UserAPIKeyAuth::construct(AuthInput::Dict(fields)).unwrap();
+    let request = bound_job(&server, &identity).await;
+    let input = VideoCallArgs {
+        fields: request.fields,
+        ..args(false)
+    };
+    let reply_body = request
+        .router
+        .unwrap()
+        .avideo_content("public", input)
+        .await
+        .unwrap();
+    assert_eq!(reply_body, VideoReply::Bytes(b"clip".to_vec()));
+    let wire = captured(upstream).await.unwrap();
+    assert!(
+        wire.head
+            .to_ascii_lowercase()
+            .contains(&format!("authorization: bearer {expected}"))
+    );
+}
+
 #[test]
 fn null_base_selects_default() {
     let server = configured("cinema");
