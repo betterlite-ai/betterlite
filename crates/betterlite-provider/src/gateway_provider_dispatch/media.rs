@@ -24,7 +24,7 @@ pub fn transcription_reply(
         .and_then(|value| value.to_str().ok());
     let mut decoded = edenai_transcription::transform_response(&raw.body, content_type)?;
     let extra = &mut decoded.response.extra;
-    extra.entry("usage".to_owned()).or_default();
+    extra.entry("usage").or_insert_with(Default::default);
     let additional = if let Some(Json::Object(headers)) =
         decoded.hidden_params.shift_remove("additional_headers")
     {

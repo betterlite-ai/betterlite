@@ -9,7 +9,7 @@ use betterlite_openai::edenai_common::{
     EdenAiEnv, PROVIDER, RESPONSE_COST_HEADER, reported_cost_from_bytes, resolve_api_base,
 };
 use betterlite_openai::edenai_embedding;
-use betterlite_openai::openai_base_config::{CatalogCapabilities, Headers, Object};
+use betterlite_openai::openai_base_config::{CatalogCapabilities, Object};
 use betterlite_openai::request::HeaderEntries;
 use http::{HeaderMap, HeaderValue, Method};
 use secrecy::ExposeSecret as _;
