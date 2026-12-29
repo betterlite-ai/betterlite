@@ -70,12 +70,14 @@ pub(crate) fn video_router(config: &Config) -> ProxyRouter {
     let mut parts = RouterParts::from_config(config, false, RouterConstruction::default());
     // Like lifespan::router_boot, install full model entries including their provider declarations.
     let providers = &config.sections.provider_resolution.deployments;
-    let defaults = &config.sections.deployment_request_params.deployments;
-    for (row, (provider, params)) in parts.entries.iter_mut().zip(providers.iter().zip(defaults)) {
+    for (row, provider) in parts.entries.iter_mut().zip(providers) {
         if let Some(name) = provider {
             row.litellm_params
                 .insert("custom_llm_provider".to_owned(), Json::Text(name.clone()));
         }
+    }
+    let defaults = &config.sections.deployment_request_params.deployments;
+    for (row, params) in parts.entries.iter_mut().zip(defaults) {
         if let Some(body) = &params.extra_body {
             row.litellm_params
                 .insert("extra_body".to_owned(), body.clone());
