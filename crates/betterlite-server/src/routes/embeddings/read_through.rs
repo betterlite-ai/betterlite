@@ -13,7 +13,7 @@ use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::access_windows::team::filter_team_based_models;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
 use betterlite_router::cooldown_state::filter::all_blocked;
-use betterlite_router::deployment_catalog::error::CatalogLookupError;
+use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
 use betterlite_router::deployment_catalog::types::{
     Authority, Candidates, CatalogMatch, LookupRequest,
 };
@@ -201,7 +201,7 @@ fn candidate_pool<F>(
     resolve: F,
 ) -> Result<(String, Vec<Spec>), Raised>
 where
-    F: FnOnce() -> Result<CatalogMatch, CatalogLookupError>,
+    F: FnOnce() -> Result<CatalogMatch, LookupError>,
 {
     let model = lookup.model;
     if query
@@ -217,13 +217,13 @@ where
             .to_string(),
         });
     }
-    let bad_request = |error: CatalogLookupError| Raised {
+    let bad_request = |error: LookupError| Raised {
         status: Some(400),
         message: error.to_string(),
     };
     let found = match resolve() {
         Ok(found) => found,
-        Err(CatalogLookupError::NoHealthyDeployments { model }) => return Ok((model, Vec::new())),
+        Err(LookupError::NoHealthyDeployments { model: name }) => return Ok((name, Vec::new())),
         Err(error) => return Err(bad_request(error)),
     };
     let pinned = matches!(found.candidates, Candidates::Single(_));
