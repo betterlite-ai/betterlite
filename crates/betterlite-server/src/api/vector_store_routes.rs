@@ -7,15 +7,23 @@ mod tests;
 use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
+use aws_lc_rs::signature::RsaKeyPair;
 use axum::http::{Method, Uri, header::ALLOW, request::Parts};
 use axum::response::{IntoResponse as _, Response};
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_config::sections::vertex_credential_sources::credential_source::{
+    CredentialSource, decode_vertex_credentials,
+};
 use betterlite_core::api::api_boundaries::ApiLimits;
 use betterlite_core::api::request_body::{DecodedJson, RequestBodyError};
 use betterlite_core::api::vector_store_http_write::service::{ClientSource, WriteTransport};
 use betterlite_openai::openai_base_config::Object;
 use betterlite_server_base::request_body::decode_request_body;
+
+use rustls::pki_types::{PrivatePkcs8KeyDer, pem::PemObject as _};
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::Deserialize;
 
 use self::provider::Provider;
 use self::sdk::Arguments;
@@ -167,17 +175,95 @@ impl Call<'_> {
 }
 
 pub(super) fn validate_destination(data: &Object) -> Result<(), Box<Response>> {
-    // A caller-supplied destination or header could send configured credentials to another host.
-    if let Some(field) = ["api_base", "base_url", "extra_headers", "mock_response"]
-        .into_iter()
-        .find(|field| data.contains_key(*field))
+    // Shared request safety has already checked the exact caller grants. Only
+    // validate caller documents here, before the trusted registration overlay.
+    if let Some(field) = [
+        "api_base",
+        "base_url",
+        "extra_headers",
+        "mock_response",
+        "vertex_project",
+        "vertex_ai_project",
+        "vertex_location",
+        "vertex_ai_location",
+    ]
+    .into_iter()
+    .find(|field| data.contains_key(*field))
     {
         return Err(Box::new(detail_response(
             400,
             &format!("{field} is reserved for server configuration"),
         )));
     }
+    for field in ["vertex_credentials", "vertex_ai_credentials"] {
+        if let Some(value) = data.get(field)
+            && !inline_account(value)
+        {
+            return Err(Box::new(detail_response(
+                400,
+                &format!("{field} requires an inline Google service account"),
+            )));
+        }
+    }
     Ok(())
+}
+
+// The general loader also accepts untagged accounts and discards URL fields.
+#[derive(Deserialize)]
+struct CallerAccount {
+    #[serde(rename = "type")]
+    kind: String,
+    private_key: SecretString,
+    #[serde(flatten)]
+    fields: BTreeMap<String, String>,
+}
+
+fn inline_account(value: &JsonValue) -> bool {
+    let encoded;
+    let bytes = match value {
+        JsonValue::String(text) => text.as_bytes(),
+        JsonValue::Object(fields) => {
+            let Ok(document) = serde_json::to_vec(fields) else {
+                return false;
+            };
+            encoded = document;
+            encoded.as_slice()
+        }
+        JsonValue::Null | JsonValue::Bool(_) | JsonValue::Number(_) | JsonValue::Array(_) => {
+            return false;
+        }
+    };
+    let Ok(CredentialSource::ServiceAccount(account)) = decode_vertex_credentials(bytes) else {
+        return false;
+    };
+    let Ok(caller) = serde_json::from_slice::<CallerAccount>(bytes) else {
+        return false;
+    };
+    let pem = caller.private_key.expose_secret().as_bytes();
+    let Ok(key) = PrivatePkcs8KeyDer::from_pem_slice(pem) else {
+        return false;
+    };
+    caller.kind == "service_account"
+        && !account.client_email.trim().is_empty()
+        && caller
+            .fields
+            .iter()
+            .all(|(name, text)| google_field(name, text))
+        && RsaKeyPair::from_pkcs8(key.secret_pkcs8_der()).is_ok()
+}
+
+fn google_field(name: &str, value: &str) -> bool {
+    match name {
+        "client_email" | "client_id" | "project_id" | "private_key_id" => true,
+        "universe_domain" => value == "googleapis.com",
+        "token_uri" => value == "https://oauth2.googleapis.com/token",
+        "auth_uri" => value == "https://accounts.google.com/o/oauth2/auth",
+        "auth_provider_x509_cert_url" => value == "https://www.googleapis.com/oauth2/v1/certs",
+        "client_x509_cert_url" => {
+            value.starts_with("https://www.googleapis.com/robot/v1/metadata/x509/")
+        }
+        _ => false,
+    }
 }
 
 // The shared wildcard must report a method mismatch before route admission or authentication.
