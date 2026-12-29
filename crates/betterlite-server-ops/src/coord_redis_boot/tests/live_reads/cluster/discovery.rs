@@ -24,7 +24,7 @@ use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::{REDIS_CLUSTER_NODES, build_usage_redis};
 use crate::coord_redis_boot::init::{AdminPing, buffer_redis, init_env_fallback};
 use crate::coord_redis_boot::settings::CoordinationLitellmSettings;
-use crate::coord_redis_boot::tests::live_reads::node::{INFO, answer_slots};
+use crate::coord_redis_boot::tests::live_reads::node::{INFO, answer_slots, redis_node};
 use crate::coord_redis_boot::tests::support::{
     RecordingCaches, environment, live, params, settings, wait_for_health, warmed_usage_redis,
     wiring,
@@ -366,6 +366,55 @@ async fn live_cluster_driver_uses_protocol_and_retry_limit(
     timeout(Duration::from_secs(8), join(query, serve))
         .await
         .unwrap();
+}
+
+#[rstest]
+#[case::primary(false, "primary")]
+#[case::replica(true, "OK")]
+#[tokio::test]
+async fn live_cluster_routes_reads_with_topology_observation(
+    #[case] read_from_replicas: bool,
+    #[case] expected: &str,
+) {
+    let (mut tasks, port) = working_cluster().await;
+    let replica = redis_node(&mut tasks, Duration::ZERO, Duration::ZERO).await;
+    let seed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let primary = seed.local_addr().unwrap().port();
+    let sync = seeds(port);
+    let rotated = seeds(primary);
+    let next = Some(rotated.as_str());
+    let (secrets, _reader) = rotation(
+        REDIS_CLUSTER_NODES,
+        &[None, Some(&sync), None, next, next, next],
+    );
+    tasks.spawn(async move {
+        let mut connection = negotiated(&seed, None, None).await;
+        let args = next_cluster_command(&mut connection).await.unwrap();
+        assert_eq!(args, ["CLUSTER", "SLOTS"]);
+        let slots = format!("*1\r\n*4\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{primary}\r\n*2\r\n$9\r\n127.0.0.1\r\n:{replica}\r\n");
+        connection.send(slots.into_bytes()).await.unwrap();
+        if let Some(command) = next_cluster_command(&mut connection).await {
+            assert_eq!(command, ["GET", "entry"]);
+            connection.send(b"+primary\r\n".to_vec()).await.unwrap();
+        }
+    });
+    let config = params(&format!(
+        r#"{{"host":"127.0.0.1","read_from_replicas":{read_from_replicas}}}"#
+    ));
+    let wire = wiring();
+    let read = async {
+        let cache = warmed_usage_redis(&config, &wire, &secrets).await.unwrap();
+        let client = cache.transport.async_client().await.unwrap();
+        assert_eq!(
+            client
+                .query::<String>(cmd("GET").arg("entry"))
+                .await
+                .unwrap(),
+            expected
+        );
+    };
+    timeout(Duration::from_secs(3), read).await.unwrap();
+    tasks.shutdown().await;
 }
 
 #[tokio::test]
