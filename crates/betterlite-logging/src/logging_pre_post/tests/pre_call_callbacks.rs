@@ -48,6 +48,10 @@ fn callback_hides_url_credentials() {
     r#"{"input":"x","additional_args":{"api_base":"https://h/?next=/v1?redirect=/v2?Signature=abcd&region=eu"}}"#,
     r#""api_base": "https://h/?next=/v1?redirect=/v2?Signature=*****&region=eu""#
 )]
+#[case::redirect_after_bare_key(
+    r#"{"input":"x","additional_args":{"api_base":"key=abc?def=ghi?sig=jkl&next=/v1?redirect=/v2?token_?tag=abcd?key=hidden&region=eu"}}"#,
+    r#""api_base": "key=*****&next=/v1?redirect=/v2?token_?tag=*****&region=eu""#
+)]
 fn log_and_callback_mask_secrets(#[case] call: &str, #[case] field: &str) {
     let recorded = run_pre("", call, &[Knob::Verbose, Knob::JsonLogs]);
     assert_eq!(

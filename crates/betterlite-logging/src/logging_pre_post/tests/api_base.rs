@@ -132,6 +132,14 @@ use crate::logging_pre_post::masking::mask_api_base;
     "https://h/?next=/v1?redirect=/v2?Signature=abcd&region=eu",
     "https://h/?next=/v1?redirect=/v2?Signature=*****&region=eu"
 )]
+#[case::redirect_after_bare_key(
+    "key=abc?def=ghi?sig=jkl&next=/v1?redirect=/v2?token_?tag=abcd?key=hidden&region=eu",
+    "key=*****&next=/v1?redirect=/v2?token_?tag=*****&region=eu"
+)]
+#[case::encoded_redirect_name(
+    "https://h/?next=/a?redirect=/b?return=/c?%53ignature=a%26b&sig=xyz#part",
+    "https://h/?next=/a?redirect=/b?return=/c?%53ignature=*****&sig=*****#part"
+)]
 fn redacts_credentials(#[case] api_base: &str, #[case] expected: &str) {
     assert_eq!(mask_api_base(api_base), expected);
 }
@@ -179,6 +187,10 @@ fn masks_deeply_nested_query() {
 #[case::encoded_newline("https://h/?%0Akey=abc", "https://h/?%0Akey=abc")]
 #[case::path_backslash(r"https://host\name@v1", r"https://host\name@v1")]
 #[case::file_path(r"file://host\name@v1", r"file://host\name@v1")]
+#[case::redirect_cost_override(
+    "https://h/?next=/v1?redirect=/v2?input_cost_?per_token=1&region=eu",
+    "https://h/?next=/v1?redirect=/v2?input_cost_?per_token=1&region=eu"
+)]
 fn logging_pre_post_behavior_tests_behavior(#[case] api_base: &str, #[case] expected: &str) {
     assert_eq!(mask_api_base(api_base), expected);
 }
