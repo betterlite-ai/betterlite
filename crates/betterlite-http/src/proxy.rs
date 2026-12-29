@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use std::{mem, sync::Arc};
 
-use betterlite_config::proxy::{ProxyPolicy, ProxyRoute};
+use betterlite_config::proxy::{ProxyPolicy, ProxyRoute, bypass::endpoint::httpx_proxy_error};
 use betterlite_config::tls::TlsPolicy;
 use betterlite_config::types::{Config, ModelDeployment};
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap};
@@ -115,6 +115,9 @@ impl ProxiedClient {
         proxy_policy: &Arc<ProxyPolicy>,
         transport_limits: TransportLimits,
     ) -> Result<Self, HttpError> {
+        if let Some(name) = httpx_proxy_error(proxy_policy) {
+            return Err(HttpError::InvalidProxyUrl { name });
+        }
         let client = policy_builder(client_builder, proxy_policy, transport_limits)
             .build()
             .map_err(HttpError::Client)?;
@@ -129,14 +132,12 @@ impl ProxiedClient {
     }
 
     pub(crate) fn rejected(&self, url: &Url) -> Option<HttpError> {
-        match self.policy.route(url) {
-            Some(ProxyRoute::Unsupported { scheme }) => Some(HttpError::UnsupportedProxyScheme {
+        match self.policy.route(url)? {
+            ProxyRoute::Unsupported { scheme } => Some(HttpError::UnsupportedProxyScheme {
                 scheme: scheme.clone(),
             }),
-            Some(ProxyRoute::Invalid { name }) => {
-                Some(HttpError::InvalidProxyUrl { name: name.clone() })
-            }
-            Some(ProxyRoute::Forward(_)) | None => None,
+            ProxyRoute::Invalid { name } => Some(HttpError::InvalidProxyUrl { name: name.clone() }),
+            ProxyRoute::Forward(server) => routing::host_error(&self.policy, url, server),
         }
     }
 
@@ -144,10 +145,8 @@ impl ProxiedClient {
         if let Some(rejection) = self.rejected(request.url()) {
             return Err(rejection);
         }
-        self.client
-            .execute(request)
-            .await
-            .map_err(HttpError::Request)
+        let response = self.client.execute(request).await;
+        response.map_err(HttpError::Request)
     }
 
     // Buffers a request the caller built on this client, with the caller's own cap: a management answer is small and the caller knows how small.
@@ -225,6 +224,7 @@ impl ProxiedClient {
 
     pub async fn send(&self, request: OutboundRequest) -> Result<StreamResponse, TransportError> {
         let (built, lease) = self.lease(request)?;
+        routing::check_send(self, built.url())?;
         self.exchange(built, lease, Follow::Never, None).await
     }
 
