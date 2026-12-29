@@ -191,12 +191,12 @@ impl QueryEmbeddingExecutor for Runtime<'_> {
 pub(super) async fn execute(server: &ServerState, stores: &Stores, route: RouteType, mut data: Arguments, log: &mut LogContext<'_, '_>) -> Result<Json, InvokeError> {
     let failure = OnceCell::new();
     let mut registry = Some(&stores.registry);
-    if matches!(route, RouteType::VectorStoreSearch)
-        && let Ok(provider) = resolve_provider("search", data.custom_llm_provider.as_deref())
-        && matches!(provider.tag, Tag::Vertex | Tag::VertexSearchAPI)
-    {
-        data.search_credentials(stores)?;
-        registry = None;
+    if matches!(route, RouteType::VectorStoreSearch) {
+        let tag = resolve_provider("search", data.custom_llm_provider.as_deref()).map(|provider| provider.tag);
+        if matches!(tag, Ok(Tag::Vertex | Tag::VertexSearchAPI)) {
+            data.search_credentials(stores)?;
+            registry = None;
+        }
     }
     let payload = data.studio_payload(route)?;
     let runtime = Runtime {
