@@ -224,6 +224,27 @@ async def default_chunks(
     return [chunk async for chunk in result]
 
 
+def record_mock_chunk(chunks: list[ModelResponseStream], chunk: ModelResponseStream) -> None:
+    chunks.append(chunk)
+    cost = hidden(chunks[0], "response_cost")
+    if chunk.get("usage") is None:
+        assert cost is None
+    else:
+        assert cost == pytest.approx(0.00009)
+
+
+async def read_async_mock_stream(
+    call: Awaitable[ModelResponse | RouterStream],
+) -> list[ModelResponseStream]:
+    chunks: list[ModelResponseStream] = []
+    async with aclosing(stream_of(await call)) as stream:
+        async for chunk in stream:
+            record_mock_chunk(chunks, chunk)
+        assert await anext(stream, None) is None
+        assert hidden(stream, "model_id") == "east"
+    return chunks
+
+
 @pytest.mark.parametrize("options", STREAM_OPTIONS)
 def test_streams_mock(live: Live, options: dict[str, JsonValue] | None) -> None:
     mock = stream_mock()
@@ -243,20 +264,13 @@ def test_streams_mock(live: Live, options: dict[str, JsonValue] | None) -> None:
     check_stream_mock(asyncio.run(default_chunks(router, options)), options)
 
     sync = ours.completion(CHAT, PROMPT, stream=True, stream_options=options)
+    synchronous: list[ModelResponseStream] = []
     stream = stream_of(sync)
-    first = next(stream)
-    assert hidden(first, "response_cost") is None
-    finish = next(stream)
-    assert hidden(first, "response_cost") is None
-    closing = next(stream, None)
-    assert hidden(first, "response_cost") == pytest.approx(0.00009)
-    synchronous = [first, finish]
-    if closing is not None:
-        synchronous.append(closing)
+    for item in stream:
+        record_mock_chunk(synchronous, item)
     assert next(stream, None) is None
     call = ours.acompletion(CHAT, PROMPT, stream=True, stream_options=options)
-    chunks, model_id = asyncio.run(collect_chat(call, "model_id"))
-    assert model_id == "east"
+    chunks = asyncio.run(read_async_mock_stream(call))
     for sequence in (synchronous, chunks):
         check_stream_mock(sequence, options)
         assert hidden(sequence[0], "response_cost") == pytest.approx(0.00009)
@@ -277,7 +291,8 @@ def test_streams_mock_cost_at_exhaustion(options: dict[str, JsonValue] | None) -
 
 def check_preliminary_usage(finish: ModelResponseStream) -> None:
     initial = JSON_OBJECT.validate_python(hidden(finish, "usage"))
-    assert initial["total_tokens"] == 34
+    tokens = [initial["prompt_tokens"], initial["completion_tokens"], initial["total_tokens"]]
+    assert tokens == [21, 13, 34]
     assert initial.get("cost") is None
     assert initial.get("completion_tokens_details") is None
 

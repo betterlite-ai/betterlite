@@ -499,7 +499,9 @@ def test_mock_chunk_dictionary_without_model() -> None:
     asynchronous = asyncio.run(acompletion(STREAM_MODEL, MESSAGES, stream=True, mock_response=data))
     for reply in (model_response(sync), model_response(asynchronous)):
         assert reply.model is None
-        assert reply.choices[0].get("delta") == {"content": "hi"}
+        assert reply.choices[0].get("delta") == {
+            "content": "hi", "role": None, "function_call": None, "tool_calls": None, "audio": None,
+        }
 
 
 def test_mock_chunk_dictionary_without_streaming() -> None:
@@ -583,6 +585,10 @@ def test_mock_provider_model(*, reported: bool) -> None:
         initial = selected if reported else model
         assert [chunk.model for chunk in chunks] == [initial, selected, selected]
         assert all(chunk.id == MOCK_ID for chunk in chunks)
+        usage = arguments.JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])
+        expected = [21, 7, 28] if reported else [8, 7, 15]
+        tokens = [usage["prompt_tokens"], usage["completion_tokens"], usage["total_tokens"]]
+        assert tokens == expected
 
 
 def test_mock_served_tier() -> None:
