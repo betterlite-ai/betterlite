@@ -232,7 +232,7 @@ fn oauth_response_metadata() {
 
 #[rstest]
 #[case::repeated(b"first", b"second", "first, second")]
-#[case::utf8(b"caf\xc3\xa9", b"\xc3\xb1", "caf\u{e9}, \u{f1}")]
+#[case::utf8(b"id-\xc3\xa9", b"\xc3\xb1", "id-\u{e9}, \u{f1}")]
 #[case::latin1(b"\xc3\xa9", b"\xff", "\u{c3}\u{a9}, \u{ff}")]
 #[case::empty(b"", b"two", ", two")]
 fn oauth_request_ids(#[case] first: &[u8], #[case] second: &[u8], #[case] expected: &str) {
