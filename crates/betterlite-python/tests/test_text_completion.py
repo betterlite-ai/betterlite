@@ -846,17 +846,22 @@ def test_text_parameter_limits(field: str, count: int, length: int) -> None:
         assert [call["path"] for call in server.calls] == [TEXT_PATH]
 
 
-async def read_keyword_failure(server: TextServer, model: str, allowed: list[str]) -> None:
+async def check_first_read(
+    server: TextServer,
+    model: str,
+    expected: type[APIConnectionError | InternalServerError],
+    message: str,
+    **options: JsonValue,
+) -> None:
     result = await atext_completion(
-        model=model, prompt="hi", stream=True, max_completion_tokens=2,
-        allowed_openai_params=[*allowed], api_base=server.url, api_key=GOOD_KEY,
+        model=model, stream=True, api_base=server.url, api_key=GOOD_KEY, **options,
     )
     match result:
         case TextCompletionResponse():
             raise AssertionError("a streaming call answered a complete response")
         case TextCompletionStreamWrapper():
             assert (result.model, result.custom_llm_provider) == (model, None)
-            with pytest.raises(APIConnectionError, match="max_completion_tokens") as raised:
+            with pytest.raises(expected, match=message) as raised:
                 await anext(result)
             assert raised.value.status_code == CONNECTION_STATUS
             assert (raised.value.model, raised.value.llm_provider) == (model, "openai")
@@ -871,7 +876,10 @@ async def read_keyword_failure(server: TextServer, model: str, allowed: list[str
 def test_async_keyword_failure(
     policy_server: TextServer, model: str, allowed: list[str],
 ) -> None:
-    asyncio.run(read_keyword_failure(policy_server, model, allowed))
+    asyncio.run(check_first_read(
+        policy_server, model, APIConnectionError, "max_completion_tokens",
+        prompt="hi", max_completion_tokens=2, allowed_openai_params=[*allowed],
+    ))
     assert not policy_server.calls
 
 
@@ -937,25 +945,11 @@ def test_text_scope_limits(policy_server: TextServer, provider: str, *, by_count
         assert name not in sent["headers"]
 
 
-async def read_provider_error(server: TextServer) -> None:
-    model = "together_ai/model"
-    result = await atext_completion(
-        model=model, prompt="provider failure", stream=True, api_base=server.url, api_key=GOOD_KEY,
-    )
-    match result:
-        case TextCompletionResponse():
-            raise AssertionError("a streaming call answered a complete response")
-        case TextCompletionStreamWrapper():
-            with pytest.raises(InternalServerError, match="stream failed") as raised:
-                await anext(result)
-            assert raised.value.status_code == CONNECTION_STATUS
-            assert (raised.value.model, raised.value.llm_provider) == (model, "openai")
-            with pytest.raises(StopAsyncIteration):
-                await anext(result)
-
-
 def test_text_provider_error(policy_server: TextServer) -> None:
-    asyncio.run(read_provider_error(policy_server))
+    asyncio.run(check_first_read(
+        policy_server, "together_ai/model", InternalServerError, "stream failed",
+        prompt="provider failure",
+    ))
     assert [call["path"] for call in policy_server.calls] == [TEXT_PATH]
 
 

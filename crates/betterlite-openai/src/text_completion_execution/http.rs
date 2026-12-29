@@ -198,7 +198,6 @@ impl TextCompletionSdk for HttpCompletionSdk {
         let streamed = matches!(data.get("stream"), Some(Value::Bool(true)));
         let client = self.client.clone();
         let facts = Arc::clone(&self.facts);
-        let deadline = self.timeout;
         async move {
             if streamed && let Err(SdkError::Other { message }) = prepared {
                 return Ok(failure::failed_stream(self.kind, message));
@@ -210,7 +209,7 @@ impl TextCompletionSdk for HttpCompletionSdk {
                 query: Vec::new(),
                 headers,
                 body: RequestBody::Json(body),
-                deadline,
+                deadline: self.timeout,
             };
             if streamed {
                 streamed_completion(&client, request, &facts).await
@@ -267,7 +266,8 @@ fn record_facts(facts: &Mutex<Option<UpstreamFacts>>, headers: &HeaderMap, elaps
     *facts.lock().unwrap_or_else(PoisonError::into_inner) = Some(UpstreamFacts {
         headers: headers.clone(),
         elapsed,
-        ..UpstreamFacts::default()
+        per_read_timeout: false,
+        extra: Headers::new(),
     });
 }
 
@@ -286,8 +286,10 @@ pub fn prepare_stream(
     mut call: CompletionSend<'_>,
 ) -> Result<PendingStream, TextCompletionFailure> {
     let facts = UpstreamFacts {
+        headers: HeaderMap::new(),
+        elapsed: Duration::ZERO,
         per_read_timeout: call.request.request.acompletion,
-        ..UpstreamFacts::default()
+        extra: Headers::new(),
     };
     let transport = executor.transport(&mut call, &Arc::new(Mutex::new(Some(facts))));
     let provider = executor.route(call.deployment).text_provider();
