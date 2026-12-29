@@ -102,7 +102,7 @@ impl MinimumCacheTokens for Resources {
     fn minimum_tokens(&self, model: &str) -> i64 {
         PromptCacheMinimum {
             settings: self.minimum,
-            catalog: self.prices.0.lookup.resolution().catalog,
+            catalog: &self.prices.0.lookup.model_cost.load().catalog,
         }
         .minimum_tokens(model)
     }

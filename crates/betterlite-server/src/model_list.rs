@@ -245,7 +245,8 @@ fn retrieve(
             "Router not initialized".to_owned(),
         ));
     };
-    let resolution = live.router.lookup.resolution();
+    let cost_snapshot = live.router.lookup.model_cost.load();
+    let resolution = live.router.lookup.resolution(&cost_snapshot);
     let row = rows::retrieve(resolved, &catalog, &resolution, &sources.info()).map_err(failure)?;
     let Some(body) = row else {
         let detail = format!("Model '{id}' not found in router configuration");

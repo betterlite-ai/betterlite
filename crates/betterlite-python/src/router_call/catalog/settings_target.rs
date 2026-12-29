@@ -179,10 +179,14 @@ impl RouterSettingsTarget for Target {
         Ok(())
     }
     fn publish(&mut self, values: &Values) -> Update {
-        // A runtime target such as "os.environ/BLUE" is a literal model name.
+        // Alias targets and tag prefixes are literal even when they start with "os.environ/".
         let mut settings = values.clone();
         let raw = settings.remove("model_group_alias");
+        let prefix = settings.remove("tag_routing_prefix").unwrap_or_default();
         let mut applied = AppliedSettings::from_values(&settings)?;
+        let parsed = Option::<String>::deserialize(prefix)
+            .map_err(|error| failure("tag_routing_prefix", &error))?;
+        applied.tag_routing_prefix = Some(parsed.unwrap_or_default());
         if let Some(value) = raw {
             let targets = aliases(&value)?;
             let updated = alias::from_config(&targets);
@@ -248,18 +252,14 @@ enum RuntimeAlias {
 fn aliases(value: &JsonValue) -> Update<IndexMap<String, GroupAlias>> {
     let raw = Option::<IndexMap<String, RuntimeAlias>>::deserialize(value)
         .map_err(|error| failure("model_group_alias", &error))?;
-    let mut result = IndexMap::new();
-    for (name, target) in raw.unwrap_or_default() {
-        let alias = match target {
-            RuntimeAlias::Name(model) => GroupAlias {
-                model,
-                hidden: false,
-            },
-            RuntimeAlias::Item { model, hidden } => GroupAlias { model, hidden },
+    let targets = raw.unwrap_or_default().into_iter().map(|(name, target)| {
+        let (model, hidden) = match target {
+            RuntimeAlias::Name(model) => (model, false),
+            RuntimeAlias::Item { model, hidden } => (model, hidden),
         };
-        result.insert(name, alias);
-    }
-    Ok(result)
+        (name, GroupAlias { model, hidden })
+    });
+    Ok(targets.collect())
 }
 type GroupArgs = BTreeMap<String, SelectorArgs>;
 fn dump(group: &RoutingGroup, mut row: JsonObject, args: &mut GroupArgs) -> Update<JsonValue> {

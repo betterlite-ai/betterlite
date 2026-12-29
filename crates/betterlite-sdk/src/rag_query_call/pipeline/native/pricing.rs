@@ -68,7 +68,8 @@ impl RagPricing<'_> {
             api_base: None,
             api_key: None,
         };
-        resolve(&request, &self.lookup.resolution()).ok()
+        let snapshot = self.lookup.model_cost.load();
+        resolve(&request, &self.lookup.resolution(&snapshot)).ok()
     }
 
     // vector_store_search_cost: only vertex search_api declares a price, and it is the catalog's per-query rate

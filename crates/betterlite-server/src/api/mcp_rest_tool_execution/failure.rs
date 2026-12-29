@@ -122,10 +122,15 @@ impl ToolCallFailure {
         )
     }
 
-    const fn http_failure(status: u16, detail: JsonValue) -> Self {
+    fn http_failure(status: u16, detail: JsonValue) -> Self {
+        // HTTP hooks carry object details as serialized JSON alongside ordinary text.
+        let object = detail
+            .as_str()
+            .and_then(|text| serde_json::from_str(text).ok())
+            .filter(JsonValue::is_object);
         Self::Http {
             status,
-            detail,
+            detail: object.unwrap_or(detail),
             headers: BTreeMap::new(),
         }
     }
