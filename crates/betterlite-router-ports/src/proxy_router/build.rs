@@ -38,7 +38,7 @@ use super::indexes::RouterIndexes;
 use super::parts::RouterParts;
 use super::router::{InferredProvider, ProxyRouter};
 
-// Router._get_model_group_info keeps at most this many groups in its lookup cache.
+// LiteLLM's DEFAULT_MAX_LRU_CACHE_SIZE bounds the model group info cache.
 pub(super) const GROUP_INFO_CAPACITY: i64 = 64;
 
 // The resolved deployment metadata uses the same default LRU capacity.
