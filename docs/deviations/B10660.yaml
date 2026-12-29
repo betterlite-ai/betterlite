@@ -1,0 +1,6 @@
+task: B10660
+deviations:
+  - what: On periodic database refresh, betterlite removes tool owner mappings for names that no live MCP server uses. LiteLLM leaves those mappings intact.
+    why: This prevents a server that later reuses a retired server's alias from inheriting its tool names.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6853-L6860
+kept_bugs: []
