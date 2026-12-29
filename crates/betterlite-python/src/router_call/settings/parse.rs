@@ -20,7 +20,7 @@ use super::entries::sanitized_entry;
 const DEFAULT_ROUTING_STRATEGY: &str = "simple-shuffle";
 const CACHING_GROUPS: &str = "caching_groups";
 
-const KNOWN_SETTINGS: [&str; 14] = [
+const KNOWN_SETTINGS: [&str; 15] = [
     "allowed_fails",
     "cache_responses",
     "content_policy_fallbacks",
@@ -30,6 +30,7 @@ const KNOWN_SETTINGS: [&str; 14] = [
     "default_priority",
     "expose_router_debug_in_errors",
     "fallbacks",
+    "generated_ids",
     "model_list",
     "num_retries",
     "retry_policy",
