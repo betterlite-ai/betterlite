@@ -124,6 +124,8 @@ async fn unsupported_exchange_scheme_is_rejected_before_connection() {
 
 #[rstest]
 #[case::bad_port("proxy:bad")]
+#[case::unsupported_port("ftp://proxy:bad")]
+#[case::unsupported_host("ftp://256.0.0.1")]
 #[case::unknown_bidi("http://\u{088f}.example")]
 #[case::scope("http://[fe80::1%\u{3bb}]:3128")]
 #[tokio::test]
@@ -232,8 +234,11 @@ async fn scoped_tls_never_connects(#[case] host: &str) {
     assert!(proxy.accept().now_or_never().is_none());
 }
 
+#[rstest]
+#[case::short("127.1")]
+#[case::zero_octet("127.0.1")]
 #[tokio::test]
-async fn provider_connects_to_short_ip() {
+async fn provider_connects_to_short_ip(#[case] host: &str) {
     let proxy = serve(
         reply(
             &["407 Proxy Authentication Required", "content-length: 0"],
@@ -243,7 +248,7 @@ async fn provider_connects_to_short_ip() {
     )
     .await;
     let port = proxy.base.port().unwrap();
-    let shared = client("HTTPS_PROXY", &format!("http://us@er:pw:1@127.1:{port}"));
+    let shared = client("HTTPS_PROXY", &format!("http://us@er:pw:1@{host}:{port}"));
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = origin.local_addr().unwrap();
     shared
@@ -312,11 +317,17 @@ async fn unused_proxy_preserves_dns(#[case] proxy: &str) {
     assert!(post.starts_with("POST /oauth/token HTTP/1.1\r\n"));
 }
 
+#[rstest]
+#[case::scope("[::ffff:127.0.0.1%1]")]
+#[case::trailing_dot("127.1.")]
+#[case::percent_encoded("%31%32%37.1")]
+#[case::hex("0x7f.1")]
+#[case::octal("0177.1")]
 #[tokio::test]
-async fn shared_client_rejects_unrepresentable_proxy_locally() {
+async fn shared_client_rejects_unrepresentable_proxy_locally(#[case] host: &str) {
     let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = proxy.local_addr().unwrap().port();
-    let shared = client("HTTP_PROXY", &format!("http://[::ffff:127.0.0.1%1]:{port}"));
+    let shared = client("HTTP_PROXY", &format!("http://user:pw@{host}:{port}"));
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target = format!("http://{}", origin.local_addr().unwrap());
     let provider = shared.send_buffered(grant(&target)).await;
@@ -377,6 +388,7 @@ impl Resolve for Loopback {
 #[case::scope("[fe80::1%eth0]", "fe80::1%eth0")]
 #[case::short("127.1", "127.1")]
 #[case::overridden_short("127.2", "127.2")]
+#[case::trailing_dot("127.1.", "127.1.")]
 #[tokio::test]
 async fn exchange_uses_raw_host(#[case] input: &str, #[case] host: &'static str) {
     let proxy = serve(reply(&["200 OK", "content-length: 0"], b""), Duration::ZERO).await;
@@ -386,11 +398,15 @@ async fn exchange_uses_raw_host(#[case] input: &str, #[case] host: &'static str)
     let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let target = format!("http://{}", origin.local_addr().unwrap());
     let resolver = Arc::new(Loopback { host, address });
-    let response =
-        UpstreamResponse::exchange_with_dns(&shared, base_builder(), grant(&target), resolver)
-            .await
-            .unwrap();
+    let unrelated = TcpListener::bind(("127.0.0.2", address.port()))
+        .await
+        .unwrap();
+    let builder = base_builder().resolve("exchange.invalid", unrelated.local_addr().unwrap());
+    let response = UpstreamResponse::exchange_with_dns(&shared, builder, grant(&target), resolver)
+        .await
+        .unwrap();
     assert_eq!(response.status, 200);
+    assert!(unrelated.accept().now_or_never().is_none());
     assert!(origin.accept().now_or_never().is_none());
     let heads = proxy.heads.lock().unwrap();
     let [post] = heads.as_slice() else {

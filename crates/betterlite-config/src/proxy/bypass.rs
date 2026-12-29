@@ -12,7 +12,7 @@ use super::{ProxyPolicy, ProxyRoute, bypasses, environment_proxies, parse_route}
 use crate::sections::provider_url_destination::pattern::Scheme;
 
 mod bidi;
-pub(super) mod endpoint;
+pub mod endpoint;
 
 pub(super) type Routes = BTreeMap<Mount, ProxyRoute>;
 

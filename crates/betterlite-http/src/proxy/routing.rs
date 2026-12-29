@@ -1,6 +1,7 @@
 use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
 use std::sync::Arc;
 
+use betterlite_config::proxy::bypass::endpoint::httpx_mount;
 use betterlite_config::proxy::{ProxyPolicy, ProxyRoute, ProxyServer};
 use betterlite_config::sections::provider_url_destination::pattern::Scheme;
 use http::Uri;
@@ -25,26 +26,23 @@ pub(super) enum Follow {
     Never,
 }
 
-struct ExchangeDns(Arc<ProxyServer>, Arc<dyn Resolve>);
+type Alias = Option<Arc<(String, u16)>>;
+
+struct ExchangeDns(Arc<(String, u16)>, Arc<dyn Resolve>);
 
 impl dns::Resolve for ExchangeDns {
     fn resolve(&self, _: Name) -> Resolving {
         let proxy = Arc::clone(&self.0);
         let resolver = Arc::clone(&self.1);
         Box::pin(async move {
-            let host = proxy.host.trim_matches(['[', ']']);
-            let addresses = resolver.resolve(host, proxy.port).await?;
+            let addresses = resolver.resolve(&proxy.0, proxy.1).await?;
             let result: Addrs = Box::new(addresses.into_iter());
             Ok(result)
         })
     }
 }
 
-fn proxy_url(
-    server: &Arc<ProxyServer>,
-    scheme: Scheme,
-    exchange: Option<&mut Option<Arc<ProxyServer>>>,
-) -> Option<String> {
+fn proxy_url(server: &ProxyServer, scheme: Scheme, exchange: Option<&mut Alias>) -> Option<String> {
     let protocol = match scheme {
         Scheme::Http => "http",
         Scheme::Https => "https",
@@ -56,14 +54,19 @@ fn proxy_url(
         if parsed.host_str() == Some(host) || matches!(parsed.host(), Some(Host::Ipv6(_))) {
             return Some(target);
         }
-        let numeric = matches!(parsed.host(), Some(Host::Ipv4(_)));
-        if exchange.is_none() && scheme == Scheme::Http && numeric {
+        // Only plain decimal components have the same legacy IPv4 meaning in getaddrinfo and URL parsing.
+        let decimal = host.split('.').all(|part| {
+            part == "0" || !part.starts_with(['0', '+']) && part.parse::<u32>().is_ok()
+        });
+        if exchange.is_none() && scheme == Scheme::Http && decimal {
             return Some(target);
         }
     }
     let alias = exchange.filter(|_| scheme == Scheme::Http)?;
-    *alias = Some(Arc::clone(server));
-    Some(format!("http://exchange.invalid:{}", server.port))
+    let address = Arc::new((host.trim_matches(['[', ']']).to_owned(), server.port));
+    let key = BuildHasherDefault::<DefaultHasher>::default().hash_one(Arc::as_ptr(&address));
+    *alias = Some(address);
+    Some(format!("http://exchange-{key:x}.invalid:{}", server.port))
 }
 
 fn forward_proxy(
@@ -74,7 +77,7 @@ fn forward_proxy(
 ) -> Proxy {
     let routing = Arc::clone(policy);
     let chosen = Arc::clone(server);
-    let mut proxy = Proxy::custom(move |url| match routing.route(url) {
+    let proxy = Proxy::custom(move |url| match routing.route(url) {
         Some(ProxyRoute::Forward(found)) if Arc::ptr_eq(found, &chosen) => {
             (tunnel == (url.scheme() == "https")).then(|| target.clone())
         }
@@ -83,10 +86,6 @@ fn forward_proxy(
         )
         | None => None,
     });
-    if tunnel && policy.httpx_mount("https").is_some() {
-        let accept = HeaderValue::from_static("*/*");
-        proxy = proxy.headers(HeaderMap::from_iter([(ACCEPT, accept)]));
-    }
     // Only custom proxies let basic_auth encode the decoded credentials without a URL round trip.
     match &server.credentials {
         Some(credentials) => {
@@ -96,29 +95,27 @@ fn forward_proxy(
     }
 }
 
-impl ProxiedClient {
-    pub(crate) fn rejected(&self, url: &Url) -> Option<HttpError> {
-        match self.policy.route(url)? {
-            ProxyRoute::Unsupported { scheme } => Some(HttpError::UnsupportedProxyScheme {
-                scheme: scheme.clone(),
-            }),
-            ProxyRoute::Invalid { name } => Some(HttpError::InvalidProxyUrl { name: name.clone() }),
-            ProxyRoute::Forward(server) => {
-                let mount = self.policy.httpx_mount(url.scheme())?;
-                proxy_url(server, mount.scheme, None).is_none().then(|| {
-                    HttpError::InvalidProxyUrl {
-                        name: mount.target.clone(),
-                    }
-                })
-            }
-        }
+pub(super) fn check_send(client: &ProxiedClient, url: &Url) -> Result<(), TransportError> {
+    if httpx_mount(&client.policy, url.scheme()).is_some()
+        && let Some(error) = client.rejected(url)
+    {
+        return Err(TransportError::Rejected(error));
     }
+    Ok(())
+}
+
+pub(super) fn host_error(policy: &ProxyPolicy, url: &Url, host: &ProxyServer) -> Option<HttpError> {
+    let mount = httpx_mount(policy, url.scheme())?;
+    let name = &mount.target;
+    proxy_url(host, mount.scheme, None)
+        .is_none()
+        .then(|| HttpError::InvalidProxyUrl { name: name.clone() })
 }
 
 fn exchange_proxy(
     client: &ProxiedClient,
     url: &Url,
-    alias: &mut Option<Arc<ProxyServer>>,
+    alias: &mut Alias,
 ) -> Result<Option<Proxy>, TransportError> {
     if client.policy.route(url).is_none() {
         return Ok(None);
@@ -139,8 +136,14 @@ fn exchange_proxy(
             name: mount.target.clone(),
         })
     })?;
-    let tunnel = url.scheme() == "https";
-    Ok(Some(forward_proxy(&client.policy, server, target, tunnel)))
+    let mut proxy = forward_proxy(&client.policy, server, target, url.scheme() == "https");
+    if url.scheme() == "https" {
+        proxy = proxy.headers(HeaderMap::from_iter([(
+            ACCEPT,
+            HeaderValue::from_static("*/*"),
+        )]));
+    }
+    Ok(Some(proxy))
 }
 
 impl UpstreamResponse {
@@ -150,13 +153,13 @@ impl UpstreamResponse {
         request: OutboundRequest,
     ) -> Result<Self, TransportError> {
         // Replace the provider's custom matchers and pool for each token grant.
-        let http = policy_builder(builder, &client.policy, client.limits)
+        let configured = policy_builder(builder, &client.policy, client.limits)
             .no_proxy()
             .http1_only()
             .http1_max_headers(EXCHANGE_HEADER_COUNT)
             .gzip(true)
             .deflate(true);
-        Self::exchange_with_dns(client, http, request, Arc::new(SystemResolver)).await
+        Self::exchange_with_dns(client, configured, request, Arc::new(SystemResolver)).await
     }
 
     pub(super) async fn exchange_with_dns(
@@ -176,11 +179,8 @@ impl UpstreamResponse {
         let mut scoped = client.clone();
         scoped.client = configured.build().map_err(TransportError::Build)?;
         let (built, lease) = scoped.lease(request)?;
-        scoped
-            .exchange(built, lease, Follow::Never, None)
-            .await?
-            .buffered(client.limits.body_bytes)
-            .await
+        let response = scoped.exchange(built, lease, Follow::Never, None).await?;
+        response.buffered(client.limits.body_bytes).await
     }
 }
 
@@ -198,10 +198,15 @@ pub(crate) fn with_forward_routes(
         if let ProxyRoute::Forward(server) = route
             && let Some(target) = proxy_url(server, mount.scheme, None)
         {
+            let mut tunnel = forward_proxy(policy, server, target.clone(), true);
+            if httpx_mount(policy, "https").is_some() {
+                let accept = HeaderValue::from_static("*/*");
+                tunnel = tunnel.headers(HeaderMap::from_iter([(ACCEPT, accept)]));
+            }
             configured = configured
-                .proxy(forward_proxy(policy, server, target.clone(), true))
+                .proxy(tunnel)
                 .proxy(forward_proxy(policy, server, target, false));
-        } else if policy.httpx_mount(&mount.target).is_some() {
+        } else if httpx_mount(policy, &mount.target).is_some() {
             invalid = true;
         }
     }

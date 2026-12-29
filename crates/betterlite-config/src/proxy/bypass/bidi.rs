@@ -2,10 +2,15 @@ use regex::Regex;
 
 use super::idna_label;
 
-pub(super) fn proxy_label(label: &str, invalid: &Regex) -> Option<String> {
+const DIGITS: &str = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+pub(super) fn proxy_label(raw: &str, invalid: &Regex) -> Option<String> {
+    // ICU rejects some valid A-labels before exposing the Unicode text to our bidi checks.
+    let decoded = raw.strip_prefix("xn--").and_then(decode);
+    let label = decoded.as_deref().unwrap_or(raw);
     let marks = ['\u{1b3a}', '\u{1b3c}', '\u{1b42}', '\u{1171e}'];
     if !label.contains(marks) {
-        return idna_label(label, invalid);
+        return idna_label(raw, invalid);
     }
     // These Unicode 15.1 nonspacing marks became L. Check NFC pairs before substituting a stable NSM.
     let pairs = ["\u{1b3a}\u{1b35}", "\u{1b3c}\u{1b35}", "\u{1b42}\u{1b35}"];
@@ -13,7 +18,36 @@ pub(super) fn proxy_label(label: &str, invalid: &Regex) -> Option<String> {
         return None;
     }
     idna_label(&label.replace(marks, "\u{1b00}"), invalid)?;
-    punycode(label)
+    let encoded = punycode(label)?;
+    (raw == label || raw == encoded).then_some(encoded)
+}
+
+fn decode(input: &str) -> Option<String> {
+    let (base, suffix) = input.rsplit_once('-').unwrap_or(("", input));
+    let mut points: Vec<_> = base.chars().collect();
+    let mut digits = suffix.bytes().peekable();
+    let (mut code, mut index, mut bias) = (128_usize, 0_usize, 72_usize);
+    while digits.peek().is_some() {
+        let start = index;
+        let (mut weight, mut step) = (1_usize, 36_usize);
+        loop {
+            let digit = DIGITS.find(char::from(digits.next()?))?;
+            index = index.checked_add(weight.checked_mul(digit)?)?;
+            let threshold = step.saturating_sub(bias).clamp(1, 26);
+            if digit < threshold {
+                break;
+            }
+            weight = weight.checked_mul(36_usize.checked_sub(threshold)?)?;
+            step = step.checked_add(36)?;
+        }
+        let length = points.len().checked_add(1)?;
+        bias = adapt(index.checked_sub(start)?, length, start == 0)?;
+        code = code.checked_add(index.div_euclid(length))?;
+        let position = index.rem_euclid(length);
+        points.insert(position, char::from_u32(u32::try_from(code).ok()?)?);
+        index = position.checked_add(1)?;
+    }
+    Some(points.into_iter().collect())
 }
 
 // RFC 3492 encodes insertion distances in code point order, retaining the original marks.
@@ -34,30 +68,33 @@ fn punycode(label: &str) -> Option<String> {
         let step = usize::try_from(u32::from(ch)).ok()?;
         let distance = step.checked_sub(previous)?.checked_mul(length)?;
         let delta = distance.checked_add(position)?.checked_sub(cursor)?;
-        let damped = delta.div_euclid(if index == 0 { 700 } else { 2 });
-        let scaled = damped.checked_add(damped.div_euclid(length))?;
-        bias = emit(&mut output, delta, bias, scaled)?;
+        emit(&mut output, delta, bias)?;
+        bias = adapt(delta, length, index == 0)?;
         previous = step;
         cursor = position.checked_add(1)?;
     }
     Some(output)
 }
 
-fn emit(buf: &mut String, mut value: usize, bias: usize, mut scaled: usize) -> Option<usize> {
-    let digits = b"abcdefghijklmnopqrstuvwxyz0123456789";
+fn emit(buf: &mut String, mut value: usize, bias: usize) -> Option<()> {
     let mut weight = 36_usize;
     loop {
         let threshold = weight.saturating_sub(bias).clamp(1, 26);
         let Some(rest) = value.checked_sub(threshold) else {
-            buf.push(char::from(*digits.get(value)?));
-            break;
+            buf.push(char::from(*DIGITS.as_bytes().get(value)?));
+            return Some(());
         };
         let radix = 36_usize.checked_sub(threshold)?;
         let digit = threshold.checked_add(rest.rem_euclid(radix))?;
-        buf.push(char::from(*digits.get(digit)?));
+        buf.push(char::from(*DIGITS.as_bytes().get(digit)?));
         value = rest.div_euclid(radix);
         weight = weight.checked_add(36)?;
     }
+}
+
+fn adapt(delta: usize, length: usize, first: bool) -> Option<usize> {
+    let damped = delta.div_euclid(if first { 700 } else { 2 });
+    let mut scaled = damped.checked_add(damped.div_euclid(length))?;
     let mut base = 0_usize;
     while scaled > 455 {
         scaled = scaled.div_euclid(35);

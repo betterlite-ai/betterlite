@@ -11,6 +11,7 @@ use rstest::rstest;
 use secrecy::ExposeSecret as _;
 use url::Url;
 
+use self::Outcome::Use;
 use crate::loader::ConfigLoader;
 use crate::proxy::bypass::endpoint::httpx_settings;
 use crate::proxy::bypass::resolve_httpx;
@@ -502,6 +503,9 @@ fn httpx_mount_priority() {
     assert_eq!(primary.partial_cmp(fallback), Some(Ordering::Greater));
 }
 
+const HTTP: Scheme = Scheme::Http;
+const HTTPS: Scheme = Scheme::Https;
+
 #[derive(Clone, Copy)]
 enum Outcome {
     Use(&'static str, u16, Scheme),
@@ -512,23 +516,13 @@ enum Outcome {
 }
 
 #[rstest]
-#[case::bare(
-    "ALL_PROXY",
-    "https",
-    "proxy.example",
-    Outcome::Use("proxy.example", 80, Scheme::Http)
-)]
-#[case::short_ipv4(
-    "HTTPS_PROXY",
-    "https",
-    "http://127.1:8080",
-    Outcome::Use("127.1", 8080, Scheme::Http)
-)]
+#[case::bare("ALL_PROXY", "https", "proxy.example", Use("proxy.example", 80, HTTP))]
+#[case::short_ipv4("HTTPS_PROXY", "https", "http://127.1:8080", Use("127.1", 8080, HTTP))]
 #[case::ipv4(
     "HTTP_PROXY",
     "http",
     "http://127.0.0.1:8080",
-    Outcome::Use("127.0.0.1", 8080, Scheme::Http)
+    Use("127.0.0.1", 8080, HTTP)
 )]
 #[case::leading_zero("HTTPS_PROXY", "https", "https://127.0.0.01", Outcome::Reject)]
 #[case::over_octet("HTTP_PROXY", "https", "http://256.0.0.1", Outcome::Reject)]
@@ -536,7 +530,7 @@ enum Outcome {
     "HTTP_PROXY",
     "http",
     "http://127\u{3002}0\u{3002}0\u{3002}01:3128",
-    Outcome::Use("127.0.0.01", 3128, Scheme::Http)
+    Use("127.0.0.01", 3128, HTTP)
 )]
 #[case::copy_ipv4(
     "HTTP_PROXY",
@@ -554,38 +548,38 @@ enum Outcome {
     "HTTP_PROXY",
     "http",
     "http://proxy host:8080",
-    Outcome::Use("proxy%20host", 8080, Scheme::Http)
+    Use("proxy%20host", 8080, HTTP)
 )]
 #[case::braces(
     "HTTP_PROXY",
     "http",
     "http://proxy{test}.example:8080",
-    Outcome::Use("proxy{test}.example", 8080, Scheme::Http)
+    Use("proxy{test}.example", 8080, HTTP)
 )]
 #[case::rtl_sibling(
     "HTTP_PROXY",
     "http",
     "http://3proxy.\u{645}\u{62b}\u{627}\u{644}:8080",
-    Outcome::Use("3proxy.xn--mgbh0fb", 8080, Scheme::Http)
+    Use("3proxy.xn--mgbh0fb", 8080, HTTP)
 )]
 #[case::unknown_bidi("HTTP_PROXY", "https", "http://\u{088f}.example", Outcome::Reject)]
 #[case::root_dot(
     "ALL_PROXY",
     "https",
     "https://B\u{dc}CHER.example.",
-    Outcome::Use("xn--bcher-kva.example.", 443, Scheme::Https)
+    Use("xn--bcher-kva.example.", 443, HTTPS)
 )]
 #[case::mixed_labels(
     "ALL_PROXY",
     "http",
     "https://xn--bcher-kva.\u{4f8b}\u{5b50}",
-    Outcome::Use("xn--bcher-kva.xn--fsqu00a", 443, Scheme::Https)
+    Use("xn--bcher-kva.xn--fsqu00a", 443, HTTPS)
 )]
 #[case::han_zero(
     "HTTPS_PROXY",
     "https",
     "https://\u{3007}.example",
-    Outcome::Use("xn--w6j.example", 443, Scheme::Https)
+    Use("xn--w6j.example", 443, HTTPS)
 )]
 #[case::tatweel(
     "HTTPS_PROXY",
@@ -597,7 +591,7 @@ enum Outcome {
     "HTTPS_PROXY",
     "https",
     "https://l\u{b7}l.example",
-    Outcome::Use("xn--ll-0ea.example", 443, Scheme::Https)
+    Use("xn--ll-0ea.example", 443, HTTPS)
 )]
 #[case::wrong_context("HTTP_PROXY", "https", "http://a\u{b7}b.example", Outcome::Reject)]
 #[case::fullwidth("ALL_PROXY", "https", "https://\u{ff50}roxy.example", Outcome::Reject)]
@@ -606,25 +600,25 @@ enum Outcome {
     "HTTPS_PROXY",
     "https",
     "https://DOMAIN\\alice:pw@proxy.example:8443",
-    Outcome::Use("proxy.example", 8443, Scheme::Https)
+    Use("proxy.example", 8443, HTTPS)
 )]
 #[case::last_at(
     "ALL_PROXY",
     "https",
     "https://us@er:pw:1@proxy.example/a@host:bad",
-    Outcome::Use("proxy.example", 443, Scheme::Https)
+    Use("proxy.example", 443, HTTPS)
 )]
 #[case::lossy(
     "ALL_PROXY",
     "http",
     "https://user:%FF@proxy.example",
-    Outcome::Use("proxy.example", 443, Scheme::Https)
+    Use("proxy.example", 443, HTTPS)
 )]
 #[case::signed_port(
     "HTTPS_PROXY",
     "https",
     "https://proxy.example:+8443",
-    Outcome::Use("proxy.example", 8443, Scheme::Https)
+    Use("proxy.example", 8443, HTTPS)
 )]
 #[case::wide_port("HTTP_PROXY", "https", "http://proxy.example:99999", Outcome::Deferred)]
 #[case::empty_host("HTTP_PROXY", "https", "http://:8080", Outcome::Deferred)]
@@ -635,14 +629,14 @@ enum Outcome {
     "HTTPS_PROXY",
     "https",
     "https://proxy.example/{N}",
-    Outcome::Use("proxy.example", 443, Scheme::Https)
+    Use("proxy.example", 443, HTTPS)
 )]
 #[case::url_long("HTTPS_PROXY", "https", "https://proxy.example/{N}a", Outcome::Reject)]
 #[case::path_no_copy(
     "HTTPS_PROXY",
     "https",
     "https://proxy.example/{P}",
-    Outcome::Use("proxy.example", 443, Scheme::Https)
+    Use("proxy.example", 443, HTTPS)
 )]
 #[case::path_long(
     "HTTPS_PROXY",
@@ -660,14 +654,14 @@ enum Outcome {
     "HTTPS_PROXY",
     "https",
     "https://u:p@proxy.example/{P}/..",
-    Outcome::Use("proxy.example", 443, Scheme::Https)
+    Use("proxy.example", 443, HTTPS)
 )]
 #[case::user_long("HTTPS_PROXY", "https", "https://{P}@proxy.example", Outcome::Reject)]
 #[case::authority_limit(
     "HTTPS_PROXY",
     "https",
     "https://{L}ab@proxy.example",
-    Outcome::Use("proxy.example", 443, Scheme::Https)
+    Use("proxy.example", 443, HTTPS)
 )]
 #[case::authority_long(
     "HTTPS_PROXY",
@@ -679,7 +673,7 @@ enum Outcome {
     "HTTPS_PROXY",
     "https",
     "https://{L}ab@proxy.example:443",
-    Outcome::Use("proxy.example", 443, Scheme::Https)
+    Use("proxy.example", 443, HTTPS)
 )]
 #[case::uppercase_port(
     "HTTPS_PROXY",
@@ -691,25 +685,25 @@ enum Outcome {
     "HTTPS_PROXY",
     "https",
     "HTTPS://{L}ab@proxy.example",
-    Outcome::Use("proxy.example", 443, Scheme::Https)
+    Use("proxy.example", 443, HTTPS)
 )]
 #[case::ipv6_spelling(
     "HTTP_PROXY",
     "http",
     "http://[0:0:0:0:0:0:0:1]:3128",
-    Outcome::Use("[0:0:0:0:0:0:0:1]", 3128, Scheme::Http)
+    Use("[0:0:0:0:0:0:0:1]", 3128, HTTP)
 )]
 #[case::scope(
     "HTTPS_PROXY",
     "https",
     "http://[fe80::1%eth0]:3128",
-    Outcome::Use("[fe80::1%eth0]", 3128, Scheme::Http)
+    Use("[fe80::1%eth0]", 3128, HTTP)
 )]
 #[case::tls_scope(
     "HTTPS_PROXY",
     "https",
     "https://[fe80::1%eth0]:3128",
-    Outcome::Use("[fe80::1%eth0]", 3128, Scheme::Https)
+    Use("[fe80::1%eth0]", 3128, HTTPS)
 )]
 #[case::unicode_scope(
     "HTTP_PROXY",
@@ -728,80 +722,45 @@ enum Outcome {
     "HTTP_PROXY",
     "http",
     "http://{L}abcdefg@[::1%a^]",
-    Outcome::Use("[::1%a^]", 80, Scheme::Http)
+    Use("[::1%a^]", 80, HTTP)
 )]
 #[case::scope_long("HTTP_PROXY", "http", "http://{L}abcdefgh@[::1%a^]", Outcome::Reject)]
-#[case::port_max(
-    "HTTP_PROXY",
-    "http",
-    "proxy:65535",
-    Outcome::Use("proxy", u16::MAX, Scheme::Http)
-)]
-#[case::port_zero(
-    "HTTP_PROXY",
-    "http",
-    "proxy:0",
-    Outcome::Use("proxy", 0, Scheme::Http)
-)]
-#[case::empty_port(
-    "ALL_PROXY",
-    "http",
-    "https://proxy:",
-    Outcome::Use("proxy", 443, Scheme::Https)
-)]
+#[case::port_max("HTTP_PROXY", "http", "proxy:65535", Use("proxy", u16::MAX, HTTP))]
+#[case::port_zero("HTTP_PROXY", "http", "proxy:0", Use("proxy", 0, HTTP))]
+#[case::empty_port("ALL_PROXY", "http", "https://proxy:", Use("proxy", 443, HTTPS))]
 #[case::negative("HTTP_PROXY", "https", "http://proxy:-1", Outcome::Deferred)]
-#[case::unicode_port(
-    "ALL_PROXY",
-    "http",
-    "proxy: +\u{668}_0 ",
-    Outcome::Use("proxy", 80, Scheme::Http)
-)]
+#[case::unicode_port("ALL_PROXY", "http", "proxy: +\u{668}_0 ", Use("proxy", 80, HTTP))]
 #[case::control_tail("ALL_PROXY", "http", "proxy/p#\u{7f}", Outcome::Reject)]
-#[case::raw_ascii(
-    "ALL_PROXY",
-    "http",
-    "XN--BAD.%61",
-    Outcome::Use("xn--bad.%61", 80, Scheme::Http)
-)]
-#[case::no_credentials(
-    "ALL_PROXY",
-    "http",
-    "http://:@proxy/{P}",
-    Outcome::Use("proxy", 80, Scheme::Http)
-)]
+#[case::raw_ascii("ALL_PROXY", "http", "XN--BAD.%61", Use("xn--bad.%61", 80, HTTP))]
+#[case::no_credentials("ALL_PROXY", "http", "http://:@proxy/{P}", Use("proxy", 80, HTTP))]
 #[case::empty_user("ALL_PROXY", "http", "http://:pw@proxy/{P}", Outcome::Reject)]
 #[case::query_limit(
     "HTTP_PROXY",
     "http",
     "u@proxy?{L}abcdefghijklmnop",
-    Outcome::Use("proxy", 80, Scheme::Http)
+    Use("proxy", 80, HTTP)
 )]
 #[case::query_long("HTTP_PROXY", "http", "u@proxy?{L}abcdefghijklmno<", Outcome::Reject)]
 #[case::fragment_limit(
     "HTTP_PROXY",
     "http",
     "u@proxy#{L}abcdefghijklmnop",
-    Outcome::Use("proxy", 80, Scheme::Http)
+    Use("proxy", 80, HTTP)
 )]
 #[case::fragment_long("HTTP_PROXY", "http", "u@proxy#{L}abcdefghijklmno`", Outcome::Reject)]
 #[case::path_limit(
     "HTTP_PROXY",
     "http",
     "u@proxy/{L}abcdefghijklmno",
-    Outcome::Use("proxy", 80, Scheme::Http)
+    Use("proxy", 80, HTTP)
 )]
 #[case::path_long_one("HTTP_PROXY", "http", "u@proxy/{L}abcdefghijklmnop", Outcome::Reject)]
-#[case::empty_root(
-    "HTTP_PROXY",
-    "http",
-    "u@proxy/../../{P}/./..",
-    Outcome::Use("proxy", 80, Scheme::Http)
-)]
+#[case::empty_root("HTTP_PROXY", "http", "u@proxy/../../{P}/./..", Use("proxy", 80, HTTP))]
 #[case::http_default(
     "HTTP_PROXY",
     "http",
     "http://{L}ab@proxy.example:80",
-    Outcome::Use("proxy.example", 80, Scheme::Http)
+    Use("proxy.example", 80, HTTP)
 )]
 #[case::port_counts("HTTP_PROXY", "http", "http://{L}ab@proxy.example:81", Outcome::Reject)]
 #[case::port_digits("HTTP_PROXY", "http", "http://{L}@proxy.example:81", Outcome::Reject)]
@@ -815,27 +774,12 @@ enum Outcome {
     "HTTP_PROXY",
     "http",
     "{L}@proxy.example:+0_1",
-    Outcome::Use("proxy.example", 1, Scheme::Http)
+    Use("proxy.example", 1, HTTP)
 )]
 #[case::negative_sign("HTTP_PROXY", "http", "{L}@proxy.example:-1", Outcome::Reject)]
-#[case::empty_user_password(
-    "HTTP_PROXY",
-    "http",
-    "http://:@proxy",
-    Outcome::Use("proxy", 80, Scheme::Http)
-)]
-#[case::raw_escapes(
-    "HTTP_PROXY",
-    "http",
-    "http://x<^>y",
-    Outcome::Use("x%3C%5E%3Ey", 80, Scheme::Http)
-)]
-#[case::copy_escapes(
-    "HTTP_PROXY",
-    "http",
-    "http://u@x<^>y",
-    Outcome::Use("x%3c%5e%3ey", 80, Scheme::Http)
-)]
+#[case::empty_user_password("HTTP_PROXY", "http", "http://:@proxy", Use("proxy", 80, HTTP))]
+#[case::raw_escapes("HTTP_PROXY", "http", "http://x<^>y", Use("x%3C%5E%3Ey", 80, HTTP))]
+#[case::copy_escapes("HTTP_PROXY", "http", "http://u@x<^>y", Use("x%3c%5e%3ey", 80, HTTP))]
 #[case::encoded_user("HTTP_PROXY", "http", "http://{L}@ab@proxy.example", Outcome::Reject)]
 #[case::large_port(
     "HTTP_PROXY",
@@ -844,24 +788,14 @@ enum Outcome {
     Outcome::Reject
 )]
 #[case::encoded_host("HTTP_PROXY", "http", "http://{L}ab@prox .example", Outcome::Reject)]
-#[case::query_at(
-    "ALL_PROXY",
-    "http",
-    "u@HOST?url=@other:bad",
-    Outcome::Use("host", 80, Scheme::Http)
-)]
-#[case::fragment_at(
-    "ALL_PROXY",
-    "http",
-    "host#@other:bad",
-    Outcome::Use("host", 80, Scheme::Http)
-)]
+#[case::query_at("ALL_PROXY", "http", "u@HOST?url=@other:bad", Use("host", 80, HTTP))]
+#[case::fragment_at("ALL_PROXY", "http", "host#@other:bad", Use("host", 80, HTTP))]
 #[case::unknown_scheme("HTTP_PROXY", "https", "ftp://proxy", Outcome::Unsupported)]
 #[case::bidi_mark(
     "HTTP_PROXY",
     "http",
     "http://\u{05d0}\u{1b3a}.example:8080",
-    Outcome::Use("xn--4db870i.example", 8080, Scheme::Http)
+    Use("xn--4db870i.example", 8080, HTTP)
 )]
 #[case::bidi_unused(
     "HTTP_PROXY",
@@ -873,13 +807,13 @@ enum Outcome {
     "ALL_PROXY",
     "http",
     "\u{5d0}\u{1b3a}\u{1b3c}\u{1b42}\u{1171e}",
-    Outcome::Use("xn--4db870igay49433a", 80, Scheme::Http)
+    Use("xn--4db870igay49433a", 80, HTTP)
 )]
 #[case::bidi_repeat(
     "ALL_PROXY",
     "https",
     "\u{5d0}\u{1b3a}-0\u{1b3a}",
-    Outcome::Use("xn---0-uld240tca", 80, Scheme::Http)
+    Use("xn---0-uld240tca", 80, HTTP)
 )]
 #[case::bidi_non_nfc("HTTP_PROXY", "http", "\u{5d0}\u{1b3a}\u{1b35}", Outcome::Reject)]
 #[case::bidi_latin("HTTP_PROXY", "http", "\u{5d0}\u{1b3a}a", Outcome::Reject)]
@@ -887,8 +821,44 @@ enum Outcome {
     "HTTP_PROXY",
     "http",
     "\u{5d0}\u{5d1}\u{687}\u{1b3a}",
-    Outcome::Use("xn--4dbc06cm67d", 80, Scheme::Http)
+    Use("xn--4dbc06cm67d", 80, HTTP)
 )]
+#[case::encoded_bidi(
+    "HTTP_PROXY",
+    "http",
+    "http://xn--4db870i\u{3002}example:8080",
+    Use("xn--4db870i.example", 8080, HTTP)
+)]
+#[case::encoded_unused(
+    "HTTP_PROXY",
+    "https",
+    "http://xn--4db870i\u{3002}example:8080",
+    Outcome::Ignore
+)]
+#[case::encoded_repeated(
+    "HTTP_PROXY",
+    "http",
+    "xn---0-uld240tca\u{3002}example",
+    Use("xn---0-uld240tca.example", 80, HTTP)
+)]
+#[case::encoded_multiple(
+    "HTTP_PROXY",
+    "http",
+    "xn--4db870igay49433a\u{3002}example",
+    Use("xn--4db870igay49433a.example", 80, HTTP)
+)]
+#[case::noncanonical("HTTP_PROXY", "https", "xn---4db870i\u{3002}example", Outcome::Reject)]
+#[case::encoded_latin("HTTP_PROXY", "https", "xn--a-zhc065n\u{3002}example", Outcome::Reject)]
+#[case::unsupported_port("HTTP_PROXY", "https", "ftp://proxy:bad", Outcome::Reject)]
+#[case::unsupported_host("HTTP_PROXY", "https", "ftp://256.0.0.1", Outcome::Reject)]
+#[case::unsupported_wide("HTTP_PROXY", "https", "ftp://proxy:99999", Outcome::Unsupported)]
+#[case::unsupported_no_copy(
+    "HTTP_PROXY",
+    "https",
+    "ftp://u@127\u{3002}0\u{3002}0\u{3002}01",
+    Outcome::Unsupported
+)]
+#[case::numeric_dot("HTTP_PROXY", "http", "http://127.1.:8080", Use("127.1.", 8080, HTTP))]
 fn httpx_proxy_url(
     #[case] variable: &str,
     #[case] target: &str,
@@ -904,7 +874,7 @@ fn httpx_proxy_url(
     let policy = resolve_httpx(&BTreeMap::from([(variable.to_owned(), proxy)]));
     let route = policy.route(&Url::parse(&format!("{target}://{AUTH}")).unwrap());
     match expected {
-        Outcome::Use(host, port, scheme) => {
+        Use(host, port, scheme) => {
             let Some(ProxyRoute::Forward(server)) = route else {
                 panic!("expected a forward route");
             };
