@@ -9,7 +9,7 @@ use lru::LruCache;
 use super::auth::{MonotonicClock, WorkloadIdentityAuth};
 use super::config::{OpenAiWorkloadIdentityConfig, SdkCapability};
 use super::error::WorkloadIdentityError;
-use super::transport::{WorkloadIdentityTransport, replay_copy, send_authorized};
+use super::transport::{WorkloadIdentityTransport, send_authorized};
 
 // functools.lru_cache(maxsize=16)
 pub const AUTH_CACHE_ENTRIES: usize = 16;
@@ -77,7 +77,7 @@ impl<T: WorkloadIdentityTransport> WorkloadIdentityCredentials<T> {
         };
         let auth = self.workload_identity_auth(identity)?;
         let token = auth.get_token().await?;
-        let response = send_authorized(provider, replay_copy(&request), &token).await?;
+        let response = send_authorized(provider, request.clone(), &token).await?;
         if response.status != 401 {
             return Ok(response);
         }

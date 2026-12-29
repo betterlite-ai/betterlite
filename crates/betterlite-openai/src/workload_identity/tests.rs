@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_http::proxy::UpstreamResponse;
-use betterlite_http::proxy::multipart::MultipartPart;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use futures_util::FutureExt as _;
@@ -19,7 +18,6 @@ use url::Url;
 use self::support::{Fixture, Script, answer, token_reply};
 use super::error::WorkloadIdentityError;
 use super::exchange::token_from_response;
-use super::transport::replay_copy;
 
 mod support;
 
@@ -200,30 +198,6 @@ async fn replay_once(#[case] status: u16) {
 }
 
 #[rstest]
-#[case::empty(RequestBody::Empty)]
-#[case::bytes(RequestBody::Bytes {
-    content_type: HeaderValue::from_static("text/plain"),
-    data: b"content".to_vec(),
-})]
-#[case::multipart(RequestBody::Multipart {
-    boundary: "unique".to_owned(),
-    parts: vec![MultipartPart {
-        name: "input".to_owned(),
-        file_name: None,
-        content_type: None,
-        data: b"text".to_vec(),
-    }],
-})]
-fn replay_body(#[case] body: RequestBody) {
-    let mut original = moderation();
-    original.body = body;
-    let copy = replay_copy(&original).into_http().unwrap();
-    let encoded = original.into_http().unwrap();
-    assert_eq!(encoded.headers(), copy.headers());
-    assert_eq!(encoded.body(), copy.body());
-}
-
-#[rstest]
 #[case::success(true, &[PLACEHOLDER], 200, 1)]
 #[case::forbidden(true, &[PLACEHOLDER], 403, 1)]
 #[case::static_key(true, &["Bearer explicit"], 401, 0)]
@@ -242,7 +216,7 @@ async fn no_auth_replay(
     let provider = Script::replying(vec![answer(status, "{}")]);
     let mut request = moderation();
     request.headers.remove(AUTHORIZATION);
-    for value in headers {
+    for &value in headers {
         request
             .headers
             .append(AUTHORIZATION, HeaderValue::from_static(value));
