@@ -26,10 +26,10 @@ use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::openapi_tools::tool::{OpenApiTool, OpenApiToolConfig};
 use betterlite_mcp::openapi_tools::transport::{OpenApiTransport, ProxiedTransport};
 use betterlite_mcp::registry::servers::{ServerRegistry, SharedRegistry};
-use betterlite_mcp::registry_reload::cleanup::{Registrations, server_names};
+use betterlite_mcp::registry_reload::cleanup::server_names;
 use betterlite_mcp::registry_reload::ports::{
-    CacheInvalidator, ServerRows, ServerTools, SharedToolOwners, StagedTools, ToolChange,
-    ToolListError, ToolLister, ToolRegistrySink,
+    CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, StagedTools,
+    ToolChange, ToolListError, ToolLister, ToolRegistrySink,
 };
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::server_utils::prefixes::PrefixPolicy;
@@ -146,7 +146,7 @@ impl MetadataFetcher for HttpMetadataFetcher {
 // the registry's OpenAPI tools call out through the shared proxied client, and their owners land in the one tool name map
 #[derive(Clone)]
 pub struct RegistryToolSink {
-    pub(super) registrations: Arc<Mutex<Registrations>>,
+    pub(super) registrations: SharedRegistrations,
     pub(super) batch: Arc<Mutex<StagedTools>>,
     pub(super) servers: SharedRegistry,
     pub(super) policy: PrefixPolicy,
@@ -224,12 +224,8 @@ impl ToolRegistrySink for RegistryToolSink {
         })
     }
 
-    fn revision(&self) -> Arc<()> {
-        let held = self
-            .registrations
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(&held.revision)
+    fn registrations(&self) -> &SharedRegistrations {
+        &self.registrations
     }
 
     fn publish_tools(&self, change: ToolChange, owners: &SharedToolOwners) {

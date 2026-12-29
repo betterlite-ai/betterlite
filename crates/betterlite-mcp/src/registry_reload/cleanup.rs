@@ -8,8 +8,8 @@ use indexmap::IndexMap;
 use super::RegistryMutator;
 use super::error::MutationError;
 use super::ports::{
-    CacheInvalidator, Names, ServerNames, ServerRows, SharedToolOwners, StagedTools, ToolChange,
-    ToolLister, ToolRegistrySink,
+    CacheInvalidator, Names, ServerNames, ServerRows, SharedRegistrations, SharedToolOwners,
+    StagedTools, ToolChange, ToolLister, ToolRegistrySink,
 };
 use super::registration::{Source, Visible};
 use super::reload::RegistryReload as _;
@@ -125,6 +125,17 @@ fn remove_tool_owners(store: &SharedToolOwners, owned: &BTreeSet<String>) {
         .retain(|_tool_name, mapped| !owned.contains(&mapped.replace(' ', "_")));
 }
 
+pub(super) fn reserve_reload(store: &SharedRegistrations) -> Arc<()> {
+    let mut held = store.lock().unwrap_or_else(PoisonError::into_inner);
+    held.revision = Arc::default();
+    Arc::clone(&held.revision)
+}
+
+pub(super) fn superseded(store: &SharedRegistrations, revision: &Arc<()>) -> bool {
+    let held = store.lock().unwrap_or_else(PoisonError::into_inner);
+    !Arc::ptr_eq(revision, &held.revision)
+}
+
 #[derive(Default)]
 pub struct Registrations {
     pub revision: Arc<()>,
@@ -140,7 +151,6 @@ impl Registrations {
         registry: &ToolRegistry,
         owners: &mut ToolOwners,
     ) {
-        self.revision = Arc::default();
         let mut previous = self.visible();
         let configuring = matches!(change, ToolChange::Configure(_, _));
         match change {
@@ -153,11 +163,13 @@ impl Registrations {
                 self.names = names;
             }
             ToolChange::Install(id, tools, names) => {
+                self.revision = Arc::default();
                 self.database.shift_remove(&id);
                 self.database.insert(id, tools);
                 self.names = names;
             }
             ToolChange::Remove { id, names } => {
+                self.revision = Arc::default();
                 previous.known.extend(names);
                 self.database.shift_remove(&id);
                 self.names.database.shift_remove(&id);

@@ -117,13 +117,13 @@ impl ServerRows for FakeRows {
 
 #[derive(Default)]
 struct SinkState {
-    registrations: Registrations,
     owners: BTreeMap<String, String>,
     rebuilds: usize,
 }
 
 #[derive(Default)]
 struct FakeSink {
+    registrations: SharedRegistrations,
     registry: ToolRegistry,
     state: Mutex<SinkState>,
 }
@@ -182,7 +182,7 @@ impl OpenApiToolSink for FakeSink {
 use std::pin::Pin;
 
 use super::cleanup::Registrations;
-use super::ports::{ServerTools, ToolChange};
+use super::ports::{ServerTools, SharedRegistrations, ToolChange};
 use crate::openapi_tools::output::OpenApiToolOutput;
 use crate::openapi_tools::request_headers::OpenApiCallContext;
 use crate::tool_registry::handler::{LocalTool, ToolHandler, ToolHandlerError};
@@ -217,17 +217,15 @@ impl ToolRegistrySink for FakeSink {
         })
     }
 
-    fn revision(&self) -> Arc<()> {
-        Arc::clone(&self.state.lock().unwrap().registrations.revision)
+    fn registrations(&self) -> &SharedRegistrations {
+        &self.registrations
     }
 
     fn publish_tools(&self, change: ToolChange, owners: &SharedToolOwners) {
-        let mut state = self.state.lock().unwrap();
+        let mut entries = self.registrations.lock().unwrap();
         let mut held = owners.write().unwrap();
-        state
-            .registrations
-            .publish(change, &self.registry, &mut held);
-        state.owners.clone_from(&held.mapping);
+        entries.publish(change, &self.registry, &mut held);
+        self.state.lock().unwrap().owners.clone_from(&held.mapping);
     }
 }
 

@@ -7,7 +7,7 @@ use betterlite_http::user_url::validate::Resolve;
 use chrono::{DateTime, NaiveDateTime, Utc};
 use indexmap::IndexMap;
 
-use super::cleanup::server_names;
+use super::cleanup::{reserve_reload, server_names, superseded};
 use super::error::MutationError;
 use super::hydrate::hydrate_config_servers;
 use super::owners::ToolOwnerInitialization as _;
@@ -84,8 +84,10 @@ where
     async fn reload(&self) -> Result<(), MutationError> {
         tracing::debug!("Loading MCP servers from database into registry...");
         self.instructions.clear();
-        let revision = self.tools.revision();
-        let previous = self.registry.read().await.db_servers.clone();
+        let held = self.registry.read().await;
+        let revision = reserve_reload(self.tools.registrations());
+        let previous = held.db_servers.clone();
+        drop(held);
         let rows = self.rows.find_active().await?;
         tracing::info!("Found {} MCP servers in database", rows.len());
         let mut staged = self.stage_rows(&rows, &previous).await;
@@ -196,8 +198,8 @@ where
         openapi_tools: StagedTools,
     ) {
         let mut held = self.registry.write().await;
-        // A newer publication can restore the same rows while this reload is fetching a spec.
-        if !Arc::ptr_eq(&revision, &self.tools.revision()) || held.db_servers != previous {
+        // A newer reload takes precedence even if its own spec fetch is still pending.
+        if superseded(self.tools.registrations(), &revision) || held.db_servers != previous {
             return;
         }
         for (server_id, server) in &previous {

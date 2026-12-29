@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::error::Error as StdError;
 use std::future::Future;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use betterlite_db::managed_resource_rows::mcp::McpServerTable;
 use betterlite_db::mcp::table_access::types::McpTableError;
@@ -10,6 +10,7 @@ use betterlite_prompts::arguments::json::Object;
 use indexmap::IndexMap;
 use thiserror::Error;
 
+use super::cleanup::Registrations;
 use crate::config_loader::ports::OpenApiToolSink;
 use crate::openapi_tools::tool::OpenApiToolConfig;
 use crate::registry::tool_owner::ToolOwners;
@@ -19,6 +20,7 @@ use crate::tools::schemas::McpTool;
 use crate::wire_compat::errors::UpstreamAuthError;
 
 pub type SharedToolOwners = Arc<RwLock<ToolOwners>>;
+pub type SharedRegistrations = Arc<Mutex<Registrations>>;
 
 pub trait ServerRows: Send + Sync {
     fn find_active(
@@ -34,7 +36,7 @@ pub trait ToolRegistrySink: OpenApiToolSink {
         input_schema: Object,
         config: OpenApiToolConfig,
     ) -> Arc<LocalTool>;
-    fn revision(&self) -> Arc<()>;
+    fn registrations(&self) -> &SharedRegistrations;
     fn publish_tools(&self, change: ToolChange, owners: &SharedToolOwners);
 }
 
