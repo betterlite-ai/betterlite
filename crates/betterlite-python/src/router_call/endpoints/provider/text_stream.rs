@@ -1,33 +1,37 @@
-use super::{
-    Answer, GenericError, GenericOutcome, Json, error::internal, relay::Relay,
-    response_usage::ResponseTokens, text_reply,
-};
+use super::response_usage::ResponseTokens;
+use super::{Answer, GenericError, GenericOutcome, Json, error::internal, relay::Relay};
 use crate::images::error::context;
 use crate::moderation::{session::TextSession, text::StreamBudget};
+use async_trait::async_trait;
 use betterlite_error::{
     dispatch::{DispatchInput, RawException, RawExceptionBody as ErrorBody, dispatch},
     error::{ErrorClass, class_message},
 };
+use betterlite_models::decisions::HiddenParams;
 use betterlite_openai::{
     chat::deployment::ChatDeployment,
-    text_completion_execution::{CompletionSend, http::open_stream, log::TracingCompletionLog},
-    text_completion_stream::shaped_chunk,
+    text_completion_execution::{
+        CompletionExecutor, CompletionSend, http::open_stream, log::TracingCompletionLog,
+    },
     text_completion_transport::{
         call::TextCompletionRequest,
         error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},
         sdk::SdkError,
-        stream::{StreamState, TEXT_COMPLETION_PROVIDER, next_chunk as read_chunk},
+        stream::{ReadLimits, StreamState, TEXT_COMPLETION_PROVIDER, next_chunk as read_chunk},
     },
 };
 use betterlite_redact::secret::Redactor;
 use betterlite_router::chat_stream_fallback::ports::mid_stream_failure;
 use betterlite_sdk::call_wrapper::response_headers::ResponseHeaders;
+use betterlite_sdk::router_call_contract::GenericStream;
 use betterlite_sdk::router_call_contract::error::FailureCause;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::{InvalidChunk, Shape};
 use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_tokenizer::count::request::Message;
-use std::{cell::Cell, sync::Arc};
+use futures_util::future::BoxFuture;
+use std::{cell::Cell, sync::Arc, time::Duration};
+use tokio::time::Instant;
 
 pub(super) struct Output {
     pub(super) complete: bool,
@@ -153,34 +157,107 @@ pub(super) async fn open(
         model: request.model.clone().unwrap_or_default(),
         redactor: session.redactor.clone(),
     };
+    if request.acompletion {
+        let selected = deployment.clone();
+        let executor =
+            CompletionExecutor::new(session.client.clone(), Arc::clone(&session.model_cost));
+        let pending = async move { send(&executor, &selected, request, output, errors).await };
+        let deferred = Deferred {
+            pending: Some(Box::pin(pending)),
+            active: None,
+        };
+        return Ok(GenericOutcome::Stream(Box::new(deferred)));
+    }
+    let stream = send(&session.executor, deployment, request, output, errors).await?;
+    Ok(GenericOutcome::Stream(Box::new(Relay::Text(stream))))
+}
+
+async fn send(
+    executor: &CompletionExecutor,
+    deployment: &ChatDeployment,
+    request: TextCompletionRequest,
+    output: Output,
+    errors: Errors,
+) -> Result<Box<TextStream>, GenericError> {
+    let timeout = Duration::try_from_secs_f64(request.timeout).ok();
+    let end = timeout.and_then(|time| Instant::now().checked_add(time));
+    let decoded = (!request.acompletion).then(Vec::new);
     let call = CompletionSend {
         deployment,
         request,
         streamed: true,
-        redactor: &session.redactor,
+        redactor: &errors.redactor,
         logger: &mut TracingCompletionLog,
     };
-    let pump = open_stream(&session.executor, call)
+    let mut pump = open_stream(executor, call)
         .await
         .map_err(|error| errors.send(error))?;
+    if decoded.is_none() {
+        let idle = executor.client.limits.read_timeout;
+        pump.limits = end.map(|deadline| ReadLimits { deadline, idle });
+    }
     let stream = TextStream {
         pump: Some(pump),
         output,
         errors,
         budget: StreamBudget::default(),
-        decoded: Vec::new(),
+        decoded,
+        first: true,
+        hidden: HiddenParams::new(),
         terminal: Cell::default(),
     };
-    let relay = Relay::Text(Box::new(stream));
-    Ok(GenericOutcome::Stream(Box::new(relay)))
+    Ok(Box::new(stream))
+}
+
+struct Deferred {
+    pending: Option<BoxFuture<'static, Result<Box<TextStream>, GenericError>>>,
+    active: Option<Box<TextStream>>,
+}
+
+#[async_trait]
+impl GenericStream for Deferred {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
+        if let Some(opening) = self.pending.take() {
+            self.active = Some(opening.await?);
+        }
+        match &mut self.active {
+            Some(wrapper) => wrapper.next_chunk().await,
+            None => Ok(None),
+        }
+    }
+    async fn close(&mut self) {
+        self.pending = None;
+        self.active = None;
+    }
+    fn chunks(&self) -> Option<Vec<Json>> {
+        // Even a failure on the first frame has wrapper history. An opening error has none.
+        let stream = self.active.as_ref()?;
+        Some(stream.terminal.take().into_iter().collect())
+    }
+    fn hidden_params(&self) -> HiddenParams {
+        self.active
+            .as_ref()
+            .map_or_else(HiddenParams::new, |stream| stream.hidden.clone())
+    }
+    fn has_buffered_provider_output(&self) -> bool {
+        false
+    }
+    fn messages(&self) -> Option<Vec<Json>> {
+        None
+    }
+    fn model(&self) -> Option<String> {
+        None
+    }
 }
 
 pub(in crate::router_call::endpoints) struct TextStream {
     pump: Option<StreamState<TextCompletionError>>,
     output: Output,
     errors: Errors,
-    budget: StreamBudget,
-    decoded: Vec<Chunk>,
+    pub(super) budget: StreamBudget,
+    decoded: Option<Vec<Chunk>>,
+    first: bool,
+    pub(super) hidden: HiddenParams,
     pub(super) terminal: Cell<Option<Json>>,
 }
 
@@ -189,24 +266,35 @@ impl TextStream {
         let Some(mut pump) = self.pump.take() else {
             return Ok(None);
         };
+        let mut report = None;
         while let Some(item) = read_chunk(&mut pump).await {
-            let chunk =
-                item.map_err(|error| self.errors.iteration(error, self.decoded.is_empty()))?;
-            let shaped = shaped_chunk(chunk, "").map_err(internal)?;
-            let text = serde_json::to_string(&shaped).map_err(internal)?;
-            self.budget.charge(text.len()).map_err(internal)?;
-            self.decoded
-                .push(serde_json::from_str(&text).map_err(internal)?);
+            let chunk = item.map_err(|error| self.errors.iteration(error, self.first))?;
+            if self.decoded.is_none() && chunk.usage.is_some() {
+                report = Some(chunk);
+                break;
+            }
+            self.first = false;
+            let text = self.encode(chunk)?;
+            if let Some(decoded) = &mut self.decoded {
+                decoded.push(serde_json::from_str(&text).map_err(internal)?);
+            }
             if !self.output.complete {
                 self.pump = Some(pump);
                 return serde_json::to_vec(&text).map(Some).map_err(internal);
             }
         }
-        let usage = pump.usage();
-        let answer =
-            text_reply::from_buffer(&mut self.decoded, &self.output, usage.as_ref()).await?;
-        let result = self.output.complete.then(|| serde_json::to_vec(&answer));
-        self.terminal.set(Some(answer));
+        let answer = self
+            .output
+            .assemble(pump, self.decoded.take(), &mut report)
+            .await?;
+        let result = if self.output.complete {
+            answer.as_ref().map(serde_json::to_vec)
+        } else if let Some(chunk) = report {
+            Some(serde_json::to_vec(&self.encode(chunk)?))
+        } else {
+            None
+        };
+        self.terminal.set(answer);
         result.transpose().map_err(internal)
     }
 }

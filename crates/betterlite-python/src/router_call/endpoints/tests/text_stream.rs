@@ -398,7 +398,10 @@ async fn endpoint_text_stream_cut(
 #[case::truncated(r#"data: {"error":{"message":"slow"#)]
 #[case::done("data: [DONE]\n\n")]
 #[tokio::test]
-async fn endpoint_text_stream_empty(#[case] body: &str) {
+async fn endpoint_text_stream_empty(
+    #[case] body: &str,
+    #[values(true, false)] include_usage: bool,
+) {
     Python::initialize();
     let server = serve(
         reply("200 OK", &[("content-type", "text/event-stream")], body),
@@ -406,22 +409,22 @@ async fn endpoint_text_stream_empty(#[case] body: &str) {
     )
     .unwrap();
     let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", server.address));
-    let args = r#"{"model":"g","prompt":"cat","stream":true}"#;
-    let (router, result) = run_async_text(assembly, args).await;
+    let options = if include_usage { SHOW_USAGE } else { "" };
+    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{options}}}"#);
+    let (router, result) = run_async_text(assembly, &args).await;
     let encoded = Python::attach(|py| result.unwrap().extract::<String>(py)).unwrap();
     let fields = arguments(&encoded);
     let Some(Json::List(items)) = fields.get("chunks") else {
         panic!("expected closing chunk")
     };
     let parsed = text_chunks(items);
-    let [closing] = parsed.as_slice() else {
-        panic!("expected one closing chunk")
-    };
+    assert_eq!(parsed.len(), if include_usage { 2 } else { 1 });
+    let closing = parsed.first().unwrap();
     assert_eq!(
         closing.choices.first().unwrap().finish_reason.as_deref(),
         Some("stop")
     );
-    assert!(closing.usage.is_none());
+    assert!(parsed.iter().all(|chunk| chunk.usage.is_none()));
     assert_no_text_attempt(&router).await;
     server.finish().unwrap();
 }
@@ -430,9 +433,49 @@ async fn endpoint_text_stream_empty(#[case] body: &str) {
 fn endpoint_text_stream_unread() {
     let (server, mut stream) = text_source(TEXT_DELTA);
     let runtime = get_runtime();
+    assert!(stream.chunks().is_none());
+    assert!(stream.hidden_params().is_empty());
+    assert!(!stream.has_buffered_provider_output());
+    assert!(stream.messages().is_none());
+    assert!(stream.model().is_none());
     runtime.block_on(stream.close());
     assert_eq!(runtime.block_on(stream.next_chunk()).unwrap(), None);
     assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_deadline() {
+    use futures_util::future::join;
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::TcpListener as AsyncListener;
+    use tokio::time::timeout;
+
+    Python::initialize();
+    let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{address}/v1"));
+    let args = r#"{"model":"g","prompt":"cat","stream":true,"timeout":1}"#;
+    let upstream = async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = [0_u8; 4096];
+        assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+        let body = text_stream_body("", false);
+        let headers = [("content-type", "text/event-stream")];
+        let mut response = reply("200 OK", &headers, &body);
+        response.truncate(
+            response
+                .len()
+                .checked_sub("data: [DONE]\n\n".len())
+                .unwrap(),
+        );
+        socket.write_all(&response).await.unwrap();
+        socket
+    };
+    let call = join(upstream, run_async_text(assembly, args));
+    let (_socket, (router, result)) = timeout(Duration::from_secs(10), call).await.unwrap();
+    let payload = text_error_payload(&result.unwrap_err(), "Request timed out");
+    assert_text_error(&payload, "Timeout", 408, "");
+    let _cooled = assert_attempt_counts(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
 }
 
 #[tokio::test]
@@ -626,6 +669,7 @@ fn text_usage_after_full_buffer() {
         chunks = chunks.checked_add(1).unwrap();
     }
     assert_eq!(chunks, 4096);
+    assert!(stream.hidden_params().contains_key("usage"));
     let records = stream.chunks().unwrap();
     let usage = object_field(records.first().unwrap(), "usage").unwrap();
     assert_eq!(

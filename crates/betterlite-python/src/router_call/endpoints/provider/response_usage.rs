@@ -18,8 +18,14 @@ use betterlite_core::api::responses_stream_primitives::decode::{
 };
 use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::Json;
+use betterlite_openai::text_completion_stream::shaped_chunk;
+use betterlite_openai::text_completion_transport::{
+    error::TextCompletionError, stream::StreamState,
+};
 use betterlite_sdk::router_call_contract::GenericOutcome;
+use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter as _;
+use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_tokenizer::count::Counter;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::{Message, MessageContent, Part};
@@ -29,9 +35,57 @@ use betterlite_tokenizer::image::geometry::high_detail_upper_bound;
 use betterlite_tokenizer::image::settings::Settings;
 use betterlite_tokenizer::image::tokens::{DEFAULT_BASE_TOKENS, Mode, calculate_img_tokens};
 
-use super::relay::Relay;
+use super::{
+    GenericError, convert,
+    error::internal,
+    relay::Relay,
+    text_reply,
+    text_stream::{Output, TextStream},
+};
 use crate::completion::setup::runtime_config;
 use crate::responses::session::SessionState;
+
+impl TextStream {
+    pub(super) fn encode(&mut self, chunk: StreamChunk) -> Result<String, GenericError> {
+        if !chunk.hidden_params.is_empty() {
+            self.hidden = convert(&chunk.hidden_params)?;
+        }
+        let shaped = shaped_chunk(chunk, "").map_err(internal)?;
+        let text = serde_json::to_string(&shaped).map_err(internal)?;
+        self.budget.charge(text.len()).map_err(internal)?;
+        Ok(text)
+    }
+}
+
+impl Output {
+    pub(super) async fn assemble(
+        &self,
+        pump: StreamState<TextCompletionError>,
+        blocking: Option<Vec<Chunk>>,
+        report: &mut Option<StreamChunk>,
+    ) -> Result<Option<Json>, GenericError> {
+        let usage = pump.usage();
+        let mut history = match blocking {
+            Some(decoded) => decoded,
+            None => pump
+                .into_history()
+                .iter()
+                .map(convert)
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        if history.is_empty() {
+            if let Some(chunk) = report {
+                chunk.usage = None;
+            }
+            return Ok(None);
+        }
+        let response = text_reply::from_buffer(&mut history, self, usage.as_ref()).await?;
+        if let Some(chunk) = report {
+            chunk.usage = object_field(&response, "usage").map(convert).transpose()?;
+        }
+        Ok(Some(response))
+    }
+}
 
 pub(super) struct ResponseTokens {
     pub(super) counter: Counter,
