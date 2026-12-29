@@ -176,16 +176,27 @@ impl CallbackState {
     fn register(
         &self,
         (setting, callback): &(CallbackSetting, String),
-        previous: Registration,
+        mut previous: Registration,
     ) -> Registration {
+        let name = CallbackName::from_name(callback);
+        if let (Some(CallbackName::Vantage), Some(vantage)) = (name, &self.vantage) {
+            // Name-based snapshots can mistake a same-name webhook for a displaced callback.
+            for &event in setting.events() {
+                let Some(identity) = vantage.publish(event) else {
+                    continue;
+                };
+                let list = match event {
+                    CallbackEvent::Success => CallbackList::SuccessCallback,
+                    CallbackEvent::Failure => CallbackList::FailureCallback,
+                };
+                previous.added.push((list, CallbackEntry::Logger(identity)));
+            }
+            return previous;
+        }
         let before = self.lists.entries();
-        if let Some(name) = CallbackName::from_name(callback) {
+        if name.is_some() {
             for event in setting.events() {
-                if let (CallbackName::Vantage, Some(vantage)) = (name, &self.vantage) {
-                    vantage.publish(*event);
-                } else {
-                    self.lists.add_custom_logger(callback, *event);
-                }
+                self.lists.add_custom_logger(callback, *event);
             }
         } else {
             self.lists.add_name(setting.existing_list(), callback);

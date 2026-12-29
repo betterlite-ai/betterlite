@@ -8,10 +8,10 @@ use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::finops::cloudzero::delivery::transport::{BillingTransport, Clock};
 use betterlite_logging::finops::focus::engine::ExportSettings;
 use betterlite_logging::focus_records::destinations::FocusTimeWindow;
-use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
+use betterlite_logging::registry::{CallbackRegistry, Registration};
 use betterlite_server_spend::finops::cloudzero_settings::is_cloudzero_setup;
 use betterlite_server_spend::finops::focus::export::{FocusEngineFactory, FocusExporter};
 use betterlite_server_spend::finops::mavvrik::export::MavvrikEngineFactory;
@@ -106,6 +106,7 @@ pub struct VantageEvents {
 pub(crate) struct VantageRegistration {
     events: VantageEvents,
     cached: Option<Instance>,
+    identity: CallbackIdentity,
     database: BTreeSet<CallbackEvent>,
 }
 
@@ -128,6 +129,11 @@ pub(crate) fn bind(
     VantageRegistration {
         events,
         cached,
+        // A YAML Vantage logger shares the name-only key used by server startup.
+        identity: CallbackIdentity {
+            class_name: VANTAGE_CALLBACK.to_owned(),
+            attributes: IndexMap::new(),
+        },
         database: BTreeSet::new(),
     }
 }
@@ -150,11 +156,15 @@ impl VantageRegistration {
             if lists.iter().any(|&list| loggers.has_registered_in(list)) {
                 continue;
             }
-            if self.cached.is_none() {
-                self.cached = (self.events.build)(env);
-            }
-            let Some(logger) = &self.cached else {
-                return false;
+            let logger = if let Some(existing) = &self.cached {
+                existing
+            } else {
+                let Some(created) = (self.events.build)(env) else {
+                    return false;
+                };
+                // A database logger can share its name with a YAML generic API webhook.
+                self.identity.attributes = created.registration_identity().attributes;
+                self.cached.insert(created)
             };
             for list in lists {
                 loggers.register(Arc::clone(logger), list);
@@ -174,17 +184,13 @@ impl VantageRegistration {
     }
 
     // The first sync precedes the server resolver. Leave YAML entries to server startup.
-    pub(crate) fn publish(&self, event: CallbackEvent) {
+    pub(crate) fn publish(&self, event: CallbackEvent) -> Option<CallbackIdentity> {
         if !self.database.contains(&event) {
-            return;
+            return None;
         }
         let list = match event {
             CallbackEvent::Success => CallbackList::Success,
             CallbackEvent::Failure => CallbackList::Failure,
-        };
-        let identity = CallbackIdentity {
-            class_name: VANTAGE_CALLBACK.to_owned(),
-            attributes: IndexMap::new(),
         };
         let sink = CallbackSink::Logger(Arc::new(VantageCallback));
         let mut registry = self
@@ -192,9 +198,14 @@ impl VantageRegistration {
             .registry
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        let registration = registry.register(identity, sink, list);
+        let registration = registry.register(self.identity.clone(), sink, list);
         drop(registry);
-        tracing::debug!(?registration, ?event, "Vantage callback registration");
+        match registration {
+            Registration::Registered => Some(self.identity.clone()),
+            Registration::AlreadyRegistered
+            | Registration::SkippedCapacity
+            | Registration::NotBuilt => None,
+        }
     }
 }
 
