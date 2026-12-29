@@ -70,7 +70,8 @@ pub(crate) fn merged_answer(
             prompt_tokens: i64::from(counts.prompt_tokens),
             completion_tokens: i64::from(counts.completion_tokens),
             total_tokens: i64::from(counts.total_tokens),
-            prompt_tokens_details: None,
+            prompt_tokens_details: serde_json::to_value(&counts.prompt_tokens_details)
+                .and_then(serde_json::from_value)?,
         }),
     };
     let Some(merged) = merge_with_api_result(Some(cached), &api, started, Utc::now())? else {
@@ -84,6 +85,7 @@ fn payload(vector: &EmbeddingVector) -> EmbeddingPayload {
     match vector {
         EmbeddingVector::Floats(values) => EmbeddingPayload::Vector(values.clone()),
         EmbeddingVector::Base64(text) => EmbeddingPayload::Text(text.clone()),
+        EmbeddingVector::Score(score) => EmbeddingPayload::Score(score.clone()),
     }
 }
 
@@ -98,6 +100,7 @@ pub(crate) fn client_answer(
         let embedding = match item.embedding {
             EmbeddingPayload::Vector(values) => EmbeddingVector::Floats(values),
             EmbeddingPayload::Text(text) => EmbeddingVector::Base64(text),
+            EmbeddingPayload::Score(score) => EmbeddingVector::Score(score),
         };
         records.push(EmbeddingRecord {
             object: EMBEDDING_OBJECT.to_owned(),
