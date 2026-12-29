@@ -52,8 +52,7 @@ impl Chat {
             }
             internal(error)
         })?;
-        let bytes = response.body_stream();
-        Ok(Self::wrap(model, &chat, bytes))
+        Ok(Self::wrap(model, &chat, response.body_stream()))
     }
 
     fn wrap(model: String, request: &ChatRequest, bytes: BodyStream) -> Self {

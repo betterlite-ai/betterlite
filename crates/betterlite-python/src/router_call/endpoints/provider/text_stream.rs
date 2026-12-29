@@ -188,7 +188,7 @@ pub(super) async fn open(
         errors,
         budget: StreamBudget::default(),
         decoded: (!lazy).then(Vec::new),
-        opened: false,
+        unread: true,
         exhaustion_pending: false,
         terminal: Cell::default(),
     });
@@ -244,8 +244,7 @@ impl GenericStream for TextStream {
         self.exhaustion_pending = false;
     }
     fn chunks(&self) -> Option<Vec<Json>> {
-        self.opened
-            .then(|| self.terminal.take().into_iter().collect())
+        (!self.unread).then(|| self.terminal.take().into_iter().collect())
     }
     fn hidden_params(&self) -> HiddenParams {
         HiddenParams::new()
@@ -275,7 +274,7 @@ pub(in crate::router_call::endpoints) struct TextStream {
     errors: Errors,
     budget: StreamBudget,
     decoded: Option<Vec<Chunk>>,
-    opened: bool,
+    unread: bool,
     exhaustion_pending: bool,
     pub(super) terminal: Cell<Option<Json>>,
 }

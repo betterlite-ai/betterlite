@@ -1,5 +1,5 @@
 use super::super::{GenericError, Json, convert, error::internal, text_reply};
-use super::{Output, Pump, TextStream, duration};
+use super::{Output, Pump, TextStream, duration, pricing::Pricing};
 use betterlite_logging::payload::response::object_field;
 use betterlite_openai::{
     text_completion_stream::shaped_chunk, text_completion_transport::stream::next_chunk,
@@ -16,13 +16,13 @@ impl Output {
         &self,
         rows: &[Chunk],
         now: i64,
-        logging: Option<&dyn StreamLogging>,
+        pricing: Option<&Pricing>,
     ) -> Result<Option<Json>, GenericError> {
         let request = Request {
             chunks: Some(rows),
             messages: self.prompt.as_deref(),
             count_prompt_tokens: None,
-            logging,
+            logging: pricing.map(|fee| -> &dyn StreamLogging { fee }),
             costs: &NoCosts,
             counter: &self.tokens.counter,
             metadata: None,
@@ -65,11 +65,8 @@ async fn finalize(
         for (row, record) in history.iter_mut().zip(records) {
             row.hidden_params = Some(JsonValue::Object(record.hidden_params));
         }
-        let logging = stream
-            .pricing
-            .as_ref()
-            .map(|fee| -> &dyn StreamLogging { fee });
-        stream.output.assemble(&history, now, logging).await?
+        let pricing = stream.pricing.as_ref();
+        stream.output.assemble(&history, now, pricing).await?
     };
     let usage = answer.as_ref().and_then(|body| object_field(body, "usage"));
     let result = if stream.output.complete {
@@ -93,7 +90,7 @@ async fn finalize(
 
 impl TextStream {
     async fn read_chunk(&mut self, pump: &mut Pump) -> Result<Option<StreamChunk>, GenericError> {
-        let first = !mem::replace(&mut self.opened, true);
+        let first = mem::take(&mut self.unread);
         duration::check(&self.errors, self.duration)?;
         match pump {
             Pump::Chat(chat) => chat.next().await,
