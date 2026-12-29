@@ -105,14 +105,17 @@ async fn studio_logging() {
         caller.video_generation(request, None, &tables.context(&snapshot), context),
         Ok(VideoGenerationWork::Pending(_))
     ));
-    for params in [&log.optional_params, &log.litellm_params] {
-        assert_eq!(
-            params["durationSeconds"],
-            Field::Number(Number::from(8_i64))
-        );
-        assert_eq!(params["aspectRatio"], Field::Text("16:9".to_owned()));
-        assert_eq!(params["resolution"], Field::Text("720p".to_owned()));
-        assert!(!params.contains_key("seconds"));
-        assert!(!params.contains_key("size"));
-    }
+    check_studio_log(&log.optional_params);
+    check_studio_log(&log.litellm_params);
+}
+
+fn check_studio_log(params: &Params) {
+    assert_eq!(
+        params["durationSeconds"],
+        Field::Number(Number::from(8_i64))
+    );
+    assert_eq!(params["aspectRatio"], Field::Text("16:9".to_owned()));
+    assert_eq!(params["resolution"], Field::Text("720p".to_owned()));
+    assert!(!params.contains_key("seconds"));
+    assert!(!params.contains_key("size"));
 }
