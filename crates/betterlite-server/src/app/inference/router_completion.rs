@@ -24,6 +24,7 @@ use chrono::Utc;
 use thiserror::Error;
 
 use self::assemble::parts;
+use self::chat_target::gigachat::DirectGigachat;
 use self::chat_target::{ChatTarget, Leg, LoggedTarget};
 use self::check_loggers::register_check_loggers;
 use self::settings::router_settings;
@@ -157,8 +158,10 @@ pub(crate) fn assemble_completion(
         Arc::clone(&seam.calls.executor.model_cost),
         Arc::clone(&state.azure_runtime.composition),
     ));
+    let gigachat = Arc::new(DirectGigachat::new(state, Arc::clone(&seam.calls)));
     let target = |leg| -> Arc<dyn CallTarget> {
         Arc::new(LoggedTarget {
+            gigachat: Arc::clone(&gigachat),
             picker: ChatTarget {
                 client: Arc::clone(&client),
                 rows: Arc::clone(&rows),

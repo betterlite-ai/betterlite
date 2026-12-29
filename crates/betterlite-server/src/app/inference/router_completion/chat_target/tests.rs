@@ -51,6 +51,7 @@ use indexmap::IndexMap;
 use rstest::rstest;
 use serde_json::Number;
 
+use super::gigachat::DirectGigachat;
 use super::{ChatTarget, Leg, LoggedTarget, exception_facts};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::completion_target::Client;
@@ -89,10 +90,11 @@ fn installed(address: SocketAddr) -> Arc<ServerState> {
     state
 }
 
-fn target(state: &ServerState) -> LoggedTarget {
+pub(super) fn target(state: &Arc<ServerState>) -> LoggedTarget {
     let seam = proxy_seam(state).unwrap();
     let exit = attempt_exit(state, &seam).unwrap();
     LoggedTarget {
+        gigachat: Arc::new(DirectGigachat::new(state, Arc::clone(&seam.calls))),
         failure: Arc::new(exit),
         picker: ChatTarget {
             client: Arc::new(Client::over_calls(state, seam.calls)),
