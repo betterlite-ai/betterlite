@@ -418,14 +418,14 @@ fn seeded_route() -> (Url, RedirectCookies, Url) {
 #[case::age_first("Max-Age=3600; Expires=1 Jan 1970", false)]
 #[case::age_last("Expires=1 Jan 1970; Max-Age=3600", false)]
 #[case::delete_future("Expires=1 Jan 9999; Max-Age=0", true)]
-fn first_valid_expiry(#[case] attributes: &str, #[case] deleted: bool) {
+fn first_valid_expiry(#[case] expiry: &str, #[case] deleted: bool) {
     let (url, mut jar, next) = seeded_route();
-    assert_eq!(jar.cookies(&next).unwrap(), "route=ok");
-    let update =
-        HeaderValue::try_from(format!("route=gone; Path=/; Port=9000; {attributes}")).unwrap();
+    jar.now = || OffsetDateTime::UNIX_EPOCH;
+    let original = jar.cookies(&next).unwrap();
+    assert_eq!(original, "route=ok");
+    let update = HeaderValue::try_from(format!("route=gone; Path=/; Port=9000; {expiry}")).unwrap();
     jar.set_cookies(&cookie_fields(&[update]), &url);
-    let expected = (!deleted).then(|| HeaderValue::from_static("route=ok"));
-    assert_eq!(jar.cookies(&next), expected);
+    assert_eq!(jar.cookies(&next), (!deleted).then_some(original));
 }
 
 #[test]
