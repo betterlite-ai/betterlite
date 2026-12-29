@@ -24,6 +24,7 @@ use super::request::{Selection, count};
 use super::selection::Picker;
 use super::{NativeRouterCatalog, build, checked, decode};
 use crate::completion::error::NativeError;
+mod indexes;
 mod support;
 use self::support::{
     Cooling, LimitDetails, admission_timeout, configured, fixture, initial_settings,
@@ -555,7 +556,8 @@ fn catalog_priority_settings() {
         let remove = r#"["model_group_alias",null]"#;
         let next = format!(r#"[{remove},["routing_groups",{conflict}]]"#);
         catalog.update_settings(&next).unwrap();
-        assert!(catalog.target.data.groups.is_priority_group("nick"));
+        let current = catalog.target.data.live.router.indexes_snapshot();
+        assert!(current.routing_groups.is_priority_group("nick"));
         catalog.update_settings(&update).unwrap();
         let shadow = ROW.replace("blue", "pool");
         catalog.add_deployment(&shadow).unwrap();
