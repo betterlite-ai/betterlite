@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use betterlite_redis::redis_client_factories::RedisClient;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
+use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use betterlite_redis::redis_connection_settings::model::nodes::ClusterNodeConfig;
 use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
 use betterlite_redis::redis_connection_settings::resolve::resolve_redis_kwargs;
@@ -132,7 +133,7 @@ async fn live_probe_follows_rotation() {
 }
 
 #[tokio::test]
-async fn live_rotation_does_not_reuse_the_old_clusters_connection() {
+async fn live_rotation_reuses_the_shared_client_until_eviction() {
     let (mut tasks, port) = working_cluster().await;
     let refused = RefusedPort::bind().unwrap();
     let working = seeds(port);
@@ -147,14 +148,34 @@ async fn live_rotation_does_not_reuse_the_old_clusters_connection() {
     );
     let previous = build_usage_redis(&config, &wire, &before).await.unwrap();
     assert!(previous.admin.ping(None).await.unwrap());
-    let (after, _rotated) = rotation(
+    let (after, rotated) = rotation(
         REDIS_CLUSTER_NODES,
-        &[None, first, first, first, last, last],
+        &[None, first, first, first, first, last, last, first],
     );
     let current = build_usage_redis(&config, &wire, &after).await.unwrap();
-    assert_ne!(previous.transport.cache_key, current.transport.cache_key);
+    let key = &current.transport.cache_key;
+    assert_eq!(previous.transport.cache_key, *key);
+    assert!(current.admin.ping(None).await.unwrap());
+    assert_eq!(
+        rotated.reads.lock().unwrap().as_slice(),
+        [REDIS_CLUSTER_NODES; 4]
+    );
+
+    wire.store.remove(key);
     current.admin.ping(None).await.unwrap_err();
-    assert!(previous.admin.ping(None).await.unwrap());
+    assert_eq!(
+        rotated.reads.lock().unwrap().as_slice(),
+        [REDIS_CLUSTER_NODES; 6]
+    );
+    wire.store.remove(key);
+    let ping = || current.admin.ping(None);
+    let (left, right) = join(ping(), ping()).await;
+    assert!(left.unwrap());
+    assert!(right.unwrap());
+    assert_eq!(
+        rotated.reads.lock().unwrap().as_slice(),
+        [REDIS_CLUSTER_NODES; 8]
+    );
     tasks.shutdown().await;
 }
 
@@ -661,4 +682,99 @@ async fn live_buffer_rejects_empty_cluster_slots() {
         .await
         .unwrap();
     assert!(matches!(result, Err(CoordRedisError::Build(_))));
+}
+
+#[tokio::test]
+async fn live_manager_only_empty_nodes_survive_until_the_sync_recheck() {
+    let (mut tasks, port) = working_cluster().await;
+    let active = seeds(port);
+    let node = Some(active.as_str());
+    let empty = Some("[]");
+    let (secrets, reader) = rotation(
+        REDIS_CLUSTER_NODES,
+        &[empty, None, empty, node, empty, empty, node],
+    );
+    let cache = build_from_live_environment(&wiring(), &secrets)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cache.transport.family, RedisCacheFamily::Standalone);
+    assert!(cache.transport.pool.is_none());
+    assert_eq!(cache.redis_major_version, 8);
+    assert!(cache.admin.ping(None).await.unwrap());
+    assert_eq!(
+        reader.reads.lock().unwrap().as_slice(),
+        [REDIS_CLUSTER_NODES; 7]
+    );
+    let mut workers = JoinSet::new();
+    workers.spawn_blocking(move || cache.admin.sync_ping(None));
+    assert!(workers.join_next().await.unwrap().unwrap().unwrap());
+    tasks.shutdown().await;
+}
+
+#[test]
+fn live_ordinary_resolver_still_requires_a_target_for_empty_seeds() {
+    let env = environment(&[(REDIS_CLUSTER_NODES, "[]")]);
+    let result = resolve_redis_kwargs(RedisOverrides::default(), ClientKind::Async, &env);
+    assert!(matches!(result, Err(RedisSettingsError::MissingTarget)));
+}
+
+#[rstest]
+#[case::pool(false)]
+#[case::client(true)]
+#[tokio::test]
+async fn live_buffer_survives_bad_async_nodes_and_retries_initialization(#[case] client: bool) {
+    let (mut tasks, port) = working_cluster().await;
+    let active = seeds(port);
+    let node = Some(active.as_str());
+    let mut replies = vec![node, None, node, node, node];
+    if client {
+        replies.push(node);
+    }
+    replies.push(Some("private-invalid-json"));
+    let reads = replies.len();
+    replies.extend([node, node]);
+    let (secrets, reader) = rotation(REDIS_CLUSTER_NODES, &replies);
+    let config = settings(r#"{"general_settings":{"use_redis_transaction_buffer":true}}"#);
+    let mut wire = wiring();
+    let failures = Arc::new(PingFailures::default());
+    wire.hooks = Arc::<PingFailures>::clone(&failures);
+    let cache = buffer_redis(&config.general_settings, None, &wire, &secrets)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(reader.reads.lock().unwrap().len(), reads);
+    assert_eq!(cache.redis_major_version, 8);
+    assert_eq!(
+        failures.0.lock().unwrap().as_slice(),
+        [("async_ping", "Redis startup connection failed".to_owned())]
+    );
+    assert!(cache.admin.ping(None).await.unwrap());
+    assert_eq!(reader.reads.lock().unwrap().len(), reads + 2);
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_distinct_constructor_arguments_do_not_share_a_rotated_client() {
+    let (mut tasks, port) = working_cluster().await;
+    let nodes = seeds(port);
+    let first = Some(nodes.as_str());
+    let (secrets, reader) = rotation(
+        REDIS_CLUSTER_NODES,
+        &[
+            None, first, first, first, first, first, None, first, first, first, first, first,
+        ],
+    );
+    let wire = wiring();
+    let explicit = params(r#"{"host":"127.0.0.1","password":"one-secret"}"#);
+    let changed = params(r#"{"host":"127.0.0.1","password":"another-secret"}"#);
+    let old = build_usage_redis(&explicit, &wire, &secrets).await.unwrap();
+    let new = build_usage_redis(&changed, &wire, &secrets).await.unwrap();
+    assert_ne!(old.transport.cache_key, new.transport.cache_key);
+    assert!(!old.transport.cache_key.contains("one-secret"));
+    assert_eq!(
+        reader.reads.lock().unwrap().as_slice(),
+        [REDIS_CLUSTER_NODES; 12]
+    );
+    tasks.shutdown().await;
 }
