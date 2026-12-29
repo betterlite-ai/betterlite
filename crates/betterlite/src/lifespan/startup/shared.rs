@@ -26,7 +26,7 @@ use betterlite_server::server::chat_setup::legacy_providers::LegacyProviders;
 use betterlite_server_management::model_reconcile_lock::ModelReconcileLock;
 use betterlite_server_management::python_hooks::PythonHooks;
 use betterlite_server_ops::credentials::registry::CredentialRegistry;
-use betterlite_server_ops::periodic_reloads::sources::registered_catalog_service;
+use betterlite_server_ops::periodic_reloads::sources::catalog_service;
 use betterlite_server_ops::periodic_reloads::state::PeriodicReloads;
 use betterlite_server_ops::plugin_routes::config::PluginRegistry;
 use betterlite_server_ops::redis_cloud_auth::production::production_cloud_redis_auth;
@@ -152,13 +152,12 @@ async fn seeded_executor(
     secrets: &Arc<SecretLookup>,
     router: &Arc<RouterHandle>,
 ) -> Result<SeededExecutor, LifespanError> {
-    let cost_map = Arc::new(registered_catalog_service(
+    let cost_map = catalog_service(
         &inputs.config.sections.catalog_source,
-        router.cost_store(),
-        Arc::new(RouterRegistrations {
+        RouterRegistrations {
             router: Arc::clone(router),
-        }),
-    ));
+        },
+    );
     let trust = inputs.config.litellm_settings.proxy_trust;
     let fetch = HttpFetch::new(trust, &inputs.environment)
         .map(Arc::new)

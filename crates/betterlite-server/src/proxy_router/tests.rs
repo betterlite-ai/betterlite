@@ -22,7 +22,7 @@ use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelIn
 use betterlite_router_ports::proxy_router::model_info::RouterModelInfoLookup as _;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_server_ops::periodic_reloads::sources::{
-    self, ModelCostMapSource as _, registered_catalog_service,
+    self, ModelCostMapSource as _, catalog_service,
 };
 use serde_json::Number;
 use uuid::Uuid;
@@ -310,13 +310,13 @@ async fn registrations_reach_the_installed_router() {
         local: true,
         url: String::new(),
     };
-    let service = Arc::new(registered_catalog_service(
+    let service = catalog_service(
         &settings,
-        Arc::clone(&store),
-        Arc::new(RouterRegistrations {
+        RouterRegistrations {
             router: Arc::clone(&handle),
-        }),
-    ));
+        },
+    );
+    assert!(Arc::ptr_eq(&service.current, &store));
     let fetch = HttpFetch::new(ProxyTrust::default(), &BTreeMap::new()).unwrap();
     let reload = sources::catalog_source(service, Arc::new(fetch)).unwrap();
     let empty = reload.refetch_cost_map().await;

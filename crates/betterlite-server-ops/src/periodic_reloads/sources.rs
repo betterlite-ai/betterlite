@@ -172,30 +172,36 @@ pub fn catalog_source(
     })
 }
 
-// the one cost map service a pod reloads into, over the store the executor, Shared and the requests hold
-#[must_use]
-pub fn catalog_service(
-    settings: &catalog_source::Settings,
-    current: Arc<CatalogStore>,
-) -> Arc<CatalogService> {
-    Arc::new(registered_catalog_service(
-        settings,
-        current,
-        Arc::new(NoRuntimeRegistrations),
-    ))
+// A router supplies its own store together with its callback. Offline callers have only a store.
+pub struct CatalogTarget {
+    pub current: Arc<CatalogStore>,
+    pub registrations: Arc<dyn RuntimeRegistrations>,
 }
 
+impl From<Arc<CatalogStore>> for CatalogTarget {
+    fn from(current: Arc<CatalogStore>) -> Self {
+        Self {
+            current,
+            registrations: Arc::new(NoRuntimeRegistrations),
+        }
+    }
+}
+
+// the one cost map service a pod reloads into, over the store the executor, Shared and the requests hold
 #[must_use]
-pub fn registered_catalog_service(
+pub fn catalog_service<Target>(
     settings: &catalog_source::Settings,
-    current: Arc<CatalogStore>,
-    registrations: Arc<dyn RuntimeRegistrations>,
-) -> CatalogService {
-    CatalogService {
+    target: Target,
+) -> Arc<CatalogService>
+where
+    CatalogTarget: From<Target>,
+{
+    let destination = CatalogTarget::from(target);
+    Arc::new(CatalogService {
         source: CatalogSource::from_settings(settings.local, &settings.url),
         bundled: Mutex::new(BundledCatalog::default()),
         clock: Arc::new(Utc::now),
-        registrations,
-        current,
-    }
+        registrations: destination.registrations,
+        current: destination.current,
+    })
 }

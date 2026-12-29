@@ -2,11 +2,21 @@ use std::sync::Arc;
 
 use betterlite_models::reload::RuntimeRegistrations;
 use betterlite_models::source::CatalogSnapshot;
+use betterlite_server_ops::periodic_reloads::sources::CatalogTarget;
 
 use super::handle::RouterHandle;
 
 pub struct RouterRegistrations {
     pub router: Arc<RouterHandle>,
+}
+
+impl From<RouterRegistrations> for CatalogTarget {
+    fn from(replay: RouterRegistrations) -> Self {
+        Self {
+            current: replay.router.cost_store(),
+            registrations: Arc::new(replay),
+        }
+    }
 }
 
 impl RuntimeRegistrations for RouterRegistrations {
