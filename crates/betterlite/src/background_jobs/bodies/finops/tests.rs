@@ -90,29 +90,32 @@ fn both_event_names_convert() {
     );
 }
 
-#[test]
-fn router_and_proxy_take_slots() {
+#[rstest]
+#[case::success(CallbackList::SuccessCallback)]
+#[case::failure(CallbackList::FailureCallback)]
+#[case::async_success(CallbackList::AsyncSuccessCallback)]
+#[case::async_failure(CallbackList::AsyncFailureCallback)]
+fn router_fills_last_event_slot(#[case] list: CallbackList) {
     let bare = Memberships::from_yaml(&callbacks(14), false);
     let routed = Memberships::from_yaml(&callbacks(14), true);
-    for list in [
-        CallbackList::SuccessCallback,
-        CallbackList::FailureCallback,
-        CallbackList::AsyncSuccessCallback,
-        CallbackList::AsyncFailureCallback,
-    ] {
-        assert!(bare.has_room(list));
-        assert!(!routed.has_room(list));
-    }
+    assert!(bare.has_room(list));
+    assert!(!routed.has_room(list));
+}
+
+#[test]
+fn router_and_proxy_take_slots() {
+    let routed = Memberships::from_yaml(&callbacks(14), true);
     assert!(routed.has_room(CallbackList::Callbacks));
     let capped = Memberships::from_yaml(&callbacks(13), true);
     assert!(!capped.has_room(CallbackList::Callbacks));
-    let cost = logger_entry("_ProxyDBLogger");
-    let limited = Memberships::from_yaml(&callbacks(1), false);
-    assert!(
-        limited
-            .entries
-            .contains(&(CallbackList::AsyncSuccessCallback, cost))
+    let cost = (
+        CallbackList::AsyncSuccessCallback,
+        logger_entry("_ProxyDBLogger"),
     );
+    let limited = Memberships::from_yaml(&callbacks(1), false);
+    assert!(limited.entries.contains(&cost));
+    let router_only = Memberships::from_yaml(&callbacks(1), true);
+    assert!(!router_only.entries.contains(&cost));
 }
 
 #[rstest]
