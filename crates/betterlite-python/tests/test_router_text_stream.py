@@ -37,7 +37,9 @@ class ChatUsageHandler(text.TextHandler):
         self.start_stream()
         self.frame(text.chat_frame("hi", None))
         self.frame(text.chat_frame(None, text.FINISH_REASON))
-        self.frame(text.usage_frame() | {"model": text.CHAT_MODEL, "object": "chat.completion.chunk"})
+        report = text.usage_frame()
+        report.update(model=text.CHAT_MODEL, object="chat.completion.chunk", id=text.CHAT_ID)
+        self.frame(report)
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 
@@ -68,7 +70,8 @@ async def check_stream_options(
         answer = await router.atext_completion("public", "hello", stream=True, temperature=0)
     else:
         answer = await router.atext_completion(
-            "public", "hello", stream=True, temperature=0, stream_options={"include_usage": override},
+            "public", "hello", stream=True, temperature=0,
+            stream_options={"include_usage": override},
         )
     stream = require_text_stream(answer)
     assert stream.stream_options == expected

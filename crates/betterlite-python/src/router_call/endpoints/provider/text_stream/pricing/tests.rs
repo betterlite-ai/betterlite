@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use super::{Plan, Pricing};
+use betterlite_core::cost::context::ProviderInference as _;
 use betterlite_models::source::CatalogStore;
 use betterlite_streaming::stream_chunk_shaping::records::JsonObject;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
@@ -16,15 +17,21 @@ fn requested_model_fallback() {
     let usage: Usage =
         serde_json::from_str(r#"{"prompt_tokens":3,"completion_tokens":9,"total_tokens":12}"#)
             .unwrap();
-    for (model, expected) in [("missing-reply", "0.0000225"), ("davinci-002", "0.000024")] {
-        let input = CostInput {
-            model,
-            usage: &usage,
-            hidden_params: &JsonObject::new(),
-        };
-        let cost = pricing.response_cost(&input).unwrap();
-        assert_eq!(cost, Some(expected.parse().unwrap()));
-    }
+    let mut input = CostInput {
+        model: "missing-reply",
+        usage: &usage,
+        hidden_params: &JsonObject::new(),
+    };
+    assert_eq!(pricing.provider(), Some("openai"));
+    assert_eq!(
+        pricing.inferred_provider(input.model).unwrap().slug(),
+        "openai"
+    );
+    let requested = pricing.response_cost(&input).unwrap();
+    assert_eq!(requested, Some("0.0000225".parse().unwrap()));
+    input.model = "davinci-002";
+    let assembled = pricing.response_cost(&input).unwrap();
+    assert_eq!(assembled, Some("0.000024".parse().unwrap()));
 }
 
 #[test]

@@ -107,6 +107,8 @@ async fn endpoint_text_stream_base_price(#[case] base: &str, #[case] expected: &
 #[rstest]
 #[case::tiers(TEXT_TIERS, "0.033")]
 #[case::flat(TEXT_FLAT, "0.033")]
+#[case::above_first(r#","tiered_pricing":[{"range":[0,2],"input_cost_per_token":0.1,"output_cost_per_token":0.2},{"range":[2,10],"input_cost_per_token":0.001,"output_cost_per_token":0.002}]"#, "0.021")]
+#[case::in_gap(r#","tiered_pricing":[{"range":[6,10],"input_cost_per_token":0.001,"output_cost_per_token":0.002},{"range":[0,2],"input_cost_per_token":0.1,"output_cost_per_token":0.2}]"#, "0.021")]
 #[case::no_reasoning(r#","tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002}]"#, "0.021")]
 #[case::zero_reasoning(r#","tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002,"output_cost_per_reasoning_token":0}]"#, "0.013")]
 #[tokio::test]
@@ -164,18 +166,11 @@ async fn endpoint_text_stream_final(#[case] options: &str) {
         None
     );
     let chunks = text_chunks(&fields);
-    let mut finishes = chunks.iter().filter(|chunk| {
-        chunk
-            .choices
-            .iter()
-            .any(|choice| choice.finish_reason.is_some())
-    });
-    let finish = finishes.next().unwrap();
-    assert_eq!(finishes.next(), None);
+    let finish = text_finish(&chunks);
     let hidden = finish.hidden_params.get("usage");
     assert_eq!(hidden.is_some(), options.is_empty());
     let last = chunks.last().unwrap();
-    assert_eq!(last == finish, !public);
+    assert_ne!(last == finish, public);
     if let Some(value) = hidden {
         let decoded = serde_json::from_slice(&serde_json::to_vec(value).unwrap()).unwrap();
         assert_final_usage(&decoded);
@@ -187,6 +182,18 @@ async fn endpoint_text_stream_final(#[case] options: &str) {
         router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
         Some(12)
     );
+}
+
+fn text_finish(chunks: &[StreamChunk]) -> &StreamChunk {
+    let mut finishes = chunks.iter().filter(|chunk| {
+        chunk
+            .choices
+            .iter()
+            .any(|choice| choice.finish_reason.is_some())
+    });
+    let finish = finishes.next().unwrap();
+    assert_eq!(finishes.next(), None);
+    finish
 }
 
 fn assert_final_usage(usage: &TextUsage) {
@@ -207,4 +214,92 @@ fn assert_final_usage(usage: &TextUsage) {
         Some(4)
     );
     assert_eq!(usage.cost, Some(serde_json::from_str("0.25").unwrap()));
+}
+
+#[rstest]
+#[case::inherited("", TextReply::Chunks(Some(12)))]
+#[case::disabled(HIDE_USAGE, TextReply::Chunks(None))]
+#[case::complete(r#","complete_response":true"#, TextReply::Complete)]
+#[tokio::test]
+async fn endpoint_text_stream_chat(#[case] options: &str, #[case] output: TextReply) {
+    Python::initialize();
+    let server = complete_sse(RELAY_STREAM);
+    let settings = format!(
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{CHAT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test","tpm":100,"stream":true,"temperature":1,"max_tokens":24{SHOW_USAGE}}},"model_info":{{"id":"first"}}}}]}}"#,
+        server.address
+    );
+    let args = format!(r#"{{"model":"g","prompt":"cat","temperature":0{options}}}"#);
+    let (router, answer) = run_async_text(assemble_endpoints(&settings), &args).await;
+    let fields = answer.unwrap();
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/chat/completions "));
+    let expected = assert_chat_fields(&sent.body, options);
+    assert_text_reply(&fields, output, 12);
+    if matches!(output, TextReply::Chunks(_)) {
+        let hidden = fields.get("_hidden_params").unwrap();
+        assert_eq!(
+            object_field(hidden, "_router_text_stream_options"),
+            Some(&expected)
+        );
+    }
+    assert_eq!(
+        router.caches.counters.read(&endpoint_keys(CHAT_MODEL).tpm),
+        Some(12)
+    );
+}
+
+fn assert_chat_fields(body: &str, options: &str) -> Json {
+    let request = arguments(body);
+    let want = arguments(
+        r#"{"model":"gpt-4o","messages":[{"role":"user","content":"cat"}],"stream":true,"temperature":0,"max_tokens":24}"#,
+    );
+    for (name, value) in want {
+        assert_eq!(request.get(&name), Some(&value), "{name}");
+    }
+    let include_usage = options != HIDE_USAGE;
+    let expected = Json::Object(RequestMap::from([(
+        "include_usage".to_owned(),
+        Json::Bool(include_usage),
+    )]));
+    assert_eq!(request.get("stream_options"), Some(&expected));
+    assert!(!request.contains_key("prompt"));
+    assert!(!request.contains_key("_router_text_pricing"));
+    expected
+}
+
+#[rstest]
+#[case::wall_clock(r#","cost_per_second":1000000"#)]
+#[case::output_time(r#","output_cost_per_second":1000000"#)]
+#[tokio::test]
+async fn endpoint_text_stream_time(#[case] caller: &str) {
+    let cost = text_cost("", DAVINCI_BASE, caller, WIRE_INSTRUCT, "")
+        .await
+        .unwrap();
+    assert!(cost >= TextCost::ONE);
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_extra_body() {
+    Python::initialize();
+    let upstream = complete_sse(&text_stream_body(TEXT_USAGE, false));
+    let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", upstream.address));
+    let args = r#"{"model":"g","prompt":"cat","stream":true,"extra_body":{"extension":"kept"}}"#;
+    let (_, answer) = run_async_text(assembly, args).await;
+    assert_text_reply(&answer.unwrap(), TextReply::Chunks(None), 12);
+    let sent = arguments(&upstream.finish().unwrap().body);
+    assert_eq!(sent.get("extension").and_then(as_text), Some("kept"));
+    assert!(!sent.contains_key("_router_text_pricing"));
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_dropped() {
+    Python::initialize();
+    let upstream = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
+    let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", upstream.address));
+    let args = r#"{"model":"g","prompt":"cat","stream":true,"additional_drop_params":["stream"]}"#;
+    let (_, answer) = run_async_text(assembly, args).await;
+    assert!(answer.unwrap().contains_key("choices"));
+    let sent = arguments(&upstream.finish().unwrap().body);
+    assert!(!sent.contains_key("_router_text_pricing"));
+    assert_ne!(sent.get("stream"), Some(&Json::Bool(true)));
 }

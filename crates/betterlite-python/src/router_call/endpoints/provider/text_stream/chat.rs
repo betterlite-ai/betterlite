@@ -1,0 +1,114 @@
+use super::super::{convert, error::upstream};
+use super::{
+    ChatDeployment, GenericError, StreamBudget, TextCompletionRequest, TextSession, internal,
+};
+use betterlite_http::proxy::stream::BodyStream;
+use betterlite_openai::{
+    chat::{ChatRequest, deployment::Provider, execution::ChatError},
+    stream::SseParser,
+};
+use betterlite_streaming::provider_chunk_decode::{
+    chunk::ProviderChunk,
+    wrapper::{StreamSetup, StreamWrapper},
+};
+use betterlite_streaming::stream_chunk_shaping::{
+    creation::system_instant,
+    records::{JsonObject, StreamChunk, StreamOptions},
+};
+use futures_util::StreamExt as _;
+use std::collections::VecDeque;
+use uuid::Uuid;
+
+pub(super) struct Chat {
+    bytes: Option<BodyStream>,
+    parser: SseParser,
+    events: VecDeque<Vec<u8>>,
+    wrapper: StreamWrapper,
+    budget: StreamBudget,
+}
+
+impl Chat {
+    pub(super) async fn open(
+        session: &TextSession,
+        deployment: &ChatDeployment,
+        request: TextCompletionRequest,
+    ) -> Result<Self, GenericError> {
+        let model = request.model.unwrap_or_default();
+        let mut selected = deployment.clone();
+        selected.provider = Provider::OpenAi {
+            model: model.clone(),
+        };
+        selected.litellm_model = format!("openai/{model}");
+        let mut options = request.optional_params;
+        options.remove("max_retries");
+        options.insert("messages".to_owned(), convert(&request.messages)?);
+        let chat: ChatRequest = convert(&options)?;
+        let executor = session
+            .chat_executor(&selected)
+            .map_err(|error| GenericError::from(*error.0))?;
+        let response = executor.stream(&selected, &chat).await.map_err(|error| {
+            if let ChatError::Provider { response } = error {
+                return upstream(&response, &model, &session.redactor);
+            }
+            internal(error)
+        })?;
+        let bytes = response.body_stream();
+        Ok(Self::wrap(model, &chat, bytes))
+    }
+
+    fn wrap(model: String, request: &ChatRequest, bytes: BodyStream) -> Self {
+        let setup = StreamSetup {
+            model,
+            stream_options: request
+                .stream_options
+                .as_ref()
+                .map(|options| StreamOptions {
+                    include_usage: options.include_usage == Some(true),
+                }),
+            merge_reasoning_in_choices: false,
+            is_function_call: false,
+            base_hidden_params: JsonObject::new(),
+            repeated_chunk_limit: 100,
+            now: system_instant,
+            next_id: Uuid::new_v4,
+        };
+        Self {
+            bytes: Some(bytes),
+            parser: SseParser::default(),
+            events: VecDeque::new(),
+            wrapper: StreamWrapper::new("openai", setup),
+            budget: StreamBudget::default(),
+        }
+    }
+
+    pub(super) async fn next(&mut self) -> Result<Option<StreamChunk>, GenericError> {
+        while let Some(bytes) = &mut self.bytes {
+            if let Some(payload) = self.events.pop_front() {
+                if payload.trim_ascii() == b"[DONE]" {
+                    self.bytes = None;
+                    break;
+                }
+                self.budget.charge(payload.len()).map_err(internal)?;
+                let chunk =
+                    ProviderChunk::Json(serde_json::from_slice(&payload).map_err(internal)?);
+                if let Some(item) = self.wrapper.push(&chunk).map_err(internal)? {
+                    return Ok(Some(item));
+                }
+                continue;
+            }
+            let Some(frame) = bytes.next().await else {
+                self.bytes = None;
+                break;
+            };
+            let data = frame.map_err(internal)?;
+            self.events
+                .extend(self.parser.push(&data).map_err(internal)?);
+        }
+        self.wrapper.finish().transpose().map_err(internal)
+    }
+
+    pub(super) fn history(self) -> (Vec<StreamChunk>, i64) {
+        let shaper = self.wrapper.shaper;
+        (shaper.chunks, (shaper.now)().seconds)
+    }
+}

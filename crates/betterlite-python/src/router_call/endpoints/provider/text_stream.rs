@@ -17,7 +17,7 @@ use betterlite_openai::{
         call::TextCompletionRequest,
         error::{ErrorSource, ErrorStatus, TextCompletionError, TextCompletionFailure},
         sdk::SdkError,
-        stream::{StreamState, TEXT_COMPLETION_PROVIDER, next_chunk},
+        stream::{StreamState, TEXT_COMPLETION_PROVIDER},
     },
 };
 use betterlite_redact::secret::Redactor;
@@ -28,13 +28,14 @@ use betterlite_sdk::router_call_contract::{GenericStream, error::FailureCause};
 use betterlite_sdk::router_completion::types::{RouterError, RouterStream};
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::{InvalidChunk, Shape};
 use betterlite_streaming::stream_chunk_shaping::StreamShapeError;
-use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_tokenizer::count::request::Message;
-use std::{cell::Cell, mem, sync::Arc, time::Instant};
+use std::{cell::Cell, sync::Arc, time::Instant};
 
 mod assembly;
+mod chat;
 mod duration;
+mod pricing;
 
 pub(super) struct Output {
     pub(super) complete: bool,
@@ -150,17 +151,12 @@ pub(in crate::router_call) fn caller_error(err: GenericError, redactor: &Redacto
     err
 }
 
-pub(super) async fn open(
+fn prepare(
     session: &TextSession,
     deployment: &ChatDeployment,
     request: TextCompletionRequest,
-    output: Output,
-) -> Answer {
-    let errors = Errors {
-        model: request.model.clone().unwrap_or_default(),
-        redactor: session.redactor.clone(),
-    };
-    let lazy = request.acompletion;
+    errors: &Errors,
+) -> Result<http::PendingStream, GenericError> {
     let call = CompletionSend {
         deployment,
         request,
@@ -168,8 +164,23 @@ pub(super) async fn open(
         redactor: &session.redactor,
         logger: &mut TracingCompletionLog,
     };
-    let send = http::prepare_stream(&session.executor, call).map_err(|error| errors.send(error))?;
+    http::prepare_stream(&session.executor, call).map_err(|error| errors.send(error))
+}
+
+pub(super) async fn open(
+    session: &TextSession,
+    deployment: &ChatDeployment,
+    mut request: TextCompletionRequest,
+    output: Output,
+) -> Answer {
+    let errors = Errors {
+        model: request.model.clone().unwrap_or_default(),
+        redactor: session.redactor.clone(),
+    };
+    let lazy = request.acompletion;
+    let (pricing, chat) = pricing::Pricing::take(&session.model_cost, &mut request)?;
     let mut stream = Box::new(TextStream {
+        pricing,
         pending: None,
         pump: None,
         duration: None,
@@ -181,12 +192,19 @@ pub(super) async fn open(
         exhaustion_pending: false,
         terminal: Cell::default(),
     });
+    if chat {
+        let response = chat::Chat::open(session, deployment, request).await?;
+        stream.pump = Some(Pump::Chat(Box::new(response)));
+        return Ok(GenericOutcome::Stream(stream));
+    }
+    let send = prepare(session, deployment, request, &stream.errors)?;
     if lazy {
         let settings = loads_stream_duration_settings(&session.environment).map_err(internal)?;
         stream.pending = Some((send, settings.max_streaming_duration_seconds));
         return Ok(GenericOutcome::Stream(stream));
     }
-    stream.pump = Some(send.await.map_err(|error| stream.errors.send(error))?);
+    let opened = send.await.map_err(|error| stream.errors.send(error))?;
+    stream.pump = Some(Pump::Text(Box::new(opened)));
     Ok(GenericOutcome::Stream(Box::new(Relay::Text(stream))))
 }
 
@@ -214,7 +232,8 @@ impl RouterStream for Live {
 impl GenericStream for TextStream {
     async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
         if let Some((send, limit)) = self.pending.take() {
-            self.pump = Some(send.await.map_err(|error| self.errors.send(error))?);
+            let opened = send.await.map_err(|error| self.errors.send(error))?;
+            self.pump = Some(Pump::Text(Box::new(opened)));
             self.duration = limit.map(|seconds| (Instant::now(), seconds));
         }
         self.relay_chunk().await
@@ -242,9 +261,15 @@ impl GenericStream for TextStream {
     }
 }
 
+enum Pump {
+    Text(Box<StreamState<TextCompletionError>>),
+    Chat(Box<chat::Chat>),
+}
+
 pub(in crate::router_call::endpoints) struct TextStream {
+    pricing: Option<pricing::Pricing>,
     pending: Option<(http::PendingStream, Option<f64>)>,
-    pump: Option<StreamState<TextCompletionError>>,
+    pump: Option<Pump>,
     duration: Option<(Instant, f64)>,
     output: Output,
     errors: Errors,
@@ -253,40 +278,6 @@ pub(in crate::router_call::endpoints) struct TextStream {
     opened: bool,
     exhaustion_pending: bool,
     pub(super) terminal: Cell<Option<Json>>,
-}
-
-impl TextStream {
-    async fn read_chunk(
-        &mut self,
-        pump: &mut StreamState<TextCompletionError>,
-    ) -> Result<Option<StreamChunk>, GenericError> {
-        let first = !mem::replace(&mut self.opened, true);
-        duration::check(&self.errors, self.duration)?;
-        next_chunk(pump)
-            .await
-            .transpose()
-            .map_err(|error| self.errors.iteration(error, first))
-    }
-
-    async fn relay_chunk(&mut self) -> Result<Option<Vec<u8>>, GenericError> {
-        let Some(mut pump) = self.pump.take() else {
-            if mem::take(&mut self.exhaustion_pending) {
-                duration::check(&self.errors, self.duration)?;
-            }
-            return Ok(None);
-        };
-        while let Some(chunk) = self.read_chunk(&mut pump).await? {
-            if self.decoded.is_none() && chunk.usage.is_some() {
-                return assembly::finalize(self, pump, Some(chunk)).await;
-            }
-            let text = assembly::encode(self, chunk)?;
-            if !self.output.complete {
-                self.pump = Some(pump);
-                return serde_json::to_vec(&text).map(Some).map_err(internal);
-            }
-        }
-        assembly::finalize(self, pump, None).await
-    }
 }
 
 pub(in crate::router_call::endpoints) fn chat_handoff(body: &Json) -> Option<(Json, bool)> {
