@@ -17,8 +17,8 @@ use betterlite_streaming::stream_chunk_shaping::records::{
     JsonObject as ShapingJsonObject, JsonValue, StreamChunk, StreamOptions,
 };
 use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
-use futures_util::StreamExt as _;
 use futures_util::stream::{BoxStream, Stream};
+use futures_util::{StreamExt as _, TryStreamExt as _};
 use uuid::Uuid;
 
 use crate::bedrock_dispatch::frames::projection::{UsageMode, delta_fields, typed_frame};
@@ -101,7 +101,7 @@ impl WrapperSource<'_> {
 }
 
 fn encode_frames<S, E>(
-    mut chunks: S,
+    chunks: S,
     mut frames: Frames,
 ) -> BoxStream<'static, Result<Vec<u8>, HttpError>>
 where
@@ -109,24 +109,21 @@ where
     E: Display + 'static,
 {
     async_stream::try_stream! {
-        loop {
-            let read = chunks.next().await.transpose().map_err(|error| failed(&frames, &error, "source"));
-            let Some(chunk) = read? else {
-                break;
-            };
+        let mut source = chunks.map_err(|error| failed(&frames.provider, &error, "source"));
+        while let Some(chunk) = source.try_next().await? {
             let written = match frames.wrapper.push(&chunk) {
                 Err(WrapperError::Chunk(ProviderChunkError::StopIteration)) => break,
                 Ok(Some(written)) => written,
                 Ok(None) => continue,
-                Err(error) => Err(failed(&frames, &error, "shaped"))?,
+                Err(error) => Err(failed(&frames.provider, &error, "shaped"))?,
             };
             if let Some(bytes) = frame(&frames, &written, "written")? {
                 yield bytes;
             }
         }
-        drop(chunks);
+        drop(source);
         while let Some(result) = frames.wrapper.finish() {
-            let ended = result.map_err(|error| failed(&frames, &error, "ended"))?;
+            let ended = result.map_err(|error| failed(&frames.provider, &error, "ended"))?;
             if let Some(bytes) = frame(&frames, &ended, "ended")? {
                 yield bytes;
             }
@@ -162,12 +159,12 @@ fn frame(
     match encoded {
         Ok(Some(text)) => Ok(Some(format!("data: {text}\n\n").into_bytes())),
         Ok(None) => Ok(None),
-        Err(error) => Err(failed(frames, &error, stage)),
+        Err(error) => Err(failed(&frames.provider, &error, stage)),
     }
 }
 
-fn failed(frames: &Frames, error: &dyn Display, stage: &'static str) -> HttpError {
-    tracing::warn!(message = %error, stage, "the {} provider stream failed", frames.provider);
+fn failed(provider: &str, error: &dyn Display, stage: &'static str) -> HttpError {
+    tracing::warn!(message = %error, stage, "the {provider} provider stream failed");
     HttpError::Timeout
 }
 
