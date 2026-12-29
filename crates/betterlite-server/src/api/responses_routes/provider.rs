@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::chat::BridgedReply;
 use super::continuation::Continuation;
+use super::mcp_calls;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
@@ -137,10 +138,9 @@ impl Provider {
             call_id: log.state.litellm_call_id.clone(),
         };
         let policy = policy_callbacks(&self.sdk);
-        let gateway = self.interception().await;
-        let admitted = self
-            .admitted(call, &gateway)
-            .map_err(|error| AsyncCreateError {
+        let gateway = mcp_calls::interception(self).await;
+        let admitted =
+            mcp_calls::admitted(self, call, &gateway).map_err(|error| AsyncCreateError {
                 cause: Box::new(AsyncCreateCause::Create(CreateError::Encode(error))),
                 provider: call.custom_llm_provider.clone().unwrap_or_default(),
                 model: call.model.clone(),

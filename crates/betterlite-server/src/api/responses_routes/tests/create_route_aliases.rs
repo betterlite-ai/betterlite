@@ -1,5 +1,5 @@
 use super::{MOCK_KEY, master_view, provider_exchange};
-use crate::api::responses_routes::{continuation::Continuation, provider::Provider};
+use crate::api::responses_routes::{continuation::Continuation, mcp_calls, provider::Provider};
 use crate::app::inference::response_cache::{facade::SlotBackend, tests::chat_dict};
 use crate::auth_context::testing::caller_through_key_stage;
 use crate::cache_settings_update::manager::CacheParams;
@@ -289,8 +289,10 @@ async fn mcp_execution_identity() {
         "input":"go","model":"gpt-4o","tools":[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha"}],
         "kwargs":{"user_api_key_auth":{"team_id":"untrusted"},"litellm_metadata":{"user_api_key_auth":{"user_id":"fake"}}}
     })).unwrap();
-    let gateway = provider.interception().await;
-    let admitted = provider.admitted(&call, &gateway).unwrap().unwrap();
+    let gateway = mcp_calls::interception(&provider).await;
+    let admitted = mcp_calls::admitted(&provider, &call, &gateway)
+        .unwrap()
+        .unwrap();
     assert!(!admitted.kwargs.contains_key("user_api_key_auth"));
     let metadata = serde_json::to_value(admitted.kwargs.get("litellm_metadata").unwrap()).unwrap();
     assert_eq!(
