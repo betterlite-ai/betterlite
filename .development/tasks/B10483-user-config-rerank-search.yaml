@@ -88,6 +88,11 @@ description: >-
   hosted_vllm/decider}`; compare status, the body and the upstream path and body.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/inference/router_completion/inputs.rs"
+    - "crates/betterlite-router/src/fallback_plans/chains.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/tests/support.rs"
+    - "crates/betterlite-router-ports/src/completion_ports/successors/walk.rs"
+    - "crates/betterlite-router-ports/src/call_ports/tests/support.rs"
     - "crates/betterlite-router-ports/src/call_ports/call_types/search.rs"
     - "crates/betterlite-router-ports/src/completion_ports/chains.rs"
     - "crates/betterlite-router-ports/src/completion_ports/fallback_helpers.rs"
