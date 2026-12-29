@@ -39,6 +39,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "set_cookie"
+path = "fuzz_targets/set_cookie.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "skill_archive_zip"
 path = "fuzz_targets/skill_archive_zip.rs"
 test = false

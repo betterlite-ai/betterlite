@@ -1,5 +1,8 @@
 #![cfg(test)]
 
+use std::fs;
+use std::path::PathBuf;
+use std::str;
 use std::time::Duration;
 
 use reqwest::cookie::CookieStore as _;
@@ -7,7 +10,9 @@ use reqwest::header::{HeaderMap, HeaderValue};
 use reqwest::{Method, Url};
 use rstest::rstest;
 
-use super::{OutboundRequest, RedirectCookies, RequestBody, cookie_path, merge_query};
+use super::{
+    OutboundRequest, RedirectCookies, RequestBody, cookie_path, merge_query, parse_redirect_cookie,
+};
 use crate::proxy::multipart::MultipartPart;
 use crate::proxy::tests::{default_client, kind, reply, serve};
 
@@ -107,6 +112,47 @@ fn merge_query_leaves_a_url_without_explicit_params_untouched() {
     assert_eq!(url.as_str(), "http://h/p?a=%20&a=2");
 }
 
+#[test]
+fn outbound_encoding() {
+    let mut headers = HeaderMap::new();
+    headers.insert("api-key", HeaderValue::from_static("test"));
+    headers.insert("content-type", HeaderValue::from_static("text/xml"));
+    headers.append("content-type", HeaderValue::from_static("text/plain"));
+    let deadline = Duration::from_secs(3);
+    let outgoing = OutboundRequest {
+        method: Method::POST,
+        url: Url::parse("https://example.org/api?a=1").unwrap(),
+        query: vec![
+            ("a".to_owned(), "skip".to_owned()),
+            ("b".to_owned(), "2".to_owned()),
+            ("b".to_owned(), "3".to_owned()),
+        ],
+        headers,
+        body: RequestBody::Bytes {
+            content_type: HeaderValue::from_static("text/html"),
+            data: b"content".to_vec(),
+        },
+        deadline,
+    };
+    let sent = outgoing.clone().build(&default_client().client).unwrap();
+    let local = outgoing.into_http().unwrap();
+    assert_eq!(sent.method(), Method::POST);
+    assert_eq!(local.method(), sent.method());
+    assert_eq!(sent.url().as_str(), "https://example.org/api?a=1&b=2&b=3");
+    assert_eq!(local.uri().to_string(), sent.url().as_str());
+    assert_eq!(sent.timeout(), Some(&deadline));
+    assert_eq!(sent.headers(), local.headers());
+    assert!(sent.headers()["api-key"].is_sensitive());
+    let types = local.headers().get_all("content-type");
+    assert!(types.iter().eq(["text/xml", "text/plain"]));
+    assert!(types.iter().all(|field| !field.is_sensitive()));
+    assert_eq!(local.body().as_slice(), b"content");
+    assert_eq!(
+        sent.body().unwrap().as_bytes(),
+        Some(local.body().as_slice())
+    );
+}
+
 fn redirects(url: &Url, fields: &[&str]) -> RedirectCookies {
     let jar = RedirectCookies::default();
     let values: Vec<_> = fields
@@ -115,6 +161,24 @@ fn redirects(url: &Url, fields: &[&str]) -> RedirectCookies {
         .collect();
     jar.set_cookies(&mut values.iter(), url);
     jar
+}
+
+#[rstest]
+fn replays_the_set_cookie_corpus(#[files("fuzz/corpus/set_cookie/*")] path: PathBuf) {
+    let url = Url::parse("http://api.example.org:8000/v1/a%2fb/start").unwrap();
+    let bytes = fs::read(&path).unwrap();
+    let Ok(text) = str::from_utf8(bytes.get(..4096).unwrap_or(&bytes)) else {
+        return;
+    };
+    let parsed = parse_redirect_cookie(text, &url);
+    let name = path.file_name().unwrap().to_str().unwrap();
+    if name.starts_with("reject-") {
+        assert!(parsed.is_none());
+    } else if name.starts_with("accept-") {
+        let (cookie, _) = parsed.unwrap();
+        assert!(cookie.path.starts_with('/'));
+        assert_eq!(cookie_path(&cookie.path), cookie.path.as_ref());
+    }
 }
 
 #[test]
@@ -170,6 +234,49 @@ fn redirect_cookie_ports() {
     );
     let other = Url::parse("http://127.0.0.1:9000/next").unwrap();
     assert_eq!(jar.cookies(&other), None);
+}
+
+#[test]
+fn expired_before_port_check() {
+    let url = Url::parse("http://host:8000/start").unwrap();
+    let jar = redirects(&url, &["route=ok; Path=/"]);
+    let next = url.join("/next").unwrap();
+    assert_eq!(jar.cookies(&next).unwrap(), "route=ok");
+    let expired = HeaderValue::from_static("route=gone; Path=/; Max-Age=0; Port=9000");
+    jar.set_cookies(&mut [&expired].into_iter(), &url);
+    assert_eq!(jar.cookies(&next), None);
+}
+
+#[test]
+fn response_deletions_run_first() {
+    let url = Url::parse("http://api.example.org/v1/start").unwrap();
+    let jar = redirects(
+        &url,
+        &[
+            "unused=gone; Domain=example.org; Max-Age=0",
+            "route=ok; Path=/v1/a%2f",
+            "route=gone; Path=/v1/a%2F; Max-Age=0",
+            "first=host",
+            "second=domain; Domain=example.org",
+        ],
+    );
+    let next = url.join("/v1/a%2F").unwrap();
+    assert_eq!(
+        jar.cookies(&next).unwrap(),
+        "route=ok; first=host; second=domain"
+    );
+    let changes = [
+        "first=gone; Max-Age=0",
+        "first=back",
+        "route=other; Path=/v1/a%2f",
+        "route=last; Path=/v1/a%2F",
+    ]
+    .map(HeaderValue::from_static);
+    jar.set_cookies(&mut changes.iter(), &url);
+    assert_eq!(
+        jar.cookies(&next).unwrap(),
+        "route=last; first=back; second=domain"
+    );
 }
 
 #[test]
@@ -235,22 +342,86 @@ fn redirect_cookie_paths() {
 #[test]
 fn redirect_path_keys() {
     let url = Url::parse("http://host/[x]/%ab/start").unwrap();
-    let jar = redirects(
-        &url,
-        &[
-            "route=first",
-            "child=yes; Path=/[x]/%ab/",
-            "invalid=no; Path=relative",
-            "route=last; Path=/%5Bx%5D/%AB",
-            "escaped=yes; Path=/[x]/%aB/a b",
-        ],
-    );
+    let jar = redirects(&url, &["route=first"]);
     let exact = url.join("/%5bx%5d/%ab").unwrap();
+    assert_eq!(jar.cookies(&exact).unwrap(), "route=first");
+    let changes = [
+        "child=yes; Path=/[x]/%ab/",
+        "invalid=no; Path=relative",
+        "route=last; Path=/%5Bx%5D/%AB",
+        "escaped=yes; Path=/[x]/%aB/a b",
+    ]
+    .map(HeaderValue::from_static);
+    jar.set_cookies(&mut changes.iter(), &url);
     let next = url.join("/[x]/%Ab/a%20b").unwrap();
     assert_eq!(jar.cookies(&exact).unwrap(), "route=last");
     assert_eq!(
         jar.cookies(&next).unwrap(),
         "escaped=yes; child=yes; route=last"
+    );
+}
+
+#[test]
+fn bare_and_empty_paths() {
+    let url = Url::parse("http://host/v1/start").unwrap();
+    let jar = redirects(&url, &["route=first; Path=/v1"]);
+    let parent = url.join("/v1").unwrap();
+    let bad = HeaderValue::from_static("route=bad; Path");
+    jar.set_cookies(&mut [&bad].into_iter(), &url);
+    assert_eq!(jar.cookies(&parent).unwrap(), "route=first");
+    let empty = HeaderValue::from_static("route=empty; Path=");
+    jar.set_cookies(&mut [&empty].into_iter(), &url);
+    assert_eq!(jar.cookies(&parent).unwrap(), "route=empty");
+    assert_eq!(jar.cookies(&url.join("/other").unwrap()), None);
+}
+
+#[test]
+fn versioned_default_path() {
+    let url = Url::parse("http://host/v1/start").unwrap();
+    let jar = redirects(&url, &["route=normal", "route=versioned; Version=1"]);
+    assert_eq!(
+        jar.cookies(&url.join("/v1").unwrap()).unwrap(),
+        "route=normal"
+    );
+    let both = "route=versioned; route=normal";
+    assert_eq!(jar.cookies(&url.join("/v1/").unwrap()).unwrap(), both);
+    assert_eq!(jar.cookies(&url.join("/v1/next").unwrap()).unwrap(), both);
+    let expired = HeaderValue::from_static("route=gone; Version=2; Max-Age=0");
+    jar.set_cookies(&mut [&expired].into_iter(), &url);
+    assert_eq!(jar.cookies(&url).unwrap(), "route=normal");
+}
+
+#[test]
+fn first_cookie_version() {
+    let url = Url::parse("http://host/a%2fb/start").unwrap();
+    let jar = redirects(
+        &url,
+        &[
+            "plain=ok; Version=0; Version=1",
+            "dir=ok; VERSION=\"1\"; version=0; Path=",
+            "explicit=ok; Version=1; Path=/a%2fb",
+            "bad=no; Version=invalid",
+            "bare=no; Version",
+            "new=no; Version=2",
+        ],
+    );
+    assert_eq!(
+        jar.cookies(&url.join("/a%2Fb").unwrap()).unwrap(),
+        "plain=ok; explicit=ok"
+    );
+    assert_eq!(
+        jar.cookies(&url.join("/a%2Fb/next").unwrap()).unwrap(),
+        "dir=ok; plain=ok; explicit=ok"
+    );
+}
+
+#[test]
+fn versioned_root_path() {
+    let url = Url::parse("http://host/start").unwrap();
+    let jar = redirects(&url, &["route=normal", "route=new; Version=1"]);
+    assert_eq!(
+        jar.cookies(&url.join("/next").unwrap()).unwrap(),
+        "route=new"
     );
 }
 
