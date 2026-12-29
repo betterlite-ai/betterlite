@@ -71,7 +71,14 @@ impl McpState {
             server: Arc::downgrade(state),
             now: Utc::now,
             id: Uuid::new_v4,
-            chat: gateway_runtime(),
+            chat: CollectedCounter::bundled()
+                .map(|counter| GatewayRuntime {
+                    counter,
+                    clock: || Utc::now().timestamp(),
+                    id: Uuid::new_v4,
+                })
+                .ok_or(McpLoopSetupError::Counter)
+                .inspect_err(|error| tracing::error!(%error)),
             limits: Arc::default(),
             alerts: Arc::default(),
             discovery: Mutex::default(),
@@ -82,15 +89,4 @@ impl McpState {
             upstream,
         }
     }
-}
-
-fn gateway_runtime() -> Result<GatewayRuntime, McpLoopSetupError> {
-    CollectedCounter::bundled()
-        .map(|counter| GatewayRuntime {
-            counter,
-            clock: || Utc::now().timestamp(),
-            id: Uuid::new_v4,
-        })
-        .ok_or(McpLoopSetupError::Counter)
-        .inspect_err(|error| tracing::error!(%error))
 }

@@ -137,10 +137,16 @@ impl Ports {
         let store = tokens::rows(self).map_err(OperationsError::Service)?;
         let cipher = &self.mcp.core.registry.parts.cipher;
         let db = store.as_ref().map(|rows| tokens::Database { rows, cipher });
-        let source = catalog::catalog(self, db.as_ref(), Some(&logging));
-        let operations = Operations { log, ..source };
-        let listing = Box::pin(operations.get_tools(request)).await?;
-        Ok(listing.tools)
+        let catalog = catalog::catalog(self, db.as_ref(), Some(&logging));
+        let operations = Operations {
+            source: catalog.source,
+            credentials: catalog.credentials,
+            access: catalog.access,
+            log,
+            prefixes: catalog.prefixes,
+            timeout: catalog.timeout,
+        };
+        Ok(Box::pin(operations.get_tools(request)).await?.tools)
     }
 
     async fn access_snapshot(&self) -> Result<Snapshot<'_>, RestAccessError> {
@@ -186,8 +192,7 @@ impl Ports {
             lists,
             prefixes: registry.prefixes.clone(),
         });
-        *slot = Some(Arc::clone(&discovery));
-        Some(discovery)
+        Some(Arc::clone(slot.insert(discovery)))
     }
     pub(in crate::app::mcp) fn build(
         mcp: &Arc<McpState>,
