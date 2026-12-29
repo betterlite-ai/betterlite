@@ -1,16 +1,11 @@
 use super::timeouts::{apply_defaults, blocking_timeout, passthrough_timeout};
-use crate::completion_ports::clients::{RequestUpdateMode, update_request};
-use crate::completion_ports::errors::{deployment_spec, object, sdk_deployment, text};
+use crate::completion_ports::clients::{RequestUpdateMode, credential_deployment, update_request};
 use crate::router_source::RouterSource;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_router::deployment_clients::credentials::{
-    ClientsideCredentials, clientside_deployment, is_clientside_credential,
-};
 use betterlite_router::fallback_attempts::metadata::router_metadata_key;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::types::{Deployment, RouterError};
 use betterlite_sdk::router_generic::ports::GenericDeployments;
-use secrecy::SecretString;
 use std::sync::Arc;
 const GENERIC_FUNCTION: &str = "_ageneric_api_call_with_fallbacks";
 const ALIAS_MARKER_KEY: &str = "_alias_marker_forwarded_params";
@@ -38,21 +33,7 @@ impl GenericDeployments for GenericDeploymentsAdapter {
         let _router = self.source.current()?;
         request.shift_remove(ALIAS_MARKER_KEY);
         let metadata_key = router_metadata_key(Some(function_name));
-        let adjusted = if is_clientside_credential(request) {
-            let metadata = object(request, metadata_key);
-            let model_group = text(&metadata, "model_group").unwrap_or(&deployment.model_name);
-            let credentials = ClientsideCredentials {
-                api_key: text(request, "api_key").map(SecretString::from),
-                api_base: text(request, "api_base").map(str::to_owned),
-                base_url: text(request, "base_url").map(str::to_owned),
-            };
-            let configured = deployment_spec(deployment)?;
-            let per_request = clientside_deployment(&configured, model_group, &credentials)
-                .map_err(|error| RouterError::from(error.to_string()))?;
-            Some(sdk_deployment(&per_request.deployment))
-        } else {
-            None
-        };
+        let adjusted = credential_deployment(deployment, request, metadata_key)?;
         let active = adjusted.as_ref().unwrap_or(deployment);
         update_request(active, request, metadata_key, RequestUpdateMode::Generic);
         let timeout = if function_name == GENERIC_FUNCTION {

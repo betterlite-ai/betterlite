@@ -1,0 +1,139 @@
+#[rstest]
+#[case::calculated("", "0.0000225")]
+#[case::reported(r#","cost":0.001"#, "0.001")]
+#[tokio::test]
+async fn endpoint_text_stream_details(#[case] cost: &str, #[case] expected: &str) {
+    use betterlite_streaming::stream_chunk_shaping::usage_totals::resolve_provider_reported_cost;
+    use rust_decimal::Decimal;
+    let details = format!(
+        r#""total_tokens":12,"prompt_tokens_details":{{"cached_tokens":2}},"completion_tokens_details":{{"reasoning_tokens":4}}{cost}"#
+    );
+    let usage = TEXT_USAGE.replace(r#""total_tokens":12"#, &details);
+    let body = text_stream_body(&format!("{usage}{TEXT_ZERO_USAGE}"), true);
+    let (router, result) = routed_text_stream(complete_sse(&body)).await;
+    let fields = result.unwrap();
+    assert_text_reply(&fields, TextReply::Chunks(Some(12)), 12);
+    let chunks = text_chunks(&fields);
+    let report = chunks.last().unwrap().usage.as_ref().unwrap();
+    let prompt = report.prompt_tokens_details.as_ref().unwrap();
+    let completion = report.completion_tokens_details.as_ref().unwrap();
+    assert_eq!(prompt.cached_tokens, Some(2));
+    let reasoning = completion.extra.get("reasoning_tokens");
+    assert_eq!(reasoning.and_then(StreamValue::as_i64), Some(4));
+    let actual = resolve_provider_reported_cost(report.cost.as_ref().unwrap());
+    assert_eq!(actual, Some(expected.parse::<Decimal>().unwrap()));
+    assert_endpoint_attempt(&router, TEXT_MODEL, false, AttemptLeg::Async).await;
+    let tokens = router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm);
+    assert_eq!(tokens, Some(12));
+}
+
+#[rstest]
+#[case::tokens(
+    r#""input_cost_per_token":0.001,"output_cost_per_token":0.002"#,
+    Some("0.021")
+)]
+#[case::zero(r#""input_cost_per_token":0,"output_cost_per_token":0"#, None)]
+#[case::duration(r#""cost_per_second":0.001"#, Some("positive"))]
+#[tokio::test]
+async fn endpoint_text_stream_deployment_price(
+    #[case] prices: &str,
+    #[case] expected: Option<&str>,
+) {
+    use betterlite_streaming::stream_chunk_shaping::usage_totals::resolve_provider_reported_cost;
+    use rust_decimal::Decimal;
+    Python::initialize();
+    let upstream = complete_sse(&text_stream_body(TEXT_USAGE, true));
+    let settings = format!(
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test",{prices}}},"model_info":{{"id":"first"}}}}]}}"#,
+        upstream.address
+    );
+    let args =
+        r#"{"model":"g","prompt":"cat","stream":true,"stream_options":{"include_usage":true}}"#;
+    let (_router, result) = run_async_text(assemble_endpoints(&settings), args).await;
+    let chunks = text_chunks(&result.unwrap());
+    let usage = chunks.last().unwrap().usage.as_ref().unwrap();
+    let cost = usage.cost.as_ref().and_then(resolve_provider_reported_cost);
+    if expected == Some("positive") {
+        assert!(cost.unwrap() > Decimal::ZERO);
+    } else {
+        assert_eq!(
+            cost,
+            expected.map(|value| value.parse::<Decimal>().unwrap())
+        );
+    }
+    assert_eq!(usage.total_tokens, 12);
+    upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_hidden_usage() {
+    Python::initialize();
+    let upstream = complete_sse(&text_stream_body("", false));
+    let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", upstream.address));
+    let args = r#"{"model":"g","prompt":"cat","stream":true}"#;
+    let (router, result) = run_async_text(assembly, args).await;
+    let fields = result.unwrap();
+    let hidden = fields.get("_hidden_params").unwrap();
+    let usage = object_field(hidden, "usage").unwrap();
+    assert_eq!(
+        object_field(usage, "total_tokens"),
+        Some(&Json::Number(Number::from(9_i64)))
+    );
+    assert_text_reply(&fields, TextReply::Chunks(None), 9);
+    assert_endpoint_attempt(&router, TEXT_MODEL, false, AttemptLeg::Async).await;
+    upstream.finish().unwrap();
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_clientside_credential() {
+    Python::initialize();
+    let upstream = complete_sse(&text_stream_body(TEXT_USAGE, false));
+    let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", upstream.address));
+    let args = r#"{"model":"g","prompt":"cat","stream":true,"api_key":"sk-override"}"#;
+    let (router, result) = run_async_text(assembly, args).await;
+    let fields = result.unwrap();
+    let hidden = fields.get("_hidden_params").unwrap();
+    let model_id = object_field(hidden, "model_id").and_then(as_text).unwrap();
+    assert_ne!(model_id, "first");
+    let keys = usage_keys(model_id, TEXT_MODEL, EndpointClock.now().to_utc());
+    assert_eq!(router.caches.counters.read(&keys.rpm), None);
+    assert_eq!(
+        router.caches.counters.read(&endpoint_keys(TEXT_MODEL).rpm),
+        None
+    );
+    let request = upstream.finish().unwrap();
+    assert!(
+        request
+            .head
+            .to_ascii_lowercase()
+            .contains("authorization: bearer sk-override")
+    );
+}
+
+#[rstest]
+#[case::included("", TextReply::Chunks(Some(12)))]
+#[case::overridden(HIDE_USAGE, TextReply::Chunks(None))]
+#[case::complete("", TextReply::Complete)]
+#[tokio::test]
+async fn endpoint_text_stream_deployment_options(
+    #[case] call_options: &str,
+    #[case] reply: TextReply,
+) {
+    Python::initialize();
+    let upstream = complete_sse(&text_stream_body(TEXT_USAGE, false));
+    let complete = matches!(reply, TextReply::Complete);
+    let settings = format!(
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test","stream_options":{{"include_usage":true}},"complete_response":{complete}}},"model_info":{{"id":"first"}}}}]}}"#,
+        upstream.address
+    );
+    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{call_options}}}"#);
+    let (_router, result) = run_async_text(assemble_endpoints(&settings), &args).await;
+    assert_text_reply(&result.unwrap(), reply, 12);
+    let request = upstream.finish().unwrap();
+    let body = arguments(&request.body);
+    let options = body.get("stream_options").unwrap();
+    assert_eq!(
+        object_field(options, "include_usage"),
+        Some(&Json::Bool(call_options != HIDE_USAGE))
+    );
+}

@@ -33,7 +33,6 @@ use betterlite_sdk::router_generic::{
 pub type MessagesCallbacks = Callbacks<dyn MessagesCall>;
 pub type ExecutorCallbacks = Callbacks<dyn GenericCallExecutor>;
 type MessagesAnswer = Result<MessagesCallAnswer, GenericError>;
-
 #[async_trait]
 impl<T: MessagesCall + ?Sized> MessagesCall for Callbacks<T> {
     async fn call(&self, input: MessagesNativeCallInput) -> MessagesAnswer {
@@ -115,7 +114,6 @@ fn classify(error: &MessagesExecuteError) -> ErrorClass {
     };
     provider_class(status, &error.to_string())
 }
-
 enum FailedChunk<'error> {
     Messages(&'error MessagesExecuteError),
     Executor(&'error GenericError),
@@ -204,17 +202,16 @@ impl Monitor {
             let message = "responses stream ended before a terminal event".to_owned();
             let class = ErrorClass::ApiConnection(Box::new(context(message, None, None)));
             attempt.failure(&class, None).await;
-        } else {
+        } else if attempt.call_type != "atext_completion" {
             self.finish(&attempt, self.usage.is_empty().then(chunks).flatten());
+        } else if let Some(assembled) = chunks().and_then(|rows| rows.into_iter().next()) {
+            attempt.success(total_tokens(&assembled));
         }
     }
 
     fn finish(&mut self, attempt: &Attempt, chunks: Option<Vec<Json>>) {
         for chunk in chunks.into_iter().flatten() {
             self.record(&chunk, attempt);
-        }
-        if attempt.call_type == "atext_completion" && self.usage.is_empty() {
-            return;
         }
         if attempt.call_type == ANTHROPIC_MESSAGES {
             attempt.success(message_tokens(mem::take(&mut self.usage)));
@@ -238,9 +235,10 @@ impl Monitor {
             "output_tokens",
             "iterations",
             "total_tokens",
+            "cache_read_input_tokens",
+            "cache_creation_input_tokens",
         ];
-        let cache = ["cache_read_input_tokens", "cache_creation_input_tokens"];
-        for key in fields.into_iter().chain(cache) {
+        for key in fields {
             if let Some(count) = usage.get(key) {
                 self.usage.insert(key.to_owned(), count.clone());
             }

@@ -655,12 +655,12 @@ async fn generic_attempts_stream(#[values(VIDEO, "atext_completion")] name: &str
     assert_eq!(target.counters.successes_for_minute(SECOND), 0);
     assert_eq!(target.counters.read(&keys(SECOND).rpm), None);
     assert_eq!(stream.next_chunk().await.unwrap(), None);
-    assert_success(&target, 23);
-    assert_eq!(stream.next_chunk().await.unwrap(), None);
+    let (tokens, reads) = if name == VIDEO { (23, 1) } else { (19, 2) };
+    assert_success(&target, tokens);
     stream.close().await;
     assert!(!stream.has_buffered_provider_output());
-    assert_eq!(source.history_reads.load(Ordering::Relaxed), 1);
-    assert_success(&target, 23);
+    assert_eq!(source.history_reads.load(Ordering::Relaxed), reads);
+    assert_success(&target, tokens);
 }
 
 #[rstest]

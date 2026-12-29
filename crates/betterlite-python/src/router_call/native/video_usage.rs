@@ -30,6 +30,7 @@ use futures_util::FutureExt as _;
 use serde_json::Number;
 use std::{convert::Infallible, sync::Arc, time::SystemTime};
 const LIST: &str = "avideo_list";
+pub(crate) const COMPLETE_TEXT_STREAM: &str = "_router_text_complete";
 struct Observed<T>(T, Arc<Usage>);
 pub(in crate::router_call) struct List(pub(in crate::router_call) Executor);
 struct Usage(Arc<ProxyRouter>, RouterCaches, Arc<dyn WrapperClock>);
@@ -146,6 +147,11 @@ impl GenericCallExecutor for Observed<Executor> {
         let facts = request_facts(&args);
         let response = Response::Attributed(inner.hidden_params());
         let mut route = self.stamp(response, facts.model_group, &args).await?;
+        if args.get("complete_response") == Some(&Json::Bool(true)) {
+            route.insert(COMPLETE_TEXT_STREAM.to_owned(), Json::Bool(true));
+        }
+        let options = args.get("stream_options").cloned().unwrap_or(Json::Null);
+        route.insert("_router_text_stream_options".to_owned(), options);
         if facts.deployment_id.is_some()
             && let Some(Json::Object(headers)) = route.get_mut("additional_headers")
             && let Some(Json::Number(rpm)) = headers.get_mut("x-ratelimit-remaining-requests")

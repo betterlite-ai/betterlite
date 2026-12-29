@@ -5,6 +5,9 @@ use betterlite_models::model_registration::JsonObject;
 use betterlite_router::deployment_clients::clients::{
     CachedClient, CachedClients, ClientDeployment, ClientKind, ClientLookup,
 };
+use betterlite_router::deployment_clients::credentials::{
+    ClientsideCredentials, clientside_deployment, is_clientside_credential,
+};
 use betterlite_router::deployment_clients::guard::{DeploymentSlot as GuardSlot, LimitSource};
 use betterlite_router::deployment_clients::request::{DeploymentView, RequestContext};
 use betterlite_router::fallback_attempts::metadata::router_metadata_key;
@@ -12,10 +15,36 @@ use betterlite_router::tag_routing::request::ROUTING_REQUEST_TAGS_KEY;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
+use secrecy::SecretString;
 
 use super::error_classes::parallel_limit_error;
-use super::errors::{EXCLUDED_IDS, RETRY_SKIPPED, integer, list, object, text};
+use super::errors::{
+    EXCLUDED_IDS, RETRY_SKIPPED, deployment_spec, integer, list, object, sdk_deployment, text,
+};
 use crate::router_source::RouterSource;
+
+pub const ASYNC_TEXT_ATTEMPT: &str = "_routed_async_text";
+
+pub(crate) fn credential_deployment(
+    deployment: &Deployment,
+    request: &RequestMap,
+    metadata_key: &str,
+) -> Result<Option<Deployment>, RouterError> {
+    if !is_clientside_credential(request) {
+        return Ok(None);
+    }
+    let metadata = object(request, metadata_key);
+    let model_group = text(&metadata, "model_group").unwrap_or(&deployment.model_name);
+    let credentials = ClientsideCredentials {
+        api_key: text(request, "api_key").map(SecretString::from),
+        api_base: text(request, "api_base").map(str::to_owned),
+        base_url: text(request, "base_url").map(str::to_owned),
+    };
+    let configured = deployment_spec(deployment)?;
+    let per_request = clientside_deployment(&configured, model_group, &credentials)
+        .map_err(|error| RouterError::from(error.to_string()))?;
+    Ok(Some(sdk_deployment(&per_request.deployment)))
+}
 
 // B303's cached clients and deployment slot plus the kwargs update with the chosen deployment.
 pub struct ClientsConfig {
@@ -209,7 +238,18 @@ impl DeploymentClients for ClientsAdapter {
     fn update(&self, deployment: &Deployment, request: &mut RequestMap) -> Result<(), RouterError> {
         let _router = self.source.current()?;
         let key = router_metadata_key(text(request, "original_function"));
-        update_request(deployment, request, key, RequestUpdateMode::Completion);
+        let text_attempt = request.shift_remove(ASYNC_TEXT_ATTEMPT);
+        let stream = request
+            .get("stream")
+            .or_else(|| deployment.litellm_params.get("stream"));
+        let adjusted =
+            if text_attempt == Some(Json::Bool(true)) && stream == Some(&Json::Bool(true)) {
+                credential_deployment(deployment, request, key)?
+            } else {
+                None
+            };
+        let active = adjusted.as_ref().unwrap_or(deployment);
+        update_request(active, request, key, RequestUpdateMode::Completion);
         Ok(())
     }
 

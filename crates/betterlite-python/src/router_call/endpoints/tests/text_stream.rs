@@ -13,6 +13,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener as AsyncListener, TcpStream as AsyncSocket};
 use tokio::task::JoinSet;
 use tokio::time::sleep;
+include!("text_stream/options.rs");
 
 const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 const TEXT_DELTA: &str = r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"h","index":0,"finish_reason":null}]}"#;
@@ -49,21 +50,26 @@ async fn run_async_text(
     let endpoints = NativeRouterEndpoints::new(&router).unwrap();
     let request = endpoints.0.parse("atext_completion", args).unwrap();
     let answer = endpoints.0.run(request).await;
-    let complete = arguments(args).get("complete_response") == Some(&Json::Bool(true));
     let mut reads = JoinSet::new();
     reads.spawn_blocking(move || {
         let stream = answer?;
         Python::attach(|py| {
-            if complete {
-                return Ok(arguments(&stream.extract::<String>(py)?));
+            if let Ok(text) = stream.extract::<String>(py) {
+                return Ok(arguments(&text));
             }
             let mut chunks = Vec::new();
             let next = stream.bind(py).getattr("next_chunk")?;
             while let Some(text) = next.call0()?.extract::<Option<String>>()? {
                 chunks.push(Json::Text(text));
             }
-            let entry = ("chunks".to_owned(), Json::List(chunks));
-            Ok(RequestMap::from([entry]))
+            let raw = stream
+                .bind(py)
+                .call_method0("hidden_params")?
+                .extract::<String>()?;
+            Ok(RequestMap::from([
+                ("chunks".to_owned(), Json::List(chunks)),
+                ("_hidden_params".to_owned(), Json::Object(arguments(&raw))),
+            ]))
         })
     });
     let collected = reads.join_next().await.unwrap().unwrap();
@@ -137,35 +143,6 @@ fn text_chunks(fields: &RequestMap) -> Vec<StreamChunk> {
         .iter()
         .map(|item| serde_json::from_str(as_text(item).unwrap()).unwrap())
         .collect()
-}
-
-#[rstest]
-#[case::calculated("", "0.0000225")]
-#[case::reported(r#","cost":0.001"#, "0.001")]
-#[tokio::test]
-async fn endpoint_text_stream_details(#[case] cost: &str, #[case] expected: &str) {
-    use betterlite_streaming::stream_chunk_shaping::usage_totals::resolve_provider_reported_cost;
-    use rust_decimal::Decimal;
-    let details = format!(
-        r#""total_tokens":12,"prompt_tokens_details":{{"cached_tokens":2}},"completion_tokens_details":{{"reasoning_tokens":4}}{cost}"#
-    );
-    let usage = TEXT_USAGE.replace(r#""total_tokens":12"#, &details);
-    let body = text_stream_body(&format!("{usage}{TEXT_ZERO_USAGE}"), true);
-    let (router, result) = routed_text_stream(complete_sse(&body)).await;
-    let fields = result.unwrap();
-    assert_text_reply(&fields, TextReply::Chunks(Some(12)), 12);
-    let chunks = text_chunks(&fields);
-    let report = chunks.last().unwrap().usage.as_ref().unwrap();
-    let prompt = report.prompt_tokens_details.as_ref().unwrap();
-    let completion = report.completion_tokens_details.as_ref().unwrap();
-    assert_eq!(prompt.cached_tokens, Some(2));
-    let reasoning = completion.extra.get("reasoning_tokens");
-    assert_eq!(reasoning.and_then(StreamValue::as_i64), Some(4));
-    let actual = resolve_provider_reported_cost(report.cost.as_ref().unwrap());
-    assert_eq!(actual, Some(expected.parse::<Decimal>().unwrap()));
-    assert_endpoint_attempt(&router, TEXT_MODEL, false, AttemptLeg::Async).await;
-    let tokens = router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm);
-    assert_eq!(tokens, Some(12));
 }
 
 #[rstest]
@@ -245,6 +222,8 @@ async fn read_limited_text(address: SocketAddr, count: &AtomicUsize) {
     let read = Python::attach(|py| into_future(stream.bind(py).call_method0("anext_chunk")?));
     let payload = text_error_payload(&read.unwrap().await.unwrap_err(), "rate limit reached");
     assert_text_error(&payload, "RateLimitError", 429, "");
+    let headers = object_field(payload.get("response_headers").unwrap(), "retry-after");
+    assert_eq!(headers.and_then(as_text), Some("7"));
     assert_no_text_attempt(&router).await;
 }
 

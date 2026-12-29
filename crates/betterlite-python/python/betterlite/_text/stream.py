@@ -58,7 +58,9 @@ class TextCompletionStreamWrapper:
     def _hidden_params(self) -> dict[str, JsonValue]:
         match self.completion_stream.source:
             case NativeRouterChatStream() as source:
-                return JSON_OBJECT.validate_json(source.hidden_params())
+                hidden = JSON_OBJECT.validate_json(source.hidden_params())
+                hidden.pop("_router_text_stream_options", None)
+                return hidden
             case object():
                 return {}
 

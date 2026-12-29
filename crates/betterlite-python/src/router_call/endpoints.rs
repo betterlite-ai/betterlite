@@ -3,15 +3,20 @@ pub(super) mod provider;
 pub(super) mod request;
 mod tests;
 mod wiring;
-use self::provider::text_stream::Live;
-use self::provider::{relay::Relay, text_reply, text_stream::caller_error};
+use self::provider::{
+    relay::Relay,
+    text_reply,
+    text_stream::{Live, caller_error, chat_handoff},
+};
 use self::request::{Call, Request, Routed};
 use super::convert::{ConvertError, NativeErrorPayload, VALUE_ERROR};
 use super::error::native;
+use super::native::video_usage::COMPLETE_TEXT_STREAM;
 use super::native::{NativeRouter, async_answer, generic_answer, sync_answer};
 use betterlite_core::api::passthrough_call::PassthroughBody;
 use betterlite_models::decisions::Json;
 use betterlite_redact::secret::Redactor;
+use betterlite_router_ports::completion_ports::clients::ASYNC_TEXT_ATTEMPT;
 use betterlite_router_ports::completion_ports::fallbacks::FallbacksConfig;
 use betterlite_router_ports::router_source::RouterSource;
 use betterlite_sdk::call_setup::RequestMap;
@@ -167,13 +172,16 @@ impl Endpoints {
         let (messages, complete_response) = if asynchronous {
             let scope = AttemptScope::default();
             let call = TextCompletion(prompt);
-            let send = self.single.async_call(&model, call, args.clone(), &scope);
+            let mut routed = args.clone();
+            routed.insert(ASYNC_TEXT_ATTEMPT.to_owned(), Json::Bool(true));
+            let send = self.single.async_call(&model, call, routed, &scope);
             let answer = send.await.map_err(Error::Call)?;
             if let AsyncAnswer::Response(body) = &answer
                 && let Some(handoff) = chat_handoff(body)
             {
                 handoff
-            } else if args.get("complete_response") != Some(&Json::Bool(true))
+            } else if !matches!(&answer, AsyncAnswer::Stream(source)
+                if source.hidden_params().get(COMPLETE_TEXT_STREAM) == Some(&Json::Bool(true)))
                 && let AsyncAnswer::Stream(source) = answer
             {
                 let live = Live(source, self.redactor.clone());
@@ -258,14 +266,6 @@ impl Endpoints {
         }
         Ok(outcome)
     }
-}
-fn chat_handoff(body: &Json) -> Option<(Json, bool)> {
-    let Json::Object(fields) = body else {
-        return None;
-    };
-    let messages = fields.get("router_chat_messages")?.clone();
-    let complete_response = matches!(fields.get("complete_response"), Some(Json::Bool(true)));
-    Some((messages, complete_response))
 }
 fn batch_json(answers: BatchAnswers) -> Result<Json, ConvertError> {
     match answers {

@@ -1,5 +1,5 @@
+use super::response_usage::ResponseTokens;
 use super::{Answer, GenericError, GenericOutcome, Json, convert, error::internal, relay::Relay};
-use super::{response_usage::ResponseTokens, text_reply};
 use crate::images::error::context;
 use crate::moderation::{session::TextSession, text::StreamBudget};
 use async_trait::async_trait;
@@ -7,8 +7,8 @@ use betterlite_error::{
     dispatch::{DispatchInput, RawException, RawExceptionBody as ErrorBody, dispatch},
     error::{ErrorClass, class_message},
 };
-use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::HiddenParams;
+use betterlite_models::price_fields::values::PricingValues;
 use betterlite_openai::{
     chat::deployment::ChatDeployment,
     text_completion_execution::{CompletionSend, http, log::TracingCompletionLog},
@@ -29,12 +29,18 @@ use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError::{Inv
 use betterlite_streaming::stream_chunk_shaping::{StreamShapeError, records::StreamChunk};
 use betterlite_streaming::streamed_response_assembly::records::Chunk;
 use betterlite_tokenizer::count::request::Message;
-use std::{cell::Cell, sync::Arc};
+use std::{cell::Cell, sync::Arc, time::Instant};
+
+mod assembly;
+mod duration;
 
 pub(super) struct Output {
     pub(super) complete: bool,
     pub(super) prompt: Option<Vec<Message>>,
     pub(super) tokens: Arc<ResponseTokens>,
+    publish_hidden_usage: bool,
+    prices: PricingValues,
+    started: Instant,
 }
 
 struct Errors {
@@ -277,24 +283,15 @@ impl TextStream {
                 return serde_json::to_vec(&text).map(Some).map_err(internal);
             }
         }
-        let answer = if let Some(mut history) = self.decoded.take() {
-            let usage = pump.usage();
-            Some(text_reply::from_buffer(&mut history, &self.output, usage.as_ref()).await?)
-        } else {
-            let (records, now) = pump.into_history();
-            let history: Vec<Chunk> = convert(&records)?;
-            self.output.assemble(&history, now).await?
-        };
-        let result = if self.output.complete {
-            answer.as_ref().map(serde_json::to_vec)
-        } else if let Some(mut chunk) = report {
-            let usage = answer.as_ref().and_then(|body| object_field(body, "usage"));
-            chunk.usage = usage.map(convert).transpose()?;
-            Some(serde_json::to_vec(&self.encode(chunk)?))
-        } else {
-            None
-        };
-        self.terminal.set(answer);
-        result.transpose().map_err(internal)
+        self.finalize(pump, report).await
     }
+}
+
+pub(in crate::router_call::endpoints) fn chat_handoff(body: &Json) -> Option<(Json, bool)> {
+    let Json::Object(fields) = body else {
+        return None;
+    };
+    let messages = fields.get("router_chat_messages")?.clone();
+    let complete_response = matches!(fields.get("complete_response"), Some(Json::Bool(true)));
+    Some((messages, complete_response))
 }

@@ -209,7 +209,13 @@ impl NativeErrorPayload {
     pub(crate) fn from_router_error(error: &RouterError) -> Self {
         // LiteLLM raises the original exception of a mid-stream fallback envelope in its place.
         let class = error.original.as_deref().unwrap_or(&error.class);
-        Self::of_class(class, error.num_retries)
+        Self {
+            response_headers: error
+                .response_headers
+                .as_ref()
+                .map(|headers| headers.0.clone()),
+            ..Self::of_class(class, error.num_retries)
+        }
     }
 
     #[must_use]
