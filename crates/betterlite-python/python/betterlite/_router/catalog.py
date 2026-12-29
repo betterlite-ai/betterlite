@@ -132,57 +132,53 @@ class RouterCatalog:
             return
         # This is the last catalog field set before apply_default_settings can open a reader.
         cfg = _Attributes.model_validate(self, from_attributes=True)
-        data = cfg.model_dump_json(exclude_unset=True)
-        self._catalog = NativeRouterCatalog(self._native_router, data)
+        self._published: dict[str, JsonValue] = cfg.model_dump(include=cfg.model_fields_set)
+        self._catalog = NativeRouterCatalog(self._native_router, to_json(self._published).decode())
         self._ready = True
+
+    @property
+    def tag_routing_prefix(self) -> str | None:
+        return self._prefix
+
+    @tag_routing_prefix.setter
+    def tag_routing_prefix(self, value: str | None) -> None:
+        self._prefix = value
+        if self._ready:
+            self.update_settings(tag_routing_prefix=value)
+
+    def _merge(self, fields: tuple[str, ...]) -> _Attributes:
+        self.model_list, self.model_names, cfg = _CATALOG.validate_json(self._catalog.attributes())
+        previous = self._published
+        self._published = cfg.model_dump(include=cfg.model_fields_set)
+        applied = {k: v for k, v in self._published.items() if k in fields or previous.get(k) != v}
+        current = _Attributes.model_validate(self, from_attributes=True)
+        values: dict[str, JsonValue] = current.model_dump(include=current.model_fields_set)
+        return _Attributes.model_validate(values | applied)
 
     @contextmanager
     def _change(self, *fields: str) -> Iterator[NativeRouterCatalog]:
+        applied: tuple[str, ...] = ()
         with native_errors():
             try:
                 yield self._catalog
+                applied = fields
             finally:
-                self._refresh(fields)
-
-    def _refresh(self, fields: tuple[str, ...]) -> None:
-        self.model_list, self.model_names, cfg = _CATALOG.validate_json(self._catalog.attributes())
-        if "num_retries" in fields:
-            self.num_retries = cfg.num_retries
-        if "allowed_fails" in fields:
-            self.allowed_fails = cfg.allowed_fails
-        if "timeout" in fields:
-            self.timeout = cfg.timeout
-        if "cooldown_time" in fields:
-            self.cooldown_time = cfg.cooldown_time
-        if "max_retries" in fields and "max_retries" in cfg.model_fields_set:
-            self.max_retries = cfg.max_retries
-        if "retry_after" in fields:
-            self.retry_after = cfg.retry_after
-        if "retry_policy" in fields:
-            self._retry_policy = cfg.retry_policy
-        if "model_group_retry_policy" in fields:
-            self.model_group_retry_policy = cfg.model_group_retry_policy
-        self._refresh_routing(cfg, fields)
-
-    def _refresh_routing(self, cfg: _Attributes, fields: tuple[str, ...]) -> None:
-        if "model_group_alias" in fields:
-            aliases = cfg.model_group_alias
-            self.model_group_alias = None if aliases is None else dict(aliases)
-        if "routing_strategy_args" in fields:
-            self._strategy_args = cfg.routing_strategy_args
-        if "routing_strategy" in fields:
-            self.routing_strategy = cfg.routing_strategy
-        if "enable_tag_filtering" in fields:
-            self.enable_tag_filtering = cfg.enable_tag_filtering
-        if "enable_weighted_failover" in fields:
-            self.enable_weighted_failover = cfg.enable_weighted_failover
-        if "tag_routing_prefix" in fields:
-            self.tag_routing_prefix = cfg.tag_routing_prefix
-        if "fallbacks" in fields:
-            self.fallbacks = [] if cfg.fallbacks is None else cfg.fallbacks
-        if "context_window_fallbacks" in fields:
-            context = cfg.context_window_fallbacks
-            self.context_window_fallbacks = [] if context is None else context
+                cfg = self._merge(applied)
+                self.num_retries, self.allowed_fails = cfg.num_retries, cfg.allowed_fails
+                self.timeout, self.cooldown_time = cfg.timeout, cfg.cooldown_time
+                if "max_retries" in cfg.model_fields_set:
+                    self.max_retries = cfg.max_retries
+                aliases = cfg.model_group_alias
+                self.model_group_alias = None if aliases is None else dict(aliases)
+                self._strategy_args = cfg.routing_strategy_args
+                self.model_group_retry_policy = cfg.model_group_retry_policy
+                self.enable_tag_filtering = cfg.enable_tag_filtering
+                self.enable_weighted_failover = cfg.enable_weighted_failover
+                self._prefix, self.retry_after = cfg.tag_routing_prefix, cfg.retry_after
+                self.routing_strategy, self._retry_policy = cfg.routing_strategy, cfg.retry_policy
+                regular, context = cfg.fallbacks, cfg.context_window_fallbacks
+                self.fallbacks = [] if regular is None else regular
+                self.context_window_fallbacks = [] if context is None else context
 
     def set_model_list(self, model_list: Sequence[Mapping[str, CallValue]]) -> None:
         text = settings.settings_text(inspect.Signature(), model_list=model_list)
@@ -245,8 +241,8 @@ class RouterCatalog:
     def get_settings(self) -> dict[str, JsonValue | RetryPolicy]:
         with native_errors():
             raw = JSON_OBJECT.validate_json(self._catalog.get_settings())
-        current = _Attributes.model_validate(self, from_attributes=True)
-        answer: dict[str, JsonValue | RetryPolicy] = current.model_dump(exclude_unset=True)
+        cfg = _Attributes.model_validate(self, from_attributes=True)
+        answer: dict[str, JsonValue | RetryPolicy] = cfg.model_dump(include=cfg.model_fields_set)
         answer["retry_policy"] = self.retry_policy
         answer["routing_groups"] = raw["routing_groups"]
         match raw["routing_strategy_args"]:
@@ -257,6 +253,11 @@ class RouterCatalog:
         return answer
 
     def update_settings(self, **kwargs: InitValue | models.RoutingStrategy) -> None:
+        match kwargs.get("routing_strategy"):
+            case models.RoutingStrategy() as strategy:
+                kwargs["routing_strategy"] = settings.normalize_strategy(strategy)
+            case object():
+                pass
         if kwargs.get("model_group_alias") is not None:
             aliases = JSON_OBJECT.validate_python(kwargs["model_group_alias"])
             kwargs["model_group_alias"] = list(aliases.items())

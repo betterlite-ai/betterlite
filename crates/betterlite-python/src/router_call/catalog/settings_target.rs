@@ -161,16 +161,16 @@ impl RouterSettingsTarget for Target {
         Ok(())
     }
     fn publish(&mut self, values: &Values) -> Update {
-        // Runtime aliases and prefixes are literal even when they start with os.environ/.
+        // Python omits unchanged args. A direct assignment can make its comparison differ.
+        if self.pending_args.is_some() && self.pending_args.as_ref() == values.get(ARGS) {
+            self.apply_updated_strategy_args()?;
+        }
         let mut settings = values.clone();
         let raw = settings.remove("model_group_alias");
         let prefix = settings.remove("tag_routing_prefix");
         let mut applied = AppliedSettings::from_values(&settings)?;
-        if let Some(value) = prefix {
-            let parsed = Option::<String>::deserialize(value)
-                .map_err(|error| failure("tag_routing_prefix", &error))?;
-            applied.tag_routing_prefix = Some(parsed.unwrap_or_default());
-        }
+        applied.tag_routing_prefix =
+            prefix.map(|value| value.as_str().unwrap_or_default().to_owned());
         if let Some(value) = raw {
             let targets = aliases(&value)?;
             let updated = alias::from_config(&targets);
