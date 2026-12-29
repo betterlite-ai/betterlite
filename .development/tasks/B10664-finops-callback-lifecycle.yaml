@@ -19,6 +19,8 @@ description: >-
   Keep the later environment for loggers created from the database.
 scope:
   paths:
+    - "crates/betterlite/src/lifespan/startup/jobs.rs"
+    - "crates/betterlite/src/deployment_sync/callbacks.rs"
     - crates/betterlite/src/lifespan/startup/jobs/reports.rs
     - crates/betterlite/src/lifespan/startup/jobs/tests.rs
     - crates/betterlite/src/background_jobs/bodies/finops.rs
