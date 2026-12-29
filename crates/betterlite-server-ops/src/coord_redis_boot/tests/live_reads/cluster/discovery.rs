@@ -361,6 +361,37 @@ async fn live_warm_health_ping_does_not_block_an_explicit_ping() {
     tasks.shutdown().await;
 }
 
+async fn negotiated(listener: &TcpListener, hello: bool) -> Framed<TcpStream, ValueCodec> {
+    let (socket, _peer) = listener.accept().await.unwrap();
+    let mut frames = Framed::new(socket, ValueCodec::default());
+    if hello {
+        let frame = frames.next().await.unwrap().unwrap();
+        assert_eq!(
+            from_redis_value::<Vec<String>>(frame).unwrap(),
+            ["HELLO", "3"]
+        );
+        frames
+            .send(b"%1\r\n+proto\r\n:3\r\n".to_vec())
+            .await
+            .unwrap();
+    }
+    frames
+}
+
+async fn answer_probe(listener: &TcpListener, hello: bool, expected: &str, reply: &[u8]) {
+    let mut frames = negotiated(listener, hello).await;
+    loop {
+        let frame = frames.next().await.unwrap().unwrap();
+        let args = from_redis_value::<Vec<String>>(frame).unwrap();
+        if args[0] != "CLIENT" {
+            assert_eq!(args[0], expected);
+            frames.send(reply.to_vec()).await.unwrap();
+            return;
+        }
+        frames.send(b"+OK\r\n".to_vec()).await.unwrap();
+    }
+}
+
 #[rstest]
 #[case::resp3("03", true)]
 #[case::first_nonempty("&protocol=%203%20&protocol=2", true)]
@@ -384,21 +415,17 @@ async fn live_cluster_url_negotiates_resp3_before_discovery(
     );
     let wire = wiring();
     let serve = async {
-        let (socket, _peer) = seed.accept().await.unwrap();
-        let mut frames = Framed::new(socket, ValueCodec::default());
-        if hello {
-            let frame = frames.next().await.unwrap().unwrap();
-            assert_eq!(
-                from_redis_value::<Vec<String>>(frame).unwrap(),
-                ["HELLO", "3"]
-            );
-            frames
-                .send(b"%1\r\n+proto\r\n:3\r\n".to_vec())
-                .await
-                .unwrap();
-        }
-        let slots = format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{port}\r\n");
+        let owner = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let primary = owner.local_addr().unwrap().port();
+        let mut frames = negotiated(&seed, hello).await;
+        let slots = format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{primary}\r\n");
         respond_to_discovery(&mut frames, &slots, "CLUSTER").await;
+        let mut cluster = negotiated(&owner, hello).await;
+        respond_to_discovery(&mut cluster, &slots, "COMMAND").await;
+        cluster.send(COMMANDS.as_bytes().to_vec()).await.unwrap();
+        let info = b"$21\r\nredis_version:8.1.0\r\n\r\n";
+        answer_probe(&owner, hello, "INFO", info).await;
+        answer_probe(&owner, hello, "PING", b"+PONG\r\n").await;
     };
     let build = warmed_usage_redis(&config, &wire, &secrets);
     let (cache, ()) = timeout(Duration::from_secs(3), join(build, serve))
