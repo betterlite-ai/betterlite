@@ -191,8 +191,9 @@ impl Adapter for BedrockChat {
         request: &'call OperationRequest,
         deployment: &'call mut Deployment,
     ) -> Result<(), OperationError> {
-        let (RequestKind::Chat(chat) | RequestKind::Stream(chat)) = request.kind() else {
-            return Ok(());
+        let chat = match request.kind() {
+            RequestKind::Chat(chat) => Some(chat),
+            RequestKind::Stream(_) | RequestKind::Embedding(_) | RequestKind::Other => None,
         };
         credentials::stage(*self, chat, deployment).await
     }

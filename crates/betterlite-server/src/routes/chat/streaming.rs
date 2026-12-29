@@ -180,7 +180,7 @@ impl ChatCall for ChatCalls {
         let (result, upstream_headers) = provider_stream(
             executor,
             &call.deployment,
-            &self.with_bedrock_params(call.request)?,
+            call.request,
             control,
             StreamRoute {
                 usage: StreamUsage::Chat,

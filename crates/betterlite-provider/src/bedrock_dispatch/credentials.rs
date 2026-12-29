@@ -20,7 +20,7 @@ use serde::{Deserialize as _, de::DeserializeOwned};
 
 pub(super) async fn stage(
     provider: BedrockChat,
-    chat: &ChatOperation,
+    chat: Option<&ChatOperation>,
     deployment: &mut Deployment,
 ) -> Result<(), OperationError> {
     if provider == BedrockChat::Nova {
@@ -56,15 +56,16 @@ pub(super) async fn stage(
 }
 
 pub(super) fn setting<T>(
-    chat: &ChatOperation,
+    chat: Option<&ChatOperation>,
     field: &'static str,
     configured: Option<T>,
 ) -> Result<Option<T>, OperationError>
 where
     T: DeserializeOwned,
 {
-    let value = chat.request.passthrough.get(field).map(Option::deserialize);
+    let value = chat.and_then(|call| call.request.passthrough.get(field));
     let supplied = value
+        .map(Option::deserialize)
         .transpose()
         .map_err(|source| rejected(AuthError::Field { field, source }))?;
     Ok(supplied.flatten().or(configured))
@@ -73,7 +74,10 @@ where
 pub(super) fn settings(input: &Inputs<'_>) -> Result<AwsSettings, OperationError> {
     let rows = &input.runtime.settings.deployments;
     let mut aws = rows.get(input.index).cloned().ok_or_else(unavailable)?;
-    let chat = input.chat;
+    if input.call.stream.0 {
+        return Ok(aws);
+    }
+    let chat = Some(input.chat);
     aws.access_key_id = setting(chat, "aws_access_key_id", aws.access_key_id)?;
     aws.secret_access_key = setting(chat, "aws_secret_access_key", aws.secret_access_key)?;
     aws.session_token = setting(chat, "aws_session_token", aws.session_token)?;

@@ -4,7 +4,12 @@ use std::collections::BTreeMap;
 
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
+use betterlite_provider::bedrock_dispatch::BedrockChat;
+use betterlite_provider::operation::{ChatOperation, OperationRequest};
+use betterlite_provider::prepared::deployment::Deployment as ProviderDeployment;
+use betterlite_provider::provider::Adapter as _;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_sdk::call_setup::RequestMap;
@@ -147,6 +152,54 @@ router_settings:
         .unwrap();
     assert_provider_reply(answer, "configured");
     upstream.finish().unwrap();
+}
+
+#[rstest]
+#[case::region(r#""eu-west-1""#)]
+#[case::malformed("[]")]
+#[tokio::test]
+async fn bedrock_stream_provider_keeps_configured_and_live_aws_settings(#[case] region: &str) {
+    let upstream = answering();
+    let source = format!(
+        "model_list:
+  - model_name: chat
+    model_info: {{id: configured}}
+    litellm_params: {{model: bedrock/chat_completions/test, api_base: 'http://{}', aws_access_key_id: file-access, aws_secret_access_key: file-secret}}",
+        upstream.address
+    );
+    let variables = BTreeMap::from([("AWS_REGION".to_owned(), "us-east-1".to_owned())]);
+    let state = state_from(&source, &variables);
+    let executor = &state.executor;
+    let mut deployment = ProviderDeployment::from_chat(&executor.deployments[0]);
+    deployment.anthropic = state.anthropic_runtime.runtime.clone().ok();
+    let operation = OperationRequest::Stream(Box::new(ChatOperation {
+        model: deployment.model.clone(),
+        request: serde_json::from_str(&format!(
+            r#"{{"messages":[{{"role":"user","content":"hi"}}],"aws_access_key_id":"override-access","aws_region_name":{region}}}"#
+        ))
+        .unwrap(),
+        control: ControlOptions::new(None).unwrap(),
+    }));
+    let provider = BedrockChat::Runtime;
+    provider
+        .credentials(&operation, &mut deployment)
+        .await
+        .unwrap();
+    let live = deployment.aws_environment.as_ref().unwrap();
+    assert_eq!(live.region.as_deref(), Some("us-east-1"));
+    let prepared = provider
+        .prepare(&operation, &deployment, &executor.catalog)
+        .unwrap();
+    drop(
+        provider
+            .execute(&executor.client, &prepared, &deployment)
+            .await
+            .unwrap(),
+    );
+    let request = upstream.finish().unwrap();
+    let headers = request.head.to_ascii_lowercase();
+    assert!(headers.contains("credential=file-access/"));
+    assert!(headers.contains("/us-east-1/bedrock/aws4_request"));
 }
 
 fn named_request(model: &str) -> RequestMap {

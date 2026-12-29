@@ -28,7 +28,7 @@ pub(super) fn parameters( chat: &ChatOperation, deployment: &Deployment, stream:
         request_params: optional.clone(),
         additional_drop_params: policy.additional_drop_params,
         model_id: optional.get("model_id").map(convert).transpose()?.flatten(),
-        aws_region_name: credentials::setting(chat, "aws_region_name", None)?,
+        aws_region_name: credentials::setting((!stream).then_some(chat), "aws_region_name", None)?,
         aws_bedrock_runtime_endpoint: None,
         settings: BedrockAwsSettings::default(),
         price_map: ParamMap::new(),

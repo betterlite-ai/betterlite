@@ -113,10 +113,8 @@ impl DeploymentClients for TimedClients {
         let stream = matches!(request.get("stream"), Some(Json::Bool(true)));
         let current = self.inner.source.current()?;
         let index = selection(&self.startup, &current, deployment, request);
-        request.insert(
-            STARTUP_INDEX.to_owned(),
-            index.map_or(Json::Null, |value| Json::Number(Number::from(value))),
-        );
+        let marker = index.map_or(Json::Null, |value| Json::Number(Number::from(value)));
+        request.insert(STARTUP_INDEX.to_owned(), marker);
         let applied = current.applied_settings();
         let router = applied.router_timeouts(self.timeouts);
         let selected = self.attempt_timeout(deployment, request, &router, stream)?;

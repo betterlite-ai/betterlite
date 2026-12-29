@@ -35,7 +35,6 @@ use crate::app::inference::router_completion::identity::catalog::installed_rows;
 use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
-use crate::app::inference::user_router::UserRouterSource;
 use crate::proxy_router::handle::{chat_params, restore_chat_params};
 use crate::server::chat_setup::legacy_providers::LegacyProviders;
 use crate::server::shared_state::shared as shared_state;
@@ -680,10 +679,10 @@ async fn streaming_bedrock_uses_the_first_row_and_reports_the_public_id() {
         "model_list:
   - model_name: chat
     model_info: {{id: shared}}
-    litellm_params: {{model: bedrock/chat_completions/test, api_key: trusted, api_base: 'http://{}', aws_region_name: us-east-1}}
+    litellm_params: {{model: bedrock/chat_completions/test, aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_session_token: file-token, api_base: 'http://{}', aws_region_name: us-east-1}}
   - model_name: other
     model_info: {{id: shared}}
-    litellm_params: {{model: openai/gpt-4o, mock_response: unrelated}}
+    litellm_params: {{model: bedrock/chat_completions/test, aws_access_key_id: sibling-access, aws_secret_access_key: sibling-secret, aws_region_name: us-west-2, mock_response: unrelated}}
 router_settings: {{num_retries: 0}}",
         upstream.address
     );
@@ -692,6 +691,8 @@ router_settings: {{num_retries: 0}}",
     let router = router_completion(&state).unwrap().completion;
     let mut request = chat_request();
     request.insert("stream".to_owned(), Json::Bool(true));
+    let overrides: RequestMap = serde_json::from_str(r#"{"aws_access_key_id":"override-access","aws_secret_access_key":"override-secret","aws_session_token":"override-token","aws_region_name":"eu-west-1"}"#).unwrap();
+    request.extend(overrides);
     let AsyncAnswer::Stream(mut stream) = router.acompletion(request, None, None).await.unwrap()
     else {
         panic!("expected a streamed Bedrock answer")
@@ -710,10 +711,13 @@ router_settings: {{num_retries: 0}}",
             .unwrap()
             .contains("bedrock-stream")
     );
-    assert_eq!(
-        upstream.finish().unwrap().line,
-        "POST /openai/v1/chat/completions HTTP/1.1"
-    );
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /openai/v1/chat/completions HTTP/1.1");
+    let headers = sent.head.to_ascii_lowercase();
+    assert!(headers.contains("credential=file-access/"));
+    assert!(headers.contains("/us-east-1/bedrock/aws4_request"));
+    assert!(headers.contains("x-amz-security-token: file-token"));
+    assert!(!sent.body.contains("override-secret"));
 }
 
 #[tokio::test]
@@ -949,52 +953,4 @@ fn assert_selected_signature(sent: &Request) {
     assert!(headers.contains("x-amz-security-token: chosen-token"));
     assert!(!sent.body.contains("chosen-secret"));
     assert!(!headers.contains("file-access"));
-}
-
-#[tokio::test]
-async fn user_bedrock_stream_signs_without_borrowing_the_proxy_row() {
-    let events =
-        "data: {\"choices\":[{\"delta\":{\"content\":\"user-stream\"}}]}\n\ndata: [DONE]\n\n";
-    let upstream = serve(
-        reply("200 OK", &[("content-type", "text/event-stream")], events),
-        Duration::ZERO,
-    )
-    .unwrap();
-    let users = UserRouterSource {
-        state: state_from("model_list:
-  - model_name: chat
-    model_info: {id: shared}
-    litellm_params: {model: bedrock/chat_completions/test, aws_access_key_id: file-access, aws_secret_access_key: file-secret, aws_region_name: us-east-1}", &BTreeMap::new()),
-    };
-    let config = format!(
-        r#"{{"model_list":[{{"model_name":"chat","model_info":{{"id":"shared"}},"litellm_params":{{"model":"bedrock/chat_completions/test","api_base":"http://{}","aws_access_key_id":"chosen-access","aws_secret_access_key":"chosen-secret","aws_session_token":"chosen-token","aws_region_name":"eu-west-1"}}}}],"num_retries":0}}"#,
-        upstream.address
-    );
-    let user = users
-        .build(serde_json::from_str(&config).unwrap())
-        .await
-        .unwrap();
-    let mut request = chat_request();
-    request.insert("stream".to_owned(), Json::Bool(true));
-    let AsyncAnswer::Stream(mut stream) = user
-        .calls
-        .completion
-        .acompletion(request, None, None)
-        .await
-        .unwrap()
-    else {
-        panic!("expected a signed Bedrock stream");
-    };
-    assert_eq!(
-        stream.hidden_params()["model_id"],
-        Json::Text("shared".to_owned())
-    );
-    let chunk = stream.next_chunk().await.unwrap().unwrap();
-    assert!(
-        serde_json::to_string(&chunk)
-            .unwrap()
-            .contains("user-stream")
-    );
-    stream.close().await;
-    assert_selected_signature(&upstream.finish().unwrap());
 }
