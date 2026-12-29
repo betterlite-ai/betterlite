@@ -232,15 +232,15 @@ pub(super) async fn discover(
     let route = MultipleNodeRoutingInfo::MultiSlot((first, MultiSlotArgPattern::KeysOnly));
     let query = |nodes| RoutingInfo::MultiNode((nodes, None));
     let failure = |source| RedisCacheError::from(LiveClientError::Redis(source));
-    let replies = match conn.route_command(cmd("COMMAND"), query(route)).await {
+    let primary = conn.route_command(cmd("COMMAND"), query(route));
+    let replies = match primary.await.and_then(Value::extract_error) {
         // Partial maps are supported even if slot zero is absent.
-        Err(error) if error.kind() == ErrorKind::ClusterConnectionNotFound => {
-            conn.route_command(cmd("COMMAND"), query(MultipleNodeRoutingInfo::AllMasters))
-                .await
-        }
+        Err(error) if error.kind() == ErrorKind::ClusterConnectionNotFound => conn
+            .route_command(cmd("COMMAND"), query(MultipleNodeRoutingInfo::AllMasters))
+            .await
+            .and_then(Value::extract_error),
         result => result,
     }
-    .and_then(Value::extract_error)
     .map_err(failure)?;
     let owners = from_redis_value::<BTreeMap<String, Value>>(replies)
         .map_err(|source| failure(RedisError::from(source)))?;
