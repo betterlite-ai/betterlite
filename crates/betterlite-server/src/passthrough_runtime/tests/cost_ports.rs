@@ -331,7 +331,8 @@ async fn listen_reply(costs: &B068Costs) -> Json {
     let kwargs = PassThroughLoggingKwargs {
         entries: IndexMap::new(),
     };
-    let resolution = costs.service.lookup.resolution();
+    let cost_snapshot = costs.service.lookup.model_cost.load();
+    let resolution = costs.service.lookup.resolution(&cost_snapshot);
     let request = DeepgramListenRequest {
         upstream_url: "https://api.deepgram.com/v1/listen?model=nova-3",
         messages: &frames,

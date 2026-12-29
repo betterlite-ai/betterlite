@@ -122,7 +122,7 @@ impl Regions<'_> {
         request: &JsonObject,
         model: &str,
     ) -> Result<(Option<String>, Option<String>), PortFailure> {
-        let lookup = &self.service.lookup;
+        let lookup = self.service.lookup.load();
         // the logging object holds get_llm_provider's answer, and the request names a provider only when the deployment declares one
         let provider = text(request.get("custom_llm_provider"))
             .map(str::to_owned)
@@ -136,7 +136,7 @@ impl Regions<'_> {
                     .map(|resolved| resolved.provider.slug().to_owned())
             });
         let catalog = CatalogRegions {
-            catalog: lookup.resolution().catalog,
+            catalog: &lookup.snapshot.catalog,
         };
         let vertex_location = resolve_vertex_location(
             provider.as_deref(),
