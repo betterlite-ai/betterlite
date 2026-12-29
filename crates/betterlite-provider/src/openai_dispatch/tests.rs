@@ -521,6 +521,16 @@ fn latest_metadata_and_report_survive_a_repeated_stop() {
         .unwrap()
         .0
         .unwrap();
+    let empty = event("[]", "null").replace(
+        r#""created":7"#,
+        r#""created":7,"service_tier":"default","system_fingerprint":"ignored""#,
+    );
+    assert_eq!(
+        usage
+            .push(empty.as_bytes(), "up", UsageMode::Typed)
+            .unwrap(),
+        (None, None)
+    );
     assert!(
         usage
             .push(late.as_bytes(), "up", UsageMode::Typed)
