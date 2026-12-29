@@ -66,10 +66,27 @@ async fn endpoint_text_stream_rates(#[case] params: &str) {
 
 #[rstest]
 #[case::custom(TEXT_INPUT, INSTRUCT_COST)]
+#[case::metadata(
+    r#","litellm_metadata":{"model_info":{"input_cost_per_token":0.1}}"#,
+    INSTRUCT_COST
+)]
 #[case::ordinary("", DAVINCI_COST)]
 #[tokio::test]
 async fn endpoint_text_stream_single(#[case] caller: &str, #[case] expected: &str) {
     let cost = text_cost("", DAVINCI_BASE, caller, WIRE_INSTRUCT, "").await;
+    assert_eq!(cost, Some(expected.parse().unwrap()));
+}
+
+#[rstest]
+#[case::inherited("", DAVINCI_COST)]
+#[case::overridden(
+    r#","litellm_metadata":{"model_info":{"base_model":"gpt-3.5-turbo-instruct"}}"#,
+    INSTRUCT_COST
+)]
+#[tokio::test]
+async fn endpoint_text_stream_defaults(#[case] caller: &str, #[case] expected: &str) {
+    let defaults = r#","litellm_metadata":{"model_info":{"base_model":"davinci-002"}}"#;
+    let cost = text_cost(defaults, "", caller, WIRE_INSTRUCT, "").await;
     assert_eq!(cost, Some(expected.parse().unwrap()));
 }
 
@@ -111,6 +128,10 @@ async fn endpoint_text_stream_base_price(#[case] base: &str, #[case] expected: &
 #[case::in_gap(r#","tiered_pricing":[{"range":[6,10],"input_cost_per_token":0.001,"output_cost_per_token":0.002},{"range":[0,2],"input_cost_per_token":0.1,"output_cost_per_token":0.2}]"#, "0.021")]
 #[case::no_reasoning(r#","tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002}]"#, "0.021")]
 #[case::zero_reasoning(r#","tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001,"output_cost_per_token":0.002,"output_cost_per_reasoning_token":0}]"#, "0.013")]
+#[case::input_only(
+    r#","tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001}]"#,
+    "0.003018"
+)]
 #[tokio::test]
 async fn endpoint_text_stream_pricing(#[case] params: &str, #[case] expected: &str) {
     let cost = text_cost(params, DAVINCI_BASE, "", "davinci-002", TEXT_REASONING).await;
@@ -295,6 +316,93 @@ async fn endpoint_text_stream_extra_body() {
     let sent = arguments(&upstream.finish().unwrap().body);
     assert_eq!(sent.get("extension").and_then(as_text), Some("kept"));
     assert!(!sent.contains_key("_router_text_pricing"));
+}
+
+#[rstest]
+#[case::cache(
+    TEXT_PAIR,
+    "",
+    "",
+    r#","prompt_tokens_details":{"cached_tokens":2}"#,
+    "1.0000025"
+)]
+#[case::tier(
+    r#","tiered_pricing":[{"range":[0,3],"input_cost_per_token":0.001}]"#,
+    "",
+    "",
+    "",
+    "0.00309"
+)]
+#[case::priority("", "", r#","service_tier":"priority""#, "", "0.00016575")]
+#[case::standard(
+    "",
+    r#","service_tier":"priority""#,
+    r#","service_tier":"standard""#,
+    "",
+    "0.0000975"
+)]
+#[tokio::test]
+async fn endpoint_text_stream_chat_cost(
+    #[case] params: &str,
+    #[case] caller: &str,
+    #[case] tier: &str,
+    #[case] details: &str,
+    #[case] expected: &str,
+) {
+    Python::initialize();
+    let body = RELAY_STREAM
+        .replace(r#""created":7"#, &format!(r#""created":7{tier}"#))
+        .replace(
+            r#""total_tokens":12"#,
+            &format!(r#""total_tokens":12{details}"#),
+        );
+    let server = complete_sse(&body);
+    let settings = format!(
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{CHAT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test"{params}}},"model_info":{{"id":"first"}}}}]}}"#,
+        server.address
+    );
+    let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{SHOW_USAGE}{caller}}}"#);
+    let (_, answer) = run_async_text(assemble_endpoints(&settings), &args).await;
+    let fields = answer.unwrap();
+    let sent = server.finish().unwrap();
+    assert!(sent.line.starts_with("POST /v1/chat/completions "));
+    assert_eq!(
+        arguments(&sent.body).get("service_tier"),
+        arguments(&args).get("service_tier")
+    );
+    let chunks = text_chunks(&fields);
+    let usage = chunks.last().unwrap().usage.as_ref().unwrap();
+    let Some(StreamValue::Number(number)) = &usage.cost else {
+        panic!("missing price")
+    };
+    assert_eq!(
+        number.to_string().parse::<TextCost>().unwrap(),
+        expected.parse().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn endpoint_text_stream_chat_error() {
+    Python::initialize();
+    let delta = RELAY_STREAM
+        .split_once("\n\n")
+        .unwrap()
+        .0
+        .replace(r#""stop""#, "null");
+    let error =
+        r#"data: {"error":{"message":"provider failed","type":"api_error","code":"server_error"}}"#;
+    let server = complete_sse(&format!("{delta}\n\n{error}\n\ndata: [DONE]\n\n"));
+    let assembly = endpoint_assembly(CHAT_MODEL, &format!("http://{}/v1", server.address));
+    let args = r#"{"model":"g","prompt":"cat","stream":true,"max_retries":0}"#;
+    let (router, answer) = run_async_text(assembly, args).await;
+    let payload = text_error_payload(&answer.unwrap_err(), "provider failed");
+    assert_text_error(&payload, "MidStreamFallbackError", 500, "");
+    server.finish().unwrap();
+    assert_eq!(router.caches.counters.successes_for_minute("first"), 0);
+    assert_eq!(
+        router.caches.counters.read(&endpoint_keys(CHAT_MODEL).tpm),
+        None
+    );
 }
 
 #[rstest]

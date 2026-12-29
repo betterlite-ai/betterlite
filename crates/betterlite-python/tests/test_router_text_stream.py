@@ -76,6 +76,14 @@ async def check_stream_options(
     stream = require_text_stream(answer)
     assert stream.stream_options == expected
     chunks = [chunk async for chunk in stream]
+    if model == text.CHAT_MODEL:
+        reasons = [chunk.choices[0].finish_reason for chunk in chunks]
+        assert chunks[0].choices[0].text == "hi"
+        assert reasons == (
+            [None, text.FINISH_REASON] if override is False else [None, text.FINISH_REASON, None]
+        )
+        reports = [i for i, chunk in enumerate(chunks) if chunk.usage and chunk.usage.total_tokens]
+        assert reports == ([] if override is False else [2])
     assert all(chunk.usage is None or chunk.usage.total_tokens == 0 for chunk in chunks[:-1])
     usage = chunks[-1].usage
     total = text.TOTAL_TOKENS if override is not False else 0

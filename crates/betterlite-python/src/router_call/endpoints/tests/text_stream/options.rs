@@ -177,11 +177,11 @@ async fn endpoint_text_stream_deployment_options(
     );
 }
 
-fn duration_assembly(address: SocketAddr, limit: &str) -> (Assembled, RouterCaches) {
+fn duration_assembly(address: SocketAddr, limit: &str, model: &str) -> (Assembled, RouterCaches) {
     use betterlite_config::api::responses_stream_primitives::STREAM_DURATION_ENV;
 
     let settings = format!(
-        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","api_base":"http://{address}/v1","api_key":"sk-test","rpm":10}},"model_info":{{"id":"first"}}}}]}}"#
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{model}","api_base":"http://{address}/v1","api_key":"sk-test","rpm":10}},"model_info":{{"id":"first"}}}}]}}"#
     );
     let environment = BTreeMap::from([(STREAM_DURATION_ENV.to_owned(), limit.to_owned())]);
     let config = parse_with_environment(&settings, environment).unwrap();
@@ -200,17 +200,19 @@ fn duration_assembly(address: SocketAddr, limit: &str) -> (Assembled, RouterCach
     (assembled, caches)
 }
 
+#[rstest]
+#[case::text(TEXT_MODEL, text_stream_body("", false))]
+#[case::chat(CHAT_MODEL, RELAY_STREAM.replace(r#""stop""#, "null"))]
 #[tokio::test]
-async fn endpoint_text_stream_duration_limit() {
+async fn endpoint_text_stream_duration_limit(#[case] model: &str, #[case] body: String) {
     use futures_util::future::join;
     Python::initialize();
     let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
-    let assembly = duration_assembly(listener.local_addr().unwrap(), "0.1");
+    let assembly = duration_assembly(listener.local_addr().unwrap(), "0.1", model);
     let args = r#"{"model":"g","prompt":"cat","stream":true,"timeout":1}"#;
     let upstream = async {
         let (mut socket, _) = listener.accept().await.unwrap();
         assert_ne!(socket.read(&mut [0_u8; 4096]).await.unwrap(), 0);
-        let body = text_stream_body("", false);
         let (first, rest) = body.split_once("\n\n").unwrap();
         let start = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{first}\n\n",
@@ -232,10 +234,7 @@ async fn endpoint_text_stream_duration_limit() {
     );
     assert_text_error(&payload, "Timeout", 408, "");
     assert_eq!(router.caches.counters.successes_for_minute("first"), 0);
-    assert_eq!(
-        router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
-        None
-    );
+    assert_eq!(router.caches.counters.read(&endpoint_keys(model).tpm), None);
 }
 
 #[rstest]
@@ -245,7 +244,7 @@ fn endpoint_text_stream_usage_timeout(#[case] body: String, #[case] total: Optio
     Python::initialize();
     let operation = async move {
         let upstream = complete_sse(&body);
-        let (assembled, caches) = duration_assembly(upstream.address, "0.25");
+        let (assembled, caches) = duration_assembly(upstream.address, "0.25", TEXT_MODEL);
         let router = from_assembled(assembled, caches).unwrap();
         let endpoints = NativeRouterEndpoints::new(&router).unwrap();
         let args =

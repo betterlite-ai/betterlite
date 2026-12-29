@@ -1,19 +1,34 @@
 #![cfg(test)]
 
-use super::{Plan, Pricing};
+use super::{Clock, Plan, Pricing};
 use betterlite_core::cost::context::ProviderInference as _;
 use betterlite_models::source::CatalogStore;
 use betterlite_streaming::stream_chunk_shaping::records::JsonObject;
 use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_streaming::streamed_response_assembly::cost::{CostInput, StreamLogging as _};
+use chrono::DateTime;
+use jiff::tz::db;
 use rust_decimal::Decimal;
 use std::time::Duration;
+
+fn fixed_clock(elapsed: Duration) -> Clock {
+    Clock {
+        elapsed: Box::new(move || elapsed),
+        moment: || DateTime::UNIX_EPOCH,
+        zones: db(),
+    }
+}
 
 #[test]
 fn requested_model_fallback() {
     let store = CatalogStore::bundled();
     let plan: Plan = serde_json::from_str(r#"{"base_model":"missing-base"}"#).unwrap();
-    let pricing = Pricing::new(&store, "gpt-3.5-turbo-instruct", plan);
+    let pricing = Pricing::new(
+        &store,
+        "gpt-3.5-turbo-instruct",
+        plan,
+        fixed_clock(Duration::ZERO),
+    );
     let usage: Usage =
         serde_json::from_str(r#"{"prompt_tokens":3,"completion_tokens":9,"total_tokens":12}"#)
             .unwrap();
@@ -41,13 +56,18 @@ fn duration_only_pricing() {
         r#"{"custom_pricing":true,"router_model_id":"east","prices":{"input_cost_per_second":0.2}}"#,
     )
     .unwrap();
-    let pricing = Pricing::new(&store, "gpt-3.5-turbo-instruct", plan);
+    let pricing = Pricing::new(
+        &store,
+        "gpt-3.5-turbo-instruct",
+        plan,
+        fixed_clock(Duration::from_millis(1_250)),
+    );
     let input = CostInput {
         model: "davinci-002",
         usage: &Usage::default(),
         hidden_params: &JsonObject::new(),
     };
     assert_eq!(pricing.cost(&input, Duration::ZERO), Some(Decimal::ZERO));
-    let cost = pricing.cost(&input, Duration::from_millis(1_250));
+    let cost = pricing.response_cost(&input).unwrap();
     assert_eq!(cost, Some("0.25".parse().unwrap()));
 }
