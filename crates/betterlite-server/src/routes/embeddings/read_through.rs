@@ -175,11 +175,11 @@ fn admitted((server, key, saved): Selection, requested: &str, scope: &Scope) -> 
             let named = view.models.iter().filter(|row| litellm_model(row) == group);
             rows.extend(named.cloned());
         }
-        rows.retain(|row| visible(&row.model_name, row, team));
     }
     if !has_adapter(&server, group, team, &rows) {
         return Some(Ok((legacy()?.clone(), None)));
     }
+    rows.retain(|row| visible(&row.model_name, row, team));
     let grants = access::KeyGrants {
         models: key.models,
         team_models: key.team_models,

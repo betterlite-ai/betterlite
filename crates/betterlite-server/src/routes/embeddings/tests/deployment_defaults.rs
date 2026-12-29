@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use axum::http::StatusCode;
+use axum::{Extension, Router, http::StatusCode};
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http_fixture::reply::reply;
@@ -12,7 +12,8 @@ use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use rstest::rstest;
 
 use super::{
-    EMBEDDING_ANSWER, adapters, assert_mock, config_for, installed, post, resolve, state_for,
+    EMBEDDING_ANSWER, adapters, assert_mock, caller_through_key_stage, config_for, installed, post,
+    resolve, state_for,
 };
 use crate::proxy_router::tests::router_over;
 use crate::routes::chat::call_hooks::tests::{exchanged, hooked_app, json, posted};
@@ -250,4 +251,34 @@ async fn pre_call_hook_sees_the_provider_input(
         let sent: JsonValue = serde_json::from_str(&result.sent).unwrap();
         assert_eq!(sent["input"], input);
     }
+}
+
+const GLOBAL: &str = "- {model_name: 'emb-*', model_info: {id: global}, litellm_params: {model: 'huggingface/org/*', weight: 0, mock_response: [1]}}";
+const PRIVATE: &str = "- {model_name: internal, model_info: {id: private, team_id: blue, team_public_model_name: served}, litellm_params: {model: huggingface/org/team, weight: 1, mock_response: [2]}}";
+const RED: &str = r#"{"team_id":"red"}"#;
+
+fn catalog_app(rows: &str, settings: &str, auth: &str) -> Router {
+    let config = config_for(&format!("model_list:\n{rows}\n{settings}"));
+    let (chat, shared) = executor_and_shared(&config, BTreeMap::new(), None);
+    let entries = serde_saphyr::from_str(rows).unwrap();
+    assert!(shared.router.install(router_over(&config, entries)));
+    let state = Arc::new(ServerState::new(&config, Arc::new(chat), Arc::new(shared)));
+    adapters::routes(state).layer(Extension(caller_through_key_stage(auth)))
+}
+
+#[tokio::test]
+async fn routing_group_excludes_other_teams() {
+    let global = GLOBAL
+        .replace("emb-*", "regular")
+        .replace("org/*", "org/global");
+    let rows = format!("{global}\n{PRIVATE}");
+    let settings = "router_settings:\n  routing_groups:\n  - {group_name: group, models: [regular, internal], routing_strategy: simple-shuffle}";
+    let app = catalog_app(&rows, settings, RED);
+    assert_mock(
+        app,
+        r#"{"model":"group","input":"hello"}"#,
+        "global",
+        &[1.0],
+    )
+    .await;
 }
