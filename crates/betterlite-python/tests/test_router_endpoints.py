@@ -353,6 +353,34 @@ def test_calls_text_bias(*, drop: bool) -> None:
         assert sent["body"]["logit_bias"] == {"12": -3}
 
 
+def test_calls_text_keyword_stream() -> None:
+    model = "together_ai/model"
+    with closing(text.TextServer()) as server:
+        router = router_for(server.url, model, group=model)
+        match router.text_completion(model, "hello", stream=True, max_completion_tokens=2):
+            case TextCompletionStreamWrapper() as stream:
+                with pytest.raises(errors.InternalServerError) as raised:
+                    next(stream)
+                assert raised.value.status_code == HTTPStatus.INTERNAL_SERVER_ERROR
+                assert "max_completion_tokens" in str(raised.value)
+                with pytest.raises(StopIteration):
+                    next(stream)
+            case object():
+                pytest.fail("expected a blocking stream")
+        assert not server.calls
+
+
+def test_calls_text_keyword_full() -> None:
+    model = "together_ai/model"
+    with closing(text.TextServer()) as server:
+        router = router_for(server.url, model, group=model)
+        with pytest.raises(errors.InternalServerError, match="max_completion_tokens"):
+            router.text_completion(
+                model, "hello", stream=True, complete_response=True, max_completion_tokens=2,
+            )
+        assert not server.calls
+
+
 def test_calls_text_timeout() -> None:
     with closing(text.TextServer()) as server:
         router = router_for(server.url, text.TEXT_MODEL, group=text.TEXT_MODEL)

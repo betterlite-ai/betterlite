@@ -803,9 +803,11 @@ fn endpoint_text_timeout(#[case] options: &str, #[case] seconds: u64) {
 }
 
 mod text {
+    use super::super::{Sync, SyncAnswer};
     use super::{
-        Duration, FixtureError, GenericOutcome, TEXT_REPLY, TextSession, arguments, call_server,
-        dispatch, failure, get_runtime, reply, rstest, serve, text_options,
+        Duration, FixtureError, GenericOutcome, NativeRouterEndpoints, Python, SocketAddr,
+        TEXT_REPLY, TextSession, arguments, assemble_endpoints, call_server, dispatch, failure,
+        from_assembled, get_runtime, reply, rstest, serve, text_options,
     };
     use crate::router_call::convert::NativeErrorPayload;
 
@@ -867,6 +869,60 @@ mod text {
         assert_eq!(payload.status_code, Some(500));
         assert!(payload.message.contains("max_completion_tokens"));
         assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+    }
+
+    fn text_endpoints(model: &str, address: SocketAddr) -> NativeRouterEndpoints {
+        Python::initialize();
+        let settings = format!(
+            r#"{{"num_retries":0,"model_list":[{{"model_name":"{model}","litellm_params":{{"model":"{model}","api_base":"http://{address}/v1","api_key":"sk-test"}},"model_info":{{"id":"first"}}}}]}}"#
+        );
+        let (assembled, caches) = assemble_endpoints(&settings);
+        let router = from_assembled(assembled, caches).unwrap();
+        NativeRouterEndpoints::new(&router).unwrap()
+    }
+
+    #[rstest]
+    #[case::read("read")]
+    #[case::close("close")]
+    #[case::assemble("assemble")]
+    #[tokio::test]
+    async fn blocking_router_keyword(#[case] action: &str) {
+        let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
+        let model = "together_ai/model";
+        let endpoints = text_endpoints(model, server.address);
+        let mut args = arguments(r#"{"stream":true,"max_completion_tokens":2}"#);
+        if action == "assemble" {
+            args.extend(arguments(r#"{"complete_response":true}"#));
+        }
+        let result = endpoints
+            .0
+            .blocking
+            .blocking_call(model, Sync::TextCompletion("cat"), args)
+            .await;
+        assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
+        if action == "assemble" {
+            let Err(error) = result else {
+                panic!("expected a failure while assembling the response")
+            };
+            assert!(error.to_string().contains("max_completion_tokens"));
+            return;
+        }
+        let SyncAnswer::Stream(mut stream) = result.unwrap() else {
+            panic!("expected a blocking stream")
+        };
+        assert_eq!(stream.model(), model);
+        assert_eq!(stream.provider(), Some("together_ai"));
+        assert!(stream.hidden_params().is_empty());
+        if action == "close" {
+            stream.close();
+        } else {
+            let error = stream.next_chunk().unwrap().unwrap_err();
+            let payload = NativeErrorPayload::from_router_error(&error);
+            assert_eq!(payload.kind, "InternalServerError");
+            assert_eq!(payload.status_code, Some(500));
+            assert!(payload.message.contains("max_completion_tokens"));
+        }
+        assert!(stream.next_chunk().is_none());
     }
 
     #[test]
