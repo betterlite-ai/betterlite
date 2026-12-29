@@ -1,26 +1,29 @@
+pub mod catalog;
 pub mod pending_classifier;
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, Weak};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use arc_swap::ArcSwap;
-use betterlite_config::types::Config;
 use betterlite_router::adaptive_persistence::error::AdaptivePersistenceError;
 use betterlite_router::adaptive_persistence::load::cells_snapshot;
 use betterlite_router::bandit_math::sampler::QualitySampler;
 use betterlite_router::router_predicates::kinds::deployment_tags;
 use betterlite_router::routing_plugins::TierPlugins;
 use betterlite_router::semantic_router::service::RouteEmbedder;
-use betterlite_router::strategy_registration::declarations::{Marker, declarations};
+use betterlite_router::strategy_registration::declarations::{Declarations, Marker};
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::strategy_registration::registry::{AdaptiveEntry, Registries, StrategyKey};
 use betterlite_router::strategy_registration::{Ports, StrategyRegistration};
 use betterlite_router_ports::classifier_ports::RouterClassifier;
 use rand::make_rng;
 use rand::rngs::StdRng;
+use tokio::runtime::Handle;
 use tokio::sync::Mutex as AsyncMutex;
+use tokio_util::task::TaskTracker;
 
+use self::catalog::startup_declarations;
 use self::pending_classifier::pending_classifier;
 use crate::app::inference::router_calls::classifier::SlotClassifierRouter;
 use crate::app::inference::router_calls::route_embedder::RouterRouteEmbedder;
@@ -30,10 +33,12 @@ use crate::state::ServerState;
 
 // the one router's strategy registries; the state is weak because Shared holds this registration
 pub struct LiveStrategies {
-    pub(crate) registration: StrategyRegistration<RouterRouteEmbedder>,
+    pub registration: StrategyRegistration<RouterRouteEmbedder>,
     state: Weak<ServerState>,
-    // each adaptive router's _state_loaded flag, so an entry adopts its persisted cells once
-    loaded: AsyncMutex<BTreeSet<StrategyKey>>,
+    runtime: Handle,
+    tasks: TaskTracker,
+    // A replacement may reuse the same name and tags, but has its own _state_loaded flag.
+    loaded: AsyncMutex<BTreeMap<StrategyKey, Weak<AdaptiveEntry>>>,
 }
 
 impl LiveStrategies {
@@ -44,6 +49,7 @@ impl LiveStrategies {
         };
         let mut loaded = self.loaded.lock().await;
         let published = self.registration.published.load_full();
+        loaded.retain(|key, _entry| published.adaptive.contains(key));
         // plain loops: an adapter closure held across the await makes the server future fail Send
         for (model_name, tagged) in &published.adaptive.entries {
             for entry in tagged {
@@ -63,11 +69,15 @@ impl LiveStrategies {
     async fn load_entry(
         &self,
         state: &Arc<ServerState>,
-        loaded: &mut BTreeSet<StrategyKey>,
+        loaded: &mut BTreeMap<StrategyKey, Weak<AdaptiveEntry>>,
         key: StrategyKey,
-        strategy: &AdaptiveEntry,
+        strategy: &Arc<AdaptiveEntry>,
     ) -> Result<(), AdaptivePersistenceError> {
-        if loaded.contains(&key) {
+        let current = Arc::downgrade(strategy);
+        if loaded
+            .get(&key)
+            .is_some_and(|entry| Weak::ptr_eq(entry, &current))
+        {
             return Ok(());
         }
         let sampler = (self.registration.ports.sampler)();
@@ -77,19 +87,18 @@ impl LiveStrategies {
         if let Some(service) = state.adaptive_persistence.service(state, parts).await? {
             strategy.adopt_cells(&cells_snapshot(&service));
         }
-        loaded.insert(key);
+        loaded.insert(key, current);
         Ok(())
     }
 }
 
-// Router(model_list=...) at proxy start: one registration over the loaded config, then the persisted adaptive state
-pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
+fn live_strategies(state: &Arc<ServerState>) -> LiveStrategies {
     let classifier = Arc::new(RouterClassifier {
         router: Arc::new(SlotClassifierRouter {
             state: Arc::downgrade(state),
         }),
     });
-    let live = Arc::new(LiveStrategies {
+    LiveStrategies {
         registration: StrategyRegistration {
             ports: Ports {
                 embedder: Arc::new(RouterRouteEmbedder {
@@ -106,10 +115,25 @@ pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
             writes: Mutex::new(()),
         },
         state: Arc::downgrade(state),
-        loaded: AsyncMutex::new(BTreeSet::new()),
-    });
-    register_configured(&live.registration, &state.config)
-        .map_err(|source| ServerError::StrategyRegistration(Box::new(source)))?;
+        runtime: Handle::current(),
+        tasks: state
+            .audit_sink
+            .parts
+            .tasks
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone(),
+        loaded: AsyncMutex::new(BTreeMap::new()),
+    }
+}
+
+// The first database sync runs before the strategy slot is set, so its additions are already in the catalog.
+pub async fn start(state: &Arc<ServerState>) -> Result<(), ServerError> {
+    let live = Arc::new(live_strategies(state));
+    if let Some(declared) = startup_declarations(state)? {
+        register_configured(&live.registration, &declared)
+            .map_err(|source| ServerError::StrategyRegistration(Box::new(source)))?;
+    }
     live.load_persisted()
         .await
         .map_err(|source| ServerError::AdaptivePersistence(Box::new(source)))?;
@@ -147,12 +171,11 @@ fn tier_plugins(state: &ServerState) -> BTreeMap<StrategyKey, TierPlugins> {
 // the startup strategy pass; a router whose classifier cannot call its model stays unregistered and answers as before
 pub fn register_configured<E>(
     registration: &StrategyRegistration<E>,
-    config: &Config,
+    declared: &Declarations,
 ) -> Result<(), RegistrationError>
 where
     E: RouteEmbedder + 'static,
 {
-    let declared = declarations(config)?;
     for deployment in &declared.markers {
         if let Marker::Complexity(complexity) = &deployment.marker
             && let Some(kind) = pending_classifier(complexity)

@@ -5,9 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use betterlite_config::loader::ConfigLoader;
+use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::server::{Serving, serve};
+use betterlite_models::source::CatalogStore;
 use betterlite_router::capability_classifier::service::CapabilityRequest;
 use betterlite_router::complexity_scoring::decision::RoutingDecisionCause;
 use betterlite_router::llm_classifier::outcome::ClassifierOutcome;
@@ -16,6 +18,8 @@ use betterlite_router::strategy_registration::complexity::ComplexityDeclaration;
 use betterlite_router::strategy_registration::complexity::classifier::Classifier;
 use betterlite_router::strategy_registration::declarations::{Marker, declarations};
 use betterlite_router::tier_definitions::checks::ClassifierKind;
+use betterlite_router_ports::proxy_router::parts::RouterParts;
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use rstest::rstest;
 use tracing::Level;
 use tracing::instrument::WithSubscriber as _;
@@ -23,12 +27,45 @@ use tracing::instrument::WithSubscriber as _;
 use super::pending_classifier::pending_classifier;
 use super::start;
 use crate::app::inference::evals::tests::capture;
-use crate::app::inference::router_completion::tests::{install_router, state_from};
+use crate::app::inference::router_completion::tests::state_from;
 use crate::health_readiness::tests::support::LogBuffer;
-use crate::routes::tests::state_for;
+use crate::routes::tests::{self as routes, state_for};
+use crate::server::inputs::StartupOutputs;
 use crate::state::ServerState;
 
 mod live_strategies;
+
+#[tokio::test]
+async fn catalog_start_includes_db() {
+    let startup = StartupOutputs::in_memory(&Arc::new(CatalogStore::bundled())).unwrap();
+    let slot = Arc::clone(&startup.strategies);
+    let state = routes::state_from(&config("model_list: []"), startup).await;
+    assert!(Arc::ptr_eq(&slot, &state.shared.strategies));
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    parts.entries = serde_json::from_str(
+        r#"[{"model_name":"small","litellm_params":{"model":"openai/gpt-4o-mini"}},
+            {"model_name":"from-db","model_info":{"id":"db-id","db_model":true},
+             "litellm_params":{"model":"auto_router/adaptive_router","tags":["tenant"],
+                "adaptive_router_config":{"available_models":["small"]}}}]"#,
+    )
+    .unwrap();
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
+    assert!(state.shared.strategies.get().is_none());
+    start(&state).await.unwrap();
+    let live = state.shared.strategies.get().unwrap();
+    let published = live.registration.published.load_full();
+    assert_eq!(published.adaptive.entries["from-db"][0].tags, ["tenant"]);
+    let held = published.adaptive_snapshots();
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].len(), 1);
+    assert_eq!(held[0][0].router_name, "from-db");
+    assert_eq!(held[0][0].available_models, ["small"]);
+}
 
 fn config(yaml: &str) -> Config {
     ConfigLoader {
@@ -160,7 +197,20 @@ router_settings:
 "
     );
     let state = state_from(&yaml, &BTreeMap::new());
-    assert!(install_router(&state, false));
+    let mut parts = RouterParts::from_config(&state.config, false, RouterConstruction::default());
+    // The production lifespan installs the full parameters, including the classifier declarations.
+    let identity = &state.config.sections.deployment_identity;
+    for (index, entry) in parts.entries.iter_mut().enumerate() {
+        entry.litellm_params = identity
+            .loaded_params(&state.config.document, index)
+            .unwrap();
+    }
+    assert!(
+        state
+            .shared
+            .router
+            .install(ProxyRouter::build(parts).unwrap())
+    );
     let log = startup_log(&state).await;
     assert!(!log.contains("complexity router not registered"), "{log}");
     (state, provider)

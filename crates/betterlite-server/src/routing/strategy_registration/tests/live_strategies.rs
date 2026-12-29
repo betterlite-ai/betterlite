@@ -1,21 +1,27 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use betterlite_db::migration_ledger::baseline::{PACKAGED_CATALOGS, catalog_statements};
+use betterlite_models::model_registration::JsonObject;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use betterlite_router::adaptive_classification::request_type::RequestType;
 use betterlite_router::adaptive_selection::default_preferences;
 use betterlite_router::adaptive_selection::snapshot::snapshot_cells;
 use betterlite_router::adaptive_selection::{SnapshotCell, StateSnapshot};
 use betterlite_router::bandit_math::{BanditCell, initial_cell};
+use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::strategy_registration::error::RegistrationError;
 use betterlite_router::strategy_registration::registry::AdaptiveEntry;
 use clap::Parser;
 use deadpool_postgres::{Manager, Pool};
 use secrecy::{ExposeSecret as _, SecretString};
+use tokio::time::timeout;
 use tokio_postgres::NoTls;
 
 use super::config;
 use crate::routes::tests::state_for;
+use crate::routing::strategy_registration::catalog::{finalize, release};
 use crate::routing::strategy_registration::{LiveStrategies, start};
 use crate::server::ServerError;
 use crate::state::ServerState;
@@ -234,6 +240,45 @@ async fn live_start_loads_the_persisted_state_into_the_complexity_placement() {
         (prior.alpha + 4.0_f64 + 1.0_f64).to_bits()
     );
     drop(published);
+    drop(state);
+    database.close().await;
+}
+
+#[tokio::test]
+async fn late_and_replaced_routers_load() {
+    let database = Database::start().await;
+    database.seed("bandit", 9.0_f64, 3.0_f64).await;
+    let state = started(&database.settings()).await;
+    let slot = state.shared.strategies.get().unwrap();
+    let params = serde_json::from_str(
+        r#"{"model":"auto_router/adaptive_router","adaptive_router_config":{"available_models":["small"]}}"#,
+    )
+    .unwrap();
+    let info = serde_json::from_str(r#"{"id":"db","db_model":true}"#).unwrap();
+    let spec = DeploymentSpec::new(
+        "bandit".to_owned(),
+        params,
+        info,
+        JsonObject::new(),
+        String::new,
+    )
+    .unwrap();
+    let mut catalog = DeploymentCatalog::default();
+    catalog.push(spec);
+    finalize(slot, &catalog).unwrap();
+    let tasks = &slot.tasks;
+    tasks.close();
+    timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
+    let prior = initial_cell(&default_preferences(), RequestType::General).unwrap();
+    let initial = snapshots(&state);
+    let loaded = general_small(&initial[0][0]);
+    assert_eq!(loaded.alpha.to_bits(), (prior.alpha + 9.0_f64).to_bits());
+    assert_eq!(loaded.beta.to_bits(), (prior.beta + 3.0_f64).to_bits());
+    release(slot, &catalog.models[0]);
+    assert!(snapshots(&state).is_empty());
+    finalize(slot, &catalog).unwrap();
+    timeout(Duration::from_secs(5), tasks.wait()).await.unwrap();
+    assert_eq!(general_small(&snapshots(&state)[0][0]), loaded);
     drop(state);
     database.close().await;
 }

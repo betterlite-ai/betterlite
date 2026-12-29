@@ -10,6 +10,7 @@ use betterlite_bedrock::credentials::chain::{AwsCredentialChain, ChainError};
 use betterlite_cache::backend::BackendError;
 use betterlite_cache::backend::memory::local::LocalMemoryOps;
 use betterlite_cache::dual_cache::{DualCache, DualCacheSettings};
+use betterlite_config::loader::ConfigError;
 #[cfg(any(test, feature = "testing"))]
 use betterlite_config::loader::startup::process_environment;
 use betterlite_config::sections::audit_events::Settings as AuditEventsSettings;
@@ -58,6 +59,8 @@ pub(crate) const CACHE_MAX_SIZE_PER_ITEM_KIB: i64 = 1024;
 
 #[derive(Debug, Error)]
 pub enum SharedStateError {
+    #[error("the router catalog could not be loaded for strategy registration")]
+    StrategyConfig(#[source] Box<ConfigError>),
     #[error("the AWS credential chain cannot be built")]
     AwsCredentials(#[source] Box<ChainError>),
     #[error("the budget services cannot be built")]
@@ -158,7 +161,6 @@ fn audit_and_settings(
 
 #[expect(clippy::too_many_lines, reason = "one line per Shared field")]
 fn assemble(values: SharedValues, derived: Derived) -> Shared {
-    // the lifespan port's slot when the runner installed one, else an empty one nothing fills
     let logging = &values.startup.proxy_logging;
     let semantic_filter = logging
         .core
@@ -240,7 +242,7 @@ fn assemble(values: SharedValues, derived: Derived) -> Shared {
     }
 }
 
-pub(crate) async fn shared_from_startup(
+pub async fn shared_from_startup(
     config: &Config,
     executor: &ChatExecutor,
     startup: StartupOutputs,
