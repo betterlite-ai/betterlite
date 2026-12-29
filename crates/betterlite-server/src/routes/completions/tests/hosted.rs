@@ -19,6 +19,16 @@ const HOSTED_CHAT_STREAM_WITH_USAGE: &str = concat!(
 );
 const HOSTED_TEXT_REPLY: &str = r#"{"id":"cmpl-1","object":"text_completion","created":1,"model":"upstream","choices":[{"text":"answer","index":0,"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#;
 
+fn assert_hosted_credential(sent: &str) {
+    let (headers, body) = sent.split_once("\r\n\r\n").unwrap();
+    assert!(
+        headers
+            .to_ascii_lowercase()
+            .contains("x-tenant-token: hosted-credential")
+    );
+    assert!(!body.contains("hosted-credential"));
+}
+
 #[rstest]
 #[case::literal(", base_model: 'openai/gpt-oss-20b'", "")]
 #[case::environment(", base_model: 'os.environ/TEXT_BASE_MODEL'", "")]
@@ -218,7 +228,7 @@ async fn bridged_text_completions(#[case] name: &str, #[case] model: &str) {
         state_for(&config(&source)),
         listener,
         "/v1/completions",
-        r#"{"model":"hosted-text","prompt":"hello"}"#,
+        r#"{"model":"hosted-text","prompt":"hello","extra_headers":{"x-tenant-token":"hosted-credential"}}"#,
         (200, HOSTED_CHAT_REPLY),
     )
     .await;
@@ -234,6 +244,7 @@ async fn bridged_text_completions(#[case] name: &str, #[case] model: &str) {
         "{name}"
     );
     assert!(answered.sent.contains("/chat/completions"), "{name}");
+    assert_hosted_credential(&answered.sent);
     assert!(
         !answered.sent.contains("\"stream\""),
         "{name}: {}",
@@ -371,12 +382,13 @@ async fn hosted_text_completion_streams_use_the_gateway_runtime(
         state,
         listener,
         "/v1/completions",
-        r#"{"model":"hosted-text","prompt":"hello","stream":true}"#,
+        r#"{"model":"hosted-text","prompt":"hello","stream":true,"extra_headers":{"x-tenant-token":"hosted-credential"}}"#,
         (200, HOSTED_CHAT_STREAM),
     )
     .await;
     assert_eq!(answered.status, StatusCode::OK, "{name}: {}", answered.raw);
     assert!(answered.raw.contains("answer"), "{name}: {}", answered.raw);
+    assert_hosted_credential(&answered.sent);
     assert!(
         answered.sent.contains("/chat/completions"),
         "{name}: {}",

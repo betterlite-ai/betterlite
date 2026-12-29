@@ -518,6 +518,13 @@ fn bridge_keeps_intake_fields() {
     assert_eq!(chat.passthrough["ttl"], "45");
     assert_eq!(chat.passthrough["drop_params"], JsonValue::Bool(false));
     assert_eq!(chat.passthrough["api_version"], "v1");
-    assert_eq!(chat.passthrough["extra_headers"]["x-client"], "yes");
+    assert!(!chat.passthrough.contains_key("extra_headers"));
+    assert!(
+        request
+            .extra_headers
+            .as_ref()
+            .unwrap()
+            .contains_key("x-client")
+    );
     assert!(!chat.passthrough.contains_key("private"));
 }
