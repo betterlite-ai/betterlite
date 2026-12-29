@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
+use std::error::Error as _;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_error::error::details::{RateLimitDetails, ResponseDetails};
@@ -11,6 +13,9 @@ use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::fallback_attempts::hops::HopSource as _;
 use betterlite_router::fallback_plans::attempts::AttemptedTargets;
 use betterlite_router::router_core::services::RouteServices;
+use betterlite_router::router_runtime_settings::applied::AppliedSettings;
+use betterlite_router::routing_timeouts::error::TimeoutError;
+use betterlite_router::routing_timeouts::seconds::Seconds;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::ports::FallbackRuns as _;
@@ -19,16 +24,18 @@ use betterlite_sdk::router_completion::types::{
 };
 use rstest::rstest;
 use serde_json::Number;
+use tokio::time::{Instant, advance};
 
 use super::applied::install_applied;
 use super::support::{
     Cooling, Services, chat_request, cooled_walk, entry, lock, parts, server_error, text,
     two_deployments, with_backup,
 };
-use crate::completion_ports::chains::{ParsedChains, resolve};
+use crate::completion_ports::chains::{OrderCache, ParsedChains, resolve};
 use crate::completion_ports::errors::{EXCLUDED_IDS, integer, object};
 use crate::completion_ports::fallback_helpers::{AttemptKind, Source};
 use crate::completion_ports::fallback_support::NameTables;
+use crate::completion_ports::successors::Successors;
 use crate::proxy_router::router::ProxyRouter;
 
 fn json(source: &str) -> Json {
@@ -312,30 +319,30 @@ async fn applied_flags_nested_walk_shares_the_carried_targets() {
     assert_eq!(error.failed_deployment_id.as_deref(), Some("dep-a"));
 }
 
-#[test]
-fn policy_receives_backup_target() {
-    let tables = NameTables::new(&with_backup().catalog_snapshot());
-    let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
-    let chains = ParsedChains::new(&run).unwrap();
-    let resolved = resolve(
-        chains.fallbacks.as_deref(),
-        &["chat"],
-        &tables.names(),
-        &AttemptedTargets::default(),
-    );
-    let [target] = resolved.decided() else {
-        panic!("the order policy needs the external fallback after the last order");
-    };
-    assert_eq!(target.model, "backup");
-    assert_eq!(target.target_order, None);
-    assert!(target.excluded_deployment_ids.is_empty());
+#[tokio::test]
+async fn policy_receives_backup_target() {
+    let entries = vec![ordered("dep-a", 1, false), ordered("dep-b", 2, false)];
+    let router = Arc::new(ProxyRouter::build(parts(entries)).unwrap());
+    let mut request = chat_request("chat");
+    request.insert(String::from("_target_order"), json("2"));
+    let run = run_of(request, [CHAT_TO_BACKUP, "null", "null"]);
+    let walked = walk(
+        router,
+        Arc::new(Services),
+        run,
+        Script::Ordinary(chat_fails_down),
+    )
+    .await;
+    walked.answer.unwrap();
+    let target = walked.seen.last().unwrap();
+    assert_eq!(target.get("model"), Some(&text("backup")));
+    assert!(!target.contains_key("_target_order"));
+    assert!(!target.contains_key(EXCLUDED_IDS));
 }
 
-#[test]
-fn hop_counts_keep_the_snapshot() {
+fn walk_source(run: &FallbackRun) -> Source {
     let router = with_backup();
-    let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
-    let source = Source {
+    Source {
         kind: AttemptKind::Async(Arc::new(Scripted {
             seen: Mutex::new(Vec::new()),
             script: Script::Ordinary(chat_fails_down),
@@ -345,8 +352,14 @@ fn hop_counts_keep_the_snapshot() {
         pending: Arc::default(),
         router,
         services: Arc::new(Services),
-        chains: Arc::new(ParsedChains::new(&run).unwrap()),
-    };
+        chains: Arc::new(ParsedChains::new(run).unwrap()),
+    }
+}
+
+#[test]
+fn hop_counts_keep_the_snapshot() {
+    let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
+    let source = walk_source(&run);
     *source.router.catalog.write().unwrap() = two_deployments().catalog_snapshot();
     assert_eq!(source.model_group_size("chat"), 2);
     assert_eq!(source.model_group_size("backup"), 1);
@@ -625,4 +638,127 @@ async fn malformed_chains_are_bad_requests(#[case] chains: [&str; 3], #[case] fi
             .to_string()
             .starts_with(&format!("{field} is not a valid fallback list"))
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn deadline_uses_injected_start() {
+    let mut adapter = cooled_walk(two_deployments(), Arc::new(Services));
+    let start = Instant::now();
+    Arc::get_mut(&mut adapter.config).unwrap().calls.clock = Box::new(move || start);
+    advance(Duration::from_secs(30)).await;
+    let plan = adapter.timeout_plan(&AppliedSettings::default()).unwrap();
+    let remaining = plan.remaining(Instant::now().into_std()).unwrap();
+    assert_eq!(remaining, Duration::from_secs(570));
+}
+
+#[tokio::test(start_paused = true)]
+async fn fallback_deadline_uses_the_retry_clock() {
+    let adapter = cooled_walk(two_deployments(), Arc::new(Services));
+    advance(Duration::from_secs(3600)).await;
+    let plan = adapter.timeout_plan(&AppliedSettings::default()).unwrap();
+    let remaining = plan.remaining(Instant::now().into_std()).unwrap();
+    assert_eq!(remaining, Duration::from_secs(600));
+}
+
+#[test]
+fn fallback_deadline_preserves_the_typed_timeout_cause() {
+    let mut adapter = cooled_walk(two_deployments(), Arc::new(Services));
+    Arc::get_mut(&mut adapter.config).unwrap().timeouts.timeout = Seconds(f64::MAX);
+    let error = adapter
+        .timeout_plan(&AppliedSettings::default())
+        .unwrap_err();
+    assert!(error.source().is_some());
+    assert!(matches!(
+        error.routing_timeout.as_deref(),
+        Some(TimeoutError::OutOfRange { .. })
+    ));
+}
+
+#[test]
+fn descending_overrides_reuse_all_orders() {
+    let mut cache = OrderCache::default();
+    let deployments = [Some(3), Some(1), Some(2), Some(2), None];
+    let overrides: [RequestMap; 3] = serde_json::from_str(
+        r#"[
+        {"model":"chat","_target_order":3},
+        {"model":"chat","_target_order":2},
+        {"model":"chat","_target_order":1}
+    ]"#,
+    )
+    .unwrap();
+    let [last, middle, first] = overrides.map(|fields| {
+        cache.remaining(
+            "chat",
+            &deployments,
+            fields.get("_target_order").and_then(integer),
+        )
+    });
+    assert!(Arc::ptr_eq(&last.targets, &middle.targets));
+    assert!(Arc::ptr_eq(&middle.targets, &first.targets));
+    assert_eq!(last.targets.len(), 3);
+    assert_eq!([last.offset, middle.offset, first.offset], [3, 2, 1]);
+    assert_eq!(
+        serde_json::to_string(first.targets.get(first.offset).unwrap()).unwrap(),
+        r#"{"model":"chat","_target_order":2}"#
+    );
+}
+
+#[test]
+fn ordered_hops_share_storage() {
+    let mut cache = OrderCache::default();
+    let levels = [Some(2), Some(4), Some(7)];
+    let first = cache.remaining("web", &levels, Some(1));
+    let second = cache.remaining("web", &levels, None);
+    assert!(Arc::ptr_eq(&first.targets, &second.targets));
+    assert_eq!(first.targets.len(), 3);
+    assert_eq!(first.offset, 0);
+    assert_eq!(second.offset, 1);
+    let next = second.targets.get(second.offset).unwrap();
+    assert_eq!(
+        serde_json::to_string(next).unwrap(),
+        r#"{"model":"web","_target_order":4}"#
+    );
+    let third = cache.remaining("web", &levels, Some(4));
+    assert!(Arc::ptr_eq(&first.targets, &third.targets));
+    assert_eq!(third.offset, 2);
+}
+
+#[test]
+fn changed_order_levels_keep_the_previous_hops_intact() {
+    let mut cache = OrderCache::default();
+    let original = cache.remaining("web", &[Some(2), Some(5)], Some(1));
+    let updated = cache.remaining("web", &[Some(2), Some(6)], Some(1));
+    assert_eq!(updated.offset, 0);
+    assert_eq!(
+        serde_json::to_string(original.targets.last().unwrap()).unwrap(),
+        r#"{"model":"web","_target_order":5}"#
+    );
+    assert_eq!(
+        serde_json::to_string(updated.targets.last().unwrap()).unwrap(),
+        r#"{"model":"web","_target_order":6}"#
+    );
+}
+
+#[test]
+fn wildcard_groups_share_the_same_target_storage() {
+    let run = run_of(
+        chat_request("chat"),
+        [r#"[{"*":["a","b","c"]}]"#, "null", "null"],
+    );
+    let source = Arc::new(walk_source(&run));
+    let tables = NameTables::new(&source.snapshot);
+    let chains = Arc::clone(&source.chains);
+    let mut successors = Successors::new(source, Arc::default(), false);
+    let mut targets = |group: &str| {
+        let state = resolve(
+            chains.fallbacks.as_deref(),
+            &[group],
+            &tables.names(),
+            &AttemptedTargets::default(),
+        );
+        successors.shared(&state)
+    };
+    let initial = targets("chat");
+    assert_eq!(initial.len(), 3);
+    assert!(Arc::ptr_eq(&initial, &targets("a")));
 }

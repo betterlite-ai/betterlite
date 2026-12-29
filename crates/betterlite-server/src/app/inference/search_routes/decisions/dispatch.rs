@@ -10,6 +10,8 @@ use betterlite_models::decisions::Json;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_wrapper::error::plain_error;
+use betterlite_sdk::router_call_contract::error::{FailureCause, GenericError};
+use betterlite_sdk::router_call_contract::{GenericOutcome, GenericRequest};
 use betterlite_sdk::router_generic::RouterGeneric;
 use betterlite_server_ops::decisions_routes::state::{
     DecisionDispatch, DecisionRoute, DispatchAnswer, DispatchInput,
@@ -25,15 +27,17 @@ use crate::app::inference::google_sdk_call::converted;
 use crate::app::inference::router_calls::decisions::ServerDecisions;
 use crate::app::inference::router_calls::decisions::executors::{DecisionCall, DecisionsExecutor};
 use crate::app::inference::router_routing::failure::{class_failure, generic_failure};
-use crate::app::inference::router_routing::router_routing;
+use crate::app::inference::router_routing::{router_routing, take_hidden_params};
+use crate::app::inference::search_routes::refusal;
+use crate::app::inference::user_router::{UserRouterSource, take_user_config};
 use crate::messages_call::outcome::{MessagesDispatch, MessagesOutcome};
+use crate::messages_call::steps::shared_steps;
 use crate::messages_call::{MessagesCallError, MessagesCallParts, MessagesCallSteps};
 use crate::proxy_logging::state::route_hooks::during_call_hook;
-use crate::state::ServerState;
 
 // route_request for adecisions and asystemone, gathered with the during-call hook, over the router once one is installed
 pub(super) struct RouterDecisions {
-    pub(super) state: Arc<ServerState>,
+    pub(super) users: Arc<UserRouterSource>,
     pub(super) generic: Arc<RouterGeneric>,
     pub(super) decisions: Arc<ServerDecisions>,
 }
@@ -56,7 +60,7 @@ impl DecisionDispatch for RouterDecisions {
                     request: input.request,
                     failure,
                 };
-                Err(Box::new(answered(&self.state, caught).await))
+                Err(Box::new(answered(&self.users.state, caught).await))
             }
         }
     }
@@ -71,12 +75,9 @@ impl RouterDecisions {
     ) -> Result<DispatchAnswer, LlmApiFailure> {
         let route_type = <&'static str>::from(input.route.call_type());
         *held = converted(&*input.data).map_err(|class| unconverted(route_type, &class))?;
-        let steps = self.steps(input.route, Arc::clone(input.logging));
-        let routed = steps
-            .call(held.clone(), auth_is_proxy_admin(input.key), None)
-            .map_err(|error| LlmApiFailure::from(RouteCallError { route_type, error }));
+        let routed = self.route(input, route_type);
         let call_type = HookCallType::Known(input.route.call_type());
-        let proxy_logging = &self.state.shared.proxy_logging;
+        let proxy_logging = &self.users.state.shared.proxy_logging;
         let during = during_call_hook(proxy_logging, &mut *held, input.key, call_type)
             .map_err(LlmApiFailure::from);
         let ((), outcome) = try_join(Box::pin(during), Box::pin(routed)).await?;
@@ -84,10 +85,51 @@ impl RouterDecisions {
         call_answer(outcome, input.logging, route_type)
     }
 
+    async fn route(
+        &self,
+        input: &DispatchInput<'_>,
+        route_type: &'static str,
+    ) -> Result<MessagesOutcome, LlmApiFailure> {
+        let failed = |error| LlmApiFailure::from(RouteCallError { route_type, error });
+        let decode = |class: ErrorClass| unconverted(route_type, &class);
+        let mut args = input.data.clone();
+        let config = take_user_config(&mut args);
+        let data = converted(args).map_err(decode)?;
+        let Some(document) = config else {
+            let steps = self.steps(input.route, Arc::clone(input.logging));
+            return steps
+                .call(data, auth_is_proxy_admin(input.key), None)
+                .await
+                .map_err(failed);
+        };
+        let mock = self.users.state.config.sections.mock_testing_params;
+        let checked = shared_steps(route_type, &data, mock.allowed)
+            .map_err(MessagesCallError::from)
+            .map_err(failed)?;
+        let user = self.users.build_for_call(document).await.map_err(refusal)?;
+        let request = user_request(input, route_type, checked)
+            .map_err(generic_failure)
+            .map_err(failed)?;
+        let engine = &user.calls.call_types.generic;
+        let outcome = engine
+            .dispatch(request)
+            .await
+            .map_err(generic_failure)
+            .map_err(failed)?;
+        let GenericOutcome::Json(Json::Object(mut fields)) = outcome else {
+            return Err(decode(plain_error("expected a decisions object")));
+        };
+        let hidden = take_hidden_params(&mut fields);
+        Ok(MessagesOutcome::Message {
+            body: converted(fields).map_err(decode)?,
+            hidden: converted(hidden).map_err(decode)?,
+        })
+    }
+
     // route_request's branches for the route: the router once one is installed, else litellm.adecisions or litellm.asystemone itself
     fn steps(&self, route: DecisionRoute, logging: Arc<Mutex<LoggingState>>) -> MessagesCallSteps {
         let route_type = <&'static str>::from(route.call_type());
-        let shared = &self.state.shared;
+        let shared = &self.users.state.shared;
         // LiteLLM's llm_router is None until a router is installed
         let routing = shared.router_views.current().is_some().then(|| {
             router_routing(
@@ -110,12 +152,38 @@ impl RouterDecisions {
                 dispatch: Arc::new(DirectDecisions { executor, logging }),
                 routing,
                 read_through: None,
-                mock: self.state.config.sections.mock_testing_params,
+                mock: self.users.state.config.sections.mock_testing_params,
                 // both decisions routes pass no user_model, so without a router only api_key, api_base or router_settings_override reach the call
                 user_model: None,
             },
         )
     }
+}
+
+// Match the factory's argument binding while keeping the caller outside the provider arguments.
+fn user_request(
+    input: &DispatchInput<'_>,
+    route_type: &str,
+    checked: JsonMap,
+) -> Result<GenericRequest, GenericError> {
+    let mut args: RequestMap = converted(checked)?;
+    let provider = "custom_llm_provider";
+    if !matches!(
+        args.shift_remove(provider),
+        None | Some(Json::Null | Json::Text(_))
+    ) {
+        return Err(GenericError::from(FailureCause::Argument {
+            key: provider.to_owned(),
+            expected: "a string",
+        }));
+    }
+    args.shift_remove("client");
+    Ok(GenericRequest {
+        call_type: route_type.to_owned(),
+        args,
+        caller: Some(Arc::new(input.key.clone())),
+        logging: None,
+    })
 }
 
 // the routed reply as the route sends it, with get_custom_headers' view of the logging object the call was lent

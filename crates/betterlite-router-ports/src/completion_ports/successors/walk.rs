@@ -15,7 +15,7 @@ use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::RouterError;
 use rand::Rng;
 
-use super::{Next, Successors, weighted};
+use super::{Next, Ordered, Successors, weighted};
 use crate::call_ports::fallbacks::WalkErrors;
 use crate::completion_ports::fallback_helpers::retain_failure;
 
@@ -133,12 +133,16 @@ impl FallbackSuccessors for Successors {
         S: HopSource + Send,
         R: Rng + Send,
     {
-        let decision = self.next(&mut failed, walk).await;
+        let decision = if failed.depth >= failed.max_fallbacks {
+            Ok(Next::Stop)
+        } else {
+            self.next(&mut failed, walk).await
+        };
         let retain = matches!(&decision, Ok(Next::Run(_) | Next::Weighted(..)));
         let was_retaining = select_failure(self, &failed.error, retain);
         let (ordered, shared) = match decision? {
             Next::Stop => return Err(failed.error),
-            Next::Run(shared) => (Vec::new(), shared),
+            Next::Run(shared) => (Ordered::default(), shared),
             Next::Ordered(targets, shared) => (targets, shared),
             Next::Weighted(targets, exclusions) => {
                 let Some(hop) = provider_hop(&mut failed, targets) else {
@@ -149,14 +153,15 @@ impl FallbackSuccessors for Successors {
                     Err(error) if weighted::expected(&error) => {
                         exclusions.restore(failed.request);
                         restore_failure(self, parent);
-                        (Vec::new(), weighted::ordinary(self, &failed, walk))
+                        (Ordered::default(), weighted::ordinary(self, &failed, walk))
                     }
                     outcome => return outcome,
                 }
             }
         };
         let original = retain.then(|| retain_failure(&mut failed.error));
-        let chain = walk_targets(&ordered, &shared);
+        let levels = ordered.targets.get(ordered.offset..).unwrap_or_default();
+        let chain = walk_targets(levels, &shared);
         let hop = ChainHop { failed, chain };
         let result = run_async_fallback(source, self, hop, walk, random).await;
         WalkErrors::finish_chain(&self.errors, result, original, was_retaining)

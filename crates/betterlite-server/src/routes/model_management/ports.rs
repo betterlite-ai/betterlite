@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::ready;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -28,8 +29,10 @@ use betterlite_server_management::model_visibility::discoverable::undiscoverable
 use super::access::RouteAccess;
 use super::state::RouteState;
 use crate::model_list::Grants;
-use crate::model_list::live::Live;
+use crate::model_list::access::Snapshot;
+use crate::model_list::discovery::{Execution, Listing};
 use crate::proxy_router::source::model_group_info as router_model_group_info;
+use crate::state::auth_model_lists::deployments::RouterListing;
 
 // The Router, listing, visibility and callback facts the group route reads, over the router one request read from the handle.
 pub(crate) struct RoutePorts<'state> {
@@ -79,10 +82,11 @@ impl GroupInfoPorts for RoutePorts<'_> {
         let Some(router) = self.router.as_ref() else {
             return Ok(Vec::new());
         };
-        let listing = Live::groups(router);
+        let listing = RouterListing::groups(router);
         let deployments: Option<&dyn DeploymentLookup> = Some(&listing);
+        let providers = Listing::from(&self.state.providers);
         let context = ExpansionContext {
-            providers: &*self.state.providers,
+            providers: &providers,
             credentials: &self.state.credentials,
             deployments,
         };
@@ -94,7 +98,15 @@ impl GroupInfoPorts for RoutePorts<'_> {
             model_access_groups: request.model_access_groups,
             flags: request.flags,
         };
-        get_complete_model_list(request.proxy_model_list, &listing_request, &context)
+        providers
+            .expand(Execution::Worker, || {
+                ready(get_complete_model_list(
+                    request.proxy_model_list,
+                    &listing_request,
+                    &context,
+                ))
+            })
+            .await
             .map_err(DependencyError::from)
     }
 
@@ -103,17 +115,21 @@ impl GroupInfoPorts for RoutePorts<'_> {
         auth: &UserAPIKeyAuth,
         request: &AvailableModelsRequest<'_>,
     ) -> Result<Vec<String>, DependencyError> {
-        let listing = self.router.as_ref().map(Live::groups);
-        let access = RouteAccess { state: self.state };
+        let listing = self.router.as_ref().map(RouterListing::groups);
+        let providers = Listing::from(&self.state.providers);
+        let access = Snapshot::from((RouteAccess { state: self.state }, &providers));
         let sources = ListingSources {
             router: listing
                 .as_ref()
                 .map(|found| -> &dyn ListingRouter { found }),
             access: &access,
-            providers: &*self.state.providers,
+            providers: &providers,
             credentials: &self.state.credentials,
         };
-        available_models_for_user(auth, request, &sources)
+        providers
+            .expand(Execution::Worker, || {
+                available_models_for_user(auth, request, &sources)
+            })
             .await
             .map_err(DependencyError::from)
     }
@@ -188,13 +204,18 @@ impl DeprecationSource for RoutePorts<'_> {
 impl Grants<'_> {
     pub(crate) async fn names(&self) -> Result<Vec<String>, ModelListingError> {
         let state = RouteState::from_state(self.state);
-        let access = RouteAccess { state: &state };
+        let providers = Listing::from(&state.providers);
+        let access = Snapshot::from((RouteAccess { state: &state }, &providers));
         let sources = ListingSources {
             router: self.router,
             access: &access,
-            providers: state.providers.as_ref(),
+            providers: &providers,
             credentials: &state.credentials,
         };
-        authorized_names(self.auth, &self.request, &sources, self.expanded).await
+        providers
+            .expand(Execution::Worker, || {
+                authorized_names(self.auth, &self.request, &sources, self.expanded)
+            })
+            .await
     }
 }
