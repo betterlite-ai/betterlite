@@ -11,7 +11,7 @@ use betterlite_auth::auth_model_lists::wildcard::{DeploymentLookup, WildcardErro
 use betterlite_config::types::Config;
 use betterlite_models::available_models::cache::{AvailableModelsCache, CacheError};
 use betterlite_models::available_models::environment::EnvironmentSnapshot;
-use betterlite_models::available_models::listing::{ListingCredentials, ModelListing};
+use betterlite_models::available_models::listing::{ListingCredentials, ModelListing as _};
 use betterlite_models::available_models::parameters::LiteLlmParams;
 use betterlite_models::available_models::{EnumerationRequest, get_valid_models};
 use betterlite_models::identity::provider_id::ProviderId;

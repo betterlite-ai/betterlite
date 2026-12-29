@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::iter::repeat_with;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -436,7 +437,7 @@ fn start_listing(tasks: &mut JoinSet<Vec<String>>, state: &Arc<ServerState>, mod
 }
 
 async fn add_waiters(tasks: &mut JoinSet<Vec<String>>, state: &Arc<ServerState>, count: usize) {
-    let waiters = (0..count).map(|_caller| {
+    let waiters = repeat_with(|| {
         let shared = Arc::clone(state);
         let (started, ready) = oneshot::channel();
         tasks.spawn(async move {
@@ -446,7 +447,8 @@ async fn add_waiters(tasks: &mut JoinSet<Vec<String>>, state: &Arc<ServerState>,
             call.await
         });
         ready
-    });
+    })
+    .take(count);
     timeout(Duration::from_secs(2), try_join_all(waiters))
         .await
         .unwrap()

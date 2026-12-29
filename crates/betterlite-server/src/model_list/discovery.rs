@@ -1,6 +1,5 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -216,53 +215,5 @@ impl ProviderModels for Listing<'_> {
             }
         }
         Some(names)
-    }
-}
-
-impl Listing<'_> {
-    // Inference can add wildcards, and the agent's ceiling can itself require provider discovery.
-    pub(crate) async fn expand<F, Fut, E>(
-        &self,
-        execution: Execution,
-        collect: F,
-    ) -> Result<Vec<String>, E>
-    where
-        F: Fn() -> Fut + Send + Sync,
-        Fut: Future<Output = Result<Vec<String>, E>> + Send,
-        E: From<WildcardError>,
-    {
-        let mut names = collect().await?;
-        while self.resolve(execution).await? {
-            names = collect().await?;
-        }
-        Ok(names)
-    }
-
-    pub(crate) async fn resolve(&self, execution: Execution) -> Result<bool, WildcardError> {
-        let pending = {
-            let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-            batch.check_limits()?;
-            mem::take(&mut batch.pending)
-        };
-        if pending.is_empty() {
-            return Ok(false);
-        }
-        for (key, fetch) in pending {
-            // Only successful responses populate the cache, so a failed row leaves its successor free to retry.
-            let models = match self.catalog.lookup(fetch.provider, &fetch.cache_params) {
-                Ok(Some(cached)) => cached,
-                Ok(None) => execution.run(self.catalog, &key, fetch).await?,
-                Err(error) => {
-                    ListingError::Cache(error).warn(fetch.provider);
-                    Vec::new()
-                }
-            };
-            let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-            let answer = batch.share(models)?;
-            batch.answers.entry(key).or_default().push_back(answer);
-        }
-        let mut batch = self.batch.lock().unwrap_or_else(PoisonError::into_inner);
-        batch.replay = mem::take(&mut batch.answers);
-        Ok(true)
     }
 }
