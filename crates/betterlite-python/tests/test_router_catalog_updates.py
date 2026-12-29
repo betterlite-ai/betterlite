@@ -247,7 +247,8 @@ def test_settings_direct_policy(routers: tuple[Router, Peer]) -> None:
 def test_select_completion_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     router = Router(deepcopy(cases.RANKED_ROWS), num_retries=0)
-    router.update_settings(enable_tag_filtering=True)
+    router.update_settings(enable_tag_filtering=True, tag_routing_prefix="previous:")
+    assert router.tag_routing_prefix == "previous:"
     router.tag_routing_prefix = "route:"
     call = router.acompletion("pool", PROMPT, metadata={"tags": ["route:deep"]})
     assert hidden(asyncio.run(call), "model_id") == "deep"

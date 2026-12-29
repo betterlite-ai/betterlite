@@ -23,6 +23,14 @@ class _Update(BaseModel):
     model_group_alias: dict[str, _Alias] | None = None
     tag_routing_prefix: str | None = None
 
+    @classmethod
+    def encode(cls, values: Mapping[str, InitValue | RoutingStrategy]) -> str:
+        rows = cls.model_validate(values).model_group_alias
+        aliases = None if rows is None else list(rows.items())
+        pairs = [(name, aliases if name == "model_group_alias" else value)
+                 for name, value in values.items()]
+        return to_json(pairs).decode()
+
 
 class _Attributes(BaseModel):
     num_retries: int
@@ -144,23 +152,19 @@ class RouterCatalog:
         self._catalog = NativeRouterCatalog(self._native_router, data)
         self._ready = True
 
+    def _strategy_baseline(self, value: InitValue | RoutingStrategy) -> str:
+        args = _INFO.validate_python(value)
+        current = self.routing_strategy_args
+        seed = args if args == current else current
+        # The second identical write clears the native change flag without rebuilding the selector.
+        return to_json(((_ARGS, seed),) * 2).decode()
+
     def update_settings(self, **kwargs: InitValue | RoutingStrategy) -> None:
-        rows = _Update.model_validate(kwargs).model_group_alias
-        aliases = None if rows is None else list(rows.items())
-        pairs = [(name, aliases if name == "model_group_alias" else value)
-                 for name, value in kwargs.items()]
-        # Publishing the prefix must not trigger another settings update.
-        self._ready = False
-        try:
-            with self._change(set(kwargs)) as catalog:
-                if _ARGS in kwargs:
-                    args = _INFO.validate_python(kwargs[_ARGS])
-                    current = self.routing_strategy_args
-                    seed = args if args == current else current
-                    catalog.update_settings(to_json(((_ARGS, seed),) * 2).decode())  # No rebuild.
-                catalog.update_settings(to_json(pairs).decode())
-        finally:
-            self._ready = True
+        payload = _Update.encode(kwargs)
+        with self._change(set(kwargs)) as catalog:
+            if _ARGS in kwargs:
+                catalog.update_settings(self._strategy_baseline(kwargs[_ARGS]))
+            catalog.update_settings(payload)
 
     @contextmanager
     def _change(self, keys: set[str] | None = None) -> Generator[NativeRouterCatalog, None, None]:
@@ -188,7 +192,7 @@ class RouterCatalog:
                 self.model_group_retry_policy = cfg.model_group_retry_policy
                 self.enable_tag_filtering = cfg.enable_tag_filtering
                 self.enable_weighted_failover = cfg.enable_weighted_failover
-                self.tag_routing_prefix, self.retry_after = cfg.tag_routing_prefix, cfg.retry_after
+                self._prefix, self.retry_after = cfg.tag_routing_prefix, cfg.retry_after
                 self.routing_strategy, self._retry_policy = cfg.routing_strategy, cfg.retry_policy
                 regular, context = cfg.fallbacks, cfg.context_window_fallbacks
                 self.fallbacks = [] if regular is None else regular
