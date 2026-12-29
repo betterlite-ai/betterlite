@@ -6,6 +6,7 @@ import litellm
 import pytest
 import test_router_catalog as cases
 from litellm.types.router import RouterRateLimitError as ReferenceLimitError
+from litellm.types.router import RoutingStrategy as ReferenceStrategy
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import JsonValue
 from test_router_catalog import AuthBucket, Peer
@@ -170,7 +171,7 @@ class TestCatalog:
             routers[0].update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED,
                                        routing_strategy_args=args)
         else:
-            routers[1].update_settings(routing_strategy=cases.ReferenceStrategy.LATENCY_BASED,
+            routers[1].update_settings(routing_strategy=ReferenceStrategy.LATENCY_BASED,
                                        routing_strategy_args=args)
         assert_latency(router, 10)
         router.update_settings(routing_strategy_args={"ttl": 60})
