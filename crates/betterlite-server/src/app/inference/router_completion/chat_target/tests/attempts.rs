@@ -137,13 +137,26 @@ async fn direct_call_keeps_the_file_id_without_model_info(#[case] extra: &str) {
 async fn direct_dispatch_uses_the_resolved_model(#[case] model: &str, #[case] expected: &str) {
     let state = state_from("model_list: []\n", &BTreeMap::new());
     let chat = target(&state);
-    let request: RequestMap = serde_json::from_str(&format!(
-        r#"{{"model":"{model}","api_base":"https://gigachat.devices.sberbank.ru/api/v1"}}"#
+    let mut request: RequestMap = serde_json::from_str(&format!(
+        r#"{{"model":"{model}","api_base":"https://gigachat.devices.sberbank.ru/api/v1",
+        "timeout":3,"metadata":{{"model_group":"first"}},
+        "messages":[{{"role":"user","content":"hello"}}]}}"#
     ))
     .unwrap();
     let picked = chat.picker.pick(&request).unwrap();
     assert_eq!(Provider::slug(&picked), "gigachat");
+    assert_eq!(picked.model_group, "first");
     assert_eq!(picked.model_id, expected);
+    let first = chat.call(request.clone(), None).await.unwrap_err();
+    assert_eq!(first.class.metadata().status_code, 401);
+
+    let metadata = serde_json::from_str(r#"{"model_group":"second"}"#).unwrap();
+    request.insert("metadata".to_owned(), metadata);
+    let next = chat.picker.pick(&request).unwrap();
+    assert_eq!(next.model_group, "second");
+    assert_eq!(next.model_id, picked.model_id);
+    let second = chat.call(request, None).await.unwrap_err();
+    assert_eq!(second.class.metadata().status_code, 401);
 }
 
 #[tokio::test]
