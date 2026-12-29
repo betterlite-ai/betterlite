@@ -28,7 +28,9 @@ use betterlite_mcp::discovery_slots::settings::DiscoverySettings;
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::registry::servers::SharedRegistry;
 use betterlite_mcp::registry_reload::RegistryMutator;
-use betterlite_mcp::registry_reload::cleanup::{ToolRoutingCleanup as _, server_names};
+use betterlite_mcp::registry_reload::cleanup::{
+    ConfigOrigin, ToolRoutingCleanup as _, server_names,
+};
 use betterlite_mcp::registry_reload::owners::ToolOwnerInitialization as _;
 use betterlite_mcp::registry_reload::ports::{SharedToolOwners, ToolChange, ToolRegistrySink as _};
 use betterlite_mcp::server_build::ServerBuilder;
@@ -153,8 +155,9 @@ impl McpRegistry {
         let load = ConfigLoad {
             sink: &parts.sink,
             invalidator: &parts.invalidator,
+            owners: &self.owners,
             staged: Mutex::default(),
-            revision: Arc::default(),
+            origins: ConfigOrigin::from_config(&config, mcp_aliases.as_ref()),
         };
         let loader = ConfigLoader {
             builder: &builder,
@@ -182,20 +185,26 @@ impl McpRegistry {
     // The loader installs each definition even if a later entry fails.
     async fn publish_config_tools(&self, load: ConfigLoad<'_>) {
         let batch = load.staged.into_inner();
-        let mut specs = batch.unwrap_or_else(PoisonError::into_inner);
+        let staged = batch.unwrap_or_else(PoisonError::into_inner);
         let held = self.servers.read().await;
         let revisions = &load.sink.latest;
-        let latest = revisions.lock().unwrap_or_else(PoisonError::into_inner);
-        specs.retain(|id, _| {
-            latest
-                .get(id)
-                .is_some_and(|token| Arc::ptr_eq(token, &load.revision))
-        });
-        drop(latest);
+        let mut latest = revisions.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut specs = IndexMap::new();
+        for ((id, tools), origin) in staged.into_iter().zip(load.origins) {
+            // Invalidation precedes the registry write. Only identical definitions need a tie-breaker.
+            if origin.installed(&held, &id)
+                && let Some(current) = latest.get_mut(&id)
+                && (Arc::ptr_eq(current, &origin) || current.as_ref() != origin.as_ref())
+            {
+                *current = origin;
+                specs.insert(id, tools);
+            }
+        }
         if !specs.is_empty() {
             let change = ToolChange::Configure(specs, server_names(&held, &self.prefixes));
             load.sink.publish_tools(change, &self.owners);
         }
+        drop(latest);
     }
 
     async fn snapshot_config_servers(&self) {

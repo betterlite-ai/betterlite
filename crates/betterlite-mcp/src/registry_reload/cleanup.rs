@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::{Arc, PoisonError};
 
+use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_http::user_url::validate::Resolve;
 use indexmap::IndexMap;
 
@@ -13,13 +14,16 @@ use super::ports::{
 };
 use super::registration::{Source, Visible};
 use super::reload::RegistryReload as _;
+use crate::config_loader::checks::assigned_alias;
+use crate::config_loader::config::McpServerConfig;
 use crate::config_loader::ports::{DcrHydrator, InstructionsCache};
 use crate::discovery_slots::clock::Clock;
 use crate::oauth_discovery::fetch::MetadataFetcher;
 use crate::registry::servers::ServerRegistry;
 use crate::registry::tool_owner::ToolOwners;
 use crate::server_build::{Decryptor, DeferredSlots, StdioPolicy};
-use crate::server_record::MCPServer;
+use crate::server_oauth::basics::blank_to_none;
+use crate::server_record::{MCPServer, SecretCredential};
 use crate::server_utils::names::add_server_prefix_to_name;
 use crate::server_utils::prefixes::{PrefixPolicy, get_server_prefix, iter_known_server_prefixes};
 use crate::tool_registry::registry::ToolRegistry;
@@ -146,6 +150,11 @@ impl Registrations {
         let mut previous = self.visible();
         let configuring = matches!(change, ToolChange::Configure(_, _));
         match change {
+            ToolChange::RetireConfig(id) => {
+                if let Some(handlers) = self.configured.get_mut(&id) {
+                    handlers.clear();
+                }
+            }
             ToolChange::Configure(specs, names) => {
                 self.configured.extend(specs);
                 self.names = names;
@@ -218,5 +227,68 @@ impl ServerNames {
         }
         known.extend(claimed);
         resolved
+    }
+}
+
+#[derive(PartialEq)]
+pub struct ConfigOrigin {
+    name: String,
+    alias: Option<String>,
+    url: String,
+    spec: Option<String>,
+    auth: Option<MCPAuth>,
+    token: Option<SecretCredential>,
+    token_header: Option<String>,
+    headers: Option<BTreeMap<String, String>>,
+}
+
+impl ConfigOrigin {
+    #[must_use]
+    pub fn from_config(
+        config: &IndexMap<String, McpServerConfig>,
+        aliases: Option<&IndexMap<String, String>>,
+    ) -> Vec<Arc<Self>> {
+        config
+            .iter()
+            .map(|(name, entry)| {
+                let token = entry
+                    .authentication_token
+                    .as_ref()
+                    .or(entry.auth_value.as_ref());
+                Arc::new(Self {
+                    name: name.clone(),
+                    alias: assigned_alias(name, entry, aliases),
+                    url: entry.url.clone().unwrap_or_default(),
+                    spec: entry.spec_path.clone(),
+                    auth: entry.auth_type,
+                    token: token.cloned().map(SecretCredential),
+                    token_header: blank_to_none(entry.upstream_token_header.as_deref())
+                        .map(str::to_owned),
+                    headers: entry.static_headers.clone(),
+                })
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn installed(&self, registry: &ServerRegistry, id: &str) -> bool {
+        let Some(server) = registry.config_servers.get(id) else {
+            return false;
+        };
+        let fields = &server.fields;
+        (Some(&self.name), &self.alias, Some(&self.url), &self.spec)
+            == (
+                fields.server_name.as_ref(),
+                &fields.alias,
+                fields.url.as_ref(),
+                &fields.spec_path,
+            )
+            && (self.auth, &self.token, &self.token_header, &self.headers)
+                == (
+                    fields.auth_type,
+                    &fields.authentication_token,
+                    &fields.upstream_token_header,
+                    &fields.static_headers,
+                )
     }
 }

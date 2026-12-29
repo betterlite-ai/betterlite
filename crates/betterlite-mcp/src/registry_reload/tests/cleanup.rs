@@ -106,8 +106,31 @@ async fn cleanup_owned_mapping_values_lists_prefixes_and_name() {
     assert_eq!(owned, expected);
 }
 
-use super::cleanup::server_names;
+use super::cleanup::{ConfigOrigin, server_names};
 use super::ports::StagedTools;
+
+#[tokio::test]
+async fn config_checks_upstream_headers() {
+    let fixture = test_fixture();
+    let mut docs = server(
+        r#"{"server_id":"id","name":"docs","server_name":"docs","url":"https://docs.test","transport":"http","spec_path":"openapi.json","static_headers":{"X-Tenant":"first"}}"#,
+    );
+    let entries = serde_json::from_str(
+        r#"{"docs":{"server_id":"id","url":"https://docs.test","spec_path":"openapi.json","static_headers":{"X-Tenant":"first"},"upstream_token_header":" "}}"#,
+    )
+    .unwrap();
+    let source = ConfigOrigin::from_config(&entries, None).pop().unwrap();
+    fixture.put_config_server(docs.clone()).await;
+    {
+        let held = fixture.registry.read().await;
+        assert!(source.installed(&held, "id"));
+        assert!(!source.installed(&held, "missing"));
+    }
+    docs.fields.static_headers = None;
+    fixture.put_config_server(docs).await;
+    let replacement = fixture.registry.read().await;
+    assert!(!source.installed(&replacement, "id"));
+}
 
 #[tokio::test]
 async fn removal_preserves_listing() {

@@ -25,6 +25,7 @@ use betterlite_mcp::oauth_discovery::fetch::{FetchError, FetchedDocument, Metada
 use betterlite_mcp::oauth_metadata_cache::OAuthMetadataCache;
 use betterlite_mcp::openapi_tools::tool::{OpenApiTool, OpenApiToolConfig};
 use betterlite_mcp::openapi_tools::transport::{OpenApiTransport, ProxiedTransport};
+use betterlite_mcp::registry_reload::cleanup::ConfigOrigin;
 use betterlite_mcp::registry_reload::ports::{
     CacheInvalidator, ServerRows, ServerTools, SharedRegistrations, SharedToolOwners, StagedTools,
     ToolChange, ToolListError, ToolLister, ToolRegistrySink,
@@ -89,12 +90,21 @@ impl CacheInvalidator for DiscoveryInvalidator {
 impl ServerDefinitionCaches for ConfigLoad<'_> {
     fn invalidate(&self, server_id: &str) {
         self.invalidator.invalidate_server(server_id);
+        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(origin) = self.origins.get(staged.len()) else {
+            tracing::error!("Missing MCP configuration for {server_id}");
+            return;
+        };
+        staged.insert(server_id.to_owned(), ServerTools::default());
+        drop(staged);
         let latest = &self.sink.latest;
         let mut revisions = latest.lock().unwrap_or_else(PoisonError::into_inner);
-        revisions.insert(server_id.to_owned(), Arc::clone(&self.revision));
+        let previous = revisions.insert(server_id.to_owned(), Arc::clone(origin));
+        if previous.as_ref().is_some_and(|prior| prior != origin) {
+            let change = ToolChange::RetireConfig(server_id.to_owned());
+            self.sink.publish_tools(change, self.owners);
+        }
         drop(revisions);
-        let mut staged = self.staged.lock().unwrap_or_else(PoisonError::into_inner);
-        staged.insert(server_id.to_owned(), ServerTools::default());
     }
 }
 
@@ -143,7 +153,7 @@ impl MetadataFetcher for HttpMetadataFetcher {
 // the registry's OpenAPI tools call out through the shared proxied client, and their owners land in the one tool name map
 pub struct RegistryToolSink {
     pub registrations: SharedRegistrations,
-    pub latest: Mutex<BTreeMap<String, Arc<()>>>,
+    pub latest: Mutex<BTreeMap<String, Arc<ConfigOrigin>>>,
     pub tools: Arc<ToolRegistry>,
     pub transport: Arc<ProxiedTransport>,
 }
@@ -151,8 +161,9 @@ pub struct RegistryToolSink {
 pub(super) struct ConfigLoad<'load> {
     pub(super) sink: &'load RegistryToolSink,
     pub(super) invalidator: &'load DiscoveryInvalidator,
+    pub(super) owners: &'load SharedToolOwners,
     pub(super) staged: Mutex<StagedTools>,
-    pub(super) revision: Arc<()>,
+    pub(super) origins: Vec<Arc<ConfigOrigin>>,
 }
 
 impl OpenApiToolSink for ConfigLoad<'_> {
