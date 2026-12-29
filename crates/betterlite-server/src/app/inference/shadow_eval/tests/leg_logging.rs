@@ -14,6 +14,7 @@ use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_logging::registry::sink::CallbackSink;
 use betterlite_models::decisions::Json;
+use betterlite_openai::chat::deployment::Provider;
 use betterlite_server_inference::judge_targets::call::JudgeCall;
 use betterlite_server_inference::judge_targets::sdk::JudgeSdk as _;
 use betterlite_server_inference::shadow_calls::{
@@ -30,6 +31,7 @@ use super::support::{
     json_reply, routed_state, upstream,
 };
 use super::{judge_call, judge_sdk, shadow_call};
+use crate::app::inference::shadow_eval::judges::judge_api_base;
 use crate::app::inference::shadow_eval::shadow_routers;
 use crate::health_readiness::tests::support::capture_logs;
 use crate::routes::chat::call_hooks::tests::drain_tasks;
@@ -398,6 +400,25 @@ async fn sdk_judge_logs_the_openai_client_base(
         format!("{}{payload}", provider.base)
     );
     assert_eq!(provider.requests().await.len(), 1);
+}
+
+#[rstest]
+#[case::host("", "")]
+#[case::host_query("?region=us", "/?region=us/")]
+#[case::already_normalized("?region=us/", "?region=us/")]
+#[tokio::test]
+async fn sdk_judge_base_uses_httpx_raw_path_only_for_openai(
+    #[case] suffix: &str,
+    #[case] logged: &str,
+) {
+    let host = "https://example.invalid";
+    let state = bare_state(&SDK_BASES, &format!("{host}{suffix}"));
+    let mut deployment = state.executor.deployments[0].clone();
+    assert_eq!(judge_api_base(&deployment), format!("{host}{logged}"));
+    deployment.provider = Provider::Unsupported {
+        model: "custom/judge".to_owned(),
+    };
+    assert_eq!(judge_api_base(&deployment), host);
 }
 
 #[tokio::test]
