@@ -123,16 +123,10 @@ fn select<'plan>(
     resolved: Option<(usize, &'plan [FallbackTarget])>,
     generic: Option<(usize, &'plan [FallbackTarget])>,
 ) -> Option<ChainMatch<'plan>> {
-    if let Some((index, targets)) = resolved {
-        return Some(ChainMatch {
-            targets: targets.iter().collect(),
-            generic: false,
-            index,
-        });
-    }
-    generic.map(|(index, targets)| ChainMatch {
+    let (index, targets) = resolved.or(generic)?;
+    Some(ChainMatch {
         targets: targets.iter().collect(),
-        generic: true,
+        generic: resolved.is_none(),
         index,
     })
 }
@@ -243,31 +237,23 @@ pub fn decode_targets(items: &[Json], model: &str) -> Option<Vec<FallbackTarget>
             });
             nested_keys(fields);
         }
-        let target: FallbackTarget =
-            serde_json::from_str(&serde_json::to_string(&item).ok()?).ok()?;
-        targets.push(target);
+        targets.push(serde_json::from_str(&serde_json::to_string(&item).ok()?).ok()?);
     }
     Some(targets)
 }
 
 // Parameter passthrough uses sorted maps. Discard ignored keys before crossing that boundary.
-fn retain_first_keys(field: &str, items: &mut [Json]) {
-    let direct = field == "fallbacks" && has_client_fallback_format(Some(items));
+fn retain_first_keys(items: &mut [Json], direct: bool) {
     for item in items {
         let Json::Object(fields) = item else {
             continue;
         };
         if direct {
             nested_keys(fields);
-            continue;
-        }
-        fields.truncate(1);
-        let Some((_, Json::List(values))) = fields.first_mut() else {
-            continue;
-        };
-        for value in values {
-            if let Json::Object(params) = value {
-                nested_keys(params);
+        } else {
+            fields.truncate(1);
+            if let Some((_, Json::List(values))) = fields.first_mut() {
+                retain_first_keys(values, true);
             }
         }
     }
@@ -280,15 +266,25 @@ const CHAIN_FIELDS: [&str; 3] = [
 ];
 
 pub fn nested_keys(fields: &mut JsonObject) {
+    if let Some(Json::Object(settings)) = fields.get_mut("router_settings_override") {
+        nested_keys(settings);
+    }
     for field in CHAIN_FIELDS {
         if let Some(Json::List(nested)) = fields.get_mut(field) {
-            retain_first_keys(field, nested);
+            let direct = field == "fallbacks" && has_client_fallback_format(Some(nested));
+            retain_first_keys(nested, direct);
         }
     }
 }
 
 // Hooks use sorted JSON maps. Keep their changes and restore the order of untouched chains.
 pub fn restore_chains(original: &mut JsonObject, updated: &mut JsonObject) {
+    let settings = "router_settings_override";
+    if let Some(Json::Object(before)) = original.get_mut(settings)
+        && let Some(Json::Object(after)) = updated.get_mut(settings)
+    {
+        restore_chains(before, after);
+    }
     for name in CHAIN_FIELDS {
         if let Some(value) = original.get_mut(name)
             && let Some(result) = updated.get_mut(name)

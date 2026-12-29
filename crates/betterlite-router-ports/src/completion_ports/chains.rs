@@ -190,12 +190,13 @@ pub(super) fn parse_chain(field: &str, value: &Json) -> Result<Entries, RouterEr
             let target = FallbackTarget::Model(name.clone());
             keys.push(FallbackChainEntry::Target(target));
             values.push(None);
-        } else if let Json::Object(fields) = item
-            && let Some((key, raw)) = fields.first()
-        {
-            let group = IndexMap::from([(key.clone(), Vec::new())]);
+        } else if let Json::Object(fields) = item {
+            let mut group = IndexMap::new();
+            values.push(fields.first().map(|(key, raw)| {
+                group.insert(key.clone(), Vec::new());
+                (raw.clone(), OnceCell::new())
+            }));
             keys.push(FallbackChainEntry::Group(group));
-            values.push(Some((raw.clone(), OnceCell::new())));
         } else {
             return Err(bad_list(field));
         }

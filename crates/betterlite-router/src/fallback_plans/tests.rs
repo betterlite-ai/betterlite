@@ -213,6 +213,31 @@ fn prepared_fallbacks_keep_order() {
     assert_eq!(prepared, expected);
 }
 
+#[rstest]
+#[case::first_key(r#"{"tags":["web"],"model":"web"}"#, r#"{"tags":["web"]}"#)]
+#[case::later_key(r#"{"model":"web","tags":["web"]}"#, r#"{"model":"web"}"#)]
+fn prepared_router_overrides_keep_order(#[case] input: &str, #[case] selected: &str) {
+    let request_with = |entry: &str| {
+        let wire = format!(
+            r#"{{"router_settings_override":{{
+                "fallbacks":["missing",{entry}],
+                "context_window_fallbacks":[{entry}],
+                "content_policy_fallbacks":[{entry}]
+            }}}}"#
+        );
+        serde_json::from_str::<JsonObject>(&wire).unwrap()
+    };
+    let mut request = request_with(input);
+    let Some(Json::Object(settings)) = request.get_mut("router_settings_override") else {
+        panic!("missing router overrides");
+    };
+    settings.insert(String::from("num_retries"), Json::Null);
+    let mut prepared = request_with(r#"{"model":"web","tags":["web"]}"#);
+    restore_chains(&mut request, &mut prepared);
+    nested_keys(&mut prepared);
+    assert_eq!(prepared, request_with(selected));
+}
+
 #[test]
 fn hook_replacement_wins() {
     let mut request: JsonObject = serde_json::from_str(r#"{"fallbacks":["old"]}"#).unwrap();

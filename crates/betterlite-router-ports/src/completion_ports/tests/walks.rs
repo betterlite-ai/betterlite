@@ -155,6 +155,16 @@ async fn walk(
     }
 }
 
+async fn ordinary(run: FallbackRun, failure: Failure) -> Walked {
+    walk(
+        with_backup(),
+        Arc::new(Services),
+        run,
+        Script::Ordinary(failure),
+    )
+    .await
+}
+
 fn models(names: &[&str]) -> Vec<Json> {
     names.iter().map(|name| text(name)).collect()
 }
@@ -428,6 +438,7 @@ async fn availability_counts_cooling_deployments(
     false
 )]
 #[case::client_fallbacks(chat_fails_down, [r#"["backup"]"#, "null", "null"], &["chat", "chat", "backup"], true)]
+#[case::window_empty(chat_fails_too_long, [CHAT_TO_BACKUP, "[]", "null"], &["chat"], false)]
 #[case::no_chain(chat_fails_down, ["null", "null", "null"], &["chat", "chat"], false)]
 #[tokio::test]
 async fn successors_follow_the_failure(
@@ -437,13 +448,7 @@ async fn successors_follow_the_failure(
     #[case] answered: bool,
 ) {
     let run = run_of(chat_request("chat"), chains);
-    let walked = walk(
-        with_backup(),
-        Arc::new(Services),
-        run,
-        Script::Ordinary(failure),
-    )
-    .await;
+    let walked = ordinary(run, failure).await;
     assert_eq!(walked.models, models(expected));
     assert_eq!(walked.answer.is_ok(), answered);
 }
@@ -473,13 +478,7 @@ async fn disabled_fallbacks_raise_the_failure(#[case] bucket: Option<&str>) {
     }
     request.insert(String::from("disable_fallbacks"), Json::Bool(true));
     let run = run_of(request, [CHAT_TO_BACKUP, "null", "null"]);
-    let walked = walk(
-        with_backup(),
-        Arc::new(Services),
-        run,
-        Script::Ordinary(chat_fails_down),
-    )
-    .await;
+    let walked = ordinary(run, chat_fails_down).await;
     assert_eq!(walked.models, models(&["chat", "chat"]));
     let [initial, retry] = walked.seen.as_slice() else {
         panic!("expected the initial attempt and one retry");
@@ -505,13 +504,7 @@ async fn stale_flags_allow_fallbacks(#[case] control: Json) {
         json(r#"{"_disable_fallbacks":true}"#),
     );
     let run = run_of(request, [CHAT_TO_BACKUP, "null", "null"]);
-    let walked = walk(
-        with_backup(),
-        Arc::new(Services),
-        run,
-        Script::Ordinary(chat_fails_down),
-    )
-    .await;
+    let walked = ordinary(run, chat_fails_down).await;
     assert_eq!(walked.models, models(&["chat", "chat", "backup"]));
     walked.answer.unwrap();
 }
@@ -520,13 +513,7 @@ async fn stale_flags_allow_fallbacks(#[case] control: Json) {
 #[tokio::test]
 async fn fallback_hops_carry_attempted_targets() {
     let run = run_of(chat_request("chat"), [CHAT_TO_BACKUP, "null", "null"]);
-    let walked = walk(
-        with_backup(),
-        Arc::new(Services),
-        run,
-        Script::Ordinary(chat_fails_down),
-    )
-    .await;
+    let walked = ordinary(run, chat_fails_down).await;
     assert_eq!(walked.models, models(&["chat", "chat", "backup"]));
     let first = walked.seen.first().unwrap();
     assert!(!first.contains_key(ATTEMPTED_TARGETS));
@@ -624,13 +611,7 @@ async fn order_levels_run_before_the_chain(#[values(false, true)] in_model_info:
 #[tokio::test]
 async fn malformed_chains_are_bad_requests(#[case] chains: [&str; 3], #[case] field: &str) {
     let run = run_of(chat_request("chat"), chains);
-    let walked = walk(
-        with_backup(),
-        Arc::new(Services),
-        run,
-        Script::Ordinary(chat_fails_down),
-    )
-    .await;
+    let walked = ordinary(run, chat_fails_down).await;
     assert!(walked.models.is_empty());
     let Err(error) = walked.answer else {
         panic!("a malformed chain never starts the walk");
@@ -873,13 +854,12 @@ fn selected(
         POLICY => &chains.content_policy,
         _ => &chains.fallbacks,
     };
-    if list.as_deref().map(<[_]>::len).is_none() {
-        return (Mode::Absent, Json::Null);
-    }
     let names = tables.names();
     let attempts = AttemptedTargets::default();
-    let ChainState::Resolved(found) = resolve(list.as_deref(), groups, &names, &attempts) else {
-        return (Mode::Unresolved, Json::Null);
+    let found = match resolve(list.as_deref(), groups, &names, &attempts) {
+        ChainState::Absent => return (Mode::Absent, Json::Null),
+        ChainState::Unresolved => return (Mode::Unresolved, Json::Null),
+        ChainState::Resolved(found) => found,
     };
     let keys = list.as_deref().unwrap_or_default();
     let matched = resolve_for_lookup_groups(keys, groups, &names).unwrap();
@@ -932,6 +912,7 @@ const POLICY: &str = "content_policy_fallbacks";
     r#"["a",{"primary":["b"]},{"primary":["c"]},"d"]"#,
     BACKUP
 )]
+#[case::empty_after_exact("primary", REGULAR, r#"[{"primary":["web"]},{}]"#, WEB)]
 #[case::exact_empty("primary", REGULAR, r#"["a",{"primary":[]},{"*":["b"]}]"#, (Mode::Specific, "[]"))]
 #[case::last_name(
     "openai/gpt-4",
