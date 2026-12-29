@@ -18,6 +18,7 @@ const PRIVATE: &str = "- {model_name: internal, model_info: {id: private, team_i
 const RED: &str = r#"{"team_id":"red"}"#;
 const ADMIN: &str = r#"{"user_role":"proxy_admin"}"#;
 const SERVED: &str = r#"{"model":"served","input":"hello"}"#;
+const DEFAULT_SPARE: &str = "router_settings: {fallbacks: [{'*': [spare]}]}";
 
 fn catalog_app(rows: &str, settings: &str, auth: &str) -> Router {
     let config = config_for(&format!("model_list:\n{rows}\n{settings}"));
@@ -133,7 +134,7 @@ async fn priority_uses_the_team_public_member_name() {
 
 #[rstest]
 #[case::global(GLOBAL)]
-#[case::team(&PRIVATE.replace("team_id: blue, team_public_model_name: served", "team_id: red, team_public_model_name: 'emb-*'"))]
+#[case::team(&PRIVATE.replace("blue", "red").replace("served", "emb-*"))]
 #[tokio::test]
 async fn wildcard_matches_do_not_dispatch_embeddings(#[case] rows: &str) {
     let app = catalog_app(rows, "", RED);
@@ -141,6 +142,23 @@ async fn wildcard_matches_do_not_dispatch_embeddings(#[case] rows: &str) {
     let answer = post(app, request, StatusCode::BAD_REQUEST).await;
     let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
     assert_eq!(reply.error.message, litellm_text("emb-item"));
+}
+
+#[tokio::test]
+async fn registered_team_pattern_name_uses_its_literal_deployment() {
+    let rows = PRIVATE.replace("blue", "red").replace("served", "emb-*");
+    let app = catalog_app(&rows, "", RED);
+    let request = SERVED.replace("served", "emb-*");
+    assert_mock(app, &request, "private", &[2.0]).await;
+}
+
+#[tokio::test]
+async fn inferred_embedding_wildcard_does_not_dispatch_or_fall_back() {
+    let rows = "- {model_name: 'bedrock/*', model_info: {id: titan}, litellm_params: {model: 'bedrock/amazon.titan-embed-text-v2:0', mock_response: [1]}}
+- {model_name: spare, model_info: {id: spare}, litellm_params: {model: huggingface/org/embed, mock_response: [2]}}";
+    let app = catalog_app(rows, DEFAULT_SPARE, RED);
+    let request = r#"{"model":"amazon.titan-embed-text-v2:0","input":"hello"}"#;
+    let _answer = post(app, request, StatusCode::BAD_REQUEST).await;
 }
 
 #[rstest]
@@ -179,20 +197,29 @@ async fn registered_embedding_name_precedes_a_matching_id() {
     assert_mock(app, adapters::TEXT, "named", &[1.0]).await;
 }
 
+#[rstest]
+#[case::unknown("", StatusCode::BAD_REQUEST)]
+#[case::admitted(GLOBAL, StatusCode::OK)]
 #[tokio::test]
-async fn missing_embedding_group_requires_proxy_admission() {
+async fn missing_embedding_group_requires_proxy_admission(
+    #[case] wildcard: &str,
+    #[case] status: StatusCode,
+) {
     let upstream = serve(reply("200 OK", &[], "[[0.25,0.5]]"), Duration::ZERO).unwrap();
     let rows = format!(
-        "- {{model_name: spare, model_info: {{id: hub}}, litellm_params: {{model: huggingface/org/embed, api_base: http://{}, input_type: feature-extraction}}}}",
+        "- {{model_name: spare, model_info: {{id: hub}}, litellm_params: {{model: huggingface/org/embed, api_base: http://{}, input_type: feature-extraction}}}}\n{wildcard}",
         upstream.address
     );
-    let settings = "router_settings: {fallbacks: [{'*': [spare]}]}";
-    let app = catalog_app(&rows, settings, RED);
+    let app = catalog_app(&rows, DEFAULT_SPARE, RED);
     let request = r#"{"model":"different","input":"hello"}"#;
-    let answer = post(app, request, StatusCode::BAD_REQUEST).await;
-    let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
-    assert_eq!(reply.error.message, litellm_text("different"));
-    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+    let answer = post(app, request, status).await;
+    if wildcard.is_empty() {
+        let reply: ErrorEnvelope = serde_json::from_slice(&answer).unwrap();
+        assert_eq!(reply.error.message, litellm_text("different"));
+        assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+    } else {
+        assert_eq!(upstream.finish().unwrap().line, "POST / HTTP/1.1");
+    }
 }
 
 #[rstest]
