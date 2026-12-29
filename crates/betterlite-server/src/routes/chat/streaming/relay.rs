@@ -31,7 +31,7 @@ use betterlite_tokenizer::count::Counter;
 use futures_util::StreamExt as _;
 use futures_util::stream::{self, BoxStream};
 
-use super::render::{close, next_batch};
+use super::render::{assembly_model, close, next_batch};
 use crate::app::inference::chat_stream::hidden_params;
 // ast-grep-ignore: no-long-names
 use crate::model_listing::response::model_dump_with_preserved_fields;
@@ -136,6 +136,7 @@ pub(super) fn relay_bytes(
     let hidden = hidden_params(deployment, &answer.upstream_headers);
     let header = hidden_response_cost(Some(&hidden)).ok().flatten();
     let limit = executor.client.limits.body_bytes;
+    let model = assembly_model(deployment);
     let source = RelaySource {
         upstream: answer.body,
         origin: Origin::from(deployment),
@@ -143,8 +144,7 @@ pub(super) fn relay_bytes(
         executor,
         parser: SseParser::default(),
         model: request.model.clone().unwrap_or_default(),
-        usage: Accumulator::new(include, &request.messages, header, limit)
-            .with_deployment(deployment),
+        usage: Accumulator::new(include, &request.messages, header, limit, model),
     };
     stream::unfold(Pump::new(source), next_frame)
 }

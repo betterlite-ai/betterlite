@@ -14,7 +14,7 @@ use axum::http::HeaderMap;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_core::operation::chat::ChatStreamAnswer;
-use betterlite_openai::chat::deployment::ChatDeployment;
+use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
 use futures_util::StreamExt as _;
 
 use super::relay::relay_bytes;
@@ -181,4 +181,15 @@ pub(super) async fn close(
         .await
         .map_err(io::Error::other)?
         .map_err(io::Error::other)
+}
+
+pub(super) fn assembly_model(deployment: &ChatDeployment) -> &str {
+    match &deployment.provider {
+        Provider::OpenAi { model } => model,
+        Provider::Unsupported { model } => match model.split_once('/') {
+            Some(("azure" | "azure_ai", _)) => "",
+            Some((_, name)) => name,
+            None => model,
+        },
+    }
 }

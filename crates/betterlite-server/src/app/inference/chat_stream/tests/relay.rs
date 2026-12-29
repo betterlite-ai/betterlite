@@ -50,18 +50,18 @@ async fn deployment_assembly_runs_on_the_tracker() {
     let (started, running) = oneshot::channel();
     let (release, proceed) = oneshot::channel();
     *ASSEMBLY_PAUSE.lock().unwrap() = Some((started, proceed));
-    let collecting = tokio::spawn(items.try_collect::<Vec<_>>());
+    let collecting = tracker.spawn(items.try_collect::<Vec<_>>());
 
     tokio::time::timeout(Duration::from_secs(5), running)
         .await
         .unwrap()
         .unwrap();
     tracker.close();
-    let active = !tracker.is_empty();
+    let active = tracker.len();
     let waiting = tracker.wait().now_or_never().is_none();
     release.send(()).unwrap();
 
-    assert!(active);
+    assert_eq!(active, 2);
     assert!(waiting);
     assert_eq!(collecting.await.unwrap().unwrap().len(), 3);
     tracker.wait().await;

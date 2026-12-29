@@ -1,5 +1,7 @@
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::{controls::json_value::JsonValue, cost_breakdown::CostBreakdown};
+use betterlite_models::{
+    controls::json_value::JsonValue, cost_breakdown::CostBreakdown, model_registration::JsonObject,
+};
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::chat::response::ChatResponse;
 use betterlite_openai::credentials::stream_options::apply_stream_options;
@@ -146,6 +148,14 @@ pub(crate) struct ReportedUsage<Tokens = IgnoredAny> {
     pub(crate) cost: Option<ReportedCost>,
     #[serde(flatten)]
     pub(crate) tokens: Tokens,
+}
+
+pub(crate) type Incoming<T> = Report<JsonObject, Option<ReportedUsage<T>>>;
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Report<Body, Tokens> {
+    #[serde(flatten)]
+    pub(crate) body: Body,
+    pub(crate) usage: Tokens,
 }
 
 #[derive(Deserialize)]

@@ -21,18 +21,17 @@ mod text_chat_projection;
 mod text_defaults;
 mod unsupported_operation;
 
-use std::{collections::BTreeMap, fs};
+use std::fs;
 
 use super::completion;
 use crate::bedrock_dispatch::frames::projection::UsageMode;
-use crate::stream_frames::reported_usage::{Accumulator, ClosingError};
+use crate::stream_frames::reported_usage::{Accumulator, ClosingError, reported_totals};
 use async_trait::async_trait;
-use betterlite_config::loader::ConfigLoader;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::stream_usage_assembly::{UsageAssemblyError, UsageTokenCounter};
 use betterlite_streaming::streamed_response_assembly::AssemblyError;
+use betterlite_streaming::streamed_response_assembly::records::Chunk as StreamRecord;
 use betterlite_tokenizer::count::error::CountError;
 use betterlite_tokenizer::count::request::Message;
 use futures_util::FutureExt as _;
@@ -148,6 +147,12 @@ fn event(choices: &str, usage: &str) -> String {
 #[case::empty(UsageMode::Typed, "{}", "0.0125", 2)]
 #[case::zero(UsageMode::Typed, r#"{"cost":0}"#, "0", 2)]
 #[case::replaced(UsageMode::Grafted, r#"{"cost":0.75}"#, "0.75", 2)]
+#[case::breakdown(
+    UsageMode::Typed,
+    r#"{"cost":{"total_cost":0.33},"completion_tokens":4}"#,
+    "0.33",
+    4
+)]
 fn reports_after_stop_update_cost_and_counts_independently(
     #[case] mode: UsageMode,
     #[case] late: &str,
@@ -186,6 +191,16 @@ fn reports_after_stop_update_cost_and_counts_independently(
             "completion_tokens_details":{{"reasoning_tokens":0,"text_tokens":{completion_tokens}}}}}
     }}"#)).unwrap();
     assert_eq!(closing, expected);
+}
+
+#[test]
+fn reported_totals_reads_breakdown_price() {
+    let record: StreamRecord = serde_json::from_str(
+        r#"{"id":"c","created":7,"model":"m","usage":{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"cost":{"total_cost":0.25}}}"#,
+    )
+    .unwrap();
+    let usage = reported_totals(&[record]).unwrap();
+    assert_eq!(usage.cost, Some(Decimal::new(25, 2)));
 }
 
 #[rstest]
@@ -654,7 +669,7 @@ fn configured_body_limit_counts_successive_events() {
     let first = event(r#"[{"index":0,"delta":{"content":"paid"}}]"#, "null");
     let second = event(r#"[{"index":0,"delta":{"content":"more text"}}]"#, "null");
     let limit = first.len().checked_add(second.len()).unwrap();
-    let mut usage = Accumulator::new(true, &None::<()>, None, limit);
+    let mut usage = Accumulator::new(true, &None::<()>, None, limit, "");
     usage
         .push(first.as_bytes(), "up", UsageMode::Typed)
         .unwrap();
@@ -667,19 +682,10 @@ fn configured_body_limit_counts_successive_events() {
 }
 
 #[rstest]
-#[case::openai("openai/gpt-3.5-turbo", "gpt-3.5-turbo")]
-#[case::azure("azure/chat-slot", "up")]
+#[case::openai("gpt-3.5-turbo", "gpt-3.5-turbo")]
+#[case::azure("", "up")]
 fn private_usage_keeps_the_assembly_model(#[case] model: &str, #[case] expected: &str) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(&format!(
-        "model_list:\n  - model_name: chat\n    litellm_params:\n      model: {model}\n"
-    ))
-    .unwrap();
-    let target = config.model_list.first().unwrap();
-    let deployment = ChatDeployment::resolve(target, &OpenAiDefaults::default()).unwrap();
-    let mut usage = Accumulator::default().with_deployment(&deployment);
+    let mut usage = Accumulator::new(true, &None::<()>, None, 0x1_0000, model);
     let report = event("[]", r#"{"cost":0.01}"#);
     let (visible, held) = usage
         .push(report.as_bytes(), "chat", UsageMode::Typed)
@@ -695,7 +701,7 @@ fn private_usage_keeps_the_assembly_model(#[case] model: &str, #[case] expected:
 #[case::negative(-1,false)]
 #[case::positive(1, true)]
 fn only_positive_header_prices_are_stamped(#[case] cost: i64, #[case] expected: bool) {
-    let mut usage = Accumulator::new(true, &["message"], Some(Decimal::from(cost)), 0x1_0000);
+    let mut usage = Accumulator::new(true, &["message"], Some(Decimal::from(cost)), 0x1_0000, "");
     let stop = event(r#"[{"index":0,"delta":{},"finish_reason":"stop"}]"#, "null");
     usage
         .push(stop.as_bytes(), "up", UsageMode::Typed)
@@ -734,7 +740,7 @@ fn empty_extensions_do_not_make_a_priced_delta_visible() {
 #[case::unasked_unpriced(false, "null")]
 #[case::requested_unpriced(true, "null")]
 fn separate_stop_when_assembling_usage(#[case] include_usage: bool, #[case] report: &str) {
-    let mut usage = Accumulator::new(include_usage, &Vec::<String>::new(), None, 0x1_0000);
+    let mut usage = Accumulator::new(include_usage, &Vec::<String>::new(), None, 0x1_0000, "");
     let combined = event(
         r#"[{"index":0,"delta":{"content":"hi"},"finish_reason":"length"}]"#,
         report,

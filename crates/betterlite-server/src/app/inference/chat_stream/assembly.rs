@@ -66,12 +66,10 @@ async fn assemble(
     logging: Option<&dyn StreamLogging>,
 ) -> Result<Option<Response>, CleanupError> {
     let typed = typed_messages(messages);
-    let counter: &dyn UsageTokenCounter = match active {
-        Some(configured) => configured,
-        None => &CollectedCounter::bundled().ok_or_else(|| {
-            CleanupError::Port("the bundled token counter could not be loaded".to_owned())
-        })?,
-    };
+    let counter = CollectedCounter::bundled().ok_or_else(|| {
+        CleanupError::Port("the bundled token counter could not be loaded".to_owned())
+    })?;
+    let selected = active.map(|configured| -> &dyn UsageTokenCounter { configured });
     let hooks = silent_hooks().map_err(|error| CleanupError::Port(error.to_string()))?;
     let seconds = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
     let request = Request {
@@ -80,7 +78,7 @@ async fn assemble(
         count_prompt_tokens: None,
         logging,
         costs: &NoCosts,
-        counter,
+        counter: selected.unwrap_or(&counter),
         metadata: None,
         now: i64::try_from(seconds).unwrap_or(i64::MAX),
     };
@@ -213,20 +211,7 @@ impl StreamBilling {
         let mut reply = match assemble(&chunks, messages.as_deref(), now, counter, None).await {
             Ok(Some(Response::Chat(reply))) => *reply,
             Ok(Some(Response::Text(_)) | None) => return None,
-            Err(error) => {
-                tracing::warn!(%error, "using reported totals after stream assembly failed");
-                ChatResponse {
-                    id: last.id.clone()?,
-                    object: "chat.completion".to_owned(),
-                    created: last.created?,
-                    model: last.model.clone()?,
-                    system_fingerprint: None,
-                    service_tier: None,
-                    choices: Vec::new(),
-                    usage: reported_totals(&chunks).ok()?,
-                    hidden_params: last.hidden_object().cloned().unwrap_or_default(),
-                }
-            }
+            Err(error) => fallback_reply(&chunks, last, &error)?,
         };
         reply
             .system_fingerprint
@@ -255,6 +240,21 @@ impl StreamBilling {
         }
         Some((body, spend))
     }
+}
+
+fn fallback_reply(chunks: &[Chunk], last: &Chunk, error: &CleanupError) -> Option<ChatResponse> {
+    tracing::warn!(%error, "using reported totals after stream assembly failed");
+    Some(ChatResponse {
+        id: last.id.clone()?,
+        object: "chat.completion".to_owned(),
+        created: last.created?,
+        model: last.model.clone()?,
+        system_fingerprint: None,
+        service_tier: None,
+        choices: Vec::new(),
+        usage: reported_totals(chunks).ok()?,
+        hidden_params: last.hidden_object().cloned().unwrap_or_default(),
+    })
 }
 
 fn closing_usage(mut last: Chunk, reply: ChatResponse, usage: JsonObject) -> Option<JsonObject> {

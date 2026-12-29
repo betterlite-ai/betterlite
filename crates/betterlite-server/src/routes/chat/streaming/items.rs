@@ -1,4 +1,4 @@
-use super::render::{close, next_batch};
+use super::render::{assembly_model, close, next_batch};
 use crate::sse_data_generator::types::StreamSnapshot as _;
 use betterlite_core::cost::usage::provider_cost::hidden_response_cost;
 use betterlite_provider::stream_frames::reported_usage::Accumulator;
@@ -76,8 +76,8 @@ where
             &messages,
             header,
             source.executor.client.limits.body_bytes,
-        )
-        .with_deployment(deployment),
+            assembly_model(deployment),
+        ),
         source,
         origin: Origin::from(deployment),
         parser: SseParser::default(),
