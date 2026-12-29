@@ -241,6 +241,24 @@ async fn set_callbacks(store: &PostgresStore, settings: &str) {
     SUCCESS,
     "17"
 )]
+#[case::group_without_list(
+    "",
+    "router_settings:\n  model_group_affinity_config: {fast: [encrypted_content_affinity]}\n",
+    SUCCESS,
+    "16"
+)]
+#[case::anthropic_hook(
+    "",
+    "",
+    r#"{"success_callback":["anthropic_cache_control_hook","vantage"]}"#,
+    "15"
+)]
+#[case::vector_hook(
+    "",
+    "",
+    r#"{"success_callback":["vector_store_pre_call_hook","vantage"]}"#,
+    "15"
+)]
 #[tokio::test]
 async fn unregistered_cannot_export(
     #[case] general: &str,
@@ -303,11 +321,7 @@ async fn retry_after_focus_removal() {
 #[case::one_affinity(AFFINITY, SUCCESS, "16")]
 #[case::datadog("", r#"{"success_callback":["datadog","vantage"]}"#, "15")]
 #[case::generic("", r#"{"success_callback":["generic_api","vantage"]}"#, "15")]
-#[case::group_without_list(
-    "router_settings:\n  model_group_affinity_config: {fast: [encrypted_content_affinity]}\n",
-    SUCCESS,
-    "16"
-)]
+#[case::no_usage_cache("", r#"{"success_callback":["dynamic_rate_limiter","vantage"]}"#, "15")]
 #[tokio::test]
 async fn last_slot_accepts_vantage(
     #[case] extra: &str,
