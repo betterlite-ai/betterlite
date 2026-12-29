@@ -32,6 +32,24 @@ description: >-
   Credential fallbacks: a call that leaves its Azure base, version or key, its Vertex project, location or credentials, or the Anthropic batch base or key unset reads them through ResourceSdkSettings' async azure_credentials, vertex_target and vertex_credential_text over Shared.live_secrets (B10479), never the section's environment fields.
 scope:
   paths:
+  - "crates/betterlite-server/src/api/file_upload_route/tests.rs"
+  - "crates/betterlite-server/src/api/file_upload_route.rs"
+  - "crates/betterlite-server/src/api/file_upload_route/dispatch.rs"
+  - "crates/betterlite-server/src/api/file_read_route/retrieve.rs"
+  - "crates/betterlite-server/src/api/file_read_route/request.rs"
+  - "crates/betterlite-server/src/api/file_read_route/list.rs"
+  - "crates/betterlite-server/src/api/file_read_route/flow.rs"
+  - "crates/betterlite-server/src/api/file_read_route/flow/provider.rs"
+  - "crates/betterlite-server/src/api/file_content_route/flow/routing.rs"
+  - "crates/betterlite-core/src/api/file_upload_routing/tests/route.rs"
+  - "crates/betterlite-core/src/api/file_upload_routing/route.rs"
+  - "crates/betterlite-server/src/api/file_upload_route/provider.rs"
+  - "crates/betterlite-server/src/api/file_read_route/production.rs"
+  - "crates/betterlite-server/src/api/file_content_route/dispatch.rs"
+  - "crates/betterlite-server/src/api/file_content_route/open.rs"
+  - "crates/betterlite-server/src/api/file_content_route/tests/production.rs"
+  - "tools/oracle/runner/src/mock/upstream_address.rs"
+  - "tools/oracle/runner/src/mock/upstream_address/tests.rs"
   - crates/betterlite-server/src/routes/managed_file.rs
   - crates/betterlite-server/src/routes/managed_file/**
   - crates/betterlite-server/src/api/managed_file_routes.rs
@@ -128,6 +146,7 @@ deviations:
   why: Max's managed files and batches decision is open; preserve the absent-hook MIT behavior without importing enterprise code or imposing a license check.
   link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/openai_files_endpoints/files_endpoints.py#L1561-L1569
 out_of_scope:
+- "B10652 owns MSAL token response handling (media type, identity claims, typed rejections) in the shared Azure username/password provider; B087 calls UsernamePasswordProvider and adds no grant decoder of its own."
 - B1031 owns upload helpers, B1032 upload registration, B1033 content registration/pump and B1034 get/list registration/page projection. Those factories mount from their own route stubs.
 - The managed continuation L1570-L1593 has no reachable MIT caller. Router/type checks and managed_files.afile_delete are not replaced with a fabricated hook, repository cleanup or B1018 owner policy.
 - B1020/B1021/B1019 own credential/requirement/ID rules, B2208 cloud classification, B003/B004 error/custom-header policy, B124 proxy callbacks and B1103 authenticated data preparation.
@@ -137,5 +156,5 @@ pitfalls:
 - Native provider deletion succeeds without any managed metadata transaction.
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2300
   max_new_expects: 0

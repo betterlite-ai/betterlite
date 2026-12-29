@@ -5090,6 +5090,7 @@ dependencies = [
  "indexmap 2.14.2",
  "jiff",
  "jsonwebtoken",
+ "lru",
  "multipart-rs",
  "mutants",
  "num-traits",
