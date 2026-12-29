@@ -9,3 +9,10 @@ pub fn refusal_entry(error: &InterceptionError) -> Option<&'static str> {
         _ => None,
     }
 }
+
+pub(crate) fn refusal(entry: &str) -> InterceptionError {
+    InterceptionError {
+        message: entry.to_owned(),
+        source: None,
+    }
+}

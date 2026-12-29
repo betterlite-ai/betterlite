@@ -43,7 +43,7 @@ use crate::api::responses_mcp_selection::tools::{
 use crate::api::responses_mcp_stream_loop::records::ToolExecutor;
 use crate::api::responses_mcp_stream_round::log::RoundLog;
 use crate::api::responses_mcp_stream_round::provider::InitialProvider;
-use crate::api::responses_routes::interception::FILE_SEARCH_ENTRY;
+use crate::api::responses_routes::interception::{FILE_SEARCH_ENTRY, refusal};
 
 use self::answer::file_search_answer;
 
@@ -115,7 +115,7 @@ where
 
     async fn file_search(&self, args: &FileSearchArgs<'_>, _context: ()) -> InterceptionResult<()> {
         let Some((follow_up, searches)) = &self.search else {
-            return Err(InterceptionError::from(NoFileSearch));
+            return Err(refusal(FILE_SEARCH_ENTRY));
         };
         let prepared = self.search_input(args).await?;
         let service = self.service((follow_up, searches));
@@ -184,15 +184,6 @@ where
 // the pair a caller without an emulated loop names; the mcp arm passes has_file_search_tool false, so neither runs
 pub struct NoFileSearch;
 
-impl From<NoFileSearch> for InterceptionError {
-    fn from(_: NoFileSearch) -> Self {
-        Self {
-            source: None,
-            message: String::from(FILE_SEARCH_ENTRY),
-        }
-    }
-}
-
 #[async_trait]
 impl ResponsesFollowUp for NoFileSearch {
     type Error = InterceptionError;
@@ -201,7 +192,7 @@ impl ResponsesFollowUp for NoFileSearch {
         &self,
         _request: FollowUpRequest<'_>,
     ) -> Result<ResponsesApiResponse, InterceptionError> {
-        Err(InterceptionError::from(Self))
+        Err(refusal(FILE_SEARCH_ENTRY))
     }
 }
 
@@ -213,6 +204,6 @@ impl VectorStoreSearches for NoFileSearch {
         &self,
         _request: SearchRequest<'_>,
     ) -> Result<VectorStoreSearchResponse, InterceptionError> {
-        Err(InterceptionError::from(Self))
+        Err(refusal(FILE_SEARCH_ENTRY))
     }
 }

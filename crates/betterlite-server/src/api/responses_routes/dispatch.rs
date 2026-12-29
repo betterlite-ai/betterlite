@@ -128,6 +128,7 @@ impl ResponsesCall for Pipeline {
 
 impl Pipeline {
     fn error(&self, error: &AsyncCreateError) -> ResponsesFailure {
+        let projected = error.sdk_failure(&self.provider.server.executor.redactor);
         let not_built = if let AsyncCreateCause::Create(CreateError::Interception(cause)) =
             error.cause.as_ref()
         {
@@ -148,7 +149,6 @@ impl Pipeline {
         } else {
             None
         };
-        let projected = error.sdk_failure(&self.provider.server.executor.redactor);
         ResponsesFailure {
             status: projected.status,
             message: projected.message,

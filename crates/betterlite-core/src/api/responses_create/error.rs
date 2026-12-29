@@ -30,7 +30,6 @@ use thiserror::Error;
 pub struct InterceptionError {
     pub message: String,
     // CreateInterception has one error type, but each deployment supplies its own port failures.
-    #[source]
     pub source: Option<Arc<dyn StdError + Send + Sync>>,
 }
 
