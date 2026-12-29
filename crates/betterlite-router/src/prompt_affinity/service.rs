@@ -95,7 +95,7 @@ pub struct SuccessEvent<'event> {
 
 // PromptCachingDeploymentCheck: narrow a model group to the deployment that served this prefix
 pub struct PromptAffinity {
-    pub(super) dependencies: PromptAffinityDependencies,
+    dependencies: PromptAffinityDependencies,
 }
 
 impl<Source: CatalogInput> From<PromptAffinityDependencies<Source>> for PromptAffinity {
