@@ -845,7 +845,7 @@ def test_settings_metadata(monkeypatch: pytest.MonkeyPatch, routers: tuple[Route
         assert (target.model_list, target.model_names) == ([], set())
 
 
-def test_settings_duplicate_metadata(
+def test_settings_duplicate_ids(
     monkeypatch: pytest.MonkeyPatch, routers: tuple[Router, Peer],
 ) -> None:
     monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
