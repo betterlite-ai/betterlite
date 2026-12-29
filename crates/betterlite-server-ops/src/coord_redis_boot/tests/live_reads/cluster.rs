@@ -36,7 +36,9 @@ use tokio::time::timeout;
 use tokio_util::codec::Framed;
 use tracing::Level;
 
-use super::node::{await_command, fill_store, redis_node, repeat_slots, single_use_seed};
+use super::node::{
+    answer_slots, await_command, fill_store, redis_node, repeat_slots, single_use_seed,
+};
 use super::{forward_connections, manager, password_only_redis, working_cluster};
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::seeds::recheck_cluster;
@@ -671,24 +673,43 @@ async fn live_invalid_constructor_pool_url_stops_further_reads(#[case] invalid: 
     tasks.shutdown().await;
 }
 
+#[rstest]
+#[case::repeated_empty_slots(false)]
+#[case::stalled_reconnect(true)]
 #[tokio::test]
-async fn live_buffer_rejects_empty_cluster_slots() {
+async fn live_buffer_rejects_empty_cluster_slots(#[case] stall: bool) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let nodes = seeds(listener.local_addr().unwrap().port());
-    let (secrets, reader) = rotation(REDIS_CLUSTER_NODES, &[Some(nodes.as_str()); 4]);
+    let seed = seeds(listener.local_addr().unwrap().port());
+    let nodes = Some(seed.as_str());
+    let (secrets, reader) = rotation(REDIS_CLUSTER_NODES, &[nodes, None, nodes, nodes, nodes]);
+    if stall {
+        *secrets.environment.lock().await = environment(&[
+            ("REDIS_SOCKET_TIMEOUT", "0.2"),
+            ("REDIS_SOCKET_CONNECT_TIMEOUT", "1"),
+        ]);
+    }
     let config = settings(r#"{"general_settings":{"use_redis_transaction_buffer":true}}"#);
     let wire = wiring();
     let mut retries = JoinSet::new();
-    let answer = repeat_slots(listener, "*0\r\n".to_owned(), &mut retries);
+    let answer = async {
+        if stall {
+            answer_slots(&listener, "*0\r\n").await;
+            // Keep the port open so reconnects stall instead of getting a refusal.
+            Some(listener)
+        } else {
+            repeat_slots(listener, "*0\r\n".to_owned(), &mut retries).await;
+            None
+        }
+    };
     let build = buffer_redis(&config.general_settings, None, &wire, &secrets);
-    let (result, ()) = timeout(Duration::from_secs(3), join(build, answer))
+    let (result, _held) = timeout(Duration::from_secs(3), join(build, answer))
         .await
         .unwrap();
     retries.shutdown().await;
     assert!(matches!(result, Err(CoordRedisError::Build(_))));
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
-        [REDIS_CLUSTER_NODES; 3]
+        [REDIS_CLUSTER_NODES; 4]
     );
 }
 

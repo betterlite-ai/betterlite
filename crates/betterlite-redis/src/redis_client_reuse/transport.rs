@@ -234,17 +234,18 @@ pub(super) async fn node_record(
     };
     let mut fields = cluster_node_connection(group)?;
     let route = RoutingInfo::MultiNode((MultipleNodeRoutingInfo::AllMasters, None));
-    let replies = match cluster
-        .clone()
-        .route_command(redis::cmd("PING"), route)
-        .await
+    let mut connection = cluster.clone();
+    // redis-rs rejects an empty command locally with Client only after routing it to a primary.
+    if require_primary
+        && let Err(source) = connection
+            .route_command(redis::Cmd::new(), route.clone())
+            .await
+        && source.kind() != ErrorKind::Client
     {
-        Ok(value) => value,
-        Err(source) if require_primary && source.kind() == ErrorKind::ClusterConnectionNotFound => {
-            // redis-rs can finish discovery with an empty slot map.
-            return Err(ClientReuseError::from(LiveClientError::Redis(source)));
-        }
-        Err(_source) => return Ok((RedisClient::Direct(fields), false)),
+        return Err(ClientReuseError::from(LiveClientError::Redis(source)));
+    }
+    let Ok(replies) = connection.route_command(redis::cmd("PING"), route).await else {
+        return Ok((RedisClient::Direct(fields), false));
     };
     let Some((BulkString(address), _)) = replies.as_map_iter().and_then(|mut nodes| nodes.next())
     else {
