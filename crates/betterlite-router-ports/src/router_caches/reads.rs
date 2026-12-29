@@ -11,6 +11,7 @@ use betterlite_router::router_core::services::{
     CoolingDeploymentsFuture, DEFAULT_MIN_COOLDOWN, RouteServices,
 };
 use betterlite_router::router_predicates::source_text::source_text;
+use betterlite_router::routing_read_batch::local::DEFAULT_MAX_LOCAL_ENTRIES;
 use betterlite_router::routing_read_batch::{RequestReads, RoutingReadBatch};
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::routing_value_store::RouteKey;
@@ -46,12 +47,17 @@ pub struct CooldownReads {
 
 impl CooldownReads {
     async fn named_minimum(&self, ids: &[String]) -> Option<f64> {
-        let cache = &self.service.cooldowns;
         let mut batch = RoutingReadBatch::default();
         let mut request = RequestReads::default();
-        // Correcting these promotions before the catalog reread changes which entry it evicts.
-        match cache.read(&mut batch, &mut request, ids).await {
-            Ok(records) => Some(cache.minimum_cooldown(&records)),
+        // A cooldown can expire while a later part of the catalog is being fetched.
+        let read = self
+            .service
+            .cooldown_debug_info(&mut batch, &mut request, ids);
+        match read.await {
+            Ok(active) => active
+                .into_iter()
+                .map(|entry| entry.record.cooldown_time)
+                .reduce(f64::min),
             Err(error) => {
                 tracing::warn!(%error, "cooldown read failed");
                 None
@@ -74,8 +80,10 @@ impl CooldownReads {
             };
             let mut all = catalog_ids(catalog, None);
             all.retain(|id| valid(id));
-            // The error handler reads again after the router has reserved misses and backfilled the catalog.
-            drop(reader.cooling(&all).await);
+            // Correct each batch's expiries before the next backfill can evict a tied key.
+            for ids in all.chunks(DEFAULT_MAX_LOCAL_ENTRIES) {
+                drop(reader.cooling(ids).await);
+            }
             let group_ids: Vec<_> = named.iter().filter(|id| valid(id)).cloned().collect();
             let delay = reader.named_minimum(&group_ids).await;
             (delay, reader.cooling(&all).await)

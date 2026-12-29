@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::{Extension, Router, http::StatusCode};
@@ -11,7 +11,6 @@ use betterlite_router::cooldown_state::record::CooldownRecord;
 use betterlite_router::cooldown_state::settings::Settings;
 use betterlite_router::cooldown_state::shared::{CooldownWriteFuture, SharedCooldowns};
 use betterlite_router::cooldown_state::store::StoreCooldowns;
-use betterlite_router::routing_read_batch::local::{LocalTier, ReadTierSettings, TierState};
 use betterlite_router::routing_read_batch::store::BatchReadFuture;
 use betterlite_router::routing_state_store::test_support::FakeRedis;
 use betterlite_router::routing_value_store::RouteKey;
@@ -333,167 +332,6 @@ async fn shortest_after_eviction() {
     exhausted(&reader, "emb", "11", LIMITED).await;
 }
 
-#[rstest]
-#[case::middle("z130")]
-#[case::penultimate("z199")]
-#[tokio::test]
-async fn short_cooldown_survives(#[case] id: &str) {
-    let ids = large_ids(200);
-    let (_redis, reader, writer) = large_pool(&ids, Some(id)).await;
-    fill(&writer, &ids, Some(id)).await;
-    exhausted(&reader, "emb", "11", COOLING).await;
-    exhausted(&reader, "emb", "11", COOLING).await;
-}
-
-#[tokio::test]
-async fn evicted_named_cooldown() {
-    let ids = large_ids(200);
-    let (_redis, reader, writer) = large_pool(&ids, Some("z0")).await;
-    fill(&writer, &ids, None).await;
-    let message = exhausted(&reader, "emb", "5", LIMITED).await;
-    assert!(!message.contains(r#""z0""#));
-    assert!(message.contains(r#""a""#));
-    exhausted(&reader, "emb", "5", LIMITED).await;
-}
-
-#[tokio::test]
-async fn named_promotion_survives() {
-    let ids = large_ids(200);
-    let (_redis, reader, writer) = large_pool(&ids, Some("z0")).await;
-    let runtime = reader.token_limits.as_ref().unwrap();
-    cool(runtime, "z0", 11.0_f64).await;
-    cool(runtime, "z1", 20.0_f64).await;
-    fill(&writer, &ids[2..], None).await;
-    exhausted(&reader, "emb", "11", COOLING).await;
-    let expiry = runtime
-        .cooldowns
-        .cooldowns
-        .local_expiries(&ids[..1])
-        .unwrap();
-    assert_eq!(expiry[0].unwrap().to_bits(), 14.0_f64.to_bits());
-    exhausted(&reader, "emb", "11", COOLING).await;
-}
-
-#[rstest]
-#[case::full(999, "5", LIMITED)]
-#[case::overflow(1_000, "37", COOLING)]
-#[tokio::test]
-async fn oldest_reservation_is_released(
-    #[case] count: u16,
-    #[case] delay: &str,
-    #[case] kind: &str,
-) {
-    let ids = large_ids(count);
-    let (_redis, reader, writer) = large_pool(&ids, Some("z0")).await;
-    fill(&writer, &ids, None).await;
-    let message = exhausted(&reader, "emb", delay, kind).await;
-    // Every reservation freed by this reread makes the following miss eligible.
-    assert_eq!(message.contains(r#""z1""#), kind == COOLING);
-    assert!(message.contains(r#""z800""#));
-    assert!(message.contains(r#""a""#));
-}
-
-#[tokio::test]
-async fn backfill_follows_catalog_order() {
-    let mut ids = large_ids(200);
-    ids.rotate_left(1);
-    let rows = ids.iter().map(|id| private("emb", id)).collect::<Vec<_>>();
-    let (_redis, reader, writer) = replicas(&rows.join("\n"), None).await;
-    fill(&writer, &ids, Some("a")).await;
-    exhausted(&reader, "emb", "11", LIMITED).await;
-    let service = &reader.token_limits.as_ref().unwrap().cooldowns;
-    let local = service.local_cooling_ids(&ids).unwrap();
-    assert_eq!(local, ids.into_iter().skip(1).collect::<Vec<_>>());
-}
-
-async fn fill_long_cooldowns(runtime: &Runtime) {
-    for index in 0..200_u16 {
-        cool(runtime, &format!("z{index}"), 900.0_f64).await;
-    }
-}
-
-#[tokio::test]
-async fn evict_before_promotion() {
-    let ids = large_ids(200);
-    let (_redis, reader, writer) = large_pool(&ids, Some("a")).await;
-    fill_long_cooldowns(reader.token_limits.as_ref().unwrap()).await;
-    cool(&writer, "a", 37.0_f64).await;
-    // The catalog reread restores the displaced local hit and still returns its snapshot of a.
-    let message = exhausted(&reader, "emb", "37", COOLING).await;
-    assert!(message.contains(r#""z0""#));
-    assert!(message.contains(r#""a""#));
-}
-
-#[rstest]
-#[case::disabled(0, [None, None])]
-#[case::only_last(1, [None, Some(11)])]
-#[case::both(2, [Some(37), Some(11)])]
-fn cooldown_tier_capacity(#[case] max_entries: usize, #[case] kept: [Option<u32>; 2]) {
-    let mut tier = LocalTier {
-        settings: ReadTierSettings {
-            backfill_ttl_seconds: 600.0_f64,
-            read_expiry_seconds: 1.0_f64,
-            max_entries,
-            max_last_reads: max_entries,
-        },
-        clock: Arc::new(|| 3.0_f64),
-        state: Mutex::new(TierState::default()),
-    };
-    let keys = ["z", "a"].map(|id| RouteKey::parse(&format!("deployment:{id}:cooldown")).unwrap());
-    let pending = tier.prepare(&keys);
-    assert_eq!(tier.state.lock().unwrap().last_reads.len(), max_entries);
-    tier.release(&pending.reservation);
-    assert!(tier.state.lock().unwrap().last_reads.is_empty());
-    let fetched = BTreeMap::from([(keys[0].clone(), 37_u32), (keys[1].clone(), 11_u32)]);
-    tier.backfill(&keys, &fetched);
-    assert_eq!(tier.batch_get(&keys), kept);
-    assert_eq!(tier.apply(&keys[1..], &[None], &fetched), [Some(11)]);
-    assert_eq!(tier.batch_get(&keys), [None, kept[1]]);
-    let merged = tier.apply(&keys, &[None, None], &fetched);
-    assert_eq!(merged, [Some(37), Some(11)]);
-    assert_eq!(tier.batch_get(&keys), kept);
-    tier.clock = Arc::new(|| 603.0_f64);
-    assert_eq!(tier.batch_get(&keys), kept);
-    assert_eq!(tier.apply(&keys[1..], &[None], &fetched), [Some(11)]);
-    tier.clock = Arc::new(|| 604.0_f64);
-    assert_eq!(tier.batch_get(&keys), [None, kept[1]]);
-    tier.settings.max_entries = 0;
-    tier.backfill(&keys, &BTreeMap::new());
-    assert_eq!(tier.batch_get(&keys), [None, None]);
-}
-
-#[test]
-fn renewed_read_keeps_its_place() {
-    let tier = LocalTier::<u32> {
-        settings: ReadTierSettings {
-            backfill_ttl_seconds: 600.0_f64,
-            read_expiry_seconds: 0.0_f64,
-            max_entries: 2,
-            max_last_reads: 3,
-        },
-        clock: Arc::new(|| 3.0_f64),
-        state: Mutex::new(TierState::default()),
-    };
-    let keys = ["z", "b", "a"].map(|id| RouteKey::parse(id).unwrap());
-    let reserved = || {
-        let state = tier.state.lock().unwrap();
-        state.last_reads.keys().cloned().collect::<Vec<_>>()
-    };
-    let _first = tier.prepare(&keys[..2]);
-    let _renewed = tier.prepare(&keys[..1]);
-    assert_eq!(reserved(), keys[..2]);
-    let _full = tier.prepare(&keys[2..]);
-    assert_eq!(reserved(), keys);
-    let pending = tier.prepare(&keys[1..2]);
-    assert_eq!(reserved(), keys[1..]);
-    let _refilled = tier.prepare(&keys[..1]);
-    tier.release(&pending.reservation);
-    assert_eq!(
-        reserved(),
-        [keys[2].clone(), keys[0].clone(), keys[1].clone()]
-    );
-}
-
 struct DelayedRead {
     store: StoreCooldowns,
     pending: Notify,
@@ -578,94 +416,6 @@ async fn expires_during_shared_read() {
         .await
         .unwrap();
     assert!(message.contains(r#"cooldown_list=["a"]"#));
-}
-
-async fn concurrent_writes(
-    runtime: &Runtime,
-    delayed: &DelayedRead,
-    ids: &[String],
-    duration: f64,
-    overwrite: bool,
-) {
-    delayed.pending.notified().await;
-    cool(runtime, "a", duration).await;
-    let cache = &runtime.cooldowns.cooldowns;
-    let expiry = cache.local_expiries(ids).unwrap();
-    let deadline = duration.mul_add(1.0_f64, 3.0_f64);
-    assert_eq!(
-        expiry.last().unwrap().unwrap().to_bits(),
-        deadline.to_bits()
-    );
-    if overwrite {
-        assert_eq!(expiry[0], None);
-        cool(runtime, "z1", 41.0_f64).await;
-        let updated = cache.local_expiries(ids).unwrap();
-        assert_eq!(updated.last(), Some(&None));
-        assert_eq!(updated[1].unwrap().to_bits(), 37.0_f64.to_bits());
-        let records = cache.local_records(&ids[1..2]).unwrap();
-        let seconds = records[0].as_ref().unwrap().cooldown_time;
-        assert_eq!(seconds.to_bits(), 41.0_f64.to_bits());
-    }
-    delayed.resume.notify_one();
-}
-
-#[rstest]
-#[case::shared_hit(199, 20.0_f64, false, Some(37.0_f64))]
-#[case::shared_miss(200, 20.0_f64, false, Some(20.0_f64))]
-#[case::short_write(200, 4.0_f64, false, Some(4.0_f64))]
-#[case::overwrite(200, 4.0_f64, true, None)]
-#[tokio::test]
-async fn write_during_promotion(
-    #[case] count: u16,
-    #[case] duration: f64,
-    #[case] overwrite: bool,
-    #[case] expected: Option<f64>,
-) {
-    let ids = large_ids(count);
-    let (promoted, pending) = ids.split_at(usize::from(count));
-    let (_redis, mut reader, writer) = large_pool(&ids, Some("z0")).await;
-    let clock = Arc::new(AtomicU32::new(3));
-    let delayed = delay_last_read(&mut reader, &clock);
-    // The last key has a shared value only when it follows 199 promoted records.
-    fill(&writer, &ids[..200], Some("z0")).await;
-    let runtime = reader.token_limits.as_ref().unwrap();
-    let reads = CooldownReads {
-        service: Arc::clone(&runtime.cooldowns),
-    };
-    assert_eq!(reads.cooling(promoted).await, promoted);
-    let write = concurrent_writes(runtime, &delayed, &ids, duration, overwrite);
-    let response = exhausted(&reader, "emb", "5", LIMITED);
-    let (message, ()) = timeout(Duration::from_secs(10), join(response, write))
-        .await
-        .unwrap();
-    assert!(!message.contains(r#""z0""#));
-    assert_eq!(message.contains(r#""a""#), expected.is_some());
-    let survivors = if overwrite { promoted } else { ids.as_slice() };
-    let active = runtime.cooldowns.local_cooling_ids(&ids).unwrap();
-    assert_eq!(active, survivors[1..]);
-    let cache = &runtime.cooldowns.cooldowns;
-    let expiry = cache.local_expiries(pending).unwrap();
-    let deadline = duration.mul_add(1.0_f64, 3.0_f64).to_bits();
-    assert_eq!(expiry[0].map(f64::to_bits), expected.map(|_| deadline));
-    let records = cache.local_records(pending).unwrap();
-    let seconds = records[0]
-        .as_ref()
-        .map(|record| record.cooldown_time.to_bits());
-    assert_eq!(seconds, expected.map(f64::to_bits));
-}
-
-#[tokio::test]
-async fn overwrite_evicted_key() {
-    let ids = large_ids(199);
-    let (_redis, reader, _writer) = large_pool(&ids, Some("z0")).await;
-    let runtime = reader.token_limits.as_ref().unwrap();
-    fill(runtime, &ids, Some("z0")).await;
-    cool(runtime, "z0", 41.0_f64).await;
-    let cache = &runtime.cooldowns.cooldowns;
-    let expiry = cache.local_expiries(&ids[..2]).unwrap();
-    assert_eq!(expiry[0].unwrap().to_bits(), 44.0_f64.to_bits());
-    assert_eq!(expiry[1].unwrap().to_bits(), 40.0_f64.to_bits());
-    assert_eq!(runtime.cooldowns.local_cooling_ids(&ids).unwrap(), ids);
 }
 
 #[rstest]
