@@ -168,12 +168,17 @@ impl Ports {
             .collect();
         scan
     }
-    fn discovery(
+    fn shared_discovery(
         mcp: &McpState,
         state: &ServerState,
         upstream: &McpUpstream,
     ) -> Option<Arc<Discovery<LiveClients>>> {
-        let sections = &state.config.sections;
+        // The REST mount and model calls must share one local worker and discovery cache.
+        let mut slot = mcp.discovery.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(active) = slot.as_ref() {
+            return Some(Arc::clone(active));
+        }
+        let lists = Lists::new(&state.config.sections.mcp_discovery, Arc::new(TokioClock)).ok()?;
         let registry = &mcp.core.registry;
         let clients = LiveClients {
             upstream: Arc::clone(&upstream.clients),
@@ -185,11 +190,13 @@ impl Ports {
             },
             local: LocalPoolHandle::new(1),
         };
-        Some(Arc::new(Discovery {
+        let discovery = Arc::new(Discovery {
             clients,
-            lists: Lists::new(&sections.mcp_discovery, Arc::new(TokioClock)).ok()?,
+            lists,
             prefixes: registry.prefixes.clone(),
-        }))
+        });
+        *slot = Some(Arc::clone(&discovery));
+        Some(discovery)
     }
     pub(in crate::app::mcp) fn build(
         mcp: &Arc<McpState>,
@@ -197,19 +204,11 @@ impl Ports {
         upstream: &Arc<McpUpstream>,
     ) -> Option<Self> {
         let callers = mcp.identity.callers.as_ref().ok()?;
-        // The REST mount and model calls must share one local worker and discovery cache.
-        let discovery = {
-            let mut slot = mcp.discovery.lock().unwrap_or_else(PoisonError::into_inner);
-            if slot.is_none() {
-                *slot = Self::discovery(mcp, state, upstream);
-            }
-            Arc::clone(slot.as_ref()?)
-        };
         Some(Self {
             index: Mutex::default(),
             agent_index: AgentSearchIndex::default(),
             skill_index: SkillSearchIndex::default(),
-            discovery,
+            discovery: Self::shared_discovery(mcp, state, upstream)?,
             state: Arc::clone(state),
             mcp: Arc::clone(mcp),
             upstream: Arc::clone(upstream),

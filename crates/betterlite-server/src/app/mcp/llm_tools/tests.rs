@@ -818,6 +818,20 @@ async fn registry_and_headers() {
 }
 
 #[tokio::test]
+async fn discovery_is_shared_across_calls() {
+    let state = state_over(&empty_config(), None);
+    let area = McpState::shared(&state);
+    let mut ports = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
+    ports.snapshot(&area).await;
+    let first = ports.services().unwrap();
+    let discovery = area.discovery.lock().unwrap().clone().unwrap();
+    drop(first);
+    let _next = ports.services().unwrap();
+    let current = area.discovery.lock().unwrap();
+    assert!(Arc::ptr_eq(&discovery, current.as_ref().unwrap()));
+}
+
+#[tokio::test]
 async fn configured_tool_prefix() {
     let lookup = BTreeMap::from([
         ("MCP_TOOL_PREFIX_SEPARATOR".to_owned(), "__".to_owned()),
@@ -832,6 +846,8 @@ async fn configured_tool_prefix() {
     ports.snapshot(&McpState::shared(&state)).await;
     assert_eq!(ports.settings.tags.separator, "__");
     assert!(ports.settings.tags.short_prefix_enabled);
+    assert!(!ports.settings.tags.disable_user_agent_tags);
+    assert!(ports.settings.tags.extra_spend_tag_headers.is_empty());
 }
 
 #[tokio::test]
