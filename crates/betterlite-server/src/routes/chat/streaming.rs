@@ -1,5 +1,5 @@
 use betterlite_provider::bedrock_dispatch::BedrockChatResult;
-use betterlite_provider::bedrock_dispatch::gateway::frame_bytes;
+use betterlite_provider::bedrock_dispatch::gateway::{ROUTED_BEDROCK, frame_bytes};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -129,15 +129,17 @@ impl ChatCall for ChatCalls {
         if let Some(key) = &self.bedrock_key {
             call.deployment.model_id.clone_from(key);
         }
-        let (result, upstream_headers, upstream_time) = answer_chat(
+        let answering = answer_chat(
             &self.executor,
-            &self.with_bedrock_params(call.request)?,
+            call.request,
             &call.deployment,
             control,
             self.runtimes(call.logging),
-        )
-        .await
-        .map_err(chat_failure)?;
+        );
+        let (result, upstream_headers, upstream_time) = ROUTED_BEDROCK
+            .scope(self.bedrock_params.clone(), answering)
+            .await
+            .map_err(chat_failure)?;
         if let OperationResult::BedrockChat(BedrockChatResult::Complete(body)) = result {
             #[rustfmt::skip]
             return Ok(ChatCompletionAnswer{body,upstream_headers,upstream_time});

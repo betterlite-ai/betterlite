@@ -18,6 +18,7 @@ use betterlite_context::bedrock_config_selection::chat::BedrockChatConfigTag as 
 use betterlite_error::{envelope::WireField, proxy_exception::openai_error_type_for};
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::{ProxiedClient, UpstreamResponse};
+use betterlite_models::model_registration::JsonObject;
 use betterlite_models::params::ParameterError;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use futures_util::FutureExt as _;
@@ -27,6 +28,11 @@ use http::HeaderMap;
 use std::sync::{Mutex, PoisonError};
 use std::{error::Error as Cause, io::Error, sync::Arc};
 use std::{fmt, ptr};
+
+tokio::task_local! {
+    // The router removes caller destinations before the selected row's parameters enter this scope.
+    pub static ROUTED_BEDROCK: JsonObject;
+}
 
 #[derive(Clone)]
 #[rustfmt::skip]

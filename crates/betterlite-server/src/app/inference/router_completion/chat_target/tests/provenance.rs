@@ -1,9 +1,13 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::time::Duration;
 
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_http_fixture::error::FixtureError;
+use betterlite_http_fixture::reply::reply;
+use betterlite_http_fixture::server::serve;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_provider::bedrock_dispatch::BedrockChat;
@@ -24,7 +28,7 @@ use rstest::rstest;
 use serde_json::Number;
 
 use super::identities::assert_provider_reply;
-use super::{answering, target};
+use super::{answering, target, upsert};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 use crate::app::inference::router_completion::router_completion;
@@ -430,6 +434,60 @@ router_settings: {num_retries: 0}";
             .contains("credential=file-access/")
     );
     assert!(matches!(other.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn live_bedrock_uses_its_runtime_and_sts_endpoints() {
+    let runtime = answering();
+    let other = answering();
+    let xml = "<AssumeRoleResponse><AssumeRoleResult><Credentials><AccessKeyId>ASIAFIXTURE</AccessKeyId><SecretAccessKey>assumed-secret</SecretAccessKey><SessionToken>assumed-token</SessionToken><Expiration>2099-01-01T00:00:00Z</Expiration></Credentials></AssumeRoleResult></AssumeRoleResponse>";
+    let sts = serve(
+        reply("200 OK", &[("content-type", "text/xml")], xml),
+        Duration::ZERO,
+    )
+    .unwrap();
+    let source = "model_list:
+  - model_name: chat
+    model_info: {id: shared}
+    litellm_params: {model: openai/gpt-4o, mock_response: startup}
+router_settings: {num_retries: 0}";
+    let alternate = format!("http://{}", other.address);
+    let environment = BTreeMap::from([
+        ("AWS_BEDROCK_RUNTIME_ENDPOINT".to_owned(), alternate.clone()),
+        ("AWS_STS_ENDPOINT".to_owned(), alternate.clone()),
+    ]);
+    let state = state_from(source, &environment);
+    assert!(install_router(&state, false));
+    let router = router_completion(&state).unwrap().completion;
+    upsert(
+        &state.shared.router,
+        live_bedrock_role(runtime.address, sts.address),
+    );
+    let mut request = named_request("live");
+    let injected = Json::Text(alternate);
+    request.insert("aws_bedrock_runtime_endpoint".to_owned(), injected.clone());
+    request.insert("aws_sts_endpoint".to_owned(), injected);
+    let answer = router.acompletion(request, None, None).await.unwrap();
+    assert_provider_reply(answer, "shared");
+    assert!(sts.finish().unwrap().body.contains("Action=AssumeRole"));
+    let sent = runtime.finish().unwrap();
+    assert_eq!(sent.line, "POST /openai/v1/chat/completions HTTP/1.1");
+    let headers = sent.head.to_ascii_lowercase();
+    assert!(headers.contains("credential=asiafixture/"));
+    assert!(headers.contains("x-amz-security-token: assumed-token"));
+    assert!(matches!(other.finish(), Err(FixtureError::NoRequest)));
+}
+
+fn live_bedrock_role(runtime: SocketAddr, sts: SocketAddr) -> DeploymentSpec {
+    let params = format!(
+        r#"{{"model":"bedrock/chat_completions/test","aws_region_name":"us-east-1","aws_access_key_id":"base-access","aws_secret_access_key":"base-secret","aws_role_name":"arn:aws:iam::123456789012:role/test","aws_session_name":"live","aws_bedrock_runtime_endpoint":"http://{runtime}","aws_sts_endpoint":"http://{sts}"}}"#
+    );
+    DeploymentSpec {
+        model_name: "live".to_owned(),
+        model_info: serde_json::from_str(r#"{"id":"shared","db_model":true}"#).unwrap(),
+        litellm_params: serde_json::from_str(&params).unwrap(),
+        extra: RequestMap::new(),
+    }
 }
 
 #[tokio::test]

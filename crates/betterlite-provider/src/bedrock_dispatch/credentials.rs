@@ -1,5 +1,5 @@
 use super::BedrockChat;
-use super::gateway::{provider_error, rejected, unavailable};
+use super::gateway::{ROUTED_BEDROCK, provider_error, rejected, unavailable};
 use super::transform::Inputs;
 use crate::operation::{ChatOperation, OperationError};
 use crate::prepared::deployment::Deployment;
@@ -16,7 +16,8 @@ use betterlite_bedrock::nova_chat::direct::{
 use betterlite_config::sections::bedrock_settings::AwsSettings;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
-use serde::Deserialize;
+use serde::Deserialize as _;
+use serde::de::DeserializeOwned;
 
 pub(super) async fn stage(
     provider: BedrockChat,
@@ -32,37 +33,51 @@ pub(super) async fn stage(
         let Ok((shared, runtime, index)) = deployment.bedrock() else {
             return Ok(());
         };
-        let Some(aws) = runtime.settings.deployments.get(index) else {
+        let Some(mut aws) = runtime.settings.deployments.get(index).cloned() else {
             return Ok(());
         };
-        let region = setting(chat, "aws_region_name", aws.region_name.as_deref())?;
+        aws.region_name = setting(chat, "aws_region_name", aws.region_name)?;
         let reads = if provider == BedrockChat::Mantle {
-            mantle_reads(region, deployment)
+            mantle_reads(&aws, deployment)
         } else {
-            runtime_reads(region, deployment)
+            runtime_reads(&aws, deployment)
         };
         (shared.secrets.clone(), reads)
     };
-    let environment = read_environment(&secrets, &reads)
+    let mut environment = read_environment(&secrets, &reads)
         .await
         .map_err(|error| provider_error(500, error))?;
+    environment.runtime_endpoint = setting(
+        None,
+        "aws_bedrock_runtime_endpoint",
+        environment.runtime_endpoint,
+    )?;
     deployment.aws_environment = Some(environment);
     Ok(())
 }
 
-pub(super) fn setting<'params, T>(
-    chat: Option<&'params ChatOperation>,
+pub(super) fn setting<T>(
+    chat: Option<&ChatOperation>,
     field: &'static str,
     configured: Option<T>,
 ) -> Result<Option<T>, OperationError>
 where
-    T: Deserialize<'params>,
+    T: DeserializeOwned,
 {
-    let value = chat.and_then(|call| call.request.passthrough.get(field));
+    let invalid = |source| rejected(AuthError::Field { field, source });
+    let routed = ROUTED_BEDROCK
+        .try_with(|params| params.get(field).map(serde_json::to_value))
+        .ok()
+        .flatten()
+        .transpose()
+        .map_err(invalid)?;
+    let value = routed
+        .as_ref()
+        .or_else(|| chat.and_then(|call| call.request.passthrough.get(field)));
     let supplied = value
         .map(Option::deserialize)
         .transpose()
-        .map_err(|source| rejected(AuthError::Field { field, source }))?;
+        .map_err(invalid)?;
     Ok(supplied.flatten().or(configured))
 }
 
@@ -78,17 +93,18 @@ pub(super) fn settings(input: &Inputs<'_>) -> Result<AwsSettings, OperationError
     aws.profile_name = setting(chat, "aws_profile_name", aws.profile_name)?;
     aws.role_name = setting(chat, "aws_role_name", aws.role_name)?;
     aws.web_identity_token = setting(chat, "aws_web_identity_token", aws.web_identity_token)?;
+    aws.sts_endpoint = setting(None, "aws_sts_endpoint", aws.sts_endpoint)?;
     aws.external_id = setting(chat, "aws_external_id", aws.external_id)?;
     aws.session_tags = setting(chat, "aws_session_tags", aws.session_tags)?;
     Ok(aws)
 }
 
 // converse_handler's order: the region the deployment does not name, the bearer when the call has no api_key, then the endpoint
-fn runtime_reads(region: Option<&str>, deployment: &Deployment) -> Vec<AwsRead> {
+fn runtime_reads(aws: &AwsSettings, deployment: &Deployment) -> Vec<AwsRead> {
     // the bedrock/mantle/ URL reads BEDROCK_MANTLE_API_BASE and never calls get_runtime_endpoint
     let mantle_route = named_route(&deployment.model) == Some(BedrockRoute::Mantle);
     let mut reads = Vec::new();
-    if region.is_none() {
+    if aws.region_name.is_none() {
         reads.push(AwsRead::RegionNames);
     }
     if mantle_route && deployment.api_base.is_empty() {
@@ -104,8 +120,11 @@ fn runtime_reads(region: Option<&str>, deployment: &Deployment) -> Vec<AwsRead> 
 }
 
 // _get_openai_compatible_provider_info's order: the region nothing names, the base, then the bearer the call lacks
-fn mantle_reads(region: Option<&str>, deployment: &Deployment) -> Vec<AwsRead> {
-    let named = region.is_some_and(|name| !name.is_empty());
+fn mantle_reads(aws: &AwsSettings, deployment: &Deployment) -> Vec<AwsRead> {
+    let named = aws
+        .region_name
+        .as_deref()
+        .is_some_and(|region| !region.is_empty());
     let (prefixed, _) = split_region_prefix(&deployment.model);
     let passed = Passed::from(deployment);
     [

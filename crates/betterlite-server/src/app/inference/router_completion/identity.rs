@@ -1,6 +1,5 @@
 pub(super) mod catalog;
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -8,14 +7,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use betterlite_bedrock::aws_settings::AUTHENTICATION_PARAMS;
 use betterlite_config::tls::TlsPolicyError;
 use betterlite_config::types::Config;
-use betterlite_core::operation::chat::ChatFailure;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::pool::PoolError;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
+use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::{ChatError, ChatExecutor};
-use betterlite_openai::chat::{ChatRequest, MockSettings};
+use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::text_completion_execution::CompletionExecutor;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::Redactor;
@@ -244,20 +242,5 @@ fn isolated(
         azure: Arc::clone(&shared.azure),
         legacy: legacy.map_or_else(|| Arc::clone(&shared.legacy), Arc::new),
         system_messages_first: shared.system_messages_first,
-    }
-}
-
-impl ChatCalls {
-    pub(crate) fn with_bedrock_params<'request>(
-        &self,
-        request: &'request ChatRequest,
-    ) -> Result<Cow<'request, ChatRequest>, ChatFailure> {
-        let mut resolved = Cow::Borrowed(request);
-        for (name, value) in &self.bedrock_params {
-            let wire = serde_json::to_value(value)
-                .map_err(|source| ChatFailure::Route(ChatError::Encode { source }))?;
-            resolved.to_mut().passthrough.insert(name.clone(), wire);
-        }
-        Ok(resolved)
     }
 }
