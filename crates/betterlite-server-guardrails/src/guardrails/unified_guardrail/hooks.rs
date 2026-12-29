@@ -160,21 +160,15 @@ where
         let Some(applied) = guardrail else {
             return Ok(None);
         };
-        self.post_call_for(applied, request, response, Event::PostCall)
-            .await
-    }
-    pub async fn post_call_for<G: GuardrailContract + Send + Sync>(
-        &self,
-        applied: &GuardrailToRun<G>,
-        request: HookRequest<'_>,
-        response: CallResponse,
-        event: Event,
-    ) -> Result<Option<GuardrailValue>, GuardrailFailure> {
+        let event = if request.logging_call_type == Some(CallType::CallMcpTool) {
+            Event::PostMcpCall
+        } else {
+            Event::PostCall
+        };
         let Some(to_apply) = self.admitted(applied, &request, event)? else {
             return Ok(None);
         };
-        let Some(translation) = self.output_translation(&to_apply, &request, response.kind, event)
-        else {
+        let Some(translation) = self.output_translation(&to_apply, &request, response.kind) else {
             return Ok(Some(response.body));
         };
         let original = response.body.clone();
@@ -204,24 +198,14 @@ where
         to_apply: &GuardrailToApply<RecordedGuardrail<G>>,
         request: &HookRequest<'_>,
         kind: ResponseKind,
-        event: Event,
     ) -> Option<&Translation<S, A, H>> {
-        if matches!(event, Event::PostMcpCall) {
-            return Some(&self.registry.get(CallType::CallMcpTool)?.translation);
-        }
         let route = match request.user_api_key_dict.get("request_route") {
             Some(GuardrailValue::Text(route)) => Some(route.as_str()),
             Some(_) | None => None,
         };
         let name = to_apply.guardrail_name.as_deref().unwrap_or("None");
         let route_label = route.unwrap_or("None");
-        let logged = request.logging_call_type;
-        let resolved = route
-            .and_then(|path| self.routes.call_types_for(path).ok().flatten())
-            .and_then(|call_types| call_types.first().copied())
-            .or_else(|| infer_call_type(kind))
-            .or_else(|| logged.filter(|call_type| LOGGED_CALL_TYPES.contains(call_type)));
-        let Some(call_type) = resolved else {
+        let Some(call_type) = self.resolve_call_type(route, kind, request.logging_call_type) else {
             tracing::warn!(
                 "Guardrail '{name}' selected for route '{route_label}' but its call type could not be resolved; skipping post-call scanning. Add the route to API_ROUTE_TO_CALL_TYPES."
             );
@@ -236,6 +220,21 @@ where
             return None;
         };
         Some(&entry.translation)
+    }
+    fn resolve_call_type(
+        &self,
+        route: Option<&str>,
+        kind: ResponseKind,
+        logged: Option<CallType>,
+    ) -> Option<CallType> {
+        if logged == Some(CallType::CallMcpTool) {
+            return logged;
+        }
+        route
+            .and_then(|path| self.routes.call_types_for(path).ok().flatten())
+            .and_then(|call_types| call_types.first().copied())
+            .or_else(|| infer_call_type(kind))
+            .or_else(|| logged.filter(|call_type| LOGGED_CALL_TYPES.contains(call_type)))
     }
     fn admitted<G>(
         &self,
