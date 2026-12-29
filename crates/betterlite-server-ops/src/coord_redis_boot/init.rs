@@ -1,4 +1,5 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_redis::breaker_metrics::BreakerMetrics;
@@ -7,23 +8,20 @@ use betterlite_redis::cache_primitives::{
     version::{RedisVersionValue, parse_major_version},
 };
 use betterlite_redis::list_operations::{RedisListOperations, RedisListOperationsSettings};
-use betterlite_redis::redis_cache::{RedisCache, error::RedisCacheError};
+use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache_admin::health::ping_commands;
 use betterlite_redis::redis_cache_admin::{RedisAdminError, RedisCacheAdmin};
 use betterlite_redis::redis_cache_values::{RedisCacheValues, RedisCacheValuesSettings};
 use betterlite_redis::redis_client_factories::RedisClient;
-use betterlite_redis::redis_client_reuse::cache_key::async_client_cache_key;
+use betterlite_redis::redis_client_reuse::error::ClientReuseError;
 use betterlite_redis::redis_client_reuse::{
     breaker_gate::BreakerGate, service_event::ServiceEvent, transport::RedisTransport,
 };
-use betterlite_redis::redis_connection_settings::model::nodes::{ClusterNodeInput, NodeInput as _};
 use betterlite_redis::redis_counters::RedisCounters;
-use betterlite_redis::redis_live_client::{LiveAsyncClient, LiveClientError};
+use betterlite_redis::redis_live_client::LiveAsyncClient;
 use betterlite_router::redis_failure_policy::{RedisFailurePolicy, gate::PolicyGate};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
-use redis::cluster_routing::{MultipleNodeRoutingInfo, RoutingInfo};
-use redis::{InfoDict, RedisError, Value, cluster::NodeAddress, cmd, from_redis_value};
 use tokio::time::timeout;
 
 use super::attach::{UsageAttach, attach_usage_redis};
@@ -106,8 +104,11 @@ pub async fn init_from_db(
         return Ok(None);
     }
     let cache = Arc::new(build_usage_redis(&params, wiring, secrets).await?);
-    let enable_auth = litellm_settings.enable_redis_auth_cache == Some(true);
-    attach_usage_redis(&cache, enable_auth, attach);
+    attach_usage_redis(
+        &cache,
+        litellm_settings.enable_redis_auth_cache == Some(true),
+        attach,
+    );
     tracing::info!(
         "coordination_redis: using the standalone Redis saved in the database for usage tracking, rate limiting, and cross-pod coordination."
     );
@@ -165,56 +166,26 @@ pub async fn buffer_redis(
     if let Some(redis) = usage_redis {
         return Ok(Some(Arc::clone(redis)));
     }
-    let enabled = match settings.use_redis_transaction_buffer.as_ref() {
+    if !buffer_wanted(settings.use_redis_transaction_buffer.as_ref()) {
+        return Ok(None);
+    }
+    Ok(build_from_live_environment(wiring, secrets)
+        .await?
+        .map(Arc::new))
+}
+
+// litellm reads the flag as a bool or a string through str_to_bool, so "false" and "no" leave the buffer off.
+fn buffer_wanted(flag: Option<&BoolOrText>) -> bool {
+    match flag {
         Some(BoolOrText::Bool(value)) => *value,
         Some(BoolOrText::Text(text)) => text_to_bool(text).unwrap_or(false),
         None => false,
-    };
-    if !enabled {
-        return Ok(None);
     }
-    let cache = build_from_live_environment(wiring, secrets).await?;
-    Ok(cache.map(Arc::new))
 }
 
-pub(super) async fn finish_discovery(
-    wiring: &RedisCacheWiring,
-    record: &mut RedisClient,
-    discovery: Option<LiveAsyncClient>,
-) -> Result<RedisVersionValue, CoordRedisError> {
-    let info = if let (RedisClient::Cluster(group), Some(LiveAsyncClient::Cluster(mut conn))) =
-        (&mut *record, discovery)
-    {
-        let routes = RoutingInfo::MultiNode((MultipleNodeRoutingInfo::AllMasters, None));
-        let problem = |source| RedisCacheError::from(LiveClientError::Redis(source));
-        let responses = conn.route_command(cmd("PING"), routes).await;
-        let reply = responses.map_err(problem)?;
-        let nodes = from_redis_value::<BTreeMap<String, Value>>(reply)
-            .map_err(|source| problem(RedisError::from(source)))?;
-        let seeds = &mut group.startup_nodes;
-        seeds.clear();
-        for name in nodes.keys() {
-            let addr = name.parse::<NodeAddress>().map_err(problem)?;
-            let host = addr.host().to_owned();
-            seeds.push(ClusterNodeInput::from_parts(host, i64::from(addr.port())));
-        }
-        let versions: BTreeMap<String, InfoDict> =
-            cmd("INFO").query_async(&mut conn).await.unwrap_or_default();
-        versions.into_values().next()
-    } else {
-        match wiring.factory.open_async(record, None).await {
-            Ok(client) => client.query(&cmd("INFO")).await.ok(),
-            Err(_source) => None,
-        }
-    };
-    let version = info.and_then(|fields| fields.get("redis_version"));
-    let text = version.unwrap_or_else(|| "Unknown".to_owned());
-    Ok(RedisVersionValue::Text(text))
-}
-
-fn assemble(
+pub(super) fn assemble(
     clients: RedisTransport,
-    request: RedisCacheRequest,
+    request: &RedisCacheRequest,
     wiring: &RedisCacheWiring,
     redis_version: RedisVersionValue,
 ) -> RedisCache {
@@ -222,7 +193,7 @@ fn assemble(
     let policy = RedisFailurePolicy::new(wiring.policy, BreakerMetrics::new(None));
     let gate: Arc<dyn BreakerGate> = Arc::new(PolicyGate::new(policy, Arc::clone(&wiring.clock)));
     let hooks = Arc::clone(&wiring.hooks);
-    let namespace = request.namespace;
+    let namespace = request.namespace.clone();
     let default_ttl = wiring.default_ttl;
     let default_major_version = wiring.default_major_version;
     let redis_major_version = parse_major_version(&redis_version, default_major_version);
@@ -258,21 +229,17 @@ fn assemble(
     }
 }
 
-pub(super) async fn finish(
-    mut transport: RedisTransport,
-    request: RedisCacheRequest,
+pub(super) async fn setup_health_pings(
+    cache: &RedisCache,
     wiring: &RedisCacheWiring,
     record: &RedisClient,
-    version: RedisVersionValue,
-) -> RedisCache {
-    let key = async_client_cache_key(&transport.settings);
-    let same = key == transport.cache_key;
-    transport.cache_key = key;
-    let cache = assemble(transport, request, wiring, version);
+    prepared: Result<Option<LiveAsyncClient>, ClientReuseError>,
+    same_target: bool,
+) {
     // Both shared probes open the async record, so rotated targets need separate sockets.
-    if same {
+    if same_target && matches!(prepared, Ok(None)) {
         Box::pin(cache.admin.setup_health_pings()).await;
-        return cache;
+        return;
     }
     let failure = |call_type| {
         let event = ServiceEvent {
@@ -290,11 +257,19 @@ pub(super) async fn finish(
     }
     let clients = &cache.transport;
     let pool = clients.pool.as_ref();
-    match wiring.factory.open_async(&clients.async_record, pool).await {
-        Ok(client) => {
+    let opened = match prepared {
+        Ok(Some(held)) => Some(held),
+        Ok(None) => wiring
+            .factory
+            .open_async(&clients.async_record, pool)
+            .await
+            .ok(),
+        Err(_source) => None,
+    };
+    match opened {
+        Some(client) => {
             let _health = ping_commands(&client, wiring.hooks.as_ref(), None).await;
         }
-        Err(_source) => failure("async_ping"),
+        None => failure("async_ping"),
     }
-    cache
 }
