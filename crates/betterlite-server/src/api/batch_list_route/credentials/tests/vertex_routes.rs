@@ -71,7 +71,7 @@ struct Deployments {
     model_list: Vec<ModelEntry>,
 }
 
-fn app(source: &str, address: &str) -> Router {
+pub(super) fn app(source: &str, address: &str) -> Router {
     let (case, _) = parse_view::<Scenario>(&source.replace("{{upstream}}", address)).unwrap();
     router(boot(&case), Router::new(), Router::new())
 }
@@ -107,7 +107,7 @@ fn boot(case: &Scenario) -> Arc<ServerState> {
     state
 }
 
-async fn call(gateway: Router, request: Request<Body>, status: StatusCode) -> String {
+pub(super) async fn call(gateway: Router, request: Request<Body>, status: StatusCode) -> String {
     let response = gateway.oneshot(request).await.unwrap();
     let (parts, stream) = response.into_parts();
     let bytes = to_bytes(stream, 0x0001_0000).await.unwrap();
@@ -382,9 +382,9 @@ async fn gateway_posts_converted_jsonl_to_the_selected_bucket(
     assert_eq!(captured.head.contains("Bearer "), minted);
 }
 
-const UPLOAD_ROW: &str = r#"{"custom_id":"x","method":"POST","url":"/v1/responses","body":{"model":"gemini-2.5-pro","input":"Explain"}}"#;
+pub(super) const UPLOAD_ROW: &str = r#"{"custom_id":"x","method":"POST","url":"/v1/responses","body":{"model":"gemini-2.5-pro","input":"Explain"}}"#;
 
-fn upload_request(model: Option<&str>, input: &str) -> Request<Body> {
+pub(super) fn upload_request(model: Option<&str>, input: &str) -> Request<Body> {
     let parts: Vec<_> = [("purpose", "batch"), ("file", input)]
         .into_iter()
         .chain(model.map(|name| ("model", name)))
