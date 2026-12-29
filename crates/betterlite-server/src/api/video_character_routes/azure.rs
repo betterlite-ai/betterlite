@@ -3,14 +3,13 @@ use std::{collections::BTreeMap, sync::Arc};
 use betterlite_azure::credentials::source::CallableTokenProvider;
 use betterlite_azure::resource_urls::{ResourceAuth, validate_environment};
 use betterlite_config::sections::azure_credentials::DeploymentSettings;
-use betterlite_config::types::{Config, LiteLlmParams};
+use betterlite_config::types::LiteLlmParams;
 use betterlite_core::api::assistant_read_delete::sdk_dispatch::NoSources;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_foundry::credentials::params::EntraParams;
 use betterlite_http::interactions::base::RequestHeaders;
 use betterlite_models::decisions::{Extra, Json};
-use betterlite_reporting::safe_proxy_config::ConfigValue;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use super::{sdk::invalid, transport::failed};
@@ -103,36 +102,22 @@ fn variables(row: &DeploymentSettings, env: &Environment) -> Environment {
     resolved
 }
 
-// The credential section fills missing tokens at load, so only the document records their origin.
-fn declares_token(config: &Config, index: usize) -> bool {
-    let Some(ConfigValue::List(rows)) = config.document.values.get("model_list") else {
-        return false;
-    };
-    let Some(ConfigValue::Object(row)) = rows.get(index) else {
-        return false;
-    };
-    let Some(ConfigValue::Object(params)) = row.get("litellm_params") else {
-        return false;
-    };
-    matches!(params.get("azure_ad_token"), Some(ConfigValue::Text(text)) if !text.is_empty())
-}
-
 async fn headers(
     server: &ServerState,
     index: Option<usize>,
     key: Option<&SecretString>,
     extra: &Extra,
 ) -> Result<RequestHeaders, VideoRouterError> {
-    let sections = &server.config.sections;
+    let azure = &server.config.sections.azure_credentials;
     let fields = transcode(extra).map_err(|error| invalid(&error.to_string()))?;
     let params =
         EntraParams::from_mapping(Some(&fields)).map_err(|error| invalid(&error.to_string()))?;
-    let row = index.and_then(|slot| sections.azure_credentials.deployments.get(slot));
+    let row = index.and_then(|slot| azure.deployments.get(slot));
     let shared = &server.shared;
     let defaults = row.map(|deployment| variables(deployment, &Environment::new()));
     let mut credentials =
         params.deployment_settings(defaults.as_ref().unwrap_or(&shared.environment));
-    if index.is_none_or(|slot| !declares_token(&server.config, slot)) {
+    if index.is_none_or(|slot| !azure.explicit_token_rows.contains(&slot)) {
         credentials.azure_ad_token = params.azure_ad_token;
     }
     let selected = api_key(server, key, extra).await?;
@@ -148,7 +133,7 @@ async fn headers(
         headers: BTreeMap::new(),
         fallback_api_key: None,
         credentials: &credentials,
-        refresh_enabled: sections.azure_credentials.enable_azure_ad_token_refresh,
+        refresh_enabled: azure.enable_azure_ad_token_refresh,
         provider: provider(&credentials, &shared.environment)
             .map(|source| -> Arc<dyn CallableTokenProvider> { Arc::new(source) }),
         sources: &NoSources,

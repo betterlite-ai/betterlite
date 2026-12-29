@@ -174,6 +174,8 @@ async fn routed_token_precedence(
 ) {
     let source = format!(
         "model_list:
+  - model_name: other
+    litellm_params: {{model: azure/sora-2, api_base: https://other.example, azure_ad_token: other}}
   - model_name: clip
     litellm_params: {{model: azure/sora-2, api_base: https://azure.example, azure_ad_token: {token}}}"
     );
@@ -188,7 +190,7 @@ async fn routed_token_precedence(
         .lock()
         .unwrap()
         .insert("AZURE_AD_TOKEN".to_owned(), "live".to_owned());
-    let deployment = server.executor.deployments.first().unwrap();
+    let deployment = server.executor.deployments.last().unwrap();
     let (_, headers) = resolved_request(&server, Some(deployment)).await;
     assert_eq!(
         headers["Authorization"].expose_secret(),
@@ -203,7 +205,7 @@ async fn routed_token_precedence(
         configured
     );
     let fields = Extra::from([("azure_ad_token".to_owned(), Json::Text("caller".to_owned()))]);
-    let explicit = super::headers(&server, Some(0), None, &fields)
+    let explicit = super::headers(&server, Some(1), None, &fields)
         .await
         .unwrap();
     assert_eq!(explicit["Authorization"].expose_secret(), "Bearer caller");
