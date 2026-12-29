@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::VertexServiceRequest;
 use super::batches::run_batch;
+use super::files::Storage;
 use super::native::ServiceOperation;
 use super::{BatchOperation, VertexServicePrepared, VertexServiceResult};
 use crate::operation::{OperationRequest, OperationResult};
@@ -44,6 +45,7 @@ fn deployment(credential: &str, project: &str) -> VertexServicePrepared {
         location: Some("us-central1".to_owned()),
         api_base: None,
         custom_endpoint: false,
+        storage: Storage::default(),
     }
 }
 
@@ -281,5 +283,7 @@ async fn batch_retrieve_keeps_the_provider_status() {
     assert_eq!(error.status_code(), 404);
 }
 
+mod buffered;
 mod capabilities;
+mod files;
 mod retrieval;

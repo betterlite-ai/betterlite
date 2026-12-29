@@ -4,6 +4,7 @@ use std::sync::Arc;
 use betterlite_config::sections::vertex_credential_sources::credential_source::ConfiguredCredentials;
 use betterlite_openai::api::batch_records::CreateBatchRequest;
 use betterlite_openai::batches::records::BatchObject;
+use betterlite_openai::files::records::{FileDeleted, FileObject};
 use betterlite_vertex::google_native_content::response::NativeResponse;
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use betterlite_vertex::token_cache::CredentialCache;
@@ -12,6 +13,7 @@ use betterlite_vertex::vertex_rag_ingest::execution::StoreOutcome;
 use uuid::Uuid;
 
 pub mod batches;
+pub mod files;
 pub mod native;
 pub mod retrieval;
 mod tests;
@@ -28,6 +30,7 @@ pub struct VertexServicePrepared {
     pub location: Option<String>,
     pub api_base: Option<String>,
     pub custom_endpoint: bool,
+    pub storage: files::Storage,
 }
 
 impl fmt::Debug for VertexServicePrepared {
@@ -68,6 +71,8 @@ pub enum BatchOperation<'call> {
 
 pub enum VertexServiceResult {
     AgentEngine(native::AgentConfig),
+    File(Box<FileObject>),
+    Deleted(FileDeleted),
     Generated(Box<NativeResponse>),
     Ingested(StoreOutcome),
     Batch(Box<BatchObject>),

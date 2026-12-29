@@ -24,12 +24,14 @@ use betterlite_vertex::vertex_agent_engine::records::{
 };
 use betterlite_vertex::vertex_batch_create::fetch::ProtectedGet;
 use betterlite_vertex::vertex_batch_lifecycle::error::VertexBatchLifecycleError;
+use betterlite_vertex::vertex_files::error::VertexFilesError;
 use betterlite_vertex::vertex_rag_ingest::error::RagIngestError;
 use betterlite_vertex::vertex_rag_ingest::execution::{RagIngest, StoreRequest};
 use http::Method;
 use thiserror::Error;
 
 use super::batches::run_batch;
+use super::files::{FileOperation, run_file};
 use super::{BatchOperation, Services, VertexServicePrepared, VertexServiceResult};
 use crate::operation::{OperationError, OperationRequest, OperationResult, success};
 use crate::prepared::PreparedRequest;
@@ -40,6 +42,10 @@ pub struct AgentConfig {
 }
 
 pub enum ServiceOperation<'call> {
+    File {
+        operation: FileOperation<'call>,
+        deadline: Duration,
+    },
     Batch {
         operation: BatchOperation<'call>,
         timeout: Option<Duration>,
@@ -67,6 +73,8 @@ pub enum NativeError {
     Unsupported,
     #[error(transparent)]
     Batch(#[from] VertexBatchLifecycleError),
+    #[error(transparent)]
+    File(#[from] VertexFilesError),
     #[error(transparent)]
     Agent(#[from] AgentEngineError),
     #[error(transparent)]
@@ -112,6 +120,10 @@ impl<Transport: CacheTransport, Fetch: ProtectedGet> Services<'_, Transport, Fet
             return Err(NativeError::Unsupported);
         };
         let result = match operation {
+            ServiceOperation::File {
+                operation: file,
+                deadline,
+            } => run_file(deployment, file, deadline, self).await?,
             ServiceOperation::Batch {
                 operation: batch,
                 timeout,

@@ -24,6 +24,12 @@ use jiff::tz::TimeZone;
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::vertex_service_dispatch::Services;
+use betterlite_vertex::gemini_media::gcs_metadata::{GcsTransport, MetadataFuture};
+impl GcsTransport for Scripted {
+    fn get(&self, request: OutboundRequest) -> MetadataFuture<'_> {
+        Box::pin(self.send(request))
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct Recorded {
@@ -66,7 +72,9 @@ impl CacheTransport for Scripted {
         &self,
         request: OutboundRequest,
     ) -> impl Future<Output = Result<UpstreamResponse, TransportError>> + Send {
-        let body = if let RequestBody::Json(bytes) = request.body {
+        let body = if let RequestBody::Json(bytes) | RequestBody::Bytes { data: bytes, .. } =
+            request.body
+        {
             bytes
         } else {
             Vec::new()

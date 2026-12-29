@@ -1,0 +1,281 @@
+#![cfg(test)]
+
+use std::future::ready;
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_config::sections::vertex_schema_shaping::Settings;
+use betterlite_context::local_ttl_cache::dual::DualLocalCache;
+use betterlite_core::api::api_boundaries::ApiLimits;
+use betterlite_core::api::file_content_stream::target::ContentReply;
+use betterlite_core::api::vertex_service_bindings::BatchProjection;
+use betterlite_core::shadow_requests::surfaces::environment::{NoBridge, NoParameters};
+use betterlite_openai::files::records::{CreatePurpose, FileStatus};
+use betterlite_prompts::media::inline::RemoteMediaFetcher;
+use betterlite_prompts::media_fetch::error::ImageFetchError;
+use betterlite_prompts::media_metadata::{FileBody, FileData};
+use betterlite_vertex::gemini_media::gcs_metadata::GcsDeps;
+use betterlite_vertex::gemini_options::defaults::OptionSettings;
+use betterlite_vertex::gemini_thinking::settings::{
+    MinimalEffortSupport, ThinkingBudgets, ThinkingSettings,
+};
+use betterlite_vertex::model_policy::capabilities::{
+    CapabilityKind, CapabilityLookupError, ModelCapabilityLookup,
+};
+use betterlite_vertex::vertex_batch_download::records::ConversionContext;
+use betterlite_vertex::vertex_batch_download::streaming::FileContentStreamingResult;
+use betterlite_vertex::vertex_batch_upload::rows::{RowContext, RowMappers as _};
+use betterlite_vertex::vertex_files::FileRequest;
+use betterlite_vertex::vertex_files::error::VertexFilesError;
+use futures_util::{StreamExt as _, stream};
+use http::Method;
+use http::header::{CONTENT_LENGTH, HeaderMap, HeaderValue};
+use rstest::rstest;
+use uuid::Uuid;
+
+use super::{deployment, support::Fixture};
+use crate::operation::{OperationRequest, OperationResult};
+use crate::prepared::PreparedRequest;
+use crate::vertex_service_dispatch::files::{BatchRows, FileOperation, prepare_upload, streamed};
+use crate::vertex_service_dispatch::native::{NativeError, ServiceOperation};
+use crate::vertex_service_dispatch::{VertexServiceRequest, VertexServiceResult};
+
+const METADATA: &str = r#"{"id":"docs/litellm-vertex-files/f/1","name":"litellm-vertex-files/f","size":"42","timeCreated":"2024-01-01T00:00:00.000000Z"}"#;
+const ID: &str = "gs://docs/litellm-vertex-files/f";
+const DEADLINE: Duration = Duration::from_secs(8);
+
+#[tokio::test]
+async fn metadata_and_delete_use_only_the_prepared_bucket() {
+    let fixture = Fixture::new(&[(200, METADATA), (204, "")]);
+    let services = fixture.services();
+    let mut entry = deployment("reader", "p");
+    entry.storage.buckets.deployment = Some("docs".to_owned());
+    let prepared = PreparedRequest::VertexService(entry);
+    let request = OperationRequest::VertexService(VertexServiceRequest);
+    let wrong = FileOperation::Metadata("gs://other/litellm-vertex-files/f");
+    let refused = services
+        .execute(
+            &request,
+            &prepared,
+            ServiceOperation::File {
+                operation: wrong,
+                deadline: DEADLINE,
+            },
+        )
+        .await;
+    assert!(matches!(
+        refused,
+        Err(NativeError::File(VertexFilesError::Gcs(_)))
+    ));
+    assert!(fixture.executor.loads().is_empty());
+    let read = ServiceOperation::File {
+        operation: FileOperation::Metadata(ID),
+        deadline: DEADLINE,
+    };
+    let answer = services.execute(&request, &prepared, read).await.unwrap();
+    let OperationResult::VertexService(VertexServiceResult::File(file)) = answer else {
+        panic!("expected metadata");
+    };
+    assert_eq!(file.id, ID);
+    assert_eq!(file.bytes, 42);
+    assert_eq!(file.status, Some(FileStatus::Processed));
+    let delete = ServiceOperation::File {
+        operation: FileOperation::Delete(ID),
+        deadline: DEADLINE,
+    };
+    let result = services.execute(&request, &prepared, delete).await.unwrap();
+    let OperationResult::VertexService(VertexServiceResult::Deleted(receipt)) = result else {
+        panic!("expected deletion");
+    };
+    assert!(receipt.deleted);
+    assert_eq!(receipt.id, ID);
+    let calls = fixture.transport.seen();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].method, Method::GET);
+    assert_eq!(calls[1].method, Method::DELETE);
+    for call in calls {
+        assert_eq!(
+            call.url,
+            "https://storage.googleapis.com/storage/v1/b/docs/o/litellm-vertex-files%2Ff"
+        );
+        assert_eq!(call.authorization, "Bearer tok-reader");
+        assert!(call.sensitive);
+    }
+}
+
+struct TextModel;
+impl ModelCapabilityLookup for TextModel {
+    fn supports(
+        &self,
+        _kind: CapabilityKind,
+        _model: &str,
+        _provider: &str,
+    ) -> Result<bool, CapabilityLookupError> {
+        Ok(true)
+    }
+}
+impl MinimalEffortSupport for TextModel {
+    fn disables_minimal(&self, _model: &str) -> bool {
+        false
+    }
+}
+impl RemoteMediaFetcher for TextModel {
+    fn convert_url(
+        &self,
+        url: &str,
+    ) -> impl Future<Output = Result<String, ImageFetchError>> + Send {
+        ready(Err(ImageFetchError::Attempts {
+            url: url.to_owned(),
+        }))
+    }
+    fn convert_urls(
+        &self,
+        urls: &[String],
+    ) -> impl Future<Output = Result<Vec<String>, ImageFetchError>> + Send {
+        ready(Err(ImageFetchError::Attempts {
+            url: urls.join(","),
+        }))
+    }
+}
+
+#[rstest]
+#[case::converted(false)]
+#[case::raw(true)]
+#[tokio::test]
+async fn jsonl_upload_applies_the_classifier_and_row_bindings(#[case] passthrough: bool) {
+    let cache = DualLocalCache::with_clock(Arc::new(|| 0.0_f64)).unwrap();
+    let original = concat!(
+        r#"{"custom_id":"x","method":"POST","url":"/v1/responses","body":{"model":"gemini-2.5-flash","input":"Explain"}}"#,
+        "\n",
+        r#"{"custom_id":"y","method":"POST","url":"/v1/chat/completions","body":{"model":"gemini-2.5-flash","messages":[{"role":"developer","content":"Concise"},{"role":"user","content":"Hi"}]}}"#
+    );
+    let mut limits = ApiLimits::default();
+    if passthrough {
+        limits.max_json_bytes = original.len();
+    }
+    let fixture = Fixture::new(&[(200, METADATA)]);
+    let rows = BatchRows {
+        projection: BatchProjection {
+            limits,
+            cache: &cache,
+            parameters: &NoParameters,
+            probe: &NoBridge,
+        },
+        gcs: Some(GcsDeps {
+            transport: &fixture.transport,
+            tokens: fixture.services().credentials,
+        }),
+    };
+    assert!(rows.gcs_deps().is_some());
+    let thinking = ThinkingSettings {
+        budgets: ThinkingBudgets {
+            minimal: 128,
+            minimal_flash: 1,
+            minimal_pro: 128,
+            minimal_flash_lite: 1,
+            low: 1024,
+            medium: 2048,
+            high: 4096,
+            disable: 0,
+        },
+        default_thinking_level_low: false,
+    };
+    let context = RowContext {
+        mappers: &rows,
+        fetcher: &TextModel,
+        capabilities: &TextModel,
+        options: &OptionSettings::default(),
+        schema: &Settings::default(),
+        thinking: &thinking,
+        support: &TextModel,
+        modify_params: true,
+    };
+    let file = FileData::Tuple3 {
+        filename: Some("batch.jsonl".to_owned()),
+        content: FileBody::Bytes(original.as_bytes().to_vec()),
+        content_type: Some("application/jsonl".to_owned()),
+    };
+    let input = FileRequest {
+        file: &file,
+        purpose: CreatePurpose::Batch,
+        deployment_model: Some("vertex_ai/gemini-2.5-flash"),
+        passthrough,
+        custom_endpoint: false,
+    };
+    let operation = prepare_upload(input, Uuid::nil(), &context).await.unwrap();
+    let mut entry = deployment("uploader", "p");
+    entry.storage.buckets.deployment = Some("docs".to_owned());
+    let prepared = PreparedRequest::VertexService(entry);
+
+    let result = fixture
+        .services()
+        .execute(
+            &OperationRequest::VertexService(VertexServiceRequest),
+            &prepared,
+            ServiceOperation::File {
+                operation,
+                deadline: DEADLINE,
+            },
+        )
+        .await
+        .unwrap();
+    let OperationResult::VertexService(VertexServiceResult::File(uploaded)) = result else {
+        panic!("expected upload");
+    };
+    assert_eq!(uploaded.id, ID);
+    assert_eq!(uploaded.status, Some(FileStatus::Uploaded));
+    let calls = fixture.transport.seen();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].method, Method::POST);
+    assert!(calls[0].url.starts_with(
+        "https://storage.googleapis.com/upload/storage/v1/b/docs/o?uploadType=media&name="
+    ));
+    assert_eq!(calls[0].authorization, "Bearer tok-uploader");
+    let sent = std::str::from_utf8(&calls[0].body).unwrap();
+    if passthrough {
+        assert_eq!(sent, original);
+    } else {
+        assert_eq!(sent.lines().count(), 2);
+        assert!(sent.contains("Explain"));
+        assert!(sent.contains("Concise"));
+        assert!(sent.contains("contents"));
+        assert!(!sent.contains("developer"));
+        assert!(!sent.contains("/v1/responses"));
+    }
+}
+
+#[rstest]
+#[case::disabled(true)]
+#[case::converted(false)]
+#[tokio::test]
+async fn file_stream_changes_length_only_for_converted_output(#[case] disabled: bool) {
+    let url = "https://storage.googleapis.com/storage/v1/b/docs/o/litellm-vertex-files%2Fpublishers%2Fgoogle%2Fmodels%2Fgemini-2.5-flash%2Fbatch.jsonl";
+    let row=br#"{"request":{},"status":"","processed_time":"","response":{"candidates":[{"content":{"role":"model","parts":[{"text":"answer"}]},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}}"#;
+    let mut headers = HeaderMap::new();
+    headers.insert(CONTENT_LENGTH, HeaderValue::from(row.len()));
+    let parts: Vec<_> = row.chunks(13).map(|part| Ok(part.to_vec())).collect();
+    let source = FileContentStreamingResult {
+        stream: stream::iter(parts).boxed(),
+        headers,
+    };
+    let context = ConversionContext {
+        now: 10,
+        ids: Box::new(Uuid::nil),
+    };
+    let reply = streamed(source, url, disabled, context, None)
+        .await
+        .unwrap();
+    let ContentReply::Streamed(mut content) = reply else {
+        panic!("expected a stream");
+    };
+    assert_eq!(content.headers.contains_key("content-length"), disabled);
+    let body = content.stream.next().await.unwrap().unwrap();
+    if disabled {
+        assert_eq!(body.as_slice(), row);
+    } else {
+        let line = String::from_utf8(body).unwrap();
+        assert!(line.contains("answer"));
+        assert!(line.contains("choices"));
+    }
+    assert!(content.stream.next().await.is_none());
+}
