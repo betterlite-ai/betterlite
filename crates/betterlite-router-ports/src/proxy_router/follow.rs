@@ -5,6 +5,7 @@ use std::sync::{Arc, PoisonError};
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::lookup::cost_map_keys::cost_map_backend_model;
+use betterlite_models::model_metadata_resolution::names::apply_aliases;
 use betterlite_models::model_registration::error::RegistrationWarning;
 use betterlite_models::model_registration::{ModelRegistry, RegistrationEnvironment};
 use betterlite_models::resolution::ResolutionContext;
@@ -171,28 +172,37 @@ async fn replay_price(
     view: &mut Replay<'_>,
 ) -> Result<(), DeploymentPricingError<NoFetchError>> {
     let target = Deployment::read(&spec.litellm_params, &spec.model_info)?.target;
-    // Consult registrations made by preceding rows for both names this payload can price.
     let tier = cost_map_backend_model(&spec.litellm_params, &spec.model_info);
-    for model in [Some(target.model), tier].into_iter().flatten() {
-        refresh_name(&mut view.providers, &registry.provider_sets.sets, model);
+    let candidates = [Some(target.model), tier, target.model_id];
+    for model in candidates.into_iter().flatten() {
+        let mut name = model.to_owned();
+        let mut provider = target.custom_llm_provider.map(str::to_owned);
+        apply_aliases(&mut name, &mut provider, &view.snapshot.cost_map.vertex);
+        refresh_name(&mut view.providers, &registry.provider_sets.sets, &name);
     }
-    let metadata = match target.custom_llm_provider {
-        Some(provider) => RouterMetadata::Declared(provider.to_owned()),
-        None => RouterMetadata::CostMapOnly,
-    };
-    let lookup = RouterModelInfo {
+    let registration = RouterModelInfo {
         resolution: &view.resolution(),
-        metadata: &metadata,
         ..*environment.lookup
+    };
+    let active = RegistrationEnvironment {
+        lookup: &registration,
+        ..*environment
     };
     // BackendSource otherwise folds the declaration into both backend names before lookup.
     let mut params = Cow::Borrowed(&spec.litellm_params);
-    if target.custom_llm_provider.is_some() {
+    let metadata = if let Some(provider) = target.custom_llm_provider {
         params.to_mut().shift_remove("custom_llm_provider");
-    }
+        RouterMetadata::Declared(provider.to_owned())
+    } else {
+        RouterMetadata::CostMapOnly
+    };
+    let lookup = RouterModelInfo {
+        metadata: &metadata,
+        ..registration
+    };
     let payload =
         deployment_cost_payload(&params, &spec.model_info, registry, &lookup, pricing).await?;
-    register_in_cost_map(registry, environment, pricing, &target, &payload).await
+    register_in_cost_map(registry, &active, pricing, &target, &payload).await
 }
 
 async fn reapply(
