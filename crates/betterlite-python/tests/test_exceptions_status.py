@@ -527,8 +527,7 @@ def test_exchange_proxy_error(
     monkeypatch.setenv("https_proxy", "")
     monkeypatch.setenv("all_proxy", "")
     router = RouterEndpoints(NativeRouterEndpoints(NativeRouter("{}", TOOL_CALLS)))
-    # Each exchange reads the mounted token before constructing its client.
-    # Watch opens and closes together so Linux cannot coalesce consecutive opens.
+    # Watch closes too so Linux cannot coalesce token opens across retries.
     opened, closed = 0x20, 0x10
     libc = ctypes.CDLL(None)
     events: int = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
