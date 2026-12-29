@@ -27,6 +27,21 @@ description: >-
   Playground MCP tools. The dashboard playground's chat request turns MCP selection into tools of type "mcp" with server_label "litellm" and server_url "litellm_proxy/mcp" for all servers, "litellm_proxy/mcp/<alias or server_name>" with allowed_tools for one server, or server_label <toolset name> and "litellm_proxy/mcp/<encoded toolset name>" for a toolset, all with require_approval "never". Add tools/oracle/cases/ui/playground/chat-mcp-tools.yaml: one POST /v1/chat/completions per form against a mock MCP server, with B860's Postgres fixture with B9942's bootstrap. B9694 proves the playground's other inference bodies.
 scope:
   paths:
+    - "crates/betterlite-server/src/app/mcp/identity/access.rs"
+    - "crates/betterlite-server/src/app/mcp/identity/access/registry.rs"
+    - "crates/betterlite-server/src/app/mcp/state.rs"
+    - "crates/betterlite-server/src/app/mcp/rest/tools.rs"
+    - "crates/betterlite-sdk/src/router_completion/acompletion.rs"
+    - "crates/betterlite-sdk/src/router_completion/completion.rs"
+    - "crates/betterlite-sdk/src/router_completion/prompt_calls.rs"
+    - "crates/betterlite-sdk/src/router_completion/answer_metadata.rs"
+    - "crates/betterlite-sdk/src/call_wrapper/target.rs"
+    - "crates/betterlite-server/src/app/inference/router_completion/chat_target.rs"
+    - "crates/betterlite-server/src/app/admin/usage_chat/model.rs"
+    - "crates/betterlite-server/src/app/admin/usage_chat/stream.rs"
+    - "crates/betterlite-core/src/api/responses_mcp_dispatch/interception.rs"
+    - "crates/betterlite-core/src/api/responses_create/error.rs"
+    - "crates/betterlite-server/src/api/responses_routes/dispatch.rs"
     - "crates/betterlite-server/src/api/responses_routes/handler.rs"
     - "crates/betterlite-sdk/src/mcp_loop/runner.rs"
     - crates/betterlite-server/Cargo.toml
