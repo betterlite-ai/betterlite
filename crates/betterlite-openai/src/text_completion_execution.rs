@@ -1,3 +1,4 @@
+use std::mem::take;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -218,7 +219,7 @@ impl CompletionExecutor {
                     authorization: keyed.credential(),
                     facts: Arc::clone(facts),
                 },
-                headers: std::mem::take(&mut call.request.headers),
+                headers: take(&mut call.request.headers),
             },
             configs: TRANSFORMS,
             now: system_instant,
