@@ -1,0 +1,24 @@
+task: B10666
+deviations:
+  - what: redis-rs retries requests without repeating discovery through newly discovered nodes before COMMAND.
+    why: redis-rs owns this; rebuilding redis-py internals by hand is out of the port's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L868-L874
+  - what: Fixed seeds have no redis-py lock spanning discovery and COMMAND when dynamic_startup_nodes is false.
+    why: redis-rs owns this; rebuilding redis-py internals by hand is out of the port's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L868-L874
+  - what: Pub/sub uses the redis-rs topology, which can differ from redis-py startup nodes after failed initialization.
+    why: redis-rs owns this; rebuilding redis-py internals by hand is out of the port's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L303
+  - what: Health probes share a multiplexed client. max_connections limits concurrent requests per connection.
+    why: redis-rs owns this; rebuilding redis-py internals by hand is out of the port's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L871-L874
+  - what: Cluster discovery needs no COMMAND permission and skips protocol-specific checks on command metadata.
+    why: redis-rs owns this; rebuilding redis-py internals by hand is out of the port's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L705
+  - what: A successful credential-free HELLO 3 reply is accepted even if its proto field differs from 3.
+    why: redis-rs owns this; rebuilding redis-py internals by hand is out of the port's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L705
+  - what: The URL parser rejects credentials followed by an empty host and a port or query even if the query supplies host.
+    why: redis-rs owns this; rebuilding redis-py internals by hand is out of the port's scope.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L822-L928
+kept_bugs: []

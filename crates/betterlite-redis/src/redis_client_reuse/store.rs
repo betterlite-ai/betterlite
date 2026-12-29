@@ -7,12 +7,9 @@ use tokio::sync::OnceCell;
 
 use super::error::ClientReuseError;
 use super::error::InitializationError;
-use super::pubsub::cluster_node_connection;
 use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::pool::PoolConfig;
-use crate::redis_connection_settings::model::scalars::PassthroughValue::Bool;
 use crate::redis_connection_settings::model::settings::RedisConnectionSettings;
-use crate::redis_live_client::open::initialize_commands;
 use crate::redis_live_client::{LiveAsyncClient, LiveClientFactory};
 use crate::request_batch::lock;
 
@@ -33,8 +30,7 @@ pub trait ClientInitializer: Send + Sync {
 #[derive(Default)]
 pub struct ClientEntry {
     pub target: OnceCell<AsyncTarget>,
-    pub idle: Mutex<Option<LiveAsyncClient>>,
-    pub primary: OnceCell<RedisClient>,
+    pub(super) standalone: Mutex<Arc<OnceCell<LiveAsyncClient>>>,
     pub connection: Arc<OnceCell<LiveAsyncClient>>,
 }
 
@@ -44,27 +40,14 @@ impl ClientEntry {
         target: &AsyncTarget,
         factory: &LiveClientFactory,
     ) -> Result<LiveAsyncClient, ClientReuseError> {
-        let open = || factory.open_async(&target.record, target.pool.as_ref());
-        let RedisClient::Cluster(group) = &target.record else {
-            if let Some(held) = lock(&self.idle).clone() {
-                return Ok(held);
-            }
-            let client = open().await?;
-            return Ok(lock(&self.idle).get_or_insert(client).clone());
-        };
-        let fixed = group.passthrough.get("dynamic_startup_nodes") == Some(&Bool(false));
-        let mut client = if fixed && !self.primary.initialized() {
-            open().await?
+        let connection = if matches!(target.record, RedisClient::Cluster(_)) {
+            Arc::clone(&self.connection)
         } else {
-            self.connection.get_or_try_init(open).await?.clone()
+            Arc::clone(&lock(&self.standalone))
         };
-        if let LiveAsyncClient::Cluster(conn) = &mut client {
-            let probe = cluster_node_connection(group)?;
-            self.primary
-                .get_or_try_init(|| initialize_commands(conn, probe))
-                .await?;
-        }
-        let held = self.connection.get_or_init(|| async { client }).await;
+        let held = connection
+            .get_or_try_init(|| factory.open_async(&target.record, target.pool.as_ref()))
+            .await?;
         Ok(held.clone())
     }
 }
@@ -177,7 +160,7 @@ impl RedisClientStore {
         if let Some(current) = entries.clients.get_mut(key)
             && current.target.initialized()
         {
-            drop(lock(&current.idle).take());
+            *lock(&current.standalone) = Arc::default();
             return;
         }
         entries.clients.remove(key);

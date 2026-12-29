@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use betterlite_redis::cache_primitives::version::RedisVersionValue;
+use betterlite_redis::list_operations::RedisListOperationsSettings;
 use betterlite_redis::redis_client_factories::pool::{PoolConfig, build_connection_pool};
 use betterlite_redis::redis_client_factories::{RedisClient, dispatch::build_client};
 use betterlite_redis::redis_client_reuse::error::{ClientReuseError, InitializationError};
@@ -9,6 +10,8 @@ use betterlite_redis::redis_client_reuse::transport::{RedisCacheFamily, RedisTra
 use betterlite_redis::redis_connection_settings::model::scalars::PassthroughValue;
 use betterlite_redis::redis_connection_settings::secret_reads::ENVIRONMENT_KWARGS;
 use betterlite_redis::redis_connection_settings::target::resolve_target;
+use betterlite_secret_managers::secret_lookup::SecretValue;
+use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use futures_util::{TryFutureExt as _, future::BoxFuture};
 use redis::{InfoDict, cmd};
 use secrecy::ExposeSecret;
@@ -106,8 +109,12 @@ pub(super) async fn connect(
         .await
         .map_err(RedisCacheError::from)?;
     let _constructor_pool = pool(&saved).await?;
-    let version = Box::pin(server_version(wiring, &transport.async_record)).await;
-    let cache = assemble(transport, request, wiring, version);
+    let options = RedisListOperationsSettings {
+        namespace: request.namespace.clone(),
+        redis_version: Box::pin(server_version(wiring, &transport.async_record)).await,
+        default_major_version: wiring.default_major_version,
+    };
+    let cache = assemble(transport, request, wiring, options);
     Box::pin(setup_health_pings(&cache, health)).await;
     Ok(cache)
 }
@@ -121,16 +128,28 @@ async fn server_version(wiring: &RedisCacheWiring, probe: &RedisClient) -> Redis
     RedisVersionValue::Text(version.unwrap_or_else(|| "Unknown".to_owned()))
 }
 
-pub(super) fn environment_args(copy: &BTreeMap<String, String>) -> JsonValue {
-    ENVIRONMENT_KWARGS
-        .into_iter()
-        .filter_map(|key| {
-            let value = copy.get(&format!("REDIS_{}", key.to_uppercase()))?;
-            let flag = super::text_to_bool(value);
-            let arg = flag.map_or_else(|| JsonValue::String(value.clone()), JsonValue::Bool);
-            Some((key.to_owned(), arg))
-        })
-        .collect()
+pub(super) async fn environment_args(
+    secrets: &LiveSecrets,
+) -> Result<(BTreeMap<String, String>, JsonValue), CoordRedisError> {
+    let mut copy = BTreeMap::new();
+    let mut args = Vec::new();
+    for key in ENVIRONMENT_KWARGS {
+        let name = format!("REDIS_{}", key.to_uppercase());
+        // Only the settings resolver needs text. The cache key distinguishes text credentials from booleans.
+        let value = match secrets.secret(&name).await? {
+            Some(SecretValue::Text(text)) => {
+                copy.insert(name, text.expose_secret().to_owned());
+                JsonValue::String(text.expose_secret().to_owned())
+            }
+            Some(SecretValue::Bool(flag)) => {
+                copy.insert(name, flag.to_string());
+                JsonValue::Bool(flag)
+            }
+            None => continue,
+        };
+        args.push((key.to_owned(), value));
+    }
+    Ok((copy, args.into_iter().collect()))
 }
 
 fn normalize_steps(settings: &mut RedisConnectionSettings) {

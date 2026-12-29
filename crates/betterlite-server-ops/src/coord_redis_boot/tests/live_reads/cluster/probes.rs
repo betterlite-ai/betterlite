@@ -87,59 +87,6 @@ async fn live_denied_health_ping_keeps_the_socket_for_del(
 
 #[tokio::test]
 async fn live_warm_ping_timeout_reopens_only_the_socket() {
-    warm_probe(None, true).await;
-}
-
-// redis-py 8.1.0 raises response errors after the disconnect handler (_parsers/base.py:52-122, asyncio/connection.py:1315-1328).
-#[rstest]
-#[case::noauth("NOAUTH Authentication required.", true)]
-#[case::wrongpass("WRONGPASS invalid username-password pair", true)]
-#[case::loading("LOADING Redis is loading the dataset in memory", true)]
-#[case::max_clients("ERR max number of clients reached", true)]
-#[case::invalid_password("ERR invalid password", true)]
-#[case::no_password("ERR Client sent AUTH, but no password is set", true)]
-#[case::default_user(
-    "ERR AUTH <password> called without any password configured for the default user. Are you sure your configuration is correct?",
-    true
-)]
-#[case::ldap("ERR problem with LDAP service", true)]
-#[case::noperm("NOPERM ping denied", false)]
-#[case::oom("OOM command not allowed", false)]
-#[case::execabort("EXECABORT transaction discarded", false)]
-#[case::noscript("NOSCRIPT unknown script", false)]
-#[case::readonly("READONLY replica", false)]
-#[case::ask("ASK 42 127.0.0.1:6379", false)]
-#[case::tryagain("TRYAGAIN slot busy", false)]
-#[case::moved("MOVED 42 127.0.0.1:6379", false)]
-#[case::clusterdown("CLUSTERDOWN cluster is down", false)]
-#[case::crossslot("CROSSSLOT keys in different slots", false)]
-#[case::masterdown("MASTERDOWN link down", false)]
-#[case::lower_auth("ERR wrong number of arguments for 'auth' command", false)]
-#[case::upper_auth("ERR wrong number of arguments for 'AUTH' command", false)]
-#[case::module_load(
-    "ERR Error loading the extension. Please check the server logs.",
-    false
-)]
-#[case::module_exports(
-    "ERR Error unloading module: the module exports one or more module-side data types, can't unload",
-    false
-)]
-#[case::no_module("ERR Error unloading module: no such module with that name", false)]
-#[case::module_busy("ERR Error unloading module: operation not possible.", false)]
-#[case::fieldset("ERR no such fieldset", false)]
-#[case::other_err("ERR invalid password format", false)]
-#[case::nested_code("ERR NOAUTH Authentication required.", false)]
-#[case::similar_code("NOAUTHZ Authentication required.", false)]
-#[case::not_busy("NOTBUSY no scripts in execution", false)]
-#[case::no_sub("NOSUB not subscribed", false)]
-#[case::unknown("WRONGTYPE unexpected value", false)]
-#[case::bare_noauth("NOAUTH", true)]
-#[tokio::test]
-async fn live_warm_ping_error_socket_reuse(#[case] reply: &str, #[case] reconnect: bool) {
-    warm_probe(Some(reply), reconnect).await;
-}
-
-async fn warm_probe(reply: Option<&str>, reconnect: bool) {
     let (mut tasks, listener, secrets, reader) = rotating_pool().await;
     let mut wire = wiring();
     let failures = Arc::new(PingFailures::default());
@@ -155,19 +102,10 @@ async fn warm_probe(reply: Option<&str>, reconnect: bool) {
     let serve = async {
         let mut held = await_command(&listener, "PING").await;
         await_warm_ping(&mut held).await;
-        if let Some(error) = reply {
-            let response = format!("-{error}\r\n").into_bytes();
-            held.send(response).await.unwrap();
-        }
         // Keep the original socket open so only the client can force a reconnect.
-        if reconnect {
-            let mut fresh = await_command(&listener, "PING").await;
-            fresh.send(b"+PONG\r\n".to_vec()).await.unwrap();
-            answer_held_ping(&mut fresh).await;
-        } else {
-            answer_held_ping(&mut held).await;
-            answer_held_ping(&mut held).await;
-        }
+        let mut fresh = await_command(&listener, "PING").await;
+        fresh.send(b"+PONG\r\n".to_vec()).await.unwrap();
+        answer_held_ping(&mut fresh).await;
     };
     timeout(Duration::from_secs(3), join(build, serve))
         .await
@@ -175,7 +113,7 @@ async fn warm_probe(reply: Option<&str>, reconnect: bool) {
     assert!(listener.accept().now_or_never().is_none());
     assert_eq!(reader.reads.lock().unwrap().as_slice(), ["REDIS_PORT"; 6]);
     tasks.shutdown().await;
-    assert_ping_failure(&failures, reply);
+    assert_ping_failure(&failures, None);
 }
 
 #[rstest]

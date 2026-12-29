@@ -1,10 +1,11 @@
 use std::error::Error;
+use std::mem;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use betterlite_redis::breaker_metrics::BreakerMetrics;
-use betterlite_redis::cache_primitives::version::{RedisVersionValue, parse_major_version};
+use betterlite_redis::cache_primitives::version::parse_major_version;
 use betterlite_redis::list_operations::{RedisListOperations, RedisListOperationsSettings};
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache_admin::RedisAdminError;
@@ -46,6 +47,9 @@ pub struct AdminPing;
 #[async_trait]
 impl UsageRedisProbe for AdminPing {
     async fn ping(&self, redis: &RedisCache) -> Result<bool, RedisAdminError> {
+        // Let a timed-out startup probe release its socket before the fallback reuses the client.
+        let mut startup = mem::take(&mut *redis.transport.startup.lock().await);
+        let _completed = startup.join_next().await;
         redis.admin.ping(None).await
     }
 }
@@ -199,7 +203,7 @@ pub(super) fn assemble(
     clients: RedisTransport,
     request: &RedisCacheRequest,
     wiring: &RedisCacheWiring,
-    redis_version: RedisVersionValue,
+    list_options: RedisListOperationsSettings,
 ) -> RedisCache {
     let transport = Arc::new(clients);
     let policy = RedisFailurePolicy::new(wiring.policy, BreakerMetrics::new(None));
@@ -207,8 +211,8 @@ pub(super) fn assemble(
     let hooks = Arc::clone(&wiring.hooks);
     let namespace = request.namespace.clone();
     let default_ttl = wiring.default_ttl;
-    let default_major_version = wiring.default_major_version;
-    let redis_major_version = parse_major_version(&redis_version, default_major_version);
+    let redis_major_version =
+        parse_major_version(&list_options.redis_version, wiring.default_major_version);
     let client = || Arc::clone(&transport);
     let events = || Arc::clone(&hooks);
     let breaker = || Arc::clone(&gate);
@@ -221,11 +225,6 @@ pub(super) fn assemble(
         redis_flush_size: request.redis_flush_size,
     };
     let values = RedisCacheValues::new(value_options, client(), events(), breaker());
-    let list_options = RedisListOperationsSettings {
-        namespace: name(),
-        redis_version,
-        default_major_version,
-    };
     let lists = RedisListOperations::new(list_options, client(), events(), breaker());
     RedisCache {
         transport,

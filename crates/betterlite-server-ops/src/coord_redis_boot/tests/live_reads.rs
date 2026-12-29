@@ -13,9 +13,7 @@ use betterlite_redis::redis_cache_admin::info_parse::InfoValue;
 use betterlite_redis::redis_client_reuse::error::ClientReuseError;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::model::settings::ClientKind;
-use betterlite_redis::redis_connection_settings::secret_reads::{
-    ENVIRONMENT_KWARGS, read_through_manager,
-};
+use betterlite_redis::redis_connection_settings::secret_reads::ENVIRONMENT_KWARGS;
 use betterlite_redis::redis_live_client::LiveClientError;
 use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -187,10 +185,7 @@ async fn live_fallback_does_not_restore_missing_numeric_references_during_replay
         Some(vec!["UNSET_PORT".to_owned()]),
         Arc::new(Mutex::new(env)),
     );
-    let (_, inferred) = read_through_manager(&secrets, inferred_request)
-        .await
-        .unwrap();
-    let (request, references) = inferred.unwrap();
+    let (request, references, _) = inferred_request(&secrets).await.unwrap();
     let (resolved, client) = client_environment(&request, &secrets, &references, ClientKind::Sync)
         .await
         .unwrap();
@@ -697,20 +692,14 @@ async fn live_fallback_pings_and_attaches_a_manager_held_host() {
         let config = CoordinationLitellmSettings::default();
         let cache_wiring = wiring();
         let secrets = hosted_host(port);
-        let startup = async {
-            let cache = init_env_fallback(&config, &cache_wiring, &secrets, &AdminPing, &attach)
-                .await
-                .unwrap();
-            wait_for_health(&cache).await;
-            cache
-        };
-        let Either::Left((client, _pending)) = select(pin!(startup), pin!(forwarding)).await else {
+        let startup = init_env_fallback(&config, &cache_wiring, &secrets, &AdminPing, &attach);
+        let Either::Left((Some(client), _pending)) = select(pin!(startup), pin!(forwarding)).await
+        else {
             panic!("the Redis listener stopped during startup");
         };
         client
     };
-    // The explicit PING may need its own socket while the asynchronous startup PING is outstanding.
-    assert!((3..=4).contains(&bridge.len()));
+    assert_eq!(bridge.len(), 3);
     assert!(redis.admin.ping(None).await.unwrap());
     assert!(listener.accept().now_or_never().is_none());
     assert_eq!(redis.transport.settings.port, Some(i64::from(port)));
@@ -974,10 +963,7 @@ async fn live_fallback_reads_a_rotated_eager_name_for_each_override() {
         Some(vec![key.to_owned()]),
         Arc::new(Mutex::new(env)),
     );
-    let (_copy, inferred) = read_through_manager(&secrets, inferred_request)
-        .await
-        .unwrap();
-    let (request, references) = inferred.unwrap();
+    let (request, references, _) = inferred_request(&secrets).await.unwrap();
     assert_eq!(reader.reads.lock().unwrap().as_slice(), [key]);
     reader
         .answers

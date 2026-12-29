@@ -14,6 +14,7 @@ use futures_util::FutureExt as _;
 use futures_util::future::{Either, select};
 use redis::{Client, cmd};
 use rstest::rstest;
+use secrecy::ExposeSecret as _;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
@@ -387,7 +388,7 @@ async fn live_boolean_environment_and_configuration_share_the_async_client() {
     let node = Some(active.as_str());
     let (secrets, reader) = rotation(REDIS_CLUSTER_NODES, &[None, node, None, node, node, node]);
     *secrets.environment.lock().await =
-        environment(&[("REDIS_HOST", "127.0.0.1"), ("REDIS_SSL", "false")]);
+        environment(&[("REDIS_HOST", "127.0.0.1"), ("REDIS_SSL", "False")]);
     let wire = wiring();
     let first = build_from_live_environment(&wire, &secrets)
         .await
@@ -402,5 +403,35 @@ async fn live_boolean_environment_and_configuration_share_the_async_client() {
     assert_eq!(first.transport.cache_key, second.transport.cache_key);
     assert!(second.admin.ping(None).await.unwrap());
     assert_eq!(rotated.reads.lock().unwrap().len(), 4);
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_manager_password_case_changes_the_cached_client() {
+    let (mut tasks, port) = working_cluster().await;
+    let wire = wiring();
+    let reader = manager(&[
+        ("REDIS_HOST", "127.0.0.1"),
+        ("REDIS_PORT", &port.to_string()),
+        ("REDIS_PASSWORD", "false"),
+    ]);
+    let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
+    let build = || build_from_live_environment(&wire, &secrets);
+    let first = build().await.unwrap().unwrap();
+    wait_for_health(&first).await;
+    reader
+        .answers
+        .lock()
+        .unwrap()
+        .insert("REDIS_PASSWORD".to_owned(), "FALSE".to_owned());
+    let second = build().await.unwrap().unwrap();
+    wait_for_health(&second).await;
+    assert_ne!(first.transport.cache_key, second.transport.cache_key);
+    assert!(!Arc::ptr_eq(
+        &first.transport.entry().unwrap(),
+        &second.transport.entry().unwrap()
+    ));
+    let updated = target(&second).settings.password.unwrap();
+    assert!(matches!(updated.expose_secret(), "FALSE"));
     tasks.shutdown().await;
 }

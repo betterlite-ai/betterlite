@@ -1,4 +1,4 @@
-use redis::ProtocolVersion::RESP3;
+use redis::ProtocolVersion;
 use redis::aio::ConnectionManagerConfig;
 use redis::cluster::ClusterClient;
 use redis::cluster_read_routing::RandomReplicaStrategy;
@@ -18,6 +18,7 @@ use crate::redis_connection_settings::model::scalars::PassthroughValue;
 
 // redis-py retries no connection attempt; the manager keeps its retry budget at one attempt.
 const NO_RETRIES: usize = 0;
+const RETRY_ATTEMPTS: &str = "cluster_error_retry_attempts";
 
 pub(crate) struct StandalonePlan {
     info: ConnectionInfo,
@@ -91,6 +92,8 @@ pub(crate) struct ClusterPlan {
     password: Option<SecretString>,
     socket_keepalive: bool,
     read_from_replicas: bool,
+    protocol: ProtocolVersion,
+    retries: Option<u32>,
 }
 
 impl ConnectionPlan for ClusterPlan {
@@ -113,9 +116,13 @@ impl ConnectionPlan for ClusterPlan {
         credentials: Option<&RedisCredentials>,
     ) -> Result<ClusterClient, LiveClientError> {
         let mut builder = ClusterClient::builder(self.nodes.clone())
+            .use_protocol(self.protocol)
             .connection_timeout(self.timeouts.connect)
             .response_timeout(self.timeouts.response)
             .connection_concurrency_limit(self.limit);
+        if let Some(retries) = self.retries {
+            builder = builder.retries(retries);
+        }
         if self.socket_keepalive {
             builder =
                 builder.tcp_settings(TcpSettings::default().set_keepalive(TcpKeepalive::new()));
@@ -146,12 +153,21 @@ impl ConnectionPlan for ClusterPlan {
     }
 }
 
-fn with_protocol(info: ConnectionInfo, version: Option<&PassthroughValue>) -> ConnectionInfo {
-    if matches!(version, Some(PassthroughValue::Text(value)) if value == "3") {
-        let settings = info.redis_settings().clone().set_protocol(RESP3);
-        return info.set_redis_settings(settings);
+fn protocol(value: Option<&PassthroughValue>) -> ProtocolVersion {
+    match value {
+        Some(PassthroughValue::Text(text)) if text == "3" => ProtocolVersion::RESP3,
+        Some(PassthroughValue::Number(number)) if number.as_u64() == Some(3) => {
+            ProtocolVersion::RESP3
+        }
+        _ => ProtocolVersion::RESP2,
     }
-    info
+}
+
+fn retries(value: Option<&PassthroughValue>) -> Option<u32> {
+    let Some(PassthroughValue::Number(count)) = value else {
+        return None;
+    };
+    u32::try_from(count.as_u64()?).ok()
 }
 
 pub(crate) fn plan_standalone(
@@ -175,9 +191,12 @@ pub(crate) fn plan_standalone(
         None => (fields.username.as_deref(), fields.password.as_ref()),
     };
     let base = connection_info::info(host, port, fields.db.unwrap_or(0), username, password)?;
-    let info = connection_info::with_keepalive(base, fields.socket_keepalive);
+    let version = protocol(fields.passthrough.get("url_resp"));
+    let redis = base.redis_settings().clone().set_protocol(version);
+    let info =
+        connection_info::with_keepalive(base.set_redis_settings(redis), fields.socket_keepalive);
     Ok(StandalonePlan {
-        info: with_protocol(info, fields.passthrough.get("url_resp")),
+        info,
         tls: tls_settings,
         timeouts,
         limit,
@@ -219,7 +238,9 @@ pub(crate) fn plan_cluster(
     source: Option<SourceProvider>,
     limit: usize,
 ) -> Result<ClusterPlan, LiveClientError> {
-    tls::warn_unmapped(&record.passthrough, &["read_from_replicas", "url_resp"]);
+    let options = &record.passthrough;
+    let keys = ["read_from_replicas", "url_resp", "protocol", RETRY_ATTEMPTS];
+    tls::warn_unmapped(options, &keys);
     let mut tls_settings = tls::from_passthrough(&record.passthrough)?;
     if record.ssl == Some(true) {
         tls_settings.state = TlsState::Enabled;
@@ -229,8 +250,7 @@ pub(crate) fn plan_cluster(
     for node in &record.startup_nodes {
         let port = u16::try_from(node.port)
             .map_err(|_source| LiveClientError::InvalidSetting { field: "port" })?;
-        let seed = ConnectionAddr::Tcp(node.host.clone(), port).into_connection_info()?;
-        nodes.push(with_protocol(seed, record.passthrough.get("url_resp")));
+        nodes.push(ConnectionAddr::Tcp(node.host.clone(), port).into_connection_info()?);
     }
     let (username, password) = match &source {
         Some(_) => (None, None),
@@ -238,6 +258,8 @@ pub(crate) fn plan_cluster(
     };
     Ok(ClusterPlan {
         nodes,
+        protocol: protocol(options.get("url_resp").or_else(|| options.get("protocol"))),
+        retries: retries(options.get(RETRY_ATTEMPTS)),
         tls: tls_settings,
         timeouts,
         limit,

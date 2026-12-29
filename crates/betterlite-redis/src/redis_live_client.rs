@@ -11,19 +11,14 @@ pub(crate) mod tests;
 
 use std::time::Duration;
 
-use redis::Value::{Array, Int};
 use redis::aio::ConnectionManager;
-use redis::aio::{ConnectionLike, MultiplexedConnection as Connection};
 use redis::cluster::ClusterClient;
-use redis::cluster_async::{ClusterConnection as Driver, Connect};
-use redis::{Arg, AsyncConnectionConfig, IntoConnectionInfo, Pipeline, RedisFuture, Value};
+use redis::cluster_async::ClusterConnection;
 use redis::{Client, Cmd, FromRedisValue};
 use tokio::task::JoinError;
 
 use self::credentials::{RedisCredentialError, SourceProvider};
 use self::sentinel::SentinelConnection;
-
-pub type ClusterConnection = Driver<Discovery>;
 
 pub struct LiveClientFactory {
     credentials: Option<SourceProvider>,
@@ -84,54 +79,4 @@ pub enum LiveClientError {
     NoSentinelMaster { service_name: String },
     #[error("the redis connection task failed")]
     Join(#[from] JoinError),
-}
-
-// Reserve a driver-local route outside Redis's key space so sorting the ranges preserves the first advertised primary.
-pub(crate) const DEFAULT_ROUTE: u16 = 0x4000;
-
-#[derive(Clone)]
-pub struct Discovery(Connection);
-
-impl Connect for Discovery {
-    fn connect_with_config<'io, T>(info: T, config: AsyncConnectionConfig) -> RedisFuture<'io, Self>
-    where
-        T: IntoConnectionInfo + Send + 'io,
-    {
-        let opening = Connection::connect_with_config(info, config);
-        Box::pin(async move { opening.await.map(Self) })
-    }
-}
-
-impl ConnectionLike for Discovery {
-    fn req_packed_command<'io>(&'io mut self, cmd: &'io Cmd) -> RedisFuture<'io, Value> {
-        let response = self.0.req_packed_command(cmd);
-        let args = [b"CLUSTER".as_slice(), b"SLOTS"].map(Arg::Simple);
-        if !cmd.args_iter().eq(args) {
-            return response;
-        }
-        Box::pin(async move {
-            let mut reply = response.await?;
-            if let Array(slots) = &mut reply
-                && let Some([Int(_), Int(_), owner, ..]) =
-                    slots.first().and_then(Value::as_sequence)
-            {
-                let route = Int(i64::from(DEFAULT_ROUTE));
-                slots.push(Array(vec![route.clone(), route, owner.clone()]));
-            }
-            Ok(reply)
-        })
-    }
-
-    fn req_packed_commands<'io>(
-        &'io mut self,
-        pipeline: &'io Pipeline,
-        offset: usize,
-        count: usize,
-    ) -> RedisFuture<'io, Vec<Value>> {
-        self.0.req_packed_commands(pipeline, offset, count)
-    }
-
-    fn get_db(&self) -> i64 {
-        self.0.get_db()
-    }
 }

@@ -12,7 +12,6 @@ use tokio::task::JoinSet;
 use tokio::time::sleep;
 use tokio_util::codec::Framed;
 
-pub(super) const COMMANDS: &str = "*1\r\n*6\r\n$4\r\nping\r\n:-1\r\n*0\r\n:0\r\n:0\r\n:0\r\n";
 const INFO: &[u8] = b"$21\r\nredis_version:8.1.0\r\n\r\n";
 
 pub(super) async fn await_command(
@@ -121,7 +120,6 @@ impl Session {
                     assert_eq!(args, ["HELLO", "3"]);
                     b"%1\r\n+proto\r\n:3\r\n".as_slice()
                 }
-                "COMMAND" => COMMANDS.as_bytes(),
                 "PUBLISH" => {
                     let port = self.frames.get_ref().local_addr().unwrap().port();
                     published = format!(":{port}\r\n");
