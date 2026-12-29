@@ -4,7 +4,7 @@ use betterlite_http::proxy::outbound::OutboundRequest;
 use betterlite_openai::api::speech_provider_contract::SpeechVoice;
 use betterlite_openai::compatible_wire::header_map;
 use betterlite_openai::edenai_common::EdenAiEnv;
-use betterlite_openai::edenai_speech::{self, PlanInput};
+use betterlite_openai::edenai_speech::{self, PlanInput, SpeechPlan};
 use betterlite_openai::openai_base_config::{Headers, Object};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -72,7 +72,7 @@ pub(super) async fn eden_request(
 ) -> Result<OutboundRequest, SpeechCallError> {
     let key = call_key(operation);
     let tiers =
-        [key.as_ref(), settings.api_key.as_ref()].map(|key| key.map(SecretString::expose_secret));
+        [key.as_ref(), settings.api_key.as_ref()].map(|tier| tier.map(SecretString::expose_secret));
     let api_key = live_value(secrets, &tiers, &["EDENAI_API_KEY"], ReadAs::Secret).await?;
     let base = live_value(
         secrets,
@@ -89,6 +89,13 @@ pub(super) async fn eden_request(
         env: &EdenAiEnv::default(),
     })
     .map_err(|error| provider_error(401, error.to_string()))?;
+    encode_eden(operation, &plan)
+}
+
+fn encode_eden(
+    operation: &SpeechOperation<'_>,
+    plan: &SpeechPlan,
+) -> Result<OutboundRequest, SpeechCallError> {
     let mut headers = extra_headers(operation.extra_headers.as_ref())?;
     headers.extend(
         header_map(&plan.headers).map_err(|error| SpeechCallError::Internal {

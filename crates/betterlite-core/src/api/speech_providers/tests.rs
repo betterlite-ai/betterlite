@@ -212,6 +212,10 @@ async fn eden_speech_uses_configured_wire_plan() {
     };
     operations.execute(operation).await.unwrap();
     let request = transport.request.lock().unwrap().take().unwrap();
+    assert_eden_request(request);
+}
+
+fn assert_eden_request(request: OutboundRequest) {
     assert_eq!(
         request.url.as_str(),
         "https://eden.test/test/v3/audio/speech"

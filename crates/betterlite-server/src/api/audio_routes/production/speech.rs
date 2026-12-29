@@ -85,17 +85,7 @@ pub(super) async fn speech(
     let override_slug = request.custom_llm_provider.as_deref();
     let eden = override_slug.unwrap_or_else(|| Provider::slug(deployment)) == "edenai";
     let audio = invoke(state, target, request, &context, &clients).await?;
-    let content_type = audio.headers.get("content-type").cloned();
-    let cost = eden
-        .then(|| reported_cost_from_headers(&audio.headers.into_iter().collect()))
-        .flatten();
-    Ok(ServedSpeech {
-        response_cost: cost,
-        content_type,
-        body: stream::once(ready(Ok::<Vec<u8>, HttpError>(audio.body))).boxed(),
-        model_id: deployment.model_id.clone(),
-        api_base: deployment.api_base.clone(),
-    })
+    Ok(served(audio, deployment, eden))
 }
 
 async fn invoke<T>(
@@ -264,6 +254,20 @@ impl Submission {
             return Some(client.clone());
         }
         None
+    }
+}
+
+fn served(content: BinaryContent, deployment: &ChatDeployment, eden: bool) -> ServedSpeech {
+    let content_type = content.headers.get("content-type").cloned();
+    let cost = eden
+        .then(|| reported_cost_from_headers(&content.headers.into_iter().collect()))
+        .flatten();
+    ServedSpeech {
+        response_cost: cost,
+        content_type,
+        body: stream::once(ready(Ok::<Vec<u8>, HttpError>(content.body))).boxed(),
+        model_id: deployment.model_id.clone(),
+        api_base: deployment.api_base.clone(),
     }
 }
 
