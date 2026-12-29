@@ -121,10 +121,10 @@ async fn endpoint_text_stream_clientside_credential() {
     );
     let keys = usage_keys(model_id, TEXT_MODEL, EndpointClock.now().to_utc());
     assert_eq!(router.caches.counters.read(&keys.rpm), None);
-    assert_eq!(
-        router.caches.counters.read(&endpoint_keys(TEXT_MODEL).rpm),
-        None
-    );
+    assert_eq!(router.caches.counters.read(&keys.tpm), None);
+    let configured = endpoint_keys(TEXT_MODEL);
+    assert_eq!(router.caches.counters.read(&configured.rpm), None);
+    assert_eq!(router.caches.counters.read(&configured.tpm), None);
     let request = upstream.finish().unwrap();
     assert!(
         request
@@ -154,17 +154,18 @@ async fn endpoint_text_stream_buffered_options() {
 }
 
 #[rstest]
-#[case::included("", TextReply::Chunks(Some(12)))]
-#[case::overridden(HIDE_USAGE, TextReply::Chunks(None))]
-#[case::complete("", TextReply::Complete)]
+#[case::included("", false, TextReply::Chunks(Some(12)))]
+#[case::overridden(HIDE_USAGE, false, TextReply::Chunks(None))]
+#[case::complete("", true, TextReply::Complete)]
+#[case::complete_override(r#","complete_response":false"#, true, TextReply::Chunks(Some(12)))]
 #[tokio::test]
 async fn endpoint_text_stream_deployment_options(
     #[case] call_options: &str,
+    #[case] complete: bool,
     #[case] reply: TextReply,
 ) {
     Python::initialize();
     let upstream = complete_sse(&text_stream_body(TEXT_USAGE, false));
-    let complete = matches!(reply, TextReply::Complete);
     let settings = format!(
         r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test","stream_options":{{"include_usage":true}},"complete_response":{complete}}},"model_info":{{"id":"first"}}}}]}}"#,
         upstream.address
