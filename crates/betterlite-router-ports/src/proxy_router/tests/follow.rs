@@ -26,7 +26,7 @@ use crate::proxy_router::follow;
 use crate::proxy_router::model_info::{
     InstalledRouter, RouterMetadata, RouterModelInfoLookup as _,
 };
-use crate::proxy_router::parameters::GroupProviders;
+use crate::proxy_router::parameters::{GroupProviders, alias_catalog};
 use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::pre_call_inputs::RouterTokenLimits;
 use crate::proxy_router::router::ProxyRouter;
@@ -608,6 +608,21 @@ fn follow_rejects_cache_pricing_from_a_different_cohere_provider(#[case] params:
     let resolution = router.lookup.resolution(&costs.snapshot);
     let provider = inferred_provider("cohere/x", &resolution).unwrap();
     assert_eq!(provider.slug(), "cohere_chat");
+}
+
+#[test]
+fn follow_skips_oversized_providers_before_building_alias_entries() {
+    let raw = br#"{
+        "known":{"litellm_provider":"fireworks_ai-embedding-models","aliases":["valid"]},
+        "other":{"litellm_provider":"fireworks_ai-embedding-modelsx","aliases":["first","second"]}
+    }"#;
+    let catalog = ModelCatalog::parse(raw, UnknownFields::Warn).unwrap();
+    let aliases = alias_catalog(&catalog);
+    assert_eq!(aliases.entries.len(), 1);
+    assert_eq!(
+        aliases.metadata("valid").unwrap().provider,
+        "fireworks_ai-embedding-models"
+    );
 }
 
 #[test]

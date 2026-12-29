@@ -16,17 +16,24 @@ use super::router::InferredProvider;
 
 // Use the catalog classifier for aliases too, including mode-dependent and normalized keys.
 pub(super) fn remember_catalog(sets: &mut ProviderModelSets, catalog: &ModelCatalog) {
+    sets.add_known_models(&alias_catalog(catalog));
+    sets.add_known_models(catalog);
+}
+
+pub(super) fn alias_catalog(catalog: &ModelCatalog) -> ModelCatalog {
+    // Bound per-alias copies by the longest slug recognized by ProviderModelSets.
+    const MAX_PROVIDER_BYTES: usize = "fireworks_ai-embedding-models".len();
     let mut aliases = ModelCatalog::default();
     for (alias, key) in &catalog.lookup {
         if alias.as_str() != key.as_ref()
             && let Some(metadata) = catalog.metadata(alias)
+            && metadata.provider.len() <= MAX_PROVIDER_BYTES
         {
             let entry = add_provider_hint(&mut aliases, alias, metadata.provider);
             entry.fields.metadata.mode = metadata.mode;
         }
     }
-    sets.add_known_models(&aliases);
-    sets.add_known_models(catalog);
+    aliases
 }
 
 pub(super) fn deployment_hint(catalog: &mut ModelCatalog, model: &str, sets: &ProviderModelSets) {
