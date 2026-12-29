@@ -17,7 +17,7 @@ from betterlite._settings import sets
 from betterlite.exceptions import ModelNotMappedError
 from betterlite.types.utils.pricing import CustomPricingLiteLLMParams
 
-__all__ = ["CustomRoutingStrategyBase"]
+__all__: list[str] = ["CustomRoutingStrategyBase"]
 __all__ += _router_types.__all__
 
 
