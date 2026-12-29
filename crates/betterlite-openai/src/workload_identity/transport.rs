@@ -30,7 +30,6 @@ impl WorkloadIdentityTransport for ProxiedClient {
         &self,
         request: OutboundRequest,
     ) -> Result<UpstreamResponse, TransportError> {
-        let client = self.exchange_client(base_builder(), &request.url)?;
-        client.send_buffered(request).await
+        UpstreamResponse::from_exchange(self, base_builder(), request).await
     }
 }

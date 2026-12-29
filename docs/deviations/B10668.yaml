@@ -8,12 +8,13 @@ deviations:
     link: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L251-L263
   - what: >-
       The exchange uses reqwest for CONNECT. It accepts a 200 response, rejects interim responses,
-      omits the Accept header and sends no ALPN offer to a TLS proxy. The proxy and origin share
-      one trust store. CONNECT responses are limited to 8 KiB and 100 headers. Origin responses
-      also have a 100-header parser limit before betterlite applies its 64 KiB cap.
+      and sends no ALPN offer to a TLS proxy. The proxy and origin share reqwest's default
+      trust store. SSL_CERT_FILE does not select a separate origin bundle as it does in HTTPX.
+      CONNECT responses are limited to 8 KiB and 100 headers. The origin parser allows
+      16,384 headers before betterlite applies its 64 KiB cap.
     why: >-
       Using reqwest keeps proxy negotiation and certificate verification in the shared HTTP stack.
-      HTTPcore accepts any 2xx CONNECT response and sends Accept. Its proxy TLS settings and roots
+      HTTPcore accepts any 2xx CONNECT response. Its proxy TLS settings and roots
       are defined at https://github.com/encode/httpcore/blob/1.0.9/httpcore/_sync/connection.py#L140-L147
       and https://github.com/encode/httpcore/blob/1.0.9/httpcore/_ssl.py#L6-L9.
       HTTPX configures origin trust at https://github.com/encode/httpx/blob/0.28.1/httpx/_config.py#L33-L40.

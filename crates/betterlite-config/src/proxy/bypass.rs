@@ -78,20 +78,6 @@ pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
     }
 }
 
-#[must_use]
-pub fn exchange_exclusions(policy: &ProxyPolicy, target: &Url) -> String {
-    let Some(entries) = policy.no_proxy.strip_prefix(HTTPX_NO_PROXY_PREFIX) else {
-        return policy.no_proxy.clone();
-    };
-    // Reqwest also bypasses the bare domain for a leading dot. HTTPX reserves it for subdomains.
-    entries
-        .split(',')
-        .map(str::trim)
-        .filter(|entry| !entry.starts_with('.') || bypasses_url(entry, target, true))
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
 fn bypasses_url(exclusions: &str, target: &Url, scheme_proxy: bool) -> bool {
     let proxy_scheme = if scheme_proxy { target.scheme() } else { "all" };
     exclusions.split(',').map(str::trim).any(|entry| {
