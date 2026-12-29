@@ -46,17 +46,12 @@ pub struct CooldownReads {
 
 impl CooldownReads {
     async fn named_minimum(&self, ids: &[String]) -> Option<f64> {
+        let cache = &self.service.cooldowns;
         let mut batch = RoutingReadBatch::default();
         let mut request = RequestReads::default();
-        match self
-            .service
-            .cooldown_debug_info(&mut batch, &mut request, ids)
-            .await
-        {
-            Ok(active) => active
-                .into_iter()
-                .map(|entry| entry.record.cooldown_time)
-                .reduce(f64::min),
+        // Correcting these promotions before the catalog reread changes which entry it evicts.
+        match cache.read(&mut batch, &mut request, ids).await {
+            Ok(records) => Some(cache.minimum_cooldown(&records)),
             Err(error) => {
                 tracing::warn!(%error, "cooldown read failed");
                 None
