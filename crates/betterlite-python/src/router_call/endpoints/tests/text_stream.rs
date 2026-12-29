@@ -1,3 +1,4 @@
+use crate::router_call::native::video_usage::Stamped;
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -868,7 +869,7 @@ fn text_source(body: &str) -> (Serving, Box<dyn GenericStream>) {
     let GenericOutcome::Stream(stream) = dispatch("atext_completion", args).unwrap() else {
         panic!("expected a live text stream")
     };
-    (server, stream)
+    (server, Box::new(Stamped(stream, RequestMap::new())))
 }
 
 #[rstest]
