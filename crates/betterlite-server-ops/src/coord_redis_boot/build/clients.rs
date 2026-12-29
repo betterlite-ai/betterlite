@@ -22,7 +22,7 @@ use super::{
     BTreeMap, ClientKind, CoordRedisError, JsonValue, LiveRequest, RedisCache, RedisCacheError,
     RedisCacheWiring, RedisConnectionSettings, client_environment,
 };
-use crate::coord_redis_boot::init::{assemble, setup_health_pings};
+use crate::coord_redis_boot::init::{assemble, sync_startup_ping};
 
 async fn pool(
     live: &LiveRequest,
@@ -105,25 +105,37 @@ pub(super) async fn connect(
     let store = Arc::clone(&wiring.store);
     let mut transport = RedisTransport::new(sync, request.family, factory, store, None)
         .map_err(RedisCacheError::from)?;
-    let health = Box::pin(transport.prepare(key, Arc::<LiveRequest>::clone(&saved)))
+    Box::pin(transport.prepare(key, Arc::<LiveRequest>::clone(&saved)))
         .await
         .map_err(RedisCacheError::from)?;
     let _constructor_pool = pool(&saved).await?;
     let options = RedisListOperationsSettings {
         namespace: request.namespace.clone(),
-        redis_version: Box::pin(server_version(wiring, &transport.async_record)).await,
+        redis_version: Box::pin(server_version(wiring, &mut transport)).await,
         default_major_version: wiring.default_major_version,
     };
-    let cache = assemble(transport, request, wiring, options);
-    Box::pin(setup_health_pings(&cache, health)).await;
-    Ok(cache)
+    Ok(assemble(transport, request, wiring, options))
 }
 
-async fn server_version(wiring: &RedisCacheWiring, probe: &RedisClient) -> RedisVersionValue {
-    let info: Option<InfoDict> = match wiring.factory.open_async(probe, None).await {
+async fn server_version(
+    wiring: &RedisCacheWiring,
+    transport: &mut RedisTransport,
+) -> RedisVersionValue {
+    let cluster = matches!(transport.async_record, RedisClient::Cluster(_));
+    if cluster {
+        sync_startup_ping(transport, wiring.hooks.as_ref()).await;
+    }
+    let info: Option<InfoDict> = match wiring
+        .factory
+        .open_async(&transport.async_record, None)
+        .await
+    {
         Ok(client) => client.query(&cmd("INFO")).await.ok(),
         Err(_source) => None,
     };
+    if !cluster {
+        sync_startup_ping(transport, wiring.hooks.as_ref()).await;
+    }
     let version = info.and_then(|fields| fields.get("redis_version"));
     RedisVersionValue::Text(version.unwrap_or_else(|| "Unknown".to_owned()))
 }

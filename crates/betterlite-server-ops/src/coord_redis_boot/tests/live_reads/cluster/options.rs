@@ -26,7 +26,7 @@ use super::{
 use crate::coord_redis_boot::build::{REDIS_CLUSTER_NODES, build_from_live_environment};
 use crate::coord_redis_boot::tests::live_reads::hosted_host;
 use crate::coord_redis_boot::tests::support::{
-    environment, json, params, probe_routes, target, wait_for_health, warmed_usage_redis, wiring,
+    environment, json, params, probe_routes, target, warmed_usage_redis, wiring,
 };
 use crate::coordination_redis_routes::test_connection::checked_connection;
 use crate::redis_cache_wiring::build::RedisCacheWiring;
@@ -321,14 +321,10 @@ async fn publish_to(
             let config = params(r#"{"host":"127.0.0.1"}"#);
             warmed_usage_redis(&config, wire, &secrets).await.unwrap()
         }
-        Source::Environment | Source::Reference => {
-            let built = build_from_live_environment(wire, &secrets)
-                .await
-                .unwrap()
-                .unwrap();
-            wait_for_health(&built).await;
-            built
-        }
+        Source::Environment | Source::Reference => build_from_live_environment(wire, &secrets)
+            .await
+            .unwrap()
+            .unwrap(),
     };
     if let Some(selected) = &cache.transport.settings.startup_nodes {
         assert_eq!(selected[0].port, i64::from(common));
@@ -402,7 +398,6 @@ async fn live_boolean_environment_and_configuration_share_the_async_client() {
         .await
         .unwrap()
         .unwrap();
-    wait_for_health(&first).await;
     assert!(first.admin.ping(None).await.unwrap());
     assert_eq!(reader.reads.lock().unwrap().len(), 6);
     let (next, rotated) = rotation(REDIS_CLUSTER_NODES, &[None, node, None, node, Some("bad")]);
@@ -426,14 +421,14 @@ async fn live_manager_password_case_changes_the_cached_client() {
     let secrets = live_with_reader(Arc::clone(&reader), None, Arc::default());
     let build = || build_from_live_environment(&wire, &secrets);
     let first = build().await.unwrap().unwrap();
-    wait_for_health(&first).await;
+    assert!(first.admin.ping(None).await.unwrap());
     reader
         .answers
         .lock()
         .unwrap()
         .insert("REDIS_PASSWORD".to_owned(), "FALSE".to_owned());
     let second = build().await.unwrap().unwrap();
-    wait_for_health(&second).await;
+    assert!(second.admin.ping(None).await.unwrap());
     assert_ne!(first.transport.cache_key, second.transport.cache_key);
     assert!(!Arc::ptr_eq(
         &first.transport.entry().unwrap(),

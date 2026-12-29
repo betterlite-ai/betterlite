@@ -8,16 +8,14 @@ use betterlite_redis::cache_primitives::version::parse_major_version;
 use betterlite_redis::list_operations::{RedisListOperations, RedisListOperationsSettings};
 use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_cache_admin::RedisAdminError;
-use betterlite_redis::redis_cache_admin::RedisAdminError::{SentinelDiscovery, StartupConnection};
-use betterlite_redis::redis_cache_admin::{RedisCacheAdmin, health::ping_commands};
+use betterlite_redis::redis_cache_admin::RedisCacheAdmin;
 use betterlite_redis::redis_cache_values::{RedisCacheValues, RedisCacheValuesSettings};
-use betterlite_redis::redis_client_reuse::error::{ClientReuseError, InitializationError};
+use betterlite_redis::redis_client_reuse::error::InitializationError;
 use betterlite_redis::redis_client_reuse::{
     breaker_gate::BreakerGate, service_event::ServiceEvent, service_hooks::ServiceHooks,
     transport::RedisTransport,
 };
 use betterlite_redis::redis_counters::RedisCounters;
-use betterlite_redis::redis_live_client::LiveClientError::NoSentinelMaster;
 use betterlite_router::redis_failure_policy::{RedisFailurePolicy, gate::PolicyGate};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use betterlite_secret_managers::secret_lookup::text_to_bool;
@@ -239,32 +237,14 @@ pub(super) fn assemble(
     }
 }
 
-pub(super) async fn setup_health_pings(cache: &RedisCache, probe: RedisTransport) {
-    // The transport owns the probe until shutdown. Other operations share its resolved target without waiting for PING.
-    let hooks = Arc::clone(&cache.hooks);
-    cache.transport.startup.lock().await.spawn(async move {
-        let error = match probe.async_client().await {
-            Ok(client) => {
-                let _reply = ping_commands(&client, hooks.as_ref(), None).await;
-                return;
-            }
-            Err(ClientReuseError::Initialization(_)) => return,
-            Err(ClientReuseError::Live(NoSentinelMaster { .. })) => SentinelDiscovery,
-            Err(_source) => StartupConnection,
+pub(super) async fn sync_startup_ping(transport: &mut RedisTransport, hooks: &dyn ServiceHooks) {
+    if let Err(error) = transport.sync_startup_ping().await {
+        let event = ServiceEvent {
+            call_type: "redis_sync_ping",
+            duration: Duration::ZERO,
+            key: None,
         };
-        failure(hooks.as_ref(), "async_ping", "Async", &error);
-    });
-    if let Err(error) = cache.transport.sync_startup_ping().await {
-        failure(cache.hooks.as_ref(), "redis_sync_ping", "Sync", &error);
+        tracing::error!(error = %error, "Error connecting to Sync Redis client");
+        hooks.failure(&event, &error);
     }
-}
-
-fn failure(hooks: &dyn ServiceHooks, kind: &'static str, target: &str, error: &RedisAdminError) {
-    let event = ServiceEvent {
-        call_type: kind,
-        duration: Duration::ZERO,
-        key: None,
-    };
-    tracing::error!(error = %error, "Error connecting to {target} Redis client");
-    hooks.failure(&event, error);
 }

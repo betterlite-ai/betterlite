@@ -1,8 +1,5 @@
 use std::sync::Arc;
-use std::sync::Mutex;
 
-use redis::cluster::NodeAddress;
-use redis::cluster_read_routing::{self as routing, ReadCandidates, ReadRoutingStrategy};
 use tokio::runtime::Handle;
 
 use super::connection_info;
@@ -12,32 +9,6 @@ use super::sentinel::{self, SentinelConnection};
 use super::{LiveAsyncClient, LiveClientError, LiveClientFactory, LiveEndpoint};
 use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::pool::PoolConfig;
-use crate::request_batch::lock;
-
-pub(crate) type Primary = Arc<Mutex<Option<NodeAddress>>>;
-
-#[derive(Clone)]
-pub(super) struct Discovery(pub Primary, pub bool);
-
-impl routing::ReadRoutingStrategyFactory for Discovery {
-    fn create_strategy(&self) -> Box<dyn ReadRoutingStrategy> {
-        Box::new(self.clone())
-    }
-}
-
-impl ReadRoutingStrategy for Discovery {
-    fn on_topology_changed(&self, topology: routing::ClusterTopology) {
-        let first = topology.shards().next();
-        *lock(&self.0) = first.map(|shard| shard.primary().clone());
-    }
-
-    fn route_read<'nodes>(&self, candidates: &ReadCandidates<'nodes>) -> &'nodes NodeAddress {
-        if let (false, ReadCandidates::AnyNode(nodes)) = (self.1, candidates) {
-            return nodes.primary();
-        }
-        routing::RandomReplicaStrategy.route_read(candidates)
-    }
-}
 
 impl LiveClientFactory {
     #[must_use]
@@ -52,17 +23,8 @@ impl LiveClientFactory {
         client: &RedisClient,
         pool: Option<&PoolConfig>,
     ) -> Result<LiveAsyncClient, LiveClientError> {
-        self.open(client, pool.map(|config| config.max_connections), None)
-            .await
-    }
-
-    pub(crate) async fn open(
-        &self,
-        client: &RedisClient,
-        pool_limit: Option<u64>,
-        primary: Option<&Primary>,
-    ) -> Result<LiveAsyncClient, LiveClientError> {
         let injected = self.credentials.as_ref();
+        let pool_limit = pool.map(|config| config.max_connections);
         match client {
             RedisClient::Direct(fields) => {
                 let source = credentials::required(injected, fields.needs_source())?;
@@ -78,20 +40,15 @@ impl LiveClientFactory {
                 let source = credentials::required(injected, record.needs_source())?;
                 let limit = connection_info::concurrency_limit(record.max_connections, pool_limit)?;
                 let owned = record.clone();
-                let mut plan = Handle::current()
+                let plan = Handle::current()
                     .spawn_blocking(move || plan_cluster(&owned, source, limit))
                     .await??;
-                plan.primary = primary.map(Arc::clone);
                 let connection = plan.client(None)?.get_async_connection().await?;
                 Ok(LiveAsyncClient::Cluster(connection))
             }
             RedisClient::Sentinel(record) => {
-                let needed = record.connection_kwargs.credential_provider
-                    || record
-                        .connection_kwargs
-                        .credential_provider_settings
-                        .is_some();
-                let source = credentials::required(injected, needed)?;
+                let source =
+                    credentials::required(injected, record.connection_kwargs.needs_source())?;
                 Ok(LiveAsyncClient::Sentinel(
                     SentinelConnection::open(record.clone(), source).await?,
                 ))

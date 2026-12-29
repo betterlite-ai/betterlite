@@ -6,14 +6,14 @@ deviations:
   - what: Concurrent callers share one cluster connection initialization. The dynamic_startup_nodes flag does not change redis-rs discovery or retries.
     why: The shared client serializes opening, and redis-rs governs topology refresh.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L868-L874
-  - what: Cluster publish uses driver routing, and subscribe uses an advertised primary from a successfully opened cluster.
+  - what: Cluster publish uses driver routing, and subscribe uses an advertised primary or the first seed if the primary probe fails.
     why: redis-rs exposes the live topology rather than redis-py's mutable startup node state.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L303
   - what: Health probes share the driver's max_connections budget with commands. At capacity, requests wait for a permit.
     why: redis-rs multiplexes requests on each node connection and enforces its own concurrency limit.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L871-L874
-  - what: Cluster discovery can succeed without COMMAND metadata in RESP2 and RESP3. Startup INFO uses a primary selected from the driver topology.
-    why: redis-rs uses its internal command table. Its read-routing hook reports topology and sends READONLY during the cluster handshake.
+  - what: Cluster discovery can succeed without COMMAND metadata in RESP2 and RESP3. Startup INFO uses a primary from the driver's PING replies or the first seed if that probe fails.
+    why: redis-rs uses its internal command table and sends READONLY during the handshake only when replica reads are enabled.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L705
   - what: A successful credential-free HELLO 3 reply is accepted even if its proto field differs from 3.
     why: redis-rs handles the protocol handshake and treats a non-error HELLO response as success.
@@ -26,5 +26,11 @@ deviations:
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L871-L874
   - what: Authenticated async cluster connections accept a successful HELLO 3 AUTH reply even if the server advertises proto=2.
     why: redis-rs treats a successful HELLO AUTH reply as success without inspecting the protocol field.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L871-L874
+  - what: Concurrent probes share a multiplexed connection even when max_connections allows more sockets. A stalled reply can delay later probes.
+    why: redis-rs multiplexes commands on the cached async client and manages connection health. Coordination startup does not schedule an async health task.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/caching/redis_cache.py#L680
+  - what: With read_from_replicas enabled, eligible reads go to a random replica when available and otherwise to the primary.
+    why: Replica selection follows redis-rs. The redis-py rotation starts with the primary and cycles through the replicas.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L871-L874
 kept_bugs: []

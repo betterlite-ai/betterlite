@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use redis::ProtocolVersion::{self, RESP3};
 use redis::aio::ConnectionManagerConfig;
 use redis::cluster::ClusterClient;
@@ -11,7 +9,6 @@ use socket2::TcpKeepalive;
 
 use super::connection_info::{self, Timeouts};
 use super::credentials::{RedisCredentials, SourceProvider};
-use super::open::{Discovery, Primary};
 use super::tls::{self, TlsSettings, TlsState};
 use super::{LiveClientError, LiveTarget};
 use crate::redis_client_factories::cluster::ClusterClient as ClusterRecord;
@@ -95,7 +92,6 @@ pub(crate) struct ClusterPlan {
     password: Option<SecretString>,
     socket_keepalive: bool,
     read_from_replicas: bool,
-    pub(super) primary: Option<Primary>,
     protocol: ProtocolVersion,
     retries: Option<u32>,
 }
@@ -131,10 +127,7 @@ impl ConnectionPlan for ClusterPlan {
             builder =
                 builder.tcp_settings(TcpSettings::default().set_keepalive(TcpKeepalive::new()));
         }
-        if let Some(primary) = &self.primary {
-            builder = builder
-                .read_routing_strategy(Discovery(Arc::clone(primary), self.read_from_replicas));
-        } else if self.read_from_replicas {
+        if self.read_from_replicas {
             builder = builder.read_routing_strategy(RandomReplicaStrategy);
         }
         if let Some(fetched) = credentials {
@@ -162,7 +155,7 @@ impl ConnectionPlan for ClusterPlan {
 
 fn protocol(value: Option<&PassthroughValue>) -> ProtocolVersion {
     match value {
-        Some(PassthroughValue::Text(text)) if text == "3" => RESP3,
+        Some(PassthroughValue::Text(text)) if text.trim() == "3" => RESP3,
         Some(PassthroughValue::Number(number)) if number.as_u64() == Some(3) => RESP3,
         _ => ProtocolVersion::default(),
     }
@@ -231,6 +224,13 @@ pub(crate) fn plan_url(
     })
 }
 
+fn retry_attempts(value: Option<&PassthroughValue>) -> Option<u32> {
+    let PassthroughValue::Number(count) = value? else {
+        return None;
+    };
+    u32::try_from(count.as_u64()?).ok()
+}
+
 pub(crate) fn plan_cluster(
     record: &ClusterRecord,
     source: Option<SourceProvider>,
@@ -256,14 +256,8 @@ pub(crate) fn plan_cluster(
     };
     Ok(ClusterPlan {
         nodes,
-        primary: None,
         protocol: protocol(options.get("url_resp").or_else(|| options.get("protocol"))),
-        retries: match options.get(RETRY_ATTEMPTS) {
-            Some(PassthroughValue::Number(count)) => {
-                count.as_u64().and_then(|value| u32::try_from(value).ok())
-            }
-            _ => None,
-        },
+        retries: retry_attempts(options.get(RETRY_ATTEMPTS)),
         tls: tls_settings,
         timeouts,
         limit,

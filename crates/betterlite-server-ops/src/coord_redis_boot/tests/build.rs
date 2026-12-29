@@ -164,7 +164,7 @@ async fn withhold_auth_reply(listener: &TcpListener) {
 }
 
 #[tokio::test]
-async fn build_usage_redis_closes_stalled_info_and_both_ping_connections() {
+async fn build_usage_redis_closes_stalled_info_and_sync_ping_connections() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let block = params(&format!(
@@ -175,11 +175,7 @@ async fn build_usage_redis_closes_stalled_info_and_both_ping_connections() {
     let build = build_usage_redis(&block, &wire, &secrets);
     let stalled = async {
         withhold_auth_reply(&listener).await;
-        join(
-            withhold_auth_reply(&listener),
-            withhold_auth_reply(&listener),
-        )
-        .await;
+        withhold_auth_reply(&listener).await;
     };
     let (cache, ()) = timeout(Duration::from_secs(2), join(build, stalled))
         .await

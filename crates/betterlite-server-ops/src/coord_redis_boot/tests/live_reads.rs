@@ -37,11 +37,12 @@ use tracing::Level;
 use self::node::{await_command, redis_node};
 use super::support::{
     PingFailures, PingOutcome, RecordingCaches, RecordingProbe, block, capture_async_logs,
-    environment, messages, params, settings, wait_for_health, warmed_usage_redis, wiring,
+    environment, messages, params, settings, warmed_usage_redis, wiring,
 };
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::{
-    build_from_live_environment, client_environment, inferred_request, usage_reads,
+    build_from_live_environment, build_usage_redis, client_environment, inferred_request,
+    usage_reads,
 };
 use crate::coord_redis_boot::env_refs::ReferenceRead;
 use crate::coord_redis_boot::error::CoordRedisError;
@@ -320,12 +321,12 @@ async fn live_usage_copy_keeps_the_manager_selected_cluster_nodes() {
     assert_eq!(reader.reads.lock().unwrap().as_slice(), [name]);
 }
 
-async fn assert_build_deadline<F, T>(listener: TcpListener, build: F)
+async fn assert_build_deadline<F, T>(listener: TcpListener, build: F, handshake: &str)
 where
     F: Future<Output = Result<T, CoordRedisError>>,
 {
     let seed = async {
-        let mut connection = await_command(&listener, "READONLY").await;
+        let mut connection = await_command(&listener, handshake).await;
         let mut workers = JoinSet::new();
         workers.spawn_blocking(|| {});
         timeout(Duration::from_millis(300), workers.join_next())
@@ -369,7 +370,7 @@ fn live_cluster_build_times_out_when_the_handshake_goes_unanswered(#[case] repli
         let secrets = live_with_reader(manager(&[]), None, Arc::default());
         let wire = wiring();
         let build = warmed_usage_redis(&config, &wire, &secrets);
-        assert_build_deadline(listener, build).await;
+        assert_build_deadline(listener, build, if replicas { "READONLY" } else { "PING" }).await;
     });
 }
 
@@ -394,7 +395,7 @@ async fn live_buffer_propagates_the_manager_connect_timeout() {
     let config = settings(r#"{"general_settings":{"use_redis_transaction_buffer":true}}"#);
     let wire = wiring();
     let build = buffer_redis(&config.general_settings, None, &wire, &secrets);
-    assert_build_deadline(listener, build).await;
+    assert_build_deadline(listener, build, "PING").await;
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
         [
@@ -517,11 +518,11 @@ async fn live_standalone_health_failure_keeps_the_configured_client() {
     let config = params(&format!(r#"{{"host":"127.0.0.1","port":{port}}}"#));
     let secrets = live_with_reader(manager(&[]), None, Arc::default());
     let wire = wiring();
-    let (result, lines) = capture_async_logs(warmed_usage_redis(&config, &wire, &secrets)).await;
+    let (result, lines) = capture_async_logs(build_usage_redis(&config, &wire, &secrets)).await;
     let cache = result.unwrap();
     assert_eq!(cache.redis_major_version, wire.default_major_version);
     let diagnostics = messages(&lines, Level::ERROR);
-    assert_eq!(diagnostics.len(), 2);
+    assert_eq!(diagnostics.len(), 1);
     assert!(diagnostics.iter().all(
         |message| message.contains("Redis startup connection failed")
             && !message.contains("NoSentinelMaster")
@@ -731,7 +732,7 @@ async fn live_fallback_resolves_inferred_kwargs_through_the_manager() {
         .await
         .unwrap()
         .unwrap();
-    wait_for_health(&cache).await;
+    let _reply = cache.admin.ping(None).await;
     let connection = &cache.transport.settings;
     assert_eq!(connection.host.as_deref(), Some("127.0.0.1"));
     assert_eq!(connection.port, Some(i64::from(port)));

@@ -18,7 +18,8 @@ use tokio::time::timeout;
 use tokio_util::codec::Framed;
 
 use super::{
-    Rotation, answer_held_ping, await_command, repeat_slots, rotation, seeds, working_cluster,
+    Rotation, answer_held_ping, await_command, concurrent_pings, repeat_slots, rotation, seeds,
+    working_cluster,
 };
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::{REDIS_CLUSTER_NODES, build_usage_redis};
@@ -26,8 +27,7 @@ use crate::coord_redis_boot::init::{AdminPing, buffer_redis, init_env_fallback};
 use crate::coord_redis_boot::settings::CoordinationLitellmSettings;
 use crate::coord_redis_boot::tests::live_reads::node::{INFO, answer_slots, redis_node};
 use crate::coord_redis_boot::tests::support::{
-    RecordingCaches, environment, live, params, settings, wait_for_health, warmed_usage_redis,
-    wiring,
+    RecordingCaches, environment, live, params, settings, warmed_usage_redis, wiring,
 };
 
 async fn rotated_health_pool(limit: u16) -> (JoinSet<()>, TcpListener, LiveSecrets, Arc<Rotation>) {
@@ -53,27 +53,34 @@ async fn rotated_health_pool(limit: u16) -> (JoinSet<()>, TcpListener, LiveSecre
 #[case::one(1)]
 #[case::spare(2)]
 #[tokio::test]
-async fn live_buffer_returns_while_rotated_health_ping_is_outstanding(#[case] limit: u16) {
+async fn live_buffer_opens_the_rotated_pool_only_on_demand(#[case] limit: u16) {
     let (mut tasks, listener, secrets, reader) = rotated_health_pool(limit).await;
     let config = settings(r#"{"general_settings":{"use_redis_transaction_buffer":true}}"#);
     let wire = wiring();
     let build = buffer_redis(&config.general_settings, None, &wire, &secrets);
-    let started = join(build, await_command(&listener, "PING"));
-    let (result, held) = timeout(Duration::from_secs(2), started).await.unwrap();
-    let cache = result.unwrap().unwrap();
-    assert_eq!(cache.redis_major_version, 8);
-    assert_eq!(reader.reads.lock().unwrap().len(), 4);
-    let answer = answer_concurrent_pings(held, limit);
-    let (pong, ()) = timeout(Duration::from_secs(2), join(cache.admin.ping(None), answer))
+    let cache = timeout(Duration::from_secs(2), build)
         .await
+        .unwrap()
+        .unwrap()
         .unwrap();
-    assert!(pong.unwrap());
-    wait_for_health(&cache).await;
+    assert_eq!(cache.redis_major_version, 8);
+    assert_eq!(reader.reads.lock().unwrap().len(), 2);
+    let answer = async {
+        let held = await_command(&listener, "PING").await;
+        answer_concurrent_pings(held, limit).await;
+    };
+    timeout(
+        Duration::from_secs(2),
+        join(concurrent_pings(&cache), answer),
+    )
+    .await
+    .unwrap();
+    assert_eq!(reader.reads.lock().unwrap().len(), 4);
     tasks.shutdown().await;
 }
 
 #[tokio::test]
-async fn live_fallback_attaches_during_stalled_health_ping() {
+async fn live_fallback_attaches_after_one_explicit_ping() {
     let (mut tasks, listener, secrets, reader) = rotated_health_pool(2).await;
     let caches = RecordingCaches::default();
     let attach = UsageAttach {
@@ -84,14 +91,17 @@ async fn live_fallback_attaches_during_stalled_health_ping() {
     let wire = wiring();
     let fallback = init_env_fallback(&config, &wire, &secrets, &AdminPing, &attach);
     let serve = async {
-        let held = await_command(&listener, "PING").await;
-        answer_concurrent_pings(held, 2).await;
+        let mut held = await_command(&listener, "PING").await;
+        held.send(b"+PONG\r\n".to_vec()).await.unwrap();
+        held
     };
-    let (cache, ()) = timeout(Duration::from_secs(3), join(fallback, serve))
+    let (cache, mut held) = timeout(Duration::from_secs(3), join(fallback, serve))
         .await
         .unwrap();
     let cache = cache.unwrap();
-    wait_for_health(&cache).await;
+    timeout(Duration::from_millis(100), held.next())
+        .await
+        .unwrap_err();
     assert!(Arc::ptr_eq(&cache, &caches.spend.caches()[0]));
     assert_eq!(reader.reads.lock().unwrap().len(), 4);
     tasks.shutdown().await;
@@ -101,7 +111,7 @@ async fn live_fallback_attaches_during_stalled_health_ping() {
 #[case::one(1)]
 #[case::spare(2)]
 #[tokio::test]
-async fn live_cluster_health_shares_command_capacity(#[case] limit: u16) {
+async fn live_cluster_probes_share_command_capacity(#[case] limit: u16) {
     let (mut tasks, port) = working_cluster().await;
     let seed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let destination = seed.local_addr().unwrap().port();
@@ -116,25 +126,21 @@ async fn live_cluster_health_shares_command_capacity(#[case] limit: u16) {
         r#"{{"host":"127.0.0.1","socket_timeout":5,"max_connections":{limit},"dynamic_startup_nodes":false}}"#
     ));
     let wire = wiring();
-    let build = build_usage_redis(&config, &wire, &secrets);
+    let cache = build_usage_redis(&config, &wire, &secrets).await.unwrap();
     let serve = async {
         let mut connection = negotiated(&seed, None, None).await;
         advertise_primary(&mut connection, destination).await;
         answer_held_ping(&mut connection).await;
         let frame = connection.next().await.unwrap().unwrap();
         assert_eq!(from_redis_value::<Vec<String>>(frame).unwrap(), ["PING"]);
-        connection
+        answer_concurrent_pings(connection, limit).await;
     };
-    let (cache, held) = timeout(Duration::from_secs(2), join(build, serve))
-        .await
-        .unwrap();
-    let cache = cache.unwrap();
-    let answer = answer_concurrent_pings(held, limit);
-    let (pong, ()) = timeout(Duration::from_secs(2), join(cache.admin.ping(None), answer))
-        .await
-        .unwrap();
-    assert!(pong.unwrap());
-    wait_for_health(&cache).await;
+    timeout(
+        Duration::from_secs(2),
+        join(concurrent_pings(&cache), serve),
+    )
+    .await
+    .unwrap();
     assert_eq!(reader.reads.lock().unwrap().len(), 6);
     tasks.shutdown().await;
 }
@@ -153,20 +159,16 @@ async fn live_fixed_seeds_share_in_flight_discovery() {
     );
     let config = params(r#"{"host":"127.0.0.1","dynamic_startup_nodes":false}"#);
     let wire = wiring();
-    let build = build_usage_redis(&config, &wire, &secrets);
-    let discovery = async {
-        let mut connection = negotiated(&seed, None, None).await;
+    let cache = build_usage_redis(&config, &wire, &secrets).await.unwrap();
+    let serve = async {
+        let mut held = negotiated(&seed, None, None).await;
         assert_eq!(
-            next_cluster_command(&mut connection).await.unwrap(),
+            next_cluster_command(&mut held).await.unwrap(),
             ["CLUSTER", "SLOTS"]
         );
-        connection
-    };
-    let (result, mut held) = timeout(Duration::from_secs(2), join(build, discovery))
-        .await
-        .unwrap();
-    let cache = result.unwrap();
-    let serve = async {
+        timeout(Duration::from_millis(100), seed.accept())
+            .await
+            .unwrap_err();
         let slots =
             format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{destination}\r\n");
         held.send(slots.into_bytes()).await.unwrap();
@@ -174,11 +176,12 @@ async fn live_fixed_seeds_share_in_flight_discovery() {
         answer_held_ping(&mut held).await;
         answer_held_ping(&mut held).await;
     };
-    let (pong, ()) = timeout(Duration::from_secs(2), join(cache.admin.ping(None), serve))
-        .await
-        .unwrap();
-    assert!(pong.unwrap());
-    wait_for_health(&cache).await;
+    timeout(
+        Duration::from_secs(2),
+        join(concurrent_pings(&cache), serve),
+    )
+    .await
+    .unwrap();
     assert_eq!(reader.reads.lock().unwrap().len(), 6);
     tasks.shutdown().await;
 }
@@ -211,10 +214,10 @@ async fn live_buffer_survives_a_stalled_ping_after_discovery() {
         let mut connection = negotiated(&seed, None, None).await;
         advertise_primary(&mut connection, port).await;
         answer_held_ping(&mut connection).await;
-        let mut info = await_command(&seed, "INFO").await;
-        info.send(INFO.to_vec()).await.unwrap();
         let frame = connection.next().await.unwrap().unwrap();
         assert_eq!(from_redis_value::<Vec<String>>(frame).unwrap(), ["PING"]);
+        let mut info = await_command(&seed, "INFO").await;
+        info.send(INFO.to_vec()).await.unwrap();
         connection
     };
     let build = buffer_redis(&config.general_settings, None, &wire, &secrets);
@@ -317,6 +320,7 @@ async fn live_cluster_url_negotiates_resp3_before_discovery(
 #[case::resp3(r#","protocol":3"#, None, Some(3), None)]
 #[case::omitted("", None, None, None)]
 #[case::padded_environment("", Some("03"), None, None)]
+#[case::whitespace_environment("", Some(" 3 "), Some(3), None)]
 #[case::unsupported(r#","protocol":4"#, None, None, None)]
 #[case::authenticated_mismatch(
     r#","protocol":3,"password":"test-only""#,
@@ -347,10 +351,8 @@ async fn live_cluster_driver_uses_protocol_and_retry_limit(
     let wire = wiring();
     let query = async {
         let client = wire.factory.open_async(&record, None).await.unwrap();
-        let error = client
-            .query::<String>(cmd("GET").arg("entry"))
-            .await
-            .unwrap_err();
+        let mut get = cmd("GET");
+        let error = client.query::<String>(get.arg("entry")).await.unwrap_err();
         assert!(
             matches!(error, LiveClientError::Redis(source) if source.code() == Some("TRYAGAIN"))
         );
@@ -372,7 +374,7 @@ async fn live_cluster_driver_uses_protocol_and_retry_limit(
 #[case::primary(false, "primary")]
 #[case::replica(true, "OK")]
 #[tokio::test]
-async fn live_cluster_routes_reads_with_topology_observation(
+async fn live_cluster_routes_reads_with_the_driver(
     #[case] read_from_replicas: bool,
     #[case] expected: &str,
 ) {
@@ -405,13 +407,8 @@ async fn live_cluster_routes_reads_with_topology_observation(
     let read = async {
         let cache = warmed_usage_redis(&config, &wire, &secrets).await.unwrap();
         let client = cache.transport.async_client().await.unwrap();
-        assert_eq!(
-            client
-                .query::<String>(cmd("GET").arg("entry"))
-                .await
-                .unwrap(),
-            expected
-        );
+        let reply: String = client.query(cmd("GET").arg("entry")).await.unwrap();
+        assert_eq!(reply, expected);
     };
     timeout(Duration::from_secs(3), read).await.unwrap();
     tasks.shutdown().await;

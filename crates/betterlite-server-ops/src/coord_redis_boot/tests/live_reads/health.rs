@@ -17,10 +17,11 @@ use tracing::Level;
 use super::manager;
 use super::node::{redis_node, stall_startup_pings};
 use crate::coord_redis_boot::attach::UsageAttach;
+use crate::coord_redis_boot::build::build_usage_redis;
 use crate::coord_redis_boot::init::{AdminPing, init_env_fallback};
 use crate::coord_redis_boot::settings::CoordinationLitellmSettings;
 use crate::coord_redis_boot::tests::support::{
-    PingFailures, RecordingCaches, capture_async_logs, messages, params, warmed_usage_redis, wiring,
+    PingFailures, RecordingCaches, capture_async_logs, messages, params, wiring,
 };
 use crate::redis_cache_wiring::build::RedisCacheWiring;
 
@@ -75,24 +76,19 @@ async fn live_startup_hides_the_manager_service_name_on_failed_sentinel_discover
     let reader = manager(&[(key, service)]);
     let secrets = live_with_reader(reader, Some(vec![key.to_owned()]), Arc::default());
     let (wire, failures) = recording_wiring();
-    let (result, lines) = capture_async_logs(warmed_usage_redis(&config, &wire, &secrets)).await;
+    let (result, lines) = capture_async_logs(build_usage_redis(&config, &wire, &secrets)).await;
     let cache = result.unwrap();
     assert_eq!(
         cache.transport.settings.service_name.as_deref(),
         Some(service)
     );
     let diagnostic = "Redis startup connection failed (NoSentinelMaster)";
-    let mut events = failures.0.lock().unwrap().clone();
-    events.sort_unstable();
     assert_eq!(
-        events,
-        [
-            ("async_ping", diagnostic.to_owned()),
-            ("redis_sync_ping", diagnostic.to_owned()),
-        ]
+        failures.0.lock().unwrap().as_slice(),
+        [("redis_sync_ping", diagnostic.to_owned())]
     );
     let errors = messages(&lines, Level::ERROR);
-    assert_eq!(errors.len(), 2);
+    assert_eq!(errors.len(), 1);
     assert!(errors.iter().all(|message| message.contains(diagnostic)));
     assert!(lines.iter().all(|line| !line.message.contains(service)));
 }
@@ -124,14 +120,11 @@ async fn live_sentinel_retry_hides_the_service_from_fallback_and_hooks() {
     .await;
     assert!(cache.is_none());
     assert!(caches.calls().is_empty());
-    assert!(
-        messages(&lines, Level::WARN)
-            .iter()
-            .any(|line| line.contains("not reachable"))
-    );
+    let warnings = messages(&lines, Level::WARN);
+    assert!(warnings.iter().any(|line| line.contains("not reachable")));
     assert!(lines.iter().all(|line| !line.message.contains(service)));
     let events = failures.0.lock().unwrap();
-    assert_eq!(events.len(), 3);
+    assert_eq!(events.len(), 2);
     assert!(
         events
             .iter()
@@ -176,7 +169,7 @@ async fn live_fallback_attaches_when_each_startup_ping_fits_the_response_timeout
 }
 
 #[tokio::test]
-async fn live_fallback_handles_late_startup_replies_on_the_shared_connection() {
+async fn live_fallback_attaches_after_sync_ping_timeout() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let startup = attached_fallback_failures(port);
@@ -186,9 +179,7 @@ async fn live_fallback_handles_late_startup_replies_on_the_shared_connection() {
     )
     .await
     .expect("the fallback PING gets its own reply");
-    let mut events = failures.0.lock().unwrap();
-    events.sort_unstable();
-    assert_eq!(events.len(), 2);
-    assert_eq!(events[0].0, "async_ping");
-    assert_eq!(events[1].0, "redis_sync_ping");
+    let events = failures.0.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, "redis_sync_ping");
 }

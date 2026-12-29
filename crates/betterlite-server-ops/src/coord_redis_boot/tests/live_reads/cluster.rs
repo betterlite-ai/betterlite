@@ -10,6 +10,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_factories::RedisClient;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
@@ -45,8 +46,8 @@ use crate::coord_redis_boot::init::{buffer_redis, init_env_fallback};
 use crate::coord_redis_boot::settings::CoordinationLitellmSettings;
 use crate::coord_redis_boot::tests::support::{
     PingFailures, PingOutcome, RecordingCaches, RecordingProbe, capture_async_logs,
-    connection_verdict, environment, messages, params, settings, target, wait_for_health,
-    warmed_usage_redis, wiring,
+    connection_verdict, environment, messages, params, settings, target, warmed_usage_redis,
+    wiring,
 };
 
 struct Rotation {
@@ -172,10 +173,7 @@ async fn live_rotation_reuses_the_shared_client_until_eviction() {
     current.admin.ping(None).await.unwrap_err();
     assert_eq!(reads(), [REDIS_CLUSTER_NODES; 6]);
     fill_store(&current.transport, "second", 200).await;
-    let ping = || current.admin.ping(None);
-    let (left, right) = join(ping(), ping()).await;
-    assert!(left.unwrap());
-    assert!(right.unwrap());
+    concurrent_pings(&current).await;
     current.transport.pubsub_client().await.unwrap();
     assert_eq!(reads(), [REDIS_CLUSTER_NODES; 8]);
     tasks.shutdown().await;
@@ -188,16 +186,7 @@ async fn live_empty_async_seeds() {
     let empty = Some("[]");
     let (secrets, reader) = rotation(
         REDIS_CLUSTER_NODES,
-        &[
-            None,
-            Some(&first),
-            Some(&first),
-            empty,
-            empty,
-            empty,
-            empty,
-            empty,
-        ],
+        &[None, Some(&first), Some(&first), empty, empty, empty],
     );
     let direct = RedisFixture::start().await.unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -216,7 +205,7 @@ async fn live_empty_async_seeds() {
     assert!(bridge.is_empty());
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
-        [REDIS_CLUSTER_NODES; 8]
+        [REDIS_CLUSTER_NODES; 6]
     );
     tasks.shutdown().await;
 }
@@ -336,10 +325,7 @@ async fn live_client_read_overrides_a_working_pool() {
     let cache = warmed_usage_redis(&params(&direct), &wire, &secrets)
         .await
         .unwrap();
-    assert_eq!(
-        failures.0.lock().unwrap().as_slice(),
-        [("async_ping", "Redis startup connection failed".to_owned())]
-    );
+    assert_eq!(failures.0.lock().unwrap()[0].0, "async_ping");
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),
         [REDIS_CLUSTER_NODES; 5]
@@ -717,7 +703,7 @@ async fn live_manager_only_empty_nodes_survive_until_the_sync_recheck() {
         .await
         .unwrap()
         .unwrap();
-    wait_for_health(&cache).await;
+    assert!(cache.admin.ping(None).await.unwrap());
     assert_eq!(cache.transport.family, RedisCacheFamily::Standalone);
     assert!(target(&cache).pool.is_none());
     assert_eq!(cache.redis_major_version, 8);
@@ -767,7 +753,7 @@ async fn live_buffer_survives_bad_async_nodes_and_retries_initialization(
         .await
         .unwrap()
         .unwrap();
-    wait_for_health(&cache).await;
+    cache.admin.ping(None).await.unwrap_err();
     assert_eq!(reader.reads.lock().unwrap().len(), reads);
     assert_eq!(cache.redis_major_version, 8);
     assert!(failures.0.lock().unwrap().is_empty());
@@ -849,6 +835,12 @@ async fn live_invalid_sync_url_stops_before_constructor_pool() {
     assert_eq!(reader.reads.lock().unwrap().as_slice(), [name]);
 }
 
+async fn concurrent_pings(cache: &RedisCache) {
+    let (first, second) = join(cache.admin.ping(None), cache.admin.ping(None)).await;
+    assert!(first.unwrap());
+    assert!(second.unwrap());
+}
+
 async fn answer_held_ping(held: &mut Framed<TcpStream, ValueCodec>) {
     let frame = held.next().await.unwrap().unwrap();
     assert_eq!(from_redis_value::<Vec<String>>(frame).unwrap(), ["PING"]);
@@ -881,7 +873,6 @@ async fn live_warm_cache_pings_the_held_socket_without_reconnecting() {
         let mut held = await_command(&listener, "PING").await;
         held.send(b"+PONG\r\n".to_vec()).await.unwrap();
         answer_held_ping(&mut held).await;
-        // The second constructor's health probe and the caller's PING must share this socket.
         answer_held_ping(&mut held).await;
         answer_held_ping(&mut held).await;
     };

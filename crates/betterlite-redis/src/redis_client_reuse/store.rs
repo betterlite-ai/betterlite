@@ -11,7 +11,6 @@ use super::transport::RedisTransport;
 use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::pool::PoolConfig;
 use crate::redis_connection_settings::model::settings::RedisConnectionSettings;
-use crate::redis_live_client::open::Primary;
 use crate::redis_live_client::{LiveAsyncClient, LiveClientFactory};
 use crate::request_batch::lock;
 
@@ -32,7 +31,6 @@ pub trait ClientInitializer: Send + Sync {
 #[derive(Clone, Default)]
 pub struct ClientEntry {
     pub target: Arc<OnceCell<AsyncTarget>>,
-    pub(super) primary: Primary,
     pub connection: Arc<OnceCell<LiveAsyncClient>>,
 }
 
@@ -55,11 +53,10 @@ impl ClientEntry {
                 Ok::<_, ClientReuseError>(client)
             })
             .await?;
-        let limit = target.pool.as_ref().map(|pool| pool.max_connections);
         let factory = &transport.factory;
         let held = self
             .connection
-            .get_or_try_init(|| factory.open(&target.record, limit, Some(&self.primary)))
+            .get_or_try_init(|| factory.open_async(&target.record, target.pool.as_ref()))
             .await?;
         Ok((held.clone(), &target.record))
     }
