@@ -16,7 +16,24 @@ use rstest::rstest;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use super::{DEFAULT_CONTENT, MAX_MOCK_CHOICES, MockPricing, response, supplied_chunk};
+use super::{
+    DEFAULT_CONTENT, MAX_MOCK_CHOICES, MockPricing, response, stream_usage, supplied_chunk,
+};
+
+#[tokio::test]
+async fn supplied_usage_counts_the_delta_with_reserved_input() {
+    let chunks = serde_json::from_str(
+        r#"[{"id":"sample","model":"gpt-4o","choices":[{"index":0,
+             "delta":{"role":"assistant","content":"litellm.RateLimitError"}}]}]"#,
+    )
+    .unwrap();
+    let messages = serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
+    let usage = stream_usage(chunks, messages, Some(42)).await.unwrap();
+    assert_eq!(usage.prompt_tokens, 42);
+    assert_eq!(usage.completion_tokens, 7);
+    assert_eq!(usage.total_tokens, 49);
+    assert!(usage.cost.is_some());
+}
 
 #[test]
 fn supplied_mock_uses_catalog_pricing() {
@@ -41,7 +58,7 @@ fn supplied_mock_uses_catalog_pricing() {
 fn supplied_delta_bypasses_text_errors() {
     let input = serde_json::from_str(r#"{
         "id":"given","model":"custom","object":"chat.completion.chunk",
-        "system_fingerprint":"fp","created":2,
+        "system_fingerprint":"fp","created":2,"usage":{"prompt_tokens":2},
         "choices":[{"index":3,"delta":{"content":"litellm.RateLimitError"},"finish_reason":"length"}]
     }"#).unwrap();
     let mut wrapper = StreamWrapper::new(
@@ -61,6 +78,7 @@ fn supplied_delta_bypasses_text_errors() {
     let chunk = supplied_chunk(&mut wrapper, input, false).unwrap().unwrap();
     assert_eq!(chunk.id, "given");
     assert_eq!(chunk.model, "gpt-4o");
+    assert!(chunk.hidden_params.contains_key("usage"));
     assert_eq!(chunk.created, 21);
     assert_eq!(chunk.choices.len(), 1);
     let choice = &chunk.choices[0];

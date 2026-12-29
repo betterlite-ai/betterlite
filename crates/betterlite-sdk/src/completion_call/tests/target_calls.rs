@@ -1,9 +1,11 @@
+use std::error::Error as _;
 use std::time::Duration;
 
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_error::error::class_message;
 use betterlite_http::error::HttpError;
 use betterlite_models::decisions::Json;
+use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::stream_chunk_shaping::records::{StreamChoice, StreamChunk, StreamDelta};
 use betterlite_streaming::stream_chunk_shaping::usage_totals::resolve_provider_reported_cost;
 use rust_decimal::Decimal;
@@ -384,15 +386,30 @@ async fn supplied_usage_moves_to_the_last_chunk() {
 #[tokio::test]
 async fn supplied_finish_error_names_the_cause() {
     let harness = Harness::new();
-    let call = supplied_request(json(
+    let target = harness.target();
+    let mut prepared = streaming_call();
+    prepared.kwargs = supplied_request(json(
         r#"{
         "object":"chat.completion.chunk","id":"sample",
         "choices":[{"index":0,"delta":{},"finish_reason":"error"}]
     }"#,
     ));
-    let error = harness.target().call(call, None).await.unwrap_err();
-    assert_eq!(class_status(&error.class), Some(400));
-    assert!(class_message(&error.class).contains("finish_reason: error"));
+    let call = MockCall {
+        call: prepared,
+        acompletion: false,
+        mock_delay: None,
+        prompt_tokens: None,
+    };
+    let error = Box::pin(target.run(PreparedCompletion::Mock(call), &target, false, None))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error.source().unwrap().downcast_ref::<ProviderChunkError>(),
+        Some(ProviderChunkError::FinishReasonError { provider }) if provider == "openai"
+    ));
+    let mapped = into_call_error(&error, "gpt-4o", "openai", &target.redactor);
+    assert_eq!(class_status(&mapped.class), Some(400));
+    assert!(class_message(&mapped.class).contains("finish_reason: error"));
 }
 
 #[tokio::test]
@@ -541,6 +558,7 @@ async fn supplied_chunk_byte_limit_is_inclusive() {
     harness.stream_bytes = harness.stream_bytes.checked_sub(1).unwrap();
     let error = harness.target().call(call, None).await.unwrap_err();
     assert_eq!(class_status(&error.class), Some(400));
+    assert!(class_message(&error.class).contains("byte limit"));
 }
 
 fn many_choices(count: usize) -> RequestMap {

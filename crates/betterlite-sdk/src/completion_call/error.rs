@@ -14,6 +14,8 @@ use betterlite_http::error::HttpError;
 use betterlite_models::resolution::ResolutionError;
 use betterlite_openai::chat::{RequestError, execution::ChatError};
 use betterlite_redact::secret::Redactor;
+use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
+use betterlite_streaming::provider_chunk_decode::wrapper::WrapperError;
 use thiserror::Error;
 use tokio::task::JoinError;
 #[derive(Debug, Error)]
@@ -34,6 +36,14 @@ pub enum CompletionCallError {
     Agentic(#[from] AgenticLoopError),
     #[error(transparent)]
     Mock(#[from] MockError),
+    #[error("invalid mock_response stream: {0}")]
+    MockStream(#[source] ProviderChunkError),
+    #[error("the mock_response chunk exceeds the {limit} byte limit: {source}")]
+    MockChunkBytes {
+        limit: usize,
+        #[source]
+        source: serde_json::Error,
+    },
     #[error(transparent)]
     Resolution(#[from] ResolutionError),
     #[error(transparent)]
@@ -73,6 +83,14 @@ pub enum CompletionCallError {
     TooManyDeployments { count: usize, maximum: usize },
     #[error("the {field} value is not valid here")]
     Field { field: &'static str },
+}
+impl From<WrapperError> for CompletionCallError {
+    fn from(error: WrapperError) -> Self {
+        match error {
+            WrapperError::Usage(source) => Self::Body(source),
+            WrapperError::Chunk(source) => Self::MockStream(source),
+        }
+    }
 }
 #[must_use]
 pub fn into_call_error(
@@ -157,6 +175,8 @@ fn status_of(error: &CompletionCallError) -> Option<u16> {
         CompletionCallError::Request(_)
         | CompletionCallError::ChatRequest(_)
         | CompletionCallError::Field { .. }
+        | CompletionCallError::MockStream(_)
+        | CompletionCallError::MockChunkBytes { .. }
         | CompletionCallError::MissingMock
         | CompletionCallError::TooManyDeployments { .. }
         | CompletionCallError::NoMcpLoop => Some(400),
