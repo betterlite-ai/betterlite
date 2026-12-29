@@ -39,6 +39,7 @@ description: |-
   1000 lines and settings.py and endpoint_table.py are at 300 each.
 scope:
   paths:
+    - "crates/betterlite-python/python/betterlite/_router/deployments.py"
     - "crates/betterlite-python/tests/test_router_text_stream.py"
     - "crates/betterlite-python/tests/test_router_ptu.py"
     - "crates/betterlite-python/tests/test_router_endpoints.py"
