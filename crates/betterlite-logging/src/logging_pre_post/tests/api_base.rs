@@ -146,7 +146,7 @@ fn redacts_credentials(#[case] api_base: &str, #[case] expected: &str) {
 
 #[test]
 fn masks_deeply_nested_query() {
-    let redirects = "next=/v1?".repeat(16_384);
+    let redirects = "next=/v1?".repeat(0x4000);
     let base = format!("https://h/?{redirects}Signature=abcd&region=eu");
     assert_eq!(
         mask_api_base(&base),
