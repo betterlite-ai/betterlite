@@ -232,6 +232,8 @@ async fn exhaustion_uses_only_the_named_groups_shortest_cooldown() {
     assert_eq!(headers["retry-after"], "29");
     let envelope: JsonValue = serde_json::from_slice(&answer).unwrap();
     assert_eq!(envelope["error"]["type"], "all_deployments_in_cooldown");
+    let message = envelope["error"]["message"].as_str().unwrap();
+    assert!(message.contains("other"), "{message}");
 }
 
 #[rstest]
