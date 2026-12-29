@@ -27,6 +27,9 @@ description: >-
   still receives the closing chunk without recording a deployment success.
 scope:
   paths:
+    - "crates/betterlite-router-ports/src/completion_ports/fallback_helpers.rs"
+    - "crates/betterlite-python/src/router_call/endpoints.rs"
+    - "crates/betterlite-openai/src/text_completion_execution/http.rs"
     - crates/betterlite-python/src/router_call/endpoints/provider/text_stream.rs
     - crates/betterlite-python/src/router_call/endpoints/provider/response_usage.rs
     - crates/betterlite-python/src/router_call/endpoints/tests/text_stream.rs
