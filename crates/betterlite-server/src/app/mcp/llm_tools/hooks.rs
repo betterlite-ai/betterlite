@@ -81,7 +81,7 @@ pub(super) fn dispatch_error(error: DispatchError<RestAccessError>) -> Failure {
     }
 }
 
-fn blocked(guardrail: &str, error: &Failure) -> Hook {
+pub(super) fn blocked(guardrail: &str, error: &Failure) -> Hook {
     let guardrail_name = Some(guardrail.to_owned());
     if let Failure::Pii { entity, .. } = error {
         let detected = ("entity_type".to_owned(), serde_json::json!(entity));
@@ -99,24 +99,4 @@ fn blocked(guardrail: &str, error: &Failure) -> Hook {
         status: 400,
         blocked_content: true,
     }
-}
-
-pub(super) fn failure_hook(error: &Failure) -> Hook {
-    let status = match error {
-        Failure::Http { status } => *status,
-        Failure::Timeout { .. } => 504,
-        Failure::ArgumentType => 400,
-        Failure::UnofferedTool => 403,
-        Failure::Pii { guardrail, .. } | Failure::Guardrail { guardrail } => {
-            return blocked(guardrail, error);
-        }
-        Failure::Metadata { .. }
-        | Failure::Principal(_)
-        | Failure::Limit(_)
-        | Failure::Selection(_)
-        | Failure::Transport { .. }
-        | Failure::Logging => return Hook::Other(error.to_string()),
-    };
-    let detail = error.to_string();
-    Hook::Http { status, detail }
 }

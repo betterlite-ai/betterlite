@@ -1,30 +1,45 @@
-use super::{Record, boot, logging_wiring, post_gateway};
+use super::{
+    McpLlmTools, McpState, Record, RecordingProxyHooks, UserAPIKeyAuth, boot, caller,
+    install_hooks_service, logging_wiring, post_gateway, proxy_logging,
+};
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use async_trait::async_trait;
+use betterlite_core::api::{
+    request_principal_metadata::PrincipalFacts,
+    responses_mcp_execute::{
+        McpToolExecution as _,
+        error::ExecuteError,
+        logging::{ExecutionLog as _, LogRequest},
+        records::CallContext,
+    },
+};
 use betterlite_logging::{
     callback_logger::{CallbackLogger, error::LoggerError, event::LoggerEvent},
     mcp_tool_hook::types::{McpPostCallResponse, McpToolHookCall},
     registry::{identity::CallbackIdentity, phases::CallbackList, sink::CallbackSink},
 };
+use betterlite_server_guardrails::guardrails::callback_caps::errors::{
+    ProxyHookError, is_client_error,
+};
+use chrono::DateTime;
 use indexmap::IndexMap;
+use rstest::rstest;
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::task::JoinSet;
+use uuid::Uuid;
 
 #[derive(Default)]
 struct Capture(Mutex<Vec<String>>);
 
-#[test]
-fn callback_guardrail_details() {
-    use super::super::hooks::failure_hook;
-    use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
-    use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
-
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn callback_guardrail_details() {
     let blocked = ExecuteError::Guardrail {
         guardrail: "catalog".to_owned(),
     };
     assert_eq!(
-        failure_hook(&blocked),
+        recorded_failure(&blocked).await,
         ProxyHookError::GuardrailRaised {
             message: blocked.to_string(),
             guardrail_name: Some("catalog".to_owned()),
@@ -32,22 +47,30 @@ fn callback_guardrail_details() {
             blocked_content: true,
         }
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn callback_sensitive_route() {
+    use super::super::hooks::rejected;
     let private = ExecuteError::Pii {
         guardrail: "redact".to_owned(),
         entity: "EMAIL".to_owned(),
     };
-    let ProxyHookError::SensitiveDataRoute(route) = failure_hook(&private) else {
+    let callback = recorded_failure(&private).await;
+    let ProxyHookError::SensitiveDataRoute(route) = &callback else {
         panic!("sensitive data must retain its guardrail category")
     };
     assert_eq!(route.guardrail_name.as_deref(), Some("redact"));
     assert_eq!(route.detection_info["entity_type"], "EMAIL");
+    assert!(
+        matches!(rejected(callback), ExecuteError::Pii { guardrail, entity }
+        if guardrail == "redact" && entity == "EMAIL")
+    );
 }
 
 #[test]
 fn typed_callback_errors() {
     use super::super::hooks::log_error;
-    use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
-    use betterlite_server_guardrails::guardrails::callback_caps::errors::ProxyHookError;
     use betterlite_server_mcp::mcp::ops_execution::logging::LogError;
 
     let blocked = ProxyHookError::GuardrailRaised {
@@ -154,40 +177,24 @@ async fn logged_tools() {
     assert!(count("list_mcp_tools") > 0, "{events:?}");
 }
 
+#[rstest]
+#[case::challenge(ExecuteError::Http { status: 401 }, 401)]
+#[case::arguments(ExecuteError::ArgumentType, 400)]
+#[case::unoffered(ExecuteError::UnofferedTool, 403)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn logged_challenge() {
-    use super::{
-        McpLlmTools, McpState, RecordingProxyHooks, UserAPIKeyAuth, caller, install_hooks_service,
-        proxy_logging,
-    };
-    use betterlite_core::api::{
-        request_principal_metadata::PrincipalFacts,
-        responses_mcp_execute::{
-            McpToolExecution as _,
-            error::ExecuteError,
-            logging::{ExecutionLog as _, LogRequest},
-            records::CallContext,
-        },
-    };
-    use betterlite_server_guardrails::guardrails::callback_caps::errors::{
-        ProxyHookError, is_client_error,
-    };
-    use chrono::DateTime;
-    use std::collections::BTreeMap;
-    use uuid::Uuid;
-    let record = Arc::default();
-    let mut tasks = JoinSet::new();
-    let (_app, state) = boot(&record, &mut tasks).await;
-    let logged = proxy_logging().unwrap();
-    install_hooks_service(
-        &state.shared.proxy_logging,
-        Arc::<RecordingProxyHooks>::clone(&logged.hooks),
+async fn logged_challenge(#[case] source: ExecuteError, #[case] status: u16) {
+    let failure = recorded_failure(&source).await;
+    assert!(is_client_error(&failure));
+    assert_eq!(
+        failure,
+        ProxyHookError::Http {
+            status,
+            detail: source.to_string()
+        }
     );
-    let mut tools = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
-    tools.snapshot(&McpState::shared(&state)).await;
-    tools.key = Some(Arc::new(caller(r#"{"user_id":"member"}"#)));
-    tools.now = || DateTime::UNIX_EPOCH;
-    tools.id = Uuid::nil;
+}
+
+async fn start_call(tools: &McpLlmTools) -> (LogRequest, CallContext) {
     let start = tools.now();
     let request = LogRequest {
         start: Some(start),
@@ -215,19 +222,35 @@ async fn logged_challenge() {
         key_header_name: None,
         upstream_header_names: Vec::new(),
     };
+    (request, context)
+}
+
+async fn recorded_failure(source: &ExecuteError) -> ProxyHookError {
+    let record = Arc::default();
+    let mut tasks = JoinSet::new();
+    let (_app, state) = boot(&record, &mut tasks).await;
+    let logged = proxy_logging().unwrap();
+    install_hooks_service(
+        &state.shared.proxy_logging,
+        Arc::<RecordingProxyHooks>::clone(&logged.hooks),
+    );
+    let mut tools = McpLlmTools::<UserAPIKeyAuth>::from_state(&state);
+    tools.snapshot(&McpState::shared(&state)).await;
+    tools.key = Some(Arc::new(caller(r#"{"user_id":"member"}"#)));
+    tools.now = || DateTime::UNIX_EPOCH;
+    tools.id = Uuid::nil;
+    let (request, context) = start_call(&tools).await;
     tools
-        .post_call_failure_hook(&request, &context, &ExecuteError::Http { status: 401 }, 0)
+        .post_call_failure_hook(&request, &context, source, 0)
         .await
         .unwrap();
     let errors = logged.hooks.handed_failures();
-    let failure = &errors.first().unwrap().error;
-    assert!(matches!(failure, ProxyHookError::Http { status: 401, .. }));
-    assert!(is_client_error(failure));
+    assert_eq!(errors.len(), 1);
     let details = logged.hooks.failure_logging().first().unwrap().details();
     assert!(details.start_time.is_some());
     assert_eq!(
         details.first_api_call_start_time,
-        Some(json!(start.to_rfc3339()))
+        Some(json!(DateTime::UNIX_EPOCH.to_rfc3339()))
     );
     logging_wiring::Slot::wiring(&state)
         .unwrap()
@@ -235,4 +258,5 @@ async fn logged_challenge() {
         .stop()
         .await;
     tasks.shutdown().await;
+    errors.first().unwrap().error.clone()
 }

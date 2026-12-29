@@ -164,7 +164,7 @@ async fn shared_call_limit() {
 
 #[test]
 fn typed_tool_failures() {
-    use super::super::hooks::{dispatch_error, failure_hook, rejected};
+    use super::super::hooks::{dispatch_error, rejected};
     use betterlite_core::api::responses_mcp_execute::error::ExecuteError;
     use betterlite_server_guardrails::guardrails::callback_caps::errors::{
         ProxyHookError, SensitiveRouteError,
@@ -189,12 +189,6 @@ fn typed_tool_failures() {
     assert!(
         matches!(dispatch_error(DispatchError::Call(CallError::Hook(guard))),ExecuteError::Guardrail{guardrail} if guardrail=="filter")
     );
-    let blocked = ExecuteError::Guardrail {
-        guardrail: "filter".to_owned(),
-    };
-    assert!(
-        matches!(failure_hook(&blocked),ProxyHookError::GuardrailRaised{guardrail_name:Some(name),blocked_content:true,..} if name=="filter")
-    );
     let pii = SensitiveRouteError {
         session_id: "session".to_owned(),
         route_to_model: "private".to_owned(),
@@ -212,13 +206,6 @@ fn typed_tool_failures() {
         }),
         ExecuteError::Http { status: 429 }
     ));
-    let entity = ExecuteError::Pii {
-        entity: "EMAIL".to_owned(),
-        guardrail: "mask".to_owned(),
-    };
-    assert!(
-        matches!(rejected(failure_hook(&entity)),ExecuteError::Pii{guardrail,entity:kind} if guardrail=="mask" && kind=="EMAIL")
-    );
     let timeout = CallError::Timeout { seconds: 1.0 };
     assert!(matches!(
         dispatch_error(DispatchError::Call(timeout)),

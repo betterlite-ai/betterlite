@@ -1,6 +1,7 @@
 use super::{McpLlmTools, Ports, hooks, listing::raw, logging};
 
 use crate::app::inference::failure_logging::{FailureExit, HookStep, hook_step};
+use crate::guardrails::callback_caps::errors::ProxyHookError;
 use crate::mcp_proxy_hooks::ProxyLoggingHooks;
 use async_trait::async_trait;
 use betterlite_core::api::{
@@ -135,9 +136,28 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
         failure: &ExecuteError,
         _traceback_limit: i64,
     ) -> Result<(), ExecuteError> {
+        let http = |status| ProxyHookError::Http {
+            status,
+            detail: failure.to_string(),
+        };
+        let error = match failure {
+            ExecuteError::Http { status } => http(*status),
+            ExecuteError::Timeout { .. } => http(504),
+            ExecuteError::ArgumentType => http(400),
+            ExecuteError::UnofferedTool => http(403),
+            ExecuteError::Pii { guardrail, .. } | ExecuteError::Guardrail { guardrail } => {
+                hooks::blocked(guardrail, failure)
+            }
+            ExecuteError::Metadata { .. }
+            | ExecuteError::Principal(_)
+            | ExecuteError::Limit(_)
+            | ExecuteError::Selection(_)
+            | ExecuteError::Transport { .. }
+            | ExecuteError::Logging => ProxyHookError::Other(failure.to_string()),
+        };
         let input = HookStep {
             data: &convert(&call.data).map_err(hooks::rejected)?,
-            error: &hooks::failure_hook(failure),
+            error: &error,
             key: self.key.as_deref().ok_or(ExecuteError::Logging)?,
             route: Some(call.route),
         };
