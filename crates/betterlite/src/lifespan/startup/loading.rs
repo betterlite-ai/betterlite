@@ -5,6 +5,7 @@ use betterlite_config::sections::includes::ConfigMap;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_pyhost::json_values::JsonObject;
+use betterlite_reporting::safe_proxy_config::ConfigValue;
 use betterlite_server::alerting::bindings::failure_alerts::{
     FailureAlertInputs, fill_failure_alerts,
 };
@@ -19,7 +20,7 @@ use super::first::First;
 use super::guardrails::{self, Guardrails, StartupConfig};
 use super::redis::redis_wiring;
 use super::shared::{Resolved, Shared};
-use crate::db_config_overlay::environ::{Workers, restore_oidc_tokens};
+use crate::db_config_overlay::environ::{ENVIRONMENT_PREFIX, Workers, restore_oidc_tokens};
 use crate::db_config_overlay::reload::{PendingReload, resolve_reload};
 use crate::db_config_overlay::source::{ConfigSource, read_config};
 use crate::db_object_sync::prompts::Prompts;
@@ -189,22 +190,26 @@ async fn file_state(
         lookup: runner.secrets.as_ref().clone(),
         owned: Vec::new(),
     };
-    let (file, oidc_cache) =
+    let (mut file, oidc_cache) =
         resolve_reload(pending, reference_environment.clone(), &values.workers)
             .await
             .map_err(|error| StepError::new("proxy_config", error))?;
     restore_oidc_tokens(runner.secrets.as_ref(), oidc_cache);
-    let store = runner
-        .inputs
-        .config
-        .sections
-        .model_public_settings
-        .store_model_in_db;
+    let config = &runner.inputs.config;
+    let store = config.sections.model_public_settings.store_model_in_db;
+    // Both the startup state and the live overlay build their settings stores from this file.
+    let key = "store_model_in_db";
+    if let Some(ConfigValue::Text(reference)) = config.document.general_settings.get(key)
+        && let Some(variable) = reference.strip_prefix(ENVIRONMENT_PREFIX)
+        && let Some(value) = file
+            .get_mut("general_settings")
+            .and_then(|fields| fields.get_mut(key))
+        && let JsonValue::String(text) = value
+    {
+        *value = JsonValue::Bool(betterlite_env::flag(variable, text)?.unwrap_or(false));
+    }
     let mut state = proxy_config(&file, path.unwrap_or_default(), store)?;
-    let general = state.general_settings.get("store_model_in_db");
-    let reference = general.and_then(JsonValue::as_str).unwrap_or_default();
-    state.store_model_in_db = state.store_model_in_db_enabled()
-        || betterlite_env::flag("general_settings.store_model_in_db", reference)?.unwrap_or(false);
+    state.store_model_in_db = state.store_model_in_db_enabled();
     let read = ConfigRead {
         file,
         source,
