@@ -271,6 +271,32 @@ async fn sync_lists_accepted_vantage() {
 }
 
 #[tokio::test]
+async fn sync_retries_invalid_offset() {
+    let mut targets = Destinations::listen().await;
+    let app = targets.events(CONFIG, EMPTY).await;
+    let store = &app.started.database.as_ref().unwrap().store;
+    let sync = &app.started.model_sync.sync_port;
+    let offset = r#"UPDATE "LiteLLM_Config"
+        SET param_value = param_value || jsonb_build_object('FOCUS_CRON_OFFSET', $1::text)
+        WHERE param_name = 'environment_variables'"#;
+    let vantage = String::from("vantage");
+    set_callbacks(store, SUCCESS).await;
+    execute_sql(store, offset, &[&"soon"]).await;
+    sync.add_deployment().await;
+    assert!(!listed_success(&app).await.contains(&vantage));
+    app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
+        .await;
+    assert!(targets.uploads.is_empty());
+
+    execute_sql(store, offset, &[&"5"]).await;
+    sync.add_deployment().await;
+    assert!(listed_success(&app).await.contains(&vantage));
+    targets.export(&app, "stored").await;
+    app.stop().await;
+    targets.server.shutdown().await;
+}
+
+#[tokio::test]
 async fn sync_toggles_database_logger() {
     let mut targets = Destinations::listen().await;
     let app = targets.events(CONFIG, SUCCESS).await;

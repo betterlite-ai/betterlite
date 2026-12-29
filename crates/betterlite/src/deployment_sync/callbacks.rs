@@ -121,25 +121,32 @@ impl CallbackState {
         litellm_settings: Option<&JsonValue>,
         environment: &Env,
     ) -> Result<(), DeploymentSyncError> {
-        self.sync(litellm_settings)?;
+        let mut configured = configured_callbacks(litellm_settings)?;
         if let Some(vantage) = &mut self.vantage {
-            let events = self
-                .registrations
-                .keys()
+            let events = configured
+                .iter()
                 .filter(|(_, name)| name == VANTAGE_CALLBACK)
                 .flat_map(|(setting, _)| setting.events().iter().copied())
                 .collect();
-            vantage.sync(&events, environment);
+            if !vantage.sync(&events, environment) {
+                configured.retain(|(_, name)| name != VANTAGE_CALLBACK);
+            }
         }
+        self.sync_registry(configured);
         Ok(())
     }
 
-    // _add_callbacks_from_db_config: stale entries are undone first, then every configured callback is registered again
     pub fn sync(
         &mut self,
         litellm_settings: Option<&JsonValue>,
     ) -> Result<(), DeploymentSyncError> {
         let configured = configured_callbacks(litellm_settings)?;
+        self.sync_registry(configured);
+        Ok(())
+    }
+
+    // _add_callbacks_from_db_config: stale entries are undone first, then every configured callback is registered again
+    fn sync_registry(&mut self, configured: Vec<(CallbackSetting, String)>) {
         let still_configured: BTreeSet<(CallbackSetting, String)> =
             configured.iter().cloned().collect();
         let stale: Vec<(CallbackSetting, String)> = self
@@ -164,7 +171,6 @@ impl CallbackState {
             next.insert(key, registration);
         }
         self.registrations = next;
-        Ok(())
     }
 
     fn register(

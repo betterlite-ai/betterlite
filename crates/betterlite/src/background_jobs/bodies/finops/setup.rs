@@ -126,7 +126,7 @@ pub(crate) fn bind(
 }
 
 impl VantageRegistration {
-    pub(crate) fn sync(&mut self, requested: &BTreeSet<CallbackEvent>, env: &Env) {
+    pub(crate) fn sync(&mut self, requested: &BTreeSet<CallbackEvent>, env: &Env) -> bool {
         let loggers = &self.events.loggers;
         self.database.retain(|event| {
             if requested.contains(event) {
@@ -146,13 +146,14 @@ impl VantageRegistration {
                 self.cached = (self.events.build)(env);
             }
             let Some(logger) = &self.cached else {
-                return;
+                return false;
             };
             for list in lists {
                 loggers.register(Arc::clone(logger), list);
             }
             self.database.insert(event);
         }
+        true
     }
 }
 
