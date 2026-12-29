@@ -658,7 +658,8 @@ fn construction_policy_checks_windows_and_environment_before_admission() {
     let (handle, port) = router();
     port.build(build(Vec::new()));
     let installed = handle.get().unwrap();
-    let resolution = installed.lookup.resolution();
+    let cost_snapshot = installed.lookup.model_cost.load();
+    let resolution = installed.lookup.resolution(&cost_snapshot);
     let policy = LiveRuntime {
         router_handle: &handle,
         router: &installed,

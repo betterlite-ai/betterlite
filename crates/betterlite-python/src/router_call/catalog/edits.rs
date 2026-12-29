@@ -81,7 +81,8 @@ impl ConstructionPolicy for Live {
             model: text(litellm_params, "model").unwrap_or_default(),
             custom_llm_provider: text(litellm_params, "custom_llm_provider"),
         };
-        let resolution = &self.router.lookup.resolution();
+        let cost_snapshot = self.router.lookup.model_cost.load();
+        let resolution = &self.router.lookup.resolution(&cost_snapshot);
         let resolver = ContextProviderResolver { resolution };
         if let Ok(found) = resolver.resolve_provider(&request)
             && let Some(message) =
@@ -94,7 +95,8 @@ impl ConstructionPolicy for Live {
 }
 impl CatalogEffects for Live {
     fn admit(&self, spec: &DeploymentSpec) -> Validation<()> {
-        admit_provider(spec, &self.router.lookup.resolution())
+        let cost_snapshot = self.router.lookup.model_cost.load();
+        admit_provider(spec, &self.router.lookup.resolution(&cost_snapshot))
     }
     fn released(&self, spec: &DeploymentSpec) {
         if let Some(id) = spec.id() {
@@ -122,7 +124,8 @@ impl Live {
         checked(deployment)
     }
     async fn edit(&self, registry: &mut Registry, handle: &Handle, edit: Edit) -> Change {
-        let context = self.router.lookup.resolution();
+        let cost_snapshot = self.router.lookup.model_cost.load();
+        let context = self.router.lookup.resolution(&cost_snapshot);
         let environment = RegistrationEnvironment {
             lookup: self,
             fetcher: self,

@@ -25,7 +25,7 @@ use betterlite_sdk::router_completion::types::{
 use rand::Rng;
 
 use super::chains::ParsedChains;
-use super::errors::RETRY_SKIPPED;
+use super::errors::{RETRY_SKIPPED, text};
 use super::fallback_support::{fallback_error, provider_failure};
 use crate::proxy_router::router::ProxyRouter;
 
@@ -158,11 +158,16 @@ where
                 }
                 Response::Opaque
             }
+            Answer::Async(AsyncAnswer::Stream(stream))
+                if text(&self.hop.request, "original_function") == Some("_atext_completion") =>
+            {
+                Response::Attributed(stream.hidden_params())
+            }
             Answer::Async(AsyncAnswer::Stream(_)) | Answer::Sync(SyncAnswer::Stream(_)) => {
                 Response::Stream
             }
         };
-        // The engine carries only a marker for streams and opaque answers, so keep the original for the caller.
+        // The engine can stamp the metadata while the walk retains the live iterator.
         let mut held = self
             .source
             .stash

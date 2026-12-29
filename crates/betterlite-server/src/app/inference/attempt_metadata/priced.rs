@@ -6,7 +6,7 @@ use betterlite_core::cost::prepare::ResponseView;
 use betterlite_core::cost::recording::answer_parts::{answer_kind, answer_view};
 use betterlite_core::cost::recording::identity::metadata::{base_model, uses_custom_pricing};
 use betterlite_core::cost::recording::identity::{resolve_mantle_region, resolve_vertex_location};
-use betterlite_core::cost::recording::{CostRequest, PortFailure};
+use betterlite_core::cost::recording::{CostRequest, PortFailure, VertexRegionNormalizer};
 use betterlite_core::cost::special::policy::ModelResolver as _;
 use betterlite_core::cost::special::request::LoggingView;
 use betterlite_core::routes::CallType;
@@ -15,7 +15,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_provider::pricing::grounding::ProviderFormulas;
 use betterlite_sdk::call_wrapper::metadata::MetadataUpdate;
-use betterlite_vertex::endpoint_target::cost_region::CatalogRegions;
+use betterlite_vertex::endpoint_target::region::DEFAULT_LOCATION;
 use indexmap::IndexMap;
 use serde::Deserialize as _;
 use serde::de::value::{Error as ParseError, StrDeserializer};
@@ -115,6 +115,13 @@ impl<'answer> Priced<'answer> {
     }
 }
 
+// Pass the requested location through. The calculator selects a supported endpoint on its pricing view.
+impl VertexRegionNormalizer for Regions<'_> {
+    fn region(&self, _model: &str, configured: Option<&str>) -> String {
+        configured.unwrap_or(DEFAULT_LOCATION).to_owned()
+    }
+}
+
 impl Regions<'_> {
     // _resolve_vertex_location_for_cost and _resolve_mantle_region_for_cost, the request standing in for both parameter maps
     fn resolve(
@@ -122,12 +129,12 @@ impl Regions<'_> {
         request: &JsonObject,
         model: &str,
     ) -> Result<(Option<String>, Option<String>), PortFailure> {
-        let lookup = &self.service.lookup;
         // the logging object holds get_llm_provider's answer, and the request names a provider only when the deployment declares one
         let provider = text(request.get("custom_llm_provider"))
             .map(str::to_owned)
             .or_else(|| {
-                lookup
+                self.service
+                    .lookup
                     .resolve_model(model)
                     .inspect_err(
                         |error| tracing::debug!(%error, "the attempt's provider is unknown"),
@@ -135,15 +142,12 @@ impl Regions<'_> {
                     .ok()
                     .map(|resolved| resolved.provider.slug().to_owned())
             });
-        let catalog = CatalogRegions {
-            catalog: lookup.resolution().catalog,
-        };
         let vertex_location = resolve_vertex_location(
             provider.as_deref(),
             [request, request],
             model,
             self.vertex,
-            &catalog,
+            self,
         );
         let mantle = MantleRegions {
             globals: self.mantle,
