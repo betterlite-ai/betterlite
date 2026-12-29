@@ -901,8 +901,7 @@ mod text {
     }
 
     #[rstest]
-    #[tokio::test]
-    async fn blocking_router_keyword(#[values("read", "close", "assemble")] action: &str) {
+    fn blocking_router_keyword(#[values("read", "close", "assemble")] action: &str) {
         let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
         let model = "together_ai/model";
         let endpoints = text_endpoints(model, model, server.address);
@@ -911,9 +910,8 @@ mod text {
             args.extend(arguments(r#"{"complete_response":true}"#));
         }
         let router = &endpoints.0.blocking;
-        let result = router
-            .blocking_call(model, Sync::TextCompletion("cat"), args)
-            .await;
+        let pending = router.blocking_call(model, Sync::TextCompletion("cat"), args);
+        let result = get_runtime().block_on(pending);
         assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
         if action == "assemble" {
             let Err(error) = result else {

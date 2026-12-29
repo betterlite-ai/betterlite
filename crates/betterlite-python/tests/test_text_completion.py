@@ -815,9 +815,8 @@ def test_text_global_drop_setting(
 @pytest.mark.parametrize(("count", "length"), [(256, 1), (1, 65_536)])
 def test_text_parameter_limits(field: str, count: int, length: int) -> None:
     with closing(TextServer()) as server:
-        names: list[JsonValue] = ["x" * length]
-        names *= count
-        args: dict[str, JsonValue] = {field: names}
+        names: list[str] = ["x" * length] * count
+        args = {field: names}
         asyncio.run(atext_completion(
             prompt="hi", model=TEXT_MODEL, api_key=GOOD_KEY, api_base=server.url, **args,
         ))
