@@ -656,11 +656,6 @@ async fn endpoint_text_stream_off_peak() {
 }
 
 #[rstest]
-#[case::merged_prompt(
-    "gpt-4o",
-    r#""litellm_system_prompt":"be nice","supports_system_message":false,"drop_params":false"#,
-    r#""messages":[{"role":"user","content":"be nice cat"}]"#
-)]
 #[case::default_count("gpt-5-search-api", r#""n":1"#, "")]
 #[case::drop_count("gpt-5-search-api", r#""n":2,"drop_params":true"#, "")]
 #[case::standard_count("gpt-4o", r#""n":1"#, r#""n":1"#)]
@@ -725,6 +720,26 @@ async fn endpoint_text_stream_off_peak() {
 )]
 #[case::allow("gpt-4", r#""response_format":{"type":"json_object"},"allowed_openai_params":["response_format","tools"]"#, r#""response_format":{"type":"json_object"}"#)]
 #[case::override_drop("gpt-4", r#""response_format":{"type":"json_object"},"allowed_openai_params":["response_format"],"drop_params":true"#, r#""response_format":{"type":"json_object"}"#)]
+#[case::merged_prompt(
+    "gpt-4o",
+    r#""litellm_system_prompt":"be nice","supports_system_message":false,"drop_params":false"#,
+    r#""messages":[{"role":"user","content":"be nice cat"}]"#
+)]
+#[case::default_system(
+    "gpt-4o",
+    r#""litellm_system_prompt":"be nice""#,
+    r#""messages":[{"role":"system","content":"be nice"},{"role":"user","content":"cat"}]"#
+)]
+#[case::null_system(
+    "gpt-4o",
+    r#""litellm_system_prompt":"be nice","supports_system_message":null,"drop_params":true"#,
+    r#""messages":[{"role":"system","content":"be nice"},{"role":"user","content":"cat"}]"#
+)]
+#[case::empty_instruction(
+    "gpt-4o",
+    r#""litellm_system_prompt":"","supports_system_message":false"#,
+    ""
+)]
 #[tokio::test]
 async fn endpoint_text_stream_policy(
     #[case] model: &str,
