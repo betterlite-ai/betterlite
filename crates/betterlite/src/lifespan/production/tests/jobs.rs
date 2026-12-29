@@ -1,5 +1,8 @@
+use std::future::{Future, poll_fn};
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::Poll;
 use std::time::Duration;
 
 use axum::Router;
@@ -9,11 +12,11 @@ use betterlite_db::worker_heartbeat::SystemWorkerIdentity;
 use betterlite_postgres_fixture::connection::PostgresFixture;
 use chrono::{TimeZone as _, Utc};
 use deadpool_postgres::{Client, Transaction};
-use futures_util::future::join;
+use futures_util::future::{Either, join, select};
 use rstest::rstest;
 use tokio::net::TcpListener;
 use tokio::task::{JoinSet, yield_now};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, sleep, timeout, timeout_at};
 
 use super::super::shutdown_ports::gateway_buffer;
 use super::lifespan_cases::{
@@ -21,9 +24,10 @@ use super::lifespan_cases::{
     startup_database_environment,
 };
 use super::support::{
-    detached_startup, environment_map, execute_sql, load_config, provision, set_general_settings,
+    capture_logs, detached_startup, environment_map, execute_sql, load_config, provision,
+    set_general_settings,
 };
-use crate::background_jobs::heartbeat::PostgresHeartbeat;
+use crate::background_jobs::heartbeat::{IO_LIMIT, PostgresHeartbeat};
 use crate::background_jobs::ports::WorkerHeartbeat as _;
 use crate::lifespan::LifespanInputs;
 use crate::lifespan::error::LifespanError;
@@ -302,29 +306,102 @@ async fn production_jobs_share_only_enabled_transaction_buffers() {
 }
 
 const LOCK_WRITES: &str = r#"LOCK TABLE "LiteLLM_ProxyWorkerHeartbeat" IN SHARE MODE"#;
+const LIFECYCLE_LIMIT: Duration = IO_LIMIT.saturating_mul(8);
+const BLOCKED_WRITE: &str = r#"
+    SELECT EXISTS (
+        SELECT FROM pg_locks AS locks JOIN pg_stat_activity AS activity USING (pid)
+        WHERE activity.datname = current_database() AND activity.state = 'active'
+          AND locks.relation = '"LiteLLM_ProxyWorkerHeartbeat"'::regclass
+          AND locks.mode = 'RowExclusiveLock' AND NOT locks.granted
+          AND starts_with(activity.query, $1)
+    )"#;
+
+async fn wait_for_write(store: &PostgresStore, operation: &str) {
+    // The lock holder's transaction would reuse the first pg_stat_activity snapshot.
+    let session = store.session().await.unwrap();
+    let query = session.prepare_cached(BLOCKED_WRITE).await.unwrap();
+    while !session
+        .query_one(&query, &[&operation])
+        .await
+        .unwrap()
+        .get::<_, bool>(0)
+    {
+        yield_now().await;
+    }
+}
+
+async fn check_locked_write<F>(
+    store: &PostgresStore,
+    operation: &str,
+    expected: &str,
+    lifecycle: F,
+) -> F::Output
+where
+    F: Future,
+{
+    let waiting = pin!(wait_for_write(store, operation));
+    let start = Instant::now();
+    let Either::Left(((), mut phase)) =
+        timeout(LIFECYCLE_LIMIT, select(waiting, Box::pin(lifecycle)))
+            .await
+            .unwrap_or_else(|_| panic!("never observed a blocked heartbeat {operation}"))
+    else {
+        panic!("lifecycle finished before heartbeat {operation} blocked");
+    };
+
+    let report_limit = IO_LIMIT.saturating_add(IO_LIMIT.checked_div(2).unwrap());
+    let deadline = Instant::now().checked_add(report_limit).unwrap();
+    let (logs, guard) = capture_logs();
+    // The same poll can log the timeout and finish the lifecycle.
+    let report = poll_fn(|context| {
+        let progress = phase.as_mut().poll(context);
+        if logs.contents().contains(expected) {
+            Poll::Ready(progress)
+        } else {
+            assert!(progress.is_pending(), "missing {expected}");
+            Poll::Pending
+        }
+    });
+    let outcome = timeout_at(deadline, report)
+        .await
+        .unwrap_or_else(|_| panic!("missing {expected} after {report_limit:?}"));
+    drop(guard);
+    assert!(start.elapsed() >= IO_LIMIT, "early {operation} timeout");
+    match outcome {
+        Poll::Ready(output) => output,
+        Poll::Pending => timeout(LIFECYCLE_LIMIT, phase)
+            .await
+            .unwrap_or_else(|_| panic!("lifecycle stalled after heartbeat {operation}")),
+    }
+}
 
 #[tokio::test]
 async fn production_jobs_bound_start_and_stop_with_heartbeat_writes_locked() {
     let fixture = provision().await;
     let env = startup_database_environment(&fixture);
     let observer = open_seeded_database(&env).await;
-    let mut blocker = observer.handle.store.session().await.unwrap();
+    let store = &observer.handle.store;
+    let mut blocker = store.session().await.unwrap();
     let lock = blocker.transaction().await.unwrap();
     lock.batch_execute(LOCK_WRITES).await.unwrap();
     let mut inputs = lifespan_inputs(base_config(), env, Arc::new(detached_startup()));
-    let start = Instant::now();
-    let started = timeout(Duration::from_secs(10), startup::start(&mut inputs))
-        .await
-        .unwrap()
-        .unwrap()
-        .started;
-    assert!(start.elapsed() >= Duration::from_secs(5));
-    assert_eq!(workers(&observer.handle.store).await, 0);
-    let stop = Instant::now();
-    timeout(Duration::from_secs(10), run_shutdown(&inputs, started))
-        .await
-        .unwrap();
-    assert!(stop.elapsed() >= Duration::from_secs(5));
+    let started = check_locked_write(
+        store,
+        "INSERT",
+        "Proxy worker heartbeat write failed: deadline has elapsed",
+        startup::start(&mut inputs),
+    )
+    .await
+    .unwrap()
+    .started;
+    assert_eq!(workers(store).await, 0);
+    check_locked_write(
+        store,
+        "DELETE",
+        "Proxy worker heartbeat deregister failed: deadline has elapsed",
+        run_shutdown(&inputs, started),
+    )
+    .await;
     lock.rollback().await.unwrap();
     drop(blocker);
     close_database(observer).await;

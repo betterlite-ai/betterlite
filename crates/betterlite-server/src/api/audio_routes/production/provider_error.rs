@@ -7,6 +7,7 @@ use betterlite_core::api::speech_call::error::SpeechCallError;
 use betterlite_core::api::speech_call_plan::error::AspeechError;
 use betterlite_core::api::speech_providers::provider_class;
 use betterlite_error::envelope::WireField;
+use betterlite_error::error::class_message;
 use betterlite_redact::secret::Redactor;
 use serde::{Deserialize, Serialize};
 use std::fmt::Display;
@@ -76,9 +77,12 @@ pub(super) fn provider_failure(
     };
     let metadata = class.metadata();
     let status = metadata.status_code;
-    // An upstream error can echo credentials, so only expose its classification.
-    let message = format!("the speech provider request failed with status {status}");
-    let mut response = generic_failure(message, None, None, Some(status), None);
+    // The proxy needs the provider message to select the status, but it can contain credentials.
+    let mut response = generic_failure(class_message(&class), None, None, Some(status), None);
+    response.message = format!(
+        "the speech provider request failed with status {}",
+        response.code
+    );
     // The shared audio renderer carries an explicit null type as an empty string.
     response.error_type = match metadata.error_type {
         WireField::Text(value) => value,
