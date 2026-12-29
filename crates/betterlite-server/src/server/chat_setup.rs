@@ -13,18 +13,18 @@ use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_models::resolution::ResolutionContext;
 use betterlite_models::source::CatalogStore;
+use betterlite_openai::chat::MockSettings;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_openai::openai_base_config::CatalogCapabilities;
 use betterlite_prompts::media_fetch::fetcher::Fetcher;
 use betterlite_provider::anthropic_dispatch::gateway::runtime::AnthropicBases;
-use betterlite_provider::azure_dispatch::call::Composition;
-use betterlite_provider::bedrock_dispatch::runtime::chat_deployment_id;
-use betterlite_provider::provider::Provider;
 use betterlite_provider::self_hosted_dispatch::runtime::{MediaClient, MediaSource};
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
+use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router::strategy_dispatch::accepted::accepted;
 use rand::rngs::StdRng;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -65,26 +65,8 @@ pub fn chat_executor_over(
     accepted(strategy_from_config(
         config.router_settings.routing_strategy,
     ))?;
-    let defaults = openai_defaults(config);
-    // the model cost map lets a deployment without a provider prefix resolve like LiteLLM's, over one load of the store
-    let snapshot = model_cost.load();
-    let known_names = BTreeSet::new();
-    // custom_llm_setup registers each custom_provider_map name, so my-provider/my-model resolves to that provider
-    let custom_map = &config.sections.proxy_custom_dispatch.custom_provider_map;
-    let custom_providers = custom_map
-        .iter()
-        .map(|item| item.provider.clone())
-        .collect();
-    let resolution = resolution_context(
-        GlobalCredentials::from(config),
-        &snapshot.catalog,
-        environment,
-        &known_names,
-        &custom_providers,
-    );
-    let azure = Arc::new(azure_runtime::build(config));
-    let mut deployments = chat_deployments(config, &defaults, &resolution, &azure)?;
-    let mock = mock_settings(config, &mut deployments);
+    let mut deployments = chat_deployments(config, environment, &model_cost)?;
+    let mock = startup_mocks(config, &mut deployments);
     Ok(ChatExecutor {
         vertex_dispatch_settings: config.sections.vertex_dispatch_settings(environment)?,
         // installed by the application builder once the process-wide credential state exists
@@ -105,6 +87,29 @@ pub fn chat_executor_over(
         redactor: Redactor::new(MINIMUM_CUSTOM_KEY_LENGTH)?,
         model_cost,
     })
+}
+
+// Supply the loaded ID so the mock builder does not recompute it from a subset of the parameters.
+fn startup_mocks(config: &Config, deployments: &mut [ChatDeployment]) -> MockSettings {
+    let mocks = &config.sections.mock_response;
+    if !mocks.deployments.iter().any(Option::is_some) && !mocks.mock_timeouts.contains(&true) {
+        return mock_settings(config, deployments);
+    }
+    let mut indexed = config.clone();
+    for (row, deployment) in indexed.model_list.iter_mut().zip(deployments.iter()) {
+        row.model_info.id = Some(deployment.model_id.clone());
+    }
+    mock_settings(&indexed, deployments)
+}
+
+fn custom_providers(config: &Config) -> BTreeSet<String> {
+    config
+        .sections
+        .proxy_custom_dispatch
+        .custom_provider_map
+        .iter()
+        .map(|item| item.provider.clone())
+        .collect()
 }
 
 fn openai_defaults(config: &Config) -> OpenAiDefaults {
@@ -151,34 +156,40 @@ pub(crate) fn resolution_context<'context>(
 // each model_list entry resolves through the one per-entry function the router's chat target uses for its rows
 fn chat_deployments(
     config: &Config,
-    defaults: &OpenAiDefaults,
-    resolution: &ResolutionContext<'_>,
-    azure: &Arc<Composition>,
+    environment: &BTreeMap<String, String>,
+    model_cost: &CatalogStore,
 ) -> Result<Vec<ChatDeployment>, ChatSetupError> {
+    let defaults = openai_defaults(config);
+    // the model cost map lets a deployment without a provider prefix resolve like LiteLLM's, over one load of the store
+    let snapshot = model_cost.load();
+    let known_names = BTreeSet::new();
+    let providers = custom_providers(config);
+    let resolution = resolution_context(
+        GlobalCredentials::from(config),
+        &snapshot.catalog,
+        environment,
+        &known_names,
+        &providers,
+    );
+    let azure = Arc::new(azure_runtime::build(config));
     let bases = AnthropicBases::new(config);
     let inputs = EntryInputs {
-        defaults,
-        resolution,
-        azure,
+        defaults: &defaults,
+        resolution: &resolution,
+        azure: &azure,
         bases: &bases,
         credentials: &config.sections.anthropic_credentials,
     };
+    let generated = generated_ids(config);
     let mut resolved = Vec::new();
     for (index, deployment) in config.model_list.iter().enumerate() {
         let sections = EntrySections::of_config(config, index);
-        let mut chat = resolve_entry(&inputs, deployment, sections)?;
-        // the Bedrock id reads the AWS settings the sections keep at this entry's index
-        if deployment.model_info.id.is_none()
-            && matches!(
-                Provider::from_deployment(&chat, azure),
-                Ok(Provider::BedrockChat(_))
-            )
-        {
-            chat.model_id = chat_deployment_id(config, index, &chat);
+        let mut row = Cow::Borrowed(deployment);
+        if let Some(Some(id)) = generated.get(index) {
+            row.to_mut().model_info.id = Some(id.clone());
         }
-        resolved.push(chat);
+        resolved.push(resolve_entry(&inputs, &row, sections)?);
     }
-    // the builder owns the only model-list zip; the pins fill the deployment seam by id
     vertex_embedding::apply_pins(&mut resolved, &config.sections.vertex_embedding_dispatch);
     Ok(resolved)
 }

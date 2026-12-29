@@ -127,7 +127,8 @@ impl Calls {
             .map_err(|error| invalid(&format!("invalid {}", error.path())))?;
         let upload = args.uploads.pop();
         let (filename, bytes) = upload.map(|file| (file.filename, file.bytes)).unzip();
-        let provider = Provider::resolve(&self.server, &fields, deployment, filename.as_deref())?;
+        let provider =
+            Provider::resolve(&self.server, &fields, deployment, filename.as_deref()).await?;
         let log = {
             let mut slot = self.logging.lock().unwrap_or_else(PoisonError::into_inner);
             slot.take()
