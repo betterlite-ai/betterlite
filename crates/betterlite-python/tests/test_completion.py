@@ -563,11 +563,12 @@ def test_mock_dict_native_finish() -> None:
 
 def mock_sequences(
     mock: ModelResponseStream, options: dict[str, JsonValue] | None = None,
+    *, model: str = STREAM_MODEL,
 ) -> tuple[list[ModelResponseStream], list[ModelResponseStream]]:
     result = completion(
-        STREAM_MODEL, MESSAGES, stream=True, mock_response=mock, stream_options=options,
+        model, MESSAGES, stream=True, mock_response=mock, stream_options=options,
     )
-    return list(stream_response(result)), asyncio.run(async_mock_chunks(mock, options))
+    return list(stream_response(result)), asyncio.run(async_mock_chunks(mock, options, model=model))
 
 
 def test_mock_empty_stream() -> None:
@@ -649,17 +650,42 @@ def test_mock_served_tier() -> None:
         assert counts["cost"] == pytest.approx(0.000051)
 
 
-def test_mock_priority_cache() -> None:
+@pytest.mark.parametrize(
+    ("model", "tier", "details", "cost"),
+    [
+        (STREAM_MODEL, "priority", {"cached_tokens": 80}, 0.000272),
+        ("anthropic/claude-sonnet-4-5", None, {
+            "cache_write_tokens": 80,
+            "cache_creation_token_details": {"ephemeral_1h_input_tokens": 80},
+        }, 0.000555),
+        ("anthropic/claude-sonnet-4-5", None, {
+            "cache_write_tokens": 80,
+            "cache_creation_token_details": {
+                "ephemeral_5m_input_tokens": 40, "ephemeral_1h_input_tokens": 40,
+            },
+        }, 0.000465),
+        ("openai/gpt-audio", None, {
+            "text_tokens": 60, "audio_tokens": 40, "cached_tokens": 20,
+            "cached_tokens_details": {"audio_tokens": 20},
+        }, 0.00085),
+    ],
+)
+def test_mock_cache_breakdown(
+    model: str, tier: str | None, details: dict[str, JsonValue], cost: float,
+) -> None:
     choices: list[JsonValue] = [{"delta": {"content": "hi"}}]
     mock = ModelResponseStream(
-        choices=choices, service_tier="priority", usage={
+        choices=choices, service_tier=tier, usage={
             "prompt_tokens": 100, "completion_tokens": 1, "total_tokens": 101,
-            "prompt_tokens_details": {"cached_tokens": 80},
+            "prompt_tokens_details": details,
         },
     )
-    for _, _, closing in mock_sequences(mock, {"include_usage": True}):
-        counts = arguments.JSON_OBJECT.validate_python(closing.model_dump()["usage"])
-        assert counts["cost"] == pytest.approx(0.000272)
+    for chunks in mock_sequences(mock, {"include_usage": True}, model=model):
+        closing = chunks[-1].model_dump(exclude_none=True)
+        usage = arguments.JSON_OBJECT.validate_python(closing["usage"])
+        prompt = arguments.JSON_OBJECT.validate_python(usage["prompt_tokens_details"])
+        assert {key: prompt[key] for key in details} == details
+        assert usage["cost"] == pytest.approx(cost)
 
 
 @pytest.mark.parametrize(("served", "cost"), [(None, 0.000153), ("default", 0.00009)])
