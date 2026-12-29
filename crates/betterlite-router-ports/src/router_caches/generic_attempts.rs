@@ -33,7 +33,6 @@ use betterlite_sdk::router_generic::{
 pub type MessagesCallbacks = Callbacks<dyn MessagesCall>;
 pub type ExecutorCallbacks = Callbacks<dyn GenericCallExecutor>;
 type MessagesAnswer = Result<MessagesCallAnswer, GenericError>;
-
 #[async_trait]
 impl<T: MessagesCall + ?Sized> MessagesCall for Callbacks<T> {
     async fn call(&self, input: MessagesNativeCallInput) -> MessagesAnswer {
@@ -115,7 +114,6 @@ fn classify(error: &MessagesExecuteError) -> ErrorClass {
     };
     provider_class(status, &error.to_string())
 }
-
 enum FailedChunk<'error> {
     Messages(&'error MessagesExecuteError),
     Executor(&'error GenericError),
@@ -208,7 +206,6 @@ impl Monitor {
             self.finish(&attempt, chunks);
         }
     }
-
     fn finish<F: FnOnce() -> Option<Vec<Json>>>(&mut self, attempt: &Attempt, chunks: F) {
         if attempt.call_type == "atext_completion" {
             if let Some(assembled) = chunks().and_then(|rows| rows.into_iter().next()) {
@@ -226,7 +223,6 @@ impl Monitor {
             attempt.success(usage_tokens(Some(&self.usage)));
         }
     }
-
     fn record(&mut self, event: &Json, attempt: &Attempt) {
         let message = object_field(event, "message").unwrap_or(event);
         let Some(usage) = usage_fields(message) else {
