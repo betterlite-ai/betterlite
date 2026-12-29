@@ -23,7 +23,9 @@ use betterlite_context::call_context::{CallContext, CallInputs};
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::dispatch::{Dispatch, NoRules, image_generation, log::TracingCallLog};
 use betterlite_core::operation::image_generation::ImageGenerationRequest;
-use betterlite_http::proxy::ProxiedClient;
+use betterlite_http::proxy::{
+    ProxiedClient, UpstreamResponse, outbound::OutboundRequest, transport_error::TransportError,
+};
 use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::deployment::ChatDeployment;
@@ -50,7 +52,19 @@ struct Provider {
     resources: Resources,
     api_base: Arc<RuntimeApiBase>,
 }
-pub(super) struct Calls<T = ProxiedClient>(
+pub(super) struct TokenExchange(Arc<SessionState>);
+impl Exchange for TokenExchange {
+    async fn send_buffered(
+        &self,
+        request: OutboundRequest,
+    ) -> Result<UpstreamResponse, TransportError> {
+        // Only a token refresh needs HTTPX to validate all the exchange proxy mounts.
+        let policy = Arc::new(resolve_httpx(&self.0.environment));
+        let client = ProxiedClient::outbound(&policy).map_err(TransportError::Rejected)?;
+        client.send_exchange(request).await
+    }
+}
+pub(super) struct Calls<T = TokenExchange>(
     pub(super) Arc<SessionState>,
     pub(super) Arc<dyn WrapperClock>,
     pub(super) Arc<T>,
@@ -107,7 +121,7 @@ pub(in crate::router_call) fn entries(
     let state = Arc::new(session);
     let resources = Resources::build(&settings, &state)?;
     let api_base = Arc::new(RuntimeApiBase::bundled());
-    let exchange = ProxiedClient::outbound(&Arc::new(resolve_httpx(&env))).map_err(internal)?;
+    let exchange = TokenExchange(Arc::clone(&state));
     let timer = Arc::clone(&clock);
     let credentials = Mutex::default();
     let calls = Calls(Arc::clone(&state), timer, Arc::new(exchange), credentials);
