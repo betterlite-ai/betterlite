@@ -63,18 +63,24 @@ impl<T: WorkloadIdentityTransport> WorkloadIdentityAuth<T> {
     }
 
     pub async fn get_token(&self) -> Result<SecretString, WorkloadIdentityError> {
-        let _flight = match self.snapshot() {
-            Snapshot::Fresh(token) => return Ok(token),
-            // A waiter with no usable token owns the next refresh if its predecessor failed.
-            Snapshot::Unusable => self.flight.lock().await,
-            Snapshot::Stale(_) => {
-                let Ok(guard) = self.flight.try_lock() else {
-                    let _pending = self.flight.lock().await;
-                    return self.usable_token();
-                };
-                guard
+        let mut queued = None;
+        loop {
+            let arrival = self.snapshot();
+            if let Snapshot::Fresh(token) = arrival {
+                return Ok(token);
             }
-        };
+            if let Some(_flight) = queued.or_else(|| self.flight.try_lock().ok()) {
+                return self.lead_refresh().await;
+            }
+            // A waiter without a usable token keeps its place in the FIFO while rechecking the cache.
+            queued = Some(self.flight.lock().await);
+            if !matches!(arrival, Snapshot::Unusable) {
+                return self.usable_token();
+            }
+        }
+    }
+
+    async fn lead_refresh(&self) -> Result<SecretString, WorkloadIdentityError> {
         if let Snapshot::Fresh(token) = self.snapshot() {
             return Ok(token);
         }

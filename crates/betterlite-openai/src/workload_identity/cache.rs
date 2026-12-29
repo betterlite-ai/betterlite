@@ -3,13 +3,16 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_http::proxy::UpstreamResponse;
 use betterlite_http::proxy::outbound::OutboundRequest;
+use betterlite_http::proxy::transport_error::TransportError;
+use http::HeaderValue;
 use http::header::AUTHORIZATION;
 use lru::LruCache;
+use secrecy::{ExposeSecret as _, SecretString};
 
 use super::auth::{MonotonicClock, WorkloadIdentityAuth};
 use super::config::{OpenAiWorkloadIdentityConfig, SdkCapability};
 use super::error::WorkloadIdentityError;
-use super::transport::{WorkloadIdentityTransport, send_authorized};
+use super::transport::WorkloadIdentityTransport;
 
 // functools.lru_cache(maxsize=16)
 pub const AUTH_CACHE_ENTRIES: usize = 16;
@@ -57,25 +60,39 @@ impl<T: WorkloadIdentityTransport> WorkloadIdentityCredentials<T> {
         Ok(Arc::clone(auths.get_or_insert(config.clone(), || built)))
     }
 
-    pub async fn send_with_auth_retry<P: WorkloadIdentityTransport>(
+    pub async fn send_with_auth_retry<P>(
         &self,
         config: Option<&OpenAiWorkloadIdentityConfig>,
         provider: &P,
         request: OutboundRequest,
-    ) -> Result<UpstreamResponse, WorkloadIdentityError> {
+    ) -> Result<UpstreamResponse, WorkloadIdentityError>
+    where
+        P: WorkloadIdentityTransport,
+    {
         let authorization = request.headers.get_all(AUTHORIZATION);
         let Some(identity) = config.filter(|_| authorization.iter().eq([PLACEHOLDER])) else {
             return Ok(provider.send_buffered(request).await?);
         };
+        let send = async |mut outbound: OutboundRequest, token: &SecretString| {
+            let value = format!("Bearer {}", token.expose_secret());
+            let mut bearer =
+                HeaderValue::try_from(value).map_err(|source| TransportError::InvalidHeader {
+                    name: AUTHORIZATION.to_string(),
+                    source,
+                })?;
+            bearer.set_sensitive(true);
+            outbound.headers.insert(AUTHORIZATION, bearer);
+            provider.send_buffered(outbound).await
+        };
         let auth = self.workload_identity_auth(identity)?;
         let token = auth.get_token().await?;
-        let response = send_authorized(provider, request.clone(), &token).await?;
+        let response = send(request.clone(), &token).await?;
         if response.status != 401 {
             return Ok(response);
         }
         drop(response);
         auth.invalidate_token(&token);
         let replacement = auth.get_token().await?;
-        Ok(send_authorized(provider, request, &replacement).await?)
+        Ok(send(request, &replacement).await?)
     }
 }

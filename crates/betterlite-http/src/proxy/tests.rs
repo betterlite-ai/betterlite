@@ -37,7 +37,7 @@ use crate::error::HttpError;
 use crate::proxy::limits::{HTTP1_PARSER_CEILING, TransportLimits};
 use crate::proxy::outbound::{OutboundRequest, RequestBody};
 use crate::proxy::transport_error::TransportError;
-use crate::proxy::{JsonPost, ProxiedClient, base_builder};
+use crate::proxy::{JsonPost, ProxiedClient, UpstreamResponse, base_builder};
 
 // nothing listens on port 1, so a request that skips its proxy fails at once
 const CLOSED: &str = "http://127.0.0.1:1/v1/models";
@@ -59,7 +59,10 @@ fn proxy_certificate(host: &str) -> (TlsAcceptor, String) {
     (TlsAcceptor::from(Arc::new(server)), signed.cert.pem())
 }
 
-async fn connect_head<Socket: AsyncRead + Unpin>(stream: &mut Socket) -> String {
+async fn connect_head<Socket>(stream: &mut Socket) -> String
+where
+    Socket: AsyncRead + Unpin,
+{
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         assert!(head.len() < 8192);
@@ -91,7 +94,10 @@ fn exchange_client(address: SocketAddr, roots: &[String]) -> (ProxiedClient, Nam
             "HTTPS_PROXY".to_owned(),
             format!("https://user:secret@{address}"),
         ),
-        ("NO_PROXY".to_owned(), "api.openai.com".to_owned()),
+        (
+            "NO_PROXY".to_owned(),
+            "api.openai.com,https://example.org:99999/path:abc".to_owned(),
+        ),
         (
             "SSL_CERT_FILE".to_owned(),
             file.path().to_str().unwrap().to_owned(),
@@ -158,7 +164,7 @@ async fn exchange_proxy_tls(
     let send = async {
         match transport {
             Dispatch::Shared => client.send_buffered(request).await,
-            Dispatch::Exchange => client.send_exchange(request).await,
+            Dispatch::Exchange => UpstreamResponse::from_exchange(&client, request).await,
         }
     };
     let (result, observed) = timeout(Duration::from_secs(5), async {
@@ -196,6 +202,18 @@ fn verify_connect_headers(head: &str) {
     assert_eq!(authorization, Some("Basic dXNlcjpzZWNyZXQ="));
 }
 
+async fn read_exchange_post<Socket>(stream: &mut Socket) -> String
+where
+    Socket: AsyncRead + Unpin,
+{
+    let head = connect_head(stream).await;
+    assert!(head.starts_with("POST /oauth/token HTTP/1.1\r\n"));
+    let mut body = [0_u8; 2];
+    stream.read_exact(&mut body).await.unwrap();
+    assert_eq!(&body, b"{}");
+    head
+}
+
 async fn delayed_tunnel(
     listener: &TcpListener,
     proxy: TlsAcceptor,
@@ -215,13 +233,7 @@ async fn delayed_tunnel(
         stream.get_ref().1.alpn_protocol(),
         Some(b"http/1.1".as_slice())
     );
-    let mut post = Vec::new();
-    while !post.ends_with(b"\r\n\r\n{}") {
-        assert!(post.len() < 8192);
-        post.push(stream.read_u8().await.unwrap());
-    }
-    assert!(post.starts_with(b"POST /oauth/token HTTP/1.1\r\n"));
-    let sent = String::from_utf8(post).unwrap();
+    let sent = read_exchange_post(&mut stream).await;
     assert!(
         sent.lines()
             .any(|line| line.eq_ignore_ascii_case("Host: auth.openai.com"))
@@ -252,7 +264,7 @@ async fn exchange_proxy_deadline(#[case] status: u16, #[case] seconds: u64, #[ca
         exchange_client(listener.local_addr().unwrap(), &[proxy_root, origin_root]);
     let request = exchange_post();
     let (result, ()) = tokio::join!(
-        client.send_exchange(request),
+        UpstreamResponse::from_exchange(&client, request),
         delayed_tunnel(
             &listener,
             proxy,
@@ -282,7 +294,10 @@ fn direct_exchange(
     let mut env = BTreeMap::from([("SSL_CERT_FILE".to_owned(), path)]);
     if bypass {
         env.insert("HTTPS_PROXY".to_owned(), "https://127.0.0.1:1".to_owned());
-        env.insert("NO_PROXY".to_owned(), "127.0.0.1".to_owned());
+        env.insert(
+            "NO_PROXY".to_owned(),
+            format!("https://127.0.0.1:+{}", address.port()),
+        );
     }
     let client = ProxiedClient::outbound(&Arc::new(resolve_httpx(&env))).unwrap();
     let mut request = exchange_post();
@@ -299,10 +314,13 @@ async fn missing_exchange_roots(#[case] bypass: bool) {
     let file = NamedTempFile::new().unwrap();
     let (client, request) = direct_exchange(listener.local_addr().unwrap(), &file, bypass);
     file.close().unwrap();
-    let error = timeout(Duration::from_secs(3), client.send_exchange(request))
-        .await
-        .unwrap()
-        .unwrap_err();
+    let error = timeout(
+        Duration::from_secs(3),
+        UpstreamResponse::from_exchange(&client, request),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
     assert!(matches!(error, TransportError::Connect(_)));
     assert!(format!("{error:?}").contains("ReadCa"));
     assert!(listener.accept().now_or_never().is_none());
@@ -323,11 +341,7 @@ enum Decoding {
 async fn oauth_reply(listener: TcpListener, tls: TlsAcceptor, encoding: &str, bytes: &[u8]) {
     let (socket, _) = listener.accept().await.unwrap();
     let mut stream = tls.accept(socket).await.unwrap();
-    let head = connect_head(&mut stream).await;
-    assert!(head.starts_with("POST /oauth/token HTTP/1.1"));
-    let mut body = [0_u8; 2];
-    stream.read_exact(&mut body).await.unwrap();
-    assert_eq!(&body, b"{}");
+    let _head = read_exchange_post(&mut stream).await;
     let response = reply(
         &[
             "401 Unauthorized",
@@ -360,7 +374,7 @@ async fn compressed_oauth(
     let bytes = hex::decode(data).unwrap();
     let serve = oauth_reply(listener, tls, encoding, &bytes);
     let (response, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(client.send_exchange(request), serve)
+        tokio::join!(UpstreamResponse::from_exchange(&client, request), serve)
     })
     .await
     .unwrap();
@@ -386,7 +400,9 @@ async fn exchange_mock_skips_proxy() {
         BTreeMap::from([("HTTPS_PROXY".to_owned(), "https://127.0.0.1:1".to_owned())]);
     let mut client = ProxiedClient::outbound(&Arc::new(resolve_httpx(&environment))).unwrap();
     client.network_mock = true;
-    let actual = client.send_exchange(exchange_post()).await.unwrap();
+    let actual = UpstreamResponse::from_exchange(&client, exchange_post())
+        .await
+        .unwrap();
     assert_eq!(actual.status, 200);
 }
 
@@ -408,7 +424,10 @@ async fn exchange_verifies_origin_after_204() {
         origin.accept(tunnel).await.unwrap_err();
     };
     let (result, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(client.send_exchange(exchange_post()), handshake)
+        tokio::join!(
+            UpstreamResponse::from_exchange(&client, exchange_post()),
+            handshake
+        )
     })
     .await
     .unwrap();
@@ -433,7 +452,10 @@ async fn exchange_proxy_rejects_300() {
         assert_eq!(socket.read(&mut [0_u8; 1]).await.unwrap(), 0);
     };
     let (result, ()) = timeout(Duration::from_secs(5), async {
-        tokio::join!(client.send_exchange(exchange_post()), handle)
+        tokio::join!(
+            UpstreamResponse::from_exchange(&client, exchange_post()),
+            handle
+        )
     })
     .await
     .unwrap();

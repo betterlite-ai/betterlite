@@ -75,7 +75,10 @@ async fn invalid_exchange_proxy(#[case] key: &str, #[case] proxy: &str, #[case] 
     assert_eq!(field, expected);
 }
 
-async fn capture_head<S: AsyncRead + Unpin>(socket: &mut S) -> String {
+async fn capture_head<S>(socket: &mut S) -> String
+where
+    S: AsyncRead + Unpin,
+{
     let mut bytes = Vec::new();
     while !bytes.ends_with(b"\r\n\r\n") {
         assert!(bytes.len() < 8192);
@@ -84,7 +87,10 @@ async fn capture_head<S: AsyncRead + Unpin>(socket: &mut S) -> String {
     String::from_utf8(bytes).unwrap().to_ascii_lowercase()
 }
 
-async fn capture_post<S: AsyncRead + AsyncWrite + Unpin>(mut socket: S) -> String {
+async fn capture_post<S>(mut socket: S) -> String
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let head = capture_head(&mut socket).await;
     let size = head
         .lines()
@@ -157,6 +163,15 @@ fn provider_tls() -> (TlsAcceptor, ClientConfig) {
     (TlsAcceptor::from(Arc::new(server)), client)
 }
 
+async fn capture_provider(listener: TcpListener, tls: TlsAcceptor) -> String {
+    let (socket, _) = listener.accept().await.unwrap();
+    let mut tunnel = tls.accept(socket).await.unwrap();
+    let head = capture_head(&mut tunnel).await;
+    assert!(head.starts_with("connect api.openai.com:443 http/1.1"));
+    tunnel.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+    capture_post(tls.accept(tunnel).await.unwrap()).await
+}
+
 #[rstest]
 #[case::ordinary(false)]
 #[case::identity(true)]
@@ -181,14 +196,7 @@ async fn provider_keeps_client(#[case] identity: bool) {
         &provider,
         moderation(),
     );
-    let serve = async {
-        let (socket, _) = listener.accept().await.unwrap();
-        let mut tunnel = tls.accept(socket).await.unwrap();
-        let head = capture_head(&mut tunnel).await;
-        assert!(head.starts_with("connect api.openai.com:443 http/1.1"));
-        tunnel.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
-        capture_post(tls.accept(tunnel).await.unwrap()).await
-    };
+    let serve = capture_provider(listener, tls);
     let (result, head) = timeout(Duration::from_secs(5), async { tokio::join!(send, serve) })
         .await
         .unwrap();
@@ -460,12 +468,16 @@ async fn invalid_bearer_stops_send() {
     assert_eq!(provider.sent(), 0);
 }
 
-async fn challenge_during_refresh<L: Future, W: Future>(
+async fn challenge_during_refresh<L, W>(
     barrier: &Barrier,
     leader: L,
     followers: W,
     providers: &[&Script],
-) -> (L::Output, W::Output) {
+) -> (L::Output, W::Output)
+where
+    L: Future,
+    W: Future,
+{
     let queue = async {
         let mut pending = pin!(followers);
         // The script yields once, so every request has the old bearer before the first 401.
