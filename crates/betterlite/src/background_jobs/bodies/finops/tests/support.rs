@@ -347,7 +347,6 @@ pub(super) fn base_exports(database: DatabaseHandle, names: CallbackNames) -> Te
         database,
         cipher: Arc::new(cipher()),
         vantage_loggers: Arc::new(VantageLoggers::new()),
-        general_has_room: Arc::new(|| true),
         names,
         cloudzero_loggers: Mutex::new(Vec::new()),
         focus_loggers: Mutex::new(Vec::new()),

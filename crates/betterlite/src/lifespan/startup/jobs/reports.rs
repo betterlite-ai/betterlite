@@ -31,9 +31,7 @@ use crate::background_jobs::adapters::ptu_rollup::{PtuRollup, RouterDeployments}
 use crate::background_jobs::bodies::error::JobBodyError;
 use crate::background_jobs::bodies::finops::engines::{EngineParts, FocusEngines, MavvrikEngines};
 use crate::background_jobs::bodies::finops::setup::{EngineSetup, EventEngines, VantageEvents};
-use crate::background_jobs::bodies::finops::{
-    CallbackNames, ExportCallbacks, FinopsExports, GeneralCapacity, Memberships,
-};
+use crate::background_jobs::bodies::finops::{CallbackNames, ExportCallbacks, FinopsExports};
 use crate::background_jobs::bodies::ports::FallbackMetricPort;
 use crate::background_jobs::ports::{
     CaptureRateJobs, ExportJob, PtuRollupJobs, SpendExportKind, SpendExportSetup, SpendExports,
@@ -154,7 +152,7 @@ pub(super) fn exports(
     let tasks = jobs.first.tasks.clone();
     let timezone_database = jobs.model.job_settings.timezones.clone();
     let engine_setup = engines(jobs, database, Arc::clone(&client)).shared();
-    let general_has_room = install(jobs, engine_setup.clone(), config, startup);
+    install(jobs, engine_setup.clone(), config, startup);
     let handle = database.clone();
     let build = async move {
         let (focus_factory, environment) = engine_setup.await;
@@ -163,7 +161,6 @@ pub(super) fn exports(
             cipher,
             vantage_loggers,
             names,
-            general_has_room,
             cloudzero_loggers: Mutex::default(),
             focus_loggers: Mutex::default(),
             mavvrik_loggers: Vec::new(),
@@ -216,16 +213,14 @@ fn engines(
     })
 }
 
-fn install(jobs: &Jobs<'_>, engines: EngineSetup, config: &Config, env: &Env) -> GeneralCapacity {
+fn install(jobs: &Jobs<'_>, engines: EngineSetup, config: &Config, env: &Env) {
     let factory = EventEngines {
         environment: Arc::clone(&jobs.assembled.shared.environment),
         engines,
     };
-    let router = jobs.router_loggers(config);
     let tasks = jobs.first.tasks.clone();
     let lock = Arc::clone(&jobs.model.spend_leases.manager);
     VantageEvents {
-        yaml: Memberships::from_yaml(&config.sections.callback_settings, router.as_deref()),
         loggers: Arc::clone(&jobs.assembled.shared.vantage_loggers),
         build: Box::new(move |environment| {
             let pod_lock = Arc::clone(&lock);
@@ -241,7 +236,11 @@ fn install(jobs: &Jobs<'_>, engines: EngineSetup, config: &Config, env: &Env) ->
             Some(Arc::new(logger))
         }),
     }
-    .install(&jobs.model.deployment_sync, env)
+    .install(
+        &jobs.model.deployment_sync,
+        &config.sections.callback_settings,
+        env,
+    );
 }
 
 fn callback_names(jobs: &Jobs<'_>) -> CallbackNames {

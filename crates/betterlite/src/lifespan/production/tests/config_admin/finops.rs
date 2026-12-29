@@ -41,28 +41,7 @@ litellm_settings:
   success_callback: [vantage]
 ";
 const EMPTY: &str = r#"{"success_callback":[]}"#;
-const ALIASES: &str = "callback_settings:
-  west:
-    callback_type: generic_api
-    endpoint: http://127.0.0.1:1/events
-    headers: {}
-  east:
-    callback_type: generic_api
-    endpoint: http://127.0.0.1:1/events
-    headers: {}
-litellm_settings:
-  callbacks: [west, east]
-";
 const LIMIT: Duration = Duration::from_secs(10);
-const FLOAT_TIMEOUTS: &str = "callback_settings:
-  west: {callback_type: generic_api, endpoint: 'http://127.0.0.1:1/events', headers: {}, timeout: 3.0}
-  east: {callback_type: generic_api, endpoint: 'http://127.0.0.1:1/events', headers: {}, timeout: 2.5}
-litellm_settings:
-  callbacks: [west, east]
-";
-const AFFINITY: &str = "router_settings:
-  optional_pre_call_checks: [deployment_affinity, responses_api_deployment_check, session_affinity]
-";
 
 struct Destinations {
     environment: String,
@@ -128,7 +107,7 @@ impl Destinations {
         Gateway::with_database(fixture, yaml, &self.variables()).await
     }
 
-    async fn events(&self, yaml: &str, settings: &str, capacity: &str) -> Gateway {
+    async fn events(&self, yaml: &str, settings: &str) -> Gateway {
         let (fixture, opened) = open_fixture().await;
         let store = &opened.handle.store;
         Self::callbacks(store, settings).await;
@@ -136,9 +115,7 @@ impl Destinations {
             ('environment_variables', jsonb_build_object('vantage_base_url', $1::text))"#;
         execute_sql(store, sql, &[&self.stored]).await;
         close_database(opened).await;
-        let mut variables = self.variables().to_vec();
-        variables.push(("LITELLM_MAX_CALLBACKS", capacity));
-        Gateway::with_database(fixture, yaml, &variables).await
+        Gateway::with_database(fixture, yaml, &self.variables()).await
     }
 
     async fn export(&mut self, app: &Gateway, destination: &str) {
@@ -155,105 +132,14 @@ async fn set_callbacks(store: &PostgresStore, settings: &str) {
 }
 
 #[rstest]
-#[case::models_skipped("  supported_db_objects: [mcp]\n", "", SUCCESS, "100")]
-#[case::yaml_rejected("", YAML_SUCCESS, "{}", "0")]
-#[case::database_rejected("", "", SUCCESS, "0")]
-#[case::router_full("", "", SUCCESS, "1")]
-#[case::proxy_full("", "", SUCCESS, "14")]
-#[case::least_busy(
-    "",
-    "router_settings:\n  routing_strategy: least-busy\n",
-    SUCCESS,
-    "15"
-)]
-#[case::budget("", "router_settings:\n  provider_budget_config: {}\n", SUCCESS, "15")]
-#[case::tag_budget("", "litellm_settings:\n  tag_budget_config: {}\n", SUCCESS, "15")]
-#[case::deployment_budget("", "      max_budget: 1\n", SUCCESS, "15")]
-#[case::deployment_period("", "      budget_duration: 1h\n", SUCCESS, "15")]
-#[case::routing_group(
-    "",
-    "router_settings:
-  routing_groups:
-    - group_name: pool
-      models: [fast]
-      routing_strategy: least-busy
-",
-    SUCCESS,
-    "15"
-)]
-#[case::explicit_budget(
-    "",
-    "router_settings:\n  optional_pre_call_checks: [router_budget_limiting]\n",
-    SUCCESS,
-    "15"
-)]
-#[case::openmeter(
-    "  supported_db_objects: [mcp]\n",
-    "litellm_settings:\n  success_callback: [vantage, openmeter]\n",
-    "{}",
-    "15"
-)]
-#[case::dynamodb(
-    "  supported_db_objects: [mcp]\n",
-    "litellm_settings:\n  success_callback: [dynamodb, vantage]\n",
-    "{}",
-    "15"
-)]
-#[case::generic_override("  supported_db_objects: [mcp]\n", GENERIC_VANTAGE, "{}", "100")]
-#[case::prompt_cache(
-    "",
-    "router_settings:\n  optional_pre_call_checks: [prompt_caching]\n",
-    SUCCESS,
-    "15"
-)]
-#[case::rate_limit(
-    "",
-    "router_settings:\n  optional_pre_call_checks: [enforce_model_rate_limits]\n",
-    SUCCESS,
-    "15"
-)]
-#[case::affinity("", AFFINITY, SUCCESS, "15")]
-#[case::encrypted(
-    "",
-    "router_settings:\n  optional_pre_call_checks: [encrypted_content_affinity]\n",
-    SUCCESS,
-    "15"
-)]
-#[case::group_affinity(
-    "",
-    "router_settings:\n  model_group_affinity_config: {fast: [session_affinity]}\n",
-    SUCCESS,
-    "15"
-)]
-#[case::group_encrypted(
-    "",
-    "router_settings:\n  optional_pre_call_checks: []\n  model_group_affinity_config: {fast: [encrypted_content_affinity]}\n",
-    SUCCESS,
-    "16"
-)]
-#[case::group_and_budget(
-    "",
-    "router_settings:\n  provider_budget_config: {}\n  model_group_affinity_config: {fast: [encrypted_content_affinity]}\n",
-    SUCCESS,
-    "17"
-)]
-#[case::group_without_list(
-    "",
-    "router_settings:\n  model_group_affinity_config: {fast: [encrypted_content_affinity]}\n",
-    SUCCESS,
-    "16"
-)]
+#[case::models_skipped("", SUCCESS)]
+#[case::generic_override(GENERIC_VANTAGE, "{}")]
 #[tokio::test]
-async fn unregistered_cannot_export(
-    #[case] general: &str,
-    #[case] callbacks: &str,
-    #[case] database: &str,
-    #[case] capacity: &str,
-) {
+async fn unregistered_cannot_export(#[case] callbacks: &str, #[case] database: &str) {
     let mut targets = Destinations::listen().await;
-    let config = CONFIG.replace("model_list:", &format!("{general}model_list:"));
+    let config = CONFIG.replace("model_list:", "  supported_db_objects: [mcp]\nmodel_list:");
     let yaml = format!("{config}{callbacks}");
-    let app = targets.events(&yaml, database, capacity).await;
+    let app = targets.events(&yaml, database).await;
     let loaded = app
         .started
         .config_sync
@@ -271,41 +157,6 @@ async fn unregistered_cannot_export(
     app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
         .await;
     assert!(targets.uploads.is_empty());
-    app.stop().await;
-    targets.server.shutdown().await;
-}
-
-#[rstest]
-#[case::aliases(ALIASES, "16")]
-#[case::zero_budget("      max_budget: 0\n", "15")]
-#[case::float_timeouts(FLOAT_TIMEOUTS, "16")]
-#[case::one_affinity(AFFINITY, "16")]
-#[tokio::test]
-async fn last_slot_accepts_vantage(#[case] extra: &str, #[case] limit: &str) {
-    let mut targets = Destinations::listen().await;
-    let yaml = format!("{CONFIG}{extra}");
-    let app = targets.events(&yaml, SUCCESS, limit).await;
-    let loggers = &app.started.vantage_loggers;
-    assert!(loggers.has_registered_in(VantageCallbackList::Success));
-    assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
-    targets.export(&app, "stored").await;
-    app.stop().await;
-    targets.server.shutdown().await;
-}
-
-#[tokio::test]
-async fn freed_slot_reuses_yaml_logger() {
-    let mut targets = Destinations::listen().await;
-    let yaml = format!("{CONFIG}{YAML_SUCCESS}  callbacks: [focus]\n");
-    let app = targets.events(&yaml, SUCCESS, "1").await;
-    let loggers = &app.started.vantage_loggers;
-    assert!(loggers.has_registered_in(VantageCallbackList::Success));
-    assert!(!loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
-    assert_eq!(
-        app.started.environment.lock().await["VANTAGE_BASE_URL"],
-        targets.stored
-    );
-    targets.export(&app, "environment").await;
     app.stop().await;
     targets.server.shutdown().await;
 }
@@ -344,22 +195,9 @@ async fn yaml_uses_database_credentials() {
 }
 
 #[tokio::test]
-async fn yaml_general_precedes_limits() {
-    let mut targets = Destinations::listen().await;
-    let yaml = format!("{CONFIG}litellm_settings:\n  callbacks: [vantage]\n");
-    let app = targets.events(&yaml, "{}", "0").await;
-    let loggers = &app.started.vantage_loggers;
-    assert!(loggers.has_registered_in(VantageCallbackList::Callbacks));
-    assert_events(loggers, false);
-    targets.export(&app, "environment").await;
-    app.stop().await;
-    targets.server.shutdown().await;
-}
-
-#[tokio::test]
 async fn sync_with_environment_reader() {
     let mut targets = Destinations::listen().await;
-    let app = targets.events(CONFIG, EMPTY, "100").await;
+    let app = targets.events(CONFIG, EMPTY).await;
     let store = &app.started.database.as_ref().unwrap().store;
     set_callbacks(store, SUCCESS).await;
     let mut sync = app.started.model_sync.sync_port.add_deployment();
@@ -407,7 +245,7 @@ async fn listed_success(app: &Gateway) -> Vec<String> {
 #[tokio::test]
 async fn sync_lists_accepted_vantage() {
     let mut targets = Destinations::listen().await;
-    let app = targets.events(CONFIG, SUCCESS, "100").await;
+    let app = targets.events(CONFIG, SUCCESS).await;
     let sync = &app.started.model_sync.sync_port;
     let first = app.started.vantage_loggers.snapshot();
     assert_eq!(first.len(), 1);
@@ -435,7 +273,7 @@ async fn sync_lists_accepted_vantage() {
 #[tokio::test]
 async fn sync_toggles_database_logger() {
     let mut targets = Destinations::listen().await;
-    let app = targets.events(CONFIG, SUCCESS, "100").await;
+    let app = targets.events(CONFIG, SUCCESS).await;
     let loggers = &app.started.vantage_loggers;
     let store = &app.started.database.as_ref().unwrap().store;
     let sync = &app.started.model_sync.sync_port;
@@ -491,7 +329,7 @@ async fn yaml_keeps_original_endpoint(
 ) {
     let mut targets = Destinations::listen().await;
     let yaml = format!("{CONFIG}{YAML_SUCCESS}{overrides}");
-    let app = targets.events(&yaml, database, "").await;
+    let app = targets.events(&yaml, database).await;
     let changes = &app.started.environment;
     assert_eq!(changes.lock().await["VANTAGE_BASE_URL"], targets.stored);
     let loggers = &app.started.vantage_loggers;

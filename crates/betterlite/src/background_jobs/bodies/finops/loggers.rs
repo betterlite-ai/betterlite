@@ -1,8 +1,6 @@
-use std::collections::BTreeMap;
 use std::fmt::Display;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use betterlite_config::sections::callback_settings::Settings as CallbackSettings;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_logging::finops::cloudzero::delivery::transport::{BillingTransport, Clock};
 use betterlite_server_spend::finops::cloudzero::schedule::background::init_cloudzero_background_job;
@@ -22,7 +20,6 @@ use betterlite_server_spend::finops::vantage::export::{VantageExportLogger, Vant
 use betterlite_server_spend::finops::vantage::export_schedule::init_vantage_background_job;
 use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
 use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
-use secrecy::ExposeSecret as _;
 
 use super::super::super::ports::ExportJob;
 use super::super::trigger::{interval_trigger, schedule_trigger};
@@ -221,29 +218,4 @@ where
         run,
         replace_existing: S::REPLACE_EXISTING,
     })
-}
-
-// Use the first alias as an opaque identity so the endpoint never enters the registry or logs.
-pub(super) fn generic_loggers(settings: &CallbackSettings) -> BTreeMap<String, String> {
-    let entries = settings.generic_api_entries();
-    let mut identities = BTreeMap::new();
-    let mut loggers = BTreeMap::new();
-    for (name, api) in &entries {
-        let (Some(endpoint), Some(_)) = (&api.endpoint, &api.headers) else {
-            tracing::warn!(name, "generic_api callback is missing endpoint or headers");
-            continue;
-        };
-        let format = api.log_format.as_deref().unwrap_or("json_array");
-        // The resolved duration loses the distinction between YAML 3 and 3.0.
-        let timeout = settings.callback_settings.get(name).and_then(|entry| {
-            let variables = entry.exposed_variables();
-            variables.get("timeout")?.parse::<u64>().ok()
-        });
-        let key = (endpoint.expose_secret(), api.max_retries, timeout, format);
-        let alias = identities
-            .entry(key)
-            .or_insert_with(|| format!("generic_api/{name}"));
-        loggers.insert(name.clone(), alias.clone());
-    }
-    loggers
 }

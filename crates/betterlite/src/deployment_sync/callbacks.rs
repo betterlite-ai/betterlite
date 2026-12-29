@@ -4,8 +4,10 @@ use std::sync::Arc;
 use betterlite_config::sections::callback_settings::names::CallbackName;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_logging::registry::identity::CallbackIdentity;
+use betterlite_server_spend::finops::vantage_settings::VANTAGE_CALLBACK;
 
 use super::error::DeploymentSyncError;
+use crate::background_jobs::bodies::finops::setup::VantageRegistration;
 use crate::lifespan::ports::Env;
 
 // _DB_CONFIG_CALLBACK_EVENT_TYPES: the three litellm_settings keys and the events each one feeds
@@ -85,10 +87,6 @@ pub trait CallbackLists: Send + Sync {
     // _add_custom_logger_callback_to_specific_event: build the class for this event and remove the string it replaces
     fn add_custom_logger(&self, name: &str, event: CallbackEvent);
 
-    fn add_from_environment(&self, name: CallbackName, event: CallbackEvent, _env: &Env) {
-        self.add_custom_logger(name.as_str(), event);
-    }
-
     // remove_callback_from_list_by_object(require_self=False)
     fn remove_entry(&self, list: CallbackList, entry: &CallbackEntry);
 
@@ -104,7 +102,7 @@ struct Registration {
 
 pub struct CallbackState {
     lists: Arc<dyn CallbackLists>,
-    pub(crate) environment: Env,
+    pub(crate) vantage: Option<VantageRegistration>,
     registrations: BTreeMap<(CallbackSetting, String), Registration>,
 }
 
@@ -113,9 +111,27 @@ impl CallbackState {
     pub fn new(lists: Arc<dyn CallbackLists>) -> Self {
         Self {
             lists,
-            environment: Env::new(),
+            vantage: None,
             registrations: BTreeMap::new(),
         }
+    }
+
+    pub(crate) fn sync_with_environment(
+        &mut self,
+        litellm_settings: Option<&JsonValue>,
+        environment: &Env,
+    ) -> Result<(), DeploymentSyncError> {
+        self.sync(litellm_settings)?;
+        if let Some(vantage) = &mut self.vantage {
+            let events = self
+                .registrations
+                .keys()
+                .filter(|(_, name)| name == VANTAGE_CALLBACK)
+                .flat_map(|(setting, _)| setting.events().iter().copied())
+                .collect();
+            vantage.sync(&events, environment);
+        }
+        Ok(())
     }
 
     // _add_callbacks_from_db_config: stale entries are undone first, then every configured callback is registered again
@@ -157,10 +173,9 @@ impl CallbackState {
         previous: Registration,
     ) -> Registration {
         let before = self.lists.entries();
-        if let Some(name) = CallbackName::from_name(callback) {
+        if CallbackName::from_name(callback).is_some() {
             for event in setting.events() {
-                self.lists
-                    .add_from_environment(name, *event, &self.environment);
+                self.lists.add_custom_logger(callback, *event);
             }
         } else {
             self.lists.add_name(setting.existing_list(), callback);
@@ -175,7 +190,7 @@ impl CallbackState {
 }
 
 // _entries_missing_from: (list, entry) pairs of `entries` whose identity is not in `others`
-pub(crate) fn missing_from(
+fn missing_from(
     entries: &[(CallbackList, CallbackEntry)],
     others: &[(CallbackList, CallbackEntry)],
 ) -> Vec<(CallbackList, CallbackEntry)> {

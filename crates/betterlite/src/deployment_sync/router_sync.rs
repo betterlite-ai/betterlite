@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use betterlite_auth::fallback_budget::ROUTER_FALLBACK_BUDGET_CHECK;
+use betterlite_config::sections::callback_settings::Settings as CallbackSettings;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_db::auxiliary_repository::repository::PrismaClient;
 use betterlite_db::resource_rows::model::ProxyModelTable;
@@ -18,7 +18,6 @@ use super::json::config_object;
 use super::lock;
 use super::ports::RouterBuild;
 use super::router_settings;
-use crate::background_jobs::bodies::finops::GeneralCapacity;
 use crate::background_jobs::bodies::finops::setup::{VantageEvents, bind};
 use crate::db_object_sync::search_tools::config::ConfigSearchTool;
 use crate::db_object_sync::search_tools::parse::parse_search_tools;
@@ -30,11 +29,10 @@ const LITELLM_PARAMS: &str = "litellm_params";
 const MODEL_INFO: &str = "model_info";
 
 impl VantageEvents {
-    pub(crate) fn install(self, sync: &DeploymentSync, environment: &Env) -> GeneralCapacity {
-        // Job inputs are assembled once, before the first add_deployment can own any entries.
-        let (callbacks, available) = bind(Arc::clone(&sync.ports.callbacks), self, environment);
-        *lock(&sync.callbacks) = callbacks;
-        available
+    pub(crate) fn install(self, sync: &DeploymentSync, settings: &CallbackSettings, env: &Env) {
+        let registration = bind(self, settings, env);
+        let mut callbacks = lock(&sync.callbacks);
+        callbacks.vantage = Some(registration);
     }
 }
 
@@ -75,10 +73,7 @@ pub(super) async fn update_llm_router(
     *still_desired = change_router(sync, found, search_tools, &environment).await;
     if let Some(loaded) = config {
         let mut callbacks = lock(&sync.callbacks);
-        callbacks.environment = environment;
-        let result = callbacks.sync(loaded.values.get("litellm_settings"));
-        callbacks.environment.clear();
-        result?;
+        callbacks.sync_with_environment(loaded.values.get("litellm_settings"), &environment)?;
     }
     router_settings::add_router_settings_from_db(sync, db).await
 }
