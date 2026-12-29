@@ -4506,6 +4506,7 @@ dependencies = [
  "betterlite-vertex",
  "bytes",
  "chrono",
+ "flate2",
  "futures-util",
  "hex",
  "http 1.5.0",

@@ -1,4 +1,8 @@
 use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener as AsyncListener, TcpStream as AsyncSocket};
+use tokio::time::{sleep, timeout};
 
 const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 const TEXT_DELTA: &str = r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"h","index":0,"finish_reason":null}]}"#;
@@ -174,26 +178,69 @@ async fn assert_no_text_attempt(router: &NativeRouter) {
     assert!(reads.cooling(&["first".to_owned()]).await.is_empty());
 }
 
-#[tokio::test]
-async fn endpoint_text_stream_limited() {
-    Python::initialize();
-    let limited = reply(
-        "429 Too Many Requests",
-        &[("content-type", "application/json"), ("Retry-After", "7")],
-        r#"{"error":{"message":"rate limit reached","type":"rate_limit_error"}}"#,
-    );
-    let server = serve_each(vec![limited]).unwrap();
+async fn read_limited_text(address: SocketAddr, count: &AtomicUsize) {
+    use pyo3_async_runtimes::tokio::into_future;
     let settings = format!(
-        r#"{{"num_retries":1,"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","tpm":100,"api_base":"http://{}/v1","api_key":"sk-test"}},"model_info":{{"id":"first"}}}}]}}"#,
-        server.address
+        r#"{{"num_retries":1,"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","tpm":100,"api_base":"http://{address}/v1","api_key":"sk-test"}},"model_info":{{"id":"first"}}}}]}}"#
     );
+    let (assembled, caches) = assemble_endpoints(&settings);
+    let router = from_assembled(assembled, caches).unwrap();
+    let endpoints = NativeRouterEndpoints::new(&router).unwrap();
+    let native = Python::attach(|py| Py::new(py, endpoints)).unwrap();
     let args =
         r#"{"model":"g","prompt":"cat","stream":true,"num_retries":1,"max_retries":0,"timeout":1}"#;
-    let (router, result) = run_async_text(assemble_endpoints(&settings), args).await;
-    let payload = text_error_payload(&result.unwrap_err(), "rate limit reached");
+    let open = || {
+        Python::attach(|py| {
+            let call =
+                NativeRouterEndpoints::acall(native.clone_ref(py), py, "atext_completion", args)?;
+            into_future(call)
+        })
+        .unwrap()
+    };
+    let unread = open().await.unwrap();
+    let close = Python::attach(|py| into_future(unread.bind(py).call_method0("aclose")?)).unwrap();
+    drop(close.await.unwrap());
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    let stream = open().await.unwrap();
+    assert_eq!(count.load(Ordering::Relaxed), 0);
+    let read =
+        Python::attach(|py| into_future(stream.bind(py).call_method0("anext_chunk")?)).unwrap();
+    let payload = text_error_payload(&read.await.unwrap_err(), "rate limit reached");
     assert_text_error(&payload, "RateLimitError", 429, "");
-    assert_eq!(server.finish().unwrap().len(), 1);
     assert_no_text_attempt(&router).await;
+}
+
+#[test]
+fn endpoint_text_stream_limited() {
+    use futures_util::future::{Either, select};
+    use pyo3_async_runtimes::tokio::run;
+    use std::pin::pin;
+    Python::initialize();
+    let operation = async {
+        let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let count = AtomicUsize::new(0);
+        let limited = reply(
+            "429 Too Many Requests",
+            &[("content-type", "application/json"), ("Retry-After", "7")],
+            r#"{"error":{"message":"rate limit reached","type":"rate_limit_error"}}"#,
+        );
+        let provider = async {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0_u8; 4096];
+                assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+                count.fetch_add(1, Ordering::Relaxed);
+                socket.write_all(&limited).await.unwrap();
+            }
+        };
+        let request = pin!(read_limited_text(address, &count));
+        let serving = pin!(timeout(Duration::from_secs(10), provider));
+        assert!(matches!(select(request, serving).await, Either::Left(_)));
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        Ok(())
+    };
+    Python::attach(|py| run(py, operation)).unwrap();
 }
 
 fn text_event(message: &str, ending: &str) -> Serving {
@@ -331,17 +378,14 @@ async fn assert_completed_text(
         panic!("missing completed text stream");
     };
     let parsed = text_chunks(chunks);
-    let choices: Vec<_> = parsed.iter().flat_map(|chunk| &chunk.choices).collect();
+    let choices = parsed.iter().flat_map(|chunk| &chunk.choices);
     let text: String = choices
-        .iter()
+        .clone()
         .filter_map(|choice| choice.delta.content.as_deref())
         .collect();
     assert_eq!(text, "hi");
-    let reasons: Vec<_> = choices
-        .iter()
-        .filter_map(|choice| choice.finish_reason.as_deref())
-        .collect();
-    assert_eq!(reasons, [reason]);
+    let reasons = choices.filter_map(|choice| choice.finish_reason.as_deref());
+    assert!(reasons.eq([reason]));
     assert_endpoint_attempt(router, TEXT_MODEL, false, AttemptLeg::Async).await;
     assert_eq!(
         router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
@@ -350,21 +394,42 @@ async fn assert_completed_text(
 }
 
 #[rstest]
-#[case::before_data(String::new())]
-#[case::before_stop(format!("{TEXT_DELTA}\n\n"))]
-#[case::first_error("data: {\"error\":{\"message\":\"slow down\"}}\n\n".to_owned())]
-#[case::error_after_stop(text_stream_body("", false).replace("data: [DONE]", r#"data: {"error":{"message":"the request failed"}}"#))]
+#[case::before_data(disconnected(""), "the request failed")]
+#[case::before_stop(disconnected(&format!("{TEXT_DELTA}\n\n")), "the request failed")]
+#[case::first_error(
+    complete_sse("data: {\"error\":{\"message\":\"slow down\"}}\n\n"),
+    "slow down"
+)]
+#[case::error_after_stop(complete_sse(&text_stream_body("", false).replace("data: [DONE]", r#"data: {"error":{"message":"the request failed"}}"#)), "the request failed")]
 #[tokio::test]
-async fn endpoint_text_stream_failure(#[case] body: String) {
-    let (router, result) = routed_text_stream(disconnected(&body)).await;
-    let error = result.unwrap_err();
-    assert!(!error.to_string().is_empty());
-    let cooled = assert_attempt_counts(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
+async fn endpoint_text_stream_failure(#[case] server: Serving, #[case] message: &str) {
+    let (router, result) = routed_text_stream(server).await;
+    assert_iteration_failure(&router, &result.unwrap_err(), message).await;
+}
+
+async fn assert_iteration_failure(router: &NativeRouter, error: &PyErr, message: &str) {
+    let payload = text_error_payload(error, message);
+    assert_text_error(
+        &payload,
+        "InternalServerError",
+        500,
+        "internal_server_error",
+    );
+    let body = payload.get("body").unwrap();
+    for field in ["param", "code"] {
+        assert!(matches!(object_field(body, field), None | Some(Json::Null)));
+    }
+    let cooled = assert_attempt_counts(router, TEXT_MODEL, true, AttemptLeg::Async).await;
     assert!(cooled.is_empty());
     assert_eq!(
         router.caches.counters.read(&endpoint_keys(TEXT_MODEL).tpm),
         None
     );
+}
+
+fn complete_sse(body: &str) -> Serving {
+    let headers = [("content-type", "text/event-stream")];
+    serve(reply("200 OK", &headers, body), Duration::ZERO).unwrap()
 }
 
 fn disconnected(body: &str) -> Serving {
@@ -403,11 +468,7 @@ async fn endpoint_text_stream_empty(
     #[values(true, false)] include_usage: bool,
 ) {
     Python::initialize();
-    let server = serve(
-        reply("200 OK", &[("content-type", "text/event-stream")], body),
-        Duration::ZERO,
-    )
-    .unwrap();
+    let server = complete_sse(body);
     let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", server.address));
     let options = if include_usage { SHOW_USAGE } else { "" };
     let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{options}}}"#);
@@ -419,14 +480,22 @@ async fn endpoint_text_stream_empty(
     };
     let parsed = text_chunks(items);
     assert_eq!(parsed.len(), if include_usage { 2 } else { 1 });
-    let closing = parsed.first().unwrap();
-    assert_eq!(
-        closing.choices.first().unwrap().finish_reason.as_deref(),
-        Some("stop")
-    );
+    let closing = parsed.first().unwrap().choices.first().unwrap();
+    assert_eq!(closing.finish_reason.as_deref(), Some("stop"));
     assert!(parsed.iter().all(|chunk| chunk.usage.is_none()));
     assert_no_text_attempt(&router).await;
     server.finish().unwrap();
+}
+
+#[test]
+fn endpoint_text_stream_transform() {
+    let port = RefusedPort::bind().unwrap();
+    let args = arguments(&format!(
+        r#"{{"model":"together_ai/model","api_key":"sk-test","api_base":"http://{}/v1","prompt":"cat","litellm_system_prompt":"rules","stream":true}}"#,
+        port.address
+    ));
+    let message = failure("atext_completion", args).to_string();
+    assert!(message.contains("TogetherAI does not support multiple prompts."));
 }
 
 #[test]
@@ -443,39 +512,71 @@ fn endpoint_text_stream_unread() {
     assert!(matches!(server.finish(), Err(FixtureError::NoRequest)));
 }
 
-#[tokio::test]
-async fn endpoint_text_stream_deadline() {
-    use futures_util::future::join;
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-    use tokio::net::TcpListener as AsyncListener;
-    use tokio::time::timeout;
+#[derive(Clone, Copy, Debug)]
+enum TextTail {
+    Stalled,
+    Corrupt,
+    Progress,
+}
 
+async fn send_text_tail(socket: &mut AsyncSocket, tail: TextTail) {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write as _;
+    let body = text_stream_body("", false);
+    let prefix = body.strip_suffix("data: [DONE]\n\n").unwrap();
+    let head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n";
+    socket.write_all(head).await.unwrap();
+    if matches!(tail, TextTail::Corrupt) {
+        let encoding = b"Content-Encoding: gzip\r\n\r\n";
+        socket.write_all(encoding).await.unwrap();
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(prefix.as_bytes()).unwrap();
+        let mut data = encoder.finish().unwrap();
+        let trailer = data.len().checked_sub(8).unwrap();
+        let (compressed, footer) = data.split_at_mut(trailer);
+        *footer.first_mut().unwrap() ^= 1;
+        socket.write_all(compressed).await.unwrap();
+        sleep(Duration::from_millis(100)).await;
+        socket.write_all(footer).await.unwrap();
+        return;
+    }
+    socket.write_all(b"\r\n").await.unwrap();
+    for frame in prefix.split_inclusive("\n\n") {
+        socket.write_all(frame.as_bytes()).await.unwrap();
+        if matches!(tail, TextTail::Progress) {
+            sleep(Duration::from_millis(600)).await;
+        }
+    }
+    if matches!(tail, TextTail::Progress) {
+        socket.write_all(b"data: [DONE]\n\n").await.unwrap();
+    }
+}
+
+#[rstest]
+#[case::stalled(TextTail::Stalled)]
+#[case::corrupt(TextTail::Corrupt)]
+#[case::progress(TextTail::Progress)]
+#[tokio::test]
+async fn endpoint_text_stream_deadline(#[case] tail: TextTail) {
+    use futures_util::future::join;
     Python::initialize();
     let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{address}/v1"));
-    let args = r#"{"model":"g","prompt":"cat","stream":true,"timeout":1}"#;
+    let args = r#"{"model":"g","prompt":"cat","stream":true,"timeout":1,"stream_options":{"include_usage":true}}"#;
     let upstream = async {
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut buf = [0_u8; 4096];
         assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
-        let body = text_stream_body("", false);
-        let headers = [("content-type", "text/event-stream")];
-        let mut response = reply("200 OK", &headers, &body);
-        response.truncate(
-            response
-                .len()
-                .checked_sub("data: [DONE]\n\n".len())
-                .unwrap(),
-        );
-        socket.write_all(&response).await.unwrap();
+        send_text_tail(&mut socket, tail).await;
         socket
     };
     let call = join(upstream, run_async_text(assembly, args));
     let (_socket, (router, result)) = timeout(Duration::from_secs(10), call).await.unwrap();
-    let payload = text_error_payload(&result.unwrap_err(), "Request timed out");
-    assert_text_error(&payload, "Timeout", 408, "");
-    let _cooled = assert_attempt_counts(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
+    if matches!(tail, TextTail::Progress) {
+        return assert_completed_text(&router, result, "stop", 9).await;
+    }
+    assert_iteration_failure(&router, &result.unwrap_err(), "the request failed").await;
 }
 
 #[tokio::test]

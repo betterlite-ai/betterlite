@@ -80,6 +80,7 @@ uuid.workspace = true
 [dev-dependencies]
 betterlite-http-fixture = { path = "../../tools/http-fixture" }
 betterlite-test-ports = { path = "../betterlite-test-ports" }
+flate2 = "1.1.5"
 mutants = "0.0.4"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 rstest = "=0.27.0"
