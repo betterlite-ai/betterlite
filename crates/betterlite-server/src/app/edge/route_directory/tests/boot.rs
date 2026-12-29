@@ -44,6 +44,7 @@ pub(super) struct Entry {
     pub(super) methods: Vec<String>,
     pub(super) name: String,
     pub(super) endpoint: String,
+    pub(super) mounted_app: Option<bool>,
 }
 
 async fn read(app: &Router) -> Vec<Entry> {
@@ -243,6 +244,7 @@ async fn snapshot_replacement() {
             methods: vec!["PUT".to_owned()],
             name: "changed".to_owned(),
             endpoint: "replacement".to_owned(),
+            mounted_app: None,
         }]
     );
 }
@@ -294,4 +296,29 @@ async fn redoc_at_root_prevents_duplicate_redirect() {
         .map(|entry| entry.endpoint.as_str())
         .collect();
     assert_eq!(roots, ["home", "redoc_html"]);
+}
+
+#[tokio::test]
+async fn mcp_mount_has_mounted_app() {
+    let plain = router();
+    let absent = RouteCatalog::registered(&plain, &DocsUrls::default());
+    let plain_app = plain.layer(Extension(absent));
+    assert!(
+        read(&plain_app)
+            .await
+            .iter()
+            .all(|route| route.mounted_app.is_none())
+    );
+    let app = routes::tests::router(state_for(&empty_config()), Router::new(), Router::new());
+    let entries = read(&app).await;
+    let enabled = entries
+        .iter()
+        .find(|entry| entry.path == "/mcp/enabled")
+        .unwrap();
+    assert_eq!(enabled.mounted_app, Some(true));
+    assert_eq!(enabled.endpoint, "get_mcp_server_enabled");
+    assert_eq!(enabled.methods, ["GET"]);
+    assert!(entries.iter().any(|entry| entry.path == "/mcp"
+        && entry.endpoint == "aggregate_mcp_route"
+        && entry.mounted_app.is_none()));
 }
