@@ -268,8 +268,8 @@ async fn live_cluster_driver_uses_protocol_and_retry_limit(
         r#"{{"startup_nodes":{nodes},"protocol":{protocol},"cluster_error_retry_attempts":2}}"#
     ))
     .unwrap();
-    let settings = resolve_redis_kwargs(overrides, ClientKind::Async, &environment(&[])).unwrap();
-    let record = build_client(&settings, ClientKind::Async).unwrap();
+    let resolved = resolve_redis_kwargs(overrides, ClientKind::Async, &environment(&[])).unwrap();
+    let record = build_client(&resolved, ClientKind::Async).unwrap();
     let wire = wiring();
     let query = async {
         let client = wire.factory.open_async(&record, None).await.unwrap();
@@ -287,7 +287,7 @@ async fn live_cluster_driver_uses_protocol_and_retry_limit(
         await_discovery(&mut connection).await;
         connection.send(slots.into_bytes()).await.unwrap();
         answer_held_ping(&mut connection).await;
-        for _attempt in 0..3 {
+        for _attempt in 0..3_u8 {
             let frame = connection.next().await.unwrap().unwrap();
             assert_eq!(
                 from_redis_value::<Vec<String>>(frame).unwrap(),
