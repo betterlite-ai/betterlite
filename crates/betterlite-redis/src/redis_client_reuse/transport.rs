@@ -148,7 +148,7 @@ impl RedisTransport {
             held
         } else {
             if matches!(target.record, RedisClient::Cluster(_)) {
-                let cluster = entry.open(&target, &self.factory);
+                let cluster = entry.open(target, &self.factory);
                 cluster.await.map_err(|_error| StartupConnection)?;
             }
             self.settings.clone_from(&target.settings);
@@ -174,7 +174,7 @@ impl RedisTransport {
         if let Some(source) = self.initializer.as_deref() {
             let entry = self.entry()?;
             let target = self.store.resolve(&self.cache_key, &entry, source).await?;
-            return entry.open(&target, &self.factory).await;
+            return entry.open(target, &self.factory).await;
         }
         match self.family {
             RedisCacheFamily::Standalone => {
@@ -218,12 +218,12 @@ impl RedisTransport {
         if let Some(source) = self.initializer.as_deref() {
             let entry = self.entry()?;
             let target = self.store.resolve(&self.cache_key, &entry, source).await?;
-            let mut record = target.record.clone();
-            let client = if let RedisClient::Cluster(group) = &record {
-                record = RedisClient::Direct(cluster_node_connection(group)?);
-                self.stored_client(&key, &record).await?
+            let (client, record) = if let RedisClient::Cluster(group) = &target.record {
+                let node = RedisClient::Direct(cluster_node_connection(group)?);
+                (self.stored_client(&key, &node).await?, node)
             } else {
-                entry.open(&target, &self.factory).await?
+                let opened = entry.open(target, &self.factory).await?;
+                (opened, target.record.clone())
             };
             return Ok(LivePubSubClient {
                 client,

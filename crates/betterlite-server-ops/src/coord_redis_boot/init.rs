@@ -189,8 +189,7 @@ impl ServiceHooks for AdminHooks {
 
     fn failure(&self, event: &ServiceEvent, error: &(dyn Error + Send + Sync)) {
         // Resolving the async client precedes the PING service call.
-        let source = error.source();
-        if source.is_none_or(|cause| !cause.is::<InitializationError>()) {
+        if !matches!(error.source(), Some(cause) if cause.is::<InitializationError>()) {
             self.0.failure(event, error);
         }
     }

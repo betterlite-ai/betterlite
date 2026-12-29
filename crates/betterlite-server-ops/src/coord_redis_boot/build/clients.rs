@@ -39,14 +39,14 @@ async fn pool(
 }
 
 impl ClientInitializer for LiveRequest {
-    fn resolve(&self) -> BoxFuture<'_, Result<Arc<AsyncTarget>, ClientReuseError>> {
+    fn resolve(&self) -> BoxFuture<'_, Result<AsyncTarget, ClientReuseError>> {
         let resolved = self.resolve_target();
         Box::pin(resolved.map_err(|_source| ClientReuseError::from(InitializationError)))
     }
 }
 
 impl LiveRequest {
-    async fn resolve_target(&self) -> Result<Arc<AsyncTarget>, CoordRedisError> {
+    async fn resolve_target(&self) -> Result<AsyncTarget, CoordRedisError> {
         let Self(request, refs, secrets) = self;
         let standalone = request.family == RedisCacheFamily::Standalone;
         let resolved = if standalone { pool(self).await? } else { None };
@@ -71,11 +71,11 @@ impl LiveRequest {
             configure_url(&mut settings)?;
         }
         let record = build_client(&settings, kind).map_err(RedisCacheError::from)?;
-        Ok(Arc::new(AsyncTarget {
+        Ok(AsyncTarget {
             settings,
             record,
             pool,
-        }))
+        })
     }
 }
 

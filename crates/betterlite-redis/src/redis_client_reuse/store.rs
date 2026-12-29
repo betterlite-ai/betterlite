@@ -26,13 +26,13 @@ pub struct AsyncTarget {
 }
 
 pub trait ClientInitializer: Send + Sync {
-    fn resolve(&self) -> BoxFuture<'_, Result<Arc<AsyncTarget>, ClientReuseError>>;
+    fn resolve(&self) -> BoxFuture<'_, Result<AsyncTarget, ClientReuseError>>;
 }
 
 // An initialized redis-py client is cached before it connects, so a failed socket must not repeat manager reads.
 #[derive(Default)]
 pub struct ClientEntry {
-    pub target: OnceCell<Arc<AsyncTarget>>,
+    pub target: OnceCell<AsyncTarget>,
     pub idle: Mutex<Option<LiveAsyncClient>>,
     pub primary: OnceCell<RedisClient>,
     pub connection: Arc<OnceCell<LiveAsyncClient>>,
@@ -121,12 +121,12 @@ impl RedisClientStore {
         Ok(cell)
     }
 
-    pub(super) async fn resolve(
+    pub(super) async fn resolve<'entry>(
         &self,
         key: &str,
-        entry: &Arc<ClientEntry>,
+        entry: &'entry Arc<ClientEntry>,
         source: &dyn ClientInitializer,
-    ) -> Result<Arc<AsyncTarget>, ClientReuseError> {
+    ) -> Result<&'entry AsyncTarget, ClientReuseError> {
         entry
             .target
             .get_or_try_init(|| async {
@@ -139,7 +139,6 @@ impl RedisClientStore {
                 Ok(client)
             })
             .await
-            .map(Arc::clone)
     }
 
     pub async fn get_or_open(
