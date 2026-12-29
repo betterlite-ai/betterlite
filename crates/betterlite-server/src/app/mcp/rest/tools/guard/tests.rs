@@ -54,13 +54,10 @@ async fn catalog_payload() {
     assert!(encoded.contains("team-policy"));
     assert!(encoded.contains("project-policy"));
     assert_eq!(
-        data.get("mcp_tool_name"),
-        Some(&JsonValue::String("serialize".to_owned()))
+        data["mcp_tool_name"],
+        JsonValue::String("serialize".to_owned())
     );
-    assert_eq!(
-        data.get("mcp_input_schema"),
-        Some(&JsonValue::Object(schema))
-    );
+    assert_eq!(data["mcp_input_schema"], JsonValue::Object(schema));
 }
 
 fn check_catalog_request(request: &McpHookKwargs, headers: &BTreeMap<String, String>) {

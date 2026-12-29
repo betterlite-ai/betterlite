@@ -782,8 +782,8 @@ fn virtual_challenge_survives_search() {
 }
 
 #[rstest]
-#[case(100, false)]
-#[case(101, true)]
+#[case::at_limit(100_u16, false)]
+#[case::above_limit(101_u16, true)]
 #[tokio::test]
 async fn configured_search_limit(#[case] limit: u16, #[case] invalid: bool) {
     let state = configured(&format!(

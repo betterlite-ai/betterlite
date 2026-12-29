@@ -383,8 +383,8 @@ impl PreCallHooks<Exhausted> for Exhausted {
         &self,
         _key: &Self,
         mut data: JsonMap,
-        _route: RouteType,
-        _skip: bool,
+        _route_type: RouteType,
+        _skip_guardrails: bool,
     ) -> Result<JsonMap, PreCallFailure> {
         data.insert("metadata".to_owned(), serde_json::json!({"tags":["spent"]}));
         Ok(data)

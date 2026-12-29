@@ -58,7 +58,7 @@ use tokio::{net::TcpListener, task::JoinSet};
 use super::{
     super::{
         Ports, startup,
-        tests::{operation, ports_for, registry_with, tool_server},
+        tests::{guardrail_ports, operation, registry_with, tool_server},
     },
     ServerListing,
 };
@@ -200,26 +200,27 @@ struct Packet {
 }
 
 async fn check_session_ids(mut request: Request, next: Next) -> Response {
-    if request.method() == Method::POST {
-        let bytes = to_bytes(take(request.body_mut()), 8192).await.unwrap();
-        let packet: Packet = serde_json::from_slice(&bytes).unwrap();
-        match packet.method.as_str() {
-            "initialize" => assert_eq!(packet.id, Some(1)),
-            "tools/list" => {
-                assert_eq!(packet.id, Some(2));
-                if request.headers().contains_key("x-test-byok") {
-                    assert_eq!(request.headers()["authorization"], "Bearer supplied");
-                }
-            }
-            "prompts/list" => assert!(packet.id.is_some()),
-            "tools/call" => {
-                assert!(packet.id.is_some());
-                assert_eq!(request.headers()["authorization"], "Bearer user-token");
-            }
-            _ => assert!(packet.id.is_none()),
-        }
-        *request.body_mut() = Body::from(bytes);
+    if request.method() != Method::POST {
+        return next.run(request).await;
     }
+    let bytes = to_bytes(take(request.body_mut()), 8192).await.unwrap();
+    let packet: Packet = serde_json::from_slice(&bytes).unwrap();
+    match packet.method.as_str() {
+        "initialize" => assert_eq!(packet.id, Some(1)),
+        "tools/list" => {
+            assert_eq!(packet.id, Some(2));
+            if request.headers().contains_key("x-test-byok") {
+                assert_eq!(request.headers()["authorization"], "Bearer supplied");
+            }
+        }
+        "prompts/list" => assert!(packet.id.is_some()),
+        "tools/call" => {
+            assert!(packet.id.is_some());
+            assert_eq!(request.headers()["authorization"], "Bearer user-token");
+        }
+        _ => assert!(packet.id.is_none()),
+    }
+    *request.body_mut() = Body::from(bytes);
     next.run(request).await
 }
 
@@ -616,21 +617,16 @@ async fn first_call_owner_collision() {
 
 async fn ready_and_warm(ports: &Ports, server: &MCPServer, caller: &UserAPIKeyAuth, name: &str) {
     let data = RequestData::new();
+    let bearer = SecretString::from("Bearer user-token");
     let raw = [
         ("mcp-session-id".to_owned(), SecretString::from("session")),
         (
             "x-litellm-api-key".to_owned(),
             SecretString::from("admission"),
         ),
-        (
-            "authorization".to_owned(),
-            SecretString::from("Bearer user-token"),
-        ),
+        ("authorization".to_owned(), bearer.clone()),
     ];
-    let oauth = BTreeMap::from([(
-        "Authorization".to_owned(),
-        SecretString::from("Bearer user-token"),
-    )]);
+    let oauth = BTreeMap::from([("Authorization".to_owned(), bearer)]);
     let log = Details::from(&data);
     let direct = ExecuteToolCall {
         name,
@@ -705,21 +701,15 @@ fn check_session(log: &Details<'_>, answer: &ToolReply) {
 }
 
 use crate::api::mcp_rest_tool_execution::ports::VirtualSearchCall;
-use crate::app::{callbacks::start, tests::started_state};
-use betterlite_config::loader::ConfigLoader;
-use betterlite_guardrails::guardrail_startup::from_config::start_from_config;
 use betterlite_server_mcp::mcp::tool_search::MCP_TOOL_SEARCH_TOOL_NAME;
 
 #[rstest]
-#[case("metadata")]
-#[case("team_metadata")]
-#[case("project_metadata")]
+#[case::key("metadata")]
+#[case::team("team_metadata")]
+#[case::project("project_metadata")]
 #[tokio::test]
 async fn scanned_without_spend_log(#[case] bucket: &str) {
-    let config = ConfigLoader {
-        lookup: BTreeMap::<String, String>::new(),
-    }
-    .load(
+    let ports = guardrail_ports(
         "guardrails:
   - guardrail_name: filter
     litellm_params:
@@ -728,16 +718,7 @@ async fn scanned_without_spend_log(#[case] bucket: &str) {
       default_on: false
       blocked_words: [{keyword: Return, action: BLOCK}]",
     )
-    .unwrap();
-    let state = started_state(&config).await;
-    start_from_config(
-        &state.shared.guardrails.runtime,
-        &config.sections.guardrail_params,
-    )
-    .await
-    .unwrap();
-    start(&state).await.unwrap();
-    let ports = ports_for(&state);
+    .await;
     let (server, mut tasks) = catalog_server().await;
     *ports.mcp.core.registry.servers.write().await = registry_with(server.clone(), Vec::new());
     let mut record:BTreeMap<String,JsonData>=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"],"mcp_tool_search_enabled":true}}"#).unwrap();

@@ -826,22 +826,18 @@ async fn disallowed_client_detail(#[case] method: &str, #[case] path: &str) {
     );
 }
 
+use crate::api::mcp_rest_tool_execution::ports::{
+    CallLog, ToolCallLogs as _, VirtualToolCallRequest,
+};
+use betterlite_mcp::rest_access::headers::McpRequestHeaders;
+
 #[tokio::test]
 async fn virtual_openapi_challenge() {
-    use crate::api::mcp_rest_tool_execution::ports::{ToolCallLogs as _, VirtualToolCallRequest};
-    use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
-    use betterlite_mcp::rest_access::headers::McpRequestHeaders;
     let ports = ports();
     let server=serde_json::from_str(r#"{"server_id":"toolsrv","name":"toolsrv","transport":"http","url":"https://example.invalid","spec_path":"openapi.json","auth_type":"oauth2","oauth2_flow":"authorization_code","allow_all_keys":true,"available_on_public_internet":true}"#).unwrap();
-    register_local(
-        &ports.mcp.core.registry,
-        server,
-        "get_stock",
-        "toolsrv-get_stock",
-    )
-    .await;
-    let record=serde_json::from_str(r#"{"user_id":"user","object_permission":{"object_permission_id":"perm","mcp_servers":["toolsrv"],"mcp_tool_search_enabled":true}}"#).unwrap();
-    let key = UserAPIKeyAuth::construct(AuthInput::Dict(record)).unwrap();
+    let registry = &ports.mcp.core.registry;
+    register_local(registry, server, "get_stock", "toolsrv-get_stock").await;
+    let key = authorized_user();
     let data = RequestData::new();
     let log = ports.failure_log(&data);
     let request = VirtualToolCallRequest {
@@ -894,7 +890,7 @@ pub(super) async fn guardrail_ports(yaml: &str) -> Ports {
     }
     .load(yaml)
     .unwrap();
-    let state = started_state(&config).await;
+    let state = Box::pin(started_state(&config)).await;
     start_from_config(
         &state.shared.guardrails.runtime,
         &config.sections.guardrail_params,
@@ -922,8 +918,6 @@ pub(super) fn authorized_user() -> UserAPIKeyAuth {
     UserAPIKeyAuth::construct(AuthInput::Dict(data)).unwrap()
 }
 
-use crate::api::mcp_rest_tool_execution::ports::CallLog;
-
 pub(super) struct ManagedProbe<'call> {
     pub ports: &'call Ports,
     pub server: &'call MCPServer,
@@ -933,32 +927,34 @@ pub(super) struct ManagedProbe<'call> {
 }
 
 impl ManagedProbe<'_> {
+    async fn reject_virtual(
+        &self,
+        log: &dyn CallLog,
+        raw_headers: BTreeMap<String, SecretString>,
+    ) -> ToolCallFailure {
+        let call = VirtualToolCallRequest {
+            tool_name: "toolsrv-serialize",
+            arguments: self.arguments,
+            root: self.root,
+            log,
+            client_ip: None,
+            auth: self.caller,
+            mcp: &McpRequestHeaders {
+                raw_headers,
+                mcp_auth_header: None,
+                server_auth_headers: BTreeMap::new(),
+            },
+            oauth2_headers: &BTreeMap::new(),
+            guardrail_context: &GuardrailContext::default(),
+            request_data: &RequestData::new(),
+        };
+        self.ports.virtual_tool_call(call).await.unwrap_err()
+    }
+
     pub async fn reject(&self, nested: bool, log: &dyn CallLog) -> ToolCallFailure {
-        use crate::api::mcp_rest_tool_execution::ports::VirtualToolCallRequest;
-        use betterlite_mcp::rest_access::headers::McpRequestHeaders;
         let raw = [("mcp-session-id".to_owned(), SecretString::from("session"))];
-        let data = RequestData::new();
-        let guardrail_context = &GuardrailContext::default();
         if nested {
-            let call = VirtualToolCallRequest {
-                tool_name: "toolsrv-serialize",
-                arguments: self.arguments,
-                root: self.root,
-                log,
-                client_ip: None,
-                auth: self.caller,
-                mcp: &McpRequestHeaders {
-                    raw_headers: BTreeMap::from(raw),
-                    mcp_auth_header: None,
-                    server_auth_headers: BTreeMap::new(),
-                },
-                oauth2_headers: &BTreeMap::new(),
-                guardrail_context,
-                request_data: &data,
-            };
-            return Box::pin(self.ports.virtual_tool_call(call))
-                .await
-                .unwrap_err();
+            return self.reject_virtual(log, BTreeMap::from(raw)).await;
         }
         let direct = ExecuteToolCall {
             name: "toolsrv-serialize",
@@ -973,12 +969,10 @@ impl ManagedProbe<'_> {
             server_auth_headers: &BTreeMap::new(),
             oauth2_headers: None,
             raw_headers: &raw,
-            guardrail_context,
-            request_data: &data,
+            guardrail_context: &GuardrailContext::default(),
+            request_data: &RequestData::new(),
             start_time: Utc::now().fixed_offset(),
         };
-        Box::pin(self.ports.execute_mcp_tool(direct))
-            .await
-            .unwrap_err()
+        self.ports.execute_mcp_tool(direct).await.unwrap_err()
     }
 }
