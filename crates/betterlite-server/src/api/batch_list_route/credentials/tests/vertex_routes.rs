@@ -209,6 +209,9 @@ credential_list:
     credential_info: {{}}
     credential_values:
       vertex_credentials: {{project_id: team}}
+      vertex_ai_credentials: {{project_id: alias}}
+      extra_headers: null
+      custom_endpoint: {legacy}
       gcs_bucket_name: shared
       allow_legacy_cloud_file_ids: {legacy}
 model_list:
@@ -228,16 +231,17 @@ model_list:
     }
     let mut pins = trusted_snapshot(&fields);
     file_pins(&server.shared, &mut pins).unwrap();
-    assert_eq!(
-        pins.values["vertex_credentials"].expose_secret(),
-        r#"{"project_id": "team"}"#
-    );
-    assert_eq!(pins.values["gcs_bucket_name"].expose_secret(), "shared");
-    let expected = if legacy { "true" } else { "false" };
-    assert_eq!(
-        pins.values["allow_legacy_cloud_file_ids"].expose_secret(),
-        expected
-    );
+    let flag = if legacy { "true" } else { "false" };
+    for (field, expected) in [
+        ("vertex_credentials", r#"{"project_id": "team"}"#),
+        ("vertex_ai_credentials", r#"{"project_id": "alias"}"#),
+        ("gcs_bucket_name", "shared"),
+        ("allow_legacy_cloud_file_ids", flag),
+        ("custom_endpoint", flag),
+        ("extra_headers", "{}"),
+    ] {
+        assert_eq!(pins.values[field].expose_secret(), expected);
+    }
     assert_eq!(
         pins.values.get("model").map(|name| name.expose_secret()),
         model

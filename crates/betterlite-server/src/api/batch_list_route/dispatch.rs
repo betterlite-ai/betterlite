@@ -13,7 +13,6 @@ use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
 use betterlite_core::api::file_credentials::routing::authorized_credentials;
 use betterlite_core::api::file_credentials::team::{TeamCredentialError, apply_team_credentials};
 use betterlite_models::model_registration::JsonObject;
-use betterlite_openai::chat::deployment::Provider as DeploymentProvider;
 use std::convert::Infallible;
 use std::sync::Arc;
 pub(super) enum ModelListKind {
@@ -82,17 +81,12 @@ async fn list_target_deployments(
         .collect();
     let mut pages = Vec::with_capacity(deployments.len());
     for deployment in deployments {
-        let provider = match &deployment.provider {
-            DeploymentProvider::OpenAi { .. } => "openai",
-            DeploymentProvider::Unsupported { .. }
-                if credentials::provider_name(&deployment.provider) == "vertex_ai" =>
-            {
-                "vertex_ai"
-            }
-            DeploymentProvider::Unsupported { .. } => continue,
-        };
+        let provider = credentials::provider_name(&deployment.provider);
+        if !matches!(provider.as_str(), "openai" | "vertex_ai") {
+            continue;
+        }
         let mut provider_input = transport::provider_input(
-            provider,
+            &provider,
             input,
             Some(deployment.api_base.clone()),
             deployment.api_key.clone(),
