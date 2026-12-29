@@ -38,6 +38,7 @@ description: |-
   separately and publish only those rows and their tools.
 scope:
   paths:
+    - "crates/betterlite-mcp/src/tool_registry/registry.rs"
     - "crates/betterlite-server-ops/src/server_registries/mcp/admin.rs"
     - "crates/betterlite-server-ops/src/server_registries/mcp/parts.rs"
     - "crates/betterlite-mcp/src/registry_reload/reload.rs"
