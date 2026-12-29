@@ -11,7 +11,7 @@ from litellm.types.router import RoutingStrategy as ReferenceStrategy
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import JsonValue, TypeAdapter
 from test_router_calls import PROMPT, hidden
-from test_router_catalog import LATENCY, MODELS, POOL, AuthBucket, Peer, compare_settings
+from test_router_catalog import LATENCY, MODELS, PARAMS, POOL, AuthBucket, Peer, compare_settings
 
 import betterlite
 from betterlite import Router
@@ -317,26 +317,24 @@ class TestCatalog:
         assert router.routing_strategy_args == {"ttl": 10}
         self.assert_latency(10)
 
-    def test_settings_enum_strategy(
-        self, routers: tuple[Router, Peer], latency: Router | Peer,
-    ) -> None:
-        ours, peer = routers
+    def test_settings_enum_strategy(self, latency: Router | Peer) -> None:
         args: dict[str, JsonValue] = {"routing_strategy_args": {"ttl": 42}}
         latency.routing_strategy_args = {"ttl": 42}
-        if latency is ours:
-            ours.update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED, **args)
-        else:
-            peer.update_settings(routing_strategy=ReferenceStrategy.LATENCY_BASED, **args)
+        match latency:
+            case Router():
+                latency.update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED, **args)
+            case object():
+                latency.update_settings(routing_strategy=ReferenceStrategy.LATENCY_BASED, **args)
         assert latency.routing_strategy_args == {"ttl": 42}
         self.assert_latency(10)
 
     def test_settings_replace_priority(self) -> None:
-        router = self.router
-        router.update_settings(routing_groups=[cases.PRIORITY.model_dump(exclude_none=True)])
-        router.update_settings(model_group_alias={"pool": "red"}, routing_strategy=LATENCY,
-                               routing_groups=[])
-        view = router.get_settings()
-        assert view["model_group_alias"] == router.model_group_alias == {"pool": "red"}
+        groups: list[JsonValue] = [cases.PRIORITY.model_dump(exclude_none=True)]
+        self.router.update_settings(routing_groups=groups)
+        self.router.update_settings(model_group_alias={"pool": "red"}, routing_strategy=LATENCY,
+                                    routing_groups=[])
+        view = self.router.get_settings()
+        assert view["model_group_alias"] == self.router.model_group_alias == {"pool": "red"}
         assert view["routing_groups"] == []
 
     @pytest.mark.parametrize("field", LISTS)
@@ -393,8 +391,7 @@ def test_select_completion_prefix(prefixed: tuple[Router, Peer]) -> None:
 
 
 def test_settings_reset(routers: tuple[Router, Peer]) -> None:
-    router = Router(timeout=5, retry_policy=RetryPolicy(DefaultRetries=1))
-    _, reference = routers
+    router, reference = Router(timeout=5, retry_policy=RetryPolicy(DefaultRetries=1)), routers[1]
     reference.update_settings(timeout=5, retry_policy={"DefaultRetries": 1})
     router.cache.set_cache("saved", "value")
     assert router.cache.get_cache("saved") == "value"
@@ -444,7 +441,7 @@ def test_settings_models(routers: tuple[Router, Peer]) -> None:
     router.reset()
     reference.reset()
     compare_settings(router, reference)
-    assert router.enable_tag_filtering and router.enable_weighted_failover
+    assert (router.enable_tag_filtering, router.enable_weighted_failover) == (True, True)
     assert router.model_group_retry_policy == {"red": RetryPolicy(DefaultRetries=1)}
 
 
@@ -489,8 +486,7 @@ def test_settings_pre_checks(routers: tuple[Router, Peer]) -> None:
 def test_settings_metadata(monkeypatch: pytest.MonkeyPatch, routers: tuple[Router, Peer]) -> None:
     monkeypatch.setenv("LITELLM_ENVIRONMENT", "development")
     info: dict[str, JsonValue] = {"id": "dev", "supported_environments": ["development"]}
-    row: dict[str, JsonValue] = {"model_name": "red", "litellm_params": cases.PARAMS,
-                                "model_info": info}
+    row: dict[str, JsonValue] = {"model_name": "red", "litellm_params": PARAMS, "model_info": info}
     routers[1].set_model_list([deepcopy(row)])
     for target in (Router([row]), routers[1]):
         for action in ("initial", "update", "reset"):

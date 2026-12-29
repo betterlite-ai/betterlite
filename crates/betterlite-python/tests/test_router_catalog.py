@@ -335,9 +335,9 @@ def test_settings_numeric(routers: tuple[Router, Peer]) -> None:
     router.delete_deployment("red-1")
     assert router.max_retries == reference.max_retries == maximum
     assert router.get_settings()["max_retries"] == maximum
-    router.update_settings(max_retries=None)
-    reference.update_settings(max_retries=None)
-    assert router.get_settings()["max_retries"] is router.max_retries is None
+    for target in routers:
+        target.update_settings(max_retries=None)
+        assert target.get_settings()["max_retries"] is target.max_retries is None
     compare_settings(router, reference)
 
 
