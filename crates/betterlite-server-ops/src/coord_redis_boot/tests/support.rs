@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::error::Error as StdError;
 use std::fmt;
 use std::future::{Future, pending};
+use std::mem;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -488,8 +489,13 @@ pub(super) async fn warmed_usage_redis(
     secrets: &LiveSecrets,
 ) -> Result<RedisCache, CoordRedisError> {
     let cache = build_usage_redis(params, wiring, secrets).await?;
-    cache.transport.wait_for_health().await;
+    wait_for_health(&cache).await;
     Ok(cache)
+}
+
+pub(super) async fn wait_for_health(cache: &RedisCache) {
+    let mut tasks = mem::take(&mut *cache.transport.startup.lock().await);
+    tasks.join_next().await.unwrap().unwrap();
 }
 
 pub(super) fn target(cache: &RedisCache) -> AsyncTarget {

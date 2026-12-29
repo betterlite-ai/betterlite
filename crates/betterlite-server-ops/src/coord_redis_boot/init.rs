@@ -228,7 +228,7 @@ pub(super) async fn setup_health_pings(
     probe: RedisTransport,
     source: Arc<dyn ClientInitializer>,
 ) {
-    // The transport owns the probe until the first operation joins it or shutdown cancels it.
+    // The transport owns the probe until shutdown. Other operations share its resolved target without waiting for PING.
     let hooks = Arc::clone(&cache.hooks);
     cache.transport.startup.lock().await.spawn(async move {
         if let Err(error) = probe.health_ping(source.as_ref(), hooks.as_ref()).await {

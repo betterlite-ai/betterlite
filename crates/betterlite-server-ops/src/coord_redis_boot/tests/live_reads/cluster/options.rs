@@ -1,30 +1,41 @@
 #![cfg(test)]
 
+use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use betterlite_redis::redis_cache::RedisCache;
 use betterlite_redis::redis_client_factories::RedisClient;
 use betterlite_redis::redis_client_reuse::error::ClientReuseError;
+use betterlite_redis_fixture::server::RedisFixture;
 use betterlite_secret_managers::secret_lookup::live::fake::live_with_reader;
-use futures_util::future::join;
-use futures_util::{SinkExt as _, StreamExt as _};
+use futures_util::FutureExt as _;
+use futures_util::future::{Either, select};
+use redis::{Client, cmd};
 use rstest::rstest;
+use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use super::{
-    answer_held_ping, await_command, fill_store, manager, password_only_redis, redis_node,
-    rotating_pool, rotation, seeds, working_cluster,
+    fill_store, forward_connections, manager, password_only_redis, redis_node, rotating_pool,
+    rotation, seeds, single_use_seed, working_cluster,
 };
 use crate::coord_redis_boot::build::{REDIS_CLUSTER_NODES, build_from_live_environment};
 use crate::coord_redis_boot::tests::live_reads::hosted_host;
 use crate::coord_redis_boot::tests::support::{
-    json, params, probe_routes, target, warmed_usage_redis, wiring,
+    environment, json, live, params, probe_routes, target, wait_for_health, warmed_usage_redis,
+    wiring,
 };
 use crate::coordination_redis_routes::test_connection::checked_connection;
+use crate::redis_cache_wiring::build::RedisCacheWiring;
 
 #[rstest]
+#[case::encoded_host("%31%32%37.0.0.1:PORT")]
 #[case::query_port("127.0.0.1?port=PORT")]
+#[case::padded_protocol("127.0.0.1:PORT?protocol=%202%20")]
+#[case::leading_zero("127.0.0.1:PORT?protocol=02")]
 #[case::query_endpoint("/?host=127.0.0.1&port=PORT")]
 #[case::authority("127.0.0.1:PORT?host=invalid.invalid&port=0")]
 #[case::encoded_db("127.0.0.1:PORT/%30")]
@@ -41,6 +52,55 @@ async fn live_url_cluster_discovery_uses_the_effective_endpoint(#[case] address:
     assert_eq!(cache.redis_major_version, 8);
     assert!(cache.admin.ping(None).await.unwrap());
     tasks.shutdown().await;
+}
+
+#[rstest]
+#[case::localhost("127.0.0.1:0", "")]
+#[case::ipv6("[::1]:0", "&host=%3A%3A1")]
+#[tokio::test]
+async fn live_hostless_tcp_url_uses_loopback(#[case] bind: &str, #[case] host: &str) {
+    let listener = TcpListener::bind(bind).await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = params(&format!(r#"{{"url":"redis:///?port={port}{host}"}}"#));
+    let secrets = live_with_reader(manager(&[]), None, Arc::default());
+    let fixture = RedisFixture::start().await.unwrap();
+    let mut bridge = JoinSet::new();
+    let forwarding = forward_connections(&listener, &fixture, &mut bridge);
+    let probe = async {
+        let cache = warmed_usage_redis(&config, &wiring(), &secrets)
+            .await
+            .unwrap();
+        assert!(cache.admin.ping(None).await.unwrap());
+    };
+    assert!(matches!(
+        select(pin!(probe), pin!(forwarding)).await,
+        Either::Left(((), _))
+    ));
+}
+
+#[rstest]
+#[case::username("alice@", "password=secret")]
+#[case::credentials("al%69ce:se%63ret@", "password=wrong&username=other")]
+#[case::query("", "username=alice&password=secret")]
+#[tokio::test]
+async fn live_unix_url_authenticates_the_acl_user(#[case] authority: &str, #[case] query: &str) {
+    let fixture = RedisFixture::start().await.unwrap();
+    let client = Client::open(fixture.as_ref()).unwrap();
+    let mut admin = client.get_multiplexed_async_connection().await.unwrap();
+    cmd("ACL")
+        .arg(&["SETUSER", "alice", "on", ">secret", "+@all"])
+        .query_async::<()>(&mut admin)
+        .await
+        .unwrap();
+    let path = fixture.as_ref().strip_prefix("redis+unix://").unwrap();
+    let config = params(&format!(r#"{{"url":"unix://{authority}{path}?{query}"}}"#));
+    let secrets = live_with_reader(manager(&[]), None, Arc::default());
+    let cache = warmed_usage_redis(&config, &wiring(), &secrets)
+        .await
+        .unwrap();
+    let opened = cache.transport.async_client().await.unwrap();
+    let user: String = opened.query(cmd("ACL").arg("WHOAMI")).await.unwrap();
+    assert_eq!(user, "alice");
 }
 
 #[tokio::test]
@@ -95,17 +155,20 @@ async fn live_consecutive_probes_keep_the_resolved_async_target() {
         assert_eq!(second.status, "healthy");
         assert_eq!(reader.reads.lock().unwrap().len(), 6);
     };
-    let sockets = async {
-        let mut original = await_command(&listener, "PING").await;
-        original.send(b"+PONG\r\n".to_vec()).await.unwrap();
-        answer_held_ping(&mut original).await;
-        assert!(original.next().await.is_none());
-        let mut fresh = await_command(&listener, "PING").await;
-        fresh.send(b"+PONG\r\n".to_vec()).await.unwrap();
-        answer_held_ping(&mut fresh).await;
-        assert!(fresh.next().await.is_none());
-    };
-    timeout(Duration::from_secs(3), join(checks, sockets))
+    let mut bridge = JoinSet::new();
+    let fixture = RedisFixture::start().await.unwrap();
+    {
+        let forwarding = forward_connections(&listener, &fixture, &mut bridge);
+        let deadline = Duration::from_secs(3);
+        assert!(matches!(
+            timeout(deadline, select(pin!(checks), pin!(forwarding)))
+                .await
+                .unwrap(),
+            Either::Left(((), _))
+        ));
+    }
+    assert!(bridge.len() >= 2);
+    let _closed = timeout(Duration::from_secs(3), bridge.join_all())
         .await
         .unwrap();
     tasks.shutdown().await;
@@ -169,7 +232,7 @@ async fn live_removing_a_regular_client_preserves_coordination_eviction_order() 
     let cache = warmed_usage_redis(&config, &wire, &secrets).await.unwrap();
     let transport = &cache.transport;
     let first = transport.entry().unwrap();
-    fill_store(transport).await;
+    fill_store(transport, "other", 199).await;
     let removed = wire.store.entry("other-1").unwrap();
     wire.store.remove("other-1");
     assert!(!Arc::ptr_eq(
@@ -184,5 +247,91 @@ async fn live_removing_a_regular_client_preserves_coordination_eviction_order() 
     assert!(Arc::ptr_eq(&first, &transport.entry().unwrap()));
     open("last").await.unwrap();
     assert!(!Arc::ptr_eq(&first, &transport.entry().unwrap()));
+    tasks.shutdown().await;
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Source {
+    Explicit,
+    Config,
+    Environment,
+    Reference,
+}
+
+async fn publish_to(source: Source, port: u16, name: &str, wire: &RedisCacheWiring) -> RedisCache {
+    let nodes = seeds(port);
+    let secrets = live(environment(&[(REDIS_CLUSTER_NODES, &nodes)]));
+    let cache = match source {
+        Source::Explicit => {
+            let config = params(&format!(r#"{{"startup_nodes":{nodes}}}"#));
+            warmed_usage_redis(&config, wire, &secrets).await.unwrap()
+        }
+        Source::Config => {
+            let config = params(r#"{"host":"127.0.0.1"}"#);
+            warmed_usage_redis(&config, wire, &secrets).await.unwrap()
+        }
+        Source::Environment | Source::Reference => {
+            if matches!(source, Source::Reference) {
+                let key = format!("os.environ/{name}");
+                let env = environment(&[
+                    ("REDIS_HOST", "127.0.0.1"),
+                    ("REDIS_PORT", &key),
+                    (name, &port.to_string()),
+                ]);
+                *secrets.environment.lock().await = env;
+            }
+            let built = build_from_live_environment(wire, &secrets)
+                .await
+                .unwrap()
+                .unwrap();
+            wait_for_health(&built).await;
+            built
+        }
+    };
+    let client = cache.transport.pubsub_client().await.unwrap();
+    let reply = client.publish("channel", "message").await.unwrap();
+    assert_eq!(reply, i64::from(port));
+    cache
+}
+
+#[rstest]
+#[case::cluster(Source::Explicit)]
+#[case::selected(Source::Config)]
+#[case::environment(Source::Environment)]
+#[case::reference(Source::Reference)]
+#[tokio::test]
+async fn live_constructor_cache_key_tracks_node_arguments_and_reference_names(
+    #[case] source: Source,
+) {
+    let (mut tasks, port) = working_cluster().await;
+    let other = redis_node(&mut tasks, Duration::ZERO, Duration::ZERO).await;
+    let wire = wiring();
+    let first = publish_to(source, port, "SOURCE", &wire).await;
+    let second = publish_to(source, other, "OTHER", &wire).await;
+    assert_ne!(first.transport.cache_key, second.transport.cache_key);
+    assert!(first.transport.cache_key.starts_with("async-redis-client-"));
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_probe_disconnect_retains_the_async_cluster_topology() {
+    let (mut tasks, port) = working_cluster().await;
+    let (bootstrap, owner) = single_use_seed(&mut tasks).await;
+    let active = seeds(port);
+    let transient = seeds(bootstrap.local_addr().unwrap().port());
+    let sync = Some(active.as_str());
+    let once = Some(transient.as_str());
+    let replies = [None, sync, None, sync, once, once, None, sync, None, sync];
+    let (secrets, reader) = rotation(REDIS_CLUSTER_NODES, &replies);
+    let routes = probe_routes(&secrets);
+    let config = json(r#"{"host":"127.0.0.1","socket_timeout":0.5}"#);
+    let check = || checked_connection(&routes, &config);
+    assert_eq!(check().await.unwrap().status, "healthy");
+    let before = owner.load(Ordering::SeqCst);
+    assert!(before > 0);
+    assert_eq!(check().await.unwrap().status, "healthy");
+    assert!(owner.load(Ordering::SeqCst) > before);
+    assert!(bootstrap.accept().now_or_never().is_none());
+    assert_eq!(reader.reads.lock().unwrap().len(), replies.len());
     tasks.shutdown().await;
 }

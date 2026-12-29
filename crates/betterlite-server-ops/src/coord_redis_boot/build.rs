@@ -12,10 +12,10 @@ use betterlite_redis::redis_connection_settings::environment::EnvironmentLookup;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use betterlite_redis::redis_connection_settings::model::nodes::StartupNodesInput;
 use betterlite_redis::redis_connection_settings::model::scalars::FloatOrText;
-use betterlite_redis::redis_connection_settings::model::settings::RedisConnectionSettings;
-use betterlite_redis::redis_connection_settings::model::settings::{ClientKind, RedisOverrides};
+use betterlite_redis::redis_connection_settings::model::settings::{
+    ClientKind, RedisConnectionSettings, RedisOverrides,
+};
 use betterlite_redis::redis_connection_settings::resolve::{ClientMode, resolve_redis_kwargs};
-use betterlite_redis::redis_connection_settings::secret_reads::ENVIRONMENT_KWARGS;
 use betterlite_redis::redis_connection_settings::secret_reads::{ReadProbe, read_through_manager};
 use betterlite_redis::redis_live_client::LiveClientError;
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
@@ -23,7 +23,7 @@ use betterlite_secret_managers::secret_lookup::text_to_bool;
 use secrecy::ExposeSecret as _;
 use serde::de::Error as _;
 
-use self::clients::{connect, constructor_cache_key};
+use self::clients::connect;
 use super::env_refs::{References, inferred_overrides, redis_text};
 use super::error::CoordRedisError;
 use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
@@ -194,10 +194,9 @@ pub async fn build_usage_redis(
         references: Vec::new(),
         secrets: secrets.clone(),
     };
-    let mut args = params.clone();
-    args.extra
-        .retain(|name, _| name != "namespace" && name != "redis_flush_size");
-    Box::pin(connect(live, wiring, constructor_cache_key(&args)?)).await
+    let args =
+        serde_json::to_value(params).map_err(|source| CoordRedisError::Overrides { source })?;
+    Box::pin(connect(live, wiring, args)).await
 }
 
 pub(crate) async fn live_target(secrets: &LiveSecrets) -> Result<bool, RedisSettingsError> {
@@ -220,9 +219,8 @@ pub async fn build_from_live_environment(
         references,
         secrets: secrets.clone(),
     };
-    let args = ENVIRONMENT_KWARGS.map(|key| copy.get(&format!("REDIS_{}", key.to_uppercase())));
-    let key = constructor_cache_key(args.as_slice())?;
-    Box::pin(connect(live, wiring, key)).await.map(Some)
+    let args = clients::environment_args(&copy);
+    Box::pin(connect(live, wiring, args)).await.map(Some)
 }
 
 pub(super) fn inferred_request(

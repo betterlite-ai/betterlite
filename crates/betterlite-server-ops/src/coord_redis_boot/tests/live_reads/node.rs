@@ -12,6 +12,7 @@ use tokio::task::JoinSet;
 use tokio::time::sleep;
 use tokio_util::codec::Framed;
 
+pub(super) const COMMANDS: &str = "*1\r\n*6\r\n$4\r\nping\r\n:-1\r\n*0\r\n:0\r\n:0\r\n:0\r\n";
 const INFO: &[u8] = b"$21\r\nredis_version:8.1.0\r\n\r\n";
 
 pub(super) async fn await_command(
@@ -114,7 +115,14 @@ impl Session {
         sleep(Duration::from_millis(10)).await;
         while let Some(Ok(frame)) = self.frames.next().await {
             let args = from_redis_value::<Vec<String>>(frame).unwrap();
+            let published;
             let reply = match args[0].as_str() {
+                "COMMAND" => COMMANDS.as_bytes(),
+                "PUBLISH" => {
+                    let port = self.frames.get_ref().local_addr().unwrap().port();
+                    published = format!(":{port}\r\n");
+                    published.as_bytes()
+                }
                 "PING" => {
                     self.pings.fetch_add(1, Ordering::SeqCst);
                     sleep(self.discovery).await;
@@ -138,17 +146,13 @@ impl Session {
     }
 }
 
-pub(super) async fn fill_store(transport: &RedisTransport) {
-    // The coordination client owns the first of the store's 200 slots.
-    for index in 1_u16..200 {
+pub(super) async fn fill_store(transport: &RedisTransport, prefix: &str, count: u16) {
+    for index in 1..=count {
+        let key = format!("{prefix}-{index}");
+        let record = &transport.async_record;
         transport
             .store
-            .get_or_open(
-                &format!("other-{index}"),
-                &transport.factory,
-                &transport.async_record,
-                None,
-            )
+            .get_or_open(&key, &transport.factory, record, None)
             .await
             .unwrap();
     }

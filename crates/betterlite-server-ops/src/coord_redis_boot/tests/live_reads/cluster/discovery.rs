@@ -13,12 +13,14 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_util::codec::Framed;
 
-use super::{answer_held_ping, await_command, repeat_slots, rotation, seeds, working_cluster};
+use super::{await_command, repeat_slots, rotation, seeds, working_cluster};
 use crate::coord_redis_boot::build::{REDIS_CLUSTER_NODES, build_usage_redis};
 use crate::coord_redis_boot::error::CoordRedisError;
 use crate::coord_redis_boot::init::buffer_redis;
-use crate::coord_redis_boot::tests::live_reads::node::answer_slots;
-use crate::coord_redis_boot::tests::support::{environment, params, settings, wiring};
+use crate::coord_redis_boot::tests::live_reads::node::{COMMANDS, answer_slots};
+use crate::coord_redis_boot::tests::support::{
+    environment, params, settings, warmed_usage_redis, wiring,
+};
 
 struct Owner {
     commands: AtomicUsize,
@@ -74,7 +76,10 @@ impl Owner {
     }
 }
 
-async fn owners(tasks: &mut JoinSet<()>, denied: bool) -> (String, Arc<Owner>, Arc<Owner>) {
+async fn owners(
+    tasks: &mut JoinSet<()>,
+    command_reply: &'static str,
+) -> (String, Arc<Owner>, Arc<Owner>) {
     let left = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let right = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut listeners = [left, right];
@@ -87,7 +92,7 @@ async fn owners(tasks: &mut JoinSet<()>, denied: bool) -> (String, Arc<Owner>, A
         commands: AtomicUsize::new(0),
         health: AtomicUsize::new(0),
         extra_pings: AtomicUsize::new(0),
-        command_reply: if denied { denial } else { "*0\r\n" },
+        command_reply,
         version: 8,
     });
     let other = Arc::new(Owner {
@@ -106,12 +111,17 @@ async fn owners(tasks: &mut JoinSet<()>, denied: bool) -> (String, Arc<Owner>, A
 }
 
 #[rstest]
-#[case::denied(true)]
-#[case::permitted(false)]
+#[case::denied("-NOPERM COMMAND denied\r\n", true)]
+#[case::malformed("+OK\r\n", true)]
+#[case::short_row("*1\r\n*1\r\n+ping\r\n", true)]
+#[case::permitted(COMMANDS, false)]
 #[tokio::test]
-async fn live_discovery_checks_command_on_the_first_primary(#[case] denied: bool) {
+async fn live_discovery_checks_command_on_the_first_primary(
+    #[case] reply: &'static str,
+    #[case] denied: bool,
+) {
     let (mut tasks, port) = working_cluster().await;
-    let (slots, first, other) = owners(&mut tasks, denied).await;
+    let (slots, first, other) = owners(&mut tasks, reply).await;
     let seed = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let bootstrap = seeds(seed.local_addr().unwrap().port());
     let rotated = seeds(port);
@@ -165,10 +175,15 @@ async fn live_buffer_returns_while_rotated_health_ping_is_outstanding() {
     let cache = result.unwrap().unwrap();
     assert_eq!(cache.redis_major_version, 8);
     assert_eq!(reader.reads.lock().unwrap().len(), replies.len());
-    held.send(b"+PONG\r\n".to_vec()).await.unwrap();
-    let probe = join(cache.admin.ping(None), answer_held_ping(&mut held));
+    let separate = async {
+        let mut explicit = await_command(&listener, "PING").await;
+        explicit.send(b"+PONG\r\n".to_vec()).await.unwrap();
+    };
+    let probe = join(cache.admin.ping(None), separate);
     let (pong, ()) = timeout(Duration::from_secs(2), probe).await.unwrap();
     assert!(pong.unwrap());
+    assert_eq!(reader.reads.lock().unwrap().len(), replies.len());
+    held.send(b"+PONG\r\n".to_vec()).await.unwrap();
     tasks.shutdown().await;
 }
 
@@ -192,5 +207,37 @@ async fn live_partial_slot_map_can_discover_a_primary_without_slot_zero() {
         .await
         .unwrap();
     assert_eq!(result.unwrap().redis_major_version, 8);
+    tasks.shutdown().await;
+}
+
+#[tokio::test]
+async fn live_rotated_async_cluster_requires_command() {
+    let (mut tasks, port) = working_cluster().await;
+    let (slots, first, _other) = owners(&mut tasks, "-NOPERM COMMAND denied\r\n").await;
+    let seed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bootstrap = seeds(seed.local_addr().unwrap().port());
+    let active = seeds(port);
+    let next = Some(bootstrap.as_str());
+    let (secrets, reader) = rotation(
+        REDIS_CLUSTER_NODES,
+        &[None, Some(&active), None, next, next, next],
+    );
+    let config = params(r#"{"host":"127.0.0.1","socket_timeout":0.5}"#);
+    let wire = wiring();
+    let probe = async {
+        let cache = warmed_usage_redis(&config, &wire, &secrets).await.unwrap();
+        assert_eq!(cache.redis_major_version, 8);
+        assert_eq!(first.commands.load(Ordering::SeqCst), 1);
+        cache.admin.ping(None).await.unwrap_err();
+        assert_eq!(first.commands.load(Ordering::SeqCst), 2);
+    };
+    let serve = async {
+        answer_slots(&seed, &slots).await;
+        answer_slots(&seed, &slots).await;
+    };
+    timeout(Duration::from_secs(3), join(probe, serve))
+        .await
+        .unwrap();
+    assert_eq!(reader.reads.lock().unwrap().len(), 6);
     tasks.shutdown().await;
 }

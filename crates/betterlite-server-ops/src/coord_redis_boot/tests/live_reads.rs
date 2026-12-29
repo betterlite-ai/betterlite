@@ -39,7 +39,7 @@ use tracing::Level;
 use self::node::{await_command, redis_node};
 use super::support::{
     PingFailures, PingOutcome, RecordingCaches, RecordingProbe, block, capture_async_logs,
-    environment, messages, params, settings, warmed_usage_redis, wiring,
+    environment, messages, params, settings, wait_for_health, warmed_usage_redis, wiring,
 };
 use crate::coord_redis_boot::attach::UsageAttach;
 use crate::coord_redis_boot::build::{
@@ -697,14 +697,20 @@ async fn live_fallback_pings_and_attaches_a_manager_held_host() {
         let config = CoordinationLitellmSettings::default();
         let cache_wiring = wiring();
         let secrets = hosted_host(port);
-        let startup = init_env_fallback(&config, &cache_wiring, &secrets, &AdminPing, &attach);
+        let startup = async {
+            let cache = init_env_fallback(&config, &cache_wiring, &secrets, &AdminPing, &attach)
+                .await
+                .unwrap();
+            wait_for_health(&cache).await;
+            cache
+        };
         let Either::Left((client, _pending)) = select(pin!(startup), pin!(forwarding)).await else {
             panic!("the Redis listener stopped during startup");
         };
-        client.unwrap()
+        client
     };
-    // The fallback PING reuses the async probe socket. INFO and the sync probe each open one.
-    assert_eq!(bridge.len(), 3);
+    // The explicit PING may need its own socket while the asynchronous startup PING is outstanding.
+    assert!((3..=4).contains(&bridge.len()));
     assert!(redis.admin.ping(None).await.unwrap());
     assert!(listener.accept().now_or_never().is_none());
     assert_eq!(redis.transport.settings.port, Some(i64::from(port)));
@@ -739,7 +745,7 @@ async fn live_fallback_resolves_inferred_kwargs_through_the_manager() {
         .await
         .unwrap()
         .unwrap();
-    cache.transport.wait_for_health().await;
+    wait_for_health(&cache).await;
     let connection = &cache.transport.settings;
     assert_eq!(connection.host.as_deref(), Some("127.0.0.1"));
     assert_eq!(connection.port, Some(i64::from(port)));

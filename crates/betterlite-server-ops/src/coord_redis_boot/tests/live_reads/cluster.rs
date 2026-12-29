@@ -10,7 +10,6 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use crate::coord_redis_boot::build::clients::constructor_cache_key;
 use betterlite_redis::redis_client_factories::RedisClient;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
@@ -46,7 +45,7 @@ use crate::coord_redis_boot::init::{buffer_redis, init_env_fallback};
 use crate::coord_redis_boot::settings::CoordinationLitellmSettings;
 use crate::coord_redis_boot::tests::support::{
     PingFailures, PingOutcome, RecordingCaches, RecordingProbe, capture_async_logs,
-    connection_verdict, environment, json as input, messages, params, settings, target,
+    connection_verdict, environment, messages, params, settings, target, wait_for_health,
     warmed_usage_redis, wiring,
 };
 
@@ -157,7 +156,10 @@ async fn live_rotation_reuses_the_shared_client_until_eviction() {
         REDIS_CLUSTER_NODES,
         &[None, next, next, next, first, last, last, first],
     );
-    let current = warmed_usage_redis(&config, &wire, &after).await.unwrap();
+    let with_default = params(r#"{"host":"127.0.0.1","socket_timeout":5.0}"#);
+    let current = warmed_usage_redis(&with_default, &wire, &after)
+        .await
+        .unwrap();
     let reads = || rotated.reads.lock().unwrap().clone();
     let key = &current.transport.cache_key;
     assert_eq!(previous.transport.cache_key, *key);
@@ -166,10 +168,10 @@ async fn live_rotation_reuses_the_shared_client_until_eviction() {
     assert!(current.admin.ping(None).await.unwrap());
     assert_eq!(reads(), [REDIS_CLUSTER_NODES; 4]);
 
-    wire.store.evict(key);
+    fill_store(&current.transport, "first", 200).await;
     current.admin.ping(None).await.unwrap_err();
     assert_eq!(reads(), [REDIS_CLUSTER_NODES; 6]);
-    wire.store.evict(key);
+    fill_store(&current.transport, "second", 200).await;
     let ping = || current.admin.ping(None);
     let (left, right) = join(ping(), ping()).await;
     assert!(left.unwrap());
@@ -711,7 +713,7 @@ async fn live_manager_only_empty_nodes_survive_until_the_sync_recheck() {
         .await
         .unwrap()
         .unwrap();
-    cache.transport.wait_for_health().await;
+    wait_for_health(&cache).await;
     assert_eq!(cache.transport.family, RedisCacheFamily::Standalone);
     assert!(target(&cache).pool.is_none());
     assert_eq!(cache.redis_major_version, 8);
@@ -761,7 +763,7 @@ async fn live_buffer_survives_bad_async_nodes_and_retries_initialization(
         .await
         .unwrap()
         .unwrap();
-    cache.transport.wait_for_health().await;
+    wait_for_health(&cache).await;
     assert_eq!(reader.reads.lock().unwrap().len(), reads);
     assert_eq!(cache.redis_major_version, 8);
     assert!(failures.0.lock().unwrap().is_empty());
@@ -826,28 +828,6 @@ fn live_coordination_without_any_target_still_fails() {
     let mode = ClientMode::Coordination(ClientKind::Async);
     let result = resolve_redis_kwargs(RedisOverrides::default(), mode, &env);
     assert!(matches!(result, Err(RedisSettingsError::MissingTarget)));
-}
-
-#[rstest]
-#[case::cluster(r#"{"startup_nodes":[{"host":"first","port":6379}]}"#)]
-#[case::reference(r#"{"startup_nodes":"os.environ/SEEDS"}"#)]
-#[case::sentinel(r#"{"sentinel_nodes":[["first",6379]]}"#)]
-#[case::secret(r#"{"sentinel_password":"private-value"}"#)]
-#[case::null_url(r#"{"url":null}"#)]
-#[case::null_password(r#"{"password":null}"#)]
-fn live_constructor_cache_key_tracks_node_arguments_and_reference_names(#[case] json: &str) {
-    let args = input(json);
-    let key = constructor_cache_key(&args).unwrap();
-    let empty = constructor_cache_key(&input("{}")).unwrap();
-    assert_ne!(key, empty);
-    assert!(key.starts_with("async-redis-client-"));
-    assert!(!key.contains("private-value"));
-    let [first, second] = ["SOURCE", "OTHER"].map(|source| {
-        let references = [("REDIS_URL".to_owned(), source.to_owned())];
-        constructor_cache_key(&(&args, references)).unwrap()
-    });
-    assert_ne!(first, key);
-    assert_ne!(first, second);
 }
 
 #[tokio::test]
@@ -971,7 +951,7 @@ async fn live_failed_initialization_preserves_the_oldest_client() {
     let secrets = live_with_reader(manager(&[]), None, Arc::default());
     let first = warmed_usage_redis(&config, &wire, &secrets).await.unwrap();
     assert!(first.admin.ping(None).await.unwrap());
-    fill_store(&first.transport).await;
+    fill_store(&first.transport, "other", 199).await;
     let other = params(&format!(
         r#"{{"host":"127.0.0.1","port":{port},"socket_timeout":2}}"#
     ));

@@ -2,13 +2,18 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, Weak};
 
 use futures_util::future::BoxFuture;
+use redis::Value::{Array, BulkString, Int, Map};
+use redis::cluster_routing::{
+    MultiSlotArgPattern, MultipleNodeRoutingInfo, Route, RoutingInfo, SlotAddr,
+};
+use redis::{ErrorKind, Value, cluster::NodeAddress, cmd};
 use tokio::sync::OnceCell;
 
 use super::error::ClientReuseError;
 use crate::redis_client_factories::RedisClient;
 use crate::redis_client_factories::pool::PoolConfig;
 use crate::redis_connection_settings::model::settings::RedisConnectionSettings;
-use crate::redis_live_client::{LiveAsyncClient, LiveClientFactory};
+use crate::redis_live_client::{LiveAsyncClient, LiveClientError, LiveClientFactory};
 use crate::request_batch::lock;
 
 // litellm.caching.llm_caching_handler.LLMClientCache keeps at most 200 clients; the oldest one goes first.
@@ -28,7 +33,7 @@ pub trait ClientInitializer: Send + Sync {
 #[derive(Clone, Default)]
 pub struct ClientEntry {
     pub target: Arc<OnceCell<Box<AsyncTarget>>>,
-    pub(super) connection: Arc<OnceCell<LiveAsyncClient>>,
+    pub connection: Arc<OnceCell<LiveAsyncClient>>,
 }
 
 #[derive(Default)]
@@ -152,17 +157,52 @@ impl RedisClientStore {
         if let Some(current) = entries.clients.get_mut(key)
             && current.target.initialized()
         {
-            Arc::make_mut(current).connection = Arc::default();
+            if !matches!(current.connection.get(), Some(LiveAsyncClient::Cluster(_))) {
+                Arc::make_mut(current).connection = Arc::default();
+            }
             return;
         }
         entries.clients.remove(key);
         entries.order.retain(|entry| entry != key);
     }
+}
 
-    pub fn evict(&self, key: &str) {
-        let mut entries = lock(&self.entries);
-        entries.pending.remove(key);
-        entries.clients.remove(key);
-        entries.order.retain(|entry| entry != key);
+pub(super) async fn open_target(
+    factory: &LiveClientFactory,
+    record: &RedisClient,
+    pool: Option<&PoolConfig>,
+) -> Result<(LiveAsyncClient, Option<NodeAddress>), ClientReuseError> {
+    let mut opened = factory.open_async(record, pool).await?;
+    let LiveAsyncClient::Cluster(conn) = &mut opened else {
+        return Ok((opened, None));
+    };
+    let invalid = ClientReuseError::Live(LiveClientError::InvalidSetting { field: "COMMAND" });
+    let first = vec![(Route::new(0, SlotAddr::Master), Vec::new())];
+    let route = MultipleNodeRoutingInfo::MultiSlot((first, MultiSlotArgPattern::KeysOnly));
+    let query = |nodes| RoutingInfo::MultiNode((nodes, None));
+    let primary = conn.route_command(cmd("COMMAND"), query(route));
+    let replies = match primary.await.and_then(Value::extract_error) {
+        Err(error) if error.kind() == ErrorKind::ClusterConnectionNotFound => conn
+            .route_command(cmd("COMMAND"), query(MultipleNodeRoutingInfo::AllMasters))
+            .await
+            .and_then(Value::extract_error),
+        result => result,
     }
+    .map_err(LiveClientError::Redis)?;
+    let Map(owners) = replies else {
+        return Err(invalid);
+    };
+    let Some((BulkString(address), Array(commands))) = owners.first() else {
+        return Err(invalid);
+    };
+    for row in commands {
+        if !matches!(row.as_sequence(), Some([_, Int(_), Array(_), _, _, _, ..])) {
+            return Err(invalid);
+        }
+    }
+    let endpoint = String::from_utf8_lossy(address);
+    let node = endpoint
+        .parse::<NodeAddress>()
+        .map_err(LiveClientError::Redis)?;
+    Ok((opened, Some(node)))
 }

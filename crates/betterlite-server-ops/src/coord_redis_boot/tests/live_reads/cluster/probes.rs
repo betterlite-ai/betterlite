@@ -187,7 +187,10 @@ async fn warm_probe(reply: Option<&str>, reconnect: bool) {
 #[case::positive("yEs", true)]
 #[case::zero("0", false)]
 #[case::one("1", true)]
-#[case::switch("off", false)]
+#[case::switch("off", true)]
+#[case::other("some-value", true)]
+#[case::negative_word("nO", false)]
+#[case::padded("%20false%20", true)]
 #[tokio::test]
 async fn live_cluster_url_flags(#[case] input: &str, #[case] enabled: bool) {
     let url = format!("rediss://cache?socket_keepalive={input}&ssl_check_hostname={input}");
