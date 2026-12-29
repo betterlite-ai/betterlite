@@ -2,19 +2,21 @@ use betterlite_error::error::{ErrorClass, class_message};
 use betterlite_models::decisions::Json;
 use betterlite_openai::moderation_request::ModerationInput;
 use betterlite_openai::openai_base_config::Object;
+use betterlite_openai::text_completion_execution::request::check_size;
 use betterlite_openai::text_completion_request::{CompletionPrompt, CompletionRequest};
 use betterlite_sdk::call_wrapper::error::{class_name, class_status};
 use indexmap::IndexMap;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::{fmt, io};
 
 use super::session::Entry;
 
 mod tests;
 
 // main.py reads these off the call and never hands them to completion as provider parameters
-const CONTROL_PARAMETERS: [&str; 12] = [
+const CONTROL_PARAMETERS: [&str; 11] = [
     "allowed_fails",
     "caching",
     "content_policy_fallbacks",
@@ -24,7 +26,6 @@ const CONTROL_PARAMETERS: [&str; 12] = [
     "litellm_call_id",
     "max_fallbacks",
     "metadata",
-    "model_info",
     "mock_response",
     "mock_tool_calls",
 ];
@@ -39,7 +40,7 @@ pub(crate) struct TextCallWire {
     pub(crate) settings: SettingsWire,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct TextArguments {
     pub(crate) model: Option<String>,
@@ -50,10 +51,18 @@ pub(crate) struct TextArguments {
     pub(crate) api_version: Option<String>,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) custom_llm_provider: Option<String>,
+    #[serde(rename = "_litellm_drop_params")]
+    pub(crate) global_drop_params: Option<Json>,
     #[serde(skip)]
     pub(crate) provider_options: Object,
     #[serde(flatten)]
     pub(crate) extra: IndexMap<String, Json>,
+}
+
+impl fmt::Debug for TextArguments {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TextArguments").finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -62,6 +71,7 @@ pub(crate) struct SettingsWire {
     pub(crate) api_base: Option<String>,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) openai_key: Option<SecretString>,
+    pub(crate) drop_params: Option<Json>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -164,6 +174,17 @@ pub(crate) fn body(arguments: &TextArguments) -> Result<IndexMap<String, Json>, 
             continue;
         }
         // the policy's provider parameters, then the three settings fields the transport takes itself
+        if matches!(field, "allowed_openai_params" | "additional_drop_params")
+            && let Json::List(items) = value
+        {
+            let lengths = items.iter().map(|item| match item {
+                Json::Text(text) => text.len(),
+                Json::Null | Json::Bool(_) | Json::Number(_) | Json::List(_) | Json::Object(_) => 0,
+            });
+            check_size(field, lengths).map_err(|error| ConvertError::Body {
+                source: serde_json::Error::io(io::Error::other(error)),
+            })?;
+        }
         if CompletionRequest::accepts(field) {
             body.insert(field.to_owned(), value.clone());
             continue;

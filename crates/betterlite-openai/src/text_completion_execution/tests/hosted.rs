@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::agent_host_settings::Settings;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
+use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_redact::secret::{MINIMUM_CUSTOM_KEY_LENGTH, Redactor};
 use rstest::rstest;
@@ -12,6 +13,7 @@ use tokio::net::TcpListener;
 
 use super::super::catalog::{CompletionRoute, route_for};
 use super::super::failure::CompletionFailure;
+use super::super::http::headers::HeaderSecret;
 use super::super::log::TracingCompletionLog;
 use super::super::{CompletionCallAnswer, CompletionExecutor, CompletionSend, TRANSFORMS};
 use super::{catalog, completion, executor, serve_text_completion, unsupported};
@@ -605,7 +607,12 @@ async fn merged_header_limits(#[case] count: usize, #[case] length: usize, #[cas
     let mut request = completion(r#""hello""#);
     request.extra_headers = Some(
         (0..count)
-            .map(|id| (format!("x-{id}"), "x".repeat(length)))
+            .map(|id| {
+                (
+                    format!("x-{id}"),
+                    HeaderSecret(SecretString::from("x".repeat(length))),
+                )
+            })
             .collect(),
     );
     let result = executor()
@@ -720,15 +727,14 @@ fn prepared_options_are_internal() {
 
 #[tokio::test]
 async fn prepared_options_are_final() {
-    let mut request = completion(r#""hello""#);
+    let request = completion(r#""hello""#);
     let options = Map::from_iter([("max_completion_tokens".to_owned(), Value::from(2_i64))]);
-    request.prepared = Some(options.clone());
     let built = executor()
-        .text_transport(
+        .prepare_text(
             &unsupported("text-completion-openai/gpt-3.5-turbo-instruct"),
             &request,
-            true,
             &Settings::default(),
+            (true, Some(&options)),
         )
         .await
         .unwrap();
@@ -790,14 +796,26 @@ async fn fireworks_reasoning_conflict_is_a_bad_request() {
 }
 
 #[test]
-fn request_debug_redacts_headers_and_prepared_values() {
-    let mut request = CompletionRequest::parse(
+fn request_debug_redacts_headers() {
+    let request = CompletionRequest::parse(
         br#"{"prompt":"cat","headers":{"Authorization":"Bearer private-marker"},"extra_headers":{"api-key":"extra-marker"}}"#,
     ).unwrap();
-    request.prepared = Some(Map::from_iter([(
-        "extra_headers".to_owned(),
-        Value::from("prepared-marker"),
-    )]));
+    let again = request.clone();
+    assert_eq!(request, again);
+    let auth = request
+        .headers
+        .as_ref()
+        .unwrap()
+        .get("Authorization")
+        .unwrap();
+    let key = request
+        .extra_headers
+        .as_ref()
+        .unwrap()
+        .get("api-key")
+        .unwrap();
+    assert_ne!(auth, key);
+    assert!(!format!("{:?}", request.headers).contains("marker"));
     let debug = format!("{request:?}");
     assert!(debug.contains("CompletionRequest"));
     assert!(!debug.contains("marker"), "{debug}");
@@ -820,4 +838,100 @@ async fn deployment_options(#[case] options: &str, #[case] limit: Option<u32>) {
         built.optional_params.get("max_tokens"),
         limit.map(Value::from).as_ref()
     );
+}
+
+#[rstest]
+#[case::missing(None, "", false)]
+#[case::configured(Some("openai/gpt-oss-20b"), "", true)]
+#[case::caller(Some("other"), r#","base_model":"Qwen/Qwen3.6-Plus""#, true)]
+#[case::info(None, r#","model_info":{"base_model":"openai/gpt-oss-20b"}"#, true)]
+#[case::precedence(Some("openai/gpt-oss-20b"), r#","base_model":"other""#, false)]
+#[tokio::test]
+async fn base_model_support(#[case] hint: Option<&str>, #[case] extra: &str, #[case] valid: bool) {
+    let mut deployment = unsupported("together_ai/other");
+    deployment.base_model = hint.map(|name| Json::Text(name.to_owned()));
+    let body = format!(r#"{{"prompt":"hello","reasoning_effort":"low"{extra}}}"#);
+    let request = CompletionRequest::parse(body.as_bytes()).unwrap();
+    let result = executor()
+        .text_transport(&deployment, &request, false, &Settings::default())
+        .await;
+    if valid {
+        let options = result.unwrap().optional_params;
+        assert!(options.is_empty(), "{options:?}");
+    } else {
+        let error = result.err().unwrap();
+        assert_eq!(error.status, 400);
+        assert!(error.message.contains("reasoning_effort"));
+    }
+}
+
+#[rstest]
+#[case::entries(256, 1, true)]
+#[case::over_count(257, 1, false)]
+#[case::bytes(1, 65_536, true)]
+#[case::over_bytes(1, 65_537, false)]
+#[tokio::test]
+async fn parameter_list_limits(
+    #[values("allowed_openai_params", "additional_drop_params")] key: &str,
+    #[case] count: usize,
+    #[case] size: usize,
+    #[case] accepted: bool,
+) {
+    let values = serde_json::to_string(&vec!["x".repeat(size); count]).unwrap();
+    let body = format!(r#"{{"prompt":"hello","{key}":{values}}}"#);
+    let result = async {
+        let request =
+            CompletionRequest::parse(body.as_bytes()).map_err(|error| error.to_string())?;
+        executor()
+            .text_transport(
+                &unsupported(TOGETHER_MODEL),
+                &request,
+                false,
+                &Settings::default(),
+            )
+            .await
+            .map_err(|error| error.message)
+    }
+    .await;
+    if accepted {
+        assert!(result.unwrap().optional_params.is_empty());
+    } else {
+        assert!(result.err().unwrap().contains(key));
+    }
+}
+
+#[rstest]
+#[case::exact(16, true)]
+#[case::over(17, false)]
+#[tokio::test]
+async fn nested_work_limit(#[case] paths: usize, #[case] accepted: bool) {
+    let overhead = r#"{"extra_body":{"item":""}}"#.len();
+    let extra = "x".repeat(1_048_576_usize.checked_sub(overhead).unwrap());
+    let list: Vec<_> = (0..paths)
+        .map(|id| format!("extra_body.field{id}"))
+        .collect();
+    let encoded = serde_json::to_string(&list).unwrap();
+    let input = format!(
+        r#"{{"prompt":"hi","extra_body":{{"item":"{extra}"}},"additional_drop_params":{encoded}}}"#
+    );
+    let request = CompletionRequest::parse(input.as_bytes()).unwrap();
+    let result = executor()
+        .text_transport(
+            &unsupported(TOGETHER_MODEL),
+            &request,
+            false,
+            &Settings::default(),
+        )
+        .await;
+    if accepted {
+        assert!(result.unwrap().optional_params.contains_key("extra_body"));
+    } else {
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .message
+                .contains("additional_drop_params")
+        );
+    }
 }

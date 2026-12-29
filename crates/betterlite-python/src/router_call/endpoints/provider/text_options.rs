@@ -10,10 +10,11 @@ use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_core::message_utilities::small_helpers::should_run_mock_completion;
 use betterlite_error::error::ErrorClass;
 use betterlite_models::{
-    call_helpers::drop_params::{drop_params_env_flag, normalize_drop_params},
-    provider_defaults_b::globals::GlobalCredentials,
+    identity::provider_id::ProviderId, provider_defaults_b::globals::GlobalCredentials,
 };
-use betterlite_openai::text_completion_execution::request::Parameters;
+use betterlite_openai::openai_base_config::Object;
+use betterlite_openai::text_completion_execution::failure::PreparationError;
+use betterlite_openai::text_completion_execution::{http::headers::attach, request::Parameters};
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_sdk::completion_request::{
     call::PreparedTimeout,
@@ -68,15 +69,12 @@ pub(in crate::router_call::endpoints) async fn prepare(
     };
     let fields = &mut arguments.extra;
     arguments.timeout = deadline(requested.as_ref(), fields, provider)?;
-    let preparation = parameters(session, provider, bare, fields, arguments.stream);
-    let result = preparation.prepare(convert(fields)?).await;
-    arguments.provider_options = result.map_err(|failure| match failure.error_type.as_deref() {
-        Some("None") => {
-            let details = context(failure.message, None, Some(provider.to_owned()));
-            GenericError::from(ErrorClass::UnsupportedParams(Box::new(details)))
-        }
-        None | Some(_) => status(Some(failure.status), failure.message),
-    })?;
+    let global = session.global_drop(arguments.global_drop_params.as_ref());
+    set_retries(fields);
+    if let Some(stream) = arguments.stream {
+        fields.insert("stream".to_owned(), Json::Bool(stream));
+    }
+    arguments.provider_options = filter(fields, provider, bare, session, global).await?;
     if !arguments.provider_options.contains_key("stream") {
         arguments.stream = None;
     }
@@ -117,29 +115,60 @@ fn deadline(
     }
 }
 
+async fn filter(
+    fields: &RequestMap,
+    provider: &str,
+    model: &str,
+    session: &TextSession,
+    global: bool,
+) -> Result<Object, GenericError> {
+    let result = if let Ok(
+        id @ (ProviderId::FireworksAi
+        | ProviderId::TogetherAi
+        | ProviderId::TextCompletionOpenai
+        | ProviderId::TextCompletionInception),
+    ) = provider.parse()
+    {
+        let preparation = parameters(session, id, model, fields, global);
+        preparation.prepare(convert(fields)?).await
+    } else {
+        // Chat handles its own parameter policy after the handoff, but validates affinity even on a mock.
+        attach(&convert(fields)?, provider, Object::new()).map_err(PreparationError::Request)
+    };
+    result.map_err(|failure| match failure {
+        PreparationError::Unsupported(message) => {
+            let details = context(message, Some(model.to_owned()), Some(provider.to_owned()));
+            GenericError::from(ErrorClass::UnsupportedParams(Box::new(details)))
+        }
+        PreparationError::Request(error) => status(Some(error.status), error.message),
+    })
+}
+
 fn parameters<'call>(
     session: &'call TextSession,
-    provider: &'call str,
+    provider: ProviderId,
     model: &'call str,
-    fields: &mut RequestMap,
-    streamed: Option<bool>,
+    fields: &RequestMap,
+    global_drop_params: bool,
 ) -> Parameters<'call> {
-    set_retries(fields);
-    if let Some(stream) = streamed {
-        fields.insert("stream".to_owned(), Json::Bool(stream));
-    }
-    let setting = fields.shift_remove("_litellm_drop_params");
-    let global_drop_params = normalize_drop_params(setting.as_ref()).unwrap_or_else(|| {
-        let global = session.environment.get("LITELLM_DROP_PARAMS");
-        drop_params_env_flag(global.map(String::as_str)).enabled
-    });
     let source = ChatParams {
         resolution: &session.context(&GlobalCredentials::default()),
         cost_map: &session.model_cost.load().cost_map,
     };
-    let supported = source.supported(model, Some(provider), None);
+    let hint = fields
+        .get("base_model")
+        .or_else(|| match fields.get("model_info") {
+            Some(Json::Object(info)) => info.get("base_model"),
+            Some(_) | None => None,
+        });
+    let base = match hint {
+        Some(Json::Text(name)) => Some(name.as_str()),
+        Some(_) | None => None,
+    };
+    let supported = source.supported(model, Some(<&str>::from(provider)), base);
     Parameters {
         provider,
+        base_model: None,
         model,
         global_drop_params,
         supported: supported.unwrap_or_default(),

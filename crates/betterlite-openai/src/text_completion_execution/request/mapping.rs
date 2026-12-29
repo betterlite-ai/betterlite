@@ -5,7 +5,9 @@ use betterlite_models::{
 };
 use serde_json::Value;
 
-use super::{CompletionFailure, DropParams, Object, Parameters, convert, invalid, refusal};
+use super::{
+    CompletionFailure, DropParams, Object, Parameters, PreparationError, convert, invalid, refusal,
+};
 use crate::agent_and_diffusion_hosts::inception_fim::{
     InceptionTextCompletionConfig, SUPPORTED_PARAMS as FIM,
 };
@@ -13,8 +15,11 @@ use crate::fireworks_ai_chat_params::{
     mapping::map_openai_params, supported::supported_openai_params,
 };
 use crate::openai_base_config::{ConfigFamily, Headers, OpenAiConfig, OpenAiSettings};
-use crate::text_completion_policy::SUPPORTED_PARAMS;
+use crate::text_completion_policy::{
+    SUPPORTED_PARAMS, TextCompletionProviderTag as Tag, select_completion_provider,
+};
 use crate::together_ai_chat::{OptionMapping, TogetherAiChatConfig};
+use betterlite_models::identity::provider_id::ProviderId;
 
 mod tests;
 
@@ -24,7 +29,7 @@ impl Parameters<'_> {
         mut input: Params,
         drop_params: DropParams,
         allowed: &[String],
-    ) -> Result<Params, CompletionFailure> {
+    ) -> Result<Params, PreparationError> {
         let policy = ParameterPolicy {
             drop_params: drop_params.global || drop_params.request,
             additional_drop_params: Vec::new(),
@@ -34,10 +39,14 @@ impl Parameters<'_> {
         let mut reader = self.capabilities;
         let mut mapped = Object::new();
         let mut check = |names: &[&'static str]| self.validate(&mut input, names, &policy);
-        match self.provider {
-            "fireworks_ai" => {
+        match select_completion_provider(self.provider) {
+            Tag::FireworksAi => {
                 let catalog = self.fireworks();
-                check(&supported_openai_params(&mut reader, &catalog, model).await)?;
+                let mut names = supported_openai_params(&mut reader, &catalog, model).await;
+                if let Some(base) = self.base_model {
+                    names.extend(supported_openai_params(&mut reader, &catalog, base).await);
+                }
+                check(&names)?;
                 let pairs: Vec<_> = convert::<Object, _>(&input)?.into_iter().collect();
                 map_openai_params(&mut reader, &catalog, model, &pairs, &mut mapped)
                     .await
@@ -46,16 +55,15 @@ impl Parameters<'_> {
                         CompletionFailure::new(status, None, error.to_string())
                     })?;
             }
-            "together_ai" => mapped = self.together(&mut input, drop_params, &policy)?,
-            "text-completion-inception" => {
+            Tag::TogetherAi => mapped = self.together(&mut input, drop_params, &policy)?,
+            Tag::TextCompletionInception => {
                 check(FIM)?;
                 InceptionTextCompletionConfig::map_params(&convert(&input)?, &mut mapped);
             }
-            "text-completion-openai" => {
+            Tag::OpenAi => {
                 check(&SUPPORTED_PARAMS)?;
                 return Ok(input);
             }
-            _ => return Ok(input),
         }
         let options = convert(&mapped)?;
         Ok(apply_openai_param_overrides(options, &mut input, allowed))
@@ -66,7 +74,7 @@ impl Parameters<'_> {
         input: &mut Params,
         drop_params: DropParams,
         policy: &ParameterPolicy,
-    ) -> Result<Object, CompletionFailure> {
+    ) -> Result<Object, PreparationError> {
         let config = TogetherAiChatConfig {
             base: OpenAiConfig {
                 family: ConfigFamily::Other,
@@ -77,7 +85,10 @@ impl Parameters<'_> {
         };
         let model = self.model;
         let reader = self.capabilities;
-        let names = config.supported_params(model, self.catalog, reader);
+        let mut names = config.supported_params(model, self.catalog, reader);
+        if let Some(base) = self.base_model {
+            names.extend(config.supported_params(base, self.catalog, reader));
+        }
         self.validate(input, &names, policy)?;
         let mut mapped = Object::new();
         let mapping = OptionMapping {
@@ -87,7 +98,9 @@ impl Parameters<'_> {
             catalog: self.catalog,
             drop_params,
         };
-        config.map_openai_params(mapping, reader).map_err(invalid)?;
+        config
+            .map_openai_params(mapping, reader)
+            .map_err(|error| PreparationError::Unsupported(error.to_string()))?;
         Ok(mapped)
     }
 
@@ -105,7 +118,7 @@ impl Parameters<'_> {
         input: &mut Params,
         names: &[&'static str],
         policy: &ParameterPolicy,
-    ) -> Result<(), CompletionFailure> {
+    ) -> Result<(), PreparationError> {
         // The text SDK accepts an integer logprobs and consumes max_retries separately.
         let mut fields: Object = convert(input)?;
         fields.remove("max_retries");
@@ -115,15 +128,17 @@ impl Parameters<'_> {
         let chat = serde_json::from_value(Value::Object(fields)).map_err(invalid)?;
         let call = CallType::ChatCompletion;
         // The gateway uses the config directly. Fireworks additionally resolves router family aliases.
-        let use_config = self.supported.is_empty() || self.provider == "fireworks_ai";
+        let use_config = self.supported.is_empty() || self.provider == ProviderId::FireworksAi;
         let listed = if use_config { names } else { &[] };
         let result =
             map_listed_parameters(listed, self.model, call, &chat, policy).map_err(refusal)?;
         for key in result.dropped_fields {
             input.remove(&key);
         }
-        if matches!(self.provider, "fireworks_ai" | "text-completion-inception")
-            && input.contains_key("max_completion_tokens")
+        if matches!(
+            self.provider,
+            ProviderId::FireworksAi | ProviderId::TextCompletionInception
+        ) && input.contains_key("max_completion_tokens")
         {
             input.remove("max_tokens");
         }

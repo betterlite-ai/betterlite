@@ -6,7 +6,7 @@ use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_models::source::CatalogStore;
 use serde_json::Value;
 
-use super::Parameters;
+use super::{Parameters, ProviderId};
 use crate::openai_base_config::CatalogCapabilities;
 
 #[test]
@@ -14,8 +14,9 @@ fn fireworks_resource_and_aliases() {
     let store = CatalogStore::bundled();
     let snapshot = store.load();
     let parameters = Parameters {
-        provider: "fireworks_ai",
+        provider: ProviderId::FireworksAi,
         model: "gpt-4o",
+        base_model: None,
         supported: Vec::new(),
         capabilities: &snapshot.catalog,
         catalog: &CatalogCapabilities {
@@ -36,8 +37,9 @@ async fn model_specific_support() {
     let store = CatalogStore::bundled();
     let snapshot = store.load();
     let parameters = Parameters {
-        provider: "text-completion-openai",
+        provider: ProviderId::TextCompletionOpenai,
         model: "custom",
+        base_model: None,
         supported: vec!["seed".to_owned(), "max_completion_tokens".to_owned()],
         capabilities: &snapshot.catalog,
         catalog: &CatalogCapabilities {

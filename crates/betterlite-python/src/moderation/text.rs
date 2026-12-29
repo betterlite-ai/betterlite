@@ -7,10 +7,12 @@ use super::error::{
 use super::session::{DeploymentFacts, TextSession, declared, secret_text};
 use crate::completion::setup::global_credentials;
 use betterlite_http::proxy::limits::TransportLimits;
+use betterlite_models::call_helpers::drop_params::{drop_params_env_flag, normalize_drop_params};
 use betterlite_models::decisions::Json;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::completion_chat_bridge::CompletionEndpoint;
+use betterlite_openai::text_completion_execution::failure::PreparationError;
 use betterlite_openai::text_completion_execution::log::TracingCompletionLog;
 use betterlite_openai::text_completion_execution::{CompletionCallAnswer, CompletionSend};
 use betterlite_openai::text_completion_request::{CompletionPrompt, PromptRefusal};
@@ -67,15 +69,25 @@ impl StreamBudget {
     }
 }
 
+impl TextSession {
+    pub(crate) fn global_drop(&self, setting: Option<&Json>) -> bool {
+        normalize_drop_params(setting).unwrap_or_else(|| {
+            let value = self.environment.get("LITELLM_DROP_PARAMS");
+            drop_params_env_flag(value.map(String::as_str)).enabled
+        })
+    }
+}
+
 pub(crate) async fn call(
     session: &TextSession,
     wire: TextCallWire,
 ) -> Result<TextAnswer, CallFailure> {
     let TextCallWire {
-        arguments,
+        mut arguments,
         settings,
     } = wire;
     let globals = global_credentials(&settings);
+    arguments.global_drop_params = settings.drop_params;
     let default_key = secret_text(settings.api_key.as_ref())
         .or_else(|| secret_text(settings.openai_key.as_ref()));
     prepare(session, arguments, &globals, default_key, false).await
@@ -112,20 +124,21 @@ pub(crate) async fn prepare(
         api_key,
         globals,
     };
-    let deployment = session.resolved(
+    let mut deployment = session.resolved(
         &declared(&declared_facts),
         declared_facts.model,
         declared_facts.provider,
         declared_facts.globals,
     )?;
-    answer_for(session, &deployment, arguments, &facts, routed).await
+    deployment.global_drop_params = session.global_drop(arguments.global_drop_params.as_ref());
+    answer_for(session, &deployment, &arguments, &facts, routed).await
 }
 
 // main.py's completion entry answers a mock itself, and sends everything else to the endpoint the deployment names
 async fn answer_for(
     session: &TextSession,
     deployment: &ChatDeployment,
-    arguments: TextArguments,
+    arguments: &TextArguments,
     facts: &CallFacts<'_>,
     routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
@@ -135,7 +148,7 @@ async fn answer_for(
         .filter_map(|name| arguments.extra.get(*name))
         .any(|value| !matches!(value, Json::Null));
     if answered || session.executor.endpoint(deployment) == CompletionEndpoint::Chat {
-        return chat_messages(&arguments, answered, facts.provider)
+        return chat_messages(arguments, answered, facts.provider)
             .map(|messages| TextAnswer::Chat { messages })
             .map_err(|error| convert_failure(&error, facts));
     }
@@ -145,34 +158,39 @@ async fn answer_for(
 async fn sent_text(
     session: &TextSession,
     deployment: &ChatDeployment,
-    arguments: TextArguments,
+    arguments: &TextArguments,
     facts: &CallFacts<'_>,
     routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
     let executor = &session.executor;
     let redactor = &session.redactor;
-    let mut request =
-        completion_request(&arguments).map_err(|error| convert_failure(&error, facts))?;
-    if routed {
-        request.prepared = Some(arguments.provider_options);
-    }
+    let request = completion_request(arguments).map_err(|error| convert_failure(&error, facts))?;
     let streamed = arguments.stream == Some(true);
+    let options = (streamed, routed.then_some(&arguments.provider_options));
     let transport = executor
-        .text_transport(deployment, &request, streamed, &session.agent_hosts)
+        .prepare_text(deployment, &request, &session.agent_hosts, options)
         .await
-        .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;
+        .map_err(|failure| match failure {
+            PreparationError::Unsupported(message) => {
+                let model = Some(facts.model.to_owned());
+                let provider = Some(facts.provider.to_owned());
+                raised(Raised::UnsupportedParams, message, model, provider)
+            }
+            PreparationError::Request(error) => {
+                provider_failure(&RawSource::Completion(&error), facts, redactor)
+            }
+        })?;
     if routed && streamed {
         let pending = Box::new((deployment.clone(), transport));
         return Ok(TextAnswer::Pending(pending));
     }
-    let mut logger = TracingCompletionLog;
     let answer = executor
         .send(CompletionSend {
             deployment,
             request: transport,
             streamed,
             redactor,
-            logger: &mut logger,
+            logger: &mut TracingCompletionLog,
         })
         .await
         .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;

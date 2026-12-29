@@ -11,7 +11,9 @@ import pytest
 from pydantic import JsonValue, TypeAdapter
 from typing_extensions import TypedDict
 
+import betterlite
 from betterlite._completion.errors import UnsupportedCallArgument
+from betterlite._settings.env import env_settings
 from betterlite._text import TextCompletionStreamWrapper
 from betterlite.exceptions import (
     AuthenticationError,
@@ -251,7 +253,7 @@ class TextHandler(BaseHTTPRequestHandler):
         if self.headers.get("Authorization") != f"Bearer {GOOD_KEY}":
             self.reply(UNAUTHORIZED, AUTH_BODY)
             return
-        if self.path == TEXT_PATH:
+        if self.path in {TEXT_PATH, "/v1/fim/completions"}:
             self.text_answer(body)
             return
         if self.path == CHAT_PATH:
@@ -734,3 +736,52 @@ def test_text_provider_options() -> None:
     assert header_of(sent, "x-session") == "abc"
     assert "metadata" not in sent["body"]
     assert sent["body"]["top_k"] == MAX_TOKENS
+
+
+def test_text_global_drop_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = betterlite.drop_params
+    model = "text-completion-inception/mercury-coder"
+    try:
+        betterlite.drop_params = False
+        with closing(TextServer()) as server:
+            with pytest.raises(UnsupportedParamsError, match="max_completion_tokens") as raised:
+                text_completion(
+                    prompt="hi", model=f"{TEXT_PROVIDER}/{TEXT_MODEL}", max_completion_tokens=2,
+                    drop_params=False, api_key=GOOD_KEY, api_base=server.url,
+                )
+            assert raised.value.status_code == BAD_REQUEST
+            assert not server.calls
+            monkeypatch.setenv("LITELLM_DROP_PARAMS", "true")
+            betterlite.drop_params = env_settings().drop_params
+            assert betterlite.drop_params
+            text_completion(
+                prompt="hi", model=model, temperature=0.5, drop_params=False,
+                api_key=GOOD_KEY, api_base=server.url,
+            )
+            asyncio.run(atext_completion(
+                prompt="hi", model=model, temperature=0.5, drop_params=False,
+                api_key=GOOD_KEY, api_base=server.url,
+            ))
+            sync, asynchronous = server.calls
+            assert "temperature" not in sync["body"]
+            assert "temperature" not in asynchronous["body"]
+    finally:
+        betterlite.drop_params = original
+
+
+@pytest.mark.parametrize("field", ["allowed_openai_params", "additional_drop_params"])
+@pytest.mark.parametrize(("count", "length"), [(256, 1), (1, 65_536)])
+def test_text_parameter_limits(field: str, count: int, length: int) -> None:
+    with closing(TextServer()) as server:
+        names: list[JsonValue] = ["x" * length]
+        names *= count
+        args: dict[str, JsonValue] = {field: names}
+        asyncio.run(atext_completion(
+            prompt="hi", model=TEXT_MODEL, api_key=GOOD_KEY, api_base=server.url, **args,
+        ))
+        names.append("x")
+        with pytest.raises(BadRequestError, match=field):
+            asyncio.run(atext_completion(
+                prompt="hi", model=TEXT_MODEL, api_key=GOOD_KEY, api_base=server.url, **args,
+            ))
+        assert [call["path"] for call in server.calls] == [TEXT_PATH]

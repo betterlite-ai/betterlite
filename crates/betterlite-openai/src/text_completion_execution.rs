@@ -3,24 +3,23 @@ use std::time::Duration;
 
 use ::http::HeaderMap;
 use betterlite_config::sections::agent_host_settings::Settings;
-use betterlite_context::non_default_params::Params;
 use betterlite_error::dispatch::{DispatchInput, RawException, RawExceptionBody, dispatch};
 use betterlite_http::proxy::ProxiedClient;
-use betterlite_models::controls::json_value::JsonValue;
+use betterlite_models::decisions::Json;
 use betterlite_models::identity::provider_id::ProviderId;
 use betterlite_models::source::CatalogStore;
 use betterlite_models::source::derived::CatalogDerived;
 use betterlite_redact::secret::Redactor;
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::chat::deployment::ChatDeployment;
-use crate::chat::deployment::request_params::merged_request;
 use crate::completion_chat_bridge::CompletionEndpoint;
 use crate::fireworks_ai_text_completion::request::project_completion_request;
-use crate::openai_base_config::CatalogCapabilities;
+use crate::openai_base_config::{CatalogCapabilities, Object};
 use crate::text_completion_policy::transform_completion_request;
-use crate::text_completion_request::{CONTROL_PARAMS, CUSTOM_PROMPT_PARAMS, CompletionRequest};
+use crate::text_completion_request::CompletionRequest;
 use crate::text_completion_response::CompletionResponse;
 use crate::text_completion_transport::call::{
     TextCompletionOutcome, TextCompletionReply, TextCompletionRequest as TransportRequest,
@@ -33,9 +32,11 @@ use crate::text_completion_transport::{TextCompletionConfigs, TextCompletionTran
 use crate::together_ai_completion;
 
 use self::catalog::{CompletionCatalog, CompletionRoute, route_for};
-use self::failure::{CompletionFailure, INTERNAL_ERROR, exception_text, transport_failure};
+use self::failure::{
+    CompletionFailure, INTERNAL_ERROR, PreparationError, exception_text, transport_failure,
+};
 use self::http::{HttpCompletionConstructor, UpstreamFacts};
-use self::request::{Parameters, convert, fim_request, transport_request};
+use self::request::{Parameters, fim_request, transport_request};
 
 pub mod catalog;
 pub mod failure;
@@ -110,41 +111,40 @@ impl CompletionExecutor {
     }
 
     // main.py's switch: a non-chat OpenAI model goes to the text-completion-openai identity
-    pub async fn text_transport(
+    pub async fn prepare_text(
         &self,
         deployment: &ChatDeployment,
         request: &CompletionRequest,
-        streamed: bool,
         agent_hosts: &Settings,
-    ) -> Result<TransportRequest, CompletionFailure> {
+        (streamed, prepared): (bool, Option<&Object>),
+    ) -> Result<TransportRequest, PreparationError> {
         let snapshot = self.model_cost.load();
         let sets = self.catalog.get(&snapshot, CompletionCatalog::grown);
         let route = route_for(deployment, &sets);
         let CompletionRoute::Text { model, provider } = &route else {
-            return Err(CompletionFailure::route(&route));
+            return Err(PreparationError::Request(CompletionFailure::route(&route)));
         };
         let mut built = transport_request(deployment, request, model)?;
         if *provider == ProviderId::TextCompletionInception {
             fim_request(&mut built, request, agent_hosts)?;
         }
-        if let Some(options) = &request.prepared {
+        if let Some(options) = prepared {
             built.optional_params.clone_from(options);
             return Ok(built);
         }
-        let empty = serde_json::from_str(r#"{"messages":[]}"#).map_err(request::invalid)?;
-        let mut params: Params = convert(&merged_request(deployment, &empty))?;
-        params.remove("stream");
-        params.remove("messages");
-        params.extend(convert::<Params, _>(request)?);
-        for key in CONTROL_PARAMS.into_iter().chain(CUSTOM_PROMPT_PARAMS) {
-            params.remove(key);
-        }
-        if streamed {
-            params.insert("stream".to_owned(), JsonValue::Bool(true));
-        }
+        let params = request.parameters(deployment, streamed)?;
+        let fields = &request.passthrough;
+        let info = fields
+            .get("model_info")
+            .and_then(|item| item.get("base_model"));
+        let hint = fields.get("base_model").or(info).and_then(Value::as_str);
         let preparation = Parameters {
             model,
-            provider: <&'static str>::from(*provider),
+            provider: *provider,
+            base_model: hint.or(match &deployment.base_model {
+                Some(Json::Text(name)) => Some(name.as_str()),
+                Some(_) | None => None,
+            }),
             supported: Vec::new(),
             capabilities: &snapshot.catalog,
             catalog: &CatalogCapabilities {

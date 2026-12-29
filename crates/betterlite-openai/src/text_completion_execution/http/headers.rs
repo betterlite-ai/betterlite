@@ -15,8 +15,28 @@ use betterlite_models::{
 };
 use http::HeaderValue;
 use indexmap::IndexMap;
+use secrecy::{ExposeSecret as _, SecretString};
+use serde::{Deserialize, Serialize, Serializer};
+use subtle::ConstantTimeEq as _;
 
-pub(in crate::text_completion_execution) fn attach(
+#[derive(Debug, Clone, Deserialize)]
+#[serde(transparent)]
+pub struct HeaderSecret(pub SecretString);
+
+impl Serialize for HeaderSecret {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0.expose_secret())
+    }
+}
+
+impl PartialEq for HeaderSecret {
+    fn eq(&self, other: &Self) -> bool {
+        let bytes = self.0.expose_secret().as_bytes();
+        bool::from(bytes.ct_eq(other.0.expose_secret().as_bytes()))
+    }
+}
+
+pub fn attach(
     params: &Params,
     provider: &str,
     mut options: Object,
@@ -50,7 +70,9 @@ pub(in crate::text_completion_execution) fn attach(
 }
 
 pub(super) fn header_value(name: &str, value: &str) -> Result<HeaderValue, SdkError> {
-    HeaderValue::try_from(value).map_err(|source| SdkError::Other {
+    let mut field = HeaderValue::try_from(value).map_err(|source| SdkError::Other {
         message: format!("the {name} header value is not valid: {source}"),
-    })
+    })?;
+    field.set_sensitive(true);
+    Ok(field)
 }
