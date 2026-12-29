@@ -8,9 +8,10 @@ use betterlite_cache::embedding_merge::response::{
 use betterlite_cache::embedding_merge::usage::Usage;
 use betterlite_cache::types::embedding::EmbeddingPayload;
 use betterlite_cache::write_completion::result::CacheableResult;
-use betterlite_core::operation::embedding::WireResponse;
+use betterlite_core::operation::embedding::{WireResponse, provider_index};
 use betterlite_openai::embedding::{
     EmbeddingRecord, EmbeddingResponse, EmbeddingUsage, EmbeddingVector, PromptTokensDetails,
+    ResponseRow, SimilarityScore,
 };
 use betterlite_streaming::collected_assembly::counter::CollectedCounter;
 use betterlite_streaming::stream_usage_assembly::UsageTokenCounter as _;
@@ -61,7 +62,7 @@ pub(crate) fn merged_answer(
     for record in &fresh.data {
         data.push(Embedding {
             embedding: payload(&record.embedding),
-            index: i64::try_from(record.provider_index())?,
+            index: i64::try_from(provider_index(record))?,
         });
     }
     let counts = &fresh.usage;
@@ -97,18 +98,20 @@ pub(crate) fn client_answer(
     usage: &Usage,
 ) -> Result<EmbeddingResponse, ResponseCacheError> {
     let mut records = Vec::with_capacity(data.len());
-    for (position, item) in data.into_iter().enumerate() {
+    for item in data {
         let embedding = match item.embedding {
             EmbeddingPayload::Vector(values) => EmbeddingVector::Floats(values),
             EmbeddingPayload::Text(text) => EmbeddingVector::Base64(text),
-            EmbeddingPayload::Score(value) => EmbeddingVector::from(value),
+            EmbeddingPayload::Score(value) => EmbeddingVector::Score(SimilarityScore {
+                value,
+                provider_index: None,
+            }),
         };
-        records.push(EmbeddingRecord::from_provider(
-            EMBEDDING_OBJECT.to_owned(),
+        records.push(EmbeddingRecord::try_from(ResponseRow {
+            object: EMBEDDING_OBJECT.to_owned(),
             embedding,
-            u64::try_from(item.index)?,
-            position,
-        )?);
+            index: u64::try_from(item.index)?,
+        })?);
     }
     let prompt_tokens_details = match &usage.prompt_tokens_details {
         Some(details) => Some(

@@ -22,6 +22,7 @@ use betterlite_cache::write_completion::result::CacheableResult;
 use betterlite_config::loader::ConfigLoader;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::local_ttl_cache::CacheValue;
+use betterlite_core::operation::embedding::provider_index;
 use betterlite_models::decisions::{HiddenParams, Json};
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::chat::deployment::{ChatDeployment, OpenAiDefaults};
@@ -380,7 +381,7 @@ fn cached_score_preserves_the_provider_index() {
         index: 4_294_967_296,
     };
     let response = client_answer(None, vec![score], &Usage::default()).unwrap();
-    assert_eq!(response.data[0].provider_index(), 4_294_967_296);
+    assert_eq!(provider_index(&response.data[0]), 4_294_967_296);
     let CacheableResult::Embedding(stored) = stored_embeddings(&response).unwrap() else {
         panic!("expected an embedding cache record");
     };

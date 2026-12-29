@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 use super::{
     EmbeddingError, EmbeddingInput, EmbeddingRecord, EmbeddingRequest, EmbeddingResponse,
-    EmbeddingVector, EncodingFormat, PromptTokensDetails, servable,
+    EmbeddingVector, EncodingFormat, PromptTokensDetails, ResponseRow, servable,
 };
 
 #[rstest::rstest]
@@ -55,20 +55,33 @@ fn similarity_ids_are_independent_of_batch_positions() {
     let [vector, score] = response.data.as_slice() else {
         panic!("expected both rows");
     };
-    assert_eq!(vector.provider_index(), 2);
-    assert_eq!(score.index, 1);
-    assert_eq!(score.provider_index(), u64::MAX);
-    let single: EmbeddingRecord = serde_json::from_str(last).unwrap();
-    assert_eq!(single.provider_index(), u64::MAX);
-    assert_eq!(single.index, 0);
-    let next = EmbeddingRecord::from_provider(single.object, single.embedding, 3, 0).unwrap();
-    assert_eq!(next.provider_index(), 3);
+    assert_eq!(vector.index, 2);
+    let EmbeddingVector::Score(number) = &score.embedding else {
+        panic!("expected a numeric score");
+    };
+    assert_eq!(number.provider_index, Some(u64::MAX));
+    let wide: ResponseRow<u64> = serde_json::from_str(last).unwrap();
+    assert_eq!(serde_json::to_string(&wide).unwrap(), last);
+    let single = EmbeddingRecord::try_from(wide).unwrap();
+    assert_eq!(score, &single);
+    let next = EmbeddingRecord::try_from(ResponseRow {
+        object: single.object,
+        embedding: single.embedding,
+        index: 3_u64,
+    })
+    .unwrap();
+    assert_eq!(next.index, 3);
+    let EmbeddingVector::Score(reindexed) = next.embedding else {
+        panic!("expected a numeric score");
+    };
+    assert_eq!(reindexed.provider_index, None);
 }
 
 #[test]
 fn vectors_still_require_a_batch_index() {
     let body = r#"{"object":"embedding","embedding":[1],"index":4294967296}"#;
-    serde_json::from_str::<EmbeddingRecord>(body).unwrap_err();
+    let row: ResponseRow<u64> = serde_json::from_str(body).unwrap();
+    EmbeddingRecord::try_from(row).unwrap_err();
 }
 
 #[rstest::rstest]
@@ -350,8 +363,7 @@ fn embedding_post_preserves_fields() {
         br#"{"model":"alias","input":[1,2],"dimensions":2,"user":"reader","encoding_format":"float"}"#,
     )
     .expect("request");
-    let (model, key) = servable(&deployment).expect("deployment");
-    let post = super::post(&deployment, &request, model, key).expect("post");
+    let post = super::post(&deployment, &request).expect("post");
     assert_eq!(post.url.as_str(), "https://provider.test/v1/embeddings");
     let body: EmbeddingRequest = serde_json::from_slice(&post.body).expect("upstream body");
     assert_eq!(body.model.as_deref(), Some("embed"));

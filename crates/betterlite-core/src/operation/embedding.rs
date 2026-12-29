@@ -5,8 +5,8 @@ use async_trait::async_trait;
 use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_openai::chat::provider_error::{ErrorBodyKind, ProviderFailure, provider_failure};
 use betterlite_openai::embedding::{
-    EmbeddingError, EmbeddingRequest as ClientEmbeddingRequest, EmbeddingResponse, EmbeddingUsage,
-    EmbeddingVector,
+    EmbeddingError, EmbeddingRecord, EmbeddingRequest as ClientEmbeddingRequest, EmbeddingResponse,
+    EmbeddingUsage, EmbeddingVector, ResponseRow,
 };
 use betterlite_redact::secret::Redactor;
 use http::HeaderMap;
@@ -75,24 +75,25 @@ pub struct EmbeddingResult {
 #[derive(Serialize)]
 pub struct WireResponse<'reply> {
     object: &'reply str,
-    data: Vec<WireRecord<'reply>>,
+    data: Vec<ResponseRow<u64, &'reply str, &'reply EmbeddingVector>>,
     model: &'reply str,
     usage: &'reply EmbeddingUsage,
 }
 
-#[derive(Serialize)]
-struct WireRecord<'reply> {
-    object: &'reply str,
-    embedding: &'reply EmbeddingVector,
-    index: u64,
+#[must_use]
+pub fn provider_index(record: &EmbeddingRecord) -> u64 {
+    match &record.embedding {
+        EmbeddingVector::Score(score) => score.provider_index.unwrap_or(u64::from(record.index)),
+        EmbeddingVector::Base64(_) | EmbeddingVector::Floats(_) => u64::from(record.index),
+    }
 }
 
 impl<'reply> From<&'reply EmbeddingResponse> for WireResponse<'reply> {
     fn from(response: &'reply EmbeddingResponse) -> Self {
-        let data = response.data.iter().map(|record| WireRecord {
-            object: &record.object,
+        let data = response.data.iter().map(|record| ResponseRow {
+            object: record.object.as_str(),
             embedding: &record.embedding,
-            index: record.provider_index(),
+            index: provider_index(record),
         });
         Self {
             object: &response.object,

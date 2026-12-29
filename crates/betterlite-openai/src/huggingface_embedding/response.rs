@@ -1,9 +1,6 @@
-use std::num::TryFromIntError;
-
 use serde::{Deserialize, Serialize};
-use serde_json::{Number, Value};
+use serde_json::Value;
 
-use crate::embedding::{EmbeddingRecord as GatewayRecord, EmbeddingVector};
 use crate::huggingface_chat::error::get_error_class;
 use crate::huggingface_embedding::error::HuggingfaceEmbeddingError;
 use crate::openai_base_config::Headers;
@@ -27,89 +24,6 @@ pub struct FailureReply {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct SimilaritiesReply {
     pub similarities: Vec<(usize, Value)>,
-}
-
-// Similarity IDs can exceed the batch index range and belong on the enclosing record.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(transparent)]
-pub struct SimilarityScore {
-    pub value: Number,
-    #[serde(skip)]
-    pub provider_index: Option<u64>,
-}
-
-impl From<Number> for EmbeddingVector {
-    fn from(value: Number) -> Self {
-        Self::Score(SimilarityScore {
-            value,
-            provider_index: None,
-        })
-    }
-}
-
-#[derive(Deserialize)]
-pub(crate) struct ResponseRow {
-    object: String,
-    embedding: EmbeddingVector,
-    index: u64,
-}
-
-impl GatewayRecord {
-    pub fn from_provider(
-        object: String,
-        mut embedding: EmbeddingVector,
-        index: u64,
-        position: usize,
-    ) -> Result<Self, TryFromIntError> {
-        let requested = u32::try_from(index);
-        let slot = if let EmbeddingVector::Score(score) = &mut embedding {
-            score.provider_index = requested.is_err().then_some(index);
-            requested.or_else(|_error| u32::try_from(position))?
-        } else {
-            requested?
-        };
-        Ok(Self {
-            object,
-            embedding,
-            index: slot,
-        })
-    }
-
-    #[must_use]
-    pub fn provider_index(&self) -> u64 {
-        if let EmbeddingVector::Score(score) = &self.embedding
-            && let Some(index) = score.provider_index
-        {
-            return index;
-        }
-        u64::from(self.index)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(transparent)]
-pub(crate) struct ResponseRows(Vec<ResponseRow>);
-
-impl TryFrom<ResponseRows> for Vec<GatewayRecord> {
-    type Error = TryFromIntError;
-
-    fn try_from(rows: ResponseRows) -> Result<Self, Self::Error> {
-        rows.0
-            .into_iter()
-            .enumerate()
-            .map(|(position, row)| {
-                GatewayRecord::from_provider(row.object, row.embedding, row.index, position)
-            })
-            .collect()
-    }
-}
-
-impl TryFrom<ResponseRow> for GatewayRecord {
-    type Error = TryFromIntError;
-
-    fn try_from(row: ResponseRow) -> Result<Self, Self::Error> {
-        Self::from_provider(row.object, row.embedding, row.index, 0)
-    }
 }
 
 pub trait OrdinaryEncoder {

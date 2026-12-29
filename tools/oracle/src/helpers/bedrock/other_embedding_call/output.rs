@@ -1,6 +1,7 @@
 use std::io::Error as IoError;
 
 use betterlite_bedrock::embedding_call::EmbeddingCallResponse;
+use betterlite_core::operation::embedding::provider_index;
 use betterlite_logging::logging_state::LoggingStateError;
 use betterlite_openai::embedding::EmbeddingVector;
 use betterlite_oracle_helper_api::error::HelperError;
@@ -75,7 +76,7 @@ fn response_value(response: &EmbeddingCallResponse) -> Result<Value, AdapterErro
             "data": records(&reply.data, |record| {
                 Ok(json!({
                     "object": record.object,
-                    "index": record.provider_index(),
+                    "index": provider_index(record),
                     "embedding": vector_value(&record.embedding)?,
                 }))
             })?,
