@@ -208,7 +208,7 @@ async fn build_usage_redis_bounds_a_full_unix_accept_queue() {
     let full = UnixStream::connect(&path).await.unwrap_err();
     assert_eq!(full.kind(), ErrorKind::WouldBlock);
     let config = params(&format!(
-        r#"{{"url":"redis+unix://{}","socket_connect_timeout":0.1,"socket_timeout":5}}"#,
+        r#"{{"url":"unix://{}","socket_connect_timeout":0.1,"socket_timeout":5}}"#,
         path.display()
     ));
     let wire = wiring();

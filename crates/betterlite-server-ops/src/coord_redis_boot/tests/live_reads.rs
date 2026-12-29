@@ -645,7 +645,8 @@ async fn live_cluster_selection_uses_the_manager_and_keeps_an_explicit_timeout()
 #[tokio::test]
 async fn live_db_attaches_the_manager_url() {
     let fixture = RedisFixture::start().await.unwrap();
-    let reader = manager(&[("SAVED_URL", fixture.as_ref())]);
+    let url = fixture.as_ref().strip_prefix("redis+").unwrap();
+    let reader = manager(&[("SAVED_URL", url)]);
     let secrets = live_with_reader(reader, Some(vec!["SAVED_URL".to_owned()]), Arc::default());
     let persisted = block(r#"{"url":"os.environ/SAVED_URL"}"#);
     let caches = RecordingCaches::default();

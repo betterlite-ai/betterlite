@@ -1,6 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::str::FromStr;
 
-use betterlite_env::number;
+use betterlite_env::EnvError;
 use betterlite_redis::redis_cache::error::RedisCacheError;
 use betterlite_redis::redis_client_factories::RedisClient;
 use betterlite_redis::redis_client_reuse::error::ClientReuseError;
@@ -12,12 +13,14 @@ use betterlite_redis::redis_connection_settings::model::scalars::PassthroughValu
 use betterlite_redis::redis_connection_settings::model::settings::RedisConnectionSettings;
 use betterlite_redis::redis_live_client::{LiveAsyncClient, LiveClientError, LiveClientFactory};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
+use percent_encoding::percent_decode_str;
 use redis::cluster_routing::{MultipleNodeRoutingInfo, RoutingInfo};
 use redis::{
     ConnectionAddr, ConnectionInfo, IntoConnectionInfo as _, RedisError, cluster::NodeAddress, cmd,
     from_redis_value, parse_redis_url,
 };
 use secrecy::{ExposeSecret as _, SecretString};
+use url::Url;
 
 use super::REDIS_CLUSTER_NODES;
 use crate::coord_redis_boot::env_refs::redis_text;
@@ -77,37 +80,29 @@ fn parse_url(
     url: &mut SecretString,
 ) -> Result<ConnectionInfo, CoordRedisError> {
     let mut parsed = parse_redis_url(url.expose_secret()).ok_or(CoordRedisError::MissingTarget)?;
-    if !matches!(parsed.scheme(), "redis" | "rediss" | "unix" | "redis+unix") {
-        return Err(CoordRedisError::MissingTarget);
-    }
-    // redis-py uses the first nonempty value of each parameter, and db takes priority over the path.
-    let mut seen = BTreeSet::new();
-    let mut db = None;
-    for (name, value) in parsed.query_pairs() {
-        if value.is_empty() || !seen.insert(name.clone()) {
-            continue;
-        }
-        if name == "db" {
-            db = number::<i64>("db", &value)?;
-        } else {
-            query_option(settings, &name, &value)?;
+    let mut query = BTreeMap::new();
+    for (name, value) in parsed.query_pairs().into_owned() {
+        if !value.is_empty() {
+            query.entry(name).or_insert(value);
         }
     }
-    if matches!(parsed.scheme(), "redis" | "rediss") {
-        if let Some(database) = db {
-            parsed.set_path(&database.to_string());
-        }
-        // UrlClient reads TCP credentials from userinfo. Escape literal percent signs before redis-rs decodes them.
-        if parsed.password().is_none()
-            && let Some(password) = &settings.password
-        {
-            let encoded = password.expose_secret().replace('%', "%25");
-            parsed
-                .set_password(Some(&encoded))
-                .map_err(|()| CoordRedisError::MissingTarget)?;
-        }
-        *url = SecretString::from(parsed.as_str());
+    for (name, value) in &query {
+        query_option(settings, name, value)?;
     }
+    match parsed.scheme() {
+        "redis" | "rediss" => tcp_url(&mut parsed, &query, settings)?,
+        "unix" => {
+            if let Some(password) = query.remove("password") {
+                query.insert("pass".to_owned(), password);
+            }
+        }
+        _ => return Err(CoordRedisError::MissingTarget),
+    }
+    parsed.set_query(None);
+    if !query.is_empty() {
+        parsed.query_pairs_mut().extend_pairs(query);
+    }
+    *url = SecretString::from(parsed.as_str());
     let info = parsed
         .into_connection_info()
         .map_err(LiveClientError::from)
@@ -116,6 +111,50 @@ fn parse_url(
         settings.username = Some(name.to_owned());
     }
     Ok(info)
+}
+
+fn tcp_url(
+    url: &mut Url,
+    query: &BTreeMap<String, String>,
+    settings: &RedisConnectionSettings,
+) -> Result<(), CoordRedisError> {
+    let invalid = || CoordRedisError::MissingTarget;
+    if url.host().is_none() {
+        url.set_host(query.get("host").map(String::as_str))
+            .map_err(|_error| invalid())?;
+    }
+    if url.port().is_none()
+        && let Some(port) = query.get("port")
+    {
+        url.set_port(Some(number("port", port)?))
+            .map_err(|()| invalid())?;
+    }
+    let path = percent_decode_str(url.path())
+        .decode_utf8_lossy()
+        .replace('/', "");
+    let db = match query.get("db") {
+        Some(value) => number::<i64>("db", value)?,
+        None => path.trim().parse().unwrap_or_default(),
+    };
+    url.set_path(&db.to_string());
+    if url.password().is_none()
+        && let Some(password) = &settings.password
+    {
+        let encoded = password.expose_secret().replace('%', "%25");
+        url.set_password(Some(&encoded)).map_err(|()| invalid())?;
+    }
+    Ok(())
+}
+
+fn number<T>(key: &str, value: &str) -> Result<T, CoordRedisError>
+where
+    T: FromStr,
+{
+    betterlite_env::number(key, value)?.ok_or_else(|| {
+        CoordRedisError::Environment(EnvError::Number {
+            name: key.to_owned(),
+        })
+    })
 }
 
 fn query_option(
@@ -136,22 +175,22 @@ fn query_option(
     match key {
         "username" => settings.username = Some(value.to_owned()),
         "password" => settings.password = Some(SecretString::from(value)),
-        "socket_timeout" => settings.socket_timeout = number(key, value)?,
-        "socket_connect_timeout" => settings.socket_connect_timeout = number(key, value)?,
+        "socket_timeout" => settings.socket_timeout = Some(number(key, value)?),
+        "socket_connect_timeout" => settings.socket_connect_timeout = Some(number(key, value)?),
         "socket_keepalive" => settings.socket_keepalive = Some(flag()),
-        "max_connections" => settings.max_connections = number(key, value)?,
-        "health_check_interval" => settings.health_check_interval = number(key, value)?,
+        "max_connections" => settings.max_connections = Some(number(key, value)?),
+        "health_check_interval" => settings.health_check_interval = Some(number(key, value)?),
         "ssl_check_hostname" => carry(PassthroughValue::Bool(flag())),
         "ssl_cert_reqs" | "ssl_ca_certs" | "ssl_keyfile" | "ssl_certfile" => carry(text()),
         "socket_read_size" | "ssl_min_version" => {
-            let parsed = number::<i64>(key, value)?.ok_or(CoordRedisError::MissingTarget)?;
+            let parsed = number::<i64>(key, value)?;
             carry(PassthroughValue::Number(serde_json::Number::from(parsed)));
         }
         "protocol" => {
-            number::<i64>(key, value)?.ok_or(CoordRedisError::MissingTarget)?;
+            number::<i64>(key, value)?;
         }
         "timeout" => {
-            number::<f64>(key, value)?.ok_or(CoordRedisError::MissingTarget)?;
+            number::<f64>(key, value)?;
             carry(text());
         }
         "ssl_include_verify_flags" | "ssl_exclude_verify_flags" => {
