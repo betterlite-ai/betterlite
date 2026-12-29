@@ -1,0 +1,13 @@
+id: B10681
+milestone: R2 bug fixes
+title: "Fix embedding team and reservation checks and preserve Hugging Face and Bedrock deployment options"
+status: todo
+depends_on: [B10654]
+file: tasks/B10681-embedding-routing-and-defaults.yaml
+covers: []
+parent: null
+split_from: null
+resolution: null
+superseded_by: null
+blocked_reason: null
+pr: null
