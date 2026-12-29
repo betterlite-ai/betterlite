@@ -52,6 +52,7 @@ description: >-
   for other listing failures through registry_reload/ports.rs:35.
 scope:
   paths:
+    - "crates/betterlite-server-ops/src/pre_call_step/step.rs"
     - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/other_adapters/mcp.rs"
     - "crates/betterlite-server-guardrails/src/guardrails/pre_call_hook.rs"
     - "crates/betterlite-server-guardrails/src/guardrails/unified_guardrail/hooks.rs"
