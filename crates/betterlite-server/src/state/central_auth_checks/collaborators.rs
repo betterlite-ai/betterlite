@@ -7,7 +7,7 @@ use betterlite_auth::auth_common_checks::context::{
 use betterlite_auth::auth_key_budgets::alerts::BudgetAlertSink;
 use betterlite_auth::auth_key_budgets::spend::SpendReader;
 use betterlite_auth::auth_model_patterns::pattern::ProviderInference;
-use betterlite_auth::auth_model_patterns::view::{ModelAccessView, ModelGroupAlias};
+use betterlite_auth::auth_model_patterns::view::ModelAccessView;
 use betterlite_auth::auth_org_lookup::organization::OrgLookup;
 use betterlite_auth::auth_pricing::catalog::PricingCatalog;
 use betterlite_auth::auth_request_models::RequestedModels;
@@ -22,12 +22,10 @@ use betterlite_auth::team_budget_admission::alerts::TeamAlertSink;
 use betterlite_auth::team_budget_admission::sources::{
     DefaultBudgetSource, Membership, MembershipSource,
 };
-use betterlite_config::types::Config;
 use betterlite_db::managed_resource_rows::tag::TagTable;
 use betterlite_db::postgres_store::session::PostgresStore;
 use betterlite_server_management::key_info::spend::OwnedDurations;
 use chrono::Utc;
-use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use tokio_util::task::TaskTracker;
 
@@ -104,13 +102,11 @@ pub(super) fn build(parts: Parts<'_>) -> Arc<CheckCollaborators> {
     let views = Arc::clone(&parts.slot.router);
     let snapshot = parts.state.shared.model_cost.load();
     let catalog = &snapshot.catalog;
-    let model_group_alias = model_group_alias(&parts.state.config);
     let router = RouterParts {
         pricing: Arc::new(RouterPricing::new(Arc::clone(&views), catalog)),
-        view: Arc::new(RouterDeployments::new(
-            Arc::clone(&views),
-            model_group_alias,
-        )),
+        view: Arc::new(RouterDeployments {
+            views: Arc::clone(&views),
+        }),
         provider: Arc::new(ProviderCatalog(Arc::clone(&parts.state.shared.model_cost))),
         serving: Arc::new(RouterServing { views }),
         global_model_aliases: parts.state.config.sections.pre_call.model_alias_map.clone(),
@@ -206,23 +202,4 @@ fn durations() -> Arc<dyn DurationParser + Send + Sync> {
     Arc::new(OwnedDurations {
         zones: TimeZoneDatabase::from_env(),
     })
-}
-
-// deployment_catalog.model_group_alias as the model checks read it
-fn model_group_alias(config: &Config) -> IndexMap<String, ModelGroupAlias> {
-    config
-        .sections
-        .deployment_catalog
-        .model_group_alias
-        .iter()
-        .map(|(name, alias)| {
-            (
-                name.clone(),
-                ModelGroupAlias {
-                    model: alias.model.clone(),
-                    hidden: alias.hidden,
-                },
-            )
-        })
-        .collect()
 }

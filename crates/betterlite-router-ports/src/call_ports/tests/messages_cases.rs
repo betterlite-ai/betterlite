@@ -29,9 +29,12 @@ use super::support::{
 use crate::call_ports::MessagesDispatcher;
 use crate::call_ports::errors::router_from_generic;
 use crate::call_ports::fallbacks::GenericFallbacksAdapter;
-use crate::call_ports::messages_attempt::{MessagesAttemptAdapter, MessagesConfig};
+use crate::call_ports::messages_attempt::{
+    MessagesAttemptAdapter, MessagesConfig, fallback_arguments,
+};
 use crate::call_ports::messages_call::{CONTEXT_CLASS, MessagesCallAdapter};
 use crate::call_ports::messages_stream::MessagesLauncher;
+use crate::completion_ports::tests::applied::install_applied;
 
 const PING: &[u8] = b"event: ping\ndata: {\"type\": \"ping\"}\n\n";
 const CONTROLS_KEY: &str = "_mid_stream_fallback_controls";
@@ -462,4 +465,30 @@ async fn generic_fallback_keeps_a_context_error() {
         panic!("the walk flattened the polyfill error");
     };
     assert_eq!(kept, refused_edit());
+}
+
+#[test]
+fn applied_flags_messages_check_tracks_weighted_failover() {
+    let router = two_deployments();
+    let mut config = messages_config();
+    let check = |settings: &MessagesConfig| {
+        fallback_arguments(
+            &router,
+            settings,
+            String::from("chat"),
+            chat_request("chat"),
+        )
+        .can_fall_back
+    };
+    assert!(!check(&config));
+    install_applied(&router, &[("enable_weighted_failover", "true")]);
+    assert!(check(&config));
+    let mut request = chat_request("chat");
+    request.insert(String::from("disable_fallbacks"), Json::Bool(true));
+    assert!(!fallback_arguments(&router, &config, String::from("chat"), request).can_fall_back);
+    Arc::get_mut(&mut config).unwrap().weighted_failover.enabled = true;
+    install_applied(&router, &[("enable_weighted_failover", "false")]);
+    assert!(!check(&config));
+    install_applied(&router, &[]);
+    assert!(check(&config));
 }

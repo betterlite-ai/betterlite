@@ -8,6 +8,7 @@ use betterlite_server_mcp::mcp::startup_diagnostics::check_separator;
 use crate::app::mcp::core::McpCore;
 use crate::app::mcp::core::health::McpHealth;
 use crate::app::mcp::identity::McpIdentity;
+use crate::app::mcp::oauth_flows::McpOauth;
 use crate::app::mcp::tokens::McpTokens;
 use crate::app::mcp::upstream::{McpUpstream, UpstreamBuildError};
 use crate::state::ServerState;
@@ -17,6 +18,7 @@ pub struct McpState {
     pub core: McpCore,
     pub identity: McpIdentity,
     pub tokens: McpTokens,
+    pub oauth: McpOauth,
     pub upstream: Result<Arc<McpUpstream>, Arc<UpstreamBuildError>>,
 }
 
@@ -42,6 +44,10 @@ impl McpState {
         let identity = McpIdentity::build(&core, &state.config, &state.shared);
         identity.gateway.bind(state);
         let tokens = McpTokens::build(&core, &identity, &state.shared);
+        let oauth = McpOauth::build(&core, &identity, &tokens, &state.config, &state.shared);
+        if oauth.route_auth.state.set(Arc::downgrade(state)).is_err() {
+            tracing::error!("MCP OAuth authentication already bound");
+        }
         let upstream = McpUpstream::build(&core, &tokens, state)
             .map(Arc::new)
             .map_err(Arc::new);
@@ -49,6 +55,7 @@ impl McpState {
             core,
             identity,
             tokens,
+            oauth,
             upstream,
         }
     }

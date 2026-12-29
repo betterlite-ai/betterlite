@@ -76,7 +76,7 @@ impl RemainingModelGroupUsage for LiveRouterPorts {
         let snapshot = view.router.catalog_snapshot();
         let model_list = view
             .router
-            .catalog_queries(&snapshot)
+            .catalog_queries(&snapshot, &view.router.indexes_snapshot())
             .lookup
             .get_model_list(Some(model_group), None)
             .map_err(|error| {

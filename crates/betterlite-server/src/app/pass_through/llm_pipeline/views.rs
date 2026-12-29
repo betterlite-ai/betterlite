@@ -23,14 +23,17 @@ impl VideoRouteView for RouteViews {
             return false;
         };
         let snapshot = router.catalog_snapshot();
-        router.catalog_queries(&snapshot).is_recognized_model(model)
+        router
+            .catalog_queries(&snapshot, &router.indexes_snapshot())
+            .is_recognized_model(model)
     }
 
     // a failed team lookup maps nothing, as LiteLLM's lookup answers None
     fn map_team_model(&self, model: &str, team_id: &str) -> Option<String> {
         let router = self.views.handle.get()?;
         let snapshot = router.catalog_snapshot();
-        let queries = router.catalog_queries(&snapshot);
+        let indexes = router.indexes_snapshot();
+        let queries = router.catalog_queries(&snapshot, &indexes);
         match queries.map_team_model(Some(model), team_id) {
             Ok(mapped) => mapped,
             Err(error) => {

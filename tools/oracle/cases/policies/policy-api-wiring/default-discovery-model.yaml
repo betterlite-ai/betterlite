@@ -8,7 +8,9 @@ config: |
         api_base: "{{upstream}}"
         api_key: oracle-key
   router_settings: {num_retries: 0}
-env: {}
+env:
+  OPENAI_BASE_URL: "{{upstream}}/wrong"
+  OPENAI_API_KEY: oracle-env-key
 upstream:
   - status: 200
     headers: {content-type: application/json}

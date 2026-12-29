@@ -1,5 +1,8 @@
 use std::sync::Arc;
 
+use betterlite_config::sections::fallback_plans::chains::{FallbackChainEntry, FallbackTarget};
+use betterlite_logging::datadog_llm_obs::values::as_text;
+use betterlite_models::decisions::Json;
 use betterlite_router_ports::call_ports::MessagesDispatcher;
 use betterlite_router_ports::call_ports::controls::FallbackControlsAdapter;
 use betterlite_router_ports::call_ports::deployments::GenericDeploymentsAdapter;
@@ -10,8 +13,12 @@ use betterlite_router_ports::call_ports::messages_call::MessagesCallAdapter;
 use betterlite_router_ports::call_ports::messages_entry::MessagesEntryAdapter;
 use betterlite_router_ports::call_ports::providers::GenericProvidersAdapter;
 use betterlite_router_ports::call_ports::refusal::{RefusalChecksAdapter, RefusalConfig};
+use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::router_completion::RouterCompletion;
+use betterlite_sdk::router_completion::types::{Deployment, RouterError};
+use betterlite_sdk::router_generic::ports::GenericDeployments;
 use betterlite_sdk::router_generic::{RouterGeneric, RouterGenericParts};
+use betterlite_secret_managers::secret_lookup::text_to_bool;
 
 use super::super::BuildError;
 use super::Wiring;
@@ -86,17 +93,53 @@ fn entry_port(wiring: &Wiring, messages: Arc<MessagesConfig>) -> Arc<MessagesEnt
     })
 }
 
+struct DeploymentTls(Arc<GenericDeploymentsAdapter>, RequestMap);
+impl GenericDeployments for DeploymentTls {
+    fn update(
+        &self,
+        deployment: &Deployment,
+        request: &mut RequestMap,
+        function_name: &str,
+    ) -> Result<(), RouterError> {
+        self.0.update(deployment, request, function_name)?;
+        let field = "ssl_verify";
+        if !request.contains_key(field)
+            && let Some(Json::Text(raw)) = deployment.litellm_params.get(field)
+            && let Some(value) = self.1.get(raw)
+        {
+            request.insert(field.to_owned(), value.clone());
+        }
+        Ok(())
+    }
+}
+
+fn verification(wiring: &Wiring) -> RequestMap {
+    let env = wiring.router.lookup.resolution().environment;
+    let setting = |ca: &str| text_to_bool(ca).map_or_else(|| Json::Text(ca.to_owned()), Json::Bool);
+    let mut resolved = RequestMap::new();
+    for model in &wiring.router.catalog_snapshot().models {
+        if let Some(Json::Text(raw)) = model.litellm_params.get("ssl_verify")
+            && let Some(key) = raw.strip_prefix("os.environ/")
+        {
+            let text = env.get(key).map(String::as_str).filter(|ca| !ca.is_empty());
+            resolved.insert(raw.clone(), text.map_or(Json::Null, setting));
+        }
+    }
+    resolved
+}
+
 #[cfg_attr(test, mutants::skip)]
 fn parts_of(
     wiring: &Wiring,
     completion: &RouterCompletion,
     dispatcher: Arc<dyn MessagesDispatcher>,
+    resolved: RequestMap,
 ) -> RouterGenericParts {
     let messages = Arc::new(messages_config(wiring));
     RouterGenericParts {
         completion: completion.clone(),
         fallbacks: fallbacks_port(wiring),
-        deployments: deployments_port(wiring),
+        deployments: Arc::new(DeploymentTls(deployments_port(wiring), resolved)),
         providers: providers_port(wiring),
         endpoints: endpoints_port(wiring),
         controls: controls_port(wiring),
@@ -112,17 +155,37 @@ pub(crate) fn build(
     completion: &RouterCompletion,
     mut entries: Vec<(String, Executor)>,
 ) -> Result<(Arc<RouterGeneric>, Services), BuildError> {
-    let mut executors = generic_executors(&wiring.client)
-        .map_err(|source| BuildError::Messages(Box::new(source)))?;
-    let parts = parts_of(wiring, completion, executors.messages);
     let catalog = wiring.router.catalog_snapshot();
     let deployments = catalog.models.iter().map(|model| &model.litellm_params);
-    destination::guard(
-        &mut entries,
-        deployments.chain([&wiring.settings.default_litellm_params]),
-        &wiring.plans,
-    );
+    let plans = &wiring.plans;
+    let mut targets = Vec::new();
+    let content = &plans.content_policy_fallbacks;
+    let special = plans.context_window_fallbacks.iter().chain(content);
+    for entry in plans.fallbacks.iter().chain(special) {
+        match entry {
+            FallbackChainEntry::Target(target) => targets.push(target),
+            FallbackChainEntry::Group(groups) => targets.extend(groups.values().flatten()),
+        }
+    }
+    let bundles = targets.into_iter().filter_map(|target| match target {
+        FallbackTarget::Parameters(params) => params.parameters.get("ssl_verify")?.as_str(),
+        FallbackTarget::Model(_) => None,
+    });
+    let configured = deployments.chain([&wiring.settings.default_litellm_params]);
+    let resolved = verification(wiring);
+    let configured_paths = configured
+        .clone()
+        .filter_map(|params| as_text(params.get("ssl_verify")?));
+    let extra = bundles.chain(resolved.values().filter_map(as_text));
+    let paths: Vec<_> = configured_paths.chain(extra).collect();
+    let environment = wiring.router.lookup.resolution().environment;
+    let mut executors = generic_executors(&wiring.client, &paths, environment)
+        .map_err(|source| BuildError::Messages(Box::new(source)))?;
+    let parts = parts_of(wiring, completion, executors.messages, resolved);
+    // Keep the endpoint registry's blocking aliases and use the SDK for the nine async calls.
+    entries.retain(|(name, _)| !executors.additional.iter().any(|(video, _)| video == name));
     executors.additional.extend(entries);
+    destination::guard(&mut executors.additional, configured, plans);
     let generic = RouterGeneric::new(parts.clone(), executors.additional.clone())
         .map_err(|source| BuildError::Executors(Box::new(source)))?;
     let services = Services {

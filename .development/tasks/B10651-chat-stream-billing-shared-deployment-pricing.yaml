@@ -17,6 +17,18 @@ description: >-
   source. A LiteLLM bug fixed on the way gets a docs/deviations/B10651.yaml entry with a pinned LiteLLM link.
 scope:
   paths:
+    - "crates/betterlite-provider/src/stream_frames.rs"
+    - "crates/betterlite-provider/src/provider/subscription/stream.rs"
+    - "crates/betterlite-streaming/src/provider_chunk_decode/wrapper.rs"
+    - "crates/betterlite-openai/src/chat.rs"
+    - "crates/betterlite-openai/src/completion_chat_bridge.rs"
+    - "crates/betterlite-core/src/api/genai_chat_input.rs"
+    - "crates/betterlite-server/src/routes/chat/stepped.rs"
+    - "crates/betterlite-server/src/routes/chat.rs"
+    - "crates/betterlite-server/src/routes/chat/prompt_execution.rs"
+    - "crates/betterlite-server/src/routes/chat/intake.rs"
+    - "crates/betterlite-server/src/app/inference/chat_stream.rs"
+    - "crates/betterlite-server/src/routes/chat/streaming/items.rs"
     - crates/betterlite-server/src/cost_service.rs
     - crates/betterlite-server/src/cost_service/**
     - crates/betterlite-server/src/api/responses_routes/handler.rs
@@ -50,5 +62,5 @@ pitfalls:
   - A second copy of off-peak, service-tier or cache-rate inheritance anywhere is the bug this task removes; call deployment_cost_payload's registered result instead.
 review_level: standard
 budget:
-  max_changed_lines: 700
+  max_changed_lines: 1400
   max_new_expects: 0

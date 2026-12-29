@@ -2,14 +2,16 @@ use betterlite_auth::route_match::classifier;
 use betterlite_auth::route_match::templates::{RouteValue, check_route_access};
 
 use crate::api::eval_run_lifecycle_routes::RUN_PATH;
+use crate::api::file_read_route::PROVIDER_FILES_PATH;
 use crate::api::messages_token_route::EVENT_LOGGING_PATH;
 use crate::api::video_character_routes::LOOKUPS;
 
-const RESOURCE_ROUTE_PATTERNS: [&str; 5] = [
+const RESOURCE_ROUTE_PATTERNS: [&str; 6] = [
     "/models/{model_id}",
     "/v1/models/{model_id}",
     "/files/{file_id:path}",
     "/v1/files/{file_id:path}",
+    PROVIDER_FILES_PATH,
     "/{provider}/v1/files/{file_id:path}",
 ];
 

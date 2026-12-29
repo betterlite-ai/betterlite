@@ -17,10 +17,8 @@ use betterlite_core::api::responses_create::call::ResponsesCreateCall;
 use betterlite_core::api::responses_id_security::ResponsesCall;
 use betterlite_core::api::responses_routes::public_dispatch::{PublicSignature, public_request};
 use betterlite_core::{operation::responses::ResponsesResult, routes::CallType};
-use betterlite_logging::logging_state::pricing::takes_custom_pricing;
 use betterlite_models::{controls::json_value::JsonValue, model_registration::JsonObject};
 use betterlite_openai::{chat::deployment::ChatDeployment, openai_base_config::Object};
-use betterlite_router::deployment_catalog::scope::litellm_model;
 use bytes::Bytes;
 use futures_util::stream::BoxStream;
 
@@ -131,20 +129,10 @@ async fn complete(
 ) -> ProducedResponse {
     let (mut response, hook_headers) = match called {
         Ok((created, mut served)) => {
-            let sections = &state.server.config.sections;
             let rows = &state.server.executor.deployments;
             let index = rows.iter().position(|row| ptr::addr_eq(row, deployment));
-            let dispatch = &sections.vertex_embedding_dispatch.deployments;
-            let params = index.and_then(|slot| dispatch.get(slot));
-            let info = index.and_then(|slot| sections.model_info_v1.deployments.get(slot));
-            let pricing = processing::Pricing {
-                deployment,
-                base_model: processing::text(params.and_then(|row| row.0.get("base_model")))
-                    .or_else(|| info?.base_model.as_deref()),
-                rates: index.and_then(|slot| pricing_for(&state.server, deployment, slot)),
-            };
             let data = &served.hooked.data;
-            let priced = Box::pin(processing::priced(state, created, &pricing, data)).await;
+            let priced = Box::pin(processing::priced(&state.server, created, index, data)).await;
             let produced = processing::answered(state, priced, headers, request, &mut served).await;
             // get_custom_headers reads the key a cache hit stamped, on the hidden params or beside a replayed stream
             headers.cache_key = served.cache_key;
@@ -160,45 +148,6 @@ async fn complete(
     // the headers hook's answer goes over the route's own headers
     target.extend(hook_headers);
     response
-}
-
-// The router also registers model_info prices and inherited cache, tier and output rates.
-fn pricing_for(server: &ServerState, picked: &ChatDeployment, index: usize) -> Option<JsonObject> {
-    let service = server.cost_service.service.as_ref().ok()?;
-    let builtin = server.shared.model_cost.load();
-    let key = |name: &str| processing::registration_key(&service.lookup, &builtin.cost_map, name);
-    let router = server.shared.router_views.handle.get();
-    let snapshot = router.as_ref().map(|active| active.catalog_snapshot());
-    if let (Some(active), Some(catalog)) = (router, snapshot)
-        && let Some(listed) = server.config.model_list.get(index)
-        && let Some(spec) = catalog.models.get(index)
-        && let Some(id) = spec.id()
-        && (listed.model_info.id.is_none() || id == picked.model_id)
-        && catalog.id_index.get(id) == Some(&index)
-        && spec.model_name == picked.model_group
-        && litellm_model(spec) == picked.litellm_model
-        && (takes_custom_pricing(&spec.litellm_params)
-            || takes_custom_pricing(&spec.model_info)
-            || spec.model_info.contains_key("off_peak_pricing"))
-        && let Some(raw) = active.cost_map_snapshot().entries.get(&key(id))
-    {
-        return serde_json::from_str(raw.get()).ok();
-    }
-    let sections = &server.config.sections;
-    let prices = &sections.deployment_pricing_params;
-    let info = sections.quality_router.deployments.get(index);
-    let row = prices.configured_prices(index, info.and_then(|entry| entry.input_cost_per_token))?;
-    let rates: JsonObject = transcode(&row)
-        .inspect_err(|error| tracing::warn!(%error, "invalid deployment prices"))
-        .ok()?;
-    if row.inherits_base_rates()
-        && let Some(raw) = builtin.cost_map.entries.get(&key(&picked.litellm_model))
-    {
-        let mut backend: JsonObject = serde_json::from_str(raw.get()).ok()?;
-        backend.extend(rates);
-        return Some(backend);
-    }
-    (!rates.is_empty()).then_some(rates)
 }
 
 fn plan<'state>(

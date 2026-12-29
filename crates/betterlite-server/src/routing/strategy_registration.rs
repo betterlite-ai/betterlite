@@ -122,7 +122,8 @@ fn tier_plugins(state: &ServerState) -> BTreeMap<StrategyKey, TierPlugins> {
         return plugins;
     };
     let snapshot = router.catalog_snapshot();
-    let queries = router.catalog_queries(&snapshot);
+    let indexes = router.indexes_snapshot();
+    let queries = router.catalog_queries(&snapshot, &indexes);
     for (id, own) in &router.tier_plugins {
         // startup keys the plugins by the ids it pinned, so a miss is a deployment the catalog did not build
         let Ok(Some(deployment)) = queries.lookup.get_deployment(id) else {
