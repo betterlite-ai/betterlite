@@ -17,7 +17,6 @@ use betterlite_core::api::batch_provider_list::{
     BatchListProvider, BatchProviderList, BatchProviderListInput,
 };
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
-use betterlite_core::api::response_id_traversal::response_id::{ResponseRewriteError, transcode};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_openai::api::batch_records::WireDecodeLimits;
@@ -28,6 +27,7 @@ use betterlite_openai::batches::records::BatchPage;
 use betterlite_openai::batches::sdk::{ClientSettings, Connection, TimeoutError};
 use betterlite_openai::xai_batches::error::XaiBatchesError;
 use betterlite_openai::xai_batches::execution::{CallContext, XaiBatches};
+use betterlite_prompts::arguments::json::Json;
 use betterlite_provider::vertex_service_dispatch::{gateway::Gateway, native::NativeError};
 use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use secrecy::SecretString;
@@ -75,7 +75,7 @@ pub(crate) async fn list(
     if let Some((_gateway, data)) = &vertex {
         request.vertex_project = text_field(data, "vertex_project");
         request.vertex_location = text_field(data, "vertex_location");
-        request.vertex_credentials = data.get("vertex_credentials").map(transcode).transpose()?;
+        request.vertex_credentials = text_field(data, "vertex_credentials").map(Json::Text);
     }
     let result = resolved
         .run(&request)
@@ -219,8 +219,6 @@ pub(crate) enum ProviderError {
     #[error(transparent)]
     Vertex(#[from] NativeError),
     #[error(transparent)]
-    Fields(#[from] ResponseRewriteError),
-    #[error(transparent)]
     Limit(#[from] BatchListLimitError),
     #[error(transparent)]
     Prepare(#[from] BatchProviderListError),
@@ -240,7 +238,6 @@ pub(crate) fn failure_response(error: &ProviderError) -> Response {
         ProviderError::Vertex(failure) => {
             StatusCode::from_u16(failure.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
         }
-        ProviderError::Fields(_) => StatusCode::INTERNAL_SERVER_ERROR,
         ProviderError::Prepare(BatchProviderListError::Secret(_)) => {
             StatusCode::INTERNAL_SERVER_ERROR
         }

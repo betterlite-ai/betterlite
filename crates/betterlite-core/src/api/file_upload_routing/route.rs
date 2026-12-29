@@ -28,7 +28,7 @@ use crate::api::file_storage_service::service::{
 };
 use crate::api::file_upload_route::Purpose;
 use crate::api::managed_file_routes::provider::Provider;
-use crate::api::model_credentials::CredentialSource;
+use crate::api::model_credentials::{CredentialSource, trusted_snapshot};
 
 pub const FILE_UPLOAD_CONTEXT: &str = "file upload";
 // LITELLM_DB_STORAGE_BACKEND_NAME spelled out, since a const cannot format the shared name in
@@ -181,6 +181,7 @@ where
     let team =
         get_team_provider_credentials(deps.router, request.principal, provider, deps.expansion)?;
     if let Some(credentials) = team {
+        upload.params.credentials = Some(trusted_snapshot(&credentials));
         apply_kwargs(&mut upload.params, &credentials);
     }
     let settings = deps.files.files_settings.as_deref();
@@ -230,6 +231,7 @@ where
         .map_err(|error| Proxy(error.exception()))?;
     let mut upload = call.upload;
     upload.custom_llm_provider = Some(Some(provider.clone()));
+    upload.params.credentials = Some(trusted_snapshot(&credentials));
     apply_kwargs(&mut upload.params, &credentials);
     if let Some(key) = router.and_then(|catalog| catalog.provider_secret(model, None)) {
         upload.params.api_key = Some(key);

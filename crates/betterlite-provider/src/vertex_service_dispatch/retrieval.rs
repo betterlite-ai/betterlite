@@ -1,5 +1,4 @@
-use std::{collections::BTreeMap, error::Error};
-
+use super::VertexServicePrepared;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_core::api::response_id_traversal::response_id::transcode;
 use betterlite_core::api::vector_search_execution::config::{
@@ -20,10 +19,9 @@ use betterlite_vertex::endpoint_target::headers::set_headers;
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
 use betterlite_vertex::token_cache::{CredentialCache, error::CredentialCacheError};
 use betterlite_vertex::vertex_discovery_search::authorization as discovery_auth;
+use betterlite_vertex::vertex_discovery_search::error::VertexDiscoverySearchError;
 use betterlite_vertex::vertex_discovery_search::options::VertexSearchOptions;
-use betterlite_vertex::vertex_discovery_search::records::{
-    payload as results, search as discovery,
-};
+use betterlite_vertex::vertex_discovery_search::records::{payload as hits, search as discovery};
 use betterlite_vertex::vertex_rag_store::authorization as rag_auth;
 use betterlite_vertex::vertex_rag_store::records::create::{
     CreateCall, transform_create_request, transform_create_response,
@@ -31,9 +29,7 @@ use betterlite_vertex::vertex_rag_store::records::create::{
 use betterlite_vertex::vertex_rag_store::records::payload::{self, Reply};
 use betterlite_vertex::vertex_rag_store::records::search as rag;
 use http::Response;
-
-use super::VertexServicePrepared;
-
+use std::collections::BTreeMap;
 #[derive(Debug, Clone, Copy)]
 pub enum Backend {
     Rag,
@@ -48,7 +44,6 @@ pub struct Retrieval {
     local: LocalTimeContext,
     headers: Headers,
 }
-
 impl Retrieval {
     pub async fn authorize(
         backend: Backend,
@@ -67,7 +62,6 @@ impl Retrieval {
             headers: set_headers(Some(&token.token), &BTreeMap::new()),
         })
     }
-
     fn authenticated(&self, mut headers: Headers) -> Headers {
         for key in self.headers.keys() {
             headers.retain(|name, _| !name.eq_ignore_ascii_case(key));
@@ -75,7 +69,6 @@ impl Retrieval {
         headers.extend(self.headers.clone());
         headers
     }
-
     pub fn corpus(&self, params: &Params) -> Result<CreateCall, UrlFailure> {
         self.validate_create().map_err(|error| UrlFailure {
             source: Box::new(error),
@@ -89,61 +82,59 @@ impl Retrieval {
     }
 }
 
-fn direct<E: Error + Send + Sync + 'static>(error: E) -> SearchError {
+fn direct(error: VertexDiscoverySearchError) -> SearchError {
+    if let VertexDiscoverySearchError::ParamType(field, expected) = error {
+        return SearchError::Field { field, expected };
+    }
     SearchError::Direct(DirectFailure(Box::new(error)))
 }
-
 impl SearchConfig for Retrieval {
-    fn validate_environment(
-        &self,
-        headers: Headers,
-        _params: &Params,
-    ) -> Result<Headers, SearchError> {
+    fn validate_environment(&self, headers: Headers, _: &Params) -> Result<Headers, SearchError> {
         Ok(self.authenticated(headers))
     }
-
     fn complete_url(&self, fields: &Params) -> Result<String, SearchError> {
         let params = self.deployment.params();
         let base = self.deployment.api_base.as_deref();
         let settings = VertexSettings::default();
         match self.backend {
-            Backend::Rag => rag_auth::get_complete_url(base, params, &settings).map_err(direct),
+            Backend::Rag => rag_auth::get_complete_url(base, params, &settings)
+                .map_err(|e| SearchError::Direct(DirectFailure(Box::new(e)))),
             Backend::Discovery => {
                 let options = VertexSearchOptions::from_params(fields).map_err(direct)?;
                 discovery_auth::get_complete_url(base, params, &settings, &options).map_err(direct)
             }
         }
     }
-
     fn transform_search_request(
         &self,
-        request: SearchRequest<'_>,
+        req: SearchRequest<'_>,
     ) -> Result<PreparedSearch, SearchError> {
-        let query = match request.query {
+        let query = match req.query {
             SearchQuery::Text(text) => rag::SearchQuery::Text(text.clone()),
             SearchQuery::Sequence(parts) => rag::SearchQuery::Texts(parts.clone()),
         };
-        let details = &mut request.logging.model_call_details;
+        let details = &mut req.logging.model_call_details;
         let (url, raw) = match self.backend {
             Backend::Rag => {
                 let input = rag::SearchRequest {
-                    vector_store_id: request.vector_store_id,
+                    vector_store_id: req.vector_store_id,
                     query: &query,
-                    optional_params: request.optional_params,
-                    api_base: request.api_base,
+                    optional_params: req.optional_params,
+                    api_base: req.api_base,
                     params: self.deployment.params(),
                     settings: &VertexSettings::default(),
                 };
-                let call = rag::transform_search_request(&input, details).map_err(direct)?;
+                let call = rag::transform_search_request(&input, details)
+                    .map_err(|error| DirectFailure(Box::new(error)))?;
                 (call.url, call.body)
             }
             Backend::Discovery => {
                 let input = discovery::SearchRequest {
                     query: &query,
-                    optional_params: request.optional_params,
-                    api_base: request.api_base,
-                    extra_body: request.extra_body,
-                    litellm_params: request.litellm_params,
+                    optional_params: req.optional_params,
+                    api_base: req.api_base,
+                    extra_body: req.extra_body,
+                    litellm_params: req.litellm_params,
                 };
                 let call = discovery::transform_search_request(&input, details).map_err(direct)?;
                 (call.url, call.body)
@@ -157,7 +148,6 @@ impl SearchConfig for Retrieval {
         };
         Ok((url, body.into_iter().collect()))
     }
-
     fn transform_search_response(
         &self,
         response: &VectorStoreResponse,
@@ -168,15 +158,13 @@ impl SearchConfig for Retrieval {
             headers: &response.headers,
             body: &response.body,
         };
-        let details = &logging.model_call_details;
+        let log = &logging.model_call_details;
         match self.backend {
-            Backend::Rag => payload::transform_search_response(&reply, details).map_err(direct),
-            Backend::Discovery => {
-                results::transform_search_response(&reply, details).map_err(direct)
-            }
+            Backend::Rag => payload::transform_search_response(&reply, log)
+                .map_err(|e| SearchError::Direct(DirectFailure(Box::new(e)))),
+            Backend::Discovery => hits::transform_search_response(&reply, log).map_err(direct),
         }
     }
-
     fn error_class(&self, message: &str, status_code: u16, headers: HeaderMap) -> BaseLlmException {
         BaseLlmException {
             status_code,
@@ -186,7 +174,6 @@ impl SearchConfig for Retrieval {
         }
     }
 }
-
 impl CreateReadConfig for Retrieval {
     fn validate_create(&self) -> Result<(), CapabilityError> {
         match self.backend {
@@ -200,7 +187,6 @@ impl CreateReadConfig for Retrieval {
         self
     }
 }
-
 impl WriteConfig for Retrieval {
     fn validate_environment(&self, headers: Headers, _params: &WriteParams) -> Headers {
         self.authenticated(headers)

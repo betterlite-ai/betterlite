@@ -162,10 +162,9 @@ impl FileReadDispatch for ServerReadDispatch {
                         config: read.config.class_name(),
                     });
                 };
-                let settings = &self.config.sections.vertex_credential_sources;
-                let entry =
-                    VertexServicePrepared::files(settings, &self.environment, read.trusted, None)
-                        .map_err(|error| vertex_error(error.status(), error))?;
+                let env = &self.environment;
+                let entry = VertexServicePrepared::files(&self.config, env, read.trusted, None)
+                    .map_err(|error| vertex_error(error.status(), error))?;
                 let metadata = FileOperation::Metadata(file_id);
                 let client = &self.files.transport;
                 let call = vertex_file(&entry, metadata, &read.mode.timeout, client, &self.vertex);

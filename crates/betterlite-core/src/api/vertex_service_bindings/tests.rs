@@ -115,3 +115,53 @@ fn unified_id_needs_the_missing_hook_but_native_id_does_not() {
     assert_eq!(native.provider, "vertex_ai");
     assert!(native.trusted.is_none());
 }
+
+#[test]
+fn same_endpoint_models_keep_accounts_and_buckets_separate() {
+    use super::{SLOT, deployment_fields};
+    use crate::api::model_credentials::prepare_data_with_credentials;
+    use betterlite_config::loader::ConfigLoader;
+    use betterlite_models::decisions::Json as Param;
+    use std::collections::BTreeMap;
+
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(
+        r#"
+model_list:
+  - model_name: north
+    litellm_params:
+      model: vertex_ai/gemini-2.5-flash
+      api_base: https://shared.example
+      vertex_credentials: north.json
+      gcs_bucket_name: alpha
+  - model_name: south
+    litellm_params:
+      model: vertex_ai/gemini-2.5-flash
+      api_base: https://shared.example
+      vertex_credentials: {project_id: south}
+      bucket_name: beta
+"#,
+    )
+    .unwrap();
+    let first = deployment_fields(&config, 0).unwrap();
+    assert_eq!(
+        first["vertex_credentials"],
+        Param::Text("north.json".to_owned())
+    );
+    assert_eq!(first["gcs_bucket_name"], Param::Text("alpha".to_owned()));
+    let mut data = JsonObject::from([(SLOT.to_owned(), Param::Text("0".to_owned()))]);
+    let fields = JsonObject::from([(SLOT.to_owned(), Param::Text("1".to_owned()))]);
+    let snapshot = prepare_data_with_credentials(&mut data, &fields, None, true).unwrap();
+    assert_eq!(snapshot.values[SLOT].expose_secret(), "1");
+    assert!(!data.contains_key(SLOT));
+    let second = deployment_fields(&config, 1).unwrap();
+    assert_eq!(second["bucket_name"], Param::Text("beta".to_owned()));
+    assert!(!second.contains_key("gcs_bucket_name"));
+    assert_eq!(
+        second["vertex_credentials"],
+        Param::Text(r#"{"project_id": "south"}"#.to_owned())
+    );
+    assert!(deployment_fields(&config, 2).is_none());
+}

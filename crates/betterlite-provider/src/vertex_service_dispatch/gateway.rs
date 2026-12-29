@@ -1,23 +1,27 @@
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
-
-use betterlite_core::api::batch_list_route::page::BatchListRouteResult;
-use betterlite_core::api::batch_provider_cancel::http::{
-    DispatchFailure as CancelFailure, sdk_timeout,
+use super::{
+    BatchOperation as Job, Services, VertexServicePrepared as Deployment,
+    VertexServiceResult as Reply, batches::run_batch, native::NativeError,
 };
-use betterlite_core::api::batch_provider_cancel::{BatchCancelDispatch, CancelTarget};
-use betterlite_core::api::batch_provider_create::error::BatchProviderCreateError;
-use betterlite_core::api::batch_provider_create::http::BatchTransport;
-use betterlite_core::api::batch_provider_create::transports::BatchCreateTransport;
-use betterlite_core::api::batch_provider_create::{BatchProviderCreateCall, VertexCredentials};
-use betterlite_core::api::batch_provider_list::call::{BatchListWindow, VertexBatchListCall};
-use betterlite_core::api::batch_provider_read::BatchReadDispatch;
-use betterlite_core::api::batch_provider_read::call::{
-    BatchProviderReadCall, VertexReadCredentials,
+use betterlite_core::api::batch_list_route::page::BatchListRouteResult as Page;
+use betterlite_core::api::batch_provider_cancel::{
+    BatchCancelDispatch, CancelTarget,
+    http::{DispatchFailure as CancelFailure, sdk_timeout},
 };
-use betterlite_core::api::batch_provider_read::http::DispatchFailure as ReadFailure;
+use betterlite_core::api::batch_provider_create::{
+    BatchProviderCreateCall as Create, VertexCredentials,
+    error::BatchProviderCreateError as CreateFailure, http::BatchTransport,
+    transports::BatchCreateTransport,
+};
+use betterlite_core::api::batch_provider_list::call::{
+    BatchListWindow as Window, VertexBatchListCall as List,
+};
+use betterlite_core::api::batch_provider_read::{
+    BatchReadDispatch,
+    call::{BatchProviderReadCall as Read, VertexReadCredentials},
+    http::DispatchFailure as ReadFailure,
+};
 use betterlite_core::genai_setup::params::VertexCredentials as ListCredentials;
-use betterlite_http::user_url::fetch::UserUrlFetcher;
-use betterlite_http::user_url::validate::SystemResolver;
+use betterlite_http::user_url::{fetch::UserUrlFetcher, validate::SystemResolver};
 use betterlite_openai::batches::records::BatchObject;
 use betterlite_openai::xai_batches::transformation::BatchListObject;
 use betterlite_vertex::provider_metadata::timestamp::LocalTimeContext;
@@ -25,22 +29,21 @@ use betterlite_vertex::token_cache::CredentialCache;
 use betterlite_vertex::vertex_batch_create::fetch::SafeGet;
 use jiff::tz::TimeZone;
 use secrecy::ExposeSecret as _;
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use uuid::Uuid;
 
-use super::batches::run_batch;
-use super::native::NativeError;
-use super::{
-    BatchOperation as Job, Services, VertexServicePrepared as Deployment,
-    VertexServiceResult as Reply,
-};
-
+fn single(reply: Result<Reply, NativeError>) -> Result<BatchObject, NativeError> {
+    let Reply::Batch(batch) = reply? else {
+        return Err(NativeError::Unsupported);
+    };
+    Ok(*batch)
+}
 #[derive(Clone)]
 pub struct Gateway {
     pub fallback: BatchTransport,
     pub urls: UserUrlFetcher<SystemResolver>,
     pub credentials: Arc<CredentialCache>,
 }
-
 impl Gateway {
     async fn job(
         &self,
@@ -49,38 +52,18 @@ impl Gateway {
         timeout: Option<Duration>,
     ) -> Result<Reply, NativeError> {
         let client = &self.fallback.client;
-        let fetcher = SafeGet {
-            urls: &self.urls,
-            client,
-        };
+        let urls = &self.urls;
+        let fetcher = SafeGet { urls, client };
+        let zone = TimeZone::system();
         let services = Services {
             transport: client,
             fetcher: &fetcher,
             credentials: &self.credentials,
-            local: &LocalTimeContext {
-                zone: TimeZone::system(),
-            },
+            local: &LocalTimeContext { zone },
         };
         Ok(run_batch(&entry, job, timeout, &services).await?)
     }
-
-    async fn single(
-        &self,
-        entry: Deployment,
-        job: Job<'_>,
-        timeout: Option<Duration>,
-    ) -> Result<BatchObject, NativeError> {
-        let Reply::Batch(batch) = self.job(entry, job, timeout).await? else {
-            return Err(NativeError::Unsupported);
-        };
-        Ok(*batch)
-    }
-
-    pub async fn list(
-        &self,
-        window: BatchListWindow,
-        call: VertexBatchListCall,
-    ) -> Result<BatchListRouteResult, NativeError> {
+    pub async fn list(&self, window: Window, call: List) -> Result<Page, NativeError> {
         let account = match call.vertex_credentials {
             Some(ListCredentials::Path(path)) => Some(path),
             Some(ListCredentials::ServiceAccount(fields)) => Some(serde_json::to_string(&fields)?),
@@ -99,7 +82,7 @@ impl Gateway {
         let Reply::Batches(page) = self.job(entry, job, None).await? else {
             return Err(NativeError::Unsupported);
         };
-        Ok(BatchListRouteResult {
+        Ok(Page {
             data: page.data,
             object: Some(BatchListObject::List),
             first_id: Some(page.first_id),
@@ -110,16 +93,12 @@ impl Gateway {
         })
     }
 }
-
 impl BatchCreateTransport for Gateway {
-    async fn create(
-        &self,
-        call: &BatchProviderCreateCall,
-    ) -> Result<BatchObject, BatchProviderCreateError> {
-        let BatchProviderCreateCall::VertexAi(input) = call else {
+    async fn create(&self, call: &Create) -> Result<BatchObject, CreateFailure> {
+        let Create::VertexAi(input) = call else {
             return self.fallback.create(call).await;
         };
-        let failure = |error: NativeError| BatchProviderCreateError::Provider {
+        let failure = |error: NativeError| CreateFailure::Provider {
             status: error.status(),
         };
         let account = match &input.vertex_credentials {
@@ -146,14 +125,13 @@ impl BatchCreateTransport for Gateway {
             request: &input.body,
             display_id: Uuid::new_v4(),
         };
-        self.single(entry, job, None).await.map_err(failure)
+        single(self.job(entry, job, None).await).map_err(failure)
     }
 }
-
 impl BatchReadDispatch for Gateway {
     type Error = ReadFailure;
-    async fn retrieve(&self, call: &BatchProviderReadCall) -> Result<BatchObject, ReadFailure> {
-        let BatchProviderReadCall::VertexAi(input) = call else {
+    async fn retrieve(&self, call: &Read) -> Result<BatchObject, ReadFailure> {
+        let Read::VertexAi(input) = call else {
             return self.fallback.retrieve(call).await;
         };
         let failure = |error: NativeError| ReadFailure::Status {
@@ -178,10 +156,9 @@ impl BatchReadDispatch for Gateway {
         let job = Job::Retrieve {
             batch_id: &input.batch_id,
         };
-        self.single(entry, job, None).await.map_err(failure)
+        single(self.job(entry, job, None).await).map_err(failure)
     }
 }
-
 impl BatchCancelDispatch for Gateway {
     type Error = CancelFailure;
     async fn cancel(&self, target: CancelTarget<'_>) -> Result<BatchObject, CancelFailure> {
@@ -206,8 +183,6 @@ impl BatchCancelDispatch for Gateway {
             batch_id: input.values.batch_id,
         };
         let timeout = sdk_timeout(input.values.timeout).duration()?;
-        self.single(entry, job, Some(timeout))
-            .await
-            .map_err(failure)
+        single(self.job(entry, job, Some(timeout)).await).map_err(failure)
     }
 }

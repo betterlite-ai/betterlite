@@ -322,11 +322,14 @@ fn gateway_preserves_upstream_status_and_loads_one_account() {
 
 #[test]
 fn gateway_storage_uses_only_the_selected_snapshot_and_environment() {
-    use betterlite_config::sections::vertex_credential_sources::VertexSettings;
+    use betterlite_config::loader::ConfigLoader;
     use betterlite_models::controls::call_params::TrustedCredentials;
     use std::collections::BTreeMap;
-    let mut defaults = VertexSettings::default();
-    defaults.project = Some("common".to_owned());
+    let defaults = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load("litellm_settings: {vertex_project: common}")
+    .unwrap();
     let env = BTreeMap::from([
         ("GCS_BUCKET_NAME".to_owned(), "global".to_owned()),
         (
@@ -418,4 +421,36 @@ fn upload_thinking_uses_deployment_budgets_and_model_capabilities() {
         settings.budgets
     );
     assert!(actual.default_thinking_level_low);
+}
+
+#[test]
+fn authorized_slot_selects_a_single_storage_identity() {
+    use betterlite_config::loader::ConfigLoader;
+    use betterlite_core::api::model_credentials::prepare_data_with_credentials;
+    use betterlite_core::api::vertex_service_bindings::SLOT;
+    use betterlite_models::decisions::Json;
+    use betterlite_models::model_registration::JsonObject;
+    use std::collections::BTreeMap;
+
+    let env = BTreeMap::from([("GCS_BUCKET_NAME".to_owned(), "fallback".to_owned())]);
+    let config = ConfigLoader {lookup: env.clone()}.load(r#"
+model_list:
+  - model_name: north
+    litellm_params: {model: vertex_ai/gemini-2.5-flash, api_base: "https://shared.example", vertex_credentials: n.json, vertex_project: north, gcs_bucket_name: alpha}
+  - model_name: south
+    litellm_params: {model: vertex_ai/gemini-2.5-flash, api_base: "https://shared.example", vertex_credentials: s.json, vertex_project: south, gcs_bucket_name: beta}
+"#).unwrap();
+    let mut untrusted = JsonObject::from([(SLOT.to_owned(), Json::Text("0".to_owned()))]);
+    let authorized = JsonObject::from([(SLOT.to_owned(), Json::Text("1".to_owned()))]);
+    let snapshot = prepare_data_with_credentials(&mut untrusted, &authorized, None, true);
+    let entry = VertexServicePrepared::files(&config, &env, snapshot.as_ref(), None).unwrap();
+    assert!(untrusted.is_empty());
+    assert_eq!(entry.project.as_deref(), Some("south"));
+    assert_eq!(entry.credentials.unwrap().as_text(), Some("s.json"));
+    assert_eq!(entry.storage.account.unwrap().expose_secret(), "s.json");
+    assert_eq!(entry.storage.buckets.deployment.as_deref(), Some("beta"));
+    assert_eq!(
+        entry.storage.buckets.environment.as_deref(),
+        Some("fallback")
+    );
 }

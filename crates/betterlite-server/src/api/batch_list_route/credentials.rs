@@ -15,6 +15,7 @@ use betterlite_core::api::file_credentials::routing::{
     AuthorizedCredentialsError, GrantRequest, ModelGrant,
 };
 use betterlite_core::api::model_credentials::{CredentialLookupError, CredentialSource};
+use betterlite_core::api::vertex_service_bindings::deployment_fields;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -24,6 +25,7 @@ use secrecy::ExposeSecret as _;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::iter::once;
+use std::ptr;
 use std::sync::Arc;
 pub(super) struct RouteCatalog<'state> {
     pub(super) server: &'state ServerState,
@@ -37,7 +39,17 @@ impl CredentialSource for RouteCatalog<'_> {
         model_id: &str,
         _team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, Infallible> {
-        Ok(self.deployment(model_id).map(credentials_for_deployment))
+        let rows = &self.server.executor.deployments;
+        Ok(self.deployment(model_id).map(|row| {
+            let mut fields = credentials_for_deployment(row);
+            if provider_name(&row.provider) == "vertex_ai"
+                && let Some(index) = rows.iter().position(|item| ptr::eq(item, row))
+                && let Some(vertex) = deployment_fields(&self.server.config, index)
+            {
+                fields.extend(vertex);
+            }
+            fields
+        }))
     }
 }
 
@@ -203,3 +215,5 @@ fn provider_name(provider: &Provider) -> String {
             .map_or_else(|| model.clone(), |(name, _rest)| name.to_owned()),
     }
 }
+#[path = "../../../../betterlite-provider/src/vertex_service_dispatch/tests/vertex_routes.rs"]
+mod vertex_routes;

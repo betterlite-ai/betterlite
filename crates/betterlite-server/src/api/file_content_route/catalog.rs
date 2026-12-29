@@ -13,6 +13,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
 use betterlite_core::api::model_credentials::CredentialSource;
+use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_error::proxy_exception::{ExceptionCode, ProxyException, ProxyExceptionInit};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
@@ -51,6 +52,13 @@ impl CredentialSource for ConfigCatalog {
         let mut fields = credentials.fields;
         for field in CREDENTIAL_FIELDS {
             fields.shift_remove(field);
+        }
+        if matches!(fields.get("custom_llm_provider"), Some(Json::Text(name)) if name=="vertex_ai")
+            && let Some(row) = credential_deployment(&snapshot, model_id, team_id)
+                .map_err(|error| failed(&error))?
+            && let Some(index) = row.deployment.id().and_then(|id| snapshot.id_index.get(id))
+        {
+            fields.insert(SLOT.to_owned(), Json::Text(index.to_string()));
         }
         Ok(Some(fields))
     }

@@ -29,6 +29,7 @@ use betterlite_core::api::file_upload_routing::passthrough::{
 use betterlite_core::api::file_upload_routing::route::{
     RouteDeps, RouteRequest, RoutedFile, RouterFileCreate, apply_kwargs, route_create_file,
 };
+use betterlite_core::api::model_credentials::trusted_snapshot;
 use betterlite_core::api::resource_sdk_settings::ResourceSdkSettings;
 use betterlite_db::auxiliary_repository::file_content::ManagedFileContentRepository;
 use betterlite_error::proxy_exception::ProxyException;
@@ -204,6 +205,7 @@ impl RouterFileCreate<(), ()> for Balance<'_> {
                 .map_err(|error| Failure::Proxy(error.exception()))?;
             upload.custom_llm_provider = Some(Some(name.clone()));
         }
+        upload.params.credentials = Some(trusted_snapshot(&credentials));
         apply_kwargs(&mut upload.params, &credentials);
         self.1
             .create_file(ClientKind::Asynchronous, &upload)

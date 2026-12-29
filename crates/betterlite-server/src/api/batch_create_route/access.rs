@@ -4,6 +4,7 @@ use betterlite_auth::auth_identity::records::Principal;
 use betterlite_auth::auth_model_lists::credential::CredentialSnapshot;
 use betterlite_auth::auth_model_lists::wildcard::ExpansionContext;
 use betterlite_config::sections::batch_route_support::Settings as FallbackSettings;
+use betterlite_config::types::Config;
 use betterlite_core::api::batch_create_route::text_of;
 use betterlite_core::api::batch_route_support::fallback::check_fallback_unservable;
 use betterlite_core::api::file_credentials::routing::{
@@ -11,6 +12,7 @@ use betterlite_core::api::file_credentials::routing::{
 };
 use betterlite_core::api::file_credentials::team::apply_team_credentials;
 use betterlite_core::api::model_credentials::CredentialSource as _;
+use betterlite_core::api::vertex_service_bindings::{SLOT, deployment_fields};
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::{ExposeSecret as _, SecretString};
@@ -27,6 +29,7 @@ use crate::state::ServerState;
 pub(in crate::api) struct ModelAccess {
     pub(in crate::api) catalog: InstalledCatalog,
     pub(in crate::api) grants: ContentGrants<'static, ConfigCatalog>,
+    config: Config,
     fallback: FallbackSettings,
 }
 
@@ -39,6 +42,7 @@ impl ModelAccess {
             grants: ContentGrants::Configured {
                 max_recurse_depth: server.auth_model_patterns.max_recurse_depth,
             },
+            config: server.config.clone(),
             fallback: server.config.sections.batch_route_support.clone(),
         }
     }
@@ -63,6 +67,12 @@ impl ModelAccess {
         if let Some(secret) = catalog.and_then(|installed| installed.provider_secret(model, None)) {
             let key = Json::Text(secret.expose_secret().to_owned());
             credentials.insert("api_key".to_owned(), key);
+        }
+        if let Some(Json::Text(slot)) = credentials.shift_remove(SLOT)
+            && let Ok(index) = slot.parse()
+            && let Some(fields) = deployment_fields(&self.config, index)
+        {
+            credentials.extend(fields);
         }
         Ok(credentials)
     }

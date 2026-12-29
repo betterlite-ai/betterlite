@@ -258,13 +258,12 @@ pub(in crate::api) async fn vertex_file(
     transport: &ProxiedClient,
     credentials: &CredentialCache,
 ) -> StdResult<Box<FileObject>, FilesError> {
+    let zone = (SYSTEM.zone)();
     let services = Services {
         transport,
         credentials,
         fetcher: &(),
-        local: &LocalTimeContext {
-            zone: TimeZone::system(),
-        },
+        local: &LocalTimeContext { zone },
     };
     let deadline = sdk_timeout(timeout)
         .duration()
@@ -279,6 +278,8 @@ pub(in crate::api) async fn vertex_file(
 }
 
 pub(in crate::api) fn vertex_error<E: Display>(status: u16, error: E) -> FilesError {
-    let failure = StatusError::from_response(status, error.to_string().as_bytes());
-    FilesError::Status(Box::new(failure))
+    FilesError::Status(Box::new(StatusError::from_response(
+        status,
+        error.to_string().as_bytes(),
+    )))
 }

@@ -8,7 +8,7 @@ use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::{
     ModelGrant, RoutingRequest, handle_model_based_routing,
 };
-use betterlite_core::api::file_credentials::team::apply_team_credentials;
+use betterlite_core::api::file_credentials::team::get_team_provider_credentials;
 use betterlite_core::api::file_provider_read::target::ReadAnswer;
 use betterlite_core::api::file_read_route::restore_file_id;
 use betterlite_core::api::file_upload_options::error::ResourceKind;
@@ -114,8 +114,8 @@ where
 
     let selected = flow.provider(provider_path, query, Some("openai"))?;
     let provider = selected.as_deref().unwrap_or("openai");
-    prepare_team_read(flow, provider)?;
-    flow.finish_retrieve(file_id.to_owned(), provider, None, None)
+    let trusted = prepare_team_read(flow, provider)?;
+    flow.finish_retrieve(file_id.to_owned(), provider, trusted, None)
         .await
 }
 
@@ -172,7 +172,7 @@ where
 fn prepare_team_read<Catalog, Grants>(
     flow: &mut Flow<'_, Catalog, Grants>,
     custom_llm_provider: &str,
-) -> Result<(), Failure>
+) -> Result<Option<TrustedCredentials>, Failure>
 where
     Catalog: CredentialCatalog,
 {
@@ -181,16 +181,16 @@ where
     let team = TeamContext {
         credentials: CredentialSnapshot::new(Vec::new()),
     };
-    apply_team_credentials(
-        &mut data,
+    let fields = get_team_provider_credentials(
         flow.state.catalog.as_deref(),
         flow.principal,
         custom_llm_provider,
         &team.get(),
     )
     .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
+    let trusted = fields.and_then(|row| prepare_data_with_credentials(&mut data, &row, None, true));
     flow.data = request::untyped(&data);
-    Ok(())
+    Ok(trusted)
 }
 
 struct RoutedFile<'route> {

@@ -12,10 +12,12 @@ use betterlite_config::types::{Config, ModelDeployment};
 use betterlite_core::api::file_credentials::catalog::{CredentialCatalog, DeploymentRow};
 use betterlite_core::api::file_credentials::routing::{GrantRequest, ModelGrant};
 use betterlite_core::api::model_credentials::CredentialSource;
+use betterlite_core::api::vertex_service_bindings::SLOT;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use secrecy::ExposeSecret as _;
+use std::ptr;
 
 pub(crate) struct ConfigCatalog {
     pub(super) config: Config,
@@ -87,7 +89,16 @@ impl CredentialSource for ConfigCatalog {
         model_id: &str,
         _team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, Infallible> {
-        Ok(self.deployment(model_id).map(credentials))
+        let rows = &self.config.model_list;
+        Ok(self.deployment(model_id).map(|row| {
+            let mut fields = credentials(row);
+            if matches!(fields.get("custom_llm_provider"), Some(Json::Text(name)) if name == "vertex_ai")
+                && let Some(index) = rows.iter().position(|item| ptr::eq(item, row))
+            {
+                fields.insert(SLOT.to_owned(), Json::Text(index.to_string()));
+            }
+            fields
+        }))
     }
 }
 

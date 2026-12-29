@@ -1,5 +1,10 @@
-use std::{sync::Arc, time::Duration};
-
+use super::batches::run_batch;
+use super::files::{FileOperation, Storage, run_file};
+use super::{
+    BatchOperation, Services, VertexServicePrepared as Deployment, VertexServiceResult as Reply,
+};
+use crate::operation::{OperationError, OperationRequest, OperationResult, success};
+use crate::prepared::PreparedRequest;
 use betterlite_config::sections::studio_identity::Settings as StudioSettings;
 use betterlite_config::sections::vertex_credential_sources::VertexSettings;
 use betterlite_config::sections::vertex_credential_sources::credential_source::{
@@ -11,19 +16,18 @@ use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_models::catalog::ModelCatalog;
 use betterlite_vertex::cache_lookup::transport::CacheTransport;
 use betterlite_vertex::credential_sources::getters::VertexParams;
-use betterlite_vertex::google_count_tokens::error::GoogleCountError;
-use betterlite_vertex::google_count_tokens::transport::header_map;
-use betterlite_vertex::google_native_content::auth::{NativeAuth, auth_token_and_url};
-use betterlite_vertex::google_native_content::capabilities::NativeProvider;
-use betterlite_vertex::google_native_content::error::NativeContentError;
-use betterlite_vertex::google_native_content::request::{
-    GenerateContentRequest, transform_request,
+use betterlite_vertex::google_count_tokens::{error::GoogleCountError, transport::header_map};
+use betterlite_vertex::google_native_content::{
+    auth::{NativeAuth, auth_token_and_url},
+    capabilities::NativeProvider,
+    error::NativeContentError,
+    request::{GenerateContentRequest, transform_request},
+    response::{RawResponse, transform_response},
 };
-use betterlite_vertex::google_native_content::response::{RawResponse, transform_response};
 use betterlite_vertex::studio_identity::NativeParams;
-use betterlite_vertex::vertex_agent_engine::error::AgentEngineError;
-use betterlite_vertex::vertex_agent_engine::records::{
-    AgentEngineTarget, SUPPORTED_OPENAI_PARAMS, complete_url,
+use betterlite_vertex::vertex_agent_engine::{
+    error::AgentEngineError,
+    records::{AgentEngineTarget, SUPPORTED_OPENAI_PARAMS, complete_url},
 };
 use betterlite_vertex::vertex_batch_create::fetch::ProtectedGet;
 use betterlite_vertex::vertex_batch_lifecycle::error::VertexBatchLifecycleError;
@@ -31,19 +35,12 @@ use betterlite_vertex::vertex_files::error::VertexFilesError;
 use betterlite_vertex::vertex_rag_ingest::error::RagIngestError;
 use betterlite_vertex::vertex_rag_ingest::execution::{RagIngest, StoreRequest};
 use http::Method;
+use std::{sync::Arc, time::Duration};
 use thiserror::Error;
-
-use super::batches::run_batch;
-use super::files::{FileOperation, Storage, run_file};
-use super::{BatchOperation, Services, VertexServicePrepared, VertexServiceResult as Reply};
-use crate::operation::{OperationError, OperationRequest, OperationResult, success};
-use crate::prepared::PreparedRequest;
-
 pub struct AgentConfig {
     pub url: String,
     pub supported: &'static [&'static str],
 }
-
 pub enum ServiceOperation<'call> {
     File(FileOperation<'call>, Duration),
     Batch(BatchOperation<'call>, Option<Duration>),
@@ -51,33 +48,24 @@ pub enum ServiceOperation<'call> {
     Ingest(&'call dyn RagIngest, StoreRequest<'call>),
     Generate(Generation<'call>),
 }
-
 pub struct Generation<'call> {
     pub request: &'call GenerateContentRequest,
     pub schema: &'call Settings,
     pub catalog: &'call ModelCatalog,
     pub deadline: Duration,
 }
-
 #[derive(Debug, Error)]
+#[error(transparent)]
 pub enum NativeError {
     #[error("a native Vertex service needs a Vertex service request and deployment")]
     Unsupported,
-    #[error(transparent)]
     Credentials(#[from] CredentialDecodeError),
-    #[error(transparent)]
     Batch(#[from] VertexBatchLifecycleError),
-    #[error(transparent)]
     File(#[from] VertexFilesError),
-    #[error(transparent)]
     Agent(#[from] AgentEngineError),
-    #[error(transparent)]
     Ingestion(#[from] RagIngestError),
-    #[error(transparent)]
     Content(#[from] NativeContentError),
-    #[error(transparent)]
     Headers(#[from] GoogleCountError),
-    #[error(transparent)]
     Operation(#[from] OperationError),
     #[error("the Vertex request URL is invalid")]
     Url(#[from] url::ParseError),
@@ -94,19 +82,16 @@ impl<Transport: CacheTransport, Fetch: ProtectedGet> Services<'_, Transport, Fet
         prepared: &PreparedRequest,
         operation: ServiceOperation<'_>,
     ) -> Result<OperationResult, NativeError> {
+        use ServiceOperation::{AgentEngine, Batch, File, Generate, Ingest};
         let (OperationRequest::VertexService(_), PreparedRequest::VertexService(deployment)) =
             (request, prepared)
         else {
             return Err(NativeError::Unsupported);
         };
         let result = match operation {
-            ServiceOperation::File(file, deadline) => {
-                run_file(deployment, file, deadline, self).await?
-            }
-            ServiceOperation::Batch(batch, timeout) => {
-                run_batch(deployment, batch, timeout, self).await?
-            }
-            ServiceOperation::AgentEngine(model) => {
+            File(file, deadline) => run_file(deployment, file, deadline, self).await?,
+            Batch(batch, timeout) => run_batch(deployment, batch, timeout, self).await?,
+            AgentEngine(model) => {
                 let target = AgentEngineTarget {
                     model,
                     project: deployment.project.as_deref(),
@@ -117,17 +102,14 @@ impl<Transport: CacheTransport, Fetch: ProtectedGet> Services<'_, Transport, Fet
                     supported: &SUPPORTED_OPENAI_PARAMS,
                 })
             }
-            ServiceOperation::Ingest(provider, upload) => {
-                Reply::Ingested(provider.store(upload).await?)
-            }
-            ServiceOperation::Generate(content) => self.generate(deployment, content).await?,
+            Ingest(provider, upload) => Reply::Ingested(provider.store(upload).await?),
+            Generate(content) => self.generate(deployment, content).await?,
         };
         Ok(OperationResult::VertexService(result))
     }
-
     async fn generate(
         &self,
-        deployment: &VertexServicePrepared,
+        deployment: &Deployment,
         generation: Generation<'_>,
     ) -> Result<Reply, NativeError> {
         let params = deployment.params();
@@ -164,7 +146,6 @@ impl<Transport: CacheTransport, Fetch: ProtectedGet> Services<'_, Transport, Fet
         Ok(Reply::Generated(Box::new(generated)))
     }
 }
-
 impl NativeError {
     #[must_use]
     pub fn status(&self) -> u16 {
@@ -181,8 +162,7 @@ impl NativeError {
         }
     }
 }
-
-impl VertexServicePrepared {
+impl Deployment {
     #[must_use]
     pub fn params(&self) -> VertexParams<'_> {
         VertexParams {
@@ -213,7 +193,6 @@ impl VertexServicePrepared {
             storage: Storage::default(),
         })
     }
-
     pub fn configured<Field: Fn(&str) -> Option<String>>(
         settings: &VertexSettings,
         base: Option<String>,

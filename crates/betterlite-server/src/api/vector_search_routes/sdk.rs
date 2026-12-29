@@ -114,13 +114,12 @@ impl<'server> ClientSource for Runtime<'server> {
 
 impl Runtime<'_> {
     #[rustfmt::skip]
-    fn provider<T, Vertex, Studio, OpenAi>(&self, tag: Tag, vertex: Vertex, studio: Studio, openai: OpenAi) -> Option<T>
-    where Vertex: FnOnce(Retrieval) -> T, Studio: FnOnce(FileSearch) -> T, OpenAi: FnOnce(LiteLlmGlobals, Option<SecretString>, Option<String>) -> T {
+    fn provider<T, Studio, OpenAi>(&self, tag: Tag, studio: Studio, openai: OpenAi) -> Option<T>
+    where Studio: FnOnce(FileSearch) -> T, OpenAi: FnOnce(LiteLlmGlobals, Option<SecretString>, Option<String>) -> T {
         match tag {
             Tag::Gemini => return Some(studio(self.studio.clone())),
             Tag::OpenAI => {}
-            Tag::Vertex | Tag::VertexSearchAPI => return self.vertex.clone().map(vertex),
-            Tag::AzureOpenAI | Tag::Bedrock | Tag::PGVector | Tag::AzureAI
+            Tag::AzureOpenAI | Tag::Vertex | Tag::VertexSearchAPI | Tag::Bedrock | Tag::PGVector | Tag::AzureAI
             | Tag::Milvus | Tag::RAGFlow | Tag::S3Vectors | Tag::Valkey | Tag::MongoDB => return None,
         }
         let settings = &self.transport.server.config.sections.resource_sdk_settings;
@@ -137,14 +136,16 @@ impl Runtime<'_> {
 impl VectorStoreConfigs for Runtime<'_> {
     #[rustfmt::skip]
     fn create_config(&self, tag: Tag) -> Option<Box<dyn CreateReadConfig + '_>> {
+        if let Some(config) = &self.vertex { return Some(Box::new(config.clone())); }
         let credentials = &self.transport.server.config.sections.openai_credentials;
-        self.provider::<Box<dyn CreateReadConfig + '_>, _, _, _>(tag, |config| Box::new(config), |studio| Box::new(studio), |globals, key, base| Box::new(OpenAiCreateReadConfig::new(credentials, globals, key, base)))
+        self.provider::<Box<dyn CreateReadConfig + '_>, _, _>(tag, |studio| Box::new(studio), |globals, key, base| Box::new(OpenAiCreateReadConfig::new(credentials, globals, key, base)))
     }
 
     #[rustfmt::skip]
     fn search_config(&self, tag: Tag) -> Option<Arc<dyn SearchConfig>> {
+        if let Some(config) = &self.vertex { return Some(Arc::new(config.clone())); }
         let credentials = self.transport.server.config.sections.openai_credentials.clone();
-        self.provider::<Arc<dyn SearchConfig>, _, _, _>(tag, |config| Arc::new(config), |studio| Arc::new(studio), |globals, key, base| Arc::new(OpenAiSearchConfig::new(credentials, globals, key, base)))
+        self.provider::<Arc<dyn SearchConfig>, _, _>(tag, |studio| Arc::new(studio), |globals, key, base| Arc::new(OpenAiSearchConfig::new(credentials, globals, key, base)))
     }
 }
 
@@ -181,7 +182,7 @@ impl EmbeddingExecutorSource for Runtime<'_> {
     }
 }
 
-// The supported providers embed on their server. A new local-embedding config must install its own executor.
+// Both supported providers embed on their server. A new local-embedding config must install its own executor.
 #[async_trait]
 impl QueryEmbeddingExecutor for Runtime<'_> {
     async fn embed(
@@ -232,27 +233,22 @@ impl Arguments {
         stores: &Stores,
         backend: Backend,
     ) -> Result<Retrieval, SdkError> {
-        let settings = &server.config.sections;
-        let defaults = &settings.vertex_credential_sources;
-        let stores_config = &settings.vector_store_registry.stores;
+        let settings = &server.config.sections.vertex_credential_sources;
         let registered = self.vector_store_id.as_ref().and_then(|id| {
-            let key = Json::Text(id.clone());
             self.params
-                .insert("vector_store_id".to_owned(), key.clone());
-            stores_config
-                .iter()
-                .filter_map(|entry| entry.litellm_params.as_ref())
-                .find(|fields| fields.get("vector_store_id") == Some(&key))
+                .insert("vector_store_id".to_owned(), Json::Text(id.clone()));
+            stores.registry.store_by_id(id)?.litellm_params.as_ref()
         });
-        let text = |value: &Json| {
-            let Json::Text(field) = value else {
-                return None;
-            };
-            Some(field.clone())
+        let base = match self.params.get("api_base") {
+            Some(Json::Text(url)) => Some(url.clone()),
+            _ => None,
         };
-        let base = self.params.get("api_base").and_then(text);
-        let deployment = VertexServicePrepared::configured(defaults, base, |key| {
-            registered?.get(key).and_then(text)
+        let deployment = VertexServicePrepared::configured(settings, base, |key| {
+            let value = registered?.get(key)?;
+            if value.is_object() {
+                return Some(value.to_string());
+            }
+            value.as_str().map(str::to_owned)
         })
         .map_err(vertex_failure)?;
         let cache = vertex_credential_cache(server);

@@ -199,9 +199,8 @@ impl Providers<'_> {
         let config = &self.0.config;
         let shared = &self.0.shared;
         let fields = upload.params.credentials.as_ref();
-        let settings = &config.sections.vertex_credential_sources;
         let base = upload.api_base.map(str::to_owned);
-        let entry = VertexServicePrepared::files(settings, &shared.environment, fields, base)
+        let entry = VertexServicePrepared::files(config, &shared.environment, fields, base)
             .map_err(internal)?;
         let data = upload.data.file;
         let file = FileData::Tuple3 {
@@ -219,16 +218,11 @@ impl Providers<'_> {
             custom_endpoint: entry.custom_endpoint,
         };
         let transport = &shared.client;
-        let tokens = vertex_credential_cache(self.0);
-        let deps = GcsDeps {
-            transport,
-            tokens: &tokens,
-        };
+        let tokens = &vertex_credential_cache(self.0);
+        let deps = GcsDeps { transport, tokens };
         let operation = self.translate(request, deps).await?;
-        let file_object = vertex_file(&entry, operation, &upload.timeout, transport, &tokens)
-            .await
-            .map_err(files_error)?;
-        Ok(*file_object)
+        let task = vertex_file(&entry, operation, &upload.timeout, transport, tokens);
+        Ok(*task.await.map_err(files_error)?)
     }
     async fn translate<'file>(
         &self,

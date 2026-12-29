@@ -1,4 +1,4 @@
-use super::{VertexServicePrepared, files::Storage};
+use super::{VertexServicePrepared as Deployment, files::Storage};
 use betterlite_config::types::Config;
 use betterlite_core::api::batch_provider_cancel::http::sdk_timeout;
 use betterlite_core::api::file_content_stream::target::{
@@ -7,9 +7,9 @@ use betterlite_core::api::file_content_stream::target::{
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
-use betterlite_logging::gcs_client::gcs_storage_auth::GcsBucketBase;
 use betterlite_logging::gcs_client::gcs_storage_auth::{
-    header_construction_behaviors::construct_request_headers, initialization_behaviors::initialize,
+    GcsBucketBase, header_construction_behaviors::construct_request_headers,
+    initialization_behaviors::initialize,
 };
 use betterlite_logging::gcs_logger::{auth::GoogleCloudAuth, transport::PooledGcsClient};
 use betterlite_logging::gcs_mock::auth::VertexAuth;
@@ -36,8 +36,10 @@ use std::{collections::BTreeMap, fmt::Display, future::ready, num::NonZeroUsize,
 use uuid::Uuid;
 
 fn failure<E: Display>(error: E) -> FilesError {
-    let details = StatusError::from_response(500, error.to_string().as_bytes());
-    FilesError::Status(Box::new(details))
+    FilesError::Status(Box::new(StatusError::from_response(
+        500,
+        error.to_string().as_bytes(),
+    )))
 }
 
 pub async fn download<Provider>(
@@ -48,9 +50,7 @@ pub async fn download<Provider>(
     operation: ContentOperation<'_>,
 ) -> Result<ContentReply, FilesError> {
     let settings = &config.sections;
-    let vertex = &settings.vertex_credential_sources;
-    let trusted = content.trusted;
-    let entry = VertexServicePrepared::files(vertex, env, trusted, None).map_err(failure)?;
+    let entry = Deployment::files(config, env, content.trusted, None).map_err(failure)?;
     let storage = entry.storage;
     let bucket = configured_bucket_name(&storage.buckets).map_err(failure)?;
     let http = PooledGcsClient {
@@ -166,5 +166,4 @@ pub async fn buffered<Auth: VertexAuth + Clone, Http: GcsHttpClient>(
     let result = file_content(base, &read, state).await.map_err(failure)?;
     Ok(ContentReply::Buffered(Box::new(result)))
 }
-
 mod tests;

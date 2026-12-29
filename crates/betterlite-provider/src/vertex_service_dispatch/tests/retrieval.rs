@@ -146,3 +146,38 @@ async fn corpus_creation_uses_rag_body_and_openai_response() {
         "offline"
     );
 }
+
+#[tokio::test]
+async fn discovery_distinguishes_invalid_query_from_unreadable_results() {
+    use betterlite_core::api::vector_search_execution::error::SearchError;
+
+    let fixture = Fixture::new(&[]);
+    let config = Retrieval::authorize(
+        Backend::Discovery,
+        deployment("a", "p"),
+        fixture.services().credentials,
+        fixture.services().local,
+    )
+    .await
+    .unwrap();
+    let mut logging = VectorStoreLogging::default();
+    let reply = VectorStoreResponse {
+        status_code: 200,
+        headers: ResponseHeaders::new(),
+        body: b"bad".to_vec(),
+    };
+    assert!(matches!(
+        config.transform_search_response(&reply, &mut logging),
+        Err(SearchError::Direct(_))
+    ));
+    logging
+        .model_call_details
+        .insert("query".to_owned(), Json::Bool(false));
+    assert!(matches!(
+        config.transform_search_response(&reply, &mut logging),
+        Err(SearchError::Field {
+            field: "query",
+            expected: "a string"
+        })
+    ));
+}
