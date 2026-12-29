@@ -20,7 +20,6 @@ from betterlite.exceptions import (
 )
 from betterlite.types.utils import TextCompletionResponse
 
-
 OpeningError: TypeAlias = (
     BadGatewayError | InternalServerError | RateLimitError | ServiceUnavailableError
 )
