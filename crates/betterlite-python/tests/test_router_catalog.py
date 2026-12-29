@@ -9,7 +9,7 @@ from copy import deepcopy
 from http import HTTPStatus
 from threading import Event, get_ident
 from types import FunctionType
-from typing import Final, Protocol
+from typing import Final, Protocol, TypeAlias, TypeVar
 
 import pytest
 import test_native_router_cooldown as cooldown
@@ -101,21 +101,17 @@ class Peer(Protocol):
     ) -> None: ...
 
 
-class Reference(Protocol):
-    def __getattr__(self, name: str) -> type[Peer]: ...
+AuthBucket: TypeAlias = Mapping[str, BaseModel | JsonValue | NonRecordingSpan]
+T_co = TypeVar("T_co", covariant=True)
 
 
-class Models(Protocol):
-    def __getattr__(self, name: str) -> type[Dumpable]: ...
+class Module(Protocol[T_co]):
+    def __getattr__(self, name: str) -> type[T_co]: ...
 
 
-class ProxyTypes(Protocol):
-    def __getattr__(self, name: str) -> type[BaseModel]: ...
-
-
-REFERENCE: Final[Reference] = importlib.import_module("litellm")
-MODELS: Final[Models] = importlib.import_module("litellm.types.router")
-PROXY_TYPES: Final[ProxyTypes] = importlib.import_module("litellm.proxy._types")
+REFERENCE: Final[Module[Peer]] = importlib.import_module("litellm")
+MODELS: Final[Module[Dumpable]] = importlib.import_module("litellm.types.router")
+PROXY_TYPES: Final[Module[BaseModel]] = importlib.import_module("litellm.proxy._types")
 
 
 @pytest.fixture(autouse=False)
@@ -162,9 +158,8 @@ def test_read_lists(routers: tuple[Router, Peer]) -> None:
     assert router.get_model_names() == reference.get_model_names()
     assert router.get_model_names(team_id="team") == reference.get_model_names("team")
     assert router.get_model_ids("blue") == reference.get_model_ids("blue")
-    assert router.get_model_ids(exclude_team_models=True) == reference.get_model_ids(
-        exclude_team_models=True
-    )
+    ids = router.get_model_ids(exclude_team_models=True)
+    assert ids == reference.get_model_ids(exclude_team_models=True)
     assert router.get_model_ids("blue", exclude_team_models=True) == ["blue-1"]
     assert router.get_model_list("blue") == reference.get_model_list("blue")
     assert router.get_model_list("public", "team") == reference.get_model_list("public", "team")
@@ -214,13 +209,10 @@ class WaitingProvider(CompletionServer):
 
 def test_read_during_completion() -> None:
     with WaitingProvider() as server, ThreadPoolExecutor(max_workers=1) as pool:
-        entries: list[dict[str, JsonValue]] = [{
-            "model_name": "red",
-            "litellm_params": {
-                "model": f"openai/{GOOD_MODEL}", "api_base": server.url, "api_key": GOOD_KEY,
-            },
-        }]
-        router = Router(entries)
+        params: dict[str, JsonValue] = {
+            "model": f"openai/{GOOD_MODEL}", "api_base": server.url, "api_key": GOOD_KEY,
+        }
+        router = Router([{"model_name": "red", "litellm_params": params}])
         messages: list[dict[str, JsonValue]] = [{"role": "user", "content": "hi"}]
         future = pool.submit(router.completion, "red", messages)
         try:
@@ -300,7 +292,7 @@ def test_settings(routers: tuple[Router, Peer]) -> None:
     compare_settings(router, reference)
     assert router.get_settings()["retry_policy"] == RetryPolicy(RateLimitErrorRetries=2)
     assert router.retry_policy == router.get_settings()["retry_policy"]
-    assert router.num_retries == router.get_settings()["num_retries"]
+    assert (router.timeout, router.num_retries) == (30, 3)
     router.update_settings(
         retry_policy=RetryPolicy(DefaultRetries=1), fallbacks=[{"blue": ["red"]}],
         context_window_fallbacks=[{"red": ["blue"]}],
@@ -361,6 +353,17 @@ def test_settings_early_reader(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (router.timeout, router.allowed_fails) == (5, 11)
     assert router.retry_policy == settings["retry_policy"]
     assert router.fallbacks == settings["fallbacks"]
+
+
+def test_settings_reset() -> None:
+    router = Router(retry_policy=RetryPolicy(DefaultRetries=1))
+    router.routing_strategy_args = {"ttl": 42}
+    router.reset()
+    assert router.get_settings()["retry_policy"] is None
+    assert router.get_settings()["routing_strategy_args"] == {"ttl": 42}
+    router.set_model_list([])
+    assert router.retry_policy is None
+    assert router.routing_strategy_args == {"ttl": 42}
 
 
 def test_settings_order(routers: tuple[Router, Peer]) -> None:
@@ -533,13 +536,15 @@ def test_select_team(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
     team: dict[str, JsonValue] = {"user_api_key_team_id": "team"}
     other: dict[str, JsonValue] = {"user_api_key_team_id": "other"}
-    selected = asyncio.run(router.async_get_available_deployment(
-        "public", {"metadata": team, "litellm_metadata": other},
-    ))
-    assert selected["model_info"]["id"] == "blue-2"
-    assert router.get_available_deployment(
-        "public", request_kwargs={"litellm_metadata": team},
-    )["model_info"]["id"] == "blue-2"
+    assert_selection(router, "public", {"metadata": team, "litellm_metadata": other}, "blue-2")
+    assert_selection(router, "public", {"litellm_metadata": team}, "blue-2")
+    admin = {"user_api_key_auth": PROXY_TYPES.UserAPIKeyAuth(user_role="proxy_admin")}
+    member = {"user_api_key_auth": PROXY_TYPES.UserAPIKeyAuth()}
+    assert_selection(router, "public", {"metadata": admin, "litellm_metadata": member}, "blue-2")
+    assert_selection(router, "public", {"litellm_metadata": admin}, "blue-2")
+    denied = {"metadata": member, "litellm_metadata": admin}
+    with pytest.raises(BadRequestError):
+        router.get_available_deployment("public", request_kwargs=denied)
     with pytest.raises(BadRequestError):
         router.get_available_deployment("public", request_kwargs={"metadata": other})
     router.update_settings(routing_groups=[RoutingGroup(
@@ -551,8 +556,7 @@ def test_select_team(routers: tuple[Router, Peer]) -> None:
 
 
 def assert_selection(
-    router: Router, model: str,
-    options: Mapping[str, JsonValue | Mapping[str, BaseModel | JsonValue]], expected: str,
+    router: Router, model: str, options: Mapping[str, JsonValue | AuthBucket], expected: str,
 ) -> None:
     selected = router.get_available_deployment(model, request_kwargs=options)
     assert selected["model_info"]["id"] == expected
@@ -593,6 +597,7 @@ def test_select_reservation(
     with pytest.raises(BadRequestError, match="reserved") as awaited:
         asyncio.run(router.async_get_available_deployment(name, options))
     assert direct.value.model == awaited.value.model == target
+    assert direct.value.status_code == awaited.value.status_code == HTTPStatus.BAD_REQUEST
 
 
 @pytest.fixture(autouse=False)
@@ -609,11 +614,11 @@ def red_pair(routers: tuple[Router, Peer]) -> Router:
 def test_select_grants(
     red_pair: Router, bucket: str, models: list[str], team: list[str], expected: str,
 ) -> None:
-    grants = PROXY_TYPES.UserAPIKeyAuth(
-        models=models, team_models=team, parent_otel_span=NonRecordingSpan(INVALID_SPAN_CONTEXT),
-    )
-    options: dict[str, Mapping[str, BaseModel | JsonValue]] = {
-        bucket: {"user_api_key_auth": grants}, "_router_weights": {"red": {"two": 1}},
+    span = NonRecordingSpan(INVALID_SPAN_CONTEXT)
+    grants = PROXY_TYPES.UserAPIKeyAuth(models=models, team_models=team, parent_otel_span=span)
+    options: dict[str, AuthBucket] = {
+        bucket: {"user_api_key_auth": grants, "litellm_parent_otel_span": span},
+        "_router_weights": {"red": {"two": 1}},
     }
     assert_selection(red_pair, "red", options, expected)
 
@@ -660,7 +665,9 @@ def test_select_override(red_pair: Router) -> None:
 
 
 @pytest.mark.parametrize("model", ["lost", "nick"])
-def test_select_fallback_weights(red_pair: Router, model: str) -> None:
+def test_select_fallback_weights(
+    red_pair: Router, model: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     red_pair.update_settings(fallbacks=[{"*": ["red"]}], model_group_alias={"nick": "lost"})
     weights: dict[str, JsonValue] = {"nick": {"red-1": 1}, "lost": {"two": 1}, "red": {"red-1": 1}}
     options: dict[str, JsonValue] = {"_router_weights": weights}
@@ -675,6 +682,9 @@ def test_select_fallback_weights(red_pair: Router, model: str) -> None:
     chained = red_pair.get_available_deployment("nick", request_kwargs=options)
     single = asyncio.run(red_pair.async_get_available_deployment("nick", options))
     assert (chained["model_info"]["id"], single["model_info"]["id"]) == ("two", "red-1")
+    weights["green"] = {"red-1": 1}
+    monkeypatch.setitem(betterlite.model_alias_map, "red", "green")
+    assert_selection(red_pair, "nick", options, "red-1")
 
 
 def test_write_provider_warning(router_log: pytest.LogCaptureFixture) -> None:
@@ -739,18 +749,13 @@ def ranked_router() -> Router:
     return router
 
 
+DEEP: Final[dict[str, JsonValue]] = {"metadata": {"tags": ["deep"]}, "enable_tag_filtering": True}
+
+
 @pytest.mark.parametrize(("settings", "options", "expected"), [
     ({"enable_tag_filtering": False}, {"metadata": {"tags": ["deep"]}}, "cloud-smart"),
-    (
-        {"routing_strategy": "usage-based-routing"},
-        {"metadata": {"tags": ["deep"]}, "enable_tag_filtering": True},
-        "cloud-smart",
-    ),
-    (
-        {"enable_tag_filtering": False},
-        {"metadata": {"tags": ["deep"]}, "enable_tag_filtering": True},
-        "deep",
-    ),
+    ({"routing_strategy": "usage-based-routing"}, DEEP, "cloud-smart"),
+    ({"enable_tag_filtering": False}, DEEP, "deep"),
     ({"enable_tag_filtering": True}, {"metadata": {"tags": ["deep"]}}, "deep"),
     ({"enable_tag_filtering": True}, {"metadata": {"tags": ["other", "deep"]}}, "deep"),
     (
@@ -847,18 +852,19 @@ def test_select_search() -> None:
     assert answer["model_info"]["id"] == "a"
 
 
-@pytest.mark.parametrize("target", ["alias", "fallback"])
+@pytest.mark.parametrize("target", ["alias", "fallback", "nick"])
 def test_select_missing_target(routers: tuple[Router, Peer], target: str) -> None:
     router, _ = routers
     if target == "alias":
         router.update_settings(model_group_alias={"nick": target})
-    else:
+    elif target == "fallback":
         router.update_settings(fallbacks=[{"*": [target]}])
     with pytest.raises(BadRequestError) as direct:
         router.get_available_deployment("nick")
     with pytest.raises(BadRequestError) as awaited:
         asyncio.run(router.async_get_available_deployment("nick", {}))
     assert direct.value.model == awaited.value.model == target
+    assert direct.value.status_code == awaited.value.status_code == HTTPStatus.BAD_REQUEST
 
 
 def test_select_errors(routers: tuple[Router, Peer]) -> None:
@@ -867,12 +873,6 @@ def test_select_errors(routers: tuple[Router, Peer]) -> None:
         model_name="paused", litellm_params={"model": "openai/gpt-4o"},
         model_info={"id": "paused-1", "blocked": True},
     ))
-    with pytest.raises(BadRequestError) as missing:
-        router.get_available_deployment("missing")
-    assert missing.value.status_code == HTTPStatus.BAD_REQUEST
-    with pytest.raises(BadRequestError) as asynchronous:
-        asyncio.run(router.async_get_available_deployment("missing", {}))
-    assert asynchronous.value.status_code == HTTPStatus.BAD_REQUEST
     with pytest.raises(ServiceUnavailableError) as blocked:
         router.get_available_deployment("paused-1")
     assert blocked.value.status_code == HTTPStatus.SERVICE_UNAVAILABLE

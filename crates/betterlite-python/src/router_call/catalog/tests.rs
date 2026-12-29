@@ -122,7 +122,10 @@ fn catalog_replace() {
 fn catalog_startup_global() {
     Python::initialize();
     Python::attach(|py| {
-        let config = INITIAL.replace(r#""timeout":45"#, r#""timeout":45,"allowed_fails":11"#);
+        let config = INITIAL.replace(
+            r#""timeout":45"#,
+            r#""timeout":45,"litellm_allowed_fails":11"#,
+        );
         let owner = configured(py, &config);
         let opened = build(&owner.borrow(), "{}").unwrap();
         let settings = values(&opened.get_settings().unwrap());
@@ -397,6 +400,15 @@ fn catalog_alias_shadowing() {
         let pairs = r#"[["routing_groups",[{"group_name":"pool","models":["red"],"routing_strategy":"simple-shuffle"}]],["model_group_alias",{"pool":"red"}]]"#;
         catalog.update_settings(pairs).unwrap();
         assert_eq!(catalog.model_names("null").unwrap(), r#"["pool","red"]"#);
+        catalog
+            .add_deployment(&ROW.replace("blue", "os.environ/BLUE"))
+            .unwrap();
+        let literal = r#"[["model_group_alias",{"nick":"os.environ/BLUE"}]]"#;
+        catalog.update_settings(literal).unwrap();
+        let rows = catalog.model_list(r#""nick""#, "null").unwrap();
+        assert!(rows.contains("gpt-4o-mini"));
+        let selected = select_async(&catalog, r#"{"model":"nick"}"#).unwrap();
+        assert_eq!(selected, catalog.deployment(r#""b""#).unwrap());
     });
 }
 
@@ -424,10 +436,11 @@ fn catalog_request_fields() {
 
 #[test]
 fn catalog_selection_controls() {
-    let json = r#"{"model":"red","request_kwargs":{"_excluded_deployment_ids":["a"],"_retry_skipped_deployment_ids":["b"],"routing_strategy":"simple-shuffle","metadata":{"user_api_key_team_id":"one"},"litellm_metadata":{"user_api_key_team_id":"two"}}}"#;
+    let json = r#"{"model":"red","request_kwargs":{"_excluded_deployment_ids":["a"],"_retry_skipped_deployment_ids":["b"],"routing_strategy":"simple-shuffle","metadata":{"user_api_key_team_id":"one","user_api_key_auth":{"user_role":"proxy_admin"}},"litellm_metadata":{"user_api_key_team_id":"two"}}}"#;
     let request: Selection = decode(json).unwrap();
     let options = request.request_kwargs.unwrap();
-    assert_eq!(options.team(), Some("one"));
+    assert_eq!(options.authority().team_id, Some("one"));
+    assert!(options.authority().proxy_admin);
     assert_eq!(options.excluded.unwrap(), ["a"]);
     assert_eq!(options.skipped.unwrap(), ["b"]);
     assert_eq!(options.routing_strategy.as_deref(), Some("simple-shuffle"));
@@ -717,10 +730,8 @@ fn catalog_token_bypass(#[case] mode: Strategy) {
         let live = &catalog.target.data.live;
         let held = live.admission.try_acquire_many(4).unwrap();
         let request: Selection = decode(r#"{"model":"red","input":"hello"}"#).unwrap();
-        let facts = request
-            .request_kwargs
-            .unwrap_or_default()
-            .inputs(None, request.input);
+        let mut options = request.request_kwargs.unwrap_or_default();
+        let facts = options.inputs(None, request.input);
         assert_eq!(
             count(live, &facts, mode).now_or_never().unwrap().unwrap(),
             None
@@ -729,12 +740,7 @@ fn catalog_token_bypass(#[case] mode: Strategy) {
     });
 }
 
-#[tokio::test(start_paused = true)]
-async fn catalog_count_deadline() {
-    Python::initialize();
-    let error = support::expire_running_job().await;
-    assert!(error.to_string().contains("token counter timed out"));
-}
+mod admission;
 
 #[test]
 fn catalog_token_admission() {
