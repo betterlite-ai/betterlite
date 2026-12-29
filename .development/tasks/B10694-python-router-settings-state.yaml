@@ -297,6 +297,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Retained metadata (model_info.supported_environments and the serialized metadata) on get_model_list rows built from aliases, wildcard patterns and model groups, on deployments that share an ID, and on the get_deployment to upsert_deployment round trip: B10706. This task keeps main's behavior there."
   - B10677 owns catalog selection. Preserve its native handling of literal prefixes and ordered aliases.
   - B9711 owns native runtime settings. Leave Rust, constructor defaults and exception translation unchanged.
 pitfalls:
