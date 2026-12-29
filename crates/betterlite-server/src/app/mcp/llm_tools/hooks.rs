@@ -1,5 +1,5 @@
 use super::execution::transport;
-use crate::guardrails::callback_caps::errors::{ProxyHookError as Hook, SensitiveRouteError};
+use crate::guardrails::callback_caps::errors::ProxyHookError as Hook;
 use betterlite_core::api::responses_mcp_execute::error::ExecuteError as Failure;
 use betterlite_mcp::{
     outbound_credentials::adapter::errors::raise_public, rest_access::error::RestAccessError,
@@ -11,7 +11,9 @@ use betterlite_server_mcp::mcp::{
     tool_precheck::error::{CheckError, PreCheckError},
     upstream_auth::AuthError,
 };
-use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+
+pub(super) type Rejection = Mutex<Option<Hook>>;
 
 pub(super) fn log_error(error: LogError) -> Failure {
     match error {
@@ -47,10 +49,15 @@ pub(super) fn rejected(error: Hook) -> Failure {
         Hook::Other(_) => transport(error),
     }
 }
-pub(super) fn dispatch_error(error: DispatchError<RestAccessError>) -> Failure {
+pub(super) fn dispatch_error(
+    error: DispatchError<RestAccessError>,
+    rejection: &Rejection,
+) -> Failure {
     match error {
         DispatchError::Call(CallError::Hook(hook) | CallError::Check(CheckError::Hooks(hook)))
-        | DispatchError::Precheck(PreCheckError::Check(CheckError::Hooks(hook))) => rejected(hook),
+        | DispatchError::Precheck(PreCheckError::Check(CheckError::Hooks(hook))) => {
+            capture(hook, rejection)
+        }
         DispatchError::Call(
             CallError::UpstreamAuth { status, .. }
             | CallError::OpenApi(ManagedOpenApiError::UpstreamAuth { status, .. }),
@@ -81,22 +88,9 @@ pub(super) fn dispatch_error(error: DispatchError<RestAccessError>) -> Failure {
     }
 }
 
-pub(super) fn blocked(guardrail: &str, error: &Failure) -> Hook {
-    let guardrail_name = Some(guardrail.to_owned());
-    if let Failure::Pii { entity, .. } = error {
-        let detected = ("entity_type".to_owned(), serde_json::json!(entity));
-        return Hook::SensitiveDataRoute(Box::new(SensitiveRouteError {
-            guardrail_name,
-            detection_info: BTreeMap::from([detected]),
-            session_id: String::new(),
-            route_to_model: String::new(),
-            sticky_session_routing: false,
-        }));
-    }
-    Hook::GuardrailRaised {
-        message: error.to_string(),
-        guardrail_name,
-        status: 400,
-        blocked_content: true,
-    }
+// B950 carries the category for the model. The failure callback needs the original exception.
+pub(super) fn capture(error: Hook, rejection: &Rejection) -> Failure {
+    let category = rejected(error.clone());
+    *rejection.lock().unwrap_or_else(PoisonError::into_inner) = Some(error);
+    category
 }

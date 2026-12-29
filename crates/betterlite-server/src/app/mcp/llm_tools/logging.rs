@@ -205,10 +205,15 @@ fn listing(data: &Listing<'_>) -> Result<RequestData> {
         .entry("metadata".to_owned())
         .or_insert_with(|| Json::Object(RequestData::new()));
     if let Json::Object(values) = metadata {
+        let mut spend: RequestData =
+            convert(&serde_json::json!({"mcp_operation":data.operation,"source":data.source}))
+                .map_err(rejected)?;
+        if let Some(servers) = data.requested_servers {
+            let names = convert(&servers).map_err(rejected)?;
+            spend.insert("requested_mcp_servers".to_owned(), names);
+        }
         let listing = serde_json::json!({
-            "headers":data.headers,"tags":data.tags,"spend_logs_metadata":{
-                "mcp_operation":data.operation,"source":data.source,"requested_mcp_servers":data.requested_servers
-            }
+            "headers":data.headers,"tags":data.tags,"spend_logs_metadata":spend
         });
         values.extend(convert::<_, RequestData>(&listing).map_err(rejected)?);
     }

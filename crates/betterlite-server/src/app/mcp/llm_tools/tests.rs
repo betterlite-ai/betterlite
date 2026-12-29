@@ -130,7 +130,9 @@ fn model_reply(body: &JsonValue, first: bool) -> Response {
     let chat = body.get("messages").is_some();
     let data = if chat {
         let (message, reason) = if first {
-            let call = json!({"id":"call_1","type":"function","function":{"name":"alpha-echo","arguments":"{}"}});
+            let name = logging::chosen_name(body);
+            let call =
+                json!({"id":"call_1","type":"function","function":{"name":name,"arguments":"{}"}});
             (
                 json!({"role":"assistant","tool_calls":[call]}),
                 "tool_calls",
@@ -686,7 +688,8 @@ async fn mixed_toolset_and_direct() {
         .unwrap();
     let grants = serde_json::to_value(&merged).unwrap();
     let permissions = &grants["object_permission"]["mcp_tool_permissions"];
-    assert!(permissions.get("other-id").is_none());
+    assert_eq!(permissions["other-id"], json!(["read"]));
+    access::assert_direct(&ports, &key).await;
     assert_eq!(
         access.tools(beta, merged.as_ref()).await.unwrap(),
         Some(vec![String::from("echo"), String::from("read")])

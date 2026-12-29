@@ -36,6 +36,7 @@ pub(crate) struct McpLlmTools<A = UserAPIKeyAuth> {
     pub(crate) execution: Settings,
     writer: Arc<GuardrailLogWriter>,
     pending: Arc<Mutex<Option<LoggingState>>>,
+    rejection: Arc<hooks::Rejection>,
     now: fn() -> DateTime<Utc>,
     id: fn() -> Uuid,
     pub(crate) key: Option<Arc<UserAPIKeyAuth>>,
@@ -62,6 +63,7 @@ impl<A> McpLlmTools<A> {
             }),
             key: None,
             pending: Arc::default(),
+            rejection: Arc::default(),
             now: Utc::now,
             id: Uuid::new_v4,
             marker: PhantomData,
@@ -89,6 +91,7 @@ impl<A> McpLlmTools<A> {
     }
     pub(crate) async fn snapshot(&mut self, area: &McpState) {
         self.pending = Arc::default();
+        self.rejection = Arc::default();
         self.id = area.id;
         self.now = area.now;
         self.writer = Arc::new(GuardrailLogWriter {

@@ -171,13 +171,14 @@ fn typed_tool_failures() {
     };
     use betterlite_server_mcp::mcp::tool_call::error::{CallError, DispatchError};
     use std::collections::BTreeMap;
+    let slot = Mutex::default();
     let challenge = CallError::UpstreamAuth {
         status: 401,
         server: "alpha".to_owned(),
         www_authenticate: Some("Bearer".to_owned()),
     };
     assert!(matches!(
-        dispatch_error(DispatchError::Call(challenge)),
+        dispatch_error(DispatchError::Call(challenge), &slot),
         ExecuteError::Http { status: 401 }
     ));
     let guard = ProxyHookError::GuardrailRaised {
@@ -187,7 +188,7 @@ fn typed_tool_failures() {
         blocked_content: true,
     };
     assert!(
-        matches!(dispatch_error(DispatchError::Call(CallError::Hook(guard))),ExecuteError::Guardrail{guardrail} if guardrail=="filter")
+        matches!(dispatch_error(DispatchError::Call(CallError::Hook(guard)), &slot),ExecuteError::Guardrail{guardrail} if guardrail=="filter")
     );
     let pii = SensitiveRouteError {
         session_id: "session".to_owned(),
@@ -208,10 +209,13 @@ fn typed_tool_failures() {
     ));
     let timeout = CallError::Timeout { seconds: 1.0 };
     assert!(matches!(
-        dispatch_error(DispatchError::Call(timeout)),
+        dispatch_error(DispatchError::Call(timeout), &slot),
         ExecuteError::Http { status: 504 }
     ));
-    let genuine = dispatch_error(DispatchError::Call(CallError::NotFound("echo".to_owned())));
+    let genuine = dispatch_error(
+        DispatchError::Call(CallError::NotFound("echo".to_owned())),
+        &slot,
+    );
     let ExecuteError::Transport { source } = genuine else {
         panic!("expected a transport failure")
     };
@@ -316,4 +320,75 @@ async fn restricted_key_discovers_nothing() {
         .stop()
         .await;
     tasks.shutdown().await;
+}
+
+pub(super) async fn assert_direct(ports: &McpLlmTools, key: &UserAPIKeyAuth) {
+    use betterlite_core::api::{
+        responses_mcp_discovery::AllowedServersRequest,
+        responses_mcp_selection::{
+            permissions::apply_toolset_permissions, records::McpPermissionContext,
+        },
+    };
+    let mut scoped = ports.clone();
+    scoped.key = Some(Arc::new(key.clone()));
+    let selected = apply_toolset_permissions(
+        &scoped,
+        &["kit-id".to_owned()],
+        &[],
+        &McpPermissionContext::default(),
+    )
+    .await;
+    let input = AllowedServersRequest {
+        auth: Some(key),
+        permissions: selected.context.as_ref(),
+        servers: None,
+    };
+    let servers = scoped.allowed_servers(&input).await.unwrap();
+    let mut ids: Vec<_> = servers
+        .iter()
+        .map(|server| server.fields.server_id.as_str())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["beta-id", "other-id"]);
+    scoped.key = Some(Arc::new(caller(
+        r#"{"user_id":"member","object_permission":{"object_permission_id":"blocked","mcp_servers":["no-mcp-servers"]}}"#,
+    )));
+    let denied = AllowedServersRequest {
+        auth: scoped.key.as_deref(),
+        ..input
+    };
+    assert!(scoped.allowed_servers(&denied).await.unwrap().is_empty());
+}
+
+#[test]
+fn listing_source_survives() {
+    use betterlite_core::api::{
+        chat_mcp_loop::error::ChatMcpError, responses_mcp_execute::error::ExecuteError,
+    };
+    use betterlite_mcp::rest_access::error::RestAccessError;
+    use betterlite_sdk::completion_call::error::CompletionCallError;
+    let failure = OperationsError::Service(RestAccessError::Port("catalog".to_owned()));
+    let error = CompletionCallError::from(ListingError::from(failure));
+    let CompletionCallError::McpLoop(cause) = error else {
+        panic!("missing MCP cause")
+    };
+    let ChatMcpError::Execute(ExecuteError::Transport { source }) = *cause else {
+        panic!("missing port failure")
+    };
+    assert!(
+        matches!(source.get_ref().unwrap().downcast_ref::<ListingError>(),
+        Some(ListingError::Operations(OperationsError::Service(RestAccessError::Port(message)))) if message=="catalog")
+    );
+}
+
+#[test]
+fn caller_facts_error() {
+    use crate::api::mcp_rest_tools::error::ToolListError;
+    use std::error::Error as _;
+    let invalid = serde_json::from_str::<String>("[]").unwrap_err();
+    let listing = ListingError::from(ToolListError::Serde(invalid));
+    assert!(matches!(
+        listing.source().unwrap().downcast_ref::<ToolListError>(),
+        Some(ToolListError::Serde(_))
+    ));
 }

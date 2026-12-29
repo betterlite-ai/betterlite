@@ -115,7 +115,7 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
             cancelled: services.mcp.core.health_sources.cancel.child_token(),
             wire_compat: WireCompat::Legacy,
         };
-        dispatch(&services, request).await
+        dispatch(&services, request, &self.rejection).await
     }
     async fn post_mcp_call_hook(
         &self,
@@ -127,7 +127,7 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
         (&services)
             .post_mcp_call(response, data, self.key.as_deref())
             .await
-            .map_err(hooks::rejected)
+            .map_err(|error| hooks::capture(error, &self.rejection))
     }
     async fn post_call_failure_hook(
         &self,
@@ -140,21 +140,25 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
             status,
             detail: failure.to_string(),
         };
-        let error = match failure {
+        let original = self
+            .rejection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let error = original.unwrap_or_else(|| match failure {
             ExecuteError::Http { status } => http(*status),
             ExecuteError::Timeout { .. } => http(504),
             ExecuteError::ArgumentType => http(400),
-            ExecuteError::UnofferedTool => http(403),
-            ExecuteError::Pii { guardrail, .. } | ExecuteError::Guardrail { guardrail } => {
-                hooks::blocked(guardrail, failure)
-            }
-            ExecuteError::Metadata { .. }
+            ExecuteError::UnofferedTool
+            | ExecuteError::Pii { .. }
+            | ExecuteError::Guardrail { .. }
+            | ExecuteError::Metadata { .. }
             | ExecuteError::Principal(_)
             | ExecuteError::Limit(_)
             | ExecuteError::Selection(_)
             | ExecuteError::Transport { .. }
             | ExecuteError::Logging => ProxyHookError::Other(failure.to_string()),
-        };
+        });
         let input = HookStep {
             data: &convert(&call.data).map_err(hooks::rejected)?,
             error: &error,
@@ -176,6 +180,7 @@ impl<A: Send + Sync> McpToolExecution for McpLlmTools<A> {
 async fn dispatch(
     ports: &Ports,
     request: ToolCall<'_, Ports>,
+    rejection: &hooks::Rejection,
 ) -> Result<CallToolResult, ExecuteError> {
     let tokens = Arc::clone(&ports.mcp.tokens.caches.oauth);
     let oauth: Box<OAuthRead> = Box::new(move |server, user| {
@@ -191,7 +196,7 @@ async fn dispatch(
     let outcome = ports
         .model_call(request, oauth.as_ref())
         .await
-        .map_err(hooks::dispatch_error)?;
+        .map_err(|error| hooks::dispatch_error(error, rejection))?;
     match outcome {
         ToolCallResult::Complete(result) => Ok(result),
         ToolCallResult::InputRequired(_) => Err(transport(io::Error::other(

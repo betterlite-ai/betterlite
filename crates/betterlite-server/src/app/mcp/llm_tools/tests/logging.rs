@@ -4,6 +4,7 @@ use super::{
 };
 use crate::app::inference::success_logging::tests::recording::record_successes;
 use async_trait::async_trait;
+use betterlite_auth::resolved_key::credential::safe_hash_api_key;
 use betterlite_core::api::{
     request_principal_metadata::PrincipalFacts,
     responses_mcp_execute::{
@@ -31,37 +32,42 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 #[derive(Default)]
-struct Capture(Mutex<Vec<String>>);
+struct Capture(Mutex<Vec<String>>, Option<Vec<String>>);
 
+#[rstest]
+#[case::denied(403, true)]
+#[case::backend(503, false)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn callback_guardrail_details() {
-    let blocked = ExecuteError::Guardrail {
-        guardrail: "catalog".to_owned(),
+async fn callback_guardrail_details(#[case] status: u16, #[case] blocked_content: bool) {
+    use super::super::hooks::dispatch_error;
+    use betterlite_server_mcp::mcp::tool_call::error::{CallError, DispatchError};
+    let original = ProxyHookError::GuardrailRaised {
+        message: "original guardrail verdict".to_owned(),
+        guardrail_name: Some("catalog".to_owned()),
+        status,
+        blocked_content,
     };
-    assert_eq!(
-        recorded_failure(&blocked).await,
-        ProxyHookError::GuardrailRaised {
-            message: blocked.to_string(),
-            guardrail_name: Some("catalog".to_owned()),
-            status: 400,
-            blocked_content: true,
-        }
-    );
+    let received = recorded_failure(|tools| {
+        let cause = DispatchError::Call(CallError::Hook(original.clone()));
+        dispatch_error(cause, &tools.rejection)
+    })
+    .await;
+    assert_eq!(received, original);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn callback_sensitive_route() {
-    use super::super::hooks::rejected;
-    let private = ExecuteError::Pii {
-        guardrail: "redact".to_owned(),
-        entity: "EMAIL".to_owned(),
-    };
-    let callback = recorded_failure(&private).await;
-    let ProxyHookError::SensitiveDataRoute(route) = &callback else {
-        panic!("sensitive data must retain its guardrail category")
-    };
-    assert_eq!(route.guardrail_name.as_deref(), Some("redact"));
-    assert_eq!(route.detection_info["entity_type"], "EMAIL");
+    use super::super::hooks::{capture, rejected};
+    use betterlite_server_guardrails::guardrails::callback_caps::errors::SensitiveRouteError;
+    let original = ProxyHookError::SensitiveDataRoute(Box::new(SensitiveRouteError {
+        guardrail_name: Some("redact".to_owned()),
+        session_id: "session".to_owned(),
+        route_to_model: "private".to_owned(),
+        sticky_session_routing: true,
+        detection_info: BTreeMap::from([("entity_type".to_owned(), json!("EMAIL"))]),
+    }));
+    let callback = recorded_failure(|tools| capture(original.clone(), &tools.rejection)).await;
+    assert_eq!(callback, original);
     assert!(
         matches!(rejected(callback), ExecuteError::Pii { guardrail, entity }
         if guardrail == "redact" && entity == "EMAIL")
@@ -105,7 +111,10 @@ impl CallbackLogger for Capture {
             let spend = &metadata["spend_logs_metadata"];
             assert_eq!(spend["mcp_operation"], "list_tools");
             assert_eq!(spend["source"], "responses");
-            assert_eq!(spend["requested_mcp_servers"], json!(["alpha"]));
+            assert_eq!(
+                spend.get("requested_mcp_servers").cloned(),
+                self.1.as_ref().map(|names| json!(names))
+            );
             assert_eq!(spend["allowed_server_count"], 1);
             assert_eq!(spend["tool_count_total"], 1);
             assert_eq!(spend["per_server_tool_counts"]["alpha"], 1);
@@ -122,6 +131,18 @@ impl CallbackLogger for Capture {
         let details = serde_json::to_value(call.kwargs).unwrap();
         assert_eq!(details["mcp_tool_call_metadata"]["name"], "echo");
         assert!(details["api_call_start_time"].is_string());
+        let meta = &details["metadata"];
+        assert_eq!(meta["user_api_key_team_alias"], "platform");
+        assert_eq!(meta["user_api_key_org_alias"], "engineering");
+        assert_eq!(meta["user_api_key_spend"].to_string(), "7.5");
+        assert_eq!(meta["user_api_key_alias"], "lab");
+        assert_eq!(meta["user_api_key_project_alias"], "research");
+        assert_eq!(meta["user_api_key_project_id"], "science");
+        assert_eq!(meta["user_api_key_user_id"], "member");
+        assert_eq!(meta["user_api_key_team_id"], "ops");
+        assert_eq!(meta["user_api_key_end_user_id"], "customer");
+        assert_eq!(meta["user_api_key_hash"], safe_hash_api_key("sk-sensitive"));
+        assert!(!meta.to_string().contains("sk-sensitive"));
         self.0.lock().unwrap().push("post".to_owned());
         let mut reply = call.response.clone();
         reply.mcp_tool_call_response =
@@ -130,12 +151,15 @@ impl CallbackLogger for Capture {
     }
 }
 
+#[rstest]
+#[case::filtered("litellm_proxy/mcp/alpha", Some(vec!["alpha".to_owned()]))]
+#[case::unfiltered("litellm_proxy", None)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn logged_tools() {
+async fn logged_tools(#[case] url: &str, #[case] requested: Option<Vec<String>>) {
     let record = Arc::new(Record::default());
     let mut tasks = JoinSet::new();
-    let (app, state) = boot(&record, &mut tasks).await;
-    let capture = Arc::new(Capture::default());
+    let (_app, state) = boot(&record, &mut tasks).await;
+    let capture = Arc::new(Capture(Mutex::default(), requested));
     record_successes(&state, &capture);
     let identity = CallbackIdentity {
         class_name: capture.callback_name().to_owned(),
@@ -146,19 +170,12 @@ async fn logged_tools() {
         CallbackSink::Logger(Arc::<Capture>::clone(&capture)),
         CallbackList::Callbacks,
     );
-    let data = json!({"model":"mcp-model","input":"test","tools":[{"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","require_approval":"never"}]});
-    let (status, body) = post_gateway(app, "/responses", &data).await;
-    assert!(status.is_success(), "{body}");
-    assert!(
-        record
-            .requests
-            .lock()
-            .unwrap()
-            .last()
-            .unwrap()
-            .to_string()
-            .contains("rewritten")
-    );
+    let data = json!({"model":"mcp-model","input":"test","tools":[{"type":"mcp","server_label":"alpha","server_url":url,"require_approval":"never"}]});
+    attributed_call(&state, &data).await;
+    {
+        let requests = record.requests.lock().unwrap();
+        assert!(requests.last().unwrap().to_string().contains("rewritten"));
+    }
     logging_wiring::Slot::wiring(&state)
         .unwrap()
         .pipeline
@@ -180,18 +197,13 @@ async fn logged_tools() {
 #[rstest]
 #[case::challenge(ExecuteError::Http { status: 401 }, 401)]
 #[case::arguments(ExecuteError::ArgumentType, 400)]
-#[case::unoffered(ExecuteError::UnofferedTool, 403)]
+#[case::denied(ExecuteError::Http { status: 403 }, 403)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn logged_challenge(#[case] source: ExecuteError, #[case] status: u16) {
-    let failure = recorded_failure(&source).await;
+    let detail = source.to_string();
+    let failure = recorded_failure(|_| source).await;
     assert!(is_client_error(&failure));
-    assert_eq!(
-        failure,
-        ProxyHookError::Http {
-            status,
-            detail: source.to_string()
-        }
-    );
+    assert_eq!(failure, ProxyHookError::Http { status, detail });
 }
 
 async fn start_call(tools: &McpLlmTools) -> (LogRequest, CallContext) {
@@ -225,7 +237,10 @@ async fn start_call(tools: &McpLlmTools) -> (LogRequest, CallContext) {
     (request, context)
 }
 
-async fn recorded_failure(source: &ExecuteError) -> ProxyHookError {
+async fn recorded_failure<F>(source: F) -> ProxyHookError
+where
+    F: FnOnce(&McpLlmTools) -> ExecuteError,
+{
     let record = Arc::default();
     let mut tasks = JoinSet::new();
     let (_app, state) = boot(&record, &mut tasks).await;
@@ -240,8 +255,9 @@ async fn recorded_failure(source: &ExecuteError) -> ProxyHookError {
     tools.now = || DateTime::UNIX_EPOCH;
     tools.id = Uuid::nil;
     let (request, context) = start_call(&tools).await;
+    let error = source(&tools);
     tools
-        .post_call_failure_hook(&request, &context, source, 0)
+        .post_call_failure_hook(&request, &context, &error, 0)
         .await
         .unwrap();
     let errors = logged.hooks.handed_failures();
@@ -259,4 +275,87 @@ async fn recorded_failure(source: &ExecuteError) -> ProxyHookError {
         .await;
     tasks.shutdown().await;
     errors.first().unwrap().error.clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_function_failure() {
+    let record = Arc::default();
+    let mut tasks = JoinSet::new();
+    let (app, state) = boot(&record, &mut tasks).await;
+    let logged = proxy_logging().unwrap();
+    install_hooks_service(
+        &state.shared.proxy_logging,
+        Arc::<RecordingProxyHooks>::clone(&logged.hooks),
+    );
+    let data = json!({"model":"mcp-model","messages":[{"role":"user","content":"go"}],"tools":[
+        {"type":"mcp","server_label":"alpha","server_url":"litellm_proxy/mcp/alpha","require_approval":"never"},
+        {"type":"function","function":{"name":"ordinary","parameters":{"type":"object","properties":{}}}}
+    ]});
+    let (status, body) = post_gateway(app, "/v1/chat/completions", &data).await;
+    assert!(status.is_success(), "{body}");
+    let failures = logged.hooks.handed_failures();
+    let [failed] = failures.as_slice() else {
+        panic!("expected a single lookup failure")
+    };
+    assert!(matches!(&failed.error, ProxyHookError::Other(_)));
+    assert!(!is_client_error(&failed.error));
+    assert_eq!(*record.actions.lock().unwrap(), ["list", "model", "model"]);
+    assert!(
+        record
+            .requests
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .to_string()
+            .contains("Error executing tool:")
+    );
+    logging_wiring::Slot::wiring(&state)
+        .unwrap()
+        .pipeline
+        .stop()
+        .await;
+    tasks.shutdown().await;
+}
+
+pub(super) fn chosen_name(body: &super::JsonValue) -> &'static str {
+    if body["tools"].as_array().is_some_and(|tools| {
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "ordinary")
+    }) {
+        "ordinary"
+    } else {
+        "alpha-echo"
+    }
+}
+
+async fn attributed_call(state: &Arc<super::ServerState>, data: &super::JsonValue) {
+    use crate::{auth_context::testing::caller_through_key_stage, routes::tests::router};
+    use axum::{
+        Router,
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use tower::ServiceExt as _;
+    let auth = caller_through_key_stage(
+        r#"{
+        "user_id":"member","team_id":"ops","end_user_id":"customer",
+        "team_alias":"platform","organization_alias":"engineering","spend":7.5,
+        "project_id":"science","project_alias":"research","key_alias":"lab","api_key":"sk-sensitive",
+        "object_permission":{"object_permission_id":"allowed","mcp_servers":["alpha"]}
+    }"#,
+    );
+    let request = Request::post("/responses")
+        .extension(auth)
+        .header("content-type", "application/json")
+        .body(Body::from(data.to_string()))
+        .unwrap();
+    let response = router(Arc::clone(state), Router::new(), Router::new())
+        .oneshot(request)
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(status.is_success(), "{body:?}");
 }
