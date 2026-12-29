@@ -79,6 +79,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "Deployment config defaults for best_of, allowed_openai_params and echo (betterlite-config deployment_request_params RawParams and DeploymentRequestParams) and the raw collection checks before request_data in routes/completions.rs and the wire decoding in betterlite-python moderation/native.rs: B10703. This task keeps main's config loader and raw intake."
   - "A typed header handoff at the provider dispatch boundaries (hosted platform, regional host, self-hosted and the others) that replaces the header serializer in routes/completions/options.rs, and caller header order (x-scope before X-Scope) kept on stepped intake including configured public routes: B10692. This task keeps main's serializer and header forwarding."
   - "B8355 owns the Python endpoint methods, their signatures and dispatch; B014 owns the provider dispatch behind each executor."
 pitfalls:
