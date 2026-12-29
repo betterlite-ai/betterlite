@@ -1,0 +1,64 @@
+name: builtin-content-http-mcp-argument-mask
+config: |-
+  model_list: []
+  general_settings: {master_key: sk-mcp-master}
+  mcp_servers:
+    toolsrv:
+      server_id: toolsrv
+      transport: http
+      url: "{{upstream}}/__mcp_fixture/toolsrv"
+      available_on_public_internet: true
+      allow_all_keys: true
+  guardrails:
+    - guardrail_name: word-filter
+      litellm_params:
+        guardrail: litellm_content_filter
+        mode: pre_mcp_call
+        default_on: true
+        blocked_words: [{keyword: forbidden, action: MASK}]
+env: {ORACLE_CASE_GROUP: builtin-content-http-mcp-argument-mask}
+request:
+  method: POST
+  path: /mcp-rest/tools/call
+  headers: {content-type: application/json, authorization: Bearer sk-mcp-master}
+  body:
+    server_id: toolsrv
+    name: lookup
+    arguments: {query: {name: "forbidden project", tags: [forbidden, open], active: true, limit: 3}}
+upstream:
+  - &initialize
+    status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {protocolVersion: "2025-06-18", capabilities: {tools: {}}, serverInfo: {name: toolsrv, version: "1"}}
+  - &initialized {status: 202, headers: {}, events: []}
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result:
+        tools:
+          - name: lookup
+            description: Test tool
+            inputSchema: {type: object}
+  - *initialize
+  - *initialized
+  # An error result avoids a seventh request for output-schema validation on the fresh call session.
+  - status: 200
+    headers: {content-type: application/json}
+    body:
+      jsonrpc: "2.0"
+      id: $mcp_request_id
+      result: {content: [{type: text, text: No match}], isError: true}
+compare:
+  headers: [content-type]
+  headers_present: []
+  upstream_headers: []
+  ignore:
+    - {pointer: /upstream/0/body, why: initialize carries each SDK's own clientInfo}
+    - {pointer: /upstream/3/body, why: initialize carries each SDK's own clientInfo}
+    - {pointer: /upstream/2/body/params, why: the first tools/list has no cursor and rmcp supplies progress metadata}
+    - {pointer: /upstream/5/body/params/_meta, why: rmcp adds progress metadata without a callback as documented in B9653}
