@@ -26,6 +26,7 @@ use betterlite_secret_managers::secret_lookup::live::LiveSecrets;
 use chrono::Utc;
 use secrecy::SecretString;
 use serde::de::DeserializeOwned;
+use uuid::Uuid;
 
 use super::catalog::resolve_call;
 use super::dispatch::ContentDispatch;
@@ -43,7 +44,6 @@ use self::opened::opened;
 
 pub(in crate::api) struct NoCache;
 pub(in crate::api) struct NoMaterializer;
-
 pub(crate) type OpenResult = Result<OpenedContent, OpenFailure>;
 
 pub(crate) struct ProductionOpener {
@@ -108,7 +108,7 @@ impl ProductionOpener {
         ContentDispatch {
             openai: FilesApi {
                 transport: self.download.client.clone(),
-                boundaries: self.download.next_id,
+                boundaries: Uuid::new_v4,
             },
             client: self.download.client.clone(),
             environment: self.environment.clone(),
@@ -142,7 +142,7 @@ impl ProductionOpener {
             settings: self.settings.clone(),
             resolution: &resolution,
             clock: || Utc::now().fixed_offset(),
-            call_ids: self.download.next_id,
+            call_ids: Uuid::new_v4,
             secrets: self.secrets.clone(),
         };
         let context = ContentContext {

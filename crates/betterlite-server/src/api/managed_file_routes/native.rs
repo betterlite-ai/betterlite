@@ -238,16 +238,12 @@ pub(in crate::api) enum AdapterError {
 }
 impl From<AdapterError> for FilesError {
     fn from(error: AdapterError) -> Self {
-        if let AdapterError::Vertex(NativeError::Operation(OperationError::Provider { response })) =
-            &error
-        {
-            return Self::Status(Box::new(StatusError::from_response(
-                response.status,
-                &response.body,
-            )));
-        }
         let status = match &error {
             AdapterError::Studio(source) => source.status(),
+            AdapterError::Vertex(NativeError::Operation(OperationError::Provider { response })) => {
+                let failure = StatusError::from_response(response.status, &response.body);
+                return Self::Status(Box::new(failure));
+            }
             AdapterError::Vertex(source) => source.status(),
             AdapterError::Http { status, .. }
             | AdapterError::Dispatch(
