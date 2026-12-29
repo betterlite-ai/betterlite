@@ -1,4 +1,4 @@
-mod clients;
+pub(super) mod clients;
 pub(super) mod seeds;
 
 use std::collections::BTreeMap;
@@ -23,7 +23,7 @@ use betterlite_secret_managers::secret_lookup::text_to_bool;
 use secrecy::ExposeSecret as _;
 use serde::de::Error as _;
 
-use self::clients::connect;
+use self::clients::{connect, constructor_cache_key};
 use super::env_refs::{References, inferred_overrides, redis_text};
 use super::error::CoordRedisError;
 use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
@@ -194,7 +194,10 @@ pub async fn build_usage_redis(
         references: Vec::new(),
         secrets: secrets.clone(),
     };
-    Box::pin(connect(live, wiring)).await
+    let mut args = params.clone();
+    args.extra
+        .retain(|name, _| name != "namespace" && name != "redis_flush_size");
+    Box::pin(connect(live, wiring, constructor_cache_key(&args)?)).await
 }
 
 pub(crate) async fn live_target(secrets: &LiveSecrets) -> Result<bool, RedisSettingsError> {
@@ -210,14 +213,15 @@ pub async fn build_from_live_environment(
     if !live_target(secrets).await? {
         return Ok(None);
     }
-    let (_copy, inferred) = read_through_manager(secrets, inferred_request).await?;
+    let (copy, inferred) = read_through_manager(secrets, inferred_request).await?;
     let (request, references) = inferred?;
     let live = LiveRequest {
         request,
         references,
         secrets: secrets.clone(),
     };
-    let cache = Box::pin(connect(live, wiring)).await?;
+    let key = clients::environment_key(&copy)?;
+    let cache = Box::pin(connect(live, wiring, key)).await?;
     Ok(Some(cache))
 }
 

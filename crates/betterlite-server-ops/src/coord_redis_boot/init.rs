@@ -232,7 +232,9 @@ pub(super) async fn setup_health_pings(
 ) {
     let clients = &cache.transport;
     let ping = async {
-        let entry = prepared.map_err(|_source| RedisAdminError::StartupConnection)?;
+        let Ok(entry) = prepared else {
+            return Ok(());
+        };
         clients.health_ping(&entry, cache.hooks.as_ref()).await
     };
     let (ready, sync) = join(ping, clients.sync_health(same_target)).await;

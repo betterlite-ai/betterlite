@@ -25,7 +25,7 @@ pub trait ClientInitializer: Send + Sync {
 }
 
 // An initialized redis-py client is cached before it connects, so a failed socket must not repeat manager reads.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ClientEntry {
     pub(super) target: Arc<OnceCell<Box<AsyncTarget>>>,
     pub(super) connection: Arc<OnceCell<LiveAsyncClient>>,
@@ -63,21 +63,24 @@ impl RedisClientStore {
         }
     }
 
-    pub(super) fn entry(&self, key: &str) -> Arc<ClientEntry> {
+    pub(super) fn entry(&self, key: &str) -> Result<Arc<ClientEntry>, ClientReuseError> {
         let mut entries = lock(&self.entries);
         if let Some(client) = entries.clients.get(key) {
-            return Arc::clone(client);
+            return Ok(Arc::clone(client));
         }
         // Share concurrent attempts without retaining a failed or cancelled initializer.
         let pending = &mut entries.pending;
         pending.retain(|_, entry| entry.upgrade().is_some());
         if let Some(current) = pending.get(key).and_then(Weak::upgrade) {
-            return current;
+            return Ok(current);
+        }
+        if pending.len() >= MAX_ENTRIES {
+            return Err(ClientReuseError::Initialization);
         }
         let cell = Arc::default();
         pending.insert(key.to_owned(), Arc::downgrade(&cell));
         drop(entries);
-        cell
+        Ok(cell)
     }
 
     pub(super) async fn resolve<'entry>(
@@ -133,14 +136,24 @@ impl RedisClientStore {
         if let Some(current) = lock(&self.entries).clients.get_mut(key)
             && Arc::ptr_eq(current, entry)
         {
-            *current = Arc::new(ClientEntry {
-                target: Arc::clone(&entry.target),
-                connection: Arc::default(),
-            });
+            Arc::make_mut(current).connection = Arc::default();
         }
     }
 
     pub fn remove(&self, key: &str) {
+        let mut entries = lock(&self.entries);
+        // RedisCache.disconnect releases the sockets of an initialized client without evicting its target.
+        if let Some(current) = entries.clients.get_mut(key)
+            && current.target.initialized()
+        {
+            Arc::make_mut(current).connection = Arc::default();
+            return;
+        }
+        entries.clients.remove(key);
+        entries.order.retain(|entry| entry != key);
+    }
+
+    pub fn evict(&self, key: &str) {
         let mut entries = lock(&self.entries);
         entries.pending.remove(key);
         entries.clients.remove(key);

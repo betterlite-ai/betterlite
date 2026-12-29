@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod options;
 mod probes;
 
 use std::collections::VecDeque;
@@ -8,8 +9,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use crate::coord_redis_boot::build::clients::constructor_cache_key;
 use betterlite_redis::redis_client_factories::RedisClient;
-use betterlite_redis::redis_client_reuse::cache_key::constructor_cache_key;
 use betterlite_redis::redis_client_reuse::transport::RedisCacheFamily;
 use betterlite_redis::redis_connection_settings::error::RedisSettingsError;
 use betterlite_redis::redis_connection_settings::model::nodes::ClusterNodeConfig;
@@ -46,7 +47,7 @@ use crate::coord_redis_boot::init::{buffer_redis, init_env_fallback};
 use crate::coord_redis_boot::settings::CoordinationLitellmSettings;
 use crate::coord_redis_boot::tests::support::{
     PingFailures, PingOutcome, RecordingCaches, RecordingProbe, capture_async_logs,
-    connection_verdict, environment, messages, params, settings, wiring,
+    connection_verdict, environment, json as input, messages, params, settings, wiring,
 };
 
 struct Rotation {
@@ -165,10 +166,10 @@ async fn live_rotation_reuses_the_shared_client_until_eviction() {
     assert!(current.admin.ping(None).await.unwrap());
     assert_eq!(reads(), [REDIS_CLUSTER_NODES; 4]);
 
-    wire.store.remove(key);
+    wire.store.evict(key);
     current.admin.ping(None).await.unwrap_err();
     assert_eq!(reads(), [REDIS_CLUSTER_NODES; 6]);
-    wire.store.remove(key);
+    wire.store.evict(key);
     let ping = || current.admin.ping(None);
     let (left, right) = join(ping(), ping()).await;
     assert!(left.unwrap());
@@ -654,6 +655,8 @@ async fn live_cluster_url_query_overrides_path_and_socket_options() {
 
 #[rstest]
 #[case::scheme("invalid-url")]
+#[case::driver_only_scheme("redis+unix:///socket")]
+#[case::blank_number("redis://127.0.0.1?socket_timeout=%20")]
 #[case::read_size("redis://127.0.0.1?socket_read_size=invalid")]
 #[case::timeout("redis://127.0.0.1?timeout=invalid")]
 #[case::tls("redis://127.0.0.1?ssl_min_version=invalid")]
@@ -765,10 +768,7 @@ async fn live_buffer_survives_bad_async_nodes_and_retries_initialization(
         .unwrap();
     assert_eq!(reader.reads.lock().unwrap().len(), reads);
     assert_eq!(cache.redis_major_version, 8);
-    assert_eq!(
-        failures.0.lock().unwrap().as_slice(),
-        [("async_ping", "Redis startup connection failed".to_owned())]
-    );
+    assert!(failures.0.lock().unwrap().is_empty());
     assert!(cache.admin.ping(None).await.unwrap());
     assert_eq!(reader.reads.lock().unwrap().len(), replies.len());
     tasks.shutdown().await;
@@ -799,23 +799,21 @@ async fn live_distinct_constructor_arguments_do_not_share_a_rotated_client() {
     tasks.shutdown().await;
 }
 
+#[rstest]
+#[case::database(r#""db":1"#)]
+#[case::socket(r#""path":"/redis.sock""#)]
 #[tokio::test]
-async fn live_async_cluster_validation_does_not_abort_sync_construction() {
+async fn live_async_cluster_validation_does_not_abort_sync_construction(#[case] invalid: &str) {
     let (mut tasks, port) = working_cluster().await;
     let active = seeds(port);
-    let config = params(&format!(
-        r#"{{"startup_nodes":{active},"reinitialize_steps":-1}}"#
-    ));
+    let config = params(&format!(r#"{{"startup_nodes":{active},{invalid}}}"#));
     let secrets = live_with_reader(manager(&[]), None, Arc::default());
     let mut wire = wiring();
     let failures = Arc::new(PingFailures::default());
     wire.hooks = Arc::<PingFailures>::clone(&failures);
     let cache = build_usage_redis(&config, &wire, &secrets).await.unwrap();
     assert_eq!(cache.redis_major_version, 8);
-    assert_eq!(
-        failures.0.lock().unwrap().as_slice(),
-        [("async_ping", "Redis startup connection failed".to_owned())]
-    );
+    assert!(failures.0.lock().unwrap().is_empty());
     let error = cache.admin.ping(None).await.unwrap_err();
     assert!(error.to_string().contains("async client settings"));
     let mut workers = JoinSet::new();
@@ -840,15 +838,15 @@ fn live_coordination_without_any_target_still_fails() {
 #[case::null_url(r#"{"url":null}"#)]
 #[case::null_password(r#"{"password":null}"#)]
 fn live_constructor_cache_key_tracks_node_arguments_and_reference_names(#[case] json: &str) {
-    let args = serde_json::from_str::<RedisOverrides>(json).unwrap();
-    let key = constructor_cache_key(&args, &[]).unwrap();
-    let empty = constructor_cache_key(&RedisOverrides::default(), &[]).unwrap();
+    let args = input(json);
+    let key = constructor_cache_key(&args).unwrap();
+    let empty = constructor_cache_key(&input("{}")).unwrap();
     assert_ne!(key, empty);
     assert!(key.starts_with("async-redis-client-"));
     assert!(!key.contains("private-value"));
     let [first, second] = ["SOURCE", "OTHER"].map(|source| {
         let references = [("REDIS_URL".to_owned(), source.to_owned())];
-        constructor_cache_key(&args, &references).unwrap()
+        constructor_cache_key(&(&args, references)).unwrap()
     });
     assert_ne!(first, key);
     assert_ne!(first, second);

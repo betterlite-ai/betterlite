@@ -69,8 +69,7 @@ impl RedisTransport {
         pool: Option<PoolConfig>,
     ) -> Result<Self, ClientReuseError> {
         let async_record = build_client(&settings, ClientKind::Async)?;
-        let sync_record = build_client(&settings, ClientKind::Sync)?;
-        let records = (sync_record, async_record);
+        let records = (build_client(&settings, ClientKind::Sync)?, async_record);
         let mut transport = Self::from_records(settings, family, factory, store, records);
         transport.pool = pool;
         Ok(transport)
@@ -109,10 +108,10 @@ impl RedisTransport {
         }
     }
 
-    fn entry(&self) -> Arc<ClientEntry> {
+    fn entry(&self) -> Result<Arc<ClientEntry>, ClientReuseError> {
         match self.family {
             RedisCacheFamily::Standalone => self.store.entry(&self.cache_key),
-            RedisCacheFamily::Cluster => Arc::clone(&self.local),
+            RedisCacheFamily::Cluster => Ok(Arc::clone(&self.local)),
         }
     }
 
@@ -124,8 +123,9 @@ impl RedisTransport {
     ) -> Result<Arc<ClientEntry>, ClientReuseError> {
         self.sync_client.cluster = discovery.map(|client| (Handle::current(), client));
         self.cache_key = key;
-        let entry = self.entry();
+        let selected = self.entry();
         let source = Box::as_ref(self.initializer.insert(initializer));
+        let entry = selected?;
         let target = self.store.resolve(&self.cache_key, &entry, source).await?;
         self.async_record.clone_from(&target.record);
         self.settings.clone_from(&target.settings);
@@ -182,7 +182,7 @@ impl RedisTransport {
 
     pub async fn async_client(&self) -> Result<LiveAsyncClient, ClientReuseError> {
         if let Some(source) = self.initializer.as_deref() {
-            let entry = self.entry();
+            let entry = self.entry()?;
             let (opened, _) = self.initialized_client(source, &entry).await?;
             return Ok(opened);
         }
@@ -226,7 +226,7 @@ impl RedisTransport {
     pub async fn pubsub_client(&self) -> Result<LivePubSubClient, ClientReuseError> {
         let entry;
         let (client, current) = if let Some(source) = self.initializer.as_deref() {
-            entry = self.entry();
+            entry = self.entry()?;
             self.initialized_client(source, &entry).await?
         } else {
             (self.async_client().await?, &self.async_record)

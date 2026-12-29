@@ -49,7 +49,7 @@ use crate::coordination_redis_routes::reply::TestResponse;
 use crate::coordination_redis_routes::settings::{
     CoordinationSettings, SettingsDecodeError, SettingsFailure, ValidationFailure,
 };
-use crate::coordination_redis_routes::state::RedisRoutePorts;
+use crate::coordination_redis_routes::state::{CoordinationRedisRoutesState, RedisRoutePorts};
 use crate::coordination_redis_routes::test_connection::checked_connection;
 use crate::redis_cache_wiring::build::{RedisCacheRequest, RedisCacheWiring};
 use betterlite_server_management::proxy_request_contracts::coordination_redis::CoordinationRedisParams;
@@ -463,7 +463,7 @@ impl CoordinationRedisAudit for ProbeSettings {
     }
 }
 
-pub(super) async fn connection_verdict(secrets: &LiveSecrets, config: &str) -> TestResponse {
+pub(super) fn probe_routes(secrets: &LiveSecrets) -> CoordinationRedisRoutesState {
     let ports = RedisRoutePorts {
         settings: Arc::new(ProbeSettings),
         database: None,
@@ -471,6 +471,11 @@ pub(super) async fn connection_verdict(secrets: &LiveSecrets, config: &str) -> T
         audit: Arc::new(ProbeSettings),
         config: Arc::new(ProxyConfigState::new(PathBuf::new(), false)),
     };
-    let routes = ports.mount(Arc::new(wiring()), secrets);
-    checked_connection(&routes, &json(config)).await.unwrap()
+    ports.mount(Arc::new(wiring()), secrets)
+}
+
+pub(super) async fn connection_verdict(secrets: &LiveSecrets, config: &str) -> TestResponse {
+    checked_connection(&probe_routes(secrets), &json(config))
+        .await
+        .unwrap()
 }

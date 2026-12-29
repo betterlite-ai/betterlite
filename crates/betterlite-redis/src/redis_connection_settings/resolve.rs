@@ -31,20 +31,6 @@ impl From<ClientKind> for ClientMode {
     }
 }
 
-impl ClientMode {
-    fn select(
-        self,
-        resolved: Result<Target, RedisSettingsError>,
-        has_nodes: bool,
-    ) -> Result<(ClientKind, Target), RedisSettingsError> {
-        // Coordination selects the cluster constructor by key presence, even before a seed recheck.
-        match self {
-            Self::Coordination(kind) if has_nodes => Ok((kind, Target::Cluster)),
-            Self::Standard(kind) | Self::Coordination(kind) => Ok((kind, resolved?)),
-        }
-    }
-}
-
 // Mirrors litellm._redis._get_redis_client_logic: resolve os.environ/ references, merge, resolve IAM precedence, resolve the target, coerce.
 pub fn resolve_redis_kwargs<E, C>(
     overrides: RedisOverrides,
@@ -85,8 +71,11 @@ where
         settings.url.as_ref().map(ExposeSecret::expose_secret),
         settings.host.as_deref(),
     );
-    let (client, target) =
-        ClientMode::from(mode).select(resolved, settings.startup_nodes.is_some())?;
+    let has_nodes = settings.startup_nodes.is_some();
+    let (client, target) = match ClientMode::from(mode) {
+        ClientMode::Coordination(kind) if has_nodes => (kind, Target::Cluster),
+        ClientMode::Coordination(kind) | ClientMode::Standard(kind) => (kind, resolved?),
+    };
     apply_credential_provider(&mut settings)?;
     if settings.url.is_some() && settings.startup_nodes.as_ref().is_none_or(Vec::is_empty) {
         settings.host = None;
