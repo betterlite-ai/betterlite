@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use hashlink::LinkedHashMap;
+
 use crate::routing_value_store::RouteKey;
 
 pub const DEFAULT_LOCAL_TTL_SECONDS: f64 = 600.0;
@@ -34,14 +36,15 @@ pub struct LocalEntry<V> {
 }
 
 pub struct TierState<V> {
-    pub entries: BTreeMap<RouteKey, LocalEntry<V>>,
+    // A batch shares one expiry, so the first minimum must be the earliest promotion.
+    pub entries: LinkedHashMap<RouteKey, LocalEntry<V>>,
     pub last_reads: BTreeMap<RouteKey, f64>,
 }
 
 impl<V> Default for TierState<V> {
     fn default() -> Self {
         Self {
-            entries: BTreeMap::new(),
+            entries: LinkedHashMap::new(),
             last_reads: BTreeMap::new(),
         }
     }
@@ -123,13 +126,7 @@ where
         for (key, stored) in keys.iter().zip(local) {
             match fetched.get(key) {
                 Some(value) => {
-                    insert(
-                        &mut state,
-                        key,
-                        value,
-                        now,
-                        self.settings.backfill_ttl_seconds,
-                    );
+                    insert(&mut state, key, value, now, self.settings);
                     merged.push(Some(value.clone()));
                 }
                 None => merged.push(stored.clone()),
@@ -147,13 +144,7 @@ where
                 continue;
             };
             if read(&mut state, key, now).is_none() {
-                insert(
-                    &mut state,
-                    key,
-                    value,
-                    now,
-                    self.settings.backfill_ttl_seconds,
-                );
+                insert(&mut state, key, value, now, self.settings);
             }
         }
         enforce_entry_capacity(&mut state, now, self.settings.max_entries);
@@ -175,15 +166,26 @@ where
     state.entries.get(key).map(|entry| entry.value.clone())
 }
 
-fn insert<V>(state: &mut TierState<V>, key: &RouteKey, value: &V, now: f64, ttl: f64)
-where
+fn insert<V>(
+    state: &mut TierState<V>,
+    key: &RouteKey,
+    value: &V,
+    now: f64,
+    settings: ReadTierSettings,
+) where
     V: Clone,
 {
+    let Some(prior_limit) = settings.max_entries.checked_sub(1) else {
+        return;
+    };
+    // A replacement already has a slot, and a new entry cannot evict itself.
+    state.entries.remove(key);
+    enforce_entry_capacity(state, now, prior_limit);
     state.entries.insert(
         key.clone(),
         LocalEntry {
             value: value.clone(),
-            expires_at: now.mul_add(1.0_f64, ttl),
+            expires_at: now.mul_add(1.0_f64, settings.backfill_ttl_seconds),
         },
     );
 }
