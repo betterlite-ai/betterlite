@@ -1,6 +1,6 @@
 mod access;
 mod audit;
-mod managers;
+pub mod managers;
 mod prompts;
 mod redis;
 mod ui;

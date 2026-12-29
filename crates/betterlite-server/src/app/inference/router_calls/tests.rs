@@ -356,13 +356,21 @@ async fn router_calls_builds_from_the_startup_router() {
 #[tokio::test]
 async fn slot_two_router_calls_share_one_router_and_one_chat_calls() {
     let state = installed(EMBED_CONFIG);
+    assert!(state.chat_calls.cell.get().is_none());
     let first = router_calls(&state).unwrap();
+    let chat = state.chat_calls.cell.get().unwrap().as_ref().unwrap();
     let second = router_calls(&state).unwrap();
     assert!(Arc::ptr_eq(&first.completion, &second.completion));
+    let assembled = completion_parts(&state).unwrap();
+    assert!(Arc::ptr_eq(
+        &first.completion.parts,
+        &assembled.completion.parts
+    ));
     assert!(Arc::ptr_eq(&first.generic, &second.generic));
     assert!(Arc::ptr_eq(&first.single, &second.single));
     let calls = chat_calls(&state).unwrap();
-    assert!(Arc::ptr_eq(&calls, &chat_calls(&state).unwrap()));
+    assert!(Arc::ptr_eq(&calls, chat));
+    assert!(Arc::ptr_eq(&calls, &state.chat_calls().unwrap()));
 }
 
 #[rstest]

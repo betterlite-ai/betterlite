@@ -206,8 +206,7 @@ async fn coordination_selection_rebinds_the_semantic_redis_origin() {
         .select_usage_redis(UsageRedisInputs {
             db: None,
             config: &config,
-            env: &env.environment,
-            lookup: &env.secrets,
+            secrets: &env.live_secrets,
             previous: boot.usage_redis.as_ref(),
             targets: Some(&boot.runtime.reinit.attach),
             factory: &env.wiring.factory,
@@ -367,6 +366,13 @@ pub(super) fn empty_handle() -> DatabaseHandle {
 
 pub(super) fn no_agents() -> Arc<AgentRegistry> {
     Arc::new(AgentRegistry::default())
+}
+
+pub(super) fn live_secrets(env: Env) -> LiveSecrets {
+    LiveSecrets {
+        lookup: Arc::new(secret_lookup()),
+        environment: Arc::new(AsyncMutex::new(env)),
+    }
 }
 
 pub(super) fn secret_lookup() -> SecretLookup {
