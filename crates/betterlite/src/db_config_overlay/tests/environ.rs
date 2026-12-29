@@ -1,63 +1,45 @@
-use std::collections::BTreeMap;
-use std::error::Error;
+use std::error::Error as _;
 use std::io;
-use std::iter::successors;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use betterlite_server_ops::coord_redis_boot::{
-    env_refs::CoordSecretLookup as _, error::CoordRedisError,
-};
 use tokio::sync::{AcquireError, Semaphore, mpsc as async_mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
-use crate::config_boot::test_support::secret_lookup;
-use crate::db_config_overlay::environ::{SettingsSecrets, Workers, lookup_error, off_runtime};
+use crate::db_config_overlay::environ::{Workers, off_runtime};
 use crate::db_config_overlay::error::OverlayError;
 
 const WAIT: Duration = Duration::from_secs(10);
 
 #[test]
-fn settings_lookup_keeps_the_worker_start_io_error() {
-    let error = lookup_error(OverlayError::WorkerStart {
+fn worker_start_keeps_the_io_error() {
+    let error = OverlayError::WorkerStart {
         source: io::Error::from_raw_os_error(11),
-    });
-    let start = successors(error.source(), |&cause| cause.source())
-        .find_map(|cause| cause.downcast_ref::<io::Error>())
-        .unwrap();
+    };
+    let start = error.source().unwrap().downcast_ref::<io::Error>().unwrap();
     assert_eq!(start.raw_os_error(), Some(11_i32));
 }
 
 #[tokio::test]
-async fn settings_lookup_distinguishes_a_closed_pool_from_a_missing_result() {
-    let secrets = SettingsSecrets {
-        lookup: Arc::new(secret_lookup(None)),
-        workers: Arc::new(Workers {
-            slots: Arc::new(Semaphore::new(1)),
-            live: Mutex::new(Vec::new()),
-            drain: Mutex::new(None),
-        }),
+async fn off_runtime_distinguishes_a_closed_pool_from_a_missing_result() {
+    let workers = Workers {
+        slots: Arc::new(Semaphore::new(1)),
+        live: Mutex::new(Vec::new()),
+        drain: Mutex::new(None),
     };
-    secrets.workers.slots.close();
-    let error = secrets
-        .get_secret(&BTreeMap::new(), "CACHE_HOST")
+    let missing = off_runtime::<_, ()>(&workers, || panic!("no worker result"))
         .await
         .unwrap_err();
-    assert!(
-        successors(error.source(), |&cause| cause.source()).any(<dyn Error>::is::<AcquireError>)
-    );
-}
-
-#[test]
-fn settings_lookup_reports_a_worker_without_a_result() {
-    assert!(matches!(
-        lookup_error(OverlayError::WorkerUnavailable),
-        CoordRedisError::LookupMissing
-    ));
+    assert!(matches!(missing, OverlayError::WorkerUnavailable));
+    workers.slots.close();
+    let closed = off_runtime(&workers, || {}).await.unwrap_err();
+    assert!(matches!(closed, OverlayError::WorkersClosed { .. }));
+    assert!(closed.source().unwrap().is::<AcquireError>());
+    workers.shutdown().await.unwrap();
 }
 
 // one submitted lookup that records its start and waits for the test's release token

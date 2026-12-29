@@ -544,8 +544,8 @@ async fn generic_attempts_batch_error() {
 struct Source {
     read: AtomicBool,
     history_reads: AtomicUsize,
+    empty: AtomicBool,
 }
-
 impl MessagesStreamSource for Source {
     fn hidden_params(&self) -> HiddenParams {
         HiddenParams::from([(
@@ -558,7 +558,9 @@ impl MessagesStreamSource for Source {
     }
     fn chunks(&self) -> Option<Vec<Json>> {
         self.history_reads.fetch_add(1, Ordering::Relaxed);
-        Some(vec![serde_json::from_str(BODY).unwrap()])
+        let item =
+            (!self.empty.load(Ordering::Relaxed)).then(|| serde_json::from_str(BODY).unwrap());
+        Some(item.into_iter().collect())
     }
     fn messages(&self) -> Option<Vec<Json>> {
         Some(vec![Json::Text("body".to_owned())])
@@ -572,7 +574,6 @@ struct Parts<E> {
     items: VecDeque<Result<Vec<u8>, E>>,
     source: Arc<Source>,
 }
-
 fn stream_parts<E>(items: VecDeque<Result<Vec<u8>, E>>) -> (Box<Parts<E>>, Arc<Source>) {
     let source = Arc::new(Source::default());
     let stream = Box::new(Parts {
@@ -634,19 +635,18 @@ async fn generic_stream(
     (target, stream, source)
 }
 
+#[rstest]
 #[tokio::test]
-async fn generic_attempts_stream() {
+async fn generic_attempts_stream(#[values(VIDEO, "atext_completion")] name: &str) {
     let first = BODY.as_bytes().to_vec();
     let last = br#"{"response":{"usage":{"input_tokens":11,"output_tokens":12}}}"#.to_vec();
     let (target, mut stream, source) =
-        generic_stream(VIDEO, VecDeque::from([Ok(first.clone()), Ok(last.clone())])).await;
+        generic_stream(name, VecDeque::from([Ok(first.clone()), Ok(last.clone())])).await;
     assert!(!stream.has_buffered_provider_output());
     assert_eq!(stream.model().as_deref(), Some("live"));
     assert_eq!(stream.messages(), Some(vec![Json::Text("body".to_owned())]));
-    assert_eq!(
-        stream.chunks(),
-        Some(vec![serde_json::from_str(BODY).unwrap()])
-    );
+    let saved = serde_json::from_str(BODY).unwrap();
+    assert_eq!(stream.chunks(), Some(vec![saved]));
     assert_eq!(target.counters.successes_for_minute(SECOND), 0);
     assert_eq!(stream.next_chunk().await.unwrap(), Some(first));
     assert!(stream.has_buffered_provider_output());
@@ -655,23 +655,29 @@ async fn generic_attempts_stream() {
     assert_eq!(target.counters.successes_for_minute(SECOND), 0);
     assert_eq!(target.counters.read(&keys(SECOND).rpm), None);
     assert_eq!(stream.next_chunk().await.unwrap(), None);
-    assert_success(&target, 23);
-    assert_eq!(stream.next_chunk().await.unwrap(), None);
+    let (tokens, reads) = if name == VIDEO { (23, 1) } else { (19, 2) };
+    assert_success(&target, tokens);
     stream.close().await;
     assert!(!stream.has_buffered_provider_output());
-    assert_eq!(source.history_reads.load(Ordering::Relaxed), 1);
-    assert_success(&target, 23);
+    assert_eq!(source.history_reads.load(Ordering::Relaxed), reads);
+    assert_success(&target, tokens);
 }
 
+#[rstest]
 #[tokio::test]
-async fn generic_attempts_saved_usage() {
-    let (target, mut stream, source) = generic_stream(VIDEO, VecDeque::from([Ok(vec![1])])).await;
+async fn generic_attempts_saved_usage(#[values(VIDEO, "atext_completion")] name: &str) {
+    let (target, mut stream, source) = generic_stream(name, VecDeque::from([Ok(vec![1])])).await;
+    source.empty.store(name != VIDEO, Ordering::Relaxed);
     assert_eq!(stream.next_chunk().await.unwrap(), Some(vec![1]));
     assert_eq!(source.history_reads.load(Ordering::Relaxed), 0);
     assert_eq!(stream.next_chunk().await.unwrap(), None);
     assert_eq!(stream.next_chunk().await.unwrap(), None);
     assert_eq!(source.history_reads.load(Ordering::Relaxed), 1);
-    assert_success(&target, 19);
+    if name == VIDEO {
+        assert_success(&target, 19);
+    } else {
+        assert_eq!(target.counters.successes_for_minute(SECOND), 0);
+    }
 }
 
 #[tokio::test]
@@ -712,10 +718,8 @@ async fn generic_attempts_stream_error() {
     let (target, mut stream, source) = generic_stream(VIDEO, items).await;
     assert_eq!(stream.next_chunk().await.unwrap(), Some(vec![1]));
     assert!(cooling(&target).await.is_empty());
-    assert_eq!(
-        stream.next_chunk().await.unwrap_err().class(),
-        limited().class
-    );
+    let error = stream.next_chunk().await.unwrap_err();
+    assert_eq!(error.class(), limited().class);
     assert_eq!(cooling(&target).await, [SECOND]);
     assert_eq!(stream.next_chunk().await.unwrap(), None);
     assert_eq!(source.history_reads.load(Ordering::Relaxed), 0);
@@ -925,10 +929,8 @@ async fn generic_attempts_text_handoff(#[case] name: &str, #[case] expected: i64
     let result = target.call(call(SECOND, name)).await.unwrap();
     assert!(matches!(result, GenericOutcome::Json(value) if value == body));
     assert_eq!(target.counters.successes_for_minute(SECOND), expected);
-    assert_eq!(
-        target.counters.read(&keys(SECOND).rpm).unwrap_or_default(),
-        expected
-    );
+    let rpm = target.counters.read(&keys(SECOND).rpm);
+    assert_eq!(rpm.unwrap_or_default(), expected);
 }
 
 #[rstest]

@@ -1,3 +1,5 @@
+pub mod timeout;
+
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -11,6 +13,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use thiserror::Error;
 
+use self::timeout::TimeoutError;
 use super::ports::CallCompaction;
 use super::{CountKind, RouterCompletion};
 use crate::call_setup::RequestMap;
@@ -42,6 +45,8 @@ pub struct RouterError {
     pub num_retries: Option<i64>,
     // boxed to keep the error under result_large_err's 128-byte limit
     pub timeout: Option<Box<Json>>,
+    #[source]
+    pub routing_timeout: Option<Box<TimeoutError>>,
     pub failed_deployment_id: Option<String>,
     pub original: Option<Box<ErrorClass>>,
     // boxed like timeout, for result_large_err's 128-byte limit
@@ -60,6 +65,7 @@ impl RouterError {
             kind: CallErrorKind::Normal,
             num_retries: None,
             timeout: None,
+            routing_timeout: None,
             failed_deployment_id: None,
             original: None,
             no_deployment: None,
@@ -76,6 +82,7 @@ impl From<CallError> for RouterError {
             kind: error.kind,
             num_retries: error.num_retries,
             timeout: error.timeout.map(Box::new),
+            routing_timeout: None,
             failed_deployment_id: None,
             original: None,
             no_deployment: None,
@@ -141,6 +148,11 @@ pub trait SyncChunkStream: Send {
 #[async_trait]
 pub trait AsyncAttempt: Send + Sync {
     async fn call(&self, request: RequestMap) -> Result<AsyncAnswer, RouterError>;
+
+    // An adapter that disables inner fallbacks needs the outer router to apply target overrides.
+    fn delegate_nested_fallbacks(&self) -> bool {
+        false
+    }
 }
 
 #[async_trait]

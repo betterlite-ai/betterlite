@@ -121,6 +121,7 @@ def _build_error(payload: ErrorPayload) -> BaseException:
     body = payload.get("body")
     headers = payload.get("headers")
     response = _response(payload)
+    upstream = response if "response_headers" in payload else None
     error: BaseException | None = None
     match payload["type"]:
         case "AuthenticationError":
@@ -141,7 +142,7 @@ def _build_error(payload: ErrorPayload) -> BaseException:
         case "RateLimitError":
             error = exceptions.RateLimitError(
                 message, provider, model, headers=headers, body=body,
-                response=response if "response_headers" in payload else None,
+                response=upstream,
             )
         case "BudgetExceededError":
             error = exceptions.BudgetExceededError(
@@ -163,15 +164,15 @@ def _build_error(payload: ErrorPayload) -> BaseException:
             )
         case "ServiceUnavailableError":
             error = exceptions.ServiceUnavailableError(
-                message=message, llm_provider=provider, model=model
+                message=message, llm_provider=provider, model=model, response=upstream,
             )
         case "BadGatewayError":
             error = exceptions.BadGatewayError(
-                message=message, llm_provider=provider, model=model
+                message=message, llm_provider=provider, model=model, response=upstream,
             )
         case "InternalServerError":
             error = exceptions.InternalServerError(
-                message=message, llm_provider=provider, model=model, body=body
+                message=message, llm_provider=provider, model=model, body=body, response=upstream,
             )
         case "APIError":
             error_class = SdkAPIError if "sdk_body" in payload else exceptions.APIError

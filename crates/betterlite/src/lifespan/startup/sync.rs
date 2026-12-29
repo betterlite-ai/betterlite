@@ -12,6 +12,7 @@ use betterlite_server_mcp::proxy_config_state::state::ProxyConfigState;
 use betterlite_server_ops::config_overlay_port::runtime_overrides::RuntimeOverrides;
 use betterlite_server_ops::reload_routes::ports::ReloadConfigStore;
 use betterlite_server_ops::server_registries::PassThroughState;
+use betterlite_server_ops::signup_defaults_routes::state::SettingsSource as _;
 // ast-grep-ignore: no-long-names
 use betterlite_server_passthrough::passthrough::route_registration::initialize_pass_through_endpoints;
 use tokio::sync::Mutex as AsyncMutex;
@@ -23,7 +24,6 @@ use super::runner::Booting;
 use super::shared::Shared;
 use crate::background_jobs::bodies::ports::ReloadRowsPort;
 use crate::background_jobs::register::reloads::storage_override;
-use crate::db_config_overlay::environ::SettingsSecrets;
 use crate::db_config_overlay::route_installer::decode_endpoints;
 use crate::db_config_overlay::runtime_sink::redaction::AlertRedactor;
 use crate::db_config_overlay::runtime_sink::{
@@ -88,6 +88,7 @@ pub(super) async fn step(
     };
     let overrides = Arc::new(RuntimeOverrides::default());
     let overlay = file_overlay(feed, &non_llm.pass_through, &overrides)?;
+    let live = seed_live_settings(&overlay, &loaded.proxy_config).await;
     install_routes(
         &overlay,
         &non_llm.pass_through,
@@ -95,10 +96,25 @@ pub(super) async fn step(
         config_path.as_deref(),
     )
     .await?;
-    let state = overlay.state.lock().await;
-    let live = (state.live_config(), Arc::clone(&state.policy));
-    drop(state);
     Ok(build_sync(&loaders, database, overlay, overrides, live))
+}
+
+// The startup stores keep declarations separate from secrets. Only the storage decision can change when the database opens.
+async fn seed_live_settings(
+    overlay: &OverlayBuild,
+    startup: &ProxyConfigState,
+) -> (Arc<AsyncMutex<ProxyConfigState>>, Arc<RunningSettings>) {
+    let mut initial = startup.settings_snapshot().await;
+    let state = overlay.state.lock().await;
+    let live = state.live_config();
+    let policy = Arc::clone(&state.policy);
+    drop(state);
+    let mut config = live.lock().await;
+    initial.store_model_in_db = config.store_model_in_db;
+    *config = initial;
+    policy.publish(&config);
+    drop(config);
+    (live, policy)
 }
 
 fn build_sync(
@@ -125,10 +141,6 @@ fn build_sync(
         object_sync: Arc::clone(&object_sync),
         shared: SharedConfigSync {
             policy,
-            settings_secrets: Arc::new(SettingsSecrets {
-                lookup: Arc::clone(&loaders.shared.secrets),
-                workers: Arc::clone(&values.workers),
-            }),
             search_reload: Some(object_sync),
             pass_through: Arc::clone(&loaders.non_llm.pass_through),
             config_overlay: overlay.port,
