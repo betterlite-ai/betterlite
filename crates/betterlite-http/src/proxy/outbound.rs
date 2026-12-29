@@ -1,14 +1,12 @@
-use std::collections::HashMap;
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use cookie_store::{Cookie, CookieDomain, CookieExpiration, CookiePath, RawCookie};
 use dec_from_char::DecimalExtended as _;
-use http::Request as HttpRequest;
-use reqwest::header::{
-    AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, PROXY_AUTHORIZATION,
-};
+use http::{HeaderMap, HeaderName, HeaderValue, Request as HttpRequest};
+use regex::{Captures, Regex};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, PROXY_AUTHORIZATION};
 use reqwest::{Body, Client, Method, Request, Url};
-use time::{OffsetDateTime, SignedDuration};
+use time::{Date, Month, OffsetDateTime, SignedDuration, ext::NumericalDuration as _};
 
 use crate::interactions::base::transport::response::header_text;
 use crate::proxy::multipart::{MultipartPart, encode};
@@ -73,10 +71,61 @@ fn attributes<'raw>(text: &'raw str, name: &'raw str) -> impl Iterator<Item = Op
     })
 }
 
-fn unquote(value: &str) -> &str {
+fn unquote(raw: Option<&str>) -> Option<&str> {
+    let value = raw?;
     let left = value.strip_prefix('"').unwrap_or(value);
-    let inner = left.strip_suffix('"').unwrap_or(left);
-    inner.trim()
+    Some(left.strip_suffix('"').unwrap_or(left))
+}
+
+fn timegm(fields: &Captures<'_>, year: i32) -> Option<OffsetDateTime> {
+    (1970_i32..=9999_i32).contains(&year).then_some(())?;
+    let part = |index| fields.get(index).map_or("0", |item| item.as_str());
+    let month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"
+        .split(' ')
+        .zip(1..=12)
+        .find_map(|(name, number)| name.eq_ignore_ascii_case(part(2)).then_some(number))
+        .or_else(|| u8::try_from(cookie_integer(part(2))?).ok())?;
+    let number = |index| part(index).parse::<i64>().ok();
+    let bounded = |index, min: i64, max| number(index).filter(|num| (min..=max).contains(num));
+    let sign = if part(7) == "-" { -1 } else { 1 };
+    let zone_hours = number(8)?.max(number(10)?).checked_mul(sign)?;
+    let zone_minutes = number(9)?.checked_mul(sign)?;
+    // CookieJar permits dates like 31 February and clocks through 24:59:61.
+    let first = Date::from_calendar_date(year, Month::try_from(month).ok()?, 1).ok()?;
+    let elapsed = SignedDuration::days(bounded(1, 1, 31)?.checked_sub(1)?)
+        .checked_add(bounded(4, 0, 24)?.checked_sub(zone_hours)?.hours())?
+        .checked_add(bounded(5, 0, 59)?.checked_sub(zone_minutes)?.minutes())?
+        .checked_add(bounded(6, 0, 61)?.seconds())?;
+    Some(first.midnight().assume_utc().saturating_add(elapsed))
+}
+
+fn expiry(text: &str, current: i32) -> Option<OffsetDateTime> {
+    const STRICT: &str =
+        r"(?-u)^[SMTWF][a-z]{2}, (\d\d) ([JFMASOND][a-z]{2}) (\d{4}) (\d\d):(\d\d):(\d\d) GMT$";
+    let mut dates = attributes(text, "expires").filter_map(unquote).peekable();
+    dates.peek()?;
+    let strict = Regex::new(STRICT).ok()?;
+    let loose = Regex::new(concat!(
+        r"(?i-u)^(?:(?:sun|mon|tue|wed|thu|fri|sat)[a-z]*,?\s*)?",
+        r"(\d\d?)(?:\s+|[-/])(\w+)(?:\s+|[-/])(\d+)",
+        r"(?:(?:\s+|:)(\d\d?):(\d\d)(?::(\d\d))?)?\s*",
+        r"(?:(?:gmt|utc?|z|([-+]?)(?:(\d\d?)(\d\d)|(\d\d)))\s*)?(?:\(\w+\)\s*)?$",
+    ))
+    .ok()?;
+    dates.find_map(|value| {
+        let exact = strict.captures(value);
+        let is_loose = exact.is_none();
+        let fields = exact.or_else(|| loose.captures(value.trim_start()))?;
+        let mut year = i32::try_from(cookie_integer(fields.get(3)?.as_str())?).ok()?;
+        if is_loose && year < 1000_i32 {
+            let delta = current.checked_rem_euclid(100)?.checked_sub(year)?;
+            year = current.checked_sub(delta)?;
+            if delta.unsigned_abs() > 50 {
+                year = year.checked_add(delta.signum().checked_mul(100)?)?;
+            }
+        }
+        timegm(&fields, year)
+    })
 }
 
 #[must_use]
@@ -85,11 +134,13 @@ pub fn parse_redirect_cookie(text: &str, url: &Url, now: OffsetDateTime) -> Opti
     let first = |name| attributes(text, name).next();
     raw.set_secure(first("secure").is_some());
     let mut cookie = Cookie::try_from_raw_cookie(&raw, url).ok()?;
+    cookie.expires =
+        expiry(text, now.year()).map_or(CookieExpiration::SessionEnd, CookieExpiration::from);
     for age in attributes(text, "max-age") {
         let duration = SignedDuration::seconds(cookie_integer(age?)?.max(0));
         cookie.expires = CookieExpiration::from(now.saturating_add(duration));
     }
-    let number = cookie_integer(unquote(first("version").unwrap_or(Some("0"))?))?;
+    let number = cookie_integer(unquote(first("version").unwrap_or(Some("0")))?.trim())?;
     let path = first("path").unwrap_or(Some(""))?;
     let scope = match (path, number) {
         ("", 0) => cookie_path(&cookie.path),
@@ -117,24 +168,16 @@ pub fn parse_redirect_cookie(text: &str, url: &Url, now: OffsetDateTime) -> Opti
 
 // A key in the URL beats the same key in the explicit params; repeats stay inside their own source.
 pub fn merge_query(url: &mut Url, explicit: &[(String, String)]) {
-    if explicit.is_empty() {
-        return;
-    }
-    let mut merged: Vec<(String, String)> = url.query_pairs().into_owned().collect();
-    let in_url = merged.len();
-    for (key, value) in explicit {
-        let collides = merged
+    if !explicit.is_empty() {
+        let base: Vec<_> = url.query_pairs().into_owned().collect();
+        let extra = explicit
             .iter()
-            .take(in_url)
-            .any(|(present, _)| present == key);
-        if !collides {
-            merged.push((key.clone(), value.clone()));
-        }
+            .filter(|(key, _)| !base.iter().any(|(name, _)| name == key));
+        let merged = base.iter().chain(extra);
+        url.query_pairs_mut().clear().extend_pairs(merged);
     }
-    url.query_pairs_mut().clear().extend_pairs(&merged);
 }
 
-// the method, URL, headers and body bytes a request sends once its body is encoded
 struct Encoded {
     method: Method,
     url: Url,
@@ -229,7 +272,6 @@ impl OutboundRequest {
     }
 }
 
-// a provider leaf that keeps its URL and headers as text: one the client cannot carry fails the way its request builder reports it
 pub fn text_request(
     client: &Client,
     method: &Method,
@@ -244,7 +286,6 @@ pub fn text_request(
     Ok((built.url().clone(), built.headers().clone()))
 }
 
-// the way back to text pairs, each value read the way httpx reads it
 #[must_use]
 pub fn text_headers<Pairs>(headers: &HeaderMap) -> Pairs
 where
