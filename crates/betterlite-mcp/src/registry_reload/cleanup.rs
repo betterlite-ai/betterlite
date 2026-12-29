@@ -17,7 +17,12 @@ use crate::server_utils::prefixes::{get_server_prefix, iter_known_server_prefixe
 
 // LiteLLM's _cleanup_server_tool_routing_artifacts and _owned_mapping_values, on a trait because the workspace denies multiple_inherent_impl
 pub trait ToolRoutingCleanup {
-    fn reload_and_prune_owners(&self) -> impl Future<Output = Result<(), MutationError>> + Send;
+    fn reload_and_cleanup(&self) -> impl Future<Output = Result<(), MutationError>> + Send;
+
+    // Startup and periodic refresh still use the original public entry point.
+    fn reload_and_prune_owners(&self) -> impl Future<Output = Result<(), MutationError>> + Send {
+        self.reload_and_cleanup()
+    }
 
     fn cleanup_tool_routing_artifacts(&self, server: &MCPServer);
 
@@ -40,7 +45,7 @@ where
     X: CacheInvalidator,
     U: Resolve,
 {
-    async fn reload_and_prune_owners(&self) -> Result<(), MutationError> {
+    async fn reload_and_cleanup(&self) -> Result<(), MutationError> {
         let mut stale: BTreeSet<_> = self
             .registry
             .read()
