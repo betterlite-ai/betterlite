@@ -4,6 +4,7 @@ mod probes;
 
 use std::collections::VecDeque;
 use std::pin::pin;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -495,7 +496,7 @@ async fn live_cluster_pool_validation_precedes_async_client_reads() {
 #[tokio::test]
 async fn live_single_use_seed_keeps_the_discovered_sync_owner() {
     let (mut tasks, port) = working_cluster().await;
-    let bootstrap = single_use_seed(&mut tasks).await;
+    let (bootstrap, owner) = single_use_seed(&mut tasks).await;
     let seed = seeds(bootstrap.local_addr().unwrap().port());
     let active = seeds(port);
     let last = Some(active.as_str());
@@ -511,9 +512,11 @@ async fn live_single_use_seed_keeps_the_discovered_sync_owner() {
     assert_eq!(cache.redis_major_version, 8);
     assert!(failures.0.lock().unwrap().is_empty());
     assert!(cache.admin.ping(None).await.unwrap());
+    let before = owner.load(Ordering::SeqCst);
     let mut workers = JoinSet::new();
     workers.spawn_blocking(move || cache.admin.sync_ping(None));
     assert!(workers.join_next().await.unwrap().unwrap().unwrap());
+    assert!(owner.load(Ordering::SeqCst) > before);
     assert!(bootstrap.accept().now_or_never().is_none());
     assert_eq!(
         reader.reads.lock().unwrap().as_slice(),

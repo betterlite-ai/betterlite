@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use betterlite_redis::redis_client_reuse::transport::RedisTransport;
@@ -43,6 +44,7 @@ pub(super) async fn stall_startup_pings(listener: &TcpListener) {
 
 struct Session {
     frames: Framed<TcpStream, ValueCodec>,
+    pings: Arc<AtomicUsize>,
     slots: String,
     info_delay: Duration,
     discovery: Duration,
@@ -60,10 +62,12 @@ pub(super) async fn redis_node(
     port
 }
 
-pub(super) async fn single_use_seed(tasks: &mut JoinSet<()>) -> Arc<TcpListener> {
+pub(super) async fn single_use_seed(
+    tasks: &mut JoinSet<()>,
+) -> (Arc<TcpListener>, Arc<AtomicUsize>) {
     let owner = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = owner.local_addr().unwrap().port();
-    serve_node(
+    let pings = serve_node(
         tasks,
         owner,
         "-ERR discovery forbidden\r\n".to_owned(),
@@ -73,16 +77,10 @@ pub(super) async fn single_use_seed(tasks: &mut JoinSet<()>) -> Arc<TcpListener>
     let seed = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
     let listener = Arc::clone(&seed);
     tasks.spawn(async move {
-        let (stream, _peer) = listener.accept().await.unwrap();
-        let session = Session {
-            frames: Framed::new(stream, ValueCodec::default()),
-            slots: format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{port}\r\n"),
-            info_delay: Duration::ZERO,
-            discovery: Duration::ZERO,
-        };
-        session.serve().await;
+        let reply = format!("*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{port}\r\n");
+        answer_slots(&listener, &reply).await;
     });
-    seed
+    (seed, pings)
 }
 
 fn serve_node(
@@ -91,13 +89,16 @@ fn serve_node(
     slots: String,
     info_delay: Duration,
     discovery: Duration,
-) {
+) -> Arc<AtomicUsize> {
+    let counter = Arc::<AtomicUsize>::default();
+    let pings = Arc::clone(&counter);
     tasks.spawn(async move {
         let mut sessions = JoinSet::new();
         while let Ok((stream, _peer)) = listener.accept().await {
             let session = Session {
                 frames: Framed::new(stream, ValueCodec::default()),
                 slots: slots.clone(),
+                pings: Arc::clone(&pings),
                 info_delay,
                 discovery,
             };
@@ -105,6 +106,7 @@ fn serve_node(
         }
         sessions.shutdown().await;
     });
+    counter
 }
 
 impl Session {
@@ -114,6 +116,7 @@ impl Session {
             let args = from_redis_value::<Vec<String>>(frame).unwrap();
             let reply = match args[0].as_str() {
                 "PING" => {
+                    self.pings.fetch_add(1, Ordering::SeqCst);
                     sleep(self.discovery).await;
                     b"+PONG\r\n".as_slice()
                 }
@@ -151,8 +154,8 @@ pub(super) async fn fill_store(transport: &RedisTransport) {
     }
 }
 
-pub(super) async fn answer_empty_slots(listener: TcpListener, retries: &mut JoinSet<()>) {
-    let mut session = await_command(&listener, "PING").await;
+async fn answer_slots(listener: &TcpListener, reply: &str) {
+    let mut session = await_command(listener, "PING").await;
     loop {
         session.send(b"+PONG\r\n".to_vec()).await.unwrap();
         let frame = session.next().await.unwrap().unwrap();
@@ -163,8 +166,12 @@ pub(super) async fn answer_empty_slots(listener: TcpListener, retries: &mut Join
         assert_eq!(args, ["CLUSTER", "SLOTS"]);
         break;
     }
+    session.send(reply.as_bytes().to_vec()).await.unwrap();
+}
+
+pub(super) async fn answer_empty_slots(listener: TcpListener, retries: &mut JoinSet<()>) {
     // redis-rs reconnects to its original seed when a command has no primary to route to.
     let empty = "*0\r\n".to_owned();
-    session.send(empty.as_bytes().to_vec()).await.unwrap();
+    answer_slots(&listener, &empty).await;
     serve_node(retries, listener, empty, Duration::ZERO, Duration::ZERO);
 }
