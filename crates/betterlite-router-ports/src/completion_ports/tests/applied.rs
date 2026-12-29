@@ -3,9 +3,11 @@ use std::future::ready;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use betterlite_config::sections::Section as _;
 use betterlite_config::sections::deployment_catalog::GroupAlias;
 use betterlite_config::sections::fallback_plans::chains::FallbackTarget;
 use betterlite_config::sections::routing_groups::RoutingGroupsSettings;
+use betterlite_config::sections::routing_timeouts::Raw as RawTimeouts;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_config::types::RoutingStrategy;
 use betterlite_error::error::ErrorClass;
@@ -15,6 +17,8 @@ use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::router_core::error::RoutingError;
 use betterlite_router::router_core::services::{CoolingDeploymentsFuture, RouteServices};
 use betterlite_router::router_runtime_settings::applied::AppliedSettings;
+use betterlite_router::routing_timeouts::global::GlobalRequestTimeout;
+use betterlite_router::routing_timeouts::plan::{RouterTimeoutSources, resolve_router_timeouts};
 use betterlite_router::routing_timeouts::seconds::Seconds as TimeoutSeconds;
 use betterlite_router::static_eligibility::error::EligibilityError;
 use betterlite_router::static_eligibility::rpm::RateLimited;
@@ -200,21 +204,38 @@ fn completion_timeouts_keep_startup_values_without_a_router() {
     assert!(effective.stream_timeout.is_none());
 }
 
+fn configured_walk(router: &mut Arc<ProxyRouter>, config: &str) -> FallbacksAdapter {
+    let raw: RawTimeouts = serde_json::from_str(config).unwrap();
+    let settings = raw.convert(&BTreeMap::<String, String>::new()).unwrap();
+    let sources = RouterTimeoutSources {
+        timeout: settings.router.timeout.map(TimeoutSeconds),
+        stream_timeout: settings.router.stream_timeout.map(TimeoutSeconds),
+        default_stream_timeout: settings.router.default_stream_timeout.map(TimeoutSeconds),
+    };
+    let global = GlobalRequestTimeout {
+        seconds: TimeoutSeconds(settings.global.seconds),
+        explicitly_set: settings.global.explicitly_set,
+    };
+    Arc::get_mut(router).unwrap().settings.timeout = settings.router.timeout;
+    let mut walk = cooled_walk(Arc::clone(router), Arc::new(Services));
+    Arc::get_mut(&mut walk.config).unwrap().timeouts = resolve_router_timeouts(&sources, global);
+    walk
+}
+
 #[rstest]
-#[case::implicit(None, &[], false)]
-#[case::startup(Some(6000.0_f64), &[], true)]
-#[case::runtime(None, &[("timeout", "6000")], true)]
+#[case::implicit("{}", &[], false)]
+#[case::startup(r#"{"router_settings":{"timeout":6000}}"#, &[], true)]
+#[case::runtime("{}", &[("timeout", "6000")], true)]
+#[case::global(r#"{"litellm_settings":{"request_timeout":6000}}"#, &[], true)]
 #[tokio::test]
 async fn only_implicit_package_timeout_is_omitted(
-    #[case] initial: Option<f64>,
+    #[case] config: &str,
     #[case] applied: &[(&str, &str)],
     #[case] expected: bool,
 ) {
     let mut router = two_deployments();
-    Arc::get_mut(&mut router).unwrap().settings.timeout = initial;
+    let walk = configured_walk(&mut router, config);
     install_applied(&router, applied);
-    let mut walk = cooled_walk(Arc::clone(&router), Arc::new(Services));
-    Arc::get_mut(&mut walk.config).unwrap().timeouts.timeout = TimeoutSeconds(6000.0_f64);
     let target = Arc::new(Target::default());
     let gateway = completion(
         router,
@@ -222,6 +243,7 @@ async fn only_implicit_package_timeout_is_omitted(
         Arc::new(walk),
         Arc::new(UnmanagedPrompts),
     );
+    assert!(gateway.settings.default_litellm_params.is_empty());
     let request = chat_request("chat");
     gateway
         .completion(request.clone(), None, None)
