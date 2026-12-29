@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::sections::settings::JsonValue;
@@ -159,7 +159,9 @@ impl Calls {
     {
         let input = serde_path_to_error::deserialize(JsonValue::Object(fields))
             .map_err(|error| rejected(error.to_string()))?;
-        Ok((input, AttemptLog::take(&self.logging)))
+        let slot = &self.logging;
+        let held = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        Ok((input, AttemptLog { slot, held }))
     }
 
     pub(super) fn env(&self) -> PrePostEnv<'_> {

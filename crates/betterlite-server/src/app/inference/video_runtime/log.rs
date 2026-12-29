@@ -6,16 +6,11 @@ use betterlite_logging::logging_state::LoggingState;
 
 // Each attempt borrows the one pre-call log and returns it even if the future is cancelled.
 pub(crate) struct AttemptLog<'call> {
-    slot: &'call Mutex<Option<Box<LoggingState>>>,
-    held: Option<Box<LoggingState>>,
+    pub(crate) slot: &'call Mutex<Option<Box<LoggingState>>>,
+    pub(crate) held: Option<Box<LoggingState>>,
 }
 
-impl<'call> AttemptLog<'call> {
-    pub(crate) fn take(slot: &'call Mutex<Option<Box<LoggingState>>>) -> Self {
-        let held = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
-        Self { slot, held }
-    }
-
+impl AttemptLog<'_> {
     pub(crate) fn state(&mut self) -> Result<&mut LoggingState, VideoRouterError> {
         self.held
             .as_deref_mut()

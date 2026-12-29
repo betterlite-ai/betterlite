@@ -12,9 +12,9 @@ use betterlite_core::api::video_generation_call::handler::TransportGenerationHan
 use betterlite_core::api::video_generation_call::providers::{
     VideoGenerationConfig, VideoGenerationProviders, openai_video_params,
 };
-use betterlite_core::api::video_records::{
-    VideoCreateOptionalRequestParams as Options, VideoObject,
-};
+// ast-grep-ignore: no-long-names - shared generation options type
+use betterlite_core::api::video_records::VideoCreateOptionalRequestParams as Options;
+use betterlite_core::api::video_records::VideoObject;
 use betterlite_core::api::video_router_calls::calls::VideoRouterError;
 use betterlite_core::api::video_router_calls::types::{VideoCallArgs, VideoUpload};
 use betterlite_core::api::video_selection::VideoConfigTag;
@@ -236,6 +236,7 @@ impl VideoHttpConfig for Studio<'_> {
         Ok((transcode(&form.body)?, Vec::new(), form.url))
     }
 
+    // ast-grep-ignore: no-long-names - required by VideoHttpConfig
     fn transform_video_create_response(
         &self,
         model: &str,
@@ -252,6 +253,7 @@ impl VideoHttpConfig for Studio<'_> {
         Ok(transcode(&record)?)
     }
 
+    // ast-grep-ignore: no-long-names - required by VideoHttpConfig
     fn transform_video_content_request(
         &self,
         _video_id: &str,
@@ -261,6 +263,7 @@ impl VideoHttpConfig for Studio<'_> {
         Err(Failure::Lookup)
     }
 
+    // ast-grep-ignore: no-long-names - required by VideoHttpConfig
     fn transform_video_content_response(
         &self,
         response: &UpstreamResponse,

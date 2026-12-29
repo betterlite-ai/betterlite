@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
 use betterlite_config::{sections::settings::JsonValue, tls::TlsPolicy};
@@ -124,7 +124,9 @@ impl Calls {
         let mut clients = HttpClients::new(tls, Arc::clone(&shared.client.policy));
         let mut env = logging_env(&self.server.executor.redactor, &TracingSink);
         env.now = self.server.virtual_key_auth.clock.now().fixed_offset();
-        let mut lease = AttemptLog::take(&self.logging);
+        let slot = &self.logging;
+        let held = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+        let mut lease = AttemptLog { slot, held };
         let state = lease.state()?;
         let mut transport =
             CharacterTransport::with_generated_boundary(provider, &mut clients, state, &env);
