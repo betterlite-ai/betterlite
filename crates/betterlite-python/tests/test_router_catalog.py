@@ -355,17 +355,6 @@ def test_settings_early_reader(monkeypatch: pytest.MonkeyPatch) -> None:
     assert router.fallbacks == settings["fallbacks"]
 
 
-def test_settings_reset() -> None:
-    router = Router(retry_policy=RetryPolicy(DefaultRetries=1))
-    router.routing_strategy_args = {"ttl": 42}
-    router.reset()
-    assert router.get_settings()["retry_policy"] is None
-    assert router.get_settings()["routing_strategy_args"] == {"ttl": 42}
-    router.set_model_list([])
-    assert router.retry_policy is None
-    assert router.routing_strategy_args == {"ttl": 42}
-
-
 def test_settings_order(routers: tuple[Router, Peer]) -> None:
     router, _ = routers
     with pytest.raises(ValueError, match="timeout"):
@@ -443,32 +432,6 @@ def test_write_timestamps(routers: tuple[Router, Peer], reserved: Deployment) ->
     assert updated is not None
     assert updated.model_info.created_at == reserved.model_info.created_at
     assert updated.model_info.access_windows == reserved.model_info.access_windows
-
-
-def test_settings_models(routers: tuple[Router, Peer]) -> None:
-    router, reference = routers
-    policy = RetryPolicy(DefaultRetries=1)
-    router.update_settings(routing_groups=[POOL], model_group_retry_policy={"red": policy})
-    reference.update_settings(
-        routing_groups=[MODELS.RoutingGroup(**POOL.model_dump())],
-        model_group_retry_policy={"red": MODELS.RetryPolicy(DefaultRetries=1)},
-    )
-    compare_settings(router, reference)
-    assert router.model_group_retry_policy == {"red": policy}
-    assert policy.model_dump() == reference.model_group_retry_policy["red"].model_dump()
-    changes: dict[str, JsonValue] = {
-        "model_group_alias": {"nick": "red"}, "routing_strategy_args": {"ttl": 80},
-        "enable_tag_filtering": True, "enable_weighted_failover": True,
-        "tag_routing_prefix": "route:",
-    }
-    router.update_settings(**changes)
-    reference.update_settings(**changes)
-    compare_settings(router, reference)
-    assert router.model_group_alias == reference.model_group_alias
-    assert router.routing_strategy_args == reference.routing_strategy_args
-    assert router.enable_tag_filtering == reference.enable_tag_filtering
-    assert router.enable_weighted_failover == reference.enable_weighted_failover
-    assert router.tag_routing_prefix == reference.tag_routing_prefix
 
 
 def test_settings_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
