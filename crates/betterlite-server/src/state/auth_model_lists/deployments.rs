@@ -3,18 +3,13 @@ use std::sync::Arc;
 use betterlite_auth::auth_model_lists::parameters::ModelParameters;
 use betterlite_auth::auth_model_lists::wildcard::{DeploymentLookup, WildcardError};
 use betterlite_models::available_models::parameters::LiteLlmParams;
-use betterlite_models::decisions::Json;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::deployment_identity::params::litellm_params;
-use betterlite_router::routing_baselines::digest::canonical_sha256;
 use betterlite_router_ports::proxy_router::indexes::RouterIndexes;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use secrecy::SecretString;
 
+use crate::model_list::discovery::identity::{ROW_FINGERPRINT, row_parameters};
 use crate::proxy_router::handle::RouterHandle;
-
-// ModelParameters exposes individual text fields only, so carry the full row identity through expansion on the private listing copy.
-const ROW_FINGERPRINT: &str = "_betterlite_listing_fingerprint";
 
 // Group info lists internal names, while /models lists the names visible to callers.
 pub(crate) enum CatalogView {
@@ -63,22 +58,10 @@ impl DeploymentLookup for RouterListing {
             .lookup
             .get_model_list(Some(model), team_id)
             .map_err(|_error| WildcardError::Lookup)?;
-        let mut rows = Vec::with_capacity(specs.len());
-        for spec in specs {
-            // Router storage omits nulls. Reconstruct LiteLLM_Params so missing flags regain their defaults.
-            let mut fields =
-                litellm_params(&spec.litellm_params).map_err(|_error| WildcardError::Lookup)?;
-            // The hydrated API key contributes its own digest at the provider boundary.
-            let identity = fields
-                .iter()
-                .filter(|(name, _)| name.as_str() != "api_key")
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .collect();
-            let fingerprint = canonical_sha256(&Json::Object(identity));
-            fields.insert(ROW_FINGERPRINT.to_owned(), Json::Text(fingerprint));
-            rows.push(ModelParameters::parse(&fields)?);
-        }
-        Ok(rows)
+        specs
+            .into_iter()
+            .map(|spec| row_parameters(spec.litellm_params))
+            .collect()
     }
 }
 
