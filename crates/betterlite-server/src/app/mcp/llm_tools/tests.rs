@@ -704,11 +704,14 @@ async fn mixed_toolset_and_direct() {
         Some(vec![String::from("echo")])
     );
     let key = caller(
-        r#"{"user_id":"member","object_permission":{"object_permission_id":"own","mcp_servers":["beta-id"],"mcp_tool_permissions":{"beta-id":["read"]}}}"#,
+        r#"{"user_id":"member","object_permission":{"object_permission_id":"own","mcp_servers":["beta-id","other-id"],"mcp_tool_permissions":{"beta-id":["read"],"other-id":["read"]}}}"#,
     );
     let merged = effective(&services, Some(&key), input.permissions)
         .await
         .unwrap();
+    let grants = serde_json::to_value(&merged).unwrap();
+    let permissions = &grants["object_permission"]["mcp_tool_permissions"];
+    assert!(permissions.get("other-id").is_none());
     assert_eq!(
         access.tools(beta, merged.as_ref()).await.unwrap(),
         Some(vec![String::from("echo"), String::from("read")])

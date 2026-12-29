@@ -145,8 +145,10 @@ where
         Box::pin(services.model_tools(&request, Disabled)).await
     }
     .inspect_err(|error| {
-        if let OperationsError::Scope(Denial::Forbidden { detail }) = error {
-            let _first = adapter.denied.set(detail.clone());
+        if let Some(denied) = &adapter.denied
+            && let OperationsError::Scope(Denial::Forbidden { detail }) = error
+        {
+            let _first = denied.set(detail.clone());
         }
     })?;
     Ok(serde_json::from_value(serde_json::to_value(result)?)?)
@@ -154,19 +156,18 @@ where
 
 impl From<ListingError> for CompletionCallError {
     fn from(error: ListingError) -> Self {
-        match error {
-            ListingError::Operations(OperationsError::Scope(Denial::Forbidden { detail })) => {
-                Self::Dispatch(DispatchError::Rejected {
-                    status: 403,
-                    error_type: "permission_error".to_owned(),
-                    param: None,
-                    code: "403".to_owned(),
-                    message: detail.error,
-                })
-            }
-            other => Self::Conversion {
-                message: other.to_string(),
-            },
-        }
+        let ListingError::Operations(OperationsError::Scope(Denial::Forbidden { detail })) = error
+        else {
+            return Self::Conversion {
+                message: error.to_string(),
+            };
+        };
+        Self::Dispatch(DispatchError::Rejected {
+            status: 403,
+            error_type: "permission_error".to_owned(),
+            param: None,
+            code: "403".to_owned(),
+            message: detail.error,
+        })
     }
 }

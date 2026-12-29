@@ -4,10 +4,7 @@ use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::responses_mcp_execute::Settings;
 use betterlite_core::api::{
     api_boundaries::ApiLimits,
-    chat_mcp_plans::{
-        ChatMcpPlanError,
-        records::{ChatMcpPlansInput, ChatMcpPlansResult},
-    },
+    chat_mcp_plans::{ChatMcpPlanError, records::ChatMcpPlansResult},
     responses_mcp_discovery::{
         McpToolListing as Listing, error::ResponsesMcpDiscoveryError as DiscoveryError,
         records::DiscoverySettings,
@@ -142,35 +139,20 @@ impl GatewayRuntime {
     }
 }
 
-fn input_for(
-    call: &PreparedCall,
-    caller: Option<&GatewayCaller>,
-) -> Result<ChatMcpPlansInput<Json>, CompletionCallError> {
-    let mut input = convert::plan_input(call)?;
-    if let Some(gateway) = caller {
-        input.request.user_api_key_auth = gateway
-            .key
-            .as_ref()
-            .map(|_| Json::Object(RequestMap::new()));
-    }
-    Ok(input)
-}
-
 pub fn gateway_context(
     plan: &ChatMcpPlansResult<Json>,
     caller: GatewayCaller,
 ) -> Result<CallContext, serde_json::Error> {
     let mut context = execute_context(plan);
-    context.call_id = plan
-        .discovery
-        .as_ref()
-        .and_then(|found| found.context.litellm_call_id.clone());
+    context.call_id = None;
     context.proxy_logging = true;
     context.key_header_name = caller.key_header;
     context.upstream_header_names = caller.credentials;
     if let Some(discovery) = &plan.discovery {
+        let source = &discovery.context;
+        context.call_id.clone_from(&source.litellm_call_id);
         context.guardrail_context =
-            serde_json::from_value(serde_json::to_value(&discovery.context.guardrail_context)?)?;
+            serde_json::from_value(serde_json::to_value(&source.guardrail_context)?)?;
     }
     if let Some(key) = caller.key {
         context.principal = serde_json::from_value(serde_json::to_value(&key)?)?;

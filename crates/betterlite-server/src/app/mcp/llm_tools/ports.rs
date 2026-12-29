@@ -1,7 +1,5 @@
-use super::{
-    McpLlmTools,
-    listing::{self, ListingError},
-};
+use super::listing::ListingError;
+use super::{McpLlmTools, listing};
 use crate::app::mcp::identity::access::registry::union;
 use async_trait::async_trait;
 use betterlite_auth::resolved_key::auth::user_api_key_has_admin_view;

@@ -93,7 +93,7 @@ impl McpLlmTools<Json> {
     async fn runner(
         &mut self,
         timeout: Duration,
-    ) -> Result<(PortRunner<Self>, GatewayCaller), ChatFailure> {
+    ) -> Result<(PortRunner<Self>, GatewayCaller), DispatchError> {
         let area = self.area().map_err(failure)?;
         self.snapshot(&area).await;
         let caller = GatewayCaller {
@@ -114,11 +114,7 @@ type Outcome = Result<CallOutcome, CompletionCallError>;
 #[async_trait]
 impl McpLoopRunner for McpLlmTools<Json> {
     async fn run(&self, call: &PreparedCall, target: &dyn CallTarget, _: bool) -> Outcome {
-        let mut ports = self.clone();
-        let (runner, caller) = ports
-            .runner(self.timeout)
-            .await
-            .map_err(DispatchError::from)?;
+        let (runner, caller) = self.clone().runner(self.timeout).await?;
         Box::pin(runner.execute(call, target, Some(caller))).await
     }
 }

@@ -273,11 +273,11 @@ async fn assert_chat_exchange(app: Router, streaming: bool) {
 #[tokio::test]
 async fn mcp_execution_identity() {
     use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
+    use betterlite_auth::resolved_key::credential::safe_hash_api_key;
     use betterlite_core::api::responses_create::call::ResponsesCreateCall;
     use serde_json::json;
 
     let mut provider = continuation_for("127.0.0.1:8000".parse().unwrap()).provider;
-    use betterlite_auth::resolved_key::credential::safe_hash_api_key;
     let fields = serde_json::from_value(json!({
         "project_id":"science","project_alias":"research","key_alias":"lab",
         "user_id":"member","team_id":"ops","end_user_id":"customer",
