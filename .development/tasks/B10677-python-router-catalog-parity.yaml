@@ -34,6 +34,10 @@ description: |-
   fallback test under the same catalog_ test filter.
 scope:
   paths:
+    - "crates/betterlite-python/python/betterlite/types/router.py"
+    - "crates/betterlite-python/python/betterlite/_router/settings.py"
+    - "crates/betterlite-python/python/betterlite/_router/__init__.py"
+    - "crates/betterlite-python/python/betterlite/_router/endpoint_table.py"
     - "crates/betterlite-python/pyrightconfig.json"
     - crates/betterlite-python/src/router_call/catalog/selection.rs
     - crates/betterlite-python/src/router_call/catalog/request.rs
