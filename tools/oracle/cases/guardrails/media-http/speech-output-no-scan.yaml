@@ -1,4 +1,4 @@
-# With a default post-call guardrail, both aliases should send only the speech provider request.
+# The deployment selects the post-call guardrail, but binary audio has no text to scan.
 kind: http_scenario
 name: guardrails-media-http-speech-output-no-scan
 config: |-
@@ -8,6 +8,7 @@ config: |-
         model: openai/tts-1
         api_key: sk-upstream
         api_base: "{{upstream}}/v1"
+        guardrails: [speech-output]
   guardrails:
     - guardrail_name: speech-output
       litellm_params:
