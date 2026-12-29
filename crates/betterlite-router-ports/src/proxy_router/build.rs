@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::sections::routing_groups::RoutingGroupSettings;
 use betterlite_core::cost::completion::lookup::{
@@ -12,7 +12,6 @@ use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL
 use betterlite_models::model_registration::{JsonObject, ModelCostEntries, ModelRegistry};
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::resolution::inferred::inferred_provider;
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -34,9 +33,10 @@ use serde_json::Number;
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 
-use super::construction::build_catalog;
+use super::construction::{RouterCosts, build_catalog, registered_cost_map};
 use super::error::ProxyRouterError;
 use super::indexes::RouterIndexes;
+use super::known_models;
 use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
 use super::parts::RouterParts;
 use super::router::{InferredProvider, ProxyRouter, RouterSources};
@@ -148,12 +148,10 @@ pub(super) fn seeded_registry(
         .iter()
         .map(|(key, entry)| Ok((key.clone(), serde_json::from_str(entry.get())?)))
         .collect::<Result<JsonObject, serde_json::Error>>()?;
-    let mut provider_sets = ProviderModelSets::default();
-    provider_sets.add_known_models(&snapshot.catalog);
     Ok(ModelRegistry {
         model_cost,
         runtime_registered,
-        provider_sets,
+        provider_sets: known_models(&snapshot.catalog),
         keys: ModelCostKeys::default(),
         live_replay: None,
     })
@@ -177,10 +175,13 @@ fn model_cost_lookup(sources: RouterSources, parts: &RouterParts) -> ModelCostLo
 }
 
 // litellm's inferred_provider behind the wildcard lookup's closure.
-pub(super) fn inferred_names(lookup: Arc<ModelCostLookup>) -> InferredProvider {
+pub(super) fn inferred_names(
+    lookup: Arc<ModelCostLookup>,
+    costs: Arc<RwLock<Arc<RouterCosts>>>,
+) -> InferredProvider {
     Box::new(move |model: &str| {
-        let cost_snapshot = lookup.model_cost.load();
-        let resolution = lookup.resolution(&cost_snapshot);
+        let installed = Arc::clone(&costs.read().unwrap_or_else(PoisonError::into_inner));
+        let resolution = installed.resolution(&lookup, model);
         inferred_provider(model, &resolution).map(|provider| provider.slug().to_owned())
     })
 }
@@ -194,7 +195,7 @@ pub(super) fn hf_client() -> HfConfigClient<NoHfConfig> {
 
 // One snapshot supplies both provider admission and every deployment price at construction.
 pub(super) struct Tables {
-    pub(super) snapshot: Arc<CatalogSnapshot>,
+    pub(super) costs: Arc<RouterCosts>,
     pub(super) catalog: Arc<DeploymentCatalog>,
     pub(super) lookup: Arc<ModelCostLookup>,
     pub(super) hf: HfConfigClient<NoHfConfig>,
@@ -230,7 +231,7 @@ impl Tables {
                 routing_groups: routing_group_index(parts, &known)?,
             },
             discovery: DiscoveryCache::for_deployments(catalog.models.len()),
-            snapshot,
+            costs: registered_cost_map(&registry, snapshot, &BTreeMap::new(), &catalog)?,
             catalog,
             lookup,
             registry,

@@ -12,9 +12,12 @@ use betterlite_router::deployment_identity::construct::{
     Construction, create_deployment, ignore_or_raise,
 };
 use betterlite_router::deployment_identity::error::DeploymentError;
+use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_pricing::PricingInputs;
+use betterlite_router::deployment_pricing::deployment::Deployment;
 use betterlite_router::deployment_pricing::error::DeploymentPricingError;
-use betterlite_router::deployment_pricing::register::register_deployment_pricing;
+use betterlite_router::deployment_pricing::payload::deployment_cost_payload;
+use betterlite_router::deployment_pricing::register::register_in_cost_map;
 use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
 use betterlite_router::strategy_router_kind::classify_strategy_router_model;
 use futures_util::FutureExt as _;
@@ -25,8 +28,12 @@ use super::construction::{
     ConfigPolicy, NO_FETCH, NoFetch, NoFetchError, RouterCosts, registered_cost_map,
 };
 use super::error::ProxyRouterError;
-use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
+use super::model_info::{
+    PriceLookup, RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot,
+};
+use super::parameters::provider_catalog;
 use super::router::ProxyRouter;
+use super::{Memberships, memberships};
 
 type UpdateError = CatalogError<NoFetchError>;
 type Environment<'call, 'resolution> =
@@ -43,21 +50,32 @@ pub(super) fn follow_snapshot(
         .catalog
         .write()
         .unwrap_or_else(PoisonError::into_inner);
+    let current = router.costs();
+    let history = memberships(
+        &current.history,
+        &next.provider_sets.sets,
+        &snapshot.catalog,
+        &published,
+        registry,
+    );
+    let providers = provider_catalog(&snapshot.catalog, &history);
+    let mut resolution = router.lookup.resolution(snapshot);
+    resolution.catalog = &providers;
     let live = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
     let lookup = RouterModelInfo {
         cost_map: &snapshot.cost_map,
-        resolution: &router.lookup.resolution(snapshot),
+        resolution: &resolution,
         hf: &router.hf,
         snapshot: &live,
         // A reload cannot wait on a self-hosted metadata request while it holds the registry lock.
         metadata: &RouterMetadata::CostMapOnly,
     };
     let mut catalog = Arc::clone(&published);
-    let replay = rebuild(router, &mut next, &mut catalog, &lookup);
+    let replay = rebuild(router, &mut next, &mut catalog, &lookup, &history);
     replay
         .now_or_never()
         .ok_or(ProxyRouterError::ConstructionPending)??;
-    let costs = registered_cost_map(&next, Arc::new(snapshot.clone()))?;
+    let costs = registered_cost_map(&next, Arc::new(snapshot.clone()), &history, &catalog)?;
     publish_costs(router, costs, live);
     if !Arc::ptr_eq(&catalog, &published) {
         update_indexes(router, &catalog);
@@ -101,6 +119,7 @@ async fn rebuild(
     registry: &mut ModelRegistry,
     catalog: &mut Arc<DeploymentCatalog>,
     lookup: &RouterModelInfo<'_, '_>,
+    history: &Memberships,
 ) -> Result<(), UpdateError> {
     let environment = RegistrationEnvironment {
         lookup,
@@ -128,7 +147,34 @@ async fn rebuild(
         };
         retry(Arc::make_mut(catalog), &mut construction).await?;
     }
-    reapply(registry, &environment, catalog, &pricing).await
+    reapply(registry, &environment, catalog, &pricing, history).await
+}
+
+async fn replay_price(
+    registry: &mut ModelRegistry,
+    environment: &Environment<'_, '_>,
+    pricing: &PricingInputs,
+    spec: &DeploymentSpec,
+    history: &Memberships,
+) -> Result<(), DeploymentPricingError<NoFetchError>> {
+    let target = Deployment::read(&spec.litellm_params, &spec.model_info)?.target;
+    let lookup = PriceLookup {
+        info: environment.lookup,
+        history,
+        provider: target.custom_llm_provider,
+    };
+    // BackendSource otherwise folds the declaration into both backend names before lookup.
+    let mut unprefixed;
+    let params = if lookup.provider.is_some() {
+        unprefixed = spec.litellm_params.clone();
+        unprefixed.shift_remove("custom_llm_provider");
+        &unprefixed
+    } else {
+        &spec.litellm_params
+    };
+    let payload =
+        deployment_cost_payload(params, &spec.model_info, registry, &lookup, pricing).await?;
+    register_in_cost_map(registry, environment, pricing, &target, &payload).await
 }
 
 async fn reapply(
@@ -136,17 +182,11 @@ async fn reapply(
     environment: &Environment<'_, '_>,
     catalog: &DeploymentCatalog,
     pricing: &PricingInputs,
+    history: &Memberships,
 ) -> Result<(), UpdateError> {
     // An ID can itself be another deployment's backend key. Keep each pair in catalog order.
     for spec in &catalog.models {
-        let registered = register_deployment_pricing(
-            registry,
-            &spec.litellm_params,
-            &spec.model_info,
-            environment,
-            pricing,
-        )
-        .await;
+        let registered = replay_price(registry, environment, pricing, spec, history).await;
         match registered {
             Ok(()) => {}
             Err(DeploymentPricingError::Read(error)) => {

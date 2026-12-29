@@ -49,7 +49,7 @@ pub struct ProxyRouter {
     pub access_groups: AccessGroups,
     pub discovery: DiscoveryCache,
     pub registry: Mutex<ModelRegistry>,
-    pub cost_map: RwLock<Arc<RouterCosts>>,
+    pub cost_map: Arc<RwLock<Arc<RouterCosts>>>,
     // The SDK's fixed router borrows this initial view directly. Live group reads take costs().
     pub fast_mode: Arc<RawCatalog>,
     pub environment: Option<String>,
@@ -113,7 +113,7 @@ impl ProxyRouter {
         RouterSources: From<Sources>,
     {
         let tables = Tables::load(&parts, RouterSources::from(sources), &metadata)?;
-        let costs = registered_cost_map(&tables.registry, Arc::clone(&tables.snapshot))?;
+        let cost_map = Arc::new(RwLock::new(Arc::clone(&tables.costs)));
         Ok(Self {
             catalog: RwLock::new(tables.catalog),
             indexes: RwLock::new(Arc::new(tables.indexes)),
@@ -121,14 +121,14 @@ impl ProxyRouter {
             access_groups: AccessGroups::default(),
             discovery: tables.discovery,
             registry: Mutex::new(tables.registry),
-            fast_mode: Arc::clone(&costs.fast_mode),
+            fast_mode: Arc::clone(&tables.costs.fast_mode),
             timezones: parts.timezones,
             environment: parts.construction.environment,
             ptu_cost_attribution: parts.construction.ptu_cost_attribution,
-            inferred: inferred_names(Arc::clone(&tables.lookup)),
-            cost_map: RwLock::new(costs),
+            inferred: inferred_names(Arc::clone(&tables.lookup), Arc::clone(&cost_map)),
+            cost_map,
             lookup: tables.lookup,
-            lookup_snapshot: tables.snapshot,
+            lookup_snapshot: Arc::clone(&tables.costs.snapshot),
             hf: tables.hf,
             metadata,
             live_cost: RwLock::new(Arc::new(tables.live)),
@@ -251,8 +251,10 @@ impl ProxyRouter {
     }
 
     pub fn refresh_cost_map(&self, registry: &ModelRegistry) -> Result<(), ProxyRouterError> {
-        let snapshot = Arc::clone(&self.costs().snapshot);
-        let rebuilt = registered_cost_map(registry, snapshot)?;
+        let current = self.costs();
+        let snapshot = Arc::clone(&current.snapshot);
+        let catalog = self.catalog_snapshot();
+        let rebuilt = registered_cost_map(registry, snapshot, &current.history, &catalog)?;
         *self
             .cost_map
             .write()

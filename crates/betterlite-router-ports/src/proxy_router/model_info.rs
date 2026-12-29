@@ -22,7 +22,9 @@ use betterlite_router::deployment_model_info::metadata::{
 };
 use futures_util::FutureExt as _;
 
+use super::Memberships;
 use super::construction::RouterCosts;
+use super::parameters::plain_cohere;
 use super::router::ProxyRouter;
 use live_snapshot::LiveCostSnapshot;
 use record::{RecordTables, full_model_info};
@@ -73,6 +75,12 @@ pub(super) struct RouterModelInfo<'call, 'resolution> {
     pub(super) metadata: &'call RouterMetadata,
 }
 
+pub(super) struct PriceLookup<'call, 'resolution> {
+    pub(super) info: &'call RouterModelInfo<'call, 'resolution>,
+    pub(super) history: &'call Memberships,
+    pub(super) provider: Option<&'call str>,
+}
+
 impl ModelInfoLookup for RouterModelInfo<'_, '_> {
     async fn get_model_info(
         &self,
@@ -80,15 +88,32 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
         model_cost: &JsonObject,
         keys: &mut ModelCostKeys,
     ) -> Option<JsonObject> {
+        self.price(model, None, model_cost, keys).await
+    }
+
+    // registration calls this after every deployment so no record looked up before it is served after
+    fn clear_caches(&self) {
+        self.snapshot.clear_caches();
+    }
+}
+
+impl RouterModelInfo<'_, '_> {
+    async fn price(
+        &self,
+        model: &str,
+        provider: Option<&str>,
+        model_cost: &JsonObject,
+        keys: &mut ModelCostKeys,
+    ) -> Option<JsonObject> {
         keys.lowercase_index = None;
         let request = MetadataRequest {
             model,
-            custom_llm_provider: None,
+            custom_llm_provider: provider,
             api_base: None,
             api_key: None,
         };
         let static_cost =
-            static_cost_entries(model, None, self.resolution, self.cost_map, model_cost);
+            static_cost_entries(model, provider, self.resolution, self.cost_map, model_cost);
         let tables = ModelInfoTables {
             record: RecordTables {
                 cost_map: self.cost_map,
@@ -105,10 +130,23 @@ impl ModelInfoLookup for RouterModelInfo<'_, '_> {
         keys.lowercase_index = None;
         result
     }
+}
 
-    // registration calls this after every deployment so no record looked up before it is served after
+impl ModelInfoLookup for PriceLookup<'_, '_> {
+    async fn get_model_info(
+        &self,
+        model: &str,
+        model_cost: &JsonObject,
+        keys: &mut ModelCostKeys,
+    ) -> Option<JsonObject> {
+        let provider = self
+            .provider
+            .or_else(|| plain_cohere(model, self.history).then_some("cohere"));
+        self.info.price(model, provider, model_cost, keys).await
+    }
+
     fn clear_caches(&self) {
-        self.snapshot.clear_caches();
+        self.info.clear_caches();
     }
 }
 
@@ -153,7 +191,7 @@ impl<'router, 'view> InstalledRouter<'router, 'view> {
     {
         let resolution = self
             .context
-            .get_or_init(|| self.source.router.lookup.resolution(&self.costs.snapshot));
+            .get_or_init(|| self.costs.resolution(&self.source.router.lookup, ""));
         InstalledRouterMetadata {
             snapshot: catalog,
             discovery: self.discovery,
@@ -213,7 +251,7 @@ async fn router_model_info(
         api_base: None,
         api_key: None,
     };
-    let resolution = router.lookup.resolution(&costs.snapshot);
+    let resolution = costs.resolution(&router.lookup, model);
     let static_cost = snapshot.entries.as_deref().unwrap_or(&costs.map.entries);
     let tables = ModelInfoTables {
         record: RecordTables {

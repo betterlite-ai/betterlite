@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::bedrock_model::get_bedrock_base_model;
+use betterlite_core::cost::completion::lookup::CatalogLookup;
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_metadata_resolution::names::{ModelCostMap, VertexModelSets};
 use betterlite_models::model_registration::{
@@ -28,7 +30,9 @@ use uuid::Uuid;
 
 use super::error::ProxyRouterError;
 use super::model_info::RouterModelInfo;
+use super::parameters::{plain_cohere, provider_catalog};
 use super::parts::RouterParts;
+use super::{Memberships, memberships};
 
 // Registration must settle without downloading while the registry is locked.
 #[derive(Debug, thiserror::Error)]
@@ -174,22 +178,51 @@ pub(super) fn build_catalog(
 }
 
 pub struct RouterCosts {
+    pub history: Memberships,
+    pub providers: ModelCatalog,
     pub snapshot: Arc<CatalogSnapshot>,
     pub map: Arc<ModelCostMap>,
     pub fast_mode: Arc<RawCatalog>,
+}
+
+impl RouterCosts {
+    #[must_use]
+    pub fn resolution<'call>(
+        &'call self,
+        lookup: &'call CatalogLookup,
+        model: &str,
+    ) -> ResolutionContext<'call> {
+        let mut context = lookup.resolution(&self.snapshot);
+        if !plain_cohere(model, &self.history) {
+            context.catalog = &self.providers;
+        }
+        context
+    }
 }
 
 // Only inbound maps have a byte limit. Runtime registrations can extend an already validated map.
 pub(super) fn registered_cost_map(
     registry: &ModelRegistry,
     snapshot: Arc<CatalogSnapshot>,
+    previous: &Memberships,
+    catalog: &DeploymentCatalog,
 ) -> Result<Arc<RouterCosts>, ProxyRouterError> {
     let bytes = serde_json::to_vec(&registry.model_cost)?;
     let entries = serde_json::from_slice(&bytes)?;
     let vertex = VertexModelSets::build(&entries);
     let cost_map = ModelCostMap { entries, vertex };
     let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
+    let history = memberships(
+        previous,
+        &registry.provider_sets.sets,
+        &snapshot.catalog,
+        catalog,
+        registry,
+    );
+    let providers = provider_catalog(&snapshot.catalog, &history);
     Ok(Arc::new(RouterCosts {
+        history,
+        providers,
         snapshot,
         map: Arc::new(cost_map),
         fast_mode: Arc::new(fast_mode),
