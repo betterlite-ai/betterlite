@@ -39,6 +39,7 @@ description: |-
   chunk. Explicit false requests neither form of projection.
 scope:
   paths:
+    - "crates/betterlite-python/src/router_call/streams.rs"
     - crates/betterlite-python/src/router_call/endpoints/provider/text_stream.rs
     - crates/betterlite-python/src/router_call/endpoints/provider/text_stream/**
     - crates/betterlite-python/src/router_call/endpoints/provider/response_usage.rs
