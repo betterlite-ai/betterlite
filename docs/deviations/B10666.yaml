@@ -12,7 +12,7 @@ deviations:
   - what: Health probes share the driver's max_connections budget with commands. At capacity, requests wait for a permit.
     why: redis-rs multiplexes requests on each node connection and enforces its own concurrency limit.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L871-L874
-  - what: Cluster discovery can succeed without COMMAND metadata, in RESP2 and RESP3.
+  - what: Cluster discovery can succeed without COMMAND metadata in RESP2 and RESP3. Startup INFO uses a primary selected from the driver topology.
     why: redis-rs routes commands using its internal command table.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/_redis.py#L705
   - what: A successful credential-free HELLO 3 reply is accepted even if its proto field differs from 3.
