@@ -563,33 +563,32 @@ fn settings_retry_policy_rejects_non_integers() {
 #[test]
 fn settings_ptu_ids() {
     use betterlite_router::catalog_updates::entries::deployment_inputs;
-    let settings = r#"{"generated_ids":[null,"","second","python-hash",null],"model_list":[
-        {"model_name":"unused","litellm_params":{"organization":[]},"model_info":{"ptu_count":1}},
+    let settings = r#"{"generated_ids":[null,"org-hash","","second","python-hash",null],"model_list":[
+        {"model_name":"unused","litellm_params":{"organization":[]},"model_info":{"id":null,"ptu_count":1}},
+        {"model_name":"shared","litellm_params":{"organization":["north","south"]}},
         {"model_name":"split","litellm_params":{"organization":[null,"west"]},"model_info":{"id":null,"ptu_count":1}},
         {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"supported_environments":["development"]}},
         {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o"},
-         "model_info":{"id":"python-hash","supported_environments":["production"],
-                       "ptu_count":1,"cost_per_ptu_per_hour":4,"team_id":"tenant",
-                       "ptu_effective_from":"2025-01-01T00:00:00Z"}}]}"#;
+         "model_info":{"id":"python-hash","supported_environments":["production"],"ptu_count":1,
+                       "cost_per_ptu_per_hour":4,"team_id":"tenant","ptu_effective_from":"2025-01-01T00:00:00Z"}}]}"#;
     let env = BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned())]);
     let sdk = settings::parse_with_environment(settings, env).unwrap();
-    assert_eq!(sdk.parts.entries.len(), 4);
-    let gateway = deployment_inputs(&sdk.parts.entries, &sdk.parts.generated_ids[..4]);
-    assert_eq!(gateway[1].model_info["id"], gateway[0].model_info["id"]);
+    assert_eq!(sdk.parts.entries.len(), 5);
+    let gateway = deployment_inputs(&sdk.parts.entries, &sdk.parts.generated_ids[..5]);
+    assert_eq!(gateway[3].model_info["id"], gateway[2].model_info["id"]);
     let inputs = deployment_inputs(&sdk.parts.entries, &sdk.parts.generated_ids);
-    let [first, second, dev, prod] = inputs.first_chunk::<4>().unwrap();
-    assert_eq!(first.model_info.get("id"), Some(&Json::Text(String::new())));
-    assert_eq!(first.litellm_params["organization"], Json::Null);
-    assert_eq!(second.model_info.get("id"), Some(&json(r#""second""#)));
-    assert_eq!(second.litellm_params["organization"], json(r#""west""#));
-    assert_eq!((&first.declared_id, &second.declared_id), (&None, &None));
-    assert_eq!(dev.model_info.get("id"), Some(&json(r#""python-hash""#)));
-    assert_eq!(prod.model_info.get("id"), dev.model_info.get("id"));
-    assert_eq!(dev.declared_id, None);
-    assert_eq!(prod.declared_id.as_deref(), Some("python-hash"));
+    let ids = inputs.iter().map(|row| row.model_info["id"].clone());
+    let expected = json(r#"["org-hash","org-hash","","second","python-hash","python-hash"]"#);
+    assert_eq!(Json::List(ids.collect()), expected);
+    assert_eq!(inputs[0].litellm_params["organization"], json(r#""north""#));
+    assert_eq!(inputs[1].litellm_params["organization"], json(r#""south""#));
+    assert_eq!(inputs[2].litellm_params["organization"], Json::Null);
+    assert_eq!(inputs[3].litellm_params["organization"], json(r#""west""#));
+    assert!(inputs[..5].iter().all(|row| row.declared_id.is_none()));
+    assert_eq!(inputs[5].declared_id.as_deref(), Some("python-hash"));
     assert!(inputs.iter().all(|input| input.duplicate_ids.is_empty()));
-    assert!(dev.model_info.contains_key("supported_environments"));
-    assert!(!prod.model_info.contains_key("supported_environments"));
+    assert!(inputs[4].model_info.contains_key("supported_environments"));
+    assert!(!inputs[5].model_info.contains_key("supported_environments"));
 }
 
 #[test]

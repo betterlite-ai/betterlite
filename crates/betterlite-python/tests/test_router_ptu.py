@@ -69,10 +69,11 @@ def check_rejected(entries: list[dict[str, JsonValue]], field: str) -> tuple[str
 def test_ptu_empty_organizations(monkeypatch: pytest.MonkeyPatch,
                                  recorded: list[dict[str, JsonValue]]) -> None:
     monkeypatch.setenv(FLAG, "True")
-    for terms in (PTU_TERMS, INVERTED):
+    for terms in (PTU_TERMS, INVERTED, dict(PTU_TERMS, id=None)):
         entry = reservation([], **terms)
         with discarding(REFERENCE.Router([deepcopy(entry)])) as reference:
             assert deployment_ids(Router([entry])) == deployment_ids(reference) == ([], {})
+    assert recorded[-1]["generated_ids"] == [None]
     check_rejected([reservation(["east"], **INVERTED)], "ptu_effective_to")
     entry = reservation(["east", "west"], id="42", **PTU_TERMS)
     with discarding(REFERENCE.Router([deepcopy(entry)])) as ref:
