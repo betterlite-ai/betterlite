@@ -174,20 +174,20 @@ async fn by_model(
 // scenario 3: the provider's own environment credentials, after the team's provider credentials
 async fn by_provider(
     call: &Call<'_>,
-    mut data: JsonObject,
+    data: JsonObject,
     requested: Option<&str>,
     provider: &str,
 ) -> Result<BatchObject, TuningError> {
     let route = call.route;
-    route
+    let args = route
         .access
-        .apply_team(&mut data, call.principal, provider)?;
+        .provider_args(&route.server, call.principal, provider, &data)?;
     let message = format!(
         "No such File object: {}",
         text_of(&data, "input_file_id").unwrap_or_default()
     );
-    route.access.unservable(&data, requested, &message)?;
-    create_direct(call, &data, provider).await
+    route.access.unservable(&args, requested, &message)?;
+    create_direct(call, &args, provider).await
 }
 
 // prepare_data_with_credentials, then acreate_batch(custom_llm_provider=credentials["custom_llm_provider"], **data)

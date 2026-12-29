@@ -25,6 +25,8 @@ use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 use tower::ServiceExt as _;
 
+mod private_team_batches;
+
 use super::{BatchCreateRouteState, create};
 use crate::auth_context::testing::caller_through_key_stage;
 use crate::pre_call::failure::{PreCallError, PreCallFailure};
@@ -398,4 +400,23 @@ async fn auth_invalid() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
     assert_eq!(error_text(&answer, "type"), "no_db_connection");
     assert_eq!(error_text(&answer, "code"), "400");
+}
+
+pub(in crate::api) fn vertex_account(identity: &str) -> String {
+    let key = include_str!(
+        "../../utility_routes/provider_counter/vertex/fixtures/service_account_key.pem"
+    );
+    let pem = serde_json::to_string(key).unwrap();
+    format!(
+        r#"{{"type":"service_account","project_id":"account-project","private_key_id":"test-key","private_key":{pem},"client_email":"{identity}@example.com"}}"#
+    )
+}
+
+pub(in crate::api) fn assert_issuer(headers: &str, identity: &str) {
+    let (_, signed) = headers.split_once("Bearer ").unwrap();
+    let claims = URL_SAFE_NO_PAD
+        .decode(signed.split('.').nth(1).unwrap())
+        .unwrap();
+    let fields = serde_json::from_slice::<JsonValue>(&claims).unwrap();
+    assert_eq!(fields["iss"], format!("{identity}@example.com"));
 }

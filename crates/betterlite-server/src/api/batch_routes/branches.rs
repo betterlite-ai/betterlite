@@ -155,12 +155,14 @@ async fn by_provider(
     let route = call.route;
     data.shift_remove(PROVIDER);
     data.shift_remove("batch_id");
+    let mut request =
+        route
+            .access
+            .provider_args(&route.server, call.front.principal, provider, data)?;
     route
         .access
-        .apply_team(data, call.front.principal, provider)?;
-    route.access.unservable(data, requested, &call.not_found)?;
+        .unservable(&request, requested, &call.not_found)?;
     // CancelBatchRequest(batch_id=batch_id, **data): the cancel gets the id back, the hooks' data keeps it out
-    let mut request = data.clone();
     let batch_id = Json::Text(call.front.batch_id.to_owned());
     request.insert(String::from("batch_id"), batch_id);
     let cancelled = Box::pin(route.provider.cancel(&request, provider)).await;
