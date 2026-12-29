@@ -142,6 +142,17 @@ impl CallbackLogger for Capture {
         assert_eq!(meta["user_api_key_team_id"], "ops");
         assert_eq!(meta["user_api_key_end_user_id"], "customer");
         assert_eq!(meta["user_api_key_hash"], safe_hash_api_key("sk-sensitive"));
+        assert_eq!(meta["agent_execution_mode"], "delegated");
+        assert_eq!(meta["verified_human_user_id"], "human");
+        assert_eq!(meta["actor_agent_id"], "assistant");
+        assert_eq!(meta["target_agent_id"], "specialist");
+        assert_eq!(meta["billing_agent_id"], "assistant");
+        assert_eq!(meta["agent_id"], "specialist");
+        assert_eq!(meta["user_api_key_budget_reservation"]["id"], "reserved");
+        assert_eq!(
+            meta["user_api_key_matched_model_access_groups"],
+            json!(["research-models"])
+        );
         assert!(!meta.to_string().contains("sk-sensitive"));
         self.0.lock().unwrap().push("post".to_owned());
         let mut reply = call.response.clone();
@@ -331,21 +342,43 @@ pub(super) fn chosen_name(body: &super::JsonValue) -> &'static str {
 }
 
 async fn attributed_call(state: &Arc<super::ServerState>, data: &super::JsonValue) {
-    use crate::{auth_context::testing::caller_through_key_stage, routes::tests::router};
+    use crate::{auth_context::key_context, routes::tests::router};
     use axum::{
         Router,
         body::{Body, to_bytes},
         http::Request,
     };
+    use betterlite_auth::{
+        auth_key_lookup::KeyLookupOutcome,
+        managed_admission::managed_token,
+        request_quota_view::{RequestQuotaViewExt as _, ServerOnlyFields},
+    };
     use tower::ServiceExt as _;
-    let auth = caller_through_key_stage(
+    let fields = serde_json::from_str(
         r#"{
+        "agent_id":"assistant","matched_model_access_groups":["research-models"],
+        "budget_reservation":{"id":"reserved"},
         "user_id":"member","team_id":"ops","end_user_id":"customer",
         "team_alias":"platform","organization_alias":"engineering","spend":7.5,
         "project_id":"science","project_alias":"research","key_alias":"lab","api_key":"sk-sensitive",
         "object_permission":{"object_permission_id":"allowed","mcp_servers":["alpha"]}
     }"#,
-    );
+    ).unwrap();
+    let delegated = serde_json::from_value(json!({
+        "agent_id":"assistant","mode":"delegated","user_id":"human"
+    }))
+    .unwrap();
+    let mut key = managed_token(fields, Some(delegated)).unwrap();
+    key.attach_server_only_fields(ServerOnlyFields {
+        invoked_agent_id: Some("specialist".to_owned()),
+        managed_agent_policy: None,
+        invoked_agent_policy: None,
+        source_team_rpm_limits: None,
+    });
+    let auth = key_context(&KeyLookupOutcome {
+        auth: key,
+        hashed_token: safe_hash_api_key("sk-sensitive"),
+    });
     let request = Request::post("/responses")
         .extension(auth)
         .header("content-type", "application/json")

@@ -5,6 +5,7 @@ use betterlite_config::sections::responses_mcp_execute::Settings;
 use betterlite_core::api::{
     api_boundaries::ApiLimits,
     chat_mcp_plans::{ChatMcpPlanError, records::ChatMcpPlansResult},
+    request_principal_metadata::PrincipalFacts,
     responses_mcp_discovery::{
         McpToolListing as Listing, error::ResponsesMcpDiscoveryError as DiscoveryError,
         records::DiscoverySettings,
@@ -160,9 +161,37 @@ pub fn gateway_context(
         context.guardrail_context =
             serde_json::from_value(serde_json::to_value(&source.guardrail_context)?)?;
     }
-    if let Some(key) = caller.key {
-        context.principal = serde_json::from_value(serde_json::to_value(&key)?)?;
+    if let Some(mut key) = caller.key {
+        context.principal = gateway_principal(&mut key)?;
         context.auth = Some(key);
     }
     Ok(context)
+}
+
+// These admission stamps are omitted from serialized keys. Only project the managed fields that logging reads.
+pub fn gateway_principal(key: &mut UserAPIKeyAuth) -> Result<PrincipalFacts, serde_json::Error> {
+    use betterlite_auth::{
+        agent_policy::{ManagedAgentContext, ManagedAgentMode},
+        auth_key_validation::request_identity::request_identity,
+        model_grant_intersection::stamp::matched_model_access_groups,
+        request_quota_view::RequestQuotaViewExt as _,
+        source_auth::managed_context,
+    };
+    let mut facts: PrincipalFacts = serde_json::from_value(serde_json::to_value(&*key)?)?;
+    facts.managed_agent_context = managed_context(key).map(|view| ManagedAgentContext {
+        agent_id: facts.agent_id.clone().unwrap_or_default(),
+        mode: if view.autonomous {
+            ManagedAgentMode::Autonomous
+        } else {
+            ManagedAgentMode::Delegated
+        },
+        user_id: view.user_id.map(str::to_owned),
+        binding_revision: None,
+        subject_oid: None,
+    });
+    facts.invoked_agent_id = key.request_quota_view().invoked_agent_id.map(str::to_owned);
+    facts.matched_model_access_groups = matched_model_access_groups(key).to_vec();
+    facts.budget_reservation =
+        serde_json::from_value(serde_json::to_value(request_identity(key).reservation)?)?;
+    Ok(facts)
 }

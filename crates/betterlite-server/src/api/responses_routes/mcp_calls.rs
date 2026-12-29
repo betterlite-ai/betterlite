@@ -102,11 +102,11 @@ impl ToolExecutor for Execution {
         input: &ResponsesMcpExecuteInput<'_>,
     ) -> Result<Vec<McpToolResult>, ExecuteError> {
         let original = input.context;
+        let mut key = self.1.clone();
         let context = CallContext {
-            auth: Some(self.1.clone()),
-            principal: serde_json::to_value(&self.1)
-                .and_then(serde_json::from_value)
+            principal: betterlite_sdk::mcp_loop::gateway_principal(&mut key)
                 .map_err(|source| ExecuteError::Metadata { source })?,
+            auth: Some(key),
             call_id: original.call_id.clone(),
             trace_id: original.trace_id.clone(),
             tags: original.tags.clone(),
