@@ -58,7 +58,7 @@ fn proxy_port(text: &str, default: u16, name: &str, mounts: &mut Mounts) -> Opti
     let mut number = digits.replace('_', "");
     if !number.is_ascii() {
         // Python 3.13 uses Unicode 15.1 decimal blocks, including consecutive sets of ten digits.
-        let pattern = regex_syntax::parse(r"[\p{Nd}&&\p{age:15.1}]").ok()?;
+        let pattern = regex_syntax::parse(r"[\p{Decimal_Number}&&\p{age:15.1}]").ok()?;
         let HirKind::Class(Class::Unicode(set)) = pattern.kind() else {
             return None;
         };

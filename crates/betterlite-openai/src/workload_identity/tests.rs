@@ -172,21 +172,42 @@ fn provider_tls() -> (TlsAcceptor, ClientConfig, String) {
     )
 }
 
-async fn capture_exchange(listener: TcpListener, tls: TlsAcceptor) -> String {
+#[derive(Clone, Copy)]
+enum Destination {
+    Exchange,
+    Provider,
+}
+
+async fn capture_tunnel(
+    listener: TcpListener,
+    tls: TlsAcceptor,
+    destination: Destination,
+) -> String {
     let (socket, _) = listener.accept().await.unwrap();
     let mut tunnel = tls.accept(socket).await.unwrap();
     let head = capture_head(&mut tunnel).await;
-    assert!(head.starts_with("CONNECT auth.openai.com:443 HTTP/1.1\r\n"));
-    assert!(head.lines().any(|line| {
-        line.split_once(": ").is_some_and(|(key, value)| {
-            key.eq_ignore_ascii_case("proxy-authorization") && value == "Basic RE9NQUlOXGFsaWNlOnB3"
-        })
-    }));
-    tunnel
-        .write_all(b"HTTP/1.1 204 No Content\r\n\r\n")
-        .await
-        .unwrap();
-    let reply = r#"{"access_token":"replacement","expires_in":3600}"#;
+    let authorization = head.lines().find_map(|line| {
+        let (key, value) = line.split_once(": ")?;
+        key.eq_ignore_ascii_case("proxy-authorization")
+            .then_some(value)
+    });
+    let (status, reply) = match destination {
+        Destination::Exchange => {
+            assert!(head.starts_with("CONNECT auth.openai.com:443 HTTP/1.1\r\n"));
+            assert_eq!(authorization, Some("Basic RE9NQUlOXGFsaWNlOnB3"));
+            (
+                "204 No Content",
+                r#"{"access_token":"replacement","expires_in":3600}"#,
+            )
+        }
+        Destination::Provider => {
+            assert!(head.starts_with("CONNECT api.openai.com:443 HTTP/1.1\r\n"));
+            assert_eq!(authorization, None);
+            ("200 OK", "")
+        }
+    };
+    let response = format!("HTTP/1.1 {status}\r\n\r\n");
+    tunnel.write_all(response.as_bytes()).await.unwrap();
     capture_post(tls.accept(tunnel).await.unwrap(), reply).await
 }
 
@@ -219,7 +240,7 @@ async fn refresh_through_tls_proxy() {
         .to_sdk_workload_identity(SdkCapability::AVAILABLE)
         .unwrap();
     let auth = WorkloadIdentityAuth::new(identity, Arc::new(client), fixture.clock.monotonic());
-    let serve = capture_exchange(listener, tls);
+    let serve = capture_tunnel(listener, tls, Destination::Exchange);
     let (token, head) = timeout(Duration::from_secs(5), async {
         tokio::join!(auth.get_token(), serve)
     })
@@ -228,15 +249,6 @@ async fn refresh_through_tls_proxy() {
     assert_eq!(token.unwrap().expose_secret(), "replacement");
     assert_exchange_headers(&head);
     assert!(!head.contains("proxy-authorization"));
-}
-
-async fn capture_provider(listener: TcpListener, tls: TlsAcceptor) -> String {
-    let (socket, _) = listener.accept().await.unwrap();
-    let mut tunnel = tls.accept(socket).await.unwrap();
-    let head = capture_head(&mut tunnel).await;
-    assert!(head.starts_with("CONNECT api.openai.com:443 HTTP/1.1"));
-    tunnel.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
-    capture_post(tls.accept(tunnel).await.unwrap(), "").await
 }
 
 #[rstest]
@@ -263,7 +275,7 @@ async fn provider_keeps_client(#[case] identity: bool) {
         &provider,
         moderation(),
     );
-    let serve = capture_provider(listener, tls);
+    let serve = capture_tunnel(listener, tls, Destination::Provider);
     let (result, head) = timeout(Duration::from_secs(5), async { tokio::join!(send, serve) })
         .await
         .unwrap();

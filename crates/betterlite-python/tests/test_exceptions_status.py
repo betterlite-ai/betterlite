@@ -503,7 +503,7 @@ def test_oauth_status(status: int, body: JsonValue | bytes | None) -> None:
     assert _signature_views(ours) == _signature_views(theirs)
 
 
-def test_exchange_proxy_connection_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_exchange_proxy_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     token = tmp_path / "subject"
     token.write_text("mounted", encoding="utf-8")
     monkeypatch.setenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
