@@ -220,11 +220,14 @@ async fn execution_hooks_use_the_proxy() {
     use betterlite_server_mcp::mcp::tool_precheck::hooks::McpGuardrailHooks as _;
     let harness = testing::proxy_logging().unwrap();
     let services = ports_for(&state_for(&empty_config()));
-    let hooks = CallHooks(Arc::new(ProxyLoggingHooks {
-        policies: Arc::clone(&services.hooks.policies),
-        logging: Arc::clone(&harness.logging),
-        premium_user: true,
-    }));
+    let hooks = CallHooks(
+        Arc::new(ProxyLoggingHooks {
+            policies: Arc::clone(&services.hooks.policies),
+            logging: Arc::clone(&harness.logging),
+            premium_user: true,
+        }),
+        None,
+    );
     assert!(hooks.auth_guardrails().settings.premium_user);
     let mut data = Object::new();
     hooks.pre_call(None, &mut data).await.unwrap();

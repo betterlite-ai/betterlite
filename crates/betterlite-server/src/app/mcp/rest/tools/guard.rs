@@ -35,6 +35,7 @@ use betterlite_server_mcp::mcp::{
     },
 };
 use indexmap::IndexMap;
+use opentelemetry::{Context, context::FutureExt as _};
 use std::sync::{Arc, PoisonError};
 use std::{collections::BTreeMap, fmt::Display};
 impl AlertSender for Ports {
@@ -205,7 +206,10 @@ impl PostCallGuardrails for Post<'_> {
 
 use betterlite_openai::openai_base_config::Object;
 
-pub(super) struct CallHooks(pub Arc<ProxyLoggingHooks>);
+pub(super) struct CallHooks(
+    pub Arc<ProxyLoggingHooks>,
+    pub Option<Arc<dyn RequestLogger>>,
+);
 #[async_trait]
 impl McpGuardrailHooks for CallHooks {
     fn auth_guardrails(&self) -> AuthGuardrailsInputs {
@@ -234,7 +238,10 @@ impl McpGuardrailHooks for CallHooks {
             logging: None,
         };
         let listed = callbacks(logging).await;
-        Box::pin(hook.run_mut(key, Some(data), &listed, request)).await
+        let context = Context::current_with_value(self.1.as_ref().map(Arc::clone));
+        Box::pin(hook.run_mut(key, Some(data), &listed, request))
+            .with_context(context)
+            .await
     }
 
     async fn during_call(

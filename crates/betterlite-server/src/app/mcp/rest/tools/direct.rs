@@ -134,6 +134,7 @@ pub(super) async fn execute(
     let cipher = &registry.parts.cipher;
     let db = store.as_ref().map(|rows| Database { rows, cipher });
     let scan = ports.scan().await;
+    let hooks = CallHooks(Arc::clone(&ports.hooks), logger.as_ref().map(Arc::clone));
     let ops = Operations {
         routing: LiveRoute {
             ports,
@@ -152,7 +153,7 @@ pub(super) async fn execute(
         log: details,
         byok: byok(ports, db.as_ref(), root_path),
         access: ports,
-        hooks: Some(&CallHooks(Arc::clone(&ports.hooks))),
+        hooks: Some(&hooks),
         request_logger: logger.as_deref(),
         header_context: &HeaderSanitizeContext::from(&scan),
     };

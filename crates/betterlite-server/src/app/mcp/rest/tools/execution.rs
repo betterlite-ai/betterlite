@@ -172,7 +172,10 @@ fn tool_request<'call>(
     headers: &'call HeaderSanitizeContext<'call>,
 ) -> ToolCall<'call, Ports> {
     let core = &managed.ports.mcp.core;
-    let hooks = Arc::new(CallHooks(Arc::clone(&managed.ports.hooks)));
+    let hooks = Arc::new(CallHooks(
+        Arc::clone(&managed.ports.hooks),
+        managed.logger.as_ref().map(Arc::clone),
+    ));
     ToolCall {
         server_name: call.server_name,
         name: call.name,
