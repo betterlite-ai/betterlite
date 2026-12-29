@@ -159,6 +159,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+- "How the gateway's GigaChat uploader treats rotated GIGACHAT_CREDENTIALS or GIGACHAT_ACCESS_TOKEN (it keeps the first request's credentials per model ID on main, runtime.rs uploader): B10674."
 - "Which row dispatch picks when rows share one model_info.id (a mock, wildcard, generated or live row declaring another row's ID): B10670."
 - "RouterCompletion's handle parameter, the dispatch key, the upstream headers in _hidden_params and the pub function_setup builder: B10463."
 - "The chat route's move onto RouterCompletion: B10418. Completions and embeddings onto RouterSingleCalls: B10419."
