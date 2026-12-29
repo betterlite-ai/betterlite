@@ -9,7 +9,7 @@ use crate::guardrails::unified_chat::GuardrailToApply;
 use crate::guardrails::unified_chat::stamps::StampSource;
 use betterlite_auth::auth_identity::records::Principal;
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
-use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks as Event;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::CallType;
 use betterlite_core::routes::catalog::RouteCatalog;
@@ -37,14 +37,8 @@ const LOGGED_CALL_TYPES: [CallType; 4] = [
     CallType::Ocr,
     CallType::Aocr,
 ];
-const PRE_CALL_EVENTS: [GuardrailEventHooks; 2] = [
-    GuardrailEventHooks::PreCall,
-    GuardrailEventHooks::PreMcpCall,
-];
-const DURING_CALL_EVENTS: [GuardrailEventHooks; 2] = [
-    GuardrailEventHooks::DuringCall,
-    GuardrailEventHooks::DuringMcpCall,
-];
+const PRE_CALL_EVENTS: [Event; 2] = [Event::PreCall, Event::PreMcpCall];
+const DURING_CALL_EVENTS: [Event; 2] = [Event::DuringCall, Event::DuringMcpCall];
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GuardrailSkipDefaults {
     pub system: bool,
@@ -116,7 +110,7 @@ where
     async fn rewrite_input<'call, G>(
         &self,
         call: InputCall<'call, G>,
-        [plain_event, mcp_event]: [GuardrailEventHooks; 2],
+        [plain_event, mcp_event]: [Event; 2],
     ) -> Result<Option<&'call mut BTreeMap<String, GuardrailValue>>, GuardrailFailure>
     where
         G: GuardrailContract + Send + Sync,
@@ -157,23 +151,30 @@ where
         outcome?;
         Ok(Some(data))
     }
-    pub async fn post_call_success<G>(
+    pub async fn post_call_success<G: GuardrailContract + Send + Sync>(
         &self,
         guardrail: Option<&GuardrailToRun<G>>,
         request: HookRequest<'_>,
         response: CallResponse,
-    ) -> Result<Option<GuardrailValue>, GuardrailFailure>
-    where
-        G: GuardrailContract + Send + Sync,
-    {
+    ) -> Result<Option<GuardrailValue>, GuardrailFailure> {
         let Some(applied) = guardrail else {
             return Ok(None);
         };
-        let Some(to_apply) = self.admitted(applied, &request, GuardrailEventHooks::PostCall)?
-        else {
+        self.post_call_for(applied, request, response, Event::PostCall)
+            .await
+    }
+    pub async fn post_call_for<G: GuardrailContract + Send + Sync>(
+        &self,
+        applied: &GuardrailToRun<G>,
+        request: HookRequest<'_>,
+        response: CallResponse,
+        event: Event,
+    ) -> Result<Option<GuardrailValue>, GuardrailFailure> {
+        let Some(to_apply) = self.admitted(applied, &request, event)? else {
             return Ok(None);
         };
-        let Some(translation) = self.output_translation(&to_apply, &request, response.kind) else {
+        let Some(translation) = self.output_translation(&to_apply, &request, response.kind, event)
+        else {
             return Ok(Some(response.body));
         };
         let original = response.body.clone();
@@ -203,14 +204,24 @@ where
         to_apply: &GuardrailToApply<RecordedGuardrail<G>>,
         request: &HookRequest<'_>,
         kind: ResponseKind,
+        event: Event,
     ) -> Option<&Translation<S, A, H>> {
+        if matches!(event, Event::PostMcpCall) {
+            return Some(&self.registry.get(CallType::CallMcpTool)?.translation);
+        }
         let route = match request.user_api_key_dict.get("request_route") {
             Some(GuardrailValue::Text(route)) => Some(route.as_str()),
             Some(_) | None => None,
         };
         let name = to_apply.guardrail_name.as_deref().unwrap_or("None");
         let route_label = route.unwrap_or("None");
-        let Some(call_type) = self.resolve_call_type(route, kind, request.logging_call_type) else {
+        let logged = request.logging_call_type;
+        let resolved = route
+            .and_then(|path| self.routes.call_types_for(path).ok().flatten())
+            .and_then(|call_types| call_types.first().copied())
+            .or_else(|| infer_call_type(kind))
+            .or_else(|| logged.filter(|call_type| LOGGED_CALL_TYPES.contains(call_type)));
+        let Some(call_type) = resolved else {
             tracing::warn!(
                 "Guardrail '{name}' selected for route '{route_label}' but its call type could not be resolved; skipping post-call scanning. Add the route to API_ROUTE_TO_CALL_TYPES."
             );
@@ -226,23 +237,11 @@ where
         };
         Some(&entry.translation)
     }
-    fn resolve_call_type(
-        &self,
-        route: Option<&str>,
-        kind: ResponseKind,
-        logged: Option<CallType>,
-    ) -> Option<CallType> {
-        route
-            .and_then(|path| self.routes.call_types_for(path).ok().flatten())
-            .and_then(|call_types| call_types.first().copied())
-            .or_else(|| infer_call_type(kind))
-            .or_else(|| logged.filter(|call_type| LOGGED_CALL_TYPES.contains(call_type)))
-    }
     fn admitted<G>(
         &self,
         applied: &GuardrailToRun<G>,
         request: &HookRequest<'_>,
-        event_type: GuardrailEventHooks,
+        event_type: Event,
     ) -> Result<Option<GuardrailToApply<RecordedGuardrail<G>>>, GuardrailFailure> {
         let should_run = applied
             .base

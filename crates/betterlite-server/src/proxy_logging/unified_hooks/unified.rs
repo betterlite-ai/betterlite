@@ -9,6 +9,7 @@ use betterlite_auth::identity_store::principal::{Projection, principal_from_key}
 use betterlite_auth::resolved_key::auth::{AuthInput, UserAPIKeyAuth};
 use betterlite_config::sections::guardrail_identity::item::GuardrailValue;
 use betterlite_config::sections::guardrail_params::opaque::OpaqueParams;
+use betterlite_config::sections::guardrail_params::records::GuardrailEventHooks;
 use betterlite_config::sections::settings::JsonValue;
 use betterlite_context::local_ttl_cache::dual::DualLocalCache;
 use betterlite_core::routes::CallType;
@@ -196,8 +197,13 @@ async fn run_post_call(
         logging_obj: input.target.as_mut(),
         logging_call_type: input.logged,
     };
+    let event = if input.call_type == CallType::CallMcpTool {
+        GuardrailEventHooks::PostMcpCall
+    } else {
+        GuardrailEventHooks::PostCall
+    };
     let checked = hooks
-        .post_call_success(Some(run), request, CallResponse { body, kind })
+        .post_call_for(run, request, CallResponse { body, kind }, event)
         .await
         .map_err(|failure| proxy_error(&failure))?;
     let answer = checked.as_ref().map(convert).transpose()?;
