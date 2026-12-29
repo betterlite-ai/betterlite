@@ -89,12 +89,16 @@ def test_ptu_empty_organizations(
         check_rejected([reservation(["east"], **terms)], "ptu_effective_to")
 
 
-def test_ptu_null_id(monkeypatch: pytest.MonkeyPatch, provider: CompletionServer) -> None:
+@pytest.mark.parametrize("orgs", [["east", "west"], [None, "west"], ["east", None]])
+def test_ptu_null_id(
+    monkeypatch: pytest.MonkeyPatch, provider: CompletionServer, orgs: list[JsonValue],
+) -> None:
     monkeypatch.setenv(FLAG, "True")
-    entry = chat(provider, organization=["east", "west"])
+    entry = chat(provider, organization=orgs)
     entry["model_info"] = {**PTU_TERMS, "id": None, "db_model": True}
     router = Router([entry], num_retries=0)
     with discarding(REFERENCE.Router([deepcopy(entry)])) as reference:
+        assert [row["litellm_params"].get("organization") for row in router.model_list] == orgs
         for ids, index in (deployment_ids(reference), deployment_ids(router)):
             east, west = TypeAdapter(list[str]).validate_python(ids)
             assert UUID(east).version == UUID(west).version == UUID_VERSION

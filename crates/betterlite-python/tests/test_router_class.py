@@ -841,13 +841,14 @@ def test_build_rate_inheritance() -> None:
     assert shared.get("off_peak_pricing") is None
 
 
-def test_build_priced_orgs() -> None:
+@pytest.mark.parametrize("key", ["priced-organizations", None])
+def test_build_priced_orgs(key: str | None) -> None:
     entry: dict[str, JsonValue] = {
         "model_name": "priced",
         "litellm_params": {
             "model": GOOD_MODEL, "organization": ["x", "y"], "input_cost_per_token": 0.007,
         },
-        "model_info": {"id": "priced-organizations"},
+        "model_info": {"id": key},
     }
     with discarding(REFERENCE.Router([entry])) as reference:
         router = Router([entry])
@@ -855,6 +856,8 @@ def test_build_priced_orgs() -> None:
         assert "cache_read_input_token_cost" not in first["model_info"]
         assert second["model_info"]["cache_read_input_token_cost"] is not None
         assert second["model_info"]["input_cost_per_token_priority"] is not None
+        for actual, expected in zip(router.model_list, reference.model_list, strict=True):
+            expected["model_info"]["id"] = key if key is not None else actual["model_info"]["id"]
         assert router.model_list == reference.model_list
 
 
