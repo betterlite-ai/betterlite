@@ -11,6 +11,7 @@ use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::state::shared::StrategiesSlot;
 use jiff::tz::TimeZoneDatabase;
 use tokio::sync::Mutex as AsyncMutex;
 
@@ -24,6 +25,7 @@ mod tests;
 
 pub struct HandleRouter {
     handle: Arc<RouterHandle>,
+    pub(crate) strategies: StrategiesSlot,
     // Database overrides can change between syncs, so each operation needs a fresh snapshot.
     environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
     secrets: SecretLookup,
@@ -33,7 +35,7 @@ pub struct HandleRouter {
 
 impl HandleRouter {
     #[must_use]
-    pub const fn new(
+    pub fn new(
         handle: Arc<RouterHandle>,
         environment: Arc<AsyncMutex<BTreeMap<String, String>>>,
         secrets: SecretLookup,
@@ -42,6 +44,7 @@ impl HandleRouter {
     ) -> Self {
         Self {
             handle,
+            strategies: Arc::default(),
             environment,
             secrets,
             timezones,

@@ -3,6 +3,7 @@
 mod applied;
 mod budgets;
 mod settings;
+mod strategies;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -666,6 +667,7 @@ fn construction_policy_checks_windows_and_environment_before_admission() {
     let resolution = installed.lookup.resolution(&cost_snapshot);
     let policy = LiveRuntime {
         router_handle: &handle,
+        strategies: port.strategies.get(),
         router: &installed,
         environment: Some("production"),
         timezones: &port.timezones,

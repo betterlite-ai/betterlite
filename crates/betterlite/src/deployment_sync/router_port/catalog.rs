@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::future::{Future, ready};
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_config::ptu_pricing::load_ptu_cost_flag;
 use betterlite_config::sections::deployment_construction::LITELLM_ENVIRONMENT_ENV_VAR;
@@ -20,13 +20,14 @@ use betterlite_router::deployment_identity::construct::{Construction, Constructi
 use betterlite_router::deployment_identity::error::InvalidDeployment;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_pricing::PricingInputs;
+use betterlite_router::router_predicates::kinds::joins_adaptive_routing;
 use betterlite_router::static_eligibility::environment::active_in_environment;
-use betterlite_router::strategy_router_kind::classify_strategy_router_model;
+use betterlite_router::strategy_router_kind::{StrategyRouterKind, classify_strategy_router_model};
 use betterlite_router_ports::proxy_router::construction::NoFetchError;
 use betterlite_router_ports::proxy_router::model_info::tables::live_registration_info;
 use betterlite_router_ports::proxy_router::router::ProxyRouter;
-use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
+use betterlite_server::routing::strategy_registration::{LiveStrategies, catalog as strategies};
 use futures_util::FutureExt as _;
 use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
@@ -67,6 +68,7 @@ impl ModelInfoLookup for LiveLookup<'_> {
 pub(super) struct LiveRuntime<'call, 'resolution> {
     pub(super) router: &'call ProxyRouter,
     pub(super) router_handle: &'call RouterHandle,
+    pub(super) strategies: Option<&'call Arc<LiveStrategies>>,
     pub(super) environment: Option<&'call str>,
     pub(super) timezones: &'call TimeZoneDatabase,
     pub(super) resolution: &'call ResolutionContext<'resolution>,
@@ -89,7 +91,12 @@ impl ConstructionPolicy for LiveRuntime<'_, '_> {
 impl CatalogEffects for LiveRuntime<'_, '_> {
     fn admit(&self, spec: &DeploymentSpec) -> Result<(), InvalidDeployment> {
         // Only set_model_list runs the construction policy's window and environment checks.
-        admit_provider(spec, self.resolution)
+        admit_provider(spec, self.resolution)?;
+        if let Some(live) = self.strategies {
+            strategies::admit(live, &self.router.catalog_snapshot(), spec)
+                .map_err(|error| InvalidDeployment::Rejected { message: error.to_string() })?;
+        }
+        Ok(())
     }
 
     fn registered(&self, spec: &DeploymentSpec) {
@@ -101,14 +108,28 @@ impl CatalogEffects for LiveRuntime<'_, '_> {
             self.router_handle.budgets.released(id);
             self.router.discovery.delete(id);
         }
+        if let Some(live) = self.strategies {
+            strategies::release(live, spec);
+        }
     }
 
-    #[cfg_attr(test, mutants::skip)]
-    fn participates_in_adaptive(&self, _spec: &DeploymentSpec) -> bool {
-        false
+    fn participates_in_adaptive(&self, spec: &DeploymentSpec) -> bool {
+        joins_adaptive_routing(&spec.litellm_params, |model| {
+            match classify_strategy_router_model(model)? {
+                StrategyRouterKind::Adaptive => Some("adaptive"),
+                StrategyRouterKind::Complexity => Some("complexity"),
+                StrategyRouterKind::Semantic | StrategyRouterKind::Quality => None,
+            }
+        })
     }
 
-    fn finalize_adaptive(&self, _catalog: &DeploymentCatalog) {}
+    fn finalize_adaptive(&self, catalog: &DeploymentCatalog) {
+        if let Some(live) = self.strategies
+            && let Err(error) = strategies::finalize(live, catalog)
+        {
+            tracing::error!(%error, "the adaptive routing catalog could not be finalized");
+        }
+    }
 
     fn invalidated(&self) {
         invalidate_router_caches(self.router);
@@ -144,11 +165,9 @@ impl CatalogEditOutcome {
 }
 
 struct LiveContext<'router> {
-    router_handle: &'router RouterHandle,
+    port: &'router HandleRouter,
     router: &'router ProxyRouter,
     environment: &'router BTreeMap<String, String>,
-    secrets: &'router SecretLookup,
-    timezones: &'router TimeZoneDatabase,
 }
 
 #[rustfmt::skip]
@@ -159,14 +178,17 @@ impl LiveContext<'_> {
         let lookup = LiveLookup { router: self.router };
         let environment = self.environment.get(LITELLM_ENVIRONMENT_ENV_VAR).map(String::as_str);
         let pricing = PricingInputs {
-            ptu_cost_attribution: load_ptu_cost_flag(self.secrets, self.environment),
+            ptu_cost_attribution: load_ptu_cost_flag(&self.port.secrets, self.environment),
             is_strategy_router: |model| classify_strategy_router_model(model).is_some(),
         };
         let registration = RegistrationEnvironment {
             lookup: &lookup, fetcher: &NO_FETCH,
             generalizations: &resolution.catalog.generalizations, bedrock_base_model: get_bedrock_base_model,
         };
-        let runtime = LiveRuntime { router: self.router, router_handle: self.router_handle, environment, timezones: self.timezones, resolution: &resolution };
+        let runtime = LiveRuntime {
+            router: self.router, router_handle: &self.port.handle, environment,
+            timezones: &self.port.timezones, resolution: &resolution, strategies: self.port.strategies.get(),
+        };
         let outcome = {
             let mut updater = CatalogUpdater {
                 catalog, effects: &runtime, env_vars: self.environment,
@@ -180,6 +202,15 @@ impl LiveContext<'_> {
                 CatalogEdit::Delete(id) => CatalogEditOutcome::Deleted(updater.delete_deployment(id)),
             }
         };
+        // A failed upsert that restored the old deployment committed a new catalog without finish_upsert.
+        if let CatalogEditOutcome::Upserted(Some(Ok(None))) = &outcome {
+            let restored = catalog.load_full();
+            if !Arc::ptr_eq(&restored, &self.router.catalog_snapshot())
+                && restored.models.last().is_some_and(|spec| runtime.participates_in_adaptive(spec))
+            {
+                runtime.finalize_adaptive(&restored);
+            }
+        }
         refresh_live_cost(self.router, registry, &outcome);
         outcome
     }
@@ -208,7 +239,7 @@ pub(super) fn upsert_live(port: &HandleRouter, deployment: JsonObject) -> bool {
     let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
     let catalog = CatalogHandle::default();
     catalog.store(router.catalog_snapshot());
-    let context = LiveContext { router: &router, router_handle: &port.handle, environment: &environment, secrets: &port.secrets, timezones: &port.timezones };
+    let context = LiveContext { router: &router, port, environment: &environment };
     let edit = context.apply(&mut registry, &catalog, CatalogEdit::Upsert(Box::new(spec)));
     drop(registry);
     let Some(outcome) = edit.into_upsert() else {
@@ -241,7 +272,7 @@ pub(super) fn delete_live(port: &HandleRouter, id: &str) {
     let mut registry = router.registry.lock().unwrap_or_else(PoisonError::into_inner);
     let catalog = CatalogHandle::default();
     catalog.store(router.catalog_snapshot());
-    let context = LiveContext { router: &router, router_handle: &port.handle, environment: &environment, secrets: &port.secrets, timezones: &port.timezones };
+    let context = LiveContext { router: &router, port, environment: &environment };
     let edit = context.apply(&mut registry, &catalog, CatalogEdit::Delete(id));
     drop(registry);
     let removed = edit.into_deleted();

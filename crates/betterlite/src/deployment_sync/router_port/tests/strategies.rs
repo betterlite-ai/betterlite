@@ -1,0 +1,344 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use betterlite_config::loader::ConfigLoader;
+use betterlite_models::call_helpers::generic_params::normalize_generic_params;
+use betterlite_models::decisions::Json;
+use betterlite_models::model_registration::JsonObject;
+use betterlite_router::adaptive_classification::request_type::RequestType;
+use betterlite_router::adaptive_selection::StateSnapshot;
+use betterlite_router::adaptive_selection::snapshot::snapshot_cells;
+use betterlite_router::bandit_math::BanditCell;
+use betterlite_router::catalog_updates::updater::CatalogEffects as _;
+use betterlite_router::strategy_registration::declarations::{Marker, declarations};
+use betterlite_server::routing::strategy_registration::catalog::catalog_declarations;
+use betterlite_server::routing::strategy_registration::start;
+use betterlite_server::server::chat_setup::chat_executor;
+use betterlite_server::server::shared_state::shared_from_process;
+use betterlite_server::state::ServerState;
+use betterlite_server_management::python_hooks::PythonHooks;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
+use rstest::rstest;
+use tokio::time::timeout;
+
+use super::{HandleRouter, LiveRuntime, backend_deployment, build, deployment, router, set_info};
+use crate::deployment_sync::ports::DeploymentRouter as _;
+
+const ADAPTIVE: &str = "auto_router/adaptive_router";
+const TIERED: &str = "auto_router/complexity_router";
+
+fn params(entry: &mut JsonObject) -> &mut JsonObject {
+    let Some(Json::Object(fields)) = entry.get_mut("litellm_params") else {
+        panic!("missing deployment parameters");
+    };
+    fields
+}
+
+fn adaptive(name: &str, id: &str) -> JsonObject {
+    let mut entry = backend_deployment(name, id, ADAPTIVE);
+    params(&mut entry).insert(
+        "adaptive_router_config".to_owned(),
+        serde_json::from_str(r#"{"available_models":["small","middle"]}"#).unwrap(),
+    );
+    set_info(&mut entry, "db_model", Json::Bool(true));
+    entry
+}
+
+fn tiered(adaptive: bool) -> JsonObject {
+    let mut entry = backend_deployment("tiers", "complex", TIERED);
+    let config = format!(
+        r#"{{"tiers":{{"SIMPLE":"small","MEDIUM":"middle"}},"adaptive":{adaptive},"deployment_affinity":false}}"#
+    );
+    params(&mut entry).insert(
+        "complexity_router_config".to_owned(),
+        serde_json::from_str(&config).unwrap(),
+    );
+    entry
+}
+
+fn audited_router() -> JsonObject {
+    let mut row = adaptive("bandit", "db");
+    let fields = params(&mut row);
+    *fields = normalize_generic_params(fields).unwrap();
+    params(&mut row).insert(
+        "tags".to_owned(),
+        serde_json::from_str(r#"["blue","west"]"#).unwrap(),
+    );
+    set_info(
+        &mut row,
+        "created_at",
+        Json::Text("2026-03-04T00:00:00Z".to_owned()),
+    );
+    set_info(
+        &mut row,
+        "updated_at",
+        Json::Text("2026-03-05T00:00:00Z".to_owned()),
+    );
+    set_info(&mut row, "created_by", Json::Text("admin".to_owned()));
+    set_info(&mut row, "updated_by", Json::Text("owner".to_owned()));
+    row
+}
+
+#[test]
+fn catalog_marker_matches_config() {
+    let (handle, port) = router();
+    port.build(build(vec![deployment("small", "base"), audited_router()]));
+    let snapshot = handle.get().unwrap().catalog_snapshot();
+    let actual = catalog_declarations(&snapshot.models).unwrap();
+    let lookup = BTreeMap::<String, String>::new();
+    let config = ConfigLoader { lookup }
+        .load(
+            "model_list:
+  - model_name: small
+    litellm_params: {model: openai/gpt-4o}
+  - model_name: bandit
+    litellm_params:
+      model: auto_router/adaptive_router
+      tags: [blue, west]
+      adaptive_router_config: {available_models: [small, middle]}",
+        )
+        .unwrap();
+    let expected = declarations(&config).unwrap();
+    assert_eq!(actual.facts.models[0].model_name, "small");
+    assert_eq!(actual.facts.models[1].model_name, "bandit");
+    assert_eq!(actual.markers.len(), 1);
+    let (found, wanted) = (&actual.markers[0], &expected.markers[0]);
+    assert_eq!(found.key, wanted.key);
+    assert_eq!(found.model, wanted.model);
+    let (Marker::Adaptive(left), Marker::Adaptive(right)) = (&found.marker, &wanted.marker) else {
+        panic!("expected two adaptive declarations");
+    };
+    assert_eq!(left, right);
+}
+
+async fn installed() -> (Arc<ServerState>, HandleRouter) {
+    let environment = BTreeMap::<String, String>::new();
+    let config = ConfigLoader {
+        lookup: environment.clone(),
+    }
+    .load("model_list: []")
+    .unwrap();
+    let executor = chat_executor(&config, &environment, StdRng::seed_from_u64(1)).unwrap();
+    let shared = shared_from_process(&config, &executor, Arc::new(PythonHooks::new(None))).unwrap();
+    let state = Arc::new(ServerState::new(&config, Arc::new(executor), shared));
+    let (_handle, mut port) = router();
+    port.handle = Arc::clone(&state.shared.router);
+    port.strategies = Arc::clone(&state.shared.strategies);
+    port.build(build(vec![
+        deployment("small", "base"),
+        deployment("middle", "other"),
+    ]));
+    start(&state).await.unwrap();
+    (state, port)
+}
+
+fn snapshots(state: &ServerState) -> Vec<Vec<StateSnapshot>> {
+    state
+        .shared
+        .strategies
+        .get()
+        .unwrap()
+        .registration
+        .published
+        .load()
+        .adaptive_snapshots()
+}
+
+#[test]
+fn unset_slot_waits_for_start() {
+    let (_handle, port) = router();
+    port.build(build(Vec::new()));
+    assert!(port.upsert_deployment(adaptive("bandit", "db")));
+    assert_eq!(port.db_model("db"), Some(true));
+    assert!(port.strategies.get().is_none());
+    port.delete_deployment("db");
+    assert!(port.model_ids().is_empty());
+}
+
+#[tokio::test]
+async fn adaptive_add_delete_and_reuse() {
+    let (state, port) = installed().await;
+    assert!(port.upsert_deployment(adaptive("bandit", "db")));
+    let added = snapshots(&state);
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].len(), 1);
+    assert_eq!(added[0][0].router_name, "bandit");
+    assert_eq!(added[0][0].available_models, ["small", "middle"]);
+    assert!(port.upsert_deployment(deployment("bandit", "regular")));
+    port.delete_deployment("regular");
+    assert_eq!(snapshots(&state), added);
+    port.delete_deployment("db");
+    assert!(snapshots(&state).is_empty());
+    assert!(port.upsert_deployment(adaptive("bandit", "next")));
+    assert_eq!(snapshots(&state), added);
+}
+
+#[rstest]
+#[case::with_placement(true)]
+#[case::without_placement(false)]
+#[tokio::test]
+async fn complexity_placement(#[case] enabled: bool) {
+    let (state, port) = installed().await;
+    assert!(port.upsert_deployment(tiered(enabled)));
+    let live = state.shared.strategies.get().unwrap();
+    let added = live.registration.published.load_full();
+    assert_eq!(added.complexity.entries["tiers"].len(), 1);
+    let all = added.adaptive_snapshots();
+    assert_eq!(all.len(), usize::from(enabled));
+    if enabled {
+        assert_eq!(all[0][0].router_name, "tiers");
+        assert!(all[0][0].available_models.contains(&"small".to_owned()));
+    }
+    port.delete_deployment("complex");
+    assert!(snapshots(&state).is_empty());
+    assert!(
+        live.registration
+            .published
+            .load()
+            .complexity
+            .entries
+            .is_empty()
+    );
+    assert!(port.upsert_deployment(tiered(enabled)));
+}
+
+#[tokio::test]
+async fn only_changed_routers_rebuild() {
+    let (state, port) = installed().await;
+    let mut first = adaptive("first", "id");
+    assert!(port.upsert_deployment(first.clone()));
+    let initial = snapshots(&state);
+    let posterior = BanditCell::new(12.0_f64, 5.0_f64).unwrap();
+    let learned = snapshot_cells([(RequestType::General, "small", &posterior)]);
+    let live = state.shared.strategies.get().unwrap();
+    let registered = live.registration.published.load_full();
+    registered.adaptive.entries["first"][0]
+        .strategy
+        .adopt_cells(&learned);
+    assert!(!port.upsert_deployment(first.clone()));
+    assert!(port.upsert_deployment(adaptive("second", "next")));
+    let both = snapshots(&state);
+    assert_eq!(both.len(), 2);
+    assert!(both[0][0].cells.contains(&learned[0]));
+    assert_ne!(initial[0], both[0]);
+    set_info(&mut first, "display_name", Json::Text("changed".to_owned()));
+    assert!(port.upsert_deployment(first));
+    let edited = snapshots(&state);
+    assert_eq!(edited.len(), 2);
+    assert_eq!(edited[0], both[1]);
+    assert_eq!(edited[1], initial[0]);
+}
+
+#[tokio::test]
+async fn replacement_uses_the_old_tags() {
+    let (state, port) = installed().await;
+    let mut first = adaptive("shared", "db");
+    let tags = serde_json::from_str(r#"["blue","west"]"#).unwrap();
+    params(&mut first).insert("tags".to_owned(), tags);
+    assert!(port.upsert_deployment(first));
+    let mut sibling = adaptive("shared", "other-id");
+    let reversed = serde_json::from_str(r#"["west","blue"]"#).unwrap();
+    params(&mut sibling).insert("tags".to_owned(), reversed);
+    assert!(port.upsert_deployment(sibling));
+    assert_eq!(snapshots(&state)[0].len(), 2);
+    assert!(port.upsert_deployment(deployment("regular", "db")));
+    let live = state.shared.strategies.get().unwrap();
+    let held = live.registration.published.load_full();
+    let remaining = &held.adaptive.entries["shared"];
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].tags, ["west", "blue"]);
+}
+
+#[tokio::test]
+async fn failed_edit_restores_strategy() {
+    let (state, port) = installed().await;
+    assert!(port.upsert_deployment(tiered(true)));
+    let original = snapshots(&state);
+    assert_eq!(original.len(), 1);
+    let invalid = backend_deployment("tiers", "complex", "auto_router/quality_router");
+    assert!(!port.upsert_deployment(invalid));
+    assert_eq!(snapshots(&state), original);
+    let bad = backend_deployment("broken", "bad", ADAPTIVE);
+    assert!(!port.upsert_deployment(bad));
+    assert!(!port.model_ids().contains("bad"));
+    assert_eq!(snapshots(&state), original);
+}
+
+#[tokio::test]
+async fn release_drains_semantic_tasks() {
+    let (state, port) = installed().await;
+    let semantic = serde_json::from_str(
+        r#"{"model_name":"routes","model_info":{"id":"sem"},
+            "litellm_params":{"model":"auto_router/semantic",
+              "auto_router_config":"{\"routes\":[{\"name\":\"small\",\"utterances\":[\"hello\"]}]}",
+              "auto_router_default_model":"middle","auto_router_embedding_model":"embed"}}"#,
+    )
+    .unwrap();
+    assert!(port.upsert_deployment(semantic));
+    let live = state.shared.strategies.get().unwrap();
+    let published = live.registration.published.load_full();
+    let tracker = &published.semantic.entries["routes"][0].strategy.tasks;
+    assert!(!tracker.is_closed());
+    let quality = serde_json::from_str(
+        r#"{"model_name":"routes","model_info":{"id":"sem"},
+            "litellm_params":{"model":"auto_router/quality_router",
+              "quality_router_config":{"available_models":[],"default_model":"small"}}}"#,
+    )
+    .unwrap();
+    assert!(port.upsert_deployment(quality));
+    timeout(Duration::from_secs(2), tracker.wait())
+        .await
+        .unwrap();
+    let replaced = live.registration.published.load_full();
+    assert!(replaced.semantic.entries.is_empty());
+    assert_eq!(replaced.quality.entries["routes"].len(), 1);
+    port.delete_deployment("sem");
+    assert!(
+        live.registration
+            .published
+            .load()
+            .quality
+            .entries
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn previous_router_triggers_pass() {
+    let (state, port) = installed().await;
+    assert!(port.upsert_deployment(adaptive("shared", "db")));
+    assert!(port.upsert_deployment(adaptive("shared", "twin")));
+    assert_eq!(snapshots(&state)[0].len(), 1);
+    assert!(port.upsert_deployment(deployment("ordinary", "db")));
+    let active = snapshots(&state);
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0][0].router_name, "shared");
+}
+
+#[rstest]
+#[case::dedicated(adaptive("bandit", "db"), true)]
+#[case::placement(tiered(true), true)]
+#[case::fixed_tiers(tiered(false), false)]
+#[case::ordinary(deployment("chat", "regular"), false)]
+fn finalize_participation(#[case] row: JsonObject, #[case] expected: bool) {
+    let (handle, port) = router();
+    port.build(build(vec![row]));
+    let installed = handle.get().unwrap();
+    let snapshot = installed.catalog_snapshot();
+    let cost = installed.lookup.model_cost.load();
+    let resolution = installed.lookup.resolution(&cost);
+    let runtime = LiveRuntime {
+        router: &installed,
+        router_handle: &handle,
+        strategies: port.strategies.get(),
+        environment: None,
+        timezones: &port.timezones,
+        resolution: &resolution,
+    };
+    assert_eq!(
+        runtime.participates_in_adaptive(&snapshot.models[0]),
+        expected
+    );
+}

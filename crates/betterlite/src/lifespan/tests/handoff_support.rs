@@ -9,7 +9,13 @@ use betterlite_config::sections::proxy_hook_selection::LEGACY_RATE_LIMITING_VARI
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::phases::CallbackList;
 use betterlite_server::proxy_logging::adapters::limiter::legacy::CLASS_NAME;
+use betterlite_server::routing::strategy_registration;
+use betterlite_server::server::chat_setup::chat_executor;
+use betterlite_server::server::shared_state::shared_from_startup;
+use betterlite_server::state::ServerState;
 use betterlite_server_management::proxy_request_contracts::coordination_redis::BoolOrText;
+use rand::SeedableRng as _;
+use rand::rngs::StdRng;
 use tempfile::TempDir;
 
 use super::fakes::StartupStep;
@@ -245,6 +251,34 @@ async fn handoff_shares_strategies() {
     let outputs = started.outputs();
     assert!(Arc::ptr_eq(&started.strategies, &outputs.strategies));
     assert!(outputs.strategies.get().is_none());
-    drop(outputs);
+    let config = &run.prepared.inputs.config;
+    let chat = chat_executor(config, &BTreeMap::new(), StdRng::seed_from_u64(7)).unwrap();
+    let shared = shared_from_startup(config, &chat, outputs, &started.tasks, false)
+        .await
+        .unwrap();
+    let state = Arc::new(ServerState::new(config, Arc::new(chat), shared));
+    strategy_registration::start(&state).await.unwrap();
+    let row = serde_json::from_str(
+        r#"{"model_id":"db-router","model_name":"late","model_info":{},
+        "litellm_params":{"model":"auto_router/adaptive_router",
+        "adaptive_router_config":{"available_models":["small"]}}}"#,
+    )
+    .unwrap();
+    started
+        .model_sync
+        .deployment_sync
+        .add_rows(vec![row])
+        .await
+        .unwrap();
+    let live = state.shared.strategies.get().unwrap();
+    assert!(
+        live.registration
+            .published
+            .load()
+            .adaptive
+            .entries
+            .contains_key("late")
+    );
+    drop(state);
     run.stop().await;
 }
