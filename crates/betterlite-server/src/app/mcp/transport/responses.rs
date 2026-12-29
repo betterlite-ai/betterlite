@@ -22,7 +22,7 @@ use betterlite_core::api::responses_mcp_tool_selection::should_auto_execute_tool
 use betterlite_core::api::responses_parameters::mcp_headers::extract_mcp_headers;
 use betterlite_core::api::responses_stream_driver::source::{PayloadSource, SourceFailure};
 use betterlite_mcp::tools::schemas::{McpTool, mcp_tool_to_responses_api};
-use betterlite_openai::api::responses_event_records::event_types::Extra;
+use betterlite_openai::api::responses_event_records::event_types::{Extra, OutputItemDoneEvent};
 use betterlite_openai::api::responses_shapes::wire::{WireDecodeLimits, decode_responses_shapes};
 use betterlite_server_mcp::mcp::ops_auth::HeaderInput;
 use betterlite_server_mcp::mcp::ops_gateway::backend::{GatewayBackend as _, ListingCall};
@@ -219,16 +219,28 @@ impl AppStream {
             return Ok(payload);
         };
         self.opened |= event.r#type == "response.output_item.added";
-        if let Some(number) = event.sequence_number {
-            if self.last_sequence > 0 && number <= self.last_sequence {
-                self.last_sequence = self.last_sequence.checked_add(1).ok_or_else(|| {
+        let number = match (event.sequence_number, event.r#type.as_str()) {
+            (None, "response.output_item.done") => {
+                serde_json::from_slice::<OutputItemDoneEvent>(&payload)
+                    .ok()
+                    .map(|done| done.sequence_number)
+            }
+            (number, _) => number,
+        };
+        if let Some(incoming) = number {
+            let sequence = if self.last_sequence > 0 && incoming <= self.last_sequence {
+                self.last_sequence.checked_add(1).ok_or_else(|| {
                     SourceFailure::Decode("Responses event sequence number overflow".to_owned())
-                })?;
-                event.sequence_number = Some(self.last_sequence);
+                })?
+            } else {
+                incoming
+            };
+            self.last_sequence = self.last_sequence.max(sequence);
+            if event.sequence_number != Some(sequence) {
+                event.sequence_number = Some(sequence);
                 return serde_json::to_vec(&event)
                     .map_err(|error| SourceFailure::Decode(error.to_string()));
             }
-            self.last_sequence = self.last_sequence.max(number);
         }
         Ok(payload)
     }
