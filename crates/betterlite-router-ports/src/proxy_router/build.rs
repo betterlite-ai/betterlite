@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use betterlite_config::sections::routing_groups::RoutingGroupSettings;
 use betterlite_core::cost::completion::lookup::{
@@ -18,27 +17,19 @@ use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
-use betterlite_router::model_catalog_lookup::alias;
-use betterlite_router::model_group_lookups::access_groups::AccessGroups;
-use betterlite_router::model_group_lookups::group_info::GroupInfoCache;
 use betterlite_router::router_predicates::JsonMap;
-use betterlite_router::router_runtime_settings::applied::AppliedSettings;
 use betterlite_router::routing_groups::error::RoutingGroupError;
 use betterlite_router::routing_groups::group::parse_routing_groups;
 use betterlite_router::routing_groups::index::RoutingGroupIndex;
-use betterlite_router::search_tool_routing::entry::SearchToolList;
 use serde_json::Number;
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 
-use super::construction::{build_catalog, registered_cost_map};
+use super::construction::{RouterCosts, build_catalog};
 use super::error::ProxyRouterError;
-use super::indexes::RouterIndexes;
-use super::model_info::{
-    RouterMetadata, RouterModelInfo, SelfHostedLookups, live_snapshot::LiveCostSnapshot,
-};
+use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
 use super::parts::RouterParts;
-use super::router::{InferredProvider, MODEL_INFO_CAPACITY, ProxyRouter};
+use super::router::InferredProvider;
 
 // load_config's green block: the header once, then every model name it read, invalid entries included.
 pub(super) fn log_initialized_models(entries: &[ModelEntry]) {
@@ -152,15 +143,26 @@ fn model_cost_lookup(store: Arc<CatalogStore>, parts: &RouterParts) -> ModelCost
 }
 
 // litellm's inferred_provider behind the wildcard lookup's closure.
-fn inferred_names(lookup: Arc<ModelCostLookup>) -> InferredProvider {
+pub(super) fn inferred_names(
+    lookup: Arc<ModelCostLookup>,
+    cost_map: Arc<RwLock<Arc<RouterCosts>>>,
+) -> InferredProvider {
     Box::new(move |model: &str| {
-        let cost_snapshot = lookup.model_cost.load();
-        let resolution = lookup.resolution(&cost_snapshot);
-        inferred_provider(model, &resolution).map(|provider| provider.slug().to_owned())
+        let costs = cost_map.read().unwrap_or_else(PoisonError::into_inner);
+        let resolution = lookup.resolution(&costs.snapshot);
+        inferred_provider(model, &resolution)
+            .map(|provider| provider.slug().to_owned())
+            .or_else(|| {
+                costs
+                    .providers
+                    .iter()
+                    .find(|(_, names)| names.contains(model))
+                    .map(|(provider, _)| provider.clone())
+            })
     })
 }
 
-fn hf_client() -> HfConfigClient<NoHfConfig> {
+pub(super) fn hf_client() -> HfConfigClient<NoHfConfig> {
     HfConfigClient {
         client: NoHfConfig,
         base_url: HF_CONFIG_BASE_URL.to_owned(),
@@ -168,15 +170,15 @@ fn hf_client() -> HfConfigClient<NoHfConfig> {
 }
 
 // One snapshot supplies both provider admission and every deployment price at construction.
-struct Tables {
-    snapshot: Arc<CatalogSnapshot>,
-    catalog: Arc<DeploymentCatalog>,
-    lookup: Arc<ModelCostLookup>,
-    registry: ModelRegistry,
+pub(super) struct Tables {
+    pub(super) snapshot: Arc<CatalogSnapshot>,
+    pub(super) catalog: Arc<DeploymentCatalog>,
+    pub(super) lookup: Arc<ModelCostLookup>,
+    pub(super) registry: ModelRegistry,
 }
 
 impl Tables {
-    fn load(
+    pub(super) fn load(
         parts: &RouterParts,
         store: Arc<CatalogStore>,
         metadata: &RouterMetadata,
@@ -208,13 +210,16 @@ impl Tables {
 }
 
 // The catalog's routing groups and discovery slots, computed from its named deployments.
-struct CatalogIndexes {
-    routing_groups: RoutingGroupIndex,
-    discovery: DiscoveryCache,
+pub(super) struct CatalogIndexes {
+    pub(super) routing_groups: RoutingGroupIndex,
+    pub(super) discovery: DiscoveryCache,
 }
 
 impl CatalogIndexes {
-    fn new(parts: &RouterParts, catalog: &DeploymentCatalog) -> Result<Self, ProxyRouterError> {
+    pub(super) fn new(
+        parts: &RouterParts,
+        catalog: &DeploymentCatalog,
+    ) -> Result<Self, ProxyRouterError> {
         // LiteLLM's known_model_names holds the deployments it created, not every config entry
         let known: BTreeSet<String> = catalog.name_index.keys().cloned().collect();
         Ok(Self {
@@ -222,51 +227,4 @@ impl CatalogIndexes {
             discovery: DiscoveryCache::for_deployments(catalog.models.len()),
         })
     }
-}
-
-// A cached group info entry per named group; DEFAULT_MAX_LRU_CACHE_SIZE in LiteLLM's router.
-const GROUP_INFO_CAPACITY: i64 = 64;
-
-pub(super) fn build_with(
-    parts: RouterParts,
-    model_cost: Arc<CatalogStore>,
-    lookups: Option<SelfHostedLookups>,
-) -> Result<ProxyRouter, ProxyRouterError> {
-    let metadata = lookups.map_or(RouterMetadata::CostMapOnly, |hosted| {
-        RouterMetadata::SelfHosted(Box::new(hosted))
-    });
-    let hf = hf_client();
-    let snapshot = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
-    let tables = Tables::load(&parts, model_cost, &metadata, &snapshot, &hf)?;
-    let costs = registered_cost_map(&tables.registry)?;
-    let indexes = CatalogIndexes::new(&parts, &tables.catalog)?;
-    Ok(ProxyRouter {
-        catalog: RwLock::new(tables.catalog),
-        indexes: RwLock::new(Arc::new(RouterIndexes {
-            aliases: alias::from_config(&parts.model_group_alias),
-            routing_groups: indexes.routing_groups,
-        })),
-        group_info: GroupInfoCache::new(GROUP_INFO_CAPACITY),
-        access_groups: AccessGroups::default(),
-        discovery: indexes.discovery,
-        registry: Mutex::new(tables.registry),
-        fast_mode: Arc::clone(&costs.fast_mode),
-        cost_map: RwLock::new(costs),
-        timezones: parts.timezones,
-        environment: parts.construction.environment,
-        ptu_cost_attribution: parts.construction.ptu_cost_attribution,
-        inferred: inferred_names(Arc::clone(&tables.lookup)),
-        lookup: tables.lookup,
-        lookup_snapshot: tables.snapshot,
-        hf,
-        metadata,
-        live_cost: RwLock::new(Arc::new(snapshot)),
-        search_tools: Arc::new(SearchToolList::new(parts.search_tools)),
-        settings: parts.settings,
-        cache_responses: AtomicBool::new(parts.cache_responses),
-        redis: RwLock::new(None),
-        routing_plugins: Vec::new(),
-        tier_plugins: BTreeMap::new(),
-        applied: RwLock::new(Arc::new(AppliedSettings::default())),
-    })
 }

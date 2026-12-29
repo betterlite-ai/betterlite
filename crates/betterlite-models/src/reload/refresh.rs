@@ -9,7 +9,7 @@ use crate::fetch_policy::integrity::{IntegrityError, IntegrityPolicy, validate_m
 use crate::fetch_policy::outcome::{FetchResult, FetchedCatalog, Unavailable};
 use crate::fetch_policy::retry::{CatalogSleeper, JitterSource, fetch_with_retry};
 use crate::model_metadata_resolution::names::{ModelCostMap, ModelCostMapError};
-use crate::reload::{CatalogService, FetchLimits, ReloadOutcome};
+use crate::reload::{AdoptionFailure, CatalogService, FetchLimits, ReloadOutcome};
 use crate::source::{CatalogProvenance, CatalogSnapshot, SourceKind};
 
 #[derive(Debug, thiserror::Error)]
@@ -30,7 +30,7 @@ pub(crate) enum AdoptionError {
     Load {
         url: String,
         #[source]
-        source: CatalogError,
+        source: AdoptionFailure,
     },
     #[error("model cost map from {url} failed to load its raw entries: {source}")]
     CostMap {
@@ -129,7 +129,7 @@ where
     let parsed = ModelCatalog::parse(text.as_bytes(), UnknownFields::Warn).map_err(|source| {
         AdoptionError::Load {
             url: url.to_owned(),
-            source,
+            source: AdoptionFailure::from(source),
         }
     })?;
     let cost_map =
@@ -143,9 +143,12 @@ where
         cost_map: Arc::new(cost_map),
         provenance: remote_provenance(url, fetched, loaded_at),
     });
-    service.current.store(Arc::clone(&snapshot));
-    service.registrations.reapply(&snapshot);
-    Ok(snapshot)
+    service
+        .publish(snapshot)
+        .map_err(|source| AdoptionError::Load {
+            url: url.to_owned(),
+            source,
+        })
 }
 
 fn remote_provenance(

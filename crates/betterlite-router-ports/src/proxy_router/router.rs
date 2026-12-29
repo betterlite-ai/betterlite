@@ -14,6 +14,7 @@ use betterlite_redis::redis_cache::RedisCache;
 use betterlite_router::catalog_queries::CatalogQueries;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
 use betterlite_router::deployment_model_info::cache::DiscoveryCache;
+use betterlite_router::model_catalog_lookup::alias;
 use betterlite_router::model_catalog_lookup::lookup::CatalogLookup;
 use betterlite_router::model_group_lookups::access_groups::AccessGroups;
 use betterlite_router::model_group_lookups::group_info::GroupInfoCache;
@@ -24,40 +25,20 @@ use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 use serde_json::value::RawValue;
 
-use super::build::{build_with, log_initialized_models};
-use super::construction::registered_cost_map;
+use super::build::{CatalogIndexes, Tables, hf_client, inferred_names, log_initialized_models};
+use super::construction::{RouterCosts, registered_cost_map};
 use super::error::ProxyRouterError;
 use super::follow;
 use super::indexes::RouterIndexes;
 use super::model_info::live_snapshot::LiveCostSnapshot;
-use super::model_info::{RouterMetadata, SelfHostedLookups};
+use super::model_info::{MODEL_INFO_CAPACITY, RouterMetadata, SelfHostedLookups};
 use super::parts::RouterParts;
 
 // inferred_provider behind the wildcard lookup, boxed so the router outlives the lookup that answers it
 pub type InferredProvider = Box<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
-// The same size for the resolved model info behind cached_deployment_model_info, its own lru in LiteLLM.
-pub(super) const MODEL_INFO_CAPACITY: i64 = 64;
-
-pub struct RouterCosts {
-    pub map: Arc<ModelCostMap>,
-    pub fast_mode: Arc<RawCatalog>,
-}
-
-// Production binds self-hosted metadata to the shared store. Standalone callers supply only lookups.
-pub struct LiveRouterSources {
-    pub model_cost: Arc<CatalogStore>,
-    pub lookups: SelfHostedLookups,
-}
-
-impl From<SelfHostedLookups> for LiveRouterSources {
-    fn from(lookups: SelfHostedLookups) -> Self {
-        Self {
-            model_cost: Arc::new(CatalogStore::bundled()),
-            lookups,
-        }
-    }
-}
+// A cached group info entry per named group; DEFAULT_MAX_LRU_CACHE_SIZE in LiteLLM's router.
+const GROUP_INFO_CAPACITY: i64 = 64;
 
 // The proxy's one router: the catalog behind one lock, the router settings, the shared search tools, the response-cache flag and the usage Redis.
 pub struct ProxyRouter {
@@ -67,8 +48,7 @@ pub struct ProxyRouter {
     pub access_groups: AccessGroups,
     pub discovery: DiscoveryCache,
     pub registry: Mutex<ModelRegistry>,
-    // the registry's model_cost with every registration, swapped after a runtime upsert changes it
-    pub cost_map: RwLock<Arc<RouterCosts>>,
+    pub cost_map: Arc<RwLock<Arc<RouterCosts>>>,
     // The SDK's fixed router borrows this initial view directly. Live group reads take costs().
     pub fast_mode: Arc<RawCatalog>,
     pub environment: Option<String>,
@@ -98,29 +78,65 @@ pub struct ProxyRouter {
 impl ProxyRouter {
     // Router.__init__ over the proxy's values: the catalog and its indexes, the aliases, the routing groups and the shared services behind them.
     pub fn build(parts: RouterParts) -> Result<Self, ProxyRouterError> {
-        log_initialized_models(&parts.entries);
-        build_with(parts, Arc::new(CatalogStore::bundled()), None)
+        Self::build_over(
+            parts,
+            Arc::new(CatalogStore::bundled()),
+            RouterMetadata::CostMapOnly,
+        )
     }
 
-    // The live router asks the self-hosted servers for metadata through the proxy's outbound client.
-    pub fn build_live<Sources>(
+    pub fn build_live(
         parts: RouterParts,
-        sources: Sources,
-    ) -> Result<Self, ProxyRouterError>
-    where
-        LiveRouterSources: From<Sources>,
-    {
-        log_initialized_models(&parts.entries);
-        let live = LiveRouterSources::from(sources);
-        build_with(parts, live.model_cost, Some(live.lookups))
+        lookups: SelfHostedLookups,
+    ) -> Result<Self, ProxyRouterError> {
+        Self::build_over(
+            parts,
+            Arc::new(CatalogStore::bundled()),
+            RouterMetadata::SelfHosted(Box::new(lookups)),
+        )
     }
 
     pub fn build_over(
         parts: RouterParts,
         model_cost: Arc<CatalogStore>,
+        metadata: RouterMetadata,
     ) -> Result<Self, ProxyRouterError> {
         log_initialized_models(&parts.entries);
-        build_with(parts, model_cost, None)
+        let hf = hf_client();
+        let snapshot = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
+        let tables = Tables::load(&parts, model_cost, &metadata, &snapshot, &hf)?;
+        let costs = registered_cost_map(&tables.registry, Arc::clone(&tables.snapshot))?;
+        let cost_map = Arc::new(RwLock::new(Arc::clone(&costs)));
+        let indexes = CatalogIndexes::new(&parts, &tables.catalog)?;
+        Ok(Self {
+            catalog: RwLock::new(tables.catalog),
+            indexes: RwLock::new(Arc::new(RouterIndexes {
+                aliases: alias::from_config(&parts.model_group_alias),
+                routing_groups: indexes.routing_groups,
+            })),
+            group_info: GroupInfoCache::new(GROUP_INFO_CAPACITY),
+            access_groups: AccessGroups::default(),
+            discovery: indexes.discovery,
+            registry: Mutex::new(tables.registry),
+            fast_mode: Arc::clone(&costs.fast_mode),
+            timezones: parts.timezones,
+            environment: parts.construction.environment,
+            ptu_cost_attribution: parts.construction.ptu_cost_attribution,
+            inferred: inferred_names(Arc::clone(&tables.lookup), Arc::clone(&cost_map)),
+            cost_map,
+            lookup: tables.lookup,
+            lookup_snapshot: tables.snapshot,
+            hf,
+            metadata,
+            live_cost: RwLock::new(Arc::new(snapshot)),
+            search_tools: Arc::new(SearchToolList::new(parts.search_tools)),
+            settings: parts.settings,
+            cache_responses: AtomicBool::new(parts.cache_responses),
+            redis: RwLock::new(None),
+            routing_plugins: Vec::new(),
+            tier_plugins: BTreeMap::new(),
+            applied: RwLock::new(Arc::new(AppliedSettings::default())),
+        })
     }
 
     // switch_on_llm_response_caching: the flag only ever turns on, after the cache it names exists.
@@ -228,7 +244,7 @@ impl ProxyRouter {
 
     // Swaps in the map rebuilt from the registry; the caller swaps the live snapshot after it, so its caches never hold a record of the old map.
     pub fn refresh_cost_map(&self, registry: &ModelRegistry) -> Result<(), ProxyRouterError> {
-        let rebuilt = registered_cost_map(registry)?;
+        let rebuilt = registered_cost_map(registry, Arc::clone(&self.costs().snapshot))?;
         *self
             .cost_map
             .write()

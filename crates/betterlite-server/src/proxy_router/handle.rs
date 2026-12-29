@@ -4,6 +4,7 @@ use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
 use betterlite_models::source::CatalogStore;
 use betterlite_router_ports::proxy_router::error::ProxyRouterError;
+use betterlite_router_ports::proxy_router::model_info::RouterMetadata;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 
 use super::router::ProxyRouter;
@@ -128,7 +129,8 @@ impl RouterHandle {
                     .insert("default_api_key_tpm_limit".to_owned(), value.clone());
             }
         }
-        let router = ProxyRouter::build_over(parts, self.cost_store())?;
+        let router =
+            ProxyRouter::build_over(parts, self.cost_store(), RouterMetadata::CostMapOnly)?;
         Ok(self.install(router))
     }
 }

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::resolution::{ResolutionContext, ResolutionError};
+use betterlite_models::resolution::ResolutionError;
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_router::catalog_queries::CatalogQueries;
 use betterlite_router::deployment_model_info::deployment_info::get_deployment_model_info;
@@ -30,8 +30,7 @@ pub(crate) fn deployment_model_info(
     model_id: &str,
     model_name: &str,
 ) -> Option<JsonObject> {
-    let current = router.lookup.model_cost.load();
-    let installed = InstalledRouter::over(router, &current);
+    let installed = InstalledRouter::new(router);
     let catalog = CatalogSnapshot {
         catalog: &installed.snapshot,
     };
@@ -51,33 +50,26 @@ pub(crate) fn model_group_info(
     router: &Arc<ProxyRouter>,
     model_group: &str,
 ) -> Result<Option<ModelGroupInfo>, GroupInfoError<ResolutionError>> {
-    let current = router.lookup.model_cost.load();
-    let installed = InstalledRouter::over(router, &current);
+    let installed = InstalledRouter::new(router);
     let catalog = CatalogSnapshot {
         catalog: &installed.snapshot,
     };
     let indexes = router.indexes_snapshot();
     let queries = router.catalog_queries(&installed.snapshot, &indexes);
-    cached_group_info(
-        &queries,
-        &installed.metadata(&catalog),
-        &installed.resolution,
-        router,
-        model_group,
-    )
+    cached_group_info(&queries, &installed.metadata(&catalog), router, model_group)
 }
 
 // The group aggregation over one metadata read, with the openai parameter source the group info asks.
 fn cached_group_info<Source>(
     queries: &CatalogQueries<'_>,
     metadata: &RouterMetadata<'_, '_, '_, Source>,
-    resolution: &ResolutionContext<'_>,
     router: &ProxyRouter,
     model_group: &str,
 ) -> Result<Option<ModelGroupInfo>, GroupInfoError<ResolutionError>>
 where
     Source: ModelMetadataSource,
 {
+    let resolution = metadata.resolution;
     let providers = ContextProviderResolver { resolution };
     let costs = router.costs();
     let parameters = ChatParams {

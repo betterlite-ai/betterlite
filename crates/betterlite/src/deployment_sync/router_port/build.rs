@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::RouterSettings;
 use betterlite_router::catalog_updates::entries::ModelEntry;
-use betterlite_router_ports::proxy_router::model_info::SelfHostedLookups;
+use betterlite_router_ports::proxy_router::model_info::{RouterMetadata, SelfHostedLookups};
 use betterlite_router_ports::proxy_router::parts::RouterParts;
-use betterlite_router_ports::proxy_router::router::{LiveRouterSources, ProxyRouter};
+use betterlite_router_ports::proxy_router::router::ProxyRouter;
 use betterlite_secret_managers::secret_lookup::SecretLookup;
 use betterlite_server::proxy_router::handle::RouterHandle;
 use indexmap::IndexMap;
@@ -49,11 +49,7 @@ pub(super) fn build_router(
         construction,
         timezones: TimeZoneDatabase::from_env(),
     };
-    let sources = LiveRouterSources {
-        model_cost: handle.cost_store(),
-        lookups: lookups.clone(),
-    };
-    match ProxyRouter::build_live(parts, sources) {
+    match ProxyRouter::build_over(parts, handle.cost_store(), RouterMetadata::SelfHosted(Box::new(lookups.clone()))) {
         Ok(router) => {
             if !handle.install(router) {
                 tracing::debug!("another load installed the router first");

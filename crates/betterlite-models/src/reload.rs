@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -41,8 +41,16 @@ impl CatalogInput for ModelCatalog {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum AdoptionFailure {
+    #[error(transparent)]
+    Catalog(#[from] CatalogError),
+    #[error("could not reapply router registrations")]
+    Replay,
+}
+
 pub trait RuntimeRegistrations: Send + Sync {
-    fn reapply(&self, snapshot: &CatalogSnapshot);
+    fn reapply(&self, snapshot: &CatalogSnapshot) -> Result<(), AdoptionFailure>;
 }
 
 // A process without runtime registrations still adopts catalogs on the same path as one with them
@@ -50,7 +58,9 @@ pub trait RuntimeRegistrations: Send + Sync {
 pub struct NoRuntimeRegistrations;
 
 impl RuntimeRegistrations for NoRuntimeRegistrations {
-    fn reapply(&self, _snapshot: &CatalogSnapshot) {}
+    fn reapply(&self, _snapshot: &CatalogSnapshot) -> Result<(), AdoptionFailure> {
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,9 +142,26 @@ impl<F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync> CatalogService<F> {
         loaded_at: DateTime<Utc>,
     ) -> Arc<CatalogSnapshot> {
         let snapshot = self.bundled_snapshot(source, loaded_at);
+        self.publish(snapshot).unwrap_or_else(|error| {
+            tracing::error!(%error, "keeping the previous catalog");
+            self.current.load()
+        })
+    }
+
+    fn publish(
+        &self,
+        snapshot: Arc<CatalogSnapshot>,
+    ) -> Result<Arc<CatalogSnapshot>, AdoptionFailure> {
+        // Serialize publication and synchronous replay on the service lock. Fetches run outside it.
+        let guard = self.bundled.lock().unwrap_or_else(PoisonError::into_inner);
+        let previous = self.current.load();
         self.current.store(Arc::clone(&snapshot));
-        self.registrations.reapply(&snapshot);
-        snapshot
+        if let Err(error) = self.registrations.reapply(&snapshot) {
+            self.current.store(previous);
+            return Err(error);
+        }
+        drop(guard);
+        Ok(snapshot)
     }
 
     pub async fn reload<C, S, J>(
@@ -150,8 +177,13 @@ impl<F: Fn() -> Result<Vec<u8>, CatalogError> + Send + Sync> CatalogService<F> {
         J: JitterSource,
     {
         let CatalogSource::Remote { url } = &self.source else {
-            let snapshot = self.adopt_bundled(BundledSource::Local, (self.clock)());
-            return ReloadOutcome::Reloaded(snapshot);
+            let snapshot = self.bundled_snapshot(BundledSource::Local, (self.clock)());
+            return match self.publish(snapshot) {
+                Ok(adopted) => ReloadOutcome::Reloaded(adopted),
+                Err(error) => ReloadOutcome::Unavailable(Unavailable {
+                    reason: error.to_string(),
+                }),
+            };
         };
         let fetch = refresh::ReloadFetch {
             limits,

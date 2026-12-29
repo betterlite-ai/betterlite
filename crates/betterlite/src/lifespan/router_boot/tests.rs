@@ -847,7 +847,7 @@ async fn startup_reloads_the_router_over_the_executor_store() {
     ));
     let before = installed.cost_map_snapshot();
     let snapshot = service.current.load();
-    service.registrations.reapply(&snapshot);
+    service.registrations.reapply(&snapshot).unwrap();
     assert!(!Arc::ptr_eq(&before, &installed.cost_map_snapshot()));
     handoff.stop().await;
 }

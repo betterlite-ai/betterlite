@@ -492,3 +492,37 @@ fn registrations_keep_fixed_and_live_catalog_inputs() {
     assert!(Arc::ptr_eq(&live.current_catalog(), &next.catalog));
     assert!(Arc::ptr_eq(&Arc::clone(&fixed).current_catalog(), &fixed));
 }
+
+#[test]
+fn registrations_serialize_two_overlapping_reloads() {
+    let registrations = Arc::new(RecordingRegistrations::default());
+    let shared = Arc::clone(&registrations);
+    let service = registrations_service(shared);
+    let reload = |price: u32| {
+        let row =
+            format!(r#""paid":{{"litellm_provider":"openai","input_cost_per_token":{price}}}"#);
+        let client = ScriptedClient::new(vec![Reply::ok(&body_with_entry("fresh", &row))]);
+        let sleeper = RecordingSleeper::default();
+        adopted(runtime().block_on(reload_once(&service, &client, &sleeper)))
+    };
+    let initial = service.current.load();
+    let pause = registrations.snapshot.lock().unwrap();
+    let latest = thread::scope(|scope| {
+        let first = scope.spawn(|| reload(1));
+        while Arc::ptr_eq(&initial, &service.current.load()) {
+            assert!(!first.is_finished());
+            thread::yield_now();
+        }
+        let second = scope.spawn(|| reload(2));
+        assert!(service.bundled.try_lock().is_err());
+        drop(pause);
+        first.join().unwrap();
+        second.join().unwrap()
+    });
+    let applied = registrations.snapshot.lock().unwrap();
+    assert!(Arc::ptr_eq(&latest, &service.current.load()));
+    assert!(Arc::ptr_eq(
+        &latest.cost_map,
+        &applied.as_ref().unwrap().cost_map
+    ));
+}

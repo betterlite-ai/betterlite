@@ -3,11 +3,7 @@ use std::sync::{Arc, PoisonError};
 
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::model_registration::error::RegistrationWarning;
-use betterlite_models::model_registration::{
-    LiveDeploymentReplay, LiveRegistration, ModelCostEntries, ModelRegistry,
-    RegistrationEnvironment,
-};
-use betterlite_models::request_pricing::fields::strip_custom_pricing_fields;
+use betterlite_models::model_registration::{ModelRegistry, RegistrationEnvironment};
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_router::catalog_updates::admission::{admit_provider, normalize};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -17,32 +13,26 @@ use betterlite_router::deployment_identity::construct::{
 };
 use betterlite_router::deployment_identity::error::DeploymentError;
 use betterlite_router::deployment_pricing::PricingInputs;
-use betterlite_router::deployment_pricing::deployment::Deployment;
 use betterlite_router::deployment_pricing::error::DeploymentPricingError;
-use betterlite_router::deployment_pricing::payload::deployment_cost_payload;
-use betterlite_router::deployment_pricing::register::register_in_cost_map;
+use betterlite_router::deployment_pricing::register::register_deployment_pricing;
 use betterlite_router::model_catalog_lookup::cache::CacheClear as _;
 use betterlite_router::strategy_router_kind::classify_strategy_router_model;
 use futures_util::FutureExt as _;
 use uuid::Uuid;
 
 use super::build::seeded_registry;
-use super::construction::{ConfigPolicy, NO_FETCH, NoFetch, NoFetchError};
+use super::construction::{
+    ConfigPolicy, NO_FETCH, NoFetch, NoFetchError, RouterCosts, registered_cost_map,
+};
 use super::error::ProxyRouterError;
-use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
-use super::router::{MODEL_INFO_CAPACITY, ProxyRouter};
+use super::model_info::{
+    MODEL_INFO_CAPACITY, RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot,
+};
+use super::router::ProxyRouter;
 
 type UpdateError = CatalogError<NoFetchError>;
 type Environment<'call, 'resolution> =
     RegistrationEnvironment<'call, RouterModelInfo<'call, 'resolution>, NoFetch>;
-
-struct Deployments(Vec<LiveRegistration>);
-
-impl LiveDeploymentReplay for Deployments {
-    fn registrations(&self) -> Vec<LiveRegistration> {
-        self.0.clone()
-    }
-}
 
 // Stage the rebuild beside the installed registry so a failed read cannot leave a partial replay.
 pub(super) fn follow(
@@ -64,28 +54,53 @@ pub(super) fn follow(
         // A reload cannot wait on a self-hosted metadata request while it holds the registry lock.
         metadata: &RouterMetadata::CostMapOnly,
     };
-    let previous = router.catalog_snapshot();
-    let mut catalog = Arc::clone(&previous);
+    // Deployment sync publishes after releasing the registry. Hold its publication lock through retry.
+    let mut published = router
+        .catalog
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    let mut catalog = Arc::clone(&published);
     let replay = rebuild(router, &mut next, &mut catalog, &lookup);
     replay
         .now_or_never()
         .ok_or(ProxyRouterError::ConstructionPending)??;
-    router.refresh_cost_map(&next)?;
+    let costs = registered_cost_map(&next, Arc::new(snapshot.clone()))?;
+    publish_costs(router, costs, live);
     *registry = next;
+    if !Arc::ptr_eq(&catalog, &published) {
+        update_indexes(router, &catalog);
+        *published = catalog;
+        router.access_groups.clear();
+    }
+    drop(published);
+    router.group_info.clear();
+    Ok(())
+}
+
+fn publish_costs(router: &ProxyRouter, costs: Arc<RouterCosts>, live: LiveCostSnapshot) {
+    let mut prices = router
+        .cost_map
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    *prices = costs;
     *router
         .live_cost
         .write()
         .unwrap_or_else(PoisonError::into_inner) = Arc::new(live);
-    if !Arc::ptr_eq(&catalog, &previous) {
-        router.discovery.resize(catalog.models.len());
-        *router
-            .catalog
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = catalog;
-        router.access_groups.clear();
-    }
-    router.group_info.clear();
-    Ok(())
+    drop(prices);
+}
+
+fn update_indexes(router: &ProxyRouter, catalog: &DeploymentCatalog) {
+    let known = catalog.name_index.keys().cloned().collect();
+    let mut held = router
+        .indexes
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    let indexes = Arc::make_mut(&mut held);
+    let aliases = indexes.alias_targets();
+    indexes.routing_groups.replace_aliases(&known, aliases);
+    drop(held);
+    router.discovery.resize(catalog.models.len());
 }
 
 async fn rebuild(
@@ -120,22 +135,38 @@ async fn rebuild(
         };
         retry(Arc::make_mut(catalog), &mut construction).await?;
     }
-    let deployments = registrations(catalog, registry, &environment, &pricing).await?;
-    reapply(registry, &environment, deployments).await
+    reapply(registry, &environment, catalog, &pricing).await
 }
 
 async fn reapply(
     registry: &mut ModelRegistry,
     environment: &Environment<'_, '_>,
-    deployments: Deployments,
+    catalog: &DeploymentCatalog,
+    pricing: &PricingInputs,
 ) -> Result<(), UpdateError> {
-    registry.live_replay = Some(Box::new(deployments));
+    // An ID can itself be another deployment's backend key. Keep each pair in catalog order.
+    for spec in &catalog.models {
+        match register_deployment_pricing(
+            registry,
+            &spec.litellm_params,
+            &spec.model_info,
+            environment,
+            pricing,
+        )
+        .await
+        {
+            Ok(()) => {}
+            Err(DeploymentPricingError::Read(error)) => {
+                tracing::error!(%error, "could not rebuild a deployment during price reload");
+            }
+            Err(error) => return Err(UpdateError::from(DeploymentError::from(error))),
+        }
+    }
     let warnings = registry
         .reapply_runtime_registrations(environment)
         .await
         .map_err(DeploymentPricingError::<NoFetchError>::from)
         .map_err(DeploymentError::from)?;
-    registry.live_replay = None;
     for RegistrationWarning::MissingCachePricing { model } in warnings {
         tracing::warn!(
             model,
@@ -172,48 +203,4 @@ async fn retry(
         catalog.push(spec);
     }
     Ok(())
-}
-
-// The shared backend needs mode preservation. Only the id carries deployment-specific pricing.
-async fn registrations(
-    catalog: &DeploymentCatalog,
-    registry: &mut ModelRegistry,
-    environment: &Environment<'_, '_>,
-    pricing: &PricingInputs,
-) -> Result<Deployments, UpdateError> {
-    let mut rows = Vec::with_capacity(catalog.models.len());
-    for spec in &catalog.models {
-        let mut target = match Deployment::read(&spec.litellm_params, &spec.model_info) {
-            Ok(deployment) => deployment.target,
-            Err(error) => {
-                tracing::error!(%error, "could not rebuild a deployment during price reload");
-                continue;
-            }
-        };
-        let mut payload = deployment_cost_payload(
-            &spec.litellm_params,
-            &spec.model_info,
-            registry,
-            environment.lookup,
-            pricing,
-        )
-        .await
-        .map_err(DeploymentPricingError::<NoFetchError>::from)
-        .map_err(DeploymentError::from)?;
-        let id = target.model_id.take();
-        register_in_cost_map(registry, environment, pricing, &target, &payload)
-            .await
-            .map_err(DeploymentError::from)?;
-        if let Some(key) = id {
-            if (pricing.is_strategy_router)(target.model) {
-                payload = strip_custom_pricing_fields(&payload);
-            }
-            rows.push(LiveRegistration {
-                entries: ModelCostEntries::from_iter([(key.to_owned(), payload)]),
-                persist_across_reloads: false,
-                warning_display_name: Some(target.model.to_owned()),
-            });
-        }
-    }
-    Ok(Deployments(rows))
 }

@@ -16,7 +16,9 @@ use crate::fetch_policy::client::{
 use crate::fetch_policy::response::FetchResponse;
 use crate::fetch_policy::retry::{CatalogSleeper, JitterSource};
 use crate::fetch_policy::revision::git_blob_id;
-use crate::reload::{CatalogService, FetchLimits, NoRuntimeRegistrations, RuntimeRegistrations};
+use crate::reload::{
+    AdoptionFailure, CatalogService, FetchLimits, NoRuntimeRegistrations, RuntimeRegistrations,
+};
 use crate::source::{CatalogClock, CatalogSnapshot, CatalogSource};
 
 pub(crate) const URL: &str = "https://catalog.test/model.json";
@@ -325,13 +327,14 @@ impl RecordingRegistrations {
 }
 
 impl RuntimeRegistrations for RecordingRegistrations {
-    fn reapply(&self, snapshot: &CatalogSnapshot) {
+    fn reapply(&self, snapshot: &CatalogSnapshot) -> Result<(), AdoptionFailure> {
         *self.snapshot.lock().unwrap() = Some(snapshot.clone());
         self.applied.fetch_add(1, Ordering::SeqCst);
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         live.clear();
         live.extend(snapshot.catalog.entries.keys().cloned());
         live.insert("runtime-override".to_owned());
+        Ok(())
     }
 }
 

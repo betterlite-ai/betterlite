@@ -1,15 +1,16 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 use std::sync::Arc;
 
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::bedrock_model::get_bedrock_base_model;
 use betterlite_models::decisions::Json;
-use betterlite_models::model_metadata_resolution::names::ModelCostMap;
+use betterlite_models::model_metadata_resolution::names::{ModelCostMap, VertexModelSets};
 use betterlite_models::model_registration::{
     CostMapFetcher, JsonObject, ModelCostEntries, ModelRegistry, RegistrationEnvironment,
 };
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
+use betterlite_models::source::CatalogSnapshot;
 use betterlite_router::access_windows::window::access_windows_config_error;
 use betterlite_router::catalog_updates::admission::admit_provider;
 use betterlite_router::catalog_updates::catalog::{CatalogHandle, DeploymentCatalog};
@@ -28,7 +29,6 @@ use uuid::Uuid;
 use super::error::ProxyRouterError;
 use super::model_info::RouterModelInfo;
 use super::parts::RouterParts;
-use super::router::RouterCosts;
 
 // Registration must settle without downloading while the registry is locked.
 #[derive(Debug, thiserror::Error)]
@@ -179,14 +179,26 @@ pub(super) fn build_catalog(
     Ok(handle.load_full())
 }
 
-// The cost map reads use: the registry's model_cost with every registration, parsed the way the bundled asset is.
+pub struct RouterCosts {
+    pub snapshot: Arc<CatalogSnapshot>,
+    pub providers: BTreeMap<String, BTreeSet<String>>,
+    pub map: Arc<ModelCostMap>,
+    pub fast_mode: Arc<RawCatalog>,
+}
+
+// Only inbound maps have a byte limit. Runtime registrations can extend an already validated map.
 pub(super) fn registered_cost_map(
     registry: &ModelRegistry,
+    snapshot: Arc<CatalogSnapshot>,
 ) -> Result<Arc<RouterCosts>, ProxyRouterError> {
     let bytes = serde_json::to_vec(&registry.model_cost)?;
-    let cost_map = ModelCostMap::parse(&bytes)?;
+    let entries = serde_json::from_slice(&bytes)?;
+    let vertex = VertexModelSets::build(&entries);
+    let cost_map = ModelCostMap { entries, vertex };
     let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
     Ok(Arc::new(RouterCosts {
+        snapshot,
+        providers: registry.provider_sets.models_by_provider.clone(),
         map: Arc::new(cost_map),
         fast_mode: Arc::new(fast_mode),
     }))

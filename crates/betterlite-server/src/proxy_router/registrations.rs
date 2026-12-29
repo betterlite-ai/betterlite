@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use betterlite_models::reload::RuntimeRegistrations;
+use betterlite_models::reload::{AdoptionFailure, RuntimeRegistrations};
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_server_ops::periodic_reloads::sources::CatalogTarget;
 
@@ -20,11 +20,13 @@ impl From<RouterRegistrations> for CatalogTarget {
 }
 
 impl RuntimeRegistrations for RouterRegistrations {
-    fn reapply(&self, snapshot: &CatalogSnapshot) {
+    fn reapply(&self, snapshot: &CatalogSnapshot) -> Result<(), AdoptionFailure> {
         if let Some(router) = self.router.get()
             && let Err(error) = router.follow(snapshot)
         {
             tracing::error!(%error, "could not reapply router registrations after catalog reload");
+            return Err(AdoptionFailure::Replay);
         }
+        Ok(())
     }
 }
