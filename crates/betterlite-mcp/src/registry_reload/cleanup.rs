@@ -46,11 +46,13 @@ where
         let previous = self.registry.read().await.db_servers.clone();
         let mut staged = self.stage_rows(&rows, &previous).await;
         // A replacement may register handlers and owners under the very same alias.
-        for (id, server) in &previous {
-            if !staged.contains_key(id) {
+        self.registry.write().await.db_servers.retain(|id, server| {
+            let live = staged.contains_key(id);
+            if !live {
                 self.cleanup_tool_routing_artifacts(server);
             }
-        }
+            live
+        });
         let (registered, openapi_tools) = self.register_staged(&mut staged).await;
         self.publish(previous, registered, openapi_tools).await;
         Ok(())
