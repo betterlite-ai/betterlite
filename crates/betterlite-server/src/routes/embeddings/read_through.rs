@@ -18,9 +18,9 @@ use betterlite_router::deployment_credentials::selection as credentials;
 use betterlite_router::deployment_identity::spec::DeploymentSpec as Spec;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::model_group_usage::access_filter as access;
-use betterlite_router::router_core::{candidates, no_deployment::NoDeployment};
+use betterlite_router::router_core::candidates;
 use betterlite_router::simple_shuffle::scoped::select;
-use std::future::ready;
+use betterlite_router_ports::router_caches::reads::{CatalogView, CooldownReads};
 use std::sync::{Arc, PoisonError};
 
 use axum::response::Response;
@@ -48,12 +48,12 @@ pub(super) async fn route(
     let name = model.unwrap_or("None");
     let executor = &state.executor;
     let redactor = &executor.redactor;
-    route_with_read_through(model, state.read_through.as_deref(), || {
+    route_with_read_through(model, state.read_through.as_deref(), async || {
         let picked = match target.clone() {
-            Some(input) => admitted(input, model.unwrap_or_default(), &scope),
+            Some(input) => admitted(input, model.unwrap_or_default(), &scope).await,
             None => scope.pick(executor).ok().map(|row| Ok((row.clone(), None))),
         };
-        ready(picked.ok_or_else(|| ProxyModelNotFoundError::new(endpoint, name, true)))
+        picked.ok_or_else(|| ProxyModelNotFoundError::new(endpoint, name, true))
     })
     .await
     .map_err(|error| NotFound(redactor.redact_internal_details(&error.detail.error)))
@@ -165,7 +165,7 @@ type Pick = Result<(ChatDeployment, Option<Settings>), Rejection>;
 type Principal = (Option<String>, bool, access::KeyGrants);
 type Selection = (Arc<ServerState>, Principal, Option<JsonValue>);
 
-fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
+async fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
     let (server, (owner, proxy_admin, grants), saved) = target;
     let Some(router) = server.shared.router.get() else {
         let row = scope.pick(&server.executor).ok()?;
@@ -181,12 +181,12 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
         specific_deployment: false,
         authority,
     };
-    let query = router.catalog_queries(&view, &indexes);
+    let query = || router.catalog_queries(&view, &indexes);
     let mut resolved = router.resolve_candidates(&view, &indexes, &lookup);
     let allowed = resolved.as_mut().map_or(Some(Vec::new()), |found| {
-        grant(found, (lookup, grants), &query)
+        grant(found, (lookup, grants), &query())
     })?;
-    let listed = query
+    let listed = query()
         .lookup
         .get_model_list(Some(requested), authority.team_id);
     if listed.is_ok_and(|rows| all_blocked(&rows)) {
@@ -198,7 +198,8 @@ fn admitted(target: Selection, requested: &str, scope: &Scope) -> Option<Pick> {
         Err(LookupError::NoHealthyDeployments { .. }) => return None,
         Err(error) => return Some(Err(rejected(400, error.to_string()))),
     };
-    installed(&server, saved.as_ref(), (&found, &allowed, lookup))
+    let catalog: CatalogView<'_> = (&router, &view, &indexes);
+    installed(&server, saved.as_ref(), (&found, &allowed, lookup), catalog).await
 }
 
 type Grants<'key> = (LookupRequest<'key>, access::KeyGrants);
@@ -230,15 +231,11 @@ fn grant(found: &mut CatalogMatch, (req, key): Grants<'_>, db: &Queries<'_>) -> 
     access::filter_by_access_groups(&request, db.access_groups, &db.lookup).ok()
 }
 
-fn exhausted(server: &ServerState, group: &str) -> Rejection {
-    let sections = &server.config.sections;
-    let error = NoDeployment::new(
-        group.to_owned(),
-        sections.cooldown_decisions.cooldown_time,
-        sections.static_eligibility.enable_pre_call_checks,
-        Vec::new(),
-        Vec::new(),
-    );
+async fn exhausted(server: &ServerState, group: &str, catalog: CatalogView<'_>) -> Rejection {
+    let reads = server.token_limits.as_ref().map(|runtime| CooldownReads {
+        service: Arc::clone(&runtime.cooldowns),
+    });
+    let error = CooldownReads::exhausted(reads, catalog, group, &server.config.sections).await;
     let mut plain = rejected(429, error.message);
     plain.cooldown_seconds = Some(error.cooldown_time);
     plain.error_type = Some(error.error_type.wire_name().to_owned());
@@ -247,7 +244,12 @@ fn exhausted(server: &ServerState, group: &str) -> Rejection {
 
 type Pool<'a> = (&'a CatalogMatch, &'a [Spec], LookupRequest<'a>);
 
-fn installed(server: &ServerState, raw: Option<&JsonValue>, pool: Pool<'_>) -> Option<Pick> {
+async fn installed(
+    server: &ServerState,
+    raw: Option<&JsonValue>,
+    pool: Pool<'_>,
+    catalog: CatalogView<'_>,
+) -> Option<Pick> {
     let ((found, allowed, lookup), chat) = (pool, &server.executor);
     allowed.first()?;
     let ((now, zones), group, authority) = (period_inputs(server), &found.group, lookup.authority);
@@ -263,7 +265,7 @@ fn installed(server: &ServerState, raw: Option<&JsonValue>, pool: Pool<'_>) -> O
             let message = chat.redactor.redact_internal_details(&error.to_string());
             return Some(Err(rejected(400, message)));
         }
-        Ok(rows) if rows.is_empty() => return Some(Err(exhausted(server, group))),
+        Ok(rows) if rows.is_empty() => return Some(Err(exhausted(server, group, catalog).await)),
         Ok(rows) => get_order_filtered_deployments(rows, None),
     };
     let saved = raw.and_then(|all| all.get(group));
