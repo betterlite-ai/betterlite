@@ -73,8 +73,9 @@ pub(super) async fn embed(mut call: Call<'_>, out: &mut HeaderMap) -> Reply {
         model: call.model,
         input: call.texts()?,
         options: FoundryEmbeddingOptions {
+            input_type: None,
+            truncate: None,
             passthrough: take(&mut call.options),
-            ..FoundryEmbeddingOptions::default()
         },
         api_base: call.base,
         api_key: key.as_ref().or(call.context.token),

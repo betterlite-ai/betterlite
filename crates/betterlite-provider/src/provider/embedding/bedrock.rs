@@ -116,10 +116,8 @@ fn operation<'call>(
     })
 }
 pub(super) async fn embed(mut call: Call<'_>, workers: &Workers, log: &mut Log<'_, '_>) -> Reply {
-    let identity = call.aws;
-    let worker = workers
-        .region
-        .get_or_try_init(|| async { ManagedRegionWorker::new() });
+    let (identity, region) = (call.aws, &workers.region);
+    let worker = region.get_or_try_init(|| async { ManagedRegionWorker::new() });
     let mut bounded = call.context.client.clone();
     let (model, count) = (call.model, call.texts()?.len());
     let batch = embedding_provider(model) == Some(Family::Cohere);

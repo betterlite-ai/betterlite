@@ -180,7 +180,6 @@ pub(super) async fn pooled(
     client.tracker = base.tracker.clone();
     Ok(client)
 }
-#[derive(Default)]
 pub(super) struct Settings {
     pub verify: Option<bool>,
     pub mock: Option<MockResponse>,
@@ -190,11 +189,8 @@ pub(super) struct Settings {
 }
 pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settings> {
     Adapter::select(row, &server.executor.model_cost)?;
-    let index = server
-        .executor
-        .deployments
-        .iter()
-        .position(|candidate| ptr::addr_eq(candidate, row))?;
+    let is_selected = |candidate: &ChatDeployment| ptr::addr_eq(candidate, row);
+    let index = server.executor.deployments.iter().position(is_selected)?;
     let (config, sections) = (&server.config, &server.config.sections);
     let azure = sections.azure_credentials.deployments.get(index)?;
     let defaults = sections.deployment_request_params.embeddings.get(index)?;
@@ -225,6 +221,15 @@ impl EmbeddingCall for Selected {
         let Some((adapter, model)) = Adapter::select(&call.deployment, &chat.model_cost) else {
             return state.calls.embed(call).await;
         };
+        let context = self.context().await?;
+        Ok(Box::pin(adapter.embed(model, &call, context)).await?)
+    }
+}
+
+impl Selected {
+    async fn context(&self) -> Result<Context<'_>, EmbeddingError> {
+        let Self(state, server, settings) = self;
+        let chat = &server.executor;
         let client = match settings.verify {
             Some(verify) if !chat.client.network_mock => {
                 let [disabled, enabled] = state.policies.as_ref();
@@ -233,7 +238,7 @@ impl EmbeddingCall for Selected {
             }
             Some(_) | None => &chat.client,
         };
-        let context = Context {
+        Ok(Context {
             client,
             shared: server.anthropic_runtime.runtime.as_deref().ok(),
             azure: &server.azure_runtime.composition,
@@ -242,8 +247,7 @@ impl EmbeddingCall for Selected {
             token: settings.token.as_ref(),
             hub: &server.config.sections.model_hub_credentials.inner,
             defaults: &settings.defaults,
-        };
-        Ok(Box::pin(adapter.embed(model, &call, context)).await?)
+        })
     }
 }
 type Resolved = Result<(ChatDeployment, Settings), RowError>;
@@ -262,7 +266,9 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
     let mut settings = Settings {
         verify: entry.litellm_params.ssl_verify,
         mock: serde_json::from_slice(&serde_json::to_vec(&params.get("mock_response"))?)?,
-        ..Settings::default()
+        aws: AwsSettings::default(),
+        token: None,
+        defaults: EmbeddingDefaults::default(),
     };
     if Adapter::select(&deployment, &inputs.model_cost).is_none() {
         return Ok((deployment, settings));

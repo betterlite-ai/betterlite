@@ -208,7 +208,6 @@ impl CatalogIndexes {
     }
 }
 
-// the chat route's RoutingView without its tag-policy cell, for callers that only need the resolved candidates
 struct EmbeddingView<'a>(
     &'a RouterIndexes,
     &'a ProxyRouter,
@@ -238,10 +237,8 @@ impl CandidateView for EmbeddingView<'_> {
         Ok(rows)
     }
     fn default_fallback(&self) -> Option<String> {
-        if !self.3 {
-            return None;
-        }
-        let first = first_default_fallback(&self.1.settings.fallbacks)?;
+        let configured = || first_default_fallback(&self.1.settings.fallbacks);
+        let first = self.3.then(configured).flatten()?;
         Some(target_model_group(first).to_owned())
     }
     fn inferred_provider(&self, model: &str) -> Option<String> {
