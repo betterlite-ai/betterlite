@@ -5,6 +5,7 @@ use betterlite_config::sections::routing_groups::RoutingGroupSettings;
 use betterlite_core::cost::completion::lookup::{
     CatalogLookup as ModelCostLookup, LookupSettings, NoHfConfig,
 };
+use betterlite_models::catalog::ModelCatalog;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::hf_config::{HF_CONFIG_BASE_URL, HfConfigClient};
@@ -25,7 +26,7 @@ use serde_json::Number;
 
 use betterlite_bedrock::model_name_normalizers::name_normalizers;
 
-use super::construction::{RouterCosts, build_catalog};
+use super::construction::{RouterCosts, add_provider_hints, build_catalog};
 use super::error::ProxyRouterError;
 use super::model_info::{RouterMetadata, RouterModelInfo, live_snapshot::LiveCostSnapshot};
 use super::parts::RouterParts;
@@ -149,7 +150,12 @@ pub(super) fn inferred_names(
 ) -> InferredProvider {
     Box::new(move |model: &str| {
         let costs = cost_map.read().unwrap_or_else(PoisonError::into_inner);
-        let resolution = lookup.resolution(&costs.snapshot);
+        let mut hints = ModelCatalog::default();
+        let mut resolution = lookup.resolution(&costs.snapshot);
+        add_provider_hints(&mut hints, model, |key| costs.providers.get(key).copied());
+        if !hints.entries.is_empty() {
+            resolution.catalog = &hints;
+        }
         inferred_provider(model, &resolution).map(|provider| provider.slug().to_owned())
     })
 }

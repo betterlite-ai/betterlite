@@ -1,14 +1,14 @@
+use std::collections::BTreeSet;
 use std::mem;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_context::bedrock_model::get_bedrock_base_model;
-use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
+use betterlite_models::catalog::{CatalogError as ModelCatalogError, ModelCatalog};
 use betterlite_models::catalog_generalizations::CatalogGeneralizations;
-use betterlite_models::entry::ModelFields;
+use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::error::RegistrationWarning;
 use betterlite_models::model_registration::{ModelRegistry, RegistrationEnvironment};
-use betterlite_models::price_fields::PriceFields;
-use betterlite_models::provider_model_sets::ProviderModelSet as Set;
+use betterlite_models::provider_model_sets::ProviderModelSets;
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_router::catalog_updates::admission::{admit_provider, normalize};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -27,7 +27,8 @@ use uuid::Uuid;
 
 use super::build::seeded_registry;
 use super::construction::{
-    ConfigPolicy, NO_FETCH, NoFetch, NoFetchError, RouterCosts, registered_cost_map,
+    ConfigPolicy, INFERENCE, NO_FETCH, NoFetch, NoFetchError, RouterCosts, add_provider_hints,
+    registered_cost_map,
 };
 use super::error::ProxyRouterError;
 use super::model_info::{
@@ -39,56 +40,62 @@ type UpdateError = CatalogError<NoFetchError>;
 type Environment<'call, 'resolution> =
     RegistrationEnvironment<'call, RouterModelInfo<'call, 'resolution>, NoFetch>;
 
-// get_llm_provider checks individual sets in this order. The listing groups overlap.
-const INFERENCE: &[(Set, &str)] = &[
-    (Set::OpenAiChatCompletion, "openai"),
-    (Set::OpenAiTextCompletion, "text-completion-openai"),
-    (Set::Anthropic, "anthropic"),
-    (Set::Cohere, "cohere"),
-    (Set::CohereChat, "cohere_chat"),
-    (Set::Openrouter, "openrouter"),
-    (Set::VertexChat, "vertex_ai-chat-models"),
-    (Set::VertexCodeChat, "vertex_ai-code-chat-models"),
-    (Set::VertexText, "vertex_ai-text-models"),
-    (Set::VertexCodeText, "vertex_ai-code-text-models"),
-    (Set::VertexLanguage, "vertex_ai-language-models"),
-    (Set::VertexEmbedding, "vertex_ai-embedding-models"),
-    (Set::VertexVision, "vertex_ai-vision-models"),
-    (Set::VertexAiImage, "vertex_ai-image-models"),
-    (Set::VertexAiVideo, "vertex_ai-video-models"),
-    (Set::Ai21Chat, "ai21"),
-    (Set::Ai21, "ai21"),
-    (Set::AlephAlpha, "aleph_alpha"),
-    (Set::NlpCloud, "nlp_cloud"),
-    (Set::Bedrock, "bedrock"),
-    (Set::BedrockConverse, "bedrock_converse"),
-    (Set::Watsonx, "watsonx"),
-    (Set::Empower, "empower"),
-    (Set::GradientAi, "gradient_ai"),
-];
-
-fn resolver_snapshot(snapshot: &CatalogSnapshot, registry: &ModelRegistry) -> Arc<CatalogSnapshot> {
-    let current = &snapshot.catalog;
-    let mut entries = current.entries.clone();
-    // Higher precedence sets overwrite lower ones. Missing rows contribute only a provider.
-    for &(set, provider) in INFERENCE.iter().rev() {
-        for name in registry.provider_sets.sets.get(&set).into_iter().flatten() {
-            let entry = entries.entry(name.clone()).or_insert_with(|| CatalogEntry {
-                name: name.clone(),
-                fields: ModelFields::default(),
-                prices: PriceFields::default(),
-            });
-            provider.clone_into(&mut entry.fields.metadata.litellm_provider);
-        }
+// Two full input catalogs of provider memberships. Count keys and bytes separately
+// so neither many tiny names nor a few long names can exhaust the retained index.
+pub(super) fn validate_history(sets: &ProviderModelSets) -> Result<(), ModelCatalogError> {
+    const MAX_MEMBERSHIPS: usize = 20_000;
+    const MAX_NAME_BYTES: usize = 0x0200_0000;
+    let count = sets.sets.values().map(BTreeSet::len).sum::<usize>();
+    if count > MAX_MEMBERSHIPS {
+        return Err(ModelCatalogError::TooManyEntries {
+            count,
+            limit: MAX_MEMBERSHIPS,
+        });
     }
-    let catalog = ModelCatalog {
-        entries,
+    let size = sets.sets.values().flatten().map(String::len).sum::<usize>();
+    if size > MAX_NAME_BYTES {
+        return Err(ModelCatalogError::TooLarge {
+            size,
+            limit: MAX_NAME_BYTES,
+        });
+    }
+    Ok(())
+}
+
+fn resolver_snapshot(
+    snapshot: &CatalogSnapshot,
+    deployments: &DeploymentCatalog,
+    sets: &mut ProviderModelSets,
+) -> Arc<CatalogSnapshot> {
+    let current = &snapshot.catalog;
+    let mut catalog = ModelCatalog {
+        entries: current.entries.clone(),
         lookup: current.lookup.clone(),
         generalizations: CatalogGeneralizations::install(current.generalizations.rules.clone()).0,
         warnings: current.warnings.clone(),
         revision: current.revision.clone(),
         adopted_size: current.adopted_size,
     };
+    // Only installed and pending deployments need a persistent typed resolver entry.
+    let live = deployments.models.iter().map(|spec| &spec.litellm_params);
+    let pending = deployments
+        .provider_unresolved
+        .iter()
+        .map(|input| &input.litellm_params);
+    for params in live.chain(pending) {
+        if let Some(Json::Text(model)) = params.get("model") {
+            add_provider_hints(&mut catalog, model, |name| {
+                INFERENCE.iter().find_map(|&(set, provider)| {
+                    sets.sets.get(&set)?.contains(name).then_some(provider)
+                })
+            });
+        }
+    }
+    if let Err(error) = validate_history(sets) {
+        tracing::warn!(%error, "retaining only current and deployed provider memberships");
+        *sets = ProviderModelSets::default();
+        sets.add_known_models(&catalog);
+    }
     Arc::new(CatalogSnapshot {
         catalog: Arc::new(catalog),
         cost_map: Arc::clone(&snapshot.cost_map),
@@ -107,7 +114,11 @@ pub(super) fn follow(
         registry.provider_sets.clone(),
         registry.runtime_registered.clone(),
     )?;
-    let resolver = resolver_snapshot(snapshot, &next);
+    let mut published = router
+        .catalog
+        .write()
+        .unwrap_or_else(PoisonError::into_inner);
+    let resolver = resolver_snapshot(snapshot, &published, &mut next.provider_sets);
     let live = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
     let lookup = RouterModelInfo {
         cost_map: &snapshot.cost_map,
@@ -117,11 +128,6 @@ pub(super) fn follow(
         // A reload cannot wait on a self-hosted metadata request while it holds the registry lock.
         metadata: &RouterMetadata::CostMapOnly,
     };
-    // Deployment sync publishes after releasing the registry. Hold its publication lock through retry.
-    let mut published = router
-        .catalog
-        .write()
-        .unwrap_or_else(PoisonError::into_inner);
     let mut catalog = Arc::clone(&published);
     let replay = rebuild(router, &mut next, &mut catalog, &lookup);
     replay

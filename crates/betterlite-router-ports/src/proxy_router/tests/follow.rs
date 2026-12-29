@@ -8,7 +8,7 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_catalog_keys::ModelCostKeys;
 use betterlite_models::model_metadata_resolution::names::ModelCostMap;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::provider_model_sets::ProviderModelSet;
+use betterlite_models::provider_model_sets::{ProviderModelSet, ProviderModelSets};
 use betterlite_models::source::{CatalogProvenance, CatalogSnapshot, CatalogStore};
 use betterlite_provider::api::chat_params::ChatParams;
 use betterlite_router::deployment_model_info::discovery::CatalogSnapshot as Deployments;
@@ -17,6 +17,7 @@ use betterlite_router::model_group_info::provider::ContextProviderResolver;
 use betterlite_router::model_group_info::sources::GroupSources;
 use betterlite_router::static_eligibility::tokens::TokenLimits as _;
 use futures_util::FutureExt as _;
+use rstest::rstest;
 use rust_decimal::Decimal;
 use serde_json::Number;
 
@@ -105,10 +106,10 @@ fn follow_replaces_bundled_prices_and_clears_the_metadata_cache() {
     let old = router.cost_map_snapshot();
     assert!(old.entries.contains_key("gpt-4o-mini"));
     assert_ne!(before[PRICE], Json::Number(Number::from(7_u64)));
-    let mut registry = router.registry.lock().unwrap();
-    registry.keys.generation = 12;
-    registry.keys.lowercase_index = Some(HashMap::new());
-    drop(registry);
+    let mut initial = router.registry.lock().unwrap();
+    initial.keys.generation = 12;
+    initial.keys.lowercase_index = Some(HashMap::new());
+    drop(initial);
     swap(&router, UPDATED);
     let after = router.model_info("gpt-4o", None).unwrap();
     assert_eq!(price(&after), Decimal::from(7_u32));
@@ -254,6 +255,85 @@ fn follow_preserves_provider_wildcards_without_old_prices() {
     let costs = router.cost_map_snapshot();
     assert!(!costs.entries.contains_key("legacy"));
     assert!(!costs.entries.contains_key("learned"));
+    swap(
+        &router,
+        r#"{"legacy":{"litellm_provider":"anthropic","mode":"chat"}}"#,
+    );
+    assert_eq!(candidates(&router, "legacy"), legacy);
+}
+
+#[test]
+fn follow_keeps_prefixed_provider_metadata_without_old_prices() {
+    let deployments = parts(
+        r#"[
+        {"model_name":"command","litellm_params":{"model":"cohere/command-r-08-2024"}},
+        {"model_name":"azure-chat","litellm_params":{"model":"azure/retained-mistral"}}
+    ]"#,
+    );
+    let router =
+        ProxyRouter::build_over(deployments, Arc::default(), RouterMetadata::CostMapOnly).unwrap();
+    let learned = r#"{
+        "command-r-08-2024":{"litellm_provider":"cohere_chat","mode":"chat","input_cost_per_token":7},
+        "mistral/retained-mistral":{"litellm_provider":"mistral","mode":"chat","input_cost_per_token":1}
+    }"#;
+    swap(&router, learned);
+    assert_eq!(
+        group(&router, "command").unwrap().providers,
+        ["cohere_chat"]
+    );
+    assert_eq!(group(&router, "azure-chat").unwrap().providers, ["openai"]);
+    swap(&router, "{}");
+    assert_eq!(
+        group(&router, "command").unwrap().providers,
+        ["cohere_chat"]
+    );
+    assert_eq!(group(&router, "azure-chat").unwrap().providers, ["openai"]);
+    let costs = router.cost_map_snapshot();
+    assert!(!costs.entries.contains_key("mistral/retained-mistral"));
+    assert!(!costs.entries.contains_key("command-r-08-2024"));
+}
+
+#[test]
+fn follow_bounds_provider_history_across_disjoint_catalogs() {
+    let router =
+        ProxyRouter::build_over(parts("[]"), Arc::default(), RouterMetadata::CostMapOnly).unwrap();
+    let mut initial = router.registry.lock().unwrap();
+    let names = initial
+        .provider_sets
+        .sets
+        .entry(ProviderModelSet::Anthropic)
+        .or_default();
+    names.extend((0..19_998).map(|id| format!("previous-{id}")));
+    drop(initial);
+    swap(&router, r#"{"one":{"litellm_provider":"anthropic"}}"#);
+    swap(&router, r#"{"two":{"litellm_provider":"openai"}}"#);
+    let at_limit = router.costs();
+    assert_eq!(at_limit.snapshot.catalog.entries.len(), 1);
+    assert_eq!(at_limit.providers.len(), 19_999);
+    assert_eq!((router.inferred)("one").as_deref(), Some("anthropic"));
+    assert_eq!(
+        (router.inferred)("previous-0").as_deref(),
+        Some("anthropic")
+    );
+    swap(&router, r#"{"three":{"litellm_provider":"openai"}}"#);
+    let registry = router.registry.lock().unwrap();
+    let retained = &registry.provider_sets.sets[&ProviderModelSet::Anthropic];
+    assert!(retained.is_empty());
+    assert!((router.inferred)("one").is_none());
+    assert_eq!((router.inferred)("three").as_deref(), Some("openai"));
+    assert!(router.cost_map_snapshot().entries.contains_key("three"));
+}
+
+#[rstest]
+#[case::exact_limit(0x0200_0000, true)]
+#[case::one_byte_over(0x0200_0001, false)]
+fn follow_limits_the_total_bytes_of_provider_names(#[case] bytes: usize, #[case] fits: bool) {
+    let mut sets = ProviderModelSets::default();
+    sets.sets
+        .entry(ProviderModelSet::CohereChat)
+        .or_default()
+        .insert("x".repeat(bytes));
+    assert_eq!(follow::validate_history(&sets).is_ok(), fits);
 }
 
 #[test]

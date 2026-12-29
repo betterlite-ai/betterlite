@@ -4,11 +4,15 @@ use std::sync::Arc;
 
 use betterlite_context::anthropic_catalog_lookup::RawCatalog;
 use betterlite_context::bedrock_model::get_bedrock_base_model;
+use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
 use betterlite_models::decisions::Json;
+use betterlite_models::entry::ModelFields;
 use betterlite_models::model_metadata_resolution::names::{ModelCostMap, VertexModelSets};
 use betterlite_models::model_registration::{
     CostMapFetcher, JsonObject, ModelCostEntries, ModelRegistry, RegistrationEnvironment,
 };
+use betterlite_models::price_fields::PriceFields;
+use betterlite_models::provider_model_sets::ProviderModelSet as Set;
 use betterlite_models::resolution::{ResolutionContext, ResolutionRequest, resolve};
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_router::access_windows::window::access_windows_config_error;
@@ -27,6 +31,7 @@ use jiff::tz::TimeZoneDatabase;
 use uuid::Uuid;
 
 use super::error::ProxyRouterError;
+use super::follow::validate_history;
 use super::model_info::RouterModelInfo;
 use super::parts::RouterParts;
 
@@ -179,7 +184,67 @@ pub(super) fn build_catalog(
     Ok(handle.load_full())
 }
 
+// get_llm_provider checks individual sets in this order. The listing groups overlap.
+pub(super) const INFERENCE: &[(Set, &str)] = &[
+    (Set::OpenAiChatCompletion, "openai"),
+    (Set::OpenAiTextCompletion, "text-completion-openai"),
+    (Set::Anthropic, "anthropic"),
+    (Set::Cohere, "cohere"),
+    (Set::CohereChat, "cohere_chat"),
+    (Set::MistralChat, "mistral"),
+    (Set::Openrouter, "openrouter"),
+    (Set::VertexChat, "vertex_ai-chat-models"),
+    (Set::VertexCodeChat, "vertex_ai-code-chat-models"),
+    (Set::VertexText, "vertex_ai-text-models"),
+    (Set::VertexCodeText, "vertex_ai-code-text-models"),
+    (Set::VertexLanguage, "vertex_ai-language-models"),
+    (Set::VertexEmbedding, "vertex_ai-embedding-models"),
+    (Set::VertexVision, "vertex_ai-vision-models"),
+    (Set::VertexAiImage, "vertex_ai-image-models"),
+    (Set::VertexAiVideo, "vertex_ai-video-models"),
+    (Set::Ai21Chat, "ai21"),
+    (Set::Ai21, "ai21"),
+    (Set::AlephAlpha, "aleph_alpha"),
+    (Set::NlpCloud, "nlp_cloud"),
+    (Set::Bedrock, "bedrock"),
+    (Set::BedrockConverse, "bedrock_converse"),
+    (Set::Watsonx, "watsonx"),
+    (Set::Empower, "empower"),
+    (Set::GradientAi, "gradient_ai"),
+];
+
+// Prefix normalization reads metadata through the alias index. Bare inference reads entries directly.
+pub(super) fn add_provider_hints<F>(catalog: &mut ModelCatalog, model: &str, provider: F)
+where
+    F: Fn(&str) -> Option<&'static str>,
+{
+    let mut add = |name: &str| {
+        let Some(slug) = provider(name) else {
+            return;
+        };
+        let entry = catalog
+            .entries
+            .entry(name.to_owned())
+            .or_insert_with(|| CatalogEntry {
+                name: name.to_owned(),
+                fields: ModelFields::default(),
+                prices: PriceFields::default(),
+            });
+        slug.clone_into(&mut entry.fields.metadata.litellm_provider);
+        catalog.lookup.insert(name.to_owned(), Arc::from(name));
+    };
+    if let Some(bare) = model.strip_prefix("cohere/") {
+        add(bare);
+    } else if let Some(azure) = model.strip_prefix("azure/") {
+        add(azure);
+        add(&format!("mistral/{azure}"));
+    } else {
+        add(model);
+    }
+}
+
 pub struct RouterCosts {
+    pub providers: BTreeMap<String, &'static str>,
     pub snapshot: Arc<CatalogSnapshot>,
     pub map: Arc<ModelCostMap>,
     pub fast_mode: Arc<RawCatalog>,
@@ -190,12 +255,28 @@ pub(super) fn registered_cost_map(
     registry: &ModelRegistry,
     snapshot: Arc<CatalogSnapshot>,
 ) -> Result<Arc<RouterCosts>, ProxyRouterError> {
+    validate_history(&registry.provider_sets)?;
     let bytes = serde_json::to_vec(&registry.model_cost)?;
     let entries = serde_json::from_slice(&bytes)?;
     let vertex = VertexModelSets::build(&entries);
     let cost_map = ModelCostMap { entries, vertex };
     let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
+    let mut providers = BTreeMap::new();
+    for &(set, provider) in INFERENCE.iter().rev() {
+        for name in registry.provider_sets.sets.get(&set).into_iter().flatten() {
+            providers.insert(name.clone(), provider);
+        }
+    }
+    // The current catalog already resolves matching rows without a historical hint.
+    providers.retain(|name, provider| {
+        snapshot
+            .catalog
+            .entries
+            .get(name)
+            .is_none_or(|entry| entry.fields.metadata.litellm_provider != *provider)
+    });
     Ok(Arc::new(RouterCosts {
+        providers,
         snapshot,
         map: Arc::new(cost_map),
         fast_mode: Arc::new(fast_mode),
