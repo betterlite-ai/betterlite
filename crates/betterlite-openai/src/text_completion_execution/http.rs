@@ -1,10 +1,7 @@
-use std::collections::HashSet;
-use std::error::Error;
-use std::fmt::Display;
-use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+use std::{collections::HashSet, error::Error, fmt::Display, future::Future};
 use tokio::time::timeout as with_timeout;
 
 use super::{ChatDeployment, CompletionExecutor, TransportRequest, log::TracingCompletionLog};
@@ -30,7 +27,6 @@ use betterlite_http::client_kind::ClientKind;
 use betterlite_models::controls::multipart::{self, DEFAULT_MAX_RECURSE_DEPTH};
 
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
-
 const KEYWORDS: &str = "model prompt best_of echo frequency_penalty logit_bias logprobs max_tokens n presence_penalty seed stop stream stream_options suffix temperature top_p user extra_headers extra_query extra_body timeout";
 
 // The provider answer the route needs besides the body it already got from the transport
@@ -139,12 +135,16 @@ impl HttpCompletionSdk {
     fn request_headers(&self, extra: Option<Value>) -> Result<HeaderMap, SdkError> {
         let mut headers = HeaderMap::new();
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        let auth = header_value("authorization", self.authorization.expose_secret())?;
-        headers.insert(AUTHORIZATION, auth);
+        headers.insert(
+            AUTHORIZATION,
+            header_value("authorization", self.authorization.expose_secret())?,
+        );
         headers.insert(ACCEPT, HeaderValue::from_static("application/json"));
         if let Some(organization) = &self.organization {
-            let name = "openai-organization";
-            headers.insert(name, header_value(name, organization)?);
+            headers.insert(
+                HeaderName::from_static("openai-organization"),
+                header_value("openai-organization", organization)?,
+            );
         }
         let fields = match extra {
             Some(Value::Object(fields)) => fields.into_iter().collect::<Vec<_>>(),
