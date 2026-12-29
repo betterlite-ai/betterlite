@@ -11,10 +11,11 @@ use betterlite_router::router_core::services::{
     CoolingDeploymentsFuture, DEFAULT_MIN_COOLDOWN, RouteServices,
 };
 use betterlite_router::router_predicates::source_text::source_text;
-use betterlite_router::routing_read_batch::local::DEFAULT_MAX_LOCAL_ENTRIES;
+use betterlite_router::routing_read_batch::local::{BackfillLimit, DEFAULT_MAX_LOCAL_ENTRIES};
 use betterlite_router::routing_read_batch::{RequestReads, RoutingReadBatch};
 use betterlite_router::routing_state_store::RoutingStateStore;
 use betterlite_router::routing_value_store::RouteKey;
+use opentelemetry::{Context, context::FutureExt as _};
 
 use crate::proxy_router::indexes::RouterIndexes;
 use crate::proxy_router::router::ProxyRouter;
@@ -49,7 +50,7 @@ impl CooldownReads {
     async fn named_minimum(&self, ids: &[String]) -> Option<f64> {
         let mut batch = RoutingReadBatch::default();
         let mut request = RequestReads::default();
-        // A cooldown can expire while a later part of the catalog is being fetched.
+        // A local cooldown can expire while a shared read is pending.
         let read = self
             .service
             .cooldown_debug_info(&mut batch, &mut request, ids);
@@ -80,13 +81,16 @@ impl CooldownReads {
             };
             let mut all = catalog_ids(catalog, None);
             all.retain(|id| valid(id));
-            // Correct each batch's expiries before the next backfill can evict a tied key.
-            for ids in all.chunks(DEFAULT_MAX_LOCAL_ENTRIES) {
-                drop(reader.cooling(ids).await);
-            }
             let group_ids: Vec<_> = named.iter().filter(|id| valid(id)).cloned().collect();
-            let delay = reader.named_minimum(&group_ids).await;
-            (delay, reader.cooling(&all).await)
+            // Reserve every miss together even when only the last promotions fit in memory.
+            let scope = Context::current_with_value(BackfillLimit(DEFAULT_MAX_LOCAL_ENTRIES));
+            async {
+                drop(reader.cooling(&all).await);
+                let delay = reader.named_minimum(&group_ids).await;
+                (delay, reader.cooling(&all).await)
+            }
+            .with_context(scope)
+            .await
         } else {
             (None, Vec::new())
         };

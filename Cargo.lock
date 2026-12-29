@@ -4788,6 +4788,7 @@ dependencies = [
  "jiff",
  "lru",
  "num-traits",
+ "opentelemetry",
  "prometheus-client",
  "rand 0.10.3",
  "rand_distr",
