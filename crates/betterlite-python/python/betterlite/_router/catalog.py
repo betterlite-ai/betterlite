@@ -13,10 +13,11 @@ from betterlite._native import NativeError, NativeRouter, NativeRouterCatalog
 from betterlite._router import settings
 from betterlite._router.calls import FAILURE, Messages, native_errors, router_error
 from betterlite.types import router as models
-from betterlite.types.router import CatalogRow, Deployment, RetryPolicy
+from betterlite.types.router import CatalogRow, Deployment, RetryPolicy, RoutingStrategy
 from betterlite.types.utils.base import Dumpable, InitValue
 
 _Alias: TypeAlias = str | models.RouterModelGroupAliasItem
+_MODE: Final[TypeAdapter[RoutingStrategy | str | None]] = TypeAdapter(RoutingStrategy | str | None)
 
 
 class _Attributes(BaseModel):
@@ -44,11 +45,11 @@ class _Span(Protocol):
 
 _Field: TypeAlias = BaseModel | JsonValue | _Span
 _Bucket: TypeAlias = Mapping[str, _Field | Mapping[str, _Field]]
-_Request: TypeAlias = Mapping[str, JsonValue | _Bucket | models.RoutingStrategy | set[str] | _Span]
+_Request: TypeAlias = Mapping[str, JsonValue | _Bucket | RoutingStrategy | set[str] | _Span]
 _PARENT: Final = "litellm_parent_otel_span"
 _Limit: TypeAlias = tuple[str, float, bool, list[str], list[str]]
 _Rows: TypeAlias = list[dict[str, JsonValue]]
-_Catalog: TypeAlias = tuple[list[CatalogRow], set[str], _Attributes]
+_Catalog: TypeAlias = tuple[list[CatalogRow], set[str], dict[str, JsonValue]]
 _ROWS: Final[TypeAdapter[_Rows]] = TypeAdapter(_Rows)
 _ACCESS: Final[TypeAdapter[dict[str, list[str]]]] = TypeAdapter(dict[str, list[str]])
 _CATALOG: Final[TypeAdapter[_Catalog]] = TypeAdapter(_Catalog)
@@ -132,49 +133,36 @@ class RouterCatalog:
             return
         # This is the last catalog field set before apply_default_settings can open a reader.
         cfg = _Attributes.model_validate(self, from_attributes=True)
-        self._published: dict[str, JsonValue] = cfg.model_dump(include=cfg.model_fields_set)
-        self._catalog = NativeRouterCatalog(self._native_router, to_json(self._published).decode())
+        data = cfg.model_dump_json(include=cfg.model_fields_set)
+        self._catalog = NativeRouterCatalog(self._native_router, data)
+        self._native_prefix: JsonValue = cfg.tag_routing_prefix
         self._ready = True
 
-    @property
-    def tag_routing_prefix(self) -> str | None:
-        return self._prefix
-
-    @tag_routing_prefix.setter
-    def tag_routing_prefix(self, value: str | None) -> None:
-        self._prefix = value
-        if self._ready:
-            self.update_settings(tag_routing_prefix=value)
-
-    def _merge(self, fields: tuple[str, ...]) -> _Attributes:
-        self.model_list, self.model_names, cfg = _CATALOG.validate_json(self._catalog.attributes())
-        previous = self._published
-        self._published = cfg.model_dump(include=cfg.model_fields_set)
-        applied = {k: v for k, v in self._published.items() if k in fields or previous.get(k) != v}
+    def _merge(self, fields: Sequence[str]) -> _Attributes:
+        self.model_list, self.model_names, raw = _CATALOG.validate_json(self._catalog.attributes())
+        self._native_prefix = raw["tag_routing_prefix"]
         current = _Attributes.model_validate(self, from_attributes=True)
         values: dict[str, JsonValue] = current.model_dump(include=current.model_fields_set)
-        return _Attributes.model_validate(values | applied)
+        values.update((name, raw[name]) for name in fields if name in raw)
+        return _Attributes.model_validate(values)
 
     @contextmanager
-    def _change(self, *fields: str) -> Iterator[NativeRouterCatalog]:
-        applied: tuple[str, ...] = ()
+    def _change(self, fields: Sequence[str] = ()) -> Iterator[NativeRouterCatalog]:
         with native_errors():
             try:
                 yield self._catalog
-                applied = fields
             finally:
-                cfg = self._merge(applied)
+                cfg = self._merge(fields)
                 self.num_retries, self.allowed_fails = cfg.num_retries, cfg.allowed_fails
                 self.timeout, self.cooldown_time = cfg.timeout, cfg.cooldown_time
                 if "max_retries" in cfg.model_fields_set:
                     self.max_retries = cfg.max_retries
                 aliases = cfg.model_group_alias
                 self.model_group_alias = None if aliases is None else dict(aliases)
-                self._strategy_args = cfg.routing_strategy_args
                 self.model_group_retry_policy = cfg.model_group_retry_policy
                 self.enable_tag_filtering = cfg.enable_tag_filtering
                 self.enable_weighted_failover = cfg.enable_weighted_failover
-                self._prefix, self.retry_after = cfg.tag_routing_prefix, cfg.retry_after
+                self.tag_routing_prefix, self.retry_after = cfg.tag_routing_prefix, cfg.retry_after
                 self.routing_strategy, self._retry_policy = cfg.routing_strategy, cfg.retry_policy
                 regular, context = cfg.fallbacks, cfg.context_window_fallbacks
                 self.fallbacks = [] if regular is None else regular
@@ -243,8 +231,7 @@ class RouterCatalog:
             raw = JSON_OBJECT.validate_json(self._catalog.get_settings())
         cfg = _Attributes.model_validate(self, from_attributes=True)
         answer: dict[str, JsonValue | RetryPolicy] = cfg.model_dump(include=cfg.model_fields_set)
-        answer["retry_policy"] = self.retry_policy
-        answer["routing_groups"] = raw["routing_groups"]
+        answer.update(retry_policy=self.retry_policy, routing_groups=raw["routing_groups"])
         match raw["routing_strategy_args"]:
             case str() as encoded if self.routing_strategy == "latency-based-routing":
                 answer["routing_strategy_args"] = JSON_OBJECT.validate_json(encoded)
@@ -252,22 +239,33 @@ class RouterCatalog:
                 pass
         return answer
 
-    def update_settings(self, **kwargs: InitValue | models.RoutingStrategy) -> None:
-        match kwargs.get("routing_strategy"):
-            case models.RoutingStrategy() as strategy:
-                kwargs["routing_strategy"] = settings.normalize_strategy(strategy)
-            case object():
-                pass
-        if kwargs.get("model_group_alias") is not None:
-            aliases = JSON_OBJECT.validate_python(kwargs["model_group_alias"])
-            kwargs["model_group_alias"] = list(aliases.items())
-        if (
-            "routing_strategy" not in kwargs or kwargs["routing_strategy"] == self.routing_strategy
-        ) and kwargs.get("routing_strategy_args") == self._strategy_args:
-            kwargs.pop("routing_strategy_args", None)
-        pairs: list[tuple[str, InitValue | models.RoutingStrategy]] = list(kwargs.items())
-        with self._change(*kwargs) as catalog:
-            catalog.update_settings(to_json(pairs).decode())
+    def update_settings(self, **kwargs: InitValue | RoutingStrategy) -> None:
+        applied: list[str] = []
+        args_key = "routing_strategy_args"
+        pending: list[tuple[str, InitValue | RoutingStrategy]] = []
+        with self._change(applied) as catalog:
+            for name, value in kwargs.items():
+                if name == args_key:
+                    if value == self._strategy_args:
+                        continue
+                    # The last pair controls activation. Seed the prior attribute only.
+                    prior = (name, self._strategy_args)
+                    catalog.update_settings(to_json([prior, prior]).decode())
+                    self._strategy_args = _INFO.validate_python(value)
+                if name in {args_key, "routing_groups"}:
+                    pending.append((name, value))
+                    continue
+                pairs: list[tuple[str, InitValue | RoutingStrategy]] = [(name, value)]
+                if name == "model_group_alias" and value is not None:
+                    pairs = [(name, list(JSON_OBJECT.validate_python(value).items()))]
+                if name == "routing_strategy" and args_key in kwargs:
+                    strategy = settings.normalize_strategy(_MODE.validate_python(value))
+                    if strategy != self.routing_strategy:
+                        pairs.append((args_key, kwargs[args_key]))
+                catalog.update_settings(to_json(pairs).decode())
+                applied.append(name)
+            if pending:
+                catalog.update_settings(to_json(pending).decode())
 
     def get_available_deployment(
         self, model: str, messages: Messages | None = None,
@@ -285,6 +283,8 @@ class RouterCatalog:
         input: str | list[JsonValue] | None = None,  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13287
         specific_deployment: bool | None = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13288
     ) -> CatalogRow:
+        if self.tag_routing_prefix != self._native_prefix:
+            self.update_settings(tag_routing_prefix=self.tag_routing_prefix)
         with _selection_errors():
             text = _selection(model, messages, input, request_kwargs, specific=specific_deployment)
             result = await self._catalog.aavailable_deployment(text)
