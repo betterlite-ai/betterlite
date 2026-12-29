@@ -140,5 +140,5 @@ pitfalls:
   - "LiteLLM lists alpha's tools a second time after a finished follow-up (responses/main.py L404-L421), and the mock answers requests in arrival order, so responses-auto-execute scripts that listing after the follow-up model reply."
 review_level: security
 budget:
-  max_changed_lines: 1500
+  max_changed_lines: 2000
   max_new_expects: 0
