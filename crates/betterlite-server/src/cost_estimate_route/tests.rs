@@ -27,11 +27,13 @@ use crate::cost_estimate_route::deployments::DeploymentSet;
 use crate::cost_estimate_route::error::EstimateError;
 use crate::cost_estimate_route::estimate::estimate;
 use crate::cost_estimate_route::testing;
+use crate::cost_service::CostServiceError;
 use crate::cost_service::NeverCounts;
 use crate::proxy_request_contracts::cost_estimate::{CostEstimateRequest, CostEstimateResponse};
 use crate::routes;
 use crate::routes::tests::state_for;
 use crate::state::cost_service::{Slot, SlotError};
+use betterlite_core::cost::completion::lookup::LookupError;
 
 const AUTH: &str = "general_settings:\n  master_key: oracle-master\n";
 const ALIAS: &str = "general_settings:\n  master_key: oracle-master\nmodel_list:\n  - model_name: gpt-4o-mini-deployment\n    litellm_params: {model: openai/gpt-4o-mini}\nrouter_settings:\n  model_group_alias:\n    quote-alias: gpt-4o-mini-deployment\n";
@@ -665,10 +667,9 @@ async fn answers_not_found_when_the_cost_service_is_unavailable() {
     let owned = config(AUTH);
     let mut state = state_for(&owned);
     Arc::get_mut(&mut state).unwrap().cost_service = Slot {
-        service: Err(SlotError::Bundled(CatalogError::TooLarge {
-            size: 2,
-            limit: 1,
-        })),
+        service: Err(SlotError::Service(CostServiceError::Lookup(
+            LookupError::Catalog(CatalogError::TooLarge { size: 2, limit: 1 }),
+        ))),
     };
     let app = routes::tests::router(state, Router::new(), Router::new());
     let (status, body) = post(
