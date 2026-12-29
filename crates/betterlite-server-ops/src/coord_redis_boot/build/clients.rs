@@ -105,26 +105,28 @@ pub(super) async fn connect(
     let store = Arc::clone(&wiring.store);
     let mut transport = RedisTransport::new(sync, request.family, factory, store, None)
         .map_err(RedisCacheError::from)?;
-    Box::pin(transport.prepare(key, Arc::<LiveRequest>::clone(&saved)))
+    let cluster_health = Box::pin(transport.prepare(key, Arc::<LiveRequest>::clone(&saved)))
         .await
         .map_err(RedisCacheError::from)?;
     let _constructor_pool = pool(&saved).await?;
     let options = RedisListOperationsSettings {
         namespace: request.namespace.clone(),
-        redis_version: Box::pin(server_version(wiring, &mut transport)).await,
+        redis_version: Box::pin(server_version(wiring, &transport)).await,
         default_major_version: wiring.default_major_version,
     };
+    Box::pin(sync_startup_ping(
+        &transport,
+        wiring.hooks.as_ref(),
+        cluster_health,
+    ))
+    .await;
     Ok(assemble(transport, request, wiring, options))
 }
 
 async fn server_version(
     wiring: &RedisCacheWiring,
-    transport: &mut RedisTransport,
+    transport: &RedisTransport,
 ) -> RedisVersionValue {
-    let cluster = matches!(transport.async_record, RedisClient::Cluster(_));
-    if cluster {
-        sync_startup_ping(transport, wiring.hooks.as_ref()).await;
-    }
     let info: Option<InfoDict> = match wiring
         .factory
         .open_async(&transport.async_record, None)
@@ -133,9 +135,6 @@ async fn server_version(
         Ok(client) => client.query(&cmd("INFO")).await.ok(),
         Err(_source) => None,
     };
-    if !cluster {
-        sync_startup_ping(transport, wiring.hooks.as_ref()).await;
-    }
     let version = info.and_then(|fields| fields.get("redis_version"));
     RedisVersionValue::Text(version.unwrap_or_else(|| "Unknown".to_owned()))
 }

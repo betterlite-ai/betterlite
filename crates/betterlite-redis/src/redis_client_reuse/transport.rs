@@ -1,10 +1,10 @@
 use std::str;
 use std::sync::{Arc, Mutex};
 
-use redis::FromRedisValue;
 use redis::Value::BulkString;
 use redis::cluster::NodeAddress;
 use redis::cluster_routing::{MultipleNodeRoutingInfo, RoutingInfo};
+use redis::{ErrorKind, FromRedisValue};
 use tokio::runtime::Handle;
 use tokio::sync::OnceCell;
 use tokio::task::yield_now;
@@ -104,29 +104,26 @@ impl RedisTransport {
         &mut self,
         key: String,
         initializer: Arc<dyn ClientInitializer>,
-    ) -> Result<(), ClientReuseError> {
+    ) -> Result<Option<bool>, ClientReuseError> {
         let record = &self.sync_client.0.client;
-        if matches!(record, RedisClient::Cluster(_)) {
+        let health = if matches!(record, RedisClient::Cluster(_)) {
             let opened = self.factory.open_async(record, None).await?;
+            let (primary, healthy) = node_record(&opened, record, true).await?;
             self.sync_client.1 = Some((Handle::current(), opened));
-        }
-        self.async_record.clone_from(record);
+            self.async_record = primary;
+            Some(healthy)
+        } else {
+            self.async_record.clone_from(record);
+            None
+        };
         self.cache_key = key;
         self.initializer = Some(initializer);
-        Ok(())
+        Ok(health)
     }
 
-    pub async fn sync_startup_ping(&mut self) -> Result<(), RedisAdminError> {
-        if let Some((_, cluster)) = &self.sync_client.1 {
-            let (primary, healthy) = node_record(cluster, &self.sync_client.0.client).await?;
-            self.async_record = primary;
-            if !healthy {
-                return Err(StartupConnection);
-            }
-        } else {
-            let client = startup_client(self).await?;
-            client.ping().await.map_err(|_source| StartupConnection)?;
-        }
+    pub async fn sync_startup_ping(&self) -> Result<(), RedisAdminError> {
+        let client = startup_client(self).await?;
+        client.ping().await.map_err(|_source| StartupConnection)?;
         Ok(())
     }
 
@@ -230,19 +227,24 @@ impl RedisTransport {
 pub(super) async fn node_record(
     client: &LiveAsyncClient,
     record: &RedisClient,
+    require_primary: bool,
 ) -> Result<(RedisClient, bool), ClientReuseError> {
     let (LiveAsyncClient::Cluster(cluster), RedisClient::Cluster(group)) = (client, record) else {
         return Ok((record.clone(), true));
     };
     let mut fields = cluster_node_connection(group)?;
     let route = RoutingInfo::MultiNode((MultipleNodeRoutingInfo::AllMasters, None));
-    let Ok(replies) = cluster
+    let replies = match cluster
         .clone()
         .route_command(redis::cmd("PING"), route)
         .await
-    else {
-        // A timeout leaves the seed available for INFO and subscriptions.
-        return Ok((RedisClient::Direct(fields), false));
+    {
+        Ok(value) => value,
+        Err(source) if require_primary && source.kind() == ErrorKind::ClusterConnectionNotFound => {
+            // redis-rs can finish discovery with an empty slot map.
+            return Err(ClientReuseError::from(LiveClientError::Redis(source)));
+        }
+        Err(_source) => return Ok((RedisClient::Direct(fields), false)),
     };
     let Some((BulkString(address), _)) = replies.as_map_iter().and_then(|mut nodes| nodes.next())
     else {

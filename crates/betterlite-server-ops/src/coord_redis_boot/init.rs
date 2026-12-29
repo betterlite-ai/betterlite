@@ -237,8 +237,17 @@ pub(super) fn assemble(
     }
 }
 
-pub(super) async fn sync_startup_ping(transport: &mut RedisTransport, hooks: &dyn ServiceHooks) {
-    if let Err(error) = transport.sync_startup_ping().await {
+pub(super) async fn sync_startup_ping(
+    transport: &RedisTransport,
+    hooks: &dyn ServiceHooks,
+    cluster_health: Option<bool>,
+) {
+    let health = match cluster_health {
+        Some(true) => Ok(()),
+        Some(false) => Err(RedisAdminError::StartupConnection),
+        None => transport.sync_startup_ping().await,
+    };
+    if let Err(error) = health {
         let event = ServiceEvent {
             call_type: "redis_sync_ping",
             duration: Duration::ZERO,

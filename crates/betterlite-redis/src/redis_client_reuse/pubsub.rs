@@ -42,7 +42,7 @@ impl LivePubSubClient {
         channels: &[String],
     ) -> Result<LiveSubscription, ClientReuseError> {
         let factory = Arc::clone(&self.factory);
-        let (record, _healthy) = node_record(&self.client, &self.record).await?;
+        let (record, _healthy) = node_record(&self.client, &self.record, false).await?;
         let endpoint = Handle::current()
             .spawn_blocking(move || factory.blocking_endpoint(&record))
             .await

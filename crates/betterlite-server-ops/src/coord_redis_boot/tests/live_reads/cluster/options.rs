@@ -188,8 +188,8 @@ async fn live_consecutive_probes_keep_the_resolved_async_target() {
                 .await
                 .unwrap(),
             Either::Left(((), _))
-        ));
-    }
+        ))
+    };
     assert!(bridge.len() >= 2);
     let _closed = timeout(Duration::from_secs(3), bridge.join_all())
         .await

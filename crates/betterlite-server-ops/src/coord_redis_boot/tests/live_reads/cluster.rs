@@ -675,8 +675,7 @@ async fn live_invalid_constructor_pool_url_stops_further_reads(#[case] invalid: 
 async fn live_buffer_rejects_empty_cluster_slots() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let nodes = seeds(listener.local_addr().unwrap().port());
-    let reader = manager(&[(REDIS_CLUSTER_NODES, &nodes)]);
-    let secrets = live_with_reader(reader, None, Arc::default());
+    let (secrets, reader) = rotation(REDIS_CLUSTER_NODES, &[Some(nodes.as_str()); 4]);
     let config = settings(r#"{"general_settings":{"use_redis_transaction_buffer":true}}"#);
     let wire = wiring();
     let mut retries = JoinSet::new();
@@ -687,6 +686,10 @@ async fn live_buffer_rejects_empty_cluster_slots() {
         .unwrap();
     retries.shutdown().await;
     assert!(matches!(result, Err(CoordRedisError::Build(_))));
+    assert_eq!(
+        reader.reads.lock().unwrap().as_slice(),
+        [REDIS_CLUSTER_NODES; 3]
+    );
 }
 
 #[tokio::test]

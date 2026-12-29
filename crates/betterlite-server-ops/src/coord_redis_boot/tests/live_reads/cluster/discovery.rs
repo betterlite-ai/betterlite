@@ -95,10 +95,10 @@ async fn live_fallback_attaches_after_one_explicit_ping() {
         held.send(b"+PONG\r\n".to_vec()).await.unwrap();
         held
     };
-    let (cache, mut held) = timeout(Duration::from_secs(3), join(fallback, serve))
+    let (result, mut held) = timeout(Duration::from_secs(3), join(fallback, serve))
         .await
         .unwrap();
-    let cache = cache.unwrap();
+    let cache = result.unwrap();
     timeout(Duration::from_millis(100), held.next())
         .await
         .unwrap_err();

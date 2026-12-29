@@ -84,7 +84,7 @@ fn hostless_url(raw: &str) -> Option<Url> {
     let userinfo = authority.strip_suffix(address)?;
     let rest = tail.strip_prefix(userinfo)?;
     let parsed = parse_redis_url(&format!("{scheme}://{userinfo}localhost{rest}"))?;
-    matches!(parsed.scheme(), "redis" | "rediss").then_some(parsed)
+    matches!(parsed.scheme(), "redis" | "rediss" | "unix").then_some(parsed)
 }
 
 fn tcp_url(
@@ -94,10 +94,10 @@ fn tcp_url(
     absent: bool,
 ) -> Result<(), CoordRedisError> {
     let fallback = query.get("host").map_or("localhost", String::as_str);
-    let host = match url.host_str().filter(|_host| !absent) {
-        Some(name) => percent_decode_str(name).decode_utf8_lossy().into_owned(),
-        None => fallback.to_owned(),
-    };
+    let host = url.host_str().filter(|_host| !absent).map_or_else(
+        || fallback.to_owned(),
+        |name| percent_decode_str(name).decode_utf8_lossy().into_owned(),
+    );
     let ipv6 = host.parse::<Ipv6Addr>();
     let address = ipv6.map_or(host, |ip| format!("[{ip}]"));
     url.set_host(Some(&address))
