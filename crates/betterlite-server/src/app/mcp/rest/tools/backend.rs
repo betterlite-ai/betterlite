@@ -113,6 +113,8 @@ macro_rules! invoke {
     }};
 }
 type CatalogReply = Result<AggregateToolListing<MCPTool>, Error>;
+type ToolReply = Result<ToolCallResult, Error>;
+type Progress<'call> = Option<&'call dyn ProgressSink>;
 type VirtualReply = Result<Option<CallToolResult>, Error>;
 type ResourceReply = Result<ReadResourceResult, Error>;
 
@@ -172,27 +174,11 @@ impl GatewayBackend for Ports {
     async fn read_resource(&self, mut call: DetailCall<'_>, url: Url) -> ResourceReply {
         discover!(self, read_resource, call, url)
     }
-    async fn call_tool(
-        &self,
-        call: ToolCall<'_>,
-        _progress: Option<&dyn ProgressSink>,
-    ) -> Result<ToolCallResult, Error> {
-        invoke!(
-            self,
-            Logged,
-            CallToolRequest,
-            call,
-            None,
-            None,
-            &self.upstream.clients.settings.scalar_root_path,
-            None
-        )
+    async fn call_tool(&self, call: ToolCall<'_>, _progress: Progress<'_>) -> ToolReply {
+        let root = &self.upstream.clients.settings.scalar_root_path;
+        invoke!(self, Logged, CallToolRequest, call, None, None, root, None)
     }
-    async fn execute_tool(
-        &self,
-        call: ExecuteCall<'_>,
-        _progress: Option<&dyn ProgressSink>,
-    ) -> Result<ToolCallResult, Error> {
+    async fn execute_tool(&self, call: ExecuteCall<'_>, _progress: Progress<'_>) -> ToolReply {
         let root = &self.upstream.clients.settings.scalar_root_path;
         self.execute_with_log(call, root, None).await
     }
@@ -201,7 +187,7 @@ impl GatewayBackend for Ports {
         call: ExecuteCall<'_>,
         root: &str,
         log: Option<&dyn ToolCallLog>,
-    ) -> Result<ToolCallResult, Error> {
+    ) -> ToolReply {
         let server = call.requested_server_id.as_deref();
         invoke!(
             self,

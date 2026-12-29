@@ -30,6 +30,7 @@ use betterlite_server_mcp::mcp::tool_precheck::records::{
     GuardrailLogWriter, RecordError, RequestLogger,
 };
 use chrono::{DateTime, FixedOffset};
+use serde::Serialize;
 use std::sync::{Arc, Mutex, PoisonError};
 use tokio::sync::OnceCell;
 
@@ -63,19 +64,32 @@ impl ToolCallLogs for Ports {
         call_handle(self, None, data)
     }
 }
+impl Log {
+    fn stamp<Metadata: Serialize>(&self, metadata: &Metadata, model: Option<&str>) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(state) = pending.as_mut() else {
+            return;
+        };
+        let Ok(value) = convert(metadata) else {
+            return;
+        };
+        if let Some(name) = model {
+            name.clone_into(&mut state.model);
+            state
+                .model_call_details
+                .insert("model".to_owned(), Json::Text(name.to_owned()));
+        }
+        state
+            .model_call_details
+            .insert("mcp_tool_call_metadata".to_owned(), value);
+    }
+}
 impl CallLog for Log {
     fn logging(&self) -> &dyn ToolCallLog {
         self
     }
     fn stamp_tool_metadata(&self, metadata: &ToolCallMetadata) {
-        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(state) = pending.as_mut()
-            && let Ok(value) = convert(metadata)
-        {
-            state
-                .model_call_details
-                .insert("mcp_tool_call_metadata".to_owned(), value);
-        }
+        self.stamp(metadata, None);
     }
 }
 #[async_trait]
@@ -85,18 +99,7 @@ impl ToolCallLog for Log {
     }
 
     fn set_tool_metadata(&self, metadata: &StandardLoggingMcpToolCall, model: &str) {
-        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(state) = pending.as_mut()
-            && let Ok(value) = convert(metadata)
-        {
-            model.clone_into(&mut state.model);
-            state
-                .model_call_details
-                .insert("model".to_owned(), Json::Text(model.to_owned()));
-            state
-                .model_call_details
-                .insert("mcp_tool_call_metadata".to_owned(), value);
-        }
+        self.stamp(metadata, Some(model));
     }
     fn call_details(&self) -> Option<&RequestData> {
         Some(&self.data)

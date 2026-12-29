@@ -231,15 +231,16 @@ impl ServerHandler for Catalog {
         .with_protocol_version(ProtocolVersion::LATEST_WITH_INITIALIZE)
     }
 
-    fn call_tool(
+    async fn call_tool(
         &self,
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
-    ) -> impl Future<Output = Result<CallToolResponse, ErrorData>> {
+    ) -> Result<CallToolResponse, ErrorData> {
         assert_eq!(request.name, "serialize");
-        ready(Ok(CallToolResponse::Complete(CallToolResult::success(
-            Vec::new(),
-        ))))
+        let content = ContentBlock::text("serialized by toolsrv");
+        Ok(CallToolResponse::Complete(CallToolResult::success(vec![
+            content,
+        ])))
     }
     fn list_prompts(
         &self,
@@ -504,14 +505,17 @@ use crate::api::mcp_rest_tool_execution::ports::{
 };
 use betterlite_db::mcp_stored_contracts::MCPAuth;
 use betterlite_mcp::{
-    client::tools::result::ToolCallResult, rest_access::headers::McpRequestHeaders,
+    client::tools::result::{
+        CallToolResult as ToolReply, ContentBlock as ReplyBlock, ToolCallResult,
+    },
+    rest_access::headers::McpRequestHeaders,
 };
 use betterlite_server_mcp::mcp::{
     hook_payloads::GuardrailContext, ops_execution::logging::ToolCallLog,
 };
 use betterlite_server_ops::server_registries::mcp::ports::{BoxedToolLister, ListedTools};
 use chrono::Utc;
-use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult};
+use rmcp::model::{CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock};
 use tokio::sync::Notify;
 
 struct Pending(Notify, Notify);
@@ -613,8 +617,10 @@ async fn ready_and_warm(ports: &Ports, server: &MCPServer, caller: &UserAPIKeyAu
         start_time: Utc::now().fixed_offset(),
     };
     let result = Box::pin(ports.execute_mcp_tool(direct)).await.unwrap();
-    assert!(matches!(result,ToolCallResult::Complete(answer) if !answer.is_error));
-    check_session(&log);
+    let ToolCallResult::Complete(answer) = result else {
+        panic!("serialize requires no further input")
+    };
+    check_session(&log, &answer);
     warm_nested(ports, caller, BTreeMap::from(raw), &oauth).await;
 }
 async fn warm_nested(
@@ -644,15 +650,18 @@ async fn warm_nested(
         request_data: &data,
     };
     let answer = Box::pin(ports.virtual_tool_call(input)).await.unwrap();
-    assert!(!answer.is_error);
-    check_session(&nested.0);
+    check_session(&nested.0, &answer);
     assert_eq!(
         registry.owners.read().unwrap().mapping["serialize"],
         "toolsrv"
     );
 }
 
-fn check_session(log: &Details<'_>) {
+fn check_session(log: &Details<'_>, answer: &ToolReply) {
+    assert!(!answer.is_error);
+    assert!(
+        matches!(answer.content.as_slice(), [ReplyBlock::Text(block)] if block.text == "serialized by toolsrv")
+    );
     let details = serde_json::to_value(log.call_details().unwrap()).unwrap();
     let tool = &details["mcp_tool_call_metadata"];
     assert_eq!(tool["mcp_session_id"], "session");
@@ -751,7 +760,7 @@ async fn check_scan(ports: &Ports, server: &MCPServer, caller: &UserAPIKeyAuth, 
 async fn list_as_user(ports: &Ports, server: &MCPServer, key: &UserAPIKeyAuth) {
     let input = ServerToolsRequest {
         root: Some("/tenant"),
-        server: server,
+        server,
         extra_headers: Some(BTreeMap::from([(
             "Authorization".to_owned(),
             "Bearer user-token".to_owned(),

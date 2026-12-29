@@ -23,9 +23,11 @@ fn log_state() -> LoggingState {
 #[tokio::test]
 async fn metadata_and_error_result() {
     let ports = ports();
+    let state = log_state();
+    let original_model = state.model.clone();
     let log = Log {
         server: Arc::clone(&ports.state),
-        pending: Arc::new(Mutex::new(Some(log_state()))),
+        pending: Arc::new(Mutex::new(Some(state))),
         data: RequestData::new(),
         failed: OnceCell::new(),
     };
@@ -43,7 +45,7 @@ async fn metadata_and_error_result() {
         .unwrap();
     assert_eq!(echoed, result);
     log.suppress_completed_success();
-    check_logged_details(&log);
+    check_logged_details(&log, &original_model);
     let failure = CallFailure::new("MCPToolResultError", "failure", "");
     log.record(CallRecord::Failure(&failure), at, at)
         .await
@@ -51,9 +53,11 @@ async fn metadata_and_error_result() {
     assert!(log.failed.get().is_some());
 }
 
-fn check_logged_details(log: &Log) {
+fn check_logged_details(log: &Log, original_model: &str) {
     let pending = log.pending.lock().unwrap();
-    let details = &pending.as_ref().unwrap().model_call_details;
+    let state = pending.as_ref().unwrap();
+    assert_eq!(state.model, original_model);
+    let details = &state.model_call_details;
     assert_eq!(
         details.get("mcp_tool_call_metadata"),
         Some(&serde_json::from_str(r#"{"name":"echo","mcp_server_name":"toolsrv"}"#).unwrap())
@@ -153,6 +157,7 @@ fn check_callback_state(log: &Log) {
     let state = log.failed.get().unwrap().lock().unwrap();
     let details = serde_json::to_value(&state.model_call_details).unwrap();
     assert_eq!(state.model, "MCP: toolsrv-echo");
+    assert_eq!(details["model"], state.model);
     let tool = &details["mcp_tool_call_metadata"];
     assert_eq!(tool["mcp_session_id"], "session");
     assert_eq!(tool["namespaced_tool_name"], "toolsrv/echo");
