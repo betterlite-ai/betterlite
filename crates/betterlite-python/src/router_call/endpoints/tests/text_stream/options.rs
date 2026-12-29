@@ -29,22 +29,39 @@ async fn endpoint_text_stream_details(#[case] cost: &str, #[case] expected: &str
 
 #[rstest]
 #[case::tokens(
-    r#""input_cost_per_token":0.001,"output_cost_per_token":0.002"#,
+    TEXT_MODEL,
+    r#""input_cost_per_token":0.001,"output_cost_per_token":0.002,"cost_per_second":0.001"#,
     Some("0.021")
 )]
-#[case::zero(r#""input_cost_per_token":0,"output_cost_per_token":0"#, None)]
-#[case::duration(r#""cost_per_second":0.001"#, Some("positive"))]
+#[case::zero(
+    TEXT_MODEL,
+    r#""input_cost_per_token":0,"output_cost_per_token":0"#,
+    None
+)]
+#[case::duration(
+    TEXT_MODEL,
+    r#""input_cost_per_token":0,"cost_per_second":0.001"#,
+    Some("positive")
+)]
+#[case::partial(
+    "openai/custom-instruct",
+    r#""input_cost_per_token":0.001"#,
+    Some("0.003")
+)]
 #[tokio::test]
 async fn endpoint_text_stream_deployment_price(
+    #[case] model: &str,
     #[case] prices: &str,
     #[case] expected: Option<&str>,
 ) {
     use betterlite_streaming::stream_chunk_shaping::usage_totals::resolve_provider_reported_cost;
     use rust_decimal::Decimal;
     Python::initialize();
-    let upstream = complete_sse(&text_stream_body(TEXT_USAGE, true));
+    let provider_model = model.strip_prefix("openai/").unwrap();
+    let body = text_stream_body(TEXT_USAGE, true).replace("gpt-3.5-turbo-instruct", provider_model);
+    let upstream = complete_sse(&body);
     let settings = format!(
-        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","api_base":"http://{}/v1","api_key":"sk-test",{prices}}},"model_info":{{"id":"first"}}}}]}}"#,
+        r#"{{"model_list":[{{"model_name":"g","litellm_params":{{"model":"{model}","api_base":"http://{}/v1","api_key":"sk-test",{prices}}},"model_info":{{"id":"first"}}}}]}}"#,
         upstream.address
     );
     let args =
@@ -110,6 +127,25 @@ async fn endpoint_text_stream_clientside_credential() {
     );
 }
 
+#[tokio::test]
+async fn endpoint_text_stream_buffered_options() {
+    Python::initialize();
+    let body = r#"{"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"index":0,"text":"hi","finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":9,"total_tokens":12}}"#;
+    let response = reply("200 OK", &[("content-type", "application/json")], body);
+    let upstream = serve(response, Duration::ZERO).unwrap();
+    let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", upstream.address));
+    let args = r#"{"model":"g","prompt":"cat","stream":false,"api_key":"sk-override","input_cost_per_token":1e100}"#;
+    let (router, result) = run_async_text(assembly, args).await;
+    let fields = result.unwrap();
+    let hidden = fields.get("_hidden_params").unwrap();
+    assert_eq!(
+        object_field(hidden, "model_id").and_then(as_text),
+        Some("first")
+    );
+    assert_endpoint_attempt(&router, TEXT_MODEL, false, AttemptLeg::Async).await;
+    upstream.finish().unwrap();
+}
+
 #[rstest]
 #[case::included("", TextReply::Chunks(Some(12)))]
 #[case::overridden(HIDE_USAGE, TextReply::Chunks(None))]
@@ -128,7 +164,11 @@ async fn endpoint_text_stream_deployment_options(
     );
     let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{call_options}}}"#);
     let (_router, result) = run_async_text(assemble_endpoints(&settings), &args).await;
-    assert_text_reply(&result.unwrap(), reply, 12);
+    let fields = result.unwrap();
+    assert_text_reply(&fields, reply, 12);
+    if let Some(hidden) = fields.get("_hidden_params") {
+        assert_eq!(object_field(hidden, "usage"), None);
+    }
     let request = upstream.finish().unwrap();
     let body = arguments(&request.body);
     let options = body.get("stream_options").unwrap();
