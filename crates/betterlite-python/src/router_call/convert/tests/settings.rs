@@ -270,7 +270,14 @@ fn settings_wrongly_typed_values_name_the_field() {
 
 #[test]
 fn settings_invalid_fallbacks_and_defaults_name_the_field() {
+    let key = "generated_ids";
+    let size = "one string or null per native model_list entry";
+    let row = r#""model_list":[{"model_name":"m","litellm_params":{}}]"#;
     assert_field_errors(&[
+        (r#"{"generated_ids":false}"#, key, "a list"),
+        (&format!(r#"{{{row},"{key}":[1]}}"#), key, size),
+        (r#"{"generated_ids":["extra"]}"#, key, size),
+        (&format!(r#"{{{row},"{key}":[]}}"#), key, size),
         (r#"{"fallbacks": {}}"#, "fallbacks", "a list"),
         (
             r#"{"context_window_fallbacks": 1}"#,
@@ -557,12 +564,9 @@ fn settings_retry_policy_rejects_non_integers() {
 fn settings_ptu_ids() {
     use betterlite_router::catalog_updates::entries::deployment_inputs;
     let settings = r#"{"generated_ids":[null,"","second","python-hash",null],"model_list":[
-        {"model_name":"unused","litellm_params":{"model":"gpt-4o","organization":[]},
-         "model_info":{"ptu_count":1}},
-        {"model_name":"split","litellm_params":{"model":"gpt-4o","organization":[null,"west"]},
-         "model_info":{"id":null,"ptu_count":1}},
-        {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o"},
-         "model_info":{"supported_environments":["development"]}},
+        {"model_name":"unused","litellm_params":{"organization":[]},"model_info":{"ptu_count":1}},
+        {"model_name":"split","litellm_params":{"organization":[null,"west"]},"model_info":{"id":null,"ptu_count":1}},
+        {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o"},"model_info":{"supported_environments":["development"]}},
         {"model_name":"chat","litellm_params":{"model":"openai/gpt-4o"},
          "model_info":{"id":"python-hash","supported_environments":["production"],
                        "ptu_count":1,"cost_per_ptu_per_hour":4,"team_id":"tenant",
@@ -570,10 +574,10 @@ fn settings_ptu_ids() {
     let env = BTreeMap::from([("LITELLM_ENVIRONMENT".to_owned(), "production".to_owned())]);
     let sdk = settings::parse_with_environment(settings, env).unwrap();
     assert_eq!(sdk.parts.entries.len(), 4);
+    let gateway = deployment_inputs(&sdk.parts.entries, &sdk.parts.generated_ids[..4]);
+    assert_eq!(gateway[1].model_info["id"], gateway[0].model_info["id"]);
     let inputs = deployment_inputs(&sdk.parts.entries, &sdk.parts.generated_ids);
-    let [first, second, dev, prod] = inputs.as_slice() else {
-        panic!("expected both organizations and both environments");
-    };
+    let [first, second, dev, prod] = inputs.first_chunk::<4>().unwrap();
     assert_eq!(first.model_info.get("id"), Some(&Json::Text(String::new())));
     assert_eq!(first.litellm_params["organization"], Json::Null);
     assert_eq!(second.model_info.get("id"), Some(&json(r#""second""#)));
@@ -586,20 +590,6 @@ fn settings_ptu_ids() {
     assert!(inputs.iter().all(|input| input.duplicate_ids.is_empty()));
     assert!(dev.model_info.contains_key("supported_environments"));
     assert!(!prod.model_info.contains_key("supported_environments"));
-}
-
-#[test]
-fn settings_generated_id_shape() {
-    let row = r#""model_list":[{"model_name":"m","litellm_params":{}}]"#;
-    let invalid = format!(r#"{{{row},"generated_ids":[1]}}"#);
-    let missing = format!(r#"{{{row},"generated_ids":[]}}"#);
-    let expected = "one string or null per native model_list entry";
-    assert_field_errors(&[
-        (r#"{"generated_ids":false}"#, "generated_ids", "a list"),
-        (&invalid, "generated_ids", expected),
-        (r#"{"generated_ids":["extra"]}"#, "generated_ids", expected),
-        (&missing, "generated_ids", expected),
-    ]);
 }
 
 #[test]

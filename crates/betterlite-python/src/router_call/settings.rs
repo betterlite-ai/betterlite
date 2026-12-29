@@ -8,7 +8,6 @@ use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::retry_policy::policy::RetryPolicy;
-use betterlite_router::static_eligibility::environment::active_in_environment;
 use betterlite_router::strategy_dispatch::strategy::RoutingStrategy;
 use betterlite_router_ports::proxy_router::parts::RouterParts;
 use betterlite_sdk::router_completion::RouterSettings;
@@ -17,8 +16,7 @@ use indexmap::IndexMap;
 use jiff::tz::TimeZoneDatabase;
 
 use super::convert::{
-    BooleanValue, ConvertError, FieldValue, ListValue, NumberValue, OBJECT, ObjectValue, field,
-    object_text,
+    BooleanValue, ConvertError, FieldValue, NumberValue, OBJECT, ObjectValue, field, object_text,
 };
 
 pub(super) mod entries;
@@ -72,7 +70,7 @@ pub(crate) fn parse_with_environment(
     let settings = parse::sdk_settings(&fields, &config, timeout, lists)?;
     let retry_policy = retry::retry_policy(&fields)?;
     let mut parts = router_parts(entries, &config, &settings, &environment);
-    resolve_entries(&mut parts, &fields)?;
+    entries::resolve(&mut parts, &fields)?;
     Ok(RouterConfig {
         config,
         parts,
@@ -101,36 +99,6 @@ fn router_parts(
         construction: RouterConstruction::read(&SecretLookup::environment_only(), environment),
         timezones: TimeZoneDatabase::from_env(),
     }
-}
-
-fn resolve_entries(parts: &mut RouterParts, fields: &JsonObject) -> Result<(), ConvertError> {
-    let current = parts.construction.environment.as_deref();
-    // SDK requests have no environment. Only consume selectors already matched on the native copy.
-    for entry in &mut parts.entries {
-        if matches!(active_in_environment(&entry.model_info, current), Ok(true)) {
-            entry.model_info.shift_remove("supported_environments");
-        }
-    }
-    let Some(keys) = field::<ListValue>(fields, "generated_ids")? else {
-        return Ok(());
-    };
-    let invalid = ConvertError::Field {
-        field: "generated_ids",
-        expected: "one string or null per native model_list entry",
-    };
-    if keys.len() != parts.entries.len() {
-        return Err(invalid);
-    }
-    for key in keys {
-        parts.generated_ids.push(match key {
-            Json::Null => None,
-            Json::Text(id) => Some(id),
-            Json::Number(_) | Json::Bool(_) | Json::Object(_) | Json::List(_) => {
-                return Err(invalid);
-            }
-        });
-    }
-    Ok(())
 }
 
 const DISABLE: &str = "disable_cooldowns";
