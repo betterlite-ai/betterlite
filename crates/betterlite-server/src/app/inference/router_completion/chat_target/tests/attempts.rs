@@ -23,6 +23,7 @@ use super::{
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
+use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
 
@@ -67,7 +68,7 @@ fn unrelated_catalog_rows_do_not_inherit_startup_timeouts(
         .insert("model".to_owned(), Json::Text(model.to_owned()));
     row.model_info
         .insert("db_model".to_owned(), Json::Bool(database));
-    assert!(installed_rows(&state.config, &catalog).is_empty());
+    assert!(installed_rows(&catalog, &startup_ids(&state.config)).is_empty());
 }
 
 #[tokio::test]

@@ -36,7 +36,7 @@ pub(super) struct StartupRow {
 }
 
 // Timeout settings follow file positions, even when the router filters the catalog.
-fn startup_ids(config: &Config) -> BTreeMap<String, Vec<StartupRow>> {
+pub(super) fn startup_ids(config: &Config) -> BTreeMap<String, Vec<StartupRow>> {
     let declarations = &config.sections.deployment_construction.deployments;
     config
         .model_list
@@ -119,8 +119,7 @@ impl ChatTarget {
         let index = position(request);
         let root = &shared.executor.client;
         let configured = root.deployments.get(id);
-        let verify = &self.rows.verification;
-        let verification = index.and_then(|row| *verify.get(row)?);
+        let verification = index.and_then(|row| *self.rows.verification.get(row)?);
         let changed = if let Some(Json::Bool(value)) = request.get("ssl_verify") {
             (Some(*value) != verification).then_some(*value)
         } else {
@@ -132,6 +131,7 @@ impl ChatTarget {
             && variant.is_none()
             && changed.is_none()
             && legacy.is_none()
+            && key.is_none()
             && !request.contains_key("mock_timeout")
             && !root.network_mock
         {
@@ -195,9 +195,11 @@ fn provider_settings(
     index: Option<usize>,
 ) -> (Option<LegacyProviders>, Option<String>) {
     let provider = Provider::from_deployment(row, &shared.azure);
-    if matches!(provider, Ok(Provider::BedrockChat(_))) && shared.owns_bedrock {
-        let runtime = shared.anthropic.bedrock.as_ref();
-        return (None, index.and_then(|i| runtime?.ids.get(i)).cloned());
+    if matches!(provider, Ok(Provider::BedrockChat(_))) {
+        let position = index.filter(|_| shared.owns_bedrock);
+        let aws = shared.anthropic.bedrock.as_ref();
+        let key = position.map_or_else(|| aws?.ids.last(), |slot| aws?.ids.get(slot));
+        return (None, key.cloned());
     }
     let Ok(Provider::Legacy(_)) = provider else {
         return (None, None);
@@ -223,11 +225,8 @@ fn isolated(
     bedrock_key: Option<String>,
 ) -> ChatCalls {
     let source = &shared.executor;
-    let random = source
-        .random
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .fork();
+    let rng = &source.random;
+    let random = rng.lock().unwrap_or_else(PoisonError::into_inner).fork();
     let completion = CompletionExecutor::new(client.clone(), Arc::clone(&source.model_cost));
     let executor = ChatExecutor {
         client,

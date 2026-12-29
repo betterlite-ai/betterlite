@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use betterlite_auth::auth_model_patterns::pattern::is_model_allowed_by_pattern;
-use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -11,14 +10,13 @@ use betterlite_sdk::router_completion::types::Deployment;
 use fancy_regex::escape;
 use subtle::ConstantTimeEq as _;
 
-use super::{StartupRow, startup_ids};
+use super::StartupRow;
 
 // Filtering inactive rows changes catalog positions, but leaves deployment identities intact.
 pub(in crate::app::inference::router_completion) fn installed_rows(
-    config: &Config,
     catalog: &DeploymentCatalog,
+    startup: &BTreeMap<String, Vec<StartupRow>>,
 ) -> BTreeMap<String, Vec<StartupRow>> {
-    let startup = startup_ids(config);
     let mut ids = BTreeMap::<String, Vec<StartupRow>>::new();
     for spec in &catalog.models {
         let Some(Json::Text(model)) = spec.litellm_params.get("model") else {

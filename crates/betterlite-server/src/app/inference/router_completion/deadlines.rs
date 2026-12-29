@@ -17,7 +17,7 @@ use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, Route
 use serde_json::Number;
 
 use super::identity::catalog::installed_rows;
-use super::identity::{STARTUP_INDEX, StartupRow};
+use super::identity::{STARTUP_INDEX, StartupRow, startup_ids};
 use super::inputs::Inputs;
 use crate::routing::routing_timeouts::TimeoutSettings;
 
@@ -34,10 +34,10 @@ impl TimedClients {
         config: &Config,
         settings: &TimeoutSettings,
     ) -> Self {
-        let startup = source
-            .current()
-            .map(|router| installed_rows(config, &router.catalog_snapshot()))
-            .unwrap_or_default();
+        let mut startup = startup_ids(config);
+        if let Ok(router) = source.current() {
+            startup = installed_rows(&router.catalog_snapshot(), &startup);
+        }
         Self {
             inner: ClientsAdapter {
                 source,
@@ -151,10 +151,8 @@ impl DeploymentClients for TimedClients {
 fn destination(mut client: Json, deployment: &Deployment) -> Json {
     if let Json::Object(fields) = &mut client {
         let base = text(&deployment.litellm_params, "api_base").unwrap_or_default();
-        fields.insert(
-            "model_group".to_owned(),
-            Json::Text(deployment.model_name.clone()),
-        );
+        let group = Json::Text(deployment.model_name.clone());
+        fields.insert("model_group".to_owned(), group);
         fields.insert("api_base".to_owned(), Json::Text(base.to_owned()));
     }
     client

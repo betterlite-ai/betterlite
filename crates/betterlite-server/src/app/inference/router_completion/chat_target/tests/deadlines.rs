@@ -25,6 +25,7 @@ use super::{ANSWER, assert_bearer, installed, target, upsert};
 use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
+use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::loaded_state;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
@@ -367,7 +368,7 @@ fn catalog_text_cannot_alias_an_unrelated_file_row(
         litellm_params: params,
         extra: RequestMap::new(),
     });
-    assert!(installed_rows(&config, &catalog).is_empty());
+    assert!(installed_rows(&catalog, &startup_ids(&config)).is_empty());
 }
 
 #[rstest]
@@ -380,7 +381,7 @@ async fn file_router_uses_the_pre_export_request_timeout_for_a_text_reference(#[
     let upstream = serve(response, Duration::from_millis(500)).unwrap();
     let (state, id) = file_timeout_router(upstream.address, wait);
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
-    let selected = installed_rows(&state.config, &catalog);
+    let selected = installed_rows(&catalog, &startup_ids(&state.config));
     assert_eq!(selected[&id][0].index, 0);
     let router = router_completion(&state).unwrap().completion;
     let handle = logging(0.0);

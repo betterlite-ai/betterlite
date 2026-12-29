@@ -28,6 +28,7 @@ use super::{
 use crate::app::inference::completion_target::targets::DeploymentPick as _;
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
+use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
 use crate::proxy_router::handle::restore_chat_params;
@@ -225,7 +226,7 @@ fn preinstalled_replacement_cannot_claim_file_settings(
         r#"{{"model":"{model}","api_base":"{base}","api_key":"{key}"}}"#
     ))
     .unwrap();
-    assert!(installed_rows(&state.config, &catalog).is_empty());
+    assert!(installed_rows(&catalog, &startup_ids(&state.config)).is_empty());
 }
 
 #[tokio::test]

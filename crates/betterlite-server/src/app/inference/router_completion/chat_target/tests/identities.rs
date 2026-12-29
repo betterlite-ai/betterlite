@@ -31,6 +31,7 @@ use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::chat_stream::tests::booted;
 use crate::app::inference::completion_target::targets::DeploymentPick;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
+use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::{load_before_exports, loaded_state};
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
@@ -357,7 +358,7 @@ model_list:
     ]);
     let state = loaded_state(&config, &exported);
     let (catalog, first, second) = bedrock_timeout_catalog(&config);
-    let rows = installed_rows(&config, &catalog);
+    let rows = installed_rows(&catalog, &startup_ids(&config));
     assert_eq!(rows[&first][0].index, 0);
     assert_eq!(rows[&second][0].index, 1);
     let runtime = state.anthropic_runtime.runtime.as_ref().unwrap();
@@ -394,7 +395,7 @@ async fn full_file_ids_select_the_correct_bedrock_runtime_despite_typed_alias_co
         Json::Text("us-east-1".to_owned()),
     );
     let router = ProxyRouter::build(parts).unwrap();
-    let installed_ids = installed_rows(&state.config, &router.catalog_snapshot());
+    let installed_ids = installed_rows(&router.catalog_snapshot(), &startup_ids(&state.config));
     assert_eq!(installed_ids[&first][0].index, 0);
     assert_eq!(installed_ids[&second][0].index, 1);
     assert!(state.shared.router.install(router));

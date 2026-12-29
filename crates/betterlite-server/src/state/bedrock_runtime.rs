@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use betterlite_config::sections::bedrock_settings::AwsSettings;
+use betterlite_config::sections::claude_platform_inputs::PlatformInputs;
 use betterlite_config::types::Config;
 use betterlite_openai::chat::execution::ChatExecutor;
 use betterlite_prompts::bedrock_images::remote::{RemoteImage, TRANSPORT_LIMITS};
@@ -22,7 +24,12 @@ pub(super) fn install(config: &Config, shared: &Shared, executor: &ChatExecutor)
     if let Ok(runtime) = &mut slot.runtime
         && let Some(chat) = Arc::get_mut(runtime)
     {
-        chat.bedrock = Some(bedrock_runtime(config, shared, executor));
+        let mut bedrock = bedrock_runtime(config, shared, executor);
+        // The last slot has no file credentials or workspace for a live or user deployment.
+        bedrock.ids.push((executor.next_id)().to_string());
+        bedrock.settings.deployments.push(AwsSettings::default());
+        bedrock.platform.deployments.push(PlatformInputs::default());
+        chat.bedrock = Some(bedrock);
     }
     slot
 }
