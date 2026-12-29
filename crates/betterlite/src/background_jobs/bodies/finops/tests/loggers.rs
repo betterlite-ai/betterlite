@@ -1,6 +1,7 @@
-use std::collections::BTreeMap;
-use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex, RwLock};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::thread;
 
 use betterlite_config::sections::callback_settings::Settings;
 use betterlite_config::sections::callback_settings::names::CallbackName;
@@ -9,19 +10,24 @@ use betterlite_logging::callback_logger::CallbackLogger;
 use betterlite_logging::callback_logger::resolver::LoggerResolver;
 use betterlite_logging::registry::CallbackRegistry;
 use betterlite_logging::registry::error::RegistryError;
+use betterlite_logging::registry::identity::CallbackIdentity;
 use betterlite_server_spend::finops::cloudzero::schedule::CloudZeroLogger;
 use betterlite_server_spend::finops::cloudzero::schedule::EXPORT_JOB_NAME;
 use betterlite_server_spend::finops::cloudzero::schedule::lease::UsageExportLease;
+use betterlite_server_spend::finops::focus::error::ScheduleError;
 use betterlite_server_spend::finops::focus::export::{
     FocusLogger, FocusLoggerDeps, FocusLoggerParams,
 };
 use betterlite_server_spend::finops::focus::export_schedule::{
-    FOCUS_USAGE_DATA_JOB_NAME, FocusLoggerType, RegisteredFocusLogger,
+    FOCUS_USAGE_DATA_JOB_NAME, FocusLoggerType, RegisteredFocusLogger, ScheduleTrigger,
 };
 use betterlite_server_spend::finops::vantage::VANTAGE_USAGE_DATA_JOB_NAME;
-use betterlite_server_spend::finops::vantage::export::VantageLogger;
+use betterlite_server_spend::finops::vantage::error::VantageExportError;
+use betterlite_server_spend::finops::vantage::export::{VantageExportLogger, VantageLogger};
 use betterlite_server_spend::finops::vantage::settings::VantageLoggerParams;
-use betterlite_server_spend::finops::vantage::store::VantageCallbackList;
+use betterlite_server_spend::finops::vantage::store::{VantageCallbackList, VantageLoggers};
+use chrono::{DateTime, Utc};
+use futures_util::future::{BoxFuture, FutureExt as _};
 use secrecy::ExposeSecret as _;
 use tokio_util::task::TaskTracker;
 
@@ -33,7 +39,7 @@ use super::support::{
 use crate::background_jobs::ports::{SpendExportKind, SpendExports as _, VantageSetup};
 use crate::deployment_sync::callback_lists::RegistryCallbackLists;
 use crate::deployment_sync::callbacks::{
-    CallbackEntry, CallbackList, CallbackLists, CallbackState,
+    CallbackEntry, CallbackEvent, CallbackList, CallbackLists, CallbackState,
 };
 use crate::deployment_sync::error::DeploymentSyncError;
 
@@ -105,6 +111,83 @@ fn shared_state(
     let mut state = CallbackState::new(Arc::clone(&original));
     state.vantage = Some(bind(events(exports), settings, &exports.environment));
     (state, original)
+}
+
+struct TransferLogger {
+    inner: Arc<dyn VantageExportLogger>,
+    loggers: Weak<VantageLoggers>,
+    pending: AtomicBool,
+}
+
+impl VantageExportLogger for TransferLogger {
+    fn registration_identity(&self) -> CallbackIdentity {
+        // The store reads the key just before inserting the replacement into its first list.
+        if self.pending.swap(false, Ordering::SeqCst) {
+            thread::scope(|scope| {
+                let export = scope.spawn(|| {
+                    let selected = self.loggers.upgrade().unwrap().snapshot();
+                    assert_eq!(selected.len(), 1);
+                    selected[0]
+                        .export_usage_data(None, None, None)
+                        .now_or_never()
+                        .unwrap()
+                        .unwrap();
+                });
+                export.join().unwrap();
+            });
+        }
+        self.inner.registration_identity()
+    }
+
+    fn scheduler_trigger(&self) -> Result<ScheduleTrigger, ScheduleError> {
+        self.inner.scheduler_trigger()
+    }
+
+    fn initialize_focus_export_job(&self) -> BoxFuture<'_, Result<(), VantageExportError>> {
+        self.inner.initialize_focus_export_job()
+    }
+
+    fn export_usage_data(
+        &self,
+        limit: Option<i64>,
+        start_time_utc: Option<DateTime<Utc>>,
+        end_time_utc: Option<DateTime<Utc>>,
+    ) -> BoxFuture<'_, Result<(), VantageExportError>> {
+        self.inner
+            .export_usage_data(limit, start_time_utc, end_time_utc)
+    }
+}
+
+#[test]
+fn exports_during_event_transfers() {
+    let exports = base_exports(handle_without_database(), NameList::holding(&[]).reader());
+    let mut source = events(&exports);
+    let env = &exports.environment;
+    let loggers = &exports.vantage_loggers;
+    let probe = Arc::new(TransferLogger {
+        inner: (source.build)(env).unwrap(),
+        loggers: Arc::downgrade(loggers),
+        pending: AtomicBool::new(false),
+    });
+    let logger: Arc<dyn VantageExportLogger> = Arc::<TransferLogger>::clone(&probe);
+    source.build = Box::new(move |_| Some(Arc::clone(&logger)));
+    let mut registration = bind(source, &Settings::default(), env);
+    let success = BTreeSet::from([CallbackEvent::Success]);
+    let failure = BTreeSet::from([CallbackEvent::Failure]);
+    assert!(registration.sync(&success, env));
+    let initial = loggers.snapshot();
+    probe.pending.store(true, Ordering::SeqCst);
+    assert!(registration.sync(&failure, env));
+    assert!(!loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(loggers.has_registered_in(VantageCallbackList::Failure));
+    probe.pending.store(true, Ordering::SeqCst);
+    assert!(registration.sync(&success, env));
+    assert!(loggers.has_registered_in(VantageCallbackList::Success));
+    assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
+    assert!(Arc::ptr_eq(&initial[0], &loggers.snapshot()[0]));
+    let counts = &exports.focus_factory.counts;
+    assert_eq!(counts.creates.load(Ordering::SeqCst), 1);
+    assert_eq!(counts.exports.load(Ordering::SeqCst), 2);
 }
 
 #[test]

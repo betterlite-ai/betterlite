@@ -164,25 +164,29 @@ async fn unregistered_cannot_export(#[case] callbacks: &str, #[case] database: &
 #[tokio::test]
 async fn yaml_uses_database_credentials() {
     let mut targets = Destinations::listen().await;
-    let (fixture, opened) = open_fixture().await;
-    let store = &opened.handle.store;
+    let yaml = format!("{CONFIG}{YAML_SUCCESS}");
+    let variables = [("VANTAGE_BASE_URL", targets.environment.as_str())];
+    let app = Gateway::start(&yaml, &variables).await;
+    let environment = &app.started.environment;
+    assert!(!environment.lock().await.contains_key("VANTAGE_API_KEY"));
+    assert!(
+        !environment
+            .lock()
+            .await
+            .contains_key("VANTAGE_INTEGRATION_TOKEN")
+    );
+    let store = &app.started.database.as_ref().unwrap().store;
     Destinations::callbacks(store, "{}").await;
     let sql = r#"INSERT INTO "LiteLLM_Config" (param_name, param_value) VALUES
         ('environment_variables', jsonb_build_object('VANTAGE_BASE_URL', $1::text,
             'VANTAGE_API_KEY', 'fixture', 'VANTAGE_INTEGRATION_TOKEN', 'local'))"#;
     execute_sql(store, sql, &[&targets.stored]).await;
-    close_database(opened).await;
-    let yaml = format!("{CONFIG}{YAML_SUCCESS}");
-    let variables = [("VANTAGE_BASE_URL", targets.environment.as_str())];
-    let app = Gateway::with_database(fixture, &yaml, &variables).await;
+    let overlay = &app.started.config_sync.shared.config_overlay;
+    overlay.reload_config().await.unwrap();
+    assert_eq!(environment.lock().await["VANTAGE_BASE_URL"], targets.stored);
     targets.export(&app, "environment").await;
     // Both export entry points use the credentials the engine found on first use.
-    let token = app
-        .started
-        .environment
-        .lock()
-        .await
-        .remove("VANTAGE_INTEGRATION_TOKEN");
+    let token = environment.lock().await.remove("VANTAGE_INTEGRATION_TOKEN");
     assert_eq!(token.as_deref(), Some("local"));
     let window =
         r#"{"start_time_utc":"2020-01-01T00:00:00Z","end_time_utc":"2100-01-01T00:00:00Z"}"#;
@@ -250,9 +254,10 @@ async fn sync_lists_accepted_vantage() {
     let sync = &app.started.model_sync.sync_port;
     let first = app.started.vantage_loggers.snapshot();
     assert_eq!(first.len(), 1);
+    let name = String::from("vantage");
+    assert!(listed_callbacks(&app).await.success.contains(&name));
     sync.add_deployment().await;
-    let listed = listed_callbacks(&app).await;
-    assert!(listed.success.iter().any(|name| name == "vantage"));
+    assert!(listed_callbacks(&app).await.success.contains(&name));
     assert!(Arc::ptr_eq(
         &first[0],
         &app.started.vantage_loggers.snapshot()[0]
@@ -260,13 +265,7 @@ async fn sync_lists_accepted_vantage() {
     targets.export(&app, "stored").await;
     set_callbacks(&app.started.database.as_ref().unwrap().store, EMPTY).await;
     sync.add_deployment().await;
-    assert!(
-        !listed_callbacks(&app)
-            .await
-            .success
-            .iter()
-            .any(|name| name == "vantage")
-    );
+    assert!(!listed_callbacks(&app).await.success.contains(&name));
     drop(first);
     app.stop().await;
     targets.server.shutdown().await;
@@ -362,10 +361,18 @@ async fn sync_retains_failure() {
     let loggers = &app.started.vantage_loggers;
     let first = loggers.snapshot();
     assert_eq!(first.len(), 1);
+    let name = String::from("vantage");
+    assert!(
+        listed_callbacks(&app)
+            .await
+            .success_and_failure
+            .contains(&name)
+    );
     assert_events(loggers, true);
     assert!(!loggers.has_registered_in(VantageCallbackList::Callbacks));
     set_callbacks(store, r#"{"failure_callback":["vantage"]}"#).await;
     sync.add_deployment().await;
+    assert!(listed_callbacks(&app).await.failure.contains(&name));
     assert!(!loggers.has_registered_in(VantageCallbackList::Success));
     assert!(!loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
     assert!(loggers.has_registered_in(VantageCallbackList::Failure));
@@ -374,6 +381,7 @@ async fn sync_retains_failure() {
     targets.export(&app, "stored").await;
     set_callbacks(store, r#"{"failure_callback":["focus"]}"#).await;
     sync.add_deployment().await;
+    assert!(!listed_callbacks(&app).await.failure.contains(&name));
     assert!(loggers.snapshot().is_empty());
     app.request(FIRST, EXPORT_PATH, "{}", StatusCode::NOT_FOUND)
         .await;
@@ -421,6 +429,13 @@ async fn yaml_keeps_original_endpoint(
     let store = &app.started.database.as_ref().unwrap().store;
     set_callbacks(store, "{}").await;
     app.started.model_sync.sync_port.add_deployment().await;
+    assert!(
+        listed_callbacks(&app)
+            .await
+            .success
+            .iter()
+            .any(|name| name == "vantage")
+    );
     assert!(loggers.has_registered_in(VantageCallbackList::Success));
     assert!(loggers.has_registered_in(VantageCallbackList::AsyncSuccess));
     assert!(!loggers.has_registered_in(VantageCallbackList::Failure));
