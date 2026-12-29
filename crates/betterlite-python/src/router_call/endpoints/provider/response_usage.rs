@@ -18,7 +18,6 @@ use betterlite_core::api::responses_stream_primitives::decode::{
 };
 use betterlite_logging::payload::response::object_field;
 use betterlite_models::decisions::Json;
-use betterlite_openai::text_completion_stream::shaped_chunk;
 use betterlite_openai::text_completion_transport::{
     error::TextCompletionError, stream::StreamState,
 };
@@ -35,27 +34,9 @@ use betterlite_tokenizer::image::geometry::high_detail_upper_bound;
 use betterlite_tokenizer::image::settings::Settings;
 use betterlite_tokenizer::image::tokens::{DEFAULT_BASE_TOKENS, Mode, calculate_img_tokens};
 
-use super::{
-    GenericError, convert,
-    error::internal,
-    relay::Relay,
-    text_reply,
-    text_stream::{Output, TextStream},
-};
+use super::{GenericError, convert, relay::Relay, text_reply, text_stream::Output};
 use crate::completion::setup::runtime_config;
 use crate::responses::session::SessionState;
-
-impl TextStream {
-    pub(super) fn encode(&mut self, chunk: StreamChunk) -> Result<String, GenericError> {
-        if !chunk.hidden_params.is_empty() {
-            self.hidden = convert(&chunk.hidden_params)?;
-        }
-        let shaped = shaped_chunk(chunk, "").map_err(internal)?;
-        let text = serde_json::to_string(&shaped).map_err(internal)?;
-        self.budget.charge(text.len()).map_err(internal)?;
-        Ok(text)
-    }
-}
 
 impl Output {
     pub(super) async fn assemble(
