@@ -1,22 +1,23 @@
-use crate::loader::{ConfigError, EnvironmentLookup};
-use crate::raw::RawNumber;
-use crate::resolve::parse_integer;
-use crate::sections::{Section, embedding_provider_settings::Headers as HeaderDefaults};
 use betterlite_env::flag as env_flag;
 use betterlite_models::decisions::Json;
-use convert::{
-    RawModalities, RawParam, Shape, check_shape, flag_param, modalities, number, parse_seed,
-    resolved_scalar, text_param,
-};
 use serde::de::{IntoDeserializer, value};
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
 use serde_repr::{Deserialize_repr, Serialize_repr};
 use std::fmt;
 
+use crate::loader::{ConfigError, EnvironmentLookup};
+use crate::raw::RawNumber;
+use crate::resolve::parse_integer;
+use crate::sections::{Section, embedding_provider_settings::Headers as HeaderDefaults};
+
+use convert::{
+    RawModalities, RawParam, Shape, check_shape, flag_param, modalities, number, parse_seed,
+    resolved_scalar, text_param,
+};
+
 mod convert;
 mod tests;
-
 #[derive(Default, Deserialize)]
 pub struct Raw {
     #[serde(default)]
