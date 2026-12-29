@@ -25,7 +25,7 @@ use super::{StreamEnd, finish_stream};
 use crate::app::inference::chat_stream::logging::{ChatRequestLogging, LoggedRequest};
 use crate::app::inference::chat_stream::snapshot::ChunkLog;
 use crate::app::inference::chat_stream::tests::{
-    Counted, CountedRelease, FIRST, LAST, USAGE, booted, caller, config, logging_state,
+    Counted, CountedRelease, DONE, FIRST, LAST, USAGE, booted, caller, config, logging_state,
 };
 use crate::app::inference::response_cache::step::{AttemptInput, CallTarget, ResponseCacheStep};
 use crate::app::inference::response_cache::tests::memory_cache;
@@ -34,6 +34,7 @@ use crate::routes::chat::streaming::items::{UpstreamItems, upstream_items};
 use crate::sse_data_generator::types::{CleanupOutcome, ItemStream};
 use crate::state::ServerState;
 use crate::state::logging_wiring::Slot;
+use crate::stream_chunks::StreamItem;
 use crate::stream_cleanup::cleanup::DisconnectCleanup;
 
 const USAGE_ONLY: &str = r#"{"id":"c1","object":"chat.completion.chunk","created":7,"model":"m","service_tier":5,"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}"#;
@@ -325,4 +326,34 @@ async fn end_of_stream_no_done_logs() {
     assert_eq!(collected.len(), 3, "{collected:?}");
     assert!(collected.iter().all(Result::is_ok));
     assert!(dispatched(&run.state));
+}
+
+#[tokio::test]
+async fn done_uses_the_latest_finish_reason_after_content() {
+    let (_app, server) = booted(&config("127.0.0.1:1", "")).await;
+    let run = ended(&server, true, &[], None);
+    let first = FIRST.replace(r#""finish_reason":null"#, r#""finish_reason":"stop""#);
+    let second = LAST.replace(r#""finish_reason":"stop""#, r#""finish_reason":"length""#);
+    let tail = format!("{second}{DONE}data: invalid\n\n");
+    let items: Vec<_> = run_items(&server, &run.end, [&first, &tail])
+        .collect()
+        .await;
+    let [
+        Ok(StreamItem::Chunk(opening)),
+        Ok(StreamItem::Chunk(continued)),
+        Ok(StreamItem::Chunk(stop)),
+    ] = items.as_slice()
+    else {
+        panic!("expected two content frames and one stop: {items:?}");
+    };
+    let content = serde_json::to_string(&[&opening.body, &continued.body]).unwrap();
+    assert!(content.contains(r#""content":"good""#));
+    assert!(content.contains(r#""content":"bye""#));
+    assert!(!content.contains("finish_reason"));
+    let terminal = serde_json::to_value(&stop.body).unwrap();
+    assert_eq!(terminal["choices"][0]["finish_reason"], "length");
+    let (response, _) = parked(&run.state).unwrap();
+    let assembled = serde_json::to_value(response).unwrap();
+    assert_eq!(assembled["choices"][0]["message"]["content"], "goodbye");
+    assert_eq!(assembled["choices"][0]["finish_reason"], "length");
 }

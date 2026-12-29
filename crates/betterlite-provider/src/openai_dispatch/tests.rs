@@ -512,12 +512,15 @@ fn one_stop_across_choices() {
 #[test]
 fn late_text_reaches_the_client_and_usage_after_another_choice_stops() {
     let mut usage = Accumulator::default();
-    let second = r#"[{"index":1,"delta":{"content":"late text"}}]"#;
+    let role = r#"[{"index":0,"delta":{"role":"assistant"}}]"#;
+    push_unpriced(&mut usage, role).unwrap();
+    let second = r#"[{"index":1,"delta":{"role":"assistant","content":"late text"}}]"#;
     let stop = serde_json::to_value(push_unpriced(&mut usage, STOP_CHOICE).unwrap()).unwrap();
     assert_eq!(stop["choices"][0]["finish_reason"], "stop");
     let visible = serde_json::to_value(push_unpriced(&mut usage, second).unwrap()).unwrap();
     assert_eq!(visible["choices"][0]["index"], 1_i64);
     assert_eq!(visible["choices"][0]["delta"]["content"], "late text");
+    assert!(visible.pointer("/choices/0/delta/role").is_none());
     let tail = r#"[{"index":0,"delta":{"content":"!"}}]"#;
     let continued = serde_json::to_value(push_unpriced(&mut usage, tail).unwrap()).unwrap();
     assert_eq!(continued["choices"][0]["delta"]["content"], "!");
