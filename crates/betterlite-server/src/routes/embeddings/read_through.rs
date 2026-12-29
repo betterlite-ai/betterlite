@@ -13,6 +13,7 @@ use betterlite_router::access_windows::reservation::reserved_deployments;
 use betterlite_router::access_windows::team::filter_team_based_models;
 use betterlite_router::catalog_queries::CatalogQueries as Queries;
 use betterlite_router::cooldown_state::filter::all_blocked;
+use betterlite_router::cooldown_state::record::{KEY_PREFIX, KEY_SUFFIX};
 use betterlite_router::deployment_catalog::error::CatalogLookupError as LookupError;
 use betterlite_router::deployment_catalog::types::{self, Candidates, CatalogMatch, LookupRequest};
 use betterlite_router::deployment_credentials::selection as credentials;
@@ -21,6 +22,7 @@ use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_router::model_group_usage::access_filter as access;
 use betterlite_router::router_core::{candidates, no_deployment::NoDeployment};
 use betterlite_router::router_predicates::source_text::source_text;
+use betterlite_router::routing_value_store::RouteKey;
 use betterlite_router::simple_shuffle::scoped::select;
 use betterlite_router_ports::router_caches::reads::CooldownReads;
 use std::sync::{Arc, PoisonError};
@@ -28,17 +30,14 @@ use std::sync::{Arc, PoisonError};
 use axum::response::Response;
 use betterlite_core::operation::embedding::{self, EmbeddingCall, EmbeddingCallInput as Input};
 use betterlite_error::proxy_model_not_found::{ProxyModelNotFoundError, route_endpoint};
-use betterlite_openai::chat::deployment::ChatDeployment;
-use betterlite_openai::chat::execution::ChatExecutor;
+use betterlite_openai::chat::{deployment::ChatDeployment, execution::ChatExecutor};
 use betterlite_provider::provider::embedding::Adapter;
 
 use crate::route_read_through::route_with_read_through;
 use crate::routing::router_weights;
 
 use super::vertex::{Selected, Settings, resolve, startup_settings};
-use super::{Dispatch, Hooked, NoRules, TracingCallLog, internal_message};
-use super::{EmbeddingState, render};
-
+use super::{Dispatch, EmbeddingState, Hooked, NoRules, TracingCallLog, internal_message, render};
 pub(super) struct NotFound(String);
 pub(super) async fn route(
     state: &EmbeddingState,
@@ -69,7 +68,13 @@ pub(super) fn not_found_response(not_found: NotFound, call_id: &str) -> Response
     "invalid_request_error".clone_into(&mut route.failure.error_type);
     render(route, call_id, None, Some(not_found.0))
 }
-fn selection((server, hook): Step<'_>) -> Selection {
+pub(super) async fn selected(
+    state: &mut EmbeddingState,
+    model: Option<&str>,
+    caller: &IntakeCaller,
+    step @ (server, hook): Step<'_>,
+    id: &str,
+) -> Result<ChatDeployment, Box<Response>> {
     let auth = &hook.hooks.key;
     let key = GrantToken::of(auth);
     let grants = access::KeyGrants {
@@ -78,16 +83,8 @@ fn selection((server, hook): Step<'_>) -> Selection {
     };
     let saved = hook.data.get("_router_weights").cloned();
     let principal = (key.team_id, auth_is_proxy_admin(auth), grants);
-    (Arc::clone(server), principal, saved)
-}
-pub(super) async fn selected(
-    state: &mut EmbeddingState,
-    model: Option<&str>,
-    caller: &IntakeCaller,
-    step @ (server, hook): Step<'_>,
-    id: &str,
-) -> Result<ChatDeployment, Box<Response>> {
-    match route(state, model, caller, Some(selection(step))).await {
+    let target = (Arc::clone(server), principal, saved);
+    match route(state, model, caller, Some(target)).await {
         Ok(Ok((row, Some(mut settings)))) => {
             let value = hook.data.get("mock_response").cloned().unwrap_or_default();
             let Ok(client) = serde_json::from_value::<Option<_>>(value) else {
@@ -222,25 +219,29 @@ fn grant(found: &mut CatalogMatch, (req, key): Grants<'_>, db: &Queries<'_>) -> 
 type Query<'row> = &'row (dyn Fn() -> Queries<'row> + Sync);
 async fn exhausted(server: &ServerState, group: &str, query: Query<'_>) -> Rejection {
     let sections = &server.config.sections;
-    let named: Vec<_> = query()
-        .lookup
-        .get_model_ids(Some(group), false)
-        .into_iter()
-        .map(|item| match item {
+    let ids = |name| {
+        let values = query().lookup.get_model_ids(name, false);
+        let models = values.into_iter().map(|item| match item {
             Json::Text(id) => id,
             other => source_text(&other),
-        })
-        .collect();
-    let cache = server.token_limits.as_ref().zip(server.shared.router.get());
-    let (cooldown, cooling) = if let Some((runtime, router)) = cache {
+        });
+        models
+            .filter(|id| {
+                let key = format!("{KEY_PREFIX}{id}{KEY_SUFFIX}");
+                let parsed = RouteKey::parse(&key);
+                parsed.inspect_err(|err| tracing::warn!(%err, ?key)).is_ok()
+            })
+            .collect::<Vec<_>>()
+    };
+    let named = ids(Some(group));
+    let (cooldown, cooling) = if let Some(runtime) = &server.token_limits {
         let reads = CooldownReads {
             service: Arc::clone(&runtime.cooldowns),
         };
         let active = reads.cooling(&named).await;
         let minimum = reads.min_cooldown(&named);
-        let list = reads.cooldown_list(&router);
-        // A bad key elsewhere in the catalog can leave the diagnostic list empty.
-        (minimum, if list.is_empty() { active } else { list })
+        let list = runtime.cooldowns.local_cooling_ids(&ids(None));
+        (minimum, list.unwrap_or(active))
     } else {
         (sections.cooldown_decisions.cooldown_time, Vec::new())
     };
