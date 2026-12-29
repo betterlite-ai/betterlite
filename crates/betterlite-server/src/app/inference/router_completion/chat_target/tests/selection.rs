@@ -227,7 +227,7 @@ fn preinstalled_replacement_cannot_claim_file_settings(
         r#"{{"model":"{model}","api_base":"{base}","api_key":"{key}"}}"#
     ))
     .unwrap();
-    assert!(installed_rows(&catalog, &startup_ids(&state.config)).is_empty());
+    assert!(installed_rows(&state.config, &catalog, &startup_ids(&state.config)).is_empty());
 }
 
 #[tokio::test]

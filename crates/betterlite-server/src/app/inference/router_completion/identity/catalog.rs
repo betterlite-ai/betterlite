@@ -1,70 +1,73 @@
 use std::collections::BTreeMap;
 
-use betterlite_auth::auth_model_patterns::pattern::is_model_allowed_by_pattern;
+use betterlite_config::types::Config;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
-use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_router::model_catalog_lookup::fields::text;
 use betterlite_sdk::router_completion::types::Deployment;
-use fancy_regex::escape;
-use subtle::ConstantTimeEq as _;
+use sha2::{Digest as _, Sha256};
 
-use super::StartupRow;
+use super::{StartupRow, startup_row};
 
 // Filtering inactive rows changes catalog positions, but leaves deployment identities intact.
 pub(in crate::app::inference::router_completion) fn installed_rows(
+    config: &Config,
     catalog: &DeploymentCatalog,
-    startup: &BTreeMap<String, Vec<StartupRow>>,
-) -> BTreeMap<String, Vec<StartupRow>> {
-    let mut ids = BTreeMap::<String, Vec<StartupRow>>::new();
+    startup: &BTreeMap<String, StartupRow>,
+) -> BTreeMap<String, StartupRow> {
+    let mut ids = BTreeMap::new();
     for spec in &catalog.models {
         let Some(Json::Text(model)) = spec.litellm_params.get("model") else {
             continue;
         };
-        let Some(id) = spec.id() else {
+        let Some((id, loaded)) = startup_row(
+            startup,
+            &spec.model_info,
+            &spec.model_name,
+            &spec.litellm_params,
+        ) else {
             continue;
         };
-        let Some(rows) = startup.get(id) else {
+        let Some(row) = config.model_list.get(loaded.index) else {
             continue;
         };
-        if let Some(row) = rows.iter().find(|row| {
-            row.model == *model
-                && row.matches(&spec.model_name, &spec.model_info, &spec.litellm_params)
-        }) {
-            ids.entry(id.to_owned()).or_default().push(row.clone());
+        if spec.model_name == row.model_name && row.litellm_params.model.as_ref() == Some(model) {
+            ids.insert(id, loaded);
         }
     }
     ids
 }
 
-impl StartupRow {
-    fn matches(&self, group: &str, info: &JsonObject, params: &JsonObject) -> bool {
-        let database = info.get("db_model") == Some(&Json::Bool(true));
-        let fingerprint = generate_model_id(group, params);
-        self.group == group
-            && self.db_model == database
-            && bool::from(self.fingerprint.as_bytes().ct_eq(fingerprint.as_bytes()))
-    }
+// The public ID concatenates names and values. JSON preserves their types and boundaries.
+pub(super) fn row_key(id: &str, group: &str, params: &JsonObject) -> Option<String> {
+    let fields = params.iter().collect::<BTreeMap<_, _>>();
+    let bytes = serde_json::to_vec(&(id, group, fields)).ok()?;
+    Some(hex::encode(Sha256::digest(bytes)))
+}
 
-    pub(in crate::app::inference::router_completion) fn selected(
-        &self,
-        deployment: &Deployment,
-    ) -> Option<usize> {
-        let params = &deployment.litellm_params;
-        let mut original;
-        let selected = if self.model.contains('*') {
-            let pattern = escape(&self.model).replace("\\*", "*");
-            if !is_model_allowed_by_pattern(text(params, "model")?, &pattern) {
-                return None;
-            }
-            original = params.clone();
-            original.insert("model".to_owned(), Json::Text(self.model.clone()));
-            &original
-        } else {
-            params
-        };
-        self.matches(&deployment.model_name, &deployment.model_info, selected)
-            .then_some(self.index)
+pub(in crate::app::inference::router_completion) fn selection(
+    startup: &BTreeMap<String, StartupRow>,
+    catalog: &DeploymentCatalog,
+    deployment: &Deployment,
+    request: &JsonObject,
+) -> Option<usize> {
+    let info = &deployment.model_info;
+    let group = &deployment.model_name;
+    let params = &deployment.litellm_params;
+    if !group.contains('*') {
+        return startup_row(startup, info, group, params).map(|(_, row)| row.index);
     }
+    let patterns = &catalog.pattern_router;
+    let model = text(request, "model")?;
+    let rows = patterns.get_pattern_rows(model, text(request, "custom_llm_provider"))?;
+    rows.into_iter().find_map(|(candidate, spec)| {
+        if candidate.model != text(params, "model")? {
+            return None;
+        }
+        let wildcard = spec?.litellm_params.shift_remove("model")?;
+        let mut original = params.clone();
+        original.insert("model".to_owned(), wildcard);
+        startup_row(startup, info, group, &original).map(|(_, row)| row.index)
+    })
 }

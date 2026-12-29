@@ -16,27 +16,25 @@ use betterlite_openai::text_completion_execution::CompletionExecutor;
 use betterlite_provider::provider::Provider;
 use betterlite_redact::secret::Redactor;
 use betterlite_router::deployment_identity::params::litellm_params;
-use betterlite_router::deployment_identity::stable_id::{generate_model_id, generated_ids};
+use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router::model_catalog_lookup::fields::text;
 use rand::SeedableRng as _;
 use thiserror::Error;
-use tokio::task::{JoinError, JoinSet};
+use tokio::task::JoinError;
 
 use super::chat_target::ChatTarget;
+use crate::proxy_router::handle::chat_params;
 use crate::routes::chat::streaming::ChatCalls;
 use crate::server::chat_setup::legacy_providers::{Configured, LegacyProviders};
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(super) struct StartupRow {
     pub(super) index: usize,
     db_model: bool,
-    group: String,
-    model: String,
-    fingerprint: String,
 }
 
 // Timeout settings follow file positions, even when the router filters the catalog.
-pub(super) fn startup_ids(config: &Config) -> BTreeMap<String, Vec<StartupRow>> {
+pub(super) fn startup_ids(config: &Config) -> BTreeMap<String, StartupRow> {
     let declarations = &config.sections.deployment_construction.deployments;
     config
         .model_list
@@ -48,31 +46,35 @@ pub(super) fn startup_ids(config: &Config) -> BTreeMap<String, Vec<StartupRow>> 
             let db_model = declarations
                 .get(index)
                 .is_some_and(|entry| entry.db_model == Some(true));
-            let source = &config.sections.deployment_identity;
-            let raw = source.loaded_params(&config.document, index)?;
-            let params = litellm_params(&raw).ok()?;
-            let group = row.model_name.clone();
-            let model = text(&params, "model")?.to_owned();
-            let fingerprint = generate_model_id(&group, &params);
-            let startup = StartupRow {
-                index,
-                db_model,
-                group,
-                model,
-                fingerprint,
-            };
-            Some((id.clone(), startup))
+            let params = litellm_params(&chat_params(config, index)?).ok()?;
+            let key = catalog::row_key(id, &row.model_name, &params)?;
+            Some((key, StartupRow { index, db_model }))
         })
-        .fold(BTreeMap::new(), |mut rows, (id, row)| {
-            rows.entry(id).or_default().push(row);
-            rows
-        })
+        .collect()
+}
+
+// A live database row can replace a file row, but a file row can itself declare db_model.
+pub(super) fn startup_row(
+    startup: &BTreeMap<String, StartupRow>,
+    info: &JsonObject,
+    group: &str,
+    params: &JsonObject,
+) -> Option<(String, StartupRow)> {
+    let Json::Text(id) = info.get("id")? else {
+        return None;
+    };
+    let key = catalog::row_key(id, group, params)?;
+    let row = *startup.get(&key)?;
+    if matches!(info.get("db_model"), Some(Json::Bool(true))) != row.db_model {
+        return None;
+    }
+    Some((key, row))
 }
 
 // TimedClients stamps this on each attempt before the caller's parameters replace deployment values.
 pub(super) const STARTUP_INDEX: &str = "_betterlite_startup_index";
 
-fn position(request: &JsonObject) -> Option<usize> {
+pub(super) fn position(request: &JsonObject) -> Option<usize> {
     let Json::Number(index) = request.get(STARTUP_INDEX)? else {
         return None;
     };
@@ -85,9 +87,8 @@ pub(super) fn selected_startup<'rows>(
     request: &JsonObject,
 ) -> Option<&'rows ChatDeployment> {
     if request.contains_key(STARTUP_INDEX) {
-        return rows
-            .get(position(request)?)
-            .filter(|row| row.model_id == id);
+        let row = rows.get(position(request)?)?;
+        return (row.model_id == id).then_some(row);
     }
     // The cache picker and direct SDK calls have no router selection.
     rows.iter().find(|row| row.model_id == id)
@@ -101,8 +102,6 @@ pub(super) enum TlsOverride {
     Client(#[from] PoolError),
     #[error("TLS client initialization failed: {0}")]
     Task(#[from] JoinError),
-    #[error("TLS client unavailable")]
-    Missing,
 }
 
 impl ChatTarget {
@@ -118,7 +117,7 @@ impl ChatTarget {
         }
         let index = position(request);
         let root = &shared.executor.client;
-        let configured = root.deployments.get(id);
+        let configured = index.and(root.deployments.get(id));
         let verification = index.and_then(|row| *self.rows.verification.get(row)?);
         let changed = if let Some(Json::Bool(value)) = request.get("ssl_verify") {
             (Some(*value) != verification).then_some(*value)
@@ -139,7 +138,7 @@ impl ChatTarget {
         }
         let client = if let Some(flag) = changed {
             self.override_client(root, flag).await?
-        } else if let Some(client) = index.and(variant.or(configured)) {
+        } else if let Some(client) = variant.or(configured) {
             client.clone()
         } else {
             let mut default_client = root.clone();
@@ -175,16 +174,22 @@ impl ChatTarget {
         let tls = if flag { on } else { off }.clone()?;
         let policy = Arc::clone(&root.policy);
         let pool = Arc::clone(&self.rows.pool);
-        let mut blocking = JoinSet::new();
-        // Keep the permit until the certificate read finishes, even if the request times out.
         let permit = Arc::clone(&self.rows.tls_lock).lock_owned().await;
-        blocking.spawn_blocking(move || {
-            let result = pool.client(&tls, &policy);
-            drop(permit);
-            result
+        // The media transport belongs to Shared even when the user router owns a short-lived executor.
+        let media = self.client.calls.anthropic.bedrock.as_ref();
+        let tracker = &media.map_or(root, |runtime| &runtime.remote.client).tracker;
+        let scheduling = tracker.token();
+        if tracker.is_closed() {
+            return Err(TlsOverride::Client(PoolError::Closed));
+        }
+        let job = tracker.spawn_blocking(move || {
+            let _permit = permit;
+            pool.client(&tls, &policy).inspect_err(|error| {
+                tracing::warn!(%error, "TLS client initialization failed");
+            })
         });
-        let result = blocking.join_next().await.ok_or(TlsOverride::Missing)??;
-        result.map_err(TlsOverride::Client)
+        drop(scheduling);
+        job.await?.map_err(TlsOverride::Client)
     }
 }
 

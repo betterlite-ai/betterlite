@@ -1,7 +1,7 @@
 use betterlite_bedrock::invoke_events::DecoderClock;
 use betterlite_bedrock::model_routes::ParamMap;
 use betterlite_openai::compatible_wire::system_clock;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -25,6 +25,16 @@ pub(super) fn install(config: &Config, shared: &Shared, executor: &ChatExecutor)
         && let Some(chat) = Arc::get_mut(runtime)
     {
         let mut bedrock = bedrock_runtime(config, shared, executor);
+        // Give colliding public IDs unique runtime keys while keeping the settings in file order.
+        let mut positions = BTreeMap::<_, Vec<_>>::new();
+        for id in &mut bedrock.ids {
+            positions.entry(id.clone()).or_default().push(id);
+        }
+        for group in positions.into_values().filter(|group| group.len() > 1) {
+            for id in group {
+                *id = (executor.next_id)().to_string();
+            }
+        }
         // The last slot has no file credentials or workspace for a live or user deployment.
         bedrock.ids.push((executor.next_id)().to_string());
         bedrock.settings.deployments.push(AwsSettings::default());
@@ -32,21 +42,6 @@ pub(super) fn install(config: &Config, shared: &Shared, executor: &ChatExecutor)
         chat.bedrock = Some(bedrock);
     }
     slot
-}
-
-// Bedrock resolves one position by key. Give ambiguous IDs private keys only in this runtime.
-fn runtime_ids(executor: &ChatExecutor) -> Vec<String> {
-    let keys = executor.deployments.iter().map(|row| &row.model_id);
-    let mut seen = BTreeSet::new();
-    let duplicates: BTreeSet<_> = keys.clone().filter(|key| !seen.insert(*key)).collect();
-    keys.map(|id| {
-        if duplicates.contains(id) {
-            (executor.next_id)().to_string()
-        } else {
-            id.clone()
-        }
-    })
-    .collect()
 }
 
 fn bedrock_runtime(config: &Config, shared: &Shared, executor: &ChatExecutor) -> BedrockRuntime {
@@ -62,7 +57,11 @@ fn bedrock_runtime(config: &Config, shared: &Shared, executor: &ChatExecutor) ->
         sources: sources(executor),
         policy: metadata_policy(&config.litellm_settings.bedrock_metadata_fields),
         drops: sections.drop_params.clone(),
-        ids: runtime_ids(executor),
+        ids: executor
+            .deployments
+            .iter()
+            .map(|deployment| deployment.model_id.clone())
+            .collect(),
         settings: chat_settings(config, &executor.deployments),
         endpoints: sections.bedrock_aws_endpoints.clone(),
         legacy: sections.bedrock_legacy_models.clone(),

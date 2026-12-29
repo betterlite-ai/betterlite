@@ -68,7 +68,7 @@ fn unrelated_catalog_rows_do_not_inherit_startup_timeouts(
         .insert("model".to_owned(), Json::Text(model.to_owned()));
     row.model_info
         .insert("db_model".to_owned(), Json::Bool(database));
-    assert!(installed_rows(&catalog, &startup_ids(&state.config)).is_empty());
+    assert!(installed_rows(&state.config, &catalog, &startup_ids(&state.config)).is_empty());
 }
 
 #[tokio::test]

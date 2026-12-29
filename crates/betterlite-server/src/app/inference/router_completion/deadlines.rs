@@ -16,15 +16,15 @@ use betterlite_sdk::router_completion::ports::DeploymentClients;
 use betterlite_sdk::router_completion::types::{Deployment, DeploymentSlot, RouterError};
 use serde_json::Number;
 
-use super::identity::catalog::installed_rows;
-use super::identity::{STARTUP_INDEX, StartupRow, startup_ids};
+use super::identity::catalog::{installed_rows, selection};
+use super::identity::{STARTUP_INDEX, StartupRow, position, startup_ids};
 use super::inputs::Inputs;
 use crate::routing::routing_timeouts::TimeoutSettings;
 
 pub(super) struct TimedClients {
     inner: ClientsAdapter,
     timeouts: RouterTimeouts,
-    startup: BTreeMap<String, Vec<StartupRow>>,
+    startup: BTreeMap<String, StartupRow>,
     deployments: Vec<DeploymentTimeouts>,
 }
 
@@ -36,7 +36,7 @@ impl TimedClients {
     ) -> Self {
         let mut startup = startup_ids(config);
         if let Ok(router) = source.current() {
-            startup = installed_rows(&router.catalog_snapshot(), &startup);
+            startup = installed_rows(config, &router.catalog_snapshot(), &startup);
         }
         Self {
             inner: ClientsAdapter {
@@ -52,19 +52,12 @@ impl TimedClients {
     fn attempt_timeout(
         &self,
         deployment: &Deployment,
-        request: &mut RequestMap,
+        request: &RequestMap,
         router: &RouterTimeouts,
         stream: bool,
     ) -> Result<Seconds, CallError> {
-        let index = text(&deployment.model_info, "id")
-            .and_then(|id| self.startup.get(id))
-            .and_then(|rows| rows.iter().find_map(|row| row.selected(deployment)));
-        request.insert(
-            STARTUP_INDEX.to_owned(),
-            index.map_or(Json::Null, |value| Json::Number(Number::from(value))),
-        );
-        let loaded = index
-            .and_then(|selected| self.deployments.get(selected))
+        let loaded = position(request)
+            .and_then(|index| self.deployments.get(index))
             .copied()
             .unwrap_or_default();
         let defaults = select_timeouts(&RequestTimeouts::default(), &loaded, router);
@@ -118,7 +111,14 @@ impl DeploymentClients for TimedClients {
         request.shift_remove("api_base");
         request.shift_remove("base_url");
         let stream = matches!(request.get("stream"), Some(Json::Bool(true)));
-        let applied = self.inner.source.current()?.applied_settings();
+        let current = self.inner.source.current()?;
+        let catalog = current.catalog_snapshot();
+        let index = selection(&self.startup, &catalog, deployment, request);
+        request.insert(
+            STARTUP_INDEX.to_owned(),
+            index.map_or(Json::Null, |value| Json::Number(Number::from(value))),
+        );
+        let applied = current.applied_settings();
         let router = applied.router_timeouts(self.timeouts);
         let selected = self.attempt_timeout(deployment, request, &router, stream)?;
         let number = Number::from_f64(selected.0)
