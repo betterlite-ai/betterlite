@@ -28,7 +28,6 @@ use betterlite_provider::provider::Provider;
 use secrecy::ExposeSecret as _;
 use serde::Serialize;
 use thiserror::Error;
-use tokio::sync::Mutex;
 use url::Url;
 
 use super::anthropic_defaults::apply_anthropic_defaults;
@@ -170,7 +169,6 @@ pub(crate) struct RowInputs {
     pub(crate) mocks: Mocks,
     pub(crate) verification: Vec<Option<bool>>,
     pub(crate) overrides: [Result<TlsPolicy, Arc<TlsPolicyError>>; 2],
-    pub(crate) tls_lock: Arc<Mutex<()>>,
     pub(crate) pool: Arc<ClientPool>,
     pub(crate) defaults: OpenAiDefaults,
     pub(crate) globals: GlobalCredentials,
@@ -201,7 +199,6 @@ impl RowInputs {
                 .collect(),
             pool: Arc::new(ClientPool::new(overrides.len(), TransportLimits::DEFAULT)),
             overrides,
-            tls_lock: Arc::default(),
             defaults: openai_defaults(config),
             globals: GlobalCredentials::from(config),
             environment,

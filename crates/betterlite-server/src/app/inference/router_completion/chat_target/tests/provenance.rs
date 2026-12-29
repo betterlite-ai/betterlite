@@ -24,6 +24,7 @@ use serde_json::Number;
 
 use super::identities::assert_provider_reply;
 use super::{answering, target};
+use crate::app::inference::attempt_metadata::tests::logging;
 use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
@@ -109,6 +110,7 @@ router_settings:
             Json::Text(provider.to_owned()),
         );
     }
+    let assembled_request = request.clone();
     let selection = Selection(model, &request["messages"], None, &request, None, None);
     let selected = router.parts.routing.select(&selection).await.unwrap();
     assert_eq!(
@@ -121,13 +123,20 @@ router_settings:
         .update(&selected, &mut request)
         .unwrap();
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
+    let handle = logging(0.0);
     let answer = router
-        .acompletion(named_request(model), None, None)
+        .acompletion(assembled_request, Some(&handle), None)
         .await
         .unwrap();
     assert_provider_reply(answer, "wildcard");
     let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
     assert!(sent.body.contains(r#""model":"gpt-4o""#));
+    let logged = handle.state.lock().unwrap();
+    assert_eq!(
+        logged.custom_llm_provider.as_deref(),
+        Some(provider_override.unwrap_or("openai"))
+    );
 }
 
 #[tokio::test]

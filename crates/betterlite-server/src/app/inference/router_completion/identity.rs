@@ -24,6 +24,7 @@ use betterlite_router::deployment_identity::stable_id::generated_ids;
 use betterlite_router::model_catalog_lookup::fields::text;
 use rand::SeedableRng as _;
 use thiserror::Error;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinError;
 
 use super::chat_target::ChatTarget;
@@ -68,8 +69,8 @@ pub(super) fn startup_row(
     startup.get(&key).copied().map(|row| (key, row))
 }
 
-// TimedClients stamps this on each attempt before the caller's parameters replace deployment values.
 pub(super) const STARTUP_INDEX: &str = "_betterlite_startup_index";
+pub(super) static TLS_INITIALIZATION: AsyncMutex<()> = AsyncMutex::const_new(());
 
 pub(super) fn position(request: &JsonObject) -> Option<usize> {
     let Json::Number(index) = request.get(STARTUP_INDEX)? else {
@@ -177,7 +178,7 @@ impl ChatTarget {
         let tls = if flag { on } else { off }.clone()?;
         let policy = Arc::clone(&root.policy);
         let pool = Arc::clone(&self.rows.pool);
-        let permit = Arc::clone(&self.rows.tls_lock).lock_owned().await;
+        let permit = TLS_INITIALIZATION.lock().await;
         // The media transport belongs to Shared even when the user router owns a short-lived executor.
         let media = self.client.calls.anthropic.bedrock.as_ref();
         let tracker = &media.map_or(root, |runtime| &runtime.remote.client).tracker;
@@ -187,9 +188,7 @@ impl ChatTarget {
         }
         let job = tracker.spawn_blocking(move || {
             let _permit = permit;
-            pool.client(&tls, &policy).inspect_err(|error| {
-                tracing::warn!(%error, "TLS client initialization failed");
-            })
+            pool.client(&tls, &policy)
         });
         drop(scheduling);
         job.await?.map_err(TlsOverride::Client)

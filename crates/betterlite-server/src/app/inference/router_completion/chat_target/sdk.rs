@@ -3,6 +3,8 @@ use std::time::Instant;
 
 use betterlite_config::types::LiteLlmParams;
 use betterlite_core::dispatch::error::DispatchError;
+use betterlite_error::error::details::{TimeoutDetails, TimeoutStatus};
+use betterlite_error::error::{ErrorClass, ErrorContext};
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_models::decisions::Json;
@@ -18,7 +20,6 @@ use betterlite_sdk::call_setup::function_setup::environment::{
 use betterlite_sdk::call_wrapper::error::{CallError, field_error, plain_error};
 use betterlite_sdk::call_wrapper::state::LoggingHandle;
 use betterlite_sdk::call_wrapper::target::CallTarget;
-use betterlite_sdk::completion_call::error::{CompletionCallError, into_call_error};
 use betterlite_sdk::completion_call::target_async::AsyncCompletionTarget;
 use betterlite_sdk::completion_request::error::CompletionRequestError;
 use betterlite_sdk::completion_request::ports::{
@@ -194,23 +195,33 @@ impl ChatTarget {
         deployment: &ChatDeployment,
         request: &RequestMap,
     ) -> Result<Arc<ChatCalls>, CallError> {
-        let failure = if matches!(request.get("mock_timeout"), Some(Json::Bool(true))) {
+        let (message, provider) = if matches!(request.get("mock_timeout"), Some(Json::Bool(true))) {
             sleep(deployment.timeout).await;
-            CompletionCallError::Request(CompletionRequestError::MockTimeout)
+            (CompletionRequestError::MockTimeout.to_string(), "openai")
         } else {
             let building = self.attempt_calls(deployment, request);
             if let Ok(result) = timeout(deployment.timeout, building).await {
                 return result.map_err(|error| CallError::from(plain_error(&error.to_string())));
             }
             let call_id = deployment.model_id.clone();
-            CompletionCallError::Dispatch(DispatchError::DeadlineExpired { call_id })
+            let expired = DispatchError::DeadlineExpired { call_id };
+            (expired.to_string(), Provider::slug(deployment))
         };
-        Err(into_call_error(
-            &failure,
-            &deployment.litellm_model,
-            Provider::slug(deployment),
-            &self.client.calls.executor.redactor,
-        ))
+        let context = ErrorContext {
+            message: self.client.calls.executor.redactor.redact_string(&message),
+            model: Some(deployment.litellm_model.clone()),
+            provider: Some(provider.to_owned()),
+            max_retries: None,
+            num_retries: None,
+            body_type: None,
+            body_param: None,
+            body_code: None,
+        };
+        let details = TimeoutDetails {
+            context,
+            original_status: TimeoutStatus::default(),
+        };
+        Err(CallError::from(ErrorClass::Timeout(Box::new(details))))
     }
 
     pub(super) async fn dispatch(

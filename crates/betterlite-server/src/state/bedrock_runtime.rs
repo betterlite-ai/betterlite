@@ -1,7 +1,7 @@
 use betterlite_bedrock::invoke_events::DecoderClock;
 use betterlite_bedrock::model_routes::ParamMap;
 use betterlite_openai::compatible_wire::system_clock;
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -25,7 +25,12 @@ pub(super) fn install(config: &Config, shared: &Shared, executor: &ChatExecutor)
         && let Some(chat) = Arc::get_mut(runtime)
     {
         let mut bedrock = bedrock_runtime(config, shared, executor);
-        assign_runtime_ids(&mut bedrock.ids, executor);
+        let mut assigned = BTreeSet::new();
+        for id in &mut bedrock.ids {
+            if !assigned.insert(id.clone()) {
+                *id = (executor.next_id)().to_string();
+            }
+        }
         // The last slot has no file credentials or workspace for a live or user deployment.
         bedrock.ids.push((executor.next_id)().to_string());
         bedrock.settings.deployments.push(AwsSettings::default());
@@ -33,17 +38,6 @@ pub(super) fn install(config: &Config, shared: &Shared, executor: &ChatExecutor)
         chat.bedrock = Some(bedrock);
     }
     slot
-}
-
-fn assign_runtime_ids(ids: &mut [String], executor: &ChatExecutor) {
-    let mut positions = BTreeMap::<_, Vec<_>>::new();
-    for id in ids {
-        positions.entry(id.clone()).or_default().push(id);
-    }
-    let collisions = positions.into_values().filter(|group| group.len() > 1);
-    for id in collisions.flatten() {
-        *id = (executor.next_id)().to_string();
-    }
 }
 
 fn bedrock_runtime(config: &Config, shared: &Shared, executor: &ChatExecutor) -> BedrockRuntime {

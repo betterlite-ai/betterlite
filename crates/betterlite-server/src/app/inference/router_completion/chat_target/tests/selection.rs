@@ -6,6 +6,7 @@ use betterlite_bedrock::aws_settings::sources::Credentials;
 use betterlite_bedrock::signing::json_post::{JsonPost, sign_aws_json_post};
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::sections::mock_response::MockResponse;
+use betterlite_error::error::ErrorClass;
 use betterlite_http_fixture::error::FixtureError;
 use betterlite_http_fixture::reply::reply;
 use betterlite_http_fixture::request::Request;
@@ -215,16 +216,11 @@ async fn check_replacement(
 }
 
 #[rstest]
-#[case::group("other", "openai/gpt-4o", "key", "https://one.example")]
-#[case::model("chat", "openai/gpt-4o-mini", "key", "https://one.example")]
-#[case::base("chat", "openai/gpt-4o", "key", "https://two.example")]
-#[case::credential("chat", "openai/gpt-4o", "new", "https://one.example")]
-fn preinstalled_replacement_cannot_claim_file_settings(
-    #[case] group: &str,
-    #[case] model: &str,
-    #[case] key: &str,
-    #[case] base: &str,
-) {
+#[case::group("model_name", "other")]
+#[case::model("model", "openai/gpt-4o-mini")]
+#[case::base("api_base", "https://two.example")]
+#[case::credential("api_key", "new")]
+fn preinstalled_replacement_cannot_claim_file_settings(#[case] field: &str, #[case] value: &str) {
     let source = "model_list:
   - model_name: chat
     model_info: {id: shared, db_model: true}
@@ -233,15 +229,17 @@ fn preinstalled_replacement_cannot_claim_file_settings(
     assert!(install_router(&state, false));
     let mut catalog = (*state.shared.router.get().unwrap().catalog_snapshot()).clone();
     let startup = startup_ids(&state.config);
+    assert_eq!(installed_rows(&state.config, &catalog, &startup).len(), 1);
     let mut renamed = state.config.clone();
     renamed.model_list[0].model_name = "renamed".to_owned();
     assert!(installed_rows(&renamed, &catalog, &startup).is_empty());
     let row = &mut catalog.models[0];
-    row.model_name = group.to_owned();
-    row.litellm_params = serde_json::from_str(&format!(
-        r#"{{"model":"{model}","api_base":"{base}","api_key":"{key}"}}"#
-    ))
-    .unwrap();
+    if field == "model_name" {
+        row.model_name = value.to_owned();
+    } else {
+        row.litellm_params
+            .insert(field.to_owned(), Json::Text(value.to_owned()));
+    }
     assert!(installed_rows(&state.config, &catalog, &startup).is_empty());
 }
 
@@ -465,14 +463,17 @@ async fn wildcard_provider_prefix_identifies_the_selected_row(#[case] first: &st
     assert_eq!(picked.endpoint, state.executor.deployments[1].endpoint);
 }
 
+#[rstest]
+#[case::openai("openai/gpt-4o")]
+#[case::aleph_alpha("aleph_alpha/luminous-base-control")]
 #[tokio::test]
-async fn streaming_mock_timeout_returns_408_without_a_provider_call() {
+async fn streaming_mock_timeout_returns_408_without_a_provider_call(#[case] model: &str) {
     let upstream = answering();
     let source = format!(
         "model_list:
   - model_name: chat
     model_info: {{id: shared}}
-    litellm_params: {{model: openai/gpt-4o, api_base: 'http://{}/v1', api_key: same, mock_timeout: true, mock_response: unreachable, timeout: 0.1}}
+    litellm_params: {{model: {model}, api_base: 'http://{}/v1', api_key: same, mock_timeout: true, mock_response: unreachable, timeout: 0.1}}
   - model_name: other
     model_info: {{id: shared}}
     litellm_params: {{model: openai/gpt-4o}}
@@ -487,6 +488,7 @@ router_settings: {{num_retries: 0}}", upstream.address
         panic!("a streaming timeout must not render a mock reply");
     };
     assert_eq!(error.class.metadata().status_code, 408);
+    assert!(matches!(error.class, ErrorClass::Timeout(_)));
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 

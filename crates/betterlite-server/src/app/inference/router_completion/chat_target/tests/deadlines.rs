@@ -19,15 +19,19 @@ use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use betterlite_sdk::router_completion::types::{AsyncAnswer, Deployment};
+use futures_util::future::join;
 use rstest::rstest;
 use serde_json::Number;
+use tokio::sync::oneshot;
+use tokio::task::spawn_blocking;
 use tokio::time::Instant;
 
 use super::{ANSWER, answering, assert_bearer, attempt, installed, target, upsert};
 use crate::app::inference::attempt_metadata::tests::logging;
-use crate::app::inference::router_completion::identity::STARTUP_INDEX;
 use crate::app::inference::router_completion::identity::catalog::installed_rows;
-use crate::app::inference::router_completion::identity::{startup_ids, startup_row};
+use crate::app::inference::router_completion::identity::{
+    STARTUP_INDEX, TLS_INITIALIZATION, startup_ids, startup_row,
+};
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::startup::loaded_state;
 use crate::app::inference::router_completion::tests::{chat_request, install_router, state_from};
@@ -485,12 +489,51 @@ async fn tls_override_wait_is_bounded_by_the_selected_deadline() {
     let chat = target(&state);
     let mut request = attempt(r#","model_info":{"id":"dep-one"},"ssl_verify":false,"timeout":0.1"#);
     request.insert(STARTUP_INDEX.to_owned(), Json::Number(Number::from(0_u32)));
-    let guard = Arc::clone(&chat.picker.rows.tls_lock).lock_owned().await;
+    let guard = TLS_INITIALIZATION.lock().await;
     let start = Instant::now();
     let error = chat.call(request, None).await.unwrap_err();
     drop(guard);
     assert_eq!(error.class.metadata().status_code, 408);
     assert_eq!(start.elapsed(), Duration::from_millis(100));
+    assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
+}
+
+#[tokio::test]
+async fn user_router_overrides_share_the_blocking_initialization_permit() {
+    let upstream = answering();
+    let state = installed(upstream.address);
+    let source = UserRouterSource {
+        state: Arc::clone(&state),
+    };
+    let configuration: Json = serde_json::from_str(&format!(
+        r#"{{"model_list":[{{"model_name":"chat","litellm_params":{{"model":"openai/gpt-4o","api_base":"http://{}/v1","api_key":"user-key","timeout":0.1}}}}],"num_retries":0}}"#,
+        upstream.address
+    )).unwrap();
+    let first = source.build(configuration.clone()).await.unwrap();
+    let second = source.build(configuration).await.unwrap();
+    let permit = TLS_INITIALIZATION.lock().await;
+    let (release, stalled) = oneshot::channel::<()>();
+    let job = spawn_blocking(move || {
+        let _permit = permit;
+        stalled.blocking_recv().unwrap();
+    });
+    let mut request = chat_request();
+    request.insert("ssl_verify".to_owned(), Json::Bool(false));
+    let (first_result, second_result) = join(
+        first
+            .calls
+            .completion
+            .acompletion(request.clone(), None, None),
+        second.calls.completion.acompletion(request, None, None),
+    )
+    .await;
+    release.send(()).unwrap();
+    job.await.unwrap();
+    let (Err(first_error), Err(second_error)) = (first_result, second_result) else {
+        panic!("both overrides should expire while the job holds the permit");
+    };
+    assert_eq!(first_error.class.metadata().status_code, 408);
+    assert_eq!(second_error.class.metadata().status_code, 408);
     assert!(matches!(upstream.finish(), Err(FixtureError::NoRequest)));
 }
 
