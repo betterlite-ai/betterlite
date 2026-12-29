@@ -11,7 +11,7 @@ from litellm.types.router import RoutingStrategy as ReferenceStrategy
 from opentelemetry.trace import INVALID_SPAN_CONTEXT, NonRecordingSpan
 from pydantic import JsonValue, TypeAdapter
 from test_router_calls import PROMPT, hidden
-from test_router_catalog import LATENCY, MODELS, POOL, AuthBucket, Peer, compare_settings, snapshot
+from test_router_catalog import LATENCY, MODELS, POOL, AuthBucket, Peer, compare_settings
 
 import betterlite
 from betterlite import Router
@@ -182,7 +182,7 @@ class TestCatalog:
         else:
             self.router.update_settings(enable_tag_filtering=True, tag_routing_prefix=prefix)
         assert self.router.tag_routing_prefix == prefix
-        assert snapshot(self.router)["tag_routing_prefix"] == prefix
+        assert self.router.get_settings()["tag_routing_prefix"] == prefix
         self.router.set_model_list(deepcopy(cases.RANKED_ROWS))
         options: dict[str, JsonValue] = {"metadata": {"tags": [f"{prefix}deep"]}}
         result = asyncio.run(self.router.async_get_available_deployment("pool", options))
@@ -212,52 +212,50 @@ class TestCatalog:
         router.timeout = direct = 13.5
         with pytest.raises(ValueError, match="bogus"):
             router.update_settings(routing_strategy="bogus", timeout=20)
-        assert snapshot(router)["timeout"] == router.timeout == direct
+        assert router.get_settings()["timeout"] == router.timeout == direct
         with pytest.raises(ValueError, match="bogus"):
             router.update_settings(timeout=5, routing_strategy="bogus")
-        assert (snapshot(router)["timeout"], router.timeout) == (5, 5)
+        assert (router.get_settings()["timeout"], router.timeout) == (5, 5)
+
+    def reject_lar1(self) -> None:
+        router = self.router
+        before = router.get_settings()
+        with pytest.raises(ValueError, match="threshold"):
+            router.update_settings(routing_strategy="lar1", routing_strategy_args=BAD_ARGS,
+                                   timeout=20)
+        assert router.get_settings() == before
+        assert before["routing_strategy"] == router.routing_strategy == "simple-shuffle"
+        assert before["routing_strategy_args"] == router.routing_strategy_args == {}
+        assert (router.timeout, before["timeout"]) == (5, 5)
 
     def test_settings_init_order(self) -> None:
         router = self.router
         router.update_settings(timeout=5)
-        original = snapshot(router)
-        with pytest.raises(ValueError, match="threshold"):
-            router.update_settings(routing_strategy="lar1", routing_strategy_args=BAD_ARGS,
-                                   timeout=20)
-        assert snapshot(router) == original
-        assert (router.routing_strategy_args, router.timeout) == ({}, 5)
-        with pytest.raises(ValueError, match="bad|timeout"):
+        self.reject_lar1()
+        with pytest.raises(ValueError, match=r"bad|timeout"):
             router.update_settings(routing_strategy=LATENCY, timeout="bad",
                                    routing_strategy_args={"ttl": 17})
-        assert (router.routing_strategy_args, router.timeout) == ({}, 5)
-        assert snapshot(router)["timeout"] == original["timeout"]
+        assert router.routing_strategy_args == {}
+        assert (router.timeout, router.get_settings()["timeout"]) == (5, 5)
         self.assert_latency(17)
 
     def test_settings_live_strategy(self) -> None:
-        router = self.router
-        router.update_settings(timeout=5, routing_strategy="lar1")
-        router.routing_strategy = "simple-shuffle"
-        previous = snapshot(router)
-        with pytest.raises(ValueError, match="threshold"):
-            router.update_settings(routing_strategy="lar1", routing_strategy_args=BAD_ARGS,
-                                   timeout=20)
-        assert snapshot(router) == previous
-        assert previous["routing_strategy"] == router.routing_strategy == "simple-shuffle"
-        assert router.routing_strategy_args == previous["routing_strategy_args"]
-        assert (router.timeout, previous["timeout"]) == (5, 5)
+        self.router.update_settings(timeout=5, routing_strategy="lar1")
+        self.router.routing_strategy = "simple-shuffle"
+        self.reject_lar1()
 
     def test_settings_cooldown_error(self, package: str) -> None:
         router = self.router
         router.update_settings(timeout=5)
         router.timeout = 13.5
-        before = snapshot(router)
+        before = router.get_settings()
         expected = (pytest.raises(ValueError, match="cooldown_time")
                     if package == "betterlite" else pytest.raises(TypeError))
         with expected:
             router.update_settings(routing_strategy=LATENCY, cooldown_time=None,
                                    timeout=20, max_retries=2)
         self.assert_latency(3600)
-        after = snapshot(router)
+        after = router.get_settings()
         assert after["cooldown_time"] == router.cooldown_time == before["cooldown_time"]
         assert (after["timeout"], router.timeout) == (13.5, 13.5)
         with pytest.raises(AttributeError):
@@ -265,7 +263,7 @@ class TestCatalog:
         assert "max_retries" not in after
 
     def assert_latency(self, ttl: int) -> None:
-        view = snapshot(self.router)
+        view = self.router.get_settings()
         assert self.router.routing_strategy == view["routing_strategy"] == LATENCY
         assert view["routing_strategy_args"] == {
             "ttl": ttl, "lowest_latency_buffer": 0, "max_latency_list_size": 10,
@@ -289,7 +287,7 @@ class TestCatalog:
         router.update_settings(routing_strategy="lar1")
         with pytest.raises(ValueError, match="threshold"):
             router.update_settings(routing_strategy_args=BAD_ARGS, timeout=20)
-        view = snapshot(router)
+        view = router.get_settings()
         assert view["routing_strategy_args"] == router.routing_strategy_args == BAD_ARGS
         assert (router.timeout, view["timeout"]) == (20, 20)
 
@@ -322,13 +320,13 @@ class TestCatalog:
     def test_settings_enum_strategy(
         self, routers: tuple[Router, Peer], latency: Router | Peer,
     ) -> None:
+        ours, peer = routers
+        args: dict[str, JsonValue] = {"routing_strategy_args": {"ttl": 42}}
         latency.routing_strategy_args = {"ttl": 42}
-        if latency is routers[0]:
-            routers[0].update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED,
-                                       routing_strategy_args={"ttl": 42})
+        if latency is ours:
+            ours.update_settings(routing_strategy=RoutingStrategy.LATENCY_BASED, **args)
         else:
-            routers[1].update_settings(routing_strategy=ReferenceStrategy.LATENCY_BASED,
-                                       routing_strategy_args={"ttl": 42})
+            peer.update_settings(routing_strategy=ReferenceStrategy.LATENCY_BASED, **args)
         assert latency.routing_strategy_args == {"ttl": 42}
         self.assert_latency(10)
 
@@ -337,7 +335,7 @@ class TestCatalog:
         router.update_settings(routing_groups=[cases.PRIORITY.model_dump(exclude_none=True)])
         router.update_settings(model_group_alias={"pool": "red"}, routing_strategy=LATENCY,
                                routing_groups=[])
-        view = snapshot(router)
+        view = router.get_settings()
         assert view["model_group_alias"] == router.model_group_alias == {"pool": "red"}
         assert view["routing_groups"] == []
 
@@ -347,7 +345,7 @@ class TestCatalog:
         self.router.update_settings(fallbacks=CHAIN, context_window_fallbacks=CHAIN)
         for value in (None, list[JsonValue]()):
             self.router.update_settings(**{field: value})
-            view = snapshot(self.router)
+            view = self.router.get_settings()
             assert view[field] == value
             assert view[other] == CHAIN
 
@@ -355,7 +353,7 @@ class TestCatalog:
     def test_settings_direct_lists(self, field: str) -> None:
         router = self.router
         router.update_settings(**{field: None})
-        assert snapshot(router)[field] is None
+        assert router.get_settings()[field] is None
         for value in (list[JsonValue](), CHAIN):
             if field == LISTS[0]:
                 router.fallbacks = value
@@ -364,15 +362,15 @@ class TestCatalog:
             router.reset()
             router.update_settings(timeout=5)
             current = router.fallbacks if field == LISTS[0] else router.context_window_fallbacks
-            view = snapshot(router)
+            view = router.get_settings()
             assert view[field] == current == value
             assert view[LISTS[1] if field == LISTS[0] else LISTS[0]] is None
 
 
-@pytest.mark.usefixtures("provider")
-def test_select_completion_prefix(
+@pytest.fixture(autouse=False)
+def prefixed(
     monkeypatch: pytest.MonkeyPatch, routers: tuple[Router, Peer],
-) -> None:
+) -> tuple[Router, Peer]:
     monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
     router = Router(deepcopy(cases.RANKED_ROWS), num_retries=0)
     _, reference = routers
@@ -381,6 +379,12 @@ def test_select_completion_prefix(
     for target in targets:
         target.update_settings(enable_tag_filtering=True, tag_routing_prefix="previous:")
         target.tag_routing_prefix = "route:"
+    return router, reference
+
+
+@pytest.mark.usefixtures("provider")
+def test_select_completion_prefix(prefixed: tuple[Router, Peer]) -> None:
+    router, reference = prefixed
     call = router.acompletion("pool", PROMPT, metadata={"tags": ["route:deep"]})
     selected = hidden(asyncio.run(call), "model_id")
     options: dict[str, JsonValue] = {"metadata": {"tags": ["route:deep"]}}
@@ -394,11 +398,11 @@ def test_settings_reset(routers: tuple[Router, Peer]) -> None:
     reference.update_settings(timeout=5, retry_policy={"DefaultRetries": 1})
     router.cache.set_cache("saved", "value")
     assert router.cache.get_cache("saved") == "value"
-    router.timeout = reference.timeout = 13.5
-    router.routing_strategy_args = {"ttl": 42}
-    reference.routing_strategy_args = {"ttl": 42}
-    router.reset()
-    reference.reset()
+    betterlite.success_callback, betterlite.failure_callback = ["sentry"], ["sentry"]
+    for target in (router, reference):
+        target.timeout, target.routing_strategy_args = 13.5, {"ttl": 42}
+        target.reset()
+    assert betterlite.success_callback == betterlite.failure_callback == []
     assert router.cache.get_cache("saved") is None
     for edit in (False, True):
         if edit:
@@ -451,7 +455,6 @@ def test_settings_alias_order(routers: tuple[Router, Peer]) -> None:
     assert router.get_model_names() == reference.get_model_names()
     assert router.get_model_list() == reference.get_model_list()
     assert router.get_model_names()[:3] == ["zeta", "alpha", "red"]
-    assert [row["model_name"] for row in router.get_model_list()[:3]] == ["zeta", "alpha", "red"]
 
 
 def test_settings_invalid_alias(routers: tuple[Router, Peer]) -> None:
@@ -461,9 +464,8 @@ def test_settings_invalid_alias(routers: tuple[Router, Peer]) -> None:
         router.update_settings(model_group_alias={"bad": 7})
     router.update_settings(timeout=5)
     router.set_model_list([])
-    assert (router.timeout, router.model_group_alias) == (5, {"old": "red"})
-    assert router.get_settings()["model_group_alias"] == {"old": "red"}
-    assert router.model_list == []
+    assert router.model_group_alias == router.get_settings()["model_group_alias"] == {"old": "red"}
+    assert (router.timeout, router.model_list) == (5, [])
 
 
 def test_settings_pre_checks(routers: tuple[Router, Peer]) -> None:
@@ -476,6 +478,7 @@ def test_settings_pre_checks(routers: tuple[Router, Peer]) -> None:
     for value in (enabled, None, list[JsonValue]()):
         router.update_settings(optional_pre_call_checks=value)
         reference.update_settings(optional_pre_call_checks=value)
+        assert router.writes.pop() == [[key, value]]
         stored = reader.validate_json(router.reader.attributes())[2]
         assert stored[key] == (enabled if value is None else value)
         assert bool(reference.optional_callbacks) == bool(stored[key])
@@ -488,9 +491,8 @@ def test_settings_metadata(monkeypatch: pytest.MonkeyPatch, routers: tuple[Route
     info: dict[str, JsonValue] = {"id": "dev", "supported_environments": ["development"]}
     row: dict[str, JsonValue] = {"model_name": "red", "litellm_params": cases.PARAMS,
                                 "model_info": info}
-    router, reference = Router([deepcopy(row)]), routers[1]
-    reference.set_model_list([row])
-    for target in (router, reference):
+    routers[1].set_model_list([deepcopy(row)])
+    for target in (Router([row]), routers[1]):
         for action in ("initial", "update", "reset"):
             if action == "update":
                 target.update_settings(timeout=5)
@@ -502,42 +504,30 @@ def test_settings_metadata(monkeypatch: pytest.MonkeyPatch, routers: tuple[Route
         assert (target.model_list, target.model_names) == ([], set())
 
 
-def test_settings_omitted_lists() -> None:
+def test_settings_omitted_lists(routers: tuple[Router, Peer]) -> None:
     assert betterlite.fallbacks is betterlite.context_window_fallbacks is None
     assert betterlite.default_fallbacks is None
-    router, reference = Router(), cases.REFERENCE.Router()
-    try:
-        for target in (router, reference):
-            assert all(snapshot(target)[name] is None for name in LISTS)
-            target.update_settings(timeout=5)
-            assert all(snapshot(target)[name] is None for name in LISTS)
-            target.reset()
-            assert all(snapshot(target)[name] is None for name in LISTS)
-        compare_settings(router, reference)
-    finally:
-        reference.discard()
-    regular = snapshot(Router(fallbacks=[]))
-    context = snapshot(Router(context_window_fallbacks=[]))
+    for target in (Router(), routers[1]):
+        initial = target.get_settings()
+        assert all(initial[name] is None for name in LISTS)
+        target.update_settings(timeout=5)
+        assert target.get_settings() == {**initial, "timeout": 5}
+        target.reset()
+        assert target.get_settings() == {**initial, "timeout": 5}
+    regular = Router(fallbacks=[]).get_settings()
+    context = Router(context_window_fallbacks=[]).get_settings()
     assert [regular[key] for key in LISTS] == [[], None]
     assert [context[key] for key in LISTS] == [None, []]
 
 
 @pytest.mark.usefixtures("provider")
-def test_settings_direct_prefix(
-    monkeypatch: pytest.MonkeyPatch, routers: tuple[Router, Peer],
-) -> None:
-    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
-    router, reference = routers
-    for target in routers:
-        target.set_model_list(deepcopy(cases.RANKED_ROWS))
-        target.update_settings(enable_tag_filtering=True)
-        target.tag_routing_prefix = "route:"
-    call = router.acompletion("pool", PROMPT, metadata={"tags": ["route:deep"]})
+def test_settings_direct_prefix(prefixed: tuple[Router, Peer]) -> None:
+    call = prefixed[0].acompletion("pool", PROMPT, metadata={"tags": ["route:deep"]})
     assert hidden(asyncio.run(call), "model_id") == "deep"
-    for target in (router, reference):
+    for target in prefixed:
         target.reset()
         target.set_model_list(deepcopy(cases.RANKED_ROWS))
-        assert snapshot(target)["tag_routing_prefix"] == "route:"
+        assert target.get_settings()["tag_routing_prefix"] == "route:"
         options: dict[str, JsonValue] = {"metadata": {"tags": ["route:deep"]}}
         result = asyncio.run(target.async_get_available_deployment("pool", options))
         assert result["model_info"]["id"] == "deep"

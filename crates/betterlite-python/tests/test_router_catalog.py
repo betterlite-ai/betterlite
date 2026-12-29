@@ -26,7 +26,7 @@ from typing_extensions import override
 
 import betterlite
 from betterlite import Router
-from betterlite._completion.arguments import JSON_OBJECT
+from betterlite._completion.arguments import JSON, JSON_OBJECT
 from betterlite._native import NativeRouterCatalog
 from betterlite.exceptions import BadRequestError, ServiceUnavailableError
 from betterlite.types import router as catalog
@@ -98,7 +98,7 @@ class Peer(Protocol):
     enable_weighted_failover: bool
     tag_routing_prefix: str
 
-    def __init__(self, model_list: list[dict[str, JsonValue]] | None = None) -> None: ...
+    def __init__(self, model_list: list[dict[str, JsonValue]]) -> None: ...
     def reset(self) -> None: ...
     def discard(self) -> None: ...
     def get_model_names(self, team_id: str | None = None) -> list[str]: ...
@@ -286,19 +286,10 @@ def test_write_replace(routers: tuple[Router, Peer]) -> None:
     compare_catalog(router, reference)
 
 
-def snapshot(router: Router | Peer) -> dict[str, JsonValue]:
-    result: dict[str, JsonValue] = jsonable_encoder(router.get_settings())
-    match result["routing_strategy_args"]:
-        case str() as encoded:
-            result["routing_strategy_args"] = JSON_OBJECT.validate_json(encoded)
-        case dict() | list() | int() | float() | None:
-            pass
-    return result
-
-
 def compare_settings(router: Router, reference: Peer) -> None:
-    assert snapshot(router) == snapshot(reference)
-    assert router.routing_strategy == reference.routing_strategy
+    actual: dict[str, JsonValue] = jsonable_encoder(router.get_settings())
+    expected: dict[str, JsonValue] = jsonable_encoder(reference.get_settings())
+    assert actual == expected
 
 
 def test_settings(routers: tuple[Router, Peer]) -> None:
@@ -311,11 +302,13 @@ def test_settings(routers: tuple[Router, Peer]) -> None:
     assert router.get_settings()["retry_policy"] == RetryPolicy(RateLimitErrorRetries=2)
     assert router.retry_policy == router.get_settings()["retry_policy"]
     assert (router.timeout, router.num_retries) == (30, 3)
-    chains: dict[str, JsonValue] = {
-        "fallbacks": [{"blue": ["red"]}], "context_window_fallbacks": [{"red": ["blue"]}],
-    }
-    router.update_settings(retry_policy=RetryPolicy(DefaultRetries=1), **chains)
-    reference.update_settings(retry_policy=MODELS.RetryPolicy(DefaultRetries=1), **chains)
+    router.update_settings(
+        retry_policy=RetryPolicy(DefaultRetries=1), fallbacks=[{"blue": ["red"]}],
+        context_window_fallbacks=[{"red": ["blue"]}],
+    )
+    reference.update_settings(retry_policy=MODELS.RetryPolicy(DefaultRetries=1),
+                              fallbacks=router.fallbacks,
+                              context_window_fallbacks=router.context_window_fallbacks)
     compare_settings(router, reference)
     assert router.retry_policy == RetryPolicy(DefaultRetries=1)
     assert router.fallbacks == [{"blue": ["red"]}]
@@ -353,6 +346,12 @@ class EarlyReader(Router):
     def apply_default_settings(self) -> None:
         self.reader = NativeRouterCatalog(self._native_router)
         self.early = JSON_OBJECT.validate_json(self.reader.get_settings())
+        self.writes: list[JsonValue] = []
+        self._publish = self.record
+
+    def record(self, pairs: str) -> str:
+        self.writes.append(JSON.validate_json(pairs))
+        return self.reader.update_settings(pairs)
 
 
 @contextmanager
