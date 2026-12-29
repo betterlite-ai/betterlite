@@ -78,7 +78,7 @@ fn unquote(raw: Option<&str>) -> Option<&str> {
 }
 
 fn timegm(fields: &Captures<'_>, year: i32) -> Option<OffsetDateTime> {
-    (1970..=9999).contains(&year).then_some(())?;
+    (1970_i32..=9999_i32).contains(&year).then_some(())?;
     let part = |index| fields.get(index).map_or("0", |item| item.as_str());
     let month = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec"
         .split(' ')
@@ -117,7 +117,7 @@ fn expiry(text: &str, current: i32) -> Option<OffsetDateTime> {
         let is_loose = exact.is_none();
         let fields = exact.or_else(|| loose.captures(value.trim_start()))?;
         let mut year = i32::try_from(cookie_integer(fields.get(3)?.as_str())?).ok()?;
-        if is_loose && year < 1000 {
+        if is_loose && year < 1000_i32 {
             let delta = current.checked_rem_euclid(100)?.checked_sub(year)?;
             year = current.checked_sub(delta)?;
             if delta.unsigned_abs() > 50 {
@@ -178,7 +178,6 @@ pub fn merge_query(url: &mut Url, explicit: &[(String, String)]) {
     }
 }
 
-// the method, URL, headers and body bytes a request sends once its body is encoded
 struct Encoded {
     method: Method,
     url: Url,
@@ -273,7 +272,6 @@ impl OutboundRequest {
     }
 }
 
-// a provider leaf that keeps its URL and headers as text: one the client cannot carry fails the way its request builder reports it
 pub fn text_request(
     client: &Client,
     method: &Method,
@@ -288,9 +286,11 @@ pub fn text_request(
     Ok((built.url().clone(), built.headers().clone()))
 }
 
-// the way back to text pairs, each value read the way httpx reads it
 #[must_use]
-pub fn text_headers<Pairs: FromIterator<(String, String)>>(headers: &HeaderMap) -> Pairs {
+pub fn text_headers<Pairs>(headers: &HeaderMap) -> Pairs
+where
+    Pairs: FromIterator<(String, String)>,
+{
     headers
         .iter()
         .map(|(name, value)| (name.as_str().to_owned(), header_text(value)))
