@@ -7,19 +7,38 @@ use betterlite_config::sections::mock_response::{
     MockUsage, UsageDefaults,
 };
 use betterlite_models::billed_tokens::BilledTokenError;
+use betterlite_models::cost_usage::CostUsage;
 use betterlite_models::source::CatalogStore;
 use betterlite_models::token_cost::error::TokenCostError;
+use betterlite_models::token_cost::prompt_overlap::PromptExtras;
 use betterlite_openai::chat::response::ChatUsage;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, StreamChunk};
+use betterlite_streaming::stream_usage_assembly::wire::Usage;
 use betterlite_tokenizer::count::request::Message;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use super::{DEFAULT_CONTENT, MAX_MOCK_CHOICES, assembled_usage, response, stream_cost};
+use super::{
+    Cost, DEFAULT_CONTENT, MAX_MOCK_CHOICES, assembled_usage, pricing_counts, response, stream_cost,
+};
+use crate::cost::call_price::usage::UsageView;
+
+fn catalog_cost(
+    first: &StreamChunk,
+    usage: &Usage,
+    catalog: CatalogStore,
+    tier: Option<&str>,
+) -> Cost {
+    let view = UsageView {
+        cost: CostUsage::from(&pricing_counts(usage).unwrap()),
+        extras: PromptExtras::default(),
+    };
+    stream_cost(first, &view, catalog, tier)
+}
 
 #[test]
 fn supplied_usage_counts_the_delta_with_reserved_input() {
@@ -36,7 +55,7 @@ fn supplied_usage_counts_the_delta_with_reserved_input() {
     assert_eq!(usage.completion_tokens, 7);
     assert_eq!(usage.total_tokens, 49);
     assert_eq!(
-        stream_cost(&chunks[0], &usage, catalog, None).unwrap(),
+        catalog_cost(&chunks[0], &usage, catalog, None).unwrap(),
         Some(Decimal::new(175, 6))
     );
 }
@@ -69,7 +88,7 @@ fn supplied_mock_uses_catalog_pricing(
     ))
     .unwrap();
     assert_eq!(
-        stream_cost(&first, &usage, catalog, None).unwrap(),
+        catalog_cost(&first, &usage, catalog, None).unwrap(),
         Some(expected)
     );
 }
@@ -128,7 +147,7 @@ fn requested_provider_and_tier(
     let first = serde_json::from_str(chunk).unwrap();
     let usage = serde_json::from_str(r#"{"prompt_tokens":100,"completion_tokens":1}"#).unwrap();
     assert_eq!(
-        stream_cost(&first, &usage, catalog, tier).unwrap(),
+        catalog_cost(&first, &usage, catalog, tier).unwrap(),
         Some(expected)
     );
 }
@@ -161,7 +180,7 @@ fn supplied_mixed_output_costs(
     ))
     .unwrap();
     let catalog = CatalogStore::bundled();
-    let price = stream_cost(&first, &usage, catalog, None).unwrap();
+    let price = catalog_cost(&first, &usage, catalog, None).unwrap();
     assert_eq!(price, Some(expected));
 }
 
@@ -176,7 +195,7 @@ fn zero_catalog_cost_is_omitted() {
     let usage = assembled_usage(&chunks, &[], Some(8), &catalog.load()).unwrap();
     assert_eq!(usage.prompt_tokens, 8);
     assert_eq!(
-        stream_cost(&chunks[0], &usage, catalog, None).unwrap(),
+        catalog_cost(&chunks[0], &usage, catalog, None).unwrap(),
         None
     );
 }
@@ -192,7 +211,7 @@ fn supplied_cost_retains_token_overflow() {
     )
     .unwrap();
     assert!(matches!(
-        stream_cost(&first, &usage, catalog, None),
+        catalog_cost(&first, &usage, catalog, None),
         Err(BilledTokenError::TokenCost(TokenCostError::Overflow))
     ));
 }

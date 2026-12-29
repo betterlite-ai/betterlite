@@ -1,4 +1,5 @@
 use super::error::{CompletionCallError, into_call_error};
+use super::request::mock_usage;
 use super::retry;
 use super::target::{CompletionTarget, mock_stream};
 use crate::call_setup::RequestMap;
@@ -282,8 +283,10 @@ async fn priced_usage(history: Vec<StreamChunk>, call: &MockCall, prompt: Option
         let Some(mut usage) = assembled_usage(&history, &messages, prompt, &catalog.load()) else {
             return Ok(history.first().map(|_| calculate_total_usage(&history)));
         };
-        if let (None, Some(first)) = (usage.cost, history.first()) {
-            usage.cost = stream_cost(first, &usage, catalog, requested.as_deref())?;
+        if let (None, Some(first)) = (usage.cost, history.first())
+            && let Some(view) = mock_usage(&usage)
+        {
+            usage.cost = stream_cost(first, &view, catalog, requested.as_deref())?;
         }
         Ok(Some(decode(serde_json::to_value(usage)?)?))
     });

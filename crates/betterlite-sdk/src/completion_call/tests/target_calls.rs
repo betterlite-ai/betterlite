@@ -2,10 +2,12 @@ use std::error::Error as _;
 use std::time::Duration;
 
 use betterlite_core::dispatch::error::DispatchError;
+use betterlite_core::mock::chat::{assembled_usage, stream_cost};
 use betterlite_error::error::class_message;
 use betterlite_http::error::HttpError;
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::decisions::Json;
+use betterlite_models::source::CatalogStore;
 use betterlite_streaming::provider_chunk_decode::error::ProviderChunkError;
 use betterlite_streaming::provider_chunk_decode::wrapper::WrapperError;
 use betterlite_streaming::stream_chunk_shaping::records::{
@@ -318,6 +320,38 @@ fn sentinel_request() -> RequestMap {
     call
 }
 
+fn include_usage(call: &mut RequestMap) {
+    call.insert(
+        String::from("stream_options"),
+        json(r#"{"include_usage":true}"#),
+    );
+}
+
+#[rstest]
+#[case::one_hour_writes(
+    "anthropic/claude-sonnet-4-5",
+    r#"{"cache_write_tokens":80,"cache_creation_token_details":{"ephemeral_1h_input_tokens":80}}"#,
+    Decimal::new(555, 6)
+)]
+#[case::cached_audio(
+    "gpt-audio",
+    r#"{"text_tokens":60,"audio_tokens":40,"cached_tokens":20,"cached_tokens_details":{"audio_tokens":20}}"#,
+    Decimal::new(850, 6)
+)]
+fn supplied_cache_breakdown(#[case] model: &str, #[case] details: &str, #[case] expected: Decimal) {
+    let chunks: Vec<StreamChunk> = serde_json::from_str(&format!(
+        r#"[{{"id":"sample","model":"{model}","choices":[{{"index":0,"delta":{{"content":"hi"}}}}],
+            "usage":{{"prompt_tokens":100,"completion_tokens":1,"total_tokens":101,
+            "prompt_tokens_details":{details}}}}}]"#,
+    ))
+    .unwrap();
+    let catalog = CatalogStore::bundled();
+    let usage = assembled_usage(&chunks, &[], None, &catalog.load()).unwrap();
+    let view = request::mock_usage(&usage).unwrap();
+    let price = stream_cost(&chunks[0], &view, catalog, None).unwrap();
+    assert_eq!(price, Some(expected));
+}
+
 fn check_cost(chunk: &StreamChunk, amount: i64, scale: u32) {
     let cost = chunk.usage.as_ref().unwrap().cost.as_ref().unwrap();
     assert_eq!(
@@ -346,10 +380,7 @@ async fn supplied_stream_keeps_the_delta_and_adds_stop() {
     assert!(chunks[1].hidden_params.contains_key("usage"));
     assert!(chunks.iter().all(|chunk| chunk.usage.is_none()));
     let mut with_usage = call;
-    with_usage.insert(
-        String::from("stream_options"),
-        json(r#"{"include_usage":true}"#),
-    );
+    include_usage(&mut with_usage);
     let outcome = harness.async_target().call(with_usage, None).await.unwrap();
     let counted = mock_chunks(outcome);
     assert_eq!(counted.len(), 3);
@@ -407,10 +438,8 @@ async fn finished_mock_has_no_second_finish() {
     assert!(!chunks[0].hidden_params.contains_key("usage"));
     let price = resolve_provider_reported_cost(&chunks[0].hidden_params["response_cost"]);
     assert_eq!(price, Some(Decimal::new(2, 5)));
-    assert_eq!(
-        chunks[0].choices[0].finish_reason.as_deref(),
-        Some("length")
-    );
+    let finish = &chunks[0].choices[0];
+    assert_eq!(finish.finish_reason.as_deref(), Some("length"));
 }
 
 #[test]
@@ -460,10 +489,7 @@ async fn empty_delta_still_closes_without_usage(#[case] sync: bool) {
     let mut call = supplied_request(json(
         r#"{"object":"chat.completion.chunk","id":"sample","choices":[{"delta":{}}]}"#,
     ));
-    call.insert(
-        String::from("stream_options"),
-        json(r#"{"include_usage":true}"#),
-    );
+    include_usage(&mut call);
     let chunks = mock_chunks(call_mock(&harness, call, sync).await.unwrap());
     assert_eq!(chunks.len(), 2);
     assert_eq!(chunks[0].choices[0].finish_reason.as_deref(), Some("stop"));
@@ -481,10 +507,7 @@ async fn supplied_usage_moves_to_the_last_chunk() {
         "choices":[{"index":0,"delta":{"content":"part"}}]
     }"#,
     ));
-    call.insert(
-        String::from("stream_options"),
-        json(r#"{"include_usage":true}"#),
-    );
+    include_usage(&mut call);
     let chunks = mock_chunks(harness.target().call(call.clone(), None).await.unwrap());
     assert_eq!(chunks.len(), 3);
     assert_eq!(chunks[0].choices[0].delta.content.as_deref(), Some("part"));
@@ -527,10 +550,7 @@ async fn usage_alone_is_suppressed_until_the_end() {
         "usage":{"prompt_tokens":21,"completion_tokens":13,"total_tokens":34}
     }"#,
     ));
-    call.insert(
-        String::from("stream_options"),
-        json(r#"{"include_usage":true}"#),
-    );
+    include_usage(&mut call);
     let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
     assert_eq!(chunks.len(), 2);
     assert_eq!(chunks[0].choices[0].finish_reason.as_deref(), Some("stop"));
@@ -542,10 +562,7 @@ async fn admission_count_prices_the_supplied_delta() {
     let mut harness = Harness::new();
     harness.metadata = FakeMetadata::resolving("gpt-4o");
     let mut call = sentinel_request();
-    call.insert(
-        String::from("stream_options"),
-        json(r#"{"include_usage":true}"#),
-    );
+    include_usage(&mut call);
     call.insert(
         String::from("metadata"),
         json(r#"{"user_api_key_budget_reservation":{"input_tokens":42}}"#),
@@ -567,10 +584,7 @@ async fn generated_chunks_use_the_resolved_provider() {
     let mut call = sentinel_request();
     let model = "anthropic/claude-3-5-sonnet-20241022";
     call.insert(String::from("model"), Json::Text(model.to_owned()));
-    call.insert(
-        String::from("stream_options"),
-        json(r#"{"include_usage":true}"#),
-    );
+    include_usage(&mut call);
     let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
     assert_eq!(chunks.len(), 3);
     assert_eq!(chunks[0].model, "claude-3-5-sonnet-20241022");
@@ -621,10 +635,7 @@ async fn usage_rebuilds_the_delta_with_provider(#[case] sync: bool) {
         String::from("model_info"),
         json(r#"{"id":"east","model_response":{"id":"unrelated"}}"#),
     );
-    call.insert(
-        String::from("stream_options"),
-        json(r#"{"include_usage":true}"#),
-    );
+    include_usage(&mut call);
     let chunks = mock_chunks(call_mock(&harness, call, sync).await.unwrap());
     assert_eq!(chunks.len(), 3);
     assert_eq!(chunks[0].choices[0].delta.content.as_deref(), Some("hi"));
@@ -650,10 +661,7 @@ async fn stripped_metadata_and_reported_cost_survive() {
         "usage":{"prompt_tokens":21,"completion_tokens":13,"total_tokens":34,"cost":0.25}
     }"#,
     ));
-    call.insert(
-        String::from("stream_options"),
-        json(r#"{"include_usage":true}"#),
-    );
+    include_usage(&mut call);
     let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
     assert_eq!(chunks.len(), 3);
     assert_eq!(
@@ -675,17 +683,10 @@ async fn priority_tier_is_priced_and_stamped() {
         "choices":[{"delta":{"content":"hello","reasoning_items":[{"id":"a"}]}}]
     }"#,
     ));
-    call.insert(
-        String::from("stream_options"),
-        json(r#"{"include_usage":true}"#),
-    );
+    include_usage(&mut call);
     let chunks = mock_chunks(harness.target().call(call, None).await.unwrap());
-    assert!(
-        chunks[0].choices[0]
-            .delta
-            .extra
-            .contains_key("reasoning_items")
-    );
+    let delta = &chunks[0].choices[0].delta;
+    assert!(delta.extra.contains_key("reasoning_items"));
     assert_eq!(chunks[0].extra["service_tier"].as_str(), Some("priority"));
     assert!(!chunks[1].extra.contains_key("service_tier"));
     assert_eq!(chunks[2].extra["service_tier"].as_str(), Some("priority"));
@@ -751,10 +752,8 @@ async fn supplied_chunk_choice_limit_is_inclusive(#[case] sync: bool) {
     let accepted = call_mock(&harness, many_choices(128), sync).await.unwrap();
     let chunks = mock_chunks(accepted);
     assert_eq!(chunks[0].choices.len(), 128);
-    assert_eq!(
-        chunks[0].choices[0].delta.role.as_deref(),
-        Some("assistant")
-    );
+    let first = &chunks[0].choices[0].delta;
+    assert_eq!(first.role.as_deref(), Some("assistant"));
     assert_eq!(chunks[0].choices[1].delta.role, None);
     let error = call_mock(&harness, many_choices(129), sync)
         .await

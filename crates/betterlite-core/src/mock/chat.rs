@@ -1,4 +1,6 @@
+use crate::cost::call_price::usage::UsageView;
 use crate::cost::completion::lookup::{CatalogLookup, LookupSettings};
+use crate::cost::completion::usage::pricing::pricing_usage;
 use crate::cost::usage::tiers::resolve_billable_service_tier;
 use betterlite_config::sections::mock_response::failure::MockError;
 use betterlite_config::sections::mock_response::selection::MockPlan;
@@ -7,14 +9,15 @@ use betterlite_config::sections::mock_response::{
     UsageDefaults,
 };
 use betterlite_context::bedrock_model::regions::AmazonBedrockGlobalConfig;
+use betterlite_logging::fields::usage::parse::usage_from_mapping;
 use betterlite_models::billed_tokens::BilledTokenError;
 use betterlite_models::model_metadata_resolution::names::NameNormalizers;
 use betterlite_models::price_lookup::PriceLookup as _;
 use betterlite_models::provider_defaults_a::policies::ProviderPolicies;
 use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
-use betterlite_models::savings_pricing::usage::{cost_usage, prompt_extras, request_usage};
-use betterlite_models::source::{CatalogSnapshot as Catalog, CatalogStore};
+use betterlite_models::source::{CatalogSnapshot as Catalog, CatalogStore as Store};
 use betterlite_models::token_cost::{GenericCostRequest, generic_cost_per_token};
+use betterlite_models::usage_sum::Usage as PricingUsage;
 use betterlite_openai::chat::response::{
     AssistantMessage, ChatChoice, ChatResponse, ChatUsage, MessageProviderFields,
 };
@@ -41,7 +44,7 @@ use uuid::Uuid;
 pub const DEFAULT_CONTENT: &str = "This is a mock request";
 // LiteLLM builds one choice per n before it answers, so a mock caps n instead of allocating billions
 pub const MAX_MOCK_CHOICES: u32 = 128;
-fn mock_prices(store: CatalogStore) -> CatalogLookup {
+fn mock_prices(store: Store) -> CatalogLookup {
     let settings = LookupSettings {
         known_model_names: BTreeSet::new(),
         custom_providers: BTreeSet::new(),
@@ -61,8 +64,13 @@ fn mock_prices(store: CatalogStore) -> CatalogLookup {
     };
     CatalogLookup::live(Arc::new(store), settings)
 }
+#[must_use]
+pub fn pricing_counts(usage: &Usage) -> Option<PricingUsage> {
+    let fields = to_value(usage).and_then(from_value).ok()?;
+    pricing_usage(&usage_from_mapping(&fields).ok()?).ok()
+}
 type Cost = Result<Option<Decimal>, BilledTokenError>;
-pub fn stream_cost(first: &Chunk, usage: &Usage, store: CatalogStore, tier: Option<&str>) -> Cost {
+pub fn stream_cost(first: &Chunk, view: &UsageView, store: Store, tier: Option<&str>) -> Cost {
     let field = |key: &str| first.hidden_params.get(key).and_then(JsonValue::as_str);
     let provider = field("custom_llm_provider");
     let reported = field("provider_response_model");
@@ -71,17 +79,13 @@ pub fn stream_cost(first: &Chunk, usage: &Usage, store: CatalogStore, tier: Opti
     let Some(pricing) = reported.and_then(lookup).or_else(|| lookup(&first.model)) else {
         return Ok(None);
     };
-    let raw = to_value(usage).and_then(from_value).ok();
-    let Some(counts) = request_usage(raw.as_ref()) else {
-        return Ok(None);
-    };
     let served = first.extra.get("service_tier").and_then(JsonValue::as_str);
     let billable = resolve_billable_service_tier(tier, served);
     let request = GenericCostRequest {
         model: &first.model,
         custom_llm_provider: provider,
-        usage: &cost_usage(&counts),
-        prompt_extras: &prompt_extras(&counts),
+        usage: &view.cost,
+        prompt_extras: &view.extras,
         supplied_pricing: Some(&pricing),
         service_tier: billable.as_deref(),
         data_residency: None,
@@ -89,10 +93,8 @@ pub fn stream_cost(first: &Chunk, usage: &Usage, store: CatalogStore, tier: Opti
         moment: DateTime::from_timestamp_secs(first.created).unwrap_or_default(),
     };
     let cost = generic_cost_per_token(&request, &prices, &TimeZoneDatabase::none())?;
-    let amount = cost
-        .prompt_cost
-        .checked_add(cost.completion_cost)
-        .ok_or(BilledTokenError::Overflow)?;
+    let total = cost.prompt_cost.checked_add(cost.completion_cost);
+    let amount = total.ok_or(BilledTokenError::Overflow)?;
     Ok((amount > Decimal::ZERO).then_some(amount))
 }
 #[must_use]
