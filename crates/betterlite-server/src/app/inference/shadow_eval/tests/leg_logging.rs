@@ -29,7 +29,7 @@ use super::support::{
     ANSWER, CHUNKS, KEY_FAILURE, Reply, SDK_BASES, SERVER_FAILURE, STREAM_TYPE, bare_state, json,
     json_reply, routed_state, upstream,
 };
-use super::{judge_call, judge_sdk, shadow_call};
+use super::{UNUSED_BASE, judge_call, judge_sdk, shadow_call};
 use crate::app::inference::shadow_eval::judges::JudgeBase;
 use crate::app::inference::shadow_eval::shadow_routers;
 use crate::health_readiness::tests::support::capture_logs;
@@ -251,6 +251,31 @@ fn assert_failed<'event>(events: &'event [Delivery], origin: &str) -> &'event Lo
     };
     assert_forwarded_identity(failed, origin);
     failed
+}
+
+#[tokio::test]
+async fn shared_logging_start_preserves_the_request_and_dispatch_stamps_a_fresh_id() {
+    let state = bare_state(&SDK_BASES, UNUSED_BASE);
+    let routers = shadow_routers(&state).unwrap();
+    let parent = Json::Text("parent-call".to_owned());
+    let mut call = judge_leg(PUBLIC_MODEL, None);
+    call.params
+        .insert("litellm_call_id".to_owned(), parent.clone());
+    let request = call.arguments().unwrap();
+
+    let shared = routers.logging.start(&request).unwrap();
+    let first = shared.state.lock().unwrap().litellm_call_id.clone();
+    assert_eq!(Uuid::parse_str(&first).unwrap().get_version_num(), 4_usize);
+    assert_eq!(request.get("litellm_call_id"), Some(&parent));
+
+    let mut detached = request;
+    let handle = routers.logging.start_dispatch(&mut detached).unwrap();
+    let logged = handle.state.lock().unwrap();
+    assert_ne!(logged.litellm_call_id, first);
+    let own = Json::Text(logged.litellm_call_id.clone());
+    assert_ne!(own, parent);
+    assert_eq!(detached.get("litellm_call_id"), Some(&own));
+    assert_eq!(logged.litellm_params.get("litellm_call_id"), Some(&own));
 }
 
 #[tokio::test]
