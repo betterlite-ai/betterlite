@@ -1,9 +1,67 @@
+use std::borrow::Borrow;
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 use url::Url;
 
-use super::{ProxyPolicy, bypasses, environment_proxies, parse_route};
+use super::{ProxyPolicy, ProxyRoute, bypasses, environment_proxies, parse_route};
+use crate::sections::provider_url_destination::pattern::Scheme;
+
+pub(super) type Routes = BTreeMap<Mount, ProxyRoute>;
+
+// Mount priority and lookup depend on the target scheme alone, regardless of the connection to the proxy.
+#[derive(Clone, Debug, Eq)]
+pub struct Mount {
+    pub target: String,
+    pub scheme: Scheme,
+}
+
+impl Borrow<str> for Mount {
+    fn borrow(&self) -> &str {
+        &self.target
+    }
+}
+
+impl PartialEq for Mount {
+    fn eq(&self, other: &Self) -> bool {
+        self.target == other.target
+    }
+}
+
+impl Ord for Mount {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.target.cmp(&other.target)
+    }
+}
+
+impl PartialOrd for Mount {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+pub(super) fn primary_routes(proxies: &BTreeMap<String, String>, httpx: bool) -> Routes {
+    let mut primary = BTreeMap::new();
+    for (name, value) in proxies {
+        if httpx && !matches!(name.as_str(), "http" | "https" | "all") {
+            continue;
+        }
+        let prefix = if value.contains("://") { "" } else { "http://" };
+        let (mount, parsed) = parse_route(name, &format!("{prefix}{value}"), None, httpx);
+        let route = match parsed {
+            // websockets rewrites an http:// SOCKS_PROXY value to socks5h://, which it cannot dial without python-socks
+            ProxyRoute::Forward(_) if name == "socks" => ProxyRoute::Unsupported {
+                scheme: "socks5h".to_owned(),
+            },
+            other @ (ProxyRoute::Forward(_)
+            | ProxyRoute::Unsupported { .. }
+            | ProxyRoute::Invalid { .. }) => other,
+        };
+        primary.insert(mount, route);
+    }
+    primary
+}
 
 // Keep the policy's public NO_PROXY field slot while distinguishing URL matching from host matching.
 const HTTPX_NO_PROXY_PREFIX: &str = "\0";
@@ -12,18 +70,9 @@ const HTTPX_NO_PROXY_PREFIX: &str = "\0";
 pub fn resolve_httpx(environment: &BTreeMap<String, String>) -> ProxyPolicy {
     let mut proxies = environment_proxies(environment);
     let exclusions = proxies.remove("no").unwrap_or_default();
-    let primary = proxies
-        .into_iter()
-        .filter(|(name, _)| matches!(name.as_str(), "http" | "https" | "all"))
-        .map(|(name, value)| {
-            let prefix = if value.contains("://") { "" } else { "http://" };
-            let route = parse_route(&name, &format!("{prefix}{value}"), None);
-            (name, route)
-        })
-        .collect();
     ProxyPolicy {
         no_proxy: format!("{HTTPX_NO_PROXY_PREFIX}{exclusions}"),
-        primary,
+        primary: primary_routes(&proxies, true),
         fallback: BTreeMap::new(),
         warnings: Vec::new(),
     }
