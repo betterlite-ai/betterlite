@@ -7,34 +7,37 @@ use betterlite_config::sections::mock_response::{
     MockUsage, UsageDefaults,
 };
 use betterlite_models::billed_tokens::BilledTokenError;
-use betterlite_models::catalog::BundledCatalog;
+use betterlite_models::source::CatalogStore;
 use betterlite_openai::chat::response::ChatUsage;
 use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
 use betterlite_streaming::stream_chunk_shaping::creation::system_instant;
 use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, StreamChunk};
+use betterlite_tokenizer::count::request::Message;
 use rstest::rstest;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use super::{DEFAULT_CONTENT, MAX_MOCK_CHOICES, response, stream_cost, stream_usage};
+use super::{DEFAULT_CONTENT, MAX_MOCK_CHOICES, assembled_usage, response, stream_cost};
 
-#[tokio::test]
-async fn supplied_usage_counts_the_delta_with_reserved_input() {
-    let chunks = serde_json::from_str(
+#[test]
+fn supplied_usage_counts_the_delta_with_reserved_input() {
+    let chunks: Vec<StreamChunk> = serde_json::from_str(
         r#"[{"id":"sample","model":"gpt-4o","choices":[{"index":0,
              "delta":{"role":"assistant","content":"litellm.RateLimitError"}}]}]"#,
     )
     .unwrap();
-    let messages = serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
-    let usage = stream_usage(chunks, messages, Some(42), None)
-        .await
-        .unwrap()
-        .unwrap();
+    let messages: Vec<Message> =
+        serde_json::from_str(r#"[{"role":"user","content":"hi"}]"#).unwrap();
+    let catalog = CatalogStore::bundled().load();
+    let usage = assembled_usage(&chunks, &messages, Some(42), &catalog).unwrap();
     assert_eq!(usage.prompt_tokens, 42);
     assert_eq!(usage.completion_tokens, 7);
     assert_eq!(usage.total_tokens, 49);
-    assert!(usage.cost.is_some());
+    assert_eq!(
+        stream_cost(&chunks[0], &usage, &catalog, None).unwrap(),
+        Some(Decimal::new(175, 6))
+    );
 }
 
 #[rstest]
@@ -52,7 +55,7 @@ fn supplied_mock_uses_catalog_pricing(
     #[case] cached: i64,
     #[case] expected: Decimal,
 ) {
-    let catalog = BundledCatalog::default().get();
+    let catalog = CatalogStore::bundled().load();
     let first: StreamChunk = serde_json::from_str(&format!(
         r#"{{"model":"{model}","service_tier":"{service}"}}"#
     ))
@@ -71,20 +74,52 @@ fn supplied_mock_uses_catalog_pricing(
 }
 
 #[rstest]
-#[case::qualified("mistral", "mistral-small-latest", None, Decimal::new(156, 7))]
-#[case::tiered("dashscope", "qwen-flash", None, Decimal::new(54, 7))]
-#[case::requested("openai", "gpt-4o", Some("priority"), Decimal::new(442, 6))]
+#[case::qualified(
+    r#"{"model":"mistral-small-latest","hidden_params":{"custom_llm_provider":"mistral"}}"#,
+    None,
+    Decimal::new(156, 7)
+)]
+#[case::tiered(
+    r#"{"model":"qwen-flash","hidden_params":{"custom_llm_provider":"dashscope"}}"#,
+    None,
+    Decimal::new(54, 7)
+)]
+#[case::requested(
+    r#"{"model":"gpt-4o","hidden_params":{"custom_llm_provider":"openai"}}"#,
+    Some("priority"),
+    Decimal::new(442, 6)
+)]
+#[case::cheaper(
+    r#"{"model":"gpt-4o","hidden_params":{
+        "custom_llm_provider":"openai","provider_response_model":"gpt-4o-mini"
+    }}"#,
+    None,
+    Decimal::new(156, 7)
+)]
+#[case::unknown(
+    r#"{"model":"gpt-4o","hidden_params":{
+        "custom_llm_provider":"openai","provider_response_model":"custom"
+    }}"#,
+    None,
+    Decimal::new(26, 5)
+)]
+#[case::off_peak(
+    r#"{"model":"deepseek/deepseek-flash","created":3599}"#,
+    None,
+    Decimal::new(156, 7)
+)]
+#[case::peak(
+    r#"{"model":"deepseek/deepseek-flash","created":3600}"#,
+    None,
+    Decimal::new(312, 7)
+)]
 fn requested_provider_and_tier(
-    #[case] provider: &str,
-    #[case] model: &str,
+    #[case] chunk: &str,
     #[case] tier: Option<&str>,
     #[case] expected: Decimal,
 ) {
-    let catalog = BundledCatalog::default().get();
-    let first = serde_json::from_str(&format!(
-        r#"{{"model":"{model}","hidden_params":{{"custom_llm_provider":"{provider}"}}}}"#
-    ))
-    .unwrap();
+    let catalog = CatalogStore::bundled().load();
+    let first = serde_json::from_str(chunk).unwrap();
     let usage = serde_json::from_str(r#"{"prompt_tokens":100,"completion_tokens":1}"#).unwrap();
     assert_eq!(
         stream_cost(&first, &usage, &catalog, tier).unwrap(),
@@ -93,34 +128,20 @@ fn requested_provider_and_tier(
 }
 
 #[rstest]
-#[case::cheaper("gpt-4o-mini", Decimal::new(156, 7))]
-#[case::unknown("custom", Decimal::new(26, 5))]
-fn response_model_pricing(#[case] reported: &str, #[case] expected: Decimal) {
-    let catalog = BundledCatalog::default().get();
-    let first = serde_json::from_str(&format!(
-        r#"{{"model":"gpt-4o","hidden_params":{{
-            "custom_llm_provider":"openai","provider_response_model":"{reported}"
-        }}}}"#
+#[case::reported(2, Decimal::new(744, 7))]
+#[case::inferred(0, Decimal::new(744, 7))]
+#[case::nested(10, Decimal::new(744, 7))]
+#[case::partial(1, Decimal::new(732, 7))]
+fn assembled_usage_prices_reasoning_separately(#[case] text: i64, #[case] expected: Decimal) {
+    let catalog = CatalogStore::bundled().load();
+    let first = serde_json::from_str(r#"{"model":"dashscope/qwen-plus-2025-07-14"}"#).unwrap();
+    let usage = serde_json::from_str(&format!(
+        r#"{{
+        "prompt_tokens":100,"completion_tokens":10,
+        "completion_tokens_details":{{"reasoning_tokens":8,"text_tokens":{text}}}
+    }}"#,
     ))
     .unwrap();
-    let usage = serde_json::from_str(r#"{"prompt_tokens":100,"completion_tokens":1}"#).unwrap();
-    assert_eq!(
-        stream_cost(&first, &usage, &catalog, None).unwrap(),
-        Some(expected)
-    );
-}
-
-#[rstest]
-#[case::off_peak(3599, Decimal::new(156, 7))]
-#[case::peak(3600, Decimal::new(312, 7))]
-fn deepseek_window_uses_stream_time(#[case] created: i64, #[case] expected: Decimal) {
-    let catalog = BundledCatalog::default().get();
-    let first = StreamChunk {
-        model: String::from("deepseek/deepseek-flash"),
-        created,
-        ..StreamChunk::default()
-    };
-    let usage = serde_json::from_str(r#"{"prompt_tokens":100,"completion_tokens":1}"#).unwrap();
     assert_eq!(
         stream_cost(&first, &usage, &catalog, None).unwrap(),
         Some(expected)
@@ -128,40 +149,24 @@ fn deepseek_window_uses_stream_time(#[case] created: i64, #[case] expected: Deci
 }
 
 #[test]
-fn assembled_usage_prices_reasoning_separately() {
-    let catalog = BundledCatalog::default().get();
-    let first = serde_json::from_str(r#"{"model":"dashscope/qwen-plus-2025-07-14"}"#).unwrap();
-    let usage = serde_json::from_str(
-        r#"{
-        "prompt_tokens":100,"completion_tokens":10,
-        "completion_tokens_details":{"reasoning_tokens":8,"text_tokens":2}
-    }"#,
-    )
-    .unwrap();
-    assert_eq!(
-        stream_cost(&first, &usage, &catalog, None).unwrap(),
-        Some(Decimal::new(744, 7))
-    );
-}
-
-#[tokio::test]
-async fn zero_catalog_cost_is_omitted() {
-    let chunks = serde_json::from_str(
+fn zero_catalog_cost_is_omitted() {
+    let chunks: Vec<StreamChunk> = serde_json::from_str(
         r#"[{"id":"sample","model":"codestral/codestral-latest",
             "choices":[{"index":0,"delta":{"content":"hi"}}]}]"#,
     )
     .unwrap();
-    let usage = stream_usage(chunks, Vec::new(), Some(8), None)
-        .await
-        .unwrap()
-        .unwrap();
+    let catalog = CatalogStore::bundled().load();
+    let usage = assembled_usage(&chunks, &[], Some(8), &catalog).unwrap();
     assert_eq!(usage.prompt_tokens, 8);
-    assert_eq!(usage.cost, None);
+    assert_eq!(
+        stream_cost(&chunks[0], &usage, &catalog, None).unwrap(),
+        None
+    );
 }
 
 #[test]
 fn supplied_cost_retains_token_overflow() {
-    let catalog = BundledCatalog::default().get();
+    let catalog = CatalogStore::bundled().load();
     let first = serde_json::from_str(r#"{"model":"gpt-4o"}"#).unwrap();
     let usage = serde_json::from_str(
         r#"{

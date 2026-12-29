@@ -2,7 +2,7 @@ use super::error::{CompletionCallError, into_call_error};
 use super::ports::{McpLoopRunner, Sleeper};
 use super::request;
 use super::retry;
-use super::target_async::{MockInput, chunk_mock, mock_stream};
+use super::target_async::{chunk_mock, mock_stream};
 use crate::call_setup::RequestMap;
 use crate::call_setup::correlation::CallOutcome;
 use crate::call_wrapper::error::CallError;
@@ -21,14 +21,15 @@ use betterlite_config::sections::mock_response::{MockResponse, MockToolCall};
 use betterlite_core::dispatch::Dispatch;
 use betterlite_core::dispatch::error::DispatchError;
 use betterlite_core::mock;
+use betterlite_core::mock::chat::MAX_MOCK_CHOICES;
 use betterlite_core::operation::chat::ChatCall;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::MockSettings;
 use betterlite_redact::secret::Redactor;
-use betterlite_streaming::provider_chunk_decode::chunk::ProviderChunk;
 use betterlite_streaming::provider_chunk_decode::wrapper::{StreamSetup, StreamWrapper};
 use betterlite_streaming::stream_chunk_shaping::creation;
-use betterlite_streaming::stream_chunk_shaping::records::{self, JsonObject, JsonValue};
+use betterlite_streaming::stream_chunk_shaping::records::{JsonObject, JsonValue};
+use bytes::BufMut as _;
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use serde::de::DeserializeOwned;
@@ -62,15 +63,17 @@ impl CompletionTarget<'_> {
             PreparedCompletion::ResponsesBridge(call) => Self::bridge_call(&call),
             PreparedCompletion::McpLoop(call) => self.mcp.run(&call, target, acompletion).await,
             PreparedCompletion::Mock(call) => {
-                let tagged = MockInput::select(&call.call.kwargs, self.stream_bytes)?;
-                match tagged.filter(|_| call.call.stream) {
-                    Some(MockInput::Chunk(raw)) => {
-                        let wrapper = self.mock_wrapper(&call.call)?;
-                        chunk_mock(wrapper, &call, raw, acompletion).await
+                let mock = call.call.kwargs.get("mock_response");
+                if let Some(data @ Json::Object(fields)) = mock.filter(|_| call.call.stream) {
+                    if let Some(raw) = fields.get("model_response_stream") {
+                        return chunk_mock(self.mock_wrapper(&call.call)?, &call, raw).await;
                     }
-                    Some(MockInput::Response(body)) => Ok(CallOutcome::Response(body.clone())),
-                    None => self.mock_call(&call),
+                    let object = fields.get("object");
+                    if matches!(object, Some(Json::Text(name)) if name == "chat.completion.chunk") {
+                        return Ok(CallOutcome::Response(data.clone()));
+                    }
                 }
+                self.mock_call(&call)
             }
             PreparedCompletion::Fallbacks(call) => {
                 super::fallbacks::run_fallbacks(self, call, logging, self.ids.as_ref()).await
@@ -225,7 +228,7 @@ impl CallTarget for CompletionTarget<'_> {
         request: RequestMap,
         logging: Option<&LoggingHandle>,
     ) -> Result<CallOutcome, CallError> {
-        let args: CompletionArgs = MockInput::parse(&request, self.stream_bytes)
+        let args = CompletionArgs::bounded(&request, self.stream_bytes)
             .map_err(|error| into_call_error(&error, "", "", &self.redactor))?;
         let model = args.model.clone().unwrap_or_default();
         let prepared = prepare_completion(&args, &self.settings, &self.ports)
@@ -270,27 +273,26 @@ where
     let encoded = serde_json::to_value(value)?;
     serde_json::from_value(encoded).map_err(|err| CompletionCallError::MockArgument(name, err))
 }
-pub(super) fn supplied_chunk(
-    wrapper: &mut StreamWrapper,
-    raw: JsonValue,
-    provider: &str,
-    asynchronous: bool,
-) -> Result<Option<records::StreamChunk>, CompletionCallError> {
-    let mut visible = wrapper.push(&ProviderChunk::Json(Box::new(raw)))?;
-    if provider != "openai" {
-        wrapper.shaper.model = format!("{provider}/{}", wrapper.shaper.model);
-    }
-    let history = &wrapper.shaper.chunks;
-    let reported = history.first().and_then(|chunk| chunk.usage.as_ref());
-    if let (Some(item), Some(usage)) = (&mut visible, reported) {
-        item.model.clone_from(&wrapper.shaper.model);
-        if item.choices.is_empty() {
-            item.choices.push(records::StreamChoice::default());
+impl CompletionArgs {
+    pub(super) fn bounded(request: &RequestMap, limit: usize) -> Result<Self, CompletionCallError> {
+        if matches!(request.get("stream"), Some(Json::Bool(true)))
+            && let Some(body @ Json::Object(fields)) = request.get("mock_response")
+        {
+            let chunk = fields.get("model_response_stream").unwrap_or(body);
+            if let Json::Object(data) = chunk
+                && let Some(Json::List(choices)) = data.get("choices")
+            {
+                let count = u32::try_from(choices.len()).unwrap_or(u32::MAX);
+                if count > MAX_MOCK_CHOICES {
+                    return Err(CompletionCallError::Mock(MockError::TooManyChoices {
+                        count,
+                        limit: MAX_MOCK_CHOICES,
+                    }));
+                }
+            }
+            serde_json::to_writer(Vec::new().limit(limit).writer(), chunk)
+                .map_err(|source| CompletionCallError::MockChunkBytes(limit, source))?;
         }
-        if !asynchronous {
-            let hidden = serde_json::from_value(serde_json::to_value(usage)?)?;
-            item.hidden_params.insert("usage".to_owned(), hidden);
-        }
+        Ok(serde_json::from_value(serde_json::to_value(request)?)?)
     }
-    Ok(visible)
 }
