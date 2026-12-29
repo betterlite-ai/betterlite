@@ -7,7 +7,7 @@ use betterlite_openai::text_completion_transport::sdk::{
     ClientConstructor as _, HttpClientSource, RawCompletion, SdkArguments, SdkError,
     TextCompletionSdk as _,
 };
-use betterlite_streaming::stream_chunk_shaping::records::StreamChunk;
+use betterlite_streaming::stream_chunk_shaping::records::{JsonValue as StreamValue, StreamChunk};
 use pyo3_async_runtimes::tokio::{into_future, run};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener as AsyncListener, TcpStream as AsyncSocket};
@@ -16,14 +16,9 @@ use tokio::time::sleep;
 
 const TEXT_MODEL: &str = "openai/gpt-3.5-turbo-instruct";
 const TEXT_DELTA: &str = r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[{"text":"h","index":0,"finish_reason":null}]}"#;
-const TEXT_USAGE: &str = concat!(
-    r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":9,"total_tokens":12}}"#,
-    "\n\n"
-);
-const TEXT_ZERO_USAGE: &str = concat!(
-    r#"data: {"id":"cmpl-1","object":"text_completion","model":"gpt-3.5-turbo-instruct","created":1,"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0}}"#,
-    "\n\n"
-);
+const TEXT_USAGE: &str = "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"model\":\"gpt-3.5-turbo-instruct\",\"created\":1,\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":9,\"total_tokens\":12}}\n\n";
+const TEXT_ZERO_USAGE: &str = "data: {\"id\":\"cmpl-1\",\"object\":\"text_completion\",\"model\":\"gpt-3.5-turbo-instruct\",\"created\":1,\"choices\":[],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"total_tokens\":0}}\n\n";
+const INTERNAL_KIND: &str = "internal_server_error";
 const SHOW_USAGE: &str = r#","stream_options":{"include_usage":true}"#;
 const HIDE_USAGE: &str = r#","stream_options":{"include_usage":false}"#;
 
@@ -168,8 +163,8 @@ async fn endpoint_text_stream_details(#[case] cost: &str, #[case] expected: &str
     let prompt = report.prompt_tokens_details.as_ref().unwrap();
     let completion = report.completion_tokens_details.as_ref().unwrap();
     assert_eq!(prompt.cached_tokens, Some(2));
-    let reasoning = completion.extra.get("reasoning_tokens").unwrap();
-    assert_eq!(reasoning.as_i64(), Some(4));
+    let reasoning = completion.extra.get("reasoning_tokens");
+    assert_eq!(reasoning.and_then(StreamValue::as_i64), Some(4));
     let actual = resolve_provider_reported_cost(report.cost.as_ref().unwrap());
     assert_eq!(actual, Some(expected.parse::<Decimal>().unwrap()));
     assert_endpoint_attempt(&router, TEXT_MODEL, false, AttemptLeg::Async).await;
@@ -185,9 +180,8 @@ async fn endpoint_direct_text_stream() {
         r#"{{"arguments":{{"model":"openai/gpt-3.5-turbo-instruct","prompt":"cat","api_base":"http://{}/v1","stream":true}},"settings":{{"openai_key":"sk-test"}}}}"#,
         server.address
     );
-    let answer = direct_text(&session, serde_json::from_str(&args).unwrap())
-        .await
-        .unwrap();
+    let request = serde_json::from_str(&args).unwrap();
+    let answer = direct_text(&session, request).await.unwrap();
     let TextAnswer::Chunks { chunks } = answer else {
         panic!("direct stream returned a buffered answer");
     };
@@ -211,11 +205,15 @@ async fn assert_no_text_attempt(router: &NativeRouter) {
     assert!(reads.cooling(&["first".to_owned()]).await.is_empty());
 }
 
-fn routed_text_native(address: SocketAddr) -> (NativeRouter, Py<NativeRouterEndpoints>) {
+fn retrying_text(address: SocketAddr) -> (Assembled, RouterCaches) {
     let settings = format!(
         r#"{{"num_retries":1,"model_list":[{{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","tpm":100,"rpm":10,"itpm":2000,"otpm":3000,"api_base":"http://{address}/v1","api_key":"sk-test"}},"model_info":{{"id":"first"}}}}]}}"#
     );
-    let (assembled, caches) = assemble_endpoints(&settings);
+    assemble_endpoints(&settings)
+}
+
+fn routed_text_native(address: SocketAddr) -> (NativeRouter, Py<NativeRouterEndpoints>) {
+    let (assembled, caches) = retrying_text(address);
     let router = from_assembled(assembled, caches).unwrap();
     let endpoints = NativeRouterEndpoints::new(&router).unwrap();
     let native = Python::attach(|py| Py::new(py, endpoints)).unwrap();
@@ -256,8 +254,7 @@ fn assert_text_route(stream: &Py<PyAny>) {
     })
     .unwrap();
     let hidden = arguments(&raw);
-    let model_id = Json::Text("first".to_owned());
-    assert_eq!(hidden.get("model_id"), Some(&model_id));
+    assert_eq!(hidden.get("model_id").and_then(as_text), Some("first"));
     let headers = hidden.get("additional_headers").unwrap();
     let value = |key| object_field(headers, key).unwrap();
     let number = |count: i64| Json::Number(Number::from(count));
@@ -265,16 +262,17 @@ fn assert_text_route(stream: &Py<PyAny>) {
     assert_eq!(value("x-litellm-attempted-retries"), &number(0));
     assert_eq!(value("x-litellm-attempted-fallbacks"), &number(0));
     assert_eq!(object_field(headers, "x-litellm-fallback-errors"), None);
-    assert_eq!(value("x-ratelimit-limit-input-tokens"), &number(2000));
-    assert_eq!(value("x-ratelimit-remaining-input-tokens"), &number(1993));
-    assert_eq!(value("x-ratelimit-reset-input-tokens"), &number(50));
-    assert_eq!(value("x-ratelimit-limit-output-tokens"), &number(3000));
-    assert_eq!(value("x-ratelimit-remaining-output-tokens"), &number(2989));
-    assert_eq!(value("x-ratelimit-reset-output-tokens"), &number(50));
-    assert_eq!(value("x-ratelimit-limit-requests"), &number(10));
-    assert_eq!(value("x-ratelimit-remaining-requests"), &number(9));
-    assert_eq!(value("x-ratelimit-limit-tokens"), &number(100));
-    assert_eq!(value("x-ratelimit-remaining-tokens"), &number(85));
+    let rate = |key, count| assert_eq!(value(key), &number(count));
+    rate("x-ratelimit-limit-input-tokens", 2000);
+    rate("x-ratelimit-remaining-input-tokens", 1993);
+    rate("x-ratelimit-reset-input-tokens", 50);
+    rate("x-ratelimit-limit-output-tokens", 3000);
+    rate("x-ratelimit-remaining-output-tokens", 2989);
+    rate("x-ratelimit-reset-output-tokens", 50);
+    rate("x-ratelimit-limit-requests", 10);
+    rate("x-ratelimit-remaining-requests", 9);
+    rate("x-ratelimit-limit-tokens", 100);
+    rate("x-ratelimit-remaining-tokens", 85);
 }
 
 #[test]
@@ -322,8 +320,7 @@ where
     let provider = async {
         loop {
             let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = [0_u8; 4096];
-            assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
+            assert_ne!(socket.read(&mut [0_u8; 4096]).await.unwrap(), 0);
             count.fetch_add(1, Ordering::Relaxed);
             socket.write_all(response).await.unwrap();
         }
@@ -357,24 +354,17 @@ fn text_event(message: &str, ending: &str) -> Serving {
 }
 
 #[rstest]
-#[case::slow("slow down", "InternalServerError", 500, "internal_server_error")]
-#[case::limited("Rate limit reached", "RateLimitError", 429, "throttling_error")]
-#[case::timeout("Request timed out.", "Timeout", 408, "")]
+#[case::slow("slow down", ("InternalServerError", 500, INTERNAL_KIND))]
+#[case::limited("Rate limit reached", ("RateLimitError", 429, "throttling_error"))]
+#[case::timeout("Request timed out.", ("Timeout", 408, ""))]
 #[tokio::test]
-async fn endpoint_text_stream_error(
-    #[case] message: &str,
-    #[case] class: &str,
-    #[case] status: u16,
-    #[case] kind: &str,
-) {
+async fn endpoint_text_stream_error(#[case] message: &str, #[case] expected: (&str, u16, &str)) {
+    let (class, status, kind) = expected;
     let (router, result) = routed_text_stream(text_event(message, "\n\n")).await;
     let payload = text_error_payload(&result.unwrap_err(), message);
     assert_text_error(&payload, class, status, kind);
     assert!(!payload.contains_key("response_headers"));
-    let cooled = assert_attempt_counts(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
-    assert!(cooled.is_empty());
-    let counters = &router.caches.counters;
-    assert_eq!(counters.read(&endpoint_keys(TEXT_MODEL).tpm), None);
+    assert_failed_text(&router).await;
 }
 
 fn assert_text_error(payload: &RequestMap, class: &str, status: u16, kind: &str) {
@@ -411,22 +401,16 @@ async fn text_policy_failure(body: &str, message: &str) -> (NativeRouter, Reques
 async fn endpoint_text_malformed_json(#[case] data: &str, #[case] message: &str) {
     let body = format!("{TEXT_DELTA}\n\ndata: {data}\n\n");
     let (router, payload) = text_policy_failure(&body, message).await;
-    let kind = "internal_server_error";
-    assert_text_error(&payload, "InternalServerError", 500, kind);
-    let cooled = assert_attempt_counts(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
-    assert!(cooled.is_empty());
+    assert_text_error(&payload, "InternalServerError", 500, INTERNAL_KIND);
+    assert_failed_text(&router).await;
 }
 
 #[rstest]
-#[case::plain("repeat", "InternalServerError", 500, "internal_server_error")]
-#[case::limited("Rate limit reached", "RateLimitError", 429, "throttling_error")]
+#[case::plain("repeat", ("InternalServerError", 500, INTERNAL_KIND))]
+#[case::limited("Rate limit reached", ("RateLimitError", 429, "throttling_error"))]
 #[tokio::test]
-async fn endpoint_text_repetition(
-    #[case] text: &str,
-    #[case] class: &str,
-    #[case] status: u16,
-    #[case] kind: &str,
-) {
+async fn endpoint_text_repetition(#[case] text: &str, #[case] expected: (&str, u16, &str)) {
+    let (class, status, kind) = expected;
     let delta = TEXT_DELTA.replace(r#""h""#, &format!(r#""{text}""#));
     let body = format!("{delta}\n\n").repeat(110);
     let (router, payload) = text_policy_failure(&body, "repeating the same chunk").await;
@@ -480,10 +464,7 @@ async fn assert_completed_text(
 #[rstest]
 #[case::before_data(disconnected(""), "the request failed")]
 #[case::before_stop(disconnected(&format!("{TEXT_DELTA}\n\n")), "the request failed")]
-#[case::first_error(
-    complete_sse("data: {\"error\":{\"message\":\"slow down\"}}\n\n"),
-    "slow down"
-)]
+#[case::first_error(complete_sse("data: {\"error\":{\"message\":\"slow\"}}\n\n"), "slow")]
 #[case::error_after_stop(complete_sse(&text_stream_body("", false).replace("data: [DONE]", r#"data: {"error":{"message":"the request failed"}}"#)), "the request failed")]
 #[tokio::test]
 async fn endpoint_text_stream_failure(#[case] server: Serving, #[case] message: &str) {
@@ -493,12 +474,15 @@ async fn endpoint_text_stream_failure(#[case] server: Serving, #[case] message: 
 
 async fn assert_iteration_failure(router: &NativeRouter, error: &PyErr, message: &str) {
     let payload = text_error_payload(error, message);
-    let kind = "internal_server_error";
-    assert_text_error(&payload, "InternalServerError", 500, kind);
+    assert_text_error(&payload, "InternalServerError", 500, INTERNAL_KIND);
     let body = payload.get("body").unwrap();
     for field in ["param", "code"] {
         assert!(matches!(object_field(body, field), None | Some(Json::Null)));
     }
+    assert_failed_text(router).await;
+}
+
+async fn assert_failed_text(router: &NativeRouter) {
     let cooled = assert_attempt_counts(router, TEXT_MODEL, true, AttemptLeg::Async).await;
     assert!(cooled.is_empty());
     let counters = &router.caches.counters;
@@ -511,11 +495,8 @@ fn complete_sse(body: &str) -> Serving {
 }
 
 fn disconnected(body: &str) -> Serving {
-    let mut response = reply(
-        "200 OK",
-        &[("content-type", "text/event-stream")],
-        &format!("{body}x"),
-    );
+    let headers = [("content-type", "text/event-stream")];
+    let mut response = reply("200 OK", &headers, &format!("{body}x"));
     assert_eq!(response.pop(), Some(b'x'));
     serve(response, Duration::ZERO).unwrap()
 }
@@ -541,19 +522,16 @@ async fn endpoint_text_stream_cut(
 #[case::truncated(r#"data: {"error":{"message":"slow"#)]
 #[case::done("data: [DONE]\n\n")]
 #[tokio::test]
-async fn endpoint_text_stream_empty(
-    #[case] body: &str,
-    #[values(true, false)] include_usage: bool,
-) {
+async fn endpoint_text_stream_empty(#[case] body: &str, #[values(true, false)] show_usage: bool) {
     Python::initialize();
     let server = complete_sse(body);
     let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{}/v1", server.address));
-    let options = if include_usage { SHOW_USAGE } else { "" };
+    let options = if show_usage { SHOW_USAGE } else { "" };
     let args = format!(r#"{{"model":"g","prompt":"cat","stream":true{options}}}"#);
     let (router, result) = run_async_text(assembly, &args).await;
     let fields = result.unwrap();
     let parsed = text_chunks(&fields);
-    assert_eq!(parsed.len(), if include_usage { 2 } else { 1 });
+    assert_eq!(parsed.len(), if show_usage { 2 } else { 1 });
     let closing = parsed.first().unwrap().choices.first().unwrap();
     assert_eq!(closing.finish_reason.as_deref(), Some("stop"));
     assert!(parsed.iter().all(|chunk| chunk.usage.is_none()));
@@ -672,40 +650,48 @@ enum TextTail {
     Stalled,
     Corrupt,
     Progress,
-    Limited,
+    Cut,
 }
 
-async fn send_slow_limit(socket: &mut AsyncSocket) {
-    let head = b"HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
-    socket.write_all(head).await.unwrap();
+async fn send_slow_limit(socket: &mut AsyncSocket, tail: TextTail) {
     let body = br#"{"error":{"message":"rate limit reached","type":"rate_limit_error"}}"#;
+    let size = body.len();
+    let head = format!("HTTP/1.1 429 Too Many Requests\r\nContent-Length: {size}\r\n\r\n");
+    socket.write_all(head.as_bytes()).await.unwrap();
     for chunk in body.chunks(24) {
         socket.write_all(chunk).await.unwrap();
-        sleep(Duration::from_millis(600)).await;
+        match tail {
+            TextTail::Cut => return socket.shutdown().await.unwrap(),
+            TextTail::Stalled => return,
+            TextTail::Progress => sleep(Duration::from_millis(600)).await,
+            TextTail::Corrupt => panic!("gzip corruption requires a successful response"),
+        }
     }
-    socket.shutdown().await.unwrap();
+}
+
+async fn send_bad_gzip(socket: &mut AsyncSocket, prefix: &str) {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io::Write as _;
+    let encoding = b"Content-Encoding: gzip\r\n\r\n";
+    socket.write_all(encoding).await.unwrap();
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(prefix.as_bytes()).unwrap();
+    let mut data = encoder.finish().unwrap();
+    let trailer = data.len().checked_sub(8).unwrap();
+    let (compressed, footer) = data.split_at_mut(trailer);
+    *footer.first_mut().unwrap() ^= 1;
+    socket.write_all(compressed).await.unwrap();
+    sleep(Duration::from_millis(100)).await;
+    socket.write_all(footer).await.unwrap();
 }
 
 async fn send_text_tail(socket: &mut AsyncSocket, tail: TextTail) {
-    use flate2::{Compression, write::GzEncoder};
-    use std::io::Write as _;
     let body = text_stream_body("", false);
     let prefix = body.strip_suffix("data: [DONE]\n\n").unwrap();
     let head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n";
     socket.write_all(head).await.unwrap();
     if matches!(tail, TextTail::Corrupt) {
-        let encoding = b"Content-Encoding: gzip\r\n\r\n";
-        socket.write_all(encoding).await.unwrap();
-        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
-        encoder.write_all(prefix.as_bytes()).unwrap();
-        let mut data = encoder.finish().unwrap();
-        let trailer = data.len().checked_sub(8).unwrap();
-        let (compressed, footer) = data.split_at_mut(trailer);
-        *footer.first_mut().unwrap() ^= 1;
-        socket.write_all(compressed).await.unwrap();
-        sleep(Duration::from_millis(100)).await;
-        socket.write_all(footer).await.unwrap();
-        return;
+        return send_bad_gzip(socket, prefix).await;
     }
     socket.write_all(b"\r\n").await.unwrap();
     for frame in prefix.split_inclusive("\n\n") {
@@ -719,43 +705,53 @@ async fn send_text_tail(socket: &mut AsyncSocket, tail: TextTail) {
     }
 }
 
+async fn timed_reply(listener: AsyncListener, limited: bool, tail: TextTail) -> AsyncSocket {
+    let (mut socket, _) = listener.accept().await.unwrap();
+    assert_ne!(socket.read(&mut [0_u8; 4096]).await.unwrap(), 0);
+    if limited {
+        send_slow_limit(&mut socket, tail).await;
+    } else {
+        send_text_tail(&mut socket, tail).await;
+    }
+    socket
+}
+
 #[rstest]
-#[case::stalled(TextTail::Stalled)]
-#[case::corrupt(TextTail::Corrupt)]
-#[case::progress(TextTail::Progress)]
-#[case::limited(TextTail::Limited)]
+#[case::stalled(false, TextTail::Stalled, "deadline has elapsed")]
+#[case::corrupt(false, TextTail::Corrupt, "the request failed")]
+#[case::progress(false, TextTail::Progress, "")]
+#[case::limited(true, TextTail::Progress, "rate limit reached")]
+#[case::cut_limit(true, TextTail::Cut, "the request failed")]
+#[case::stalled_limit(true, TextTail::Stalled, "deadline has elapsed")]
 #[tokio::test]
-async fn endpoint_text_stream_deadline(#[case] tail: TextTail) {
+async fn endpoint_text_stream_deadline(
+    #[case] limited: bool,
+    #[case] tail: TextTail,
+    #[case] message: &str,
+) {
     use futures_util::future::join;
     Python::initialize();
     let listener = AsyncListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let assembly = endpoint_assembly(TEXT_MODEL, &format!("http://{address}/v1"));
     let args = r#"{"model":"g","prompt":"cat","stream":true,"timeout":1,"stream_options":{"include_usage":true}}"#;
-    let upstream = async {
-        let (mut socket, _) = listener.accept().await.unwrap();
-        let mut buf = [0_u8; 4096];
-        assert_ne!(socket.read(&mut buf).await.unwrap(), 0);
-        if matches!(tail, TextTail::Limited) {
-            send_slow_limit(&mut socket).await;
-        } else {
-            send_text_tail(&mut socket, tail).await;
-        }
-        socket
-    };
+    let upstream = timed_reply(listener, limited, tail);
     let call = join(upstream, run_async_text(assembly, args));
     let (_socket, (router, result)) = timeout(Duration::from_secs(10), call).await.unwrap();
-    let message = match tail {
-        TextTail::Limited => {
-            let payload = text_error_payload(&result.unwrap_err(), "rate limit reached");
+    if limited {
+        let payload = text_error_payload(&result.unwrap_err(), message);
+        if matches!(tail, TextTail::Progress) {
             assert_text_error(&payload, "RateLimitError", 429, "");
-            return assert_no_text_attempt(&router).await;
+        } else {
+            assert_text_error(&payload, "APIConnectionError", 500, "");
+            assert_eq!(payload.get("body"), Some(&Json::Null));
         }
-        TextTail::Stalled => "deadline has elapsed",
-        TextTail::Corrupt => "the request failed",
-        TextTail::Progress => return assert_completed_text(&router, result, "stop", 9).await,
-    };
-    assert_iteration_failure(&router, &result.unwrap_err(), message).await;
+        assert_no_text_attempt(&router).await;
+    } else if matches!(tail, TextTail::Progress) {
+        assert_completed_text(&router, result, "stop", 9).await;
+    } else {
+        assert_iteration_failure(&router, &result.unwrap_err(), message).await;
+    }
 }
 
 #[tokio::test]
@@ -766,16 +762,10 @@ async fn endpoint_text_stream_no_retry() {
     let headers = [("content-type", "text/event-stream")];
     let response = reply("200 OK", &headers, &body);
     assert_single_text_request(&response, async |address, _count| {
-        let settings = format!(
-            r#"{{"num_retries":1,"model_list":[
-             {{"model_name":"g","litellm_params":{{"model":"{TEXT_MODEL}","tpm":100,"api_base":"http://{address}/v1","api_key":"sk-test"}},"model_info":{{"id":"first"}}}}
-            ]}}"#
-        );
         let args = r#"{"model":"g","prompt":"cat","stream":true,"num_retries":1,"timeout":1}"#;
-        let (router, result) = run_async_text(assemble_endpoints(&settings), args).await;
+        let (router, result) = run_async_text(retrying_text(address), args).await;
         assert!(result.unwrap_err().to_string().contains("invalid prompt"));
-        let cooled = assert_attempt_counts(&router, TEXT_MODEL, true, AttemptLeg::Async).await;
-        assert!(cooled.is_empty());
+        assert_failed_text(&router).await;
     })
     .await;
 }
@@ -814,16 +804,26 @@ fn text_open_error(name: &str, model: &str, address: SocketAddr) -> super::Nativ
 }
 
 #[rstest]
-#[case::openai("atext_completion", TEXT_MODEL)]
-#[case::inception("atext_completion", "text-completion-inception/mercury-coder")]
-#[case::blocking("text_completion", TEXT_MODEL)]
-fn endpoint_text_stream_invalid(#[case] name: &str, #[case] model: &str) {
+#[case::openai("atext_completion", TEXT_MODEL, 0)]
+#[case::inception("atext_completion", "text-completion-inception/mercury-coder", 0)]
+#[case::blocking("text_completion", TEXT_MODEL, 0)]
+#[case::at_limit("atext_completion", TEXT_MODEL, 0x0010_0000)]
+#[case::too_large("atext_completion", TEXT_MODEL, 0x0010_0001)]
+fn endpoint_text_stream_invalid(#[case] name: &str, #[case] model: &str, #[case] size: usize) {
     let body = r#"{"error":{"message":"invalid prompt","type":"invalid_request_error","param":"prompt","code":"invalid_value"}}"#;
     let headers = [("content-type", "application/json")];
-    let response = reply("400 Bad Request", &headers, body);
+    let padding = " ".repeat(size.saturating_sub(body.len()));
+    let response = reply("400 Bad Request", &headers, &format!("{padding}{body}"));
     let server = serve(response, Duration::ZERO).unwrap();
     let payload = text_open_error(name, model, server.address);
     server.finish().unwrap();
+    if size > 0x0010_0000 {
+        assert_eq!(payload.status_code, Some(500));
+        assert_eq!(payload.kind, "APIConnectionError");
+        assert!(payload.message.contains("larger than 1048576 bytes"));
+        assert_eq!(payload.body, None);
+        return;
+    }
     assert_eq!(payload.status_code, Some(400));
     assert_eq!(payload.kind, "BadRequestError");
     if name == "text_completion" {

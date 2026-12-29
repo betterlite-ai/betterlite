@@ -6,14 +6,13 @@ use std::time::Duration;
 use betterlite_http::client_kind::ClientKind;
 use betterlite_http::error::HttpError;
 use betterlite_http::proxy::stream::BodyStream;
-use futures_util::{Stream, StreamExt as _, stream::unfold};
+use futures_util::{Stream, StreamExt as _, TryStreamExt as _, stream::try_unfold};
 use http::HeaderMap;
 use secrecy::SecretString;
 use serde_json::{Map, Value};
 use thiserror::Error;
 use tokio::time::timeout;
 
-use crate::speech::result::read_error_body;
 use crate::stream::SseError;
 
 // Which httpx client the handler hands the SDK constructor
@@ -124,25 +123,30 @@ impl RawCompletion {
         status: u16,
         headers: HeaderMap,
         stream: BodyStream,
-        limit: Duration,
+        read_timeout: Duration,
     ) -> Result<Self, SdkError> {
-        let reads = unfold(stream, move |mut input| async move {
-            Some((timeout(limit, input.next()).await.transpose()?, input))
+        let reads = try_unfold(stream, move |mut input| async move {
+            let next = timeout(read_timeout, input.next()).await;
+            let chunk = next.map_err(SseError::Timeout)?.transpose();
+            Ok(chunk.map_err(SseError::Body)?.map(|bytes| (bytes, input)))
         });
-        if status >= 400 {
-            let errors = reads.map(|read| read.unwrap_or(Err(HttpError::Timeout)));
-            let body = read_error_body(errors.boxed()).await;
-            return Err(status_error(status, headers, &body));
+        let mut body: ByteStream = reads.boxed();
+        if status < 400 {
+            return Ok(Self::Stream {
+                status,
+                headers,
+                body,
+            });
         }
-        let body = reads.map(|read| {
-            let bytes = read.map_err(SseError::Timeout)?;
-            bytes.map_err(|error| SdkError::Sse(SseError::Body(error)))
-        });
-        Ok(Self::Stream {
-            status,
-            headers,
-            body: body.boxed(),
-        })
+        let limit = 0x0010_0000;
+        let mut error = Vec::new();
+        while let Some(bytes) = body.try_next().await? {
+            if error.len().saturating_add(bytes.len()) > limit {
+                return Err(SdkError::Sse(SseError::Body(HttpError::TooLarge { limit })));
+            }
+            error.extend(bytes);
+        }
+        Err(status_error(status, headers, &error))
     }
 
     pub fn parse(self) -> Result<ParsedCompletion, SdkError> {
