@@ -1,6 +1,7 @@
 import json
 from base64 import b64encode
-from collections.abc import Coroutine, MutableMapping
+from collections.abc import Coroutine, Generator, MutableMapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Final, Generic, Literal, Protocol, TypeAlias, TypeVar, overload
 
@@ -9,18 +10,13 @@ from typing_extensions import override
 
 import betterlite
 from betterlite import _native
-from betterlite._completion.arguments import (
-    JSON,
-    JSON_OBJECT,
-    CallValue,
-    TimeoutValues,
-    is_response_format_class,
-    timeout_value,
-)
+from betterlite._completion import arguments as params
+from betterlite._completion.arguments import JSON, JSON_OBJECT, CallValue, TimeoutValues
 from betterlite._completion.completion import MODEL
 from betterlite._endpoints.payload import FILE_KEY, plain_value
 from betterlite._responses import stream as responses
 from betterlite._router import calls
+from betterlite._router_types import RouterRateLimitError
 from betterlite._text.stream import TextCompletionStreamWrapper
 from betterlite._text.text import sync_answer, text_from_chat, text_stream
 from betterlite.batches._create_retrieve import LiteLLMBatch
@@ -30,7 +26,7 @@ from betterlite.types import utils as u
 from betterlite.types.containers import main as ct
 from betterlite.types.llms.openai import OpenAIFileObject, OpenAIModerationResponse
 from betterlite.types.rerank import RerankResponse
-from betterlite.types.responses.api_response import ResponsesAPIResponse
+from betterlite.types.responses.api_response import ResponsesAPIResponse as Response
 from betterlite.types.utils.text_completion import HiddenParams
 from betterlite.types.videos.main import CharacterObject, VideoObject
 
@@ -44,29 +40,38 @@ TextValue: TypeAlias = CallValue | dict[int, int]
 Reply_co = TypeVar("Reply_co", covariant=True)
 Mode = TypeVar("Mode", Literal[True], Literal[False])
 MODELS: Final[dict[str, type[BaseModel]]] = {
-    "embedding": u.EmbeddingResponse, "aembedding": u.EmbeddingResponse,
-    "image_generation": u.ImageResponse, "aimage_generation": u.ImageResponse,
     "aimage_edit": u.ImageResponse, "moderation": OpenAIModerationResponse,
     "acreate_batch": LiteLLMBatch, "aretrieve_batch": LiteLLMBatch, "acancel_batch": LiteLLMBatch,
     "acreate_file": OpenAIFileObject, "atranscription": u.TranscriptionResponse,
-    "arerank": RerankResponse, "text_completion": u.TextCompletionResponse,
-    "atext_completion": u.TextCompletionResponse, "responses": ResponsesAPIResponse,
-    "aresponses": ResponsesAPIResponse, "aget_responses": ResponsesAPIResponse,
-    "acancel_responses": ResponsesAPIResponse, "create_container": ct.ContainerObject,
-    "acreate_container": ct.ContainerObject, "retrieve_container": ct.ContainerObject,
-    "aretrieve_container": ct.ContainerObject, "list_containers": ct.ContainerListResponse,
-    "alist_containers": ct.ContainerListResponse, "delete_container": ct.DeleteContainerResult,
-    "adelete_container": ct.DeleteContainerResult,
-    "alist_container_files": ct.ContainerFileListResponse,
-    "aretrieve_container_file": ct.ContainerFileObject,
+    "arerank": RerankResponse, "aget_responses": Response,
+    "acancel_responses": Response, "alist_container_files": ct.ContainerFileListResponse,
+    **dict.fromkeys(("aretrieve_container_file", "aupload_container_file"), ct.ContainerFileObject),
     "adelete_container_file": ct.DeleteContainerFileResponse,
-    "aupload_container_file": ct.ContainerFileObject, "avideo_generation": VideoObject,
-    "video_generation": VideoObject, "avideo_status": VideoObject, "video_status": VideoObject,
-    "avideo_remix": VideoObject, "video_remix": VideoObject, "avideo_edit": VideoObject,
-    "video_edit": VideoObject, "avideo_extension": VideoObject, "video_extension": VideoObject,
-    "avideo_create_character": CharacterObject, "video_create_character": CharacterObject,
-    "avideo_get_character": CharacterObject, "video_get_character": CharacterObject,
+    **{prefix + name: model for prefix in ("", "a") for name, model in {
+        "embedding": u.EmbeddingResponse, "image_generation": u.ImageResponse,
+        "text_completion": u.TextCompletionResponse, "responses": Response,
+        "create_container": ct.ContainerObject, "retrieve_container": ct.ContainerObject,
+        "list_containers": ct.ContainerListResponse, "delete_container": ct.DeleteContainerResult,
+        "video_generation": VideoObject, "video_status": VideoObject, "video_remix": VideoObject,
+        "video_edit": VideoObject, "video_extension": VideoObject,
+        "video_create_character": CharacterObject, "video_get_character": CharacterObject,
+    }.items()},
 }
+
+_Limit: TypeAlias = tuple[str, float, bool, list[str], list[str]]
+_LIMIT: Final[TypeAdapter[_Limit]] = TypeAdapter(_Limit)
+
+@contextmanager
+def selection_errors() -> Generator[None, None, None]:
+    try:
+        yield
+    except _native.NativeError as error:
+        failure = calls.FAILURE.validate_json(str(error))
+        if failure["type"] != "RouterRateLimitError" or "message" not in failure:
+            raise calls.router_error(error) from error
+        model, delay, checks, cooling, ids = _LIMIT.validate_json(failure["message"])
+        raise RouterRateLimitError(model, cooldown_time=delay, enable_pre_call_checks=checks,
+                                   cooldown_list=cooling, model_ids=ids) from error
 
 class ResponseEvents(responses.BaseResponsesAPIStreamingIterator):
     def __init__(self, source: _native.NativeRouterChatStream) -> None:
@@ -117,10 +122,8 @@ def metadata_value(value: CallValue) -> dict[str, JsonValue]:
     encoded = METADATA.dump_json(fields, serialize_as_any=True, fallback=dict[str, object])
     return JSON_OBJECT.validate_json(encoded)
 
-def chat_arguments(
-    model: str | None, stream: CallValue, kwargs: dict[str, CallValue],
-    defaults: dict[str, CallValue],
-) -> str:
+def chat_arguments(model: str | None, stream: CallValue, kwargs: dict[str, CallValue],
+                   defaults: dict[str, CallValue]) -> str:
     if model is None:
         model = MODEL.validate_python(defaults.get("model"))
     if model is None:
@@ -150,13 +153,11 @@ def text_arguments(kwargs: dict[str, TextValue]) -> dict[str, CallValue]:
     return arguments
 
 def endpoint_request(kwargs: dict[str, CallValue]) -> str:
-    request_timeout = kwargs.get("request_timeout")
-    if not is_response_format_class(request_timeout):
-        match request_timeout:
-            case TimeoutValues():
-                kwargs["request_timeout"] = timeout_value(request_timeout)
-            case object():
-                pass
+    match kwargs.get("request_timeout"):
+        case TimeoutValues() as timeout if not params.is_response_format_class(timeout):
+            kwargs["request_timeout"] = params.timeout_value(timeout)
+        case object():
+            pass
     for key in ("file", "image", "mask", "input_reference", "video"):
         if (file := kwargs.get(key)) is None:
             continue
@@ -194,9 +195,8 @@ def answer_from(kind: str, value: str | bytes | _native.NativeRouterChatStream
         case str():
             return json_answer(kind, value, arguments)
 
-def json_answer(
-    kind: str, value: str, arguments: dict[str, CallValue] | None,
-) -> BaseModel | JsonValue | TextCompletionStreamWrapper:
+def json_answer(kind: str, value: str, arguments: dict[str, CallValue] | None
+                ) -> BaseModel | JsonValue | TextCompletionStreamWrapper:
     model = MODELS.get(kind)
     if model is None:
         match JSON.validate_json(value):

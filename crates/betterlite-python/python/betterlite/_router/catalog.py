@@ -10,43 +10,25 @@ from pydantic_core import to_json
 import betterlite
 from betterlite._completion.arguments import JSON_OBJECT, CallValue, messages_value
 from betterlite._native import NativeError, NativeRouter, NativeRouterCatalog
-from betterlite._router import settings
-from betterlite._router.calls import FAILURE, Messages, native_errors, router_error
+from betterlite._router import endpoint_table, settings
+from betterlite._router.calls import Messages, native_errors
 from betterlite.types import router as models
 from betterlite.types.router import CatalogRow, Deployment, RetryPolicy
 from betterlite.types.utils.base import Dumpable, InitValue
 
-
-class _Attributes(BaseModel):
-    num_retries: int
-    max_retries: int | None = None
-    timeout: int | float
-    retry_policy: RetryPolicy | None
-    fallbacks: settings.Fallbacks
-    context_window_fallbacks: settings.Fallbacks
-    routing_strategy: str | None
-    allowed_fails: int
-    cooldown_time: int | float
-    retry_after: int
-    model_group_alias: dict[str, str | models.RouterModelGroupAliasItem] | None
-    model_group_retry_policy: dict[str, RetryPolicy] | None
-    routing_strategy_args: dict[str, JsonValue] | None
-    enable_tag_filtering: bool | None
-    enable_weighted_failover: bool
-    tag_routing_prefix: str | None
 
 class _Span(Protocol):
     def is_recording(self) -> bool: ...
 
 _ARGS, _GROUPS, _ALIAS = "routing_strategy_args", "routing_groups", "model_group_alias"
 _Value: TypeAlias = InitValue | models.RoutingStrategy
+_View: TypeAlias = dict[str, JsonValue | RetryPolicy | dict[str, RetryPolicy]]
 _Field: TypeAlias = BaseModel | JsonValue | _Span
 _Bucket: TypeAlias = Mapping[str, _Field | Mapping[str, _Field]]
 _Request: TypeAlias = Mapping[str, JsonValue | _Bucket | models.RoutingStrategy | set[str] | _Span]
 _PARENT: Final = "litellm_parent_otel_span"
-_Limit: TypeAlias = tuple[str, float, bool, list[str], list[str]]
 _Rows: TypeAlias = list[dict[str, JsonValue]]
-_Catalog: TypeAlias = tuple[list[CatalogRow], set[str], _Attributes]
+_Catalog: TypeAlias = tuple[list[CatalogRow], set[str], settings.Attributes]
 _ROWS: Final[TypeAdapter[_Rows]] = TypeAdapter(_Rows)
 _ACCESS: Final[TypeAdapter[dict[str, list[str]]]] = TypeAdapter(dict[str, list[str]])
 _CATALOG: Final[TypeAdapter[_Catalog]] = TypeAdapter(_Catalog)
@@ -57,21 +39,6 @@ _NAMES: Final[TypeAdapter[list[str]]] = TypeAdapter(list[str])
 _FOUND: Final[TypeAdapter[bool]] = TypeAdapter(bool)
 _DEPLOYMENT: Final[TypeAdapter[Deployment | None]] = TypeAdapter(Deployment | None)
 _GROUP: Final[TypeAdapter[models.ModelGroupInfo | None]] = TypeAdapter(models.ModelGroupInfo | None)
-_LIMIT: Final[TypeAdapter[_Limit]] = TypeAdapter(_Limit)
-
-@contextmanager
-def _selection_errors() -> Generator[None, None, None]:
-    try:
-        yield
-    except NativeError as error:
-        failure = FAILURE.validate_json(str(error))
-        if failure["type"] != "RouterRateLimitError" or "message" not in failure:
-            raise router_error(error) from error
-        model, delay, checks, cooling, ids = _LIMIT.validate_json(failure["message"])
-        raise models.RouterRateLimitError(
-            model, cooldown_time=delay, enable_pre_call_checks=checks,
-            cooldown_list=cooling, model_ids=ids,
-        ) from error
 
 def _selection(model: str, messages: Messages | None, inputs: str | list[JsonValue] | None,
                request: _Request, *, specific: bool | None) -> str:
@@ -115,18 +82,8 @@ class RouterCatalog:
         if self._prefix != value:
             self.update_settings(tag_routing_prefix=value)
 
-    @property
-    def retry_policy(self) -> RetryPolicy | None:
-        return self._retry_policy
-
-    @retry_policy.setter
-    def retry_policy(self, value: RetryPolicy | None) -> None:
-        with native_errors():
-            self._publish(to_json((("retry_policy", value),)).decode())
-        self._retry_policy = value
-
     def _init_catalog(self) -> None:
-        cfg = _Attributes.model_validate(self, from_attributes=True)
+        cfg = settings.Attributes.model_validate(self, from_attributes=True)
         data = cfg.model_dump_json(include=cfg.model_fields_set)
         self._catalog = NativeRouterCatalog(self._native_router, data)
         self._publish = self._catalog.update_settings
@@ -137,27 +94,54 @@ class RouterCatalog:
             yield (live := self._catalog)
             self.model_list, self.model_names, _ = _CATALOG.validate_json(live.attributes())
 
-    def update_settings(self, **kwargs: _Value) -> None:
-        values: dict[str, _Value] = {**self.get_settings()}
-        with native_errors():
-            try:
-                self._apply(values, kwargs)
-            finally:
-                self._commit(_Attributes.model_validate(values))
-
-    def _commit(self, cfg: _Attributes) -> None:
-        self.num_retries, self.allowed_fails = cfg.num_retries, cfg.allowed_fails
-        self.timeout, self.cooldown_time = cfg.timeout, cfg.cooldown_time
-        if "max_retries" in cfg.model_fields_set:
+    def _write(self, name: str, value: _Value) -> None:
+        candidate = {name: value}
+        if name == "timeout" and (t := settings.Attributes.model_validate(candidate).timeout) <= -1:
+            raise ValueError(f"timeout failed: timeout is a negative number of seconds: {int(t)}")
+        before = JSON_OBJECT.validate_json(self._catalog.get_settings())
+        try:
+            self._publish(to_json(((name, value),)).decode())
+            raw = JSON_OBJECT.validate_json(self._catalog.get_settings())
+            candidate[name] = value if name == _ALIAS else raw.get(name)
+            cfg = settings.Attributes.model_validate(candidate)
+        except (NativeError, ValueError):
+            # Native validation can reject a setting after storing it in the shared map.
+            if name in before and JSON_OBJECT.validate_json(self._catalog.get_settings()) != before:
+                self._publish(to_json(((name, before[name]),)).decode())
+            raise
+        if name == "timeout":
+            self.timeout = cfg.timeout
+        elif name == "num_retries":
+            self.num_retries = cfg.num_retries
+        elif name == "allowed_fails":
+            self.allowed_fails = cfg.allowed_fails
+        elif name == "cooldown_time":
+            self.cooldown_time = cfg.cooldown_time
+        elif name == "max_retries":
             self.max_retries = cfg.max_retries
-        self.model_group_alias = cfg.model_group_alias
-        self.model_group_retry_policy = cfg.model_group_retry_policy
-        self.enable_tag_filtering, self._prefix = cfg.enable_tag_filtering, cfg.tag_routing_prefix
-        self.enable_weighted_failover = cfg.enable_weighted_failover
-        self.retry_after, self._retry_policy = cfg.retry_after, cfg.retry_policy
-        regular, context = cfg.fallbacks, cfg.context_window_fallbacks
-        self.fallbacks = settings.Omitted() if regular is None else regular
-        self.context_window_fallbacks = settings.Omitted() if context is None else context
+        elif name == "retry_after":
+            self.retry_after = cfg.retry_after
+        else:
+            self._routing_option(name, cfg)
+
+    def _routing_option(self, name: str, cfg: settings.Attributes) -> None:
+        if name == _ALIAS:
+            self.model_group_alias = cfg.model_group_alias
+        elif name == "model_group_retry_policy":
+            self.model_group_retry_policy = cfg.model_group_retry_policy
+        elif name == "enable_tag_filtering":
+            self.enable_tag_filtering = cfg.enable_tag_filtering
+        elif name == "tag_routing_prefix":
+            self._prefix = cfg.tag_routing_prefix
+        elif name == "enable_weighted_failover":
+            self.enable_weighted_failover = cfg.enable_weighted_failover
+        elif name == "retry_policy":
+            self._retry_policy = cfg.retry_policy
+        elif name == "fallbacks":
+            self.fallbacks = settings.Omitted() if cfg.fallbacks is None else cfg.fallbacks
+        elif name == "context_window_fallbacks":
+            context = cfg.context_window_fallbacks
+            self.context_window_fallbacks = settings.Omitted() if context is None else context
 
     def set_model_list(self, model_list: Sequence[Mapping[str, CallValue]]) -> None:
         text = settings.settings_text(inspect.Signature(), model_list=model_list)
@@ -202,15 +186,25 @@ class RouterCatalog:
             return _FOUND.validate_json(self._catalog.has_model_id(json.dumps(candidate_id)))
 
     def get_model_names(self, team_id: str | None = None) -> list[str]:
-        with native_errors():
-            rows = _NAMES.validate_json(self._catalog.model_names(json.dumps(team_id)))
-            return sorted(rows, key=settings.AliasOrder(self.model_group_alias).__getitem__)
+        names: list[str] = []
+        for item in self.get_model_list():
+            row = _ROW.validate_python(item)
+            info = row["model_info"]
+            if not (team := info.get("team_id")):
+                names.append(row["model_name"])
+            elif team == team_id and (public := info.get("team_public_model_name")):
+                names.append(str(public))
+        return names
 
     def get_model_list(self, model_name: str | None = None, team_id: str | None = None) -> _Rows:
         with native_errors():
-            rows = self._catalog.model_list(json.dumps(model_name), json.dumps(team_id))
-            order = settings.AliasOrder(self.model_group_alias)
-            return sorted(_ROWS.validate_json(rows), key=order.rank)
+            order = self._sync_aliases()
+            data = self._catalog.model_list(json.dumps(model_name), json.dumps(team_id))
+            rows = _ROWS.validate_json(data)
+            if model_name is None:
+                end = len(rows) - len(self.model_list)
+                rows[:end] = sorted(rows[:end], key=order.rank)
+            return rows
 
     def get_model_access_groups(
         self, model_name: str | None = None, model_access_group: str | None = None,
@@ -219,55 +213,61 @@ class RouterCatalog:
             filters = (json.dumps(model_name), json.dumps(model_access_group), json.dumps(team_id))
             return _ACCESS.validate_json(self._catalog.model_access_groups(*filters))
 
-    def get_settings(self) -> dict[str, JsonValue | RetryPolicy]:
+    def get_settings(self) -> _View:
         with native_errors():
             raw = JSON_OBJECT.validate_json(self._catalog.get_settings())
-        cfg = _Attributes.model_validate(self, from_attributes=True)
-        answer: dict[str, JsonValue | RetryPolicy] = cfg.model_dump(include=cfg.model_fields_set)
-        answer.update(retry_policy=self.retry_policy, routing_groups=raw[_GROUPS])
-        match raw["routing_strategy_args"]:
-            case str() as encoded if self.routing_strategy == "latency-based-routing":
-                answer["routing_strategy_args"] = JSON_OBJECT.validate_json(encoded)
+        cfg = settings.Attributes.model_validate(self, from_attributes=True)
+        values: _View = dict(cfg)
+        answer = {name: values[name] for name in cfg.model_fields_set}
+        match raw[_ARGS]:
+            case str() as encoded if cfg.routing_strategy == "latency-based-routing":
+                answer[_ARGS] = JSON_OBJECT.validate_json(encoded)
             case object():
                 pass
-        return answer
+        return {**answer, _GROUPS: raw[_GROUPS]}
 
-    def _strategy(self, name: str | None, args: _Value) -> None:
-        # Init reads the first args pair. Repeating the saved value defers reactivation.
-        saved = ((_ARGS, self.routing_strategy_args),) * 2
+    def _sync_aliases(self) -> settings.AliasOrder:
+        aliases = settings.Attributes.model_validate(self, from_attributes=True).model_group_alias
+        if JSON_OBJECT.validate_json(self._catalog.get_settings())[_ALIAS] != aliases:
+            self._publish(to_json(((_ALIAS, aliases),)).decode())
+        return settings.AliasOrder(aliases)
+
+    def _strategy(self, name: str | None, args: _Value, saved: dict[str, JsonValue] | None) -> None:
+        active = JSON_OBJECT.validate_json(self._catalog.get_settings())["routing_strategy"]
+        # The first argument initializes the selector. The last two control reactivation.
+        baseline = saved if active != name else (dict[str, JsonValue]() if saved is None else None)
+        pairs = (("routing_strategy", name), (_ARGS, args), (_ARGS, baseline), (_ARGS, saved))
         try:
-            self._publish(to_json((("routing_strategy", name), (_ARGS, args), *saved)).decode())
+            self._publish(to_json(pairs).decode())
         except NativeError:
-            # The native pass also checks the old groups. Validate against final aliases below.
-            if JSON_OBJECT.validate_json(self._catalog.get_settings())["routing_strategy"] != name:
+            # Successful initialization can still fail validation of the old groups.
+            current = JSON_OBJECT.validate_json(self._catalog.get_settings())
+            if active == name or current["routing_strategy"] != name:
                 raise
-        self.routing_strategy = name
 
-    def _apply(self, values: dict[str, _Value], kwargs: dict[str, _Value]) -> None:
-        previous = self.routing_strategy_args
-        for name, value in kwargs.items():
-            if name == _ARGS:
-                args = _INFO.validate_python(value)
-                self._publish(to_json(((name, args),) * 2).decode())
-                self.routing_strategy_args = args
-            elif name == "routing_strategy":
-                strategy = _TEXT.validate_json(to_json(value))
-                if self.routing_strategy != strategy:
-                    if JSON_OBJECT.validate_json(self._catalog.get_settings())[name] == strategy:
-                        self._strategy(self.routing_strategy, previous)
-                    self._strategy(strategy, kwargs.get(_ARGS))
-            elif name in _Attributes.model_fields or name == "optional_pre_call_checks":
-                if name in {_ALIAS, "tag_routing_prefix"}:
-                    _Attributes.model_validate(values | {name: value})
-                self._publish(to_json(((name, value),)).decode())
-                raw = JSON_OBJECT.validate_json(self._catalog.get_settings())
-                values[name] = value if name == _ALIAS else raw.get(name)
-        if self.routing_strategy_args != previous:
-            current = (_ARGS, self.routing_strategy_args)
-            self._publish(to_json((current, (_ARGS, previous), current)).decode())
-        if values["routing_strategy"] != self.routing_strategy or _GROUPS in kwargs:
-            groups = kwargs[_GROUPS] if _GROUPS in kwargs else values[_GROUPS]
-            self._publish(to_json(((_ALIAS, values[_ALIAS]), (_GROUPS, groups))).decode())
+    def update_settings(self, **kwargs: _Value) -> None:
+        cfg = settings.Attributes.model_validate(self, from_attributes=True)
+        strategy, args = cfg.routing_strategy, cfg.routing_strategy_args
+        with native_errors():
+            for name, value in kwargs.items():
+                if name == _ARGS:
+                    args = _INFO.validate_python(value)
+                    self._publish(to_json(((name, args),) * 2).decode())
+                    self.routing_strategy_args = args
+                elif name == "routing_strategy":
+                    requested = _TEXT.validate_json(to_json(value))
+                    if strategy != requested:
+                        self._strategy(requested, kwargs.get(_ARGS), args)
+                    self.routing_strategy = strategy = requested
+                elif name in settings.Attributes.model_fields or name == "optional_pre_call_checks":
+                    self._write(name, value)
+            if args != cfg.routing_strategy_args and (args is not None or strategy == "lar1"):
+                self._strategy(strategy, args, args)
+            if strategy != cfg.routing_strategy or _GROUPS in kwargs:
+                self._sync_aliases()
+                saved = JSON_OBJECT.validate_json(self._catalog.get_settings())[_GROUPS]
+                groups = kwargs[_GROUPS] if _GROUPS in kwargs else saved
+                self._publish(to_json(((_GROUPS, groups),)).decode())
 
     def get_available_deployment(
         self, model: str, messages: Messages | None = None,
@@ -277,7 +277,7 @@ class RouterCatalog:
     ) -> CatalogRow:
         options: _Request = {} if request_kwargs is None else request_kwargs
         text = _selection(model, messages, input, options, specific=specific_deployment)
-        with _selection_errors():
+        with endpoint_table.selection_errors():
             return _ROW.validate_json(self._catalog.available_deployment(text))
 
     async def async_get_available_deployment(
@@ -285,7 +285,7 @@ class RouterCatalog:
         input: str | list[JsonValue] | None = None,  # noqa: A002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13287
         specific_deployment: bool | None = False,  # noqa: FBT001, FBT002  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L13288
     ) -> CatalogRow:
-        with _selection_errors():
+        with endpoint_table.selection_errors():
             text = _selection(model, messages, input, request_kwargs, specific=specific_deployment)
             result = await self._catalog.aavailable_deployment(text)
         return _ROW.validate_json(result)

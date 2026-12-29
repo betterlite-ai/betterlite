@@ -5,7 +5,7 @@ import os
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
-from typing import Annotated, Final, Literal, TypeAlias
+from typing import Annotated, Final, TypeAlias
 
 import pydantic
 from pydantic import BaseModel, ConfigDict, InstanceOf, JsonValue, TypeAdapter
@@ -19,14 +19,15 @@ from betterlite._completion.errors import UnsupportedCallArgumentError
 from betterlite._native import NativeRouter, NativeToolCalls
 from betterlite._router import endpoint_table as table
 from betterlite._router_types import RouterGeneralSettings, RoutingStrategy
+from betterlite._settings.callbacks import Callback
 from betterlite._settings.env import env_bool, env_str
 from betterlite.types.utils import ModelResponse, ModelResponseStream
 from betterlite.types.utils.base import InitValue
 
 __all__ = [
     "CONTENT_FALLBACKS", "CONTEXT_FALLBACKS", "DEFAULT_GENERAL", "DEFAULT_TIMEOUT", "FALLBACKS",
-    "AliasOrder", "Fallbacks", "Omitted",
-    "RouterOptions", "Strategies", "call_defaults", "call_values", "deployment_id", "fallback_list",
+    "AliasOrder", "Attributes", "CallbackLists", "Fallbacks", "Omitted",
+    "Strategies", "call_defaults", "call_values", "deployment_id", "fallback_list",
     "native_router", "normalize_strategy", "ptu_pricing", "settings_text", "timeouts",
 ]
 
@@ -59,31 +60,6 @@ _Setting: TypeAlias = (
     | models.FallbackAccessCheck | models.FallbackBudgetCheck | models.AutoRouterCapabilityLimit
 )
 
-class RouterOptions(TypedDict):
-    set_verbose: bool
-    debug_level: Literal["DEBUG", "INFO"]
-    ignore_invalid_deployments: bool
-    auto_router_capability_limit: models.AutoRouterCapabilityLimit | None
-    fallback_access_check: models.FallbackAccessCheck | None
-    fallback_budget_check: models.FallbackBudgetCheck | None
-    enable_pre_call_checks: bool
-    enable_tag_filtering: bool
-    tag_filtering_match_any: bool
-    tag_routing_prefix: str
-    assistants_config: models.AssistantsTypedDict | None
-    search_tools: list[models.SearchToolTypedDict] | None
-    guardrail_list: list[models.GuardrailTypedDict] | None
-    default_max_parallel_requests: int | None
-    plugins: list[models.RoutingPlugin] | None
-    deployment_affinity_ttl_seconds: int  # ast-grep-ignore: no-long-names
-    model_group_affinity_config: dict[str, list[str]] | None
-    enable_health_check_routing: bool
-    # ast-grep-ignore: no-long-names
-    health_check_ignore_transient_errors: bool
-    background_health_check_model_groups: Sequence[str] | None  # ast-grep-ignore: no-long-names
-    provider_budget_config: dict[str, JsonValue] | None
-    alerting_config: models.AlertingConfig | None
-
 class Omitted(list[JsonValue]):
     @staticmethod
     def resolve(value: list[JsonValue] | None) -> list[JsonValue] | None:
@@ -92,6 +68,29 @@ class Omitted(list[JsonValue]):
         return value
 
 Fallbacks: TypeAlias = Annotated[list[JsonValue] | None, pydantic.BeforeValidator(Omitted.resolve)]
+
+class CallbackLists(BaseModel):
+    success: InstanceOf[list[Callback]] = pydantic.Field(alias="_async_success_callback")
+    failure: InstanceOf[list[Callback]] = pydantic.Field(alias="_async_failure_callback")
+
+class Attributes(BaseModel):
+    # Only model_fields_set participates in reads and writes, including explicit nulls.
+    num_retries: int = 0
+    max_retries: int | None = None
+    timeout: int | float = 0
+    retry_policy: models.RetryPolicy | None = None
+    fallbacks: Fallbacks = None
+    context_window_fallbacks: Fallbacks = None
+    routing_strategy: str | None = None
+    allowed_fails: int = 0
+    cooldown_time: int | float = 0
+    retry_after: int = 0
+    model_group_alias: dict[str, str | models.RouterModelGroupAliasItem] | None = None
+    model_group_retry_policy: dict[str, models.RetryPolicy] | None = None
+    routing_strategy_args: dict[str, JsonValue] | None = None
+    enable_tag_filtering: bool | None = None
+    enable_weighted_failover: bool = False
+    tag_routing_prefix: str | None = None
 
 class AliasOrder(Counter[str]):
     def __init__(self, aliases: dict[str, str | models.RouterModelGroupAliasItem] | None) -> None:
