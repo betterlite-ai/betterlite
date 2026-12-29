@@ -95,5 +95,26 @@ fn hidden_cost(fields: &IndexMap<String, Json>) -> Option<Decimal> {
     let Json::Number(cost) = hidden.get("response_cost")? else {
         return None;
     };
-    parse_decimal_lexeme(cost.as_str()).ok()
+    exact_cost(cost.as_str())
+}
+
+// Move the point to the last significant digit before Decimal checks the scale.
+// Both 1.0e-28 and 10e-29 then have the representable scale of 28.
+fn exact_cost(number: &str) -> Option<Decimal> {
+    let (coefficient, exponent) = number.split_once(['e', 'E']).unwrap_or((number, "0"));
+    let (sign, magnitude) = coefficient
+        .strip_prefix('-')
+        .map_or(("", coefficient), |rest| ("-", rest));
+    let (whole, fraction) = magnitude.split_once('.').unwrap_or((magnitude, ""));
+    let digits = format!("{whole}{fraction}");
+    let trimmed = digits.trim_end_matches('0');
+    if trimmed.is_empty() {
+        return Some(Decimal::ZERO);
+    }
+    let point = i64::try_from(whole.len()).ok()?;
+    let end = i64::try_from(trimmed.len()).ok()?;
+    let shift = point.checked_sub(end)?;
+    let adjusted = exponent.parse::<i64>().ok()?.checked_add(shift)?;
+    let significant = trimmed.trim_start_matches('0');
+    parse_decimal_lexeme(&format!("{sign}{significant}e{adjusted}")).ok()
 }

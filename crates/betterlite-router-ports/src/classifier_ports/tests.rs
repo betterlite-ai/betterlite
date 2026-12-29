@@ -25,6 +25,7 @@ use betterlite_sdk::router_completion::types::{AsyncAnswer, RouterError};
 use rstest::rstest;
 use rust_decimal::Decimal;
 
+use super::reply::{chat_reply, responses_reply};
 use super::{ClassifierRouter, RouterClassifier};
 
 const VERDICT: &str = "{\"tier\": \"SIMPLE\"}";
@@ -433,6 +434,26 @@ async fn classifier_chat_reply_reads_content_and_cost(
             cost: expected_cost,
         }
     );
+}
+
+#[rstest]
+#[case::fractional_zeros("0.000300000000000000000000000000", Some(cost("0.0003")))]
+#[case::fractional_exponent("1.0e-28", Some(Decimal::new(1, 28)))]
+#[case::integer_exponent("10e-29", Some(Decimal::new(1, 28)))]
+#[case::large_coefficient("100000000000000000000000000000e-29", Some(Decimal::ONE))]
+#[case::positive_exponent("0.00000000000000000000000000001e+1", Some(Decimal::new(1, 28)))]
+#[case::negative("-300.0E-6", Some(cost("-0.0003")))]
+#[case::whole("20e+1", Some(cost("200")))]
+#[case::zero("-0.00e-90", Some(Decimal::ZERO))]
+#[case::outside_scale("1e-29", None)]
+fn classifier_reply_exact_cost(#[case] number: &str, #[case] expected: Option<Decimal>) {
+    let hidden = format!(r#""_hidden_params":{{"response_cost":{number}}}"#);
+    let chat = json(&format!(r#"{{"choices":[{{"message":{{}}}}],{hidden}}}"#));
+    let responses = json(&format!(r#"{{"output":[],{hidden}}}"#));
+    let completion = chat_reply(AsyncAnswer::Response(Box::new(chat))).unwrap();
+    let native_reply = responses_reply(GenericOutcome::Json(responses)).unwrap();
+    assert_eq!(completion.cost, expected);
+    assert_eq!(native_reply.cost, expected);
 }
 
 #[rstest]
