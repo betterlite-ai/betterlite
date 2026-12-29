@@ -408,15 +408,16 @@ def test_python_values_entries(tmp_path: Path) -> None:
     assert adapted.choices[0].message.content == CONTENT
 
 
-def stream_mock() -> ModelResponseStream:
+def stream_mock(model: str | None = "custom") -> ModelResponseStream:
     choices: list[JsonValue] = [{"delta": {"content": SENTINEL}}]
     return ModelResponseStream(
-        model="custom", id=MOCK_ID, created=MOCK_CREATED, choices=choices,
+        model=model, id=MOCK_ID, created=MOCK_CREATED, choices=choices,
     )
 
 
 class SerializedChunk(Protocol):
     created: int
+    _hidden_params: dict[str, JsonValue]
 
     def model_dump_json(self, *, exclude_none: bool) -> str: ...
 
@@ -520,6 +521,21 @@ def test_mock_dict_nonstream() -> None:
         assert reply.object == "chat.completion"
 
 
+def test_mock_dict_native_finish() -> None:
+    data: dict[str, JsonValue] = {
+        "object": "chat.completion.chunk", "model": "custom",
+        "choices": [{
+            "index": 0, "finish_reason": "end_turn",
+            "message": {"role": "assistant", "content": "done"},
+        }],
+    }
+    for reply in mock_dict_replies(data, stream=False):
+        (choice,) = reply.choices
+        assert choice.message.content == "done"
+        assert choice.finish_reason == "stop"
+        assert choice.get("provider_specific_fields") == {"native_finish_reason": "end_turn"}
+
+
 def mock_sequences(
     mock: ModelResponseStream, options: dict[str, JsonValue] | None = None,
 ) -> tuple[list[ModelResponseStream], list[ModelResponseStream]]:
@@ -619,6 +635,33 @@ def test_mock_priority_cache() -> None:
     for _, _, closing in mock_sequences(mock, {"include_usage": True}):
         counts = arguments.JSON_OBJECT.validate_python(closing.model_dump()["usage"])
         assert counts["cost"] == pytest.approx(0.000272)
+
+
+@pytest.mark.parametrize(("served", "cost"), [(None, 0.000153), ("default", 0.00009)])
+def test_mock_requested_tier(served: str | None, cost: float) -> None:
+    mock = stream_mock()
+    if served is not None:
+        mock["service_tier"] = served
+    options: dict[str, JsonValue] = {"include_usage": True}
+    result = completion(
+        STREAM_MODEL, MESSAGES, stream=True, mock_response=mock, stream_options=options,
+        service_tier="priority",
+    )
+    _, _, closing = stream_response(result)
+    usage = arguments.JSON_OBJECT.validate_python(closing.model_dump()["usage"])
+    assert usage["cost"] == pytest.approx(cost)
+
+
+@pytest.mark.parametrize(
+    ("model", "prompt", "cost"),
+    [("mistral/mistral-small-latest", 100, 0.0000156), ("openai/gpt-5.4", 300_000, 1.5000225)],
+)
+def test_mock_catalog_cost(model: str, prompt: int, cost: float) -> None:
+    mock = stream_mock(None)
+    mock["usage"] = {"prompt_tokens": prompt, "completion_tokens": 1, "total_tokens": prompt + 1}
+    chunks = asyncio.run(async_mock_chunks(mock, {"include_usage": True}, model=model))
+    usage = arguments.JSON_OBJECT.validate_python(chunks[-1].model_dump()["usage"])
+    assert usage["cost"] == pytest.approx(cost)
 
 
 def test_mock_metadata_and_cost() -> None:

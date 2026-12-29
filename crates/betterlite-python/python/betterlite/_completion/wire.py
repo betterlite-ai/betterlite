@@ -21,8 +21,8 @@ class WireMessage(TypedDict):
 
 
 class WireChoice(TypedDict):
-    index: int
-    message: WireMessage
+    index: NotRequired[int]
+    message: NotRequired[WireMessage]
     delta: NotRequired[JsonValue]
     finish_reason: NotRequired[str | None]
     logprobs: NotRequired[JsonValue]
@@ -44,8 +44,8 @@ class WireUsage(TypedDict):
 
 
 class WireResponse(TypedDict):
-    id: str
-    created: int
+    id: NotRequired[str]
+    created: NotRequired[int]
     model: NotRequired[str | None]
     object: str
     choices: list[WireChoice]

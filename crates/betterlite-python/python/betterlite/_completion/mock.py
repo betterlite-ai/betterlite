@@ -151,10 +151,6 @@ def mock_response_value(value: CallValue, model: str, provider: str) -> JsonValu
     match value:
         case ModelResponseStream():
             return {"model_response_stream": value.model_dump(exclude_none=True)}
-        case {"object": "chat.completion.chunk"}:
-            # A mapping with the same wire fields is still a finished mock response.
-            response = ModelResponse.model_validate(value)
-            return {"model_response": response.model_dump(exclude_none=True)}
         case ModelResponse():
             # the Rust mock object rejects unknown keys, so the dump leaves its nulls out
             return JSON.validate_python(value.model_dump(exclude_none=True))

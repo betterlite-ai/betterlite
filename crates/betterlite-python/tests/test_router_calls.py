@@ -75,7 +75,7 @@ def live(monkeypatch: pytest.MonkeyPatch) -> Iterator[Live]:
 
 
 def hidden(
-    response: ModelResponse | ModelResponseStream | RouterStream | MessagesStream,
+    response: ModelResponse | SerializedChunk | RouterStream | MessagesStream,
     field: str | None,
 ) -> JsonValue:
     params = response._hidden_params  # noqa: SLF001  # pyright: ignore[reportPrivateUsage]  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L4371
@@ -226,11 +226,11 @@ async def default_chunks(
 
 def record_mock_chunk(chunks: list[ModelResponseStream], chunk: ModelResponseStream) -> None:
     chunks.append(chunk)
-    cost = hidden(chunks[0], "response_cost")
-    if chunk.get("usage") is None:
-        assert cost is None
+    params = JSON_OBJECT.validate_python(hidden(chunks[0], None))
+    if chunk.get("usage") is None or "provider_response_model" in params:
+        assert params["response_cost"] is None
     else:
-        assert cost == pytest.approx(0.00009)
+        assert params["response_cost"] == pytest.approx(0.00009)
 
 
 async def read_async_mock_stream(
@@ -246,8 +246,11 @@ async def read_async_mock_stream(
 
 
 @pytest.mark.parametrize("options", STREAM_OPTIONS)
-def test_streams_mock(live: Live, options: dict[str, JsonValue] | None) -> None:
-    mock = stream_mock()
+@pytest.mark.parametrize("model", ["custom", None])
+def test_streams_mock(
+    live: Live, options: dict[str, JsonValue] | None, model: str | None,
+) -> None:
+    mock = stream_mock(model)
     types: LiteLLMSync = importlib.import_module("litellm.types.utils")
     litellm: Reference = importlib.import_module("litellm")
     supplied = types.ModelResponseStream(**mock.model_dump(exclude_none=True))
@@ -260,8 +263,7 @@ def test_streams_mock(live: Live, options: dict[str, JsonValue] | None) -> None:
         model_list=[entry], default_litellm_params={"mock_response": supplied}, num_retries=0,
     )
     result = router.completion(model=CHAT, messages=PROMPT, stream=True, stream_options=options)
-    check_stream_mock(list(result), options)
-    check_stream_mock(asyncio.run(default_chunks(router, options)), options)
+    reference = list(result), asyncio.run(default_chunks(router, options))
 
     sync = ours.completion(CHAT, PROMPT, stream=True, stream_options=options)
     synchronous: list[ModelResponseStream] = []
@@ -271,9 +273,10 @@ def test_streams_mock(live: Live, options: dict[str, JsonValue] | None) -> None:
     assert next(stream, None) is None
     call = ours.acompletion(CHAT, PROMPT, stream=True, stream_options=options)
     chunks = asyncio.run(read_async_mock_stream(call))
-    for sequence in (synchronous, chunks):
+    for sequence, expected in zip((synchronous, chunks), reference, strict=True):
+        check_stream_mock(expected, options)
         check_stream_mock(sequence, options)
-        assert hidden(sequence[0], "response_cost") == pytest.approx(0.00009)
+        assert hidden(sequence[0], "response_cost") == hidden(expected[0], "response_cost")
         for chunk in sequence:
             assert hidden(chunk, "model_id") == "east"
             assert hidden(chunk, "api_base") == ""
@@ -283,9 +286,14 @@ def test_streams_mock(live: Live, options: dict[str, JsonValue] | None) -> None:
 
 
 @pytest.mark.parametrize("options", STREAM_OPTIONS)
-def test_streams_mock_final_cost(options: dict[str, JsonValue] | None) -> None:
-    for chunks in mock_sequences(stream_mock(), options):
-        assert hidden(chunks[0], "response_cost") == pytest.approx(0.00009)
+@pytest.mark.parametrize("model", ["custom", None])
+def test_streams_mock_final_cost(options: dict[str, JsonValue] | None, model: str | None) -> None:
+    for chunks in mock_sequences(stream_mock(model), options):
+        initial = hidden(chunks[0], "response_cost")
+        if model is None:
+            assert initial == pytest.approx(0.00009)
+        else:
+            assert initial is None
         assert hidden(chunks[1], "response_cost") is None
 
 

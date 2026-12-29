@@ -54,8 +54,6 @@ def message_from_wire(message: WireMessage) -> Message:
 
 
 def choice_from_wire(choice: WireChoice) -> Choices:
-    if "delta" in choice:
-        return Choices.model_validate(choice)
     provider_fields = choice.get("provider_specific_fields")
     return Choices(
         finish_reason=choice.get("finish_reason"), index=choice["index"],
@@ -65,6 +63,8 @@ def choice_from_wire(choice: WireChoice) -> Choices:
 
 
 def response_from_wire(wire: WireResponse) -> ModelResponse:
+    if wire["object"] == "chat.completion.chunk":
+        return ModelResponse.model_validate(wire)
     raw_usage = wire.get("usage")
     usage = None if raw_usage is None else usage_from_wire(raw_usage)
     return ModelResponse(
