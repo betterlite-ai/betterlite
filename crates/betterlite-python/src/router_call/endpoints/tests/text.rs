@@ -859,8 +859,7 @@ mod text {
         "gpt-3.5-turbo-instruct",
         r#"{"stream":true,"allowed_openai_params":["max_completion_tokens"]}"#
     )]
-    #[tokio::test]
-    async fn async_keyword_timing(#[case] model: &str, #[case] options: &str) {
+    fn async_keyword_timing(#[case] model: &str, #[case] options: &str) {
         let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
         let endpoints = text_endpoints("public", model, server.address).0;
         let mut args = arguments(options);
@@ -870,7 +869,7 @@ mod text {
         let scope = AttemptScope::default();
         let operation = TextCompletion("cat");
         let router = &endpoints.single;
-        let result = router.async_call("public", operation, args, &scope).await;
+        let result = get_runtime().block_on(router.async_call("public", operation, args, &scope));
         if !streamed {
             let error = result.err().unwrap();
             assert!(error.to_string().contains("max_completion_tokens"));
@@ -881,7 +880,7 @@ mod text {
             panic!("expected an unopened text stream")
         };
         let mut live = Live(source, endpoints.redactor);
-        let error = live.next_chunk().await.unwrap_err();
+        let error = get_runtime().block_on(live.next_chunk()).unwrap_err();
         let payload = NativeErrorPayload::from_router_error(&error);
         assert_eq!(payload.kind, "APIConnectionError");
         assert_eq!(payload.llm_provider.as_deref(), Some("openai"));

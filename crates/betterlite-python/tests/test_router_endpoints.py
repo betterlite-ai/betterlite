@@ -299,7 +299,7 @@ class TextOptions(TypedDict, total=False):
     max_completion_tokens: int
     drop_params: bool
     stream: bool
-    allowed_openai_params: list[JsonValue]
+    allowed_openai_params: list[str]
 
 class TestText:
     @pytest.fixture(autouse=True)
