@@ -835,7 +835,26 @@ async fn execution_log() {
     assert!((before..=chrono::Utc::now()).contains(&stamp));
     let first = Uuid::parse_str(&ports.new_call_id()).unwrap();
     assert_ne!(first, Uuid::parse_str(&ports.new_call_id()).unwrap());
+    let _area = McpState::shared(&state);
     assert!(ports.initialize(&LogRequest::default()).await.is_err());
+    let request = LogRequest {
+        start: Some(stamp),
+        route: "/responses/mcp/call_tool",
+        data: serde_json::from_value(json!({
+            "model":"MCP: alpha-echo", "call_type":"call_mcp_tool",
+            "litellm_call_id":first.to_string(),"litellm_trace_id":"chat-trace",
+            "input":[{"role":"tool","content":"go"}],
+            "metadata":{"tool_name":"echo","tags":["request"]}
+        }))
+        .unwrap(),
+    };
+    let active = ports.initialize(&request).await.unwrap().unwrap();
+    active.pre_call(&request).await.unwrap();
+    let details = serde_json::to_value(active.model_call_details()).unwrap();
+    assert_eq!(details["litellm_trace_id"], "chat-trace");
+    assert_eq!(details["metadata"]["tool_name"], "echo");
+    assert_eq!(details["metadata"]["tags"], json!(["request"]));
+    assert!(details["api_call_start_time"].is_string());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1,4 +1,7 @@
-use super::{Record, boot, caller, logging_wiring, post_gateway};
+use super::{
+    Record, RecordingProxyHooks, boot, caller, install_hooks_service, logging_wiring, post_gateway,
+    proxy_logging,
+};
 use crate::app::inference::router_completion::router_completion;
 use axum::http::StatusCode;
 use betterlite_config::sections::deployment_construction::RouterConstruction;
@@ -63,12 +66,24 @@ async fn responses_dispatch_denied() {
     let record = Arc::default();
     let mut tasks = JoinSet::new();
     let (app, state) = boot(&record, &mut tasks).await;
+    let logged = proxy_logging().unwrap();
+    install_hooks_service(
+        &state.shared.proxy_logging,
+        Arc::<RecordingProxyHooks>::clone(&logged.hooks),
+    );
     let data = json!({"model":"mcp-model","input":"go","tools":[{"type":"mcp","server_label":"missing","server_url":"litellm_proxy/mcp/missing"}]});
     let (status, body) = post_gateway(app, "/responses", &data).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(
         body.contains("missing") && body.contains("permission_error"),
         "{body}"
+    );
+    assert!(
+        logged
+            .hooks
+            .handed_failures()
+            .iter()
+            .any(|entry| entry.route.as_deref() == Some("/mcp/list_tools"))
     );
     assert!(record.actions.lock().unwrap().is_empty());
     logging_wiring::Slot::wiring(&state)
