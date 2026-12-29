@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use async_trait::async_trait;
 use betterlite_config::tls::{TlsPolicy, TlsPolicyError};
 use betterlite_context::core_settings::{CoreSettings, SettingsError};
 use betterlite_core::search::live::{LiveSearch, asearch_live};
@@ -14,6 +15,8 @@ use betterlite_models::decisions::Json;
 use betterlite_provider::api::rerank_operations::logging::logging_state;
 use betterlite_router::search_tool_routing::attempt::SearchAttempt;
 use betterlite_sdk::call_setup::RequestMap;
+use betterlite_sdk::router_call_contract::error::GenericError;
+use betterlite_sdk::router_call_contract::{GenericCallExecutor, GenericOutcome, GenericRequest};
 use betterlite_sdk::router_completion::ATTEMPTED_TARGETS;
 use betterlite_sdk::router_completion::types::RouterError;
 use betterlite_vertex::genai::session::logging_env;
@@ -48,6 +51,18 @@ impl SearchClient {
             params,
         })
         .await
+    }
+
+    // The search adapter already discarded every caller credential and bound the selected tool's values.
+    async fn selected(&self, mut params: RequestMap) -> Result<Json, RouterError> {
+        let attempt = SearchAttempt {
+            search_provider: parameter(&mut params, "search_provider")?
+                .ok_or_else(|| invalid("search_provider"))?,
+            api_key: parameter(&mut params, "api_key")?,
+            api_base: parameter(&mut params, "api_base")?,
+            params,
+        };
+        self.send(attempt).await
     }
 
     pub(super) async fn send(&self, attempt: SearchAttempt) -> Result<Json, RouterError> {
@@ -164,4 +179,16 @@ fn invalid(field: &str) -> RouterError {
         ResponseDetails::for_provider(format!("invalid search parameter {field}"), None, "");
     details.body_param = Some(field.to_owned());
     RouterError::from(ErrorClass::BadRequest(Box::new(details)))
+}
+
+#[async_trait]
+impl GenericCallExecutor for SearchClient {
+    async fn call(&self, mut request: GenericRequest) -> Result<GenericOutcome, GenericError> {
+        request.args.shift_remove("fallback_depth");
+        let body = self
+            .selected(request.args)
+            .await
+            .map_err(|error| error.class)?;
+        Ok(GenericOutcome::Json(body))
+    }
 }

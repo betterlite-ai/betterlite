@@ -240,9 +240,9 @@ where
         Ok(Availability {
             healthy_deployments: healthy,
             all_deployments,
-            context_window_fallbacks: chains.context_window.as_ref().map(Vec::len),
-            content_policy_fallbacks: chains.content_policy.as_ref().map(Vec::len),
-            regular_fallbacks: chains.fallbacks.as_ref().map(Vec::len),
+            context_window_fallbacks: chains.context_window.as_deref().map(<[_]>::len),
+            content_policy_fallbacks: chains.content_policy.as_deref().map(<[_]>::len),
+            regular_fallbacks: chains.fallbacks.as_deref().map(<[_]>::len),
         })
     }
 
