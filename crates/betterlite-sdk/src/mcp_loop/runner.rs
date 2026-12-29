@@ -168,18 +168,12 @@ where
         caller: Option<GatewayCaller>,
     ) -> Result<CallOutcome, CompletionCallError> {
         let mut input = plan_input(call)?;
-        if let Some(gateway) = &caller {
-            input.request.user_api_key_auth = gateway
-                .key
-                .as_ref()
-                .map(|_| Json::Object(RequestMap::new()));
+        if let Some(GatewayCaller { key, .. }) = &caller {
+            input.request.user_api_key_auth = key.as_ref().map(|_| Json::Object(RequestMap::new()));
         }
         let plan = self.plan(&input).await?;
         let request: RequestMap = serde_json::from_value(serde_json::to_value(&plan.initial)?)?;
-        let mut outcome = target
-            .call(request, None)
-            .await
-            .map_err(CompletionCallError::Call)?;
+        let mut outcome = target.call(request, None).await?;
         let reply = reply_kind(&outcome)?;
         match plan.after_initial(reply) {
             InitialAction::Return => Ok(outcome),

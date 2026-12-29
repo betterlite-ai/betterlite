@@ -229,7 +229,6 @@ fn plan_failure(error: CompletionCallError) -> CallFailure<DispatchError> {
     }
     CallFailure::Call(DispatchError::from(mcp_failure(error)))
 }
-
 async fn execute_chat(
     state: &ChatRouteState,
     mut prepared: PreparedChat,
@@ -240,17 +239,15 @@ async fn execute_chat(
     let log = Arc::new(TracingCallLog);
     let dispatch = Dispatch::new(vec![deployment.clone()], Arc::new(NoRules), log);
     let stepped = prepared.stepped.as_ref();
+    let planned = ChatMcpCall::select(&prepared, deployment, &state.calls).await;
     let operation = Operation::Chat(DispatchChatRequest {
         call_id: call.id.to_owned(),
         model_id: deployment.model_id.clone(),
         request: Box::new(prepared.request.clone()),
         first_message_has_content: prepared.has_content,
-        calls: match ChatMcpCall::select(&prepared, deployment, &state.calls).await {
+        calls: match planned.map_err(plan_failure) {
             Ok(calls) => calls,
-            Err(error) => {
-                let failed = plan_failure(error);
-                return Box::pin(call_failed(failed, &prepared, call, deployment)).await;
-            }
+            Err(error) => return Box::pin(call_failed(error, &prepared, call, deployment)).await,
         },
         logging: stepped.map(|step| Arc::clone(&step.hooked.logging)),
     });
