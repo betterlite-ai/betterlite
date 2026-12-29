@@ -5,7 +5,7 @@ use betterlite_models::{
 };
 use serde_json::Value;
 
-use super::{CompletionFailure, DropParams, INVALID_TYPE, Object, Parameters, PreparationError};
+use super::{CompletionFailure, DropParams, Error, INVALID_TYPE, Object, Parameters};
 use super::{convert, refusal};
 use crate::agent_and_diffusion_hosts::inception_fim::{
     InceptionTextCompletionConfig, SUPPORTED_PARAMS as FIM,
@@ -27,7 +27,7 @@ impl Parameters<'_> {
         mut input: Params,
         drop_params: DropParams,
         allowed: &[String],
-    ) -> Result<Params, PreparationError> {
+    ) -> Result<Params, Error> {
         let policy = ParameterPolicy {
             drop_params: drop_params.global || drop_params.request,
             additional_drop_params: Vec::new(),
@@ -72,7 +72,7 @@ impl Parameters<'_> {
         input: &mut Params,
         drop_params: DropParams,
         policy: &ParameterPolicy,
-    ) -> Result<Object, PreparationError> {
+    ) -> Result<Object, Error> {
         let config = TogetherAiChatConfig {
             base: OpenAiConfig {
                 family: ConfigFamily::Other,
@@ -114,7 +114,7 @@ impl Parameters<'_> {
         input: &mut Params,
         names: &[&'static str],
         policy: &ParameterPolicy,
-    ) -> Result<(), PreparationError> {
+    ) -> Result<(), Error> {
         // The text SDK accepts an integer logprobs and consumes max_retries separately.
         let mut fields: Object = convert(input)?;
         fields.remove("max_retries");
@@ -132,11 +132,9 @@ impl Parameters<'_> {
         for key in result.dropped_fields {
             input.remove(&key);
         }
-        if matches!(
-            self.provider,
-            ProviderId::FireworksAi | ProviderId::TextCompletionInception
-        ) && input.contains_key("max_completion_tokens")
-        {
+        let tag = select_completion_provider(self.provider);
+        let shared_limit = matches!(tag, Tag::FireworksAi | Tag::TextCompletionInception);
+        if shared_limit && input.contains_key("max_completion_tokens") {
             input.remove("max_tokens");
         }
         Ok(())

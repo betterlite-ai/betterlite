@@ -10,9 +10,10 @@ use crate::moderation::text::global_drop;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_core::message_utilities::small_helpers::should_run_mock_completion;
 use betterlite_error::error::ErrorClass;
-use betterlite_models::{
-    identity::provider_id::ProviderId, provider_defaults_b::globals::GlobalCredentials,
+use betterlite_models::identity::provider_id::ProviderId::{
+    self, FireworksAi, TextCompletionInception, TextCompletionOpenai, TogetherAi,
 };
+use betterlite_models::provider_defaults_b::globals::GlobalCredentials;
 use betterlite_openai::openai_base_config::Object;
 use betterlite_openai::text_completion_execution::failure::PreparationError;
 use betterlite_openai::text_completion_execution::http::headers::attach;
@@ -125,10 +126,7 @@ async fn filter(
     global: bool,
 ) -> Result<Object, GenericError> {
     let result = if let Ok(
-        id @ (ProviderId::FireworksAi
-        | ProviderId::TogetherAi
-        | ProviderId::TextCompletionOpenai
-        | ProviderId::TextCompletionInception),
+        id @ (FireworksAi | TogetherAi | TextCompletionOpenai | TextCompletionInception),
     ) = provider.parse()
     {
         let preparation = parameters(session, id, model, fields, global);

@@ -160,33 +160,33 @@ async fn sent_text(
     facts: &CallFacts<'_>,
     routed: bool,
 ) -> Result<TextAnswer, CallFailure> {
-    let (executor, redactor) = (&session.executor, &session.redactor);
+    let executor = &session.executor;
+    let redactor = &session.redactor;
     let request = completion_request(arguments).map_err(|error| convert_failure(&error, facts))?;
     let streamed = arguments.stream == Some(true);
     let options = (streamed, routed.then_some(&arguments.provider_options));
-    let transport = executor
-        .prepare_text(deployment, &request, &session.agent_hosts, options)
-        .await
-        .map_err(|failure| {
-            if let PreparationError::Request(error) = failure {
-                return provider_failure(&RawSource::Completion(&error), facts, redactor);
-            }
-            let model = Some(facts.model.to_owned());
-            let provider = Some(facts.provider.to_owned());
-            let message = failure.to_string();
-            raised(Raised::UnsupportedParams, message, model, provider)
-        })?;
+    let prepared = executor.prepare_text(deployment, &request, &session.agent_hosts, options);
+    let transport = prepared.await.map_err(|failure| {
+        if let PreparationError::Request(error) = failure {
+            return provider_failure(&RawSource::Completion(&error), facts, redactor);
+        }
+        let model = Some(facts.model.to_owned());
+        let provider = Some(facts.provider.to_owned());
+        let message = failure.to_string();
+        raised(Raised::UnsupportedParams, message, model, provider)
+    })?;
     if routed && streamed {
         let pending = Box::new((deployment.clone(), transport));
         return Ok(TextAnswer::Pending(pending));
     }
+    let mut logger = TracingCompletionLog;
     let answer = executor
         .send(CompletionSend {
             deployment,
             request: transport,
             streamed,
             redactor,
-            logger: &mut TracingCompletionLog,
+            logger: &mut logger,
         })
         .await
         .map_err(|failure| provider_failure(&RawSource::Completion(&failure), facts, redactor))?;

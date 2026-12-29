@@ -158,11 +158,10 @@ pub(crate) fn body(arguments: &TextArguments) -> Result<IndexMap<String, Json>, 
     if let Some(stream) = arguments.stream {
         body.insert(String::from("stream"), Json::Bool(stream));
     }
+    let affinity = arguments.extra.contains_key("provider_affinity_header");
     for (name, value) in &arguments.extra {
         let field = name.as_str();
-        let affinity =
-            field == "metadata" && arguments.extra.contains_key("provider_affinity_header");
-        if CONTROL_PARAMETERS.contains(&field) && !affinity {
+        if CONTROL_PARAMETERS.contains(&field) && !(affinity && field == "metadata") {
             continue;
         }
         // completion lets num_retries stand in for max_retries, and it wins when both are given
@@ -189,7 +188,9 @@ pub(crate) fn body(arguments: &TextArguments) -> Result<IndexMap<String, Json>, 
             body.insert(field.to_owned(), value.clone());
             continue;
         }
-        return Err(ConvertError::Unsupported { name: name.clone() });
+        return Err(ConvertError::Unsupported {
+            name: field.to_owned(),
+        });
     }
     Ok(body)
 }

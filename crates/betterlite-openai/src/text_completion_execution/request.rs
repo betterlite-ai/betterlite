@@ -8,7 +8,7 @@ use betterlite_config::sections::agent_host_settings::Settings;
 use betterlite_config::sections::drop_params::DeploymentDropPolicy;
 use betterlite_context::non_default_params::{
     Params,
-    extra_body::{ProviderSpecificRequest, add_provider_specific_params},
+    extra_body::{ProviderSpecificRequest as Extras, add_provider_specific_params},
     filters::{Endpoint, get_non_default_params, get_standard_openai_params, non_default_kwargs},
     names::DEFAULT_CHAT_COMPLETION_PARAMS as STANDARD,
     pre_process::{PreProcessRequest, base_pre_process_params},
@@ -24,12 +24,11 @@ use betterlite_paths::paths::{Document, PathLimits, delete::remove};
 use serde::de::value::MapDeserializer;
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::collections::BTreeSet;
-use std::fmt;
+use std::{collections::BTreeSet, fmt};
 
 mod mapping;
 
-use super::failure::{CompletionFailure, INTERNAL_ERROR, PreparationError};
+use super::failure::{CompletionFailure, INTERNAL_ERROR, PreparationError as Error};
 use crate::agent_and_diffusion_hosts::inception_fim::resolve;
 use crate::chat::StreamOptions;
 use crate::chat::deployment::ChatDeployment;
@@ -120,8 +119,7 @@ pub struct Parameters<'call> {
 
 #[derive(Deserialize)]
 struct Controls {
-    #[serde(rename = "drop_params")]
-    policy: Option<Json>,
+    drop_params: Option<Json>,
     allowed_openai_params: Option<Vec<String>>,
     #[serde(rename = "additional_drop_params")]
     paths: Option<Vec<String>>,
@@ -195,10 +193,7 @@ where
     Ok(())
 }
 
-pub async fn prepare(
-    mut config: Parameters<'_>,
-    mut params: Params,
-) -> Result<Object, PreparationError> {
+pub async fn prepare(mut config: Parameters<'_>, mut params: Params) -> Result<Object, Error> {
     let provider = <&str>::from(config.provider);
     let controls: Controls = convert(&params)?;
     let defaults = &config.defaults.additional_drop_params;
@@ -206,7 +201,7 @@ pub async fn prepare(
     check_size("additional_drop_params", paths.iter().map(String::len))?;
     let drop_params = DropParams {
         global: config.global_drop_params,
-        request: normalize_drop_params(controls.policy.as_ref())
+        request: normalize_drop_params(controls.drop_params.as_ref())
             .or(config.defaults.drop_params)
             .unwrap_or(false),
     };
@@ -226,7 +221,7 @@ pub async fn prepare(
     check_size("allowed_openai_params", allowed.iter().map(String::len))?;
     let input = processed.non_default_params;
     let mapped = config.map(input, drop_params, &allowed).await?;
-    let specific = ProviderSpecificRequest {
+    let specific = Extras {
         passed_params: &processed.passed_params,
         custom_llm_provider: provider,
         openai_params: &STANDARD.split_whitespace().collect::<Vec<_>>(),
@@ -236,13 +231,10 @@ pub async fn prepare(
     if config.provider == ProviderId::FireworksAi {
         output = map_extra_body_params(&mut config.capabilities, config.model, &output).await;
     }
-    attach(&params, provider, output).map_err(PreparationError::Request)
+    attach(&params, provider, output).map_err(Error::Request)
 }
 
-fn filtered(
-    mapped: Params,
-    specific: &ProviderSpecificRequest<'_>,
-) -> Result<Object, CompletionFailure> {
+fn filtered(mapped: Params, specific: &Extras<'_>) -> Result<Object, CompletionFailure> {
     let options = add_provider_specific_params(mapped, specific)
         .map_err(|error| CompletionFailure::new(400, INVALID_TYPE, error.to_string()))?;
     let limits = PathLimits {
@@ -281,10 +273,10 @@ impl fmt::Debug for CompletionRequest {
     }
 }
 
-fn refusal(error: ParameterError) -> PreparationError {
+fn refusal(error: ParameterError) -> Error {
     if matches!(error, ParameterError::Unsupported { .. }) {
-        return PreparationError::Unsupported(error);
+        return Error::Unsupported(error);
     }
     let failure = CompletionFailure::new(400, INVALID_TYPE, error.to_string());
-    PreparationError::Request(failure)
+    Error::Request(failure)
 }
