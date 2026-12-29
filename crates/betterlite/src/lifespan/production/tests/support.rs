@@ -206,8 +206,7 @@ async fn coordination_selection_rebinds_the_semantic_redis_origin() {
         .select_usage_redis(UsageRedisInputs {
             db: None,
             config: &config,
-            env: &env.environment,
-            lookup: &env.secrets,
+            secrets: &env.live_secrets,
             previous: boot.usage_redis.as_ref(),
             targets: Some(&boot.runtime.reinit.attach),
             factory: &env.wiring.factory,
