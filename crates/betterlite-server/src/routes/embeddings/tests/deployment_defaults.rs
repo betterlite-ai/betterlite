@@ -241,3 +241,41 @@ async fn token_lists_are_decoded_for_the_selected_adapter(
     };
     assert_eq!(sent[key], input);
 }
+
+#[rstest]
+#[case::startup(false, "", "configured-target", "START")]
+#[case::catalog(true, "", "configured-target", "START")]
+#[case::request_override(
+    true,
+    r#", "model_id":"request-target", "truncate":"END""#,
+    "request-target",
+    "END"
+)]
+#[tokio::test]
+async fn bedrock_invocation_uses_selected_deployment_options(
+    #[case] catalog: bool,
+    #[case] overrides: &str,
+    #[case] target: &str,
+    #[case] truncate: &str,
+) {
+    let reply_body = r#"{"embeddings":[[0.25,0.5]],"meta":{"billed_units":{"input_tokens":5}}}"#;
+    let upstream = serve(reply("200 OK", &[], reply_body), Duration::ZERO).unwrap();
+    let rows = format!(
+        "- {{model_name: emb, litellm_params: {{model: bedrock/cohere.embed-english-v3, api_base: http://{}, aws_region_name: eu-west-1, api_key: own, model_id: configured-target, truncate: START, output_dimension: 2, embedding_types: [float]}}}}",
+        upstream.address
+    );
+    let state = if catalog {
+        installed(&rows, &rows)
+    } else {
+        state_for(&config_for(&format!("model_list:\n{rows}")))
+    };
+    let request = format!(r#"{{"model":"emb","input":"hello"{overrides}}}"#);
+    let _answer = post(adapters::routes(state), &request, StatusCode::OK).await;
+    let sent = upstream.finish().unwrap();
+    assert_eq!(sent.line, format!("POST /model/{target}/invoke HTTP/1.1"));
+    let body: JsonValue = serde_json::from_slice(&sent.body).unwrap();
+    assert_eq!(body["truncate"], truncate);
+    assert_eq!(body["output_dimension"], 2);
+    assert_eq!(body["embedding_types"], json!(["float"]));
+    assert_eq!(body["texts"], json!(["hello"]));
+}

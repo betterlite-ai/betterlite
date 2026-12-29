@@ -4,6 +4,7 @@ use axum::body::{Body, to_bytes};
 use axum::extract::FromRequestParts as _;
 use axum::http::{HeaderMap, Request, StatusCode};
 use axum::{Extension, Router};
+use betterlite_config::loader::ConfigError;
 use betterlite_config::sections::alert_settings::types::AlertType;
 use betterlite_config::{loader::ConfigLoader, types::Config};
 use betterlite_core::dispatch::error::DispatchError;
@@ -216,7 +217,9 @@ async fn invalid_installed_embedding_retains_its_typed_cause() {
     let state = installed_hub(", timeout: private-value");
     let catalog = state.shared.router.get().unwrap().catalog_snapshot();
     let result = resolve(&state, &catalog.models[0]);
-    assert!(matches!(result, Err(RowError::Encode(error)) if error.is_data()));
+    assert!(
+        matches!(result, Err(RowError::Section(error)) if matches!(*error, ConfigError::InvalidFloat { .. }))
+    );
     let router = adapters::routes(state);
     let body = post(router, adapters::TEXT, StatusCode::INTERNAL_SERVER_ERROR).await;
     let reply: ErrorEnvelope = serde_json::from_slice(&body).unwrap();

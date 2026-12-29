@@ -1,5 +1,5 @@
 use super::{
-    Call, EmbeddingInput, EmbeddingResponse, Error, Headers, Object, ProxiedClient, Reply, convert,
+    Call, EmbeddingResponse, Error, Headers, Json, Object, ProxiedClient, Reply, convert,
     header_map, internal, refused,
 };
 use crate::foundry_dispatch::credentials::{Globals, resolve_key};
@@ -17,8 +17,7 @@ use betterlite_http::client_kind::ClientKind;
 use betterlite_http::proxy::transport_error::TransportError::{ConnectTimeout, Deadline};
 use http::{HeaderMap, Method};
 use secrecy::ExposeSecret as _;
-use serde::Serialize;
-use std::{mem, time::Duration};
+use std::{mem::take, time::Duration};
 impl EmbeddingClientFactory for Call<'_> {
     type Client = ProxiedClient;
     fn sync_client(&self, timeout: Duration) -> Self::Client {
@@ -30,13 +29,6 @@ impl EmbeddingClientFactory for Call<'_> {
         self.sync_client(timeout)
     }
 }
-#[derive(Serialize)]
-struct Text<'call> {
-    model: &'call str,
-    input: &'call EmbeddingInput,
-    #[serde(flatten)]
-    options: &'call FoundryEmbeddingOptions,
-}
 impl TextEmbedding for Call<'_> {
     async fn embed(&self, call: TextEmbeddingCall<'_>) -> Result<EmbeddingReply, Fault> {
         let base = call.api_base.ok_or(Fault::ApiBaseMissing)?;
@@ -44,12 +36,10 @@ impl TextEmbedding for Call<'_> {
         let key = call.api_key.ok_or(Fault::ApiKeyMissing)?.expose_secret();
         let auth = Headers::from([("authorization".to_owned(), format!("Bearer {key}"))]);
         let headers = header_map(&auth).map_err(internal)?;
-        let body = serde_json::to_vec(&Text {
-            model: call.model,
-            input: self.input,
-            options: call.options,
-        })
-        .map_err(|source| Fault::Encode { source })?;
+        let mut fields: Object = convert(call.options).map_err(internal)?;
+        fields.insert("model".to_owned(), Json::Text(call.model.to_owned()));
+        fields.insert("input".to_owned(), convert(self.input).map_err(internal)?);
+        let body = serde_json::to_vec(&fields).map_err(|source| Fault::Encode { source })?;
         let request = ImageRequest::new(Method::POST, url.clone(), headers, body);
         let response = ImageTransport::send(&self.async_client(call.timeout), request)
             .await
@@ -62,7 +52,7 @@ impl TextEmbedding for Call<'_> {
         Ok(reply)
     }
 }
-pub(super) async fn embed(call: Call<'_>, out: &mut HeaderMap) -> Reply {
+pub(super) async fn embed(mut call: Call<'_>, out: &mut HeaderMap) -> Reply {
     let azure = call.context.azure;
     let env = azure.secret(API_KEY_VAR);
     let credentials = EntraParams::default().deployment_settings(&azure.environment);
@@ -78,12 +68,12 @@ pub(super) async fn embed(call: Call<'_>, out: &mut HeaderMap) -> Reply {
         sources: &NoSources,
         token_provider: None,
     };
-    send(call, &globals, out).await
-}
-async fn send(mut call: Call<'_>, globals: &Globals<'_>, out: &mut HeaderMap) -> Reply {
-    let key = resolve_key(call.deployment.api_key.as_ref(), globals);
-    let mut options = FoundryEmbeddingOptions::default();
-    mem::swap(&mut options.passthrough, &mut call.options);
+    let key = resolve_key(call.deployment.api_key.as_ref(), &globals);
+    let options = FoundryEmbeddingOptions {
+        input_type: None,
+        truncate: None,
+        passthrough: take(&mut call.options),
+    };
     let request = Wire {
         model: call.model,
         input: call.texts()?,
@@ -94,7 +84,7 @@ async fn send(mut call: Call<'_>, globals: &Globals<'_>, out: &mut HeaderMap) ->
         timeout: call.deployment.timeout,
         mode: ClientKind::Asynchronous,
     };
-    let sent = dispatch(&request, globals, None, &call, &call).await;
+    let sent = dispatch(&request, &globals, None, &call, &call).await;
     let reply = sent.map_err(failure)?;
     let headers = convert(reply.additional_headers).map_err(internal)?;
     *out = header_map(&headers).map_err(internal)?;
@@ -117,6 +107,6 @@ fn failure(error: ErrKind) -> Error {
         ErrKind::Embedding(Fault::Text(inner)) => inner,
         ErrKind::Embedding(Fault::ApiKeyMissing) => Error::MissingApiKey,
         ErrKind::Embedding(other) => internal(other),
-        ErrKind::Credentials(error) => internal(error),
+        ErrKind::Credentials(source) => internal(source),
     }
 }

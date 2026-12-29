@@ -1,9 +1,9 @@
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::{ptr, time::Duration};
 
 use crate::state::ServerState;
 use axum::http::HeaderMap;
+use betterlite_config::loader::parse_deployment;
 use betterlite_config::sections::deployment_request_params::{
     EmbeddingDefaults, Raw as RawDefaults,
 };
@@ -12,7 +12,6 @@ use betterlite_config::sections::{
     mock_response::MockResponse,
 };
 use betterlite_config::tls::TlsPolicy;
-use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo};
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::source::CatalogStore;
 use betterlite_provider::provider::embedding::{Adapter, Context, internal};
@@ -183,8 +182,11 @@ pub(super) struct Settings {
 }
 pub(super) fn startup_settings(server: &ServerState, row: &ChatDeployment) -> Option<Settings> {
     Adapter::select(row, &server.executor.model_cost)?;
-    let mut rows = server.executor.deployments.iter();
-    let index = rows.position(|candidate| ptr::addr_eq(candidate, row))?;
+    let index = server
+        .executor
+        .deployments
+        .iter()
+        .position(|candidate| ptr::addr_eq(candidate, row))?;
     let (config, sections) = (&server.config, &server.config.sections);
     let azure = sections.azure_credentials.deployments.get(index)?;
     let defaults = sections.deployment_request_params.embeddings.get(index)?;
@@ -239,33 +241,25 @@ impl EmbeddingCall for Selected {
 }
 pub(super) fn spec_adapter(row: &Spec, costs: &Arc<CatalogStore>) -> Option<Adapter> {
     let name = litellm_model(row);
-    let declared = parameter(&row.litellm_params, "custom_llm_provider");
-    let explicit = declared
-        .filter(|provider| !provider.is_empty() && name.split('/').next() != Some(*provider));
-    let full = explicit.map(|provider| format!("{provider}/{name}"));
+    let full = parameter(&row.litellm_params, "custom_llm_provider")
+        .filter(|provider| !provider.is_empty() && name.split('/').next() != Some(*provider))
+        .map(|provider| format!("{provider}/{name}"));
     Adapter::named(full.as_deref().unwrap_or(name), costs).map(|(adapter, _)| adapter)
 }
 type Resolved = Result<(ChatDeployment, Settings), RowError>;
 pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
     let params = &spec.litellm_params;
-    let encoded = serde_json::to_vec(params)?;
-    let entry = ModelDeployment {
-        model_name: spec.model_name.clone(),
-        model_info: ModelInfo {
-            id: spec.id().map(str::to_owned),
-            access_groups: Vec::new(),
-        },
-        litellm_params: Params::deserialize(&mut serde_json::Deserializer::from_slice(&encoded))?,
-    };
+    let encoded = serde_json::to_string(&spec.to_json())?;
     let azure_api = Arc::clone(&server.azure_runtime.composition);
     let costs = Arc::clone(&server.executor.model_cost);
     let mut env = server.shared.environment.clone();
     // RowInputs inherits ConfigLoader's normalized policy through OpenAiDefaults.
     env.remove("LITELLM_DROP_PARAMS");
     let inputs = RowInputs::new(&server.config, env, costs, azure_api);
-    let deployment = inputs.resolve(&entry, params)?;
-    let document = serde_json::to_string(&BTreeMap::from([("model_list", [spec.to_json()])]))?;
     let lookup = &inputs.environment;
+    let entry = parse_deployment(&encoded, lookup)?;
+    let deployment = inputs.resolve(&entry, params)?;
+    let document = format!(r#"{{"model_list":[{encoded}]}}"#);
     let mut aws = serde_json::from_str::<bedrock_settings::Raw>(&document)?.convert(lookup)?;
     let mut azure = serde_json::from_str::<azure_credentials::Raw>(&document)?.convert(lookup)?;
     let (raw, _) = RawDefaults::parse(&document)?;
@@ -278,20 +272,4 @@ pub(super) fn resolve(server: &ServerState, spec: &Spec) -> Resolved {
         defaults: defaults.pop().unwrap_or_default(),
     };
     Ok((deployment, settings))
-}
-// Direct deserialization keeps fractional timeouts numeric under serde_json's arbitrary_precision.
-#[derive(serde::Deserialize)]
-#[serde(remote = "LiteLlmParams")]
-struct Params {
-    ssl_verify: Option<bool>,
-    model: Option<String>,
-    api_base: Option<String>,
-    api_key: Option<SecretString>,
-    api_version: Option<String>,
-    timeout: Option<f64>,
-    stream_timeout: Option<f64>,
-    max_retries: Option<u32>,
-    rpm: Option<u32>,
-    tpm: Option<u32>,
-    weight: Option<u32>,
 }

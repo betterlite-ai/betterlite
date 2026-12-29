@@ -1,8 +1,8 @@
-use std::fmt;
-
+use betterlite_env::flag as env_flag;
 use betterlite_models::decisions::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::Number;
+use std::fmt;
 
 use crate::loader::{ConfigError, EnvironmentLookup};
 use crate::raw::RawNumber;
@@ -29,8 +29,55 @@ struct RawDeployment {
     litellm_params: RawParams,
 }
 
-// A flattened group would hide unknown keys from serde_ignored.
-#[derive(Default, Deserialize)]
+// Keep each option visible to serde_ignored without flattening discovery of unknown keys.
+macro_rules! options {
+    (struct RawParams { $($chat:tt)* }
+     parsers [$text:ident, $flag:ident, $integer:ident, $decimal:ident, $signed:ident];
+     $($field:ident: $ty:ty => $parse:ident),+ $(,)?) => {
+        #[derive(Default, Deserialize)]
+        struct RawParams {
+            $($chat)*
+            $($field: Option<RawParam>,)+
+            headers: Option<HeaderDefaults>,
+            extra_headers: Option<HeaderDefaults>,
+            embedding_types: Option<Vec<String>>,
+        }
+        #[serde_with::skip_serializing_none]
+        #[derive(Clone, Default, PartialEq, Eq, Serialize)]
+        pub struct EmbeddingDefaults {
+            $($field: Option<$ty>,)+
+            embedding_types: Option<Vec<String>>,
+            headers: Option<HeaderDefaults>,
+            extra_headers: Option<HeaderDefaults>,
+        }
+        fn embedding<L>(raw: &mut RawParams, root: &str, env: &L) -> Result<EmbeddingDefaults, ConfigError>
+        where
+            L: EnvironmentLookup,
+        {
+            let path = |key| format!("{root}.{key}");
+            let $flag = |value, key| {
+                // The router's resolved rows carry values read from the environment as text.
+                if let Some(RawParam::Scalar(RawNumber::Text(text))) = &value
+                    && !text.starts_with("os.environ/")
+                {
+                    return env_flag(&path(key), text).map_err(ConfigError::from);
+                }
+                flag_param(value, &path(key), env)
+            };
+            let $integer = |value, key| resolved_scalar(value, &path(key), env, parse_integer);
+            let $decimal = |value, key| resolved_scalar(value, &path(key), env, number);
+            let $text = |value, key| text_param(value, &path(key), env);
+            let $signed = |value, key| resolved_scalar(value, &path(key), env, parse_seed);
+            Ok(EmbeddingDefaults {
+                $($field: $parse(raw.$field.take(), stringify!($field))?,)+
+                embedding_types: raw.embedding_types.take(),
+                headers: raw.headers.take(),
+                extra_headers: raw.extra_headers.take(),
+            })
+        }
+    };
+}
+options! {
 struct RawParams {
     temperature: Option<RawParam>,
     top_p: Option<RawParam>,
@@ -68,21 +115,23 @@ struct RawParams {
     reasoning: Option<Json>,
     output_config: Option<Json>,
     extra_body: Option<Json>,
-    input_type: Option<RawParam>,
-    use_cache: Option<RawParam>,
-    wait_for_model: Option<RawParam>,
-    top_k: Option<RawParam>,
-    dimensions: Option<RawParam>,
-    min_length: Option<RawParam>,
-    max_length: Option<RawParam>,
-    max_time: Option<RawParam>,
-    repetition_penalty: Option<RawParam>,
-    encoding_format: Option<RawParam>,
-    normalize: Option<RawParam>,
-    headers: Option<HeaderDefaults>,
-    extra_headers: Option<HeaderDefaults>,
 }
-
+parsers [text, flag, integer, decimal, signed];
+input_type: String => text,
+use_cache: bool => flag,
+wait_for_model: bool => flag,
+encoding_format: String => text,
+normalize: bool => flag,
+dimensions: i64 => signed,
+top_k: u32 => integer,
+min_length: u32 => integer,
+max_length: u32 => integer,
+max_time: Number => decimal,
+repetition_penalty: Number => decimal,
+truncate: String => text,
+model_id: String => text,
+output_dimension: u32 => integer,
+}
 // the request params a deployment carries into every call, under the caller's own
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DeploymentRequestParams {
@@ -122,14 +171,12 @@ pub struct DeploymentRequestParams {
     pub output_config: Option<Json>,
     pub extra_body: Option<Json>,
 }
-
 // one entry per model_list item, in file order, so a deployment's params pair with its catalog row
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settings {
     pub deployments: Vec<DeploymentRequestParams>,
     pub embeddings: Vec<EmbeddingDefaults>,
 }
-
 impl Section for Raw {
     type Settings = Settings;
 
@@ -151,7 +198,6 @@ impl Section for Raw {
         Ok(settings)
     }
 }
-
 fn deployment_params<L>(
     mut raw: RawParams,
     prefix: &str,
@@ -165,15 +211,24 @@ where
     params.temperature =
         resolved_scalar(raw.temperature.take(), &path("temperature"), lookup, number)?;
     params.top_p = resolved_scalar(raw.top_p.take(), &path("top_p"), lookup, number)?;
-    let decimal = |value, key| resolved_scalar(value, &path(key), lookup, number);
     let integer = |value, key| resolved_scalar(value, &path(key), lookup, parse_integer);
     params.choice_count =
         resolved_scalar(raw.choice_count.take(), &path("n"), lookup, parse_integer)?;
     params.max_tokens = integer(raw.max_tokens.take(), "max_tokens")?;
     params.max_completion_tokens =
         integer(raw.max_completion_tokens.take(), "max_completion_tokens")?;
-    params.presence_penalty = decimal(raw.presence_penalty.take(), "presence_penalty")?;
-    params.frequency_penalty = decimal(raw.frequency_penalty.take(), "frequency_penalty")?;
+    params.presence_penalty = resolved_scalar(
+        raw.presence_penalty.take(),
+        &path("presence_penalty"),
+        lookup,
+        number,
+    )?;
+    params.frequency_penalty = resolved_scalar(
+        raw.frequency_penalty.take(),
+        &path("frequency_penalty"),
+        lookup,
+        number,
+    )?;
     params.seed = resolved_scalar(raw.seed.take(), &path("seed"), lookup, parse_seed)?;
     params.top_logprobs = integer(raw.top_logprobs.take(), "top_logprobs")?;
     let text = |value, key| text_param(value, &path(key), lookup);
@@ -188,7 +243,6 @@ where
     fill_flags_and_shapes(&mut params, raw, prefix, lookup)?;
     Ok(params)
 }
-
 // the flag params read the same way across their fields, so one table names each field once
 fn fill_flags_and_shapes<L>(
     params: &mut DeploymentRequestParams,
@@ -241,62 +295,8 @@ where
     params.extra_body = check_shape(raw.extra_body, &path("extra_body"), Shape::Object)?;
     Ok(())
 }
-
-#[serde_with::skip_serializing_none]
-#[derive(Clone, Default, PartialEq, Eq, Serialize)]
-pub struct EmbeddingDefaults {
-    input_type: Option<String>,
-    use_cache: Option<bool>,
-    wait_for_model: Option<bool>,
-    encoding_format: Option<String>,
-    normalize: Option<bool>,
-    dimensions: Option<i64>,
-    top_k: Option<u32>,
-    min_length: Option<u32>,
-    max_length: Option<u32>,
-    max_time: Option<Number>,
-    repetition_penalty: Option<Number>,
-    headers: Option<HeaderDefaults>,
-    extra_headers: Option<HeaderDefaults>,
-}
-
 impl fmt::Debug for EmbeddingDefaults {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("EmbeddingDefaults")
     }
-}
-
-fn embedding<L>(raw: &mut RawParams, root: &str, env: &L) -> Result<EmbeddingDefaults, ConfigError>
-where
-    L: EnvironmentLookup,
-{
-    let path = |key| format!("{root}.{key}");
-    let flag = |value, key| {
-        // The router's resolved rows carry values read from the environment as text.
-        if let Some(RawParam::Scalar(RawNumber::Text(text))) = &value
-            && !text.starts_with("os.environ/")
-        {
-            return betterlite_env::flag(&path(key), text).map_err(ConfigError::from);
-        }
-        flag_param(value, &path(key), env)
-    };
-    let integer = |value, key| resolved_scalar(value, &path(key), env, parse_integer);
-    let decimal = |value, key| resolved_scalar(value, &path(key), env, number);
-    let text = |value, key| text_param(value, &path(key), env);
-    let signed = |value, key| resolved_scalar(value, &path(key), env, parse_seed);
-    Ok(EmbeddingDefaults {
-        input_type: text(raw.input_type.take(), "input_type")?,
-        use_cache: flag(raw.use_cache.take(), "use_cache")?,
-        wait_for_model: flag(raw.wait_for_model.take(), "wait_for_model")?,
-        encoding_format: text(raw.encoding_format.take(), "encoding_format")?,
-        normalize: flag(raw.normalize.take(), "normalize")?,
-        dimensions: signed(raw.dimensions.take(), "dimensions")?,
-        top_k: integer(raw.top_k.take(), "top_k")?,
-        min_length: integer(raw.min_length.take(), "min_length")?,
-        max_length: integer(raw.max_length.take(), "max_length")?,
-        max_time: decimal(raw.max_time.take(), "max_time")?,
-        repetition_penalty: decimal(raw.repetition_penalty.take(), "repetition_penalty")?,
-        headers: raw.headers.take(),
-        extra_headers: raw.extra_headers.take(),
-    })
 }
