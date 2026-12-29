@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, RwLock as StdRwLock};
+use std::sync::{Arc, RwLock as StdRwLock};
 
 use betterlite_config::loader::EnvironmentLookup;
 use betterlite_config::sections::mcp_env_values::StdioPolicy as ConfigStdioPolicy;
@@ -108,6 +108,7 @@ where
     let config = inputs.config;
     let cipher = stored_cipher(config.general_settings.cipher.clone());
     let database: DatabaseSlot = Arc::new(OnceCell::new_with(inputs.db));
+    let batch = Arc::default();
     Collaborators {
         database: Arc::clone(&database),
         cipher: Arc::clone(&cipher),
@@ -119,12 +120,17 @@ where
             cipher,
         },
         sink: RegistryToolSink {
-            registrations: Mutex::default(),
+            registrations: Arc::default(),
+            batch: Arc::clone(&batch),
+            servers: Arc::clone(&readers.servers),
+            policy: prefix_policy(config),
+            tasks: inputs.tasks.clone(),
             tools: Arc::clone(&readers.tools),
             owners: Arc::clone(&readers.owners),
             transport: Arc::new(ProxiedTransport(Arc::clone(&inputs.http))),
         },
         invalidator: DiscoveryInvalidator {
+            batch,
             lists: Arc::clone(&readers.lists),
             oauth_metadata: readers.oauth_metadata.clone(),
         },

@@ -1,33 +1,31 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 use betterlite_http::user_url::validate::Resolve;
+use indexmap::IndexMap;
 
 use super::RegistryMutator;
 use super::error::MutationError;
 use super::ports::{
-    CacheInvalidator, Names, ServerNames, ServerRows, SharedToolOwners, ToolChange, ToolLister,
-    ToolRegistrySink,
+    CacheInvalidator, Names, ServerNames, ServerRows, SharedToolOwners, StagedTools, ToolChange,
+    ToolLister, ToolRegistrySink,
 };
+use super::registration::{Source, Visible};
 use super::reload::RegistryReload as _;
 use crate::config_loader::ports::{DcrHydrator, InstructionsCache};
 use crate::discovery_slots::clock::Clock;
 use crate::oauth_discovery::fetch::MetadataFetcher;
 use crate::registry::servers::ServerRegistry;
-use crate::registry::tool_owner::ToolOwnerLookups as _;
+use crate::registry::tool_owner::ToolOwners;
 use crate::server_build::{Decryptor, DeferredSlots, StdioPolicy};
 use crate::server_record::MCPServer;
 use crate::server_utils::prefixes::{PrefixPolicy, get_server_prefix, iter_known_server_prefixes};
+use crate::tool_registry::registry::ToolRegistry;
 
 // LiteLLM's _cleanup_server_tool_routing_artifacts and _owned_mapping_values, on a trait because the workspace denies multiple_inherent_impl
 pub trait ToolRoutingCleanup {
-    fn reload_and_cleanup(&self) -> impl Future<Output = Result<(), MutationError>> + Send;
-
-    // Startup and periodic refresh still use the original public entry point.
-    fn reload_and_prune_owners(&self) -> impl Future<Output = Result<(), MutationError>> + Send {
-        self.reload_and_cleanup()
-    }
+    fn reload_and_prune_owners(&self) -> impl Future<Output = Result<(), MutationError>> + Send;
 
     fn cleanup_tool_routing_artifacts(&self, server: &MCPServer);
 
@@ -50,7 +48,7 @@ where
     X: CacheInvalidator,
     U: Resolve,
 {
-    async fn reload_and_cleanup(&self) -> Result<(), MutationError> {
+    async fn reload_and_prune_owners(&self) -> Result<(), MutationError> {
         let mut stale: BTreeSet<_> = self
             .registry
             .read()
@@ -104,35 +102,17 @@ where
     }
 }
 
-pub(super) fn server_names(servers: &ServerRegistry, policy: &PrefixPolicy) -> ServerNames {
-    let resolved = servers.known_prefix_to_server(policy);
-    let mut names = ServerNames::default();
-    for (id, server) in &servers.config_servers {
-        names.config.insert(
-            id.clone(),
-            Names {
-                prefix: get_server_prefix(server, policy),
-                known: known_names(server, policy),
-            },
-        );
+#[must_use]
+pub fn server_names(servers: &ServerRegistry, policy: &PrefixPolicy) -> ServerNames {
+    let names = |(id, server): (&String, &MCPServer)| {
+        let prefixes = iter_known_server_prefixes(server, policy);
+        let name = server.fields.name.replace(' ', "_");
+        (id.clone(), Names { prefixes, name })
+    };
+    ServerNames {
+        config: servers.config_servers.iter().map(names).collect(),
+        database: servers.db_servers.iter().map(names).collect(),
     }
-    for (id, server) in &servers.db_servers {
-        let mut prefix = get_server_prefix(server, policy);
-        // Dispatch resolves a shared alias to its first server. The ID still selects this row.
-        if let Some(first) = resolved.get(&prefix.replace(' ', "_"))
-            && first.fields.server_id != *id
-        {
-            prefix.clone_from(id);
-        }
-        names.database.insert(
-            id.clone(),
-            Names {
-                prefix,
-                known: known_names(server, policy),
-            },
-        );
-    }
-    names
 }
 
 fn known_names(server: &MCPServer, policy: &PrefixPolicy) -> BTreeSet<String> {
@@ -152,4 +132,93 @@ fn remove_tool_owners(store: &SharedToolOwners, owned: &BTreeSet<String>) {
     owners
         .mapping
         .retain(|_tool_name, mapped| !owned.contains(&mapped.replace(' ', "_")));
+}
+
+#[derive(Default)]
+pub struct Registrations {
+    pub revision: Arc<()>,
+    pub configured: StagedTools,
+    pub database: StagedTools,
+    pub names: ServerNames,
+}
+
+impl Registrations {
+    pub fn publish(
+        &mut self,
+        change: ToolChange,
+        registry: &ToolRegistry,
+        owners: &mut ToolOwners,
+    ) {
+        self.revision = Arc::default();
+        let mut previous = self.visible();
+        let configuring = matches!(change, ToolChange::Configure(_, _));
+        match change {
+            ToolChange::Configure(specs, names) => {
+                self.configured.extend(specs);
+                self.names = names;
+            }
+            ToolChange::Reload(staged, names) => {
+                self.database = staged;
+                self.names = names;
+            }
+            ToolChange::Install(id, tools, names) => {
+                self.database.shift_remove(&id);
+                self.database.insert(id, tools);
+                self.names = names;
+            }
+            ToolChange::Remove { id, names, .. } => {
+                previous.known.extend(names);
+                self.database.shift_remove(&id);
+                self.names.database.shift_remove(&id);
+            }
+        }
+        let current = self.visible();
+        current.update_handlers(&previous.tools, registry);
+        current.update_routes(&previous, owners, configuring);
+    }
+
+    fn visible(&self) -> Visible {
+        let mut visible = Visible::default();
+        let resolved = self.names.resolve(&mut visible.known);
+        for (id, tools) in &self.configured {
+            if !self.names.database.contains_key(id)
+                && let Some(prefix) = resolved.get(id)
+            {
+                visible.include(tools, &Source::Config(id.clone()), prefix);
+            }
+        }
+        for (id, tools) in &self.database {
+            if let Some(prefix) = resolved.get(id) {
+                visible.include(tools, &Source::Database(id.clone()), prefix);
+            }
+        }
+        visible
+    }
+}
+
+impl ServerNames {
+    fn resolve(&self, known: &mut BTreeSet<String>) -> BTreeMap<String, String> {
+        // ServerRegistry overlays rows by ID, then lookup gives each prefix to its first server.
+        let mut live: IndexMap<_, _> = self.config.iter().collect();
+        live.extend(&self.database);
+        let mut resolved = BTreeMap::new();
+        let mut claimed = BTreeSet::new();
+        for (id, names) in live {
+            let free = names
+                .prefixes
+                .iter()
+                .find(|value| !claimed.contains(&value.replace(' ', "_")));
+            if let Some(prefix) = free {
+                resolved.insert(id.clone(), prefix.clone());
+            } else {
+                tracing::warn!("No unambiguous MCP tool owner for {id}");
+            }
+            claimed.extend(names.prefixes.iter().map(|value| value.replace(' ', "_")));
+            if !names.name.is_empty() {
+                known.insert(names.name.clone());
+            }
+        }
+        known.extend(claimed);
+        resolved
+    }
 }

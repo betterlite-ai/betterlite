@@ -190,7 +190,8 @@ impl OpenApiToolSink for FakeSink {
 
 use std::pin::Pin;
 
-use super::ports::{Registrations, ServerTools, ToolChange};
+use super::cleanup::Registrations;
+use super::ports::{ServerTools, ToolChange};
 use crate::openapi_tools::output::OpenApiToolOutput;
 use crate::openapi_tools::request_headers::OpenApiCallContext;
 use crate::tool_registry::handler::{LocalTool, ToolHandler, ToolHandlerError};

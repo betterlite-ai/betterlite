@@ -110,17 +110,34 @@ async fn cleanup_owned_mapping_values_lists_prefixes_and_name() {
 }
 
 use super::cleanup::server_names;
-use super::ports::{ServerNames, StagedTools};
+use super::ports::StagedTools;
 
-#[test]
-fn discovery_precedes_route_replay() {
+#[tokio::test]
+async fn discovery_precedes_route_replay() {
+    let fixture = test_fixture();
+    fixture
+        .put_config_server(server(
+            r#"{"server_id":"z","name":"zulu","alias":"zulu","transport":"http"}"#,
+        ))
+        .await;
+    fixture
+        .put_config_server(server(
+            r#"{"server_id":"a","name":"alpha","alias":"alpha","transport":"http"}"#,
+        ))
+        .await;
+    let live = fixture.registry.read().await;
     let tools = ToolRegistry::default();
     let mut registrations = Registrations::default();
-    registrations.claim("read", "zulu");
-    registrations.claim("read", "alpha");
+    let specs = StagedTools::from([
+        ("z".to_owned(), operation_routes(&["read"])),
+        ("a".to_owned(), operation_routes(&["read"])),
+    ]);
     let mut owners = ToolOwners::default();
+    let config = ToolChange::Configure(specs, server_names(&live, &fixture.prefixes));
+    registrations.publish(config, &tools, &mut owners);
+    assert_eq!(owners.mapping["read"], "alpha");
     owners.mapping.insert("read".to_owned(), "zulu".to_owned());
-    let reload = || ToolChange::Reload(StagedTools::new(), ServerNames::default());
+    let reload = || ToolChange::Reload(StagedTools::new(), server_names(&live, &fixture.prefixes));
     registrations.publish(reload(), &tools, &mut owners);
     assert_eq!(owners.mapping["read"], "zulu");
     owners.mapping.clear();
@@ -228,12 +245,15 @@ async fn unshadow_keeps_discovery() {
     let mut registrations = Registrations::default();
     let tools = ToolRegistry::default();
     let mut owners = ToolOwners::default();
-    registrations.claim("read", "docs");
-    registrations.claim("docs-read", "docs");
+    owners
+        .mapping
+        .insert("read".to_owned(), "remote".to_owned());
+    let specs = StagedTools::from([("id".to_owned(), operation_routes(&["read", "docs-read"]))]);
+    let config = ToolChange::Configure(specs, server_names(&live, &fixture.prefixes));
     let reload = |state: &ServerRegistry| {
         ToolChange::Reload(StagedTools::new(), server_names(state, &fixture.prefixes))
     };
-    registrations.publish(reload(&live), &tools, &mut owners);
+    registrations.publish(config, &tools, &mut owners);
     assert_eq!(owners.mapping["read"], "docs");
     let override_row =
         server(r#"{"server_id":"id","name":"shadow","alias":"shadow","transport":"http"}"#);
@@ -265,7 +285,7 @@ async fn no_safe_identifier_hides_tool() {
     let builder = fixture.builder();
     fixture
         .mutator(&builder)
-        .reload_and_cleanup()
+        .reload_and_prune_owners()
         .await
         .unwrap();
     fixture.settle().await;

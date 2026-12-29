@@ -34,6 +34,6 @@ impl McpRegistryAdmin for McpRegistry {
 
     async fn reload(&self) -> Result<(), MutationError> {
         let builder = self.builder();
-        self.mutator(&builder).reload_and_cleanup().await
+        self.mutator(&builder).reload_and_prune_owners().await
     }
 }

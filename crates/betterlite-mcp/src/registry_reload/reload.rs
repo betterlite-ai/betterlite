@@ -174,14 +174,16 @@ where
                 continue;
             }
             match self.stage_spec(server).await {
-                Ok(spec) => {
-                    if let Some(tools) = spec {
-                        openapi_tools.insert(server_id.clone(), tools);
-                    }
-                    registered.insert(server_id, server.clone());
+                Ok(Some(tools)) => {
+                    openapi_tools.insert(server_id.clone(), tools);
                 }
-                Err(error) => log_skip(server, &error),
+                Ok(None) => {}
+                Err(error) => {
+                    log_skip(server, &error);
+                    continue;
+                }
             }
+            registered.insert(server_id, server.clone());
         }
         (registered, openapi_tools)
     }

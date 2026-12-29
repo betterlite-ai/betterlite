@@ -307,11 +307,11 @@ async fn superseded_reload_drops_specs() {
         assert!(fixture.tools.tools().contains("old-listpets"));
         mutator.remove(&first).await;
         fixture.rows.set(Vec::new());
-        mutator.reload_and_cleanup().await.unwrap();
+        mutator.reload_and_prune_owners().await.unwrap();
         assert!(fixture.tools.tools().is_empty());
         release.notify_one();
     };
-    let (result, ()) = tokio::join!(mutator.reload_and_cleanup(), replace);
+    let (result, ()) = tokio::join!(mutator.reload_and_prune_owners(), replace);
     result.unwrap();
     fixture.settle().await;
     assert!(fixture.db_ids().await.is_empty());

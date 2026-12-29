@@ -17,8 +17,10 @@ deviations:
       would let a call reach the wrong upstream.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6831-L6860
   - what: >-
-      When a database server's prefix resolves to another server, both spellings
-      of its OpenAPI tools map to its server ID.
+      When a prefix resolves to another server, each spelling of a local tool
+      uses the first known identifier that resolves to its owner. If all of
+      them are ambiguous, the handler stays unpublished. A shared-prefix
+      listing cannot overwrite the registered owner.
     why: >-
       An ambiguous alias can cause the permission check to use a different
       server from the one that handles the call.
@@ -30,4 +32,11 @@ deviations:
       Finishing an earlier fetch after a replacement could route calls to
       the former server.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L3265-L3275
+  - what: >-
+      A reload discards staged handlers and server records when a newer
+      registry change has already been published.
+    why: >-
+      A pending specification fetch could otherwise restore an upstream
+      after an admin deleted it.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/proxy/_experimental/mcp_server/mcp_server_manager.py#L6831-L6860
 kept_bugs: []

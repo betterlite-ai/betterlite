@@ -208,7 +208,7 @@ async fn failed_spec_reserves_prefix() {
     ]);
     let builder = fixture.builder();
     let mutator = fixture.mutator(&builder);
-    mutator.reload_and_cleanup().await.unwrap();
+    mutator.reload_and_prune_owners().await.unwrap();
     fixture.settle().await;
 
     let natural = compute_short_server_prefix(&first, 0).unwrap();

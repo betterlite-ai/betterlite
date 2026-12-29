@@ -1,8 +1,10 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use betterlite_http::user_url::validate::Resolve;
 use betterlite_prompts::arguments::json::Object;
+use indexmap::IndexMap;
 
 use super::RegistryMutator;
 use super::cleanup::server_names;
@@ -17,8 +19,11 @@ use crate::config_loader::ports::{
 use crate::discovery_slots::clock::Clock;
 use crate::oauth_discovery::fetch::MetadataFetcher;
 use crate::openapi_tools::tool::OpenApiToolConfig;
+use crate::registry::tool_owner::ToolOwners;
 use crate::server_build::{Decryptor, DeferredSlots, ServerBuilder, StdioPolicy};
 use crate::server_record::MCPServer;
+use crate::tool_registry::handler::LocalTool;
+use crate::tool_registry::registry::ToolRegistry;
 
 // LiteLLM registers with initialize_mapping=False, so the caller runs the mapping rebuild itself
 struct RegistrationSink<'sink, T> {
@@ -159,5 +164,95 @@ where
                 .into_inner()
                 .unwrap_or_else(PoisonError::into_inner),
         ))
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Source {
+    Config(String),
+    Database(String),
+}
+
+#[derive(Default)]
+pub(super) struct Visible {
+    pub(super) tools: IndexMap<String, Arc<LocalTool>>,
+    routes: BTreeMap<String, (Source, String)>,
+    claims: BTreeSet<(String, Source, String)>,
+    pub(super) known: BTreeSet<String>,
+}
+
+impl Visible {
+    pub(super) fn include(&mut self, server: &ServerTools, source: &Source, owner: &str) {
+        for (name, tool) in &server.tools {
+            self.tools.insert(name.clone(), Arc::clone(tool));
+        }
+        for name in &server.routes {
+            self.claims
+                .insert((name.clone(), source.clone(), owner.to_owned()));
+            self.routes
+                .insert(name.clone(), (source.clone(), owner.to_owned()));
+        }
+    }
+
+    pub(super) fn update_routes(self, previous: &Self, owners: &mut ToolOwners, configuring: bool) {
+        let stale: BTreeSet<_> = previous.known.difference(&self.known).collect();
+        owners
+            .mapping
+            .retain(|_, owner| !stale.contains(&owner.replace(' ', "_")));
+        for (name, _, prefix) in previous.claims.difference(&self.claims) {
+            if owners.mapping.get(name) == Some(prefix) {
+                owners.mapping.remove(name);
+            }
+        }
+        // Revealing an existing config server only fills gaps left by the override.
+        for (name, (source, prefix)) in self.routes {
+            let new_claim = (configuring || matches!(source, Source::Database(_)))
+                && !previous
+                    .claims
+                    .contains(&(name.clone(), source, prefix.clone()));
+            if new_claim {
+                owners.mapping.insert(name, prefix);
+            } else {
+                owners.mapping.entry(name).or_insert(prefix);
+            }
+        }
+    }
+
+    pub(super) fn update_handlers(
+        &self,
+        previous: &IndexMap<String, Arc<LocalTool>>,
+        registry: &ToolRegistry,
+    ) {
+        for name in previous.keys() {
+            if !self.tools.contains_key(name) {
+                remove_exact(registry, name);
+            }
+        }
+        for (name, tool) in &self.tools {
+            if previous.get(name).is_some_and(|old| Arc::ptr_eq(old, tool)) {
+                continue;
+            }
+            install(registry, tool);
+        }
+    }
+}
+
+fn install(registry: &ToolRegistry, tool: &LocalTool) {
+    registry.register_tool(
+        &tool.name,
+        &tool.description,
+        tool.input_schema.clone(),
+        Arc::clone(&tool.handler),
+    );
+}
+
+fn remove_exact(registry: &ToolRegistry, name: &str) {
+    // ToolRegistry only removes prefixes. A longer operation can share the entire deleted name.
+    let neighbors = registry.list_tools(Some(name));
+    let _removed = registry.unregister_tools_with_prefix(name);
+    for other in neighbors {
+        if other.name != name {
+            install(registry, &other);
+        }
     }
 }
