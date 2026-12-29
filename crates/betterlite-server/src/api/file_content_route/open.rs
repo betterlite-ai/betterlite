@@ -120,9 +120,10 @@ impl ProductionOpener {
         D: FileContentDispatch<Client = Download, Logging = SilentLogging, Error = DispatchError>,
     {
         resolve_call(&self.shared, &mut call)?;
-        let empty = BTreeSet::new();
+        let known_models = BTreeSet::new();
+        let custom_providers = BTreeSet::new();
         let model_cost = self.model_cost.load();
-        let resolution = self.resolution(&model_cost, &empty, &empty);
+        let resolution = self.resolution(&model_cost, &known_models, &custom_providers);
         let sdk_kwargs = kwargs(&call.data, call.trusted.as_ref())
             .map_err(|error| OpenFailure::Kwargs(Box::new(error)))?;
         // afile_content(**data) applies data last, so a pre-call rewrite of the id wins over the route's own

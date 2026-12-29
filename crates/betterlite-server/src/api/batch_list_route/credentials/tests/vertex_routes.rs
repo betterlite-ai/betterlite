@@ -51,7 +51,7 @@ use crate::state::ServerState;
 const FILES: &str = include_str!(
     "../../../../../../../tools/oracle/cases/api/vertex-services/native-file-lifecycle.yaml"
 );
-const BATCHES: &str = include_str!(
+pub(super) const BATCHES: &str = include_str!(
     "../../../../../../../tools/oracle/cases/api/vertex-services/native-batch-lifecycle.yaml"
 );
 const DISCOVERY: &str = include_str!(
@@ -116,7 +116,7 @@ pub(super) async fn call(gateway: Router, request: Request<Body>, status: Status
     body
 }
 
-async fn upstream(server: Serving) -> Captured {
+pub(super) async fn upstream(server: Serving) -> Captured {
     let mut tasks = JoinSet::new();
     tasks.spawn_blocking(move || server.finish());
     tasks.join_next().await.unwrap().unwrap().unwrap()

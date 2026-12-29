@@ -94,9 +94,7 @@ pub(crate) fn vertex_fields(shared: &Shared, id: &str) -> Result<JsonObject, Box
     let unavailable = || Box::new(failed(&"Vertex deployment no longer active"));
     let router = shared.router.get().ok_or_else(unavailable)?;
     let catalog = router.catalog_snapshot();
-    if !catalog.id_index.contains_key(id) {
-        return Err(unavailable());
-    }
+    catalog.id_index.get(id).ok_or_else(unavailable)?;
     let entries = request_setup::snapshot(&shared.credentials.credential_list());
     let resolved =
         resolve_credentials(&catalog, id, None, &entries).map_err(|error| failed(&error))?;

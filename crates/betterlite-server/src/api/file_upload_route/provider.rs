@@ -138,14 +138,13 @@ impl FileWriteProviders for Providers<'_> {
 impl Providers<'_> {
     async fn vertex(&self, upload: ConfigUpload<'_, Self>) -> Result<FileObject, Failure> {
         let (config, shared) = (&self.0.config, &self.0.shared);
-        // Only direct uploads carry a trusted snapshot, even when using environment defaults.
+        // Direct uploads carry a trusted snapshot even when using environment defaults.
         let Some(mut snapshot) = upload.params.credentials.clone() else {
             return Err(internal(FileWriteError::<Failure>::UnsupportedUpload {
                 provider: ProviderId::VertexAi.to_string(),
             }));
         };
-        let resolved = file_pins(shared, &mut snapshot).map_err(internal)?;
-        let (base, fallback_key) = if resolved {
+        let (base, fallback_key) = if file_pins(shared, &mut snapshot).map_err(internal)? {
             (None, None)
         } else {
             (upload.api_base.map(str::to_owned), upload.api_key.cloned())
