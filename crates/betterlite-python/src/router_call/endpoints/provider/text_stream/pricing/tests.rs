@@ -41,9 +41,9 @@ fn requested_model_fallback() {
         usage: &usage,
         hidden_params: &JsonObject::new(),
     };
-    assert_eq!(pricing.provider(), Some("openai"));
+    assert_eq!(pricing.provider(), Some("text-completion-openai"));
     let inferred = pricing.inferred_provider(input.model).unwrap();
-    assert_eq!(inferred.slug(), "openai");
+    assert_eq!(inferred.slug(), "text-completion-openai");
     let raw = pricing.raw_cost_map_entry("davinci-002").unwrap();
     assert!(raw.contains_key("input_cost_per_token"));
     let requested = pricing.response_cost(&input).unwrap();

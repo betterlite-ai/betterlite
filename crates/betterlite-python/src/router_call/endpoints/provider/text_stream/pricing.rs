@@ -1,20 +1,17 @@
 mod tests;
 
-use super::super::{
-    EndpointError, GenericError, convert,
-    fields::{take_map, text_at},
-    text_options::names,
-};
-use super::{TextSession, chat};
-use betterlite_core::cost::context::{
-    CostResponse, IdentityRequest, ProviderInference, billing_model_name,
-};
+use super::super::fields::{take_map, text_at};
+use super::super::{EndpointError, GenericError, convert, text_options::names};
+use super::{TEXT_COMPLETION_PROVIDER, TextSession, chat, object_field};
+use betterlite_core::cost::context::ProviderInference;
+use betterlite_core::cost::context::{CostResponse, IdentityRequest, billing_model_name};
 use betterlite_core::cost::recording::identity::metadata::{base_model, uses_custom_pricing};
-use betterlite_logging::datadog_llm_obs::values::{as_text, mapping_field};
+use betterlite_logging::datadog_llm_obs::values::as_text;
 use betterlite_logging::logging_state::pricing::takes_custom_pricing;
 use betterlite_models::{
     cost_usage::CostUsage,
     duration_cost::wall_clock::per_second_pricing_cost,
+    model_catalog_keys::{EntryProvider, check_provider_match},
     price_lookup::{PriceLookup, PriceRecord, PricedModel},
     resolution::ProviderIdentity,
     source::CatalogSnapshot,
@@ -64,22 +61,25 @@ impl Pricing {
         }
         let model = args.get("model").and_then(as_text).unwrap_or_default();
         let (prefix, name) = model.split_once('/').unwrap_or(("openai", model));
-        let provider = text_at(args, "custom_llm_provider")?.unwrap_or_else(|| prefix.to_owned());
-        let is_chat = provider == "openai" && session.capabilities.chat_models.contains(name);
-        let info = mapping_field(args, "model_info");
-        let id = info.and_then(|data| data.get("id")).and_then(as_text);
-        let router_model_id = id.map(str::to_owned);
+        let custom = text_at(args, "custom_llm_provider")?;
+        let chat_model = session.capabilities.chat_models.contains(name);
+        let provider = match custom.as_deref().unwrap_or(prefix) {
+            "openai" if !chat_model => TEXT_COMPLETION_PROVIDER,
+            other => other,
+        };
+        let info = args.get("model_info");
+        let id = info.and_then(|data| object_field(data, "id"));
         let requested = name.to_owned();
         Ok(Some(Self {
             catalog: session.model_cost.load(),
-            provider,
+            provider: provider.to_owned(),
             service_tier: text_at(args, "service_tier")?
                 .filter(|_| !drops.iter().any(|key| key == "service_tier")),
             base: base_model(args).map_err(EndpointError::Invalid)?,
             custom: uses_custom_pricing(args).map_err(EndpointError::Invalid)?,
-            router_model_id,
+            router_model_id: id.and_then(as_text).map(str::to_owned),
             prices,
-            chat: is_chat
+            chat: (provider == "openai")
                 .then(|| chat::policy(session, args, &requested))
                 .transpose()?,
             requested,
@@ -130,13 +130,16 @@ impl Pricing {
         rates.prompt_cost.checked_add(rates.completion_cost)
     }
 
-    fn entry(&self, key: &str) -> Option<PricedModel> {
+    fn entry(&self, key: &str, provider: Option<&str>) -> Option<PricedModel> {
         if self.router_model_id.as_deref() == Some(key) {
             return priced_model(&self.prices, None);
         }
         let raw = self.catalog.cost_map.entries.get(key)?;
-        let fields = serde_json::from_str(raw.get()).ok()?;
-        takes_custom_pricing(&fields).then_some(())?;
+        let fields: RequestMap = serde_json::from_str(raw.get()).ok()?;
+        let source = fields.get("litellm_provider").and_then(as_text);
+        let declared = source.map_or(EntryProvider::Unconstrained, EntryProvider::Text);
+        let compatible = check_provider_match(declared, provider).ok()?;
+        (compatible && takes_custom_pricing(&fields)).then_some(())?;
         priced_model(&fields, None)
     }
 }
@@ -155,13 +158,13 @@ impl PriceLookup for Pricing {
     }
 
     fn raw_cost_map_entry(&self, key: &str) -> Option<PriceRecord> {
-        self.entry(key).map(|price| price.record)
+        self.entry(key, None).map(|price| price.record)
     }
 
     fn effective_priced_model(&self, model: &str, _: Option<&str>) -> Option<PricedModel> {
-        self.entry(model).or_else(|| {
-            let bare = model.strip_prefix(&self.provider)?.strip_prefix('/')?;
-            self.entry(bare)
+        self.entry(model, self.provider()).or_else(|| {
+            let (_, bare) = model.split_once('/')?;
+            self.entry(bare, self.provider())
         })
     }
 }
