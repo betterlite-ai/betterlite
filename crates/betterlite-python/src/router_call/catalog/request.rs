@@ -189,13 +189,13 @@ pub(super) async fn select_healthy(view: &View, ctx: Context<'_>, sync: bool) ->
             return encode(&row.to_json());
         }
     }
-    limit(view, model, sync)
+    // Sync keeps the common lookup name even if a further alias chose the strategy.
+    limit(view, if sync { view.common() } else { model })
 }
-pub(super) fn limit(view: &View, model: &str, sync: bool) -> Reply {
+pub(super) fn limit(view: &View, model: &str) -> Reply {
     let services = &view.data.live.services;
-    let key = if sync { view.common() } else { model };
     let lookup = view.data.lookup(&view.snapshot);
-    let items = Json::List(lookup.get_model_ids(Some(key), false));
+    let items = Json::List(lookup.get_model_ids(Some(model), false));
     let ids = checked(text_list(&items, "model_ids"))?;
     let delay = services.min_cooldown(&ids);
     let body = encode(&(model, delay, false, services.cooldown_list(), ids))?;
