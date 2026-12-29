@@ -294,7 +294,7 @@ def settings_text(
         key = "settings"
         try:
             for key, item in fields.items():
-                json.dumps(item, default=_model_value)
+                json.dumps({key: item}, default=_model_value)
         except TypeError as cause:
             raise ValueError(f"Unsupported router setting {key}") from cause
         raise ValueError("Invalid router settings") from error

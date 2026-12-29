@@ -197,7 +197,7 @@ class TestCatalog:
         with pytest.raises(ValueError, match="threshold"):
             router.update_settings(routing_strategy="lar1", routing_strategy_args=args, timeout=20)
         assert (router.routing_strategy_args, router.timeout) == before
-        with pytest.raises(ValueError, match="bad|timeout"):
+        with pytest.raises(ValueError, match=r"bad|timeout"):
             router.update_settings(routing_strategy=cases.LATENCY, timeout="bad",
                                    routing_strategy_args={"ttl": 17})
         assert router.get_settings()["routing_strategy"] == cases.LATENCY
