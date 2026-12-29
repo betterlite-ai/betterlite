@@ -8,12 +8,12 @@ use betterlite_core::api::file_credentials::catalog::CredentialCatalog;
 use betterlite_core::api::file_credentials::routing::{
     ModelGrant, RoutingRequest, handle_model_based_routing,
 };
-use betterlite_core::api::file_credentials::team::get_team_provider_credentials;
 use betterlite_core::api::file_provider_read::target::ReadAnswer;
 use betterlite_core::api::file_read_route::restore_file_id;
 use betterlite_core::api::file_upload_options::error::ResourceKind;
 use betterlite_core::api::file_upload_options::managed;
 use betterlite_core::api::managed_resource_ids::is_base64_encoded_unified_id;
+use betterlite_core::api::model_credentials::apply_team_trusted;
 use betterlite_core::api::model_credentials::prepare_data_with_credentials;
 use betterlite_error::proxy_exception::ProxyException;
 use betterlite_models::{
@@ -181,14 +181,14 @@ where
     let team = TeamContext {
         credentials: CredentialSnapshot::new(Vec::new()),
     };
-    let fields = get_team_provider_credentials(
+    let trusted = apply_team_trusted(
+        &mut data,
         flow.state.catalog.as_deref(),
         flow.principal,
         custom_llm_provider,
         &team.get(),
     )
     .map_err(|error| Failure::Refused(FileReadFailure::Raised(error.to_string())))?;
-    let trusted = fields.and_then(|row| prepare_data_with_credentials(&mut data, &row, None, true));
     flow.data = request::untyped(&data);
     Ok(trusted)
 }

@@ -18,7 +18,6 @@ use betterlite_core::api::file_credentials::{hints::ModelHints, team::apply_team
 use betterlite_core::api::managed_file_routes::{Target, target};
 use betterlite_core::api::model_credentials::CredentialLookupError::Source;
 use betterlite_core::api::model_credentials::{CredentialSource, trusted_snapshot};
-use betterlite_core::api::vertex_service_bindings::deployment_fields;
 use betterlite_db::budget_permission_rows::JsonData::{
     self, Array, Bool, Null, Number, Object, String as Text,
 };
@@ -121,13 +120,6 @@ impl CredentialSource for DeleteCatalog {
         let (prefix, _) = name.split_once('/').unwrap_or(("openai", ""));
         let provider = text_of(params, "custom_llm_provider").unwrap_or_else(|| prefix.to_owned());
         let mut trusted = project(params).map_err(|error| *error)?;
-        if provider == "vertex_ai"
-            && let Some(id) = selected.deployment.id()
-            && let Some(index) = catalog.id_index.get(id)
-            && let Some(fields) = deployment_fields(&self.server.config, *index)
-        {
-            trusted.values.extend(trusted_snapshot(&fields).values);
-        }
         if let Some(key) = text_of(params, "litellm_credential_name") {
             self.overlay(&key, &mut trusted)
                 .map_err(|error| failed(&error))?;

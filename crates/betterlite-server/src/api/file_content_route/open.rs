@@ -54,14 +54,9 @@ pub(crate) struct ProductionOpener {
 impl ProductionOpener {
     pub(crate) fn new(state: &Arc<ServerState>) -> Self {
         let settings = resource_settings(&state.config);
-        let mut environment = environment_variables(state);
-        for (key, value) in &state.shared.environment {
-            if key.starts_with("GCS_") || key == "VERTEXAI_CREDENTIALS" {
-                environment
-                    .entry(key.clone())
-                    .or_insert_with(|| value.clone());
-            }
-        }
+        let mut environment = state.shared.environment.clone();
+        environment.retain(|key, _| key.starts_with("GCS_") || key == "VERTEXAI_CREDENTIALS");
+        environment.extend(environment_variables(state));
         Self {
             client: state.shared.client.clone(),
             environment,

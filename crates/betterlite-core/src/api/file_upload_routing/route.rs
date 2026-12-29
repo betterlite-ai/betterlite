@@ -16,7 +16,7 @@ use super::executed::{ExecutedProbe, ExecutedSelection, executed_batch_input_mod
 use crate::api::executed_batch_input::row::batch_error;
 use crate::api::file_credentials::catalog::CredentialCatalog;
 use crate::api::file_credentials::routing::{ModelGrant, authorized_credentials};
-use crate::api::file_credentials::team::get_team_provider_credentials;
+use crate::api::file_credentials::team::get_team_provider_credentials as team_credentials;
 use crate::api::file_provider_write::service::FileWrite;
 use crate::api::file_provider_write::{FileWriteProviders, UploadInput, WriteParams};
 use crate::api::file_routing_ids::RoutingIdType;
@@ -178,8 +178,7 @@ where
     }
     let selected = Provider::from(request.custom_llm_provider);
     let provider = selected.name();
-    let team =
-        get_team_provider_credentials(deps.router, request.principal, provider, deps.expansion)?;
+    let team = team_credentials(deps.router, request.principal, provider, deps.expansion)?;
     if let Some(credentials) = team {
         upload.params.credentials = Some(trusted_snapshot(&credentials));
         apply_kwargs(&mut upload.params, &credentials);

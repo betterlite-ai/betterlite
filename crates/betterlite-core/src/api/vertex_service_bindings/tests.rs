@@ -116,19 +116,7 @@ fn unified_id_needs_the_missing_hook_but_native_id_does_not() {
     assert!(native.trusted.is_none());
 }
 
-#[test]
-fn same_endpoint_models_keep_accounts_and_buckets_separate() {
-    use super::{SLOT, deployment_fields};
-    use crate::api::model_credentials::prepare_data_with_credentials;
-    use betterlite_config::loader::ConfigLoader;
-    use betterlite_models::decisions::Json as Param;
-    use std::collections::BTreeMap;
-
-    let config = ConfigLoader {
-        lookup: BTreeMap::new(),
-    }
-    .load(
-        r#"
+const MODELS: &str = "
 model_list:
   - model_name: north
     litellm_params:
@@ -142,8 +130,20 @@ model_list:
       api_base: https://shared.example
       vertex_credentials: {project_id: south}
       bucket_name: beta
-"#,
-    )
+";
+
+#[test]
+fn same_endpoint_models_keep_accounts_and_buckets_separate() {
+    use super::{SLOT, deployment_fields};
+    use crate::api::model_credentials::prepare_data_with_credentials;
+    use betterlite_config::loader::ConfigLoader;
+    use betterlite_models::decisions::Json as Param;
+    use std::collections::BTreeMap;
+
+    let config = ConfigLoader {
+        lookup: BTreeMap::new(),
+    }
+    .load(MODELS)
     .unwrap();
     let first = deployment_fields(&config, 0).unwrap();
     assert_eq!(

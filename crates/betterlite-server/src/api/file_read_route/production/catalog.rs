@@ -90,14 +90,17 @@ impl CredentialSource for ConfigCatalog {
         _team_id: Option<&str>,
     ) -> Result<Option<JsonObject>, Infallible> {
         let rows = &self.config.model_list;
-        Ok(self.deployment(model_id).map(|row| {
+        let providers = &self.config.sections.provider_resolution.deployments;
+        Ok(self.deployment(model_id).and_then(|row| {
+            let index = rows.iter().position(|item| ptr::addr_eq(item, row))?;
             let mut fields = credentials(row);
-            if matches!(fields.get("custom_llm_provider"), Some(Json::Text(name)) if name == "vertex_ai")
-                && let Some(index) = rows.iter().position(|item| ptr::addr_eq(item, row))
-            {
+            if let Some(Some(name)) = providers.get(index) {
+                fields.insert("custom_llm_provider".to_owned(), Json::Text(name.clone()));
+            }
+            if matches!(fields.get("custom_llm_provider"), Some(Json::Text(name)) if name == "vertex_ai") {
                 fields.insert(SLOT.to_owned(), Json::Text(index.to_string()));
             }
-            fields
+            Some(fields)
         }))
     }
 }

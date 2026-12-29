@@ -36,10 +36,8 @@ use std::{collections::BTreeMap, fmt::Display, future::ready, num::NonZeroUsize,
 use uuid::Uuid;
 
 fn failure<E: Display>(error: E) -> FilesError {
-    FilesError::Status(Box::new(StatusError::from_response(
-        500,
-        error.to_string().as_bytes(),
-    )))
+    let status = StatusError::from_response(500, error.to_string().as_bytes());
+    FilesError::Status(Box::new(status))
 }
 
 pub async fn download<Provider>(
@@ -49,9 +47,8 @@ pub async fn download<Provider>(
     content: &GenericContent<'_, Provider, ()>,
     operation: ContentOperation<'_>,
 ) -> Result<ContentReply, FilesError> {
-    let settings = &config.sections;
-    let entry = Deployment::files(config, env, content.trusted, None).map_err(failure)?;
-    let storage = entry.storage;
+    let entry = Deployment::files(config, env, content.trusted, None);
+    let storage = entry.map_err(failure)?.storage;
     let bucket = configured_bucket_name(&storage.buckets).map_err(failure)?;
     let http = PooledGcsClient {
         client: client.clone(),
@@ -62,7 +59,8 @@ pub async fn download<Provider>(
         now: Timestamp::now().as_second(),
         ids: Box::new(Uuid::new_v4),
     };
-    let disabled = settings.batch_cost_finalize.disable_output_transformation;
+    let settings = &config.sections.batch_cost_finalize;
+    let disabled = settings.disable_output_transformation;
     let (id, chunk_size) = match operation {
         ContentOperation::Streamed {
             request,
@@ -82,10 +80,10 @@ pub async fn download<Provider>(
     let timeout = sdk_timeout(&content.mode.timeout);
     let headers = header_map(&fields).map_err(failure)?;
     let mock = base.is_mock_mode.then_some(&base.client);
-    let source = open(client, &url, headers, timeout, mock).await?;
-    streamed(source, &url, disabled, context, chunk_size)
+    let stream = open(client, &url, headers, timeout, mock).await?;
+    streamed(stream, &url, disabled, context, chunk_size)
         .await
-        .map_err(failure)
+        .map_err(|source| FilesError::Body { source })
 }
 
 async fn open(
@@ -108,15 +106,17 @@ async fn open(
             stream: Box::pin(once(ready(Ok(reply.body)))),
         });
     }
+    let invalid = |source| FilesError::BaseUrl { source };
     let outbound = OutboundRequest {
         method: Method::GET,
-        url: url.parse().map_err(failure)?,
+        url: url.parse().map_err(invalid)?,
         query: Vec::new(),
         body: RequestBody::Empty,
         headers,
         deadline: timeout.duration().map_err(failure)?,
     };
-    let answer = client.send(outbound).await.map_err(failure)?;
+    let failed = |source| FilesError::Transport { source };
+    let answer = client.send(outbound).await.map_err(failed)?;
     let status = answer.response.status();
     if !status.is_success() {
         let body = read_error_body(answer.body_stream()).await;

@@ -278,8 +278,6 @@ pub(in crate::api) async fn vertex_file(
 }
 
 pub(in crate::api) fn vertex_error<E: Display>(status: u16, error: E) -> FilesError {
-    FilesError::Status(Box::new(StatusError::from_response(
-        status,
-        error.to_string().as_bytes(),
-    )))
+    let details = StatusError::from_response(status, error.to_string().as_bytes());
+    FilesError::Status(Box::new(details))
 }

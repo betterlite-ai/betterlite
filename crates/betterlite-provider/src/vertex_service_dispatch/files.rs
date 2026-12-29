@@ -141,7 +141,6 @@ pub async fn run_file<Transport: CacheTransport, Fetch>(
     deadline: Duration,
     services: &Services<'_, Transport, Fetch>,
 ) -> Result<VertexServiceResult, NativeError> {
-    use MetadataShape::{Retrieve, Upload};
     let (method, url, body) = operation.target(deployment)?;
     let request = EnvironmentRequest {
         headers: BTreeMap::new(),
@@ -163,9 +162,9 @@ pub async fn run_file<Transport: CacheTransport, Fetch>(
         return Ok(VertexServiceResult::Deleted(deleted_file(Some(&url))));
     }
     let shape = if method == Method::POST {
-        Upload
+        MetadataShape::Upload
     } else {
-        Retrieve
+        MetadataShape::Retrieve
     };
     let file = decode_vertex_file_metadata(&response.body, shape, services.local)?;
     Ok(VertexServiceResult::File(Box::new(file)))

@@ -59,6 +59,7 @@ pub fn normalize_roles(messages: &[Object]) -> Result<Vec<Object>, ProjectionErr
 pub const SLOT: &str = "_vertex_deployment_slot";
 
 // The config sections preserve model_list order, including rows for other providers.
+#[must_use]
 pub fn deployment_fields(config: &Config, slot: usize) -> Option<Extra> {
     let sections = &config.sections;
     let buckets = sections.vertex_gcs_settings.deployments.get(slot)?;

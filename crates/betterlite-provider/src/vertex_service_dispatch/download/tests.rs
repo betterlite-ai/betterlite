@@ -28,6 +28,7 @@ use http::HeaderMap;
 use indexmap::IndexMap;
 use rstest::rstest;
 use secrecy::SecretString;
+use url::ParseError;
 use uuid::Uuid;
 
 use super::{download, failure, open, streamed};
@@ -161,6 +162,24 @@ async fn transformed_get_preserves_generation_and_removes_source_length() {
         server.finish().unwrap().line,
         format!("GET {path} HTTP/1.1")
     );
+}
+
+#[tokio::test]
+async fn invalid_stream_url_keeps_the_parse_error() {
+    let result = open(
+        &client(),
+        "missing-host",
+        HeaderMap::new(),
+        Timeout::Seconds(10.0),
+        None,
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(FilesError::BaseUrl {
+            source: ParseError::RelativeUrlWithoutBase
+        })
+    ));
 }
 
 #[tokio::test]
