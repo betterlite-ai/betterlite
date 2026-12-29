@@ -328,7 +328,7 @@ impl RecordingRegistrations {
 
 impl RuntimeRegistrations for RecordingRegistrations {
     fn reapply(&self, snapshot: &CatalogSnapshot) -> Result<(), AdoptionFailure> {
-        *self.snapshot.lock().unwrap() = Some(snapshot.clone());
+        *self.snapshot.lock().unwrap_or_else(PoisonError::into_inner) = Some(snapshot.clone());
         self.applied.fetch_add(1, Ordering::SeqCst);
         let mut live = self.live.lock().unwrap_or_else(PoisonError::into_inner);
         live.clear();

@@ -29,10 +29,10 @@ use crate::proxy_router::parts::RouterParts;
 use crate::proxy_router::pre_call_inputs::RouterTokenLimits;
 use crate::proxy_router::router::ProxyRouter;
 
-const PAID: &str = r#"[{
-    "model_name":"paid","litellm_params":{"model":"gpt-4o"},
-    "model_info":{"id":"paid-id","input_cost_per_token":4}
-}]"#;
+const PAID: &str = r#"[
+    {"model_name":"paid","litellm_params":{"model":"gpt-4o"},"model_info":{"id":"paid-id","input_cost_per_token":4}},
+    {"model_name":"strategy","litellm_params":{"model":"gpt-4o"},"model_info":{"id":"strategy-id","input_cost_per_token":5}}
+]"#;
 const PRICE: &str = "input_cost_per_token";
 const UPDATED: &str = r#"{
     "gpt-4o":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":7,"cache_read_input_token_cost":2},
@@ -118,33 +118,36 @@ fn follow_replaces_bundled_prices_and_clears_the_metadata_cache() {
     assert_eq!(registry.keys.generation, 0);
     assert!(registry.keys.lowercase_index.is_none());
     assert!(registry.provider_sets.sets[&ProviderModelSet::Anthropic].contains("new-backend"));
-    assert!(
-        registry.provider_sets.sets[&ProviderModelSet::OpenAiChatCompletion]
-            .contains("gpt-4o-mini")
-    );
+    let chat = &registry.provider_sets.sets[&ProviderModelSet::OpenAiChatCompletion];
+    assert!(chat.contains("gpt-4o-mini"));
 }
 
 #[test]
 fn follow_reapplies_the_deployment_price_with_the_new_cache_rate() {
     let router = ProxyRouter::build(parts(PAID)).unwrap();
+    let mut catalog = router.catalog.write().unwrap();
+    let strategy = &mut Arc::make_mut(&mut catalog).models[1].litellm_params;
+    strategy.insert(
+        "model".to_owned(),
+        Json::Text("auto_router/complexity_router".to_owned()),
+    );
+    drop(catalog);
     swap(&router, UPDATED);
-    assert_eq!(
-        group(&router, "paid").unwrap().input_cost_per_token,
-        Some(Decimal::from(4_u32))
-    );
-    assert_eq!(
-        price(&router.model_info("gpt-4o", None).unwrap()),
-        Decimal::from(7_u32)
-    );
+    let paid = group(&router, "paid").unwrap();
+    assert_eq!(paid.input_cost_per_token, Some(Decimal::from(4_u32)));
+    let backend = router.model_info("gpt-4o", None).unwrap();
+    assert_eq!(price(&backend), Decimal::from(7_u32));
     let registry = router.registry.lock().unwrap();
     let Json::Object(row) = &registry.model_cost["paid-id"] else {
         panic!("the deployment price was lost");
     };
     assert_eq!(price(row), Decimal::from(4_u32));
-    assert_eq!(
-        row["cache_read_input_token_cost"],
-        Json::Number(Number::from(2_u64))
-    );
+    let cached = &row["cache_read_input_token_cost"];
+    assert_eq!(cached, &Json::Number(Number::from(2_u64)));
+    let Json::Object(stripped) = &registry.model_cost["strategy-id"] else {
+        panic!("the strategy registration was lost");
+    };
+    assert!(!stripped.contains_key(PRICE));
     assert!(registry.runtime_registered.is_empty());
 }
 
@@ -167,23 +170,6 @@ fn follow_recomputes_cached_group_info_and_fast_mode() {
 }
 
 #[test]
-fn follow_strips_custom_rates_on_strategy_routers() {
-    let router = ProxyRouter::build(parts(PAID)).unwrap();
-    let mut catalog = router.catalog.write().unwrap();
-    Arc::make_mut(&mut catalog).models[0].litellm_params.insert(
-        "model".to_owned(),
-        Json::Text("auto_router/complexity_router".to_owned()),
-    );
-    drop(catalog);
-    swap(&router, UPDATED);
-    let registry = router.registry.lock().unwrap();
-    let Json::Object(row) = &registry.model_cost["paid-id"] else {
-        panic!("the strategy registration was lost");
-    };
-    assert!(!row.contains_key(PRICE));
-}
-
-#[test]
 fn follow_retries_unresolved_config_until_the_provider_is_known() {
     let configured = parts(
         r#"[{"model_name":"waiting","litellm_params":{"model":"new-backend"},"model_info":{"id":"waiting-id"}}]"#,
@@ -203,12 +189,13 @@ fn follow_retries_unresolved_config_until_the_provider_is_known() {
     let limits = RouterTokenLimits {
         source: Arc::new(Arc::clone(&router)),
     };
-    assert_eq!(
-        limits.max_input_tokens(&active.models[0], "waiting"),
-        Some(512)
-    );
-    swap(&router, UPDATED);
+    let window = limits.max_input_tokens(&active.models[0], "waiting");
+    assert_eq!(window, Some(512));
+    swap(&router, "{}");
     assert_eq!(router.catalog_snapshot().models.len(), 1);
+    let retained = group(&router, "waiting").unwrap();
+    assert_eq!(retained.providers, ["anthropic"]);
+    assert!(!retained.supports_fast_mode);
 }
 
 fn candidates(router: &ProxyRouter, name: &str) -> BTreeSet<String> {
@@ -240,18 +227,26 @@ fn follow_admitted_name_shadows_the_routing_group() {
 #[test]
 fn follow_preserves_provider_wildcards_without_old_prices() {
     let configured = parts(
-        r#"[{"model_name":"openai/*","litellm_params":{"model":"openai/*"},"model_info":{"id":"wild"}}]"#,
+        r#"[
+        {"model_name":"openai/*","litellm_params":{"model":"openai/*"},"model_info":{"id":"chat"}},
+        {"model_name":"text-completion-openai/*","litellm_params":{"model":"text-completion-openai/*"},"model_info":{"id":"text"}}
+    ]"#,
     );
     let router =
         ProxyRouter::build_over(configured, Arc::default(), RouterMetadata::CostMapOnly).unwrap();
-    swap(
-        &router,
-        r#"{"learned":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":7}}"#,
-    );
-    assert!(candidates(&router, "learned").contains("wild"));
-    swap(&router, "{}");
-    assert!(candidates(&router, "learned").contains("wild"));
-    assert!(!router.cost_map_snapshot().entries.contains_key("learned"));
+    let learned = r#"{
+        "learned":{"litellm_provider":"openai","mode":"chat","input_cost_per_token":7},
+        "legacy":{"litellm_provider":"text-completion-openai","mode":"completion","input_cost_per_token":1}
+    }"#;
+    for raw in [learned, "{}"] {
+        swap(&router, raw);
+        assert!(candidates(&router, "learned").contains("chat"));
+        let legacy = candidates(&router, "legacy");
+        assert_eq!(legacy, BTreeSet::from(["text".to_owned()]));
+    }
+    let costs = router.cost_map_snapshot();
+    assert!(!costs.entries.contains_key("legacy"));
+    assert!(!costs.entries.contains_key("learned"));
 }
 
 #[test]
@@ -262,10 +257,8 @@ fn follow_registers_each_id_before_its_backend() {
     ]"#)).unwrap();
     swap(&router, UPDATED);
     let backend = router.model_info("gpt-4o", None).unwrap();
-    assert_eq!(
-        backend["max_input_tokens"],
-        Json::Number(Number::from(200_u64))
-    );
+    let limit = &backend["max_input_tokens"];
+    assert_eq!(limit, &Json::Number(Number::from(200_u64)));
 }
 
 #[test]
@@ -343,17 +336,17 @@ fn follow_replays_only_current_deployments_then_persisted_overrides() {
     ]"#,
     );
     let router = ProxyRouter::build(configured).unwrap();
-    let mut catalog = (*router.catalog_snapshot()).clone();
+    let mut held = router.catalog.write().unwrap();
+    let catalog = Arc::make_mut(&mut held);
     catalog.remove("gone", 0).unwrap();
     catalog.models[0].litellm_params.clear();
-    *router.catalog.write().unwrap() = Arc::new(catalog);
+    drop(held);
     let overrides = JsonObject::from_iter([(PRICE.to_owned(), Json::Number(Number::from(9_u64)))]);
-    router
-        .registry
-        .lock()
-        .unwrap()
+    let mut pending = router.registry.lock().unwrap();
+    pending
         .runtime_registered
         .insert("live-id".to_owned(), overrides);
+    drop(pending);
     swap(&router, UPDATED);
     let registry = router.registry.lock().unwrap();
     assert!(!registry.model_cost.contains_key("gone"));

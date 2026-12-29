@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::future::{Future, ready};
 use std::sync::Arc;
 
@@ -181,7 +181,6 @@ pub(super) fn build_catalog(
 
 pub struct RouterCosts {
     pub snapshot: Arc<CatalogSnapshot>,
-    pub providers: BTreeMap<String, BTreeSet<String>>,
     pub map: Arc<ModelCostMap>,
     pub fast_mode: Arc<RawCatalog>,
 }
@@ -198,7 +197,6 @@ pub(super) fn registered_cost_map(
     let fast_mode: RawCatalog = serde_json::from_slice(&bytes)?;
     Ok(Arc::new(RouterCosts {
         snapshot,
-        providers: registry.provider_sets.models_by_provider.clone(),
         map: Arc::new(cost_map),
         fast_mode: Arc::new(fast_mode),
     }))

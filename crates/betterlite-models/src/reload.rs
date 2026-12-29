@@ -1,3 +1,4 @@
+use std::error::Error;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -46,7 +47,10 @@ pub enum AdoptionFailure {
     #[error(transparent)]
     Catalog(#[from] CatalogError),
     #[error("could not reapply router registrations")]
-    Replay,
+    Replay {
+        #[source]
+        source: Arc<dyn Error + Send + Sync>,
+    },
 }
 
 pub trait RuntimeRegistrations: Send + Sync {

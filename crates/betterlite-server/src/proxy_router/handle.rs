@@ -1,4 +1,4 @@
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use betterlite_config::sections::deployment_construction::RouterConstruction;
 use betterlite_config::types::Config;
@@ -13,31 +13,22 @@ use crate::routing::routing_budgets::Slot;
 // Only RouterHandle::install may fill the slot, so a database load cannot replace a configured router.
 #[derive(Debug, Default)]
 pub struct RouterSlot {
-    held: RwLock<Installation>,
-}
-
-#[derive(Debug, Default)]
-struct Installation {
-    router: Option<Arc<ProxyRouter>>,
-    model_cost: Option<Arc<CatalogStore>>,
+    held: RwLock<Option<Arc<ProxyRouter>>>,
 }
 
 #[derive(Debug, Default)]
 pub struct RouterHandle {
     pub budgets: Arc<Slot>,
     pub slot: RouterSlot,
+    model_cost: Mutex<Option<Arc<CatalogStore>>>,
 }
 
 impl From<Arc<CatalogStore>> for RouterHandle {
     fn from(model_cost: Arc<CatalogStore>) -> Self {
         Self {
             budgets: Arc::default(),
-            slot: RouterSlot {
-                held: RwLock::new(Installation {
-                    router: None,
-                    model_cost: Some(model_cost),
-                }),
-            },
+            slot: RouterSlot::default(),
+            model_cost: Mutex::new(Some(model_cost)),
         }
     }
 }
@@ -47,29 +38,23 @@ impl RouterHandle {
     pub fn new(router: Option<ProxyRouter>) -> Self {
         Self {
             budgets: Arc::default(),
+            model_cost: Mutex::default(),
             slot: RouterSlot {
-                held: RwLock::new(Installation {
-                    model_cost: router
-                        .as_ref()
-                        .map(|installed| Arc::clone(&installed.lookup.model_cost)),
-                    router: router.map(Arc::new),
-                }),
+                held: RwLock::new(router.map(Arc::new)),
             },
         }
     }
 
-    // A standalone handle has no lifespan to seed a store before construction.
     #[must_use]
     pub fn cost_store(&self) -> Arc<CatalogStore> {
+        if let Some(router) = self.get() {
+            return Arc::clone(&router.lookup.model_cost);
+        }
         let mut held = self
-            .slot
-            .held
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        let store = held
             .model_cost
-            .get_or_insert_with(|| Arc::new(CatalogStore::bundled()));
-        Arc::clone(store)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(held.get_or_insert_with(|| Arc::new(CatalogStore::bundled())))
     }
 
     #[must_use]
@@ -79,7 +64,7 @@ impl RouterHandle {
             .held
             .read()
             .unwrap_or_else(PoisonError::into_inner);
-        let router = held.router.clone();
+        let router = held.clone();
         drop(held);
         router
     }
@@ -92,7 +77,7 @@ impl RouterHandle {
             .held
             .write()
             .unwrap_or_else(PoisonError::into_inner);
-        if held.router.is_some() {
+        if held.is_some() {
             return false;
         }
         // A reload between construction and installation saw an empty slot.
@@ -103,8 +88,7 @@ impl RouterHandle {
             tracing::error!(%error, "could not catch up with the catalog during installation");
             return false;
         }
-        held.model_cost = Some(Arc::clone(&router.lookup.model_cost));
-        held.router = Some(Arc::new(router));
+        *held = Some(Arc::new(router));
         true
     }
 

@@ -25,7 +25,9 @@ impl RuntimeRegistrations for RouterRegistrations {
             && let Err(error) = router.follow(snapshot)
         {
             tracing::error!(%error, "could not reapply router registrations after catalog reload");
-            return Err(AdoptionFailure::Replay);
+            return Err(AdoptionFailure::Replay {
+                source: Arc::new(error),
+            });
         }
         Ok(())
     }

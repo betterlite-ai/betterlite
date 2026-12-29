@@ -12,13 +12,14 @@ use betterlite_config::types::{Config, ProxyTrust};
 use betterlite_core::model_catalog_fetch::HttpFetch;
 use betterlite_models::decisions::Json;
 use betterlite_models::model_registration::JsonObject;
-use betterlite_models::reload::ReloadOutcome;
+use betterlite_models::reload::{AdoptionFailure, ReloadOutcome, RuntimeRegistrations as _};
 use betterlite_models::source::{CatalogSnapshot, CatalogStore};
 use betterlite_openai::compatible_models::TokenLimits;
 use betterlite_router::catalog_updates::entries::ModelEntry;
 use betterlite_router::deployment_catalog::scope::litellm_model;
 use betterlite_router::deployment_identity::spec::DeploymentSpec;
 use betterlite_router::deployment_model_info::types::DiscoveredDeploymentModelInfo;
+use betterlite_router_ports::proxy_router::error::ProxyRouterError;
 use betterlite_router_ports::proxy_router::model_info::{
     RouterMetadata, RouterModelInfoLookup as _,
 };
@@ -331,10 +332,11 @@ async fn registrations_reach_the_installed_router() {
     assert!(matches!(loaded, ReloadOutcome::Reloaded(_)));
     let info = installed.model_info("gpt-4o", None).unwrap();
     assert!(matches!(info["input_cost_per_token"], Json::Number(_)));
-    reject_failed_replay(&installed, &reload).await;
+    reject_failed_replay(handle, &reload).await;
 }
 
-async fn reject_failed_replay(router: &ProxyRouter, reload: &dyn sources::ModelCostMapSource) {
+async fn reject_failed_replay(handle: Arc<RouterHandle>, reload: &dyn sources::ModelCostMapSource) {
+    let router = handle.get().unwrap();
     let previous = router.lookup.model_cost.load();
     let prices = router.cost_map_snapshot();
     let invalid = JsonObject::from_iter([("litellm_provider".to_owned(), Json::Bool(false))]);
@@ -344,10 +346,17 @@ async fn reject_failed_replay(router: &ProxyRouter, reload: &dyn sources::ModelC
         .unwrap()
         .runtime_registered
         .insert("bad".to_owned(), invalid);
+    let callback = RouterRegistrations { router: handle };
+    let failure = callback.reapply(&previous).unwrap_err();
+    let AdoptionFailure::Replay { source } = failure else {
+        panic!("missing replay error")
+    };
     assert!(matches!(
-        reload.refetch_cost_map().await,
-        ReloadOutcome::Unavailable(_)
+        source.downcast_ref::<ProxyRouterError>(),
+        Some(ProxyRouterError::Construction(_))
     ));
+    let outcome = reload.refetch_cost_map().await;
+    assert!(matches!(outcome, ReloadOutcome::Unavailable(_)));
     assert!(Arc::ptr_eq(&previous, &router.lookup.model_cost.load()));
     assert!(Arc::ptr_eq(&prices, &router.cost_map_snapshot()));
 }

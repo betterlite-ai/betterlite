@@ -150,15 +150,7 @@ pub(super) fn inferred_names(
     Box::new(move |model: &str| {
         let costs = cost_map.read().unwrap_or_else(PoisonError::into_inner);
         let resolution = lookup.resolution(&costs.snapshot);
-        inferred_provider(model, &resolution)
-            .map(|provider| provider.slug().to_owned())
-            .or_else(|| {
-                costs
-                    .providers
-                    .iter()
-                    .find(|(_, names)| names.contains(model))
-                    .map(|(provider, _)| provider.clone())
-            })
+        inferred_provider(model, &resolution).map(|provider| provider.slug().to_owned())
     })
 }
 

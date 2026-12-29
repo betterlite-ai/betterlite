@@ -2,8 +2,13 @@ use std::mem;
 use std::sync::{Arc, PoisonError};
 
 use betterlite_context::bedrock_model::get_bedrock_base_model;
+use betterlite_models::catalog::{CatalogEntry, ModelCatalog};
+use betterlite_models::catalog_generalizations::CatalogGeneralizations;
+use betterlite_models::entry::ModelFields;
 use betterlite_models::model_registration::error::RegistrationWarning;
 use betterlite_models::model_registration::{ModelRegistry, RegistrationEnvironment};
+use betterlite_models::price_fields::PriceFields;
+use betterlite_models::provider_model_sets::ProviderModelSet as Set;
 use betterlite_models::source::CatalogSnapshot;
 use betterlite_router::catalog_updates::admission::{admit_provider, normalize};
 use betterlite_router::catalog_updates::catalog::DeploymentCatalog;
@@ -34,6 +39,63 @@ type UpdateError = CatalogError<NoFetchError>;
 type Environment<'call, 'resolution> =
     RegistrationEnvironment<'call, RouterModelInfo<'call, 'resolution>, NoFetch>;
 
+// get_llm_provider checks individual sets in this order. The listing groups overlap.
+const INFERENCE: &[(Set, &str)] = &[
+    (Set::OpenAiChatCompletion, "openai"),
+    (Set::OpenAiTextCompletion, "text-completion-openai"),
+    (Set::Anthropic, "anthropic"),
+    (Set::Cohere, "cohere"),
+    (Set::CohereChat, "cohere_chat"),
+    (Set::Openrouter, "openrouter"),
+    (Set::VertexChat, "vertex_ai-chat-models"),
+    (Set::VertexCodeChat, "vertex_ai-code-chat-models"),
+    (Set::VertexText, "vertex_ai-text-models"),
+    (Set::VertexCodeText, "vertex_ai-code-text-models"),
+    (Set::VertexLanguage, "vertex_ai-language-models"),
+    (Set::VertexEmbedding, "vertex_ai-embedding-models"),
+    (Set::VertexVision, "vertex_ai-vision-models"),
+    (Set::VertexAiImage, "vertex_ai-image-models"),
+    (Set::VertexAiVideo, "vertex_ai-video-models"),
+    (Set::Ai21Chat, "ai21"),
+    (Set::Ai21, "ai21"),
+    (Set::AlephAlpha, "aleph_alpha"),
+    (Set::NlpCloud, "nlp_cloud"),
+    (Set::Bedrock, "bedrock"),
+    (Set::BedrockConverse, "bedrock_converse"),
+    (Set::Watsonx, "watsonx"),
+    (Set::Empower, "empower"),
+    (Set::GradientAi, "gradient_ai"),
+];
+
+fn resolver_snapshot(snapshot: &CatalogSnapshot, registry: &ModelRegistry) -> Arc<CatalogSnapshot> {
+    let current = &snapshot.catalog;
+    let mut entries = current.entries.clone();
+    // Higher precedence sets overwrite lower ones. Missing rows contribute only a provider.
+    for &(set, provider) in INFERENCE.iter().rev() {
+        for name in registry.provider_sets.sets.get(&set).into_iter().flatten() {
+            let entry = entries.entry(name.clone()).or_insert_with(|| CatalogEntry {
+                name: name.clone(),
+                fields: ModelFields::default(),
+                prices: PriceFields::default(),
+            });
+            provider.clone_into(&mut entry.fields.metadata.litellm_provider);
+        }
+    }
+    let catalog = ModelCatalog {
+        entries,
+        lookup: current.lookup.clone(),
+        generalizations: CatalogGeneralizations::install(current.generalizations.rules.clone()).0,
+        warnings: current.warnings.clone(),
+        revision: current.revision.clone(),
+        adopted_size: current.adopted_size,
+    };
+    Arc::new(CatalogSnapshot {
+        catalog: Arc::new(catalog),
+        cost_map: Arc::clone(&snapshot.cost_map),
+        provenance: snapshot.provenance.clone(),
+    })
+}
+
 // Stage the rebuild beside the installed registry so a failed read cannot leave a partial replay.
 pub(super) fn follow(
     router: &ProxyRouter,
@@ -45,10 +107,11 @@ pub(super) fn follow(
         registry.provider_sets.clone(),
         registry.runtime_registered.clone(),
     )?;
+    let resolver = resolver_snapshot(snapshot, &next);
     let live = LiveCostSnapshot::new(None, MODEL_INFO_CAPACITY);
     let lookup = RouterModelInfo {
         cost_map: &snapshot.cost_map,
-        resolution: &router.lookup.resolution(snapshot),
+        resolution: &router.lookup.resolution(&resolver),
         hf: &router.hf,
         snapshot: &live,
         // A reload cannot wait on a self-hosted metadata request while it holds the registry lock.
@@ -64,7 +127,7 @@ pub(super) fn follow(
     replay
         .now_or_never()
         .ok_or(ProxyRouterError::ConstructionPending)??;
-    let costs = registered_cost_map(&next, Arc::new(snapshot.clone()))?;
+    let costs = registered_cost_map(&next, resolver)?;
     publish_costs(router, costs, live);
     *registry = next;
     if !Arc::ptr_eq(&catalog, &published) {

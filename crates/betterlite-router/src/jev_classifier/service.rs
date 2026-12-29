@@ -40,7 +40,10 @@ pub struct JevClassifierService {
 
 impl JevClassifierService {
     #[must_use]
-    pub fn new<Source: CatalogInput>(settings: Settings, deps: JevServiceDeps<Source>) -> Self {
+    pub fn new<Source>(settings: Settings, deps: JevServiceDeps<Source>) -> Self
+    where
+        Source: CatalogInput,
+    {
         let circuit = settings
             .circuit_cooldown_seconds
             .map(|cooldown| ClassifierCircuit::new(cooldown, deps.clock));
