@@ -1,4 +1,3 @@
-pub(super) mod gigachat;
 mod sdk;
 pub(crate) mod tests;
 
@@ -47,7 +46,6 @@ pub(crate) struct ChatTarget {
 // Embeddings reuse the deployment picker without opening a chat failure exit.
 pub(super) struct LoggedTarget {
     pub(super) picker: ChatTarget,
-    pub(super) gigachat: Arc<gigachat::DirectGigachat>,
     pub(super) failure: Arc<FailureExit>,
 }
 
@@ -67,10 +65,7 @@ impl LoggedTarget {
             );
             record_attempt(handle, &request)?;
         }
-        let outcome = self
-            .picker
-            .dispatch(request, logging, attempt, &self.gigachat)
-            .await;
+        let outcome = self.picker.dispatch(request, logging, attempt).await;
         if let (Some(handle), Err(error)) = (logging, &outcome) {
             let end = clock.now();
             let mut exception = exception_facts(error);

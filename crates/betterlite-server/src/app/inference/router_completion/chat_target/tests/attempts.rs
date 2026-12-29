@@ -4,14 +4,13 @@ use std::time::Duration;
 
 use betterlite_core::operation::chat::{ChatCall as _, ChatCallInput, ChatResult, TextCallMode};
 use betterlite_http_fixture::reply::reply;
-use betterlite_http_fixture::server::{serve, serve_each};
+use betterlite_http_fixture::server::serve;
 use betterlite_models::decisions::Json;
 use betterlite_openai::chat::ChatRequest;
 use betterlite_openai::completion_chat_bridge::ChatEndpoint;
 use betterlite_provider::bedrock_dispatch::runtime::identity;
 use betterlite_router::deployment_identity::stable_id::generate_model_id;
 use betterlite_sdk::call_setup::RequestMap;
-use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_wrapper::target::CallTarget as _;
 use futures_util::TryStreamExt as _;
 use rstest::rstest;
@@ -27,7 +26,6 @@ use crate::app::inference::router_completion::identity::catalog::installed_rows;
 use crate::app::inference::router_completion::identity::startup_ids;
 use crate::app::inference::router_completion::router_completion;
 use crate::app::inference::router_completion::tests::{install_router, state_from};
-use crate::state::ServerState;
 
 #[test]
 fn bedrock_tls_policies_have_distinct_runtime_indices_and_clients() {
@@ -139,108 +137,6 @@ async fn direct_call_keeps_the_file_id_without_model_info(#[case] extra: &str) {
     assert!(!sent.body.contains("dispatch-file"));
     let logged = handle.state.lock().unwrap();
     assert_eq!(logged.litellm_params.get("model_info"), Some(&expected));
-}
-
-async fn gigachat_state() -> Arc<ServerState> {
-    let environment = BTreeMap::from([("GIGACHAT_ACCESS_TOKEN".to_owned(), "fixture".to_owned())]);
-    let source = "model_list:\n  - model_name: private\n    model_info: {id: direct-gigachat}\n    litellm_params: {model: openai/other, mock_response: private}";
-    let state = state_from(source, &environment);
-    state
-        .shared
-        .live_secrets
-        .environment
-        .lock()
-        .await
-        .extend(environment);
-    state
-}
-
-fn image_request(base: String) -> RequestMap {
-    let mut request: RequestMap = serde_json::from_str(
-        r#"{"model":"gigachat/GigaChat-2","timeout":3,"messages":[{"role":"user","content":[
-        {"type":"text","text":"Describe this image"},
-        {"type":"image_url","image_url":{"url":"data:image/png;base64,YWJj"}}]}]}"#,
-    )
-    .unwrap();
-    request.insert("api_base".to_owned(), Json::Text(base));
-    request
-}
-
-#[rstest]
-#[case::same_model("GigaChat-2", false)]
-#[case::another_model("GigaChat-2-Pro", false)]
-#[case::stream("GigaChat-2", true)]
-#[tokio::test]
-async fn direct_gigachat_reuses_the_uploaded_image(#[case] model: &str, #[case] stream: bool) {
-    let headers = [("content-type", "application/json")];
-    let upload = reply("200 OK", &headers, r#"{"id":"image-1"}"#);
-    let answer = reply("200 OK", &headers, ANSWER);
-    let last = if stream {
-        let chunk = r#"data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}],"created":7,"model":"GigaChat-2"}"#;
-        reply(
-            "200 OK",
-            &[("content-type", "text/event-stream")],
-            &format!("{chunk}\n\ndata: [DONE]\n\n"),
-        )
-    } else {
-        answer.clone()
-    };
-    let upstream = serve_each(vec![upload, answer, last]).unwrap();
-    let state = gigachat_state().await;
-    let chat = target(&state);
-    let mut request = image_request(format!("http://{}/api/v1", upstream.address));
-    chat.call(request.clone(), None).await.unwrap();
-    request.insert("model".to_owned(), Json::Text(format!("gigachat/{model}")));
-    request.insert("stream".to_owned(), Json::Bool(stream));
-    let result = chat.call(request, None).await.unwrap();
-    assert_eq!(matches!(result, CallOutcome::ChatStream(_)), stream);
-    let sent = upstream.finish().unwrap();
-    let [file, first, second] = sent.as_slice() else {
-        panic!("expected one upload and two chat requests");
-    };
-    assert_eq!(file.line, "POST /api/v1/files HTTP/1.1");
-    assert_eq!(first.line, "POST /api/v1/chat/completions HTTP/1.1");
-    assert_eq!(second.line, first.line);
-    assert!(first.body.contains(r#""attachments":["image-1"]"#));
-    assert!(second.body.contains(r#""attachments":["image-1"]"#));
-}
-
-#[rstest]
-#[case::base("api_base")]
-#[case::key("api_key")]
-#[case::rotated_token("GIGACHAT_ACCESS_TOKEN")]
-#[case::rotated_credentials("GIGACHAT_CREDENTIALS")]
-#[tokio::test]
-async fn direct_gigachat_scopes_file_ids_to_endpoint_and_credentials(#[case] changed: &str) {
-    let headers = [("content-type", "application/json")];
-    let upload = reply("200 OK", &headers, r#"{"id":"image-1"}"#);
-    let next = reply("200 OK", &headers, r#"{"id":"image-2"}"#);
-    let answer = reply("200 OK", &headers, ANSWER);
-    let upstream = serve_each(vec![upload, answer.clone(), next, answer]).unwrap();
-    let state = gigachat_state().await;
-    let chat = target(&state);
-    let mut request = image_request(format!("http://{}/api/v1", upstream.address));
-    chat.call(request.clone(), None).await.unwrap();
-    if changed.starts_with("GIGACHAT_") {
-        let mut live = state.shared.live_secrets.environment.lock().await;
-        live.insert(changed.to_owned(), "rotated".to_owned());
-    } else {
-        let value = if changed == "api_base" {
-            format!("http://{}/other/v1", upstream.address)
-        } else {
-            "caller-key".to_owned()
-        };
-        request.insert(changed.to_owned(), Json::Text(value));
-    }
-    chat.call(request, None).await.unwrap();
-    let sent = upstream.finish().unwrap();
-    let [first, before, second, after] = sent.as_slice() else {
-        panic!("each credential and endpoint pair needs its own upload");
-    };
-    assert_eq!(first.line, "POST /api/v1/files HTTP/1.1");
-    assert!(second.line.ends_with("/files HTTP/1.1"));
-    assert!(before.body.contains(r#""attachments":["image-1"]"#));
-    assert!(after.body.contains(r#""attachments":["image-2"]"#));
 }
 
 #[tokio::test]

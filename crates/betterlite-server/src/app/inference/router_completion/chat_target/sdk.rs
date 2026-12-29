@@ -1,14 +1,12 @@
 use std::sync::{Arc, PoisonError};
 use std::time::Instant;
 
-use betterlite_core::operation::chat::ChatCall;
 use betterlite_logging::logging_pre_post::masking::mask_api_base;
 use betterlite_logging::logging_state::updates::{CallUpdate, update_environment_variables};
 use betterlite_models::decisions::Json;
 use betterlite_models::params::{ParameterError, ParameterMapping};
 use betterlite_models::resolution::{ResolutionError, ResolutionRequest, ResolvedModel, resolve};
-use betterlite_openai::chat::deployment::{ChatDeployment, Provider};
-use betterlite_openai::gigachat_chat::MODEL_PREFIX;
+use betterlite_openai::chat::deployment::ChatDeployment;
 use betterlite_sdk::call_setup::RequestMap;
 use betterlite_sdk::call_setup::correlation::CallOutcome;
 use betterlite_sdk::call_setup::function_setup::environment::{
@@ -24,7 +22,6 @@ use betterlite_sdk::completion_request::ports::{
 };
 use betterlite_server_ops::policy_catalog_routes::sdk::ports::{Deadline, Runtime};
 
-use super::gigachat::DirectGigachat;
 use super::{ChatTarget, Leg, model_info_id};
 use crate::app::inference::completion_target::targets::{Attempt, DeploymentPick as _};
 use crate::app::inference::router_completion::deadlines::{ordinary_timeout, seconds};
@@ -181,10 +178,13 @@ impl ChatTarget {
         mut request: RequestMap,
         logging: Option<&LoggingHandle>,
         attempt: Attempt,
-        gigachat: &Arc<DirectGigachat>,
     ) -> Result<CallOutcome, CallError> {
         let mut deployment = self.pick(&request)?;
-        let calls = self.dispatch_calls(&mut request, &mut deployment, gigachat);
+        if model_info_id(&request).is_none() {
+            deployment.model_id = (self.client.calls.executor.next_id)().to_string();
+            set_direct_id(&mut request, &deployment.model_id);
+        }
+        let calls = Arc::clone(&self.client.calls);
         let bridge = self.client.bridge();
         let deadline = Deadline(deployment.timeout);
         let prepared = Prepared(logging);
@@ -210,26 +210,6 @@ impl ChatTarget {
             Attempt::Call => target.call(request, logging).await,
             Attempt::Retry => target.retry(request, logging).await,
         }
-    }
-
-    fn dispatch_calls(
-        &self,
-        request: &mut RequestMap,
-        deployment: &mut ChatDeployment,
-        gigachat: &Arc<DirectGigachat>,
-    ) -> Arc<dyn ChatCall> {
-        let calls = Arc::clone(&self.client.calls);
-        if model_info_id(request).is_some() {
-            return calls;
-        }
-        deployment.model_id = (calls.executor.next_id)().to_string();
-        set_direct_id(request, &deployment.model_id);
-        if let Provider::Unsupported { model } = &deployment.provider
-            && model.starts_with(MODEL_PREFIX)
-        {
-            return Arc::<DirectGigachat>::clone(gigachat);
-        }
-        calls
     }
 }
 

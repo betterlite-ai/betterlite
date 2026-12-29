@@ -17,12 +17,4 @@ deviations:
       failure callbacks. The two retained fields supply the end-user fallback
       and user-agent tags.
     link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/litellm_core_utils/get_litellm_params.py#L214
-  - what: >-
-      Direct GigaChat calls reuse image file IDs within the same endpoint
-      and credentials, retaining at most 16 such uploader contexts.
-    why: >-
-      LiteLLM caches by image URL alone in a process-wide dictionary without
-      eviction. Sharing a file ID across credentials can expose one account's
-      attachment to another, and retaining every distinct upload leaks memory.
-    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/gigachat/file_handler.py#L105-L110
 kept_bugs: []
