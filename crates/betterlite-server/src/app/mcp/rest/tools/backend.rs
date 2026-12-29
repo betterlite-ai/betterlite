@@ -8,20 +8,25 @@ use super::{
     pre_call::filter_headers,
     tokens::{Database, rows},
 };
+use crate::api::mcp_rest_tool_execution::ports::ToolCallLogs as _;
 use crate::api::{request_intake::IntakeCaller, request_setup::prepare};
 use crate::auth::master_database_auth::project;
+use crate::proxy_logging::failure_ports::{factory::StateLoggingFactory, runtime::failure_runtime};
 use async_trait::async_trait;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Uri};
 use betterlite_auth::master_database_auth::is_master_record;
 use betterlite_core::api::mcp_client_resources::types::{
     GetPromptRequestParams, GetPromptResult, ReadResourceResult,
 };
+use betterlite_logging::logging_state::updates::update_environment_variables;
 use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
 use betterlite_mcp::credentials::AuthValue;
 use betterlite_mcp::faults::list_outcomes::AggregateToolListing;
 use betterlite_mcp::request_context::McpContext;
 use betterlite_mcp::server_record::MCPServer;
 use betterlite_mcp::wire_compat::tool_outcome::WireCompat;
+use betterlite_sdk::call_setup::function_setup::environment::setup_environment;
+use betterlite_server_guardrails::guardrail_dispatch::hook_errors::convert;
 use betterlite_server_mcp::mcp::catalog_guard::types::MCPTool;
 use betterlite_server_mcp::mcp::ops_auth::ServerAuth;
 use betterlite_server_mcp::mcp::ops_execution::call::CallToolRequest as LoggedCall;
@@ -41,6 +46,7 @@ use betterlite_server_mcp::mcp::upstream_client::{Caller, ClientRequest as Reque
 use secrecy::ExposeSecret as _;
 use std::{fmt::Display, sync::Arc};
 use url::Url;
+use uuid::Uuid;
 
 fn failure<E>(error: E) -> Error
 where
@@ -186,7 +192,24 @@ impl GatewayBackend for Ports {
     }
     async fn call_tool(&self, call: ToolCall<'_>, sink: Progress<'_>) -> ToolReply {
         let root = &self.upstream.clients.settings.scalar_root_path;
-        invoke!(self, Logged, LoggedCall, call, None, None, root, None, sink).map_err(tool_failure)
+        let runtime = Arc::new(failure_runtime(&self.state).map_err(failure)?);
+        let factory = StateLoggingFactory { runtime };
+        let data = callback_data(call.request_data);
+        let payload = convert(&data).map_err(failure)?;
+        let mut state = factory
+            .logging_state("call_mcp_tool", &Uuid::new_v4().to_string(), &payload)
+            .map_err(failure)?;
+        state.start_time = call.start_time;
+        let environment = setup_environment(state.model.clone(), &data);
+        update_environment_variables(&mut state, &environment.litellm_params, environment.update)
+            .map_err(failure)?;
+        state.model_call_details.extend(data);
+        let log = self.call_log(state, call.request_data);
+        let handle = Some(log.logging());
+        invoke!(
+            self, Logged, LoggedCall, call, None, None, root, handle, sink
+        )
+        .map_err(tool_failure)
     }
     async fn execute_tool(&self, call: ExecuteCall<'_>, sink: Progress<'_>) -> ToolReply {
         let root = &self.upstream.clients.settings.scalar_root_path;

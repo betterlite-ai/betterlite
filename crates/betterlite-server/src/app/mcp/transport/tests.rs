@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+mod logging;
 mod moderation;
 
 use super::responses::{Caller, discover};

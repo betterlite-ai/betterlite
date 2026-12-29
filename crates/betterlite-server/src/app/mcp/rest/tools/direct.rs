@@ -9,8 +9,10 @@ use super::{
 };
 use crate::api::mcp_rest_tool_execution::failure::ToolCallFailure;
 use crate::app::mcp::identity::access::registry::snapshot;
+use async_trait::async_trait;
+use betterlite_auth::resolved_key::auth::UserAPIKeyAuth;
 use betterlite_config::sections::settings::JsonValue;
-use betterlite_mcp::client::tools::result::ToolCallResult;
+use betterlite_mcp::client::tools::result::{CallToolResult, ToolCallResult};
 use betterlite_mcp::registry::servers::ServerRegistry;
 use betterlite_mcp::registry::tool_owner::ToolOwners;
 use betterlite_mcp::registry::tool_owner::{ToolOwnerLookups as _, server_exposes_tool};
@@ -25,15 +27,16 @@ use betterlite_server_mcp::mcp::catalog_guard::headers::HeaderSanitizeContext;
 use betterlite_server_mcp::mcp::ops_execution::call::CallToolRequest;
 use betterlite_server_mcp::mcp::ops_execution::error::{ExecutionError, InternalError};
 use betterlite_server_mcp::mcp::ops_execution::execute::Operations;
-use betterlite_server_mcp::mcp::ops_execution::logging::{LogError, ToolCallLog};
+use betterlite_server_mcp::mcp::ops_execution::logging::{CallRecord, LogError, ToolCallLog};
 use betterlite_server_mcp::mcp::ops_execution::route::Routing;
 use betterlite_server_mcp::mcp::ops_execution::types::{
-    Call, RequestData, StandardLoggingMcpToolCall,
+    Call, CallFailure, RequestData, StandardLoggingMcpToolCall,
 };
 use betterlite_server_mcp::mcp::ops_gateway::error::GatewayError;
 use betterlite_server_mcp::mcp::ops_gateway::operation::ProgressSink;
 use betterlite_server_mcp::mcp::tool_call::error::CallError;
 use betterlite_server_mcp::mcp::upstream_client::environment::EnvError;
+use chrono::{DateTime, FixedOffset};
 use std::{
     mem::take,
     sync::{Arc, Mutex, PoisonError},
@@ -139,6 +142,8 @@ impl From<&RequestData> for Details<'_> {
         Self(Mutex::new(callback_data(data)), OnceCell::new(), None)
     }
 }
+type Time = DateTime<FixedOffset>;
+#[async_trait]
 impl ToolCallLog for Details<'_> {
     fn set_tool_metadata(&self, metadata: &StandardLoggingMcpToolCall, model: &str) {
         if let Some(log) = self.2 {
@@ -156,6 +161,40 @@ impl ToolCallLog for Details<'_> {
             let _stored = self.1.set(take(&mut *data));
         }
         self.1.get()
+    }
+    fn suppress_completed_success(&self) {
+        if let Some(log) = self.2 {
+            log.suppress_completed_success();
+        }
+    }
+    async fn post_mcp_tool_call_hook(
+        &self,
+        result: CallToolResult,
+        start: Time,
+        end: Time,
+    ) -> Result<CallToolResult, LogError> {
+        match self.2 {
+            Some(log) => log.post_mcp_tool_call_hook(result, start, end).await,
+            None => Ok(result),
+        }
+    }
+    async fn record(&self, record: CallRecord<'_>, start: Time, end: Time) -> Result<(), LogError> {
+        if let Some(log) = self.2 {
+            log.record(record, start, end).await?;
+        }
+        Ok(())
+    }
+    async fn post_call_failure(
+        &self,
+        failure: &CallFailure,
+        data: &RequestData,
+        auth: &UserAPIKeyAuth,
+        route: &str,
+    ) -> Result<(), LogError> {
+        if let Some(log) = self.2 {
+            log.post_call_failure(failure, data, auth, route).await?;
+        }
+        Ok(())
     }
 }
 pub(super) async fn routing(ports: &Ports) -> (ServerRegistry, ToolOwners) {
