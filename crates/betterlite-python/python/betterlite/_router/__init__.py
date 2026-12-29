@@ -15,7 +15,7 @@ from betterlite._router import settings
 from betterlite._router.calls import Messages, RouterCalls, RouterStream, native_errors
 from betterlite._router.catalog import RouterCatalog
 from betterlite._router.chat import router_chat
-from betterlite._router.endpoint_table import chat_arguments
+from betterlite._router.endpoint_table import call_defaults, chat_arguments
 from betterlite._router.endpoints import RouterEndpoints
 from betterlite._router_types import RetryPolicy, RouterGeneralSettings, RouterModelGroupAliasItem
 from betterlite._settings.env import env_number
@@ -32,6 +32,7 @@ _KEY: Final[TypeAdapter[str]] = TypeAdapter(str)
 
 class Router(RouterCalls, RouterEndpoints, RouterCatalog):
     _normalize_strategy = staticmethod(settings.normalize_strategy)
+    timeout: float | None
 
     def __init__(  # noqa: PLR0913, PLR0917  # https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L772
         self,
@@ -160,12 +161,12 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
 
         self._init_state(DeploymentCatalog(text))
         self._apply_options(options)
-        self.default_litellm_params = settings.call_defaults(
+        self.default_litellm_params = call_defaults(
             default_litellm_params, timeout, caching_groups,
         )
         self.chat = router_chat(self.default_litellm_params, self)
         self.num_retries = _DEFAULT_RETRIES if retries is None else retries
-        self.retry_policy = (
+        self._retry_policy = (
             None if retry_policy is None else RetryPolicy.model_validate(retry_policy)
         )
         self.allowed_fails = betterlite.allowed_fails if allowed_fails is None else allowed_fails
@@ -194,6 +195,7 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
             RouterGeneralSettings() if router_general_settings is None
             else router_general_settings.model_copy(deep=True)
         )
+        self._init_catalog(self._native_router)
         self.apply_default_settings()
 
     def _apply_options(self, options: settings.RouterOptions) -> None:
@@ -206,7 +208,7 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         self.enable_pre_call_checks = options["enable_pre_call_checks"]
         self.enable_tag_filtering = options["enable_tag_filtering"]
         self.tag_filtering_match_any = options["tag_filtering_match_any"]
-        self.tag_routing_prefix = options["tag_routing_prefix"]
+        self._prefix = options["tag_routing_prefix"]
         self.assistants_config = options["assistants_config"]
         tools, guards = deepcopy(options["search_tools"]), deepcopy(options["guardrail_list"])
         plugins = options["plugins"]
@@ -224,7 +226,7 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         self.alerting_config = options["alerting_config"]
 
     def _init_state(self, catalog: DeploymentCatalog) -> None:
-        self.model_list = catalog.rows
+        self._init_rows(catalog.rows)
         self.model_names = catalog.names
         self.deployment_names = catalog.models
         self.healthy_deployments = self.model_list
@@ -274,9 +276,14 @@ class Router(RouterCalls, RouterEndpoints, RouterCatalog):
         pass
 
     def flush_cache(self) -> None:
-        pass
+        betterlite.cache = None
+        self.cache.flush_cache()
 
     def reset(self) -> None:
+        betterlite.success_callback, betterlite.failure_callback = [], []
+        callbacks = settings.CallbackLists.model_validate(betterlite, from_attributes=True)
+        callbacks.success.clear()
+        callbacks.failure.clear()
         self.retry_policy = None
         self.flush_cache()
 
