@@ -134,7 +134,11 @@ impl Pricing {
         if self.router_model_id.as_deref() == Some(key) {
             return priced_model(&self.prices, None);
         }
-        let raw = self.catalog.cost_map.entries.get(key)?;
+        let entries = &self.catalog.cost_map.entries;
+        let raw = match entries.get(key) {
+            None if provider.is_some() => entries.get(key.split_once('/')?.1)?,
+            found => found?,
+        };
         let fields: RequestMap = serde_json::from_str(raw.get()).ok()?;
         let source = fields.get("litellm_provider").and_then(as_text);
         let declared = source.map_or(EntryProvider::Unconstrained, EntryProvider::Text);
@@ -162,10 +166,7 @@ impl PriceLookup for Pricing {
     }
 
     fn effective_priced_model(&self, model: &str, _: Option<&str>) -> Option<PricedModel> {
-        self.entry(model, self.provider()).or_else(|| {
-            let (_, bare) = model.split_once('/')?;
-            self.entry(bare, self.provider())
-        })
+        self.entry(model, self.provider())
     }
 }
 
