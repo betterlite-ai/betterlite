@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use betterlite_config::sections::deployment_construction::RouterConstruction;
+use betterlite_http_fixture::error::FixtureError;
 use betterlite_models::controls::control_options::ControlOptions;
 use betterlite_models::decisions::Json;
 use betterlite_provider::bedrock_dispatch::BedrockChat;
@@ -104,12 +105,18 @@ router_settings:
     assert!(install_router(&state, false));
     let router = router_completion(&state).unwrap().completion;
     let mut request = named_request(model);
-    if let Some(provider) = provider_override {
+    let advertised_upstream = provider_override.map(|provider| {
+        let alternate = answering();
+        request.insert(
+            "api_base".to_owned(),
+            Json::Text(format!("http://{}/v1", alternate.address)),
+        );
         request.insert(
             "custom_llm_provider".to_owned(),
             Json::Text(provider.to_owned()),
         );
-    }
+        alternate
+    });
     let assembled_request = request.clone();
     let selection = Selection(model, &request["messages"], None, &request, None, None);
     let selected = router.parts.routing.select(&selection).await.unwrap();
@@ -123,6 +130,7 @@ router_settings:
         .update(&selected, &mut request)
         .unwrap();
     assert_eq!(request[STARTUP_INDEX], Json::Number(Number::from(0_u32)));
+    assert!(!request.contains_key("api_base"));
     let handle = logging(0.0);
     let answer = router
         .acompletion(assembled_request, Some(&handle), None)
@@ -132,6 +140,9 @@ router_settings:
     let sent = upstream.finish().unwrap();
     assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
     assert!(sent.body.contains(r#""model":"gpt-4o""#));
+    if let Some(alternate) = advertised_upstream {
+        assert!(matches!(alternate.finish(), Err(FixtureError::NoRequest)));
+    }
     let logged = handle.state.lock().unwrap();
     assert_eq!(
         logged.custom_llm_provider.as_deref(),
