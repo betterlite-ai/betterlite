@@ -9,7 +9,6 @@ use std::time::Duration;
 use betterlite_config::proxy::ProxyPolicy;
 use betterlite_config::sections::agent_host_settings::Settings;
 use betterlite_config::types::{LiteLlmParams, ModelDeployment, ModelInfo, ProxyTrust};
-use betterlite_context::non_default_params::Params;
 use betterlite_error::envelope::WireField;
 use betterlite_http::proxy::ProxiedClient;
 use betterlite_models::catalog::{BundledCatalog, ModelCatalog, UnknownFields};
@@ -33,7 +32,6 @@ use super::catalog::{CompletionCatalog, CompletionRoute, route_for};
 use super::failure::{CompletionFailure, exception_text, wrapped_failure};
 use super::http::{HttpCompletionConstructor, HttpCompletionSdk, UpstreamFacts, prepare_stream};
 use super::log::TracingCompletionLog;
-use super::request::convert;
 use super::transport_request;
 use super::{CompletionCallAnswer, CompletionExecutor, CompletionSend, status_failure};
 use crate::chat::deployment::{ChatDeployment, OpenAiDefaults, Provider};
@@ -936,40 +934,40 @@ fn completion_executor_follows_a_swapped_cost_map() {
 }
 
 #[rstest]
-#[case::entries(257, 1)]
-#[case::bytes(1, 0x0001_0001)]
+#[case::exact_count(256, 1, false)]
+#[case::over_count(257, 1, true)]
+#[case::exact_bytes(1, 0x0001_0000, false)]
+#[case::over_bytes(1, 0x0001_0001, true)]
 #[tokio::test]
 async fn list_limits_before_conversion(
     #[values("allowed_openai_params", "additional_drop_params")] key: &str,
     #[case] count: usize,
     #[case] size: usize,
+    #[case] oversized: bool,
 ) {
     let mut request = completion(r#""hi""#);
     // Construct this after parsing so only the conversion to Params hits the recursion limit.
     let nested = (0_u8..128).fold(Value::Null, |value, _| Value::Array(vec![value]));
     request.passthrough.insert("extra_body".to_owned(), nested);
-    let conversion = convert::<Params, _>(&request).unwrap_err();
-    assert!(conversion.message.contains("recursion limit"));
-
     let items = vec![Value::String("x".repeat(size)); count];
     request
         .passthrough
         .insert(key.to_owned(), Value::Array(items));
+    let target = deployment("openai/gpt-3.5-turbo-instruct");
     let error = executor()
-        .text_transport(
-            &deployment("openai/gpt-3.5-turbo-instruct"),
-            &request,
-            false,
-            &Settings::default(),
-        )
+        .text_transport(&target, &request, false, &Settings::default())
         .await
         .err()
         .unwrap();
     assert_eq!(error.status, 400);
-    assert_eq!(
-        error.message,
-        format!("{key} exceeds 256 entries or 64 KiB")
-    );
+    if oversized {
+        assert_eq!(
+            error.message,
+            format!("{key} exceeds 256 entries or 64 KiB")
+        );
+    } else {
+        assert!(error.message.contains("recursion limit"), "{error}");
+    }
 }
 
 #[tokio::test]

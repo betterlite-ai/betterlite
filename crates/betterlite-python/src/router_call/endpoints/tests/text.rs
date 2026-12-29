@@ -832,11 +832,12 @@ mod text {
         let session = TextSession::build(r#"{"environment":{}}"#).unwrap();
         let server = serve(reply("200 OK", &[], TEXT_REPLY), Duration::ZERO).unwrap();
         let wire = serde_json::from_str(&format!(
-            r#"{{"arguments":{{"model":"together_ai/model","prompt":"cat","api_base":"http://{}/v1","api_key":"sk-test","stream":true,"additional_drop_params":["stream"]}}}}"#, server.address
+            r#"{{"settings":{{"drop_params":true}},"arguments":{{"model":"together_ai/other","prompt":"cat","api_base":"http://{}/v1","api_key":"sk-test","stream":true,"additional_drop_params":["stream"],"drop_params":false,"reasoning_effort":"low"}}}}"#, server.address
         )).unwrap();
         let answer = get_runtime().block_on(call(&session, wire)).unwrap();
         let sent = arguments(&server.finish().unwrap().body);
         assert!(!sent.contains_key("stream"));
+        assert!(!sent.contains_key("reasoning_effort"));
         assert!(matches!(answer, TextAnswer::Text { response } if response.id == "cmpl-1"));
     }
 
