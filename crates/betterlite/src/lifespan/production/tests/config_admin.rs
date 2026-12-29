@@ -795,14 +795,54 @@ async fn reload_keeps_storage_disabled() {
 }
 
 #[rstest]
-#[case::process_only("")]
-#[case::yaml_export("environment_variables:\n  ADMIN_KEY: sk-later\n")]
+#[case::process_only(true, "")]
+#[case::yaml_export(true, "environment_variables:\n  ADMIN_KEY: sk-later\n")]
+#[case::storage_disabled(false, "")]
 #[tokio::test]
-async fn oneshot_field_info_keeps_the_declared_master_key(#[case] exports: &str) {
-    let reference = "os.environ/ADMIN_KEY";
-    let base = CONFIG.replace("sk-config-master", reference);
+async fn oneshot_field_info_keeps_the_declared_master_key(
+    #[case] storage: bool,
+    #[case] exports: &str,
+) {
+    let app = start_with_key_reference(storage, exports).await;
+    assert_declared_master_key(&app).await;
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn oneshot_field_info_keeps_the_reference_when_startup_reload_fails() {
+    // The file loads from disk before its bucket export makes every reconciliation read fail.
+    let exports = "environment_variables:\n  LITELLM_CONFIG_BUCKET_NAME: later\n";
+    let app = start_with_key_reference(true, exports).await;
+    assert_declared_master_key(&app).await;
+    let overlay = &app.started.config_sync.shared.config_overlay;
+    overlay.reload_config().await.unwrap_err();
+    app.stop().await;
+}
+
+async fn start_with_key_reference(storage: bool, exports: &str) -> Gateway {
+    let base = CONFIG
+        .replace("sk-config-master", "os.environ/ADMIN_KEY")
+        .replace(
+            "store_model_in_db: true",
+            &format!("store_model_in_db: {storage}"),
+        );
     let yaml = format!("{base}{exports}");
     let app = Gateway::start(&yaml, &[("ADMIN_KEY", "sk-config-master")]).await;
+    assert!(app.started.database.is_some());
+    let live = app.started.config_sync.shared.live_config.lock().await;
+    assert_eq!(live.store_model_in_db, storage);
+    assert_eq!(
+        live.general_settings
+            .get("master_key")
+            .and_then(JsonValue::as_str),
+        Some("sk-config-master")
+    );
+    drop(live);
+    app
+}
+
+async fn assert_declared_master_key(app: &Gateway) {
+    let reference = "os.environ/ADMIN_KEY";
     let settings = &app.started.proxy_config.general_settings;
     assert!(
         matches!(settings.resolution("master_key"), Resolution::Config(raw) if raw == reference)
@@ -823,7 +863,6 @@ async fn oneshot_field_info_keeps_the_declared_master_key(#[case] exports: &str)
     assert_eq!(info["source"], "config");
     assert_eq!(info["editable"], JsonValue::Bool(false));
     assert!(!from_utf8(&body).unwrap().contains("sk-config-master"));
-    app.stop().await;
 }
 
 #[rstest]
