@@ -510,7 +510,8 @@ async fn live_single_use_seed_keeps_the_discovered_sync_owner() {
     let cache = warmed_usage_redis(&config, &wire, &secrets).await.unwrap();
     assert_eq!(cache.redis_major_version, 8);
     assert!(failures.0.lock().unwrap().is_empty());
-    assert!(cache.admin.ping(None).await.unwrap());
+    assert!(cache.admin.ping(Some("explicit")).await.unwrap());
+    assert_eq!(failures.1.lock().unwrap().as_deref(), Some("explicit"));
     let before = owner.load(Ordering::SeqCst);
     let mut workers = JoinSet::new();
     workers.spawn_blocking(move || cache.admin.sync_ping(None));

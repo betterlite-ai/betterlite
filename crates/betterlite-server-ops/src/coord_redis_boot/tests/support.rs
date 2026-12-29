@@ -100,10 +100,15 @@ impl ServiceHooks for NoopHooks {
 }
 
 #[derive(Default)]
-pub(super) struct PingFailures(pub(super) Mutex<Vec<(&'static str, String)>>);
+pub(super) struct PingFailures(
+    pub(super) Mutex<Vec<(&'static str, String)>>,
+    pub(super) Mutex<Option<String>>,
+);
 
 impl ServiceHooks for PingFailures {
-    fn success(&self, _event: &ServiceEvent) {}
+    fn success(&self, event: &ServiceEvent) {
+        self.1.lock().unwrap().clone_from(&event.key);
+    }
 
     fn failure(&self, event: &ServiceEvent, error: &(dyn StdError + Send + Sync)) {
         self.0
