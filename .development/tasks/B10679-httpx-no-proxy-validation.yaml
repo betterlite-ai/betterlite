@@ -1,0 +1,146 @@
+id: B10679
+title: "Validate NO_PROXY entries as HTTPX 0.28.1 does at client construction"
+description: |-
+  LiteLLM delegates workload identity to OpenAI Python 2.54.0. Its exchange
+  client builds every HTTPX URLPattern before sending a request. B10668's
+  resolve_httpx can accept an invalid exclusion, rewrite it to the exchange
+  host or reject a valid exclusion with an empty scheme. Fix pattern parsing
+  in proxy/bypass.rs for both construction and matching.
+
+  Port this table literally into the existing httpx_exclusion_route rstest
+  in proxy/tests.rs. Keep one named case per row and reuse cases already
+  present. Set HTTPS_PROXY and HTTP_PROXY to http://proxy.local:3128.
+  Prefix targets with https:// unless they include a scheme.
+  The third column gives URLPattern.host and any retained port,
+  or the exception from httpx.Client(). A missing port imposes no restriction.
+  Use Rust escapes for U+0308 (combining diaeresis) and U+200B (zero width space).
+
+  NO_PROXY                                  | Target                    | HTTPX 0.28.1 result                  | Route
+  ------------------------------------------|---------------------------|--------------------------------------|--------
+  https://AUTH.OPENAI.COM                   | auth.openai.com           | auth.openai.com                      | direct
+  https://XN--BAD                           | auth.openai.com           | idna.InvalidCodepoint                | invalid no
+  https://xn--bad                           | auth.openai.com           | idna.InvalidCodepoint                | invalid no
+  https://Xn--                              | auth.openai.com           | idna.IDNAError (empty A-label)       | invalid no
+  https://XN--BCHER-KVA.example             | xn--bcher-kva.example     | bücher.example                       | direct
+  https://xn--bcher-kva.XN--BAD             | auth.openai.com           | idna.InvalidCodepoint                | invalid no
+  https://XN--BAD.bücher.example            | auth.openai.com           | InvalidURL (Invalid IDNA hostname)   | invalid no
+  https://www.XN--BAD                       | auth.openai.com           | www.xn--bad                          | proxy
+  XN--BAD                                   | auth.openai.com           | *xn--bad                             | proxy
+  https://bücher.example                    | xn--bcher-kva.example     | bücher.example                       | direct
+  https://www.BÜCHER.example                | www.xn--bcher-kva.example | www.xn--bcher-kva.example            | direct
+  bücher.example                            | xn--bcher-kva.example     | InvalidURL (Invalid IDNA hostname)   | invalid no
+  https://*.bücher.example                  | www.xn--bcher-kva.example | InvalidURL (Invalid IDNA hostname)   | invalid no
+  https://bu\u{0308}cher.example            | xn--bcher-kva.example     | InvalidURL (Invalid IDNA hostname)   | invalid no
+  https://a\u{200b}uth.openai.com           | auth.openai.com           | InvalidURL (Invalid IDNA hostname)   | invalid no
+  https://ａuth.openai.com                  | auth.openai.com           | InvalidURL (Invalid IDNA hostname)   | invalid no
+  https://auth.ｏpenai.com                  | auth.openai.com           | InvalidURL (Invalid IDNA hostname)   | invalid no
+  https://auth．openai.com                  | auth.openai.com           | auth.openai.com                      | direct
+  https://%61uth.openai.com                 | auth.openai.com           | %61uth.openai.com                    | proxy
+  ://auth.openai.com                        | auth.openai.com           | auth.openai.com                      | direct
+  ://auth.openai.com                        | http://auth.openai.com    | auth.openai.com                      | direct
+  https://auth.openai.com                   | http://auth.openai.com    | auth.openai.com                      | proxy
+  ://auth.openai.com                        | sub.auth.openai.com       | auth.openai.com                      | proxy
+  ://auth.openai.com:443                    | auth.openai.com           | auth.openai.com:443                  | proxy
+  https://auth.openai.com:+443              | auth.openai.com           | auth.openai.com                      | direct
+  https://auth.openai.com:４４３            | auth.openai.com           | auth.openai.com                      | direct
+  https://auth.openai.com:𐵄𐵄𐵃               | auth.openai.com           | InvalidURL (Invalid port)            | invalid no
+  https://auth.openai.com:٨_٤٤٣             | auth.openai.com:8443      | auth.openai.com:8443                 | direct
+  https://auth.openai.com:65536             | auth.openai.com           | auth.openai.com:65536                | proxy
+  ::1                                       | [::1]                     | ::1                                  | direct
+  ::1:443                                   | [::1:443]                 | ::1:443 (IPv6 host)                  | direct
+  ::1:+443                                  | [::1:443]                 | InvalidURL (Invalid port)            | invalid no
+  [::1]:443                                 | [::1]                     | InvalidURL (Invalid port)            | invalid no
+  https://::1:+443                          | [::1]                     | InvalidURL (Invalid port)            | invalid no
+  https://[::1:+443]                        | [::1:443]                 | InvalidURL (Invalid IPv6 address)    | invalid no
+  https://[::1]:+443                        | [::1]                     | ::1                                  | direct
+  https://999.0.0.1                         | example.org               | InvalidURL (Invalid IPv4 address)    | invalid no
+  auth.openai.com, https://XN--BAD          | auth.openai.com           | idna.InvalidCodepoint                | invalid no
+  https://XN--BAD, *                        | auth.openai.com           | no mounts                            | direct
+
+  Check the locked crates before adding validation. url 2.5.9 Host::parse
+  percent-decodes and calls idna 1.1.0 with the URL deny list. Both it and
+  domain_to_ascii_strict use UTS #46. They detect XN--BAD and encode bücher,
+  but both map ａ to a and compose decomposed input. HTTPX calls idna 3.20
+  with uts46=False. Reuse url where it agrees and guard the differences
+  before lossy normalization. Of these two crates only url is a direct
+  dependency. Its doc-hidden quirks::domain_to_unicode can expose changes
+  to a lowercased Unicode label. Account for IDNA dot separators.
+  Record this comparison and the decimal alternatives below in prior_art.
+scope:
+  paths:
+    - crates/betterlite-config/src/proxy/bypass.rs
+    - crates/betterlite-config/src/proxy/tests.rs
+  lint_tables: false
+references:
+  - url: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/llms/openai/openai.py#L405-L414
+    why: LiteLLM passes workload identity to the OpenAI SDK.
+  - url: https://github.com/openai/openai-python/blob/v2.54.0/src/openai/auth/_workload.py#L251-L263
+    why: The exchange constructs its own HTTPX client before posting.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_client.py#L685-L716
+    why: Client construction parses every surviving mount key.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_utils.py#L47-L76
+    why: get_environment_proxies expands bare entries and discards all mounts for a lone star anywhere in the list.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_utils.py#L162-L203
+    why: URLPattern reads URL.host and treats an empty scheme as unrestricted.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_urlparse.py#L106-L134
+    why: The URL grammar permits an empty scheme and splits the authority at the last @ before parsing bracketed IPv6.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_urlparse.py#L348-L419
+    why: encode_host distinguishes IP literals, ASCII and IDNA, then normalize_port parses a decimal integer.
+  - url: https://github.com/encode/httpx/blob/0.28.1/httpx/_urls.py#L188-L193
+    why: URL.host decodes the whole host only when its encoded form starts with xn--.
+  - url: https://github.com/kjd/idna/blob/v3.20/idna/core.py#L524-L608
+    why: A-label decoding checks canonical Punycode and validates the decoded label.
+  - url: https://github.com/kjd/idna/blob/v3.20/idna/core.py#L732-L863
+    why: "Default encode and decode split on Unicode dots and skip UTS #46 remapping."
+  - url: https://docs.rs/url/2.5.9/src/url/host.rs.html#93-120
+    why: Host parsing applies percent decoding and IDNA mapping before checking for IPv4.
+  - url: https://docs.rs/url/2.5.9/src/url/quirks.rs.html#62-79
+    why: The existing dependency exposes both ASCII and Unicode domain conversion.
+  - url: https://docs.rs/idna/1.1.0/src/idna/lib.rs.html#132-176
+    why: "Strict mode changes ASCII, hyphen and length checks while retaining UTS #46 mapping."
+dod:
+  - text: >-
+      Extend httpx_exclusion_route with every table row. For each rejection
+      assert policy.primary.get("no") returns ProxyRoute::Invalid with name "no"
+      before routing, even when a different entry matches. For each success
+      assert the invalid marker is absent and render returns direct or
+      proxy.local:3128 as specified. A bare * clears earlier errors as in
+      [get_environment_proxies](https://github.com/encode/httpx/blob/0.28.1/httpx/_utils.py#L47-L76).
+    proof: [config-tests]
+  - text: >-
+      Apply the bare-host prefix before validation. Lowercase the host before
+      checking the leading xn-- and validate all labels when decoding runs.
+      Keep non-ASCII encoding failures distinct from later decode failures
+      in the table. Both produce the same invalid policy. Follow
+      [encode_host](https://github.com/encode/httpx/blob/0.28.1/httpx/_urlparse.py#L379-L392)
+      and [URL.host](https://github.com/encode/httpx/blob/0.28.1/httpx/_urls.py#L188-L193).
+    proof: [config-tests]
+  - text: >-
+      Preserve the empty scheme's exact host and unrestricted scheme match.
+      Parse IPv6 before interpreting a signed port. Compare decimal_value
+      in sections/budget_reset/clock.rs (private, Unicode 15.1) with
+      unicode-general-category 1.1.0 (Unicode 16). Match CPython 3.13's
+      15.1 decimal set, including rejection of Garay U+10D44 U+10D44 U+10D43.
+      Keep [normalize_port](https://github.com/encode/httpx/blob/0.28.1/httpx/_urlparse.py#L395-L419)
+      defaults specific to the original scheme.
+    proof: [config-tests]
+checks:
+  optional: [mutants]
+  mutants_tests: 'test(/^proxy::tests::/)'
+  commands:
+    - id: config-tests
+      why: An invalid exclusion survives construction or a rewritten host or port changes the exchange route.
+      run: >-
+        cargo nextest run --locked -p betterlite-config --no-tests=fail -E 'test(/^proxy::tests::/)'
+oracle_cases: []
+deviations: []
+out_of_scope:
+  - Leave proxy server URLs, aiohttp and WebSocket routing, transport and workload identity code unchanged.
+  - Add no dependencies and leave the budget reset clock untouched.
+pitfalls:
+  - The wildcard in all://*XN--BAD prevents the leading xn-- check, while the wildcard in all://*bücher.example fails IDNA encoding.
+  - Bare ::1:+443 becomes all://*::1:+443 with port text ":1:+443", so stripping the plus first invents a valid address.
+review_level: standard
+budget:
+  max_changed_lines: 300
+  max_new_expects: 0

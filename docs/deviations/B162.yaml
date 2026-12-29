@@ -1,0 +1,15 @@
+task: B162
+deviations:
+  - what: Router.set_custom_routing_strategy raises NotImplementedError.
+    why: The native router cannot run a Python strategy object on each selection.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L14719-L14738
+  - what: Other public proxy helpers such as get_model_group_usage, arefresh_model_info, get_deployment_credentials, async_get_fully_unhealthy_model_names and validate_fallbacks raise AttributeError.
+    why: The SDK exposes the catalog and settings methods from the routing API. The proxy helpers need separate bridges to their Rust services.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L11200
+  - what: delete_deployment returns the removed row as a Deployment when the ID exists.
+    why: The Python API follows the declared Deployment return type. LiteLLM returns the underlying dictionary here.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L10216
+  - what: Updated strategies reach direct deployment selection. Completion adapters keep their startup selectors and callbacks.
+    why: The native router shares the deployment catalog, routing indexes and applied settings. Rebuilding completion selectors and callbacks requires B10446 and B10464.
+    link: https://github.com/BerriAI/litellm/blob/d665dc1a6315847fcad6cc2c1264ceb47c06abce/litellm/router.py#L12243-L12290
+kept_bugs: []
