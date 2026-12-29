@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use std::{collections::HashSet, error::Error, fmt::Display, future::Future};
@@ -12,7 +12,7 @@ use crate::text_completion_transport::{
 use betterlite_http::proxy::outbound::{OutboundRequest, RequestBody};
 use betterlite_http::proxy::transport_error::TransportError;
 use betterlite_http::{error::HttpError, proxy::ProxiedClient};
-use futures_util::{StreamExt as _, future::BoxFuture, stream::try_unfold};
+use futures_util::{StreamExt as _, future::BoxFuture, stream::unfold};
 use http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use secrecy::{ExposeSecret as _, SecretString};
@@ -188,7 +188,7 @@ impl TextCompletionSdk for HttpCompletionSdk {
         let deadline = self.timeout;
         async move {
             let Prepared { url, headers, body } = prepared?;
-            let mut request = OutboundRequest {
+            let request = OutboundRequest {
                 method: Method::POST,
                 url,
                 query: Vec::new(),
@@ -197,32 +197,24 @@ impl TextCompletionSdk for HttpCompletionSdk {
                 deadline,
             };
             if streamed {
-                let held = facts.lock().unwrap_or_else(PoisonError::into_inner).take();
-                let signal = held.and_then(|state| state.disconnected);
-                if signal.is_some() {
-                    request.deadline = Duration::MAX;
-                }
-                return streamed_completion(&client, request, &facts, signal, deadline).await;
+                streamed_completion(&client, request, &facts).await
+            } else {
+                buffered_completion(&client, request, &facts).await
             }
-            let started = Instant::now();
-            let reply = client.send_buffered(request).await.map_err(sdk_other)?;
-            record_facts(&facts, &reply.headers, started.elapsed());
-            Ok(RawCompletion::Buffered {
-                status: reply.status,
-                headers: reply.headers,
-                body: reply.body,
-            })
         }
     }
 }
+
 // The SDK's chunk iterator: the response headers are recorded before the bytes stream in.
 async fn streamed_completion(
     client: &ProxiedClient,
-    request: OutboundRequest,
+    mut request: OutboundRequest,
     facts: &Mutex<Option<UpstreamFacts>>,
-    signal: Option<Arc<AtomicBool>>,
-    limit: Duration,
 ) -> Result<RawCompletion, SdkError> {
+    let held = facts.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let signal = held.and_then(|state| state.disconnected);
+    let limit = request.deadline;
+    request.deadline = signal.as_ref().map_or(limit, |_| Duration::MAX);
     let started = Instant::now();
     let response = match with_timeout(limit, client.send(request)).await {
         Ok(Ok(response)) => response,
@@ -234,35 +226,46 @@ async fn streamed_completion(
     let status = response.response.status().as_u16();
     let headers = response.response.headers().clone();
     record_facts(facts, &headers, started.elapsed());
+    let reads = unfold(response.body_stream(), move |mut input| async move {
+        Some((with_timeout(limit, input.next()).await.transpose()?, input))
+    });
     if status >= 400 {
-        // the SDK reads a failed response before it raises, so its exception keeps the provider's error object
-        let read = read_error_body(response.body_stream());
-        let body = with_timeout(limit, read).await.map_err(sdk_other)?;
+        let errors = reads.map(|read| read.unwrap_or(Err(HttpError::Timeout)));
+        let body = read_error_body(errors.boxed()).await;
         return Err(status_error(status, headers, &body));
     }
-    let body = try_unfold(response.body_stream(), move |mut input| {
-        let disconnect = signal.clone();
-        async move {
-            let read = with_timeout(limit, input.next()).await.map_err(sdk_other)?;
-            if let Some(Err(HttpError::Request(source))) = &read
-                && let Some(flag) = disconnect
-                && !source.is_timeout()
-            {
-                let mut causes = std::iter::successors(source.source(), |&cause| cause.source());
-                let lost = causes.any(<dyn Error>::is::<hyper::Error>);
-                flag.store(lost, Ordering::Relaxed);
-            }
-            let bytes = read.transpose().map_err(sdk_other)?;
-            Ok(bytes.map(|chunk| (chunk, input)))
+    let body = reads.map(move |read| {
+        let part = read.map_err(sdk_other)?;
+        if let Err(HttpError::Request(source)) = &part
+            && let Some(flag) = &signal
+            && !source.is_timeout()
+        {
+            let mut causes = std::iter::successors(source.source(), |&cause| cause.source());
+            flag.store(causes.any(<dyn Error>::is::<hyper::Error>), Relaxed);
         }
-    })
-    .boxed();
+        part.map_err(sdk_other)
+    });
     Ok(RawCompletion::Stream {
         status,
         headers,
-        body,
+        body: body.boxed(),
     })
 }
+async fn buffered_completion(
+    client: &ProxiedClient,
+    request: OutboundRequest,
+    facts: &Mutex<Option<UpstreamFacts>>,
+) -> Result<RawCompletion, SdkError> {
+    let started = Instant::now();
+    let response = client.send_buffered(request).await.map_err(sdk_other)?;
+    record_facts(facts, &response.headers, started.elapsed());
+    Ok(RawCompletion::Buffered {
+        status: response.status,
+        headers: response.headers,
+        body: response.body,
+    })
+}
+
 fn record_facts(facts: &Mutex<Option<UpstreamFacts>>, headers: &HeaderMap, elapsed: Duration) {
     *facts.lock().unwrap_or_else(PoisonError::into_inner) = Some(UpstreamFacts {
         headers: headers.clone(),
@@ -270,10 +273,7 @@ fn record_facts(facts: &Mutex<Option<UpstreamFacts>>, headers: &HeaderMap, elaps
         disconnected: None,
     });
 }
-fn sdk_other<E>(source: E) -> SdkError
-where
-    E: Display,
-{
+fn sdk_other<E: Display>(source: E) -> SdkError {
     SdkError::Other {
         message: source.to_string(),
     }
