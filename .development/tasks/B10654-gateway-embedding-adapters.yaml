@@ -97,6 +97,7 @@ checks:
 oracle_cases: []
 deviations: []
 out_of_scope:
+  - "B10681 owns the remaining embedding selection and option parity: the router exhaustion error (429) when team filtering empties a known pool, explicit deployment ID selection for teamless proxy admins, reservation checks before the paused check for a requested ID, numeric Hugging Face truncate, and native Bedrock options such as Titan embeddingTypes and Nova embeddingPurpose."
   - "B10658 owns Hugging Face scalar similarity scores and Bedrock image_count and query_count usage on the gateway embedding response; B10659 owns Azure AI Entra token acquisition, AWS region environment precedence and the deployment runtime endpoint override for Bedrock and SageMaker embeddings. B10654 lands plain text embeddings for the four providers with an explicit region, a supplied token or key and api_base."
   - B026, B029, B8331 and B8332 own the provider transforms. Keep chat, streaming and the other embedding providers unchanged.
   - B10655 covers OpenAI headers and encoding, optional parameter validation and Vertex deployment ids.
