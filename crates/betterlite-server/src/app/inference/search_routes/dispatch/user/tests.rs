@@ -125,7 +125,7 @@ async fn outer_walk_counts_configured_tools_but_has_no_retries_left() {
         .unwrap();
     let router = user.router.get().unwrap();
     assert_eq!(router.search_tools.matching("web").unwrap().len(), 2);
-    assert!(router.search_tools.matching("absent").is_err());
+    router.search_tools.matching("absent").unwrap_err();
     let random = &source.state.executor.random;
     let seed = 42_u64;
     let mut expected = StdRng::seed_from_u64(seed);
