@@ -111,7 +111,7 @@ impl<T: WorkloadIdentityTransport> WorkloadIdentityAuth<T> {
         )?;
         let response = self
             .transport
-            .send_buffered(request)
+            .send_exchange(request)
             .await
             .map_err(WorkloadIdentityError::Transport)?;
         let exchange = token_from_response(&response)?;

@@ -97,13 +97,7 @@ pub fn exchange_request(
 
 pub fn decode_token_exchange(bytes: &[u8]) -> Result<TokenExchange, WorkloadIdentityError> {
     let raw = match serde_json::from_slice::<Option<RawExchange>>(bytes) {
-        // Serde also accepts positional arrays for a struct, but the SDK reads named fields.
-        Ok(Some(raw)) if bytes.trim_ascii_start().starts_with(b"{") => raw,
-        Ok(Some(_)) => {
-            return Err(WorkloadIdentityError::InvalidField {
-                field: "access_token",
-            });
-        }
+        Ok(Some(raw)) => raw,
         Ok(None) => return Err(WorkloadIdentityError::EmptyBody),
         Err(error) if error.is_data() => {
             return Err(WorkloadIdentityError::InvalidField {
@@ -114,6 +108,7 @@ pub fn decode_token_exchange(bytes: &[u8]) -> Result<TokenExchange, WorkloadIden
     };
     let access_token = raw
         .access_token
+        .filter(|_| bytes.trim_ascii_start().starts_with(b"{"))
         .and_then(Lenient::into_value)
         .filter(|text| !text.is_empty())
         .ok_or(WorkloadIdentityError::InvalidField {
@@ -148,11 +143,11 @@ pub fn token_from_response(
 ) -> Result<TokenExchange, WorkloadIdentityError> {
     let status = response.status;
     if matches!(status, 400 | 401 | 403) {
-        let body = if response.body.trim_ascii_start().starts_with(b"{") {
-            serde_json::from_slice::<RawOAuthError>(&response.body).unwrap_or_default()
-        } else {
-            RawOAuthError::default()
-        };
+        let body = serde_json::from_slice::<Option<RawOAuthError>>(&response.body)
+            .ok()
+            .flatten()
+            .filter(|_| response.body.trim_ascii_start().starts_with(b"{"))
+            .unwrap_or_default();
         let message = body
             .error_description
             .and_then(Lenient::into_value)

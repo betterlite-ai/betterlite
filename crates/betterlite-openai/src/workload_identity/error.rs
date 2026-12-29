@@ -63,7 +63,7 @@ pub enum WorkloadIdentityError {
     #[error("the token exchange request does not encode")]
     Encode(#[source] serde_json::Error),
     #[error("the token exchange request failed")]
-    Transport(#[source] TransportError),
+    Transport(#[from] TransportError),
     #[error("{message}")]
     OAuth {
         status: u16,

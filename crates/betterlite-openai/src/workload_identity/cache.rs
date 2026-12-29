@@ -63,17 +63,9 @@ impl<T: WorkloadIdentityTransport> WorkloadIdentityCredentials<T> {
         provider: &P,
         request: OutboundRequest,
     ) -> Result<UpstreamResponse, WorkloadIdentityError> {
-        let Some(identity) = config.filter(|_| {
-            request
-                .headers
-                .get_all(AUTHORIZATION)
-                .iter()
-                .eq([PLACEHOLDER])
-        }) else {
-            return provider
-                .send_buffered(request)
-                .await
-                .map_err(WorkloadIdentityError::Transport);
+        let authorization = request.headers.get_all(AUTHORIZATION);
+        let Some(identity) = config.filter(|_| authorization.iter().eq([PLACEHOLDER])) else {
+            return Ok(provider.send_buffered(request).await?);
         };
         let auth = self.workload_identity_auth(identity)?;
         let token = auth.get_token().await?;
@@ -84,6 +76,6 @@ impl<T: WorkloadIdentityTransport> WorkloadIdentityCredentials<T> {
         drop(response);
         auth.invalidate_token(&token);
         let replacement = auth.get_token().await?;
-        send_authorized(provider, request, &replacement).await
+        Ok(send_authorized(provider, request, &replacement).await?)
     }
 }
