@@ -3,6 +3,7 @@ use std::time::Instant;
 use axum::http::request::Parts;
 use axum::response::Response;
 use betterlite_config::sections::settings::JsonValue;
+use betterlite_core::api::request_body::RequestBodyInput;
 use betterlite_core::routes::CallType;
 use betterlite_openai::openai_base_config::Object as JsonMap;
 use betterlite_openai::text_completion_request::CUSTOM_PROMPT_PARAMS;
@@ -98,6 +99,8 @@ async fn routed_completion(
         Ok(parsed) => parsed,
         Err(error) => return request_failure(&error, &encoded, &call_id, include),
     };
+    let raw = request.parts.extensions.get::<RequestBodyInput>();
+    parsed.scoped_headers.reorder(raw.map(|r| r.body.as_ref()));
     parsed.passthrough.extend(intake.into_iter().flatten());
     let call = RouteCall {
         id: &call_id,

@@ -1,13 +1,13 @@
 use super::super::failure::CompletionFailure;
 use super::super::request::{check_size, convert};
-use super::{HttpCompletionConstructor, HttpCompletionSdk};
-use crate::text_completion_transport::sdk::{ClientConstructor, SdkArguments, SdkError};
+use super::{
+    ClientConstructor, ClientKind, HeaderValue, HttpCompletionConstructor, HttpCompletionSdk,
+    SdkArguments, SdkError, SecretString,
+};
 use betterlite_context::non_default_params::Params;
-use betterlite_http::client_kind::ClientKind;
 use betterlite_models::headers::affinity::add_provider_affinity_header;
-use http::HeaderValue;
 use indexmap::IndexMap;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::ExposeSecret as _;
 use serde::{Deserialize, Serialize};
 use serde_with::{OneOrMany, serde_as};
 use subtle::ConstantTimeEq as _;
@@ -27,7 +27,7 @@ pub type Headers = IndexMap<String, HeaderSecret>;
 // Only caller extras cross the text-to-chat bridge. Prepared secrets cannot be serialized.
 #[derive(Serialize)]
 #[serde(remote = "SecretString")]
-struct HeaderText(#[serde(getter = "ExposeSecret::expose_secret")] str);
+struct HeaderText(#[serde(getter = "secrecy::ExposeSecret::expose_secret")] str);
 
 #[derive(Serialize)]
 #[serde(remote = "HeaderSecret")]
@@ -53,6 +53,17 @@ struct ProviderHeader {
 }
 
 impl ScopedHeaders {
+    // Hook maps sort keys. Recover the wire order only if the hook kept these headers.
+    pub fn reorder(&mut self, body: Option<&[u8]>) {
+        if self.provider_specific_header.is_some()
+            && let Some(data) = body
+            && let Ok(raw) = serde_json::from_slice::<Self>(data)
+            && self.provider_specific_header == raw.provider_specific_header
+        {
+            self.provider_specific_header = raw.provider_specific_header;
+        }
+    }
+
     pub fn prepare(
         &self,
         extra: Option<&ExtraHeaders>,

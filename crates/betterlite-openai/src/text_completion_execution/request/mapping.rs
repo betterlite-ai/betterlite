@@ -3,10 +3,9 @@ use betterlite_models::{
     fireworks_catalog_metadata::{Catalog, MODEL_COST_KEY_PREFIX},
     params::{CallType, ParameterPolicy, map_listed_parameters},
 };
-use serde_json::Value;
 
 use super::{CompletionFailure, DropParams, Error, INVALID_TYPE, Object, Parameters};
-use super::{convert, refusal};
+use super::{ProviderId, Value, convert, refusal};
 use crate::agent_and_diffusion_hosts::inception_fim::{
     InceptionTextCompletionConfig, SUPPORTED_PARAMS as FIM,
 };
@@ -17,7 +16,6 @@ use crate::text_completion_policy::{
     SUPPORTED_PARAMS, TextCompletionProviderTag as Tag, select_completion_provider,
 };
 use crate::together_ai_chat::{OptionMapping, TogetherAiChatConfig};
-use betterlite_models::identity::provider_id::ProviderId;
 
 mod tests;
 

@@ -22,12 +22,11 @@ use betterlite_models::{
 };
 use betterlite_paths::paths::{Document, PathLimits, delete::remove};
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
+use serde_json::Value;
 use std::{collections::BTreeSet, fmt};
 
 mod mapping;
 pub mod prepared;
-
-use prepared::PreparedOptions;
 
 use super::failure::{CompletionFailure, INTERNAL_ERROR, PreparationError as Error};
 use crate::agent_and_diffusion_hosts::inception_fim::resolve;
@@ -37,6 +36,7 @@ use crate::text_completion_request::{
     CONTROL_PARAMS, CUSTOM_PROMPT_PARAMS, CompletionPrompt, CompletionRequest, PromptRefusal,
 };
 use crate::text_completion_transport::call::TextCompletionRequest as TransportRequest;
+use prepared::PreparedOptions;
 
 const MISSING_PROMPT: &str =
     "Unmapped prompt format. The prompt must be a string, a list of strings or token ids.";

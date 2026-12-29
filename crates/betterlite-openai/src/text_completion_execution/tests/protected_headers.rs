@@ -63,3 +63,33 @@ fn request_debug_redacts_headers() {
     assert!(wire.get("headers").is_none());
     assert!(wire.get("extra_headers").is_none());
 }
+
+#[test]
+fn scoped_order_respects_hook_edits() {
+    let source = br#"{"provider_specific_header":{"custom_llm_provider":"together_ai","extra_headers":{"x-scope":"original"}}}"#;
+    let mut request = CompletionRequest::parse(
+        br#"{"prompt":"hello","provider_specific_header":{"custom_llm_provider":"together_ai","extra_headers":{"x-scope":"edited"}}}"#,
+    ).unwrap();
+    let edited = request.scoped_headers.clone();
+    request.scoped_headers.reorder(Some(source));
+    assert_eq!(request.scoped_headers, edited);
+    request.scoped_headers.reorder(None);
+    assert_eq!(request.scoped_headers, edited);
+    request.scoped_headers.reorder(Some(b"invalid"));
+    assert_eq!(request.scoped_headers, edited);
+}
+
+#[test]
+fn scoped_order_recovers_caller_order() {
+    let source = br#"{"provider_specific_header":{"custom_llm_provider":"together_ai","extra_headers":{"x-scope":"first","X-Scope":"second"}}}"#;
+    let mut request = CompletionRequest::parse(
+        br#"{"prompt":"hello","headers":{"x-added":"hook"},"provider_specific_header":{"custom_llm_provider":"together_ai","extra_headers":{"X-Scope":"second","x-scope":"first"}}}"#,
+    ).unwrap();
+    request.scoped_headers.reorder(Some(source));
+    let headers = request
+        .scoped_headers
+        .prepare(None, &Params::new(), "together_ai")
+        .unwrap();
+    let names: Vec<_> = headers.keys().map(String::as_str).collect();
+    assert_eq!(names, ["x-added", "x-scope", "X-Scope"]);
+}

@@ -191,6 +191,58 @@ async fn hooked_gateway_forwards_scoped_headers_and_text_affinity() {
     assert!(!sent.body.contains("provider_specific_header"));
 }
 
+#[rstest]
+#[case::lower_first(r#"{"x-scope":"first","X-Scope":"second"}"#)]
+#[case::upper_first(r#"{"X-Scope":"first","x-scope":"second"}"#)]
+#[tokio::test]
+async fn hooked_gateway_scoped_header_order(#[case] values: &str) {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        HOSTED_TEXT_REPLY,
+    );
+    let upstream = serve_http(response, Duration::ZERO).unwrap();
+    let (app, _state, _test) =
+        hooked_app("openai/gpt-3.5-turbo-instruct", upstream.address, "").await;
+    let body = format!(
+        r#"{{"model":"routed","prompt":"hello","provider_specific_header":[{{"custom_llm_provider":"text-completion-openai","extra_headers":{values}}}]}}"#
+    );
+    let request = posted("/v1/completions", &body);
+    assert_eq!(app.oneshot(request).await.unwrap().status(), StatusCode::OK);
+    let sent = upstream.finish().unwrap();
+    let scoped: Vec<_> = sent
+        .head
+        .lines()
+        .filter_map(|line| line.split_once(": "))
+        .filter(|(name, _)| name.eq_ignore_ascii_case("x-scope"))
+        .flat_map(|(_, value)| value.split(',').map(str::trim))
+        .collect();
+    assert_eq!(scoped, ["first", "second"]);
+}
+
+#[rstest]
+#[case::deployment("openai/gpt-oss-20b", r#""model_info":{"base_model":"other"}"#)]
+#[case::caller("other", r#""base_model":"openai/gpt-oss-20b""#)]
+#[tokio::test]
+async fn hooked_gateway_base_model_precedence(#[case] configured: &str, #[case] supplied: &str) {
+    let response = reply(
+        "200 OK",
+        &[("content-type", "application/json")],
+        HOSTED_TEXT_REPLY,
+    );
+    let upstream = serve_http(response, Duration::ZERO).unwrap();
+    let extra = format!("    model_info: {{base_model: '{configured}'}}\n");
+    let (app, _state, _test) = hooked_app("together_ai/other", upstream.address, &extra).await;
+    let body =
+        format!(r#"{{"model":"routed","prompt":"hello","reasoning_effort":"low",{supplied}}}"#);
+    let answer = exchanged(app, posted("/v1/completions", &body), upstream).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let sent: JsonValue = serde_json::from_str(&answer.sent).unwrap();
+    assert_eq!(sent["model"], "other");
+    assert!(sent.get("model_info").is_none());
+    assert!(sent.get("base_model").is_none());
+}
+
 #[tokio::test]
 async fn hooked_gateway_accepts_fireworks_text_options() {
     let response = reply(

@@ -831,6 +831,16 @@ async fn deployment_options(#[case] options: &str, #[case] limit: Option<u32>) {
 #[case::configured(Some("openai/gpt-oss-20b"), "", true)]
 #[case::caller(Some("other"), r#","base_model":"Qwen/Qwen3.6-Plus""#, true)]
 #[case::info(None, r#","model_info":{"base_model":"openai/gpt-oss-20b"}"#, true)]
+#[case::deployment_info(
+    Some("openai/gpt-oss-20b"),
+    r#","model_info":{"base_model":"other"}"#,
+    true
+)]
+#[case::caller_info(
+    Some("other"),
+    r#","model_info":{"base_model":"openai/gpt-oss-20b"}"#,
+    false
+)]
 #[case::precedence(Some("openai/gpt-oss-20b"), r#","base_model":"other""#, false)]
 #[tokio::test]
 async fn base_model_support(#[case] hint: Option<&str>, #[case] extra: &str, #[case] valid: bool) {
