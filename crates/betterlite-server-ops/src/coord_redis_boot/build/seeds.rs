@@ -6,7 +6,7 @@ use betterlite_redis::redis_connection_settings::model::nodes::{ClusterNodeInput
 use betterlite_redis::redis_connection_settings::model::scalars::PassthroughValue;
 use percent_encoding::percent_decode_str;
 use redis::{IntoConnectionInfo as _, parse_redis_url};
-use secrecy::{ExposeSecret as _, SecretString};
+use secrecy::{ExposeSecret, SecretString};
 use url::Url;
 
 use super::{BTreeMap, LiveSecrets, RedisConnectionSettings, RedisSettingsError, redis_text};
